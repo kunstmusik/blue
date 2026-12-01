@@ -310,7 +310,7 @@ export class BSBGraphicInterface {
     return widget;
   }
 
-  /** Removes the widget with the supplied ID from the group that contains it. */
+  /** Removes a widget by ID. For BSB-owned widgets, use BlueSynthBuilder.removeWidget to update parameters too. */
   removeWidget(widgetId: string): boolean {
     const remove = (parent: BSBGroup): boolean => {
       if (parent.removeChildById(widgetId)) return true;

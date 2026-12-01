@@ -787,22 +787,37 @@ describe('library editor UDO isolation (US5, T030)', () => {
         noteProcessorChain: { enabled: false, summary: 'None' },
       },
       editor: {
-        kind: 'structured',
-        editorFamily: 'Sound',
-        payload: {
-          comment: '',
-          bsbInstrument,
-          automationParameters: [],
-          availableTabs: ['code', 'udo'],
-          testAvailable: false,
-          deferredCapabilities: [],
-        },
+        kind: 'machine',
+        outputMode: 'AUDIO',
+        scoreMode: 'SCRIPT',
+        languageType: 'PYTHON',
+        code: '',
+        noteText: '',
+        commandLine: '',
+        comment: '',
+        editEnabled: true,
+        hasPrivateInstrument: true,
+        hasCustomScore: false,
+        bsbInstrument,
+        automationParameters: [],
       },
     } as unknown as ScoreObjectEditorDocumentSnapshot;
 
     const container = document.createElement('div');
     const root = createRoot(container);
-    act(() => root.render(<SoundObjectLibraryEditor snapshot={soundDocument} onPatch={vi.fn()} />));
+    act(() =>
+      root.render(
+        <SoundObjectLibraryEditor
+          snapshot={soundDocument}
+          onPatch={vi.fn()}
+          sessionId="library-test"
+        />,
+      ),
+    );
+    const instrumentTab = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Instrument',
+    );
+    act(() => instrumentTab?.click());
 
     const codeScopes = [...container.querySelectorAll('[data-udo-scope]')].map((element) =>
       element.getAttribute('data-udo-scope'),

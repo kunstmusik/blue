@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import type {
   ScoreObjectEditorDocumentSnapshot,
   ScorePatch,
@@ -9,19 +9,25 @@ import ScoreObjectPropertiesForm from '../../workbench/panels/score-object/Score
 
 interface SoundObjectLibraryEditorProps {
   snapshot: ScoreObjectEditorDocumentSnapshot;
-  onPatch: (patch: LibraryEditorDocumentPatch) => void;
+  onPatch: (patch: LibraryEditorDocumentPatch) => void | Promise<void>;
+  sessionId: string;
 }
 
 export function SoundObjectLibraryEditor({
   snapshot,
   onPatch,
+  sessionId,
 }: SoundObjectLibraryEditorProps): React.ReactElement {
+  const pendingPatch = useRef<Promise<void>>(Promise.resolve());
   const handlePatch = useCallback(
     (patch: ScorePatch) => {
-      onPatch({ kind: 'soundObject', patch });
+      pendingPatch.current = pendingPatch.current.then(() =>
+        onPatch({ kind: 'soundObject', patch }),
+      );
     },
     [onPatch],
   );
+  const preparePreview = useCallback(() => pendingPatch.current, []);
   const Editor = resolveEditorComponent(snapshot.editor);
   return (
     <div className="grid h-full min-h-0 grid-cols-[minmax(210px,260px)_minmax(0,1fr)] bg-blue-bg">
@@ -32,7 +38,12 @@ export function SoundObjectLibraryEditor({
         <ScoreObjectPropertiesForm document={snapshot} onPatch={handlePatch} />
       </aside>
       <div className="min-h-0 overflow-hidden">
-        <Editor document={snapshot} onPatch={handlePatch} />
+        <Editor
+          document={snapshot}
+          onPatch={handlePatch}
+          librarySessionId={sessionId}
+          preparePreview={preparePreview}
+        />
       </div>
     </div>
   );

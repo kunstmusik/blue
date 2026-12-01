@@ -79,6 +79,7 @@ export interface UseBatchedTextEditorOptions {
   fieldId: string;
   label?: string;
   debounceMs?: number;
+  splitOnWhitespace?: boolean;
   hostDocument?: Document | null;
 }
 
@@ -133,6 +134,7 @@ export function useBatchedTextEditor({
   fieldId,
   label = 'Edit Text',
   debounceMs = 500,
+  splitOnWhitespace = true,
   hostDocument,
 }: UseBatchedTextEditorOptions): UseBatchedTextEditorResult {
   const [text, setText] = useState(value);
@@ -160,6 +162,7 @@ export function useBatchedTextEditor({
   const labelRef = useRef(label);
 
   const debounceMsRef = useRef(debounceMs);
+  const splitOnWhitespaceRef = useRef(splitOnWhitespace);
 
   const clearPauseTimer = useCallback(() => {
     if (pauseTimerRef.current !== null) {
@@ -243,8 +246,9 @@ export function useBatchedTextEditor({
       onChangeRef.current = onChange;
       labelRef.current = label;
       debounceMsRef.current = debounceMs;
+      splitOnWhitespaceRef.current = splitOnWhitespace;
     }
-  }, [fieldId, onChange, label, debounceMs]);
+  }, [fieldId, onChange, label, debounceMs, splitOnWhitespace]);
 
   // Handle external value / field changes
   useEffect(() => {
@@ -254,6 +258,7 @@ export function useBatchedTextEditor({
       onChangeRef.current = onChange;
       labelRef.current = label;
       debounceMsRef.current = debounceMs;
+      splitOnWhitespaceRef.current = splitOnWhitespace;
       setText(value);
       textRef.current = value;
       lastCommittedValueRef.current = value;
@@ -389,7 +394,12 @@ export function useBatchedTextEditor({
       const batch = activeBatchRef.current;
 
       // Check word/line boundary on insert (whitespace or newline)
-      if (op.kind === 'insert' && op.insertedText && /\s/.test(op.insertedText)) {
+      if (
+        splitOnWhitespaceRef.current &&
+        op.kind === 'insert' &&
+        op.insertedText &&
+        /\s/.test(op.insertedText)
+      ) {
         clearPauseTimer();
         activeBatchRef.current = null;
         const phase = batch.hasCommittedBegin ? 'end' : 'single';

@@ -25,6 +25,11 @@ import {
   normalizeScoreGenerationOptions,
   type ScoreGenerationOptionsOrSolo,
 } from '../score-generation-options';
+import {
+  withSoundOccurrences,
+  withSoundOccurrencesAsync,
+} from '../../sound-objects/sound-occurrences';
+import { applyNoteProcessorChainAsync } from '../../utilities/score';
 
 export class PatternsLayerGroup extends Array<PatternLayer> implements LayerGroup<PatternLayer> {
   /** Uses plain arrays for derived operations such as slicing or mapping. */
@@ -86,39 +91,69 @@ export class PatternsLayerGroup extends Array<PatternLayer> implements LayerGrou
     endTime: number,
     options?: ScoreGenerationOptionsOrSolo,
   ): NoteList {
-    const noteList = new NoteList();
-    const processWithSolo = normalizeScoreGenerationOptions(options).processWithSolo ?? false;
+    return withSoundOccurrences(compileData, startTime, startTime, endTime, () => {
+      const noteList = new NoteList();
+      const processWithSolo = normalizeScoreGenerationOptions(options).processWithSolo ?? false;
 
-    if (processWithSolo) {
-      for (const patternLayer of this) {
-        if (patternLayer.isSolo() && !patternLayer.isMuted()) {
-          const nl = patternLayer.generateForCSD(
-            context,
-            compileData,
-            startTime,
-            endTime,
-            this._patternBeatsLength,
-          );
-          noteList.merge(nl);
+      if (processWithSolo) {
+        for (const patternLayer of this) {
+          if (patternLayer.isSolo() && !patternLayer.isMuted()) {
+            const nl = patternLayer.generateForCSD(
+              context,
+              compileData,
+              startTime,
+              endTime,
+              this._patternBeatsLength,
+            );
+            noteList.merge(nl);
+          }
+        }
+      } else {
+        for (const patternLayer of this) {
+          if (!patternLayer.isMuted()) {
+            const nl = patternLayer.generateForCSD(
+              context,
+              compileData,
+              startTime,
+              endTime,
+              this._patternBeatsLength,
+            );
+            noteList.merge(nl);
+          }
         }
       }
-    } else {
-      for (const patternLayer of this) {
-        if (!patternLayer.isMuted()) {
-          const nl = patternLayer.generateForCSD(
-            context,
-            compileData,
-            startTime,
-            endTime,
-            this._patternBeatsLength,
+
+      // Apply note processor chain
+      return this._npc.apply(noteList);
+    });
+  }
+
+  /** Generates notes from active pattern layers, awaiting their score generators and processors. */
+  async generateForCSDAsync(
+    context: TimeContext,
+    compileData: CompileData,
+    startTime: number,
+    endTime: number,
+    options?: ScoreGenerationOptionsOrSolo,
+  ): Promise<NoteList> {
+    return withSoundOccurrencesAsync(compileData, startTime, startTime, endTime, async () => {
+      const notes = new NoteList();
+      const processWithSolo = normalizeScoreGenerationOptions(options).processWithSolo ?? false;
+      for (const layer of this) {
+        if (!layer.isMuted() && (!processWithSolo || layer.isSolo())) {
+          notes.merge(
+            await layer.generateForCSDAsync(
+              context,
+              compileData,
+              startTime,
+              endTime,
+              this._patternBeatsLength,
+            ),
           );
-          noteList.merge(nl);
         }
       }
-    }
-
-    // Apply note processor chain
-    return this._npc.apply(noteList);
+      return applyNoteProcessorChainAsync(notes, this._npc, compileData);
+    });
   }
 
   saveAsXML(objRefMap?: ObjRefSaveMap): Element {

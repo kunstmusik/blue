@@ -9,6 +9,7 @@ import type { JavaBlueCsoundCompletionOptions } from '../editors/editor-adapter-
 import { AppSelect } from '../../../AppSelect';
 
 interface UdoEditorProps {
+  readOnly?: boolean;
   udo: UdoDefinitionSnapshot | null;
   onUpdateUdo: (
     patch: Partial<UdoDefinitionSnapshot>,
@@ -34,6 +35,7 @@ export default function UdoEditor({
   onTestOpcode,
   javaBlueCompletionOptions,
   historyScope = 'project',
+  readOnly = false,
 }: UdoEditorProps): React.ReactElement {
   const [activeTab, setActiveTab] = useState<EditorTab>('code');
   const [localCode, setLocalCode] = useState('');
@@ -121,6 +123,7 @@ export default function UdoEditor({
             </label>
             <input
               type="text"
+              readOnly={readOnly}
               value={udo.name}
               onChange={handleNameChange}
               className="w-full rounded border border-app-border bg-app-input px-2 py-1 text-role-body text-app-text-strong focus:border-app-accent focus:outline-none"
@@ -131,6 +134,7 @@ export default function UdoEditor({
               Style
             </label>
             <AppSelect
+              disabled={readOnly}
               value={udo.style}
               onValueChange={handleStyleChange}
               options={[
@@ -157,6 +161,7 @@ export default function UdoEditor({
             </label>
             <input
               type="text"
+              readOnly={readOnly}
               value={udo.outTypes}
               onChange={handleOutTypesChange}
               placeholder="e.g., k, a"
@@ -170,6 +175,7 @@ export default function UdoEditor({
               </label>
               <input
                 type="text"
+                readOnly={readOnly}
                 value={udo.inputArguments}
                 onChange={handleInputArgumentsChange}
                 placeholder="e.g., kfreq, kamp"
@@ -183,6 +189,7 @@ export default function UdoEditor({
               </label>
               <input
                 type="text"
+                readOnly={readOnly}
                 value={udo.inTypes}
                 onChange={handleInTypesChange}
                 placeholder="e.g., k, k"
@@ -225,6 +232,7 @@ export default function UdoEditor({
       <div className="min-h-0 flex-1">
         {activeTab === 'code' ? (
           <SelectedCodeEditor
+            readOnly={readOnly}
             value={localCode}
             onChange={handleCodeChange}
             ariaLabel="UDO code editor"
@@ -245,6 +253,7 @@ export default function UdoEditor({
           />
         ) : (
           <SelectedCodeEditor
+            readOnly={readOnly}
             value={localComments}
             onChange={handleCommentsChange}
             ariaLabel="UDO comments editor"

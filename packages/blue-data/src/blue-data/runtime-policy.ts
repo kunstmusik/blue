@@ -2,7 +2,7 @@ import type { BlueData } from '../blue-data';
 import { ClojureObject } from '../sound-objects/clojure-object';
 import { Instance } from '../sound-objects/instance';
 import { JavaScriptObject } from '../sound-objects/javascript-object';
-import { ObjectBuilder } from '../sound-objects/object-builder';
+import { Machine } from '../sound-objects/machine';
 import { PolyObject } from '../sound-objects/poly-object';
 import { PythonObject } from '../sound-objects/python-object';
 import type { SoundObject } from '../sound-objects/sound-object';
@@ -10,6 +10,7 @@ import { PythonInstrument } from '../instruments/python-instrument';
 import { PythonProcessor } from '../note-processors/python-processor';
 import type { NoteProcessorChain } from '../note-processors/note-processor-chain';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
+import { PatternsLayerGroup } from '../score/patterns/patterns-layer-group';
 import { TimeContext } from '../time/time-context';
 import type { JavaScriptSession } from '../javascript-runtime';
 import type { JavaRuntimeClientContract } from '../java-runtime';
@@ -83,15 +84,15 @@ export function usesJavaRuntime(blueData: BlueData): boolean {
 
     seen.add(soundObject);
 
+    if (soundObject instanceof Machine) {
+      return soundObject.usesJavaRuntime();
+    }
+
     if (chainUsesJavaRuntime(soundObject.getNoteProcessorChain())) {
       return true;
     }
 
     if (soundObject instanceof ClojureObject || soundObject instanceof PythonObject) {
-      return true;
-    }
-
-    if (soundObject instanceof ObjectBuilder && soundObject.usesJavaRuntime()) {
       return true;
     }
 
@@ -133,6 +134,10 @@ export function usesJavaRuntime(blueData: BlueData): boolean {
           if ('generateForCSD' in item && visit(item as SoundObject)) return true;
         }
       }
+    }
+    if (layerGroup instanceof PatternsLayerGroup) {
+      if (chainUsesJavaRuntime(layerGroup.getNoteProcessorChain())) return true;
+      for (const layer of layerGroup) if (visit(layer.getSoundObject())) return true;
     }
   }
 

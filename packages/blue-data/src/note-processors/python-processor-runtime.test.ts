@@ -8,6 +8,7 @@ import {
   type JythonSerializedNote,
 } from '../java-runtime';
 import { PythonProcessor } from './python-processor';
+import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
 
 function createRuntimeClient(): JavaRuntimeClientContract {
   return {
@@ -46,6 +47,52 @@ function createRuntimeClient(): JavaRuntimeClientContract {
 }
 
 describe('PythonProcessor runtime bridge', () => {
+  it('preserves shared hybrid ownership through reordering and copies without inferring numeric matches', async () => {
+    const groupId = {};
+    const template = new BlueSynthBuilder();
+    const self = (start: number) => {
+      const note = Note.createNoteFromText(`i5 ${start} 1`)!;
+      note.setTrackInstrumentTarget('preserve');
+      note.setSoundOccurrence({
+        groupId,
+        instrument: template,
+        instrumentNumber: 5,
+        envelopeStart: 0,
+        envelopeDuration: 4,
+      });
+      return note;
+    };
+    const ordinary = Note.createNoteFromText('i5 2 1')!;
+    ordinary.setTrackInstrumentTarget('assignable');
+    const runtime = createRuntimeClient();
+    runtime.processJythonNoteList = vi.fn(async ({ notes }) => ({
+      ok: true,
+      result: {
+        notes: [
+          notes[2],
+          { ...notes[0], pfields: ['-5.25', '3', '1'] },
+          { ...notes[0], pfields: ['5', '4', '1'] },
+          { ...notes[1], pfields: ['8', '1', '1'] },
+          { pfields: ['5', '5', '1'], subjectiveDuration: 1, tied: false },
+        ],
+      },
+    }));
+    const data = new CompileData();
+    setJavaRuntimeClient(data, runtime);
+    const result = await new PythonProcessor().processAsync(
+      new NoteList([self(0), self(1), ordinary]),
+      data,
+    );
+    expect(result.getNote(0).getTrackInstrumentTarget()).toBe('assignable');
+    expect(result.getNote(0).getSoundOccurrence()).toBeUndefined();
+    expect(result.getNote(1).getSoundOccurrence()?.groupId).toBe(groupId);
+    expect(result.getNote(1).getSoundOccurrence()?.envelopeStart).toBe(0);
+    expect(result.getNote(2).getSoundOccurrence()?.groupId).toBe(groupId);
+    expect(result.getNote(3).getSoundOccurrence()).toBeUndefined();
+    expect(result.getNote(3).getTrackInstrumentTarget()).toBe('preserve');
+    expect(result.getNote(4).getSoundOccurrence()).toBeUndefined();
+  });
+
   it('processes a note list through the Java runtime client', async () => {
     const runtimeClient = createRuntimeClient();
     const compileData = CompileData.createEmptyCompileData();

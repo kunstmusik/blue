@@ -252,7 +252,7 @@ describe('Score Library drop targets', () => {
     expect(applyLibraryTransfer).not.toHaveBeenCalled();
   });
 
-  it('routes the shared BlueSynthBuilder buffer through Paste BSB As Sound', async () => {
+  it('routes the shared BlueSynthBuilder buffer through Paste BSB As Machine', async () => {
     act(() => {
       useLibraryStore.setState({
         clipboard: {
@@ -285,7 +285,7 @@ describe('Score Library drop targets', () => {
       await Promise.resolve();
     });
     const item = Array.from(document.body.querySelectorAll('[role="menuitem"]')).find((candidate) =>
-      candidate.textContent?.includes('Paste BSB As Sound'),
+      candidate.textContent?.includes('Paste BSB As Machine'),
     ) as HTMLElement;
     expect(item).toBeTruthy();
     expect(item.hasAttribute('data-disabled')).toBe(false);

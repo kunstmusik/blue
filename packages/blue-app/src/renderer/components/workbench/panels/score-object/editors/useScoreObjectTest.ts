@@ -11,7 +11,11 @@ export interface ScoreObjectTestState {
   clearTestError: () => void;
 }
 
-export function useScoreObjectTest(target: ScoreObjectEditorTargetSnapshot): ScoreObjectTestState {
+export function useScoreObjectTest(
+  target: ScoreObjectEditorTargetSnapshot,
+  libraryEditorSessionId?: string,
+  preparePreview?: () => Promise<void>,
+): ScoreObjectTestState {
   const flushPendingPatches = useProjectStore((s) => s.flushPendingPatches);
   const [testing, setTesting] = useState(false);
   const [testOutput, setTestOutput] = useState<string | null>(null);
@@ -22,7 +26,10 @@ export function useScoreObjectTest(target: ScoreObjectEditorTargetSnapshot): Sco
     setTestError(null);
     try {
       await flushPendingPatches();
-      const result = await window.blueAPI.testScoreObject({ target });
+      await preparePreview?.();
+      const result = await window.blueAPI.testScoreObject(
+        libraryEditorSessionId ? { target, libraryEditorSessionId } : { target },
+      );
       if (result.ok) {
         setTestOutput(result.output);
       } else {
@@ -33,7 +40,7 @@ export function useScoreObjectTest(target: ScoreObjectEditorTargetSnapshot): Sco
     } finally {
       setTesting(false);
     }
-  }, [flushPendingPatches, target]);
+  }, [flushPendingPatches, target, libraryEditorSessionId, preparePreview]);
   const clearTestOutput = useCallback(() => setTestOutput(null), []);
   const clearTestError = useCallback(() => setTestError(null), []);
 

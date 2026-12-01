@@ -28,11 +28,9 @@ import {
   type ScoreObjectLibraryEntryRef,
   type BlueSynthBuilderInstrumentSnapshot,
   type UdoDefinitionSnapshot,
-  type ScoreObjectEditorDocumentSnapshot,
-  type ScorePatch,
 } from '../../shared/project-editor';
 import AudioClipScoreObjectEditor from '../components/workbench/panels/score-object/editors/AudioClipScoreObjectEditor';
-import SoundEditor from '../components/workbench/panels/score-object/editors/SoundEditor';
+import BSBCodeEditor from '../components/workbench/panels/orchestra/bsb/BSBCodeEditor';
 
 function udoSnapshot(name: string): UdoDefinitionSnapshot {
   return {
@@ -537,45 +535,17 @@ describe('PianoRoll editor document and mutation', () => {
 });
 
 describe('Sound object UDO completion scope (US1, T010)', () => {
-  function makeSoundDocument(udolist: UdoDefinitionSnapshot[]): ScoreObjectEditorDocumentSnapshot {
-    return {
-      shared: {
-        name: 'Sound',
-        comment: '',
-        startTime: { value: 0, unit: 'BEATS' },
-        subjectiveDuration: { value: 4, unit: 'BEATS' },
-        timeBehavior: TimeBehavior.SCORE,
-        repeatPoint: null,
-        noteProcessorChain: { chains: [], selectedId: null },
-        target: makeTimelineTarget('Sound'),
-      },
-      editor: {
-        kind: 'structured',
-        editorFamily: 'Sound',
-        payload: {
-          comment: '',
-          bsbInstrument: makeBsbInstrument(udolist.map((u) => u.name)),
-          automationParameters: [],
-          availableTabs: ['code', 'interface', 'udo', 'comments'],
-          testAvailable: false,
-          deferredCapabilities: [],
-        },
-      },
-    } as unknown as ScoreObjectEditorDocumentSnapshot;
-  }
-
   it('project Sound BlueSynthBuilder orchestra fields receive owner-plus-project scope', () => {
-    const document = makeSoundDocument([udoSnapshot('OwnerUDO')]);
     const html = renderToStaticMarkup(
-      React.createElement(SoundEditor, {
-        document,
+      React.createElement(BSBCodeEditor, {
+        instrument: makeBsbInstrument(['OwnerUDO']),
         projectUdos: [udoSnapshot('ProjectUDO')],
-        onPatch: ((_patch: ScorePatch) => {}) as (patch: ScorePatch) => void,
+        onInstrumentPatch: () => {},
+        onOrchestraPatch: () => {},
       }),
     );
 
-    // The Sound code tab (active first) renders the BSB code editor; owner (1)
-    // plus project (1) UDOs are supplied to its orchestra fields.
+    // Owner (1) plus project (1) UDOs are supplied to orchestra fields.
     const scopes = [...html.matchAll(/data-udo-scope="([^"]+)"/g)].map((m) => m[1]);
     expect(scopes.filter((scope) => scope === '1:1').length).toBe(3);
   });

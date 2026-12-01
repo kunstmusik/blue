@@ -3,6 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it, expect, vi, beforeEach } from 'vite-plus/test';
 import ScoreObjectPropertiesPanel from '../components/workbench/panels/ScoreObjectPropertiesPanel';
 import ScoreObjectPropertiesForm from '../components/workbench/panels/score-object/ScoreObjectPropertiesForm';
+import { BlueData, Machine, PolyObject, TimeBehavior } from '@blue/data';
+import { createScoreObjectEditorDocument } from '../../shared/project-editor';
 import type {
   ScoreObjectEditorDocumentSnapshot,
   ScoreObjectEditorTargetSnapshot,
@@ -381,6 +383,44 @@ describe('ScoreObjectPropertiesPanel — Java Blue parity: repeat point enabled 
 });
 
 describe('ScoreObjectPropertiesPanel — Java Blue parity: labels', () => {
+  it('hides inactive Machine controls while retaining settings and Instance placement controls', () => {
+    const data = new BlueData();
+    const machine = new Machine();
+    machine.setTimeBehavior(TimeBehavior.REPEAT);
+    (data.getScore()[0] as PolyObject)[0].push(machine);
+    const target = makeTarget({
+      selectedObjectType: 'Machine',
+      editorObjectType: 'Machine',
+      location: { rootGroupIndex: 0, containerPath: [], layerIndex: 0, objectIndex: 0 },
+    });
+    for (const output of ['AUDIO', 'BOTH', 'SCORE', 'AUDIO'] as const) {
+      machine.setOutputMode(output);
+      const doc = createScoreObjectEditorDocument(data, { target })!;
+      const html = renderToStaticMarkup(
+        <ScoreObjectPropertiesForm document={doc} onPatch={vi.fn()} />,
+      );
+      expect(html.includes('Time Behavior:')).toBe(output !== 'AUDIO');
+      expect(html.includes('Note Processors')).toBe(output !== 'AUDIO');
+      expect(doc.shared.timeBehavior).toBe(TimeBehavior.REPEAT);
+      if (output === 'AUDIO') {
+        const instanceDoc = {
+          ...doc,
+          target: {
+            ...doc.target,
+            selectedObjectType: 'Instance',
+            supportsTimeBehavior: true,
+            supportsRepeatPoint: true,
+            supportsNoteProcessorChain: true,
+          },
+        };
+        expect(
+          renderToStaticMarkup(
+            <ScoreObjectPropertiesForm document={instanceDoc} onPatch={vi.fn()} />,
+          ),
+        ).toContain('Time Behavior:');
+      }
+    }
+  });
   it('hides AudioFile controls that do not affect generated playback', () => {
     const target = makeTarget({ selectedObjectType: 'AudioFile', editorObjectType: 'AudioFile' });
     const doc = makeEditorDoc({

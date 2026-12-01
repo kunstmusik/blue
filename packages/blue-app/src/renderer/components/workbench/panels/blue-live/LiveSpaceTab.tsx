@@ -1,12 +1,15 @@
+import { LiveMachinePlacementError } from '../../../../../shared/project-editor/machine-live-eligibility';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import { ChevronRight } from 'lucide-react';
 import {
   Element,
+  Machine,
   TimeContext,
   TimePosition,
   createSoundObject,
   loadSoundObjectFromXML,
+  isLiveSoundObjectEligible,
 } from '@blue/data';
 import {
   getBlueLiveGridStructureVersion,
@@ -226,20 +229,27 @@ export default function LiveSpaceTab(): React.ReactElement {
           }
           const latestCell = latestBins?.cells[column]?.[row] ?? null;
           if ((latestCell?.uniqueId ?? null) !== expectedLiveObjectId) return;
-          const cell = createLiveObjectCellSnapshot({
-            objectType: entry.objectType,
-            serializedXml,
-          });
-          if (cell) {
-            clearLiveEditorSelection(currentCell);
-            applyBlueLivePatch({
-              type: 'setCell',
-              column,
-              row,
-              cell,
-              expectedLiveObjectId,
-              expectedColumns,
-              expectedRows,
+          try {
+            const cell = createLiveObjectCellSnapshot({
+              objectType: entry.objectType,
+              serializedXml,
+              clipboardEntry: entry,
+            });
+            if (cell) {
+              void applyBlueLivePatch({
+                type: 'setCell',
+                column,
+                row,
+                cell,
+                expectedLiveObjectId,
+                expectedColumns,
+                expectedRows,
+              });
+            }
+          } catch (error) {
+            setTriggerResult({
+              status: 'error',
+              message: error instanceof Error ? error.message : String(error),
             });
           }
         };
@@ -271,7 +281,7 @@ export default function LiveSpaceTab(): React.ReactElement {
     },
     [
       applyBlueLivePatch,
-      clearLiveEditorSelection,
+      setTriggerResult,
       libraryClipboard,
       projectSessionId,
       scoreObjectClipboard,
@@ -1124,14 +1134,17 @@ function createLiveObjectId(): string {
 function createLiveObjectCellSnapshot(args: {
   objectType: string;
   serializedXml?: string;
+  clipboardEntry?: ScoreObjectClipboardEntry;
 }): LiveObjectCellSnapshot | null {
   try {
     const soundObject = args.serializedXml
       ? loadSoundObjectFromXML(Element.parse(args.serializedXml))
       : createSoundObject(args.objectType);
+    if (!args.serializedXml && soundObject instanceof Machine) soundObject.setOutputMode('SCORE');
     if (!soundObject || !isBlueLiveSoundObjectType(soundObject.constructor.name)) {
-      return null;
+      throw new Error('Unable to load Live Space sound object');
     }
+    if (!isLiveSoundObjectEligible(soundObject)) throw new LiveMachinePlacementError();
     soundObject.setStartTime(TimePosition.beats(0));
     const context = new TimeContext();
     return {
@@ -1149,9 +1162,32 @@ function createLiveObjectCellSnapshot(args: {
       durationTimeBase: String(soundObject.getSubjectiveDuration().getTimeBase()),
       backgroundColor: soundObject.getBackgroundColor(),
     };
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof LiveMachinePlacementError) throw error;
   }
+  const { clipboardEntry, serializedXml } = args;
+  // Resolve references against the canonical project when the clipboard XML needs a reference map.
+  if (
+    !clipboardEntry ||
+    !serializedXml ||
+    !['Instance', 'PolyObject', 'FrozenSoundObject'].includes(args.objectType)
+  )
+    return null;
+  return {
+    uniqueId: createLiveObjectId(),
+    enabled: false,
+    keyTrigger: -1,
+    midiTrigger: -1,
+    displayName: clipboardEntry.name,
+    soundObjectType: clipboardEntry.objectType,
+    hasSoundObject: true,
+    serializedXml,
+    startBeats: 0,
+    durationBeats: clipboardEntry.durationBeats,
+    startTimeBase: clipboardEntry.startTimeBase,
+    durationTimeBase: clipboardEntry.durationTimeBase,
+    backgroundColor: clipboardEntry.backgroundColor,
+  };
 }
 
 function createScoreClipboardEntry(

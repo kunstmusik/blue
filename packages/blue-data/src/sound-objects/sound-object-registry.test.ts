@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vite-plus/test';
 import {
+  createSoundObject,
   getAllSoundObjectTypeDescriptors,
   getTrackPlacementForSoundObject,
   loadSoundObjectFromXML,
@@ -8,6 +9,7 @@ import {
 import { Element } from '../serialization/xml-reader';
 import './register-sound-object-types';
 import { GenericScore } from './generic-score';
+import { Machine } from './machine';
 
 describe('SoundObjectRegistry', () => {
   describe('normalizeClassName', () => {
@@ -68,6 +70,39 @@ describe('SoundObjectRegistry', () => {
     expect(() =>
       loadSoundObjectFromXML(Element.parse('<soundObject type="foreign.GenericScore"/>')),
     ).toThrow('Unsupported or missing SoundObject type');
+  });
+
+  it.each([
+    ['Sound', 'AUDIO'],
+    ['blue.soundObject.Sound', 'AUDIO'],
+    ['ObjectBuilder', 'SCORE'],
+    ['blue.soundObject.ObjectBuilder', 'SCORE'],
+  ])('converts %s once through the resource dispatcher before publication', (type, output) => {
+    const object = loadSoundObjectFromXML(
+      Element.parse(`<soundObject type="${type}"><name>Original</name></soundObject>`),
+    );
+    expect(object).toBeInstanceOf(Machine);
+    const machine = object as Machine;
+    expect(machine.getName()).toBe('Original');
+    expect(machine.getOutputMode()).toBe(output);
+    expect(machine.saveAsXML().getAttribute('type')).toBe('blue.soundObject.Machine');
+  });
+
+  it('registers the Machine factory and resolves target behavior from active output', () => {
+    const object = createSoundObject('Machine');
+    expect(object).toBeInstanceOf(Machine);
+    const machine = object as Machine;
+    expect(getTrackPlacementForSoundObject(machine).descriptor?.instrumentTargetBehavior).toBe(
+      'preserve',
+    );
+    machine.setOutputMode('SCORE');
+    expect(getTrackPlacementForSoundObject(machine).descriptor?.instrumentTargetBehavior).toBe(
+      'assignable',
+    );
+    machine.setOutputMode('BOTH');
+    expect(getTrackPlacementForSoundObject(machine).descriptor?.instrumentTargetBehavior).toBe(
+      'assignable',
+    );
   });
 
   describe('Track placement descriptors', () => {

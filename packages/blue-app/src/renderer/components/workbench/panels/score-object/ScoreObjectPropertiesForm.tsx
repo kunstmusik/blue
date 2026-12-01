@@ -281,8 +281,14 @@ export default function ScoreObjectPropertiesForm({
     [onPatch],
   );
 
+  const machineLocalControls =
+    document.editor.kind === 'machine' && target.selectedObjectType !== 'Instance'
+      ? document.editor.outputMode !== 'AUDIO'
+      : null;
   const showSoundObjectFields =
-    target.editorObjectType !== 'AudioFile' && target.supportsTimeBehavior && tb !== undefined;
+    target.editorObjectType !== 'AudioFile' &&
+    tb !== undefined &&
+    (machineLocalControls ?? target.supportsTimeBehavior);
 
   return (
     <div className="py-2">
@@ -335,7 +341,7 @@ export default function ScoreObjectPropertiesForm({
             />
           </FieldRow>
 
-          {target.supportsRepeatPoint && (
+          {(machineLocalControls ?? target.supportsRepeatPoint) && (
             <>
               <FieldRow label="Use Repeat Point:">
                 <input
@@ -360,25 +366,28 @@ export default function ScoreObjectPropertiesForm({
             </>
           )}
 
-          {target.supportsNoteProcessorChain && shared.noteProcessorChain != null && (
-            <div className="px-3 py-2 mt-2 border-t border-blue-border">
-              <div className="text-role-headline font-bold text-gray-300 mb-1">Note Processors</div>
-              <NoteProcessorChainEditor
-                key={target.selectionId}
-                chain={shared.noteProcessorChain}
-                namedChainNames={namedChainNames}
-                onImportNamedChain={handleImportNamedChain}
-                onSaveNamedChain={handleSaveNamedChain}
-                onCommit={(updated: NoteProcessorChainSnapshot) => {
-                  onPatch({
-                    type: 'replaceNoteProcessorChain',
-                    target,
-                    chain: updated,
-                  });
-                }}
-              />
-            </div>
-          )}
+          {(machineLocalControls ?? target.supportsNoteProcessorChain) &&
+            shared.noteProcessorChain != null && (
+              <div className="px-3 py-2 mt-2 border-t border-blue-border">
+                <div className="text-role-headline font-bold text-gray-300 mb-1">
+                  Note Processors
+                </div>
+                <NoteProcessorChainEditor
+                  key={target.selectionId}
+                  chain={shared.noteProcessorChain}
+                  namedChainNames={namedChainNames}
+                  onImportNamedChain={handleImportNamedChain}
+                  onSaveNamedChain={handleSaveNamedChain}
+                  onCommit={(updated: NoteProcessorChainSnapshot) => {
+                    onPatch({
+                      type: 'replaceNoteProcessorChain',
+                      target,
+                      chain: updated,
+                    });
+                  }}
+                />
+              </div>
+            )}
         </>
       )}
 

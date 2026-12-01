@@ -1,8 +1,42 @@
 import { describe, it, expect } from 'vite-plus/test';
 import { LiveObject } from './live-object';
 import { Element } from '../serialization/xml-reader';
+import { Machine } from '../sound-objects/machine';
+import { Instance } from '../sound-objects/instance';
+import { ObjRefLoadMap } from '../serialization/obj-ref-map';
+import '../sound-objects/register-sound-object-types';
 
 describe('LiveObject XML round-trip', () => {
+  it('converts a nested legacy ObjectBuilder to a Score Machine', () => {
+    const input = Element.parse(`<liveObject uniqueId="legacy">
+      <keyTrigger>-1</keyTrigger><midiTrigger>-1</midiTrigger><enabled>true</enabled>
+      <soundObject type="ObjectBuilder"><name>Live pattern</name><code>i1 0 1</code></soundObject>
+    </liveObject>`);
+    const live = LiveObject.loadFromXML(input);
+    expect(live.getSoundObject()).toBeInstanceOf(Machine);
+    expect((live.getSoundObject() as Machine).getOutputMode()).toBe('SCORE');
+    expect(live.getSoundObject()?.getName()).toBe('Live pattern');
+    expect(live.saveAsXML().toXml()).toContain('type="blue.soundObject.Machine"');
+  });
+
+  it.each(['AUDIO', 'BOTH'] as const)(
+    'rejects a %s Machine loaded through a shared Live reference',
+    (mode) => {
+      const machine = new Machine();
+      machine.setOutputMode(mode);
+      const instance = new Instance();
+      instance.setLibraryId('shared');
+      const live = new LiveObject();
+      live.setSoundObject(instance);
+      const references = new ObjRefLoadMap();
+      references.register('shared', machine);
+
+      expect(() =>
+        LiveObject.loadFromXML(Element.parse(live.saveAsXML().toXml()), references),
+      ).toThrow(/Live Space/);
+    },
+  );
+
   it('saves and loads default LiveObject', () => {
     const original = new LiveObject();
     const xml = original.saveAsXML().toXml();

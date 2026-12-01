@@ -8,6 +8,7 @@ import {
   SoundObject,
   Instance,
   AbstractSoundObject,
+  Machine,
   NoteProcessorChain,
   AudioClip,
   TimeContext,
@@ -677,7 +678,7 @@ export function createScoreObjectEditorDocument(
   data: BlueData,
   request: ScoreObjectEditorRequest,
 ): ScoreObjectEditorDocumentSnapshot | null {
-  const target = request.target;
+  let target = request.target;
   const resolved = resolveEditorTarget(data, target);
   if (!resolved) {
     const fallbackDisplay = data.getScore().getTimeState().getTimeDisplay() as string;
@@ -706,6 +707,15 @@ export function createScoreObjectEditorDocument(
   }
 
   const { sObj } = resolved;
+  if (sObj instanceof Machine && target.selectedObjectType !== 'Instance') {
+    const active = sObj.hasCustomScore();
+    target = {
+      ...target,
+      supportsTimeBehavior: active,
+      supportsRepeatPoint: active,
+      supportsNoteProcessorChain: active,
+    };
+  }
   const score = data.getScore();
   const context = score.getTimeContext();
   const primaryDisplay = score.getTimeState().getTimeDisplay() as string;
@@ -741,7 +751,8 @@ export function createScoreObjectEditorDocument(
 
   if (isSoundObject && !(sObj instanceof AudioClip)) {
     const so = sObj as AbstractSoundObject;
-    shared.timeBehavior = so.getTimeBehavior();
+    shared.timeBehavior =
+      so instanceof Machine ? so.getAuthoredTimeBehavior() : so.getTimeBehavior();
     const rp = so.getRepeatPoint();
     const rpBase = rp ? String(rp.getTimeBase()) : primaryDisplay;
     shared.repeatPoint = rp ? createTimeValueSnapshot(rp.toBeats(context), rpBase) : null;
@@ -749,11 +760,33 @@ export function createScoreObjectEditorDocument(
   }
 
   const objectType = target.editorObjectType;
-  const family = getEditorFamily(objectType);
+  const family = sObj instanceof Machine ? 'machine' : getEditorFamily(objectType);
 
   let editor: TypeSpecificScoreObjectEditorSnapshot;
 
   switch (family) {
+    case 'machine': {
+      const machine = sObj as Machine;
+      const bsb = machine.getBlueSynthBuilder();
+      editor = {
+        kind: 'machine',
+        target,
+        outputMode: machine.getOutputMode(),
+        scoreMode: machine.getScoreMode(),
+        languageType: machine.getLanguageType(),
+        code: machine.getCode(),
+        noteText: machine.getNoteText(),
+        commandLine: machine.getCommandLine(),
+        comment: machine.getComment(),
+        editEnabled: machine.isEditEnabled(),
+        authoredTimeBehavior: machine.getAuthoredTimeBehavior(),
+        hasPrivateInstrument: machine.hasPrivateInstrument(),
+        hasCustomScore: machine.hasCustomScore(),
+        bsbInstrument: { ...buildSoundBSBInstrumentSnapshot(bsb), enabled: bsb.isEnabled() },
+        automationParameters: buildSoundAutomationParameters(bsb),
+      };
+      break;
+    }
     case 'code': {
       const auxiliaryFlags: Record<string, string | number | boolean> | undefined =
         sObj instanceof JavaScriptObject

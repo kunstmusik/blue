@@ -94,7 +94,7 @@ export function ObjectContextMenu({
         disabled={!canConvertToObjectBuilder}
         onSelect={onConvertToObjectBuilder}
       >
-        Convert to ObjectBuilder
+        Convert to Machine
       </ContextMenu.Item>
       <ContextMenu.Item
         className={menuItemClass}
@@ -225,13 +225,12 @@ export function EmptyAreaContextMenu({
     { name: 'GenericScore', pos: 40 },
     { name: 'JMask', pos: 50 },
     { name: 'LineObject', pos: 60 },
-    { name: 'ObjectBuilder', pos: 70 },
+    { name: 'Machine', pos: 70 },
     { name: 'PatternObject', pos: 80 },
     { name: 'PianoRoll', pos: 90 },
     { name: 'PolyObject', pos: 100 },
     { name: 'PythonObject', pos: 110 },
     { name: 'JavaScriptObject', pos: 120 },
-    { name: 'Sound', pos: 130 },
     { name: 'TrackerObject', pos: 140 },
     { name: 'ZakLineObject', pos: 150 },
   ];
@@ -281,7 +280,7 @@ export function EmptyAreaContextMenu({
             disabled={!libraryBsbAvailable}
             onSelect={onPasteBsb}
           >
-            Paste BSB As Sound
+            Paste BSB As Machine
           </ContextMenu.Item>
           <ContextMenu.Separator className={sepClass} />
         </>

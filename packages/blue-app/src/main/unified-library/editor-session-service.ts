@@ -126,6 +126,14 @@ export class UnifiedLibraryEditorSessionService {
     return session ? this.toSnapshot(session) : null;
   }
 
+  getSoundObjectDraft(sessionId: string): { payloadXml: string; key: LibraryItemKey } {
+    const session = this.requireSession(sessionId);
+    if (session.document.kind !== 'soundObject') {
+      throw new Error('The library editor does not contain a supported SoundObject.');
+    }
+    return { payloadXml: session.draftXml, key: session.key };
+  }
+
   list(): LibraryEditorSessionSnapshot[] {
     return [...this.sessions.values()].map((session) => this.toSnapshot(session));
   }

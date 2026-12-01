@@ -143,7 +143,7 @@ describe('createScoreObjectEditorDocument — code-backed types', () => {
     }
   });
 
-  it('returns code editor for ObjectBuilder with python syntax and builder metadata', () => {
+  it('returns a Machine editor for ObjectBuilder with its score settings and metadata', () => {
     const objectBuilder = new ObjectBuilder();
     objectBuilder.setName('Builder');
     objectBuilder.setCode('score = "i1 0 1 220"');
@@ -157,40 +157,40 @@ describe('createScoreObjectEditorDocument — code-backed types', () => {
       target: makeTimelineTarget('ObjectBuilder'),
     });
     expect(doc).not.toBeNull();
-    expect(doc!.editor.kind).toBe('code');
-    if (doc!.editor.kind === 'code') {
-      expect(doc!.editor.syntax).toBe('python');
-      expect(doc!.editor.text).toBe('score = "i1 0 1 220"');
-      expect(doc!.editor.auxiliaryFlags).toEqual({
-        commandLine: 'render --fast',
-        languageType: 'PYTHON',
-        editEnabled: false,
-        comment: 'Builder notes',
+    expect(doc!.editor.kind).toBe('machine');
+    if (doc!.editor.kind === 'machine') {
+      expect(doc!.editor.scoreMode).toBe('SCRIPT');
+      expect(doc!.editor.outputMode).toBe('SCORE');
+      expect(doc!.editor.code).toBe('score = "i1 0 1 220"');
+      expect(doc!.editor.commandLine).toBe('render --fast');
+      expect(doc!.editor.languageType).toBe('PYTHON');
+      expect(doc!.editor.editEnabled).toBe(false);
+      expect(doc!.editor.comment).toBe('Builder notes');
+      expect(doc!.editor.bsbInstrument.type).toBe('blueSynthBuilder');
+      expect(doc!.editor.bsbInstrument.widgetTree.type).toBe('BSBRootGroup');
+      expect(doc!.editor.bsbInstrument.presetGroup?.name).toBe('Presets');
+    }
+  });
+
+  it.each(['JAVASCRIPT', 'CLOJURE', 'EXTERNAL'] as const)(
+    'preserves ObjectBuilder %s score language in the Machine editor',
+    (languageType) => {
+      const objectBuilder = new ObjectBuilder();
+      objectBuilder.setLanguageType(languageType);
+      const data = makeDataWithObject(objectBuilder);
+
+      const doc = createScoreObjectEditorDocument(data, {
+        target: makeTimelineTarget('ObjectBuilder'),
       });
-      expect(doc!.editor.bsbInstrument?.type).toBe('blueSynthBuilder');
-      expect(doc!.editor.bsbInstrument?.widgetTree.type).toBe('BSBRootGroup');
-      expect(doc!.editor.bsbInstrument?.presetGroup?.name).toBe('Presets');
-    }
-  });
 
-  it.each([
-    ['JAVASCRIPT', 'javascript'],
-    ['CLOJURE', 'clojure'],
-    ['EXTERNAL', 'text'],
-  ] as const)('maps ObjectBuilder %s to %s editor syntax', (languageType, syntax) => {
-    const objectBuilder = new ObjectBuilder();
-    objectBuilder.setLanguageType(languageType);
-    const data = makeDataWithObject(objectBuilder);
-
-    const doc = createScoreObjectEditorDocument(data, {
-      target: makeTimelineTarget('ObjectBuilder'),
-    });
-
-    expect(doc?.editor.kind).toBe('code');
-    if (doc?.editor.kind === 'code') {
-      expect(doc.editor.syntax).toBe(syntax);
-    }
-  });
+      expect(doc?.editor.kind).toBe('machine');
+      if (doc?.editor.kind === 'machine') {
+        expect(doc.editor.languageType).toBe(languageType);
+        expect(doc.editor.scoreMode).toBe('SCRIPT');
+        expect(doc.editor.outputMode).toBe('SCORE');
+      }
+    },
+  );
 
   it('persists ObjectBuilder code editor metadata patches together', () => {
     const objectBuilder = new ObjectBuilder();
@@ -416,14 +416,18 @@ describe('createScoreObjectEditorDocument — structured types', () => {
     }
   });
 
-  it('returns structured editor for Sound (BSB)', () => {
+  it('returns an Audio Machine editor for Sound (BSB)', () => {
     const s = new Sound();
     s.setName('BSB Instrument');
     const data = makeDataWithObject(s);
 
     const doc = createScoreObjectEditorDocument(data, { target: makeTimelineTarget('Sound') });
     expect(doc).not.toBeNull();
-    expect(doc!.editor.kind).toBe('structured');
+    expect(doc!.editor.kind).toBe('machine');
+    if (doc!.editor.kind === 'machine') {
+      expect(doc!.editor.outputMode).toBe('AUDIO');
+      expect(doc!.editor.bsbInstrument.type).toBe('blueSynthBuilder');
+    }
   });
 });
 

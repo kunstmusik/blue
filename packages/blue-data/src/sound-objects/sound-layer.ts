@@ -1,4 +1,8 @@
-import { withSoundOccurrences, withSoundOccurrencesAsync } from './sound-occurrences';
+import {
+  mayGenerateAfterClipEnd,
+  withSoundOccurrences,
+  withSoundOccurrencesAsync,
+} from './sound-occurrences';
 /**
  * SoundLayer — a layer within a PolyObject that contains SoundObjects.
  * Mirrors the Java SoundLayer class.
@@ -307,7 +311,7 @@ export class SoundLayer extends Array<SoundObject> implements Layer, Automatable
         const sObjEnd = sObjStart + sObjDur;
 
         // Skip objects that end before the render start
-        if (sObjEnd <= startTime) continue;
+        if (sObjEnd <= startTime && !mayGenerateAfterClipEnd(sObj)) continue;
 
         let adjustedStart: number;
         let adjustedEnd: number;
@@ -353,7 +357,7 @@ export class SoundLayer extends Array<SoundObject> implements Layer, Automatable
         const sObjDur = sObj.getSubjectiveDuration().toBeats(context);
         const sObjEnd = sObjStart + sObjDur;
 
-        if (sObjEnd <= startTime) continue;
+        if (sObjEnd <= startTime && !mayGenerateAfterClipEnd(sObj)) continue;
 
         let adjustedStart: number;
         let adjustedEnd: number;

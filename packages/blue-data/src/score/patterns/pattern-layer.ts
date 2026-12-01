@@ -24,7 +24,11 @@ import {
 import { checkRoot, checkShape, parseXmlBoolean, readInt } from '../../utilities/xml';
 import { Element } from '../../serialization/xml-reader';
 import { ObjRefSaveMap, ObjRefLoadMap } from '../../serialization/obj-ref-map';
-import { setScoreStart } from '../../utilities/score';
+import { forkSoundOccurrenceGroups, setScoreStart } from '../../utilities/score';
+import {
+  withSoundOccurrences,
+  withSoundOccurrencesAsync,
+} from '../../sound-objects/sound-occurrences';
 import { TimeBehavior } from '../../sound-objects/time-behavior';
 import { TimePosition } from '../../time/time-position';
 import { TimeDuration } from '../../time/time-duration';
@@ -137,18 +141,43 @@ export class PatternLayer implements Layer {
     endTime: number,
     patternBeatsLength: number,
   ): NoteList {
+    return withSoundOccurrences(compileData, startTime, startTime, endTime, () => {
+      // The embedded object is a template; its own placement does not offset each cell.
+      this._soundObject.setStartTime(TimePosition.beats(0));
+      const baseNotes = this._soundObject.generateForCSD(context, compileData, -1, -1);
+      return this.repeatNotes(baseNotes, startTime, patternBeatsLength);
+    });
+  }
+
+  /** Generates the source notes asynchronously and repeats them at enabled steps within the render window. */
+  async generateForCSDAsync(
+    context: TimeContext,
+    compileData: CompileData,
+    startTime: number,
+    endTime: number,
+    patternBeatsLength: number,
+  ): Promise<NoteList> {
+    return withSoundOccurrencesAsync(compileData, startTime, startTime, endTime, async () => {
+      this._soundObject.setStartTime(TimePosition.beats(0));
+      const baseNotes = this._soundObject.generateForCSDAsync
+        ? await this._soundObject.generateForCSDAsync(context, compileData, -1, -1)
+        : this._soundObject.generateForCSD(context, compileData, -1, -1);
+      return this.repeatNotes(baseNotes, startTime, patternBeatsLength);
+    });
+  }
+
+  private repeatNotes(
+    baseNotes: NoteList,
+    startTime: number,
+    patternBeatsLength: number,
+  ): NoteList {
     const notes = new NoteList();
-
-    // Java Blue treats the row's embedded source object as a pattern template:
-    // its own score start must not offset every generated cell.
-    this._soundObject.setStartTime(TimePosition.beats(0));
-    const baseNotes = this._soundObject.generateForCSD(context, compileData, -1, -1);
-
     let currentIndex = Math.floor(startTime / patternBeatsLength);
     while (currentIndex < this._patternData.getSize()) {
       if (this._patternData.isPatternSet(currentIndex)) {
         const time = currentIndex * patternBeatsLength;
         const copy = baseNotes.deepCopy();
+        forkSoundOccurrenceGroups(copy);
         setScoreStart(copy, time);
         notes.merge(copy);
       }

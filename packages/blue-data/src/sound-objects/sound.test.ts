@@ -10,6 +10,8 @@ import { SoundLayer } from './sound-layer';
 import { Sound } from './sound';
 import { Instance } from './instance';
 import { TimeBehavior } from './time-behavior';
+import { loadSoundObjectFromXML } from './sound-object-registry';
+import { getBasicXML } from './sound-object-utilities';
 import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
 import { collectBsbWidgetIds } from '../instruments/blue-synth-builder/bsb-identity';
 import { getNotes } from '../utilities/score';
@@ -119,6 +121,44 @@ function soundSpans(csd: string): number[][] {
 }
 
 describe('Sound XML parity', () => {
+  it('matches baseline 8c88872e for a converted Sound window and private instrument', async () => {
+    const sound = new Sound();
+    sound.setName('Baseline Clip');
+    sound.setStartTime(TimePosition.beats(2));
+    sound.setSubjectiveDuration(TimeDuration.beats(8));
+    sound.getBlueSynthBuilder().setName('Baseline Instrument');
+    sound.getBlueSynthBuilder().setInstrumentText('outc 0.25, 0.25');
+    const legacyXml = getBasicXML(sound, 'blue.soundObject.Sound');
+    legacyXml.addElement(sound.getBlueSynthBuilder().saveAsXML());
+    legacyXml.addElement('comment').setText(sound.getComment());
+    const converted = loadSoundObjectFromXML(legacyXml);
+    const expected = {
+      notes: [['1', 3.5, 3.5]],
+      instruments: 1,
+      orchestra: '\tinstr 1\t;Baseline Instrument\noutc 0.25, 0.25\n\n\tendin\n\n',
+    };
+    const summarize = (notes: ReturnType<Sound['generateForCSD']>, data: CompileData) => ({
+      notes: [...notes].map((note) => [
+        note.getPField(1),
+        note.getStartTime(),
+        note.getSubjectiveDuration(),
+      ]),
+      instruments: data.getArrangement().size(),
+      orchestra: data.getArrangement().generateOrchestra(data),
+    });
+    const syncData = new CompileData();
+    expect(
+      summarize(converted.generateForCSD(new TimeContext(), syncData, 1.5, 5), syncData),
+    ).toEqual(expected);
+    const asyncData = new CompileData();
+    expect(
+      summarize(
+        await converted.generateForCSDAsync!(new TimeContext(), asyncData, 1.5, 5),
+        asyncData,
+      ),
+    ).toEqual(expected);
+  });
+
   it('migrates legacy Sound instrumentText-only payloads into BlueSynthBuilder XML', () => {
     const xml = Element.parse(`<soundObject type="blue.soundObject.Sound">
       <startTime type="BEATS"><csoundBeats>0.0</csoundBeats></startTime>

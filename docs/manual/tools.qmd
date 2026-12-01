@@ -68,6 +68,10 @@ still belongs in the relevant instrument, SoundObject, or processor editor.
 groups: **Instruments**, **Effects**, and **SoundObjects**. Each group provides
 three workflows via dedicated tabs: **Import**, **Export**, and **Manage**.
 
+Blue Share uses the Blue 3 client. You can publish native
+[Machines](soundobject-types.qmd#machine) and import supported older Sound or
+ObjectBuilder submissions as Machines.
+
 ### Browsing and Importing
 
 Public browsing and importing work anonymously without signing in:

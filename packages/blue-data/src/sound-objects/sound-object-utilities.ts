@@ -182,7 +182,11 @@ function timeBehaviorToType(tb: TimeBehavior): number {
   }
 }
 
-export function getBasicXML(sObj: BasicSoundObject, javaType: string): Element {
+export function getBasicXML(
+  sObj: BasicSoundObject,
+  javaType: string,
+  authoredTimeBehavior?: TimeBehavior,
+): Element {
   const elem = new Element('soundObject');
   elem.setAttribute('type', javaType);
 
@@ -191,8 +195,8 @@ export function getBasicXML(sObj: BasicSoundObject, javaType: string): Element {
   elem.addElement('name').setText(sObj.getName());
   elem.addElement('backgroundColor').setText((sObj.getBackgroundColor() | 0).toString());
 
-  const tb = sObj.getTimeBehavior();
-  if (tb !== TimeBehavior.NOT_SUPPORTED) {
+  const tb = authoredTimeBehavior ?? sObj.getTimeBehavior();
+  if (tb !== TimeBehavior.NOT_SUPPORTED || authoredTimeBehavior !== undefined) {
     elem.addElement('timeBehavior').setText(timeBehaviorToType(tb).toString());
     const rp = sObj.getRepeatPoint();
     if (rp) {

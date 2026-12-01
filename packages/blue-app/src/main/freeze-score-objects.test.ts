@@ -5,8 +5,10 @@ import { describe, expect, it, beforeEach, afterEach, vi } from 'vite-plus/test'
 
 import {
   BlueData,
+  BSBKnob,
   FrozenSoundObject,
   GenericScore,
+  Machine,
   PolyObject,
   TimeDuration,
   TimePosition,
@@ -565,6 +567,72 @@ describe('resolveFreezeTargets', () => {
       expect(fs.readdirSync(projectDirectory).filter((name) => name.startsWith('freeze'))).toEqual(
         [],
       );
+    } finally {
+      fs.rmSync(projectDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it('cancels a Machine freeze without changing its project or retaining compiled resources', async () => {
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-machine-cancel-'));
+    try {
+      const data = new BlueData();
+      const layer = (data.getScore()[0] as PolyObject)[0];
+      const machine = new Machine();
+      machine.setName('Audio Machine');
+      machine.setSubjectiveDuration(TimeDuration.beats(2));
+      machine.setLanguageType('JAVASCRIPT');
+      machine.setCode('throw new Error("inactive generator ran")');
+      const template = machine.getBlueSynthBuilder();
+      template.setInstrumentText('aMachineSilence init 0\nouts aMachineSilence, aMachineSilence');
+      const knob = new BSBKnob();
+      knob.objectName = 'machineGain';
+      knob.automationAllowed = true;
+      template.getGraphicInterface().getRootGroup().addChild(knob);
+      const parameter = template.getParameters()[0]!;
+      const parameterId = parameter.getUniqueId();
+      const originalCompilationName = parameter.getCompilationVarName();
+      layer.push(machine);
+      const before = data.saveToString();
+      const statuses: string[] = [];
+      let cancelled = false;
+      let csdPath = '';
+      const target = {
+        ...createTarget(0),
+        selectedObjectType: 'Machine',
+        editorObjectType: 'Machine',
+      };
+
+      const operation = await executeFreezeUnfreeze(
+        {
+          data,
+          projectDirectory,
+          utility: { csoundExecutable: 'utility-csound', freezeFlags: '-Wdo', freezeMaxJobs: 1 },
+          platform: 'linux',
+          isCancelled: () => cancelled,
+        },
+        [target],
+        'machine-freeze-cancel',
+        (status) => statuses.push(status.phase),
+        {
+          runCsound: async (args) => {
+            csdPath = args.at(-1)!;
+            expect(fs.readFileSync(csdPath, 'utf8')).toContain('aMachineSilence');
+            fs.writeFileSync(args[1]!, createWavFile());
+            cancelled = true;
+            return { exitCode: -1, stderr: 'cancelled', cancelled: true };
+          },
+        },
+      );
+
+      expect(operation).toMatchObject({ ok: false, cancelled: true, frozenCount: 0 });
+      expect(statuses.at(-1)).toBe('cancelled');
+      expect(layer[0]).toBe(machine);
+      expect(machine.getBlueSynthBuilder()).toBe(template);
+      expect(template.getParameters()[0]?.getUniqueId()).toBe(parameterId);
+      expect(template.getParameters()[0]?.getCompilationVarName()).toBe(originalCompilationName);
+      expect(data.saveToString()).toBe(before);
+      expect(fs.existsSync(csdPath)).toBe(false);
+      expect(fs.readdirSync(projectDirectory)).toEqual([]);
     } finally {
       fs.rmSync(projectDirectory, { recursive: true, force: true });
     }

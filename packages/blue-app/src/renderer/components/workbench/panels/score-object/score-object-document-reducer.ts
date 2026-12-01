@@ -1,3 +1,4 @@
+import { TimeBehavior } from '@blue/data';
 import { applyBsbInterfacePatchToSnapshot } from '../../../../stores/project-store/bsb-interface-snapshot';
 import type {
   BlueSynthBuilderInstrumentSnapshot,
@@ -326,6 +327,70 @@ export function applyPatchToDocument(
   doc: ScoreObjectEditorDocumentSnapshot,
   patch: ScorePatch,
 ): ScoreObjectEditorDocumentSnapshot {
+  if (patch.type === 'updateTypeSpecificEditor' && doc.editor.kind === 'machine') {
+    const change = patch.patch.machine;
+    if (!change) return doc;
+    const editor = { ...doc.editor };
+    switch (change.type) {
+      case 'setOutputMode':
+        editor.outputMode = change.outputMode;
+        editor.hasPrivateInstrument = change.outputMode !== 'SCORE';
+        editor.hasCustomScore = change.outputMode !== 'AUDIO';
+        if (editor.hasCustomScore && editor.authoredTimeBehavior === TimeBehavior.NOT_SUPPORTED) {
+          editor.authoredTimeBehavior = TimeBehavior.SCALE;
+        }
+        break;
+      case 'setScoreSource':
+        editor.scoreMode = change.scoreMode;
+        if (change.languageType !== undefined) editor.languageType = change.languageType;
+        break;
+      case 'setScoreText':
+        editor[change.field] = change.value;
+        break;
+      case 'setInstrument':
+        editor.bsbInstrument = { ...editor.bsbInstrument, [change.field]: change.value };
+        break;
+      case 'setComment':
+        editor.comment = change.value;
+        break;
+      case 'setEditEnabled':
+        editor.editEnabled = change.value;
+        break;
+      case 'bsbInterface': {
+        const previous = editor.bsbInstrument;
+        const instrument = structuredClone(previous);
+        applyBsbInterfacePatchToSnapshot(instrument, change.patch);
+        editor.bsbInstrument = instrument;
+        editor.automationParameters = buildSoundAutomationParametersFromSnapshot(
+          previous,
+          instrument,
+          editor.automationParameters,
+          change.patch,
+        );
+        break;
+      }
+      case 'setAutomation':
+        editor.automationParameters = editor.automationParameters.map((parameter) => {
+          if (parameter.parameterId !== change.parameterId && parameter.name !== change.parameterId)
+            return parameter;
+          const next = { ...parameter };
+          if (change.automationEnabled !== undefined)
+            next.automationEnabled = change.automationEnabled;
+          if (change.points !== undefined) next.points = change.points;
+          if (change.curve !== undefined) next.curve = change.curve;
+          if (change.resolutionDecimal !== undefined) {
+            next.resolutionDecimal = change.resolutionDecimal;
+            const numeric = Number(change.resolutionDecimal);
+            if (Number.isFinite(numeric)) next.resolution = numeric;
+          }
+          return next;
+        });
+        break;
+    }
+    return change.type === 'setOutputMode'
+      ? { ...doc, editor, shared: { ...doc.shared, timeBehavior: editor.authoredTimeBehavior } }
+      : { ...doc, editor };
+  }
   if (patch.type === 'replaceAudioFileSource' && doc.editor.kind === 'audioFile') {
     const editor: TypeSpecificScoreObjectEditorSnapshot = {
       ...doc.editor,

@@ -14,6 +14,7 @@ import {
   Score,
   ScratchPadData,
   Sound,
+  Machine,
   Tables,
   TrackLayerGroup,
   type BlueData,
@@ -26,6 +27,7 @@ import type {
   InstrumentPatch,
   EffectEditablePatch,
   ScoreObjectEditorTargetSnapshot,
+  MachineEditorPatch,
 } from '../shared/project-editor/contract';
 import { findMixerChannelById } from '../shared/project-editor';
 import {
@@ -41,6 +43,7 @@ import {
 } from '../shared/project-editor/history-node-identity';
 import { applyInstrumentPatch } from '../shared/project-editor/snapshot-mixer-orchestra';
 import { applyEffectEditablePatchToEffect } from '../shared/project-editor/patch-mixer-bluelive';
+import { applyMachineEditorPatch } from '../shared/project-editor/patch-score';
 import { resolveEditorTarget } from '../shared/project-editor/snapshot-score';
 import { applyProjectDocumentPatch } from '../shared/project-editor/patch-document';
 import {
@@ -58,7 +61,7 @@ import {
   type ProjectGraphDelta,
 } from './project-history-graph';
 
-type BsbOwner = BlueSynthBuilder | Effect;
+type BsbOwner = BlueSynthBuilder | Effect | Machine;
 type IsolatedOwner = object;
 type IsolatedSectionKey =
   | 'arrangement'
@@ -167,6 +170,7 @@ export function prepareBsbTransaction(
     if (Object.keys(patch).length !== 1) return null;
     let owner: BsbOwner | undefined;
     let edit: InstrumentPatch | EffectEditablePatch;
+    let machineEdit: MachineEditorPatch | undefined;
     if (patch.orchestra?.type === 'updateInstrument') {
       if (patch.orchestra.patch.name !== undefined) {
         return null;
@@ -206,6 +210,16 @@ export function prepareBsbTransaction(
     } else if (
       patch.score?.type === 'updateTypeSpecificEditor' &&
       Object.keys(patch.score.patch).length === 1 &&
+      patch.score.patch.machine?.type === 'bsbInterface'
+    ) {
+      const resolved = resolveEditorTarget(data, patch.score.target);
+      if (!(resolved?.sObj instanceof Machine)) return null;
+      owner = resolved.sObj;
+      machineEdit = patch.score.patch.machine;
+      edit = { bsbInterface: machineEdit.patch };
+    } else if (
+      patch.score?.type === 'updateTypeSpecificEditor' &&
+      Object.keys(patch.score.patch).length === 1 &&
       patch.score.patch.bsbInterfacePatch
     ) {
       const resolved = resolveEditorTarget(data, patch.score.target);
@@ -234,7 +248,8 @@ export function prepareBsbTransaction(
       owners.set(owner, candidate);
     }
     const before = candidate.saveAsXML().toXml();
-    if (candidate instanceof Effect) applyEffectEditablePatchToEffect(candidate, edit);
+    if (candidate instanceof Machine) applyMachineEditorPatch(data, candidate, machineEdit);
+    else if (candidate instanceof Effect) applyEffectEditablePatchToEffect(candidate, edit);
     else applyInstrumentPatch(candidate, edit);
     if (candidate instanceof BlueSynthBuilder) candidate.getParameters();
     patchChanged.push(before !== candidate.saveAsXML().toXml());
@@ -389,7 +404,11 @@ function tryPrepareLeafOwnerTransaction(
           candidate as SoundObject | AudioClip,
           scorePatch,
           data.getScore().getTimeContext(),
-          { colorAccepted },
+          {
+            colorAccepted,
+            projectData: data,
+            liveTarget: resolved.sObj instanceof Machine ? resolved.sObj : undefined,
+          },
         ),
       );
     } else {

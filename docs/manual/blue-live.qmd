@@ -20,6 +20,11 @@ cell to add an available object, or copy and paste objects between the grid
 and Score. Select a cell to edit its object. Double-click it to toggle its
 enabled state; enabled cells are highlighted.
 
+Live Space accepts [Machines](soundobject-types.qmd#machine) in **Score**
+output. Set the Machine's output to Score before adding or pasting it into a
+cell. If a shared Machine is already referenced from Live Space, remove
+those references before switching it to Audio or Both.
+
 **Trigger Selected** sends the selected cell's generated notes to the
 running engine. **Trigger** sends all enabled cells. With focus in Live
 Space, use **Cmd/Ctrl+T** and **Cmd/Ctrl+Shift+T**, respectively. The

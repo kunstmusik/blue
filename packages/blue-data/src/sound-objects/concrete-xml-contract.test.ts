@@ -234,7 +234,7 @@ describe('concrete SoundObject XML acceptance', () => {
     expect(result.diagnostics.some((d) => d.severity === 'warning')).toBe(true);
     const obj = requireXmlValue(result, () => {});
     expect(obj.saveAsXML().getElement('syntaxType')).toBeNull();
-    expect(obj.saveAsXML().getTextString('code')).toBe('  pass\n');
+    expect(obj.saveAsXML().getElement('scoreGeneration')?.getTextString('code')).toBe('  pass\n');
   });
   it('normalizes the obsolete Python syntax hint without overriding external mode', () => {
     const root = parse(
@@ -247,8 +247,8 @@ describe('concrete SoundObject XML acceptance', () => {
     expect(result.diagnostics).toMatchObject([{ code: 'SL-H02', severity: 'warning' }]);
     const object = requireXmlValue(result, () => {});
     const saved = object.saveAsXML();
-    expect(saved.getTextString('languageType')).toBe('EXTERNAL');
+    expect(saved.getElement('scoreGeneration')?.getAttribute('languageType')).toBe('EXTERNAL');
     expect(saved.getElement('syntaxType')).toBeNull();
-    expect(saved.getTextString('code')).toBe('  run\n');
+    expect(saved.getElement('scoreGeneration')?.getTextString('code')).toBe('  run\n');
   });
 });

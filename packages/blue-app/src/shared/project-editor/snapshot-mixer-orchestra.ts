@@ -759,33 +759,24 @@ export function buildSoundBSBInstrumentSnapshot(
 }
 
 export function createObjectBuilderBsbAdapter(builder: ObjectBuilder): BlueSynthBuilder {
-  const adapter = new BlueSynthBuilder();
-  adapter.setName(builder.getName());
-  adapter.setGraphicInterface(builder.getGraphicInterface());
-  adapter.setPresetGroup(builder.getPresetGroup());
-  return adapter;
+  builder.getPresetGroup();
+  return builder.getBlueSynthBuilder();
 }
 
 export function buildObjectBuilderBsbInstrumentSnapshot(
   builder: ObjectBuilder,
 ): BlueSynthBuilderInstrumentSnapshot {
-  return buildSoundBSBInstrumentSnapshot(createObjectBuilderBsbAdapter(builder));
+  return {
+    ...buildSoundBSBInstrumentSnapshot(createObjectBuilderBsbAdapter(builder)),
+    name: builder.getName(),
+  };
 }
 
 export function applyObjectBuilderBsbInterfacePatch(
   builder: ObjectBuilder,
   patch: BsbInterfacePatch,
 ): boolean {
-  const adapter = createObjectBuilderBsbAdapter(builder);
-  const changed = applyBsbInterfacePatch(adapter, patch);
-  if (changed) {
-    builder.setGraphicInterface(adapter.getGraphicInterface());
-    const presetGroup = adapter.getPresetGroup();
-    if (presetGroup) {
-      builder.setPresetGroup(presetGroup);
-    }
-  }
-  return changed;
+  return applyBsbInterfacePatch(createObjectBuilderBsbAdapter(builder), patch);
 }
 
 export function createProjectUdoListSnapshot(data: BlueData): UdoDefinitionSnapshot[] {

@@ -17,6 +17,8 @@ import { useLibraryStore } from '../../../../stores/library-store';
 import { useProjectLibraryNodes } from '../../../libraries/use-project-library-nodes';
 
 interface UdoWorkspacePanelProps {
+  readOnly?: boolean;
+  toolbarEnd?: React.ReactNode;
   udos: UdoDefinitionSnapshot[];
   resetKey?: string | number | null;
   onInsertUdos: (definitions: UdoDefinitionSnapshot[], index?: number) => void;
@@ -73,6 +75,8 @@ export default function UdoWorkspacePanel({
   projectUdos,
   completionContextUdos = udos,
   historyScope = 'project',
+  readOnly = false,
+  toolbarEnd,
 }: UdoWorkspacePanelProps): React.ReactElement {
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const anchorIndexRef = useRef<number | null>(null);
@@ -307,6 +311,8 @@ export default function UdoWorkspacePanel({
       ariaLabel="UDO workspace split"
       first={
         <UdoTable
+          readOnly={readOnly}
+          toolbarEnd={toolbarEnd}
           udolist={udos}
           selectedIndices={selectedIndices}
           onSelectIndex={handleSelectIndex}
@@ -325,11 +331,12 @@ export default function UdoWorkspacePanel({
           onMoveSelectionUp={handleMoveSelectionUp}
           onMoveSelectionDown={handleMoveSelectionDown}
           projectNodes={projectNodes}
-          libraryDropTarget={libraryDropTarget}
+          libraryDropTarget={readOnly ? undefined : libraryDropTarget}
         />
       }
       second={
         <UdoEditor
+          readOnly={readOnly}
           udo={selectedUdo}
           javaBlueCompletionOptions={udoCompletionOptions}
           onUpdateUdo={handleUpdateSelectedUdo}

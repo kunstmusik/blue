@@ -6,7 +6,15 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vite-plus/test';
-import { BlueData, ObjectBuilder, PythonInstrument, SoundLayer, TimeDuration } from '@blue/data';
+import {
+  BlueData,
+  Machine,
+  ObjectBuilder,
+  PythonInstrument,
+  PythonProcessor,
+  SoundLayer,
+  TimeDuration,
+} from '@blue/data';
 
 const execFileAsync = promisify(execFile);
 const distBinaryPath = path.resolve(
@@ -14,6 +22,40 @@ const distBinaryPath = path.resolve(
 );
 
 describe('blue-cli binary smoke test', () => {
+  it('compiles Audio with inactive Python and preserves output when Score needs Java', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-machine-cli-'));
+    try {
+      const data = new BlueData();
+      const machine = new Machine();
+      machine.setCode('raise RuntimeError("inactive")');
+      machine.getNoteProcessorChain().addProcessor(new PythonProcessor());
+      machine.getBlueSynthBuilder().setInstrumentText('out 0');
+      (data.getScore()[0]![0]! as SoundLayer).push(machine);
+      const projectPath = path.join(tempDir, 'machine.blue');
+      const outputPath = path.join(tempDir, 'machine.csd');
+      const env = { ...process.env, JAVA_HOME: path.join(tempDir, 'missing-java') };
+      fs.writeFileSync(projectPath, data.saveToString());
+      await execFileAsync(
+        'node',
+        [distBinaryPath, 'compile', '-p', projectPath, '-o', outputPath],
+        { env },
+      );
+      const output = fs.readFileSync(outputPath, 'utf8');
+      expect(output).toContain('<CsoundSynthesizer>');
+
+      machine.setOutputMode('SCORE');
+      fs.writeFileSync(projectPath, data.saveToString());
+      await expect(
+        execFileAsync('node', [distBinaryPath, 'compile', '-p', projectPath, '-o', outputPath], {
+          env,
+        }),
+      ).rejects.toMatchObject({ code: 1, stderr: expect.stringMatching(/Cannot start Java 17/) });
+      expect(fs.readFileSync(outputPath, 'utf8')).toBe(output);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it.each(['disk', 'realtime'])(
     'reports missing Java for %s compilation without replacing output',
     async (mode) => {

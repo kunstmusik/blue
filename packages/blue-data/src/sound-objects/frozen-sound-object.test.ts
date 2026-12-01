@@ -8,6 +8,7 @@ import { TimePosition } from '../time/time-position';
 import { CurveType } from '../time/curve-type';
 import { TempoPoint } from '../time/tempo-point';
 import { GenericScore } from './generic-score';
+import { Machine } from './machine';
 import { FrozenSoundObject } from './frozen-sound-object';
 import './register-sound-object-types';
 
@@ -30,6 +31,21 @@ describe('FrozenSoundObject', () => {
   }
 
   describe('XML round-trip', () => {
+    it('converts a legacy frozen original to a canonical Machine without losing its name', () => {
+      const source = Element.parse(`<soundObject type="blue.soundObject.FrozenSoundObject">
+        <name>Frozen</name><frozenWaveFileName>freeze.wav</frozenWaveFileName>
+        <soundObject type="ObjectBuilder"><name>Original</name><code>i1 0 1</code></soundObject>
+      </soundObject>`);
+      const frozen = FrozenSoundObject.loadFromXML(source);
+      expect(frozen.getFrozenSoundObject()).toBeInstanceOf(Machine);
+      expect(frozen.getFrozenSoundObject()?.getName()).toBe('Original');
+      const xml = frozen.saveAsXML().toXml();
+      expect(xml).toContain('type="blue.soundObject.Machine"');
+      expect(
+        FrozenSoundObject.loadFromXML(Element.parse(xml)).getFrozenSoundObject()?.getName(),
+      ).toBe('Original');
+    });
+
     it('serializes numChannels, frozenWaveFileName, and nested soundObject in Java order', () => {
       const fso = createPopulatedFrozen();
       const xml = fso.saveAsXML();

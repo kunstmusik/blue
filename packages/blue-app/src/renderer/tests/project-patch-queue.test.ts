@@ -251,6 +251,18 @@ describe('ProjectPatchQueue', () => {
     expect(dependencies.setDirty).not.toHaveBeenCalled();
   });
 
+  it('refreshes a new SoundObject group before its identity is used for insertion', async () => {
+    const snapshot = { sessionId: 1, revision: 1 } as ProjectEditorSnapshot;
+    const dependencies = makeDependencies({
+      fetchCanonicalSnapshot: vi.fn().mockResolvedValue(snapshot),
+    });
+    const queue = createProjectPatchQueue(dependencies);
+    queue.reset(1);
+    queue.enqueue({ score: { type: 'addLayerGroup', groupType: 'polyObject' } }, false);
+    await queue.flush();
+    expect(dependencies.applyCanonicalSnapshot).toHaveBeenCalledWith(snapshot, true);
+  });
+
   it('refreshes canonical state for structural patches and logs refresh failures', async () => {
     const snapshot = {} as ProjectEditorSnapshot;
     const dependencies = makeDependencies({

@@ -1,3 +1,4 @@
+import { LiveMachinePlacementError } from './machine-live-eligibility';
 import {
   BlueData,
   Channel,
@@ -14,6 +15,8 @@ import {
   Scale,
   UDOStyle,
   LiveObject,
+  isLiveSoundObjectEligible,
+  ObjRefLoadMap,
   Send,
   PolyObject,
   isValidPanLawDb,
@@ -491,10 +494,15 @@ export function applyBlueLivePatch(data: BlueData, patch: BlueLivePatch): boolea
       }
       try {
         const serialized = Element.parse(patch.cell.serializedXml);
-        const soundObject = loadSoundObjectFromXML(serialized);
+        const references = new ObjRefLoadMap();
+        for (const entry of data.getSoundObjectLibrary().getEntries()) {
+          references.register(entry.libraryId, entry.object);
+        }
+        const soundObject = loadSoundObjectFromXML(serialized, references);
         if (!soundObject || !isBlueLiveSoundObjectType(soundObject.constructor.name)) {
           return false;
         }
+        if (!isLiveSoundObjectEligible(soundObject)) throw new LiveMachinePlacementError();
         soundObject.setStartTime(TimePosition.beats(0));
         const liveObject = new LiveObject();
         liveObject.setUniqueId(patch.cell.uniqueId);
@@ -504,7 +512,8 @@ export function applyBlueLivePatch(data: BlueData, patch: BlueLivePatch): boolea
         liveObject.setSoundObject(soundObject);
         bins.setLiveObject(patch.column, patch.row, liveObject);
         return true;
-      } catch {
+      } catch (error) {
+        if (error instanceof LiveMachinePlacementError) throw error;
         return false;
       }
     }

@@ -18,10 +18,9 @@ import ZakLineObjectEditor from './editors/ZakLineObjectEditor';
 import PianoRollEditor from './editors/PianoRollEditor';
 import PolyObjectScoreObjectEditor from './editors/PolyObjectScoreObjectEditor';
 import TrackerScoreObjectEditor from './editors/TrackerScoreObjectEditor';
-import ObjectBuilderScoreObjectEditor from './editors/ObjectBuilderScoreObjectEditor';
+import MachineEditor from './editors/MachineEditor';
 
 import JMaskEditor from './editors/JMaskEditor';
-import SoundEditor from './editors/SoundEditor';
 import PolyObjectEditor from './editors/PolyObjectEditor';
 import TrackerObjectEditor from './editors/TrackerObjectEditor';
 import UnsupportedScoreObjectEditor from './editors/UnsupportedScoreObjectEditor';
@@ -29,6 +28,8 @@ import UnsupportedScoreObjectEditor from './editors/UnsupportedScoreObjectEditor
 export interface ScoreObjectEditorComponentProps {
   document: ScoreObjectEditorDocumentSnapshot;
   onPatch: (patch: ScorePatch, metadata?: ProjectDocumentCommitMetadata) => void;
+  librarySessionId?: string;
+  preparePreview?: () => Promise<void>;
   /**
    * Project-global UDO definitions available to score-object editors whose
    * underlying instrument exposes orchestra-code fields (e.g. a Sound's BSB).
@@ -54,8 +55,6 @@ function resolveStructuredEditor(editorFamily: string): ScoreObjectEditorCompone
 
     case 'JMask':
       return JMaskEditor;
-    case 'Sound':
-      return SoundEditor;
     case 'PolyObject':
       return PolyObjectEditor;
     default:
@@ -67,8 +66,9 @@ export function resolveEditorComponent(
   editor: TypeSpecificScoreObjectEditorSnapshot,
 ): ScoreObjectEditorComponent {
   switch (editor.kind) {
+    case 'machine':
+      return MachineEditor;
     case 'code':
-      if (editor.target.editorObjectType === 'ObjectBuilder') return ObjectBuilderScoreObjectEditor;
       if (editor.syntax === 'javascript') return JavaScriptObjectEditor;
       if (editor.target.editorObjectType === 'ClojureObject') return ClojureObjectEditor;
       return CodeBackedScoreObjectEditor;

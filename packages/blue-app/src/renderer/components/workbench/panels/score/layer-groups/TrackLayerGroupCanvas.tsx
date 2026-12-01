@@ -173,7 +173,12 @@ const AUDIO_FADE_TYPE_OPTIONS: Array<{ value: AudioFadeType; label: string }> = 
   { value: 'SLOW', label: 'Slow' },
 ];
 const TRACK_SOUND_OBJECT_TYPES = getAllSoundObjectTypeDescriptors()
-  .filter((descriptor) => descriptor.trackPlacement === 'compatible')
+  .filter(
+    (descriptor) =>
+      descriptor.trackPlacement === 'compatible' &&
+      descriptor.typeName !== 'Sound' &&
+      descriptor.typeName !== 'ObjectBuilder',
+  )
   .map((descriptor) => descriptor.typeName)
   .sort((a, b) => a.localeCompare(b));
 
@@ -1006,7 +1011,14 @@ export default function TrackLayerGroupCanvas({
                 startBeats: clampBeat(snapBeat(startBeats, 'floor'), totalBeats),
               },
             },
-            { label: objectType === 'AudioClip' ? 'Add Audio Clip' : 'Add Score Object' },
+            {
+              label:
+                objectType === 'AudioClip'
+                  ? 'Add Audio Clip'
+                  : objectType === 'Machine'
+                    ? 'Add Machine'
+                    : 'Add Score Object',
+            },
           );
         } catch (error) {
           toast.error(

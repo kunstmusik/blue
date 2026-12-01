@@ -8,7 +8,7 @@ import {
   GenericScore,
   getExternalCommandExecutor,
   NoteProcessorChain,
-  ObjectBuilder,
+  Machine,
   PolyObject,
   PythonObject,
   setExternalCommandExecutor,
@@ -70,6 +70,7 @@ describe('convertScoreObjectToObjectBuilder patch', () => {
     python.setSubjectiveDuration(TimeDuration.beats(5));
     python.setBackgroundColor(0x112233);
     python.setTimeBehavior(TimeBehavior.SCALE);
+    python.setRepeatPoint(TimeDuration.beats(1.25));
     python.setNoteProcessorChain(noteProcessorChainWithValue('7'));
 
     const { data, target } = buildTimelineData(python);
@@ -82,9 +83,9 @@ describe('convertScoreObjectToObjectBuilder patch', () => {
     const layer = (data.getScore()[0] as PolyObject)[0]!;
     expect(layer).toHaveLength(1);
     const converted = layer[0]!;
-    expect(converted).toBeInstanceOf(ObjectBuilder);
+    expect(converted).toBeInstanceOf(Machine);
 
-    const builder = converted as ObjectBuilder;
+    const builder = converted as Machine;
     // Java copies: name, npc, timeBehavior, startTime, subjectiveDuration, color, code.
     expect(builder.getName()).toBe('My Python');
     expect(builder.getCode()).toBe('score = "i1 0 2 440"');
@@ -92,6 +93,9 @@ describe('convertScoreObjectToObjectBuilder patch', () => {
     expect(builder.getSubjectiveDuration().toBeats(data.getScore().getTimeContext())).toBe(5);
     expect(builder.getBackgroundColor()).toBe(0x112233);
     expect(builder.getTimeBehavior()).toBe(TimeBehavior.SCALE);
+    expect(builder.getRepeatPoint()?.getValue()).toBe(1.25);
+    expect(builder.getOutputMode()).toBe('SCORE');
+    expect(builder.getScoreMode()).toBe('SCRIPT');
     expect(builder.getNoteProcessorChain().getProcessors()).toHaveLength(1);
     // languageType defaults to PYTHON for a PythonObject source.
     expect(builder.getLanguageType()).toBe('PYTHON');
@@ -118,8 +122,8 @@ describe('convertScoreObjectToObjectBuilder patch', () => {
 
     expect(result).toBe(true);
     const layer = (data.getScore()[0] as PolyObject)[0]!;
-    const builder = layer[0] as ObjectBuilder;
-    expect(builder).toBeInstanceOf(ObjectBuilder);
+    const builder = layer[0] as Machine;
+    expect(builder).toBeInstanceOf(Machine);
     expect(builder.getName()).toBe('My External');
     expect(builder.getCode()).toBe('print("hello")');
     expect(builder.getCommandLine()).toBe('python3 #{file}');
@@ -145,7 +149,7 @@ describe('convertScoreObjectToObjectBuilder patch', () => {
     const layer = (data.getScore()[0] as PolyObject)[0]!;
     expect(layer).toHaveLength(2);
     expect(layer[0]).toBe(other);
-    expect(layer[1]).toBeInstanceOf(ObjectBuilder);
+    expect(layer[1]).toBeInstanceOf(Machine);
   });
 
   it('deep-copies the note processor chain so later edits stay independent', () => {
@@ -157,7 +161,7 @@ describe('convertScoreObjectToObjectBuilder patch', () => {
       score: { type: 'convertScoreObjectToObjectBuilder', target },
     });
 
-    const builder = (data.getScore()[0] as PolyObject)[0][0] as ObjectBuilder;
+    const builder = (data.getScore()[0] as PolyObject)[0][0] as Machine;
     builder.getNoteProcessorChain().clear();
 
     expect(builder.getNoteProcessorChain().getProcessors()).toHaveLength(0);
@@ -175,7 +179,7 @@ describe('convertScoreObjectToObjectBuilder patch', () => {
 
     const after = createScoreDocumentSnapshot(data).layerGroups[0]!.layers[0]!.items[0]!;
     expect(after.objectId).toBe(before.objectId);
-    expect(after.objectType).toBe('ObjectBuilder');
+    expect(after.objectType).toBe('Machine');
   });
 
   it('keeps a converted External executable as an EXTERNAL ObjectBuilder', () => {
@@ -198,7 +202,7 @@ describe('convertScoreObjectToObjectBuilder patch', () => {
         score: { type: 'convertScoreObjectToObjectBuilder', target },
       });
 
-      const builder = (data.getScore()[0] as PolyObject)[0][0] as ObjectBuilder;
+      const builder = (data.getScore()[0] as PolyObject)[0][0] as Machine;
       const notes = builder.generateForCSD(
         data.getScore().getTimeContext(),
         CompileData.createEmptyCompileData(),
@@ -254,11 +258,11 @@ describe('convertScoreObjectToObjectBuilder patch', () => {
       score: { type: 'convertScoreObjectToObjectBuilder', target },
     });
 
-    const builder = (data.getScore()[0] as PolyObject)[0][0] as ObjectBuilder;
+    const builder = (data.getScore()[0] as PolyObject)[0][0] as Machine;
     const xml = builder.saveAsXML().toXml();
 
     // Reload from the serialized XML and verify the converted fields survive.
-    const reloaded = ObjectBuilder.loadFromXML(Element.parse(xml));
+    const reloaded = Machine.loadFromXML(Element.parse(xml));
 
     expect(reloaded.getName()).toBe('Round Trip');
     expect(reloaded.getCode()).toBe('body code');

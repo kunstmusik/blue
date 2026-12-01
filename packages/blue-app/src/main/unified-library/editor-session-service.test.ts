@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { UnifiedLibraryEditorSessionService } from './editor-session-service';
 import { UnifiedLibraryRepositoryClient } from './repository-client';
-import { BlueData, GenericInstrument, GenericScore } from '@blue/data';
+import { BlueData, BSBKnob, GenericInstrument, GenericScore, Machine } from '@blue/data';
 import { UnifiedLibraryProjectAdapter } from './project-adapter';
 
 function instrumentXml(name: string): string {
@@ -42,6 +42,81 @@ async function fixture() {
 }
 
 describe('main-owned library editor sessions', () => {
+  it.each(['rename', 'nested paste'] as const)(
+    'rejects a reserved Machine widget name from %s without touching the draft',
+    async (operation) => {
+      const client = UnifiedLibraryRepositoryClient.openForTesting(':memory:');
+      const sessions = new UnifiedLibraryEditorSessionService(client);
+      try {
+        const machine = new Machine();
+        machine.setOutputMode('BOTH');
+        const knob = new BSBKnob();
+        knob.id = 'machine-widget';
+        knob.objectName = 'gain';
+        machine.getGraphicInterface().getRootGroup().addChild(knob);
+        const xml = machine.saveAsXML().toXml();
+        const item = await client.runForTesting((repository) =>
+          repository.createItem({
+            libraryType: 'soundObject',
+            parentId: repository.getRoot('soundObject').id,
+            displayName: 'Machine',
+            payload: { ...PAYLOAD, objectType: 'blue.soundObject.Machine', payloadXml: xml },
+          }),
+        );
+        const opened = await sessions.open({
+          scope: 'user',
+          libraryType: 'soundObject',
+          nodeId: item.id,
+        });
+        const document = opened.document;
+        if (document.kind !== 'soundObject' || document.snapshot.editor.kind !== 'machine')
+          throw new Error('Expected Machine editor');
+        const widget = document.snapshot.editor.bsbInstrument.widgetTree.children[0]!;
+        const interfacePatch =
+          operation === 'rename'
+            ? {
+                type: 'updateWidgetProperties' as const,
+                widgetId: widget.id,
+                properties: { objectName: 'MACHINE_ID' },
+              }
+            : {
+                type: 'pasteWidgets' as const,
+                widgetData: JSON.stringify([
+                  {
+                    ...widget,
+                    type: 'BSBGroup',
+                    objectName: '',
+                    children: [{ ...widget, objectName: 'MACHINE_ID' }],
+                  },
+                ]),
+              };
+        const before = sessions.getSoundObjectDraft(opened.sessionId);
+        expect(() =>
+          sessions.patch(opened.sessionId, {
+            documentPatch: {
+              kind: 'soundObject',
+              patch: {
+                type: 'updateTypeSpecificEditor',
+                target: document.snapshot.target,
+                patch: { machine: { type: 'bsbInterface', patch: interfacePatch } },
+              },
+            },
+          }),
+        ).toThrow(/reserves the MACHINE_ID control name/);
+        expect(sessions.getSoundObjectDraft(opened.sessionId)).toEqual(before);
+        expect(sessions.get(opened.sessionId)).toEqual(opened);
+        const persisted = await client.runForTesting((repository) => ({
+          node: repository.getNode(item.id),
+          payload: repository.getItemPayload(item.id),
+        }));
+        expect(persisted.node.revision).toBe(item.revision);
+        expect(persisted.payload.payloadXml).toBe(xml);
+      } finally {
+        await client.close();
+      }
+    },
+  );
+
   it('retains accepted compatibility warnings through successive typed draft patches', async () => {
     const { client, nodes, sessions } = await fixture();
     try {
@@ -113,6 +188,10 @@ describe('main-owned library editor sessions', () => {
           },
         },
       });
+      expect(sessions.getSoundObjectDraft(opened.sessionId).payloadXml).toContain(
+        'my unsaved draft',
+      );
+      expect(definition.getScoreText()).toBe('i2 0 2');
       definition.setScoreText('external canonical edit');
 
       expect(sessions.reconcileProjectItems()).toHaveLength(1);

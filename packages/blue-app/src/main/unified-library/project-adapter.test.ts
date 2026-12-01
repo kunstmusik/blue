@@ -5,10 +5,17 @@ import {
   Effect,
   GenericInstrument,
   GenericScore,
+  FrozenSoundObject,
   Instance,
+  LiveObject,
+  Machine,
   OpcodeDefinition,
+  PatternLayer,
+  PatternsLayerGroup,
   PolyObject,
+  ScoreTrack,
   TimeContext,
+  TrackLayerGroup,
   UDOStyle,
 } from '@blue/data';
 import { describe, expect, it, vi } from 'vite-plus/test';
@@ -291,6 +298,181 @@ describe('UnifiedLibraryProjectAdapter', () => {
     expect(generatedCsd).toContain('i2');
     expect(generatedCsd).not.toContain('i1 0 1 440');
   });
+
+  it('relinks shared Instances across Track, pattern, frozen, Live and library roots', () => {
+    const data = new BlueData();
+    const original = new GenericScore();
+    original.setName('Shared phrase');
+    const libraryId = data.getSoundObjectLibrary().addObject(original);
+    const linked = (): Instance => {
+      const instance = new Instance();
+      instance.setLibraryId(libraryId);
+      instance.setSoundObject(original);
+      return instance;
+    };
+
+    const trackInstance = linked();
+    const track = new ScoreTrack();
+    track.push(trackInstance);
+    const tracks = new TrackLayerGroup();
+    tracks.push(track);
+    data.getScore().push(tracks);
+
+    const patternInstance = linked();
+    const pattern = new PatternLayer();
+    pattern.setSoundObject(patternInstance);
+    const patterns = new PatternsLayerGroup();
+    patterns.push(pattern);
+    data.getScore().push(patterns);
+
+    const frozenInstance = linked();
+    const frozen = new FrozenSoundObject();
+    frozen.setFrozenSoundObject(frozenInstance);
+    (data.getScore()[0] as PolyObject)[0]!.push(frozen);
+
+    const liveInstance = linked();
+    const live = new LiveObject();
+    live.setSoundObject(liveInstance);
+    data.getLiveData().getLiveObjectBins().setLiveObject(0, 0, live);
+
+    const libraryInstance = linked();
+    data.getSoundObjectLibrary().addObject(libraryInstance);
+
+    const adapter = new UnifiedLibraryProjectAdapter(() => ({ data, sessionId: 42 }));
+    const key = adapter.list('soundObject')[0]!.key;
+    const usage = adapter.previewDelete(key);
+    expect(usage.linkedInstanceCount).toBe(5);
+    expect(usage.locations).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('/layer-0/object-0'),
+        expect.stringContaining('/layer-0/source'),
+        expect.stringContaining('/frozen-source'),
+        expect.stringContaining('blueLive/'),
+        expect.stringContaining('library/'),
+      ]),
+    );
+    const beforeDelete = data.saveToString();
+    expect(() => adapter.deleteProjectItem(key, usage.confirmationToken)).toThrow(
+      /patterns, frozen originals or library definitions/,
+    );
+    expect(data.saveToString()).toBe(beforeDelete);
+    const source = adapter.getEditorSource(key)!;
+    const edited = GenericScore.loadFromXML(original.saveAsXML());
+    edited.setScoreText('i2 0 1 880');
+    expect(
+      adapter.saveEditorSource(key, source.revision, edited.saveAsXML().toXml()),
+    ).not.toBeNull();
+
+    const replacement = data.getSoundObjectLibrary().getObjectById(libraryId);
+    expect(replacement).not.toBe(original);
+    for (const instance of [
+      trackInstance,
+      patternInstance,
+      frozenInstance,
+      liveInstance,
+      libraryInstance,
+    ]) {
+      expect(instance.getSoundObject()).toBe(replacement);
+      expect(instance.getLibraryId()).toBe(libraryId);
+    }
+  });
+
+  it.each(['Machine', 'GenericScore'] as const)(
+    'rejects replacing a Live-referenced %s with a private Machine atomically',
+    (kind) => {
+      const data = new BlueData();
+      const original = kind === 'Machine' ? new Machine() : new GenericScore();
+      if (original instanceof Machine) original.setOutputMode('SCORE');
+      const libraryId = data.getSoundObjectLibrary().addObject(original);
+      const instance = new Instance();
+      instance.setLibraryId(libraryId);
+      instance.setSoundObject(original);
+      const live = new LiveObject();
+      live.setSoundObject(instance);
+      data.getLiveData().getLiveObjectBins().setLiveObject(0, 0, live);
+      let commits = 0;
+      const adapter = new UnifiedLibraryProjectAdapter(() => ({
+        data,
+        sessionId: 42,
+        commit: () => ++commits,
+      }));
+      const key = adapter.list('soundObject')[0]!.key;
+      const source = adapter.getEditorSource(key)!;
+      const incoming = new Machine();
+      incoming.setOutputMode('BOTH');
+      const before = data.saveToString();
+      expect(() =>
+        adapter.saveEditorSource(key, source.revision, incoming.saveAsXML().toXml()),
+      ).toThrow(/Live Space/);
+      expect(commits).toBe(0);
+      expect(data.saveToString()).toBe(before);
+      expect(data.getSoundObjectLibrary().getObjectById(libraryId)).toBe(original);
+      expect(instance.getSoundObject()).toBe(original);
+    },
+  );
+
+  it('allows a Score Machine replacement for a Live-shared definition', () => {
+    const data = new BlueData();
+    const original = new Machine();
+    original.setOutputMode('SCORE');
+    const libraryId = data.getSoundObjectLibrary().addObject(original);
+    const instance = new Instance();
+    instance.setLibraryId(libraryId);
+    instance.setSoundObject(original);
+    const live = new LiveObject();
+    live.setSoundObject(instance);
+    data.getLiveData().getLiveObjectBins().setLiveObject(0, 0, live);
+    const adapter = new UnifiedLibraryProjectAdapter(() => ({ data, sessionId: 42 }));
+    const key = adapter.list('soundObject')[0]!.key;
+    const source = adapter.getEditorSource(key)!;
+    const replacement = original.deepCopy('history');
+    replacement.setCode('score = "i 1 0 1"');
+    expect(
+      adapter.saveEditorSource(key, source.revision, replacement.saveAsXML().toXml()),
+    ).not.toBeNull();
+    const accepted = data.getSoundObjectLibrary().getObjectById(libraryId);
+    expect(instance.getSoundObject()).toBe(accepted);
+    expect((accepted as Machine).getCode()).toBe('score = "i 1 0 1"');
+  });
+
+  it.each(['poly', 'frozen'] as const)(
+    'rejects a Live-referenced replacement containing a private Machine in %s',
+    (kind) => {
+      const data = new BlueData();
+      const original = new GenericScore();
+      const libraryId = data.getSoundObjectLibrary().addObject(original);
+      const instance = new Instance();
+      instance.setLibraryId(libraryId);
+      instance.setSoundObject(original);
+      const live = new LiveObject();
+      live.setSoundObject(instance);
+      data.getLiveData().getLiveObjectBins().setLiveObject(0, 0, live);
+      let commits = 0;
+      const adapter = new UnifiedLibraryProjectAdapter(() => ({
+        data,
+        sessionId: 42,
+        commit: () => ++commits,
+      }));
+      const key = adapter.list('soundObject')[0]!.key;
+      const source = adapter.getEditorSource(key)!;
+      const machine = new Machine();
+      const replacement = kind === 'poly' ? new PolyObject(true) : new FrozenSoundObject();
+      if (replacement instanceof PolyObject) {
+        replacement.newLayerAt(0);
+        replacement[0]!.push(machine);
+      } else {
+        replacement.setFrozenSoundObject(machine);
+      }
+      const before = data.saveToString();
+      expect(() =>
+        adapter.saveEditorSource(key, source.revision, replacement.saveAsXML().toXml()),
+      ).toThrow(/Live Space/);
+      expect(commits).toBe(0);
+      expect(data.saveToString()).toBe(before);
+      expect(data.getSoundObjectLibrary().getObjectById(libraryId)).toBe(original);
+      expect(instance.getSoundObject()).toBe(original);
+    },
+  );
 
   it('preserves external library state and definition when project-side insertion is undone (T058, US5)', () => {
     const data = projectData();

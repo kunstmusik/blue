@@ -454,6 +454,7 @@ function createWordCompletionResult(
 function createAngleCompletionResult(
   context: CompletionContext,
   options: JavaBlueCsoundCompletionOptions,
+  includeBlueVariables = true,
 ): CompletionResult | null {
   const angledWord = context.matchBefore(angleCompletionPattern);
   if (!angledWord && !context.explicit) {
@@ -466,7 +467,7 @@ function createAngleCompletionResult(
 
   const filter = angledWord.text.slice(1);
   const completions = dedupeCompletions([
-    ...blueVariableCompletions,
+    ...(includeBlueVariables ? blueVariableCompletions : []),
     ...createBsbReplacementKeyCompletions(options),
   ]).filter((completion) => completion.label.slice(1).startsWith(filter));
 
@@ -486,4 +487,11 @@ export function createJavaBlueCsoundCompletionSource(
 ): CompletionSource {
   return (context: CompletionContext): CompletionResult | null =>
     createAngleCompletionResult(context, options) ?? createWordCompletionResult(context, options);
+}
+
+/** Completes template replacements in scripts without offering Csound keywords or opcodes. */
+export function createBsbReplacementCompletionSource(
+  options: JavaBlueCsoundCompletionOptions,
+): CompletionSource {
+  return (context) => createAngleCompletionResult(context, options, false);
 }

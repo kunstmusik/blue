@@ -1,3 +1,4 @@
+import { createBlueLiveEditorTargetSnapshot } from '../../shared/project-editor';
 // @vitest-environment jsdom
 
 import React from 'react';
@@ -17,7 +18,7 @@ import {
 } from '../stores/project-store';
 import { createEmptyProjectEditorSnapshot } from '../../shared/project-editor';
 import type { BlueLiveProjectSnapshot } from '../../shared/project-editor';
-import { GenericScore } from '@blue/data';
+import { GenericScore, Machine, PolyObject } from '@blue/data';
 import { useScoreSelectionStore } from '../stores/score-selection-store';
 import { useWorkbenchStore } from '../stores/workbench-store';
 import { useLibraryStore } from '../stores/library-store';
@@ -501,6 +502,46 @@ describe('Blue Live panel tab render tests (T045)', () => {
     expect(pasted.startBeats).toBe(0);
   });
 
+  it.each(['AUDIO', 'BOTH', 'nested'] as const)(
+    'reports %s Machine clipboard rejection without replacing a cell',
+    async (mode) => {
+      seedProject(makeBlueLiveSnapshot());
+      const machine = new Machine();
+      machine.setOutputMode(mode === 'nested' ? 'AUDIO' : mode);
+      const container = new PolyObject();
+      container.newLayerAt(0).push(machine);
+      const source = mode === 'nested' ? container : machine;
+      useScoreSelectionStore.getState().copySelected([
+        {
+          objectId: 'private',
+          objectType: source.constructor.name,
+          name: 'Private',
+          startBeats: 0,
+          durationBeats: 4,
+          backgroundColor: -1,
+          isContainer: mode === 'nested',
+          layerIndex: 0,
+          groupId: 'root',
+          serializedXml: source.saveAsXML().toXml(),
+        },
+      ]);
+      const before = structuredClone(useProjectStore.getState().blueLive);
+      const selected = useScoreSelectionStore.getState().selectedObjectIds;
+      act(() =>
+        root.render(
+          <HostDocumentContext.Provider value={document}>
+            <LiveSpaceTab />
+          </HostDocumentContext.Provider>,
+        ),
+      );
+      await openCellMenu(1, 0);
+      await selectMenuItem('Paste');
+      expect(document.body.textContent).toMatch(/Live Space supports Machines with Score output/);
+      expect(useProjectStore.getState().blueLive).toEqual(before);
+      expect(useScoreSelectionStore.getState().selectedObjectIds).toBe(selected);
+    },
+  );
+
   it('hydrates an unhydrated ScoreObject clipboard entry on demand when pasting into Live Space', async () => {
     seedProject(makeBlueLiveSnapshot());
     const score = new GenericScore();
@@ -686,8 +727,13 @@ describe('Blue Live panel tab render tests (T045)', () => {
     expect(useScoreSelectionStore.getState().clipboard).toEqual([]);
   });
 
-  it('pastes the shared Library SoundObject buffer into an exact Blue Live cell', async () => {
-    seedProject(makeBlueLiveSnapshot());
+  it('preserves the Live selection while a library paste is pending and clears it on publication', async () => {
+    const snapshot = makeBlueLiveSnapshot();
+    seedProject(snapshot);
+    const cell = snapshot.bins.cells[0]![0]!;
+    useScoreSelectionStore
+      .getState()
+      .select(cell.uniqueId, false, createBlueLiveEditorTargetSnapshot(cell, 0, 0));
     useLibraryStore.setState({
       clipboard: {
         operation: 'copy',
@@ -702,7 +748,7 @@ describe('Blue Live panel tab render tests (T045)', () => {
     });
     act(() => root.render(<LiveSpaceTab />));
 
-    await openCellMenu(1, 0);
+    await openCellMenu(0, 0);
     await selectMenuItem('Paste');
     expect(transferToProject).toHaveBeenCalledWith(
       { kind: 'clipboard', source: expect.objectContaining({ nodeId: 'library-sound' }) },
@@ -710,9 +756,19 @@ describe('Blue Live panel tab render tests (T045)', () => {
         kind: 'blueLive',
         projectSessionId: useProjectStore.getState().sessionId,
         projectRevision: expect.any(Number),
-        liveCell: { column: 1, row: 0, expectedLiveObjectId: null },
+        liveCell: { column: 0, row: 0, expectedLiveObjectId: cell.uniqueId },
       },
     );
+    expect(useScoreSelectionStore.getState().selectedObjectTarget?.blueLive?.liveObjectId).toBe(
+      cell.uniqueId,
+    );
+
+    const replaced = structuredClone(snapshot);
+    replaced.bins.cells[0]![0] = { ...cell, uniqueId: 'replacement' };
+    await act(async () =>
+      useProjectStore.getState().refreshFromCanonical({ blueLive: replaced } as never, false),
+    );
+    expect(useScoreSelectionStore.getState().selectedObjectTarget).toBeNull();
   });
 });
 

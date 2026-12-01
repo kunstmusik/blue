@@ -6,6 +6,8 @@ import {
   Instance,
   LiveObject,
   PolyObject,
+  ScoreTrack,
+  TrackLayerGroup,
 } from '@blue/data';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -124,7 +126,7 @@ describe('project library item editing', () => {
     expect(data.getArrangement().getInstrumentById('1')).toBe(instrument);
   });
 
-  it('reports shared usage and guarded deletion removes definitions and linked instances', () => {
+  it('reports shared usage and rejects deletion while a library definition links to the item', () => {
     const { data, adapter, libraryId, nestedLibraryId } = projectWithSharedUsage();
     const key = adapter.list('soundObject').find((item) => item.displayName === 'Shared')!.key;
     expect(adapter.getUsage(key)).toMatchObject({
@@ -137,23 +139,27 @@ describe('project library item editing', () => {
     });
     const preview = adapter.previewDelete(key);
     expect(preview).toMatchObject({ linkedInstanceCount: 5, requiresConfirmation: true });
-    expect(adapter.deleteProjectItem(key, preview.confirmationToken)).toMatchObject({
-      libraryType: 'soundObject',
-    });
-    expect(data.getSoundObjectLibrary().getObjectById(libraryId)).toBeUndefined();
-    expect((data.getScore()[0] as PolyObject)[0]).toHaveLength(0);
-    expect(
-      (data.getSoundObjectLibrary().getObjectById(nestedLibraryId) as PolyObject)[0],
-    ).toHaveLength(0);
-    const bins = data.getLiveData().getLiveObjectBins();
-    expect(bins.getLiveObject(0, 0)).toBeNull();
-    expect(
-      (bins.getLiveObject(0, 1)?.getSoundObject() as PolyObject | undefined)?.[0],
-    ).toHaveLength(0);
+    const before = data.saveToString();
+    expect(() => adapter.deleteProjectItem(key, preview.confirmationToken)).toThrow(
+      /library definitions/,
+    );
+    expect(data.getSoundObjectLibrary().getObjectById(libraryId)).toBeDefined();
+    expect(data.saveToString()).toBe(before);
   });
 
   it('restores a deleted project definition and linked instances through history', async () => {
-    const { data, libraryId, nestedLibraryId } = projectWithSharedUsage();
+    const { data, libraryId, nestedLibraryId, definition: shared } = projectWithSharedUsage();
+    const libraryOwner = data.getSoundObjectLibrary().getObjectById(nestedLibraryId) as PolyObject;
+    libraryOwner[0]!.splice(0);
+    const track = new ScoreTrack();
+    const instance = new Instance();
+    instance.setSoundObject(shared);
+    instance.setLibraryId(libraryId);
+    assignExplicitScoreObjectId(instance, 'track-shared-instance');
+    track.push(instance);
+    const tracks = new TrackLayerGroup();
+    tracks.push(track);
+    data.getScore().push(tracks);
     const { session, history, context, documentId, live, adapter } = startLibraryHistory(data);
     const key = adapter.list('soundObject').find((item) => item.displayName === 'Shared')!.key;
     const instanceIds = () =>
@@ -162,10 +168,12 @@ describe('project library item editing', () => {
     const linkedDefinitions = () => {
       const score = (live().getScore()[0] as PolyObject)[0]!;
       const bins = live().getLiveData().getLiveObjectBins();
-      const nested = live().getSoundObjectLibrary().getObjectById(nestedLibraryId) as PolyObject;
+      const track = live()
+        .getScore()
+        .find((group) => group instanceof TrackLayerGroup) as TrackLayerGroup;
       return [
         ...score,
-        nested[0]![0],
+        track[0]![0],
         bins.getLiveObject(0, 0)?.getSoundObject(),
         (bins.getLiveObject(0, 1)?.getSoundObject() as PolyObject | undefined)?.[0]![0],
       ].map((instance) => (instance as Instance).getSoundObject());
@@ -175,9 +183,18 @@ describe('project library item editing', () => {
     const baselineIds = instanceIds();
 
     const preview = adapter.previewDelete(key);
+    expect(preview.linkedInstanceCount).toBe(5);
     await adapter.deleteProjectItem(key, preview.confirmationToken);
     expect(live().getSoundObjectLibrary().getObjectById(libraryId)).toBeUndefined();
     expect(instanceIds()).toEqual([]);
+    expect(
+      (
+        live()
+          .getScore()
+          .find((group) => group instanceof TrackLayerGroup) as TrackLayerGroup
+      )[0],
+    ).toHaveLength(0);
+    expect(live().getLiveData().getLiveObjectBins().getLiveObject(0, 0)).toBeNull();
     expect(history.isDirty()).toBe(true);
     expect(history.read().undoLabel).toBe('Delete Project Library Item');
 

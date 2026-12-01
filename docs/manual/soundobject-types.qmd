@@ -29,12 +29,37 @@ must be available on the computer doing the render; copied `.blue`
 projects do not supply the executable. Treat the command output as
 score text and check file paths before sharing the project.
 
-**ObjectBuilder** combines a small widget interface with code that
-generates score. Its language selector supports JavaScript, Python,
-Clojure, and an external command. Python and Clojure need the Java
-runtime; External needs its command executor. The interface supplies
-widget values to the code. Test the object after changing its language,
-command, or widget names.
+## Machine
+
+Add a **Machine** and open the **Score Object Editor**. The **Interface** tab
+holds the shared widgets and presets. Use **Output** to choose how the clip
+generates Csound events.
+
+| Output | What the Machine plays |
+|---|---|
+| **Audio** | Plays its own BlueSynthBuilder instrument for the clip duration. New Machines start here. |
+| **Score** | Generates score events for project instruments. Choose **Note text** or **Script** in the Score tab. |
+| **Both** | Generates score events that can play its own instrument and project instruments together. Use `i<MACHINE_ID> 0 1` to play the Machine's instrument for one beat. |
+
+In **Both**, ordinary numeric or named instrument targets still refer to
+project instruments. The Machine's instrument plays when the generated score
+targets it. The Score tab's info button shows the targeting rules for the
+current mode.
+
+The **Score** tab offers widget replacements such as `<gain>` in note text
+and scripts. Scripts can use JavaScript, Python, Clojure, or an external
+command. Python and Clojure require the Java runtime. Enter the executable
+command in **Command line** for External scripts. Use **Test** to inspect the
+generated notes and **Audition** to hear the clip where available.
+
+The **Instrument**, **Automation**, and **UDO** tabs are available in Audio
+and Both. **Score** is available in Score and Both. Switching modes keeps the
+content of hidden tabs. **Edit code** controls editing in the Score,
+Instrument, and UDO toolbars.
+
+Blue 3 opens legacy **Sound** objects as Audio Machines and legacy
+**ObjectBuilder** objects as Score Machines, including supported resources
+imported from a library or Blue Share.
 
 ## Pattern generators
 
@@ -77,12 +102,6 @@ tables and instruments for the line when rendering.
 Set each line's **Zak Channel** and the object's **Zak Space** before
 generating. Check that these channel numbers agree with the Csound
 code that reads them.
-
-**Sound** contains its own BlueSynthBuilder and produces an instrument
-and a note for that one object. Edit its interface and code in the
-Sound editor. Use its local automation controls for values that vary
-over the object's duration. For an instrument reused by many Score
-objects, put it in the [Orchestra](orchestra.qmd) instead.
 
 ## Historical Cecilia module
 

@@ -2379,11 +2379,11 @@ export default function ScoreTimeCanvas({
       {pendingConvertTarget && (
         <ConfirmationDialog
           open={true}
-          title="Convert to ObjectBuilder?"
-          description="This operation can not be undone. Are you sure?"
+          title="Convert to Machine?"
+          description="A Score Machine will replace the selected object. You can undo this change."
           actions={[
             { id: 'cancel', label: 'Cancel', intent: 'cancel' },
-            { id: 'convert', label: 'Convert', intent: 'destructive' },
+            { id: 'convert', label: 'Convert', intent: 'primary' },
           ]}
           cancelActionId="cancel"
           onDecision={(actionId) => {
@@ -2397,7 +2397,7 @@ export default function ScoreTimeCanvas({
               ) {
                 void applyProjectDocumentPatch(
                   { score: { type: 'convertScoreObjectToObjectBuilder', target: currentTarget } },
-                  { label: 'Convert to Object Builder' },
+                  { label: 'Convert to Machine' },
                 );
               }
             }

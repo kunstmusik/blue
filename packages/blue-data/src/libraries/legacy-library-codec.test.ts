@@ -83,7 +83,8 @@ describe('legacy library envelope codec', () => {
     const item = plan.root.children[0];
     expect(item?.kind).toBe('item');
     if (item?.kind === 'item') {
-      expect(item.payload.objectType).toBe('blue.soundObject.Sound');
+      expect(item.payload.objectType).toBe('blue.soundObject.Machine');
+      expect(item.payload.rawXml).toContain('type="blue.soundObject.Sound"');
       expect(item.payload.supportStatus).toBe('supported');
     }
   });

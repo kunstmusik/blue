@@ -12,6 +12,9 @@ import {
   type ExternalCommandExecutor,
 } from './external';
 import { ObjectBuilder } from './object-builder';
+import { Machine } from './machine';
+import { Element } from '../serialization/xml-reader';
+import { loadSoundObjectFromXML } from './sound-object-registry';
 
 let previousExternalExecutor: ExternalCommandExecutor | null;
 
@@ -171,5 +174,24 @@ describe('ObjectBuilder runtime bridge', () => {
     root[0]!.push(objectBuilder);
 
     expect(data.usesJavaRuntime()).toBe(true);
+  });
+
+  it('reports host failures from converted legacy generators without changing their authored source', async () => {
+    const source =
+      '<soundObject type="ObjectBuilder"><code>  legacy score\n</code><languageType>CLOJURE</languageType></soundObject>';
+    const machine = loadSoundObjectFromXML(Element.parse(source)) as Machine;
+    const runtimeClient = createRuntimeClient();
+    vi.mocked(runtimeClient.evaluateClojureScoreObject).mockResolvedValue({
+      ok: false,
+      error: { code: 'EVAL', message: 'generator failed', line: 7, column: 3 },
+    });
+    const data = new CompileData();
+    setJavaRuntimeClient(data, runtimeClient);
+    await expect(machine.generateForCSDAsync(new TimeContext(), data, 0, -1)).rejects.toThrow(
+      'generator failed (line 7, column 3)',
+    );
+    expect(machine.getCode()).toBe('  legacy score\n');
+    expect(machine.getOutputMode()).toBe('SCORE');
+    expect(data.getArrangement().size()).toBe(0);
   });
 });

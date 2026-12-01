@@ -1,3 +1,4 @@
+import { assertMachineLiveEligibility } from './machine-live-eligibility';
 import {
   BlueData,
   Element,
@@ -15,6 +16,8 @@ import {
   collectInstanceSoundObjects,
   AbstractSoundObject,
   TimeBehavior,
+  Machine,
+  parseJavaDecimal,
   NoteProcessorChain,
   AudioClip,
   ObjRefLoadMap,
@@ -882,11 +885,269 @@ export function isScoreObjectLeafPatch(patch: ScorePatch): patch is ScoreObjectL
  * Applies a single-target ScoreObject/AudioClip leaf edit directly to `sObj`
  * using the read-only project `TimeContext` without requiring a full `BlueData` clone.
  */
+const MACHINE_BSB_PATCH_TYPES: ReadonlySet<string> = new Set([
+  'setEditEnabled',
+  'selectWidget',
+  'updateWidgetProperties',
+  'updateSliderBankValue',
+  'moveWidget',
+  'resizeWidget',
+  'addWidget',
+  'removeWidget',
+  'updateGridSettings',
+  'applyPreset',
+  'updatePreset',
+  'addPreset',
+  'addPresetGroup',
+  'addPresetFromSnapshot',
+  'addPresetGroupFromSnapshot',
+  'renamePreset',
+  'renamePresetGroup',
+  'removePreset',
+  'removePresetGroup',
+  'movePreset',
+  'movePresetGroup',
+  'synchronizePresets',
+  'updateEmbeddedOpcodeList',
+  'addUdo',
+  'removeUdo',
+  'updateUdo',
+  'convertUdoStyle',
+  'reorderUdo',
+  'randomize',
+  'makeGroup',
+  'breakGroup',
+  'pasteWidgets',
+]);
+
+export function applyMachineEditorPatch(
+  data: BlueData | undefined,
+  machine: Machine,
+  value: unknown,
+  liveTarget = machine,
+): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Invalid Machine edit');
+  }
+  const patch = value as Record<string, unknown>;
+  const validKeys: Record<string, readonly string[]> = {
+    setOutputMode: ['type', 'outputMode'],
+    setScoreSource: ['type', 'scoreMode', 'languageType'],
+    setScoreText: ['type', 'field', 'value'],
+    setInstrument: ['type', 'field', 'value'],
+    setComment: ['type', 'value'],
+    setEditEnabled: ['type', 'value'],
+    bsbInterface: ['type', 'patch'],
+    setAutomation: [
+      'type',
+      'parameterId',
+      'automationEnabled',
+      'points',
+      'curve',
+      'resolutionDecimal',
+    ],
+  };
+  const type = typeof patch.type === 'string' ? patch.type : '';
+  const keys = validKeys[type];
+  if (!keys || Object.keys(patch).some((key) => !keys.includes(key))) {
+    throw new Error('Invalid Machine edit type or fields');
+  }
+
+  switch (type) {
+    case 'setOutputMode': {
+      const mode = patch.outputMode;
+      if (mode !== 'AUDIO' && mode !== 'SCORE' && mode !== 'BOTH') {
+        throw new Error('Invalid Machine output mode');
+      }
+      if (!data) throw new Error('Machine output edits require project context');
+      assertMachineLiveEligibility(data, liveTarget, mode);
+      if (machine.getOutputMode() === mode) return false;
+      machine.setOutputMode(mode);
+      return true;
+    }
+    case 'setScoreSource': {
+      const scoreMode = patch.scoreMode;
+      const language = patch.languageType;
+      if (scoreMode !== 'CSOUND_SCORE' && scoreMode !== 'SCRIPT') {
+        throw new Error('Invalid Machine score source');
+      }
+      if (
+        language !== undefined &&
+        language !== 'PYTHON' &&
+        language !== 'JAVASCRIPT' &&
+        language !== 'CLOJURE' &&
+        language !== 'EXTERNAL'
+      ) {
+        throw new Error('Invalid Machine script language');
+      }
+      const changed =
+        machine.getScoreMode() !== scoreMode ||
+        (language !== undefined && machine.getLanguageType() !== language);
+      if (!changed) return false;
+      machine.setScoreMode(scoreMode);
+      if (language !== undefined) machine.setLanguageType(language);
+      return true;
+    }
+    case 'setScoreText': {
+      if (typeof patch.value !== 'string') throw new Error('Invalid Machine score text');
+      const text = patch.value;
+      switch (patch.field) {
+        case 'code':
+          if (machine.getCode() === text) return false;
+          machine.setCode(text);
+          return true;
+        case 'noteText':
+          if (machine.getNoteText() === text) return false;
+          machine.setNoteText(text);
+          return true;
+        case 'commandLine':
+          if (machine.getCommandLine() === text) return false;
+          machine.setCommandLine(text);
+          return true;
+        default:
+          throw new Error('Invalid Machine score field');
+      }
+    }
+    case 'setInstrument': {
+      if (typeof patch.value !== 'string') throw new Error('Invalid Machine instrument text');
+      const text = patch.value;
+      const instrument = machine.getBlueSynthBuilder();
+      switch (patch.field) {
+        case 'instrumentText':
+          if (instrument.getInstrumentText() === text) return false;
+          instrument.setInstrumentText(text);
+          return true;
+        case 'alwaysOnInstrumentText':
+          if (instrument.getAlwaysOnInstrumentText() === text) return false;
+          instrument.setAlwaysOnInstrumentText(text);
+          return true;
+        case 'globalOrc':
+          if (instrument.getGlobalOrc() === text) return false;
+          instrument.setGlobalOrc(text);
+          return true;
+        case 'globalSco':
+          if (instrument.getGlobalSco() === text) return false;
+          instrument.setGlobalSco(text);
+          return true;
+        default:
+          throw new Error('Invalid Machine instrument field');
+      }
+    }
+    case 'setComment':
+      if (typeof patch.value !== 'string') throw new Error('Invalid Machine comment');
+      if (machine.getComment() === patch.value) return false;
+      machine.setComment(patch.value);
+      return true;
+    case 'setEditEnabled':
+      if (typeof patch.value !== 'boolean') throw new Error('Invalid Machine authoring lock');
+      if (machine.isEditEnabled() === patch.value) return false;
+      machine.setEditEnabled(patch.value);
+      return true;
+    case 'bsbInterface': {
+      if (!patch.patch || typeof patch.patch !== 'object' || Array.isArray(patch.patch)) {
+        throw new Error('Invalid Machine interface edit');
+      }
+      const interfacePatch = patch.patch as BsbInterfacePatch;
+      if (!MACHINE_BSB_PATCH_TYPES.has(interfacePatch.type))
+        throw new Error('Invalid Machine interface edit');
+      const instrument = machine.getBlueSynthBuilder();
+      if (interfacePatch.type === 'setEditEnabled') {
+        if (typeof interfacePatch.value !== 'boolean')
+          throw new Error('Invalid Machine layout lock');
+        const layout = instrument.getGraphicInterface();
+        if (layout.isEditEnabled() === interfacePatch.value) return false;
+        layout.setEditEnabled(interfacePatch.value);
+        return true;
+      }
+      const changed = applyBsbInterfacePatch(instrument, interfacePatch);
+      if (changed) {
+        instrument.getParameters();
+        if (machine.getOutputMode() === 'BOTH' && machine.hasReservedMachineIdControl()) {
+          throw new Error('Machine BOTH output reserves the MACHINE_ID control name');
+        }
+      }
+      return changed;
+    }
+    case 'setAutomation': {
+      if (typeof patch.parameterId !== 'string' || !patch.parameterId) {
+        throw new Error('Invalid Machine automation parameter');
+      }
+      const parameter = machine
+        .getBlueSynthBuilder()
+        .getParameters()
+        .find((candidate) => candidate.getUniqueId() === patch.parameterId);
+      if (!parameter) throw new Error('Machine automation parameter no longer exists');
+      if (patch.automationEnabled !== undefined && typeof patch.automationEnabled !== 'boolean') {
+        throw new Error('Invalid Machine automation state');
+      }
+      if (
+        patch.points !== undefined &&
+        (!Array.isArray(patch.points) ||
+          patch.points.some(
+            (point) =>
+              !point ||
+              typeof point !== 'object' ||
+              typeof point.x !== 'number' ||
+              !Number.isFinite(point.x) ||
+              typeof point.y !== 'number' ||
+              !Number.isFinite(point.y),
+          ))
+      )
+        throw new Error('Invalid Machine automation points');
+      if (
+        patch.curve !== undefined &&
+        (typeof patch.curve !== 'string' ||
+          !Object.values(BlueDataAutomationCurve).includes(patch.curve as BlueDataAutomationCurve))
+      )
+        throw new Error('Invalid Machine automation curve');
+      if (
+        patch.resolutionDecimal !== undefined &&
+        (typeof patch.resolutionDecimal !== 'string' ||
+          !parseJavaDecimal(patch.resolutionDecimal).ok)
+      )
+        throw new Error('Invalid Machine automation resolution');
+
+      let changed = false;
+      if (
+        typeof patch.resolutionDecimal === 'string' &&
+        parameter.getResolutionText() !== patch.resolutionDecimal
+      ) {
+        parameter.setResolutionText(patch.resolutionDecimal);
+        changed = true;
+      }
+      if (
+        typeof patch.automationEnabled === 'boolean' &&
+        parameter.isAutomationEnabled() !== patch.automationEnabled
+      ) {
+        parameter.setAutomationEnabled(patch.automationEnabled);
+        changed = true;
+      }
+      if (Array.isArray(patch.points)) {
+        const points = patch.points.map((point: { x: number; y: number }) => ({
+          time: point.x,
+          value: point.y,
+        }));
+        if (JSON.stringify(parameter.getPoints()) !== JSON.stringify(points)) {
+          parameter.setPoints(points);
+          changed = true;
+        }
+      }
+      if (typeof patch.curve === 'string' && parameter.getCurve() !== patch.curve) {
+        parameter.setCurve(patch.curve as BlueDataAutomationCurve);
+        changed = true;
+      }
+      return changed;
+    }
+    default:
+      throw new Error('Invalid Machine edit type');
+  }
+}
+
 export function applyScoreObjectLeafPatch(
   sObj: SoundObject | AudioClip,
   patch: ScoreObjectLeafPatch,
   context: TimeContext,
-  options?: { colorAccepted?: boolean },
+  options?: { colorAccepted?: boolean; projectData?: BlueData; liveTarget?: Machine },
 ): boolean {
   switch (patch.type) {
     case 'updateSharedProperties': {
@@ -930,6 +1191,23 @@ export function applyScoreObjectLeafPatch(
     case 'updateSoundObjectBehavior': {
       if (!(sObj instanceof AbstractSoundObject)) return false;
       const p = patch.patch;
+      if (sObj instanceof Machine) {
+        if (
+          p.timeBehavior !== undefined &&
+          (!Object.values(TimeBehavior).includes(p.timeBehavior as TimeBehavior) ||
+            (p.timeBehavior === TimeBehavior.NOT_SUPPORTED && sObj.hasCustomScore()))
+        ) {
+          throw new Error('Invalid Machine score time behavior');
+        }
+        if (
+          p.repeatPoint &&
+          (!Number.isFinite(p.repeatPoint.value) ||
+            p.repeatPoint.value < 0 ||
+            !isValidTimeBase(p.repeatPoint.timeBase))
+        ) {
+          throw new Error('Invalid Machine repeat point');
+        }
+      }
       if (p.timeBehavior !== undefined) {
         sObj.setTimeBehavior(p.timeBehavior as TimeBehavior);
       }
@@ -965,6 +1243,23 @@ export function applyScoreObjectLeafPatch(
       return true;
     }
     case 'updateTypeSpecificEditor': {
+      if ('machine' in patch.patch) {
+        if (
+          !(sObj instanceof Machine) ||
+          Object.keys(patch.patch).some((key) => key !== 'machine')
+        ) {
+          throw new Error('Machine edits must target a Machine and contain one explicit intent');
+        }
+        return applyMachineEditorPatch(
+          options?.projectData,
+          sObj,
+          patch.patch.machine,
+          options?.liveTarget,
+        );
+      }
+      if (sObj instanceof Machine && !(sObj instanceof Sound) && !(sObj instanceof ObjectBuilder)) {
+        throw new Error('Machine edits require an explicit Machine intent');
+      }
       if (sObj instanceof ObjectBuilder) {
         const p = patch.patch;
         let changed = false;

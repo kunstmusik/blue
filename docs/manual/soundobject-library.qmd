@@ -52,3 +52,8 @@ Dragging or pasting a user-library SoundObject into a project creates an
 independent copy. To make several linked Instances *within* that project,
 first add the copy to **Project SoundObjects**. A user-library item is not a
 live shared definition across projects.
+
+Existing user libraries upgrade automatically when Blue first opens them.
+Supported legacy Sound and ObjectBuilder entries appear as
+[Machines](soundobject-types.qmd#machine) in the library. Blue keeps their
+original XML, names, and folders, so you can keep using the existing entries.

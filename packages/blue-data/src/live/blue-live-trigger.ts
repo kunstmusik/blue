@@ -36,6 +36,10 @@ import { disposeJavaScriptCompileState, setJavaScriptSession } from '../javascri
 import type { JavaScriptSession } from '../javascript-runtime';
 import { setJavaRuntimeClient } from '../java-runtime';
 import type { JavaRuntimeClientContract } from '../java-runtime';
+import {
+  isLiveSoundObjectEligible,
+  LIVE_MACHINE_OUTPUT_MESSAGE,
+} from './live-sound-object-eligibility';
 
 /**
  * Discriminated preparation outcome. A successful preparation returns a
@@ -251,6 +255,17 @@ export async function prepareTriggerBatch(
           failure: {
             code: 'target-not-found',
             message: `LiveObject ${target.getUniqueId()} has no SoundObject`,
+            targetId: target.getUniqueId(),
+          },
+        };
+      }
+
+      if (!isLiveSoundObjectEligible(soundObject)) {
+        return {
+          kind: 'failure',
+          failure: {
+            code: 'generation-failed',
+            message: LIVE_MACHINE_OUTPUT_MESSAGE,
             targetId: target.getUniqueId(),
           },
         };

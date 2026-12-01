@@ -1,7 +1,10 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { LibraryType } from '../../shared/unified-library';
+import { migrateMachineLibraryMetadata } from './migrate-machine-library-metadata';
 
-export const CURRENT_LIBRARY_SCHEMA_VERSION = 1;
+// Each entry upgrades the version at its array index to the following version.
+const migrations = [createVersionOne, migrateMachineLibraryMetadata] as const;
+export const CURRENT_LIBRARY_SCHEMA_VERSION = migrations.length;
 
 const ROOT_IDS: Readonly<Record<LibraryType, string>> = {
   instrument: '10000000-0000-4000-8000-000000000001',
@@ -50,11 +53,37 @@ export function initializeUnifiedLibrarySchema(
   database.exec('PRAGMA trusted_schema = OFF');
   if (options.fileBacked) database.exec('PRAGMA journal_mode = WAL');
 
-  const existingVersion = Number(readPragmaValue(database, 'user_version'));
-  if (existingVersion > CURRENT_LIBRARY_SCHEMA_VERSION) {
-    throw new Error(`Unsupported newer Unified Library schema version: ${existingVersion}`);
-  }
+  if (!readUnifiedLibraryPragmas(database).foreignKeys)
+    throw new Error('Unified Library foreign keys are disabled');
 
+  if (readDatabaseVersion(database) === CURRENT_LIBRARY_SCHEMA_VERSION) return;
+
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    // Re-read under the write lock in case another connection already upgraded the database.
+    for (let version = readDatabaseVersion(database); version < migrations.length; version++) {
+      migrations[version]!(database);
+      database.exec(`PRAGMA user_version = ${version + 1}`);
+    }
+    database.exec('COMMIT');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function readDatabaseVersion(database: DatabaseSync): number {
+  const version = Number(readPragmaValue(database, 'user_version'));
+  if (version > CURRENT_LIBRARY_SCHEMA_VERSION) {
+    throw new Error(`Unsupported newer Unified Library schema version: ${version}`);
+  }
+  if (!Number.isInteger(version) || version < 0) {
+    throw new Error(`Invalid Unified Library user_version: ${version}`);
+  }
+  return version;
+}
+
+function createVersionOne(database: DatabaseSync): void {
   database.exec(`
     CREATE TABLE IF NOT EXISTS import_batches (
       id TEXT PRIMARY KEY,
@@ -170,10 +199,6 @@ export function initializeUnifiedLibrarySchema(
     `,
     )
     .run(now, now);
-  database.exec(`PRAGMA user_version = ${CURRENT_LIBRARY_SCHEMA_VERSION}`);
-
-  const pragmas = readUnifiedLibraryPragmas(database);
-  if (!pragmas.foreignKeys) throw new Error('Unified Library foreign keys are disabled');
 }
 
 export function getUnifiedLibraryRootId(libraryType: LibraryType): string {

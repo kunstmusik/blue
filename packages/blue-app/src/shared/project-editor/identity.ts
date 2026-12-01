@@ -18,7 +18,7 @@ import {
   PatternLayer,
   SoundObject,
   Instance,
-  Sound,
+  Machine,
   PatternObject,
   Instrument,
   BlueSynthBuilder,
@@ -727,7 +727,7 @@ export function transferProjectEditorIdentities(
           }
         }
       }
-    } else if (srcObj instanceof Sound && tgtObj instanceof Sound) {
+    } else if (srcObj instanceof Machine && tgtObj instanceof Machine) {
       pairInstrument(srcObj.getBlueSynthBuilder(), tgtObj.getBlueSynthBuilder());
     } else if (srcObj instanceof Instance && tgtObj instanceof Instance) {
       pairSoundObject(srcObj.getSoundObject(), tgtObj.getSoundObject());

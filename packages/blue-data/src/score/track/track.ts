@@ -1,4 +1,5 @@
 import {
+  mayGenerateAfterClipEnd,
   withSoundOccurrences,
   withSoundOccurrencesAsync,
 } from '../../sound-objects/sound-occurrences';
@@ -378,7 +379,11 @@ export class Track extends Array<TrackItem> implements AutomatableLayer {
       const itemStart = item.getStartTime().toBeats(context);
       const itemDuration = item.getSubjectiveDuration().toBeats(context);
       const itemEnd = itemStart + itemDuration;
-      if (itemEnd <= startTime || (endTime > startTime && itemStart >= endTime)) continue;
+      if (
+        (itemEnd <= startTime && !mayGenerateAfterClipEnd(item)) ||
+        (endTime > startTime && itemStart >= endTime)
+      )
+        continue;
       entries.push({
         item,
         adjustedStart: Math.max(0, startTime - itemStart),

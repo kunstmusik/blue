@@ -299,8 +299,14 @@ function serializeValidatedLegacyExport(
   // into it, so validate each fragment without projecting or reparsing the file.
   const parser = new SaxesParser({ xmlns: false });
   let rootName: string | undefined;
-  parser.on('opentag', ({ name }) => {
+  parser.on('opentag', ({ name, attributes }) => {
     rootName ??= name;
+    if (
+      name === 'soundObject' &&
+      (attributes.type === 'Machine' || attributes.type === 'blue.soundObject.Machine')
+    ) {
+      throw new Error('Java Blue libraries cannot load Machine resources.');
+    }
   });
   parser.on('xmldecl', () => {
     throw new Error('XML declarations are not allowed inside library items');

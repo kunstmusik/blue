@@ -1,242 +1,18 @@
+import { createPortal } from 'react-dom';
+import { ConfirmationDialog } from '../../../../dialogs/ConfirmationDialog';
+import { useHostDocument } from '../../../../../hooks/use-host-document';
+import { portalEventIsolationProps } from '../../../../../hooks/host-portals';
 import type { ProjectDocumentCommitMetadata } from '../../../../../../shared/project-history';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { clamp, parseJavaDecimal } from '@blue/data';
-import type {
-  InstrumentPatch,
-  SoundEditorPayload,
-  SoundEditorTab,
-  SoundAutomationParameterSnapshot,
-} from '../../../../../../shared/project-editor';
-import type { ScoreObjectEditorComponentProps } from '../editor-registry';
-import type { OrchestraPatch } from '../../../../../../shared/project-editor';
-import BSBInterfaceEditor from '../../orchestra/bsb/BSBInterfaceEditor';
-import BSBCodeEditor from '../../orchestra/bsb/BSBCodeEditor';
-import BSBUDOPanel from '../../orchestra/bsb/BSBUDOPanel';
+import type { SoundAutomationParameterSnapshot } from '../../../../../../shared/project-editor';
 import {
   EditableLineCanvas,
   getJavaLineColor,
   useMeasuredElementSize,
 } from '../../shared/line-editor/EditableLineCanvas';
-import GeneratedScoreModal from './GeneratedScoreModal';
-import { useScoreObjectTest } from './useScoreObjectTest';
 import { AppSelect } from '../../../../AppSelect';
 import { cn } from '../../../../../lib/cn';
-
-type SoundTabId = 'interface' | 'automation' | 'code' | 'udo' | 'comments';
-
-const SOUND_TABS: Array<{ key: SoundTabId; label: string }> = [
-  { key: 'interface', label: 'Interface' },
-  { key: 'automation', label: 'Automation' },
-  { key: 'code', label: 'Code' },
-  { key: 'udo', label: 'UDO' },
-  { key: 'comments', label: 'Comments' },
-];
-
-export default function SoundEditor({
-  document,
-  onPatch,
-  projectUdos,
-}: ScoreObjectEditorComponentProps): React.ReactElement {
-  const editor = document.editor;
-  if (editor.kind !== 'structured' || editor.editorFamily !== 'Sound') return <></>;
-
-  const payload = editor.payload as unknown as SoundEditorPayload;
-  const { comment, bsbInstrument, automationParameters, availableTabs } = payload;
-  const bsbInstrumentWithAutomation = useMemo(
-    () => (bsbInstrument ? { ...bsbInstrument, automationParameters } : null),
-    [bsbInstrument, automationParameters],
-  );
-  const [activeTab, setActiveTab] = useState<SoundTabId>(availableTabs[0] ?? 'comments');
-  const { testing, testOutput, testError, runTest, clearTestOutput, clearTestError } =
-    useScoreObjectTest(document.target);
-
-  const handleInstrumentPatch = useCallback(
-    (patch: InstrumentPatch, metadata?: ProjectDocumentCommitMetadata) => {
-      const scorePatch: Record<string, unknown> = {};
-      if (patch.bsbInterface) {
-        scorePatch.bsbInterfacePatch = patch.bsbInterface;
-      }
-      if (
-        patch.instrumentText !== undefined ||
-        patch.alwaysOnInstrumentText !== undefined ||
-        patch.globalOrc !== undefined ||
-        patch.globalSco !== undefined
-      ) {
-        scorePatch.bsbCodePatch = {};
-        if (patch.instrumentText !== undefined)
-          (scorePatch.bsbCodePatch as Record<string, unknown>).instrumentText =
-            patch.instrumentText;
-        if (patch.alwaysOnInstrumentText !== undefined)
-          (scorePatch.bsbCodePatch as Record<string, unknown>).alwaysOnInstrumentText =
-            patch.alwaysOnInstrumentText;
-        if (patch.globalOrc !== undefined)
-          (scorePatch.bsbCodePatch as Record<string, unknown>).globalOrc = patch.globalOrc;
-        if (patch.globalSco !== undefined)
-          (scorePatch.bsbCodePatch as Record<string, unknown>).globalSco = patch.globalSco;
-      }
-      onPatch(
-        {
-          type: 'updateTypeSpecificEditor',
-          target: document.target,
-          patch: scorePatch,
-        },
-        metadata,
-      );
-    },
-    [document.target, onPatch],
-  );
-
-  const handleOrchestraPatch = useCallback((_patch: OrchestraPatch) => {
-    // no-op: Sound BSB patches go through handleInstrumentPatch
-  }, []);
-
-  const handleCommentChange = useCallback(
-    (value: string) => {
-      onPatch({
-        type: 'updateTypeSpecificEditor',
-        target: document.target,
-        patch: { comment: value },
-      });
-    },
-    [document.target, onPatch],
-  );
-
-  const handleAutomationPatch = useCallback(
-    (
-      parameterId: string,
-      updates: {
-        automationEnabled?: boolean;
-        points?: Array<{ x: number; y: number }>;
-        curve?: string;
-        resolutionDecimal?: string;
-      },
-      metadata?: ProjectDocumentCommitMetadata,
-    ) => {
-      onPatch(
-        {
-          type: 'updateTypeSpecificEditor',
-          target: document.target,
-          patch: { automationPatch: { parameterId, ...updates } },
-        },
-        metadata,
-      );
-    },
-    [document.target, onPatch],
-  );
-
-  const visibleTabs = SOUND_TABS.filter((t) => availableTabs.includes(t.key as SoundEditorTab));
-
-  return (
-    <div className="flex h-full min-h-0 flex-col bg-app-bg text-app-text">
-      <div className="border-b border-app-border bg-app-surface-strong px-2">
-        <div className="flex items-end justify-between">
-          <div className="flex items-end gap-1">
-            {visibleTabs.map((tab) => (
-              <button
-                key={tab.key}
-                type="button"
-                data-sound-editor-tab={tab.key}
-                className={cn(
-                  'border-b-2 px-3 py-2 text-role-body',
-                  activeTab === tab.key
-                    ? 'border-app-accent text-app-text-strong'
-                    : 'border-transparent text-app-text-muted hover:text-app-text-strong',
-                )}
-                onClick={() => setActiveTab(tab.key)}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            className="mb-1 rounded border border-app-border bg-app-surface px-2 py-0.5 text-role-body text-app-text hover:border-app-accent disabled:opacity-50"
-            disabled={testing}
-            onClick={() => {
-              void runTest();
-            }}
-            title="Test generated score"
-          >
-            {testing ? 'Testing...' : 'Test'}
-          </button>
-        </div>
-      </div>
-      {testError && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-app-danger/30 bg-app-danger/10 px-3 py-1.5 text-role-body text-app-danger">
-          <span>Error: {testError}</span>
-          <button
-            className="underline text-app-text-muted hover:text-app-text"
-            onClick={clearTestError}
-          >
-            dismiss
-          </button>
-        </div>
-      )}
-      <div className="min-h-0 flex-1 overflow-hidden">
-        {activeTab === 'interface' && bsbInstrumentWithAutomation && (
-          <div className="h-full" aria-hidden={activeTab !== 'interface'}>
-            <BSBInterfaceEditor
-              instrument={bsbInstrumentWithAutomation}
-              onInstrumentPatch={handleInstrumentPatch}
-            />
-          </div>
-        )}
-        {activeTab === 'automation' && (
-          <div
-            className={activeTab === 'automation' ? 'h-full' : 'hidden'}
-            aria-hidden={activeTab !== 'automation'}
-          >
-            <SoundAutomationPanel
-              parameters={automationParameters}
-              onAutomationPatch={handleAutomationPatch}
-              startTimeBeats={document.shared.startTime.value}
-              durationBeats={document.shared.subjectiveDuration.value}
-            />
-          </div>
-        )}
-        {activeTab === 'code' && bsbInstrument && (
-          <div
-            className={activeTab === 'code' ? 'h-full' : 'hidden'}
-            aria-hidden={activeTab !== 'code'}
-          >
-            <BSBCodeEditor
-              instrument={bsbInstrument}
-              projectUdos={projectUdos}
-              onInstrumentPatch={handleInstrumentPatch}
-              onOrchestraPatch={handleOrchestraPatch}
-            />
-          </div>
-        )}
-        {activeTab === 'udo' && bsbInstrument && (
-          <div
-            className={activeTab === 'udo' ? 'h-full' : 'hidden'}
-            aria-hidden={activeTab !== 'udo'}
-          >
-            <BSBUDOPanel
-              instrument={bsbInstrument}
-              projectUdos={projectUdos}
-              onInstrumentPatch={handleInstrumentPatch}
-            />
-          </div>
-        )}
-        {activeTab === 'comments' && (
-          <div className="flex flex-col h-full p-3">
-            <label className="mb-1 text-role-body text-app-text-muted">Comment</label>
-            <textarea
-              className="flex-1 resize-none rounded border border-app-border bg-app-canvas px-2 py-1 font-mono text-role-body text-app-text-strong focus:border-app-accent focus:outline-none"
-              value={comment}
-              onChange={(e) => handleCommentChange(e.target.value)}
-              placeholder="Instrument comment..."
-            />
-          </div>
-        )}
-      </div>
-      {testOutput !== null && <GeneratedScoreModal text={testOutput} onClose={clearTestOutput} />}
-    </div>
-  );
-}
-
-// ─── Sound Automation Panel ───
 
 interface SoundAutomationPanelProps {
   parameters: SoundAutomationParameterSnapshot[];
@@ -304,7 +80,7 @@ function pointsEqual(
   return true;
 }
 
-function SoundAutomationPanel({
+export function SoundAutomationPanel({
   parameters,
   onAutomationPatch,
   startTimeBeats,
@@ -350,6 +126,7 @@ function SoundAutomationPanel({
     selectedParameter?.resolutionDecimal ?? String(selectedParameter?.resolution ?? '-1');
   const [resolutionDraft, setResolutionDraft] = useState(selectedResolutionText);
   const [resolutionError, setResolutionError] = useState(false);
+  const hostDocument = useHostDocument();
   const [showEditDialog, setShowEditDialog] = useState(false);
   const [draftEnabledMap, setDraftEnabledMap] = useState<Record<string, boolean>>({});
   const selectedLineIndex = useMemo(() => {
@@ -398,7 +175,7 @@ function SoundAutomationPanel({
           onAutomationPatch(
             nextLine.parameterId,
             { points: nextLine.points.map((point) => ({ ...point })) },
-            { label: 'Edit Automation Line', phase: 'single' },
+            { label: 'Edit Machine automation', phase: 'single' },
           );
           return;
         }
@@ -406,7 +183,7 @@ function SoundAutomationPanel({
           onAutomationPatch(
             nextLine.parameterId,
             { points: nextLine.points.map((point) => ({ ...point })) },
-            { label: 'Edit Automation Line', phase: 'single' },
+            { label: 'Edit Machine automation', phase: 'single' },
           );
         }
       });
@@ -504,75 +281,68 @@ function SoundAutomationPanel({
         <button
           type="button"
           className="rounded border border-app-border bg-app-surface px-3 py-1 text-role-body text-app-text-strong hover:border-app-accent"
+          aria-haspopup="dialog"
           onClick={openEditDialog}
         >
           Edit
         </button>
       </div>
 
-      {showEditDialog && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-          onClick={() => setShowEditDialog(false)}
-        >
-          <div
-            className="w-160 max-h-[70vh] overflow-hidden rounded border border-app-border bg-app-hover shadow-xl"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="border-b border-app-border px-4 py-3 text-role-headline font-bold text-app-text-strong">
-              Choose Parameters to Automate
-            </div>
-            <div className="max-h-[50vh] overflow-auto bg-black">
-              <table className="w-full border-collapse text-role-body text-app-text">
-                <thead>
-                  <tr className="border-b border-app-border bg-app-menu">
-                    <th className="px-3 py-2 text-left font-medium">Enabled</th>
-                    <th className="px-3 py-2 text-left font-medium">Parameter Name</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sortedParameters.map((parameter) => (
-                    <tr key={parameter.parameterId} className="border-b border-app-border/40">
-                      <td className="px-3 py-2">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(draftEnabledMap[parameter.parameterId])}
-                          onChange={(event) => {
-                            setDraftEnabledMap((current) => ({
-                              ...current,
-                              [parameter.parameterId]: event.target.checked,
-                            }));
-                          }}
-                          className="accent-app-accent"
-                        />
-                      </td>
-                      <td className="px-3 py-2">
-                        {parameter.name || parameter.label || parameter.parameterId}
-                      </td>
+      {showEditDialog &&
+        hostDocument &&
+        createPortal(
+          <div {...portalEventIsolationProps}>
+            <ConfirmationDialog
+              open
+              title="Choose Parameters to Automate"
+              actions={[
+                { id: 'cancel', label: 'Cancel', intent: 'cancel' },
+                { id: 'apply', label: 'OK', intent: 'primary' },
+              ]}
+              cancelActionId="cancel"
+              initialFocusActionId="cancel"
+              onDecision={(action) => {
+                if (action === 'apply') applyEditDialogChanges();
+                else setShowEditDialog(false);
+              }}
+            >
+              <div className="max-h-[50vh] overflow-auto bg-app-surface">
+                <table className="w-full border-collapse text-role-body text-app-text">
+                  <thead>
+                    <tr className="border-b border-app-border bg-app-menu">
+                      <th className="px-3 py-2 text-left font-medium">Enabled</th>
+                      <th className="px-3 py-2 text-left font-medium">Parameter Name</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="flex justify-end gap-2 border-t border-app-border px-4 py-3">
-              <button
-                type="button"
-                className="rounded border border-app-border bg-app-surface px-4 py-1.5 text-role-body text-app-text-soft hover:border-app-accent"
-                onClick={() => setShowEditDialog(false)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="rounded border border-app-accent bg-app-accent px-4 py-1.5 text-role-headline font-bold text-app-accent-foreground hover:bg-app-accent-hover"
-                onClick={applyEditDialogChanges}
-              >
-                OK
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+                  </thead>
+                  <tbody>
+                    {sortedParameters.map((parameter) => (
+                      <tr key={parameter.parameterId} className="border-b border-app-border/40">
+                        <td className="px-3 py-2">
+                          <input
+                            type="checkbox"
+                            aria-label={parameter.name || parameter.label || parameter.parameterId}
+                            checked={Boolean(draftEnabledMap[parameter.parameterId])}
+                            onChange={(event) => {
+                              setDraftEnabledMap((current) => ({
+                                ...current,
+                                [parameter.parameterId]: event.target.checked,
+                              }));
+                            }}
+                            className="accent-app-accent"
+                          />
+                        </td>
+                        <td className="px-3 py-2">
+                          {parameter.name || parameter.label || parameter.parameterId}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </ConfirmationDialog>
+          </div>,
+          hostDocument.body,
+        )}
     </div>
   );
 }

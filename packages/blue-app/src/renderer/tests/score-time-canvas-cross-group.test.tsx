@@ -267,6 +267,31 @@ afterEach(() => {
 });
 
 describe('ScoreTimeCanvas cross-group gestures', () => {
+  it('offers Machine as the only consolidated creation choice on a SoundLayer', () => {
+    const group = createSoundGroup([[]]);
+    const add = vi.fn();
+    const previous = useProjectStore.getState().addScoreObjects;
+    useProjectStore.setState({ addScoreObjects: add });
+    const { root, surface } = renderCanvas(group, [group]);
+    try {
+      act(() => dispatchMouseEvent(surface, 'contextmenu', 75, 10));
+      clickContextMenuItem('Add SoundObject');
+      const labels = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(
+        (item) => item.textContent?.trim(),
+      );
+      expect(labels).toContain('Machine');
+      expect(labels).not.toContain('Sound');
+      expect(labels).not.toContain('ObjectBuilder');
+      clickContextMenuItem('Machine');
+      expect(add).toHaveBeenCalledWith([
+        expect.objectContaining({ objectType: 'Machine', name: 'Machine', layerIndex: 0 }),
+      ]);
+    } finally {
+      act(() => root.unmount());
+      useProjectStore.setState({ addScoreObjects: previous });
+    }
+  });
+
   it('selects SoundObject layers and timeline boundaries from the empty-area menu', () => {
     const soundGroup = createSoundGroup([
       [
@@ -374,7 +399,7 @@ describe('ScoreTimeCanvas cross-group gestures', () => {
     });
   });
 
-  it('confirms and dispatches Java-compatible ObjectBuilder conversion', () => {
+  it('confirms and dispatches undoable Machine conversion', () => {
     const soundGroup = createSoundGroup([
       [createSoundItem('python-object', 'Python', 0, 0, 1, 2, 'PythonObject')],
     ]);
@@ -387,13 +412,15 @@ describe('ScoreTimeCanvas cross-group gestures', () => {
     act(() => {
       dispatchMouseEvent(surface, 'contextmenu', 35, 10);
     });
-    clickContextMenuItem('Convert to ObjectBuilder');
+    clickContextMenuItem('Convert to Machine');
 
     // Dialog is shown
-    const dialog = document.body.querySelector('[role="alertdialog"]');
+    const dialog = document.body.querySelector('[role="dialog"]');
     expect(dialog).toBeTruthy();
-    expect(dialog?.textContent).toContain('Convert to ObjectBuilder?');
-    expect(dialog?.textContent).toContain('This operation can not be undone. Are you sure?');
+    expect(dialog?.textContent).toContain('Convert to Machine?');
+    expect(dialog?.textContent).toContain(
+      'A Score Machine will replace the selected object. You can undo this change.',
+    );
 
     // Confirm conversion
     const convertBtn = dialog?.querySelector<HTMLButtonElement>('[data-action-id="convert"]');
@@ -408,7 +435,7 @@ describe('ScoreTimeCanvas cross-group gestures', () => {
           target: item.editorTarget,
         },
       },
-      { label: 'Convert to Object Builder' },
+      { label: 'Convert to Machine' },
     );
 
     act(() => {
@@ -429,7 +456,7 @@ describe('ScoreTimeCanvas cross-group gestures', () => {
     act(() => {
       dispatchMouseEvent(surface, 'contextmenu', 35, 10);
     });
-    clickContextMenuItem('Convert to ObjectBuilder');
+    clickContextMenuItem('Convert to Machine');
 
     act(() => {
       useScoreSelectionStore.getState().setSelection([
@@ -469,7 +496,7 @@ describe('ScoreTimeCanvas cross-group gestures', () => {
       dispatchMouseEvent(surface, 'contextmenu', 35, 10);
     });
     const menuItem = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
-      (candidate) => candidate.textContent?.trim() === 'Convert to ObjectBuilder',
+      (candidate) => candidate.textContent?.trim() === 'Convert to Machine',
     );
     expect(menuItem?.getAttribute('data-disabled')).toBe('');
     act(() => {

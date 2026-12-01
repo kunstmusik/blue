@@ -86,9 +86,7 @@ export function LibraryItemEditorPanel({
       ) : null}
       <LibraryControlledEditor
         session={session}
-        onPatch={(documentPatch) => {
-          void store.patch(sessionId, { documentPatch });
-        }}
+        onPatch={(documentPatch) => store.patch(sessionId, { documentPatch })}
       />
       {session.status === 'conflict' && !conflictDialogDismissed && (
         <LibrarySessionDialog

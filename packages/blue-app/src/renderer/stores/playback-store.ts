@@ -64,8 +64,14 @@ export interface PlaybackLifecycleError {
   readonly message: string;
 }
 
+interface AuditionOwnership {
+  readonly owner: object;
+  readonly librarySessionId: string | null;
+}
+
 export interface PlaybackLifecycleStarting {
   readonly phase: 'starting';
+  readonly audition?: AuditionOwnership;
   readonly attemptId: number;
   readonly mode: PlaybackMode;
   readonly message: string;
@@ -76,6 +82,7 @@ export interface PlaybackLifecycleStarting {
 
 export interface PlaybackLifecyclePlaying {
   readonly phase: 'playing';
+  readonly audition?: AuditionOwnership;
   readonly attemptId: number;
   readonly mode: PlaybackMode;
   readonly message: string;
@@ -85,6 +92,7 @@ export interface PlaybackLifecyclePlaying {
 
 export interface PlaybackLifecycleStopping {
   readonly phase: 'stopping';
+  readonly audition?: AuditionOwnership;
   readonly attemptId: number;
   readonly mode: PlaybackMode;
   readonly message: string;
@@ -106,6 +114,8 @@ export function isPlaybackLifecycleTerminal(lifecycle: PlaybackLifecycle): boole
 }
 
 export interface ProjectedPlaybackLifecycle {
+  auditionOwner: object | null;
+  auditionLibrarySessionId: string | null;
   status: PlaybackStatus;
   isPlaying: boolean;
   isAuditioning: boolean;
@@ -123,6 +133,8 @@ export function projectPlaybackLifecycle(lifecycle: PlaybackLifecycle): Projecte
         status: lifecycle.phase,
         isPlaying: false,
         isAuditioning: false,
+        auditionOwner: null,
+        auditionLibrarySessionId: null,
         message: lifecycle.message,
         transportAnchor: null,
         mode: null,
@@ -132,6 +144,9 @@ export function projectPlaybackLifecycle(lifecycle: PlaybackLifecycle): Projecte
         status: 'starting',
         isPlaying: false,
         isAuditioning: lifecycle.mode === 'audition',
+        auditionOwner: lifecycle.mode === 'audition' ? (lifecycle.audition?.owner ?? null) : null,
+        auditionLibrarySessionId:
+          lifecycle.mode === 'audition' ? (lifecycle.audition?.librarySessionId ?? null) : null,
         message: lifecycle.message,
         transportAnchor: lifecycle.transportAnchor,
         mode: lifecycle.mode,
@@ -141,6 +156,9 @@ export function projectPlaybackLifecycle(lifecycle: PlaybackLifecycle): Projecte
         status: 'playing',
         isPlaying: true,
         isAuditioning: lifecycle.mode === 'audition',
+        auditionOwner: lifecycle.mode === 'audition' ? (lifecycle.audition?.owner ?? null) : null,
+        auditionLibrarySessionId:
+          lifecycle.mode === 'audition' ? (lifecycle.audition?.librarySessionId ?? null) : null,
         message: lifecycle.message,
         transportAnchor: lifecycle.transportAnchor,
         mode: lifecycle.mode,
@@ -150,6 +168,14 @@ export function projectPlaybackLifecycle(lifecycle: PlaybackLifecycle): Projecte
         status: 'stopping',
         isPlaying: lifecycle.wasPlaying,
         isAuditioning: lifecycle.auditionExplicitlyCleared ? false : lifecycle.mode === 'audition',
+        auditionOwner:
+          !lifecycle.auditionExplicitlyCleared && lifecycle.mode === 'audition'
+            ? (lifecycle.audition?.owner ?? null)
+            : null,
+        auditionLibrarySessionId:
+          !lifecycle.auditionExplicitlyCleared && lifecycle.mode === 'audition'
+            ? (lifecycle.audition?.librarySessionId ?? null)
+            : null,
         message: lifecycle.message,
         transportAnchor: lifecycle.transportAnchor,
         mode: lifecycle.mode,
@@ -160,6 +186,7 @@ export function projectPlaybackLifecycle(lifecycle: PlaybackLifecycle): Projecte
 export type PlaybackLifecycleEvent =
   | {
       type: 'start-requested';
+      audition?: AuditionOwnership;
       attemptId: number;
       mode: PlaybackMode;
       message?: string;
@@ -212,6 +239,7 @@ export function transitionPlaybackLifecycle(
         phase: 'starting',
         attemptId: event.attemptId,
         mode: event.mode,
+        audition: event.mode === 'audition' ? event.audition : undefined,
         message:
           event.message ||
           (event.mode === 'audition' ? 'Preparing audition...' : 'Preparing playback...'),
@@ -228,6 +256,7 @@ export function transitionPlaybackLifecycle(
             phase: 'playing',
             attemptId: current.attemptId,
             mode: current.mode,
+            audition: current.audition,
             message:
               current.mode === 'audition'
                 ? 'Auditioning selected ScoreObjects'
@@ -270,6 +299,7 @@ export function transitionPlaybackLifecycle(
           phase: 'stopping',
           attemptId: current.attemptId,
           mode: current.mode,
+          audition: current.audition,
           transportAnchor: current.transportAnchor,
           message: event.message || 'Stopping playback...',
           wasPlaying,
@@ -302,6 +332,7 @@ export function transitionPlaybackLifecycle(
               phase: 'starting',
               attemptId: current.attemptId,
               mode,
+              audition: mode === 'audition' ? current.audition : undefined,
               message: event.message || current.message,
               transportAnchor,
               confirmedActive: current.phase === 'playing' || current.confirmedActive,
@@ -379,6 +410,8 @@ export function transitionPlaybackLifecycle(
             phase: 'playing',
             attemptId: activeAttemptId,
             mode: activeMode,
+            audition:
+              activeMode === 'audition' && 'audition' in current ? current.audition : undefined,
             message:
               event.message ||
               (activeMode === 'audition'
@@ -422,6 +455,8 @@ export function transitionPlaybackLifecycle(
             phase: 'stopping',
             attemptId: activeAttemptId,
             mode: activeMode,
+            audition:
+              activeMode === 'audition' && 'audition' in current ? current.audition : undefined,
             transportAnchor: activeAnchor,
             message: event.message || 'Stopping playback...',
             wasPlaying: true,
@@ -459,6 +494,7 @@ export function transitionPlaybackLifecycle(
             phase: 'playing',
             attemptId: current.attemptId,
             mode: current.mode,
+            audition: current.audition,
             message:
               current.message ||
               (current.mode === 'audition'
@@ -519,6 +555,8 @@ export interface PlaybackState {
   lifecycle: PlaybackLifecycle;
   isPlaying: boolean;
   isAuditioning: boolean;
+  auditionOwner: object | null;
+  auditionLibrarySessionId: string | null;
   status: PlaybackStatus;
   mode: PlaybackMode | null;
   message: string;
@@ -537,8 +575,11 @@ export interface PlaybackState {
 export interface PlaybackActions {
   togglePlay: () => Promise<void>;
   startFresh: () => Promise<void>;
-  auditionScoreObjects: (objectIds: string[]) => Promise<void>;
-  stopAuditioning: () => Promise<void>;
+  auditionScoreObjects: (
+    objectIds: string[] | { librarySessionId: string },
+    owner?: object,
+  ) => Promise<void>;
+  stopAuditioning: (owner?: object) => Promise<void>;
   stop: () => Promise<void>;
   setPlaying: (playing: boolean) => void;
   setStatus: (info: {
@@ -867,8 +908,12 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     }
   },
 
-  auditionScoreObjects: async (objectIds) => {
-    if (objectIds.length === 0 || get().status === 'starting' || get().status === 'stopping') {
+  auditionScoreObjects: async (objectIds, owner) => {
+    if (
+      (Array.isArray(objectIds) && objectIds.length === 0) ||
+      get().status === 'starting' ||
+      get().status === 'stopping'
+    ) {
       return;
     }
 
@@ -878,6 +923,10 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       type: 'start-requested',
       attemptId,
       mode: 'audition',
+      audition: {
+        owner: owner ?? {},
+        librarySessionId: Array.isArray(objectIds) ? null : objectIds.librarySessionId,
+      },
       message: 'Preparing audition...',
       transportAnchor: null,
     });
@@ -896,7 +945,9 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
         return;
       }
 
-      const playing = await window.blueAPI.auditionScoreObjects([...objectIds]);
+      const playing = await window.blueAPI.auditionScoreObjects(
+        Array.isArray(objectIds) ? [...objectIds] : objectIds,
+      );
 
       const current = get().lifecycle;
       const transitioned = transitionPlaybackLifecycle(current, {
@@ -922,7 +973,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     } catch (err: unknown) {
       const current = get().lifecycle;
       if (
-        (current.phase === 'starting' || current.phase === 'stopping') &&
+        (current.phase === 'starting' || current.phase === 'playing') &&
         current.attemptId === attemptId
       ) {
         get().setError(err instanceof Error ? err.message : String(err));
@@ -930,8 +981,8 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     }
   },
 
-  stopAuditioning: async () => {
-    if (!get().isAuditioning) return;
+  stopAuditioning: async (owner) => {
+    if (!get().isAuditioning || (owner && get().auditionOwner !== owner)) return;
     await get().stop();
   },
 
