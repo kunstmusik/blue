@@ -1,20 +1,65 @@
 # Installation
 
-During Blue 3 development, obtain a package from the
+Download published Blue 3 packages from the
+[GitHub Releases page](https://github.com/kunstmusik/blue/releases) or
+[blue.kunstmusik.com](https://blue.kunstmusik.com/). Older Java Blue 2 packages
+remain in the release archive. For bleeding-edge development builds, download
+an artifact from the
 [Develop workflow artifacts](https://github.com/kunstmusik/blue/actions/workflows/develop.yml)
-for your platform. The repository's Releases page still lists Java Blue 2
-packages; use it for Blue 3 only after a Blue 3 release is published.
-Development packages are a macOS DMG, a Windows installer, and Linux AppImage
-and Deb packages. Install or launch the package using the usual method for
-your platform.
+for your platform.
 
-- **macOS:** Open the DMG and copy Blue to Applications. On a Mac without a
-  secondary mouse button, use Control-click for the right-click actions in
-  this manual.
-- **Windows:** Run the installer, then launch Blue from the Start menu.
+Blue 3 provides a macOS Apple Silicon (`arm64`) DMG, a Windows `x64` installer,
+and Linux `x64` AppImage and Deb packages.
+
+- **macOS (Apple Silicon / arm64):** Open the DMG and copy `Blue.app` to
+  `/Applications`, then clear the download quarantine attribute before first
+  launch (see [macOS first launch](#macos-first-launch) below). On a Mac
+  without a secondary mouse button, use Control-click for the right-click
+  actions in this manual.
+- **Windows:** The installer is currently unsigned. SmartScreen may show
+  *"Windows protected your PC."* Click **More info → Run anyway** to run the
+  installer, then launch Blue from the Start menu.
 - **Linux:** Install the Deb package on a compatible Debian-based system, or
-  make the AppImage executable and launch it. The AppImage supports
-  extract-and-run if FUSE is unavailable.
+  make the AppImage executable (`chmod +x`) and launch it. The AppImage
+  supports extract-and-run if FUSE is unavailable.
+
+## macOS (Apple Silicon / arm64) first launch {#macos-first-launch}
+
+Blue 3 macOS packages are currently distributed unsigned and unnotarized. Because
+of this, modern macOS versions on Apple Silicon report *"Blue is damaged and
+can't be opened"* when launching a downloaded copy and do **not** add an **Open
+Anyway** option under **System Settings → Privacy & Security**. This does not
+mean the download is corrupted.
+
+1. **(Optional) Verify the download checksum:** Compare the DMG against
+   `checksums-sha256.txt` from the GitHub release before installing:
+
+   ```sh
+   shasum -a 256 blue-macos-arm64-<version>.dmg
+   ```
+
+2. **Install Blue:** Open the DMG and drag `Blue.app` to `/Applications`.
+3. **Remove the quarantine attribute before launching:** Open Terminal and run:
+
+   ```sh
+   xattr -r -s -d com.apple.quarantine /Applications/Blue.app
+   ```
+
+   The `-s` flag ensures nested framework symlinks inside the Electron bundle are
+   handled properly. You only need to run this once per installed or updated
+   version.
+4. **Launch Blue** from `/Applications`.
+
+If you already tried opening Blue before removing quarantine and saw the
+*"damaged"* alert:
+
+1. Click **Cancel** (do not click **Move to Trash**).
+2. Ensure no earlier `Blue` process is still running (quit it from Activity
+   Monitor or run `pkill -x Blue`).
+3. Run the `xattr -r -s -d com.apple.quarantine /Applications/Blue.app` command
+   above, then reopen Blue.
+
+## Csound and Java requirements
 
 Blue 3 includes its own Blue Engine executable. You do not need to install a
 separate Blue Engine. Blue can open, edit, and save `.blue` projects without

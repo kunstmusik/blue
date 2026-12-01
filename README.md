@@ -37,7 +37,10 @@ Find published packages on the
 Development builds are available as artifacts from the
 [Develop workflow](https://github.com/kunstmusik/blue/actions/workflows/develop.yml).
 The release targets are macOS arm64, Windows x64, and Linux x64, with DMG,
-Windows installer, AppImage, and Deb packages.
+Windows installer, AppImage, and Deb packages. macOS and Windows packages are
+currently unsigned; macOS users should follow the first-launch quarantine
+instructions in the [installation guide](docs/manual/installation.qmd) and
+release notes before opening Blue.
 
 Blue includes its own Blue Engine executable. Install **Csound 7** separately
 for playback and rendering. Opening, editing, and saving projects does not
