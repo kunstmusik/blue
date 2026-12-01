@@ -30,6 +30,8 @@ import {
   encodeJavaRuntimeRequest,
 } from './java-runtime-protocol';
 
+const JYTHON_SCORE_EVALUATION_TIMEOUT_MS = 30_000;
+
 export interface JavaRuntimeClientOptions {
   endpoint: string;
   eventEndpoint?: string;
@@ -147,13 +149,17 @@ export class JavaRuntimeClient {
   evaluateJythonScoreObject(
     params: JythonEvalScoreObjectParams,
   ): Promise<JavaRuntimeResponseEnvelope<JythonEvalScoreObjectResult>> {
-    return this.sendRequest(JAVA_RUNTIME_METHODS.JYTHON_EVAL_SCORE_OBJECT, params);
+    return this.sendRequest(JAVA_RUNTIME_METHODS.JYTHON_EVAL_SCORE_OBJECT, params, {
+      timeout: Math.max(this.timeout, JYTHON_SCORE_EVALUATION_TIMEOUT_MS),
+    });
   }
 
   evaluateJythonObjectBuilder(
     params: JythonEvalObjectBuilderParams,
   ): Promise<JavaRuntimeResponseEnvelope<JythonEvalObjectBuilderResult>> {
-    return this.sendRequest(JAVA_RUNTIME_METHODS.JYTHON_EVAL_OBJECT_BUILDER, params);
+    return this.sendRequest(JAVA_RUNTIME_METHODS.JYTHON_EVAL_OBJECT_BUILDER, params, {
+      timeout: Math.max(this.timeout, JYTHON_SCORE_EVALUATION_TIMEOUT_MS),
+    });
   }
 
   evaluateJythonInstrument(
@@ -198,23 +204,18 @@ export class JavaRuntimeClient {
       const id = `req-${++this.requestIndex}`;
       const request = createJavaRuntimeRequest(id, method, this.authToken, params);
 
-      try {
-        await socket.send(encodeJavaRuntimeRequest(request));
-      } catch (error) {
-        throw new JavaRuntimeRequestError(
-          'TRANSPORT_ERROR',
-          error instanceof Error ? error.message : String(error),
-        );
-      }
-
       let response: Buffer;
       try {
+        await socket.send(encodeJavaRuntimeRequest(request));
         [response] = (await socket.receive()) as [Buffer];
       } catch (error) {
-        throw new JavaRuntimeRequestError(
-          'TRANSPORT_ERROR',
-          error instanceof Error ? error.message : String(error),
-        );
+        const message =
+          error instanceof Error && 'code' in error && error.code === 'EAGAIN'
+            ? `Java runtime request timed out after ${timeout / 1000} seconds (${method}).`
+            : error instanceof Error
+              ? error.message
+              : String(error);
+        throw new JavaRuntimeRequestError('TRANSPORT_ERROR', message);
       }
 
       if (this.isDisconnected || this.lifetimeGeneration !== requestGeneration) {

@@ -180,6 +180,36 @@ describe('java-runtime-client', () => {
     expect(response.ok).toBe(true);
   });
 
+  it.each(['evaluateJythonScoreObject', 'evaluateJythonObjectBuilder'] as const)(
+    'gives %s time for Python score generation and reports the timeout',
+    async (evaluate) => {
+      const onTransportFailure = vi.fn();
+      const client = new JavaRuntimeClient({
+        endpoint: 'tcp://127.0.0.1:5555',
+        authToken: 'secret',
+        onTransportFailure,
+      });
+      await client.connect();
+      const socket = mockState.requestInstances[0];
+      socket.receive.mockRejectedValueOnce(
+        Object.assign(new Error('Socket timeout'), { code: 'EAGAIN' }),
+      );
+
+      const result = await client[evaluate]({ code: '', blueDuration: 1, commandline: '' });
+
+      expect(socket.receiveTimeout).toBe(30_000);
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: 'TRANSPORT_ERROR',
+          message: expect.stringContaining('timed out after 30 seconds'),
+        },
+      });
+      expect(socket.close).toHaveBeenCalledOnce();
+      expect(onTransportFailure).toHaveBeenCalledOnce();
+    },
+  );
+
   it('returns a specific envelope when the response id does not match', async () => {
     const client = new JavaRuntimeClient({
       endpoint: 'tcp://127.0.0.1:5555',
