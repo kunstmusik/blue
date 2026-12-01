@@ -71,7 +71,8 @@ describe('main-owned library editor sessions', () => {
         const document = opened.document;
         if (document.kind !== 'soundObject' || document.snapshot.editor.kind !== 'machine')
           throw new Error('Expected Machine editor');
-        const widget = document.snapshot.editor.bsbInstrument.widgetTree.children[0]!;
+        const widget = document.snapshot.editor.bsbInstrument.widgetTree.children?.[0];
+        if (!widget) throw new Error('Expected a Machine widget');
         const interfacePatch =
           operation === 'rename'
             ? {

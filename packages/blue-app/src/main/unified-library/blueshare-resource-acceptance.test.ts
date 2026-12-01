@@ -63,7 +63,9 @@ describe('BlueShare Resource Standalone Acceptance (T013, T071)', () => {
       );
       if (!seed.ok) throw new Error(seed.error.message);
       const source = seed.value.affectedNodes[0];
-      if (!source?.key) throw new Error('Expected a publishable Machine in the user library');
+      if (!source?.key || typeof source.revision !== 'number') {
+        throw new Error('Expected a publishable Machine in the user library');
+      }
 
       const transport = createConnectedTransport(new FakeBlueShareServer());
       const blueShare = new BlueShareService({ transport, libraryService: library });
@@ -98,7 +100,9 @@ describe('BlueShare Resource Standalone Acceptance (T013, T071)', () => {
       });
       if (!imported.ok) throw new Error(imported.error.message);
       const item = imported.value.affectedNodes[0];
-      if (!item?.key) throw new Error('Expected an imported Machine in the user library');
+      if (!item?.key || typeof item.revision !== 'number') {
+        throw new Error('Expected an imported Machine in the user library');
+      }
       expect(item.nodeId).not.toBe(source.nodeId);
       const received = await library.capturePublishSource({
         key: item.key,
