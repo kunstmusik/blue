@@ -16,6 +16,10 @@ The Score toolbar has an info icon beside Score source that opens contextual hel
 
 The existing shared Edit code checkbox appears inside Score, Instrument and UDO tab toolbars, never in the top-level header or non-code tabs. These controls edit the same authoring-permission setting through the existing typed history patch; they do not change the separate interface layout lock. Locked code and UDO content remain available for inspection and copying. Only External scripts show the command line. Comment and command line edits use the existing text history grouping. Score editors offer BSB replacement completions and include the self target in Both mode. Help visibility and tab fallback do not create project edits.
 
+The Test action generates score for inspection. Audition timeline Machines and Instance placements from the score selection. Keep Audition in the library draft editor so users can hear unsaved changes.
+
+Score object Test failures and failed editor actions surface in a dismissible error dialog in the originating editor's host window. The dialog keeps the diagnostic available for copying and restores focus to the initiating control when it remains available. Playback failures report a toast from the playback store. Python score evaluation allows 30 seconds by default and reports the operation and limit on timeout. External command failures propagate through score generation for both Machine and legacy External objects. Testing an individual object can generate score even if its timeline layer is muted. Normal playback honors the layer mute.
+
 ## Typed document seam
 
 Add a Machine-specific snapshot variant to the existing score-object document union. It carries the existing target identity/revision, outputMode, retained scoreMode and language, retained source fields, shared BSB snapshot, local parameter projections, comments and derived active-path capabilities. Output is the sole persisted activation state; capabilities do not create duplicate authored flags. Snapshot data is serializable and has no model or runtime object references.
@@ -65,11 +69,11 @@ Verify new Audio creation and audition without script entry, all three output ch
 
 ## Playback integration with develop (2026-11-10)
 
-The renderer playback store remains the sole owner of playback lifecycle state. Machine auditions attach their editor token and optional library-draft session to the current playback attempt. Starting/playing/stopping phases carry that captured ownership; `auditionOwner` and `auditionLibrarySessionId` are atomic compatibility projections, not separate authored or lifecycle state. Existing attempt IDs, session watermarks and clock acceptance remain authoritative.
+The renderer playback store remains the sole owner of playback lifecycle state. Library draft auditions attach their editor token and draft session to the current playback attempt. Starting/playing/stopping phases carry that captured ownership; `auditionOwner` and `auditionLibrarySessionId` are atomic compatibility projections, not separate authored or lifecycle state. Existing attempt IDs, session watermarks and clock acceptance remain authoritative.
 
 | Current phase | Event | Next phase and ownership behavior |
 | --- | --- | --- |
-| Available for start | Machine audition | Starting captures editor owner and optional draft session before awaiting patch settlement or IPC. |
+| Available for start | Library draft audition | Starting captures editor owner and draft session before awaiting patch settlement or IPC. |
 | Starting/playing | Engine status or matching start completion | Preserve the attempt's ownership; an ordinary-playback mode report clears its audition projection. |
 | Starting/playing | Another editor closes | Ignore a stop request with a different owner token. |
 | Starting/playing | Owning editor closes or cancels | Request stop, revoke starting authority and clear projected audition ownership immediately; main owns temporary playback-resource disposal. |

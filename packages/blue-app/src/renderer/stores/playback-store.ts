@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { toast } from 'sonner';
 import { create } from 'zustand';
 import {
   createEmptyToolbarProjectTransportSnapshot,
@@ -7,6 +8,14 @@ import {
 } from '../../shared/project-editor';
 import type { ProgramSettingsSnapshot } from '../../shared/program-settings';
 import { useProjectStore } from './project-store';
+
+function showPlaybackError(message?: string): void {
+  toast.error('Playback failed', {
+    id: 'playback-error',
+    description: message,
+    classNames: { description: 'whitespace-pre-wrap wrap-anywhere' },
+  });
+}
 
 export type PlaybackStatus = 'idle' | 'starting' | 'playing' | 'stopping' | 'stopped' | 'error';
 export type PlaybackMode = 'normal' | 'audition';
@@ -1078,6 +1087,8 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       defaultAnchor,
     });
 
+    if (normalizedStatus === 'error') showPlaybackError(message);
+
     const isTerminal = isPlaybackLifecycleTerminal(transitioned);
     const isNowPlaying = transitioned.phase === 'playing';
     const wasAlreadyPlaying =
@@ -1105,6 +1116,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
   },
 
   setError: (error) => {
+    showPlaybackError(error);
     const currentClock = get().clock;
     if (currentClock !== null) {
       retiredSessionWatermark = Math.max(retiredSessionWatermark, currentClock.sessionId);

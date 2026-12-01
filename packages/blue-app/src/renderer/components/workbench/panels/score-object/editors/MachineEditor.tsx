@@ -20,6 +20,7 @@ import BSBCodeEditor from '../../orchestra/bsb/BSBCodeEditor';
 import BSBInterfaceEditor from '../../orchestra/bsb/BSBInterfaceEditor';
 import BSBUDOPanel from '../../orchestra/bsb/BSBUDOPanel';
 import type { ScoreObjectEditorComponentProps } from '../editor-registry';
+import ScoreObjectErrorDialog from './ScoreObjectErrorDialog';
 import GeneratedScoreModal from './GeneratedScoreModal';
 import JavaScriptRuntimeStatusIndicator from './JavaScriptRuntimeStatusIndicator';
 import JythonRuntimeStatusIndicator from './JythonRuntimeStatusIndicator';
@@ -243,16 +244,14 @@ function MachineEditorContent({
           </fieldset>
           <button
             type="button"
-            className="rounded border border-app-border bg-app-surface px-2 py-0.5 text-role-body disabled:opacity-50"
-            disabled={testing}
+            className="rounded border border-app-border bg-app-surface px-2 py-0.5 text-role-body aria-disabled:opacity-50"
+            aria-disabled={testing}
             onClick={() => void runTest()}
-            title="Test (Cmd/Ctrl+T)"
+            title="Generate and inspect score (Cmd/Ctrl+T)"
           >
             {testing ? 'Testing...' : 'Test'}
           </button>
-          {(librarySessionId ||
-            document.target.ownerKind === 'timeline' ||
-            document.target.displayContext === 'instance') && (
+          {librarySessionId && (
             <button
               type="button"
               className="rounded border border-app-border bg-app-surface px-2 py-0.5 text-role-body"
@@ -263,10 +262,7 @@ function MachineEditorContent({
                   void (async () => {
                     await preparePreview?.();
                     if (mountedRef.current && auditionOwner.current === owner) {
-                      await audition(
-                        librarySessionId ? { librarySessionId } : [document.target.selectionId],
-                        owner,
-                      );
+                      await audition({ librarySessionId }, owner);
                     }
                   })().catch((error: unknown) => {
                     usePlaybackStore
@@ -280,14 +276,7 @@ function MachineEditorContent({
           )}
         </div>
       </div>
-      {testError && (
-        <div className="flex shrink-0 gap-2 border-b border-app-danger/30 bg-app-danger/10 px-3 py-1.5 text-role-body text-app-danger">
-          <span>Error: {testError}</span>
-          <button type="button" className="underline" onClick={clearTestError}>
-            dismiss
-          </button>
-        </div>
-      )}
+      <ScoreObjectErrorDialog error={testError} onClose={clearTestError} />
       <div className="min-h-0 flex-1 overflow-hidden">
         {activeTab === 'interface' && (
           <BSBInterfaceEditor

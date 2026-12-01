@@ -1,3 +1,4 @@
+import ScoreObjectErrorDialog from './ScoreObjectErrorDialog';
 import React, { useEffect, useState } from 'react';
 import type { ScoreObjectEditorComponentProps } from '../editor-registry';
 import type {
@@ -175,17 +176,11 @@ export default function FileBackedScoreObjectEditor({
           </div>
         </div>
 
-        {actionError && (
-          <div className="px-3 py-1.5 text-role-body border-b shrink-0 bg-red-900/20 text-red-300 flex items-center justify-between">
-            <span>{actionError}</span>
-            <button
-              className="underline text-blue-muted hover:text-gray-200 ml-2"
-              onClick={() => setActionError(null)}
-            >
-              dismiss
-            </button>
-          </div>
-        )}
+        <ScoreObjectErrorDialog
+          error={actionError}
+          title="Audio file operation failed"
+          onClose={() => setActionError(null)}
+        />
 
         {activeTab === 'audioFile' && (
           <div className="py-2 flex-1 overflow-y-auto" data-testid="audio-file-tab-content">
@@ -343,17 +338,11 @@ export default function FileBackedScoreObjectEditor({
 
     return (
       <div className="flex h-full min-h-0 flex-col bg-blue-bg py-2 overflow-y-auto">
-        {actionError && (
-          <div className="mx-3 mb-2 px-3 py-1.5 text-role-body rounded bg-red-900/20 text-red-300 flex items-center justify-between border border-red-800/50">
-            <span>{actionError}</span>
-            <button
-              className="underline text-blue-muted hover:text-gray-200 ml-2"
-              onClick={() => setActionError(null)}
-            >
-              dismiss
-            </button>
-          </div>
-        )}
+        <ScoreObjectErrorDialog
+          error={actionError}
+          title="Audio file operation failed"
+          onClose={() => setActionError(null)}
+        />
 
         {saveSuccessMessage && (
           <div className="mx-3 mb-2 px-3 py-1.5 text-role-body rounded bg-green-900/20 text-green-300 flex items-center justify-between border border-green-800/50">

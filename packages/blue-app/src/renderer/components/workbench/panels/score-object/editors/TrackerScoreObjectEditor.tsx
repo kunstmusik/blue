@@ -8,6 +8,7 @@ import * as ContextMenu from '@radix-ui/react-context-menu';
 import { X, ArrowUp, ArrowDown, HelpCircle } from 'lucide-react';
 import type { ScoreObjectEditorComponentProps } from '../editor-registry';
 import type { TrackerColumnSnapshot } from '../../../../../../shared/project-editor';
+import ScoreObjectErrorDialog from './ScoreObjectErrorDialog';
 import GeneratedScoreModal from './GeneratedScoreModal';
 import { useScoreObjectTest } from './useScoreObjectTest';
 import { useHostDocument } from '../../../../../hooks/use-host-document';
@@ -1430,8 +1431,9 @@ export default function TrackerScoreObjectEditor({
         </label>
         <div className="h-4 w-px bg-app-border" />
         <button
-          className="ml-auto rounded border border-app-accent/40 bg-app-accent/20 px-3 py-0.5 text-role-body font-bold text-app-accent hover:bg-app-accent/30 disabled:opacity-40"
-          disabled={!editor.canTest || testing}
+          className="ml-auto rounded border border-app-accent/40 bg-app-accent/20 px-3 py-0.5 text-role-body font-bold text-app-accent hover:bg-app-accent/30 disabled:opacity-40 aria-disabled:opacity-40"
+          disabled={!editor.canTest}
+          aria-disabled={testing}
           onClick={() => {
             void runTest();
           }}
@@ -1697,17 +1699,7 @@ export default function TrackerScoreObjectEditor({
           </table>
         )}
       </div>
-      {testError && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-app-danger/30 bg-app-danger/15 px-3 py-1.5 text-role-body text-app-danger">
-          <span>Error: {testError}</span>
-          <button
-            className="underline text-app-text-muted hover:text-app-text"
-            onClick={clearTestError}
-          >
-            dismiss
-          </button>
-        </div>
-      )}
+      <ScoreObjectErrorDialog error={testError} onClose={clearTestError} />
 
       {editingTrackIndex !== null && (
         <TrackPropertiesModal

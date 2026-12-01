@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ScoreObjectEditorComponentProps } from '../editor-registry';
 import type { ProjectDocumentCommitMetadata } from '../../../../../../shared/project-history';
 import SelectedCodeEditor from '../../editors/SelectedCodeEditor';
+import ScoreObjectErrorDialog from './ScoreObjectErrorDialog';
 import GeneratedScoreModal from './GeneratedScoreModal';
 import { useScoreObjectTest } from './useScoreObjectTest';
 
@@ -59,6 +60,7 @@ export default function ClojureObjectEditor({
   }, [runTest]);
 
   const handleReinitialize = useCallback(async () => {
+    if (reinitializing) return;
     if (!window.blueAPI?.reinitializeClojureRuntime) {
       setRuntimeError('Clojure runtime controls are unavailable in this build.');
       return;
@@ -76,7 +78,7 @@ export default function ClojureObjectEditor({
     } finally {
       setReinitializing(false);
     }
-  }, []);
+  }, [reinitializing]);
 
   const containerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -108,8 +110,8 @@ export default function ClojureObjectEditor({
         </label>
         <button
           type="button"
-          className="rounded border border-blue-border px-2 py-0.5 text-role-body text-gray-300 hover:border-blue-accent"
-          disabled={reinitializing}
+          className="rounded border border-blue-border px-2 py-0.5 text-role-body text-gray-300 hover:border-blue-accent aria-disabled:opacity-50"
+          aria-disabled={reinitializing}
           onClick={() => {
             void handleReinitialize();
           }}
@@ -119,8 +121,8 @@ export default function ClojureObjectEditor({
         </button>
         <button
           type="button"
-          className="rounded border border-blue-border px-2 py-0.5 text-role-body text-gray-300 hover:border-blue-accent"
-          disabled={testing}
+          className="rounded border border-blue-border px-2 py-0.5 text-role-body text-gray-300 hover:border-blue-accent aria-disabled:opacity-50"
+          aria-disabled={testing}
           onClick={() => {
             void handleTest();
           }}
@@ -129,20 +131,14 @@ export default function ClojureObjectEditor({
           {testing ? 'Testing...' : 'Test'}
         </button>
       </div>
-      {(runtimeError || testError) && (
-        <div className="px-3 py-1.5 text-role-body border-b shrink-0 bg-red-900/20 text-red-300 flex items-center gap-2">
-          <span>Error: {runtimeError ?? testError}</span>
-          <button
-            className="underline text-blue-muted hover:text-gray-200"
-            onClick={() => {
-              setRuntimeError(null);
-              clearTestError();
-            }}
-          >
-            dismiss
-          </button>
-        </div>
-      )}
+      <ScoreObjectErrorDialog
+        error={runtimeError ?? testError}
+        title={runtimeError ? 'Clojure runtime error' : undefined}
+        onClose={() => {
+          setRuntimeError(null);
+          clearTestError();
+        }}
+      />
       <div className="flex-1 overflow-hidden">
         <SelectedCodeEditor
           value={editor.text}

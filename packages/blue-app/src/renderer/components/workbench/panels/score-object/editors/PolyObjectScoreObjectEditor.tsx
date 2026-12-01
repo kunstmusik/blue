@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ScoreObjectEditorComponentProps } from '../editor-registry';
+import ScoreObjectErrorDialog from './ScoreObjectErrorDialog';
 import GeneratedScoreModal from './GeneratedScoreModal';
 import { useScoreObjectTest } from './useScoreObjectTest';
 
@@ -18,8 +19,9 @@ export default function PolyObjectScoreObjectEditor({
         <div className="flex items-center justify-end px-3 py-2 border-b border-blue-border shrink-0">
           <button
             type="button"
-            className="rounded border border-blue-border px-2 py-0.5 text-role-body text-gray-300 hover:border-blue-accent disabled:opacity-50"
-            disabled={!editor.canTest || testing}
+            className="rounded border border-blue-border px-2 py-0.5 text-role-body text-gray-300 hover:border-blue-accent disabled:opacity-50 aria-disabled:opacity-50"
+            disabled={!editor.canTest}
+            aria-disabled={testing}
             onClick={() => {
               void runTest();
             }}
@@ -28,17 +30,7 @@ export default function PolyObjectScoreObjectEditor({
             {testing ? 'Testing...' : 'Test'}
           </button>
         </div>
-        {testError && (
-          <div className="px-3 py-1.5 text-role-body border-b shrink-0 bg-red-900/20 text-red-300 flex items-center gap-2">
-            <span>Error: {testError}</span>
-            <button
-              className="underline text-blue-muted hover:text-gray-200"
-              onClick={clearTestError}
-            >
-              dismiss
-            </button>
-          </div>
-        )}
+        <ScoreObjectErrorDialog error={testError} onClose={clearTestError} />
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-blue-muted">
           <svg
             width="32"
@@ -69,8 +61,9 @@ export default function PolyObjectScoreObjectEditor({
         </span>
         <button
           type="button"
-          className="ml-auto rounded border border-blue-border px-2 py-0.5 text-role-body text-gray-300 hover:border-blue-accent disabled:opacity-50"
-          disabled={!editor.canTest || testing}
+          className="ml-auto rounded border border-blue-border px-2 py-0.5 text-role-body text-gray-300 hover:border-blue-accent disabled:opacity-50 aria-disabled:opacity-50"
+          disabled={!editor.canTest}
+          aria-disabled={testing}
           onClick={() => {
             void runTest();
           }}
@@ -79,17 +72,7 @@ export default function PolyObjectScoreObjectEditor({
           {testing ? 'Testing...' : 'Test'}
         </button>
       </div>
-      {testError && (
-        <div className="px-3 py-1.5 text-role-body border-b shrink-0 bg-red-900/20 text-red-300 flex items-center gap-2">
-          <span>Error: {testError}</span>
-          <button
-            className="underline text-blue-muted hover:text-gray-200"
-            onClick={clearTestError}
-          >
-            dismiss
-          </button>
-        </div>
-      )}
+      <ScoreObjectErrorDialog error={testError} onClose={clearTestError} />
       <div className="flex-1 overflow-auto bg-black">
         <table className="w-full border-collapse text-role-body">
           <thead>

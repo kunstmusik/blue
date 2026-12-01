@@ -5,6 +5,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import JavaScriptRuntimeStatusIndicator from '../components/workbench/panels/score-object/editors/JavaScriptRuntimeStatusIndicator';
+import { HostDocumentContext } from '../hooks/use-host-document';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -44,7 +45,7 @@ describe('JavaScriptRuntimeStatusIndicator', () => {
     });
 
     expect(reinitializeJavaScriptRuntime).toHaveBeenCalledTimes(1);
-    expect(container.textContent).not.toContain('Error:');
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
   });
 
   it('shows runtime errors returned by the JavaScript reinitialize action', async () => {
@@ -58,7 +59,11 @@ describe('JavaScriptRuntimeStatusIndicator', () => {
     });
 
     await act(async () => {
-      root.render(<JavaScriptRuntimeStatusIndicator />);
+      root.render(
+        <HostDocumentContext.Provider value={document}>
+          <JavaScriptRuntimeStatusIndicator />
+        </HostDocumentContext.Provider>,
+      );
     });
 
     const button = Array.from(container.querySelectorAll('button')).find(
@@ -69,6 +74,8 @@ describe('JavaScriptRuntimeStatusIndicator', () => {
       button?.click();
     });
 
-    expect(container.textContent).toContain('QuickJS is unavailable');
+    const dialog = document.querySelector('[role="alertdialog"]');
+    expect(dialog?.querySelector('h2')?.textContent).toBe('JavaScript runtime error');
+    expect(dialog?.querySelector('pre')?.textContent).toBe('QuickJS is unavailable');
   });
 });

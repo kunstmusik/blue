@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { ScoreObjectEditorTargetSnapshot } from '../../../../../../shared/project-editor';
 import { useProjectStore } from '../../../../../stores/project-store';
 
@@ -17,12 +17,16 @@ export function useScoreObjectTest(
   preparePreview?: () => Promise<void>,
 ): ScoreObjectTestState {
   const flushPendingPatches = useProjectStore((s) => s.flushPendingPatches);
+  const inFlight = useRef(false);
   const [testing, setTesting] = useState(false);
   const [testOutput, setTestOutput] = useState<string | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
 
   const runTest = useCallback(async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setTesting(true);
+    setTestOutput(null);
     setTestError(null);
     try {
       await flushPendingPatches();
@@ -38,6 +42,7 @@ export function useScoreObjectTest(
     } catch (err) {
       setTestError(err instanceof Error ? err.message : String(err));
     } finally {
+      inFlight.current = false;
       setTesting(false);
     }
   }, [flushPendingPatches, target, libraryEditorSessionId, preparePreview]);

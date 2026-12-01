@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vite-plus/test';
 import { BlueData, External, PolyObject } from '@blue/data';
 import { createScoreObjectEditorDocument } from '../shared/project-editor';
 import { executeExternalTest, executeExternalTestSync } from './external-executor';
+import { testScoreObject } from './score-object-test';
 import type { ScoreObjectEditorRequest } from '../shared/project-editor';
 import { setExternalCommandExecutor } from '@blue/data';
 
@@ -113,18 +114,15 @@ describe('External test pipeline (BlueData → document → executor)', () => {
   );
 
   it(
-    'handles command failure gracefully',
+    'returns command failures through the score object test request',
     async () => {
       const { data, request } = makeProjectWithExternal('false', '');
-      const doc = createScoreObjectEditorDocument(data, request);
 
-      const result = await executeExternalTest({
-        commandLine: (doc!.editor as { commandLine: string }).commandLine,
-        text: (doc!.editor as { scoreText: string }).scoreText,
-        projectDir: null,
+      await expect(testScoreObject(data, request)).resolves.toMatchObject({
+        ok: false,
+        output: '',
+        error: expect.stringContaining('false'),
       });
-      expect(result.ok).toBe(false);
-      expect(result.error).toBeTruthy();
     },
     EXTERNAL_PROCESS_TEST_TIMEOUT,
   );

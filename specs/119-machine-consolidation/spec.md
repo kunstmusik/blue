@@ -28,7 +28,7 @@ A composer opens a project or reusable resource containing Sounds and ObjectBuil
 
 ### User Story 2 - Make one sound with one editor (Priority: P1)
 
-A composer adds a Machine, edits its sound and controls, and auditions it immediately. One note covers the clip duration by default. Its interface, private instrument, presets, comments, and automation belong to one editor.
+A composer adds a Machine, edits its sound and controls, and auditions it from the score selection. One note covers the clip duration by default. Its interface, private instrument, presets, comments, and automation belong to one editor.
 
 **Why this priority**: Consolidation should reduce the concepts needed to create a one-off sound.
 
@@ -38,7 +38,7 @@ A composer adds a Machine, edits its sound and controls, and auditions it immedi
 
 1. **Given** a new Machine, **When** placed and played, **Then** its default Audio output produces one note of the object duration without requiring a generator script or executing retained generator code.
 2. **Given** a Machine edit, **When** committed, undone and redone, **Then** names, identities, values, code, dirty state, references and required running-audio reconciliation are restored correctly.
-3. **Given** an audition, **When** closed or cancelled, **Then** temporary compilation and preview state is released and the canonical project matches its committed state.
+3. **Given** an audition, **When** stopped or cancelled, **Then** temporary compilation and preview state is released and the canonical project matches its committed state.
 4. **Given** a Machine with authored instrument and generator content, **When** its output is changed between Audio, Score and Both, **Then** the selected paths are active, the inactive content remains available, and undo/redo and save/reopen preserve the choice and content.
 
 ### User Story 3 - Generate patterns with a private sound (Priority: P1)

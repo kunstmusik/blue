@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   DEFAULT_PLAYBACK_FPS,
@@ -16,6 +17,29 @@ import {
 } from '../stores/playback-store';
 import { createEmptyProjectEditorSnapshot } from '../../shared/project-editor';
 import { useProjectStore } from '../stores/project-store';
+
+vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+
+it('reports playback errors from the engine status and IPC with one toast ID', () => {
+  const playback = usePlaybackStore.getState();
+  playback.setStatus({ status: 'stopped', message: '' });
+  expect(toast.error).not.toHaveBeenCalled();
+
+  playback.setStatus({ status: 'error', message: 'Csound could not start' });
+  playback.setError('The score generator failed');
+
+  expect(toast.error).toHaveBeenCalledTimes(2);
+  expect(toast.error).toHaveBeenNthCalledWith(
+    1,
+    'Playback failed',
+    expect.objectContaining({ id: 'playback-error', description: 'Csound could not start' }),
+  );
+  expect(toast.error).toHaveBeenNthCalledWith(
+    2,
+    'Playback failed',
+    expect.objectContaining({ id: 'playback-error', description: 'The score generator failed' }),
+  );
+});
 
 it('preserves an active audition through a partial internal restart (T052)', () => {
   const anchor = { ...createEmptyProjectEditorSnapshot().transport, renderStartTime: 42 };
@@ -78,6 +102,7 @@ function seedProject(renderStartTime = 8): void {
 }
 
 beforeEach(() => {
+  vi.mocked(toast.error).mockClear();
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
   __testResetPlaybackSessionWatermark();

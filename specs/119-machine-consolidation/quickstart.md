@@ -196,3 +196,9 @@ At 100% zoom in the built macOS Electron application, a disposable project exerc
 The existing local library upgrades from version 1 to version 2 on open. File-backed repository tests cover legacy Machine modes, nested metadata, import deduplication, repeat opens, and rollback with retry after an interrupted upgrade.
 
 The Blue 3 client test publishes a canonical Both Machine and imports a new library item with the same XML and score targets. In `blue-site`, the isolated HTTP integration suite passed all 29 tests, including authenticated Machine publishing and anonymous download through the service. Both responses retained the canonical type and exact XML. The bundled manual rendered with the Machine, Live Space, library upgrade, and Blue Share documentation.
+
+### Score testing and audition follow-up
+
+Select a timeline Machine or Instance and use **Audition ScoreObjects** (Cmd/Ctrl+Shift+A) to hear it. In the Machine editor, use **Test** to inspect the generated score. The library draft editor also offers **Audition** for unsaved changes.
+
+In the built macOS Electron app, the bundled Python example passed three consecutive Test runs. A disposable copy with a 5.25-second delay reproduced the previous Java transport timeout and returned generated notes with the new limit. The score-level Audition command started playback for the selected clip.

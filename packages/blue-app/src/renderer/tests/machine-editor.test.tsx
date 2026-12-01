@@ -29,18 +29,7 @@ import { usePlaybackStore } from '../stores/playback-store';
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-const { runTest } = vi.hoisted(() => ({ runTest: vi.fn(async () => undefined) }));
-
-vi.mock('../components/workbench/panels/score-object/editors/useScoreObjectTest', () => ({
-  useScoreObjectTest: () => ({
-    testing: false,
-    testOutput: null,
-    testError: null,
-    runTest,
-    clearTestOutput: vi.fn(),
-    clearTestError: vi.fn(),
-  }),
-}));
+const testScoreObject = vi.fn();
 
 vi.mock('../components/workbench/panels/score-object/editors/JythonRuntimeStatusIndicator', () => ({
   default: () => <span>Jython status</span>,
@@ -99,7 +88,8 @@ let root: Root;
 
 beforeEach(() => {
   usePlaybackStore.setState({ isAuditioning: false, auditionOwner: null });
-  runTest.mockClear();
+  testScoreObject.mockReset().mockResolvedValue({ ok: true, output: 'i1 0 1' });
+  vi.stubGlobal('blueAPI', { testScoreObject });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -108,6 +98,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.unstubAllGlobals();
 });
 
 async function renderMachine(machine = new Machine()) {
@@ -651,46 +642,63 @@ describe('Machine editor', () => {
     expect(original).toEqual(before);
   });
 
-  it('auditions the default Machine with the keyboard test action', async () => {
-    await renderMachine();
+  it('tests the default Machine with the keyboard shortcut', async () => {
+    const { document } = await renderMachine();
     const test = button('Test');
     await act(async () => {
       test.dispatchEvent(new KeyboardEvent('keydown', { key: 't', ctrlKey: true, bubbles: true }));
     });
-    expect(runTest).toHaveBeenCalledOnce();
+    expect(testScoreObject).toHaveBeenCalledExactlyOnceWith({ target: document.target });
+  });
+
+  it('shows a rejected Test in a modal and returns focus on dismissal', async () => {
+    const error = 'Could not run cmask.\nCheck the external command.';
+    const failedTest = Promise.withResolvers<{ ok: false; error: string }>();
+    testScoreObject.mockReturnValue(failedTest.promise);
+    await renderMachine();
+    const testButton = button('Test');
+    testButton.focus();
+    await act(async () => testButton.click());
+    expect(testButton.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(testButton);
+    await act(async () => testButton.click());
+    expect(testScoreObject).toHaveBeenCalledOnce();
+    await act(async () => failedTest.resolve({ ok: false, error }));
+
+    const dialog = document.querySelector('[role="alertdialog"]')!;
+    const close = dialog.querySelector('button')!;
+    expect(container.textContent).not.toContain(error);
+    expect(dialog.querySelector('h2')?.textContent).toBe('Score generation failed');
+    expect(dialog.querySelector('pre')?.textContent).toBe(error);
+    expect(document.activeElement).toBe(close);
+
+    await act(async () => {
+      close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(testButton);
   });
 
   it.each(['timeline', 'instance'] as const)(
-    'releases only its own %s audition on close',
+    'leaves auditioning to the score for a %s placement',
     async (placement) => {
-      const machine = retainedMachine();
-      const before = machine.saveAsXML().toXml();
-      const document = makeDocument(machine);
+      const document = makeDocument();
       if (placement === 'instance')
         document.target = { ...document.target, ownerKind: 'library', displayContext: 'instance' };
-      const audition = vi
-        .spyOn(usePlaybackStore.getState(), 'auditionScoreObjects')
-        .mockImplementation(async (_ids, owner) => {
-          usePlaybackStore.setState({ isAuditioning: true, auditionOwner: owner });
-        });
+      const Editor = resolveEditorComponent(document.editor);
       const stop = vi.spyOn(usePlaybackStore.getState(), 'stopAuditioning').mockResolvedValue();
+      usePlaybackStore.setState({ isAuditioning: true, auditionOwner: {} });
       try {
-        const Editor = resolveEditorComponent(document.editor);
         await act(async () => root.render(<Editor document={document} onPatch={vi.fn()} />));
-        await act(async () => button('Audition').click());
-        const owner = audition.mock.calls[0]?.[1];
-        await act(async () => root.render(<div />));
-        expect(stop).toHaveBeenCalledWith(owner);
-        expect(machine.saveAsXML().toXml()).toBe(before);
-        stop.mockClear();
-        await act(async () => root.render(<Editor document={document} onPatch={vi.fn()} />));
-        await act(async () =>
-          usePlaybackStore.setState({ isAuditioning: true, auditionOwner: {} }),
-        );
+        expect(button('Test')).toBeTruthy();
+        expect(
+          [...container.querySelectorAll('button')].some((control) =>
+            control.textContent?.toLowerCase().includes('audition'),
+          ),
+        ).toBe(false);
         await act(async () => root.render(<div />));
         expect(stop).not.toHaveBeenCalled();
       } finally {
-        audition.mockRestore();
         stop.mockRestore();
       }
     },
@@ -710,54 +718,18 @@ describe('Machine editor', () => {
       const Editor = resolveEditorComponent(document.editor);
       await act(async () =>
         root.render(
-          <Editor document={document} onPatch={vi.fn()} preparePreview={preparePreview} />,
+          <Editor
+            document={document}
+            onPatch={vi.fn()}
+            librarySessionId="draft-1"
+            preparePreview={preparePreview}
+          />,
         ),
       );
       await act(async () => button('Audition').click());
       await act(async () => root.render(<div />));
       await act(async () => release());
       expect(audition).not.toHaveBeenCalled();
-    } finally {
-      audition.mockRestore();
-    }
-  });
-
-  it('starts and stops realtime audition for the edited timeline Machine', async () => {
-    const audition = vi
-      .spyOn(usePlaybackStore.getState(), 'auditionScoreObjects')
-      .mockResolvedValue();
-    const stop = vi.spyOn(usePlaybackStore.getState(), 'stopAuditioning').mockResolvedValue();
-    try {
-      usePlaybackStore.setState({ isAuditioning: false });
-      await renderMachine();
-      await act(async () => button('Audition').click());
-      expect(audition).toHaveBeenCalledWith(['machine-0'], expect.any(Object));
-      await act(async () =>
-        usePlaybackStore.setState({
-          isAuditioning: true,
-          auditionOwner: audition.mock.calls[0]?.[1],
-        }),
-      );
-      await act(async () => button('Stop audition').click());
-      expect(stop).toHaveBeenCalledOnce();
-    } finally {
-      usePlaybackStore.setState({ isAuditioning: false });
-      audition.mockRestore();
-      stop.mockRestore();
-    }
-  });
-
-  it('auditions the selected placement while editing a shared Machine', async () => {
-    const audition = vi
-      .spyOn(usePlaybackStore.getState(), 'auditionScoreObjects')
-      .mockResolvedValue();
-    try {
-      const document = makeDocument();
-      document.target = { ...document.target, ownerKind: 'library', displayContext: 'instance' };
-      const Editor = resolveEditorComponent(document.editor);
-      await act(async () => root.render(<Editor document={document} onPatch={vi.fn()} />));
-      await act(async () => button('Audition').click());
-      expect(audition).toHaveBeenCalledWith(['machine-0'], expect.any(Object));
     } finally {
       audition.mockRestore();
     }
