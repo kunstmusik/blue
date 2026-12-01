@@ -72,6 +72,17 @@ function setup(xml: string) {
 }
 
 describe('Project compatibility warnings', () => {
+  it('opens the bundled ObjectBuilder example without compatibility warnings', async () => {
+    const examplePath = join(__dirname, '../../assets/examples/soundObjects/objectBuilder.blue');
+    const { api, environment } = setup(readFileSync(examplePath, 'utf8'));
+
+    await expect(api.openProjectFile(examplePath)).resolves.toBe(true);
+    expect(environment.broadcastToWorkbenchWindows).toHaveBeenCalledWith(
+      'project-loaded',
+      expect.objectContaining({ compatibilityWarnings: undefined }),
+    );
+  });
+
   it('uses the same non-blocking report for ordinary opens and keeps cancelled opens quiet', async () => {
     const { api, environment } = setup(
       '<blueData><score><timeState><timeUnit>5</timeUnit></timeState></score></blueData>',
