@@ -135,7 +135,7 @@ feature must not depend on making the application directory writable.
 1. Capture a recursive content digest or file listing+hashes of packaged `assets/examples`.
 2. Launch Blue and choose **File → Open Example**.
 3. Confirm the Copy and Open explanation, then choose an example with bundled relative assets such
-   as `techniques/pvoc2.blue`.
+   as `techniques/pvoc2_audio_machine.blue`.
 4. Render it to disk.
 5. Edit and save the opened user-copy project, close it, and open it again through Open Example.
 

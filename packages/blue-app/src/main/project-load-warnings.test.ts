@@ -72,8 +72,8 @@ function setup(xml: string) {
 }
 
 describe('Project compatibility warnings', () => {
-  it('opens the bundled ObjectBuilder example without compatibility warnings', async () => {
-    const examplePath = join(__dirname, '../../assets/examples/soundObjects/objectBuilder.blue');
+  it('opens the bundled Score Machine example without compatibility warnings', async () => {
+    const examplePath = join(__dirname, '../../assets/examples/soundObjects/score_machine.blue');
     const { api, environment } = setup(readFileSync(examplePath, 'utf8'));
 
     await expect(api.openProjectFile(examplePath)).resolves.toBe(true);
