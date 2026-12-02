@@ -19,10 +19,10 @@ export function prepareCommandLine(
   if (!cmd.includes('$infile')) {
     cmd = cmd + ' ' + inFileName;
   } else {
-    cmd = cmd.replace(/\$infile/g, inFileName);
+    cmd = cmd.replace(/\$infile/g, () => inFileName);
   }
   if (outFileName !== undefined) {
-    cmd = cmd.replace(/\$outfile/g, outFileName);
+    cmd = cmd.replace(/\$outfile/g, () => outFileName);
   }
   return cmd.trim();
 }
