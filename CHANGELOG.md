@@ -28,6 +28,7 @@ copy, check playback, automation, and a disk render in Blue 3.
 - Parallel freezing for multiple SoundObjects, with a configurable limit on concurrent renders. Keep the generated freeze audio alongside the project when moving it.
 - Drop-frame SMPTE timecode at 29.97 and 59.94 fps, with consistent formatting across rulers, transport, markers, and score object fields. See the [timecode guide](docs/manual/time.qmd).
 - Context-aware Csound opcode completion and links to the Csound manual in code editors.
+- Blue can expose the active project and engine to local Model Context Protocol (MCP) clients. Access defaults to read-only, with optional project edits, playback, and WAV rendering. See the [Blue MCP guide](docs/manual/mcp.qmd).
 - The standalone `blue-cli` command-line compiler replaces the old desktop `blue --compile` workflow. Use `blue-cli compile -p project.blue -o project.csd` for disk-render CSD output. Realtime and Blue Live CSD output are also available. See the [CLI guide](packages/blue-cli/README.md).
 - A bundled Blue 3 user manual and an **Open Example Project** command that opens an editable copy of a factory example.
 
@@ -40,7 +41,7 @@ copy, check playback, automation, and a disk render in Blue 3.
 - The new workbench has dockable panels and floating editor windows, and remembers your layout across restarts. Windows and Linux also have a menu bar visibility option.
 - Blue bundles Blue Engine and loads a separately installed Csound 7 shared library for playback, disk rendering, and freeze. An old Csound executable preference does not select the runtime. Use **Check Engine and Csound** in Realtime Render settings to verify discovery, then check your audio and MIDI device selections. Basic editing works without Csound. Java 17 or later is required for Java-backed features such as Clojure and Jython. See [runtime settings](docs/manual/settings.qmd).
 - The **Libraries** panel brings reusable instruments, UDOs, effects, and SoundObjects together. A first-run scan imports recognized user libraries from the default Java Blue configuration folder into an empty Blue 3 library and leaves the Java files intact. Use **Import XML…** for libraries kept elsewhere. Project instruments and UDOs remain in their project panels, and project-shared SoundObjects are in **SoundObject Library**.
-- Blue Share imports now go into the User Library as independent resources for later use in a project. You can browse and import without signing in. Sign in to publish or manage your submissions. See the [Blue Share guide](docs/manual/tools.qmd#blue-share).
+- Blue Share imports now go into the User Library as independent resources for later use in a project. You can browse and import without signing in. Sign in to publish or manage your submissions. Publishing resources, including Machines, requires accepting the publishing terms. See the [Blue Share guide](docs/manual/tools.qmd#blue-share).
 - BlueX7 uses a new six-operator renderer and tabbed voice editor with parameter automation. Supported Blue 2 voices load, but the new synthesis can sound different. Audition existing voices before replacing a reference render. Saving back through Java Blue does not preserve Blue 3's BlueX7 automation metadata. See the [BlueX7 compatibility notes](docs/blue-x7-modern-renderer.md).
 - Existing JMask objects without a saved generation mode open in **Mode 1 (Legacy)** to preserve playback. New JMask objects default to **Mode 2 (Corrected)**, which preserves fractional instrument IDs, stops note generation before the object's end, and runs oscillator frequency sweeps across its full duration. Use the **Mode 1** or **Mode 2** button in the JMask editor to switch modes. See the [JMask guide](docs/manual/soundobject-types.qmd#pattern-generators).
 - Legacy **Symmetric** clip fades load as **S-Curve**. Mixer panning is opt-in for legacy projects, preserving their existing routing until enabled.
@@ -57,6 +58,31 @@ copy, check playback, automation, and a disk render in Blue 3.
 ### Fixed
 
 - The JMask parameter visibility menu supports keyboard navigation in docked and floating editors.
+- External score generators run in the project directory and report command failures. The score object editors’ **Test** action and playback report errors with diagnostics.
+
+## [3.0.0-beta.7] - 2026-12-02
+
+Highlights since `3.0.0-beta.6`.
+
+### Added
+
+- Local MCP support lets compatible clients inspect the active project and engine. Enable read-write access if the client needs to edit, play, or render. See the [Blue MCP setup guide](https://kunstmusik.github.io/blue/mcp/).
+
+### Changed
+
+- **Machine replaces Sound and ObjectBuilder.** Existing objects open as Audio and Score Machines, respectively. Use the gear beside **Test** to choose Audio, Score, or Both. Both can play the Machine's own instrument and other project instruments. The local library updates automatically. Retest playback and automation in your existing projects before replacing your originals.
+- Blue Share supports publishing Machines after accepting the publishing terms. Older Sound and ObjectBuilder submissions import as Machines.
+- Existing JMask objects keep Legacy generation by default. New objects use Corrected generation, which preserves fractional instrument IDs and applies frequency sweeps across the object duration.
+- Refreshed the app icons on macOS, Windows, and Linux.
+
+### Fixed
+
+- The score object editors’ **Test** action and playback report errors with diagnostics. External score generators run in the project directory, including directories with spaces. Blue also finds common Homebrew and user command directories when launched from the macOS Finder.
+- The JMask parameter visibility menu supports keyboard navigation in docked and floating editors.
+
+### Security
+
+- Updated bundled dependencies to address security advisories.
 
 ## [3.0.0-beta.6] - 2026-11-16
 
@@ -77,4 +103,5 @@ Highlights since `3.0.0-beta.5`.
 - Fixed Csound 7 library detection on Windows and stopped playback from creating an unnecessary media folder.
 - Fixed several command-line compilation issues for projects that use Java, external score generators, Scala tuning files, or audio file layout information.
 
+[3.0.0-beta.7]: https://github.com/kunstmusik/blue/compare/v3.0.0-beta.6...v3.0.0-beta.7
 [3.0.0-beta.6]: https://github.com/kunstmusik/blue/compare/v3.0.0-beta.5...v3.0.0-beta.6

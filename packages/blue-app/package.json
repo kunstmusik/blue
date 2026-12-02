@@ -1,6 +1,6 @@
 {
   "name": "@blue/app",
-  "version": "3.0.0-beta.6",
+  "version": "3.0.0-beta.7",
   "description": "Blue music composition environment for Csound",
   "homepage": "https://github.com/kunstmusik/blue",
   "license": "GPL-3.0-or-later",
