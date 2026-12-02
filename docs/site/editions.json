@@ -6,10 +6,17 @@
       "label": "Blue 3.0.0-beta.6 (prerelease)",
       "sourceSha": "308bc5c8ae479a44a047a96531edb1d673253069",
       "tag": "v3.0.0-beta.6"
+    },
+    {
+      "key": "v3.0.0-beta.7",
+      "channel": "prerelease",
+      "label": "Blue 3.0.0-beta.7 (prerelease)",
+      "sourceSha": "664ff6f091b22c7e3eb8ad0b9a4c3abefcca52a8",
+      "tag": "v3.0.0-beta.7"
     }
   ],
   "tooling": [],
   "recommended": {
-    "desktop": "v3.0.0-beta.6"
+    "desktop": "v3.0.0-beta.7"
   }
 }
