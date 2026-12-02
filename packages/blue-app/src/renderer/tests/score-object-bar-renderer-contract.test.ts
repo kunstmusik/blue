@@ -1,4 +1,6 @@
+import { Machine, TimeContext } from '@blue/data';
 import { describe, it, expect } from 'vite-plus/test';
+import { createBarRendererForSoundObject } from '../../shared/project-editor/snapshot-score';
 import type {
   ScoreObjectBarRendererSnapshot,
   GenericBarRendererSnapshot,
@@ -12,6 +14,19 @@ import type {
 } from '../../shared/project-editor';
 
 describe('ScoreObjectBarRendererSnapshot contract', () => {
+  it.each(['AUDIO', 'SCORE', 'BOTH'] as const)('uses the M letter renderer in %s mode', (mode) => {
+    const machine = new Machine();
+    machine.setName('My Machine');
+    machine.setOutputMode(mode);
+
+    expect(createBarRendererForSoundObject(machine, new TimeContext())).toMatchObject({
+      kind: 'letter',
+      letter: 'M',
+      labelLines: ['My Machine'],
+      mappingStatus: 'supported',
+    });
+  });
+
   it('creates generic renderer for GenericScore', () => {
     const snap: GenericBarRendererSnapshot = {
       kind: 'generic',
