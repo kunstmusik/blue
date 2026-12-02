@@ -21,9 +21,9 @@
     <main>
       <h1 id="main-title" tabindex="-1">Blue Projects AI skill</h1>
       <p>
-        <code>blue-projects</code> teaches a coding agent how to work with Blue's
-        <code>.blue</code> composition files without opening the desktop app. It includes a
-        walkthrough and a sample project.
+        <code>blue-projects</code> teaches a coding agent how to work with the active project in
+        Blue or with a saved <code>.blue</code> file. It includes a walkthrough and a sample
+        project.
       </p>
       <h2>Install the skill</h2>
       <p>Use Node.js 22.20 or later and run the following command from your project folder.</p>
@@ -36,7 +36,14 @@
         >
         for supported agents and installation options.
       </p>
-      <h2>What you can ask your agent to do</h2>
+      <h2>Work with the active project</h2>
+      <p>
+        Connect your agent using the <a href="{{prefix}}mcp/">Blue MCP setup guide</a> and ask it to
+        inspect the active project, including unsaved changes. With read-write access, you can also
+        ask it to make supported edits, start playback, or render a WAV file.
+      </p>
+      <h2>Work with a saved file</h2>
+      <p>These workflows work with Blue closed and require no MCP connection.</p>
       <ul>
         <li>Inspect a project's instruments, score layers, and load diagnostics.</li>
         <li>Make a targeted edit, save a separate copy, and reload it to verify the change.</li>

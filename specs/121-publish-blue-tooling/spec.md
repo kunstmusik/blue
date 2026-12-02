@@ -40,16 +40,18 @@ A composer or CI maintainer installs the CLI or invokes it on demand and generat
 
 ### User Story 3 — Install a skill for working with Blue projects (Priority P2)
 
-A user installs the `blue-projects` skill into an agent-enabled workspace. The agent follows its instructions to inspect or edit a project with the Node library or compile it with the CLI.
+A user installs the `blue-projects` skill into an agent-enabled workspace. The agent uses Blue MCP for the active project when connected and uses the Node library or CLI for work on saved files.
 
 **Why this priority** — It gives agents the same tested starting points available to developers and composers.
 
-**Independent test** — Install the named skill from GitHub into a clean workspace and follow its documented workflows with the corresponding npm release.
+**Independent test** — Install the named skill into a clean workspace and follow the [skill contract's acceptance cases](contracts/blue-projects-skill.md) with and without Blue MCP.
 
 **Acceptance scenarios**
 
 1. **Given** a supported agent and a clean workspace, **when** a user installs `blue-projects` from `kunstmusik/blue` using `npx skills`, **then** the agent can discover the skill and its included references.
-2. **Given** an installed skill and a project, **when** the user asks to inspect, edit, or compile it, **then** the skill identifies the appropriate package, documents the applicable setup and side effects, and provides enough detail to verify the result.
+2. **Given** an installed skill and a saved project, **when** the user asks to inspect, edit, or compile the file with or without MCP, **then** the skill identifies the appropriate package, documents the applicable setup and side effects, and provides enough detail to verify the result.
+3. **Given** an installed skill and a connected Blue MCP server, **when** the user asks about the active project, **then** the agent uses the live project state, including unsaved edits.
+4. **Given** a live action that MCP cannot perform, **when** the user requests that action, **then** the agent explains the blocker and gets the user's agreement before switching to a saved file.
 
 ### Edge Cases
 
@@ -66,7 +68,7 @@ A user installs the `blue-projects` skill into an agent-enabled workspace. The a
 - **FR-003** — The data documentation must include a runnable Node inspect, edit, save, and reload example. It must explain supported entry points, XML diagnostics and normalization, timing units, and runtime requirements for CSD generation. Browser guidance must match a verified integration.
 - **FR-004** — The published CLI must preserve the existing `blue-cli compile` command, disk, realtime, and Blue Live modes, output protection, and host handling of project-relative resource and runtime dependencies.
 - **FR-005** — The CLI documentation must describe npm install and on-demand invocation, supported environments, Java prerequisites, compilation modes, project code execution, and the relationship between CSD output and audio rendering.
-- **FR-006** — The public `blue-projects` skill must be installable by name from the Blue GitHub repository. It must explain when to use the library or CLI, how to preserve the source when editing, and how to verify each result. Its shipped references must work from an installed skill directory.
+- **FR-006** — The public `blue-projects` skill must be installable by name from the Blue GitHub repository. It must explain when to use Blue MCP, the library, or the CLI, how to preserve the source when editing a saved file, and how to verify the result. Its shipped references and saved-file workflows must work without MCP.
 - **FR-007** — Release verification must use clean consumer installs of the actual publication artifacts. The tarballs must include runtime resources and applicable licenses and notices, and exclude the data package’s compiled test suite.
 - **FR-008** — The release procedure must distinguish prerelease and default channels and record how to recover when one package publishes and the other fails.
 
@@ -92,7 +94,7 @@ A user installs the `blue-projects` skill into an agent-enabled workspace. The a
 
 - **SC-001** — Both documented module-loading paths run the same successful project round trip from a fresh installation. One invalid project case reports diagnostics and leaves the filesystem unchanged.
 - **SC-002** — On each declared CLI platform, a fresh installation generates CSDs for one plain fixture and one Java-backed fixture, and the missing-Java case reports failure while preserving the output.
-- **SC-003** — The named skill installs in one clean agent workspace. Its instructions reproduce one inspect-and-save workflow and one CLI compilation using the corresponding package versions.
+- **SC-003** — The named skill installs in one clean agent workspace and passes the connected, offline, and blocked-live-action cases in the [skill contract](contracts/blue-projects-skill.md).
 - **SC-004** — Both publishable artifacts pass inventory checks and all applicable consumer acceptance checks before a release is announced. The operator can verify the exact source revision and the intended release channel for each package.
 
 ## Assumptions

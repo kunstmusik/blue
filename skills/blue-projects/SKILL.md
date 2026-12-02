@@ -1,24 +1,31 @@
 ---
 name: blue-projects
-description: Inspect, edit, validate, and compile Blue (.blue) Csound projects in Node.js or from the command line using @kunstmusik/blue-data and @kunstmusik/blue-cli. Use when asked to read, inspect diagnostics, modify, save, or compile .blue composition files to .csd without launching the Blue desktop app.
+description: Work with Blue Csound compositions in the desktop app or on disk. Use for inspecting, editing, playing, or rendering the active project through Blue MCP, or inspecting, editing, validating, or compiling saved .blue files with Blue Data and Blue CLI.
 license: GPL-3.0-or-later
 ---
 
 # Blue Projects
 
-Work with [Blue](https://github.com/kunstmusik/blue) (`.blue`) Csound composition files outside the desktop application using `@kunstmusik/blue-data@0.1.0-beta.1` and `@kunstmusik/blue-cli@0.1.0-beta.1`.
+## Choose a workflow
 
-## Compatible Versions & Prerequisites
+- **Active project in Blue** — Use the Blue MCP tools exposed by the client. Start with `get_project_summary` to identify the active project and its current state, including unsaved changes.
+- **Saved `.blue` file** — Use `@kunstmusik/blue-data` for inspection, diagnostics, and targeted edits without executing project code. Use `@kunstmusik/blue-cli` to compile to a `.csd` file. These workflows work without Blue running or MCP configured.
+- **Blocked live request** — Report the blocker. If the client supports local MCP but has no Blue connection, point the user to the setup guide. If Blue reports no active project, ask the user to open one. Offer the saved-file workflow when it can satisfy the request, and switch only if the user agrees. The saved file may omit unsaved changes.
+
+## Active project through Blue MCP
+
+- Discover the tools available in the current session. Use `get_instrument` or `list_score_objects` for details and `generate_csd` for observation-only disk-profile CSD generation. If Blue reports `EXECUTION_REQUIRED`, explain the limit. Compiling the saved file with the CLI is a separate action that can execute project code.
+- For a requested live edit, playback, or WAV render, use the corresponding tool with the current document receipt as `expected`. Use a score-object locator obtained with that same receipt. On `CONFLICT`, reread the active project and verify the target and intended change before retrying. Report when the target or intent needs clarification.
+- If a requested write is blocked by read-only access, explain how to select **Read-write** in **Settings → MCP** and click **Apply**. Rediscover the tools after the user changes access. Blue may also ask for approval for playback or rendering. Live edits appear in Blue's undo history. Verify the edit in the active project and tell the user to save in Blue to persist it.
+
+See the [Blue MCP setup guide](https://kunstmusik.github.io/blue/mcp/) for client configuration and troubleshooting.
+
+## Offline prerequisites
 
 - **Compatible npm packages**: `@kunstmusik/blue-data@0.1.0-beta.1` and `@kunstmusik/blue-cli@0.1.0-beta.1`.
 - **Node.js `>=22`**: Required for both packages. `@kunstmusik/blue-data` supports native ESM and CommonJS with shared `BlueData` identity and TypeScript `NodeNext` declarations (plus portable ESM for browser bundlers). `@kunstmusik/blue-cli` targets macOS `arm64`, Windows `x64`, and Linux `x64` (if `pnpm` prompts to approve native build scripts for `zeromq`, run `pnpm approve-builds`).
 - **Java `>=17` (only for Java-backed projects)**: Needed only when compiling projects that use `ClojureObject`, `PythonObject`, Python or Clojure `ObjectBuilder`, `PythonInstrument`, or `PythonProcessor`. `@kunstmusik/blue-cli` bundles the Java helper (`blue-java.jar`) and Jython `pythonLib`, resolving `JAVA_HOME/bin/java` (`java.exe` on Windows) when `JAVA_HOME` is set or `java` from `PATH`. Plain `.blue` projects and JavaScript-only objects (`JavaScriptObject`, JavaScript `ObjectBuilder` executed via bundled QuickJS WASM) do **not** require Java.
 - **Csound 7 (separate, optional)**: Needed only when rendering a generated `.csd` file to audio or playing it in realtime (`csound project.csd`). Inspecting, editing, and compiling `.blue` files to `.csd` text do not require Csound.
-
-## Workflow Choice Guide
-
-- **Use `@kunstmusik/blue-data@0.1.0-beta.1`** when inspecting `.blue` XML, checking loader diagnostics (`readProjectXml`), reading metadata, arrangement instruments, score layers, or timing primitives, or making targeted edits safely **without executing project code**.
-- **Use `@kunstmusik/blue-cli@0.1.0-beta.1`** (`npx @kunstmusik/blue-cli@0.1.0-beta.1 compile ...` or `blue-cli compile ...`) when compiling a `.blue` project to a disk (default), `--realtime`, or `--bluelive` `.csd` file with bundled QuickJS, bundled Java helper, external score command, and project-relative resource support.
 
 ## Security Warning: Compilation Executes Project Code
 
