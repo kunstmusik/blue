@@ -292,8 +292,8 @@ later is a user-visible action; unavailable execution does not authorize droppin
 For SL-H02, the historical Java constructor writes `syntaxType=Python`; the pre-transition editor
 callbacks using it were commented out, while `isExternal` determined execution mode. The corpus
 contains five exact Python hints, including two alongside `isExternal=true`. Accept that exact
-default as redundant dormant editor metadata for either normalized `PYTHON` or `EXTERNAL` mode,
-warn, and omit it while preserving the language mode and code. Any other syntax string, duplicate
+default as redundant dormant editor metadata for either normalized `PYTHON` or `EXTERNAL` mode
+and omit it silently while preserving the language mode and code. Any other syntax string, duplicate
 field, or conflicting `languageType`/`isExternal` representations reject. The source permits
 arbitrary syntax strings; do not infer a historical vocabulary from those setters.
 
@@ -438,7 +438,7 @@ Verify these concentrated defects/risks through the actual public boundary:
   Safe numeric setter arguments normalize to strings; rounded or out-of-range input is rejected.
 - Time aliases in SL-H05 delegate primitive unit/type domains and preserved base names to the
   common time acceptance matrix. Project version is unnecessary for these class conversions.
-- The narrow ObjectBuilder obsolete-editor warning rule cannot be broadened before confirming
+- The narrow ObjectBuilder obsolete-editor normalization rule cannot be broadened before confirming
   historical behavior and declaring safe canonical output. PianoRoll's historical ruler interval
   and unresolved tuning filename are named typed metadata/dependency contracts, not unknown bags.
 - For existing TS aliases that lack writer evidence, support is an explicit compatibility decision

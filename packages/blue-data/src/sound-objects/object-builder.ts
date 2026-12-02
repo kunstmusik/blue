@@ -69,7 +69,10 @@ export class ObjectBuilder extends Machine {
     return this.getLanguageType() === 'PYTHON';
   }
 
-  /** Reconstructs the object builder from its Blue XML element, using the supplied diagnostic context when provided. */
+  /**
+   * Reconstructs the object builder from its Blue XML element, using the supplied diagnostic context.
+   * The redundant historical Python editor hint is omitted during normalization.
+   */
   static loadFromXML(
     data: Element,
     _objRefMap?: ObjRefLoadMap,
@@ -155,15 +158,6 @@ export class ObjectBuilder extends Machine {
           message: 'Unsupported historical editor syntax choice.',
           recovery: 'Convert this editor choice with a compatible historical editor.',
         });
-      ctx.at(syntax).diagnostic({
-        code: 'SL-H02',
-        severity: 'warning',
-        member: 'syntaxType',
-        value,
-        message: 'Redundant historical Python editor setting normalized.',
-        recovery:
-          'The editor hint is omitted; the canonical language setting preserves execution mode.',
-      });
     }
     for (const child of data.getElements()) {
       switch (child.getName()) {

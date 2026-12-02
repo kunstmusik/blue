@@ -513,7 +513,7 @@ describe('Machine authored state', () => {
     expect(result.diagnostics[0].recovery).toBeTruthy();
   });
 
-  it('preserves accepted historical warnings on a detached candidate', () => {
+  it('normalizes the historical Python syntax hint on a detached candidate', () => {
     const source = { kind: 'soundObject' as const, label: 'legacy.xml' };
     const result = loadXml(
       '<soundObject type="ObjectBuilder"><syntaxType>Python</syntaxType></soundObject>',
@@ -529,11 +529,7 @@ describe('Machine authored state', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
     expect(result.value.getOutputMode()).toBe('SCORE');
-    expect(result.diagnostics).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ code: 'SL-H02', severity: 'warning', source }),
-      ]),
-    );
+    expect(result.diagnostics).toEqual([]);
   });
 
   it('rejects arbitrary legacy aliases before invoking either reader', () => {

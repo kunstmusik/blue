@@ -168,7 +168,7 @@ describe('Machine XML acceptance', () => {
     expect(machine.getLanguageType()).toBe(expected);
   });
 
-  it('preserves the accepted historical Python syntax warning', () => {
+  it('loads the historical Python syntax hint without a resource warning', () => {
     const result = readResourceXml(
       'soundObject',
       '<soundObject type="ObjectBuilder"><syntaxType>Python</syntaxType></soundObject>',
@@ -177,11 +177,7 @@ describe('Machine XML acceptance', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
     expect(result.value).toBeInstanceOf(Machine);
-    expect(result.diagnostics).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ code: 'SL-H02', severity: 'warning', source }),
-      ]),
-    );
+    expect(result.diagnostics).toEqual([]);
   });
 
   const valid = canonical();

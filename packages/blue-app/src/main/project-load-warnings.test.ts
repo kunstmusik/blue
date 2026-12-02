@@ -83,6 +83,18 @@ describe('Project compatibility warnings', () => {
     );
   });
 
+  it('reports only ruler warnings for the historical ObjectBuilder project', async () => {
+    const examplePath = join(__dirname, '../../../../examples/soundObjects/objectBuilder.blue');
+    const { api, environment } = setup(readFileSync(examplePath, 'utf8'));
+
+    await expect(api.openProjectFile(examplePath)).resolves.toBe(true);
+    const rulerWarning = expect.objectContaining({ code: 'P-TIME-STATE-HISTORICAL-RULER' });
+    expect(environment.broadcastToWorkbenchWindows).toHaveBeenCalledWith(
+      'project-loaded',
+      expect.objectContaining({ compatibilityWarnings: [rulerWarning, rulerWarning] }),
+    );
+  });
+
   it('uses the same non-blocking report for ordinary opens and keeps cancelled opens quiet', async () => {
     const { api, environment } = setup(
       '<blueData><score><timeState><timeUnit>5</timeUnit></timeState></score></blueData>',
