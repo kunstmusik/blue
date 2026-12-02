@@ -5,6 +5,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import ClojureObjectEditor from '../components/workbench/panels/score-object/editors/ClojureObjectEditor';
+import { HostDocumentContext } from '../hooks/use-host-document';
 
 const useScoreObjectTestMock = vi.fn(() => ({
   testing: false,
@@ -115,7 +116,7 @@ describe('ClojureObjectEditor', () => {
     });
 
     expect(reinitializeClojureRuntime).toHaveBeenCalledTimes(1);
-    expect(container.textContent).not.toContain('Error:');
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
   });
 
   it('shows the runtime error returned by a failed reinitialize action', async () => {
@@ -129,7 +130,11 @@ describe('ClojureObjectEditor', () => {
     });
 
     await act(async () => {
-      root.render(<ClojureObjectEditor document={createDocument()} onPatch={vi.fn()} />);
+      root.render(
+        <HostDocumentContext.Provider value={document}>
+          <ClojureObjectEditor document={createDocument()} onPatch={vi.fn()} />
+        </HostDocumentContext.Provider>,
+      );
     });
 
     const button = Array.from(container.querySelectorAll('button')).find(
@@ -140,6 +145,8 @@ describe('ClojureObjectEditor', () => {
       button?.click();
     });
 
-    expect(container.textContent).toContain('Java runtime is unavailable');
+    const dialog = document.querySelector('[role="alertdialog"]');
+    expect(dialog?.querySelector('h2')?.textContent).toBe('Clojure runtime error');
+    expect(dialog?.querySelector('pre')?.textContent).toBe('Java runtime is unavailable');
   });
 });

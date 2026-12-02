@@ -344,6 +344,8 @@ export { CSDSoundObject } from './sound-objects/csd-sound-object';
 export { Comment } from './sound-objects/comment';
 export { AudioFile } from './sound-objects/audio-file';
 export { Sound } from './sound-objects/sound';
+export { Machine } from './sound-objects/machine';
+export type { MachineOutputMode, MachineScoreMode } from './sound-objects/machine';
 export {
   External,
   setExternalCommandExecutor,
@@ -493,6 +495,10 @@ export { LineColors } from './automation/line-colors';
 
 // ─── Live ───
 export { LiveObject } from './live/live-object';
+export {
+  isLiveSoundObjectEligible,
+  LIVE_MACHINE_OUTPUT_MESSAGE,
+} from './live/live-sound-object-eligibility';
 export { LiveObjectSet } from './live/live-object-set';
 export { LiveObjectBins } from './live/live-object-bins';
 export { LiveObjectSetList } from './live/live-object-set-list';

@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vite-plus/test';
+import { BlueShareService } from '../blueshare/service';
 import { UnifiedLibraryService } from './service';
 import { UnifiedLibraryRepositoryClient } from './repository-client';
 import { createUnifiedLibraryTestDirectory } from './test-helpers';
 import {
+  createConnectedTransport,
+  createMockSender,
+  FakeBlueShareServer,
+  TEST_USERS,
   createSyntheticInstrumentXml,
   createSyntheticEffectXml,
   createSyntheticSoundObjectXml,
@@ -30,11 +35,95 @@ import {
   PianoRoll,
   Effect,
   GenericScore,
+  Machine,
   PythonInstrument,
   ClojureObject,
 } from '@blue/data';
 
 describe('BlueShare Resource Standalone Acceptance (T013, T071)', () => {
+  it('publishes a native Machine from the user library and imports it unchanged', async () => {
+    const dir = createUnifiedLibraryTestDirectory('bs-machine-roundtrip-');
+    const library = new UnifiedLibraryService(
+      dir.databasePath,
+      UnifiedLibraryRepositoryClient.openForTesting,
+    );
+    try {
+      await library.start();
+      const machine = new Machine();
+      machine.setName('Machine round trip');
+      machine.setOutputMode('BOTH');
+      machine.setScoreMode('CSOUND_SCORE');
+      machine.setNoteText('i<MACHINE_ID> 0 1\ni7 1 2');
+      const xml = machine.saveAsXML().toXml();
+      const seed = await library.importStandaloneResource(
+        'soundObject',
+        xml,
+        101,
+        machine.getName(),
+      );
+      if (!seed.ok) throw new Error(seed.error.message);
+      const source = seed.value.affectedNodes[0];
+      if (!source?.key || typeof source.revision !== 'number') {
+        throw new Error('Expected a publishable Machine in the user library');
+      }
+
+      const transport = createConnectedTransport(new FakeBlueShareServer());
+      const blueShare = new BlueShareService({ transport, libraryService: library });
+      const opened = blueShare.openDialog(createMockSender(20));
+      if (!opened.ok) throw new Error(opened.error.message);
+      const { contextId } = opened.value;
+      const { email, password } = TEST_USERS[0]!;
+      const signedIn = await blueShare.signIn(contextId, 'login', email, password);
+      if (!signedIn.ok) throw new Error(signedIn.error.message);
+
+      const prepared = await blueShare.preparePublishSource(
+        contextId,
+        'prepare',
+        source.key,
+        source.revision,
+      );
+      if (!prepared.ok) throw new Error(prepared.error.message);
+      expect(prepared.value.blueType).toBe('blue.soundObject.Machine');
+      const published = await blueShare.publishResource(
+        contextId,
+        'publish',
+        prepared.value.sourceToken,
+        31,
+        machine.getName(),
+        'Machine test fixture',
+      );
+      if (!published.ok) throw new Error(published.error.message);
+
+      const imported = await blueShare.importResource(contextId, 'import', {
+        kind: 'soundObject',
+        id: published.value.id,
+      });
+      if (!imported.ok) throw new Error(imported.error.message);
+      const item = imported.value.affectedNodes[0];
+      if (!item?.key || typeof item.revision !== 'number') {
+        throw new Error('Expected an imported Machine in the user library');
+      }
+      expect(item.nodeId).not.toBe(source.nodeId);
+      const received = await library.capturePublishSource({
+        key: item.key,
+        expectedRevision: item.revision,
+      });
+      if (!received.ok) throw new Error(received.error.message);
+      expect(received.value).toMatchObject({ blueType: 'blue.soundObject.Machine', xml });
+      const parsed = readResourceXml('soundObject', received.value.xml, {
+        kind: 'library',
+        label: item.displayName,
+      });
+      if (!parsed.ok || !(parsed.value instanceof Machine))
+        throw new Error('Expected imported Machine');
+      expect(parsed.value.getOutputMode()).toBe('BOTH');
+      expect(parsed.value.getNoteText()).toBe(machine.getNoteText());
+    } finally {
+      await library.stop();
+      dir.cleanup();
+    }
+  });
+
   it('accepts and imports current supported resources for all three kinds', async () => {
     const dir = createUnifiedLibraryTestDirectory('bs-accept-current-');
     try {
@@ -224,6 +313,65 @@ describe('BlueShare Resource Standalone Acceptance (T013, T071)', () => {
 
       await service.stop();
     } finally {
+      dir.cleanup();
+    }
+  });
+
+  it('rejects a Machine with conflicting output declarations without changing the library', async () => {
+    const dir = createUnifiedLibraryTestDirectory('bs-machine-conflict-');
+    const service = new UnifiedLibraryService(
+      dir.databasePath,
+      UnifiedLibraryRepositoryClient.openForTesting,
+    );
+    try {
+      await service.start();
+      const existingXml = createSyntheticSoundObjectXml('Existing');
+      const existing = await service.importStandaloneResource(
+        'soundObject',
+        existingXml,
+        210,
+        'Existing',
+      );
+      expect(existing.ok).toBe(true);
+      if (!existing.ok) throw new Error('Expected the existing resource to import');
+
+      const client = UnifiedLibraryRepositoryClient.openForTesting(dir.databasePath);
+      try {
+        const root = await client.getRoot('soundObject');
+        const before = await client.listChildren(root.id);
+        const existingPayload = await client.getItemPayload(existing.value.affectedNodes[0].nodeId);
+        const invalid = `<soundObject type="blue.soundObject.Machine">
+          <outputMode>AUDIO</outputMode><outputMode>SCORE</outputMode>
+          ${new BlueSynthBuilder().saveAsXML().toXml()}
+          <scoreGeneration mode="SCRIPT" languageType="PYTHON"><code/><noteText/><commandLine/></scoreGeneration>
+          <comment/>
+        </soundObject>`;
+        const result = await service.importStandaloneResource(
+          'soundObject',
+          invalid,
+          211,
+          'Bad Machine',
+        );
+        expect(result.ok).toBe(false);
+        if (result.ok) throw new Error('Expected conflicting output declarations to fail');
+        expect(result.error.code).toBe('validation-failed');
+        const diagnostic = result.error.diagnostics?.find((item) =>
+          `${item.path} ${item.member ?? ''} ${item.message}`.includes('outputMode'),
+        );
+        expect(diagnostic).toMatchObject({
+          severity: 'error',
+          source: { kind: 'soundObject', label: 'soundObject/211/Bad Machine' },
+        });
+        expect(diagnostic?.recovery).toBeTruthy();
+        expect(await client.listChildren(root.id)).toEqual(before);
+        expect(await client.getItemPayload(existing.value.affectedNodes[0].nodeId)).toEqual(
+          existingPayload,
+        );
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await service.stop();
       dir.cleanup();
     }
   });

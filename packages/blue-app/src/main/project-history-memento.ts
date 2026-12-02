@@ -703,8 +703,17 @@ function isBsbSelectionOnly(patch: ProjectDocumentPatch): boolean {
           : null;
   if (edit) return Object.keys(edit).length === 1 && edit.bsbInterface?.type === 'selectWidget';
   if (patch.score?.type === 'updateTypeSpecificEditor') {
+    if (Object.keys(patch.score.patch).length !== 1) return false;
+    const machine = patch.score.patch.machine;
+    if (machine) {
+      return (
+        machine.type === 'bsbInterface' &&
+        Object.keys(machine).every((key) => key === 'type' || key === 'patch') &&
+        machine.patch?.type === 'selectWidget'
+      );
+    }
     const value = patch.score.patch.bsbInterfacePatch as { type?: unknown } | undefined;
-    return Object.keys(patch.score.patch).length === 1 && value?.type === 'selectWidget';
+    return value?.type === 'selectWidget';
   }
   return false;
 }

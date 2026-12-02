@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef } from 'react';
 import type { ScoreObjectEditorComponentProps } from '../editor-registry';
 import type { ProjectDocumentCommitMetadata } from '../../../../../../shared/project-history';
 import SelectedCodeEditor from '../../editors/SelectedCodeEditor';
+import ScoreObjectErrorDialog from './ScoreObjectErrorDialog';
 import GeneratedScoreModal from './GeneratedScoreModal';
 import JavaScriptRuntimeStatusIndicator from './JavaScriptRuntimeStatusIndicator';
 import { useScoreObjectTest } from './useScoreObjectTest';
@@ -81,25 +82,15 @@ export default function JavaScriptObjectEditor({
         </label>
         <button
           type="button"
-          className="rounded border border-blue-border px-2 py-0.5 text-role-body text-gray-300 hover:border-blue-accent"
-          disabled={testing}
+          className="rounded border border-blue-border px-2 py-0.5 text-role-body text-gray-300 hover:border-blue-accent aria-disabled:opacity-50"
+          aria-disabled={testing}
           onClick={handleTest}
           title="Test (Cmd/Ctrl+T)"
         >
           {testing ? 'Testing...' : 'Test'}
         </button>
       </div>
-      {testError && (
-        <div className="px-3 py-1.5 text-role-body border-b shrink-0 bg-red-900/20 text-red-300 flex items-center gap-2">
-          <span>Error: {testError}</span>
-          <button
-            className="underline text-blue-muted hover:text-gray-200"
-            onClick={clearTestError}
-          >
-            dismiss
-          </button>
-        </div>
-      )}
+      <ScoreObjectErrorDialog error={testError} onClose={clearTestError} />
       <div className="flex-1 overflow-hidden">
         <SelectedCodeEditor
           value={editor.text}

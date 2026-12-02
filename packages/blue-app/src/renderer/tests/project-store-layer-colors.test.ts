@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { DEFAULT_LAYER_COLOR } from '@blue/data';
 import { useProjectStore } from '../stores/project-store';
 import { createEmptyProjectEditorSnapshot } from '../../shared/project-editor';
@@ -44,6 +44,29 @@ describe('project-store layer colors optimistic updates', () => {
 
   afterEach(() => {
     useProjectStore.getState().clearProject();
+  });
+
+  it('labels creation of one Machine in project history', () => {
+    useProjectStore.getState().applyMissingAudioResolvedSnapshot(createScoreProjectSnapshot());
+    const previous = useProjectStore.getState().applyProjectDocumentPatch;
+    const apply = vi.fn().mockResolvedValue(undefined);
+    useProjectStore.setState({ applyProjectDocumentPatch: apply });
+    try {
+      useProjectStore.getState().addScoreObjects([
+        {
+          groupId: 'poly-group-0',
+          layerIndex: 0,
+          name: 'Machine',
+          objectType: 'Machine',
+          startBeats: 4,
+          durationBeats: 2,
+          isContainer: false,
+        },
+      ]);
+      expect(apply).toHaveBeenCalledWith(expect.anything(), { label: 'Add Machine' });
+    } finally {
+      useProjectStore.setState({ applyProjectDocumentPatch: previous });
+    }
   });
 
   it('optimistically updates layer backgroundColor and preserves existing item colors', async () => {

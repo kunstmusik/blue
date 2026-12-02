@@ -219,6 +219,7 @@ import {
   type PythonInstrumentTestResult,
 } from './python-instrument-test';
 import { auditionSelectedScoreObjects } from './audition-score-objects';
+import { createLibraryScorePreview } from './library-score-preview';
 import {
   buildRuntimeBindingRegistry,
   syncCompiledRuntimeParameterNames,
@@ -4192,6 +4193,31 @@ async function auditionScoreObjects(objectIds: unknown): Promise<boolean> {
   const projectSessionAtStart = getCurrentProjectSessionId();
   if (!data || !engineBridge || !mainWindow || isRenderOperationActive()) return false;
   if (
+    objectIds &&
+    typeof objectIds === 'object' &&
+    !Array.isArray(objectIds) &&
+    'librarySessionId' in objectIds &&
+    typeof objectIds.librarySessionId === 'string'
+  ) {
+    try {
+      if (playbackStartPromise) await playbackStartPromise;
+      if (getCurrentData() !== data || getCurrentProjectSessionId() !== projectSessionAtStart)
+        return false;
+      const preview = prepareLibraryScorePreview(data, objectIds.librarySessionId);
+      if (engineBridge.isCurrentlyPlaying()) await stopPlayback();
+      if (getCurrentData() !== data || getCurrentProjectSessionId() !== projectSessionAtStart)
+        return false;
+      playbackStartPromise = startPlayback(preview.data, true).finally(() => {
+        playbackStartPromise = null;
+      });
+      return await playbackStartPromise;
+    } catch (error) {
+      activeAuditionPlayback = false;
+      broadcastPlaybackError(error);
+      return false;
+    }
+  }
+  if (
     !Array.isArray(objectIds) ||
     objectIds.length === 0 ||
     objectIds.some((id) => typeof id !== 'string')
@@ -6524,6 +6550,33 @@ ipcRegistration.handle(
 async function runScoreObjectTestRequest(
   request: ScoreObjectEditorRequest,
 ): Promise<ScoreObjectTestResult> {
+  if (request.libraryEditorSessionId) {
+    try {
+      const source = getCurrentData();
+      if (!source) return { ok: false, output: '', error: 'No project loaded.' };
+      const sessionId = getCurrentProjectSessionId();
+      const preview = prepareLibraryScorePreview(source, request.libraryEditorSessionId);
+      const javaRuntimeClient = await runProjectOnLoad(preview.data, true);
+      if (source !== getCurrentData() || sessionId !== getCurrentProjectSessionId()) {
+        return { ok: false, output: '', error: 'The project changed while preparing the preview.' };
+      }
+      return await testScoreObject(
+        preview.data,
+        { target: preview.target },
+        {
+          ensureJavaScriptEngine,
+          javaScriptSession,
+          javaRuntimeClient,
+        },
+      );
+    } catch (error) {
+      return {
+        ok: false,
+        output: '',
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
   return runFencedScoreObjectTestRequest(request, {
     getProjectState: () => ({
       data: getCurrentData() ?? null,
@@ -6535,6 +6588,15 @@ async function runScoreObjectTestRequest(
     javaScriptSession,
     testScoreObject,
   });
+}
+
+function prepareLibraryScorePreview(source: BlueData, sessionId: string) {
+  const draft = unifiedLibraryService?.getSoundObjectDraftForPreview(sessionId);
+  if (!draft) throw new Error('The library editor is unavailable.');
+  if (draft.key.scope !== 'user' && draft.key.projectSessionId !== getCurrentProjectSessionId()) {
+    throw new Error('The library editor belongs to a different project.');
+  }
+  return createLibraryScorePreview(source, draft.payloadXml);
 }
 
 for (const channel of [

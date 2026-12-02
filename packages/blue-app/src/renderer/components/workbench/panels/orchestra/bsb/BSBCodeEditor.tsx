@@ -23,8 +23,12 @@ export default function BSBCodeEditor({
   instrument,
   onInstrumentPatch,
   projectUdos,
+  readOnly = false,
+  toolbarEnd,
 }: SelectedInstrumentEditorProps & {
   instrument: BlueSynthBuilderInstrumentSnapshot;
+  readOnly?: boolean;
+  toolbarEnd?: React.ReactNode;
 }): React.ReactElement {
   const [activeTab, setActiveTab] = useState<BsbCodeTab>('instrumentText');
   const objectNamesSignature = instrument.objectNames.join('\u0000');
@@ -58,6 +62,7 @@ export default function BSBCodeEditor({
             >
               <SelectedCodeEditor
                 active={isActive}
+                readOnly={readOnly}
                 value={instrument[tab.key]}
                 placeholder="Enter BlueSynthBuilder Csound code"
                 ariaLabel={`${instrument.name || 'BlueSynthBuilder'} ${tab.label} code editor`}
@@ -81,7 +86,7 @@ export default function BSBCodeEditor({
         })}
       </div>
       <div className="border-t border-blue-border bg-app-surface-strong px-2">
-        <div className="flex items-end gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           {BSB_CODE_TABS.map((tab) => (
             <button
               key={tab.key}
@@ -98,6 +103,7 @@ export default function BSBCodeEditor({
               {tab.label}
             </button>
           ))}
+          {toolbarEnd && <div className="ml-auto px-2">{toolbarEnd}</div>}
         </div>
       </div>
     </div>

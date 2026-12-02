@@ -3,6 +3,7 @@ import {
   CompileData,
   ClojureObject,
   JavaScriptObject,
+  Machine,
   ObjectBuilder,
   PolyObject,
   PythonObject,
@@ -26,7 +27,6 @@ interface GenerateForCsdObject {
     compileData: CompileData,
     startTime: number,
     endTime: number,
-    options?: boolean,
   ): NoteList;
 }
 
@@ -36,7 +36,6 @@ interface AsyncGenerateForCsdObject {
     compileData: CompileData,
     startTime: number,
     endTime: number,
-    options?: boolean,
   ): Promise<NoteList>;
 }
 
@@ -44,10 +43,6 @@ export interface ScoreObjectTestOptions {
   ensureJavaScriptEngine?: () => Promise<void>;
   javaScriptSession?: JavaScriptSession | null;
   javaRuntimeClient?: JavaRuntimeClientContract | null;
-}
-
-function getObjectBuilder(value: unknown): ObjectBuilder | undefined {
-  return value instanceof ObjectBuilder ? value : undefined;
 }
 
 function canGenerateForCSD(value: unknown): value is GenerateForCsdObject {
@@ -86,7 +81,7 @@ export async function testScoreObject(
     return { ok: false, output: '', error: 'Selected object cannot generate score.' };
   }
 
-  const objectBuilder = getObjectBuilder(sObj);
+  const machine = sObj instanceof Machine ? sObj : undefined;
 
   if (sObj instanceof ClojureObject && !options.javaRuntimeClient) {
     return {
@@ -104,19 +99,25 @@ export async function testScoreObject(
     };
   }
 
-  if (objectBuilder?.usesJavaRuntime() && !options.javaRuntimeClient) {
-    const languageLabel = objectBuilder.getLanguageType() === 'PYTHON' ? 'Python' : 'Clojure';
+  if (machine?.usesJavaRuntime() && !options.javaRuntimeClient) {
+    const languageLabel = machine.getLanguageType() === 'PYTHON' ? 'Python' : 'Clojure';
+    const description =
+      sObj instanceof ObjectBuilder && machine.getScoreMode() === 'SCRIPT'
+        ? `${languageLabel} ObjectBuilder objects`
+        : 'this Machine';
     return {
       ok: false,
       output: '',
-      error: `Java runtime is unavailable. Install Java 17 or newer to test ${languageLabel} ObjectBuilder objects.`,
+      error: `Java runtime is unavailable. Install Java 17 or newer to test ${description}.`,
     };
   }
 
   const usesJavaScript =
     sObj instanceof JavaScriptObject ||
     sObj instanceof PolyObject ||
-    objectBuilder?.getLanguageType() === 'JAVASCRIPT';
+    (machine?.hasCustomScore() &&
+      machine.getScoreMode() === 'SCRIPT' &&
+      machine.getLanguageType() === 'JAVASCRIPT');
   if (usesJavaScript) {
     await options.ensureJavaScriptEngine?.();
   }
@@ -132,7 +133,7 @@ export async function testScoreObject(
 
     const context = data.getScore().getTimeContext();
     const noteList =
-      request.mode === 'objective-duration' && canGenerateForCSDAsync(sObj)
+      request.mode === 'objective-duration' && sObj instanceof PolyObject
         ? await sObj.generateForCSDAsync(context, compileData, -1.0, -1.0, false)
         : canGenerateForCSDAsync(sObj) && options.javaRuntimeClient
           ? await sObj.generateForCSDAsync(context, compileData, 0.0, -1.0)

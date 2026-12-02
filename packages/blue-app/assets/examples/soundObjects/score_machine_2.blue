@@ -1,6 +1,6 @@
 <blueData version='0.124.0'>
   <projectProperties>
-    <title>ObjectBuilder2 Example</title>
+    <title>Score Machine Example 2</title>
     <author>steven yi</author>
     <notes>The example ObjectBuilder examples demonstrate the use of LineObjects in ObjectBuilder to be used as the mask boundaries for a Pmask script.  </notes>
     <sampleRate>44100</sampleRate>

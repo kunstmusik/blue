@@ -1,3 +1,4 @@
+import { LiveMachinePlacementError } from '../../shared/project-editor/machine-live-eligibility';
 import type { ProjectMutationRoot } from '../project-history-graph';
 import { resolveTuningDependencies } from '../tuning-scale-dependencies';
 import { randomUUID } from 'node:crypto';
@@ -25,7 +26,7 @@ import {
   PatternsLayerGroup,
   PolyObject,
   PythonInstrument,
-  Sound,
+  Machine,
   TrackLayerGroup,
   TimeBase,
   TimeDuration,
@@ -36,6 +37,7 @@ import {
   copySoundObjectForProject,
   copyUdoForProject,
   createSharedSoundObjectInstance,
+  isLiveSoundObjectEligible,
 } from '@blue/data';
 import {
   applyProjectDocumentPatch,
@@ -45,6 +47,7 @@ import {
   resolveTimelineTargetWithSelectionId,
 } from '../../shared/project-editor';
 import { getAvailableNumericArrangementId } from '../../shared/unified-library';
+import { assertLiveSoundObjectReplacement } from '../../shared/project-editor/machine-live-eligibility';
 import { UnifiedLibraryRepositoryClient } from './repository-client';
 import type { RepositoryNode } from './repository';
 import type {
@@ -147,12 +150,13 @@ function insertionMutationRoots(target: InsertionTargetSnapshot): readonly Proje
 function findSharedInstanceUses(data: BlueData, libraryId: string) {
   const library = data.getSoundObjectLibrary();
   const definition = library.getObjectById(libraryId);
-  const uses: { instance: Instance; location: string; remove: () => void }[] = [];
+  const uses: { instance: Instance; location: string; remove?: () => void }[] = [];
   const visited = new Set<SoundObject>();
   const visit = (
     object: SoundObject | AudioClip | null,
     location: string,
     remove?: () => void,
+    protectedOwner = false,
   ): void => {
     if (object instanceof Instance) {
       if (
@@ -162,14 +166,7 @@ function findSharedInstanceUses(data: BlueData, libraryId: string) {
         uses.push({
           instance: object,
           location,
-          remove:
-            remove ??
-            (() => {
-              // A pattern, frozen source, or library entry can own this Instance.
-              // Preserve the owner and clear the reference using the XML null sentinel.
-              object.setSoundObject(null);
-              object.setLibraryId('');
-            }),
+          remove: protectedOwner ? undefined : remove,
         });
       }
       return;
@@ -177,14 +174,20 @@ function findSharedInstanceUses(data: BlueData, libraryId: string) {
     if (!object || object instanceof AudioClip || visited.has(object)) return;
     visited.add(object);
     if (object instanceof PolyObject) {
-      object.forEach((layer, index) => visitLayer(layer, `${location}/layer-${index}`));
+      object.forEach((layer, index) =>
+        visitLayer(layer, `${location}/layer-${index}`, protectedOwner),
+      );
     } else if (object instanceof FrozenSoundObject) {
-      visit(object.getFrozenSoundObject(), `${location}/frozen-source`);
+      visit(object.getFrozenSoundObject(), `${location}/frozen-source`, undefined, true);
     }
   };
-  const visitLayer = (items: (SoundObject | AudioClip)[], location: string): void => {
+  const visitLayer = (
+    items: (SoundObject | AudioClip)[],
+    location: string,
+    protectedOwner = false,
+  ): void => {
     items.forEach((item, index) =>
-      visit(item, `${location}/object-${index}`, () => items.splice(index, 1)),
+      visit(item, `${location}/object-${index}`, () => items.splice(index, 1), protectedOwner),
     );
   };
 
@@ -196,7 +199,7 @@ function findSharedInstanceUses(data: BlueData, libraryId: string) {
     }
     if (group instanceof PatternsLayerGroup) {
       group.forEach((layer, index) =>
-        visit(layer.getSoundObject(), `${location}/layer-${index}/source`),
+        visit(layer.getSoundObject(), `${location}/layer-${index}/source`, undefined, true),
       );
     }
   });
@@ -212,7 +215,8 @@ function findSharedInstanceUses(data: BlueData, libraryId: string) {
     }
   }
   for (const entry of library.getEntries()) {
-    if (entry.libraryId !== libraryId) visit(entry.object, `library/${entry.libraryId}`);
+    if (entry.libraryId !== libraryId)
+      visit(entry.object, `library/${entry.libraryId}`, undefined, true);
   }
   return uses;
 }
@@ -985,6 +989,8 @@ export class UnifiedLibraryProjectAdapter {
       const value = accepted as SoundObject;
       if (!value) throw new Error('Unsupported SoundObject payload');
       const uses = findSharedInstanceUses(project.data, key.locator.libraryId);
+      const previous = project.data.getSoundObjectLibrary().getObjectById(key.locator.libraryId);
+      if (previous) assertLiveSoundObjectReplacement(project.data, previous, value);
       changed = project.data
         .getSoundObjectLibrary()
         .replaceObjectById(key.locator.libraryId, value);
@@ -1159,10 +1165,18 @@ export class UnifiedLibraryProjectAdapter {
       });
     } else {
       identity = key.locator.libraryId;
+      if (!project.data.getSoundObjectLibrary().getObjectById(identity)) {
+        throw new Error('Project library item not found');
+      }
       const uses = findSharedInstanceUses(project.data, identity);
-      changed = project.data.getSoundObjectLibrary().removeObjectById(identity);
-      // Reverse order keeps the recorded indices valid when a layer has several uses.
-      if (changed) for (const use of uses.reverse()) use.remove();
+      const protectedUses = uses.filter((use) => !use.remove);
+      if (protectedUses.length) {
+        throw new Error(
+          `Remove shared references from patterns, frozen originals or library definitions first: ${protectedUses.map((use) => use.location).join(', ')}`,
+        );
+      }
+      for (const use of uses.reverse()) use.remove!();
+      changed = project.data.getSoundObjectLibrary().removeObjectById(identity) || changed;
     }
     if (!changed) throw new Error('Project library item not found');
     return withProjectRevision(
@@ -1380,10 +1394,10 @@ export class UnifiedLibraryProjectAdapter {
 
     if (input.target.destinationKind === 'scoreBsbSound') {
       if (input.key.libraryType !== 'instrument' || !(source.value instanceof BlueSynthBuilder)) {
-        throw new Error('Paste BSB As Sound requires a BlueSynthBuilder instrument.');
+        throw new Error('Paste BSB As Machine requires a BlueSynthBuilder instrument.');
       }
       const location = input.target.location;
-      if (!location) throw new Error('Paste BSB As Sound target is incomplete.');
+      if (!location) throw new Error('Paste BSB As Machine target is incomplete.');
       const resolvedTarget = resolveScoreInsertionLocation(project.data, location);
       if (!resolvedTarget) throw new Error('Score target path or layer is stale.');
 
@@ -1398,10 +1412,10 @@ export class UnifiedLibraryProjectAdapter {
         ]);
       }
 
-      const sound = new Sound();
-      sound.setBlueSynthBuilder(bsb);
-      sound.setComment(bsb.getComment());
-      sound.setStartTime(TimePosition.beats(location.startTime));
+      const machine = new Machine();
+      machine.setBlueSynthBuilder(bsb);
+      machine.setComment(bsb.getComment());
+      machine.setStartTime(TimePosition.beats(location.startTime));
       const selectionId = randomUUID();
       const changed = applyProjectDocumentPatch(project.data, {
         score: {
@@ -1411,14 +1425,14 @@ export class UnifiedLibraryProjectAdapter {
             {
               selectionId,
               layerIndex: resolvedTarget.layerIndex,
-              objectType: 'Sound',
-              name: sound.getName(),
+              objectType: 'Machine',
+              name: machine.getName(),
               startBeats: location.startTime,
-              durationBeats: sound
+              durationBeats: machine
                 .getSubjectiveDuration()
                 .toBeats(project.data.getScore().getTimeContext()),
-              backgroundColor: sound.getBackgroundColor(),
-              serializedXml: sound.saveAsXML().toXml(),
+              backgroundColor: machine.getBackgroundColor(),
+              serializedXml: machine.saveAsXML().toXml(),
             },
           ],
         },
@@ -1494,6 +1508,9 @@ export class UnifiedLibraryProjectAdapter {
             throw new Error('The Blue Live cell changed.');
           }
           const soundObject = copySoundObjectForProject(source.value as SoundObject);
+          if (!isLiveSoundObjectEligible(soundObject)) {
+            throw new LiveMachinePlacementError();
+          }
           soundObject.setStartTime(TimePosition.beats(0));
           const liveObject = new LiveObject();
           liveObject.setSoundObject(soundObject);

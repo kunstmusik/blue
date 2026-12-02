@@ -341,6 +341,36 @@ describe('Track layer timeline gestures', () => {
     expect(useProjectStore.getState().applyProjectDocumentPatch).not.toHaveBeenCalled();
     act(() => root.unmount());
   });
+
+  it('offers Machine as the only consolidated creation choice on a Track', async () => {
+    const { root, surface } = renderTrackCanvas(makeTrackGroup([]));
+    try {
+      act(() => mouse(surface, 'contextmenu', 100, 15));
+      clickContextMenuItem('Add SoundObject');
+      const labels = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(
+        (item) => item.textContent?.trim(),
+      );
+      expect(labels).toContain('Machine');
+      expect(labels).not.toContain('Sound');
+      expect(labels).not.toContain('ObjectBuilder');
+      clickContextMenuItem('Machine');
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(useProjectStore.getState().applyProjectDocumentPatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          score: expect.objectContaining({
+            type: 'addTrackItem',
+            item: expect.objectContaining({ objectType: 'Machine' }),
+          }),
+        }),
+        { label: 'Add Machine' },
+      );
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it('refreshes physical frame snapping when only later tempo points change', async () => {
     const group = makeTrackGroup([makeItem('track-object', 90, 2)]);
     const meterMap = { entries: [{ measure: 1, numBeats: 4, beatLength: 4, startBeat: 0 }] };

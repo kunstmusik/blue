@@ -1,6 +1,6 @@
 <blueData version='2.7.0_dev'>
   <projectProperties>
-    <title>PVOC example</title>
+    <title>PVOC Audio Machine Example</title>
     <author>Steven Yi</author>
     <notes>[DESCRIPTION]
 A quick piece using a pvx analysis-resynthesis of the &quot;Hello, I&apos;m Dr. Richard Boulanger&quot; AIFF sample. The instrument

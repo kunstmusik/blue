@@ -176,6 +176,7 @@ function getTimeBehaviorStr(sObj: AbstractSoundObject): string {
 export function createBarRendererForSoundObject(
   sObj: SoundObject,
   context: TimeContext,
+  typeName = sObj.constructor.name,
 ): ScoreObjectBarRendererSnapshot {
   const labelLines = splitLabelLines(sObj.getName());
 
@@ -260,11 +261,11 @@ export function createBarRendererForSoundObject(
     PythonObject: 'P',
     JavaScriptObject: 'J',
     JMask: 'J',
+    Machine: 'M',
     Sound: 'S',
     TrackerObject: 'T',
   };
 
-  const typeName = sObj.constructor.name;
   if (letterMap[typeName]) {
     const so = sObj as AbstractSoundObject;
     return {

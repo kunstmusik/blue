@@ -44,6 +44,7 @@ const XML_TYPES = new Set([
   'Comment',
   'AudioFile',
   'Sound',
+  'Machine',
   'External',
   'Instance',
   'LineObject',
@@ -121,6 +122,19 @@ export function getTrackPlacementForSoundObject(object: SoundObject): {
   descriptor?: SoundObjectTypeDescriptor;
 } {
   const placement = getTrackPlacementForSoundObjectType(object.constructor.name);
+  if (
+    placement.descriptor &&
+    ['Machine', 'Sound', 'ObjectBuilder'].includes(placement.descriptor.typeName)
+  ) {
+    const machine = object as SoundObject & { getOutputMode(): 'AUDIO' | 'SCORE' | 'BOTH' };
+    return {
+      ...placement,
+      descriptor: {
+        ...placement.descriptor,
+        instrumentTargetBehavior: machine.getOutputMode() === 'AUDIO' ? 'preserve' : 'assignable',
+      },
+    };
+  }
   if (!placement.compatible || placement.descriptor?.instrumentTargetBehavior !== 'propagated') {
     return placement;
   }

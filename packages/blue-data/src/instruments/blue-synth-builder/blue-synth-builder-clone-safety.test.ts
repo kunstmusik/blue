@@ -408,4 +408,56 @@ describe('BlueSynthBuilder clone safety', () => {
     ]);
     expect(reloaded.getPresetGroup()?.getCurrentPresetUniqueId()).toBe('preset-1');
   });
+
+  it('preserves unmatched and matched accepted parameters through access, copies and save', () => {
+    const xml = buildInstrumentXml({
+      graphicInterface: `<bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" version="2" uniqueId="gain-widget">
+        <objectName>gain</objectName><minimum>0</minimum><maximum>1</maximum><value>0.25</value><automationAllowed>true</automationAllowed>
+      </bsbObject>`,
+      parameterList: `<parameterList>
+        <parameter uniqueId="orphan-id" name="orphan" label="Retained" min="0" max="2" bdresolution="0.0100" automationEnabled="true" value="1">
+          <line min="0" max="2" bdresolution="0.0100" version="2"><linePoint x="0" y="1"/><linePoint x="1" y="1.5"/></line>
+        </parameter>
+        <parameter uniqueId="gain-id" name="gain" label="Authored Gain" min="0" max="2" bdresolution="0.0100" automationEnabled="true" value="1">
+          <line min="0" max="2" bdresolution="0.0100" version="2"><linePoint x="0" y="1"/><linePoint x="1" y="1.5"/></line>
+        </parameter>
+      </parameterList>`,
+    })
+      .replace('editEnabled="true"', 'enabled="false" editEnabled="false"')
+      .replace('<graphicInterface>', '<graphicInterface editEnabled="true">');
+    const original = loadBuilder(xml);
+    expect(original.updateWidgetProperties('gain-widget', { x: 40 })).toBe(true);
+    const history = original.deepCopy('history') as BlueSynthBuilder;
+    const duplicate = original.deepCopy() as BlueSynthBuilder;
+
+    for (const builder of [original, history, duplicate]) {
+      const parameters = builder.getParameters();
+      expect(parameters.map((parameter) => parameter.getName())).toEqual(['orphan', 'gain']);
+      expect(parameters.map((parameter) => parameter.getMaximum())).toEqual([2, 2]);
+      expect(parameters.map((parameter) => parameter.getResolutionText())).toEqual([
+        '0.0100',
+        '0.0100',
+      ]);
+      expect(parameters[0].getPoints()).toEqual([
+        { time: 0, value: 1 },
+        { time: 1, value: 1.5 },
+      ]);
+      expect(parameters[1].getPoints()).toEqual([
+        { time: 0, value: 1 },
+        { time: 1, value: 1.5 },
+      ]);
+      expect(builder.isEnabled()).toBe(false);
+      expect(builder.isEditEnabled()).toBe(false);
+      expect(builder.getGraphicInterface().isEditEnabled()).toBe(true);
+      expect(builder.saveAsXML().toXml()).toContain('name="orphan"');
+    }
+    expect(getParameterIds(history)).toEqual(['orphan-id', 'gain-id']);
+    expect(getParameterIds(duplicate)).not.toEqual(getParameterIds(original));
+    expect(getParameterIds(duplicate)).toHaveLength(2);
+    expect(
+      loadBuilder(original.saveAsXML().toXml())
+        .getParameters()
+        .map((p) => p.getName()),
+    ).toEqual(['orphan', 'gain']);
+  });
 });

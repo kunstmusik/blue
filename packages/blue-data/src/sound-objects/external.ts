@@ -81,6 +81,10 @@ export class External extends AbstractSoundObject {
     this._syntaxType = type;
   }
 
+  /**
+   * Generates and processes notes from the external command.
+   * @throws If the configured executor fails.
+   */
   override generateForCSD(
     context: TimeContext,
     _compileData: CompileData,
@@ -96,16 +100,7 @@ export class External extends AbstractSoundObject {
       return new NoteList();
     }
 
-    let rawScore: string;
-    try {
-      rawScore = executor.execute(this._commandLine, this._text, null);
-    } catch (ex) {
-      console.warn(
-        'External.generateForCSD: command execution failed:',
-        ex instanceof Error ? ex.message : String(ex),
-      );
-      return new NoteList();
-    }
+    const rawScore = executor.execute(this._commandLine, this._text, null);
 
     return this.processRawScore(rawScore, context);
   }
@@ -124,7 +119,10 @@ export class External extends AbstractSoundObject {
     return processed;
   }
 
-  /** Generates the external score object’s Csound notes, awaiting asynchronous generators or processors through the compile context. */
+  /**
+   * Generates external Csound notes and awaits asynchronous note processors.
+   * @throws If the configured executor fails.
+   */
   async generateForCSDAsync(
     context: TimeContext,
     compileData: CompileData,
@@ -140,16 +138,7 @@ export class External extends AbstractSoundObject {
       return new NoteList();
     }
 
-    let rawScore: string;
-    try {
-      rawScore = executor.execute(this._commandLine, this._text, null);
-    } catch (ex) {
-      console.warn(
-        'External.generateForCSDAsync: command execution failed:',
-        ex instanceof Error ? ex.message : String(ex),
-      );
-      return new NoteList();
-    }
+    const rawScore = executor.execute(this._commandLine, this._text, null);
 
     const noteList = getNotes(rawScore);
     const processed = await applyNoteProcessorChainAsync(

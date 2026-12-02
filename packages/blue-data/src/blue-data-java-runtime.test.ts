@@ -4,11 +4,15 @@ import { LiveObject } from './live/live-object';
 import { PythonInstrument } from './instruments/python-instrument';
 import { PythonProcessor } from './note-processors/python-processor';
 import { ObjectBuilder } from './sound-objects/object-builder';
+import { Machine } from './sound-objects/machine';
+import { Instance } from './sound-objects/instance';
 import { PolyObject } from './sound-objects/poly-object';
 import { PythonObject } from './sound-objects/python-object';
 import { ClojureObject } from './sound-objects/clojure-object';
 import { GenericScore } from './sound-objects/generic-score';
 import { TrackLayerGroup } from './score/track/track-layer-group';
+import { PatternsLayerGroup } from './score/patterns/patterns-layer-group';
+import { PatternLayer } from './score/patterns/pattern-layer';
 
 function createTrackProject(): {
   data: BlueData;
@@ -96,5 +100,57 @@ describe('BlueData Java runtime usage', () => {
     data.getLiveData().getLiveObjectBins().setLiveObject(0, 0, liveObject);
 
     expect(data.usesJavaRuntime()).toBe(false);
+  });
+
+  it.each(['score', 'track', 'pattern', 'library', 'instance', 'live'] as const)(
+    'detects an active converted Machine script from %s',
+    (location) => {
+      const data = new BlueData();
+      const machine = new Machine();
+      machine.setOutputMode('SCORE');
+      machine.setLanguageType('PYTHON');
+      if (location === 'score') (data.getScore()[0] as PolyObject)[0].push(machine);
+      if (location === 'track') {
+        data.getScore().length = 0;
+        const group = new TrackLayerGroup();
+        group.newLayerAt(0).push(machine);
+        data.getScore().push(group);
+      }
+      if (location === 'pattern') {
+        const layer = new PatternLayer();
+        layer.setSoundObject(machine);
+        const group = new PatternsLayerGroup();
+        group.push(layer);
+        data.getScore().push(group);
+      }
+      if (location === 'library') data.getSoundObjectLibrary().addObject(machine);
+      if (location === 'instance') {
+        const instance = new Instance();
+        instance.setSoundObject(machine);
+        (data.getScore()[0] as PolyObject)[0].push(instance);
+      }
+      if (location === 'live') {
+        const live = new LiveObject();
+        live.setSoundObject(machine);
+        data.getLiveData().getLiveObjectBins().setLiveObject(0, 0, live);
+      }
+      expect(data.usesJavaRuntime()).toBe(true);
+    },
+  );
+
+  it('ignores inactive Machine scripts and local processors in Audio but detects active processors', () => {
+    const data = new BlueData();
+    const machine = new Machine();
+    machine.setLanguageType('CLOJURE');
+    machine.getNoteProcessorChain().addProcessor(new PythonProcessor());
+    (data.getScore()[0] as PolyObject)[0].push(machine);
+    expect(data.usesJavaRuntime()).toBe(false);
+    machine.setOutputMode('SCORE');
+    machine.setScoreMode('CSOUND_SCORE');
+    expect(data.usesJavaRuntime()).toBe(true);
+    machine.getNoteProcessorChain().clear();
+    expect(data.usesJavaRuntime()).toBe(false);
+    machine.setScoreMode('SCRIPT');
+    expect(data.usesJavaRuntime()).toBe(true);
   });
 });

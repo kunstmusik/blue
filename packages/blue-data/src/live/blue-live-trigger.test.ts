@@ -9,6 +9,9 @@ import { TimeBehavior } from '../sound-objects/time-behavior';
 import type { JavaRuntimeClientContract } from '../java-runtime';
 import { initializeJavaScriptRuntime } from '../javascript-runtime';
 import { JavaScriptObject } from '../sound-objects/javascript-object';
+import { Machine } from '../sound-objects/machine';
+import { Instance } from '../sound-objects/instance';
+import { PolyObject } from '../sound-objects/poly-object';
 import {
   prepareTriggerBatch,
   resolveTriggerTargets,
@@ -149,6 +152,36 @@ describe('blue-live-trigger tempo scaling', () => {
 });
 
 describe('blue-live-trigger prepareTriggerBatch', () => {
+  it('triggers a Score Machine and rejects private Machines through nested references', async () => {
+    const data = new BlueData();
+    const machine = new Machine();
+    machine.setOutputMode('SCORE');
+    machine.setScoreMode('CSOUND_SCORE');
+    machine.setNoteText('i7 0 1 440');
+    const instance = new Instance();
+    instance.setSoundObject(machine);
+    const poly = new PolyObject();
+    poly.newLayerAt(0).push(instance);
+    const live = new LiveObject();
+    live.setSoundObject(poly);
+    data.getLiveData().getLiveObjectBins().setLiveObject(0, 0, live);
+
+    const accepted = await prepareTriggerBatch(data, 'selected', live.getUniqueId());
+    expect(accepted.kind).toBe('prepared');
+    if (accepted.kind === 'prepared') expect(accepted.batch.scoreText).toContain('i7');
+
+    for (const mode of ['AUDIO', 'BOTH'] as const) {
+      machine.setOutputMode(mode);
+      const rejected = await prepareTriggerBatch(data, 'selected', live.getUniqueId());
+      expect(rejected).toMatchObject({
+        kind: 'failure',
+        failure: { code: 'generation-failed', targetId: live.getUniqueId() },
+      });
+      if (rejected.kind === 'failure') expect(rejected.failure.message).toMatch(/Live Space/);
+      expect(live.getSoundObject()).toBe(poly);
+    }
+  });
+
   it('prepares a selected-disabled cell batch', async () => {
     const original = createModernProject();
     const copy = original.deepCopy() as BlueData;

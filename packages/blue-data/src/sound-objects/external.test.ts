@@ -178,21 +178,22 @@ describe('External', () => {
       expect(result.size).toBe(1);
     });
 
-    it('returns empty NoteList on executor error', () => {
+    it('propagates executor errors in sync and async generation', async () => {
       const ext = new External();
       ext.setText('code');
       ext.setCommandLine('cmd');
 
+      const error = new Error('execution failed');
       const mockExecutor: ExternalCommandExecutor = {
         execute() {
-          throw new Error('execution failed');
+          throw error;
         },
       };
       setExternalCommandExecutor(mockExecutor);
 
       const ctx = new TimeContext();
-      const result = ext.generateForCSD(ctx, new CompileData(), 0, 0);
-      expect(result.size).toBe(0);
+      expect(() => ext.generateForCSD(ctx, new CompileData(), 0, 0)).toThrow(error);
+      await expect(ext.generateForCSDAsync(ctx, new CompileData(), 0, 0)).rejects.toBe(error);
     });
   });
 

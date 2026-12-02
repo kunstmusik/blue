@@ -814,6 +814,11 @@ export class UnifiedLibraryService {
         };
   }
 
+  getSoundObjectDraftForPreview(sessionId: string): { payloadXml: string; key: LibraryItemKey } {
+    if (!this.editorSessions) throw new Error('The library is not ready.');
+    return this.editorSessions.getSoundObjectDraft(sessionId);
+  }
+
   patchLibraryEditorSession(
     request: LibraryEditorPatchRequest,
   ): LibraryResult<LibraryEditorSessionSnapshot> {
@@ -1916,7 +1921,7 @@ export class UnifiedLibraryService {
         request.target.kind === 'scoreBsbSound' &&
         preview.value.objectType.split('.').pop() !== 'BlueSynthBuilder'
       ) {
-        blockingReasons.push('Paste BSB As Sound requires a BlueSynthBuilder instrument.');
+        blockingReasons.push('Paste BSB As Machine requires a BlueSynthBuilder instrument.');
       }
       const readyClient =
         source.key.scope === 'user' && !source.payloadXml ? this.getReadyClient() : null;

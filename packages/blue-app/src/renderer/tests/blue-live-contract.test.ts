@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { BlueData, GenericScore, LiveObject, Sound, TimePosition } from '@blue/data';
+import {
+  BlueData,
+  GenericScore,
+  Instance,
+  LiveObject,
+  Machine,
+  Sound,
+  TimePosition,
+} from '@blue/data';
 import {
   applyProjectDocumentPatch,
   BLUE_LIVE_SOUND_OBJECT_TYPES,
@@ -47,7 +55,7 @@ describe('Blue Live snapshot/patch contract', () => {
       'External',
       'GenericScore',
       'JMask',
-      'ObjectBuilder',
+      'Machine',
       'PatternObject',
       'PianoRoll',
       'PythonObject',
@@ -308,7 +316,7 @@ describe('Blue Live snapshot/patch contract', () => {
         blueLive: { type: 'setCell', column: 0, row: 0, cell: makeCell('<not-xml') },
       }),
     ).toBe(false);
-    expect(
+    expect(() =>
       applyProjectDocumentPatch(data, {
         blueLive: {
           type: 'setCell',
@@ -317,8 +325,41 @@ describe('Blue Live snapshot/patch contract', () => {
           cell: makeCell(unsupported.saveAsXML().toXml()),
         },
       }),
-    ).toBe(false);
+    ).toThrow(/Live Space supports Machines with Score output/);
     expect(createBlueLiveProjectSnapshot(data.getLiveData()).bins.cells[0]![0]).toBeNull();
+  });
+
+  it('checks Machine output through shared references before changing a Live cell', () => {
+    const data = createProjectWithLiveData();
+    const machine = new Machine();
+    machine.setOutputMode('SCORE');
+    const libraryId = data.getSoundObjectLibrary().addObject(machine);
+    const instance = new Instance();
+    instance.setLibraryId(libraryId);
+    const cell = {
+      uniqueId: 'shared-machine',
+      enabled: false,
+      keyTrigger: -1,
+      midiTrigger: -1,
+      displayName: 'Shared Machine',
+      soundObjectType: 'Instance',
+      hasSoundObject: true,
+      serializedXml: instance.saveAsXML().toXml(),
+    };
+    const patch = { blueLive: { type: 'setCell' as const, column: 0, row: 0, cell } };
+    expect(applyProjectDocumentPatch(data, patch)).toBe(true);
+    const accepted = data.getLiveData().getLiveObjectBins().getLiveObject(0, 0)!;
+    expect((accepted.getSoundObject() as Instance).getSoundObject()).toBe(machine);
+
+    for (const mode of ['AUDIO', 'BOTH'] as const) {
+      machine.setOutputMode(mode);
+      expect(() =>
+        applyProjectDocumentPatch(data, {
+          blueLive: { ...patch.blueLive, cell: { ...cell, uniqueId: mode } },
+        }),
+      ).toThrow(/Live Space supports Machines with Score output/);
+      expect(data.getLiveData().getLiveObjectBins().getLiveObject(0, 0)).toBe(accepted);
+    }
   });
 
   it('includes Blue Live snapshot in project snapshot', () => {

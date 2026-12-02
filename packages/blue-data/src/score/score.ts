@@ -244,7 +244,7 @@ export class Score extends Array<LayerGroup<Layer>> {
           continue;
         }
 
-        if (layerGroup instanceof TrackLayerGroup) {
+        if (layerGroup instanceof TrackLayerGroup || layerGroup instanceof PatternsLayerGroup) {
           noteList.merge(
             await layerGroup.generateForCSDAsync(
               context,

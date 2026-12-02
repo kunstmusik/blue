@@ -22,11 +22,11 @@ import {
   GenericScore,
   PythonObject,
   External,
+  Machine,
   createSoundObject,
   loadSoundObjectFromXML,
   beatsToTimePosition,
   beatsToDuration,
-  ObjectBuilder,
   getNotes as parseScoreNotes,
   getTotalDuration,
   reifyChainFromSnapshot,
@@ -98,6 +98,7 @@ import {
   type ScoreObjectLeafPatch,
   isScoreObjectLeafPatch,
   applyScoreObjectLeafPatch,
+  applyMachineEditorPatch,
 } from './patch-score-objects';
 
 export {
@@ -110,6 +111,7 @@ export {
   type ScoreObjectLeafPatch,
   isScoreObjectLeafPatch,
   applyScoreObjectLeafPatch,
+  applyMachineEditorPatch,
 };
 
 function findPolyObjectByGroupId(score: Score, groupId: string): PolyObject | null {
@@ -907,7 +909,7 @@ function removeScoreObjectsByTargets(
 }
 
 /**
- * Converts a single PythonObject or External into an ObjectBuilder, mirroring
+ * Converts a single PythonObject or External into a Score Machine, mirroring
  * Java's remove-then-add behavior. The converted object keeps the source's
  * stable selection id so it remains selected after moving to the layer end.
  */
@@ -923,19 +925,21 @@ function applyConvertScoreObjectToObjectBuilder(
   const { sObj, layer, objectIndex } = resolved;
   if (!(sObj instanceof PythonObject) && !(sObj instanceof External)) return false;
 
-  const builder = new ObjectBuilder();
+  const builder = new Machine();
+  builder.setOutputMode('SCORE');
 
   // Common properties copied from the source (matches Java branches).
   builder.setName(sObj.getName());
   builder.setNoteProcessorChain(new NoteProcessorChain(sObj.getNoteProcessorChain()));
   builder.setTimeBehavior(sObj.getTimeBehavior());
+  builder.setRepeatPoint(sObj.getRepeatPoint());
   builder.setStartTime(sObj.getStartTime());
   builder.setSubjectiveDuration(sObj.getSubjectiveDuration());
   builder.setBackgroundColor(sObj.getBackgroundColor());
 
   if (sObj instanceof PythonObject) {
     builder.setCode(sObj.getPythonCode());
-    // languageType defaults to PYTHON from the ObjectBuilder constructor.
+    // languageType defaults to PYTHON.
   } else {
     builder.setCode(sObj.getText());
     builder.setCommandLine(sObj.getCommandLine());
@@ -1318,5 +1322,6 @@ export function applyScoreObjectPatch(
       : true;
   return applyScoreObjectLeafPatch(resolved.sObj, patch, data.getScore().getTimeContext(), {
     colorAccepted,
+    projectData: data,
   });
 }

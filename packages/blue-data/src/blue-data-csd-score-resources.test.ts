@@ -6,9 +6,64 @@ import { OpcodeDefinition } from './opcodes/opcode-definition';
 import { createTrackFixture } from './score/track/track-test-fixtures';
 import { LineObject } from './sound-objects/line-object';
 import { Sound } from './sound-objects/sound';
+import { Machine } from './sound-objects/machine';
+import { TimeBehavior } from './sound-objects/time-behavior';
 import { TimeDuration } from './time/time-duration';
 
 describe('score-generated CSD resources', () => {
+  it('collects conflicting hybrid UDOs and late tables while preserving Track, named send and direct outputs', async () => {
+    const { data, track } = createTrackFixture({ includeClip: false, includeSoundObject: false });
+    data.getMixer().setPanningEnabled(false);
+    const strip = new Channel();
+    strip.setName('Machine Track');
+    strip.setAssociation(track.getUniqueId());
+    data.getMixer().getChannels().push(strip);
+    const bus = new Channel();
+    bus.setName('Bus');
+    data.getMixer().getSubChannels().push(bus);
+    for (const multiplier of [0.2, 0.4]) {
+      const machine = new Machine();
+      machine.setOutputMode('BOTH');
+      machine.setScoreMode('CSOUND_SCORE');
+      machine.setTimeBehavior(TimeBehavior.NONE);
+      machine.setSubjectiveDuration(TimeDuration.beats(2));
+      machine.setNoteText('i<MACHINE_ID> 0 1\ni<MACHINE_ID> 1 1');
+      const instrument = machine.getBlueSynthBuilder();
+      instrument.setInstrumentText(
+        'aout localTone\nblueMixerOut aout, aout\nblueMixerOut "Bus", aout, aout\nouts aout, aout',
+      );
+      const opcode = new OpcodeDefinition();
+      opcode.setName('localTone');
+      opcode.setOutTypes('a');
+      opcode.setInTypes('0');
+      opcode.setCode(`aout init ${multiplier}\nxout aout`);
+      instrument.getOpcodeList().addOpcode(opcode);
+      track.push(machine);
+    }
+    const line = new LineObject();
+    line.setSubjectiveDuration(TimeDuration.beats(1));
+    line.addLine({
+      varName: 'lateTable',
+      color: 0,
+      points: [
+        { x: 0, y: 0 },
+        { x: 1, y: 1 },
+      ],
+    });
+    track.push(line);
+    const before = data.saveToString();
+    const csd = data.toCSD();
+    expect(await data.toCSDAsync()).toBe(csd);
+    expect(csd).toMatch(/opcode localTone,/);
+    expect(csd).toMatch(/opcode uniqueUDO\d+,/);
+    expect(csd).toMatch(/aout uniqueUDO\d+/);
+    expect(csd).toMatch(/ga_bluemix_0_0\s*\+=\s*aout/);
+    expect(csd).toMatch(/ga_bluesub_Bus_0\s*\+=\s*aout/);
+    expect(csd).toContain('outs aout, aout');
+    expect(csd).toMatch(/^f\d+ 0 16384 -7 0 16384 1$/m);
+    expect(data.saveToString()).toBe(before);
+  });
+
   it('includes Sound UDOs and LineObject tables beside BlueX7 instruments', async () => {
     const { data, track } = createTrackFixture({ includeClip: false, includeSoundObject: false });
     data.getMixer().setPanningEnabled(false);

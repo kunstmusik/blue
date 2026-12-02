@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vite-plus/test';
 import { CompileData } from '../compile-data';
 import { GenericScore } from '../sound-objects/generic-score';
 import { TimeContext } from '../time/time-context';
-import { getNotes, NoteParseException } from './score';
+import { getNotes, NoteParseException, parseMachineNoteText } from './score';
 
 describe('ScoreUtilities.getNotes', () => {
   it('preserves a long unmatched ramp and expands the next complete run', () => {
@@ -79,5 +79,59 @@ describe('ScoreUtilities.getNotes', () => {
     await expect(
       score.generateForCSDAsync(new TimeContext(), new CompileData(), 0, -1),
     ).rejects.toThrow(NoteParseException);
+  });
+});
+
+describe('Machine authored note text', () => {
+  it('retains self and ordinary targets, quoted comments, shorthand and continuation', () => {
+    const notes = parseMachineNoteText(
+      '; f1 in a comment\n' +
+        'i<MACHINE_ID> 0 1 "f1; // not a directive"\n' +
+        'i -<MACHINE_ID>.25 + 1 . [300 + 100]\n' +
+        '  0.5\n' +
+        '/* t 0 60\n f1 0 1 */\n' +
+        'i 7 + 1 200 // s\n',
+    );
+    expect(notes).toHaveLength(3);
+    expect(notes.map((note) => note.getPField(1))).toEqual([
+      '<MACHINE_ID>',
+      '-<MACHINE_ID>.25',
+      '7',
+    ]);
+    expect(notes.map((note) => note.getStartTime())).toEqual([0, 1, 2]);
+    expect(notes.getNote(0).getPField(4)).toBe('"f1; // not a directive"');
+    expect(notes.getNote(1).getPField(5)).toBe('400');
+    expect(notes.getNote(1).getPField(6)).toBe('0.5');
+  });
+
+  it.each([
+    ['f1 0 1024 10', 2],
+    ['t 0 60', 2],
+    ['s', 2],
+    ['e', 2],
+    ['#define A #1#', 2],
+    ['<CsScore>', 2],
+    ['i1 0', 2],
+    ['i1 + 1', 1],
+    ['i1 0 nan', 1],
+    ['i1 0 1bad', 1],
+    ['i1 0 [bad]', 1],
+    ['i1 0 [1 / 0]', 1],
+    ['i1 0 [1 +]', 1],
+    ['i1 0 [1 + [2]]', 1],
+    ['i1 0 [1 + 2', 1],
+    ['i1 0 1 ]', 1],
+    ['i1 0 1 "unterminated', 1],
+    ['i +<MACHINE_ID> 0 1', 1],
+    ['i "<MACHINE_ID>" 0 1', 1],
+  ])('reports unsupported or malformed input on its source line: %s', (line, expectedLine) => {
+    const prefix = expectedLine === 2 ? '; header\n' : '';
+    expect(() => parseMachineNoteText(prefix + line)).toThrow(
+      new RegExp(`line ${expectedLine}`, 'i'),
+    );
+  });
+
+  it('leaves legacy script parsing permissive for non-note statements', () => {
+    expect(getNotes('f1 0 1024 10\ni1 0 1').length).toBe(1);
   });
 });

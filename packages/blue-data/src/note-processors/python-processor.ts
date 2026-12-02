@@ -105,7 +105,8 @@ function deserializeNoteList(
           note.setSoundOccurrence({
             ...metadata.soundOccurrence,
             envelopeStart:
-              metadata.soundOccurrence.envelopeStart + note.getStartTime() - metadata.startTime,
+              metadata.soundOccurrence.envelopeStart +
+              (metadata.soundOccurrence.groupId ? 0 : note.getStartTime() - metadata.startTime),
           });
         }
       }

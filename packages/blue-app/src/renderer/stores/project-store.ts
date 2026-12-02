@@ -818,6 +818,19 @@ function applyProjectInfoToState(
       score: nextScore,
     };
   });
+  // Only a published replacement can retire the selected Live object’s editor.
+  const selection = useScoreSelectionStore.getState();
+  const target = selection.selectedObjectTarget;
+  if (
+    info.blueLive &&
+    target?.ownerKind === 'blueLive' &&
+    target.blueLive &&
+    !info.blueLive.bins.cells.some((column) =>
+      column.some((cell) => cell?.uniqueId === target.blueLive?.liveObjectId),
+    )
+  ) {
+    selection.clearSelection();
+  }
   if (reconciliation) {
     useMidiRoutingStore.getState().reconcileFocus(reconciliation);
   }
@@ -1683,7 +1696,12 @@ export const useProjectStore = create<ProjectState & ProjectActions>()((set, get
               objects: patchObjects,
             },
           },
-          { label: 'Add Score Objects' },
+          {
+            label:
+              objects.length === 1 && objects[0].objectType === 'Machine'
+                ? 'Add Machine'
+                : 'Add Score Objects',
+          },
         )
         .then(() => __testFlushPendingPatches());
     },

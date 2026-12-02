@@ -7,7 +7,7 @@ import { UdoLibraryEditor } from './editors/UdoLibraryEditor';
 
 interface LibraryControlledEditorProps {
   session: LibraryEditorSessionSnapshot;
-  onPatch: (patch: LibraryEditorDocumentPatch) => void;
+  onPatch: (patch: LibraryEditorDocumentPatch) => void | Promise<void>;
 }
 
 export function LibraryControlledEditor({
@@ -22,7 +22,13 @@ export function LibraryControlledEditor({
     case 'effect':
       return <EffectLibraryEditor snapshot={session.document.snapshot} onPatch={onPatch} />;
     case 'soundObject':
-      return <SoundObjectLibraryEditor snapshot={session.document.snapshot} onPatch={onPatch} />;
+      return (
+        <SoundObjectLibraryEditor
+          snapshot={session.document.snapshot}
+          onPatch={onPatch}
+          sessionId={session.sessionId}
+        />
+      );
     case 'unsupported':
       return (
         <label className="grid min-h-0 flex-1 grid-rows-[auto_1fr] gap-1 p-3 text-role-callout">

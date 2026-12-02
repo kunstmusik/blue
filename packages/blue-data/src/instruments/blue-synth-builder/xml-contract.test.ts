@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { Element } from '../../serialization/xml-reader';
+import { loadXml } from '../../serialization/xml-load';
 import { BlueSynthBuilder } from '../blue-synth-builder';
 import { BlueX7 } from '../blue-x7';
 import { BSBGraphicInterface } from './bsb-graphic-interface';
@@ -239,6 +240,24 @@ describe('BSB local XML contracts', () => {
     expect(() =>
       PresetGroup.loadFromXML(Element.parse('<presetGroup currentPresetUniqueId="missing"/>')),
     ).toThrow();
+  });
+  it('identifies both competing parameter list aliases in the failure diagnostic', () => {
+    const source = { kind: 'instrument' as const, label: 'conflict.xml' };
+    const result = loadXml(
+      '<instrument type="blue.orchestra.BlueSynthBuilder"><parameterList/><bsbParameterList/></instrument>',
+      source,
+      (root, context) => BlueSynthBuilder.loadFromXML(root, undefined, context),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics[0]).toMatchObject({
+      source,
+      severity: 'error',
+      code: 'conflict',
+      member: 'parameterList',
+      value: 'bsbParameterList',
+    });
+    expect(result.diagnostics[0].path).toContain('bsbParameterList');
+    expect(result.diagnostics[0].recovery).toBeTruthy();
   });
   it('rejects both BSB parameter list aliases and unexpected instrument fields', () => {
     expect(() =>

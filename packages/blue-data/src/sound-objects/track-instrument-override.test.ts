@@ -12,8 +12,104 @@ import { TimeDuration } from '../time/time-duration';
 import { GenericScore } from './generic-score';
 import { Instance } from './instance';
 import { Sound } from './sound';
+import { Machine } from './machine';
+import { TimeBehavior } from './time-behavior';
+import { NoteProcessor } from '../note-processors/note-processor';
+import { NoteList } from './note-list';
+import { Element } from '../serialization/xml-reader';
 
 describe('Track instrument target policy', () => {
+  it('keeps self-directed hybrid notes private while assigning ordinary notes to the Track', () => {
+    const machine = new Machine();
+    machine.setOutputMode('BOTH');
+    machine.setScoreMode('CSOUND_SCORE');
+    machine.setTimeBehavior(TimeBehavior.NONE);
+    machine.setSubjectiveDuration(TimeDuration.beats(4));
+    machine.setNoteText(
+      'i<MACHINE_ID> 0 1 10\ni<MACHINE_ID> 1 1 20\ni<MACHINE_ID> 2 1 30\ni1 0 2 40',
+    );
+    const track = new Track();
+    track.setUniqueId('machine-track');
+    track.push(machine);
+    const compileData = new CompileData();
+    compileData.setTrackInstrumentId(track.getUniqueId(), 99);
+    const notes = track.generateForCSD(new TimeContext(), compileData, 0, -1);
+    expect(notes).toHaveLength(4);
+    expect(notes.map((note) => note.getPField(1))).toEqual(['1', '1', '1', '99']);
+    expect(notes.map((note) => note.getTrackInstrumentTarget())).toEqual([
+      'preserve',
+      'preserve',
+      'preserve',
+      'assignable',
+    ]);
+    expect(compileData.getArrangement().getArrangement()).toHaveLength(1);
+    const instrument = compileData
+      .getArrangement()
+      .getInstrumentById(notes.getNote(0).getPField(1)!);
+    expect(instrument).toBeDefined();
+    expect(compileData.getInstrSourceId(instrument!)).toBe('machine-track');
+  });
+
+  it('preserves a processor retarget while a matching ordinary number remains assignable', () => {
+    class Retarget extends NoteProcessor {
+      override process(notes: NoteList): NoteList {
+        notes.getNote(0).setPField('-1.25', 1);
+        notes.getNote(1).setPField('7', 1);
+        return notes;
+      }
+      override getDisplayName(): string {
+        return 'Retarget';
+      }
+      override deepCopy(): Retarget {
+        return new Retarget();
+      }
+      override saveAsXML(): Element {
+        return new Element('noteProcessor');
+      }
+    }
+    const machine = new Machine();
+    machine.setOutputMode('BOTH');
+    machine.setScoreMode('CSOUND_SCORE');
+    machine.setTimeBehavior(TimeBehavior.NONE);
+    machine.setNoteText('i<MACHINE_ID> 0 1\ni<MACHINE_ID> 1 1\ni1 2 1');
+    machine.getNoteProcessorChain().addProcessor(new Retarget());
+    const track = new Track();
+    track.setUniqueId('retarget-track');
+    track.push(machine);
+    const compileData = new CompileData();
+    compileData.setTrackInstrumentId(track.getUniqueId(), 99);
+    const notes = track.generateForCSD(new TimeContext(), compileData, 0, -1);
+    expect(notes.map((note) => note.getPField(1))).toEqual(['-1.25', '7', '99']);
+    expect(notes.map((note) => note.getTrackInstrumentTarget())).toEqual([
+      'preserve',
+      'preserve',
+      'assignable',
+    ]);
+    expect(compileData.getArrangement().getArrangement()).toHaveLength(1);
+  });
+
+  it('keeps ordinary fractional, negative, and named targets on a layer and applies Track rules', () => {
+    const makeMachine = () => {
+      const machine = new Machine();
+      machine.setOutputMode('BOTH');
+      machine.setScoreMode('CSOUND_SCORE');
+      machine.setTimeBehavior(TimeBehavior.NONE);
+      machine.setNoteText('i-3.5 0 1\ni"lead" 1 1\ni<MACHINE_ID> 2 1');
+      return machine;
+    };
+    const layerData = new CompileData();
+    const layer = makeMachine().generateForCSD(new TimeContext(), layerData, 0, -1);
+    expect(layer.map((note) => note.getPField(1))).toEqual(['-3.5', '"lead"', '1']);
+
+    const track = new Track();
+    track.setUniqueId('named-target-track');
+    track.push(makeMachine());
+    const trackData = new CompileData();
+    trackData.setTrackInstrumentId(track.getUniqueId(), 99);
+    const result = track.generateForCSD(new TimeContext(), trackData, 0, -1);
+    expect(result.map((note) => note.getPField(1))).toEqual(['-99.5', '99', '1']);
+  });
+
   it('covers every built-in registration with an explicit target behavior', () => {
     const descriptors = new Map(
       getAllSoundObjectTypeDescriptors().map((descriptor) => [descriptor.typeName, descriptor]),

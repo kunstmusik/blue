@@ -14,7 +14,7 @@ import {
   TuningProcessor,
   OpcodeDefinition,
   PolyObject,
-  Sound,
+  Machine,
 } from '@blue/data';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
@@ -341,7 +341,7 @@ describe('project library transfer', () => {
     expect(scoreObjects[1]?.constructor.name).toBe('Instance');
   });
 
-  it('pastes a shared-buffer BlueSynthBuilder into the Score as an independent Sound', () => {
+  it('pastes a shared-buffer BlueSynthBuilder into the Score as an independent Machine', () => {
     const project = activeProject();
     const adapter = new UnifiedLibraryProjectAdapter(project.provider);
     const snapshot = createProjectEditorSnapshot(project.data, null, 11);
@@ -393,11 +393,13 @@ describe('project library transfer', () => {
     });
 
     const pasted = (project.data.getScore()[0] as PolyObject)[0]![0];
-    expect(pasted).toBeInstanceOf(Sound);
+    expect(pasted).toBeInstanceOf(Machine);
     expect(pasted?.getStartTime().getValue()).toBe(6);
-    const pastedBuilder = (pasted as Sound).getBlueSynthBuilder();
+    expect((pasted as Machine).getOutputMode()).toBe('AUDIO');
+    expect(pasted?.getName()).toBe('Machine');
+    const pastedBuilder = (pasted as Machine).getBlueSynthBuilder();
     expect(pastedBuilder).not.toBe(builder);
-    expect((pasted as Sound).getComment()).toBe('embedded comment');
+    expect((pasted as Machine).getComment()).toBe('embedded comment');
     const pastedParameter = pastedBuilder.getParameters()[0]!;
     expect(pastedParameter.isAutomationEnabled()).toBe(false);
     expect(pastedParameter.getPoints()).toEqual([
@@ -408,7 +410,7 @@ describe('project library transfer', () => {
     expect(sourceParameter.getPoints()[1]?.value).toBe(0.75);
   });
 
-  it('rejects Paste BSB As Sound for a non-BSB instrument', () => {
+  it('rejects Paste BSB As Machine for a non-BSB instrument', () => {
     const project = activeProject();
     const adapter = new UnifiedLibraryProjectAdapter(project.provider);
     const snapshot = createProjectEditorSnapshot(project.data, null, 11);
@@ -435,7 +437,7 @@ describe('project library transfer', () => {
     expect((project.data.getScore()[0] as PolyObject)[0]).toHaveLength(0);
   });
 
-  it('rejects Paste BSB As Sound for a stale or incompatible Score target', () => {
+  it('rejects Paste BSB As Machine for a stale or incompatible Score target', () => {
     const project = activeProject();
     const adapter = new UnifiedLibraryProjectAdapter(project.provider);
     const snapshot = createProjectEditorSnapshot(project.data, null, 11);
@@ -812,4 +814,29 @@ describe('project library transfer', () => {
       }),
     ).toThrow(/changed/i);
   });
+
+  it.each(['AUDIO', 'BOTH'] as const)(
+    'rejects %s Machine library insertion into Live before committing',
+    (mode) => {
+      const project = activeProject();
+      const adapter = new UnifiedLibraryProjectAdapter(project.provider);
+      const machine = new Machine();
+      machine.setOutputMode(mode);
+      const before = project.data.saveToString();
+      expect(() =>
+        adapter.applyInsertion({
+          key: { scope: 'user', libraryType: 'soundObject', nodeId: 'machine' },
+          payloadXml: machine.saveAsXML().toXml(),
+          target: {
+            ...target('soundObject', project.revision),
+            destinationKind: 'blueLive',
+            liveCell: { column: 0, row: 0, expectedLiveObjectId: null },
+          },
+          mode: 'independent',
+        }),
+      ).toThrow(/Live Space/);
+      expect(project.commit).not.toHaveBeenCalled();
+      expect(project.data.saveToString()).toBe(before);
+    },
+  );
 });

@@ -14,6 +14,7 @@ import { loadSoundObjectFromXML } from '../sound-objects/sound-object-registry';
 import '../sound-objects/register-sound-object-types';
 import type { SoundObject } from '../sound-objects/sound-object';
 import type { CopyMode } from '../deep-copyable';
+import { isLiveSoundObjectEligible } from './live-sound-object-eligibility';
 
 function generateUniqueId(): string {
   return `${Date.now()}-${Math.floor(Math.random() * 2147483647)}`;
@@ -153,6 +154,14 @@ export class LiveObject implements BlueDataObject {
           break;
         case 'soundObject': {
           obj._soundObject = loadSoundObjectFromXML(node, objRefMap, context);
+          if (obj._soundObject && !isLiveSoundObjectEligible(obj._soundObject)) {
+            throw context.at(node).error({
+              code: 'value',
+              member: 'outputMode',
+              message: 'A Machine requiring a private instrument cannot be used in Live Space.',
+              recovery: 'Use SCORE output or remove the Machine from Live Space.',
+            });
+          }
           break;
         }
       }

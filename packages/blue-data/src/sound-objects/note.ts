@@ -21,6 +21,8 @@ export interface FileSeekProvenance {
 
 /** Disposable Sound resource and envelope placement, before final instrument allocation. */
 export interface SoundOccurrence {
+  /** Shared by self-directed notes in one hybrid occurrence; absent for a Sound-style note. */
+  readonly groupId?: object;
   /** BlueSynthBuilder model associated with this generated occurrence. */
   readonly instrument: BlueSynthBuilder;
   /** Provisional Csound instrument number allocated for the occurrence. */
@@ -45,6 +47,15 @@ function evalBracketExpression(expr: string): string {
   } catch {
     return expr;
   }
+}
+
+/** Check an authored expression before the legacy evaluator removes unsupported characters. */
+export function isValidBracketExpression(expr: string): boolean {
+  return (
+    expr.trim().length > 0 &&
+    /^[0-9+\-*/().eE\s]+$/.test(expr) &&
+    Number.isFinite(Number(evalBracketExpression(expr)))
+  );
 }
 
 /** One Csound instrument event with textual p-fields and numeric timing. */
@@ -199,7 +210,7 @@ export class Note {
   }
   /** Sets the start position of the note in Csound beats. */
   setStartTime(time: number): void {
-    if (this._soundOccurrence) {
+    if (this._soundOccurrence && !this._soundOccurrence.groupId) {
       this._soundOccurrence = {
         ...this._soundOccurrence,
         envelopeStart: this._soundOccurrence.envelopeStart + time - this._startTime,
@@ -207,6 +218,15 @@ export class Note {
     }
     this._startTime = time;
     this._pFields.set(2, formatJavaDouble(time));
+  }
+
+  /** Move a whole generated placement, including a shared clip envelope. */
+  shiftForPlacement(offset: number): void {
+    const occurrence = this._soundOccurrence;
+    this.setStartTime(this._startTime + offset);
+    if (occurrence?.groupId) {
+      this._soundOccurrence = { ...occurrence, envelopeStart: occurrence.envelopeStart + offset };
+    }
   }
 
   /** Returns the nonnegative duration magnitude in Csound beats. */
@@ -255,6 +275,13 @@ export class Note {
    */
   setPField(value: string, index: number): void {
     this._pFields.set(index, value);
+    if (index === 1 && this._soundOccurrence?.groupId) {
+      const match = /^-?(\d+)(?:\.\d+)?$/.exec(value.trim());
+      if (!match || Number(match[1]) !== this._soundOccurrence.instrumentNumber) {
+        this._soundOccurrence = undefined;
+        this._trackInstrumentTarget = 'preserve';
+      }
+    }
     if (index === 2) {
       this.setStartTime(parseFloat(value));
       this._pFields.set(index, value);
@@ -294,6 +321,14 @@ export class Note {
 
   /** Sets the sound occurrence stored on the note. */
   setSoundOccurrence(occurrence: SoundOccurrence | undefined): void {
+    if (occurrence?.groupId) {
+      const match = /^-?(\d+)(?:\.\d+)?$/.exec(this.getPField(1)?.trim() ?? '');
+      if (!match || Number(match[1]) !== occurrence.instrumentNumber) {
+        this._soundOccurrence = undefined;
+        this._trackInstrumentTarget = 'preserve';
+        return;
+      }
+    }
     this._soundOccurrence = occurrence;
   }
 

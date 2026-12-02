@@ -223,7 +223,7 @@ describe('concrete SoundObject XML acceptance', () => {
     ).toEqual(['  8.00 ', '  code  ']);
     expect(track.getElement('columns')!.getElement('column')!.getTextString('rangeMin')).toBe('-2');
   });
-  it('normalizes the bounded obsolete Python editor setting with a warning', () => {
+  it('silently normalizes the bounded obsolete Python editor setting', () => {
     const root = parse(
       'ObjectBuilder',
       '<isExternal>false</isExternal><syntaxType>Python</syntaxType><code>  pass\n</code>',
@@ -231,10 +231,10 @@ describe('concrete SoundObject XML acceptance', () => {
     const ctx = new XmlLoadContext(root);
     const result = ctx.result(loadSoundObjectFromXML(root, undefined, ctx));
     expect(result.ok).toBe(true);
-    expect(result.diagnostics.some((d) => d.severity === 'warning')).toBe(true);
-    const obj = requireXmlValue(result, () => {});
+    expect(result.diagnostics).toEqual([]);
+    const obj = requireXmlValue(result);
     expect(obj.saveAsXML().getElement('syntaxType')).toBeNull();
-    expect(obj.saveAsXML().getTextString('code')).toBe('  pass\n');
+    expect(obj.saveAsXML().getElement('scoreGeneration')?.getTextString('code')).toBe('  pass\n');
   });
   it('normalizes the obsolete Python syntax hint without overriding external mode', () => {
     const root = parse(
@@ -244,11 +244,11 @@ describe('concrete SoundObject XML acceptance', () => {
     const context = new XmlLoadContext(root);
     const result = context.result(loadSoundObjectFromXML(root, undefined, context));
     expect(result.ok).toBe(true);
-    expect(result.diagnostics).toMatchObject([{ code: 'SL-H02', severity: 'warning' }]);
-    const object = requireXmlValue(result, () => {});
+    expect(result.diagnostics).toEqual([]);
+    const object = requireXmlValue(result);
     const saved = object.saveAsXML();
-    expect(saved.getTextString('languageType')).toBe('EXTERNAL');
+    expect(saved.getElement('scoreGeneration')?.getAttribute('languageType')).toBe('EXTERNAL');
     expect(saved.getElement('syntaxType')).toBeNull();
-    expect(saved.getTextString('code')).toBe('  run\n');
+    expect(saved.getElement('scoreGeneration')?.getTextString('code')).toBe('  run\n');
   });
 });

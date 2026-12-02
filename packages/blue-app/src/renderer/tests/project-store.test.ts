@@ -585,6 +585,39 @@ describe('project-store — stable façade contract', () => {
     useProjectStore.getState().clearProject();
   });
 
+  it('renders newly added score objects with their normal bars before and after commit', async () => {
+    const expected = [
+      ['JMask', { kind: 'letter', letter: 'J' }],
+      ['PythonObject', { kind: 'letter', letter: 'P' }],
+      ['ZakLineObject', { kind: 'letter', letter: 'L' }],
+      ['Machine', { kind: 'letter', letter: 'M' }],
+      ['PianoRoll', { kind: 'pianoRoll', notes: [] }],
+    ] as const;
+
+    useProjectStore.getState().addScoreObjects(
+      expected.map(([type], index) => ({
+        groupId: 'root-group',
+        layerIndex: 0,
+        objectType: type,
+        name: type,
+        startBeats: index * 4,
+        durationBeats: 4,
+        isContainer: false,
+      })),
+    );
+
+    const bars = () =>
+      useProjectStore
+        .getState()
+        .score.layerGroups[0]!.layers[0]!.items.map((item) => item.barRenderer);
+    const expectedBars = expected.map(([name, renderer]) => ({ ...renderer, labelLines: [name] }));
+    expect(bars()).toMatchObject(expectedBars);
+    await useProjectStore.getState().flushPendingPatches();
+    expect(bars()).toMatchObject(expectedBars);
+    expect(commitProjectDocumentPatches).toHaveBeenCalledOnce();
+    expect(getProjectDocument).not.toHaveBeenCalled();
+  });
+
   it('keeps revision, BSB reducer, flush, await, and clear helpers callable through the façade', async () => {
     expect(applyBsbInterfacePatchToSnapshot).toBeTypeOf('function');
     expect(getProjectDocumentRevision()).toBe(0);

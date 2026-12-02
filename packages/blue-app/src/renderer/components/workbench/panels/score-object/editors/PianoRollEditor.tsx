@@ -27,6 +27,7 @@ import PianoRollRulerConfigDialog, {
 import SplitPane from '../../orchestra/SplitPane';
 import { NoteCanvasMouseListener } from './pianoroll/NoteCanvasMouseListener';
 import type { SnapValueName } from '@blue/data';
+import ScoreObjectErrorDialog from './ScoreObjectErrorDialog';
 import GeneratedScoreModal from './GeneratedScoreModal';
 import { useScoreObjectTest } from './useScoreObjectTest';
 import type { ProjectDocumentCommitMetadata } from '../../../../../../shared/project-history';
@@ -728,9 +729,9 @@ export default function PianoRollEditor({
                   Ruler
                 </button>
                 <button
-                  className="h-5.5 px-2 text-role-body border border-blue-border/40 rounded bg-blue-surface hover:bg-blue-hover text-blue-text cursor-pointer transition-colors"
+                  className="h-5.5 px-2 text-role-body border border-blue-border/40 rounded bg-blue-surface hover:bg-blue-hover text-blue-text cursor-pointer transition-colors aria-disabled:opacity-50"
                   onClick={handleGenerateTest}
-                  disabled={testing}
+                  aria-disabled={testing}
                   title="Generate a preview score from this PianoRoll"
                 >
                   {testing ? 'Testing...' : 'Test'}
@@ -875,17 +876,7 @@ export default function PianoRollEditor({
           )}
         </div>
       </ContextMenu.Trigger>
-      {testError && (
-        <div className="px-3 py-1.5 text-role-body border-b shrink-0 bg-red-900/20 text-red-300 flex items-center gap-2">
-          <span>Error: {testError}</span>
-          <button
-            className="underline text-blue-muted hover:text-gray-200"
-            onClick={clearTestError}
-          >
-            dismiss
-          </button>
-        </div>
-      )}
+      <ScoreObjectErrorDialog error={testError} onClose={clearTestError} />
       {rulerDialogOpen && (
         <PianoRollRulerConfigDialog
           useGlobalRuler={payload.useGlobalRuler}

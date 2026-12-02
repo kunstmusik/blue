@@ -3,6 +3,8 @@ import { SoundObjectLibrary } from './sound-object-library';
 import { PianoRoll } from './piano-roll';
 import { Instance } from './instance';
 import { GenericScore } from './generic-score';
+import { Machine } from './machine';
+import { loadSoundObjectFromXML } from './sound-object-registry';
 import { Element } from '../serialization/xml-reader';
 import { ObjRefSaveMap, ObjRefLoadMap } from '../serialization/obj-ref-map';
 import './register-sound-object-types';
@@ -340,6 +342,57 @@ describe('SoundObjectLibrary', () => {
 });
 
 describe('project library graph acceptance', () => {
+  it('loads a standalone legacy resource without a project version', () => {
+    const original = Element.parse(
+      '<soundObject type="Sound"><name>Standalone</name><instrumentText>out 0</instrumentText></soundObject>',
+    );
+    const machine = loadSoundObjectFromXML(original);
+    expect(machine).toBeInstanceOf(Machine);
+    expect(machine.getName()).toBe('Standalone');
+    expect(machine.saveAsXML().getAttribute('type')).toBe('blue.soundObject.Machine');
+  });
+
+  it('converts a shared legacy Sound before publishing both Instance references', () => {
+    const source = Element.parse(`<soundObjectLibrary>
+      <soundObject type="Instance" objRefId="first"><startTime>1</startTime><soundObjectReference soundObjectLibraryID="source"/></soundObject>
+      <soundObject type="Instance" objRefId="second"><startTime>3</startTime><soundObjectReference soundObjectLibraryID="source"/></soundObject>
+      <soundObject type="Sound" objRefId="source"><name>Shared</name><instrumentText>out 0</instrumentText></soundObject>
+    </soundObjectLibrary>`);
+    const map = new ObjRefLoadMap();
+    const library = SoundObjectLibrary.loadFromXML(source, map);
+    const machine = library.getObjectById('source');
+    expect(machine).toBeInstanceOf(Machine);
+    expect((library.getObjectById('first') as Instance).getSoundObject()).toBe(machine);
+    expect((library.getObjectById('second') as Instance).getSoundObject()).toBe(machine);
+    expect((library.getObjectById('first') as Instance).getStartTime().getValue()).toBe(1);
+    expect((library.getObjectById('second') as Instance).getStartTime().getValue()).toBe(3);
+    expect(map.get('source')).toBe(machine);
+    const reopened = SoundObjectLibrary.loadFromXML(library.saveAsXML());
+    expect((reopened.getObjectById('first') as Instance).getSoundObject()).toBe(
+      reopened.getObjectById('source'),
+    );
+    expect((reopened.getObjectById('second') as Instance).getSoundObject()).toBe(
+      reopened.getObjectById('source'),
+    );
+    expect((reopened.getObjectById('first') as Instance).getStartTime().getValue()).toBe(1);
+    expect((reopened.getObjectById('second') as Instance).getStartTime().getValue()).toBe(3);
+  });
+
+  it('does not publish candidates if a legacy resource is invalid or references cycle', () => {
+    for (const xml of [
+      `<soundObjectLibrary><soundObject type="Sound" objRefId="candidate"><unexpected>meaningful</unexpected></soundObject></soundObjectLibrary>`,
+      `<soundObjectLibrary><soundObject type="Instance" objRefId="candidate"><soundObjectReference soundObjectLibraryID="other"/></soundObject><soundObject type="Instance" objRefId="other"><soundObjectReference soundObjectLibraryID="candidate"/></soundObject></soundObjectLibrary>`,
+    ]) {
+      const input = Element.parse(xml);
+      const before = input.toXml();
+      const map = new ObjRefLoadMap();
+      expect(() => SoundObjectLibrary.loadFromXML(input, map)).toThrow();
+      expect(input.toXml()).toBe(before);
+      expect(map.has('candidate')).toBe(false);
+      expect(map.has('other')).toBe(false);
+    }
+  });
+
   it('resolves forward references before publishing a complete library', () => {
     const root = Element.parse(`<soundObjectLibrary>
       <soundObject type="Instance" objRefId="lib_0"><soundObjectReference soundObjectLibraryID="lib_1"/></soundObject>

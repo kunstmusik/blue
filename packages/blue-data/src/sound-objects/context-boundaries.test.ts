@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { Element } from '../serialization/xml-reader';
 import { XmlLoadContext, XmlLoadError } from '../serialization/xml-load';
-import { ObjectBuilder } from './object-builder';
 import { FrozenSoundObject } from './frozen-sound-object';
 import { PolyObject } from './poly-object';
 import { PatternLayer } from '../score/patterns/pattern-layer';
@@ -12,16 +11,15 @@ import { AudioFile } from './audio-file';
 import { PianoRoll } from './piano-roll';
 import './register-sound-object-types';
 
-const warningObject =
-  '<soundObject type="ObjectBuilder"><syntaxType>Python</syntaxType></soundObject>';
+const warningObject = '<soundObject type="PianoRoll"><timeUnit>5</timeUnit></soundObject>';
 const warningEffect =
   '<effect><opcodeList><udo><style>MODERN</style><inTypes/></udo></opcodeList></effect>';
 const wrappers = [
   {
-    label: 'ObjectBuilder',
+    label: 'PianoRoll',
     xml: warningObject,
     load: (root: Element, context?: XmlLoadContext) =>
-      ObjectBuilder.loadFromXML(root, undefined, context),
+      PianoRoll.loadFromXML(root, undefined, context),
   },
   {
     label: 'FrozenSoundObject',
@@ -74,7 +72,7 @@ describe('nested XML acceptance operation boundaries', () => {
       expect(result.ok).toBe(true);
       expect(result.diagnostics).toHaveLength(1);
       expect(result.diagnostics[0].source).toEqual(source);
-      expect(result.diagnostics[0].path).toMatch(/\/(syntaxType|inTypes)\[1\]$/);
+      expect(result.diagnostics[0].path).toMatch(/\/(timeUnit|inTypes)\[1\]$/);
       expect(root.toXml()).toBe(original);
     },
   );

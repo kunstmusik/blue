@@ -61,3 +61,33 @@ The original whole-project record estimate was 2,594,550 bytes for an ordinary B
 Original code only within existing GPL app and MIT data scopes. No dependencies, third-party code/assets, persisted schema or public IPC changes. LICENSING.md, affected metadata/notices and headers were reviewed. Java Sound, BSB slider, Preset and PresetGroup behavior was inspected at revision `3ca3f40579c48a023299a68130d8ab6b9e950974`; no Java implementation was copied. Java writes logical preset lists in order; TypeScript additionally preserves documented historical category interleaving, now updated for explicit authored reorders.
 
 Genuinely large inserted/deleted subgraphs or replacement content still need their changed payload for lossless undo. Transient detached candidates and canonical/runtime graphs are outside the retained-history estimate; no global heap cap or responsiveness acceptance is claimed.
+
+## Machine worktree follow-up (2026-11-10)
+
+The Machine feature inherits the compact retained graph-delta boundary from `c5219239`.
+Its new `machine` patch wrapper did not enter the BSB owner-only preparation path, however:
+ordinary interface/preset edits made two temporary whole-project history copies before retaining
+a compact delta. Machine widget selection also missed the selection-only early return.
+
+Machine interface edits now prepare a detached Machine owner through the same BSB transaction
+path, calling the existing Machine patch applier so layout-lock semantics and reserved-name
+validation remain centralized. The same graph delta is committed and replayed in place. Widget
+selection is transient and returns unchanged without copying the project or adding history.
+
+The exhaustive 32-action BSB matrix now includes canonical Machine ownership alongside arrangement
+and legacy Sound ownership. Each Machine action asserts zero whole-project `historyCopy()` calls;
+all changed actions round-trip through undo/redo and retain less than 64 KiB with unrelated large
+code. Selection leaves no entry. Shared-library Machine cases additionally check all editor edit
+families below 8 KiB with roughly 2 MiB of unrelated project/generator text, stable widget/parameter/
+preset identities and shared Instance references. A one-character change to a roughly 1 MiB Machine
+program also stays below 8 KiB: retained text uses spans, and replay hints do not retain the source.
+One hundred grouped Machine control updates keep one entry, one forward/inverse replay hint and
+less than 100 bytes growth from the initial retained size; cancellation restores the saved state.
+
+These are deterministic retained-byte estimates and clone/work counts, not heap or timing
+measurements. Non-BSB Machine structural edits may still construct transient whole-project
+candidates, as allowed by the original audit; no full-project snapshot is retained in history.
+Original code only within the existing GPL application scope; no new dependencies or copied
+third-party material.
+
+Machine follow-up validation: PASS. Focused history suites: 188 tests; expanded owner-identity matrix: 113 tests. Full `pnpm test`: app 6,412 passed / 15 skipped, data 3,372 passed / 5 skipped, CLI 24, engine client 47, Java tests, 14 native unit tests and 72 script checks. Main-process build, `pnpm lint` and whitespace checks passed. Logs: `/private/tmp/machine-history-audit-focused.log`, `/private/tmp/machine-history-audit-owner-identities.log`, `/private/tmp/machine-history-audit-workspace.log`, `/private/tmp/machine-history-audit-build.log`, `/private/tmp/machine-history-audit-lint.log`.

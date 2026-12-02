@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { DatabaseSync } from 'node:sqlite';
-import { classifyLibraryPayload, parseRawXmlDocument, stableTextHash } from '@blue/data';
-import { UnifiedLibraryRepository } from './repository';
+import {
+  classifyLibraryPayload,
+  parseLegacyLibraryDocument,
+  parseRawXmlDocument,
+  readResourceXml,
+  stableTextHash,
+} from '@blue/data';
+import { UnifiedLibraryRepository, type RepositoryItemPayloadInput } from './repository';
+import { readUnifiedLibraryPragmas } from './schema';
 import { createUnifiedLibraryTestDirectory } from './test-helpers';
 
 const ITEM_PAYLOAD = {
@@ -18,6 +25,199 @@ const ITEM_PAYLOAD = {
   dependencies: { unresolved: [] },
   metadataRevision: 1,
 };
+
+const LEGACY_SOUND =
+  '<soundObject type="blue.soundObject.Sound"><name>Old Sound</name><instrumentText>out 0.1</instrumentText></soundObject>';
+const LEGACY_BUILDER =
+  '<soundObject type="ObjectBuilder"><name>Old Builder</name><code>  preserved score  </code></soundObject>';
+const LEGACY_CONTAINER = `<soundObject type="blue.soundObject.PolyObject"><name>Container</name><soundLayer name="Layer">${LEGACY_SOUND.replace('blue.soundObject.Sound', 'blue.soundObject.S&#111;und')}</soundLayer></soundObject>`;
+
+function insertVersionOneItem(
+  repository: UnifiedLibraryRepository,
+  parentId: string,
+  type: string,
+  payloadXml: string,
+) {
+  const payload: RepositoryItemPayloadInput = {
+    ...ITEM_PAYLOAD,
+    embeddedName: 'Original embedded name',
+    objectType: type,
+    payloadXml,
+    rawHash: stableTextHash(payloadXml),
+    canonicalContentHash: stableTextHash(payloadXml),
+    preview: { objectType: { state: 'available', value: type } },
+  };
+  const node = repository.createItem({
+    libraryType: 'soundObject',
+    parentId,
+    displayName: type,
+    payload,
+  });
+  return { node, payload };
+}
+
+describe('Unified Library version 1 upgrade', () => {
+  it('refreshes Machine metadata and nested hashes once, preserving the XML and node identities', () => {
+    const directory = createUnifiedLibraryTestDirectory();
+    try {
+      const initial = UnifiedLibraryRepository.open(directory.databasePath);
+      const root = initial.getRoot('soundObject');
+      const folder = initial.createFolder({
+        libraryType: 'soundObject',
+        parentId: root.id,
+        displayName: 'Sounds',
+      });
+      const sound = insertVersionOneItem(initial, root.id, 'blue.soundObject.Sound', LEGACY_SOUND);
+      const builder = insertVersionOneItem(initial, folder.id, 'ObjectBuilder', LEGACY_BUILDER);
+      const container = insertVersionOneItem(
+        initial,
+        folder.id,
+        'blue.soundObject.PolyObject',
+        LEGACY_CONTAINER,
+      );
+      const unrelated = insertVersionOneItem(
+        initial,
+        root.id,
+        'blue.soundObject.GenericScore',
+        '<soundObject type="blue.soundObject.GenericScore"><name>Sound</name></soundObject>',
+      );
+      const invalid = insertVersionOneItem(
+        initial,
+        root.id,
+        'Sound',
+        '<soundObject type="Sound"><unknown/></soundObject>',
+      );
+      const revision = initial.getContentRevision();
+      initial.close();
+
+      const versionOne = new DatabaseSync(directory.databasePath);
+      versionOne.exec('PRAGMA user_version = 1');
+      versionOne.close();
+
+      const upgraded = UnifiedLibraryRepository.open(directory.databasePath);
+      for (const item of [sound, builder, container]) {
+        const { node, payload } = item;
+        const classified = classifyLibraryPayload(
+          'soundObject',
+          parseRawXmlDocument(payload.payloadXml).root,
+        );
+        expect(classified.supportStatus).toBe('supported');
+        expect(upgraded.getNode(node.id)).toEqual(node);
+        expect(upgraded.getItemPayload(node.id)).toMatchObject({
+          ...payload,
+          objectType: classified.objectType,
+          canonicalContentHash: classified.canonicalContentHash,
+          metadataRevision: 2,
+          preview: classified.preview,
+        });
+        expect(upgraded.getItemPayload(node.id).canonicalContentHash).not.toBe(
+          payload.canonicalContentHash,
+        );
+      }
+      for (const { node, payload } of [unrelated, invalid]) {
+        expect(upgraded.getItemPayload(node.id)).toEqual({ nodeId: node.id, ...payload });
+      }
+      expect(upgraded.getItemSummary(sound.node.id).objectType).toBe('blue.soundObject.Machine');
+      expect(upgraded.getItemSummary(builder.node.id).objectType).toBe('blue.soundObject.Machine');
+      expect(upgraded.getItemSummary(container.node.id).objectType).toBe(
+        'blue.soundObject.PolyObject',
+      );
+      for (const [item, mode] of [
+        [sound, 'AUDIO'],
+        [builder, 'SCORE'],
+      ] as const) {
+        const report = readResourceXml(
+          'soundObject',
+          upgraded.getItemPayload(item.node.id).payloadXml,
+          {
+            kind: 'library',
+            label: item.node.displayName,
+          },
+        );
+        expect(
+          report.ok && report.value.saveAsXML().getElement('outputMode')?.getTextString(),
+        ).toBe(mode);
+      }
+      expect(upgraded.getContentRevision()).toBe(revision + 1);
+      upgraded.close();
+
+      const reopened = UnifiedLibraryRepository.open(directory.databasePath);
+      expect(reopened.getContentRevision()).toBe(revision + 1);
+      expect(reopened.getItemPayload(sound.node.id).metadataRevision).toBe(2);
+      const plan = parseLegacyLibraryDocument(
+        `<soundObjectLibrary><category categoryName="SoundObjects">${LEGACY_SOUND}</category></soundObjectLibrary>`,
+      );
+      reopened.startImportBatch({
+        id: 'repeat',
+        mode: 'manualXmlFiles',
+        sourceCount: 1,
+        startedAt: 'now',
+      });
+      expect(
+        reopened.importLegacyDocument({
+          batchId: 'repeat',
+          sourceId: 'repeat-source',
+          sourcePath: directory.databasePath,
+          sourceKind: 'selectedFile',
+          plan,
+          conflictPolicy: 'merge',
+        }).exactDuplicateCount,
+      ).toBe(1);
+      reopened.close();
+    } finally {
+      directory.cleanup();
+    }
+  });
+
+  it('rolls back metadata and the database version if the upgrade fails, then retries', () => {
+    const directory = createUnifiedLibraryTestDirectory();
+    try {
+      const initial = UnifiedLibraryRepository.open(directory.databasePath);
+      const item = insertVersionOneItem(
+        initial,
+        initial.getRoot('soundObject').id,
+        'Sound',
+        LEGACY_SOUND,
+      );
+      initial.close();
+
+      const database = new DatabaseSync(directory.databasePath);
+      try {
+        database.exec(`
+          PRAGMA user_version = 1;
+          CREATE TRIGGER deny_revision BEFORE UPDATE ON library_store_state
+          BEGIN
+            SELECT RAISE(ABORT, 'injected migration failure');
+          END;
+        `);
+        expect(() => UnifiedLibraryRepository.open(directory.databasePath)).toThrow(
+          'injected migration failure',
+        );
+        expect(readUnifiedLibraryPragmas(database).userVersion).toBe(1);
+        expect(
+          database
+            .prepare(
+              'SELECT object_type, canonical_content_hash, metadata_revision FROM library_item_payloads WHERE node_id = ?',
+            )
+            .get(item.node.id),
+        ).toEqual({
+          object_type: item.payload.objectType,
+          canonical_content_hash: item.payload.canonicalContentHash,
+          metadata_revision: 1,
+        });
+        database.exec('DROP TRIGGER deny_revision');
+        const retried = UnifiedLibraryRepository.open(directory.databasePath);
+        expect(retried.getItemPayload(item.node.id).objectType).toBe('blue.soundObject.Machine');
+        expect(readUnifiedLibraryPragmas(database).userVersion).toBe(2);
+        retried.close();
+      } finally {
+        database.close();
+      }
+    } finally {
+      directory.cleanup();
+    }
+  });
+});
 
 describe('UnifiedLibraryRepository foundation', () => {
   it('uses three cached queries per search page and preserves nested breadcrumbs', () => {

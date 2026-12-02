@@ -484,7 +484,9 @@ declare global {
       stopPlayback: () => Promise<void>;
       syncFollowPlaybackState: (enabled: boolean) => void;
       syncAuditionScoreObjectAvailability: (canAudition: boolean) => void;
-      auditionScoreObjects: (objectIds: string[]) => Promise<boolean>;
+      auditionScoreObjects: (
+        objectIds: string[] | { librarySessionId: string },
+      ) => Promise<boolean>;
       getProjectInfo: () => Promise<Record<string, string> | null>;
       getPathForFile: (file: File) => string;
       selectSoundFontFile: () => Promise<string | null>;

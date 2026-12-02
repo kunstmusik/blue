@@ -66,12 +66,13 @@ export class NoteList {
   }
 
   /** Shifts note positions so the earliest note starts at zero. */
-  normalizeNoteList(): void {
+  normalizeNoteList(shiftSharedOccurrences = false): void {
     if (this._notes.length === 0) return;
     this.sort();
     const minStart = this._notes[0].getStartTime();
     for (const note of this._notes) {
-      note.setStartTime(note.getStartTime() - minStart);
+      if (shiftSharedOccurrences) note.shiftForPlacement(-minStart);
+      else note.setStartTime(note.getStartTime() - minStart);
     }
   }
 

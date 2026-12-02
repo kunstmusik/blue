@@ -2,8 +2,10 @@ import { CompileData } from '../compile-data';
 import { replaceTrackInstrumentP1 } from '../score/score-generation-options';
 import { Instance } from './instance';
 import { NoteList } from './note-list';
+import type { Note, SoundOccurrence } from './note';
 import { PolyObject } from './poly-object';
-import { Sound } from './sound';
+import { Machine } from './machine';
+import { TimeBehavior } from './time-behavior';
 import type { SoundObject } from './sound-object';
 
 const DEFER_SOUND_INSTRUMENTS = Symbol('deferSoundInstruments');
@@ -23,7 +25,7 @@ export function withSoundOccurrences(
   clipEnd: number,
   generate: () => NoteList,
 ): NoteList {
-  if (isSoundInstrumentDeferred(compileData)) return generate();
+  if (!compileData || isSoundInstrumentDeferred(compileData)) return generate();
   deferSoundInstruments(compileData);
   try {
     const notes = generate();
@@ -41,7 +43,7 @@ export async function withSoundOccurrencesAsync(
   clipEnd: number,
   generate: () => Promise<NoteList>,
 ): Promise<NoteList> {
-  if (isSoundInstrumentDeferred(compileData)) return generate();
+  if (!compileData || isSoundInstrumentDeferred(compileData)) return generate();
   deferSoundInstruments(compileData);
   try {
     const notes = await generate();
@@ -56,7 +58,7 @@ export async function withSoundOccurrencesAsync(
 export function containsSound(object: SoundObject, visited = new Set<SoundObject>()): boolean {
   if (visited.has(object)) return false;
   visited.add(object);
-  if (object instanceof Sound) return true;
+  if (object instanceof Machine) return object.hasPrivateInstrument();
   if (object instanceof Instance) {
     const source = object.getSoundObject();
     return source !== null && containsSound(source, visited);
@@ -64,6 +66,25 @@ export function containsSound(object: SoundObject, visited = new Set<SoundObject
   return (
     object instanceof PolyObject &&
     object.some((layer) => layer.some((child) => containsSound(child, visited)))
+  );
+}
+
+/** NONE-mode generated notes can extend beyond their enclosing clip. */
+export function mayGenerateAfterClipEnd(
+  object: SoundObject,
+  visited = new Set<SoundObject>(),
+): boolean {
+  if (visited.has(object)) return false;
+  visited.add(object);
+  if (object.getTimeBehavior() !== TimeBehavior.NONE) return false;
+  if (object instanceof Machine) return object.getOutputMode() === 'BOTH';
+  if (object instanceof Instance) {
+    const source = object.getSoundObject();
+    return source !== null && mayGenerateAfterClipEnd(source, visited);
+  }
+  return (
+    object instanceof PolyObject &&
+    object.some((layer) => layer.some((child) => mayGenerateAfterClipEnd(child, visited)))
   );
 }
 
@@ -84,6 +105,7 @@ export function finalizeSoundInstruments(
       (renderEnd > renderStart && note.getStartTime() >= renderEnd - renderStart)
     );
   });
+  const groups = new Map<object, { occurrence: SoundOccurrence; notes: Note[] }>();
   for (const note of notes) {
     const seek = note.getDeferredFileSeek();
     if (seek) {
@@ -109,14 +131,29 @@ export function finalizeSoundInstruments(
       note.setSoundOccurrence(undefined);
       continue;
     }
+    const key = occurrence.groupId ?? note;
+    const group = groups.get(key);
+    if (group) group.notes.push(note);
+    else groups.set(key, { occurrence, notes: [note] });
+  }
+
+  for (const { occurrence, notes: groupNotes } of groups.values()) {
     const instrument = occurrence.instrument.deepCopy();
-    const start = Math.max(relativeStart, note.getStartTime());
-    const end =
-      renderEnd > renderStart
-        ? Math.min(note.getEndTime(), renderEnd - renderStart)
-        : note.getEndTime();
-    const absoluteStart = start + renderStart;
-    const absoluteEnd = end + renderStart;
+    const bounds = groupNotes.map((note) => ({
+      start: Math.max(relativeStart, note.getStartTime()),
+      end:
+        renderEnd > renderStart
+          ? Math.min(note.getEndTime(), renderEnd - renderStart)
+          : note.getEndTime(),
+    }));
+    let earliest = Infinity;
+    let latest = -Infinity;
+    for (const bound of bounds) {
+      earliest = Math.min(earliest, bound.start);
+      latest = Math.max(latest, bound.end);
+    }
+    const absoluteStart = earliest + renderStart;
+    const absoluteEnd = latest + renderStart;
     for (const parameter of instrument.getParameters()) {
       parameter.setCompilationVarName('');
       parameter.setPoints(
@@ -143,9 +180,13 @@ export function finalizeSoundInstruments(
     usedNumbers.add(occurrence.instrumentNumber);
     compileData.addInstrument(instrument, number);
     if (occurrence.trackId) compileData.addInstrSourceId(instrument, occurrence.trackId);
-    note.setPField(replaceTrackInstrumentP1(p1, number)!, 1);
-    note.setStartTime(start);
-    note.setSubjectiveDuration(end - start);
-    note.setSoundOccurrence(undefined);
+    groupNotes.forEach((note, index) => {
+      const { start, end } = bounds[index];
+      const p1 = note.getPField(1);
+      note.setSoundOccurrence(undefined);
+      note.setPField(replaceTrackInstrumentP1(p1, number)!, 1);
+      note.setStartTime(start);
+      note.setSubjectiveDuration(end - start);
+    });
   }
 }

@@ -12,6 +12,7 @@ import {
   Preset,
   PresetGroup,
   Sound,
+  Machine,
   TrackLayerGroup,
 } from '@blue/data';
 import { ProjectSession } from './project-session';
@@ -29,7 +30,7 @@ import {
 import { createDefaultBsbWidgetSnapshot } from '../shared/project-editor/bsb-widgets';
 import { reconcileMixerWithArrangement } from '../shared/project-editor/snapshot-mixer-orchestra';
 
-function setup(soundOwned = false) {
+function setup(soundOwned: boolean | 'machine' = false) {
   const data = new BlueData();
   data.getGlobalOrcSco().setGlobalOrc('; unrelated\n'.repeat(15000));
   const instrument = new BlueSynthBuilder();
@@ -81,8 +82,9 @@ function setup(soundOwned = false) {
   instrument.updateUdo(1, { name: 'second' });
   data.getArrangement().addInstrument(instrument, '6');
   reconcileMixerWithArrangement(data);
-  const sound = new Sound();
-  sound.setBSBInstrumentText(instrument.saveAsXML().toXml());
+  const sound = soundOwned === 'machine' ? new Machine() : new Sound();
+  if (sound instanceof Sound) sound.setBSBInstrumentText(instrument.saveAsXML().toXml());
+  else sound.setBlueSynthBuilder(BlueSynthBuilder.loadFromXML(instrument.saveAsXML()));
   if (soundOwned) {
     const group = new TrackLayerGroup();
     group.newLayerAt(0).push(sound);
@@ -102,8 +104,8 @@ function setup(soundOwned = false) {
             type: 'updateTypeSpecificEditor',
             target: {
               selectionId: 'sound',
-              selectedObjectType: 'Sound',
-              editorObjectType: 'Sound',
+              selectedObjectType: soundOwned === 'machine' ? 'Machine' : 'Sound',
+              editorObjectType: soundOwned === 'machine' ? 'Machine' : 'Sound',
               ownerKind: 'timeline',
               displayContext: 'timeline',
               supportsTimeBehavior: true,
@@ -111,7 +113,10 @@ function setup(soundOwned = false) {
               supportsNoteProcessorChain: true,
               location: { rootGroupIndex: 0, containerPath: [], layerIndex: 0, objectIndex: 0 },
             } satisfies ScoreObjectEditorTargetSnapshot,
-            patch: { bsbInterfacePatch: bsbInterface },
+            patch:
+              soundOwned === 'machine'
+                ? { machine: { type: 'bsbInterface', patch: bsbInterface } }
+                : { bsbInterfacePatch: bsbInterface },
           },
         }
       : { orchestra: { type: 'updateInstrument', assignmentId: '6', patch: { bsbInterface } } };
@@ -126,7 +131,10 @@ function setup(soundOwned = false) {
       ),
     );
   const fingerprints = () => {
-    const owner = session.read().data!.getArrangement().getInstrumentById('6') as BlueSynthBuilder;
+    const current = session.read().data!;
+    const owner = soundOwned
+      ? ((current.getScore()[0] as TrackLayerGroup)[0][0] as Machine).getBlueSynthBuilder()
+      : (current.getArrangement().getInstrumentById('6') as BlueSynthBuilder);
     const values: Array<[string, string]> = [];
     const walk = (w: BSBHSlider | BSBGroup | object): void => {
       if ('id' in w) values.push([String(w.id), getBsbGestureTargetId(w)]);
@@ -239,7 +247,7 @@ const cases: Record<BsbInterfacePatch['type'], (f: Fixture) => BsbInterfacePatch
   }),
 };
 
-describe.each([false, true])('every BSB action, Sound-owned=%s', (soundOwned) => {
+describe.each([false, true, 'machine'] as const)('every BSB action, owner=%s', (soundOwned) => {
   it.each(Object.entries(cases))(
     '%s retains only the edit and round-trips canonical state',
     async (name, makePatch) => {
@@ -248,7 +256,10 @@ describe.each([false, true])('every BSB action, Sound-owned=%s', (soundOwned) =>
         const f = setup(soundOwned);
         const beforeIds = f.fingerprints(),
           before = f.data.saveToString();
+        const copies = vi.spyOn(f.data, 'historyCopy');
         const result = await f.commit(makePatch(f));
+        if (soundOwned === 'machine') expect(copies).not.toHaveBeenCalled();
+        copies.mockRestore();
         if (name === 'selectWidget') {
           expect(result.status).toBe('unchanged');
           expect(f.history.read().length).toBe(0);

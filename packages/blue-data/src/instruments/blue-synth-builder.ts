@@ -548,7 +548,6 @@ export class BlueSynthBuilder extends Instrument {
       existingByName.set(parameter.getName(), parameter);
     }
 
-    const nextParameters = new ParameterList();
     const seenNames = new Set<string>();
 
     const visit = (widget: BSBWidget): void => {
@@ -584,76 +583,41 @@ export class BlueSynthBuilder extends Instrument {
           continue;
         }
 
-        const parameter = existingByName.get(spec.name);
-        if (parameter) {
-          // Java initializeParameters() parity: an existing parameter keeps its
-          // resolution, which is durable user-edited state serialized with the
-          // parameter; only a newly created parameter takes the widget-derived
-          // default. Widget resolution edits reach existing parameters through
-          // the explicit push in setWidgetProperty.
-          parameter.setName(spec.name);
-          parameter.setMinimum(spec.minimum);
-          parameter.setMaximum(spec.maximum);
-          if (!parameter.isAutomationEnabled()) {
-            parameter.setFixedValue(spec.fixedValue);
-          }
-          nextParameters.push(parameter);
-        } else {
+        if (!existingByName.has(spec.name)) {
           const created = new Parameter();
           created.setName(spec.name);
           created.setMinimum(spec.minimum);
           created.setMaximum(spec.maximum);
           created.setResolutionDecimal(spec.resolution);
-          if (!created.isAutomationEnabled()) {
-            created.setFixedValue(spec.fixedValue);
-          }
-          nextParameters.push(created);
+          created.setFixedValue(spec.fixedValue);
+          this._parameters.push(created);
         }
         seenNames.add(spec.name);
       }
     };
 
     visit(this._graphicInterface.getRootGroup());
-    if (
-      this._parameters.length !== nextParameters.length ||
-      this._parameters.some((parameter, index) => parameter !== nextParameters[index])
-    ) {
-      this._parameters = nextParameters;
-    }
   }
 
-  private renameParametersForWidget(widget: BSBWidget, oldObjectName: string): void {
+  private renameParametersForWidget(
+    widget: BSBWidget,
+    oldObjectName: string,
+    previousNames: string[],
+  ): void {
     const previousName = oldObjectName.trim();
     const nextName = widget.objectName.trim();
-    if (!previousName || previousName === nextName || !this.isParameterBackedWidget(widget)) {
-      return;
-    }
+    if (!previousName || !nextName || previousName === nextName) return;
 
-    const renameParameter = (from: string, to: string): void => {
-      if (!to) {
-        return;
-      }
-
+    const otherNames = new Set(
+      this.parameterNamesForWidget(this._graphicInterface.getRootGroup(), widget),
+    );
+    const currentNames = new Set(this.parameterNamesForWidget(widget));
+    for (const from of previousNames) {
+      const to = nextName + from.slice(previousName.length);
+      if (otherNames.has(from) || !currentNames.has(to)) continue;
       const parameter = this._parameters.find((candidate) => candidate.getName() === from);
-      if (parameter) {
-        parameter.setName(to);
-      }
-    };
-
-    if (widget instanceof BSBXYController) {
-      renameParameter(`${previousName}X`, `${nextName}X`);
-      renameParameter(`${previousName}Y`, `${nextName}Y`);
-      return;
+      if (parameter) parameter.setName(to);
     }
-
-    if (widget instanceof BSBHSliderBank || widget instanceof BSBVSliderBank) {
-      for (let index = 0; index < widget.sliders.length; index += 1) {
-        renameParameter(`${previousName}_${index}`, `${nextName}_${index}`);
-      }
-      return;
-    }
-
-    renameParameter(previousName, nextName);
   }
 
   /**
@@ -839,6 +803,11 @@ export class BlueSynthBuilder extends Instrument {
             const py = this._parameters.find((p) => p.getName() === `${widget.objectName}Y`);
             if (px) px.setFixedValue(widget.xValue);
             if (py) py.setFixedValue(widget.yValue);
+          } else if (widget instanceof BSBHSliderBank || widget instanceof BSBVSliderBank) {
+            for (const spec of this.buildParameterSpecs(widget)) {
+              const param = this._parameters.find((p) => p.getName() === spec.name);
+              if (param && !param.isAutomationEnabled()) param.setFixedValue(spec.fixedValue);
+            }
           } else {
             const param = this._parameters.find((p) => p.getName() === widget.objectName);
             if (param) {
@@ -863,6 +832,35 @@ export class BlueSynthBuilder extends Instrument {
     const widget = this._graphicInterface.findWidgetById(widgetId);
     if (!widget) return false;
     const previousObjectName = widget.objectName;
+    const previousParameterSpecs = this.buildParameterSpecs(widget);
+    const previousParameterNames = this.parameterNamesForWidget(widget);
+    const previousName = previousObjectName.trim();
+    const nextName =
+      typeof properties.objectName === 'string' ? properties.objectName.trim() : previousName;
+    if (previousName && nextName && nextName !== previousName) {
+      const occupied = new Set([
+        ...this.parameterNamesForWidget(this._graphicInterface.getRootGroup(), widget),
+        ...this._parameters.map((parameter) => parameter.getName()),
+      ]);
+      let targets = previousParameterNames.map(
+        (name) => nextName + name.slice(previousName.length),
+      );
+      if (
+        (widget instanceof BSBHSliderBank || widget instanceof BSBVSliderBank) &&
+        typeof properties.numberOfSliders === 'number' &&
+        Number.isFinite(properties.numberOfSliders)
+      ) {
+        targets = Array.from(
+          { length: Math.max(0, Math.floor(properties.numberOfSliders)) },
+          (_, index) => `${nextName}_${index}`,
+        );
+      }
+      for (const target of targets) {
+        if (occupied.has(target)) {
+          throw new Error(`BSB parameter name '${target}' is already in use; edit rejected`);
+        }
+      }
+    }
 
     const applyFontPatch = (
       rootKey: 'font' | 'labelFont',
@@ -904,34 +902,16 @@ export class BlueSynthBuilder extends Instrument {
         case 'value':
           if (typeof value === 'number') {
             widget.setValue(value);
-            if (widget.objectName) {
-              const param = this._parameters.find((p) => p.getName() === widget.objectName);
-              if (param) {
-                param.setFixedValue(widget.value);
-              }
-            }
           }
           break;
         case 'selected':
           if (typeof value === 'boolean') {
             widget.setValue(value ? 1 : 0);
-            if (widget.objectName) {
-              const param = this._parameters.find((p) => p.getName() === widget.objectName);
-              if (param) {
-                param.setFixedValue(value ? 1 : 0);
-              }
-            }
           }
           break;
         case 'selectedIndex':
           if (typeof value === 'number') {
             widget.setValue(value);
-            if (widget.objectName) {
-              const param = this._parameters.find((p) => p.getName() === widget.objectName);
-              if (param) {
-                param.setFixedValue(value);
-              }
-            }
           }
           break;
         case 'dropdownItems':
@@ -992,28 +972,16 @@ export class BlueSynthBuilder extends Instrument {
         case 'defaultValue':
           if (typeof value === 'number') {
             widget.setValue(value);
-            if (widget.objectName) {
-              const param = this._parameters.find((p) => p.getName() === widget.objectName);
-              if (param) {
-                param.setFixedValue(value);
-              }
-            }
           }
           break;
         case 'xValue':
           if (typeof value === 'number') {
             (widget as unknown as Record<string, unknown>)['xValue'] = value;
-            const xName = widget.objectName + 'X';
-            const px = this._parameters.find((p) => p.getName() === xName);
-            if (px) px.setFixedValue(value);
           }
           break;
         case 'yValue':
           if (typeof value === 'number') {
             (widget as unknown as Record<string, unknown>)['yValue'] = value;
-            const yName = widget.objectName + 'Y';
-            const py = this._parameters.find((p) => p.getName() === yName);
-            if (py) py.setFixedValue(value);
           }
           break;
         case 'minimum':
@@ -1038,7 +1006,6 @@ export class BlueSynthBuilder extends Instrument {
             } else if (typeof value === 'number') {
               widget.resolution = value;
             }
-            this.pushWidgetResolutionToParameters(widget);
           }
           break;
         case 'resolutionDecimal':
@@ -1050,7 +1017,6 @@ export class BlueSynthBuilder extends Instrument {
               widget instanceof BSBVSliderBank)
           ) {
             widget.setResolutionText(value);
-            this.pushWidgetResolutionToParameters(widget);
           }
           break;
         default:
@@ -1062,10 +1028,54 @@ export class BlueSynthBuilder extends Instrument {
     }
 
     if (previousObjectName !== widget.objectName) {
-      this.renameParametersForWidget(widget, previousObjectName);
+      this.renameParametersForWidget(widget, previousObjectName, previousParameterNames);
     }
 
+    this.removeUnmappedParameters(previousParameterNames);
     this.syncParametersFromWidgets();
+    if (
+      (widget instanceof BSBHSlider ||
+        widget instanceof BSBVSlider ||
+        widget instanceof BSBHSliderBank ||
+        widget instanceof BSBVSliderBank) &&
+      (typeof properties.resolution === 'string' ||
+        typeof properties.resolution === 'number' ||
+        typeof properties.resolutionDecimal === 'string')
+    ) {
+      this.pushWidgetResolutionToParameters(widget);
+    }
+    for (const [index, spec] of this.buildParameterSpecs(widget).entries()) {
+      const parameter = this._parameters.find((candidate) => candidate.getName() === spec.name);
+      if (!parameter) continue;
+      const xy = widget instanceof BSBXYController;
+      const xAxis = xy && spec.name === `${widget.objectName.trim()}X`;
+      const minimumEdited =
+        'minimum' in properties || (xy && (xAxis ? 'xMin' : 'yMin') in properties);
+      const maximumEdited =
+        'maximum' in properties || (xy && (xAxis ? 'xMax' : 'yMax') in properties);
+      if (minimumEdited) {
+        parameter.setMinimum(spec.minimum);
+      }
+      if (maximumEdited || 'dropdownItems' in properties) {
+        parameter.setMaximum(spec.maximum);
+      }
+      const editedValue = xy
+        ? typeof properties[xAxis ? 'xValue' : 'yValue'] === 'number'
+        : typeof properties.value === 'number' ||
+          typeof properties.selected === 'boolean' ||
+          typeof properties.selectedIndex === 'number' ||
+          typeof properties.defaultValue === 'number';
+      const changedByResolution =
+        ('resolution' in properties || 'resolutionDecimal' in properties) &&
+        previousParameterSpecs[index]?.fixedValue !== spec.fixedValue;
+      if (
+        editedValue ||
+        ((minimumEdited || maximumEdited || 'dropdownItems' in properties || changedByResolution) &&
+          !parameter.isAutomationEnabled())
+      ) {
+        parameter.setFixedValue(spec.fixedValue);
+      }
+    }
     return true;
   }
 
@@ -1095,8 +1105,64 @@ export class BlueSynthBuilder extends Instrument {
     return true;
   }
 
+  private parameterNamesForWidget(widget: BSBWidget, excluded?: BSBWidget): string[] {
+    if (widget === excluded) return [];
+    if (widget instanceof BSBGroup) {
+      return widget.getChildren().flatMap((child) => this.parameterNamesForWidget(child, excluded));
+    }
+    return this.isParameterBackedWidget(widget)
+      ? this.buildParameterSpecs(widget).map((spec) => spec.name)
+      : [];
+  }
+
+  private removeUnmappedParameters(names: string[]): void {
+    const remaining = new Set(this.parameterNamesForWidget(this._graphicInterface.getRootGroup()));
+    const removed = new Set(names.filter((name) => !remaining.has(name)));
+    if (removed.size > 0) {
+      const kept = this._parameters.filter((parameter) => !removed.has(parameter.getName()));
+      this._parameters = new ParameterList();
+      this._parameters.push(...kept);
+    }
+  }
+
+  /** Remove a widget and its unshared automation parameters. */
+  removeWidget(widgetId: string): boolean {
+    const widget = this._graphicInterface.findWidgetById(widgetId);
+    if (!widget) return false;
+    const names = this.parameterNamesForWidget(widget);
+    if (!this._graphicInterface.removeWidget(widgetId)) return false;
+    this.removeUnmappedParameters(names);
+    return true;
+  }
+
   /** Retained for callers that used to invalidate widget lookups. There is no cached state to clear. */
   invalidateGraphicInterfaceCache(): void {}
+
+  /** Randomizes widgets and synchronizes changed fixed values for parameters with automation disabled. */
+  randomizeGraphicInterface(): void {
+    this.syncParametersFromWidgets();
+    const widgets = new Map<BSBWidget, BSBParameterSpec[]>();
+    const collect = (widget: BSBWidget): void => {
+      if (widget instanceof BSBGroup) {
+        for (const child of widget.getChildren()) collect(child);
+      } else if (this.isParameterBackedWidget(widget)) {
+        widgets.set(widget, this.buildParameterSpecs(widget));
+      }
+    };
+    collect(this._graphicInterface.getRootGroup());
+    this._graphicInterface.getRootGroup().randomize();
+    const seen = new Set<string>();
+    for (const [widget, before] of widgets) {
+      for (const spec of this.buildParameterSpecs(widget)) {
+        if (seen.has(spec.name)) continue;
+        seen.add(spec.name);
+        const previous = before.find((candidate) => candidate.name === spec.name);
+        if (previous?.fixedValue === spec.fixedValue) continue;
+        const parameter = this._parameters.find((candidate) => candidate.getName() === spec.name);
+        if (parameter && !parameter.isAutomationEnabled()) parameter.setFixedValue(spec.fixedValue);
+      }
+    }
+  }
 
   /** Updates the instrument and graphic interface together when toggling widget editing. */
   setBsbEditEnabled(enabled: boolean): void {
@@ -1119,9 +1185,10 @@ export class BlueSynthBuilder extends Instrument {
     widget.setValue(value);
 
     // Sync with parameter if it exists
-    const param = this._parameters.find((p) => p.getName() === objectName);
+    const spec = this.buildParameterSpecs(widget).find((item) => item.name === objectName.trim());
+    const param = this._parameters.find((p) => p.getName() === (spec?.name ?? objectName));
     if (param) {
-      param.setFixedValue(value);
+      param.setFixedValue(spec?.fixedValue ?? widget.value);
     }
 
     this.syncParametersFromWidgets();
@@ -1242,9 +1309,11 @@ export class BlueSynthBuilder extends Instrument {
       if (child) readText(child, ctx);
     }
     if (data.getElement('parameterList') && data.getElement('bsbParameterList'))
-      throw ctx.at(data).error({
+      throw ctx.at(data.getElement('bsbParameterList')!).error({
         code: 'conflict',
-        message: 'Competing parameter list aliases.',
+        member: 'parameterList',
+        value: 'bsbParameterList',
+        message: 'Competing parameterList and bsbParameterList aliases.',
         recovery: 'Keep one parameter list.',
       });
     const bsb = new BlueSynthBuilder();
@@ -1300,13 +1369,7 @@ export class BlueSynthBuilder extends Instrument {
       bsb._opcodeList = OpcodeList.loadFromXML(opcodeListElem, ctx);
     }
 
-    const loadedParameters = [...bsb._parameters];
     bsb.syncParametersFromWidgets();
-    const generatedParameters = bsb._parameters.filter(
-      (parameter) => !loadedParameters.includes(parameter),
-    );
-    bsb._parameters = new ParameterList();
-    bsb._parameters.push(...loadedParameters, ...generatedParameters);
 
     return context ? bsb : requireXmlValue(ctx.result(bsb), sink);
   }

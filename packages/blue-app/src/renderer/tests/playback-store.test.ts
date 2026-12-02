@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   DEFAULT_PLAYBACK_FPS,
@@ -16,6 +17,29 @@ import {
 } from '../stores/playback-store';
 import { createEmptyProjectEditorSnapshot } from '../../shared/project-editor';
 import { useProjectStore } from '../stores/project-store';
+
+vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+
+it('reports playback errors from the engine status and IPC with one toast ID', () => {
+  const playback = usePlaybackStore.getState();
+  playback.setStatus({ status: 'stopped', message: '' });
+  expect(toast.error).not.toHaveBeenCalled();
+
+  playback.setStatus({ status: 'error', message: 'Csound could not start' });
+  playback.setError('The score generator failed');
+
+  expect(toast.error).toHaveBeenCalledTimes(2);
+  expect(toast.error).toHaveBeenNthCalledWith(
+    1,
+    'Playback failed',
+    expect.objectContaining({ id: 'playback-error', description: 'Csound could not start' }),
+  );
+  expect(toast.error).toHaveBeenNthCalledWith(
+    2,
+    'Playback failed',
+    expect.objectContaining({ id: 'playback-error', description: 'The score generator failed' }),
+  );
+});
 
 it('preserves an active audition through a partial internal restart (T052)', () => {
   const anchor = { ...createEmptyProjectEditorSnapshot().transport, renderStartTime: 42 };
@@ -78,6 +102,7 @@ function seedProject(renderStartTime = 8): void {
 }
 
 beforeEach(() => {
+  vi.mocked(toast.error).mockClear();
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
   __testResetPlaybackSessionWatermark();
@@ -294,6 +319,108 @@ describe('playback store authoritative clock', () => {
     api.stopPlayback.mockClear();
     await usePlaybackStore.getState().stopAuditioning();
     expect(api.stopPlayback).not.toHaveBeenCalled();
+  });
+
+  it('cancels an owned pending start before IPC and ignores unrelated owners', async () => {
+    seedProject(4);
+    let release!: () => void;
+    const flush = vi.spyOn(useProjectStore.getState(), 'flushPendingPatches').mockReturnValue(
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const owner = {};
+    const api = window.blueAPI as unknown as {
+      auditionScoreObjects: ReturnType<typeof vi.fn>;
+      stopPlayback: ReturnType<typeof vi.fn>;
+    };
+    const pending = usePlaybackStore.getState().auditionScoreObjects(['sobj-1'], owner);
+    await usePlaybackStore.getState().stopAuditioning({});
+    expect(api.stopPlayback).not.toHaveBeenCalled();
+    await usePlaybackStore.getState().stopAuditioning(owner);
+    release();
+    await pending;
+    expect(api.auditionScoreObjects).not.toHaveBeenCalled();
+    expect(usePlaybackStore.getState().isAuditioning).toBe(false);
+    flush.mockRestore();
+  });
+
+  it.each(['success', 'error'])(
+    'ignores a cancelled IPC start settling with %s',
+    async (outcome) => {
+      seedProject(4);
+      let resolveStart!: (playing: boolean) => void;
+      let rejectStart!: (error: Error) => void;
+      const api = window.blueAPI as unknown as { auditionScoreObjects: ReturnType<typeof vi.fn> };
+      api.auditionScoreObjects.mockReturnValueOnce(
+        new Promise<boolean>((resolve, reject) => {
+          resolveStart = resolve;
+          rejectStart = reject;
+        }),
+      );
+      const owner = {};
+      const pending = usePlaybackStore.getState().auditionScoreObjects(['sobj-1'], owner);
+      await vi.waitFor(() => expect(api.auditionScoreObjects).toHaveBeenCalledOnce());
+      await usePlaybackStore.getState().stopAuditioning(owner);
+      const replacementOwner = {};
+      usePlaybackStore.getState().setStatus({ status: 'stopped' });
+      await usePlaybackStore.getState().auditionScoreObjects(['replacement'], replacementOwner);
+      if (outcome === 'success') resolveStart(true);
+      else rejectStart(new Error('Cancelled compile failed'));
+      await pending;
+      expect(usePlaybackStore.getState()).toMatchObject({
+        status: 'playing',
+        auditionOwner: replacementOwner,
+        message: 'Auditioning selected ScoreObjects',
+      });
+    },
+  );
+
+  it('ignores a late audition error after its owner cancels without starting a replacement', async () => {
+    seedProject(4);
+    let rejectStart!: (error: Error) => void;
+    const api = window.blueAPI as unknown as { auditionScoreObjects: ReturnType<typeof vi.fn> };
+    api.auditionScoreObjects.mockReturnValueOnce(
+      new Promise<boolean>((_resolve, reject) => {
+        rejectStart = reject;
+      }),
+    );
+    const owner = {};
+    const pending = usePlaybackStore.getState().auditionScoreObjects(['sobj-1'], owner);
+    await vi.waitFor(() => expect(api.auditionScoreObjects).toHaveBeenCalledOnce());
+    await usePlaybackStore.getState().stopAuditioning(owner);
+    rejectStart(new Error('Cancelled compilation'));
+    await pending;
+    expect(usePlaybackStore.getState()).toMatchObject({
+      status: 'stopping',
+      isAuditioning: false,
+      auditionOwner: null,
+    });
+  });
+
+  it('keeps library audition ownership through lifecycle reports and clears it on ordinary playback', async () => {
+    seedProject(4);
+    const owner = {};
+    await usePlaybackStore.getState().auditionScoreObjects({ librarySessionId: 'draft-1' }, owner);
+    for (const status of ['starting', 'playing', 'stopping'] as const) {
+      usePlaybackStore.getState().setStatus({ status, auditioning: true });
+      expect(usePlaybackStore.getState()).toMatchObject({
+        status,
+        isAuditioning: true,
+        auditionOwner: owner,
+        auditionLibrarySessionId: 'draft-1',
+      });
+      expect(usePlaybackStore.getState().lifecycle).toMatchObject({
+        audition: { owner, librarySessionId: 'draft-1' },
+      });
+    }
+    usePlaybackStore.getState().setStatus({ status: 'stopped' });
+    await usePlaybackStore.getState().togglePlay();
+    expect(usePlaybackStore.getState()).toMatchObject({
+      mode: 'normal',
+      auditionOwner: null,
+      auditionLibrarySessionId: null,
+    });
   });
 
   it('does not stop ordinary project playback when the score timeline requests audition cancellation', async () => {
@@ -1514,6 +1641,8 @@ describe('playback lifecycle transitions and atomic compatibility projection (US
         status: 'idle',
         isPlaying: false,
         isAuditioning: false,
+        auditionOwner: null,
+        auditionLibrarySessionId: null,
         message: '',
         transportAnchor: null,
         mode: null,
@@ -1524,6 +1653,8 @@ describe('playback lifecycle transitions and atomic compatibility projection (US
         status: 'starting',
         isPlaying: false,
         isAuditioning: true,
+        auditionOwner: null,
+        auditionLibrarySessionId: null,
         message: 'Preparing audition...',
         transportAnchor: null,
         mode: 'audition',

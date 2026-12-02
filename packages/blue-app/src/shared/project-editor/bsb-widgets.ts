@@ -1053,8 +1053,7 @@ export function applyBsbInterfacePatch(
       return true;
     }
     case 'removeWidget': {
-      const gi2 = instrument.getGraphicInterface();
-      const removed = gi2.removeWidget(patch.widgetId);
+      const removed = instrument.removeWidget(patch.widgetId);
       if (removed) instrument.invalidateGraphicInterfaceCache();
       return removed;
     }
@@ -1211,7 +1210,7 @@ export function applyBsbInterfacePatch(
     case 'reorderUdo':
       return instrument.reorderUdo(patch.from, patch.to);
     case 'randomize':
-      instrument.getGraphicInterface().getRootGroup().randomize();
+      instrument.randomizeGraphicInterface();
       instrument.invalidateGraphicInterfaceCache();
       return true;
     case 'makeGroup': {

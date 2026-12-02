@@ -2,6 +2,7 @@ import React, { useCallback } from 'react';
 import type { ScoreObjectEditorComponentProps } from '../editor-registry';
 import type { ProjectDocumentCommitMetadata } from '../../../../../../shared/project-history';
 import SelectedCodeEditor from '../../editors/SelectedCodeEditor';
+import ScoreObjectErrorDialog from './ScoreObjectErrorDialog';
 import GeneratedScoreModal from './GeneratedScoreModal';
 import { useScoreObjectTest } from './useScoreObjectTest';
 import { BLUE_INSPECTOR_LABEL_TEXT_CLASS } from '../../shared/compactFieldStyles';
@@ -52,8 +53,7 @@ export default function ExternalScoreObjectEditor({
     [patch],
   );
 
-  const canTest =
-    !testing && (editor.commandLine.trim().length > 0 || editor.scoreText.trim().length > 0);
+  const canTest = editor.commandLine.trim().length > 0 || editor.scoreText.trim().length > 0;
 
   const handleTest = useCallback(async () => {
     await runTest();
@@ -70,25 +70,16 @@ export default function ExternalScoreObjectEditor({
           onChange={handleCommandLineChange}
         />
         <button
-          className="shrink-0 px-3 py-1 text-role-body rounded border border-blue-border text-blue-muted hover:bg-blue-border/30 disabled:opacity-50"
+          className="shrink-0 px-3 py-1 text-role-body rounded border border-blue-border text-blue-muted hover:bg-blue-border/30 disabled:opacity-50 aria-disabled:opacity-50"
           disabled={!canTest}
+          aria-disabled={testing}
           onClick={handleTest}
           title="Generate score from external command and show results"
         >
           {testing ? 'Running...' : 'Test'}
         </button>
       </div>
-      {testError && (
-        <div className="px-3 py-1.5 text-role-body border-b shrink-0 bg-red-900/20 text-red-300 flex items-center gap-2">
-          <span>Error: {testError}</span>
-          <button
-            className="underline text-blue-muted hover:text-gray-200"
-            onClick={clearTestError}
-          >
-            dismiss
-          </button>
-        </div>
-      )}
+      <ScoreObjectErrorDialog error={testError} onClose={clearTestError} />
       <div className="flex-1 overflow-hidden">
         <SelectedCodeEditor
           value={editor.scoreText}

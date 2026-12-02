@@ -112,7 +112,7 @@ export class Instance extends AbstractSoundObject {
         );
 
         if (normalizationOrigin.rangeOriginBeats === undefined) {
-          normalizeNoteList(nl);
+          normalizeNoteList(nl, true);
         }
 
         // Apply note processor chain
@@ -190,7 +190,7 @@ export class Instance extends AbstractSoundObject {
         );
 
         if (normalizationOrigin.rangeOriginBeats === undefined) {
-          normalizeNoteList(nl);
+          normalizeNoteList(nl, true);
         }
         const npc = this.getNoteProcessorChain();
         nl = await npc.applyAsync(nl, compileData);

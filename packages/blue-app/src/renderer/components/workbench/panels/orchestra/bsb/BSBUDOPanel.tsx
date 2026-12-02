@@ -11,6 +11,8 @@ import UdoWorkspacePanel from '../../udo/UdoWorkspacePanel';
 import type { UdoLibraryDropTarget } from '../../udo/UdoTable';
 
 interface BSBUDOPanelProps {
+  readOnly?: boolean;
+  toolbarEnd?: React.ReactNode;
   instrument: BlueSynthBuilderInstrumentSnapshot;
   onInstrumentPatch: (
     patch: InstrumentPatch,
@@ -26,6 +28,8 @@ export default function BSBUDOPanel({
   onInstrumentPatch,
   libraryDropTarget,
   projectUdos,
+  readOnly = false,
+  toolbarEnd,
 }: BSBUDOPanelProps): React.ReactElement {
   const udolist = instrument.udolist ?? [];
 
@@ -41,6 +45,8 @@ export default function BSBUDOPanel({
   return (
     <div className="flex h-full flex-col bg-app-bg">
       <UdoWorkspacePanel
+        readOnly={readOnly}
+        toolbarEnd={toolbarEnd}
         udos={udolist}
         projectUdos={projectUdos}
         resetKey={instrument.assignmentId}

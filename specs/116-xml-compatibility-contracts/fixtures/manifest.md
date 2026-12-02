@@ -106,7 +106,7 @@ Behavioral source URLs, nested owner grammar, and support decisions:
 | ID | Root / source revision | Migration or validation owner | Independent expected canonical state/output | Applicability |
 | --- | --- | --- | --- | --- |
 | SL-H01 | Sound; J-2010 | Sound local instrument owner | instrumentText becomes BlueSynthBuilder instrument text; unequal current/old instrument rejects; current instrument output. | Both |
-| SL-H02 | ObjectBuilder; `e5f762edafca0173a1504a87f3b3b57cecf65596` | ObjectBuilder | isExternal maps PYTHON/EXTERNAL; exact syntaxType Python warns/omits in either mode; other editor metadata rejects. | Both |
+| SL-H02 | ObjectBuilder; `e5f762edafca0173a1504a87f3b3b57cecf65596` | ObjectBuilder | isExternal maps PYTHON/EXTERNAL. The loader silently omits exact syntaxType Python in either mode and rejects other editor metadata. | Both |
 | SL-H03 | Line/zak line; resolution revisions in R-H02 | Shared Line | Exact bdresolution output, validated precedence and legacy rounding; malformed competing form rejects. | Both |
 | SL-H04 | Line; J-2010 documented pre-0.110.0 | Shared Line | Relative y becomes absolute once, missing old color gray, output version 2; no clamping invalid data. | Both |
 | SL-H05 | SoundObject common time; `3b237ef572853ffc31f45a8c9af3f9c8808c979e`, `08ac9375357a481d5799c50e259f8febbcf7d68d`, `917b3aa105044eadde4c8c748a757d671055f8a0`, `7da35d375be5f17d8a7c42383ad100fb9ce55193`, `c7b0d28060c91d8eb446c781a26ad0968de27b0c` development | Common SoundObject local time normalization | Direct BeatTime/TimeValue/FrameValue maps preserve units/components; emit startTime/subjectiveDuration. MeasureBeatsTime/SMPTEValue and reader-only wrapper reject; no four-beat fallback. | Both |

@@ -59,7 +59,7 @@ it('passes basename-only $infile/$outfile with cwd=projectDirectory containing s
     input: string;
   };
 
-  expect(fs.realpathSync(parsed.cwd)).toBe(fs.realpathSync(projectDir));
+  expect(fs.realpathSync.native(parsed.cwd)).toBe(fs.realpathSync.native(projectDir));
   expect(parsed.inArg).not.toMatch(/[/\\ ]/);
   expect(parsed.outArg).not.toMatch(/[/\\ ]/);
   expect(parsed.sibling).toBe('cli-sibling');

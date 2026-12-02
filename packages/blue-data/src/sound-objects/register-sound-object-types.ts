@@ -47,6 +47,13 @@ import { JMask } from './j-mask';
 import { TrackerObject } from './tracker-object';
 import { FrozenSoundObject } from './frozen-sound-object';
 import { ObjectBuilder } from './object-builder';
+import { Machine } from './machine';
+import { loadLegacyMachineFromXML } from './machine-xml';
+
+const legacyMachineReaders = {
+  sound: Sound.loadFromXML,
+  objectBuilder: ObjectBuilder.loadFromXML,
+};
 
 // Register all built-in SoundObject types
 registerSoundObjectType('GenericScore', GenericScore.loadFromXML, ASSIGNABLE);
@@ -57,7 +64,12 @@ registerSoundObjectType('JavaScriptObject', JavaScriptObject.loadFromXML, ASSIGN
 registerSoundObjectType('CSDSoundObject', CSDSoundObject.loadFromXML, PRESERVE);
 registerSoundObjectType('Comment', Comment.loadFromXML, NONE);
 registerSoundObjectType('AudioFile', AudioFile.loadFromXML, AUDIO_FILE);
-registerSoundObjectType('Sound', Sound.loadFromXML, PRESERVE);
+registerSoundObjectType(
+  'Sound',
+  (data, refs, context) => loadLegacyMachineFromXML(data, legacyMachineReaders, refs, context),
+  PRESERVE,
+);
+registerSoundObjectType('Machine', Machine.loadFromXML, ASSIGNABLE);
 registerSoundObjectType('External', External.loadFromXML, ASSIGNABLE);
 registerSoundObjectType('Instance', Instance.loadFromXML, PROPAGATED);
 registerSoundObjectType('LineObject', LineObject.loadFromXML, ASSIGNABLE);
@@ -67,7 +79,11 @@ registerSoundObjectType('PianoRoll', PianoRoll.loadFromXML, ASSIGNABLE);
 registerSoundObjectType('JMask', JMask.loadFromXML, ASSIGNABLE);
 registerSoundObjectType('TrackerObject', TrackerObject.loadFromXML, ASSIGNABLE);
 registerSoundObjectType('FrozenSoundObject', FrozenSoundObject.loadFromXML, PRESERVE);
-registerSoundObjectType('ObjectBuilder', ObjectBuilder.loadFromXML, ASSIGNABLE);
+registerSoundObjectType(
+  'ObjectBuilder',
+  (data, refs, context) => loadLegacyMachineFromXML(data, legacyMachineReaders, refs, context),
+  ASSIGNABLE,
+);
 
 registerSoundObjectFactory('GenericScore', () => new GenericScore());
 registerSoundObjectFactory('PolyObject', () => {
@@ -82,6 +98,7 @@ registerSoundObjectFactory('CSDSoundObject', () => new CSDSoundObject());
 registerSoundObjectFactory('Comment', () => new Comment());
 registerSoundObjectFactory('AudioFile', () => new AudioFile());
 registerSoundObjectFactory('Sound', () => new Sound());
+registerSoundObjectFactory('Machine', () => new Machine());
 registerSoundObjectFactory('External', () => new External());
 registerSoundObjectFactory('Instance', () => new Instance());
 registerSoundObjectFactory('LineObject', () => new LineObject());

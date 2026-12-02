@@ -1,7 +1,36 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { Note } from './note';
+import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
 
 describe('Note', () => {
+  it('keeps self ownership for sign and fraction changes, but never infers it from a number', () => {
+    const self = Note.createNoteFromText('i5 0 1')!;
+    const groupId = {};
+    self.setTrackInstrumentTarget('preserve');
+    self.setSoundOccurrence({
+      groupId,
+      instrument: new BlueSynthBuilder(),
+      instrumentNumber: 5,
+      envelopeStart: 0,
+      envelopeDuration: 4,
+    });
+    self.setPField('-5.25', 1);
+    expect(self.getSoundOccurrence()?.groupId).toBe(groupId);
+    self.setStartTime(2);
+    expect(self.getSoundOccurrence()?.envelopeStart).toBe(0);
+    self.shiftForPlacement(3);
+    expect(self.getSoundOccurrence()?.envelopeStart).toBe(3);
+    const copy = Note.fromOther(self);
+    copy.setPField('6', 1);
+    expect(copy.getSoundOccurrence()).toBeUndefined();
+    expect(copy.getTrackInstrumentTarget()).toBe('preserve');
+    expect(self.getSoundOccurrence()?.groupId).toBe(groupId);
+
+    const ordinary = Note.createNoteFromText('i5 0 1')!;
+    ordinary.setTrackInstrumentTarget('assignable');
+    expect(ordinary.getSoundOccurrence()).toBeUndefined();
+  });
+
   it('seeds blank notes with Java-compatible zero-based pfields', () => {
     const note = Note.createNote(4);
 

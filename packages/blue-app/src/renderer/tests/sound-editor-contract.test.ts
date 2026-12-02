@@ -5,7 +5,8 @@ import {
   createScoreObjectEditorDocument,
   applyProjectDocumentPatch,
   type ScoreObjectEditorTargetSnapshot,
-  type SoundEditorPayload,
+  type MachineEditorSnapshot,
+  type SoundAutomationParameterSnapshot,
 } from '../../shared/project-editor';
 import { assignExplicitScoreObjectId } from '../../shared/project-editor/identity';
 
@@ -98,39 +99,38 @@ const UNNAMED_AUTOMATABLE_BSB_XML = `<instrument type="blue.orchestra.BlueSynthB
 </instrument>`;
 
 describe('Sound Score Object Editor', () => {
-  describe('T004: SoundEditorSnapshot contract', () => {
+  describe('Machine snapshot contract', () => {
     it('creates Sound editor document with full tabs and default BSB snapshot for empty BSB', () => {
       const { data, target } = createDataWithSound();
       const doc = createScoreObjectEditorDocument(data, { target });
 
-      expect(doc.editor.kind).toBe('structured');
-      if (doc.editor.kind !== 'structured') return;
-      expect(doc.editor.editorFamily).toBe('Sound');
-
-      const payload = doc.editor.payload as unknown as SoundEditorPayload;
+      expect(doc.editor.kind).toBe('machine');
+      if (doc.editor.kind !== 'machine') return;
+      const payload = doc.editor;
       expect(payload.comment).toBe('Test comment');
       expect(payload.bsbInstrument).not.toBeNull();
       expect(payload.bsbInstrument!.type).toBe('blueSynthBuilder');
       expect(payload.bsbInstrument!.instrumentText).toBe('');
       expect(payload.automationParameters).toEqual([]);
-      expect(payload.availableTabs).toEqual(['interface', 'automation', 'code', 'udo', 'comments']);
-      expect(payload.testAvailable).toBe(false);
+      expect(payload.outputMode).toBe('AUDIO');
+      expect(payload.hasPrivateInstrument).toBe(true);
+      expect(payload.hasCustomScore).toBe(false);
     });
 
     it('creates Sound editor document with full BSB snapshot when BSB text is present', () => {
       const { data, target } = createDataWithSound(MINIMAL_BSB_XML);
       const doc = createScoreObjectEditorDocument(data, { target });
 
-      expect(doc.editor.kind).toBe('structured');
-      if (doc.editor.kind !== 'structured') return;
+      expect(doc.editor.kind).toBe('machine');
+      if (doc.editor.kind !== 'machine') return;
 
-      const payload = doc.editor.payload as unknown as SoundEditorPayload;
+      const payload = doc.editor;
       expect(payload.comment).toBe('Test comment');
       expect(payload.bsbInstrument).not.toBeNull();
       expect(payload.bsbInstrument!.type).toBe('blueSynthBuilder');
       expect(payload.bsbInstrument!.instrumentText).toContain('oscili');
       expect(payload.bsbInstrument!.objectNames).toContain('knob1');
-      expect(payload.availableTabs).toEqual(['interface', 'automation', 'code', 'udo', 'comments']);
+      expect(payload.outputMode).toBe('AUDIO');
     });
 
     it('pastes Sound score objects with embedded BSB widgets intact and rekeyed', () => {
@@ -148,7 +148,7 @@ describe('Sound Score Object Editor', () => {
       }
 
       const originalDoc = createScoreObjectEditorDocument(data, { target });
-      const originalPayload = (originalDoc.editor as any).payload as SoundEditorPayload;
+      const originalPayload = originalDoc.editor as MachineEditorSnapshot;
       const originalWidget = originalPayload.bsbInstrument?.widgetTree.children?.[0];
 
       const changed = applyProjectDocumentPatch(data, {
@@ -177,7 +177,7 @@ describe('Sound Score Object Editor', () => {
         location: { rootGroupIndex: 0, containerPath: [], layerIndex: 0, objectIndex: 1 },
       };
       const pastedDoc = createScoreObjectEditorDocument(data, { target: pastedTarget });
-      const pastedPayload = (pastedDoc.editor as any).payload as SoundEditorPayload;
+      const pastedPayload = pastedDoc.editor as MachineEditorSnapshot;
       const pastedWidget = pastedPayload.bsbInstrument?.widgetTree.children?.[0];
 
       expect(pastedPayload.bsbInstrument?.objectNames).toContain('knob1');
@@ -190,7 +190,7 @@ describe('Sound Score Object Editor', () => {
       const { data, target } = createDataWithSound(MINIMAL_BSB_XML);
       const doc = createScoreObjectEditorDocument(data, { target });
 
-      const payload = (doc.editor as any).payload as SoundEditorPayload;
+      const payload = doc.editor as MachineEditorSnapshot;
       expect(payload.automationParameters.length).toBe(1);
       const param = payload.automationParameters[0];
       expect(param.name).toBe('knob1');
@@ -201,14 +201,16 @@ describe('Sound Score Object Editor', () => {
       expect(param.points.length).toBeGreaterThanOrEqual(2);
     });
 
-    it('omits disabled parameters when automationAllowed is absent, matching Java parity', () => {
+    it('preserves accepted parameters when automationAllowed is absent', () => {
       const { data, target } = createDataWithSound(
         MINIMAL_BSB_XML.replace('      <automationAllowed>true</automationAllowed>\n', ''),
       );
       const doc = createScoreObjectEditorDocument(data, { target });
 
-      const payload = (doc.editor as any).payload as SoundEditorPayload;
-      expect(payload.automationParameters).toEqual([]);
+      const payload = doc.editor as MachineEditorSnapshot;
+      expect(payload.automationParameters).toEqual([
+        expect.objectContaining({ parameterId: '12345', name: 'knob1', automationEnabled: false }),
+      ]);
     });
   });
 
@@ -219,7 +221,7 @@ describe('Sound Score Object Editor', () => {
         score: {
           type: 'updateTypeSpecificEditor',
           target,
-          patch: { comment: 'Updated comment' },
+          patch: { machine: { type: 'setComment', value: 'Updated comment' } },
         },
       });
       expect(changed).toBe(true);
@@ -235,7 +237,7 @@ describe('Sound Score Object Editor', () => {
           type: 'updateTypeSpecificEditor',
           target,
           patch: {
-            bsbInterfacePatch: { type: 'setEditEnabled', value: false },
+            machine: { type: 'bsbInterface', patch: { type: 'setEditEnabled', value: false } },
           },
         },
       });
@@ -250,10 +252,13 @@ describe('Sound Score Object Editor', () => {
           type: 'updateTypeSpecificEditor',
           target,
           patch: {
-            bsbInterfacePatch: {
-              type: 'updateWidgetProperties',
-              widgetId: 'knob1-id',
-              properties: { value: 0.8 },
+            machine: {
+              type: 'bsbInterface',
+              patch: {
+                type: 'updateWidgetProperties',
+                widgetId: 'knob1-id',
+                properties: { value: 0.8 },
+              },
             },
           },
         },
@@ -265,8 +270,8 @@ describe('Sound Score Object Editor', () => {
     it('adds newly named automatable widgets to the Sound automation payload', () => {
       const { data, target, sound } = createDataWithSound(UNNAMED_AUTOMATABLE_BSB_XML);
       const initialDoc = createScoreObjectEditorDocument(data, { target });
-      const widgetId = ((initialDoc.editor as any).payload as SoundEditorPayload).bsbInstrument
-        ?.widgetTree.children?.[0]?.id;
+      const widgetId = (initialDoc.editor as MachineEditorSnapshot).bsbInstrument?.widgetTree
+        .children?.[0]?.id;
 
       expect(widgetId).toBeTruthy();
       expect(widgetId).toBe('knob1-id');
@@ -276,10 +281,13 @@ describe('Sound Score Object Editor', () => {
           type: 'updateTypeSpecificEditor',
           target,
           patch: {
-            bsbInterfacePatch: {
-              type: 'updateWidgetProperties',
-              widgetId: widgetId ?? '',
-              properties: { objectName: 'gain' },
+            machine: {
+              type: 'bsbInterface',
+              patch: {
+                type: 'updateWidgetProperties',
+                widgetId: widgetId ?? '',
+                properties: { objectName: 'gain' },
+              },
             },
           },
         },
@@ -289,7 +297,7 @@ describe('Sound Score Object Editor', () => {
       expect(sound.getBSBInstrumentText()).toContain('<objectName>gain</objectName>');
 
       const doc = createScoreObjectEditorDocument(data, { target });
-      const payload = (doc.editor as any).payload as SoundEditorPayload;
+      const payload = doc.editor as MachineEditorSnapshot;
       expect(payload.automationParameters).toHaveLength(1);
       expect(payload.automationParameters[0]?.name).toBe('gain');
       expect(payload.automationParameters[0]?.parameterId).toBeTruthy();
@@ -298,8 +306,8 @@ describe('Sound Score Object Editor', () => {
     it('rescales Sound automation ranges and points when widget bounds change', () => {
       const { data, target, sound } = createDataWithSound(MINIMAL_BSB_XML);
       const initialDoc = createScoreObjectEditorDocument(data, { target });
-      const widgetId = ((initialDoc.editor as any).payload as SoundEditorPayload).bsbInstrument
-        ?.widgetTree.children?.[0]?.id;
+      const widgetId = (initialDoc.editor as MachineEditorSnapshot).bsbInstrument?.widgetTree
+        .children?.[0]?.id;
 
       expect(widgetId).toBeTruthy();
       expect(widgetId).toBe('knob1-id');
@@ -309,10 +317,13 @@ describe('Sound Score Object Editor', () => {
           type: 'updateTypeSpecificEditor',
           target,
           patch: {
-            bsbInterfacePatch: {
-              type: 'updateWidgetProperties',
-              widgetId: widgetId ?? '',
-              properties: { maximum: 10 },
+            machine: {
+              type: 'bsbInterface',
+              patch: {
+                type: 'updateWidgetProperties',
+                widgetId: widgetId ?? '',
+                properties: { maximum: 10 },
+              },
             },
           },
         },
@@ -322,7 +333,7 @@ describe('Sound Score Object Editor', () => {
       expect(sound.getBSBInstrumentText()).toContain('<maximum>10</maximum>');
 
       const doc = createScoreObjectEditorDocument(data, { target });
-      const payload = (doc.editor as any).payload as SoundEditorPayload;
+      const payload = doc.editor as MachineEditorSnapshot;
       const parameter = payload.automationParameters[0];
 
       expect(parameter?.maximum).toBe(10);
@@ -342,7 +353,11 @@ describe('Sound Score Object Editor', () => {
           type: 'updateTypeSpecificEditor',
           target,
           patch: {
-            bsbCodePatch: { instrumentText: 'instr 1\n  out(a(0))\nendin' },
+            machine: {
+              type: 'setInstrument',
+              field: 'instrumentText',
+              value: 'instr 1\n  out(a(0))\nendin',
+            },
           },
         },
       });
@@ -359,12 +374,12 @@ describe('Sound Score Object Editor', () => {
           type: 'updateTypeSpecificEditor',
           target,
           patch: {
-            automationPatch: { parameterId: 'knob1', automationEnabled: true },
+            machine: { type: 'setAutomation', parameterId: '12345', automationEnabled: true },
           },
         },
       });
       expect(changed).toBe(true);
-      expect(sound.getBSBInstrumentText()).toContain('knob1');
+      expect(sound.getBlueSynthBuilder().getParameters()[0].isAutomationEnabled()).toBe(true);
     });
 
     it('updates automation points', () => {
@@ -374,7 +389,8 @@ describe('Sound Score Object Editor', () => {
           type: 'updateTypeSpecificEditor',
           target,
           patch: {
-            automationPatch: {
+            machine: {
+              type: 'setAutomation',
               parameterId: '12345',
               points: [
                 { x: 0, y: 0.2 },

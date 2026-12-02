@@ -3,7 +3,8 @@ import { BlueData, PolyObject, Sound, SoundLayer } from '@blue/data';
 import {
   createScoreObjectEditorDocument,
   type ScoreObjectEditorTargetSnapshot,
-  type SoundEditorPayload,
+  type MachineEditorSnapshot,
+  type BsbWidgetNodeSnapshot,
 } from '../../shared/project-editor';
 import { applyPatchToDocument } from '../components/workbench/panels/score-object/score-object-document-reducer';
 
@@ -146,20 +147,21 @@ function makeSoundDocument(xml: string = MINIMAL_BSB_XML) {
   data.getScore().push(poly);
 
   const doc = createScoreObjectEditorDocument(data, { target: makeSoundTarget() });
-  if (!doc || doc.editor.kind !== 'structured' || doc.editor.editorFamily !== 'Sound') {
-    throw new Error('Expected Sound structured editor document');
+  if (!doc || doc.editor.kind !== 'machine') {
+    throw new Error('Expected Machine editor document');
   }
   return doc;
 }
 
-function getPayload(doc: ReturnType<typeof makeSoundDocument>): SoundEditorPayload {
-  return doc.editor.payload as unknown as SoundEditorPayload;
+function getPayload(doc: ReturnType<typeof makeSoundDocument>): MachineEditorSnapshot {
+  if (doc.editor.kind !== 'machine') throw new Error('Expected Machine editor');
+  return doc.editor;
 }
 
 function findWidgetById(
-  children: SoundEditorPayload['bsbInstrument']['widgetTree']['children'] | undefined,
+  children: BsbWidgetNodeSnapshot[] | undefined,
   widgetId: string,
-): SoundEditorPayload['bsbInstrument']['widgetTree']['children'][number] | null {
+): BsbWidgetNodeSnapshot | null {
   for (const child of children ?? []) {
     if (child.id === widgetId) {
       return child;
@@ -173,9 +175,9 @@ function findWidgetById(
 }
 
 function findWidgetByType(
-  children: SoundEditorPayload['bsbInstrument']['widgetTree']['children'] | undefined,
+  children: BsbWidgetNodeSnapshot[] | undefined,
   widgetType: string,
-): SoundEditorPayload['bsbInstrument']['widgetTree']['children'][number] | null {
+): BsbWidgetNodeSnapshot | null {
   for (const child of children ?? []) {
     if (child.type === widgetType) {
       return child;
@@ -205,25 +207,28 @@ describe('ScoreObjectEditorPanel Sound optimistic patching', () => {
       type: 'updateTypeSpecificEditor',
       target: doc.target,
       patch: {
-        bsbInterfacePatch: {
-          type: 'updateWidgetProperties',
-          widgetId: sourceWidget.id,
-          properties: {
-            objectName: 'gain',
-            x: 48,
-            y: 52,
-            width: 72,
-            height: 72,
-            minimum: 0.1,
-            maximum: 0.9,
-            value: 0.75,
+        machine: {
+          type: 'bsbInterface',
+          patch: {
+            type: 'updateWidgetProperties',
+            widgetId: sourceWidget.id,
+            properties: {
+              objectName: 'gain',
+              x: 48,
+              y: 52,
+              width: 72,
+              height: 72,
+              minimum: 0.1,
+              maximum: 0.9,
+              value: 0.75,
+            },
           },
         },
       },
     });
 
-    expect(next.editor.kind).toBe('structured');
-    if (next.editor.kind !== 'structured') return;
+    expect(next.editor.kind).toBe('machine');
+    if (next.editor.kind !== 'machine') return;
 
     const payload = getPayload(next as ReturnType<typeof makeSoundDocument>);
     const widget = findWidgetById(payload.bsbInstrument?.widgetTree.children, sourceWidget.id);
@@ -256,19 +261,22 @@ describe('ScoreObjectEditorPanel Sound optimistic patching', () => {
       type: 'updateTypeSpecificEditor',
       target: doc.target,
       patch: {
-        bsbInterfacePatch: {
-          type: 'updateWidgetProperties',
-          widgetId,
-          properties: {
-            objectName: 'uuidGainEdited',
-            value: 0.25,
+        machine: {
+          type: 'bsbInterface',
+          patch: {
+            type: 'updateWidgetProperties',
+            widgetId,
+            properties: {
+              objectName: 'uuidGainEdited',
+              value: 0.25,
+            },
           },
         },
       },
     });
 
-    expect(next.editor.kind).toBe('structured');
-    if (next.editor.kind !== 'structured') return;
+    expect(next.editor.kind).toBe('machine');
+    if (next.editor.kind !== 'machine') return;
 
     const payload = getPayload(next as ReturnType<typeof makeSoundDocument>);
     const widget = findWidgetById(payload.bsbInstrument?.widgetTree.children, widgetId);
@@ -294,17 +302,20 @@ describe('ScoreObjectEditorPanel Sound optimistic patching', () => {
       type: 'updateTypeSpecificEditor',
       target: doc.target,
       patch: {
-        bsbInterfacePatch: {
-          type: 'addWidget',
-          widgetType: 'BSBLabel',
-          x: 120,
-          y: 80,
+        machine: {
+          type: 'bsbInterface',
+          patch: {
+            type: 'addWidget',
+            widgetType: 'BSBLabel',
+            x: 120,
+            y: 80,
+          },
         },
       },
     });
 
-    expect(withAddedWidget.editor.kind).toBe('structured');
-    if (withAddedWidget.editor.kind !== 'structured') return;
+    expect(withAddedWidget.editor.kind).toBe('machine');
+    if (withAddedWidget.editor.kind !== 'machine') return;
 
     const addedPayload = getPayload(withAddedWidget as ReturnType<typeof makeSoundDocument>);
     const addedWidget = findWidgetByType(
@@ -322,15 +333,18 @@ describe('ScoreObjectEditorPanel Sound optimistic patching', () => {
       type: 'updateTypeSpecificEditor',
       target: doc.target,
       patch: {
-        bsbInterfacePatch: {
-          type: 'removeWidget',
-          widgetId: addedWidget?.id ?? '',
+        machine: {
+          type: 'bsbInterface',
+          patch: {
+            type: 'removeWidget',
+            widgetId: addedWidget?.id ?? '',
+          },
         },
       },
     });
 
-    expect(withRemovedWidget.editor.kind).toBe('structured');
-    if (withRemovedWidget.editor.kind !== 'structured') return;
+    expect(withRemovedWidget.editor.kind).toBe('machine');
+    if (withRemovedWidget.editor.kind !== 'machine') return;
 
     const removedPayload = getPayload(withRemovedWidget as ReturnType<typeof makeSoundDocument>);
     expect(removedPayload.bsbInstrument?.widgetTree.children).toHaveLength(1);
@@ -358,18 +372,21 @@ describe('ScoreObjectEditorPanel Sound optimistic patching', () => {
       type: 'updateTypeSpecificEditor',
       target: doc.target,
       patch: {
-        bsbInterfacePatch: {
-          type: 'updateWidgetProperties',
-          widgetId: sourceWidget.id,
-          properties: {
-            objectName: 'gain',
+        machine: {
+          type: 'bsbInterface',
+          patch: {
+            type: 'updateWidgetProperties',
+            widgetId: sourceWidget.id,
+            properties: {
+              objectName: 'gain',
+            },
           },
         },
       },
     });
 
-    expect(next.editor.kind).toBe('structured');
-    if (next.editor.kind !== 'structured') return;
+    expect(next.editor.kind).toBe('machine');
+    if (next.editor.kind !== 'machine') return;
 
     const payload = getPayload(next as ReturnType<typeof makeSoundDocument>);
     expect(payload.automationParameters).toEqual([
@@ -399,18 +416,21 @@ describe('ScoreObjectEditorPanel Sound optimistic patching', () => {
       type: 'updateTypeSpecificEditor',
       target: doc.target,
       patch: {
-        bsbInterfacePatch: {
-          type: 'updateWidgetProperties',
-          widgetId: sourceWidget.id,
-          properties: {
-            maximum: 10,
+        machine: {
+          type: 'bsbInterface',
+          patch: {
+            type: 'updateWidgetProperties',
+            widgetId: sourceWidget.id,
+            properties: {
+              maximum: 10,
+            },
           },
         },
       },
     });
 
-    expect(next.editor.kind).toBe('structured');
-    if (next.editor.kind !== 'structured') return;
+    expect(next.editor.kind).toBe('machine');
+    if (next.editor.kind !== 'machine') return;
 
     const payload = getPayload(next as ReturnType<typeof makeSoundDocument>);
     const widget = findWidgetById(payload.bsbInstrument?.widgetTree.children, sourceWidget.id);
@@ -447,18 +467,21 @@ describe('ScoreObjectEditorPanel Sound optimistic patching', () => {
       type: 'updateTypeSpecificEditor',
       target: doc.target,
       patch: {
-        bsbInterfacePatch: {
-          type: 'updateWidgetProperties',
-          widgetId: sourceWidget.id,
-          properties: {
-            minimum: -1,
+        machine: {
+          type: 'bsbInterface',
+          patch: {
+            type: 'updateWidgetProperties',
+            widgetId: sourceWidget.id,
+            properties: {
+              minimum: -1,
+            },
           },
         },
       },
     });
 
-    expect(withMinimum.editor.kind).toBe('structured');
-    if (withMinimum.editor.kind !== 'structured') return;
+    expect(withMinimum.editor.kind).toBe('machine');
+    if (withMinimum.editor.kind !== 'machine') return;
 
     const minimumPayload = getPayload(withMinimum as ReturnType<typeof makeSoundDocument>);
     const minimumWidget = findWidgetById(
@@ -477,18 +500,21 @@ describe('ScoreObjectEditorPanel Sound optimistic patching', () => {
       type: 'updateTypeSpecificEditor',
       target: doc.target,
       patch: {
-        bsbInterfacePatch: {
-          type: 'updateWidgetProperties',
-          widgetId: sourceWidget.id,
-          properties: {
-            maximum: 10,
+        machine: {
+          type: 'bsbInterface',
+          patch: {
+            type: 'updateWidgetProperties',
+            widgetId: sourceWidget.id,
+            properties: {
+              maximum: 10,
+            },
           },
         },
       },
     });
 
-    expect(withMaximum.editor.kind).toBe('structured');
-    if (withMaximum.editor.kind !== 'structured') return;
+    expect(withMaximum.editor.kind).toBe('machine');
+    if (withMaximum.editor.kind !== 'machine') return;
 
     const maximumPayload = getPayload(withMaximum as ReturnType<typeof makeSoundDocument>);
     const maximumWidget = findWidgetById(

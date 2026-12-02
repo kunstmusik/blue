@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vite-plus/test';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 
 const fsMock = vi.hoisted(() => ({
   readFile: vi.fn(),
@@ -51,6 +52,21 @@ describe('compileProject', () => {
     fsMock.writeFile.mockReset();
     dataMock.readProjectXml.mockReset();
     dataMock.initializeJavaScriptRuntime.mockReset();
+  });
+
+  it('reports an injected project read permission error before creating output', async () => {
+    const projectPath = join(tmpdir(), 'machine-cli-permission', 'project.blue');
+    const outputPath = join(tmpdir(), 'machine-cli-permission', 'project.csd');
+    fsMock.readFile.mockRejectedValue(
+      Object.assign(new Error('Permission denied'), { code: 'EACCES' }),
+    );
+    await expect(compileProject({ projectPath, outputPath, mode: 'disk' })).rejects.toMatchObject({
+      code: 'EACCES',
+    });
+    expect(fsMock.readFile).toHaveBeenCalledWith(resolve(projectPath), 'utf8');
+    expect(dataMock.initializeJavaScriptRuntime).not.toHaveBeenCalled();
+    expect(fsMock.mkdir).not.toHaveBeenCalled();
+    expect(fsMock.writeFile).not.toHaveBeenCalled();
   });
 
   it('uses toDiskCSDAsync for the default compile mode', async () => {

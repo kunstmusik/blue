@@ -53,8 +53,13 @@ export function classifyLibraryPayload(
   path = `/${node.name}`,
 ): ClassifiedLibraryPayload {
   const embeddedName = extractEmbeddedName(libraryType, node);
-  const objectType = determineObjectType(libraryType, node);
   const report = readResourceXml(libraryType, node.rawXml, source);
+  const canonicalElement = report.ok ? report.value.saveAsXML() : null;
+  const objectType =
+    libraryType === 'soundObject' &&
+    canonicalElement?.getAttribute('type') === 'blue.soundObject.Machine'
+      ? 'blue.soundObject.Machine'
+      : determineObjectType(libraryType, node);
   const diagnostics: readonly XmlDiagnostic[] = report.diagnostics.map((diagnostic) => ({
     ...diagnostic,
     path: path + diagnostic.path.slice(('/' + node.name).length),
@@ -77,7 +82,7 @@ export function classifyLibraryPayload(
     const duration = report.value.getSubjectiveDuration();
     if (duration.getTimeBase() === TimeBase.BEATS) durationValue = duration.getValue();
   }
-  const canonical = report.ok ? report.value.saveAsXML().toXml() : node.rawXml;
+  const canonical = canonicalElement?.toXml() ?? node.rawXml;
 
   return {
     embeddedName,

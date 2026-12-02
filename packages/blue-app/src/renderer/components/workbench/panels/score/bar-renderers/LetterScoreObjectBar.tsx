@@ -15,6 +15,7 @@ export default function LetterScoreObjectBar({
   const rgb = argbToRGB(item.backgroundColor);
   const br = item.barRenderer;
   if (br.kind !== 'letter') return null;
+  const badgeWidth = br.letter === 'M' ? 12 : 9;
 
   const fg = selected ? '#ffffff' : textColorForBackground(item.backgroundColor);
 
@@ -46,7 +47,7 @@ export default function LetterScoreObjectBar({
           position: 'absolute',
           left: 2,
           top: 4,
-          width: 9,
+          width: badgeWidth,
           height: 9,
           backgroundColor: boxColor,
         }}
@@ -63,7 +64,7 @@ export default function LetterScoreObjectBar({
       >
         {br.letter}
       </span>
-      <LabelText labelLines={br.labelLines} color={fg} show={showText} xOffset={13} />
+      <LabelText labelLines={br.labelLines} color={fg} show={showText} xOffset={badgeWidth + 4} />
       <RepeatMarkers
         repeatPointBeats={repeatPointBeats}
         durationBeats={durationBeats}

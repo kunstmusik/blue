@@ -5,6 +5,10 @@ import {
   type TrackLayerMuteSoloMode,
   type PanLawDb,
   type StereoPanMode,
+  type MachineOutputMode,
+  type MachineScoreMode,
+  type TimeBehavior,
+  type ObjectBuilderLanguageType,
   isMeterProfileKey,
   type JMaskGenerationMode,
 } from '@blue/data';
@@ -503,6 +507,7 @@ export type FrozenSoundObjectSaveCopyResult =
     };
 
 export type TypeSpecificScoreObjectEditorSnapshot =
+  | MachineEditorSnapshot
   | {
       kind: 'code';
       target: ScoreObjectEditorTargetSnapshot;
@@ -624,6 +629,7 @@ export interface ScoreObjectEditorDocumentSnapshot {
 }
 
 export interface ScoreObjectEditorRequest {
+  libraryEditorSessionId?: string;
   target: ScoreObjectEditorTargetSnapshot;
   /** Generate a PolyObject exactly as the objective-duration command measures it. */
   mode?: 'objective-duration';
@@ -754,7 +760,7 @@ export type ScorePatch =
   | {
       type: 'updateTypeSpecificEditor';
       target: ScoreObjectEditorTargetSnapshot;
-      patch: Record<string, unknown>;
+      patch: Record<string, unknown> & { machine?: MachineEditorPatch };
     }
   | {
       type: 'addScoreObjects';
@@ -1197,7 +1203,7 @@ export const BLUE_LIVE_SOUND_OBJECT_TYPES = [
   'External',
   'GenericScore',
   'JMask',
-  'ObjectBuilder',
+  'Machine',
   'PatternObject',
   'PianoRoll',
   'PythonObject',
@@ -1207,9 +1213,12 @@ export const BLUE_LIVE_SOUND_OBJECT_TYPES = [
 
 export type BlueLiveSoundObjectType = (typeof BLUE_LIVE_SOUND_OBJECT_TYPES)[number];
 
-export function isBlueLiveSoundObjectType(value: string): value is BlueLiveSoundObjectType {
+export function isBlueLiveSoundObjectType(value: string): boolean {
   const shortName = value.split('.').pop() ?? value;
-  return (BLUE_LIVE_SOUND_OBJECT_TYPES as readonly string[]).includes(shortName);
+  return (
+    (BLUE_LIVE_SOUND_OBJECT_TYPES as readonly string[]).includes(shortName) ||
+    ['Instance', 'PolyObject', 'FrozenSoundObject'].includes(shortName)
+  );
 }
 
 export interface LiveObjectBinsSnapshot {
@@ -2821,6 +2830,49 @@ export type BsbInterfacePatch =
   | { type: 'pasteWidgets'; preserveIds?: boolean; widgetData: string; parentGroupId?: string };
 
 // ─── Sound Score Object Editor Types ───
+
+export interface MachineEditorSnapshot {
+  kind: 'machine';
+  target: ScoreObjectEditorTargetSnapshot;
+  outputMode: MachineOutputMode;
+  scoreMode: MachineScoreMode;
+  languageType: ObjectBuilderLanguageType;
+  code: string;
+  noteText: string;
+  commandLine: string;
+  comment: string;
+  editEnabled: boolean;
+  authoredTimeBehavior: TimeBehavior;
+  hasPrivateInstrument: boolean;
+  hasCustomScore: boolean;
+  bsbInstrument: BlueSynthBuilderInstrumentSnapshot;
+  automationParameters: SoundAutomationParameterSnapshot[];
+}
+
+export type MachineEditorPatch =
+  | { type: 'setOutputMode'; outputMode: MachineOutputMode }
+  | {
+      type: 'setScoreSource';
+      scoreMode: MachineScoreMode;
+      languageType?: ObjectBuilderLanguageType;
+    }
+  | { type: 'setScoreText'; field: 'code' | 'noteText' | 'commandLine'; value: string }
+  | {
+      type: 'setInstrument';
+      field: 'instrumentText' | 'alwaysOnInstrumentText' | 'globalOrc' | 'globalSco';
+      value: string;
+    }
+  | { type: 'setComment'; value: string }
+  | { type: 'setEditEnabled'; value: boolean }
+  | { type: 'bsbInterface'; patch: BsbInterfacePatch }
+  | {
+      type: 'setAutomation';
+      parameterId: string;
+      automationEnabled?: boolean;
+      points?: Array<{ x: number; y: number }>;
+      curve?: string;
+      resolutionDecimal?: string;
+    };
 
 export type SoundEditorTab = 'interface' | 'automation' | 'code' | 'udo' | 'comments';
 

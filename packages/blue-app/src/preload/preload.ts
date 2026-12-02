@@ -985,7 +985,7 @@ contextBridge.exposeInMainWorld('blueAPI', {
     ipcRenderer.send('sync-follow-playback-state', enabled),
   syncAuditionScoreObjectAvailability: (canAudition: boolean) =>
     ipcRenderer.send('sync-audition-score-object-availability', canAudition),
-  auditionScoreObjects: (objectIds: string[]) =>
+  auditionScoreObjects: (objectIds: string[] | { librarySessionId: string }) =>
     ipcRenderer.invoke('audition-score-objects', objectIds) as Promise<boolean>,
 
   // Project info

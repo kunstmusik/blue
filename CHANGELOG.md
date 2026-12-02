@@ -33,6 +33,7 @@ copy, check playback, automation, and a disk render in Blue 3.
 
 ### Changed
 
+- **Machine replaces Sound and ObjectBuilder.** Supported legacy Sound objects open as Audio Machines and ObjectBuilder objects open as Score Machines. Both mode lets one clip play its own instrument alongside project instruments. Existing user libraries refresh their Machine entries automatically and preserve the original XML. See the [Machine guide](docs/manual/soundobject-types.qmd#machine).
 - **Audio Layers become Tracks.** Blue converts legacy Audio Layer Groups and their Audio Layers to Track Layer Groups and Tracks on open. It keeps the clips, layer order, automation assignments, mute/solo state, and associated mixer settings. Migrated Tracks start without an assigned instrument. Saving writes the new Track format.
 - **Tracks can contain audio clips and compatible SoundObjects together.** Each Track has a mixer channel and can have its own instrument and Note Processor Chain. Assigning an instrument retargets eligible generated notes to that instrument while audio clips keep their own playback. New projects start with a Track Layer Group by default. Set **Default Layer Group Type** to **SoundObject Layer** in Program Options to start with the older workflow. Existing SoundObject and Patterns layers remain available. `AudioFile` SoundObjects still belong on SoundObject layers.
 - Blue 3 moves the desktop app from Java/NetBeans to Electron. Install the package for your platform from GitHub Releases. Initial packages support macOS arm64, Windows x64, and Linux x64.

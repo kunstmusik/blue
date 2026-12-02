@@ -6,6 +6,7 @@ import {
   initializeJavaScriptRuntime,
   JavaScriptObject,
   JavaScriptSession,
+  Machine,
   ObjectBuilder,
   PolyObject,
   PythonObject,
@@ -36,6 +37,93 @@ function makeTarget(
 }
 
 describe('testScoreObject', () => {
+  it('prepares JavaScript only when a Machine custom script is active', async () => {
+    const data = new BlueData();
+    const layer = (data.getScore()[0] as PolyObject)[0];
+    const machine = new Machine();
+    machine.setLanguageType('JAVASCRIPT');
+    machine.setCode('score = "i1 0 1 440";');
+    layer.push(machine);
+    const target = makeTarget('Machine', {
+      rootGroupIndex: 0,
+      containerPath: [],
+      layerIndex: 0,
+      objectIndex: layer.length - 1,
+    });
+    const ensureJavaScriptEngine = vi.fn(initializeJavaScriptRuntime);
+    expect((await testScoreObject(data, { target }, { ensureJavaScriptEngine })).ok).toBe(true);
+    expect(ensureJavaScriptEngine).not.toHaveBeenCalled();
+
+    machine.setOutputMode('SCORE');
+    const score = await testScoreObject(data, { target }, { ensureJavaScriptEngine });
+    expect(score.ok).toBe(true);
+    expect(score.output).toContain('440');
+    expect(ensureJavaScriptEngine).toHaveBeenCalledOnce();
+  });
+
+  it('reports unavailable Java for active Machine processors but ignores retained Audio processors', async () => {
+    const data = new BlueData();
+    const layer = (data.getScore()[0] as PolyObject)[0];
+    const machine = new Machine();
+    machine.getNoteProcessorChain().addProcessor(new PythonProcessor());
+    layer.push(machine);
+    const target = makeTarget('Machine', {
+      rootGroupIndex: 0,
+      containerPath: [],
+      layerIndex: 0,
+      objectIndex: layer.length - 1,
+    });
+    expect((await testScoreObject(data, { target })).ok).toBe(true);
+    machine.setOutputMode('SCORE');
+    machine.setScoreMode('CSOUND_SCORE');
+    const result = await testScoreObject(data, { target });
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/Java runtime.*unavailable/i);
+  });
+
+  it('keeps a Machine and its template unchanged when score preview fails and is retried', async () => {
+    const data = new BlueData();
+    const layer = (data.getScore()[0] as PolyObject)[0];
+    const machine = new Machine();
+    machine.setOutputMode('SCORE');
+    machine.setCode('score = "i1 0 1 440"');
+    machine.setComment('retained clip comment');
+    const template = machine.getBlueSynthBuilder();
+    template.setInstrumentText('outs 0, 0');
+    layer.push(machine);
+    const before = data.saveToString();
+    const request = {
+      target: makeTarget('Machine', {
+        rootGroupIndex: 0,
+        containerPath: [],
+        layerIndex: 0,
+        objectIndex: layer.length - 1,
+      }),
+    };
+    const evaluateJythonObjectBuilder = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { code: 'SCRIPT_ERROR', message: 'preview failed', line: 3 },
+      })
+      .mockResolvedValueOnce({ ok: true, result: { scoreText: 'i1 0 1 440' } });
+    const options = { javaRuntimeClient: { evaluateJythonObjectBuilder } as any };
+
+    const failed = await testScoreObject(data, request, options);
+    expect(failed).toMatchObject({ ok: false, output: '' });
+    expect(failed.error).toContain('preview failed');
+    expect(layer.at(-1)).toBe(machine);
+    expect(machine.getBlueSynthBuilder()).toBe(template);
+    expect(data.saveToString()).toBe(before);
+
+    const retried = await testScoreObject(data, request, options);
+    expect(retried.ok).toBe(true);
+    expect(retried.output).toContain('440');
+    expect(evaluateJythonObjectBuilder).toHaveBeenCalledTimes(2);
+    expect(data.saveToString()).toBe(before);
+    expect(machine.getBlueSynthBuilder()).toBe(template);
+  });
+
   it('uses the canonical generateForCSD path for GenericScore', async () => {
     const data = new BlueData();
     const root = data.getScore()[0] as PolyObject;

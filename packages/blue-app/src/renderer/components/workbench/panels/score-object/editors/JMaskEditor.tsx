@@ -8,6 +8,7 @@ import type { FieldSnapshot, ParameterSnapshot } from './jmask/jmask-utils';
 import { getParameters, cloneField } from './jmask/jmask-utils';
 import ParameterRow from './jmask/ParameterRow';
 import GenerationModeControl from './jmask/GenerationModeControl';
+import ScoreObjectErrorDialog from './ScoreObjectErrorDialog';
 import GeneratedScoreModal from './GeneratedScoreModal';
 import { useScoreObjectTest } from './useScoreObjectTest';
 import {
@@ -199,25 +200,15 @@ export default function JMaskEditor({
         />
         <button
           type="button"
-          className="rounded border border-blue-border px-2 py-0.5 text-role-body text-gray-300 hover:border-blue-accent"
+          className="rounded border border-blue-border px-2 py-0.5 text-role-body text-gray-300 hover:border-blue-accent aria-disabled:opacity-50"
           onClick={handleTest}
-          disabled={testing}
+          aria-disabled={testing}
           title="Test (Cmd/Ctrl+T)"
         >
           {testing ? 'Testing...' : 'Test'}
         </button>
       </div>
-      {testError && (
-        <div className="px-3 py-1.5 text-role-body border-b shrink-0 bg-red-900/20 text-red-300 flex items-center gap-2">
-          <span>Error: {testError}</span>
-          <button
-            className="underline text-blue-muted hover:text-gray-200"
-            onClick={clearTestError}
-          >
-            dismiss
-          </button>
-        </div>
-      )}
+      <ScoreObjectErrorDialog error={testError} onClose={clearTestError} />
       {testOutput !== null && <GeneratedScoreModal text={testOutput} onClose={clearTestOutput} />}
       <div className="flex-1 overflow-auto p-1 space-y-1">
         {visibleRows

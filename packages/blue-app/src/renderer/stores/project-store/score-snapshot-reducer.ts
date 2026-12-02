@@ -2,6 +2,9 @@ import {
   AudioClip,
   DEFAULT_LAYER_COLOR,
   Element,
+  TimeContext,
+  createSoundObject,
+  getSoundObjectTypeDescriptor,
   isValidLayerColorInput,
   loadSoundObjectFromXML,
   normalizeLayerColor,
@@ -30,6 +33,7 @@ import {
   type TempoMapPatch,
   type TempoMapSnapshot,
 } from '../../../shared/project-editor';
+import { createBarRendererForSoundObject } from '../../../shared/project-editor/snapshot-score';
 import { updateScoreGroupLayers } from '../../lib/score-layer-snapshots';
 
 let nextLocalScoreObjectId = 1;
@@ -227,6 +231,16 @@ export function createOptimisticBarRendererSnapshot(object: {
       fadeOutBeats: 0,
       fadeOutType: 'LINEAR',
     };
+  }
+
+  if (object.serializedXml === undefined) {
+    const defaults = createSoundObject(object.objectType);
+    if (defaults) {
+      defaults.setName(object.name);
+      const typeName =
+        getSoundObjectTypeDescriptor(object.objectType)?.typeName ?? object.objectType;
+      return createBarRendererForSoundObject(defaults, new TimeContext(), typeName);
+    }
   }
 
   return {
@@ -1360,23 +1374,11 @@ export function applyTrackPatchToSnapshot(
         supportsNoteProcessorChain: objectType !== 'AudioClip',
       },
       serializedXml: patch.item.serializedXml,
-      barRenderer: {
-        kind: objectType === 'AudioClip' ? 'audioClip' : 'fallback',
-        labelLines: [patch.item.name ?? objectType],
-        ...(objectType === 'AudioClip'
-          ? {
-              audioFilePath: '',
-              waveformKey: null,
-              fileStartTimeBeats: 0,
-              audioDurationBeats: 0,
-              looping: true,
-              fadeInBeats: 0,
-              fadeInType: 'LINEAR' as const,
-              fadeOutBeats: 0,
-              fadeOutType: 'LINEAR' as const,
-            }
-          : { reason: 'missing-data' as const }),
-      } as ScoreRowObjectSnapshot['barRenderer'],
+      barRenderer: createOptimisticBarRendererSnapshot({
+        name: patch.item.name ?? objectType,
+        objectType,
+        serializedXml: patch.item.serializedXml,
+      }),
     };
     const layers = score.layerGroups.map((group) => {
       if (group.groupId !== target.group.groupId || group.groupType !== 'track') return group;

@@ -2,11 +2,57 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vite-plus/test';
-import { parseLegacyLibraryDocument } from '@blue/data';
+import { Machine, PolyObject, parseLegacyLibraryDocument } from '@blue/data';
 import { UnifiedLibraryRepositoryClient } from './repository-client';
 import { UnifiedLibraryImportExportService } from './import-export-service';
 
 describe('legacy export compatibility', () => {
+  it.each(['direct', 'nested'] as const)(
+    'rejects %s Machine exports before changing Java library files',
+    async (placement) => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-machine-export-'));
+      const client = UnifiedLibraryRepositoryClient.openForTesting(':memory:');
+      try {
+        const machine = new Machine();
+        const root = await client.getRoot('soundObject');
+        const outer = new PolyObject();
+        outer.newLayerAt(0).push(machine);
+        const object = placement === 'direct' ? machine : outer;
+        await client.createItem({
+          libraryType: 'soundObject',
+          parentId: root.id,
+          displayName: 'Machine item',
+          payload: {
+            embeddedName: 'Machine item',
+            objectType: object.constructor.name,
+            supportStatus: 'supported',
+            supportReasonCode: null,
+            supportMessage: null,
+            payloadXml: object.saveAsXML().toXml(),
+            rawHash: 'raw',
+            canonicalContentHash: 'hash',
+            serializerRevision: null,
+            preview: {},
+            dependencies: { itemOwned: [], unresolvedExternal: [] },
+            metadataRevision: 1,
+          },
+        });
+        const service = new UnifiedLibraryImportExportService(client);
+        const destination = path.join(directory, 'soundObjectLibrary.xml');
+        fs.writeFileSync(destination, 'previous library');
+        await expect(service.exportCurrent('soundObject', destination)).rejects.toThrow(
+          /Java Blue.*Machine/,
+        );
+        await expect(service.exportAll(directory)).rejects.toThrow(/Java Blue.*Machine/);
+        expect(fs.readFileSync(destination, 'utf8')).toBe('previous library');
+        expect(fs.readdirSync(directory)).toEqual(['soundObjectLibrary.xml']);
+      } finally {
+        await client.close();
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('exports all four roots and preserves unsupported payload XML exactly', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-export-compat-'));
     const sourcePath = path.join(directory, 'soundObjectLibrary.xml');

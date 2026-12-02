@@ -6,7 +6,10 @@ import { python } from '@codemirror/lang-python';
 import { clojure } from '@nextjournal/lang-clojure';
 
 import { createDynamicCsoundCompletionSource } from './csound-completions';
-import { createJavaBlueCsoundCompletionSource } from './csound-java-blue-completions';
+import {
+  createBsbReplacementCompletionSource,
+  createJavaBlueCsoundCompletionSource,
+} from './csound-java-blue-completions';
 import type {
   DynamicCsoundCompletionProvider,
   JavaBlueCsoundCompletionOptions,
@@ -51,7 +54,7 @@ export function getSelectedEditorMetadata(mode: CsoundDocumentMode): SelectedEdi
 
 /**
  * Whether a mode supports Csound autocompletion. Text/javascript/python/clojure
- * modes use their own language tooling and must not receive Csound completions.
+ * modes can receive template replacements when supplied by the editor owner.
  */
 function modeSupportsCsoundCompletion(mode: CsoundDocumentMode): boolean {
   return mode !== 'text' && mode !== 'javascript' && mode !== 'python' && mode !== 'clojure';
@@ -61,7 +64,7 @@ function modeSupportsCsoundCompletion(mode: CsoundDocumentMode): boolean {
  * The autocompletion extension, built from the supplied Java Blue options and
  * dynamic providers. Returned as a single Extension so the host can hold it in
  * a Compartment and reconfigure it without rebuilding the EditorView (which
- * would reset the cursor/selection). Returns `none` for non-Csound modes.
+ * would reset the cursor/selection). Non-Csound modes receive only supplied template replacements.
  */
 export function createCsoundCompletionExtension(
   dynamicCompletionProviders: DynamicCsoundCompletionProvider[] = [],
@@ -69,7 +72,11 @@ export function createCsoundCompletionExtension(
   mode: CsoundDocumentMode = 'orc',
 ): Extension {
   if (!modeSupportsCsoundCompletion(mode)) {
-    return [];
+    return javaBlueCompletionOptions.bsbReplacementKeys?.length
+      ? autocompletion({
+          override: [createBsbReplacementCompletionSource(javaBlueCompletionOptions)],
+        })
+      : [];
   }
 
   const mergedOptions: JavaBlueCsoundCompletionOptions = {

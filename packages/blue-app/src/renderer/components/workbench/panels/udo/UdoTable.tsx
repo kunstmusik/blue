@@ -56,6 +56,8 @@ function createProjectUdoTarget(
 }
 
 interface UdoTableProps {
+  readOnly?: boolean;
+  toolbarEnd?: React.ReactNode;
   udolist: UdoDefinitionSnapshot[];
   selectedIndices: number[];
   onSelectIndex: (index: number, gesture?: UdoSelectionGesture) => void;
@@ -105,6 +107,8 @@ export default function UdoTable({
   onMoveSelectionDown,
   projectNodes = [],
   libraryDropTarget,
+  readOnly = false,
+  toolbarEnd,
 }: UdoTableProps): React.ReactElement {
   const hasSelection = selectedIndices.length > 0;
   const hasSingleSelection = selectedIndices.length === 1;
@@ -119,6 +123,7 @@ export default function UdoTable({
   const pasteLibraryUdo = useCallback(
     (insertIndex: number) => {
       if (
+        readOnly ||
         !libraryDropTarget ||
         !libraryClipboard ||
         getLibraryTransferSourceType(libraryClipboard.source) !== 'udo'
@@ -129,7 +134,7 @@ export default function UdoTable({
         createProjectUdoTarget(libraryDropTarget, insertIndex),
       );
     },
-    [libraryClipboard, libraryDropTarget, transferLibraryItem],
+    [libraryClipboard, libraryDropTarget, readOnly, transferLibraryItem],
   );
 
   const handleRowClick = useCallback(
@@ -147,6 +152,7 @@ export default function UdoTable({
       <div className="flex items-center gap-2 border-b border-app-border bg-app-surface-strong px-3 py-2">
         <button
           type="button"
+          disabled={readOnly}
           onClick={onAddUdo}
           className="flex items-center gap-1 rounded px-2 py-1 text-role-body text-app-text-strong hover:bg-app-accent/20"
           title="Add UDO"
@@ -159,6 +165,7 @@ export default function UdoTable({
             <button
               type="button"
               className="flex items-center gap-1 rounded px-2 py-1 text-role-body text-app-text-strong hover:bg-app-accent/20"
+              disabled={readOnly}
               title="Import UDO"
             >
               <Import size={14} />
@@ -177,6 +184,7 @@ export default function UdoTable({
             </DropdownMenu.Content>
           </PopoutDropdownMenuPortal>
         </DropdownMenu.Root>
+        {toolbarEnd && <div className="ml-auto">{toolbarEnd}</div>}
       </div>
 
       <div
@@ -258,10 +266,10 @@ export default function UdoTable({
                   </ContextMenu.Trigger>
                   <PopoutContextMenuPortal>
                     <ContextMenu.Content className="editor-context-menu">
-                      <MenuItem disabled={!canMoveUp} onSelect={onMoveSelectionUp}>
+                      <MenuItem disabled={readOnly || !canMoveUp} onSelect={onMoveSelectionUp}>
                         Push Up
                       </MenuItem>
-                      <MenuItem disabled={!canMoveDown} onSelect={onMoveSelectionDown}>
+                      <MenuItem disabled={readOnly || !canMoveDown} onSelect={onMoveSelectionDown}>
                         Push Down
                       </MenuItem>
                       <ContextMenu.Separator className="editor-context-menu__separator" />
@@ -272,13 +280,13 @@ export default function UdoTable({
                         Copy
                       </MenuItem>
                       <MenuItem
-                        disabled={!hasSingleSelection || !projectNode}
+                        disabled={readOnly || !hasSingleSelection || !projectNode}
                         onSelect={() => onCopySelection('cut')}
                       >
                         Cut
                       </MenuItem>
                       <MenuItem
-                        disabled={!libraryUdoAvailable}
+                        disabled={readOnly || !libraryUdoAvailable}
                         onSelect={() => pasteLibraryUdo(index + 1)}
                       >
                         Paste
@@ -312,7 +320,7 @@ export default function UdoTable({
                         </PopoutContextMenuPortal>
                       </ContextMenu.Sub>
                       <ContextMenu.Separator className="editor-context-menu__separator" />
-                      <MenuItem disabled={!hasSelection} onSelect={onRemoveSelection}>
+                      <MenuItem disabled={readOnly || !hasSelection} onSelect={onRemoveSelection}>
                         Remove
                       </MenuItem>
                     </ContextMenu.Content>
