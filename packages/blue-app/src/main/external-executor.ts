@@ -67,7 +67,7 @@ function parsePathEntriesFile(filePath: string, homeDir: string): string[] {
     if (line === '~') {
       if (homeDir) entries.push(homeDir);
     } else if (line.startsWith('~/')) {
-      if (homeDir) entries.push(path.join(homeDir, line.slice(2)));
+      if (homeDir) entries.push(path.posix.join(homeDir, line.slice(2)));
     } else {
       entries.push(line);
     }
@@ -146,7 +146,9 @@ export function buildExternalProcessEnv(options?: ExternalProcessEnvOptions): No
           '/opt/local/sbin',
         ];
 
-  const userDirs = homeDir ? [path.join(homeDir, '.local', 'bin'), path.join(homeDir, 'bin')] : [];
+  const userDirs = homeDir
+    ? [path.posix.join(homeDir, '.local', 'bin'), path.posix.join(homeDir, 'bin')]
+    : [];
 
   const candidates = [
     ...archPreferred,
