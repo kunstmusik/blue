@@ -1,14 +1,83 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { CliExternalCommands } from './external-commands';
 
-afterEach(() => vi.restoreAllMocks());
+const createdDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-cli-ext-'));
+  createdDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  while (createdDirs.length > 0) {
+    const dir = createdDirs.pop()!;
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+});
 
 it('records setup errors so External cannot hide them as an empty score', () => {
-  vi.spyOn(fs, 'mkdtempSync').mockImplementation(() => {
+  vi.spyOn(fs, 'writeFileSync').mockImplementation(() => {
     throw new Error('synthetic permission failure');
   });
   const commands = new CliExternalCommands(process.cwd());
   expect(() => commands.execute('generator', '')).toThrow('synthetic permission failure');
   expect(commands.failure?.message).toContain('synthetic permission failure');
+});
+
+it('passes basename-only $infile/$outfile with cwd=projectDirectory containing spaces and cleans up temp files', () => {
+  const base = makeTempDir();
+  const projectDir = path.join(base, 'Application Support', 'Blue Project');
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.writeFileSync(path.join(projectDir, 'sibling.txt'), 'cli-sibling');
+  fs.writeFileSync(
+    path.join(projectDir, 'inspect.cjs'),
+    [
+      "const fs = require('fs');",
+      'const [inArg, outArg] = process.argv.slice(2);',
+      'const sibling = fs.readFileSync("sibling.txt", "utf8");',
+      'const input = fs.readFileSync(inArg, "utf8");',
+      'fs.writeFileSync(outArg, JSON.stringify({ cwd: process.cwd(), inArg, outArg, sibling, input }));',
+    ].join('\n'),
+  );
+
+  const commands = new CliExternalCommands(projectDir);
+  const raw = commands.execute('node inspect.cjs $infile $outfile', 'i1 0 1');
+  const parsed = JSON.parse(raw) as {
+    cwd: string;
+    inArg: string;
+    outArg: string;
+    sibling: string;
+    input: string;
+  };
+
+  expect(fs.realpathSync(parsed.cwd)).toBe(fs.realpathSync(projectDir));
+  expect(parsed.inArg).not.toMatch(/[/\\ ]/);
+  expect(parsed.outArg).not.toMatch(/[/\\ ]/);
+  expect(parsed.sibling).toBe('cli-sibling');
+  expect(parsed.input).toBe('i1 0 1');
+  expect(fs.readdirSync(projectDir).sort()).toEqual(['inspect.cjs', 'sibling.txt']);
+});
+
+it('surfaces stdout in failure message when failing command writes errors to stdout', () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(
+    path.join(projectDir, 'fail-stdout.cjs'),
+    "process.stdout.write('Usage: cmask parameterfilename [scorefilename]\\n'); process.exit(255);\n",
+  );
+
+  const commands = new CliExternalCommands(projectDir);
+  expect(() => commands.execute('node fail-stdout.cjs $infile', 'input data')).toThrow(
+    'Usage: cmask parameterfilename [scorefilename]',
+  );
+  expect(commands.failure?.message).toContain('Usage: cmask parameterfilename [scorefilename]');
+  expect(fs.readdirSync(projectDir)).toEqual(['fail-stdout.cjs']);
 });
