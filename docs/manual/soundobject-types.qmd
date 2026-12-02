@@ -32,8 +32,8 @@ score text and check file paths before sharing the project.
 ## Machine
 
 Add a **Machine** and open the **Score Object Editor**. The **Interface** tab
-holds the shared widgets and presets. Use **Output** to choose how the clip
-generates Csound events.
+holds the shared widgets and presets. Click the gear beside **Test** to open
+**Machine Configuration**. Choose an output mode and click **Apply**.
 
 | Output | What the Machine plays |
 |---|---|
@@ -53,9 +53,9 @@ command in **Command line** for External scripts. Use **Test** to inspect the
 generated notes and **Audition** to hear the clip where available.
 
 The **Instrument**, **Automation**, and **UDO** tabs are available in Audio
-and Both. **Score** is available in Score and Both. Switching modes keeps the
-content of hidden tabs. **Edit code** controls editing in the Score,
-Instrument, and UDO toolbars.
+and Both. **Score** is available in Score and Both. Switching output modes
+preserves your score text, scripts, instrument code, and automation settings.
+**Edit code** controls editing in the Score, Instrument, and UDO toolbars.
 
 Blue 3 opens legacy **Sound** objects as Audio Machines and legacy
 **ObjectBuilder** objects as Score Machines, including supported resources

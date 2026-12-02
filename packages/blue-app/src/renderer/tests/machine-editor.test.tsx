@@ -137,13 +137,22 @@ describe('Machine editor', () => {
     for (const tab of ['Interface', 'Instrument', 'Automation', 'UDO', 'Comments']) {
       expect(button(tab)).toBeTruthy();
     }
-    const output = [...container.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    expect(container.querySelector('input[type="radio"]')).toBeNull();
+    const gear = labeledButton(/^Machine Configuration$/);
+    expect(button('Test').nextElementSibling).toBe(gear);
+    await act(async () => gear.click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector('h2')?.textContent).toBe('Machine Configuration');
+    const output = [...dialog.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
     expect(output.map((option) => option.getAttribute('aria-label'))).toEqual([
       'Audio',
       'Score',
       'Both',
     ]);
     expect(output[0]?.checked).toBe(true);
+    expect(dialog.querySelector<HTMLButtonElement>('[data-action-id="apply"]')?.disabled).toBe(
+      true,
+    );
   });
 
   it.each([
@@ -296,9 +305,22 @@ describe('Machine editor', () => {
   it('changes output with a dedicated patch without changing score source', async () => {
     const machine = retainedMachine();
     const { onPatch } = await renderMachine(machine);
+    const gear = labeledButton(/^Machine Configuration$/);
+    gear.focus();
+    await act(async () => gear.click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(document.activeElement).toBe(dialog.querySelector('[data-action-id="cancel"]'));
     await act(async () =>
-      container.querySelector<HTMLInputElement>('input[aria-label="Both"]')!.click(),
+      dialog.querySelector<HTMLInputElement>('input[aria-label="Both"]')!.click(),
     );
+    expect(onPatch).not.toHaveBeenCalled();
+    expect(button('Instrument')).toBeTruthy();
+    await act(async () =>
+      dialog.querySelector<HTMLButtonElement>('[data-action-id="apply"]')!.click(),
+    );
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(gear);
+    expect(onPatch).toHaveBeenCalledOnce();
     expect(onPatch.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({
         type: 'updateTypeSpecificEditor',
@@ -309,6 +331,29 @@ describe('Machine editor', () => {
     expect(machine.getScoreMode()).toBe('SCRIPT');
     expect(machine.getCode()).toBe('score = "i1 0 1"');
     expect(machine.getNoteText()).toBe('i <MACHINE_ID> 0 1');
+  });
+
+  it('discards the configuration draft when the editor switches Machines', async () => {
+    const { onPatch } = await renderMachine();
+    await act(async () => labeledButton(/^Machine Configuration$/).click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    await act(async () =>
+      dialog.querySelector<HTMLInputElement>('input[aria-label="Both"]')!.click(),
+    );
+
+    const next = makeDocument();
+    next.target = { ...next.target, selectionId: 'next-machine' };
+    const Editor = resolveEditorComponent(next.editor);
+    await act(async () =>
+      root.render(
+        <HostDocumentContext.Provider value={document}>
+          <Editor document={next} onPatch={onPatch} />
+        </HostDocumentContext.Provider>,
+      ),
+    );
+
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(onPatch).not.toHaveBeenCalled();
   });
 
   it('offers a score source independently of output and explains per-note targets', async () => {
@@ -425,31 +470,59 @@ describe('Machine editor', () => {
     ).toBe(true);
   });
 
-  it('opens output choices in the popout document', async () => {
-    const popoutDoc = document.implementation.createHTMLDocument('Machine popout');
+  it('discards the configuration draft and restores focus in the popout', async () => {
+    const popout = new JSDOM('<!doctype html><html><body></body></html>', {
+      pretendToBeVisual: true,
+    });
+    const popoutDoc = popout.window.document;
     const host = popoutDoc.createElement('div');
     popoutDoc.body.appendChild(host);
     const popoutRoot = createRoot(host);
+    const onPatch = vi.fn();
     try {
-      const document = makeDocument();
-      const Editor = resolveEditorComponent(document.editor);
+      const snapshot = makeDocument();
+      const Editor = resolveEditorComponent(snapshot.editor);
       await act(async () => {
         popoutRoot.render(
           <HostDocumentContext.Provider value={popoutDoc}>
-            <Editor document={document} onPatch={vi.fn()} />
+            <Editor document={snapshot} onPatch={onPatch} />
           </HostDocumentContext.Provider>,
         );
       });
-      const output = [...host.querySelectorAll('input[type="radio"]')];
-      expect(output.map((option) => option.getAttribute('aria-label'))).toEqual([
-        'Audio',
-        'Score',
-        'Both',
-      ]);
-      expect(output.every((option) => option.ownerDocument === popoutDoc)).toBe(true);
+      const gear = host.querySelector<HTMLButtonElement>('[aria-label="Machine Configuration"]')!;
+      gear.focus();
+      await act(async () => gear.click());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(host.querySelector('[role="dialog"]')).toBeNull();
+      const dialog = popoutDoc.querySelector('[role="dialog"]')!;
+      const cancel = dialog.querySelector<HTMLButtonElement>('[data-action-id="cancel"]')!;
+      expect(popoutDoc.activeElement).toBe(cancel);
+      await act(async () =>
+        dialog.querySelector<HTMLInputElement>('input[aria-label="Score"]')!.click(),
+      );
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      });
+      expect(popoutDoc.querySelector('[role="dialog"]')).toBe(dialog);
+      await act(async () => {
+        popout.window.dispatchEvent(new popout.window.KeyboardEvent('keydown', { key: 'Escape' }));
+      });
+      expect(popoutDoc.querySelector('[role="dialog"]')).toBeNull();
+      expect(popoutDoc.activeElement).toBe(gear);
+      expect(onPatch).not.toHaveBeenCalled();
+      await act(async () => gear.click());
+      const reopened = popoutDoc.querySelector('[role="dialog"]')!;
+      expect(reopened.querySelector<HTMLInputElement>('input[aria-label="Audio"]')?.checked).toBe(
+        true,
+      );
+      await act(async () =>
+        reopened.querySelector<HTMLButtonElement>('[data-action-id="cancel"]')!.click(),
+      );
+      expect(popoutDoc.querySelector('[role="dialog"]')).toBeNull();
+      expect(onPatch).not.toHaveBeenCalled();
     } finally {
       act(() => popoutRoot.unmount());
-      host.remove();
+      popout.window.close();
     }
   });
 

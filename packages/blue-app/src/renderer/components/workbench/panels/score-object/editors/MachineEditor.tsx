@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import { Info } from 'lucide-react';
+import { Info, Settings } from 'lucide-react';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type {
   InstrumentPatch,
@@ -89,8 +89,12 @@ function MachineEditorContent({
 }): React.ReactElement {
   const [selectedTab, setActiveTab] = useState<MachineTab>('interface');
   const [showScoreHelp, setShowScoreHelp] = useState(false);
+  const [draftOutput, setDraftOutput] = useState<typeof editor.outputMode | null>(null);
   const hostDocument = useHostDocument();
   const outputId = useId();
+  useEffect(() => {
+    setDraftOutput(null);
+  }, [document.target.selectionId, editor.outputMode, librarySessionId]);
   const visibleTabs = TABS.filter((tab) => {
     if (tab.id === 'score') return editor.hasCustomScore;
     if (['instrument', 'automation', 'udo'].includes(tab.id)) return editor.hasPrivateInstrument;
@@ -211,37 +215,6 @@ function MachineEditorContent({
           ))}
         </div>
         <div className="mb-1 flex items-center gap-2">
-          <fieldset
-            aria-describedby={`${outputId}-retained`}
-            className="flex items-center gap-2 text-role-body"
-          >
-            <legend className="sr-only">Machine output</legend>
-            <span aria-hidden="true">Output</span>
-            <span id={`${outputId}-retained`} className="sr-only">
-              Hidden tabs retain their content.
-            </span>
-            <div className="flex divide-x divide-app-border rounded border border-app-border">
-              {OUTPUT_OPTIONS.map(({ value, label, description }) => (
-                <label key={value} title={`${description} Hidden tabs retain their content.`}>
-                  <input
-                    type="radio"
-                    name={outputId}
-                    className="peer sr-only"
-                    aria-label={label}
-                    aria-describedby={`${outputId}-${value}`}
-                    checked={editor.outputMode === value}
-                    onChange={() => patch({ type: 'setOutputMode', outputMode: value })}
-                  />
-                  <span className="block cursor-pointer px-2 py-0.5 text-app-text-muted hover:bg-app-hover peer-checked:bg-app-selection peer-checked:text-app-text-strong peer-focus-visible:outline peer-focus-visible:outline-app-focus">
-                    {label}
-                  </span>
-                  <span id={`${outputId}-${value}`} className="sr-only">
-                    {description}
-                  </span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
           <button
             type="button"
             className="rounded border border-app-border bg-app-surface px-2 py-0.5 text-role-body aria-disabled:opacity-50"
@@ -250,6 +223,18 @@ function MachineEditorContent({
             title="Generate and inspect score (Cmd/Ctrl+T)"
           >
             {testing ? 'Testing...' : 'Test'}
+          </button>
+          <button
+            type="button"
+            aria-label="Machine Configuration"
+            aria-haspopup="dialog"
+            aria-expanded={draftOutput !== null}
+            title="Machine Configuration"
+            className="flex items-center justify-center rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-app-text-muted hover:bg-app-hover hover:text-app-text-strong focus-visible:outline focus-visible:outline-app-focus disabled:opacity-50"
+            disabled={testing}
+            onClick={() => setDraftOutput(editor.outputMode)}
+          >
+            <Settings className="size-4" aria-hidden="true" />
           </button>
           {librarySessionId && (
             <button
@@ -428,6 +413,67 @@ function MachineEditorContent({
           />
         )}
       </div>
+      {draftOutput !== null &&
+        hostDocument &&
+        createPortal(
+          <div {...portalEventIsolationProps}>
+            <ConfirmationDialog
+              open
+              title="Machine Configuration"
+              className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+              actions={[
+                { id: 'cancel', label: 'Cancel', intent: 'cancel' },
+                {
+                  id: 'apply',
+                  label: 'Apply',
+                  intent: 'primary',
+                  disabled: draftOutput === editor.outputMode,
+                },
+              ]}
+              cancelActionId="cancel"
+              initialFocusActionId="cancel"
+              onDecision={(action) => {
+                setDraftOutput(null);
+                if (action === 'apply') {
+                  patch({ type: 'setOutputMode', outputMode: draftOutput });
+                }
+              }}
+            >
+              <fieldset className="text-role-body">
+                <legend>Machine output</legend>
+                <div className="mt-2 flex divide-x divide-app-border overflow-hidden rounded border border-app-border">
+                  {OUTPUT_OPTIONS.map(({ value, label, description }) => (
+                    <label key={value} className="flex-1 text-center" title={description}>
+                      <input
+                        type="radio"
+                        name={outputId}
+                        className="peer sr-only"
+                        aria-label={label}
+                        aria-describedby={`${outputId}-${value}`}
+                        checked={draftOutput === value}
+                        onChange={() => setDraftOutput(value)}
+                      />
+                      <span className="block cursor-pointer px-2 py-1 text-app-text-muted hover:bg-app-hover peer-checked:bg-app-selection peer-checked:text-app-text-strong peer-focus-visible:outline peer-focus-visible:-outline-offset-2 peer-focus-visible:outline-app-focus">
+                        {label}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                {OUTPUT_OPTIONS.map(({ value, description }) => (
+                  <p
+                    key={value}
+                    id={`${outputId}-${value}`}
+                    hidden={draftOutput !== value}
+                    className="mt-2"
+                  >
+                    {description}
+                  </p>
+                ))}
+              </fieldset>
+            </ConfirmationDialog>
+          </div>,
+          hostDocument.body,
+        )}
       {showScoreHelp &&
         hostDocument &&
         createPortal(
