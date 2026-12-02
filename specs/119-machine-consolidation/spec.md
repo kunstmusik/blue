@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-04
 
-**Status**: Ready for planning
+**Status**: Complete (2026-12-01). See the [closeout and acceptance record](quickstart.md#closeout-2026-12-01).
 
 **Input**: Consolidate Sound and ObjectBuilder into one Machine with explicit Audio, Score and Both output choices. Generated notes can address the embedded instrument, other instruments, or both. Preserve supported projects and resources, the corrected per-occurrence envelopes, and the simple one-off sound workflow. Based on the owner-reviewed Machines research and subsequent decisions in this chat.
 

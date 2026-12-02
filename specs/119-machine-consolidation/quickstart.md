@@ -202,3 +202,19 @@ The Blue 3 client test publishes a canonical Both Machine and imports a new libr
 Select a timeline Machine or Instance and use **Audition ScoreObjects** (Cmd/Ctrl+Shift+A) to hear it. In the Machine editor, use **Test** to inspect the generated score. The library draft editor also offers **Audition** for unsaved changes.
 
 In the built macOS Electron app, the bundled Python example passed three consecutive Test runs. A disposable copy with a 5.25-second delay reproduced the previous Java transport timeout and returned generated notes with the new limit. The score-level Audition command started playback for the selected clip.
+
+## Closeout (2026-12-01)
+
+All 65 implementation and review tasks are complete. The gear beside Test opens Machine
+Configuration in the editor’s host window. Apply commits one output change. Cancel and Escape
+discard the choice. The final interaction was exercised in the docked and detached macOS Electron
+editors. The manual describes what happens to content when an output mode hides its tabs.
+
+The four renamed bundled examples are `score_machine.blue`, `score_machine_2.blue`,
+`line_object_audio_machine.blue`, and `pvoc2_audio_machine.blue`. Each was verified to open with
+the expected Machine mode. The historical source examples remain available for migration testing.
+
+The acceptance evidence above covers migration, generation, editor and history behavior, Live Space,
+library upgrades, and Blue Share. Manual Windows and Linux desktop checks and a separate listening
+pass for shaped envelopes remain outside the recorded acceptance. The automated routing and
+envelope regressions cover those behaviors at the model and engine boundaries.
