@@ -263,9 +263,9 @@ voice host's availability with the selected Csound library in `csound.runtimeSco
 session readiness (`ready`, `no-engine`, `no-extension`,
 `incompatible-extension`, `unsupported-session`, or `unqualified`).
 
-The companion capability `runtime-score-channel-order-v1` orders queued writes to Score-owned mixer parameters. Revisions changing those parameters wait for the audio thread to consume their earlier writes. Current Blue clients require both capabilities for Runtime Score playback.
+The companion capability `runtime-score-channel-order-v1` orders queued writes to Score-owned mixer parameters. Revisions changing those parameters wait for the audio thread to consume their earlier writes. Current Blue clients require both capabilities for Runtime Score playback. The additional `runtime-score-wide-pfields-v1` capability permits individual notes with more than 64 fields. The original v6 encoding still applies to every note an earlier sidecar accepted.
 
-An owned status query can observe a command for same-ID retry or resolve a cancelled command. The latter fences an unseen ID before returning its result, so a delayed seek cannot move the cursor after rollback. See the [wire format](../../specs/124-runtime-score-scheduling/contracts/engine-runtime.md#runtime-score-v6-wire-format).
+An owned status query can observe a command for same-ID retry or resolve a cancelled command. The latter fences an unseen ID before returning its result, so a delayed seek cannot move the cursor after rollback. See the [wire format](../../specs/124-runtime-score-scheduling/contracts/engine-runtime.md#runtime-score-v6-negotiation-and-wire-format).
 
 Rejected Score revisions retain a typed cause. An exact publication lookup returns
 the missing Csound channel name, the applicable start or voice limit, or the
@@ -274,12 +274,12 @@ label and keeps the previously applied revision playing.
 
 - **Protocol & bounds**: Multi-byte fields are little-endian with 64-bit unsigned
   identities/frames and binary64 finite timings/p-fields. Wire bounds cap a
-  candidate at 4 MiB, 8,192 events, 1,024 tempo points, 64 p-fields per event,
+  candidate at 4 MiB, 8,192 events, 1,024 tempo points, 32,767 numeric p-fields per event including `p1`–`p3`,
   256 automation channels, 65,536 automation points, 4,096 fixed channel writes, and 60 s drain tail;
   runtime bounds cap 16 pending commands, 32 retained command results, 64 due
   activations per block, 1 loop wrap per block, and 2 retained schedule
   generations, further bounded by the host's reported `maxRecords` (4,096) and
-  `maxPfields` (64).
+  `maxPfields` (32,767).
 - **Supported behavior**: Runs a monotonic engine-frame transport with
   anchor-preserving tempo-map adoption (step and linear BPM segments),
   half-open loop ranges (`[start, end)` with minimum length of one `ksmps`

@@ -205,6 +205,11 @@ public:
 
     uint8_t byte() { return static_cast<uint8_t>(payload_[offset++]); }
 
+    uint16_t u16() {
+        const uint16_t low = byte();
+        return low | (static_cast<uint16_t>(byte()) << 8);
+    }
+
     uint32_t u32() {
         const auto value = readUint32LE(payload_.data() + offset);
         offset += 4;
@@ -240,8 +245,7 @@ bool isBeat(double value) { return std::isfinite(value) && value >= 0; }
 bool parseAutomationBatch(const std::string& payload, Reader& reader,
                           std::vector<AutomationBatchEntry>& output) {
     if (reader.remaining() < 2) return false;
-    const uint16_t low = reader.byte();
-    const uint16_t count = low | (static_cast<uint16_t>(reader.byte()) << 8);
+    const uint16_t count = reader.u16();
     if (count > RUNTIME_SCORE_MAX_AUTOMATIONS) return false;
 
     std::unordered_set<std::string> names;
@@ -420,7 +424,12 @@ bool parseRuntimeScoreCandidate(const std::string& payload, RuntimeScoreCandidat
     for (uint32_t index = 0; index < eventCount; ++index) {
         if (reader.remaining() < kEventFixedBytes) return false;
         RuntimeScoreEvent event{reader.u64(), reader.f64(), reader.f64(), {}};
-        const uint8_t fields = reader.byte();
+        uint16_t fields = reader.byte();
+        if (fields == 0) {
+            if (reader.remaining() < sizeof(uint16_t)) return false;
+            fields = reader.u16();
+            if (fields <= UINT8_MAX) return false;
+        }
         if (event.key == 0 || !keys.insert(event.key).second ||
             !isBeat(event.startBeat) || !isBeat(event.endBeat) ||
             event.startBeat < previous || event.endBeat <= event.startBeat ||
@@ -428,7 +437,7 @@ bool parseRuntimeScoreCandidate(const std::string& payload, RuntimeScoreCandidat
             return false;
         }
         event.pfields.reserve(fields);
-        for (uint8_t field = 0; field < fields; ++field) {
+        for (uint16_t field = 0; field < fields; ++field) {
             const double value = reader.f64();
             if (!std::isfinite(value)) return false;
             event.pfields.push_back(value);

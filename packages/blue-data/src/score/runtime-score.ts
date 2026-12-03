@@ -19,6 +19,7 @@ import {
   getRuntimeScoreEventKey,
   MAX_RUNTIME_SCORE_EVENTS,
   MAX_RUNTIME_SCORE_PFIELDS,
+  MAX_RUNTIME_SCORE_TOTAL_PFIELDS,
   RUNTIME_SCORE_NUMBER,
   type RuntimePianoRollSource,
   setRuntimeScoreSources,
@@ -44,7 +45,7 @@ export interface RuntimeScoreEvent {
   readonly startBeat: number;
   /** End in project beats, strictly greater than the onset. */
   readonly endBeat: number;
-  /** Supplied numeric p-fields in order, starting with the compiled numeric instrument target. */
+  /** Finite numeric p-fields in order, including p1–p3, up to the Csound 7 event limit of 32,767. */
   readonly pfields: readonly number[];
 }
 
@@ -210,6 +211,8 @@ function qualifyInstrument(instrument: Instrument): void {
     instrument instanceof GenericInstrument
       ? instrument.getText().trim().replace(/\r\n/g, '\n')
       : '';
+  const oscillator =
+    /^aout oscili p([1-9]\d{0,4}), p([1-9]\d{0,4})\n(?:outs|blueMixerOut) aout, aout$/.exec(body);
   if (
     !(instrument instanceof GenericInstrument) ||
     Object.getPrototypeOf(instrument) !== GenericInstrument.prototype ||
@@ -217,10 +220,9 @@ function qualifyInstrument(instrument: Instrument): void {
     instrument.getGlobalSco().trim() ||
     instrument.getOpcodeList().getOpcodes().length > 0 ||
     /[\r\n]/.test(instrument.getName()) ||
-    ![
-      'aout oscili p5, p4\nouts aout, aout',
-      'aout oscili p5, p4\nblueMixerOut aout, aout',
-    ].includes(body)
+    !oscillator
+      ?.slice(1)
+      .every((field) => Number(field) >= 4 && Number(field) <= MAX_RUNTIME_SCORE_PFIELDS)
   ) {
     throw new Error(`Runtime Score does not qualify the instrument "${instrument.getName()}".`);
   }
@@ -397,11 +399,13 @@ function qualifyTemplate(roll: PianoRoll, noteTemplate: string, fields: Readonly
   const target = template?.[1];
   const authoredTarget = target === '<INSTR_ID>' ? roll.getInstrumentId().trim() : target;
   const values = template?.[2]?.split(/\s+/) ?? [];
+  if (values.length + 3 > MAX_RUNTIME_SCORE_PFIELDS) {
+    throw new Error('Runtime Score supports at most 32,767 numeric p-fields per note.');
+  }
   if (
     !authoredTarget ||
     !/^[1-9]\d*$/.test(authoredTarget) ||
     values.length < 2 ||
-    values.length > MAX_RUNTIME_SCORE_PFIELDS - 3 ||
     /[\r\n]/.test(noteTemplate.trim()) ||
     values.some(
       (value) =>
@@ -459,13 +463,14 @@ function copySourceKeys(
   getIdentity: (node: object) => string,
 ): ReadonlyMap<PianoRoll, RuntimePianoRollSource> {
   const sources = new Map<PianoRoll, RuntimePianoRollSource>();
+  const budget = { remainingFields: MAX_RUNTIME_SCORE_TOTAL_PFIELDS };
   copiedRolls.forEach((roll, index) => {
     const source = rolls[index]!;
     const originalNotes = source.getNotes();
     const noteKeys = new Map(
       roll.getNotes().map((note, noteIndex) => [note, getIdentity(originalNotes[noteIndex]!)]),
     );
-    sources.set(roll, { placementKey: getIdentity(source), noteKeys });
+    sources.set(roll, { placementKey: getIdentity(source), noteKeys, budget });
   });
   return sources;
 }

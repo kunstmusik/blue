@@ -16,6 +16,7 @@ import {
   MIXER_METERING_FEATURE,
   RUNTIME_SCORE_FEATURE,
   RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
+  RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
   decodeEngineCapabilitiesJson,
   EngineCapabilities,
   hasEngineFeature,
@@ -653,7 +654,16 @@ export class EngineClient {
         identity: candidate.revision,
         owner: candidate.owner,
         expectedAppliedRevision: candidate.expectedAppliedRevision,
-        encode: () => encodeRuntimeScorePublish(candidate),
+        encode: () => {
+          if (candidate.events.some((event) => event.pfields.length > 64)) {
+            const guard = this.featureGuard(
+              RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
+              'Wide Runtime Score events',
+            );
+            if (!guard.ok) throw new Error(guard.message);
+          }
+          return encodeRuntimeScorePublish(candidate);
+        },
       },
       canSend,
     );

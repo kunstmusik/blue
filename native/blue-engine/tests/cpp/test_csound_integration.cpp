@@ -405,7 +405,7 @@ void checkRuntimeScoreClock() {
 // Inspect the previous handles immediately before forwarding each real Csound
 // dispatch, including two logically distinct onsets delivered in the wrap block.
 int32_t inspectWrapDispatch(blue::csound::CSOUND *csound, uint64_t id,
-                            const double *fields, uint32_t count) {
+                            const double *fields, uint32_t count, double duration) {
   const auto *host = Loader::scoreHostApi();
   const auto stateOf = [&](uint64_t triggerId) {
     blue::csound::ScoreTriggerResult trigger{};
@@ -419,7 +419,7 @@ int32_t inspectWrapDispatch(blue::csound::CSOUND *csound, uint64_t id,
   if (loopStart != (id % 2 == 1)) return -101;
   if (!loopStart && stateOf(id - 1) != 1) return -102;
   if (loopStart && id > 1 && (stateOf(id - 1) != 2 || stateOf(id - 2) != 2)) return -103;
-  return host->dispatch(csound, id, fields, count);
+  return host->dispatch(csound, id, fields, count, duration);
 }
 
 void checkRuntimeScoreWrapRelease() {
@@ -586,9 +586,9 @@ void checkTrackedSlotReuseAndStaleHandle() {
   const std::array<double, 4> voice1{1.125, 0, 0.5, 0.0625};
   const std::array<double, 4> voice2{1.125, 0, 0.5, 0.125};
   const std::array<double, 4> voice3{1.125, 0, 0.5, 0.25};
-  require(api->dispatch(csound.get(), 1, voice1.data(), 4) == 0,
+  require(api->dispatch(csound.get(), 1, voice1.data(), 4, voice1[2]) == 0,
           "Failed to dispatch first slot-reuse voice");
-  require(api->dispatch(csound.get(), 2, voice2.data(), 4) == 0,
+  require(api->dispatch(csound.get(), 2, voice2.data(), 4, voice2[2]) == 0,
           "Failed to dispatch second slot-reuse voice");
 
   blue::csound::ScoreTriggerResult first{};
@@ -624,7 +624,7 @@ void checkTrackedSlotReuseAndStaleHandle() {
   require(api->acknowledge(csound.get(), 1) == 0,
           "Failed to acknowledge finished slot-reuse trigger");
 
-  require(api->dispatch(csound.get(), 3, voice3.data(), 4) == 0,
+  require(api->dispatch(csound.get(), 3, voice3.data(), 4, voice3[2]) == 0,
           "Failed to dispatch replacement into reused tracked slot");
   blue::csound::ScoreTriggerResult reused{};
   require(api->trigger(csound.get(), 3, &reused) == 0 && reused.state == 4,
@@ -663,7 +663,7 @@ instr 5
   chnset p3, "init-p3"
   chnset pcount(), "field-count"
   chnset p4, "field-four"
-  chnset p64, "last-field"
+  chnset p32767, "last-field"
   kstart = p2
   kinstr = p1
   chnset kstart, "perf-p2"
@@ -712,14 +712,23 @@ endin
     return out;
   };
   for (int i = 0; i < 12; ++i) block();
-  std::array<double, 64> fields{5.125, 2.75, 0.008, 0.375};
-  fields.back() = -13.25;
-  require(api->dispatch(cs, 1, fields.data(), fields.size()) == 0 && result(1).state == 4,
+  std::vector<double> fields(32767);
+  fields[0] = 5.125;
+  fields[1] = 2.75;
+  fields[2] = 0.5;
+  fields[3] = 0.375;
+  const double duration = 0.008;
+  fields.back() = -13.250000000000004;
+  auto tooWide = fields;
+  tooWide.push_back(1);
+  require(api->dispatch(cs, 1, tooWide.data(), tooWide.size(), duration) != 0,
+          "An oversized event consumed the trigger or was truncated");
+  require(api->dispatch(cs, 1, fields.data(), fields.size(), duration) == 0 && result(1).state == 4,
           "Admission must precede the instrument's actual initialization");
   block();
   require(read("init-p1") == fields[0] && read("perf-p1") == fields[0] &&
               read("init-p2") == fields[1] && read("perf-p2") == fields[1] &&
-              read("init-p3") == fields[2] && read("field-count") == fields.size() &&
+              read("init-p3") == duration && read("field-count") == fields.size() &&
               read("field-four") == fields[3] && read("last-field") == fields.back(),
           "Authored fields changed at init or performance");
   const auto voice = result(1).activation;
@@ -733,8 +742,10 @@ endin
   const double missing[]{99, 0, 1};
   const double invalid[]{6, 0, 1};
   const double self[]{7, 0, 1};
-  require(api->dispatch(cs, 2, missing, 3) != 0 && api->dispatch(cs, 2, invalid, 3) == 0 &&
-              api->dispatch(cs, 3, self, 3) == 0 && api->dispatch(cs, 4, self, 3) == -3,
+  require(api->dispatch(cs, 2, missing, 3, missing[2]) != 0 &&
+              api->dispatch(cs, 2, invalid, 3, invalid[2]) == 0 &&
+              api->dispatch(cs, 3, self, 3, self[2]) == 0 &&
+              api->dispatch(cs, 4, self, 3, self[2]) == -3,
           "Target validation and the two-record admission limit");
   block();
   const auto failure = result(2);
@@ -745,16 +756,16 @@ endin
   require((stopped.state == 3 || (stopped.state == 1 && api->activation(cs, &stopped.activation, &state) == 0 &&
               state == 3)) && api->acknowledge(cs, 3) == 0,
           "Successful self-turnoff must finish without reporting a failed init");
-  require(api->dispatch(cs, 4, fields.data(), 3) == 0, "Freed capacity unavailable");
+  require(api->dispatch(cs, 4, fields.data(), 3, duration) == 0, "Freed capacity unavailable");
   block();
   require(read("field-count") == 3 && read("field-four") == 0 && read("last-field") == 0,
-          "An omitted field exposed Blue's voice identity");
+          "A short note retained the field count or value of the previous wide note");
 
   // An independent held note can share the exact authored target with a finite Blue voice.
   Loader::csoundEventString(cs, "i 1.125 0 -1 0.5", 0);
   block();
   const double finite[]{1.125, 0.012, 0.5, 0.25};
-  require(api->dispatch(cs, 5, finite, 4) == 0, "Held input prevented independent Score dispatch");
+  require(api->dispatch(cs, 5, finite, 4, finite[2]) == 0, "Held input prevented independent Score dispatch");
   block();
   require(read("runtime-rendered") == 0.75, "Score dispatch tied into the held input");
   const auto overlapping = result(5).activation;
@@ -763,7 +774,7 @@ endin
   require(read("runtime-rendered") == 0.5, "Releasing the Score voice changed the held input");
   require(api->acknowledge(cs, 5) == 0, "Release tail did not finish");
   const double initOnly[]{8, 0, 1};
-  require(api->dispatch(cs, 6, initOnly, 3) == 0, "Cannot submit init-only fixture");
+  require(api->dispatch(cs, 6, initOnly, 3, initOnly[2]) == 0, "Cannot submit init-only fixture");
   block();
   require(result(6).state == 3 && api->acknowledge(cs, 6) == 0,
           "A successful initialization that suppressed the voice must produce a retained no-voice result");

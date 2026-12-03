@@ -4,17 +4,28 @@ import type { PianoRoll } from '../sound-objects/piano-roll';
 import type { PianoNote } from '../sound-objects/piano-roll/piano-note';
 
 export const MAX_RUNTIME_SCORE_EVENTS = 8192;
-export const MAX_RUNTIME_SCORE_PFIELDS = 64;
+export const MAX_RUNTIME_SCORE_PFIELDS = 32_767;
+// An entire 4 MiB revision cannot carry more than this many binary64 values.
+export const MAX_RUNTIME_SCORE_TOTAL_PFIELDS = (4 * 1024 * 1024) / Float64Array.BYTES_PER_ELEMENT;
 
 export const RUNTIME_SCORE_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 
 export interface RuntimePianoRollSource {
   readonly placementKey: string;
   readonly noteKeys: ReadonlyMap<PianoNote, string>;
+  readonly budget: { remainingFields: number };
 }
 
 const SOURCE_KEYS = new WeakMap<CompileData, ReadonlyMap<PianoRoll, RuntimePianoRollSource>>();
-const EVENT_KEYS = new WeakMap<Note, string>();
+const EVENTS = new WeakMap<Note, { key: string; budget: RuntimePianoRollSource['budget'] }>();
+
+function recordEvent(note: Note, key: string, budget: RuntimePianoRollSource['budget']): void {
+  if (note.getPCount() > budget.remainingFields) {
+    throw new Error('Runtime Score numeric fields exceed the 4 MiB revision capacity.');
+  }
+  budget.remainingFields -= note.getPCount();
+  EVENTS.set(note, { key, budget });
+}
 
 export function setRuntimeScoreSources(
   compileData: CompileData,
@@ -35,7 +46,7 @@ export function getRuntimePianoRollSource(
 }
 
 export function getRuntimeScoreEventKey(note: Note): string | undefined {
-  return EVENT_KEYS.get(note);
+  return EVENTS.get(note)?.key;
 }
 
 export function recordRuntimeScoreEvent(
@@ -52,10 +63,18 @@ export function recordRuntimeScoreEvent(
       throw new Error('Runtime Score requires finite numeric PianoRoll fields.');
     }
   }
-  EVENT_KEYS.set(generated, JSON.stringify([source.placementKey, noteKey]));
+  recordEvent(generated, JSON.stringify([source.placementKey, noteKey]), source.budget);
+}
+
+// Repeat generation replaces its source list with the occurrences it actually emits.
+export function releaseRuntimeScoreFields(notes: Iterable<Note>): void {
+  for (const note of notes) {
+    const event = EVENTS.get(note);
+    if (event) event.budget.remainingFields += note.getPCount();
+  }
 }
 
 export function deriveRuntimeScoreEvent(source: Note, event: Note, repetition: number): void {
-  const key = EVENT_KEYS.get(source);
-  if (key !== undefined) EVENT_KEYS.set(event, `${key}/repeat:${repetition}`);
+  const original = EVENTS.get(source);
+  if (original) recordEvent(event, `${original.key}/repeat:${repetition}`, original.budget);
 }

@@ -35,17 +35,16 @@ struct FakeHost {
   csound::ScoreVoiceApi api() {
     csound::ScoreVoiceApi result;
     result.info.maxRecords = 32;
-    result.info.maxPfields = 64;
     result.prepare = [](csound::CSOUND *handle, uint32_t) {
       of(handle).prepareCalled = true;
       return 0;
     };
-    result.dispatch = [](csound::CSOUND *handle, uint64_t id, const double *fields, uint32_t) {
+    result.dispatch = [](csound::CSOUND *handle, uint64_t id, const double *fields, uint32_t, double duration) {
       auto &host = of(handle);
       host.tags.push_back(fields[3]);
       host.actions.push_back(static_cast<int64_t>(id));
       host.lastAuthoredStart = fields[1];
-      host.lastDuration = fields[2];
+      host.lastDuration = duration;
       host.states.resize(id + 1);
       host.states[id] = host.suppressNext ? 0u : 1u;
       host.suppressNext = false;

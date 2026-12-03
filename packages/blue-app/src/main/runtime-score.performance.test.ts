@@ -656,6 +656,73 @@ describe.skipIf(!isTrackedRuntimeScoreReady)(
       15000,
     );
 
+    it('plays a 32,767-field PianoRoll note and retriggers a change to its last field on stock Csound', async () => {
+      const { data, roll, instrument } = createReferenceProject();
+      const oscillator = 'aout oscili p32767, p4';
+      instrument.setText(oscillator + '\nblueMixerOut aout, aout');
+      const prefix = [
+        'i <INSTR_ID> <START> <DUR> 440',
+        ...Array<string>(32_767 - 5).fill('0'),
+      ].join(' ');
+      const prepare = (amplitude: number) => {
+        roll.getNotes()[0]!.setNoteTemplate(`${prefix} ${amplitude}`);
+        const prepared = prepareRuntimeScore(data);
+        if (!prepared.eligible) throw new Error(prepared.reason);
+        return prepared;
+      };
+      const initial = prepare(0.125);
+      const { orchestra, score } = extractCsdSections(initial.startup.csdText);
+      const client = (await spawnRealtimeEngine(false)).getClient()!;
+      for (const option of TEST_AUDIO_OPTIONS)
+        expect(await client.setOption(option)).toMatchObject({ ok: true });
+      // Expose the field count and value observed at instrument initialization.
+      expect(orchestra).toContain(oscillator);
+      const instrumented = orchestra.replace(
+        oscillator,
+        'chnset pcount(), "wide-count"\nchnset p32767, "wide-last"\n' + oscillator,
+      );
+      expect(
+        await client.compileOrc(instrumented + '\nchn_k "wide-count", 3\nchn_k "wide-last", 3'),
+      ).toMatchObject({ ok: true });
+      expect(await client.readScore(score)).toMatchObject({ ok: true });
+      const ready = await client.getRuntimeScoreStatus();
+      if (!ready.ok) throw new Error(ready.message);
+      const owner = { sessionId: 1n, generation: ready.status.owner.generation };
+      const keys = new Map<string, bigint>();
+      const publish = async (prepared: typeof initial, revision: bigint) => {
+        const candidate = makeWireCandidate(prepared, owner, revision, revision - 1n, keys);
+        expect(await client.publishRuntimeScore(candidate)).toMatchObject({
+          ok: true,
+          result: { code: 'admitted' },
+        });
+      };
+      await publish(initial, 1n);
+      expect(
+        await client.controlRuntimeScore({
+          owner,
+          commandId: 1n,
+          requiredAppliedRevision: 1n,
+          kind: 'play',
+          positionBeat: 0,
+        }),
+      ).toMatchObject({ ok: true, result: { code: 'admitted' } });
+      expect(await client.start()).toMatchObject({ ok: true });
+      const expectLastField = async (value: number) => {
+        await expect
+          .poll(() => client.getChannel('wide-last'), { timeout: 5000 })
+          .toMatchObject({ ok: true, value });
+        expect(await client.getChannel('wide-count')).toMatchObject({ ok: true, value: 32_767 });
+      };
+      await expectLastField(0.125);
+      const editedAmplitude = 0.25000000000000006;
+      await publish(prepare(editedAmplitude), 2n);
+      await expectLastField(editedAmplitude);
+      expect(await client.getRuntimeScoreStatus(owner)).toMatchObject({
+        ok: true,
+        status: { appliedRevision: 2n, failedDispatchCount: 0n },
+      });
+    }, 15000);
+
     async function runRuntimeScoreWorkload(measure: boolean): Promise<void> {
       const { data } = createReferenceProject();
       const initialPrepared = prepareRuntimeScore(data, {

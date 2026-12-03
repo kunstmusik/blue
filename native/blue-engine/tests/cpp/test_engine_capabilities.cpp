@@ -32,6 +32,7 @@ int main() {
   assert(json.find("\"csound-performance-v1\"") != std::string::npos);
   assert(json.find("\"csound-confined-render-v5\"") != std::string::npos);
   assert(json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_FEATURE) != std::string::npos);
+  assert(json.find("\"runtime-score-wide-pfields-v1\"") != std::string::npos);
   assert(json.find("runtimeScoreHost") == std::string::npos);
 
   blue::CsoundLoadReport loadReport;

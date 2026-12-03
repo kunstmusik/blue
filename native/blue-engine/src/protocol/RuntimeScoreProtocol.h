@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../automation/AutomationStore.h"
+#include "../csound/CsoundTypes.h"
 
 #include <array>
 #include <cstddef>
@@ -15,7 +16,7 @@ namespace blue {
 constexpr uint32_t RUNTIME_SCORE_MAX_BYTES = 4 * 1024 * 1024;
 constexpr uint32_t RUNTIME_SCORE_MAX_EVENTS = 8192;
 constexpr uint32_t RUNTIME_SCORE_MAX_TEMPO_POINTS = 1024;
-constexpr uint8_t RUNTIME_SCORE_MAX_PFIELDS = 64;
+constexpr uint16_t RUNTIME_SCORE_MAX_PFIELDS = csound::MAX_EVENT_PFIELDS;
 constexpr uint16_t RUNTIME_SCORE_MAX_AUTOMATIONS = 256;
 constexpr uint32_t RUNTIME_SCORE_MAX_AUTOMATION_POINTS = 65536;
 constexpr double RUNTIME_SCORE_MAX_TAIL_SECONDS = 60;

@@ -90,6 +90,54 @@ describe('portable runtime Score preparation', () => {
     expect(bounded.startup.csdText).not.toContain('turnoff');
   });
 
+  it('preserves every numeric field through the stock realtime limit and diagnoses one extra', () => {
+    const { data, roll, instrument } = fixture();
+    instrument.setText('aout oscili p4, p32767\nouts aout, aout');
+    addNote(roll, 0, 1);
+    const extraFields = Array.from({ length: 32_767 - 3 }, (_, i) => i - 0.25);
+    const template = ['i <INSTR_ID> <START> <DUR>', ...extraFields].join(' ');
+    roll.setNoteTemplate(template);
+    expect(prepared(data).events[0]?.pfields).toEqual([1, 0, 1, ...extraFields]);
+    roll.setNoteTemplate(template + ' 1');
+    expect(prepareRuntimeScore(data)).toMatchObject({
+      eligible: false,
+      reason: expect.stringContaining('32,767'),
+    });
+  });
+
+  it.each(['p3', 'p32768', 'p040', 'p4 + p5'])(
+    'keeps oscillator operand %s outside qualification',
+    (operand) => {
+      const { data, instrument } = fixture();
+      instrument.setText(`aout oscili ${operand}, p4\nouts aout, aout`);
+      expect(prepareRuntimeScore(data)).toMatchObject({
+        eligible: false,
+        reason: expect.stringContaining('instrument'),
+      });
+    },
+  );
+
+  it('bounds the numeric payload across rolls and charges only emitted repetitions', () => {
+    const { data, roll } = fixture();
+    roll.setNoteTemplate(
+      ['i <INSTR_ID> <START> <DUR>', ...Array<string>(32_767 - 3).fill('1')].join(' '),
+    );
+    addNote(roll, 0, 0.5);
+    addNote(roll, 1, 0.5);
+    roll.setTimeBehavior(TimeBehavior.REPEAT);
+    roll.setRepeatPoint(TimeDuration.beats(1));
+    roll.setSubjectiveDuration(TimeDuration.beats(8));
+    const other = roll.deepCopy() as PianoRoll;
+    other.setSubjectiveDuration(TimeDuration.beats(7));
+    (data.getScore()[0] as PolyObject)[0]!.push(other);
+    expect(prepared(data).events).toHaveLength(15);
+    other.setSubjectiveDuration(TimeDuration.beats(9));
+    expect(prepareRuntimeScore(data)).toMatchObject({
+      eligible: false,
+      reason: expect.stringContaining('4 MiB'),
+    });
+  });
+
   it('qualifies global tempo against the authored order, enabled project tempo, and render start', () => {
     const { data, roll } = fixture();
     addNote(roll, 2, 0.25);

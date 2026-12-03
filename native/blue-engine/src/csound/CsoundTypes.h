@@ -139,10 +139,13 @@ typedef double (*csoundGetControlChannel_t)(CSOUND* csound,
 typedef void (*csoundSetControlChannel_t)(CSOUND* csound, const char* name,
                                           double value);
 
+// Stock Csound 7 stores csoundEvent's numeric field count in a signed 16-bit integer.
+constexpr uint16_t MAX_EVENT_PFIELDS = INT16_MAX;
+
 // Blue-owned performance-thread interface. The loader imports only stock Csound functions.
 struct VoiceHostLimits {
     uint32_t maxRecords = 4096;
-    uint32_t maxPfields = 64;
+    uint32_t maxPfields = MAX_EVENT_PFIELDS;
 };
 
 struct ScoreActivation {
@@ -165,7 +168,8 @@ struct ScoreVoiceApi {
     int64_t (*performed)(CSOUND *) = nullptr;
     bool (*supportsTarget)(CSOUND *, double) = nullptr;
     int32_t (*prepare)(CSOUND *, uint32_t) = nullptr;
-    int32_t (*dispatch)(CSOUND *, uint64_t, const double *, uint32_t) = nullptr;
+    int32_t (*dispatch)(CSOUND *, uint64_t, const double *pfields,
+                        uint32_t count, double duration) = nullptr;
     int32_t (*trigger)(CSOUND *, uint64_t, ScoreTriggerResult *) = nullptr;
     int32_t (*activation)(CSOUND *, const ScoreActivation *, uint32_t *) = nullptr;
     int32_t (*release)(CSOUND *, const ScoreActivation *, uint32_t *) = nullptr;

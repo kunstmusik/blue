@@ -13,7 +13,8 @@ import {
 export const MAX_RUNTIME_SCORE_BYTES = 4 * 1024 * 1024;
 export const MAX_RUNTIME_SCORE_EVENTS = 8192;
 export const MAX_RUNTIME_SCORE_TEMPO_POINTS = 1024;
-export const MAX_RUNTIME_SCORE_PFIELDS = 64;
+/** Maximum numeric field count in a stock Csound 7 realtime event, including p1–p3. */
+export const MAX_RUNTIME_SCORE_PFIELDS = 32_767;
 export const MAX_RUNTIME_SCORE_AUTOMATION_POINTS = 65_536;
 export const MAX_RUNTIME_SCORE_TAIL_SECONDS = 60;
 
@@ -314,7 +315,7 @@ export function encodeRuntimeScorePublish(candidate: RuntimeScoreCandidate): Buf
     }
     keys.add(event.key);
     previousBeat = event.startBeat;
-    eventBytes += 25 + 8 * fields.length;
+    eventBytes += (fields.length > 0xff ? 27 : 25) + 8 * fields.length;
     if (eventBytes > MAX_RUNTIME_SCORE_BYTES)
       throw new RangeError('Runtime Score events exceed the wire byte limit');
   }
@@ -381,7 +382,12 @@ export function encodeRuntimeScorePublish(candidate: RuntimeScoreCandidate): Buf
     offset = buffer.writeBigUInt64LE(event.key, offset);
     offset = buffer.writeDoubleLE(event.startBeat, offset);
     offset = buffer.writeDoubleLE(event.endBeat, offset);
-    offset = buffer.writeUInt8(event.pfields.length, offset);
+    if (event.pfields.length > 0xff) {
+      offset = buffer.writeUInt8(0, offset);
+      offset = buffer.writeUInt16LE(event.pfields.length, offset);
+    } else {
+      offset = buffer.writeUInt8(event.pfields.length, offset);
+    }
     for (const field of event.pfields) offset = buffer.writeDoubleLE(field, offset);
   }
   offset += automations.copy(buffer, offset);

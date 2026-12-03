@@ -223,3 +223,8 @@ description: "Implementation tasks for Runtime Score Scheduling"
 - [X] T098 Replace upstream symbol discovery and storage with bounded Blue-owned records, public Csound plugin callbacks and an explicit stock-library capability.
 - [X] T099 Generate private runtime instrument entries, preserve authored numeric fields and ordinary input, and test scoped releases, tails and slot reuse.
 - [X] T100 Verify initialization outcomes, capacity, same-target held input, the stock audio clock and application fallback. Record the selected library and qualification limits in the quickstart.
+
+## Stock Csound numeric p-fields
+
+- [X] T101 Support the full stock numeric event count in Score preparation, negotiated publication and dispatch. Preserve previously accepted v6 messages and bound preparation and publication by the existing revision capacity. Cover FR-003 and SC-004.
+- [X] T102 Verify the 255/256 wire boundary, rejection at 32,768 fields, maximum-width delivery, a following short note, and a live edit to only `p32767` through the real stock sidecar. Record the stock limit and test evidence for SC-005.

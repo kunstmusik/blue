@@ -263,6 +263,47 @@ describe('Runtime Score wire format', () => {
     }
   });
 
+  it.each([3, 64, 65, 255, 256, 1998, 32_767])(
+    'encodes the count and final value of a %i-field note',
+    (count) => {
+      const fields = Array.from({ length: count }, (_, i) => i + 1);
+      const message = encodeRuntimeScorePublish({
+        ...candidate,
+        events: [{ ...candidate.events[0]!, pfields: fields }],
+        automations: [],
+      });
+      const countOffset = 5 + 56 + candidate.tempo.length * 17 + 24;
+      const wide = count > 255;
+      expect(message.readUInt8(countOffset)).toBe(wide ? 0 : count);
+      if (wide) expect(message.readUInt16LE(countOffset + 1)).toBe(count);
+      const fieldOffset = countOffset + (wide ? 3 : 1);
+      expect(message.readDoubleLE(fieldOffset + 8 * (count - 1))).toBe(count);
+      expect(message.length).toBe(fieldOffset + 8 * count + 2);
+    },
+  );
+
+  it.each([2, 32_768])('rejects notes with %i numeric fields', (count) => {
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        events: [{ ...candidate.events[0]!, pfields: Array<number>(count).fill(1) }],
+      }),
+    ).toThrow(/p-fields/);
+  });
+
+  it('counts extended headers and all numeric fields toward the 4 MiB revision limit', () => {
+    const fields = Array<number>(32_767).fill(1);
+    const events = Array.from({ length: 16 }, (_, i) => ({
+      ...candidate.events[0]!,
+      key: BigInt(i + 1),
+      pfields: fields,
+    }));
+    expect(() =>
+      encodeRuntimeScorePublish({ ...candidate, events: events.slice(1) }),
+    ).not.toThrow();
+    expect(() => encodeRuntimeScorePublish({ ...candidate, events })).toThrow(/byte limit/);
+  });
+
   it('enforces v1 codec bounds for payload bytes, events, tempo, pfields, automations, tail, resolutions, and UTF-8 names', () => {
     // 8192 events boundary (with 3 pfields to stay under 4 MiB)
     const maxEvents = Array.from({ length: 8192 }, (_, index) => ({
@@ -296,33 +337,13 @@ describe('Runtime Score wire format', () => {
       }),
     ).toThrow(RangeError);
 
-    // 64 pfields boundary (and minimum 3 pfields)
-    const maxPfields = [1, 0, 1, ...Array.from({ length: 61 }, (_, i) => i)];
-    expect(() =>
-      encodeRuntimeScorePublish({
-        ...candidate,
-        events: [{ key: 1n, startBeat: 0, endBeat: 1, pfields: maxPfields }],
-      }),
-    ).not.toThrow();
-    expect(() =>
-      encodeRuntimeScorePublish({
-        ...candidate,
-        events: [{ key: 1n, startBeat: 0, endBeat: 1, pfields: [...maxPfields, 64] }],
-      }),
-    ).toThrow(RangeError);
-    expect(() =>
-      encodeRuntimeScorePublish({
-        ...candidate,
-        events: [{ key: 1n, startBeat: 0, endBeat: 1, pfields: [1, 0] }],
-      }),
-    ).toThrow(RangeError);
-
     // 4 MiB payload cap (7810 * 537 + 257 + 75 = 4,194,302 <= 4,194,304; +8 bytes = 4,194,310 > 4 MiB)
+    const denseFields = [1, 0, 1, ...Array<number>(61).fill(0)];
     const denseEvents = Array.from({ length: 7810 }, (_, index) => ({
       key: BigInt(index + 1),
       startBeat: index * 0.25,
       endBeat: index * 0.25 + 0.25,
-      pfields: maxPfields,
+      pfields: denseFields,
     }));
     const nearCapEvents = [
       ...denseEvents,

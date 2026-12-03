@@ -19,6 +19,40 @@ constexpr uint64_t command = 0xfffffffffffffffeull;
 constexpr uint64_t revision = 9007199254740999ull;
 constexpr uint64_t boundary = 0xf000000000000001ull;
 
+void checkWideFieldEncoding(const std::string& golden) {
+    // The published golden has two tempo rows and one four-field event.
+    constexpr size_t countOffset = 56 + 2 * 17 + 24;
+    const auto header = golden.substr(0, countOffset);
+    const auto fieldsOffset = countOffset + 1;
+    const auto trailer = golden.substr(fieldsOffset + 4 * 8);
+    const auto originalFields = golden.substr(fieldsOffset, 4 * 8);
+    const auto lastField = originalFields.substr(3 * 8); // binary64 -0.5
+    for (const unsigned count : {65u, 255u, 256u, 32767u, 32768u}) {
+        std::string packet = header;
+        if (count > 255) {
+            packet.push_back(0);
+            packet.push_back(static_cast<char>(count & 0xff));
+            packet.push_back(static_cast<char>(count >> 8));
+        } else {
+            packet.push_back(static_cast<char>(count));
+        }
+        packet += originalFields;
+        for (unsigned i = 4; i < count; ++i) packet += lastField;
+        RuntimeScoreCandidate candidate;
+        assert(parseRuntimeScoreCandidate(packet + trailer, candidate) == (count <= 32767));
+        if (count <= 32767) {
+            std::vector<double> expected{7.25, 0.125, 1.125};
+            expected.resize(count, -0.5);
+            assert(candidate.events.size() == 1 && candidate.events[0].pfields == expected);
+            assert(candidate.automations.size() == 1 && candidate.automations[0].channelName == "kvol");
+        }
+    }
+    RuntimeScoreCandidate candidate;
+    // A four-field count in extended form, then a canonical count with an incomplete payload.
+    assert(!parseRuntimeScoreCandidate(header + std::string("\0\4\0", 3) + originalFields + trailer, candidate));
+    assert(!parseRuntimeScoreCandidate(header + std::string("\0\0\1", 3) + originalFields + trailer, candidate));
+}
+
 bool decodeRequest(const std::string& name, const std::string& bytes) {
     Request request;
     if (!Request::parse(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), request)) {
@@ -66,6 +100,7 @@ bool decodeRequest(const std::string& name, const std::string& bytes) {
             assert(candidate.loop->startBeat == 0 && candidate.loop->endBeat == (candidate.loop->enabled ? 4 : 0));
         }
         if (name == "publish") {
+            checkWideFieldEncoding(request.payload);
             assert(!candidate.loop);
             assert(candidate.owner == owner && candidate.revision == revision);
             assert(candidate.expectedAppliedRevision == revision - 1);

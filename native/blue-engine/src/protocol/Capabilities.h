@@ -22,6 +22,7 @@ constexpr const char* BLUE_ENGINE_BATCH_CHANNELS_FEATURE = "batch-channels-v1";
 constexpr const char* BLUE_ENGINE_BATCH_AUTOMATIONS_FEATURE = "batch-automations-v1";
 constexpr const char* BLUE_ENGINE_MIXER_METERING_FEATURE = "mixer-metering-v1";
 constexpr const char* BLUE_ENGINE_RUNTIME_CHANNEL_ORDER_FEATURE = "runtime-score-channel-order-v1";
+constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_WIDE_PFIELDS_FEATURE = "runtime-score-wide-pfields-v1";
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_FEATURE = "runtime-score-v6";
 
 std::string engineCapabilitiesJson();

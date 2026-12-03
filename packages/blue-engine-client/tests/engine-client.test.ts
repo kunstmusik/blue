@@ -126,6 +126,7 @@ import {
   AUTOMATION_DECIMAL_FEATURE,
   BATCH_AUTOMATIONS_FEATURE,
   RUNTIME_SCORE_FEATURE,
+  RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
 } from '../src/capabilities';
 import {
   AutomationCurveCode,
@@ -889,7 +890,7 @@ describe('EngineClient', () => {
       } as RuntimeScoreControl;
     }
 
-    async function createRuntimeScoreClient(): Promise<EngineClient> {
+    async function createRuntimeScoreClient(extraFeatures: string[] = []): Promise<EngineClient> {
       const client = new EngineClient({ endpoint: 'tcp://localhost:5555', timeout: 250 });
       await client.connect();
       const initialSocket = mockState.requestInstances[0];
@@ -898,6 +899,7 @@ describe('EngineClient', () => {
           capabilities(BLUE_ENGINE_PROTOCOL_VERSION, [
             AUTOMATION_DECIMAL_FEATURE,
             RUNTIME_SCORE_FEATURE,
+            ...extraFeatures,
           ]),
         ),
         encodeOkResponse(),
@@ -907,6 +909,32 @@ describe('EngineClient', () => {
       initialSocket.sent.length = 0;
       return client;
     }
+
+    it.each([
+      { count: 64, wide: false, admitted: true },
+      { count: 65, wide: false, admitted: false },
+      { count: 32_767, wide: true, admitted: true },
+    ])(
+      'negotiates a $count-field note with wide fields $wide',
+      async ({ count, wide, admitted }) => {
+        const client = await createRuntimeScoreClient(
+          wide ? [RUNTIME_SCORE_WIDE_PFIELDS_FEATURE] : [],
+        );
+        const socket = mockState.requestInstances[0]!;
+        const candidate = makeCandidate({
+          events: [{ key: 1n, startBeat: 0, endBeat: 1, pfields: Array<number>(count).fill(1) }],
+        });
+        if (admitted)
+          socket.responses.push(encodeRuntimeScoreResultResponse(candidate.revision, 'admitted'));
+        const reply = await client.publishRuntimeScore(candidate);
+        expect(reply.ok).toBe(admitted);
+        expect(socket.sent).toHaveLength(admitted ? 1 : 0);
+        if (!admitted)
+          expect(reply).toMatchObject({
+            message: expect.stringContaining(RUNTIME_SCORE_WIDE_PFIELDS_FEATURE),
+          });
+      },
+    );
 
     it.each([
       ['a short envelope', Buffer.alloc(3)],

@@ -177,12 +177,10 @@ void RuntimeScoreSession::dispatch(const PreparedEvent &event, uint64_t pass,
     return;
   }
 
-  std::array<double, RUNTIME_SCORE_MAX_PFIELDS> fields;
-  std::copy(event.event.pfields.begin(), event.event.pfields.end(), fields.begin());
-  fields[2] = static_cast<double>(remaining / sampleRate_);
+  const auto &fields = event.event.pfields;
   const uint64_t id = nextTrigger_++;
-  const auto result = host_.dispatch(csound_, id, fields.data(),
-                                     static_cast<uint32_t>(event.event.pfields.size()));
+  const auto result = host_.dispatch(csound_, id, fields.data(), static_cast<uint32_t>(fields.size()),
+                                     static_cast<double>(remaining / sampleRate_));
   if (result != 0) {
     recordDispatchFailure(id, result);
     faulted_ = faulted_ || result == kTrackingFault;

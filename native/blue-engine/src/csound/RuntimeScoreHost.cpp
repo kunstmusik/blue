@@ -1,12 +1,12 @@
 #include "RuntimeScoreHost.h"
 #include "CsoundLoader.h"
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <string_view>
@@ -24,7 +24,6 @@ using Instance = csound::CSOUND;
 using Clock = std::chrono::steady_clock;
 constexpr uint32_t pending = 4, sounding = 1, releasing = 2, finished = 3,
                    initFailed = 4;
-constexpr uint32_t maxFields = 64;
 constexpr std::string_view header = ";@blue-score-host-v1";
 constexpr std::string_view begin = ";@blue-score-voice ";
 constexpr std::string_view end = ";@blue-score-end";
@@ -71,6 +70,7 @@ struct Host {
   };
   std::vector<Target> targets;
   std::vector<Record> records;
+  std::vector<double> packet; // Reused after each synchronous csoundEvent copy.
   std::vector<uint32_t> free, submitted;
   uint64_t epoch = 0, lastId = 0;
   uint32_t recent = 0;
@@ -264,6 +264,7 @@ int32_t prepare(Instance *cs, uint32_t capacity) {
   const char *profile = std::getenv("BLUE_RUNTIME_SCORE_PROFILE_BLOCKS");
   owner->profileInit = profile && std::string_view(profile) == "1";
   owner->records.resize(capacity);
+  owner->packet.resize(csound::MAX_EVENT_PFIELDS);
   owner->free.reserve(capacity);
   owner->submitted.reserve(capacity);
   for (uint32_t slot = capacity; slot > 0; --slot)
@@ -288,9 +289,10 @@ bool supportsTarget(Instance *cs, double p1) {
   return owner && owner->qualified && findTarget(*owner, p1);
 }
 int32_t dispatch(Instance *cs, uint64_t id, const double *fields,
-                 uint32_t count) {
+                 uint32_t count, double duration) {
   auto &owner = *host(cs);
-  if (!fields || count < 3 || count > maxFields || !(fields[2] > 0) ||
+  if (!fields || count < 3 || count > csound::MAX_EVENT_PFIELDS ||
+      !(duration > 0) || !std::isfinite(duration) || !(fields[2] > 0) ||
       !std::all_of(fields, fields + count,
                    [](double x) { return std::isfinite(x); }))
     return -1;
@@ -312,12 +314,12 @@ int32_t dispatch(Instance *cs, uint64_t id, const double *fields,
   owner.recent = slot;
   owner.lastId = id;
   owner.submitted.push_back(slot);
-  std::array<double, maxFields> packet;
-  std::copy_n(fields, count, packet.begin());
-  packet[0] = dispatchP1;
-  packet[1] = 0;
-  CsoundLoader::csoundEvent(cs, 0, packet.data(), static_cast<int32_t>(count),
-                            0);
+  owner.packet[0] = dispatchP1;
+  owner.packet[1] = 0;
+  owner.packet[2] = duration;
+  std::copy(fields + 3, fields + count, owner.packet.begin() + 3);
+  CsoundLoader::csoundEvent(cs, 0, owner.packet.data(),
+                            static_cast<int32_t>(count), 0);
   const double receipt[]{static_cast<double>(owner.releaseInstrument),
                          0,
                          0,

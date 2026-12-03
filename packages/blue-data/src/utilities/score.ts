@@ -1,6 +1,7 @@
 import {
   deriveRuntimeScoreEvent,
   getRuntimeScoreEventKey,
+  releaseRuntimeScoreFields,
   MAX_RUNTIME_SCORE_EVENTS,
 } from '../score/runtime-score-provenance';
 import type { CompileData } from '../compile-data';
@@ -118,11 +119,11 @@ export function applyTimeBehavior(
     const repeatDur = objDur > 0 && repeatPointBeats > 0 ? repeatPointBeats : objDur;
     if (repeatDur <= 0) return;
 
-    if (
-      getRuntimeScoreEventKey(notes.getNote(0)) !== undefined &&
-      Math.ceil(subjectiveDuration / repeatDur) * notes.length > MAX_RUNTIME_SCORE_EVENTS
-    ) {
-      throw new Error('Runtime Score repetition exceeds the available event capacity.');
+    if (getRuntimeScoreEventKey(notes.getNote(0)) !== undefined) {
+      if (Math.ceil(subjectiveDuration / repeatDur) * notes.length > MAX_RUNTIME_SCORE_EVENTS) {
+        throw new Error('Runtime Score repetition exceeds the available event capacity.');
+      }
+      releaseRuntimeScoreFields(notes);
     }
     const sourceNotes = Array.from(notes).sort((a, b) => a.getStartTime() - b.getStartTime());
     notes.clear();

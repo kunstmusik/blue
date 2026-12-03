@@ -8,7 +8,7 @@
 
 Add a capability-gated Score playback mode that schedules prepared events and automation on one native project transport, adopts committed edits at audio control-block boundaries, and can release the exact activation owned by an edited source. Preserve established whole-CSD playback and offline rendering. The first supported path covers qualified finite numeric notes, with session-only identities and no new project schema. Future Clips playback can use the clock and source ownership contracts. Clips authoring, scene policy and Track takeover are separate features.
 
-Blue Engine registers its own voice opcodes against the stock Csound plugin SDK. A transient runtime orchestra supplies private entries for qualified instruments. The same Csound library runs ordinary Score playback and Blue Live.
+Blue Engine registers its own voice opcodes against the stock Csound plugin SDK. A transient runtime orchestra supplies private entries for qualified instruments. The same Csound library runs ordinary Score playback and Blue Live. The numeric event path carries up to 32,767 p-fields. Negotiate wider events with the sidecar, size revisions before publication, and reuse one host packet allocated during preparation. Verify the last field at initialization and on a live edit. [Wire contract](contracts/engine-runtime.md#runtime-score-v6-negotiation-and-wire-format)
 
 ## Technical Context
 

@@ -133,7 +133,7 @@ int main(int argc, char **argv) {
     if (profiles[index - 1] == Status::AVAILABLE) {
       assert(api && api->prepare && api->dispatch && api->trigger &&
              api->activation && api->release && api->acknowledge);
-      assert(api->info.maxRecords == 4096 && api->info.maxPfields == 64);
+      assert(api->info.maxRecords == 4096 && api->info.maxPfields == 32767);
     } else {
       assert(!api);
     }
