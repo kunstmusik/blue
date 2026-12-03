@@ -64,8 +64,8 @@ hostnames to lowercase and would corrupt the case-sensitive base64url value.
 `protocol.registerSchemesAsPrivileged`); `registerBlueAudioProtocolHandler()`
 is called inside `app.whenReady()`.
 
-The main process authorizes the canonical path only after the file picker
-selects it or a Play render completes. The handler returns `403` for every
+The main process grants access to a canonical path when the user selects a file in the
+native picker or File Manager, or when a Play render completes. The handler returns `403` for every
 unregistered path. The scheme intentionally has streaming privileges only;
 renderer CSP explicitly permits it as `media-src` rather than bypassing CSP or
 enabling Fetch access.
@@ -236,9 +236,10 @@ playback in the panel, reporting any platform autoplay denial.
    gated to "playing or seeking" if power use matters.
 5. **No output device selector** (deferred). Java has a system-mixer
    dropdown; Chromium's `setSinkId` is inconsistent across platforms.
-6. **Score waveform reads follow active project audio references.** Main resolves relative,
-   absolute, and file URL references against the current project. The separate player read
-   and stream use session grants for native selections, File Manager selections, and renders.
+6. **Score waveform reads accept player grants and active project audio references.** Main
+   checks for a player session grant first, then checks the project's relative, absolute,
+   and file URL references. Player byte reads and streaming require a session grant from
+   the native picker, File Manager, or a completed Play render.
 
 ## 7.1 Post-handoff playback diagnosis
 
@@ -255,7 +256,7 @@ mounted yet, removing the race between `openPanel()` and panel subscription.
 
 Final closeout review found that a forgeable renderer URL could otherwise name
 an arbitrary local path. The media protocol now uses a main-owned canonical
-path allowlist populated only by the file picker and Play renders, rejects
+path allowlist populated by the file picker, File Manager, and Play renders, rejects
 unregistered paths with `403`, and no longer bypasses CSP or enables Fetch.
 The player-specific waveform/metadata byte-read capability is gated by that
 same allowlist. An Electron smoke probe verified authorized playback under the

@@ -169,8 +169,9 @@ boundary through its existing callers.
 - `AudioFileAccess` owns session-long grants for user-selected files and completed renders.
   Each File Manager renderer can select from its own main-produced listings. Score reads
   resolve references from the current document, invalidated on edit, replacement and Save As.
-  The workbench owns Dockview popouts, restricts their privileged preload to the exact app
-  popout entry, and registers each child after its trusted page loads. During quit,
+  The workbench restricts the Dockview popout preload to the app's popout page.
+  The page's load handler and the renderer's registration request share one registry entry
+  per native window. Whichever arrives first creates the entry. During quit,
   activation cannot reopen windows and Blue Live cleanup survives a closed renderer.
 - Render and freeze operations, REPL command serialization, and secondary editor
   coordination have separate main-owned coordinators. Inject host capabilities
