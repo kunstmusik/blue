@@ -207,8 +207,8 @@ function collectManagedLayerGroupLocations(score: Score): ManagedLayerGroupLocat
   return locations;
 }
 
-function findRootLayerGroupIndexByGroupId(score: Score, groupId: string): number {
-  for (let i = 0; i < score.length; i++) {
+function findRootLayerGroupIndexByGroupId(score: Score, groupId: string, from = 0): number {
+  for (let i = from; i < score.length; i++) {
     const lg = score[i];
     if (isManagedLayerGroup(lg) && getManagedLayerGroupId(lg) === groupId) {
       return i;
@@ -261,14 +261,18 @@ function applyRemoveLayerRangesPatch(
   const score = data.getScore();
   const ranges = patch.ranges;
   const locations = collectManagedLayerGroupLocations(score);
-  const locationByGroupId = new Map<string, ManagedLayerGroupLocation>();
+  const locationByGroupId = new Map<string, ManagedLayerGroupLocation | null>();
   for (const location of locations) {
     const groupId = getManagedLayerGroupId(location.group);
-    if (!locationByGroupId.has(groupId)) {
-      locationByGroupId.set(groupId, location);
-    }
+    locationByGroupId.set(groupId, locationByGroupId.has(groupId) ? null : location);
   }
-  if (!areLayerRangesValid(ranges, (groupId) => locationByGroupId.get(groupId)?.group.length)) {
+  if (
+    !areLayerRangesValid(ranges, (groupId) => {
+      const location = locationByGroupId.get(groupId);
+      if (location === null) throw new Error(`Ambiguous Score layer group ID '${groupId}'.`);
+      return location?.group.length;
+    })
+  ) {
     return false;
   }
 
@@ -995,6 +999,8 @@ function applyRemoveLayerGroupPatch(
   const score = data.getScore();
   const idx = findRootLayerGroupIndexByGroupId(score, patch.groupId);
   if (idx === -1) return false;
+  if (findRootLayerGroupIndexByGroupId(score, patch.groupId, idx + 1) !== -1)
+    throw new Error(`Ambiguous Score layer group ID '${patch.groupId}'.`);
   const group = score[idx];
   if (group instanceof TrackLayerGroup) data.getClips().removeTrackCells(group.getUniqueId());
   score.splice(idx, 1);

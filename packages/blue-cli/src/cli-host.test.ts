@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import {
@@ -9,6 +10,7 @@ import {
   TuningProcessor,
   Element,
   AudioClip,
+  TimeDuration,
   TrackLayerGroup,
   External,
   JavaScriptObject,
@@ -63,17 +65,23 @@ describe('CLI host preparation', () => {
   });
 
   describe.each([1, 2])('%s-channel audio', (channels) => {
-    function audioFixture() {
+    function audioFixture({ useFileUrl = false, panning = true, spaceEncoding = '%20' } = {}) {
+      const { directory, project, output } = fixture();
+      const sample = path.join(directory, useFileUrl ? 'sample with space.wav' : 'sample.wav');
+      const reference = useFileUrl
+        ? pathToFileURL(sample).href.replace('sample%20', 'sample' + spaceEncoding)
+        : path.basename(sample);
       const data = new BlueData();
-      data.getMixer().setPanningEnabled(true);
+      data.getMixer().setPanningEnabled(panning);
       const group = new TrackLayerGroup();
       const track = group.newLayerAt(0);
       const clip = new AudioClip();
-      clip.setAudioFile('sample.wav');
+      clip.setAudioFile(reference);
+      clip.setSubjectiveDuration(TimeDuration.beats(1));
       track.push(clip);
       data.getScore().length = 0;
       data.getScore().push(group);
-      const { directory, project, output } = fixture(data);
+      fs.writeFileSync(project, data.saveToString());
       const header = Buffer.alloc(44 + channels * 2);
       header.write('RIFF');
       header.writeUInt32LE(header.length - 8, 4);
@@ -87,9 +95,8 @@ describe('CLI host preparation', () => {
       header.writeUInt16LE(16, 34);
       header.write('data', 36);
       header.writeUInt32LE(channels * 2, 40);
-      const sample = path.join(directory, 'sample.wav');
       fs.writeFileSync(sample, header);
-      return { project, output, sample };
+      return { project, output, sample, reference };
     }
 
     it.each([
@@ -101,6 +108,45 @@ describe('CLI host preparation', () => {
       execFileSync(process.execPath, [binary, 'compile', '-p', project, '-o', output, ...args]);
       expect(fs.readFileSync(output, 'utf8')).toContain('<CsoundSynthesizer>');
     });
+
+    it.each([true, false])('compiles an encoded file URL with panning %s', (panning) => {
+      const { project, output, sample, reference } = audioFixture({ useFileUrl: true, panning });
+      const source = fs.readFileSync(project, 'utf8');
+      expect(reference).toContain('%20');
+      if (!panning) fs.unlinkSync(sample);
+
+      execFileSync(process.execPath, [binary, 'compile', '-p', project, '-o', output]);
+
+      const score = fs.readFileSync(output, 'utf8').split('<CsScore>')[1];
+      expect(score).toContain('"' + sample.replaceAll('\\', '/') + '"');
+      expect(score).not.toContain(reference);
+      expect(fs.readFileSync(project, 'utf8')).toBe(source);
+    });
+
+    it.each(['%2F', '%00'])(
+      'rejects a file URL containing %s with panning off',
+      (spaceEncoding) => {
+        const { project, output, reference } = audioFixture({
+          useFileUrl: true,
+          panning: false,
+          spaceEncoding,
+        });
+        const source = fs.readFileSync(project, 'utf8');
+        fs.writeFileSync(output, 'previous output');
+
+        const result = spawnSync(
+          process.execPath,
+          [binary, 'compile', '-p', project, '-o', output],
+          {
+            encoding: 'utf8',
+          },
+        );
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('Cannot resolve audio file URL ' + reference);
+        expect(fs.readFileSync(output, 'utf8')).toBe('previous output');
+        expect(fs.readFileSync(project, 'utf8')).toBe(source);
+      },
+    );
 
     it('rejects a missing source without replacing output', () => {
       const { project, output, sample } = audioFixture();

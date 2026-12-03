@@ -34,6 +34,7 @@ export function generateTrackAudioPlaybackNotes(
 ): NoteList {
   if (clips.length === 0) return new NoteList();
 
+  const manifest = compileData.getAudioLayoutManifest();
   if (compileData.isPanningEnabled()) {
     if (compileData.getNchnls() > 2) {
       throw new AudioLayoutCompileError(
@@ -45,7 +46,6 @@ export function generateTrackAudioPlaybackNotes(
       );
     }
 
-    const manifest = compileData.getAudioLayoutManifest();
     for (const clip of clips) {
       const filePath = clip.getAudioFile();
       const observation =
@@ -107,7 +107,9 @@ export function generateTrackAudioPlaybackNotes(
     note.setPField(String(instrId), 1);
     note.setStartTime(newStart);
     note.setSubjectiveDuration(newDuration);
-    const scoreFile = clip.getAudioFile().replaceAll('\\', '/').replaceAll('"', '\\"');
+    const filePath = clip.getAudioFile();
+    const playbackPath = manifest?.playbackPaths?.get(filePath) ?? filePath.replaceAll('\\', '/');
+    const scoreFile = playbackPath.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
     note.setPField(`"${scoreFile}"`, 4);
     note.setPField(String(clipFileStart), 5);
     note.setPField(String(startOffset), 6);

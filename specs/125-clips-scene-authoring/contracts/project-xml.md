@@ -15,6 +15,8 @@ An absent cell means Keep Playing. A scene's color is six RGB hex digits prefixe
 
 The shared XML writer writes carriage returns in element text as `&#13;` so filenames, display names and SoundObject payload text survive XML line-ending normalization.
 
+Scene and clip renames reject characters forbidden in XML 1.0 before changing the project. Valid display-name characters, including tabs and ampersands, round-trip through normal XML escaping. [XML 1.0 character ranges](https://www.w3.org/TR/xml/#charsets)
+
 A minimal extension with an explicit Stop can be added to a project containing the referenced group and Track.
 
 ```xml
@@ -29,7 +31,7 @@ A minimal extension with an explicit Stop can be added to a project containing t
 
 1. On the raw project tree, permit the new singleton and run existing project structural migrations. Then validate the canonical tree. Absence is the only legacy Clips default. Never infer a scene from Score or LiveData.
 2. Load the project library through its existing shared object-reference map and construct Score normally. Defer resolving Clips until both are complete, even if Clips appears first in XML. Load payloads through their owning SoundObject/AudioClip readers. Only class-local historical forms already supported by those readers apply.
-3. Validate the full scene graph before project activation. Reject future/malformed versions, duplicate singleton, unknown elements/attributes/meaningful text in Clips structural elements, missing required values, malformed color/mode, duplicate scene/clip IDs, duplicate cells, missing/ambiguous Track pairs, incompatible or multiple payloads, invalid duration/start, and unresolved or cyclic library references. Face a non-Track score group or unknown clip type with the same diagnostic policy. Whitespace-only formatting between structural children is allowed.
+3. Validate the full scene graph before project activation. A cell's group ID must identify exactly one root Track group before resolving its Track ID. Reject future/malformed versions, duplicate singleton, unknown elements/attributes/meaningful text in Clips structural elements, missing required values, malformed color/mode, duplicate scene/clip IDs, duplicate cells, missing/ambiguous group and Track IDs, incompatible or multiple payloads, invalid duration/start, and unresolved or cyclic library references. Face a non-Track score group or unknown clip type with the same diagnostic policy. Whitespace-only formatting between structural children is allowed.
 4. Return an error with resource, element path, offending field/value, reason and recovery. Keep the previously active document, sources, dirty state and history intact. Do not auto-repair a meaningful orphan or unknown type. A missing audio file on disk is an offline resource condition, separate from an invalid stored path or reference.
 5. Use one `ObjRefSaveMap` for the project, and a fresh owned XML tree for each write. A current or second round trip preserves relationships and stable IDs. On a project without scenes, verify unchanged canonical output against existing fixtures. Project load, Save As and full project copy preserve the established semantics of file references. Resolve and relocate nonblank file references using their exact spelling, including spaces in filenames. Standalone resource, disk, library and BlueShare roots gain no Clips wrapper.
 

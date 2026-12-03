@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   AudioClip,
   TrackLayerGroup,
@@ -9,19 +10,35 @@ import {
   type BlueData,
 } from '@blue/data';
 
-/** Inspect source headers without changing authored paths or cached channel counts. */
+/** Prepare playback paths and inspect source headers when mixer panning is enabled. */
 export function prepareCliAudioLayout(project: BlueData, projectDirectory: string) {
-  if (!project.getMixer().isPanningEnabled()) return undefined;
+  const panningEnabled = project.getMixer().isPanningEnabled();
   const observations = new Map<string, AudioFileLayoutObservation>();
+  const playbackPaths = new Map<string, string>();
   for (const group of project.getScore()) {
     if (!(group instanceof TrackLayerGroup)) continue;
     for (const track of group) {
       for (const item of track) {
         if (!(item instanceof AudioClip)) continue;
         const filename = item.getAudioFile();
-        if (observations.has(filename)) continue;
-        const local = path.resolve(projectDirectory, filename);
-        const source = fs.existsSync(local) ? local : filename;
+        if (observations.has(filename) || playbackPaths.has(filename)) continue;
+        let urlPath: string | undefined;
+        if (/^file:/i.test(filename)) {
+          try {
+            urlPath = fileURLToPath(filename);
+            if (urlPath.includes('\0'))
+              throw new Error('Decoded filename contains a null character');
+          } catch (error) {
+            throw new Error('Cannot resolve audio file URL ' + filename + ': ' + String(error));
+          }
+          playbackPaths.set(
+            filename,
+            process.platform === 'win32' ? urlPath.replaceAll('\\', '/') : urlPath,
+          );
+        }
+        if (!panningEnabled) continue;
+        const local = urlPath ?? path.resolve(projectDirectory, filename);
+        const source = urlPath ?? (fs.existsSync(local) ? local : filename);
         let metadata;
         try {
           const file = fs.openSync(source, 'r');
@@ -50,5 +67,7 @@ export function prepareCliAudioLayout(project: BlueData, projectDirectory: strin
       }
     }
   }
-  return createAudioLayoutManifest(observations);
+  if (!panningEnabled && playbackPaths.size === 0) return undefined;
+  const manifest = createAudioLayoutManifest(observations);
+  return playbackPaths.size === 0 ? manifest : { ...manifest, playbackPaths };
 }

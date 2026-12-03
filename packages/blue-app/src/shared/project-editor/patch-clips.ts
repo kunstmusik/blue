@@ -2,6 +2,7 @@ import {
   AudioClip,
   copyClipItem,
   createClipId,
+  describeInvalidXmlCharacter,
   prepareClipPlacement,
   type BlueData,
   type SceneCell,
@@ -171,6 +172,12 @@ function checkExpected(cell: SceneCell | undefined, expected: ClipCellExpected):
   }
 }
 
+function validateRename(name: string | undefined, kind: 'scene' | 'clip'): void {
+  if (name === undefined) return;
+  const reason = describeInvalidXmlCharacter(name);
+  if (reason) throw new Error(`Invalid ${kind} name. ${reason}`);
+}
+
 export function applyClipsPatch(
   data: BlueData,
   patch: ClipsPatch,
@@ -191,6 +198,7 @@ export function applyClipsPatch(
     case 'moveScene':
       return clips.moveScene(patch.sceneId, patch.beforeSceneId);
     case 'updateScene': {
+      validateRename(patch.name, 'scene');
       const renamed = patch.name !== undefined && clips.renameScene(patch.sceneId, patch.name);
       const recolored =
         patch.color !== undefined && clips.setSceneColor(patch.sceneId, patch.color);
@@ -228,6 +236,7 @@ export function applyClipsPatch(
         item: copyClipItem(data, cell.item),
       });
     }
+    validateRename(patch.name, 'clip');
     let changed = false;
     if (patch.name !== undefined && patch.name !== cell.item.getName()) {
       cell.item.setName(patch.name);

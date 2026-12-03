@@ -13,16 +13,21 @@ function addressKey(groupId: string, trackId: string): string {
   return JSON.stringify([groupId, trackId]);
 }
 
-function trackOrder(data: BlueData): Map<string, number> {
+function indexTrackAddresses(data: BlueData) {
   const order = new Map<string, number>();
+  const seenGroups = new Set<string>();
+  const ambiguousGroups = new Set<string>();
   for (const layer of data.getScore()) {
     if (!(layer instanceof TrackLayerGroup)) continue;
+    const groupId = layer.getUniqueId();
+    if (seenGroups.has(groupId)) ambiguousGroups.add(groupId);
+    seenGroups.add(groupId);
     for (const track of layer) {
-      const key = addressKey(layer.getUniqueId(), track.getUniqueId());
+      const key = addressKey(groupId, track.getUniqueId());
       order.set(key, order.has(key) ? -1 : order.size);
     }
   }
-  return order;
+  return { order, ambiguousGroups };
 }
 
 function requireAttribute(node: Element, name: string, context: XmlLoadContext): string {
@@ -56,7 +61,7 @@ export function readClips(
   const version = requireAttribute(root, 'version', context);
   if (version !== '1') throw error(root, '@version', version, 'Unsupported Clips version.');
   const clips = new Clips();
-  const order = trackOrder(data);
+  const { order, ambiguousGroups } = indexTrackAddresses(data);
   const scenes = new Set<string>(),
     clipIds = new Set<string>();
   for (const row of root.getElements()) {
@@ -80,6 +85,8 @@ export function readClips(
       );
       const groupId = requireAttribute(node, 'groupId', context),
         trackId = requireAttribute(node, 'trackId', context);
+      if (ambiguousGroups.has(groupId))
+        throw error(node, '@groupId', groupId, `Ambiguous root Track group ID '${groupId}'.`);
       const address = addressKey(groupId, trackId);
       if ((order.get(address) ?? -1) < 0)
         throw error(node, '@trackId', address, 'Track address is missing or ambiguous.');
@@ -154,8 +161,10 @@ export function readClips(
 export function writeClips(data: BlueData, refs: ObjRefSaveMap): Element {
   const root = new Element('clips');
   root.setAttribute('version', '1');
-  const order = trackOrder(data);
+  const { order, ambiguousGroups } = indexTrackAddresses(data);
   function ordinal(cell: SceneCell): number {
+    if (ambiguousGroups.has(cell.groupId))
+      throw new Error(`Ambiguous root Track group ID '${cell.groupId}'.`);
     const index = order.get(addressKey(cell.groupId, cell.trackId));
     if (index === undefined || index < 0)
       throw new Error('Missing or ambiguous Clips Track address.');

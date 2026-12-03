@@ -586,7 +586,7 @@ export type {
 } from './opcodes/udo-type-utils';
 
 // ─── Serialization ───
-export { Element, Elements } from './serialization/xml-reader';
+export { describeInvalidXmlCharacter, Element, Elements } from './serialization/xml-reader';
 export { ObjRefSaveMap, ObjRefLoadMap } from './serialization/obj-ref-map';
 export * from './libraries';
 export {

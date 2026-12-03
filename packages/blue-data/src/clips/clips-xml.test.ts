@@ -38,6 +38,44 @@ describe('project Clips version 1', () => {
     );
     expect(restored.saveToString()).toBe(xml);
   });
+  it('rejects Clips that refer to duplicate root group IDs with distinct Track IDs', () => {
+    const { data, audio } = clipFixture();
+    const legacyXml = data.saveToString().replace('uniqueId="g2"', 'uniqueId="g1"');
+    expect(BlueData.loadFromString(legacyXml).saveToString()).toBe(legacyXml);
+
+    const payload = audio.saveAsXML().toXml();
+    const scene = `<clips version="1"><scene id="verse" name="Verse" color="#000000">
+      <clip id="drums" groupId="g1" trackId="t-g1" mode="loop">${payload}</clip>
+      <clip id="bass" groupId="g1" trackId="t-g2" mode="oneShot">${payload}</clip>
+    </scene></clips>`;
+    const result = readProjectXml(legacyXml.replace('</blueData>', scene + '</blueData>'));
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics.at(-1)).toMatchObject({
+      severity: 'error',
+      path: '/blueData/clips[1]/scene[1]/clip[1]/@groupId',
+      member: '@groupId',
+      value: 'g1',
+      message: expect.stringContaining('g1'),
+    });
+  });
+  it('guards authored cells and serialization against an ambiguous root group ID', () => {
+    const { data, other, audio } = clipFixture();
+    other.setUniqueId('g1');
+    const clips = data.getClips();
+    const scene = clips.addScene();
+    const cell = {
+      kind: 'clip',
+      groupId: 'g1',
+      trackId: 't-g1',
+      id: 'drums',
+      mode: 'oneShot',
+      item: audio,
+    } as const;
+    expect(() => clips.setCell(scene.id, cell)).toThrow(/ambiguous.*g1/i);
+    expect(scene.cells).toHaveLength(0);
+    scene.cells.push(cell);
+    expect(() => data.saveToString()).toThrow(/ambiguous.*g1/i);
+  });
   it('preserves distinct IDs and whitespace in scene names through two round trips', () => {
     const { data, audio } = clipFixture();
     const payload = audio.saveAsXML().toXml();

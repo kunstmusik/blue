@@ -1,8 +1,16 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
-import { AudioClip, BlueData, ScoreTrack, TrackLayerGroup } from '@blue/data';
+import {
+  AudioClip,
+  BlueData,
+  ScoreTrack,
+  TimeDuration,
+  TrackLayerGroup,
+  prepareClipPlacement,
+} from '@blue/data';
 import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
 import { preflightAudioLayout, type AudioLayoutPreflightDeps } from './audio-layout-preflight';
 
@@ -35,6 +43,95 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
     expect(result.success).toBe(true);
     expect(result.manifest).toBeNull();
     expect(result.diagnostics).toEqual([]);
+  });
+
+  it.each([false, true])('uses the native WAV for placed file URLs with panning %s', (panning) => {
+    const wav = path.join(tmpDir, 'loop take.wav');
+    const url = pathToFileURL(wav).href;
+    expect(url).toContain('loop%20take.wav');
+    fs.writeFileSync(wav, buildWavBytes(1, 48000, 16, 48000 * 4));
+
+    function place(source: string) {
+      const data = new BlueData();
+      data.getMixer().setPanningEnabled(panning);
+      const group = new TrackLayerGroup();
+      const track = group.newLayerAt(0);
+      data.getScore().push(group);
+      const clip = new AudioClip();
+      clip.setAudioFile(source);
+      clip.setFileStartTime(0.625);
+      clip.setAudioDuration(4);
+      clip.setSubjectiveDuration(TimeDuration.beats(3));
+      const clips = data.getClips();
+      const scene = clips.addScene();
+      clips.setCell(scene.id, {
+        kind: 'clip',
+        id: 'wav-clip',
+        groupId: group.getUniqueId(),
+        trackId: track.getUniqueId(),
+        mode: 'loop',
+        item: clip,
+      });
+      const { preview, placements } = prepareClipPlacement(data, {
+        sceneId: scene.id,
+        startBeat: 4,
+        durationBeats: 4,
+      });
+      expect(preview.blockers).toEqual([]);
+      expect(placements).toHaveLength(2);
+      for (const { item } of placements) track.push(item);
+      return data;
+    }
+
+    function playbackNotes(data: BlueData) {
+      const before = data.saveToString();
+      const reads: string[] = [];
+      const result = preflightAudioLayout(
+        data,
+        { isDiskRender: true, projectDirectory: tmpDir },
+        {
+          readFileBytes: (filePath) => {
+            reads.push(filePath);
+            return fs.readFileSync(filePath);
+          },
+        },
+      );
+      expect(result.diagnostics).toEqual([]);
+      expect(reads).toEqual(panning ? [wav] : []);
+      if (panning) {
+        expect(
+          result.manifest?.observations.get(url) ?? result.manifest?.observations.get(wav),
+        ).toMatchObject({ channels: 1, status: 'verified' });
+      }
+      const csd = data.toDiskCSD(undefined, result.manifest);
+      expect(data.saveToString()).toBe(before);
+      const scoreFile = wav.replaceAll('\\', '/');
+      return csd.split('\n').filter((line) => line.includes(`\t"${scoreFile}"\t`));
+    }
+
+    const control = playbackNotes(place(wav));
+    expect(control).toHaveLength(2);
+    expect(control[0]).toMatch(/\t4\.0\t3\t.*\t0\.625\t0\t3\t0\t0\t0\t0\t1$/);
+    expect(control[1]).toMatch(/\t7\.0\t1\t.*\t0\.625\t0\t1\t0\t0\t0\t0\t1$/);
+    const saved = place(url).saveToString();
+    expect(saved).toContain(url);
+    expect(playbackNotes(BlueData.loadFromString(saved))).toEqual(control);
+  });
+
+  it('diagnoses a decoded NUL in a playback URL before compiling with panning disabled', () => {
+    const data = new BlueData();
+    data.getMixer().setPanningEnabled(false);
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    data.getScore().push(group);
+    const clip = new AudioClip();
+    const filePath = 'file:///C:/Audio/take%00.wav';
+    clip.setAudioFile(filePath);
+    track.push(clip);
+    expect(preflightAudioLayout(data)).toMatchObject({
+      success: false,
+      diagnostics: [{ code: 'UNREADABLE_AUDIO_FILE', filePath }],
+    });
   });
 
   it('makes actual file header authoritative over cached AudioClip.numChannels', () => {

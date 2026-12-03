@@ -154,7 +154,12 @@ export class Clips {
     );
   }
 
-  /** Installs an owned cell at its Track address, replacing the previous cell atomically. */
+  /**
+   * Installs an owned cell at its Track address, replacing the previous cell atomically.
+   *
+   * @throws If the cell is invalid or its owning project cannot resolve its group and Track
+   * IDs unambiguously.
+   */
   setCell(id: string, cell: SceneCell): boolean {
     const scene = this.requireScene(id);
     if (!cell.groupId.trim() || !cell.trackId.trim())
@@ -164,8 +169,11 @@ export class Clips {
     const owner = owners.get(this);
     if (owner) {
       let matches = 0;
+      let matchedGroup = false;
       for (const group of owner.getScore()) {
         if (group instanceof TrackLayerGroup && group.getUniqueId() === cell.groupId) {
+          if (matchedGroup) throw new Error(`Ambiguous root Track group ID '${cell.groupId}'.`);
+          matchedGroup = true;
           for (const track of group) if (track.getUniqueId() === cell.trackId) matches++;
         }
       }

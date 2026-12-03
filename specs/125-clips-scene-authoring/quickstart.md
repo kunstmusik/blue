@@ -78,6 +78,25 @@ The workspace suite, lint, main/preload/renderer builds, host-test typecheck and
 API documentation build passed. The workspace run passed 3,514 data, 7,037 app
 and 34 CLI tests, plus all 18 native engine CTest cases.
 
+## Phase 9 regressions
+
+An ambiguous root Track group ID rejected both project replacement and group deletion.
+The active document and undo history survived the rejected actions. An unambiguous
+deletion removed only its own cells through undo and redo. Rename checks covered
+XML-invalid controls and lone surrogates, along with save and reopen for valid names
+containing a tab, ampersand or supplementary Unicode character.
+
+An encoded-space `file:` URL retained its authored value in `.blue`. App and CLI
+generation emitted a decoded filename with panning on and off. Stock Csound 7 at
+revision `1a2665f95a96` opened the full placement and zero-fade prefix using that
+filename, with the same score events and offsets as the native-path control.
+[Node file URL conversion](https://nodejs.org/api/url.html#urlfileurltopathurl-options) ·
+[Csound file input](https://csound.com/manual/opcodes/diskin2/)
+
+The workspace suite passed with 3,516 data, 7,047 app, and 42 CLI tests and all
+18 native engine CTest cases. Lint, host-test typecheck, the app builds, and
+API documentation generation passed.
+
 ## 1. Open an older project and organize scenes
 
 1. Open a disposable copy of [The Living Ocean](../../examples/pieces/stevenYi/06_theLivingOcean/the_living_ocean.blue). Note the individual members of Blue Live Set 1, its enabled cells and the saved indicator. Open Clips from Window → Editors. The project stays clean.

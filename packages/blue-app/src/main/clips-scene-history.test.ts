@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
-import { PianoRoll } from '@blue/data';
+import { BlueData, PianoRoll } from '@blue/data';
 import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
 import { clipsHistory } from './clips-history-test-support';
 import {
@@ -56,6 +56,67 @@ describe('Clips scene history', () => {
     await undo();
     expect(clips.scenes[0].id).toBe(duplicateId);
   });
+
+  it.each(['scene', 'clip'] as const)(
+    'rejects XML-forbidden %s names without changing the document or history',
+    async (kind) => {
+      const { data, history, track, apply, undo, redo, revision } = clipsHistory();
+      const sceneId = data.getClips().addScene().id;
+      const { rootGroupId: groupId, trackId } = track();
+      const clipId = 'roll';
+      data.getClips().setCell(sceneId, {
+        kind: 'clip',
+        groupId,
+        trackId,
+        id: clipId,
+        mode: 'oneShot',
+        item: new PianoRoll(),
+      });
+      const readName = (project: BlueData) => {
+        const clips = project.getClips();
+        if (kind === 'scene') return clips.getScene(sceneId)?.name;
+        const cell = clips.getCell(sceneId, groupId, trackId);
+        return cell?.kind === 'clip' ? cell.item.getName() : undefined;
+      };
+      const rename = (name: string) =>
+        apply(
+          kind === 'scene'
+            ? { type: 'updateScene', sceneId, name }
+            : { type: 'updateClip', sceneId, track: track(), clipId, name },
+        );
+      const originalName = readName(data);
+      const validName = 'Verse &\tChorus \u{1F3B5}';
+      expect((await rename(validName)).status).toBe('committed');
+      history.markClean();
+      const saved = data.saveToString();
+      const historyBefore = history.read();
+      const revisionBefore = revision();
+
+      for (const [name, code] of [
+        ['Bad\u0001name', 'U+0001'],
+        ['Bad\uD800name', 'U+D800'],
+      ] as const) {
+        const rejected = await rename(name);
+        expect(rejected).toMatchObject({
+          status: 'invalid',
+          reason: expect.stringContaining(code),
+        });
+        expect(readName(data)).toBe(validName);
+        expect(history.isDirty()).toBe(false);
+        expect(revision()).toBe(revisionBefore);
+        expect(history.read()).toEqual(historyBefore);
+        expect(data.saveToString()).toBe(saved);
+      }
+
+      expect(readName(BlueData.loadFromString(saved))).toBe(validName);
+      expect((await undo()).status).toBe('committed');
+      expect(readName(data)).toBe(originalName);
+      expect(history.isDirty()).toBe(true);
+      expect((await redo()).status).toBe('committed');
+      expect(readName(data)).toBe(validName);
+      expect(history.isDirty()).toBe(false);
+    },
+  );
 
   it.each(['removeLayer', 'removeLayerRanges', 'removeLayerGroup'] as const)(
     'reverses %s and its cell cleanup in a single entry',

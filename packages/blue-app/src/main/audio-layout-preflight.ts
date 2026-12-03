@@ -25,6 +25,7 @@ import {
   type MissingAudioResolutionContext,
 } from './missing-audio-assets';
 import { canonicalAudioFileIdentity, type AudioFileIdentityOptions } from './audio-file-identity';
+import { resolveAudioPath } from './audio-path';
 
 export interface PreflightAudioLayoutOptions {
   readonly isDiskRender?: boolean;
@@ -67,10 +68,49 @@ export function preflightAudioLayout(
   const score = project.getScore();
   const panningEnabled = project.getMixer().isPanningEnabled();
 
+  const clipFilePaths = new Set<string>();
+  for (const item of score) {
+    if (item instanceof TrackLayerGroup) {
+      for (const track of item) {
+        for (const soundObject of track) {
+          if (soundObject instanceof AudioClip) {
+            const rawPath = soundObject.getAudioFile();
+            if (rawPath) {
+              clipFilePaths.add(rawPath);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Csound reads filenames. Decode URLs for playback even when channel inspection is off.
+  const playbackPaths = new Map<string, string>();
+  for (const filePath of clipFilePaths) {
+    if (!/^file:/i.test(filePath)) continue;
+    const nativePath = resolveAudioPath(filePath, null);
+    if (!nativePath || nativePath.includes('\0')) {
+      return {
+        success: false,
+        manifest: null,
+        diagnostics: [
+          {
+            code: 'UNREADABLE_AUDIO_FILE',
+            filePath,
+            message: `Invalid audio file URL '${filePath}'.`,
+          },
+        ],
+      };
+    }
+    playbackPaths.set(
+      filePath,
+      process.platform === 'win32' ? nativePath.replaceAll('\\', '/') : nativePath,
+    );
+  }
   if (!panningEnabled) {
     return {
       success: true,
-      manifest: null,
+      manifest: playbackPaths.size ? { ...createAudioLayoutManifest(), playbackPaths } : null,
       diagnostics: [],
     };
   }
@@ -86,23 +126,6 @@ export function preflightAudioLayout(
       message: `Unsupported project output channel count (${nchnls})`,
       outputChannels: nchnls,
     });
-  }
-
-  // Collect all AudioClips across tracks in the score
-  const clipFilePaths: string[] = [];
-  for (const item of score) {
-    if (item instanceof TrackLayerGroup) {
-      for (const track of item) {
-        for (const soundObject of track) {
-          if (soundObject instanceof AudioClip) {
-            const rawPath = soundObject.getAudioFile();
-            if (rawPath) {
-              clipFilePaths.push(rawPath);
-            }
-          }
-        }
-      }
-    }
   }
 
   const probe = deps?.probe ?? defaultFileProbe;
@@ -137,7 +160,7 @@ export function preflightAudioLayout(
   };
   const fileGroups = new Map<string, { aliases: string[]; resolvedPath: string | null }>();
 
-  for (const rawPath of new Set(clipFilePaths)) {
+  for (const rawPath of clipFilePaths) {
     const resolvedPath = findAudioFile(rawPath, resolutionContext, probe);
     const identity = canonicalAudioFileIdentity(resolvedPath ?? rawPath, identityOptions);
     const key = `${resolvedPath ? 'file' : 'missing'}:${identity}`;
@@ -228,7 +251,7 @@ export function preflightAudioLayout(
 
   return {
     success: diagnostics.length === 0,
-    manifest,
+    manifest: playbackPaths.size ? { ...manifest, playbackPaths } : manifest,
     diagnostics,
   };
 }

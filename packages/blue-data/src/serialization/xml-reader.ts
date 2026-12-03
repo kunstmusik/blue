@@ -21,6 +21,18 @@
 import { parseXml, XmlNode, XmlElement } from '@rgrove/parse-xml';
 
 /**
+ * Checks an unescaped string intended for XML 1.0 element text or an attribute value.
+ * @returns A diagnostic for the first forbidden character, or undefined when all characters are allowed.
+ */
+export function describeInvalidXmlCharacter(value: string): string | undefined {
+  // XML 1.0 Char production. Unicode matching accepts paired surrogates as one code point.
+  const invalid = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u.exec(value);
+  if (!invalid) return undefined;
+  const code = invalid[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
+  return 'U+' + code + ' is invalid in XML 1.0.';
+}
+
+/**
  * Iterable collection of Element children, mirroring Java's Elements.
  */
 export class Elements implements Iterable<Element> {
@@ -465,12 +477,10 @@ export class Element {
   }
 
   private _validateCharacters(value: string, attribute?: string): void {
-    // XML 1.0 Char production. Unicode matching accepts paired surrogates as one code point.
-    const invalid = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u.exec(value);
-    if (invalid) {
+    const reason = describeInvalidXmlCharacter(value);
+    if (reason) {
       const member = attribute === undefined ? this._name : `${this._name}/@${attribute}`;
-      const code = invalid[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
-      throw new Error(`Cannot serialize ${member}: U+${code} is invalid in XML 1.0.`);
+      throw new Error(`Cannot serialize ${member}: ${reason}`);
     }
   }
 

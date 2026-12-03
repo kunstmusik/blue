@@ -25,10 +25,12 @@ export interface AudioFileLayoutObservation {
   readonly duration?: number;
 }
 
-/** Host-supplied observations used to resolve channel layouts without file I/O in Blue Data. */
+/** Host-supplied layout information and playback paths used during score compilation. */
 export interface AudioLayoutManifest {
   /** Host observations indexed by the source path used during layout resolution. */
   readonly observations: ReadonlyMap<string, AudioFileLayoutObservation>;
+  /** Host-resolved Csound filenames with forward-slash separators, keyed by authored reference. */
+  readonly playbackPaths?: ReadonlyMap<string, string>;
 }
 
 /** Indexes host-provided source metadata by file path for channel layout resolution. */
