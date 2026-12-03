@@ -25,6 +25,7 @@ import {
   type ToolbarDisplayMode,
 } from './toolbar-formatters';
 import { SMPTE_FORMAT_CHOICES } from '../../../shared/program-settings';
+import { isTerminalRuntimeScoreTransport } from '../../../shared/runtime-score-playback';
 import { TimeBase } from '../../../shared/time-base';
 import { usePortalContainer } from '../../hooks/use-host-document';
 import { cn } from '../../lib/cn';
@@ -70,8 +71,13 @@ const PlayheadDisplayCard = memo(
     const clock = usePlaybackStore((state) => state.clock);
     const storeDisplay = usePlaybackStore((state) => state.display);
     const transportAnchor = usePlaybackStore((state) => state.transportAnchor);
+    const runtime = usePlaybackStore((state) =>
+      state.runtimeScoreStatus?.path === 'runtime' ? state.runtimeScoreStatus : null,
+    );
     const isLive = isLivePlaybackStatus(status);
-    usePlaybackDisplayTicker(isLive);
+    const hasActiveRuntime =
+      runtime !== null && !isTerminalRuntimeScoreTransport(runtime.transport);
+    usePlaybackDisplayTicker(isLive && !hasActiveRuntime);
     const display = clock && isLive ? storeDisplay : createIdlePlaybackDisplayState();
 
     const playhead = useMemo(() => {
@@ -95,6 +101,9 @@ const PlayheadDisplayCard = memo(
           hasClock: clock !== null,
           elapsedSeconds: display.elapsedSeconds,
           source: display.source,
+          appliedPosition: hasActiveRuntime
+            ? { beat: runtime.positionBeat, seconds: runtime.positionSeconds }
+            : undefined,
         },
         {
           primaryMode,
@@ -115,6 +124,7 @@ const PlayheadDisplayCard = memo(
       clock,
       display.elapsedSeconds,
       display.source,
+      runtime,
       primaryMode,
       secondaryMode,
       syncPrimaryFormat,

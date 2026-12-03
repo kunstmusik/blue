@@ -1,3 +1,4 @@
+import { isTerminalRuntimeScoreTransport } from '../../shared/runtime-score-playback';
 import { clearWaveformCache } from '../components/workbench/panels/score/bar-renderers/waveform-cache';
 import { clearAudioFileDurationCache } from '../components/workbench/panels/score/layer-groups/audio-file-duration-cache';
 import { useEffect } from 'react';
@@ -55,6 +56,7 @@ export function useIPCListeners(): void {
   const setStatus = usePlaybackStore((s) => s.setStatus);
   const setError = usePlaybackStore((s) => s.setError);
   const acceptPlaybackClock = usePlaybackStore((s) => s.acceptPlaybackClock);
+  const acceptRuntimeScoreStatus = usePlaybackStore((s) => s.acceptRuntimeScoreStatus);
   const resetPlayback = usePlaybackStore((s) => s.reset);
   const handleNativeMenuCommand = useWorkbenchStore((s) => s.handleNativeMenuCommand);
   const appendToTab = useOutputStore((s) => s.appendToTab);
@@ -297,6 +299,17 @@ export function useIPCListeners(): void {
           status !== null &&
           'playbackRunning' in status &&
           !(status as { playbackRunning: boolean }).playbackRunning)
+      ) {
+        meterStore.reset();
+      }
+    });
+
+    const unsubRuntimeScoreStatus = window.blueAPI.onRuntimeScoreStatus?.((status) => {
+      acceptRuntimeScoreStatus(status);
+      if (
+        usePlaybackStore.getState().runtimeScoreStatus === status &&
+        status.path === 'runtime' &&
+        isTerminalRuntimeScoreTransport(status.transport)
       ) {
         meterStore.reset();
       }
@@ -547,6 +560,7 @@ export function useIPCListeners(): void {
       unsubProjectLoaded();
       unsubProjectClosed();
       unsubPlaybackStatus();
+      unsubRuntimeScoreStatus?.();
       unsubPlaybackClock();
       unsubPlaybackError();
       unsubNativeMenuCommand();
@@ -573,6 +587,7 @@ export function useIPCListeners(): void {
   }, [
     addRecentFile,
     acceptPlaybackClock,
+    acceptRuntimeScoreStatus,
     appendChunksToTab,
     appendToTab,
     getOrCreateTab,

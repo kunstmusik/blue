@@ -327,6 +327,10 @@ let projectPatchQueue: ProjectPatchQueue | null = null;
 let storeSet: any;
 
 let blueLiveGridStructureVersion = 0;
+const RUNTIME_SCORE_SEEK_HANDLER_SYMBOL = Symbol.for('blue.renderer.runtimeScoreSeekHandler');
+// Changed render starts follow canonical history, including gesture rollback. Only
+// an intentional same-position click needs a separate command after acceptance.
+const samePositionSeeks = new WeakMap<ProjectDocumentPatch, () => void>();
 
 function normalizeMixerPatchIdentifiers(patch: MixerPatch): MixerPatch {
   switch (patch.type) {
@@ -444,7 +448,7 @@ function getProjectPatchQueue(): ProjectPatchQueue {
           console.error('[project-store] Failed to acknowledge history boundary:', error);
         });
       },
-      commit: (patches, context) => {
+      commit: async (patches, context) => {
         const metadata = context?.metadata;
         const selectedObjectIds = [...useScoreSelectionStore.getState().selectedObjectIds];
         const selection: ProjectHistorySelectionHint[] | undefined =
@@ -452,7 +456,7 @@ function getProjectPatchQueue(): ProjectPatchQueue {
           (patches.some((patch) => patch.score !== undefined)
             ? selectedObjectIds.map((targetId) => ({ targetType: 'scoreObject', targetId }))
             : undefined);
-        return window.blueAPI.commitProjectDocumentPatches([...patches], {
+        const receipt = await window.blueAPI.commitProjectDocumentPatches([...patches], {
           ...metadata,
           origin: {
             ...metadata?.origin,
@@ -465,6 +469,16 @@ function getProjectPatchQueue(): ProjectPatchQueue {
             ? { expectedRevision: context.expectedRevision }
             : {}),
         });
+        if (
+          !receipt.error &&
+          !receipt.oversizeProposal &&
+          receipt.sessionId === useProjectStore.getState().sessionId
+        ) {
+          patches.forEach((patch, index) => {
+            if (receipt.patchAccepted?.[index]) samePositionSeeks.get(patch)?.();
+          });
+        }
+        return receipt;
       },
       fetchCanonicalSnapshot: () => window.blueAPI.getProjectDocument(),
       fetchCanonicalHistoryProjection: async () => {
@@ -1151,6 +1165,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()((set, get
       }
 
       const dirtyBaseline = get().isDirty;
+      const previousRenderStartTime = get().transport.renderStartTime;
       const clojureFieldIntent = createClojureFieldIntent(
         normalizedPatch,
         metadata,
@@ -1350,6 +1365,20 @@ export const useProjectStore = create<ProjectState & ProjectActions>()((set, get
         effectiveMetadata,
         clojureFieldIntent,
       );
+
+      if (
+        normalizedPatch.transport?.renderStartTime === previousRenderStartTime &&
+        (!metadata?.phase || metadata.phase === 'single')
+      ) {
+        const captureSeek = (
+          globalThis as unknown as Record<
+            symbol,
+            ((positionBeat: number) => (() => void) | undefined) | undefined
+          >
+        )[RUNTIME_SCORE_SEEK_HANDLER_SYMBOL];
+        const seek = captureSeek?.(previousRenderStartTime);
+        if (seek) samePositionSeeks.set(normalizedPatch, seek);
+      }
     },
 
     updateGlobalOrc: async (globalOrc, metadata) => {
