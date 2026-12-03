@@ -1,4 +1,5 @@
 import { beforeAll, expect, it, vi } from 'vite-plus/test';
+import { JavaScriptInstrument } from './instruments/javascript-instrument';
 import { CompileData } from './compile-data';
 import {
   disposeJavaScriptCompileState,
@@ -47,3 +48,28 @@ it('applies the session memory limit after creation and reinitialization', () =>
     session.dispose();
   }
 });
+
+it.each(['instrument', 'score'])(
+  'releases the %s result when string conversion throws',
+  async (name) => {
+    const compile = CompileData.createEmptyCompileData();
+    const session = new JavaScriptSession();
+    setJavaScriptSession(compile, session);
+    const dump = vi.spyOn(session.getContext(), 'dump');
+    const source = `${name} = {toString: 0, valueOf: 0}`;
+    try {
+      if (name === 'instrument') {
+        const instrument = new JavaScriptInstrument();
+        instrument.setText(source);
+        await expect(instrument.generateInstrumentAsync(compile)).rejects.toThrow(/primitive/i);
+      } else {
+        expect(() => executeJavaScriptCode(source, 1, compile)).toThrow(/primitive/i);
+      }
+      expect(dump.mock.calls[0][0].alive).toBe(false);
+    } finally {
+      const handle = dump.mock.calls[0]?.[0];
+      if (handle?.alive) handle.dispose();
+      session.dispose();
+    }
+  },
+);

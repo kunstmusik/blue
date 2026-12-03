@@ -4,7 +4,7 @@ import type { ScoreNormalizationOrigin } from '../score/score-generation-options
 import type { BlueSynthBuilder } from '../instruments/blue-synth-builder';
 import type { TimeContext } from '../time/time-context';
 
-const TOKEN_PATTERN = /"[^"]*"|\[[^\]]*\]|\S*/g;
+const TOKEN_PATTERN = /"(?:\\.|[^"\\])*"|\[[^\]]*\]|\S*/g;
 
 /** Render metadata used to recompute an audio file seek after score placement. */
 export interface FileSeekProvenance {

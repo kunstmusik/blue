@@ -6,7 +6,11 @@ import { OpcodeList } from '../opcodes/opcode-list';
 import { appendUserDefinedOpcodes } from '../opcodes/udo-utilities';
 import { Instrument } from './instrument';
 import { CompileData } from '../compile-data';
-import { disposeJavaScriptCompileState, getCompileJavaScriptSession } from '../javascript-runtime';
+import {
+  disposeJavaScriptCompileState,
+  getCompileJavaScriptSession,
+  readJavaScriptStringResult,
+} from '../javascript-runtime';
 
 function executeInstrumentScript(text: string, compileData: CompileData): string {
   return getCompileJavaScriptSession(compileData).withExecutionBudget((context) => {
@@ -15,9 +19,7 @@ function executeInstrumentScript(text: string, compileData: CompileData): string
         .unwrapResult(context.evalCode(code, 'blue-javascript-instrument.js', { type: 'global' }))
         .dispose();
     }
-    return context
-      .getProp(context.global, 'instrument')
-      .consume((handle) => String(context.dump(handle) ?? ''));
+    return readJavaScriptStringResult(context, 'instrument');
   });
 }
 

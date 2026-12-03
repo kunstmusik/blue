@@ -169,10 +169,6 @@ export function applyTimeBehavior(
   }
 }
 
-function stripMultiLineComments(text: string): string {
-  return text.replace(/\/\*[\s\S]*?\*\//g, '');
-}
-
 function expandPluses(notes: NoteList): void {
   if (notes.length < 2) return;
 
@@ -234,106 +230,75 @@ function expandRamps(notes: NoteList): void {
   }
 }
 
-/** Parses Csound instrument events into a note list. */
+/**
+ * Parses Csound instrument events and reports their original offsets. Line and block
+ * comment markers inside quoted p-fields are literal, including after an escaped quote.
+ */
 export function getNotes(
   scoreText: string,
   onNote?: (note: Note, offset: number) => void,
 ): NoteList {
   const notes = new NoteList();
+  if (!scoreText) return notes;
   let previousNote: Note | null = null;
-
-  if (!scoreText || scoreText.length === 0) return notes;
-
-  const len = scoreText.length;
-  const lastIndex = len - 1;
-
   let start = -1;
-  let end = -1;
-  let collecting = false;
+  let segmentStart = 0;
+  let beforeBlockComment = '';
+  let quoted = false;
 
-  for (let i = 0; i < len; i++) {
-    const c = scoreText.charAt(i);
-
-    if (!collecting) {
-      if (c === ';') {
-        while (i < lastIndex) {
-          i++;
-          if (scoreText.charAt(i) === '\n') break;
-        }
-      } else if (c === '/' && i < len - 2) {
-        const next = scoreText.charAt(i + 1);
-        if (next === '/') {
-          while (i < lastIndex) {
-            i++;
-            if (scoreText.charAt(i) === '\n') break;
-          }
-        } else if (next === '*') {
-          while (i < lastIndex) {
-            i++;
-            if (scoreText.charAt(i) === '*' && i < len - 2 && scoreText.charAt(i + 1) === '/') {
-              i++;
-              break;
-            }
-          }
-        }
-      } else if (c > ' ') {
-        collecting = true;
-        start = i;
+  const finish = (end: number): void => {
+    if (start >= 0 && scoreText[start] === 'i') {
+      const noteText = beforeBlockComment + scoreText.slice(segmentStart, end);
+      const note = Note.createNoteFromText(noteText, previousNote);
+      if (!note) {
+        const line = scoreText.slice(0, start).split('\n').length;
+        throw new NoteParseException(line, noteText);
       }
-    } else {
-      if (c === ';') {
-        end = i - 1;
-      } else if (c === '/' && i < len - 2) {
-        const next = scoreText.charAt(i + 1);
-        if (next === '/') {
-          end = i - 1;
-        } else if (next === '*') {
-          let j = i;
-          while (j < lastIndex) {
-            j++;
-            if (scoreText.charAt(j) === '\n') {
-              end = i - 1;
-            }
-            if (scoreText.charAt(j) === '*' && j < len - 2 && scoreText.charAt(j + 1) === '/') {
-              i = j + 1;
-              break;
-            }
-          }
-        }
-      } else if (c === '\n') {
-        if (i < lastIndex) {
-          const nextC = scoreText.charAt(i + 1);
-          if ((nextC >= '0' && nextC <= '9') || nextC === '"' || nextC === '.') {
-            continue;
-          }
-          end = i;
-        } else {
-          end = i;
-        }
-      } else if (i === lastIndex) {
-        end = i;
-      }
-
-      if (end >= 0) {
-        const noteText = stripMultiLineComments(scoreText.substring(start, end + 1));
-
-        if (noteText.charAt(0) === 'i') {
-          const tempNote = Note.createNoteFromText(noteText, previousNote);
-          if (tempNote === null) {
-            const lineNumber = scoreText.slice(0, start).split('\n').length;
-            throw new NoteParseException(lineNumber, noteText);
-          }
-          notes.add(tempNote);
-          onNote?.(tempNote, start);
-          previousNote = tempNote;
-        }
-
-        collecting = false;
-        start = -1;
-        end = -1;
-      }
+      notes.add(note);
+      onNote?.(note, start);
+      previousNote = note;
     }
+    start = -1;
+    beforeBlockComment = '';
+    quoted = false;
+  };
+
+  for (let i = 0; i < scoreText.length; i++) {
+    const char = scoreText[i];
+    const next = scoreText[i + 1];
+    if (!quoted && (char === ';' || (char === '/' && next === '/'))) {
+      finish(i);
+      const newline = scoreText.indexOf('\n', i);
+      if (newline < 0) break;
+      i = newline;
+      continue;
+    }
+    if (!quoted && char === '/' && next === '*') {
+      const close = scoreText.indexOf('*/', i + 2);
+      const after = close < 0 ? scoreText.length : close + 2;
+      if (start >= 0) {
+        if (scoreText.slice(i, after).includes('\n')) finish(i);
+        else {
+          beforeBlockComment += scoreText.slice(segmentStart, i);
+          segmentStart = after;
+        }
+      }
+      i = after - 1;
+      continue;
+    }
+    if (char === '\n') {
+      // Java score continuations start with a digit, dot or opening quote.
+      if (!(next >= '0' && next <= '9') && next !== '.' && next !== '"') finish(i + 1);
+      continue;
+    }
+    if (start < 0 && char > ' ') {
+      start = i;
+      segmentStart = i;
+    }
+    if (quoted && char === '\\' && (next === '"' || next === '\\')) i++;
+    else if (char === '"') quoted = !quoted;
   }
+  finish(scoreText.length);
 
   expandPluses(notes);
   expandRamps(notes);

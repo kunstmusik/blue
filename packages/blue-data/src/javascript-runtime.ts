@@ -16,6 +16,15 @@ function createScriptContext(): QuickJSContext {
   return context;
 }
 
+export function readJavaScriptStringResult(context: QuickJSContext, name: string): string {
+  const handle = context.getProp(context.global, name);
+  try {
+    return String(context.dump(handle) ?? '');
+  } finally {
+    handle.dispose();
+  }
+}
+
 /** Owns a reusable QuickJS context so related on-load and compilation scripts can share definitions. */
 export class JavaScriptSession {
   private _context: QuickJSContext | null;

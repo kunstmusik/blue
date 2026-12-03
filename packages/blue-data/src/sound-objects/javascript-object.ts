@@ -17,7 +17,11 @@ import {
   setScoreStart,
   getNotes,
 } from '../utilities/score';
-import { getCompileJavaScriptSession, setJavaScriptSession } from '../javascript-runtime';
+import {
+  getCompileJavaScriptSession,
+  readJavaScriptStringResult,
+  setJavaScriptSession,
+} from '../javascript-runtime';
 import type { JavaScriptSession } from '../javascript-runtime';
 
 export function executeJavaScriptCode(
@@ -32,9 +36,7 @@ export function executeJavaScriptCode(
           .unwrapResult(context.evalCode(source, 'blue-javascript-object.js', { type: 'global' }))
           .dispose();
       }
-      return context
-        .getProp(context.global, 'score')
-        .consume((handle) => String(context.dump(handle) ?? ''));
+      return readJavaScriptStringResult(context, 'score');
     });
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);

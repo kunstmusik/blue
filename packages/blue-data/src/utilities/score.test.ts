@@ -29,6 +29,22 @@ describe('ScoreUtilities.getNotes', () => {
     expect(notes.getNote(0).toScoreText()).toBe('i1\t0.0\t1\t440');
   });
 
+  it('retains authored offsets and quoted p-fields while consuming real comments', () => {
+    const text = [
+      '/* " */ i1 0 1 "/* in field */" /* outside */ 440 ; i9 0 1',
+      'i2 1 1 "http://samples" // i8 0 1',
+      String.raw`i3 2 1 "a\";b" /* across`,
+      'two lines */ i4 3 1',
+    ].join('\n');
+    const offsets: number[] = [];
+    const notes = getNotes(text, (_note, offset) => offsets.push(offset));
+    expect(offsets).toEqual(['i1', 'i2', 'i3', 'i4'].map((event) => text.indexOf(event)));
+    expect(notes.getNote(0).getPField(4)).toBe('"/* in field */"');
+    expect(notes.getNote(0).getPField(5)).toBe('440');
+    expect(notes.getNote(1).getPField(4)).toBe('"http://samples"');
+    expect(notes.getNote(2).getPField(4)).toBe(String.raw`"a\";b"`);
+  });
+
   it('should handle leading/trailing whitespace', () => {
     const scoreText = '   \ni1 0 1 440   \n';
     const notes = getNotes(scoreText);
