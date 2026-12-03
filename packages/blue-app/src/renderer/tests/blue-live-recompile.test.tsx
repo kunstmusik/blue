@@ -3,6 +3,7 @@ import { BlueData, GenericInstrument } from '@blue/data';
 import { BlueLiveEngineSession } from '../../main/blue-live-engine';
 
 class MockWebContents {
+  isDestroyed = vi.fn(() => false);
   send = vi.fn();
 }
 

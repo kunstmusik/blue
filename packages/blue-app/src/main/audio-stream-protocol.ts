@@ -16,6 +16,7 @@
  * `registerBlueAudioProtocolHandler()` is called once the app is ready.
  */
 import { protocol } from 'electron';
+import type { AudioFileAccess } from './audio-file-access';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Readable } from 'node:stream';
@@ -38,12 +39,6 @@ const CONTENT_TYPES: Record<string, string> = {
   opus: 'audio/ogg',
   weba: 'audio/webm',
 };
-
-const authorizedAudioFilePaths = new Set<string>();
-
-function normalizeAuthorizedAudioFilePath(filePath: string): string {
-  return process.platform === 'win32' ? filePath.toLowerCase() : filePath;
-}
 
 /** Call before app.whenReady(). Marks the scheme as standard + streamable. */
 export function registerBlueAudioScheme(): void {
@@ -76,46 +71,6 @@ export function decodeAudioUrl(url: string): string | null {
     if (!encoded) return null;
     const decoded = Buffer.from(encoded, 'base64url').toString('utf-8');
     return decoded.length > 0 ? decoded : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Authorize a file selected through main-process UI or produced by a Play render. */
-export function authorizeAudioFilePath(filePath: string): boolean {
-  try {
-    const canonicalPath = fs.realpathSync(filePath);
-    if (!fs.statSync(canonicalPath).isFile()) return false;
-    authorizedAudioFilePaths.add(normalizeAuthorizedAudioFilePath(canonicalPath));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Resolve a renderer-supplied path only when main has explicitly authorized it. */
-export async function resolveAuthorizedAudioFilePath(filePath: string): Promise<string | null> {
-  try {
-    const canonicalPath = fs.realpathSync(filePath);
-    return authorizedAudioFilePaths.has(normalizeAuthorizedAudioFilePath(canonicalPath))
-      ? canonicalPath
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Read bytes for a path previously authorized by the main process. */
-export async function readAuthorizedAudioFileBytes(filePath: string): Promise<ArrayBuffer | null> {
-  const authorizedPath = await resolveAuthorizedAudioFilePath(filePath);
-  if (!authorizedPath) return null;
-
-  try {
-    const buffer = await fs.promises.readFile(authorizedPath);
-    return buffer.buffer.slice(
-      buffer.byteOffset,
-      buffer.byteOffset + buffer.byteLength,
-    ) as ArrayBuffer;
   } catch {
     return null;
   }
@@ -157,14 +112,14 @@ function textResponse(status: number, message: string): Response {
 }
 
 /** Call after app.whenReady(). Registers the streaming file handler. */
-export function registerBlueAudioProtocolHandler(): void {
+export function registerBlueAudioProtocolHandler(audioFiles: AudioFileAccess): void {
   protocol.handle(AUDIO_SCHEME, async (request) => {
     const requestedPath = decodeAudioUrl(request.url);
     if (!requestedPath) {
       return textResponse(400, 'Bad request');
     }
 
-    const filePath = await resolveAuthorizedAudioFilePath(requestedPath);
+    const filePath = audioFiles.resolvePlayerFile(requestedPath);
     if (!filePath) {
       return textResponse(403, 'Forbidden');
     }
