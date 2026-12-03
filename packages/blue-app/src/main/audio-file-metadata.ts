@@ -1,6 +1,38 @@
 import { open } from 'node:fs/promises';
 import { parseAudioFileMetadata, type AudioFileMetadata } from '@blue/data';
 
+/** Recognize supported audio in a file whose canonical name supplies no format. */
+export async function hasRecognizedAudioHeader(filePath: string): Promise<boolean> {
+  if (await readAudioFileMetadataHeader(filePath)) return true;
+  const file = await open(filePath, 'r');
+  try {
+    // An Ogg page starts with 27 fixed bytes and up to 255 lacing values.
+    // Identify the first packet's audio codec; video and other Ogg streams share the container.
+    const header = Buffer.alloc(27 + 255 + 30);
+    const { bytesRead } = await file.read(header, 0, header.length, 0);
+    if (
+      bytesRead < 28 ||
+      header.toString('latin1', 0, 4) !== 'OggS' ||
+      header[4] !== 0 ||
+      (header[5]! & 3) !== 2 ||
+      header[26] === 0
+    )
+      return false;
+    const start = 27 + header[26]!;
+    const packet = header.subarray(start, Math.min(bytesRead, start + header[27]!));
+    return (
+      (packet.length >= 19 && packet.toString('latin1', 0, 8) === 'OpusHead' && packet[9]! > 0) ||
+      (packet.length >= 30 &&
+        packet.toString('latin1', 0, 7) === '\x01vorbis' &&
+        packet.readUInt32LE(7) === 0 &&
+        packet[11]! > 0 &&
+        packet.readUInt32LE(12) > 0)
+    );
+  } finally {
+    await file.close();
+  }
+}
+
 /** Read WAV/AIFF metadata by seeking over sample data and unrelated chunks. */
 export async function readAudioFileMetadataHeader(
   filePath: string,

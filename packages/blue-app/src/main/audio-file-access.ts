@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { AudioClip, AudioFile, FrozenSoundObject, visitScoreGraph } from '@blue/data';
 import { isAudioFilePlayerSourcePath } from '../shared/audio-player-formats';
 import { isCsoundAudioSourcePath } from '../shared/file-manager';
-import { readAudioFileMetadataHeader } from './audio-file-metadata';
+import { hasRecognizedAudioHeader, readAudioFileMetadataHeader } from './audio-file-metadata';
 import { listFileManagerDirectory } from './file-manager-service';
 import { canonicalProjectPathIdentity } from './project-path';
 import type { ProjectSessionSnapshot } from './project-session';
@@ -94,7 +94,7 @@ export class AudioFileAccess {
     return result;
   }
 
-  authorizeListedFile(sender: object, file: unknown): boolean {
+  async authorizeListedFile(sender: object, file: unknown): Promise<boolean> {
     if (typeof file !== 'string' || !path.isAbsolute(file)) return false;
     const expected = this.listings
       .get(sender)
@@ -104,8 +104,9 @@ export class AudioFileAccess {
     const canonical = regularFile(file);
     if (
       !canonical ||
-      !isAudioFilePlayerSourcePath(path.basename(canonical)) ||
-      canonicalProjectPathIdentity(canonical) !== expected
+      canonicalProjectPathIdentity(canonical) !== expected ||
+      (!isAudioFilePlayerSourcePath(path.basename(canonical)) &&
+        !(await hasRecognizedAudioHeader(canonical).catch(() => false)))
     )
       return false;
     this.playerFiles.add(expected);
@@ -161,7 +162,7 @@ export class AudioFileAccess {
     if (
       !isCsoundAudioSourcePath(name) &&
       !isAudioFilePlayerSourcePath(name) &&
-      !(await readAudioFileMetadataHeader(canonical).catch(() => null))
+      !(await hasRecognizedAudioHeader(canonical).catch(() => false))
     )
       return null;
     return readBytes(canonical);

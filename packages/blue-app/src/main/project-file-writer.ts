@@ -129,10 +129,20 @@ function replaceProject(target: string, stat: fs.Stats, xml: string): void {
 
 /** Publish a complete project while preserving the target of a project symlink. */
 export function writeProjectXml(filePath: string, xml: string): void {
-  const entry = fs.lstatSync(filePath, { throwIfNoEntry: false });
-  const target = entry?.isSymbolicLink() ? fs.realpathSync(filePath) : path.resolve(filePath);
+  let target = path.resolve(filePath);
+  let stat = fs.lstatSync(target, { throwIfNoEntry: false });
+  const links = new Set<string>();
+  while (stat?.isSymbolicLink()) {
+    const parent = fs.realpathSync.native(path.dirname(target));
+    const link = path.join(parent, path.basename(target));
+    if (links.has(link)) throw new Error(`Project symlink cycle at ${link}`);
+    links.add(link);
+    const next = fs.readlinkSync(link);
+    // Let the filesystem resolve any directory symlinks before a following "..".
+    target = path.isAbsolute(next) ? next : path.format({ dir: parent, base: next });
+    stat = fs.lstatSync(target, { throwIfNoEntry: false });
+  }
   const directory = path.dirname(target);
-  const stat = entry?.isSymbolicLink() ? fs.statSync(target) : entry;
   if (stat) {
     replaceProject(target, stat, xml);
   } else {

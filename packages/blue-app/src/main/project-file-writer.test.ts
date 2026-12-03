@@ -49,6 +49,37 @@ it.skipIf(process.platform === 'win32')('preserves the link and target permissio
   expect(fs.statSync(project).mode & 0o777).toBe(0o600);
 });
 
+it.skipIf(process.platform === 'win32')(
+  'recreates a missing project through relative symlinks',
+  () => {
+    const nested = path.join(directory, 'nested');
+    fs.mkdirSync(nested);
+    const link = path.join(directory, 'entry.blue');
+    const intermediate = path.join(nested, 'linked.blue');
+    fs.symlinkSync(path.join('nested', 'linked.blue'), link);
+    fs.symlinkSync(path.join('..', 'piece.blue'), intermediate);
+
+    writeProjectXml(link, 'recovered');
+
+    expect(fs.readFileSync(project, 'utf8')).toBe('recovered');
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(intermediate).isSymbolicLink()).toBe(true);
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'rejects a project symlink cycle without replacing either link',
+  () => {
+    const other = path.join(directory, 'other.blue');
+    fs.symlinkSync(other, project);
+    fs.symlinkSync(project, other);
+
+    expect(() => writeProjectXml(project, 'replacement')).toThrow(/symlink cycle/);
+    expect(fs.readlinkSync(project)).toBe(other);
+    expect(fs.readlinkSync(other)).toBe(project);
+  },
+);
+
 it('leaves the existing project in place when native metadata preservation fails', () => {
   fs.writeFileSync(project, 'original');
   vi.spyOn(childProcess, 'execFileSync').mockImplementationOnce(() => {

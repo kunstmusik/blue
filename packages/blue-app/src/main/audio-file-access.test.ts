@@ -84,13 +84,57 @@ describe('main-owned audio reads', () => {
   it('grants only a supported file listed for the requesting File Manager', async () => {
     const { dir, file, text, access } = setup();
     const owner = {};
-    expect(access.authorizeListedFile(owner, file)).toBe(false);
+    expect(await access.authorizeListedFile(owner, file)).toBe(false);
     await access.listDirectory(owner, { path: dir });
-    expect(access.authorizeListedFile({}, file)).toBe(false);
-    expect(access.authorizeListedFile(owner, text)).toBe(false);
-    expect(access.authorizeListedFile(owner, file)).toBe(true);
+    expect(await access.authorizeListedFile({}, file)).toBe(false);
+    expect(await access.authorizeListedFile(owner, text)).toBe(false);
+    expect(await access.authorizeListedFile(owner, file)).toBe(true);
     expect(await access.readPlayerBytes(file)).not.toBeNull();
   });
+
+  it('restores a referenced extensionless Ogg waveform without granting player access', async () => {
+    const { dir, session } = setup();
+    // A 20 ms silent mono stream generated with ffmpeg's anullsrc and libopus.
+    const bytes = Buffer.from(
+      'T2dnUwACAAAAAAAAAAAuZ5AcAAAAAOOvOAABE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAAC5nkBwBAAAAhbF2dQEuT3B1c1RhZ3MGAAAAZmZtcGVnAQAAABQAAABlbmNvZGVyPUxhdmMgbGlib3B1c09nZ1MABPgEAAAAAAAALmeQHAIAAABpomQXAgMD+P/++P/+',
+      'base64',
+    );
+    const file = path.join(dir, 'sample');
+    fs.writeFileSync(file, bytes);
+    const data = new BlueData();
+    const audio = new AudioFile();
+    audio.setSoundFileName(path.basename(file));
+    (data.getScore()[0] as PolyObject).addSoundObject(0, audio);
+    session.replace(data, path.join(dir, 'song.blue'));
+    const restored = new AudioFileAccess(() => session.read());
+    expect(await restored.readScoreBytes(file)).toEqual(Uint8Array.from(bytes).buffer);
+    expect(await restored.readPlayerBytes(file)).toBeNull();
+    fs.writeFileSync(file, 'OggS');
+    expect(await restored.readScoreBytes(file)).toBeNull();
+    fs.writeFileSync(file, bytes);
+    session.close();
+    expect(await restored.readScoreBytes(file)).toBeNull();
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'checks the audio header before granting a listed alias to an extensionless target',
+    async () => {
+      const { dir, text, access } = setup();
+      const owner = {};
+      const file = path.join(dir, 'sample');
+      const alias = path.join(dir, 'sample.wav');
+      const textAlias = path.join(dir, 'notes.wav');
+      const bytes = buildWavBytes(1, 44100, 16, 8);
+      fs.writeFileSync(file, bytes);
+      fs.symlinkSync(file, alias);
+      fs.symlinkSync(text, textAlias);
+      await access.listDirectory(owner, { path: dir });
+      expect(await access.authorizeListedFile(owner, textAlias)).toBe(false);
+      expect(await access.readPlayerBytes(textAlias)).toBeNull();
+      expect(await access.authorizeListedFile(owner, alias)).toBe(true);
+      expect(await access.readPlayerBytes(alias)).toEqual(bytes.buffer);
+    },
+  );
 
   it('keeps native picker grants when the same path becomes a score reference', async () => {
     const { dir, access, session } = setup();
@@ -117,7 +161,7 @@ describe('main-owned audio reads', () => {
       await access.listDirectory(owner, { path: dir });
       fs.unlinkSync(alias);
       fs.symlinkSync(text, alias);
-      expect(access.authorizeListedFile(owner, alias)).toBe(false);
+      expect(await access.authorizeListedFile(owner, alias)).toBe(false);
     },
   );
 
