@@ -1,0 +1,51 @@
+# Quickstart — Verify Clips and scene authoring
+
+Use this guide after implementation. Work on disposable copies of projects. A cold checkout requires the toolchain and workspace prerequisites in the repository README. The authoring flows below run with the audio engine stopped.
+
+## Automated validation
+
+Run from the worktree root. Build dependencies before package consumers in a fresh installation.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter @blue/data build
+pnpm --filter @blue/engine-client build
+pnpm --filter @blue/data test
+pnpm --filter @blue/data docs:api
+pnpm --filter @blue/app test
+pnpm --filter @blue/app test:browser src/renderer/browser/clips-panel.browser.test.tsx
+pnpm --filter @blue/app exec tsc -p tsconfig.host-tests.json
+pnpm --filter @blue/app build:main
+pnpm --filter @blue/app build:preload
+pnpm --filter @blue/app build:renderer
+pnpm test
+pnpm lint
+git diff --check
+```
+
+Use the existing Chromium setup for browser tests. For desktop verification use `pnpm --filter @blue/app dev` in the configured development environment. The draft PR's `windows-x64` and `linux-x64` jobs exercise the supported filesystem and packaging paths. Exercise native file references with normal joins, spaces, Unicode, relative paths and synthetic Windows forms. Distinguish build/functional results from performance measurements.
+
+## 1. Open an older project and organize scenes
+
+1. Open a disposable copy of [The Living Ocean](../../examples/pieces/stevenYi/06_theLivingOcean/the_living_ocean.blue). Note the individual members of Blue Live Set 1, its enabled cells and the saved indicator. Open Clips from Window → Editors. The project stays clean.
+2. With zero Tracks choose **Add Track Layer**. Expect one usable Track and one undo step. In a mixed project add a second Track group, another Track with the same name, and a non-Track layer. The grid shows exactly the root Tracks in Score order.
+3. Create “Verse” and “Chorus,” give them distinct colors, mark one Stop, duplicate and reorder. Save, reopen and undo/redo further edits. Move/rename a Track, then remove a populated group in one operation. Check surviving associations, expected dirty status and restored identities on undo.
+4. Open an old custom layout, open Clips explicitly and detach it. Use arrow keys, open actions, cancel with Escape, and verify focus returns to the current cell. Switch projects with a dialog open and verify no pending action edits the replacement project.
+
+## 2. Build a mixed-length row
+
+On separate Tracks prepare a one-bar PianoRoll, a four-bar phrase and a short zero-fade file-backed cymbal. Copy one source at a time through **Copy to Clips**. Set drums to Loop and leave bass and cymbal as One-shot. The ordinary clipboard, source start positions, routing and original content survive. Replace one cell and cancel once before accepting. Duplicate it to another scene and edit its name/color/mode. Undo restores the original destination and identities.
+
+Use an individual Live Space cell from a multi-member Set. Choose its destination Track and scene. Verify the Set, enabled state and trigger/repeat controls before and after. Attempt an incompatible PolyObject, an unresolved Instance and a stale destination. Each produces a useful reason with zero project writes. A valid project-library Instance remains linked through copy, library replacement/undo and project reopen. Removing the only Score use of a file leaves the clip-owned path resolvable. Missing dormant media or Scala tuning data does not interrupt an unrelated Score render.
+
+## 3. Place at the playhead
+
+1. In 4/4 set the Score cursor to bar five (beat 16 from zero). Preview the mixed-length row for 16 beats. Expect drum starts at 16, 20, 24 and 28, one bass at 16 and one cymbal at 16. Stop/Keep Playing columns have no placements. Confirm once, undo once, redo once.
+2. Put an existing item at the exact end of a proposed interval. It survives. Move it inside the interval on the last participating Track. Preview identifies the conflict and no Track receives new material. Existing material in a short One-shot's trailing gap also survives.
+3. Use a three-beat audio Loop and a four-beat phrase. Expect one full audio clip plus a one-beat prefix that retains the file offset. Repeat with a three-beat SoundObject whose duration setter stretches content. Four beats reports the cut, six beats allows two intact copies. Verify the original scene is identical afterwards.
+4. Repeat across a tempo change with second- and frame-based source durations. Check endpoints against the same items on Score. Preview while playing, allow the pointer to advance and confirm at the displayed anchor. Open two previews in separate hosts, change the Score, then confirm the stale one. No duplicate or partial placements result.
+5. During ordinary Score playback and while playback is preparing, edit, undo and redo a Clips-only change. The runtime revision, voices and Blue Live session show no relaunch or extra scheduling. An actual Score placement follows existing Spec 124 reconciliation on commit/undo/redo.
+
+## 4. File compatibility
+
+Compare the scene-free fixture's canonical round trip with the pre-feature writer. Save a file with scenes, reopen it, and compare order, IDs, independent content and library references. Move the Clips section ahead of Score in the test input. Duplicate a cell, add an unsupported attribute, and point one clip at a missing Track in three separate copies. Each invalid load produces a contextual diagnostic while the active project remains usable and unmodified. Keep older-reader compatibility instructions visible where users first author Clips data. [XML contract](contracts/project-xml.md)
