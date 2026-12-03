@@ -21,6 +21,14 @@ enum class CsoundLoadStatus {
   INTERNAL_ERROR,
 };
 
+enum class CsoundTrackedApiStatus {
+  NOT_PRESENT,
+  PARTIAL_SYMBOLS,
+  INCOMPATIBLE_ABI,
+  UNSUPPORTED_MODE,
+  AVAILABLE,
+};
+
 struct CsoundLoadReport {
   CsoundLoadStatus status = CsoundLoadStatus::NOT_FOUND;
   std::string requestedPath;
@@ -32,6 +40,7 @@ struct CsoundLoadReport {
   std::vector<int> supportedMajors{7};
   std::vector<std::string> missingSymbols;
   std::string message;
+  CsoundTrackedApiStatus trackedApiStatus = CsoundTrackedApiStatus::NOT_PRESENT;
 
   bool ready() const { return status == CsoundLoadStatus::READY; }
 };
@@ -53,6 +62,8 @@ public:
                          const std::string &programFilesDirectory = "");
   static bool isSupportedVersion(int versionRaw);
   static const char *statusName(CsoundLoadStatus status);
+  static const char *trackedApiStatusName(CsoundTrackedApiStatus status);
+  static const csound::TrackedEventApi *trackedApi();
 
   // Check if library is loaded
   static bool isLoaded();
@@ -79,6 +90,8 @@ public:
   static csound::csoundReset_t csoundReset;
 
   // Configuration
+  static csound::csoundGetOutputName_t csoundGetOutputName;
+  static csound::csoundQueryGlobalVariable_t csoundQueryGlobalVariable;
   static csound::csoundSetOption_t csoundSetOption;
 
   // Compilation and performance

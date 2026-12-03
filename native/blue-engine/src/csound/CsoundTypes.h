@@ -88,6 +88,8 @@ typedef void (*csoundDestroy_t)(CSOUND* csound);
 typedef void (*csoundReset_t)(CSOUND* csound);
 
 // Configuration
+typedef const char *(*csoundGetOutputName_t)(CSOUND *);
+typedef void *(*csoundQueryGlobalVariable_t)(CSOUND *, const char *);
 typedef int (*csoundSetOption_t)(CSOUND* csound, const char* option);
 
 // Compilation and performance
@@ -136,6 +138,50 @@ typedef double (*csoundGetControlChannel_t)(CSOUND* csound,
                                             int32_t* err);
 typedef void (*csoundSetControlChannel_t)(CSOUND* csound, const char* name,
                                           double value);
+
+// Optional, versioned tracked-event API. The public boundary is documented in
+// specs/124-runtime-score-scheduling/contracts/csound-tracked-host.md.
+struct TrackedEventInfo {
+    uint32_t abiVersion;
+    uint32_t infoSize;
+    uint32_t handleSize;
+    uint32_t triggerResultSize;
+    uint32_t sampleBytes;
+    uint32_t calculationBytes;
+    uint32_t capabilities;
+    uint32_t maxRecords;
+    uint32_t maxPfields;
+    uint32_t reserved;
+};
+
+struct TrackedActivation {
+    uint64_t epoch;
+    uint64_t generation;
+    uint32_t slot;
+    uint32_t reserved;
+};
+
+struct TrackedTriggerResult {
+    TrackedActivation activation;
+    uint64_t triggerId;
+    uint32_t state;
+    int32_t detail;
+};
+
+static_assert(sizeof(TrackedEventInfo) == 40);
+static_assert(sizeof(TrackedActivation) == 24);
+static_assert(sizeof(TrackedTriggerResult) == 40);
+
+struct TrackedEventApi {
+    TrackedEventInfo info{};
+    int32_t (*discover)(uint32_t, TrackedEventInfo *) = nullptr;
+    int32_t (*prepare)(CSOUND *, uint32_t) = nullptr;
+    int32_t (*dispatch)(CSOUND *, uint64_t, const double *, uint32_t) = nullptr;
+    int32_t (*trigger)(CSOUND *, uint64_t, TrackedTriggerResult *) = nullptr;
+    int32_t (*activation)(CSOUND *, const TrackedActivation *, uint32_t *) = nullptr;
+    int32_t (*release)(CSOUND *, const TrackedActivation *, uint32_t *) = nullptr;
+    int32_t (*acknowledge)(CSOUND *, uint64_t) = nullptr;
+};
 
 }  // namespace csound
 }  // namespace blue

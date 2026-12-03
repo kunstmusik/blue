@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <type_traits>
 #include <utility>
 
 #ifdef _WIN32
@@ -18,6 +19,8 @@ csound::csoundInitialize_t CsoundLoader::csoundInitialize = nullptr;
 csound::csoundCreate_t CsoundLoader::csoundCreate = nullptr;
 csound::csoundDestroy_t CsoundLoader::csoundDestroy = nullptr;
 csound::csoundReset_t CsoundLoader::csoundReset = nullptr;
+csound::csoundGetOutputName_t CsoundLoader::csoundGetOutputName = nullptr;
+csound::csoundQueryGlobalVariable_t CsoundLoader::csoundQueryGlobalVariable = nullptr;
 csound::csoundSetOption_t CsoundLoader::csoundSetOption = nullptr;
 csound::csoundCompileOrc_t CsoundLoader::csoundCompileOrc = nullptr;
 csound::csoundCompileCSD_t CsoundLoader::csoundCompileCSD = nullptr;
@@ -53,6 +56,7 @@ struct LoaderState {
   bool loadAttempted = false;
   bool initialized = false;
   CsoundLoadReport report;
+  csound::TrackedEventApi trackedApi;
 };
 
 LoaderState &state() {
@@ -114,12 +118,55 @@ std::string loaderError() {
 
 #endif
 
+CsoundTrackedApiStatus loadTrackedApi(void *handle,
+                                      csound::TrackedEventApi &destination) {
+  csound::TrackedEventApi api;
+  size_t found = 0;
+  const auto bind = [&](const char *name, auto &pointer) {
+    using Pointer = std::decay_t<decltype(pointer)>;
+    pointer = reinterpret_cast<Pointer>(getSymbol(handle, name));
+    if (pointer) {
+      ++found;
+    }
+  };
+  bind("csoundGetTrackedEventInfo", api.discover);
+  bind("csoundPrepareTrackedEvents", api.prepare);
+  bind("csoundDispatchTrackedEvent", api.dispatch);
+  bind("csoundGetTrackedTrigger", api.trigger);
+  bind("csoundGetTrackedActivation", api.activation);
+  bind("csoundReleaseTrackedActivation", api.release);
+  bind("csoundAcknowledgeTrackedEvent", api.acknowledge);
+  if (found == 0) {
+    return CsoundTrackedApiStatus::NOT_PRESENT;
+  }
+  if (found != 7) {
+    return CsoundTrackedApiStatus::PARTIAL_SYMBOLS;
+  }
+  if (api.discover(sizeof(api.info), &api.info) != csound::CSOUND_SUCCESS ||
+      api.info.abiVersion != 1 || api.info.infoSize != sizeof(api.info) ||
+      api.info.handleSize != sizeof(csound::TrackedActivation) ||
+      api.info.triggerResultSize != sizeof(csound::TrackedTriggerResult) ||
+      api.info.sampleBytes != sizeof(double) ||
+      api.info.calculationBytes != sizeof(double) || api.info.reserved != 0) {
+    return CsoundTrackedApiStatus::INCOMPATIBLE_ABI;
+  }
+  constexpr uint32_t requiredCapabilities = 0x7;
+  if ((api.info.capabilities & requiredCapabilities) != requiredCapabilities ||
+      api.info.maxRecords == 0 || api.info.maxPfields < 3) {
+    return CsoundTrackedApiStatus::UNSUPPORTED_MODE;
+  }
+  destination = api;
+  return CsoundTrackedApiStatus::AVAILABLE;
+}
+
 void clearSymbols() {
   CsoundLoader::csoundGetVersion = nullptr;
   CsoundLoader::csoundInitialize = nullptr;
   CsoundLoader::csoundCreate = nullptr;
   CsoundLoader::csoundDestroy = nullptr;
   CsoundLoader::csoundReset = nullptr;
+  CsoundLoader::csoundGetOutputName = nullptr;
+  CsoundLoader::csoundQueryGlobalVariable = nullptr;
   CsoundLoader::csoundSetOption = nullptr;
   CsoundLoader::csoundCompileOrc = nullptr;
   CsoundLoader::csoundCompileCSD = nullptr;
@@ -170,6 +217,10 @@ bool loadAllSymbols(void *handle, std::vector<std::string> &missingSymbols) {
                      missingSymbols);
   loadRequiredSymbol(handle, "csoundReset", CsoundLoader::csoundReset,
                      missingSymbols);
+  CsoundLoader::csoundGetOutputName = reinterpret_cast<csound::csoundGetOutputName_t>(
+      getSymbol(handle, "csoundGetOutputName"));
+  CsoundLoader::csoundQueryGlobalVariable = reinterpret_cast<csound::csoundQueryGlobalVariable_t>(
+      getSymbol(handle, "csoundQueryGlobalVariable"));
   loadRequiredSymbol(handle, "csoundSetOption", CsoundLoader::csoundSetOption,
                      missingSymbols);
   loadRequiredSymbol(handle, "csoundCompileOrc", CsoundLoader::csoundCompileOrc,
@@ -373,6 +424,7 @@ bool CsoundLoader::load(const std::string &explicitPath) {
     loaderState.report.patch = version % 10;
     loaderState.report.missingSymbols.clear();
     loaderState.report.message = "Csound 7 is ready";
+    loaderState.report.trackedApiStatus = loadTrackedApi(handle, loaderState.trackedApi);
     return true;
   }
 
@@ -443,6 +495,29 @@ const char *CsoundLoader::statusName(CsoundLoadStatus status) {
 }
 
 bool CsoundLoader::isLoaded() { return state().libraryHandle != nullptr; }
+
+const char *CsoundLoader::trackedApiStatusName(CsoundTrackedApiStatus status) {
+  switch (status) {
+  case CsoundTrackedApiStatus::NOT_PRESENT:
+    return "not-present";
+  case CsoundTrackedApiStatus::PARTIAL_SYMBOLS:
+    return "partial-symbols";
+  case CsoundTrackedApiStatus::INCOMPATIBLE_ABI:
+    return "incompatible-abi";
+  case CsoundTrackedApiStatus::UNSUPPORTED_MODE:
+    return "unsupported-mode";
+  case CsoundTrackedApiStatus::AVAILABLE:
+    return "available";
+  }
+  return "incompatible-abi";
+}
+
+const csound::TrackedEventApi *CsoundLoader::trackedApi() {
+  const auto &loaderState = state();
+  return loaderState.report.trackedApiStatus == CsoundTrackedApiStatus::AVAILABLE
+             ? &loaderState.trackedApi
+             : nullptr;
+}
 
 const std::string &CsoundLoader::getError() { return state().report.message; }
 

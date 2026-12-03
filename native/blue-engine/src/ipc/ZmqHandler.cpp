@@ -3,6 +3,7 @@
 #include "engine/CsoundEngine.h"
 #include "protocol/Capabilities.h"
 #include "protocol/Protocol.h"
+#include "protocol/RuntimeScoreProtocol.h"
 #include "../automation/AutomationStore.h"
 #include "../automation/AutomationTypes.h"
 
@@ -24,53 +25,6 @@ namespace {
 
 std::string tcpEndpointForPort(int port) {
     return "tcp://*:" + std::to_string(port);
-}
-
-bool isValidUtf8(const std::string& text) {
-    for (size_t i = 0; i < text.size();) {
-        const auto byte = static_cast<unsigned char>(text[i]);
-        if (byte <= 0x7f) {
-            i += 1;
-            continue;
-        }
-        size_t continuationCount = 0;
-        unsigned char firstContinuationMin = 0x80;
-        unsigned char firstContinuationMax = 0xbf;
-        if (byte >= 0xc2 && byte <= 0xdf) {
-            continuationCount = 1;
-        } else if (byte == 0xe0) {
-            continuationCount = 2;
-            firstContinuationMin = 0xa0;
-        } else if (byte >= 0xe1 && byte <= 0xec) {
-            continuationCount = 2;
-        } else if (byte == 0xed) {
-            continuationCount = 2;
-            firstContinuationMax = 0x9f;
-        } else if (byte >= 0xee && byte <= 0xef) {
-            continuationCount = 2;
-        } else if (byte == 0xf0) {
-            continuationCount = 3;
-            firstContinuationMin = 0x90;
-        } else if (byte >= 0xf1 && byte <= 0xf3) {
-            continuationCount = 3;
-        } else if (byte == 0xf4) {
-            continuationCount = 3;
-            firstContinuationMax = 0x8f;
-        } else {
-            return false;
-        }
-        if (i + continuationCount >= text.size()) return false;
-        const auto firstContinuation = static_cast<unsigned char>(text[i + 1]);
-        if (firstContinuation < firstContinuationMin || firstContinuation > firstContinuationMax) {
-            return false;
-        }
-        for (size_t j = 2; j <= continuationCount; ++j) {
-            const auto continuation = static_cast<unsigned char>(text[i + j]);
-            if (continuation < 0x80 || continuation > 0xbf) return false;
-        }
-        i += continuationCount + 1;
-    }
-    return true;
 }
 
 bool parseNamePayload(const std::string& payload, std::string& name) {
@@ -247,113 +201,6 @@ bool parseBatchChannelPayload(
 
 constexpr uint16_t BATCH_MAX_AUTOMATIONS = 256;
 
-bool parseAutomationEntryPayload(
-    const std::string& payload,
-    size_t& offset,
-    AutomationBatchEntry& entry,
-    size_t& nameOffsetOut,
-    size_t& nameLengthOut,
-    std::string& errorMessage) {
-    const size_t payloadSize = payload.size();
-    const size_t remaining = (offset <= payloadSize) ? (payloadSize - offset) : 0;
-    const size_t nameLen = (remaining > 0)
-        ? strnlen(payload.data() + offset, remaining)
-        : 0;
-    if (nameLen == 0 || nameLen == remaining) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] channel name must be a non-empty NUL-terminated string";
-        return false;
-    }
-
-    nameOffsetOut = offset;
-    nameLengthOut = nameLen;
-    entry.channelName.assign(payload, offset, nameLen);
-    if (!isValidUtf8(entry.channelName)) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] channel name must be valid UTF-8";
-        return false;
-    }
-    offset += nameLen + 1;
-
-    if (payloadSize - offset < 1 + 1 + sizeof(uint32_t)) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] payload too small for curve, enabled, and resolution length";
-        return false;
-    }
-
-    const uint8_t curveValue = static_cast<uint8_t>(payload[offset]);
-    if (curveValue > static_cast<uint8_t>(AutomationCurve::EXPONENTIAL)) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] unknown curve code";
-        return false;
-    }
-    entry.curve = static_cast<AutomationCurve>(curveValue);
-    offset += 1;
-
-    const uint8_t enabledValue = static_cast<uint8_t>(payload[offset]);
-    if (enabledValue > 1) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] enabled must be 0 or 1";
-        return false;
-    }
-    entry.enabled = (enabledValue == 1);
-    offset += 1;
-
-    const uint32_t resolutionLength = readUint32LE(payload.data() + offset);
-    offset += sizeof(uint32_t);
-    if (resolutionLength == 0 || resolutionLength > payloadSize - offset) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] resolution length does not fit the payload";
-        return false;
-    }
-
-    entry.resolutionText.assign(payload, offset, resolutionLength);
-    offset += resolutionLength;
-    for (const char c : entry.resolutionText) {
-        if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7e) {
-            errorMessage = "[AUTOMATION_PAYLOAD_INVALID] resolution must be printable ASCII";
-            return false;
-        }
-    }
-
-    JavaBigDecimal parsedResolution;
-    const auto resolutionStatus = parseJavaBigDecimal(entry.resolutionText, parsedResolution);
-    if (resolutionStatus == DecimalParseError::InvalidSyntax) {
-        errorMessage = "[INVALID_DECIMAL_SYNTAX] automation resolution is not valid Java decimal text";
-        return false;
-    }
-    if (resolutionStatus == DecimalParseError::ScaleOverflow) {
-        errorMessage = "[DECIMAL_SCALE_OVERFLOW] automation resolution scale is outside Java int range";
-        return false;
-    }
-    if (parsedResolution.canonicalText() != entry.resolutionText) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] resolution must use canonical Java decimal text";
-        return false;
-    }
-
-    if (payloadSize - offset < sizeof(uint32_t)) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] payload too small for point count";
-        return false;
-    }
-    const uint32_t nPoints = readUint32LE(payload.data() + offset);
-    offset += sizeof(uint32_t);
-
-    const uint64_t pointsBytes = static_cast<uint64_t>(nPoints) * 16u;
-    if (pointsBytes > payloadSize - offset) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] point count does not match remaining bytes";
-        return false;
-    }
-
-    entry.points.clear();
-    entry.points.reserve(nPoints);
-    for (uint32_t i = 0; i < nPoints; ++i) {
-        const double time = readDoubleLE(payload.data() + offset);
-        offset += sizeof(double);
-        const double value = readDoubleLE(payload.data() + offset);
-        offset += sizeof(double);
-        if (!std::isfinite(time) || !std::isfinite(value)) {
-            errorMessage = "[NON_FINITE_AUTOMATION_INPUT] automation points must be finite";
-            return false;
-        }
-        entry.points.emplace_back(time, value);
-    }
-    return true;
-}
-
 bool parseBatchAutomationPayload(
     const std::string& payload,
     std::vector<AutomationBatchEntry>& entries,
@@ -413,6 +260,20 @@ Response responseForAutomationPrepareError(AutomationPrepareError status) {
     }
     return Response::error(
         std::string("[") + automationPrepareErrorName(status) + "] automation definition rejected");
+}
+
+Response setBatchChannels(CsoundEngine& engine, const std::string& payload) {
+    std::vector<BatchChannelEntry> entries;
+    std::string errorMessage;
+    if (!parseBatchChannelPayload(payload, true, entries, errorMessage)) {
+        return Response::error(errorMessage);
+    }
+    std::vector<std::pair<std::string, double>> channelValues;
+    channelValues.reserve(entries.size());
+    for (const auto& entry : entries) {
+        channelValues.emplace_back(entry.name, entry.value);
+    }
+    return engine.setChannels(channelValues) ? Response::ok() : Response::error(engine.getLastError());
 }
 
 }  // namespace
@@ -562,7 +423,15 @@ bool ZmqHandler::processOne() {
         // Handle command
         switch (req.command) {
             case Command::CREATE_ENGINE:
-                if (engine_.create()) {
+            case Command::START:
+                if (!req.payload.empty() && req.payload.size() != 16) {
+                    resp = Response::error("Invalid gate writer identity");
+                    break;
+                }
+                if (req.command == Command::CREATE_ENGINE ? engine_.create() : engine_.start()) {
+                    gateWriter_ = req.payload;
+                    gateWriteId_ = 0;
+                    gateWriteError_.clear();
                     resp = Response::ok();
                 } else {
                     resp = Response::error(engine_.getLastError());
@@ -593,20 +462,14 @@ bool ZmqHandler::processOne() {
                 }
                 break;
 
-            case Command::START:
-                if (engine_.start()) {
-                    resp = Response::ok();
-                } else {
-                    resp = Response::error(engine_.getLastError());
-                }
-                break;
-
             case Command::STOP:
+                gateWriter_.clear();
                 engine_.stop();
                 resp = Response::ok();
                 break;
 
             case Command::DESTROY_ENGINE:
+                gateWriter_.clear();
                 engine_.destroy();
                 resp = Response::ok();
                 break;
@@ -618,6 +481,38 @@ bool ZmqHandler::processOne() {
             case Command::GET_CAPABILITIES:
                 resp = Response::ok(engineCapabilitiesJson());
                 break;
+
+            case Command::RUNTIME_SCORE_STATUS: {
+                RuntimeScoreStatusQuery query;
+                resp = parseRuntimeScoreStatusQuery(req.payload, query)
+                    ? Response::ok(serializeRuntimeScoreStatus(engine_.runtimeScoreStatus(query)))
+                    : Response::error("Invalid Runtime Score status query");
+                break;
+            }
+
+            case Command::RUNTIME_SCORE_PUBLISH: {
+                RuntimeScoreCandidate candidate;
+                resp = parseRuntimeScoreCandidate(req.payload, candidate)
+                    ? Response::ok(serializeRuntimeScoreResult(engine_.publishRuntimeScore(std::move(candidate))))
+                    : Response::error("Invalid Runtime Score publication");
+                break;
+            }
+
+            case Command::RUNTIME_SCORE_CONTROL: {
+                RuntimeScoreControl control;
+                resp = parseRuntimeScoreControl(req.payload, control)
+                    ? Response::ok(serializeRuntimeScoreResult(engine_.controlRuntimeScore(control)))
+                    : Response::error("Invalid Runtime Score control");
+                break;
+            }
+
+            case Command::RUNTIME_SCORE_RETIRE: {
+                RuntimeScoreOwner owner;
+                resp = parseRuntimeScoreRetire(req.payload, owner)
+                    ? Response::ok(serializeRuntimeScoreResult(engine_.retireRuntimeScore(owner)))
+                    : Response::error("Invalid Runtime Score retirement");
+                break;
+            }
 
             case Command::SET_CHANNEL: {
                 // payload: name\0 + double value (8 bytes)
@@ -671,25 +566,45 @@ bool ZmqHandler::processOne() {
                 resp = Response::ok(shm_.getName());
                 break;
 
-            case Command::BATCH_SET_CHANNELS: {
-                // Whole-payload validation happens before any write so the
-                // command is all-or-error at the protocol boundary.
-                std::vector<BatchChannelEntry> entries;
-                std::string errorMessage;
-                if (!parseBatchChannelPayload(req.payload, true, entries, errorMessage)) {
-                    resp = Response::error(errorMessage);
+            case Command::BATCH_SET_CHANNELS:
+                resp = setBatchChannels(engine_, req.payload);
+                break;
+
+            case Command::ORDERED_GATE_WRITE: {
+                constexpr size_t identitySize = 24;
+                if (req.payload.size() < identitySize || readUint64LE(req.payload.data() + 16) == 0) {
+                    resp = Response::error("Invalid ordered gate write identity");
                     break;
                 }
-                std::vector<std::pair<std::string, double>> channelValues;
-                channelValues.reserve(entries.size());
-                for (const auto& entry : entries) {
-                    channelValues.emplace_back(entry.name, entry.value);
+                const auto id = readUint64LE(req.payload.data() + 16);
+                auto reply = req.payload.substr(0, identitySize);
+                if (req.payload.compare(0, 16, gateWriter_) != 0 || id < gateWriteId_) {
+                    resp = Response::ok(reply + static_cast<char>(GateWriteOutcome::Unavailable));
+                    break;
                 }
-                if (engine_.setChannels(channelValues)) {
-                    resp = Response::ok();
-                } else {
-                    resp = Response::error(engine_.getLastError());
+                if (id > gateWriteId_) {
+                    gateWriteId_ = id;
+                    gateWriteError_.clear();
+                    if (req.payload.size() == identitySize) {
+                        gateWriteOutcome_ = GateWriteOutcome::Fenced;
+                    } else {
+                        const auto write = setBatchChannels(engine_, req.payload.substr(identitySize));
+                        gateWriteOutcome_ = write.status == Status::OK
+                            ? GateWriteOutcome::Drained : GateWriteOutcome::Rejected;
+                        gateWriteError_ = write.payload;
+                        gateWriteReceipt_ = engine_.channelWriteReceipt();
+                        gateWriteGeneration_ = engine_.getChannelBindingGeneration();
+                    }
                 }
+                auto outcome = gateWriteOutcome_;
+                if (outcome == GateWriteOutcome::Drained) {
+                    if (gateWriteGeneration_ != engine_.getChannelBindingGeneration()) {
+                        outcome = GateWriteOutcome::Unavailable;
+                    } else if (!engine_.channelWriteConsumed(gateWriteReceipt_)) {
+                        outcome = GateWriteOutcome::Queued;
+                    }
+                }
+                resp = Response::ok(reply + static_cast<char>(outcome) + gateWriteError_);
                 break;
             }
 

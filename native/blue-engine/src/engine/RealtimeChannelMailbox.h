@@ -82,6 +82,12 @@ public:
     return ConsumeResult::Applied;
   }
 
+  uint64_t lastEnqueued() const noexcept { return writeIndex_.load(std::memory_order_acquire); }
+  uint64_t lastConsumed() const noexcept { return readIndex_.load(std::memory_order_acquire); }
+  bool consumed(uint64_t receipt) const noexcept {
+    return lastConsumed() >= receipt;
+  }
+
   // Requires producer and consumer to be quiescent. Lifecycle code calls this
   // only after joining the performance thread.
   void reset() noexcept {

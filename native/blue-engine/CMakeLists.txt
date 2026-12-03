@@ -94,11 +94,19 @@ endif()
 file(COPY "${BLUE_ENGINE_PARITY_FIXTURES_SOURCE_DIR}/" DESTINATION
     "${BLUE_ENGINE_PARITY_FIXTURES_DIR}")
 
+set(BLUE_RUNTIME_SCORE_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreTransport.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreSession.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreReconciliation.cpp
+)
+
 # Main executable
 add_executable(blue-engine
     src/main.cpp
     src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     src/ipc/ZmqHandler.cpp
+    src/protocol/RuntimeScoreProtocol.cpp
     src/ipc/SharedMemory.cpp
     src/csound/CsoundLoader.cpp
     src/csound/CsoundRuntimeServices.cpp
@@ -142,6 +150,7 @@ endif()
 add_executable(benchmark_engine
     src/benchmark_main.cpp
     src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     src/csound/CsoundLoader.cpp
     src/ipc/SharedMemory.cpp
     src/automation/AutomationStore.cpp

@@ -16,10 +16,13 @@ constexpr int BLUE_ENGINE_CAPABILITIES_SCHEMA_VERSION = 1;
 constexpr const char* BLUE_ENGINE_AUTOMATION_DECIMAL_FEATURE = "automation-decimal-v1";
 constexpr const char* BLUE_ENGINE_OWNER_LIVENESS_FEATURE = "owner-liveness-v1";
 // Batch channel set/get commands (Protocol.h BATCH_SET/BATCH_GET_CHANNELS).
+constexpr const char* BLUE_ENGINE_GATE_WRITE_FEATURE = "batch-gate-writes-v1";
 constexpr const char* BLUE_ENGINE_BATCH_CHANNELS_FEATURE = "batch-channels-v1";
 // Batch automation create/update commands (Protocol.h BATCH_CREATE/BATCH_UPDATE_AUTOMATIONS).
 constexpr const char* BLUE_ENGINE_BATCH_AUTOMATIONS_FEATURE = "batch-automations-v1";
 constexpr const char* BLUE_ENGINE_MIXER_METERING_FEATURE = "mixer-metering-v1";
+constexpr const char* BLUE_ENGINE_RUNTIME_CHANNEL_ORDER_FEATURE = "runtime-score-channel-order-v1";
+constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_FEATURE = "runtime-score-v5";
 
 std::string engineCapabilitiesJson();
 std::string csoundProbeJson(const CsoundLoadReport &report);

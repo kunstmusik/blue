@@ -149,30 +149,60 @@ Binary protocol over two ZeroMQ transports:
 
 ### Commands
 
-| Code | Command            | Payload (request)                                                                                                                                                     |
-| ---- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0x01 | CREATE_ENGINE      | none                                                                                                                                                                  |
-| 0x02 | COMPILE_ORC        | orchestra string (UTF-8)                                                                                                                                              |
-| 0x03 | READ_SCORE         | score string (UTF-8)                                                                                                                                                  |
-| 0x04 | SET_OPTION         | option string (UTF-8)                                                                                                                                                 |
-| 0x05 | START              | none                                                                                                                                                                  |
-| 0x06 | STOP               | none                                                                                                                                                                  |
-| 0x07 | DESTROY_ENGINE     | none                                                                                                                                                                  |
-| 0x08 | GET_ENGINE_STATE   | none (response: JSON state snapshot)                                                                                                                                  |
-| 0x09 | GET_CAPABILITIES   | none (response: immutable engine/protocol/features JSON)                                                                                                              |
-| 0x10 | SET_CHANNEL        | `name\0` + double value (8B)                                                                                                                                          |
-| 0x11 | GET_CHANNEL        | `name\0` (response: double value)                                                                                                                                     |
-| 0x12 | CREATE_CHANNEL     | `name\0` + initial double value (8B)                                                                                                                                  |
-| 0x13 | GET_SHM_NAME       | none (response: shared memory name as UTF-8)                                                                                                                          |
-| 0x20 | CREATE_AUTOMATION  | `channel\0` + curve(1B) + enabled(1B) + resolutionLength(u32-le) + canonical resolution text (UTF-8) + n_points(u32-le) + points(time,value) pairs (16B each, f64-le) |
-| 0x21 | UPDATE_AUTOMATION  | same payload as CREATE_AUTOMATION                                                                                                                                     |
-| 0x22 | DELETE_AUTOMATION  | `channel\0`                                                                                                                                                           |
-| 0x23 | ENABLE_AUTOMATION  | `channel\0`                                                                                                                                                           |
-| 0x24 | DISABLE_AUTOMATION | `channel\0`                                                                                                                                                           |
-| 0x25 | LIST_AUTOMATIONS   | none (response: count + entries)                                                                                                                                      |
-| 0x26 | CLEAR_AUTOMATIONS  | none                                                                                                                                                                  |
+| Code | Command                  | Payload (request)                                                                                                                                                     |
+| ---- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0x01 | CREATE_ENGINE            | empty or fresh 16-byte writer nonce for `batch-gate-writes-v1`                                                                                                        |
+| 0x02 | COMPILE_ORC              | orchestra string (UTF-8)                                                                                                                                              |
+| 0x03 | READ_SCORE               | score string (UTF-8)                                                                                                                                                  |
+| 0x04 | SET_OPTION               | option string (UTF-8)                                                                                                                                                 |
+| 0x05 | START                    | empty or fresh 16-byte writer nonce for `batch-gate-writes-v1`                                                                                                        |
+| 0x06 | STOP                     | none                                                                                                                                                                  |
+| 0x07 | DESTROY_ENGINE           | none                                                                                                                                                                  |
+| 0x08 | GET_ENGINE_STATE         | none (response: JSON state snapshot)                                                                                                                                  |
+| 0x09 | GET_CAPABILITIES         | none (response: immutable engine/protocol/features JSON)                                                                                                              |
+| 0x10 | SET_CHANNEL              | `name\0` + double value (8B)                                                                                                                                          |
+| 0x11 | GET_CHANNEL              | `name\0` (response: double value)                                                                                                                                     |
+| 0x12 | CREATE_CHANNEL           | `name\0` + initial double value (8B)                                                                                                                                  |
+| 0x13 | GET_SHM_NAME             | none (response: shared memory name as UTF-8)                                                                                                                          |
+| 0x14 | BATCH_SET_CHANNELS       | count (u16-le) and packed name/value entries (feature `batch-channels-v1`)                                                                                            |
+| 0x15 | BATCH_GET_CHANNELS       | count (u16-le) and packed names (feature `batch-channels-v1`)                                                                                                         |
+| 0x16 | ORDERED_GATE_WRITE       | writer nonce (16B), positive write ID (u64-le), optional BATCH_SET_CHANNELS payload (feature `batch-gate-writes-v1`)                                                  |
+| 0x20 | CREATE_AUTOMATION        | `channel\0` + curve(1B) + enabled(1B) + resolutionLength(u32-le) + canonical resolution text (UTF-8) + n_points(u32-le) + points(time,value) pairs (16B each, f64-le) |
+| 0x21 | UPDATE_AUTOMATION        | same payload as CREATE_AUTOMATION                                                                                                                                     |
+| 0x22 | DELETE_AUTOMATION        | `channel\0`                                                                                                                                                           |
+| 0x23 | ENABLE_AUTOMATION        | `channel\0`                                                                                                                                                           |
+| 0x24 | DISABLE_AUTOMATION       | `channel\0`                                                                                                                                                           |
+| 0x25 | LIST_AUTOMATIONS         | none (response: count + entries)                                                                                                                                      |
+| 0x26 | CLEAR_AUTOMATIONS        | none                                                                                                                                                                  |
+| 0x27 | BATCH_CREATE_AUTOMATIONS | `count(u16-le)` + packed automation entries (feature `batch-automations-v1`)                                                                                          |
+| 0x28 | BATCH_UPDATE_AUTOMATIONS | `count(u16-le)` + packed automation entries (feature `batch-automations-v1`)                                                                                          |
+| 0x30 | RUNTIME_SCORE_STATUS     | readiness, owned command lookup, abandon-if-unseen command lookup, or exact revision lookup (feature `runtime-score-v5`)                                              |
+| 0x31 | RUNTIME_SCORE_PUBLISH    | `owner(16B)` + `revision(u64-le)` + `expectedAppliedRevision(u64-le)` + `endBeat(f64)` + `tailSeconds(f64)` + tempo + events + automation batch                       |
+| 0x32 | RUNTIME_SCORE_CONTROL    | `owner(16B)` + `commandId(u64-le)` + `requiredAppliedRevision(u64-le)` + `kind(u8)` + kind-specific parameters                                                        |
+| 0x33 | RUNTIME_SCORE_RETIRE     | `owner(16B)`                                                                                                                                                          |
 
 `GET_SHM_NAME` returns a mirror of current scalar control-channel state. It is not the source of truth for channel writes.
+
+### Ordered mixer gate writes
+
+A client that negotiates `batch-gate-writes-v1` installs a fresh writer nonce
+on each successful CREATE_ENGINE and START. STOP and DESTROY_ENGINE invalidate
+it. The mixer gate publisher issues one ordered write at a time per performance,
+including each staging batch and the final commit. An empty batch body queries
+that exact write and fences it if it has not arrived. A delayed original then
+cannot change any channel. Only the latest write ID is retained. Lower IDs
+and foreign writers cannot enqueue writes.
+
+A successful protocol envelope echoes the 24-byte identity followed by one
+status byte. Status 0 confirms the complete write drained from the channel
+FIFO. Status 1 reports a definitive rejection followed by its UTF-8 diagnostic.
+Status 2 confirms a previously unseen write was fenced. Status 3 reports an
+expired or foreign identity. Status 4 means the audio thread has yet to drain
+the admitted write. Polling sends only the original identity. The mixer verifies
+the applied-token channel before confirming the audible vector. On an older
+`batch-channels-v1` sidecar, a lost switch can still be confirmed by that echo.
+Without either a matching echo or an exact write outcome, the publisher reserves
+the bank until performance replacement.
 
 ### Engine State Events
 
@@ -222,6 +252,72 @@ The resolution is an exact Java-compatible decimal string. It is not a binary
 floating-point value and there are no behavioral `resolutionScale` or
 `highPrecision` fields. Automation times, values, bounds, and channel values
 remain binary64.
+
+### Runtime Score v5 (`runtime-score-v5`)
+
+`GET_CAPABILITIES` advertises `runtime-score-v5` as an additive capability on
+protocol version 2. `--probe-csound --json` separately reports the loaded
+Csound library's tracked-host readiness in `csound.runtimeScoreHost`
+(`available`, `not-present`, `partial-symbols`, `incompatible-abi`, or
+`unsupported-mode`), and `RUNTIME_SCORE_STATUS` (`0x30`) reports live
+session readiness (`ready`, `no-engine`, `no-extension`,
+`incompatible-extension`, `unsupported-session`, or `unqualified`).
+
+The companion capability `runtime-score-channel-order-v1` orders queued writes to Score-owned mixer parameters. Revisions changing those parameters wait for the audio thread to consume their earlier writes. Current Blue clients require both capabilities for Runtime Score playback.
+
+An owned status query can observe a command for same-ID retry or resolve a cancelled command. The latter fences an unseen ID before returning its result, so a delayed seek cannot move the cursor after rollback. See the [wire format](../../specs/124-runtime-score-scheduling/contracts/engine-runtime.md#runtime-score-v5-wire-format).
+
+Rejected Score revisions retain a typed cause. An exact publication lookup returns
+the missing Csound channel name, the applicable start or voice limit, or the
+transport, Score or binding failure. The application associates it with the edit
+label and keeps the previously applied revision playing.
+
+- **Protocol & bounds**: Multi-byte fields are little-endian with 64-bit unsigned
+  identities/frames and binary64 finite timings/p-fields. Wire bounds cap a
+  candidate at 4 MiB, 8,192 events, 1,024 tempo points, 64 p-fields per event,
+  256 automation channels, 65,536 automation points, 4,096 fixed channel writes, and 60 s drain tail;
+  runtime bounds cap 16 pending commands, 32 retained command results, 64 due
+  activations per block, 1 loop wrap per block, and 2 retained schedule
+  generations, further bounded by the host's reported `maxRecords` (4,096) and
+  `maxPfields` (1,998).
+- **Supported behavior**: Runs a monotonic engine-frame transport with
+  anchor-preserving tempo-map adoption (step and linear BPM segments),
+  half-open loop ranges (`[start, end)` with minimum length of one `ksmps`
+  quantum), synchronized per-block automation evaluation, bounded immutable
+  candidate handoff with off-thread reclamation, and source-scoped voice
+  reconciliation (selective release of removed/moved voices, remaining-duration
+  retrigger on changed fields, early-release deadline tightening without
+  extending initialized durations, and preservation of unaffected same-target
+  voices and unrelated live input).
+- **Recovery semantics**: Owners `(sessionId, generation)` bind on initial
+  publication and rotate on orchestra compilation, failed host preparation, retirement, or restart; foreign or
+  retired owners receive `stale-owner` without mutating state. Publications are
+  fenced against `expectedAppliedRevision` so deferred or rejected candidates
+  keep the prior revision active. Ordered control IDs are recorded in a
+  bounded 32-entry result ring (`not-seen`, `admitted`, `applied`, `rejected`,
+  `dependency`, `expired`, `stale-owner`) so clients can query
+  `RUNTIME_SCORE_STATUS` after transport timeouts and perform at most one
+  idempotent retry on `not-seen` without duplicate audible triggers. Dispatch
+  or capacity failures increment `failedDispatchCount` and record
+  `lastFailedTrigger`/`lastDispatchError` without dropping sounding voices;
+  host tracking faults require destroying/resetting the engine instance.
+- **Qualification limits & fallback**: Blue Engine loads the 7-symbol tracked
+  Csound ABI (`csoundGetTrackedEventInfo`, `csoundPrepareTrackedEvents`,
+  `csoundDispatchTrackedEvent`, `csoundGetTrackedTrigger`,
+  `csoundGetTrackedActivation`, `csoundReleaseTrackedActivation`,
+  `csoundAcknowledgeTrackedEvent`) as an all-or-nothing optional group,
+  requiring ABI v1, 8-byte `cs_float`/`cs_double`, capability flags `0x7`
+  (synchronous due dispatch, exact release, terminal retention), and
+  single-threaded synchronous initialization (rejecting `--realtime` async
+  init, parallel performance, beat-mode `-t`, and `--sample-accurate`).
+  Default qualification covers macOS ARM64, tracked Csound 7.0.0, 48 kHz,
+  64-frame blocks, and the null backend with DAC output. The sidecar checks
+  the compiled audio configuration before accepting a session.
+  `BLUE_RUNTIME_SCORE_TEST_PROFILE=0` forces whole-CSD playback.
+  `BLUE_RUNTIME_SCORE_TEST_PROFILE=1` enables unpackaged testing of the
+  same audio configuration on other platforms. Unextended Csound libraries, partial symbol groups, ABI
+  mismatches, unsupported session modes, and unqualified builds/platforms
+  report non-ready status and fall back to whole-CSD playback.
 
 ## Test Clients
 

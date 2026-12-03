@@ -42,7 +42,7 @@ void testBenchmarkMatrixSchemaStructure() {
 
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
   testBenchmarkMatrixSchemaStructure();
 
   const auto explicitCandidates =
@@ -117,6 +117,33 @@ int main() {
   assert(report.requestedPath ==
          "/path/that/does/not/exist/libcsound64");
   assert(!report.ready());
+  blue::CsoundLoader::unload();
+
+  using Status = blue::CsoundTrackedApiStatus;
+  const Status profiles[] = {
+      Status::NOT_PRESENT, Status::AVAILABLE, Status::PARTIAL_SYMBOLS,
+      Status::INCOMPATIBLE_ABI, Status::INCOMPATIBLE_ABI,
+      Status::INCOMPATIBLE_ABI, Status::UNSUPPORTED_MODE};
+  assert(argc == 1 + static_cast<int>(sizeof(profiles) / sizeof(profiles[0])));
+  for (int index = 1; index < argc; ++index) {
+    assert(blue::CsoundLoader::load(argv[index]));
+    const auto &selected = blue::CsoundLoader::getReport();
+    assert(selected.ready()); // Optional symbols never decide static playback readiness.
+    assert(selected.trackedApiStatus == profiles[index - 1]);
+    const auto *api = blue::CsoundLoader::trackedApi();
+    if (profiles[index - 1] == Status::AVAILABLE) {
+      assert(api && api->prepare && api->dispatch && api->trigger &&
+             api->activation && api->release && api->acknowledge);
+      assert(api->info.maxRecords == 4096 && api->info.maxPfields == 1998);
+    } else {
+      assert(!api);
+    }
+    blue::CsoundLoader::unload();
+    assert(!blue::CsoundLoader::trackedApi());
+    assert(blue::CsoundLoader::getReport().trackedApiStatus == Status::NOT_PRESENT);
+  }
+  assert(blue::CsoundLoader::load(argv[2]));
+  assert(blue::CsoundLoader::trackedApi());
   blue::CsoundLoader::unload();
 
   std::cout << "Csound probe tests passed\n";

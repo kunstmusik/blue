@@ -48,8 +48,10 @@ add_executable(test_automation_protocol
     test_automation_protocol.cpp
     java_parity_fixtures.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
@@ -96,7 +98,17 @@ set_target_properties(test_csound_probe PROPERTIES CXX_STANDARD 17 CXX_STANDARD_
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_csound_probe PRIVATE dl)
 endif()
-add_test(NAME CsoundProbeTests COMMAND test_csound_probe)
+set(runtime_score_mock_libraries)
+foreach(profile RANGE 0 6)
+    set(mock_target test_csound_tracked_library_${profile})
+    add_library(${mock_target} SHARED test_csound_tracked_library.cpp)
+    target_include_directories(${mock_target} PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_compile_definitions(${mock_target} PRIVATE BLUE_TRACKED_TEST_PROFILE=${profile})
+    set_target_properties(${mock_target} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    add_dependencies(test_csound_probe ${mock_target})
+    list(APPEND runtime_score_mock_libraries $<TARGET_FILE:${mock_target}>)
+endforeach()
+add_test(NAME CsoundProbeTests COMMAND test_csound_probe ${runtime_score_mock_libraries})
 
 add_executable(test_realtime_channel_mailbox
     test_realtime_channel_mailbox.cpp
@@ -147,8 +159,10 @@ endif()
 add_executable(test_channel_bridge
     test_channel_bridge.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
@@ -172,6 +186,7 @@ set_tests_properties(ChannelBridgeTests PROPERTIES
 add_executable(test_csound_integration
     test_csound_integration.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundRuntimeServices.cpp
@@ -192,12 +207,21 @@ set_tests_properties(CsoundIntegrationTests PROPERTIES
     SKIP_RETURN_CODE 77
 )
 
+add_test(NAME RuntimeScoreCsoundIntegrationTests
+    COMMAND test_csound_integration --runtime-score-only)
+set_tests_properties(RuntimeScoreCsoundIntegrationTests PROPERTIES
+    LABELS "integration;requires-csound"
+    ENVIRONMENT "BLUE_RUNTIME_SCORE_TEST_PROFILE=1"
+    SKIP_RETURN_CODE 77
+)
+
 # Lifecycle stress target used by AddressSanitizer/ThreadSanitizer runs. The
 # default CTest invocation keeps it short; the documented stress command
 # passes --duration-seconds 600 for the full soak.
 add_executable(test_csound_stress
     test_csound_stress.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
@@ -235,8 +259,10 @@ set_tests_properties(CsoundLifecycleStress PROPERTIES
 add_executable(test_meter_sampling
     test_meter_sampling.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
@@ -272,8 +298,10 @@ set_tests_properties(MeterSamplingTests PROPERTIES
 add_executable(test_metering_benchmark
     test_metering_benchmark.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
@@ -300,8 +328,10 @@ set_tests_properties(MeteringBenchmarkSoak PROPERTIES
 add_executable(test_zmq_idle_wakeup
     test_zmq_idle_wakeup.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
@@ -334,8 +364,10 @@ add_test(NAME OwnerMonitorTests COMMAND test_owner_monitor)
 add_executable(test_engine_concurrency
     test_engine_concurrency.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
@@ -367,3 +399,37 @@ if(WIN32)
     add_executable(test_windows_confined_render_lock test_windows_confined_render_lock.cpp)
     add_test(NAME WindowsConfinedRenderLockTests COMMAND test_windows_confined_render_lock)
 endif()
+
+add_executable(test_runtime_score_transport
+    test_runtime_score_transport.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreTransport.cpp
+)
+target_include_directories(test_runtime_score_transport PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME RuntimeScoreTransportTests COMMAND test_runtime_score_transport)
+
+add_executable(test_runtime_score_publication test_runtime_score_publication.cpp)
+target_include_directories(test_runtime_score_publication PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME RuntimeScorePublicationTests COMMAND test_runtime_score_publication)
+
+add_executable(test_runtime_score_reconciliation
+    test_runtime_score_reconciliation.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
+)
+target_include_directories(test_runtime_score_reconciliation PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_runtime_score_reconciliation PRIVATE Boost::boost)
+add_test(NAME RuntimeScoreReconciliationTests COMMAND test_runtime_score_reconciliation)
+
+add_executable(test_runtime_score_protocol
+    test_runtime_score_protocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
+)
+target_include_directories(test_runtime_score_protocol PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_runtime_score_protocol PRIVATE Boost::boost)
+target_compile_definitions(test_runtime_score_protocol PRIVATE
+    BLUE_RUNTIME_SCORE_WIRE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/runtime-score-wire.tsv")
+add_test(NAME RuntimeScoreProtocolTests COMMAND test_runtime_score_protocol)
