@@ -164,7 +164,7 @@ describe('Runtime Score controls', () => {
     });
   });
 
-  it('keeps established Play and Stop controls for fallback, with the provided reason', () => {
+  it('keeps the standard transport available without a fallback status card', () => {
     useProjectStore.getState().setProjectInfo({
       ...createEmptyProjectEditorSnapshot(),
       loaded: true,
@@ -174,15 +174,15 @@ describe('Runtime Score controls', () => {
       path: 'static',
       sequence: 51,
       sessionId: 11,
-      reason: 'The selected Csound build does not support tracked voices.',
+      reason: 'Runtime Score is qualified at 48 kHz with 64-frame blocks.',
     });
     const { container, root } = renderControls();
     expect(container.querySelector('button[aria-label="Stop playback"]')).not.toBeNull();
     expect(container.querySelector('button[aria-label="Pause playback"]')).toBeNull();
-    const statusEl = container.querySelector('[role="status"]');
-    expect(statusEl?.getAttribute('data-runtime-state')).toBe('static');
-    expect(statusEl?.textContent).toContain(
-      'The selected Csound build does not support tracked voices.',
+    expect(container.querySelector('[data-runtime-state]')).toBeNull();
+    expect(container.textContent).not.toContain('Standard Score');
+    expect(container.textContent).not.toContain(
+      'Runtime Score is qualified at 48 kHz with 64-frame blocks.',
     );
     act(() => root.unmount());
   });

@@ -42,7 +42,7 @@ function ToolbarIconButton({
   );
 }
 
-type RuntimeScoreStatusState = 'applied' | 'pending' | 'failed' | 'unavailable' | 'static';
+type RuntimeScoreStatusState = 'applied' | 'pending' | 'failed' | 'unavailable';
 
 interface RuntimeScoreStatusView {
   state: RuntimeScoreStatusState;
@@ -57,7 +57,6 @@ const RUNTIME_SCORE_STATUS_STYLES: Record<RuntimeScoreStatusState, string> = {
   pending: 'border-app-accent/40 bg-app-accent/10 text-app-text-bright',
   failed: 'border-app-danger/50 bg-app-danger/10 text-app-error',
   unavailable: 'border-app-warning/50 bg-app-warning/10 text-app-warning',
-  static: 'border-app-border-muted bg-app-canvas/70 text-app-text-muted',
 };
 
 const RUNTIME_SCORE_BADGE_STYLES: Record<RuntimeScoreStatusState, string> = {
@@ -65,24 +64,13 @@ const RUNTIME_SCORE_BADGE_STYLES: Record<RuntimeScoreStatusState, string> = {
   pending: 'text-app-accent',
   failed: 'text-app-error',
   unavailable: 'text-app-warning',
-  static: 'text-app-text-muted',
 };
 
 function buildRuntimeScoreStatusView(
   status: ReturnType<typeof usePlaybackStore.getState>['runtimeScoreStatus'],
   runtimeControlError: string | null,
 ): RuntimeScoreStatusView | null {
-  if (!status) return null;
-  if (status.path === 'static') {
-    if (!status.reason) return null;
-    return {
-      state: 'static',
-      stateLabel: 'Standard Score',
-      revisionLabel: '',
-      detailText: status.reason,
-      fullText: `Standard Score · ${status.reason}`,
-    };
-  }
+  if (status?.path !== 'runtime') return null;
 
   const applied =
     status.appliedRevision === null ? 'Preparing' : `Revision ${status.appliedRevision} applied`;
@@ -140,11 +128,9 @@ function RuntimeScoreStatus(): React.ReactElement {
     >
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
         <span className={cn('font-semibold', RUNTIME_SCORE_BADGE_STYLES[view.state])}>
-          {view.state === 'static' ? view.stateLabel : `Runtime · ${view.stateLabel}`}
+          Runtime · {view.stateLabel}
         </span>
-        {view.revisionLabel ? (
-          <span className="text-app-text-soft">{view.revisionLabel}</span>
-        ) : null}
+        <span className="text-app-text-soft">{view.revisionLabel}</span>
       </div>
       {view.detailText ? (
         <div className="whitespace-normal break-words text-app-text">{view.detailText}</div>

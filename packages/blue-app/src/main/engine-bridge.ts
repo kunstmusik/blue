@@ -517,6 +517,7 @@ export class EngineBridge {
   }
 
   sendRuntimeScoreFallback(documentId: string, reason: string): void {
+    this.outputCallback?.(`Using standard Score playback. ${reason}\n`, 'stdout');
     const status: RuntimeScorePlaybackStatus = {
       path: 'static',
       sequence: ++this.runtimeScoreSequence,

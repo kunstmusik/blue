@@ -98,13 +98,32 @@ it('displays Runtime Score transport, diagnostics, Pause/Resume, and Rewind seek
     expect(control).toHaveBeenLastCalledWith({ sessionId: 1, type: 'resume' });
 
     const rewind = page.getByRole('button', { name: 'Rewind to Start', exact: true });
-    await rewind.click();
-    await useProjectStore.getState().flushPendingPatches();
+    control.mockResolvedValueOnce({ status: 'rejected', reason: 'Seek out of range.' });
+    await act(async () => {
+      await rewind.click();
+      await useProjectStore.getState().flushPendingPatches();
+    });
     expect(control).toHaveBeenLastCalledWith({
       sessionId: 1,
       type: 'seek',
       positionBeat: 0,
     });
+    expect(status.element().textContent).toContain('Seek out of range.');
+
+    act(() =>
+      usePlaybackStore.getState().acceptRuntimeScoreStatus({
+        path: 'static',
+        sessionId: 2,
+        sequence: 3,
+        reason: 'The selected Csound build does not support tracked voices.',
+      }),
+    );
+    await expect.element(page.getByRole('button', { name: 'Stop playback' })).toBeVisible();
+    expect(mount.querySelector('[data-runtime-state]')).toBeNull();
+    expect(mount.innerText).not.toContain('Standard Score');
+    expect(mount.innerText).not.toContain(
+      'The selected Csound build does not support tracked voices.',
+    );
   } finally {
     act(() => root.unmount());
     mount.remove();

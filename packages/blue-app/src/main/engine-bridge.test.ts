@@ -2284,10 +2284,16 @@ i1 0 1
 
     const publish = vi.fn();
     const { bridge, fakeClient } = await wireRuntimeTest({ publishRuntimeScore: publish });
+    const output = vi.fn();
+    bridge.setOutputCallback(output);
     const broadcast = vi.spyOn(workbenchWindowHost, 'broadcastToWorkbenchWindows');
     try {
       expect(await bridge.playCSD(data.toCSD())).toMatchObject({ ok: true });
       bridge.sendRuntimeScoreFallback('ramp-project', prepared.reason);
+      expect(output).toHaveBeenCalledWith(
+        `Using standard Score playback. ${prepared.reason}\n`,
+        'stdout',
+      );
       expect(fakeClient.startCallCount).toBe(1);
       expect(publish).not.toHaveBeenCalled();
       expect(bridge.hasRuntimeScorePlayback()).toBe(false);
