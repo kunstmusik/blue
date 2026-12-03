@@ -68,12 +68,18 @@ export interface PreparedClipPlacement {
 // before allocating the intervals or copies on the document owner.
 const MAX_PLACEMENTS = 100_000;
 
-function startsBeforeEnd(beat: number, intervalStart: number, intervalEnd: number): boolean {
+function startsBeforeEnd(
+  beat: number,
+  intervalStart: number,
+  intervalEnd: number,
+  otherDuration: number,
+): boolean {
   // A copied item adds its typed duration to its own start, which may round
-  // differently from the boundary computed from the scene anchor.
+  // differently from the scene boundary. An overlap cannot be roundoff
+  // if it accounts for a material part of either item.
   const roundoff = Math.min(
     Number.EPSILON * Math.abs(intervalEnd),
-    (intervalEnd - intervalStart) * Math.sqrt(Number.EPSILON),
+    Math.min(intervalEnd - intervalStart, otherDuration) * Math.sqrt(Number.EPSILON),
   );
   return intervalEnd - beat > roundoff;
 }
@@ -235,16 +241,22 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
         continue;
       }
       if (existingStart === existingEnd) continue;
+      const occupiedDuration = existingEnd - existingStart;
       // Interval ends are monotone. Find the first proposal that could overlap this block.
       let low = 0;
       let high = intervals.length;
       while (low < high) {
         const index = Math.floor((low + high) / 2);
         const interval = intervals[index]!;
-        if (startsBeforeEnd(existingStart, interval.startBeat, interval.endBeat)) high = index;
+        if (startsBeforeEnd(existingStart, interval.startBeat, interval.endBeat, occupiedDuration))
+          high = index;
         else low = index + 1;
       }
-      if (intervals[low] && startsBeforeEnd(intervals[low].startBeat, existingStart, existingEnd)) {
+      const next = intervals[low];
+      if (
+        next &&
+        startsBeforeEnd(next.startBeat, existingStart, existingEnd, next.endBeat - next.startBeat)
+      ) {
         blockers.push(
           `${label}. Placement overlaps “${existing.getName()}” at beats ${existingStart}–${existingEnd}.`,
         );

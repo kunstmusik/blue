@@ -14,7 +14,8 @@ import {
   TrackLayerGroup,
 } from '@blue/data';
 import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
-import { AudioFileAccess, resolveAudioPath } from './audio-file-access';
+import { AudioFileAccess } from './audio-file-access';
+import { resolveAudioPath } from './audio-path';
 import { ProjectSession } from './project-session';
 
 const dirs: string[] = [];

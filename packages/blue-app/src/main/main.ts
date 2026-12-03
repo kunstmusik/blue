@@ -1,6 +1,7 @@
 import { recoverMacRenderScratch } from './macos-render-scratch';
 import { AudioFileAccess } from './audio-file-access';
 import { clipMediaBasePath, prepareProjectForSave } from './clip-media-paths';
+import { prepareProjectTuningDependencies } from './tuning-scale-dependencies';
 import { AUDIO_FILE_PLAYER_EXTENSIONS } from '../shared/audio-player-formats';
 /**
  * Electron main process — manages app window, file dialogs, and engine lifecycle.
@@ -4081,19 +4082,21 @@ async function startPlayback(
         },
         runProjectOnLoad: () => runProjectOnLoad(data, forceProcessOnLoad),
         generateRealtimeCsd: async (javaRuntimeClient) => {
-          renderWholeCsd = () =>
-            javaRuntimeClient
-              ? data.toRealtimePlaybackCSDAsync(
+          renderWholeCsd = () => {
+            const preparedProject = prepareProjectTuningDependencies(data);
+            return javaRuntimeClient
+              ? preparedProject.toRealtimePlaybackCSDAsync(
                   javaScriptSession ?? undefined,
                   javaRuntimeClient,
                   emitMetering,
                   preflight.manifest,
                 )
-              : data.toRealtimePlaybackCSD(
+              : preparedProject.toRealtimePlaybackCSD(
                   javaScriptSession ?? undefined,
                   emitMetering,
                   preflight.manifest,
                 );
+          };
           extraRealtimeOptions = buildRealtimeEngineOptions(data, getCurrentProjectDirectory());
           const timeline = !activeAuditionPlayback && documentAtStart.documentId !== null;
           const properties = data.getProjectProperties();
@@ -6607,11 +6610,11 @@ ipcRegistration.handle('blue-x7-effective-values', async (_event, request: unkno
   );
 });
 
-ipcRegistration.handle('get-audio-file-metadata', (_event, file: unknown) =>
-  audioFiles.metadata(file),
+ipcRegistration.handle('get-audio-file-metadata', (_event, file: unknown, owner?: unknown) =>
+  audioFiles.metadata(file, owner),
 );
-ipcRegistration.handle('read-audio-file-bytes', (_event, file: unknown) =>
-  audioFiles.readScoreBytes(file),
+ipcRegistration.handle('read-audio-file-bytes', (_event, file: unknown, owner?: unknown) =>
+  audioFiles.readScoreBytes(file, owner),
 );
 ipcRegistration.handle('read-authorized-audio-file-bytes', (_event, file: unknown) =>
   audioFiles.readPlayerBytes(file),

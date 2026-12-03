@@ -107,7 +107,8 @@ export function generateTrackAudioPlaybackNotes(
     note.setPField(String(instrId), 1);
     note.setStartTime(newStart);
     note.setSubjectiveDuration(newDuration);
-    note.setPField(`"${clip.getAudioFile().replace(/\\/g, '/')}"`, 4);
+    const scoreFile = clip.getAudioFile().replaceAll('\\', '/').replaceAll('"', '\\"');
+    note.setPField(`"${scoreFile}"`, 4);
     note.setPField(String(clipFileStart), 5);
     note.setPField(String(startOffset), 6);
     note.setPField(String(clipDur), 7);

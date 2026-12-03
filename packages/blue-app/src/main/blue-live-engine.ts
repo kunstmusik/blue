@@ -12,7 +12,6 @@ import type { BatchChannelWriteResult, EngineStateSnapshot } from '@blue/engine-
 import { formatRenderCommandLine, writeTempCsdSnapshot } from './render-command';
 import { syncCompiledRuntimeParameterNames } from './runtime-parameter-sync';
 import { preflightAudioLayout } from './audio-layout-preflight';
-import { prepareProjectTuningDependencies } from './tuning-scale-dependencies';
 import type { AudioLayoutDiagnostic } from '../shared/audio-layout';
 import type { BlueLiveStatusSnapshot } from '../shared/blue-live-status';
 export type { BlueLiveStatusSnapshot } from '../shared/blue-live-status';
@@ -380,8 +379,7 @@ export class BlueLiveEngineSession {
       }
 
       const liveData = data.getLiveData();
-      const compileData = prepareProjectTuningDependencies(data);
-      const csd = await compileData.toBlueLiveCSDAsync(
+      const csd = await data.toBlueLiveCSDAsync(
         session,
         runtimeClient,
         false,

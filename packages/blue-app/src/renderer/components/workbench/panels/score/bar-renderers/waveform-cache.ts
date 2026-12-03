@@ -314,7 +314,7 @@ function readWaveformData(
     const bytes = normalizeAudioBytes(
       await (authorized
         ? window.blueAPI.readAuthorizedAudioFileBytes(filePath)
-        : window.blueAPI.readAudioFileBytes(filePath)),
+        : window.blueAPI.readAudioFileBytes(filePath, 'score')),
     );
     if (isCancelled()) return null;
     if (!bytes) throw new Error('Unable to read audio file.');

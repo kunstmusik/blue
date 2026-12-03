@@ -94,7 +94,7 @@ async function compileProjectNow(
   }
   if (!report.ok) throw new XmlLoadError(report.diagnostics);
   const project = report.value;
-  resolveCliTuningScales(project);
+  if (request.mode !== 'bluelive') resolveCliTuningScales(project);
   const layout = prepareCliAudioLayout(project, path.dirname(projectPath));
   await initializeJavaScriptRuntime();
   const commands = new CliExternalCommands(path.dirname(projectPath));

@@ -1,9 +1,12 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vite-plus/test';
 
 import { BlueData, Channel } from '@blue/data';
 
 import { saveGeneratedCsdToDisk } from './csd-export';
+import { createClipWithLibraryScale } from './tuning-scale-test-support';
 
 vi.mock('electron', () => ({ dialog: { showSaveDialog: vi.fn() } }));
 
@@ -138,5 +141,41 @@ describe('saveGeneratedCsdToDisk', () => {
     expect(filePath).toBe('/tmp/pan-law-export.csd');
     expect(writtenCsd).toContain('<CsoundSynthesizer>');
     expect(writtenCsd).toContain('k_bal_l = min(1, 2 * (1 -');
+  });
+
+  it('exports with a dormant clip library scale and rejects it after Score placement', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-export-scale-'));
+    const filename = path.join(directory, 'missing.scl');
+    const { data, placeInScore } = createClipWithLibraryScale(filename);
+    const readFile = vi.spyOn(fs, 'readFileSync');
+    const outputPath = path.join(directory, 'project.csd');
+    const writeFile = vi.fn(async () => undefined);
+    const request = {
+      currentData: data,
+      mainWindow: { webContents: { send: vi.fn() } } as any,
+      dialogApi: {
+        showSaveDialog: vi.fn(async () => ({ canceled: false, filePath: outputPath })),
+      } as any,
+      writeFile,
+    };
+    try {
+      await expect(saveGeneratedCsdToDisk(request)).resolves.toBe(outputPath);
+      expect(writeFile).toHaveBeenCalledWith(
+        outputPath,
+        expect.stringContaining('<CsoundSynthesizer>'),
+        'utf-8',
+      );
+      expect(readFile).not.toHaveBeenCalledWith(filename, 'utf8');
+      placeInScore();
+
+      await expect(saveGeneratedCsdToDisk(request)).rejects.toThrow(
+        'Unresolved tuning scale ' + filename,
+      );
+      expect(readFile).toHaveBeenCalledWith(filename, 'utf8');
+      expect(writeFile).toHaveBeenCalledTimes(1);
+    } finally {
+      readFile.mockRestore();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

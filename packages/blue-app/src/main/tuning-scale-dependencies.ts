@@ -11,6 +11,7 @@ import {
 export interface TuningDependencyOptions {
   readonly scaleDirectory?: string;
   readonly readFile?: (nativePath: string) => string;
+  readonly scope?: 'inventory' | 'performance';
 }
 
 export { parseScalaScale } from '@blue/data';
@@ -22,7 +23,7 @@ export function resolveTuningDependencies(
 ): void {
   const directory = options.scaleDirectory ?? path.join(os.homedir(), '.blue', 'scl');
   const readFile = options.readFile ?? ((nativePath) => fs.readFileSync(nativePath, 'utf8'));
-  const resolved = collectReferencedTuningProcessors(candidate).map((processor) => {
+  const resolved = collectReferencedTuningProcessors(candidate, options.scope).map((processor) => {
     const reference = processor.getScaleReference()!;
     const nativePath = path.isAbsolute(reference.filename)
       ? reference.filename
@@ -38,13 +39,13 @@ export function resolveTuningDependencies(
   for (const { processor, scale } of resolved) processor.resolveScale(scale);
 }
 
-/** Canonical XML stays untouched; resolved dependencies belong to disposable compilation. */
+/** Resolve Score dependencies on a disposable copy, preserving the canonical project. */
 export function prepareProjectTuningDependencies(
   project: BlueData,
   options?: TuningDependencyOptions,
 ): BlueData {
-  if (collectReferencedTuningProcessors(project).length === 0) return project;
+  if (collectReferencedTuningProcessors(project, 'performance').length === 0) return project;
   const candidate = project.historyCopy();
-  resolveTuningDependencies(candidate, options);
+  resolveTuningDependencies(candidate, { ...options, scope: 'performance' });
   return candidate;
 }

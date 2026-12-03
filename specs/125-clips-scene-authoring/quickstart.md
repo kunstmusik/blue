@@ -55,6 +55,29 @@ AppImage smoke tests on Debian, Arch and Fedora.
 [npm](https://github.com/kunstmusik/blue/actions/runs/47198061992) ·
 [AppImage](https://github.com/kunstmusik/blue/actions/runs/47198062031)
 
+## Phase 8 regressions
+
+The macOS checks covered carriage returns in saved XML text, exact filename ownership
+when Clips and Score share a relative reference after Save As, both Windows root-relative
+separator forms with synthetic paths, and missing `file:` URL relinking. The native
+Windows job is tracked in the [draft PR checks](https://github.com/kunstmusik/blue/pull/817/checks).
+
+Stock Csound 7 at revision `1a2665f95a96` read the complete quoted filename as
+the fourth p-field and opened the WAV for the full placement, the zero-fade prefix,
+and an ordinary Track render. Each event retained its file and render-window offsets
+and its remaining p-fields. [Csound parameter fields](https://csound.com/manual/score/parameter-fields/)
+
+Placement preview and commit rejected the one-ULP contained interval in both insertion
+orders and retained decimal touching behavior. Score preparation and CSD export skipped
+the missing dormant Scala file, and reported it when its Instance reached Score.
+The bundled CLI and Blue Live trigger cases also exercised the render boundary.
+All 17 Clips Chromium cases passed, including focus after project replacement in the main
+and detached windows.
+
+The workspace suite, lint, main/preload/renderer builds, host-test typecheck and
+API documentation build passed. The workspace run passed 3,514 data, 7,037 app
+and 34 CLI tests, plus all 18 native engine CTest cases.
+
 ## 1. Open an older project and organize scenes
 
 1. Open a disposable copy of [The Living Ocean](../../examples/pieces/stevenYi/06_theLivingOcean/the_living_ocean.blue). Note the individual members of Blue Live Set 1, its enabled cells and the saved indicator. Open Clips from Window → Editors. The project stays clean.

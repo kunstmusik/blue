@@ -8,6 +8,7 @@ import {
   type TrackItem,
 } from '@blue/data';
 import type { ProjectSessionSnapshot } from './project-session';
+import { isSameProjectPathIdentity } from './project-path';
 
 export function clipMediaBasePath(
   project: Pick<ProjectSessionSnapshot, 'filePath' | 'clipMediaBasePath'>,
@@ -15,8 +16,8 @@ export function clipMediaBasePath(
   return project.clipMediaBasePath === undefined ? project.filePath : project.clipMediaBasePath;
 }
 
-// A relative reference is owned by its document directory. Absolute and file-URL
-// references already carry their anchor, including an offline path on another OS.
+// Relative references and Windows root-relative references take their anchor
+// from the document. Fully qualified references already carry their anchor.
 export function relocateClipMediaPath(
   file: string,
   from: string | null,
@@ -24,17 +25,23 @@ export function relocateClipMediaPath(
   platform = process.platform,
 ): string {
   const native = platform === 'win32' ? path.win32 : path.posix;
+  const windowsRootRelative = platform === 'win32' && /^[\\/](?![\\/])/.test(file);
   if (
     !file.trim() ||
     /^file:/i.test(file) ||
-    path.win32.isAbsolute(file) ||
-    path.posix.isAbsolute(file)
+    (!windowsRootRelative && (path.win32.isAbsolute(file) || path.posix.isAbsolute(file)))
   )
     return file;
   const fromDirectory = from ? native.dirname(from) : native.resolve('.');
   const toDirectory = to ? native.dirname(to) : native.resolve('.');
+  const source = native.resolve(fromDirectory, file);
+  if (windowsRootRelative) {
+    return isSameProjectPathIdentity(source, native.resolve(toDirectory, file), platform)
+      ? file
+      : source;
+  }
   if (native.resolve(fromDirectory) === native.resolve(toDirectory)) return file;
-  return native.relative(toDirectory, native.resolve(fromDirectory, file));
+  return native.relative(toDirectory, source);
 }
 
 export function forEachOwnedClipMedia(

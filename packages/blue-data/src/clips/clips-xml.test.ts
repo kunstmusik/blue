@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vite-plus/test';
 import { readProjectXml } from '../blue-data/xml-policy';
 import { BlueData } from '../blue-data';
 import { AudioClip } from '../score/audio/audio-clip';
+import { GenericScore } from '../sound-objects/generic-score';
 import { PolyObject } from '../sound-objects/poly-object';
 import { TimePosition } from '../time/time-position';
 import { TimeDuration } from '../time/time-duration';
@@ -137,6 +138,37 @@ describe('project Clips version 1', () => {
     const normal = BlueData.loadFromString(projectWithPayload(sound)).saveToString();
     expect(normal).toContain('  i1 0 1\n  ; hello  ');
     expect(BlueData.loadFromString(normal).saveToString()).toBe(normal);
+  });
+
+  it('preserves referenced carriage returns in clip audio paths and display names', () => {
+    let xml = projectWithPayload(
+      '<audioClip><name>Room&#13;Take</name><audioFile>samples/Room&#13;Take.wav</audioFile>' +
+        '<start>0</start><duration>3</duration></audioClip>',
+    );
+    for (let iteration = 0; iteration <= 2; iteration++) {
+      const reopened = BlueData.loadFromString(xml);
+      const cell = reopened.getClips().getCell('one', 'g1', 't-g1');
+      expect(cell?.kind === 'clip' && cell.item.getName()).toBe('Room\rTake');
+      expect(
+        cell?.kind === 'clip' && cell.item instanceof AudioClip && cell.item.getAudioFile(),
+      ).toBe('samples/Room\rTake.wav');
+      xml = reopened.saveToString();
+    }
+  });
+
+  it('preserves referenced carriage returns and ordinary line feeds in clip SoundObject text', () => {
+    let xml = projectWithPayload(
+      '<soundObject type="blue.soundObject.GenericScore"><startTime>0</startTime>' +
+        '<subjectiveDuration>3</subjectiveDuration><score>  i1 0 1&#13;\n  ; hello  </score></soundObject>',
+    );
+    for (let iteration = 0; iteration <= 2; iteration++) {
+      const reopened = BlueData.loadFromString(xml);
+      const cell = reopened.getClips().getCell('one', 'g1', 't-g1');
+      expect(
+        cell?.kind === 'clip' && cell.item instanceof GenericScore && cell.item.getScoreText(),
+      ).toBe('  i1 0 1\r\n  ; hello  ');
+      xml = reopened.saveToString();
+    }
   });
 
   it('rejects ambiguous content, invalid local timing, incompatible types, and duplicate identities', () => {

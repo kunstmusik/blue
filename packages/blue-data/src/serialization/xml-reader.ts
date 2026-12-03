@@ -412,6 +412,7 @@ export class Element {
   /**
    * Convert this Element tree back to an XML string.
    * Produces output compatible with Java Blue's electric.xml format.
+   * Uses character references to preserve carriage returns in text and whitespace in attributes.
    * @throws If text or an attribute contains a character forbidden by XML 1.0.
    */
   toXml(): string {
@@ -474,7 +475,12 @@ export class Element {
   }
 
   private _escapeText(text: string): string {
-    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    // XML normalizes literal carriage returns to line feeds before parsing.
+    return text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/\r/g, '&#13;');
   }
 
   private _escapeAttr(value: string): string {

@@ -4,9 +4,8 @@
  * This module implements the Java-compatible target selection, isolated-copy
  * preparation, synchronous/asynchronous SoundObject generation, Java-compatible
  * `60 / tempo` note scaling, atomic batch merging, and prepared-score-text
- * conversion. It performs NO engine submission, NO process spawning, NO I/O,
- * and imports no host (Electron/Node) modules — it is reusable by `@blue/data`
- * unit tests and the main-owned trigger controller alike.
+ * conversion. The host owns engine submission and external dependency
+ * resolution, so this module imports no host (Electron/Node) modules.
  *
  * Java parity reference (see specs/065-blue-live-parity/research.md):
  *   - Selected trigger targets one populated cell regardless of `enabled`.
@@ -121,6 +120,8 @@ export interface TriggerRuntimeContext {
   javaScriptSession?: JavaScriptSession;
   /** Host adapter for Clojure and Jython execution. */
   javaRuntimeClient?: JavaRuntimeClientContract | null;
+  /** Optionally resolves external Scala files on each selected target's isolated SoundObject. */
+  resolveTuningDependencies?: (soundObject: SoundObject) => void;
 }
 
 /**
@@ -266,6 +267,19 @@ export async function prepareTriggerBatch(
           failure: {
             code: 'generation-failed',
             message: LIVE_MACHINE_OUTPUT_MESSAGE,
+            targetId: target.getUniqueId(),
+          },
+        };
+      }
+
+      try {
+        runtime?.resolveTuningDependencies?.(soundObject);
+      } catch (error) {
+        return {
+          kind: 'failure',
+          failure: {
+            code: 'generation-failed',
+            message: error instanceof Error ? error.message : String(error),
             targetId: target.getUniqueId(),
           },
         };

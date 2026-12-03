@@ -136,4 +136,49 @@ describe('Place in Score commits the exact preview as one edit', () => {
     expect(stale).toMatchObject({ status: 'invalid', reason: expect.stringMatching(/refresh/i) });
     expect(revision()).toBe(1);
   });
+
+  it.each([false, true])(
+    'rejects containment at one ULP with the shorter clip placed first: %s',
+    async (shortFirst) => {
+      const { data, group, apply, revision, history } = clipsHistory();
+      const clips = data.getClips();
+      const shortDuration = 2 ** -53;
+      const spans = [
+        { startBeat: 0, durationBeats: 1 },
+        { startBeat: 1 - shortDuration, durationBeats: shortDuration },
+      ];
+      if (shortFirst) spans.reverse();
+      const [first, second] = spans.map((span, index) => {
+        const scene = clips.addScene();
+        for (const trackIndex of index === 0 ? [0] : [0, 1]) {
+          const item = new PianoRoll();
+          item.setSubjectiveDuration(TimeDuration.beats(span.durationBeats));
+          clips.setCell(scene.id, {
+            kind: 'clip',
+            id: `clip-${index}-${trackIndex}`,
+            mode: 'oneShot',
+            item,
+            groupId: group.getUniqueId(),
+            trackId: group[trackIndex].getUniqueId(),
+          });
+        }
+        return { sceneId: scene.id, ...span };
+      });
+      expect((await apply({ type: 'place', ...first, previewRevision: revision() })).status).toBe(
+        'committed',
+      );
+      const original = data.saveToString();
+      const historyBefore = history.read();
+      expect(previewClipPlacement(data, second).blockers[0]).toMatch(/overlap/i);
+      const blocked = await apply({ type: 'place', ...second, previewRevision: revision() });
+      expect(blocked).toMatchObject({
+        status: 'invalid',
+        reason: expect.stringMatching(/overlap/i),
+      });
+      expect(group[0]).toHaveLength(1);
+      expect(group[1]).toHaveLength(0);
+      expect(data.saveToString()).toBe(original);
+      expect(history.read()).toEqual(historyBefore);
+    },
+  );
 });

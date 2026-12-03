@@ -176,6 +176,73 @@ it('navigates same-named Tracks by keyboard, defaults destructive actions to Can
   expect(commitProjectHistory).not.toHaveBeenCalled();
 });
 
+it.each(['main', 'detached'])(
+  'restores focus owned by Clips when replacing the project in the %s host',
+  async (hostKind) => {
+    const windowName = 'clips-replacement-focus';
+    if (hostKind === 'detached') {
+      popout = window.open('about:blank', windowName, 'popup,width=850,height=700');
+      expect(popout).toBeTruthy();
+    }
+    const host = popout?.document ?? document;
+    if (popout) {
+      for (const style of document.head.querySelectorAll('style, link[rel="stylesheet"]'))
+        host.head.appendChild(style.cloneNode(true));
+    }
+    load([group('synth', 'Synths')]);
+    mount(
+      host,
+      <>
+        <button type="button" id="another-panel">
+          Another panel
+        </button>
+        <ClipsPanel />
+      </>,
+    );
+
+    const sceneButton = (name: string) =>
+      host.querySelector<HTMLButtonElement>(`[aria-label="${name}, scene actions"]`)!;
+    const replaceProject = (sessionId: number, name?: string) =>
+      act(() =>
+        useProjectStore.getState().setProjectInfo({
+          ...createEmptyProjectEditorSnapshot(),
+          sessionId,
+          documentId: 'replacement-' + sessionId,
+          loaded: true,
+          clips: {
+            scenes: name ? [{ id: name, name, color: '#124578', cells: [] }] : [],
+          },
+        }),
+      );
+
+    act(() => sceneButton('Chorus').focus());
+    expect(host.activeElement).toBe(sceneButton('Chorus'));
+    replaceProject(22, 'Bridge');
+    expect(host.activeElement).toBe(sceneButton('Bridge'));
+
+    act(() =>
+      sceneButton('Bridge').dispatchEvent(
+        new host.defaultView!.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      ),
+    );
+    const remove = [...host.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (item) => item.textContent === 'Delete scene',
+    )!;
+    act(() => remove.click());
+    const dialog = host.querySelector<HTMLDialogElement>('dialog[open]')!;
+    expect(dialog.contains(host.activeElement)).toBe(true);
+    replaceProject(23);
+    expect(host.querySelector('dialog')).toBeNull();
+    expect(host.activeElement?.textContent).toBe('Create Scene');
+
+    const elsewhere = host.querySelector<HTMLButtonElement>('#another-panel')!;
+    act(() => elsewhere.focus());
+    replaceProject(24, 'Outro');
+    expect(host.activeElement).toBe(elsewhere);
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+  },
+);
+
 it('focuses the canonical new row and a surviving neighbor after deletion', async () => {
   load([group('synth', 'Synths')]);
   const before = useProjectStore.getState().clips.scenes;

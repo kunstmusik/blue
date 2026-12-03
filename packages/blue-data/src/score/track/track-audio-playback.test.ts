@@ -27,12 +27,12 @@ function getInstrumentText(compileData: CompileData, noteInstrumentId: string): 
 }
 
 describe('track-audio-playback with panning context (T013, T017, T020)', () => {
-  it('renders a placed zero-fade prefix from the same file offset and loop mode as the source', () => {
+  it('quotes the file for full and prefix placements and preserves their remaining score fields', () => {
     const data = new BlueData();
     const group = new TrackLayerGroup();
     const track = group.newLayerAt(0);
     data.getScore().push(group);
-    const item = makeClip('media/offline.wav');
+    const item = makeClip('media/Tom "Room".wav');
     item.setSubjectiveDuration(TimeDuration.beats(3));
     item.setFileStartTime(0.625);
     const row = data.getClips().addScene();
@@ -59,17 +59,32 @@ describe('track-audio-playback with panning context (T013, T017, T020)', () => {
       12,
     );
     expect(notes).toHaveLength(2);
+    const whole = notes.getNote(0);
     const prefix = notes.getNote(1);
     expect(prefix.getStartTime()).toBe(3);
     expect(prefix.getSubjectiveDuration()).toBe(1);
-    expect([4, 5, 6, 9, 11, 12].map((field) => prefix.getPField(field))).toEqual([
-      '"media/offline.wav"',
-      '0.625',
-      '0',
-      '0',
-      '0',
-      '1',
-    ]);
+    const fileField = '"media/Tom \\"Room\\".wav"';
+    expect(whole.toScoreText()).toContain(fileField + '\t0.625\t0\t3\t0\t0\t0\t0\t1');
+    expect(prefix.toScoreText()).toContain(fileField + '\t0.625\t0\t1\t0\t0\t0\t0\t1');
+  });
+
+  it('quotes an ordinary Track item and keeps its file and render-window offsets separate', () => {
+    const clip = makeClip('media\\Tom "Room".wav');
+    clip.setSubjectiveDuration(TimeDuration.beats(3));
+    clip.setFileStartTime(0.625);
+    clip.setLooping(null, false);
+    const notes = generateTrackAudioPlaybackNotes(
+      'track',
+      [clip],
+      new TimeContext(),
+      new CompileData(),
+      1,
+      2,
+    );
+    expect(notes).toHaveLength(1);
+    expect(notes.getNote(0).toScoreText()).toContain(
+      '"media/Tom \\"Room\\".wav"\t0.625\t1\t3\t0\t0\t0\t0\t0',
+    );
   });
   it('preserves legacy instrument generation when panningEnabled is false', () => {
     const compileData = new CompileData();

@@ -5,6 +5,7 @@ import {
   useState,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronDown, Plus, Square } from 'lucide-react';
@@ -137,16 +138,18 @@ function GridActions({
 export default function ClipsPanel() {
   const sessionId = useProjectStore((s) => s.sessionId);
   const documentId = useProjectStore((s) => s.documentId);
-  return <ClipsGrid key={JSON.stringify([sessionId, documentId])} />;
+  const replacedFocus = useRef<Element | null>(null);
+  return <ClipsGrid key={JSON.stringify([sessionId, documentId])} replacedFocus={replacedFocus} />;
 }
 
-function ClipsGrid() {
+function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null> }) {
   const scenes = useProjectStore((s) => s.clips.scenes);
   const groups = useProjectStore((s) => s.score.layerGroups);
   const loaded = useProjectStore((s) => s.loaded);
   const columns = clipTrackColumns(groups);
   const section = useRef<HTMLElement>(null);
   const createButton = useRef<HTMLButtonElement>(null);
+  const lastFocused = useRef<Element | null>(null);
   const [selection, select] = useState<GridTarget | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [error, setError] = useState('');
@@ -176,8 +179,24 @@ function ClipsGrid() {
     active.current = true;
     return () => {
       active.current = false;
+      const focused = lastFocused.current;
+      const host = focused?.ownerDocument;
+      if (host?.hasFocus() && host.activeElement === focused) replacedFocus.current = focused;
     };
-  }, []);
+  }, [replacedFocus]);
+  useLayoutEffect(() => {
+    const previous = replacedFocus.current;
+    replacedFocus.current = null;
+    const host = section.current?.ownerDocument;
+    if (
+      loaded &&
+      previous &&
+      !previous.isConnected &&
+      previous.ownerDocument === host &&
+      host.activeElement === host.body
+    )
+      focusTarget(chosen);
+  }, [chosen, focusTarget, loaded, replacedFocus]);
   useLayoutEffect(() => {
     const created = beforeCreation && scenes.find((s) => !beforeCreation.has(s.id));
     const previous = priorScenes.current;
@@ -413,6 +432,10 @@ function ClipsGrid() {
     <section
       ref={section}
       aria-label="Clips panel"
+      onFocusCapture={(event) => {
+        // React also reports focus in this panel's portaled menus and dialogs.
+        lastFocused.current = event.target;
+      }}
       className="flex h-full min-h-0 flex-col bg-app-bg text-app-text"
     >
       <div className="flex flex-wrap items-center gap-2 border-b border-app-border bg-app-surface-strong px-3 py-2">

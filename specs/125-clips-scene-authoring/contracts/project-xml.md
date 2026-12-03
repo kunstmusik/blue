@@ -13,6 +13,8 @@
 
 An absent cell means Keep Playing. A scene's color is six RGB hex digits prefixed by `#`, written in lowercase. Accept either hex letter case. Require a nonblank scene name and nonblank IDs. Compare IDs exactly. The writer uses numeric character references for tabs, newlines and carriage returns in attributes so XML normalization preserves them on read. Mode is exactly `oneShot` or `loop`. Canonicalize sparse cell order by root Score group order, then Track order. Row order is the scene child order. Clip name, color and duration are authored on the nested item. The payload's outer start is zero, its resolved duration is finite and positive, and file-backed AudioClip has a nonblank path. Preserve source strings, code, whitespace and nested references according to the payload's owning reader/writer.
 
+The shared XML writer writes carriage returns in element text as `&#13;` so filenames, display names and SoundObject payload text survive XML line-ending normalization.
+
 A minimal extension with an explicit Stop can be added to a project containing the referenced group and Track.
 
 ```xml

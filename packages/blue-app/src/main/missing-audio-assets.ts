@@ -12,6 +12,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { AudioFile, PolyObject, type BlueData } from '@blue/data';
+import { resolveAudioPath } from './audio-path';
 import { forEachOwnedClipMedia, relocateClipMediaPath } from './clip-media-paths';
 import type { Score, SoundObject } from '@blue/data';
 import type {
@@ -47,7 +48,8 @@ export const defaultFileProbe: MissingAudioFileProbe = {
 };
 
 /**
- * Java BlueSystem.findFile parity. Returns a resolved existing path or null.
+ * File URLs are probed at their decoded native path. Other references use
+ * Java BlueSystem.findFile lookup order.
  *
  * Order:
  *   1. projectDirectory + separator + path (when projectDirectory available)
@@ -59,6 +61,10 @@ export function findAudioFile(
   context: MissingAudioResolutionContext,
   probe: MissingAudioFileProbe = defaultFileProbe,
 ): string | null {
+  if (/^file:/i.test(originalPath)) {
+    const native = resolveAudioPath(originalPath, null);
+    return native && probe.isFile(native) ? native : null;
+  }
   const { projectDirectory, sfDir } = context;
 
   if (projectDirectory) {

@@ -1,8 +1,20 @@
 import { describe, expect, it, beforeEach } from 'vite-plus/test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import * as os from 'os';
 import * as path from 'path';
-import { BlueData, PolyObject, SoundLayer, AudioFile, GenericScore } from '@blue/data';
+import {
+  AudioClip,
+  AudioFile,
+  BlueData,
+  GenericScore,
+  PolyObject,
+  SoundLayer,
+  TimeDuration,
+  TrackLayerGroup,
+} from '@blue/data';
 import type { SoundObject } from '@blue/data';
+import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
 import {
   applyReplacementMappings,
   buildReplacementMappings,
@@ -80,6 +92,43 @@ describe('collectMissingAudioFiles — Java Blue parity scope', () => {
     const existing = new Set(['/abs/song.wav']);
     const data = makeDataWithRootObjects([makeAudioFile('/abs/song.wav')]);
     expect(collectMissingAudioFiles(data, ctx('/proj'), makeProbe(existing))).toEqual([]);
+  });
+
+  it('probes clip file URLs as native paths and retains the authored missing URL', () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'blue-missing-clip-url-'));
+    try {
+      const present = path.join(directory, 'present take.wav');
+      const missingUrl = pathToFileURL(path.join(directory, 'missing take.wav')).href;
+      writeFileSync(present, buildWavBytes(1, 44100, 16, 8));
+      const data = new BlueData();
+      const group = new TrackLayerGroup();
+      const track = group.newLayerAt(0);
+      data.getScore().push(group);
+      const addClip = (reference: string, id: string) => {
+        const item = new AudioClip();
+        item.setAudioFile(reference);
+        item.setSubjectiveDuration(TimeDuration.beats(1));
+        const sceneId = data.getClips().addScene().id;
+        data.getClips().setCell(sceneId, {
+          kind: 'clip',
+          groupId: group.getUniqueId(),
+          trackId: track.getUniqueId(),
+          id,
+          item,
+          mode: 'oneShot',
+        });
+      };
+      addClip(pathToFileURL(present).href, 'present-audio');
+      addClip(missingUrl, 'missing-audio');
+      const reopened = BlueData.loadFromString(data.saveToString());
+      expect(collectMissingAudioFiles(reopened, ctx(directory))).toEqual([
+        { originalPath: missingUrl, replacementPath: '' },
+      ]);
+      expect(applyReplacementMappings(reopened, new Map([[missingUrl, present]]))).toBe(true);
+      expect(collectMissingAudioFiles(reopened, ctx(directory))).toEqual([]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('returns no rows when a separator-less name resolves via SFDIR', () => {

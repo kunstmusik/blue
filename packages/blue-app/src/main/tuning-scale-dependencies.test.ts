@@ -1,11 +1,12 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   BlueData,
-  Element,
+  FrozenSoundObject,
   GenericScore,
+  LiveObject,
   NoteProcessorChain,
   PolyObject,
   TuningProcessor,
@@ -17,16 +18,13 @@ import {
   prepareProjectTuningDependencies,
   resolveTuningDependencies,
 } from './tuning-scale-dependencies';
+import { createClipWithLibraryScale, referencedTuningProcessor } from './tuning-scale-test-support';
 
 const scala =
   '! original synthetic fixture\nThree degree example\n3\n 700.0 fifth\n3/2\n2 period\n';
 
 function processor(filename = 'original.scl') {
-  return TuningProcessor.loadFromXML(
-    Element.parse(
-      `<noteProcessor type="TuningProcessor"><scale>${filename}</scale><baseFrequency>440</baseFrequency></noteProcessor>`,
-    ),
-  );
+  return referencedTuningProcessor(filename);
 }
 
 describe('host tuning dependencies', () => {
@@ -56,6 +54,48 @@ describe('host tuning dependencies', () => {
         },
       }),
     ).toBe(data);
+  });
+
+  it('loads a clip library scale only after an Instance reaches Score', () => {
+    const { data, placeInScore } = createClipWithLibraryScale('absent-clip-library-scale.scl');
+    const readFile = vi.fn(() => {
+      throw new Error('not found');
+    });
+
+    expect(prepareProjectTuningDependencies(data, { readFile })).toBe(data);
+    expect(readFile).not.toHaveBeenCalled();
+
+    const inventory = data.historyCopy();
+    expect(() => resolveTuningDependencies(inventory, { readFile })).toThrow(
+      'absent-clip-library-scale.scl',
+    );
+    expect(readFile).toHaveBeenCalledTimes(1);
+    readFile.mockClear();
+
+    placeInScore();
+    expect(() => prepareProjectTuningDependencies(data, { readFile })).toThrow(
+      'absent-clip-library-scale.scl',
+    );
+    expect(readFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips frozen originals and Live cells during Score tuning preparation', () => {
+    const data = new BlueData();
+    const original = new GenericScore();
+    original.getNoteProcessorChain().addProcessor(processor('unfrozen.scl'));
+    const frozen = new FrozenSoundObject();
+    frozen.setFrozenSoundObject(original);
+    (data.getScore()[0] as PolyObject).addSoundObject(0, frozen);
+
+    const live = new LiveObject();
+    const liveScore = new GenericScore();
+    liveScore.getNoteProcessorChain().addProcessor(processor('live.scl'));
+    live.setSoundObject(liveScore);
+    data.getLiveData().getLiveObjectBins().setLiveObject(0, 0, live);
+    const readFile = vi.fn(() => scala);
+
+    expect(prepareProjectTuningDependencies(data, { readFile })).toBe(data);
+    expect(readFile).not.toHaveBeenCalled();
   });
   it('reads cents, ratios and period with implicit unison', () => {
     expect(parseScalaScale(scala)).toMatchObject({

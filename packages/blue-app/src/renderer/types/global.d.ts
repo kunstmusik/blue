@@ -4,6 +4,7 @@ import type {
   RuntimeScorePlaybackStatus,
 } from '../../shared/runtime-score-playback';
 import type { AudioFileMetadata } from '@blue/data';
+import type { ProjectAudioOwner } from '../../shared/audio-player-formats';
 export {};
 
 import type {
@@ -443,7 +444,10 @@ declare global {
       getBlueX7EffectiveValues: (
         request: BlueX7EffectiveValuesRequest,
       ) => Promise<BlueX7EffectiveValuesResult>;
-      readAudioFileBytes: (filePath: string) => Promise<ArrayBuffer | null>;
+      readAudioFileBytes: (
+        filePath: string,
+        owner?: ProjectAudioOwner,
+      ) => Promise<ArrayBuffer | null>;
       readAuthorizedAudioFileBytes: (filePath: string) => Promise<ArrayBuffer | null>;
       getScoreObjectEditorDocument: (
         request: ScoreObjectEditorRequest,
@@ -668,7 +672,10 @@ declare global {
       // Audio File Player
       openAudioFile: () => Promise<string | null>;
       authorizeAudioFile: (filePath: string) => Promise<boolean>;
-      getAudioFileMetadata: (filePath: string) => Promise<AudioFileMetadata | null>;
+      getAudioFileMetadata: (
+        filePath: string,
+        owner?: ProjectAudioOwner,
+      ) => Promise<AudioFileMetadata | null>;
       getAudioFileStat: (filePath: string) => Promise<{ size: number; mtime: number } | null>;
 
       // MIDI Input (SPEC 058)
