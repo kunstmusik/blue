@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { buildSoundFontProbeCsd, inspectSoundFont, parseSoundFontOutput } from './soundfont-viewer';
+import { inspectSoundFont, parseSoundFontOutput } from './soundfont-viewer';
 
 const temporaryDirectories: string[] = [];
 
@@ -13,15 +13,6 @@ afterEach(() => {
 });
 
 describe('SoundFont Viewer Csound utility', () => {
-  it('builds a probe CSD with a normalized and quoted SoundFont path', () => {
-    const csd = buildSoundFontProbeCsd('C:\\Sound Fonts\\"Grand Piano".sf2');
-
-    expect(csd).toContain('gi_sf sfload "C:/Sound Fonts/\\"Grand Piano\\".sf2"');
-    expect(csd).toContain('sfilist gi_sf');
-    expect(csd).toContain('sfplist gi_sf');
-    expect(csd).toContain('<CsScore>\ne\n</CsScore>');
-  });
-
   it('parses Csound instrument and preset sections', () => {
     const parsed = parseSoundFontOutput(`
 Instrument list of "piano.sf2"
@@ -44,19 +35,26 @@ Preset list of "piano.sf2"
     });
   });
 
+  it.each(['\n', '\r', '\0'])('rejects a SoundFont path containing %j', async (character) => {
+    const runCsound = vi.fn();
+    await expect(inspectSoundFont('Piano' + character + 'Bass.sf2', { runCsound })).rejects.toThrow(
+      /path/i,
+    );
+    expect(runCsound).not.toHaveBeenCalled();
+  });
+
   it('runs through the injected Csound seam and removes the temporary probe', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-soundfont-probe-test-'));
     temporaryDirectories.push(root);
-    const filePath = path.join(root, 'test.sf2');
+    const filePath = path.join(root, 'Piano $Take$$.sf2');
     fs.writeFileSync(filePath, 'not a real soundfont');
     const runCsound = vi.fn(async (args: string[], cwd: string) => {
-      expect(args[0]).toBe('-n');
+      expect(args.slice(0, 2)).toEqual(['-n', `--strset1=${filePath}`]);
       expect(cwd).toMatch(/blue-soundfont-/u);
-      const csd = fs.readFileSync(args[1]!, 'utf-8');
-      // buildSoundFontProbeCsd normalizes backslashes to forward slashes so the
-      // sfload path is valid for Csound on every platform; mirror that here.
-      const normalizedFilePath = filePath.replaceAll('\\', '/');
-      expect(csd).toContain(`sfload "${normalizedFilePath}"`);
+      const csd = fs.readFileSync(args[2]!, 'utf-8');
+      expect(csd).toContain('gS_fontPath strget 1');
+      expect(csd).toContain('sfload gS_fontPath');
+      expect(csd).not.toContain(filePath);
       return {
         exitCode: 0,
         stdout:
@@ -74,6 +72,6 @@ Preset list of "piano.sf2"
       expect.any(Array),
       expect.stringContaining('blue-soundfont-'),
     );
-    expect(fs.readdirSync(root)).toEqual(['test.sf2']);
+    expect(fs.readdirSync(root)).toEqual(['Piano $Take$$.sf2']);
   });
 });

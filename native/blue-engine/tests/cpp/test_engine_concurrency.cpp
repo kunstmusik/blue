@@ -10,10 +10,29 @@
 #include <thread>
 #include <zmq.h>
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 int main() {
   // Test two concurrent engine/handler pairs binding to distinct TCP ports
   blue::SharedMemory shm1;
   blue::SharedMemory shm2;
+#ifndef _WIN32
+  const auto name = "be-private-" + std::to_string(getpid());
+  const auto oldMask = umask(0);
+  const bool created = shm1.create(name);
+  umask(oldMask);
+  assert(created);
+  const int fd = shm_open(("/" + name).c_str(), O_RDONLY, 0);
+  struct stat info {};
+  assert(fd >= 0 && fstat(fd, &info) == 0 && (info.st_mode & 0777) == 0600);
+  close(fd);
+  assert(!shm2.create(name));
+#endif
   blue::CsoundEngine engine1;
   blue::CsoundEngine engine2;
 
