@@ -1,6 +1,9 @@
 import {
   getBlueX7Descriptor,
   type MeterProfileKey,
+  type ClipPlacementSelection,
+  type ClipPlacementPreview,
+  type TrackItem,
   type XmlDiagnostic,
   type TrackLayerMuteSoloMode,
   type PanLawDb,
@@ -659,6 +662,68 @@ export interface TrackItemRef {
   readonly objectId?: string;
   readonly objectIndex?: number;
 }
+
+export type ClipCellExpected = { kind: 'keep' | 'stop' } | { kind: 'clip'; clipId: string };
+type ClipTrackAddress = { groupId: string; trackId: string };
+export type ClipCellSnapshot = ClipTrackAddress &
+  (
+    | { kind: 'stop' }
+    | {
+        kind: 'clip';
+        clipId: string;
+        name: string;
+        color: string;
+        itemType: string;
+        durationBeats: number;
+        mode: 'oneShot' | 'loop';
+      }
+  );
+export interface ClipSceneSnapshot {
+  id: string;
+  name: string;
+  color: string;
+  cells: ClipCellSnapshot[];
+}
+export interface ClipsSnapshot {
+  scenes: ClipSceneSnapshot[];
+}
+type ClipSlot = { sceneId: string; track: TrackRef };
+export type ClipsPatch =
+  | { type: 'createScene' }
+  | { type: 'updateScene'; sceneId: string; name?: string; color?: string }
+  | { type: 'moveScene'; sceneId: string; beforeSceneId: string | null }
+  | { type: 'duplicateScene' | 'removeScene'; sceneId: string }
+  | (ClipSlot & { type: 'setStop' | 'clearCell'; expected: ClipCellExpected })
+  | (ClipSlot & {
+      type: 'updateClip';
+      clipId: string;
+      name?: string;
+      color?: string;
+      mode?: 'oneShot' | 'loop';
+    })
+  | (ClipSlot & {
+      type: 'duplicateClip';
+      clipId: string;
+      destinationSceneId: string;
+      expected: ClipCellExpected;
+    })
+  | (ClipSlot & { type: 'copyScore'; source: TrackItemRef; expected: ClipCellExpected })
+  | (ClipSlot & { type: 'copyLive'; liveObjectId: string; expected: ClipCellExpected })
+  | (ClipPlacementSelection & { type: 'place'; previewRevision: number });
+export interface ClipPlacementPreviewRequest extends ClipPlacementSelection {
+  documentId: string;
+  sessionId: number;
+  revision: number;
+}
+export type ClipPlacementPreviewResponse =
+  | {
+      ok: true;
+      documentId: string;
+      sessionId: number;
+      revision: number;
+      preview: ClipPlacementPreview;
+    }
+  | { ok: false; reason: string };
 
 export interface TrackItemMove {
   readonly source: TrackItemRef;
@@ -1769,6 +1834,7 @@ export interface ProjectEditorSnapshot {
   scratchPad: ScratchPadSnapshot;
   projectUdos: UdoDefinitionSnapshot[];
   loaded: boolean;
+  clips?: ClipsSnapshot;
   blueLive?: BlueLiveProjectSnapshot;
   midiInput?: MidiInputProcessorSnapshot;
   score?: ScoreDocumentSnapshot;
@@ -1800,6 +1866,7 @@ export interface ProjectDocumentPatch {
   tablesText?: string;
   scratchPad?: ScratchPadPatch;
   projectUdo?: ProjectUdoPatch;
+  clips?: ClipsPatch;
   blueLive?: BlueLivePatch;
   midiInput?: MidiInputPatch;
   score?: ScorePatch;
@@ -1997,6 +2064,8 @@ export interface ScratchPadSnapshot {
 export type ScratchPadPatch = Partial<ScratchPadSnapshot>;
 
 export interface ProjectDocumentCommitReceipt {
+  /** New Score object identities in placement order. */
+  placementIds?: string[];
   revision: number;
   sessionId: number;
   /**
@@ -2035,6 +2104,8 @@ export interface ProjectDocumentCommitReceipt {
 export interface ProjectDocumentPatchContext {
   readonly projectSessionId: number;
   readonly projectRevision: number;
+  readonly recordPlacementId?: (id: string) => void;
+  readonly relocateClipMedia?: (copy: TrackItem, destination: 'clips' | 'score') => void;
   readonly defaultLayerGroupType?: 'TRACK' | 'SOUND_OBJECT';
 }
 
@@ -3031,6 +3102,7 @@ export type ProjectLoadedPayload = ProjectSummarySnapshot &
       | 'scratchPad'
       | 'projectUdos'
       | 'loaded'
+      | 'clips'
       | 'blueLive'
       | 'midiInput'
       | 'score'

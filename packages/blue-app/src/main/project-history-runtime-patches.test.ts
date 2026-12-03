@@ -1,8 +1,25 @@
 import { describe, it, expect } from 'vite-plus/test';
-import { compactHistoryRuntimePatches } from './project-history-runtime-patches';
-import { extractPatchRuntimeWork } from './project-runtime-reconciliation';
+import {
+  compactHistoryRuntimePatches,
+  structuralRuntimeInverse,
+} from './project-history-runtime-patches';
+import { extractPatchRuntimeWork, isDormantClipsCommit } from './project-runtime-reconciliation';
+import type { ProjectDocumentPatch } from '../shared/project-editor';
 import { validateProjectDocumentPatch } from '../shared/project-editor';
 describe('bounded history runtime hints', () => {
+  it('preserves dormant Clips replay without hiding ordinary Score or library work', () => {
+    const clipsOnly: ProjectDocumentPatch = { clips: { type: 'createScene' } };
+    for (const hints of [
+      compactHistoryRuntimePatches([clipsOnly]),
+      structuralRuntimeInverse([clipsOnly]),
+    ]) {
+      expect(isDormantClipsCommit(hints)).toBe(true);
+      expect(validateProjectDocumentPatch(hints[0]!).valid).toBe(false);
+    }
+    const mixed = compactHistoryRuntimePatches([clipsOnly, { globalSco: 'i1 0 1' }]);
+    expect(isDormantClipsCommit(mixed)).toBe(false);
+    expect(extractPatchRuntimeWork(mixed[0]!).restartRequiredOwnerIds).toEqual(['globalSco']);
+  });
   it('drops code payloads while preserving exact restart owners', () => {
     const patches = [{ globalOrc: 'large code'.repeat(100000) }];
     const hints = compactHistoryRuntimePatches(patches);

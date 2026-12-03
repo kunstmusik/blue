@@ -1,0 +1,50 @@
+# Clips and scenes
+
+Open **Window → Editors → Clips**. Each column is a Track from the root
+[Score](score.qmd). If the project has no Tracks, choose **Add Track Layer**.
+Create scenes to arrange rows of reusable material. Each slot holds a clip,
+**Stop**, or **Keep Playing**. Clearing a slot returns it to **Keep Playing**.
+Scene commands let you name, color, duplicate, reorder, and delete rows.
+
+## Copy a source
+
+Open a single Track item's context menu and choose **Copy to Clips** to copy
+it to a scene on that Track. You can also copy one cell from
+[Blue Live's Live Space](blue-live.qmd) and explicitly choose its Track and
+scene. A clip owns an independent editable item. Linked SoundObject
+[Instances](instance.qmd) keep their library reference, and an audio clip
+keeps its file reference. The source and ordinary clipboard stay intact.
+With a Track item or populated Live Space cell focused, press **Shift+F10**
+to open its context menu.
+
+In a clip's menu, edit its name, color, or placement mode. **One-shot** places
+it once. **Loop** repeats its authored length within the placement span.
+Duplicate to another scene on the same Track. Replacing an occupied slot or
+deleting a scene asks for confirmation.
+
+## Place material in Score
+
+Move the Score playhead to the insertion point, then choose **Place in Score**
+from the scene or clip menu. The preview captures that beat and displays the
+span and occupied intervals. Adjust the duration in beats and refresh the
+preview. Confirm to insert editable copies as one undoable operation. Existing
+Score material can touch either end of a placement. Any overlap blocks the
+whole insertion.
+
+For a four-bar scene in 4/4, set a one-bar drum clip to **Loop**. Leave
+four-bar bass and a short cymbal in **One-shot**. At beat 16, a 16-beat span
+places drums at 16, 20, 24, and 28, with bass and cymbal each starting at 16.
+**Stop** and **Keep Playing** contribute no items.
+
+If the span would cut a clip, the preview identifies the clip, its Track,
+and the cut beat.
+Blue can place the prefix of a zero-fade file-backed clip. For other clips,
+use the suggested full boundary or change the clip's mode or duration before
+previewing again.
+
+## Save and reopen
+
+Scenes are part of the Blue project. Use Clips-aware Blue to edit a project
+saved with scenes. Blue 3.0 may reject those files, and older Java Blue can
+discard the scene data on save. Opening Clips in a project with zero scenes
+leaves the file clean.

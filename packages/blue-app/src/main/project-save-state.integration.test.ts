@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { BlueData } from '@blue/data';
+import { AudioClip, BlueData, TimeDuration, TimePosition, TrackLayerGroup } from '@blue/data';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { assignScoreObjectId } from '../shared/project-editor';
 import { ProjectSession } from './project-session';
 import { ProjectHistory } from './project-history';
 import { resolveProjectSaveDecision } from './project-replacement-flow';
 import { getWindowTitle } from '../shared/window-title';
 import { MockHistoryContext } from './project-history-test-support';
+import { createProjectLifecycle } from './project-lifecycle';
+import { relocateClipMediaPath } from './clip-media-paths';
+import { AudioFileAccess, resolveAudioPath } from './audio-file-access';
 
 /**
  * Cross-consumer consistency matrix (spec 109 US3): the window title and the
@@ -14,6 +21,175 @@ import { MockHistoryContext } from './project-history-test-support';
  * save-before-redo-tip cases.
  */
 describe('project save-state consumers stay consistent (spec 109 US3)', () => {
+  it('keeps relative clip media anchored through failed and successful Save As, placement and undo', async () => {
+    const { session, history, context } = setup();
+    const base = path.resolve('authoring', 'source.blue');
+    const destination = path.resolve('new-folder', 'nested', 'moved.blue');
+    const authored = path.join('offline', 'audio.wav');
+    const data = new BlueData();
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    data.getScore().push(group);
+    const item = new AudioClip();
+    item.setAudioFile(authored);
+    item.setSubjectiveDuration(TimeDuration.beats(1));
+    const scene = data.getClips().addScene();
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      id: 'linked-audio',
+      item,
+      mode: 'oneShot',
+    });
+    session.replace(data, base);
+    history.checkpointSave();
+    const lifecycle = createProjectLifecycle({ session, history });
+    const documentId = session.read().documentId!;
+    const editorRevision = () => session.read().revision;
+    const activeClip = (project: BlueData) => {
+      const slot = project.getClips().getScene(scene.id)?.cells[0];
+      if (slot?.kind !== 'clip' || !(slot.item instanceof AudioClip))
+        throw new Error('Expected saved audio clip');
+      return slot.item;
+    };
+    await expect(
+      lifecycle.saveAs(destination, () => {
+        throw new Error('write failed');
+      }),
+    ).rejects.toThrow('write failed');
+    expect(session.read().filePath).toBe(base);
+    let xml = '';
+    expect(
+      await lifecycle.saveAs(destination, (copy) => {
+        xml = copy.saveToString();
+      }),
+    ).toBe(true);
+    const resource = resolveAudioPath(authored, base);
+    const loaded = BlueData.loadFromString(xml);
+    expect(resolveAudioPath(activeClip(loaded).getAudioFile(), destination)).toBe(resource);
+    expect(activeClip(session.read().data!).getAudioFile()).toBe(authored);
+    expect(
+      (
+        await history.commit(
+          context.nextCommitRequest(documentId, editorRevision(), 'Place clip in Score', [
+            {
+              clips: {
+                type: 'place',
+                sceneId: scene.id,
+                startBeat: 1,
+                previewRevision: editorRevision(),
+              },
+            },
+          ]),
+        )
+      ).status,
+    ).toBe('committed');
+    const placed = () =>
+      (
+        session
+          .read()
+          .data!.getScore()
+          .find((entry) => entry instanceof TrackLayerGroup) as TrackLayerGroup
+      )[0]![0];
+    expect(resolveAudioPath((placed() as AudioClip).getAudioFile(), destination)).toBe(resource);
+    expect((await history.undo(context.nextUndoRequest(documentId, editorRevision()))).status).toBe(
+      'committed',
+    );
+    expect(placed()).toBeUndefined();
+    expect(history.getSaveState()).toBe('saved');
+    expect((await history.redo(context.nextRedoRequest(documentId, editorRevision()))).status).toBe(
+      'committed',
+    );
+    expect(resolveAudioPath((placed() as AudioClip).getAudioFile(), destination)).toBe(resource);
+  });
+
+  it('keeps a copied clip bound to the exact file before and after Save As and reopen', async () => {
+    const { session, history, context } = setup();
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-clip-save-as-'));
+    try {
+      const authored = ' kick.wav';
+      const source = path.join(directory, 'source.blue');
+      const destination = path.join(directory, 'export', 'copy.blue');
+      const bytes = new Uint8Array([1, 2, 3]);
+      fs.mkdirSync(path.dirname(destination));
+      fs.writeFileSync(path.join(directory, authored), bytes);
+      fs.writeFileSync(path.join(directory, authored.trimStart()), new Uint8Array([4, 5, 6]));
+      const data = new BlueData();
+      const group = new TrackLayerGroup();
+      const track = group.newLayerAt(0);
+      const item = new AudioClip();
+      item.setAudioFile(authored);
+      item.setStartTime(TimePosition.beats(4));
+      item.setSubjectiveDuration(TimeDuration.beats(1));
+      track.push(item);
+      data.getScore().push(group);
+      const sceneId = data.getClips().addScene().id;
+      const snapshot = session.replace(data, source);
+      const address = {
+        rootGroupId: group.getUniqueId(),
+        trackId: track.getUniqueId(),
+        projectRevision: snapshot.revision,
+        projectSessionId: snapshot.sessionId,
+      };
+      const objectId = assignScoreObjectId(item, 'aclp');
+      const copied = await history.commit(
+        context.nextCommitRequest(snapshot.documentId!, snapshot.revision, 'Copy to Clips', [
+          {
+            clips: {
+              type: 'copyScore',
+              sceneId,
+              track: address,
+              source: { track: address, objectId },
+              expected: { kind: 'keep' },
+            },
+          },
+        ]),
+      );
+      expect(copied.status).toBe('committed');
+      const clipPath = () => {
+        const cell = session
+          .read()
+          .data?.getClips()
+          .getCell(sceneId, address.rootGroupId, address.trackId);
+        if (cell?.kind !== 'clip' || !(cell.item instanceof AudioClip))
+          throw new Error('Expected copied audio clip');
+        return cell.item.getAudioFile();
+      };
+      const access = new AudioFileAccess(() => session.read());
+      expect(clipPath()).toBe(authored);
+      expect(await access.readScoreBytes(clipPath())).toEqual(bytes.buffer);
+      const lifecycle = createProjectLifecycle({ session, history });
+      expect(
+        await lifecycle.saveAs(destination, (project, file) =>
+          fs.writeFileSync(file, project.saveToString()),
+        ),
+      ).toBe(true);
+      expect(clipPath()).toBe(authored);
+      expect(await access.readScoreBytes(clipPath())).toEqual(bytes.buffer);
+      await lifecycle.open(() => ({
+        data: BlueData.loadFromString(fs.readFileSync(destination, 'utf8')),
+        filePath: destination,
+      }));
+      expect(clipPath()).toBe(path.join('..', authored));
+      expect(await access.readScoreBytes(clipPath())).toEqual(bytes.buffer);
+      expect(await access.readScoreBytes(path.join(directory, authored.trimStart()))).toBeNull();
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves the exact Windows clip media reference across drive changes', () => {
+    const original = path.win32.join('C:\\music', 'source.blue');
+    const moved = path.win32.join('D:\\export', 'copy.blue');
+    const relative = ' kick.wav';
+    const expected = path.win32.join('C:\\music', relative);
+    expect(resolveAudioPath(relative, original, 'win32')).toBe(expected);
+    const relocated = relocateClipMediaPath(relative, original, moved, 'win32');
+    expect(relocated).toBe(expected);
+    expect(resolveAudioPath(relocated, moved, 'win32')).toBe(expected);
+  });
+
   function setup() {
     const session = new ProjectSession();
     const history = new ProjectHistory({ session });

@@ -36,6 +36,7 @@ import {
   createBsbRealtimeControlUpdate,
   reconcileMixerSnapshotWithArrangement,
   type BlueLiveProjectSnapshot,
+  type ClipsSnapshot,
   type BlueLivePatch,
   type ClojureProjectSnapshot,
   type BsbRealtimeControlUpdate,
@@ -116,6 +117,7 @@ interface ProjectState {
   projectUdos: UdoDefinitionSnapshot[];
   generatedCsd: { text: string; title: string } | null;
   blueLive: BlueLiveProjectSnapshot | null;
+  clips: ClipsSnapshot;
   midiInput: MidiInputProcessorSnapshot | null;
   score: ScoreDocumentSnapshot;
   scrollToBeatTarget: number | null;
@@ -828,6 +830,7 @@ function applyProjectInfoToState(
       tablesText: info.tablesText ?? state.tablesText,
       projectUdos: info.projectUdos ?? state.projectUdos,
       blueLive: info.blueLive ?? state.blueLive,
+      clips: info.clips ?? (preservesPendingSession ? state.clips : { scenes: [] }),
       midiInput: info.midiInput ?? state.midiInput,
       score: nextScore,
     };
@@ -920,6 +923,7 @@ function buildInitialState(): ProjectState {
     projectUdos: snapshot.projectUdos,
     generatedCsd: null,
     blueLive: snapshot.blueLive ?? null,
+    clips: snapshot.clips ?? { scenes: [] },
     midiInput: snapshot.midiInput ?? null,
     score: snapshot.score ?? createEmptyScoreDocumentSnapshot(),
     scrollToBeatTarget: null,

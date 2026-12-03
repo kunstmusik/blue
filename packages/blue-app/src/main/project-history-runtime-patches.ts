@@ -1,9 +1,13 @@
 import type { ProjectDocumentPatch } from '../shared/project-editor/contract';
 import {
   extractPatchRuntimeWork,
+  isDormantClipsCommit,
+  type HistoryDormantClipsPatch,
   type HistoryRuntimeWorkPatch,
   type RuntimeWorkOperation,
 } from './project-runtime-reconciliation';
+
+export const dormantClipsHint: HistoryDormantClipsPatch = { historyDormantClips: true };
 
 function operationKey(operation: RuntimeWorkOperation): string {
   return JSON.stringify([
@@ -26,6 +30,7 @@ function operationKey(operation: RuntimeWorkOperation): string {
 export function structuralRuntimeInverse(
   forward: readonly ProjectDocumentPatch[],
 ): ProjectDocumentPatch[] {
+  if (isDormantClipsCommit(forward)) return [dormantClipsHint];
   const structural: ProjectDocumentPatch = { orchestra: { type: 'structuralChange' } as never };
   for (const patch of forward) {
     const gate = extractPatchRuntimeWork(patch).operations.find((op) => op.kind === 'mixer-gates');
@@ -44,6 +49,7 @@ export function compactHistoryRuntimePatches(
   patches: readonly ProjectDocumentPatch[],
   prefer: 'first' | 'last' = 'last',
 ): ProjectDocumentPatch[] {
+  if (isDormantClipsCommit(patches)) return [dormantClipsHint];
   const seen = new Set<string>(),
     restart = new Set<string>(),
     result: ProjectDocumentPatch[] = [];

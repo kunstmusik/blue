@@ -301,12 +301,24 @@ export {
 } from './score/layers/layer-color';
 
 // ─── Audio Score Layers ───
+export { Clips, createClipId } from './clips/clips';
+export type { ClipMode, ClipScene, SceneCell, ClipTrackAddress } from './clips/clips';
+export type { ClipLibraryReplacement } from './clips/clip-copy';
+export { assertClipItem, copyClipItem } from './clips/clip-copy';
 export { AudioClip } from './score/audio/audio-clip';
 // The tracker sound object already owns the public `Track` name. Keep that
 // API stable while exposing the score-layer model under an unambiguous alias.
 export { Track as TrackLayer } from './score/track/track';
 export { Track as ScoreTrack } from './score/track/track';
 export type { TrackItem } from './score/track/track';
+export { prepareClipPlacement, previewClipPlacement } from './clips/scene-placement';
+export type {
+  ClipPlacementInterval,
+  ClipPlacementPreview,
+  ClipPlacementSelection,
+  ClipPlacementTrack,
+  PreparedClipPlacement,
+} from './clips/scene-placement';
 export { TrackLayerGroup } from './score/track/track-layer-group';
 export { createAuditionProjectCopy } from './score/audition-project';
 export {

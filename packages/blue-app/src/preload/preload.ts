@@ -28,6 +28,8 @@ import type {
   ProjectDocumentCommitReceipt,
   ProjectDocumentPatch,
   ProjectEditorSnapshot,
+  ClipPlacementPreviewRequest,
+  ClipPlacementPreviewResponse,
   ProjectLoadedPayload,
   PlaybackClockSnapshot,
   NoteProcessorChainSnapshot,
@@ -751,6 +753,8 @@ contextBridge.exposeInMainWorld('blueAPI', {
   // Project document
   getProjectDocument: () =>
     ipcRenderer.invoke('get-project-document') as Promise<ProjectEditorSnapshot | null>,
+  previewClipPlacement: (request: ClipPlacementPreviewRequest) =>
+    ipcRenderer.invoke('preview-clip-placement', request) as Promise<ClipPlacementPreviewResponse>,
   updateProjectDocument: (patch: ProjectDocumentPatch) =>
     ipcRenderer.invoke('update-project-document', patch) as Promise<ProjectEditorSnapshot | null>,
   focusEffectEditor: (request: EffectEditorRequest) =>

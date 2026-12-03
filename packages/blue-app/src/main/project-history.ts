@@ -1,6 +1,8 @@
 import { getProjectPatchRootFields } from './project-history-bsb';
+import { clipMediaBasePath, relocateClipMediaPath, visitClipItemMedia } from './clip-media-paths';
 import {
   compactHistoryRuntimePatches,
+  dormantClipsHint,
   structuralRuntimeInverse,
 } from './project-history-runtime-patches';
 import {
@@ -118,6 +120,7 @@ type ProjectMutationGetters = {
   mixer: 'getMixer';
   score: 'getScore';
   sObjLib: 'getSoundObjectLibrary';
+  clips: 'getClips';
   liveData: 'getLiveData';
   opcodeList: 'getOpcodeList';
   projectProperties: 'getProjectProperties';
@@ -1280,6 +1283,7 @@ export class ProjectHistory {
     // Revision mismatch with bounded stale retry
     if (request.expectedRevision !== current.revision) {
       const canRetry =
+        !request.patches?.some((patch) => patch.clips !== undefined) &&
         request.preconditions &&
         request.preconditions.length > 0 &&
         validatePreconditions(current.data, request.preconditions).valid;
@@ -1462,11 +1466,21 @@ export class ProjectHistory {
     }
 
     // Prepare transaction
+    const placementIds: string[] = [];
     const prep = prepareTransaction(current.data, request.patches ?? [], {
       preconditions: request.preconditions,
       context: {
         projectSessionId: current.sessionId,
         projectRevision: current.revision,
+        recordPlacementId: (id) => placementIds.push(id),
+        relocateClipMedia: (copy, destination) => {
+          const base = clipMediaBasePath(current);
+          const from = destination === 'clips' ? current.filePath : base;
+          const to = destination === 'clips' ? base : current.filePath;
+          visitClipItemMedia(copy, (file, setPath) =>
+            setPath(relocateClipMediaPath(file, from, to)),
+          );
+        },
       },
     });
 
@@ -1985,6 +1999,7 @@ export class ProjectHistory {
         revision: updatedSnap.revision,
         sessionId: updatedSnap.sessionId,
         changed: true,
+        ...(placementIds.length ? { placementIds } : {}),
         patchChanged: transaction.patchChanged
           ? [...transaction.patchChanged]
           : (request.patches?.map(() => true) ?? []),
@@ -2357,6 +2372,11 @@ export class ProjectHistory {
       this.entries.splice(this.cursor);
     }
 
+    const runtimePatches: ProjectDocumentPatch[] =
+      scope.size === 1 && scope.has('clips')
+        ? [dormantClipsHint]
+        : [{ orchestra: { type: 'structuralChange' } as never }];
+
     const entry: HistoryEntry = {
       entryId: `entry-${randomUUID()}`,
       documentId: current.documentId,
@@ -2369,8 +2389,8 @@ export class ProjectHistory {
       timestamp: Date.now(),
       retainedBytes: estimatedBytes,
       record: historyRecord,
-      forwardPatches: [{ orchestra: { type: 'structuralChange' } as never }],
-      inversePatches: [{ orchestra: { type: 'structuralChange' } as never }],
+      forwardPatches: runtimePatches,
+      inversePatches: runtimePatches,
     };
 
     this.entries.push(entry);
@@ -2397,7 +2417,7 @@ export class ProjectHistory {
       ? this.reconciliation.reconcileCommit({
           documentId: updatedSnap.documentId!,
           revision: updatedSnap.revision,
-          patches: [{ orchestra: { type: 'structuralChange' } as never }],
+          patches: runtimePatches,
           label: options.label,
         })
       : undefined;

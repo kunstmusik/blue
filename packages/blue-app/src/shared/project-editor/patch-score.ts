@@ -287,6 +287,12 @@ function applyRemoveLayerRangesPatch(
     if (!group) continue;
     groupRanges.sort((a, b) => b.startIndex - a.startIndex);
     for (const r of groupRanges) {
+      if (group instanceof TrackLayerGroup) {
+        const ids = new Set(
+          group.slice(r.startIndex, r.endIndex + 1).map((track) => track.getUniqueId()),
+        );
+        data.getClips().removeTrackCells(group.getUniqueId(), ids);
+      }
       group.removeLayers(r.startIndex, r.endIndex);
     }
   }
@@ -989,6 +995,8 @@ function applyRemoveLayerGroupPatch(
   const score = data.getScore();
   const idx = findRootLayerGroupIndexByGroupId(score, patch.groupId);
   if (idx === -1) return false;
+  const group = score[idx];
+  if (group instanceof TrackLayerGroup) data.getClips().removeTrackCells(group.getUniqueId());
   score.splice(idx, 1);
   return true;
 }
@@ -1187,6 +1195,14 @@ export function applyScoreObjectPatch(
     const targetGroup = findLayerGroupByGroupId(score, patch.groupId);
     if (!targetGroup) return false;
     if (patch.layerIndex >= 0 && patch.layerIndex < targetGroup.length) {
+      if (targetGroup instanceof TrackLayerGroup) {
+        data
+          .getClips()
+          .removeTrackCells(
+            targetGroup.getUniqueId(),
+            new Set([targetGroup[patch.layerIndex].getUniqueId()]),
+          );
+      }
       targetGroup.removeLayers(patch.layerIndex, patch.layerIndex);
     }
     return true;

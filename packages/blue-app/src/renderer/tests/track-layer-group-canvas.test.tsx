@@ -24,6 +24,11 @@ import { useScoreSelectionStore } from '../stores/score-selection-store';
 import { useLayerSelectionStore } from '../stores/layer-selection-store';
 import { useWorkbenchStore } from '../stores/workbench-store';
 
+const showClipDestination = vi.hoisted(() => vi.fn(() => null));
+vi.mock('../components/workbench/panels/clips/ClipDestinationDialog', () => ({
+  default: showClipDestination,
+}));
+
 function makeItem(
   objectId: string,
   startBeats: number,
@@ -302,6 +307,31 @@ afterEach(() => {
 });
 
 describe('Track layer timeline gestures', () => {
+  it('passes the single clicked item and its Track to Copy to Clips without replacing the clipboard', () => {
+    const group = makeTrackGroup([makeItem('snare', 1, 1)]);
+    const { root, surface } = renderTrackCanvas(group);
+    const clipboard = useScoreSelectionStore.getState().clipboard;
+    act(() => mouse(surface, 'contextmenu', 30, 15));
+    clickContextMenuItem('Copy to Clips…');
+    expect(showClipDestination).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: {
+          kind: 'score',
+          item: {
+            objectId: 'snare',
+            track: expect.objectContaining({
+              rootGroupId: group.groupId,
+              trackId: group.layers[0]!.layerId,
+            }),
+          },
+        },
+      }),
+      undefined,
+    );
+    expect(useScoreSelectionStore.getState().clipboard).toBe(clipboard);
+    act(() => root.unmount());
+  });
+
   it('mounts only bars intersecting the visible interval and updates them on scrolling', () => {
     const group = makeTrackGroup(
       Array.from({ length: 1000 }, (_, i) => makeItem(`clip-${i}`, i * 10, 1)),

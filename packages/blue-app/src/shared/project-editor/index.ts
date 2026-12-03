@@ -1,4 +1,5 @@
 export * from './contract';
+export { clipsPatchActionLabel } from './patch-clips';
 
 export {
   assignExplicitScoreObjectId,

@@ -12,6 +12,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { AudioFile, PolyObject, type BlueData } from '@blue/data';
+import { forEachOwnedClipMedia, relocateClipMediaPath } from './clip-media-paths';
 import type { Score, SoundObject } from '@blue/data';
 import type {
   MissingAudioAssetReplacement,
@@ -134,8 +135,7 @@ export function collectMissingAudioFiles(
   const seen = new Set<string>();
   const rows: MissingAudioAssetRow[] = [];
 
-  forEachAudioFile(data.getScore(), (audioFile) => {
-    const soundFileName = audioFile.getSoundFileName();
+  const addMissing = (soundFileName: string) => {
     if (soundFileName.length === 0 || soundFileName.trim().length === 0) {
       return;
     }
@@ -147,7 +147,8 @@ export function collectMissingAudioFiles(
     }
     seen.add(soundFileName);
     rows.push({ originalPath: soundFileName, replacementPath: '' });
-  });
+  };
+  forEachRelinkableFile(data, addMissing);
 
   return rows;
 }
@@ -233,26 +234,57 @@ export function buildReplacementMappings(
  * true when at least one AudioFile path changed.
  */
 export function applyReplacementMappings(
-  data: Pick<BlueData, 'getScore'>,
+  data: Pick<BlueData, 'getScore' | 'getClips'>,
   mappings: Map<string, string>,
+  clipBase?: { from: string | null; to: string | null },
 ): boolean {
   if (mappings.size === 0) {
     return false;
   }
 
   let changed = false;
-  forEachAudioFile(data.getScore(), (audioFile) => {
-    const current = audioFile.getSoundFileName();
-    if (mappings.has(current)) {
-      const next = mappings.get(current);
-      if (next !== undefined && next !== current) {
-        audioFile.setSoundFileName(next);
-        changed = true;
+  forEachRelinkableFile(
+    data,
+    (current, setPath) => {
+      if (mappings.has(current)) {
+        const next = mappings.get(current);
+        if (next !== undefined && next !== current) {
+          setPath(next);
+          changed = true;
+        }
       }
-    }
-  });
+    },
+    clipBase,
+  );
 
   return changed;
+}
+
+export function hasScoreAudioRelink(score: Score, mappings: ReadonlyMap<string, string>): boolean {
+  let changed = false;
+  forEachAudioFile(score, (item) => {
+    const file = item.getSoundFileName();
+    const replacement = mappings.get(file);
+    if (replacement !== undefined && replacement !== file) changed = true;
+  });
+  return changed;
+}
+
+function forEachRelinkableFile(
+  data: Pick<BlueData, 'getScore' | 'getClips'>,
+  visit: (file: string, setPath: (path: string) => void) => void,
+  clipBase?: { from: string | null; to: string | null },
+): void {
+  forEachAudioFile(data.getScore(), (item) =>
+    visit(item.getSoundFileName(), (file) => item.setSoundFileName(file)),
+  );
+  forEachOwnedClipMedia(data, (file, setPath) => {
+    if (!clipBase) visit(file, setPath);
+    else
+      visit(relocateClipMediaPath(file, clipBase.from, clipBase.to), (replacement) =>
+        setPath(relocateClipMediaPath(replacement, clipBase.to, clipBase.from)),
+      );
+  });
 }
 
 /**

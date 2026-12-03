@@ -5,6 +5,9 @@ SoundObject layer; [First project](first-project.qmd) uses it to place a
 GenericScore event. Each layer group has controls on the left and a timeline
 on the right. The ruler above the timeline shows positions and snap divisions.
 
+Use [Clips and scenes](clips.qmd) to collect Track items and place editable
+copies at the Score playhead.
+
 ![The Score toolbar separates transport, editing views, ruler display, and snap. This example uses one SoundObject layer with three phrases.](images/score-timeline.png){fig-alt="Blue 3 Score with transport controls, root navigation, ruler and snap controls, and three GenericScore phrases."}
 
 ## Choose a view and navigate the score

@@ -446,6 +446,8 @@ describe('application menu template', () => {
     ]);
     editorsMenu[0]?.click?.();
     expect(handlers.onFocusPanel).toHaveBeenCalledWith('ScoreTopComponent');
+    editorsMenu.find((item) => item.label === 'Clips')?.click?.();
+    expect(handlers.onFocusPanel).toHaveBeenCalledWith('ClipsTopComponent');
 
     const propertiesMenu = getSubmenu(windowMenu.find((item) => item.label === 'Properties'));
     expect(propertiesMenu.map((item) => item.label)).toContain('Undo History');

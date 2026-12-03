@@ -10,6 +10,7 @@ import {
   FrozenSoundObject,
   PolyObject,
   ScoreTrack,
+  TimeDuration,
   TrackLayerGroup,
 } from '@blue/data';
 import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
@@ -33,6 +34,43 @@ afterEach(() => {
 });
 
 describe('main-owned audio reads', () => {
+  it('authorizes the exact file owned by an offline Clips slot and follows the document revision', async () => {
+    const { dir, access, session } = setup();
+    const file = path.join(dir, ' kick.wav');
+    const otherFile = path.join(dir, 'kick.wav');
+    const bytes = buildWavBytes(2, 48000, 16, 8);
+    fs.writeFileSync(file, bytes);
+    fs.writeFileSync(otherFile, buildWavBytes(1, 44100, 16, 8));
+    const data = new BlueData();
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    data.getScore().push(group);
+    const row = data.getClips().addScene();
+    const item = new AudioClip();
+    item.setAudioFile(path.basename(file));
+    item.setSubjectiveDuration(TimeDuration.beats(1));
+    data.getClips().setCell(row.id, {
+      kind: 'clip',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      id: 'dormant-audio',
+      mode: 'oneShot',
+      item,
+    });
+    session.replace(data, path.join(dir, 'a.blue'));
+    expect(await access.readScoreBytes(file)).toEqual(bytes.buffer);
+    expect(await access.readScoreBytes(path.basename(file))).toEqual(bytes.buffer);
+    expect(await access.readScoreBytes(otherFile)).toBeNull();
+    expect(await access.metadata(path.basename(file))).toMatchObject({ channels: 2 });
+    expect(await access.readPlayerBytes(file)).toBeNull();
+    session.publishPath(path.join(dir, 'new', 'b.blue'));
+    expect(await access.readScoreBytes(file)).toEqual(bytes.buffer);
+    expect(await access.readScoreBytes(path.basename(file))).toEqual(bytes.buffer);
+    expect(await access.readScoreBytes(otherFile)).toBeNull();
+    data.getClips().clearCell(row.id, group.getUniqueId(), track.getUniqueId());
+    session.recordMutation({ changed: true });
+    expect(await access.readScoreBytes(file)).toBeNull();
+  });
   it('reads currently referenced assets until edit, Save As or project replacement', async () => {
     const { dir, file, text, session, access } = setup();
     const data = new BlueData();

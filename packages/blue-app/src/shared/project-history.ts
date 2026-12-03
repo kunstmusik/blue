@@ -495,6 +495,7 @@ const PROJECT_HISTORY_PATCH_KEYS = new Set([
   'transport',
   'projectUdo',
   'midiInput',
+  'clips',
   'blueLive',
   'mixer',
   'orchestra',

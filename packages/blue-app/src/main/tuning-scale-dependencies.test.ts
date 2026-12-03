@@ -9,6 +9,8 @@ import {
   NoteProcessorChain,
   PolyObject,
   TuningProcessor,
+  TrackLayerGroup,
+  TimeDuration,
 } from '@blue/data';
 import {
   parseScalaScale,
@@ -28,6 +30,33 @@ function processor(filename = 'original.scl') {
 }
 
 describe('host tuning dependencies', () => {
+  it('does not resolve Scala references in dormant clips during Score preparation', () => {
+    const data = new BlueData();
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    data.getScore().push(group);
+    const row = data.getClips().addScene();
+    const item = new GenericScore();
+    item.setSubjectiveDuration(TimeDuration.beats(1));
+    const chain = new NoteProcessorChain();
+    chain.addProcessor(processor('absent-dormant-scale.scl'));
+    item.setNoteProcessorChain(chain);
+    data.getClips().setCell(row.id, {
+      kind: 'clip',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      id: 'dormant',
+      mode: 'oneShot',
+      item,
+    });
+    expect(
+      prepareProjectTuningDependencies(data, {
+        readFile: () => {
+          throw new Error('Dormant scale should not be read');
+        },
+      }),
+    ).toBe(data);
+  });
   it('reads cents, ratios and period with implicit unison', () => {
     expect(parseScalaScale(scala)).toMatchObject({
       scaleName: 'Three degree example',

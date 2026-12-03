@@ -1,0 +1,139 @@
+import { describe, expect, it, vi } from 'vite-plus/test';
+import { PianoRoll, TimeDuration, TimePosition, previewClipPlacement } from '@blue/data';
+import { getScoreObjectId } from '../shared/project-editor/identity';
+import { MockHistoryContext } from './project-history-test-support';
+import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
+import { clipsHistory } from './clips-history-test-support';
+
+function setup(reconciliation?: ProjectRuntimeReconciliation) {
+  const harness = clipsHistory(reconciliation);
+  const { data, group } = harness;
+  const clips = data.getClips(),
+    scene = clips.addScene(),
+    groupId = group.getUniqueId();
+  for (let index = 0; index < group.length; index++) {
+    const roll = new PianoRoll();
+    roll.setName('Track ' + index);
+    roll.setSubjectiveDuration(TimeDuration.beats(index === 0 ? 2 : 4));
+    clips.setCell(scene.id, {
+      kind: 'clip',
+      id: 'clip-' + index,
+      mode: index === 0 ? 'loop' : 'oneShot',
+      item: roll,
+      groupId,
+      trackId: group[index].getUniqueId(),
+    });
+  }
+  return { ...harness, selection: { sceneId: scene.id, startBeat: 4, durationBeats: 4 } };
+}
+describe('Place in Score commits the exact preview as one edit', () => {
+  it('returns stable placement IDs, deduplicates a retry and rejects a second window at the same revision', async () => {
+    const publish = vi.fn();
+    const runtime = new ProjectRuntimeReconciliation({ onRuntimeScoreCommit: publish });
+    runtime.registerPerformance(
+      'timeline',
+      1,
+      {
+        async applyOperation() {
+          return { status: 'applied' };
+        },
+      },
+      new Map(),
+      { runtimeScoreOwned: true },
+    );
+    const { data, group, history, request, undo, redo, documentId, selection, revision } =
+      setup(runtime);
+    const before = data.saveToString();
+    const preview = previewClipPlacement(data, selection);
+    expect(preview.blockers).toEqual([]);
+    expect(history.isDirty()).toBe(false);
+    const patch = { type: 'place' as const, ...selection, previewRevision: revision() };
+    const op = request(patch),
+      other = new MockHistoryContext('detached');
+    const [first, second] = await Promise.all([
+      history.commit(op),
+      history.commit(
+        other.nextCommitRequest(documentId, 0, 'Place scene in Score', [{ clips: patch }]),
+      ),
+    ]);
+    expect(first.status).toBe('committed');
+    expect(second.status).toBe('stale');
+    if (first.status !== 'committed') throw new Error('Expected commit');
+    expect(history.read().undoLabel).toBe('Place scene in Score');
+    const ids = () =>
+      Array.from(group).flatMap((t) => Array.from(t, (item) => getScoreObjectId(item)));
+    expect(first.receipt?.placementIds).toEqual(ids());
+    expect(new Set(ids()).size).toBe(3);
+    expect(first.changedTargets).toEqual(['score']);
+    expect(await history.commit(op)).toEqual(first);
+    expect(publish).toHaveBeenCalledTimes(1);
+    const after = data.saveToString();
+    await undo();
+    expect(data.saveToString()).toBe(before);
+    expect(history.isDirty()).toBe(false);
+    await redo();
+    expect(data.saveToString()).toBe(after);
+    expect(ids()).toEqual(first.receipt?.placementIds);
+    expect(publish).toHaveBeenCalledTimes(3);
+  });
+  it.each(['scene', 'track'] as const)(
+    'refuses an abandoned preview after its %s is removed',
+    async (kind) => {
+      const { data, group, selection, history, revision, request, apply, commit } = setup();
+      const before = data.saveToString();
+      const preview = previewClipPlacement(data, selection);
+      const oldRequest = request({ type: 'place', ...selection, previewRevision: revision() });
+      expect(preview.blockers).toEqual([]);
+      expect(data.saveToString()).toBe(before);
+      expect(history.read().canUndo).toBe(false);
+      if (kind === 'scene') await apply({ type: 'removeScene', sceneId: selection.sceneId });
+      else
+        await commit({
+          score: { type: 'removeLayer', groupId: group.getUniqueId(), layerIndex: 1 },
+        });
+      const changed = data.saveToString();
+      expect((await history.commit(oldRequest)).status).toBe('stale');
+      expect(data.saveToString()).toBe(changed);
+      expect(revision()).toBe(1);
+    },
+  );
+
+  it('discards earlier prepared placements when copying the last payload fails', async () => {
+    const { data, group, apply, history, revision, selection } = setup();
+    const cell = data.getClips().scenes[0].cells[1];
+    if (cell.kind !== 'clip' || !(cell.item instanceof PianoRoll))
+      throw new Error('Expected PianoRoll fixture');
+    const before = data.saveToString();
+    const copy = vi.spyOn(cell.item, 'deepCopy').mockImplementation(() => {
+      throw new Error('Copy failed on the final Track');
+    });
+    const response = await apply({ type: 'place', ...selection, previewRevision: revision() });
+    copy.mockRestore();
+    expect(response).toMatchObject({
+      status: 'invalid',
+      reason: expect.stringMatching(/final Track/),
+    });
+    expect(group.every((track) => track.length === 0)).toBe(true);
+    expect(data.saveToString()).toBe(before);
+    expect(revision()).toBe(0);
+    expect(history.read().canUndo).toBe(false);
+    expect(history.isDirty()).toBe(false);
+  });
+  it('recomputes a late Track conflict, refuses a stale preview and leaves every Track unchanged', async () => {
+    const { data, group, apply, revision, history, selection } = setup();
+    const existing = new PianoRoll();
+    existing.setStartTime(TimePosition.beats(5));
+    existing.setSubjectiveDuration(TimeDuration.beats(1));
+    group[1].push(existing);
+    const original = data.saveToString();
+    const blocked = await apply({ type: 'place', ...selection, previewRevision: revision() });
+    expect(blocked).toMatchObject({ status: 'invalid', reason: expect.stringMatching(/overlap/i) });
+    expect(group[0]).toHaveLength(0);
+    expect(data.saveToString()).toBe(original);
+    expect(history.isDirty()).toBe(false);
+    await apply({ type: 'createScene' });
+    const stale = await apply({ type: 'place', ...selection, previewRevision: 0 });
+    expect(stale).toMatchObject({ status: 'invalid', reason: expect.stringMatching(/refresh/i) });
+    expect(revision()).toBe(1);
+  });
+});

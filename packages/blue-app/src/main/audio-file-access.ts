@@ -8,6 +8,7 @@ import { hasRecognizedAudioHeader, readAudioFileMetadataHeader } from './audio-f
 import { listFileManagerDirectory } from './file-manager-service';
 import { canonicalProjectPathIdentity } from './project-path';
 import type { ProjectSessionSnapshot } from './project-session';
+import { clipMediaBasePath, forEachOwnedClipMedia } from './clip-media-paths';
 
 export function resolveAudioPath(
   input: unknown,
@@ -15,16 +16,15 @@ export function resolveAudioPath(
   platform = process.platform,
 ): string | null {
   if (typeof input !== 'string' || !input.trim() || input.includes('\0')) return null;
-  const name = input.trim();
-  if (/^file:/i.test(name)) {
+  if (/^file:/i.test(input)) {
     try {
-      return fileURLToPath(name, { windows: platform === 'win32' });
+      return fileURLToPath(input, { windows: platform === 'win32' });
     } catch {
       return null;
     }
   }
   const native = platform === 'win32' ? path.win32 : path.posix;
-  return projectFile ? native.resolve(native.dirname(projectFile), name) : native.resolve(name);
+  return projectFile ? native.resolve(native.dirname(projectFile), input) : native.resolve(input);
 }
 
 function regularFile(nativePath: string | null): string | null {
@@ -136,15 +136,20 @@ export class AudioFileAccess {
       return cache.paths;
     const paths = new Set<string>();
     if (data) {
+      const authorizePath = (authored: string, base: string | null) => {
+        const resolved = resolveAudioPath(authored, base);
+        if (resolved) paths.add(canonicalProjectPathIdentity(resolved));
+      };
       visitScoreGraph(data, (node) => {
         let authored: string;
         if (node instanceof AudioClip) authored = node.getAudioFile();
         else if (node instanceof AudioFile) authored = node.getSoundFileName();
         else if (node instanceof FrozenSoundObject) authored = node.getFrozenWaveFileName();
         else return;
-        const resolved = resolveAudioPath(authored, filePath);
-        if (resolved) paths.add(canonicalProjectPathIdentity(resolved));
+        authorizePath(authored, filePath);
       });
+      const base = clipMediaBasePath(project);
+      forEachOwnedClipMedia(data, (file) => authorizePath(file, base));
     }
     this.scoreCache = { sessionId, revision, filePath, paths };
     return paths;
@@ -153,10 +158,19 @@ export class AudioFileAccess {
   async readScoreBytes(file: unknown): Promise<ArrayBuffer | null> {
     const project = this.current();
     const native = resolveAudioPath(file, project.filePath);
-    const canonical = regularFile(native);
-    if (!native || !canonical) return null;
-    if (this.playerFiles.has(canonicalProjectPathIdentity(canonical))) return readBytes(canonical);
-    if (!this.scoreReferences(project).has(canonicalProjectPathIdentity(native))) return null;
+    if (!native) return null;
+    const current = regularFile(native);
+    if (current && this.playerFiles.has(canonicalProjectPathIdentity(current)))
+      return readBytes(current);
+    const paths = this.scoreReferences(project);
+    const anchored = resolveAudioPath(file, clipMediaBasePath(project));
+    const canonical =
+      current && paths.has(canonicalProjectPathIdentity(native))
+        ? current
+        : anchored && paths.has(canonicalProjectPathIdentity(anchored))
+          ? regularFile(anchored)
+          : null;
+    if (!canonical) return null;
     const name = path.basename(canonical);
     // Historical assets can be extensionless. A recognized audio header also establishes their type.
     if (

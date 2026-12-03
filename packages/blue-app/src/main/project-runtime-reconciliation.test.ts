@@ -4,6 +4,10 @@ import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
+  compactHistoryRuntimePatches,
+  structuralRuntimeInverse,
+} from './project-history-runtime-patches';
+import {
   BlueData,
   CurveType,
   buildMixerRouteGraph,
@@ -99,6 +103,36 @@ function mixerMutePatch(muted: boolean): ProjectDocumentPatch {
 }
 
 describe('Runtime capability classification (T017)', () => {
+  it('publishes only real Score changes across Clips commit, replay and startup catch-up', async () => {
+    const onRuntimeScoreCommit = vi.fn();
+    const resolveRuntimeScoreGateChange = vi.fn();
+    const coordinator = new ProjectRuntimeReconciliation({
+      onRuntimeScoreCommit,
+      resolveRuntimeScoreGateChange,
+    });
+    const clip: ProjectDocumentPatch = { clips: { type: 'createScene' } };
+    const commit = (revision: number, patches: readonly ProjectDocumentPatch[]) =>
+      coordinator.reconcileCommit({ documentId: 'doc-clips', revision, patches });
+    await commit(2, [clip]);
+    expect(coordinator.hasRuntimeCommitAfter('doc-clips', 1)).toBe(false);
+    const timeline = makeClient(),
+      live = makeClient();
+    coordinator.registerPerformance('timeline', 1, timeline, new Map(), {
+      runtimeScoreOwned: true,
+    });
+    coordinator.registerPerformance('blueLive', 1, live);
+    await commit(3, structuralRuntimeInverse([clip]));
+    await commit(4, compactHistoryRuntimePatches([clip]));
+    expect(onRuntimeScoreCommit).not.toHaveBeenCalled();
+    expect(timeline.applied).toEqual([]);
+    expect(live.applied).toEqual([]);
+    expect(resolveRuntimeScoreGateChange).not.toHaveBeenCalled();
+    await commit(5, [clip, { score: { type: 'addLayerGroup', groupType: 'track' } }]);
+    expect(onRuntimeScoreCommit).toHaveBeenCalledTimes(1);
+    expect(coordinator.hasRuntimeCommitAfter('doc-clips', 4)).toBe(true);
+    expect(coordinator.hasRuntimeCommitAfter('replacement-doc', 4)).toBe(false);
+  });
+
   it('classifies mixer channel values as live', () => {
     expect(classifyPatchRuntimeCapability(mixerLevelPatch(0.5))).toBe('live');
     expect(

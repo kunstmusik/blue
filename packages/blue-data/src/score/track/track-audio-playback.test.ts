@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { Channel } from '../../mixer/channel';
+import { BlueData } from '../../blue-data';
+import { prepareClipPlacement } from '../../clips/scene-placement';
 import { CompileData } from '../../compile-data';
 import { Mixer } from '../../mixer/mixer';
 import { AudioClip } from '../audio/audio-clip';
@@ -7,6 +9,7 @@ import { TimeDuration } from '../../time/time-duration';
 import { TimePosition } from '../../time/time-position';
 import { TimeContext } from '../../time/time-context';
 import { generateTrackAudioPlaybackNotes } from './track-audio-playback';
+import { TrackLayerGroup } from './track-layer-group';
 import { createAudioLayoutManifest, AudioLayoutCompileError } from '../audio/audio-layout';
 
 function makeClip(path = '/fixtures/test.wav'): AudioClip {
@@ -24,6 +27,50 @@ function getInstrumentText(compileData: CompileData, noteInstrumentId: string): 
 }
 
 describe('track-audio-playback with panning context (T013, T017, T020)', () => {
+  it('renders a placed zero-fade prefix from the same file offset and loop mode as the source', () => {
+    const data = new BlueData();
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    data.getScore().push(group);
+    const item = makeClip('media/offline.wav');
+    item.setSubjectiveDuration(TimeDuration.beats(3));
+    item.setFileStartTime(0.625);
+    const row = data.getClips().addScene();
+    data.getClips().setCell(row.id, {
+      kind: 'clip',
+      id: 'audio',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'loop',
+      item,
+    });
+    const { placements } = prepareClipPlacement(data, {
+      sceneId: row.id,
+      startBeat: 8,
+      durationBeats: 4,
+    });
+    const context = data.getScore().getTimeContext();
+    const notes = generateTrackAudioPlaybackNotes(
+      track.getUniqueId(),
+      placements.map(({ item }) => item as AudioClip),
+      context,
+      new CompileData(),
+      8,
+      12,
+    );
+    expect(notes).toHaveLength(2);
+    const prefix = notes.getNote(1);
+    expect(prefix.getStartTime()).toBe(3);
+    expect(prefix.getSubjectiveDuration()).toBe(1);
+    expect([4, 5, 6, 9, 11, 12].map((field) => prefix.getPField(field))).toEqual([
+      '"media/offline.wav"',
+      '0.625',
+      '0',
+      '0',
+      '0',
+      '1',
+    ]);
+  });
   it('preserves legacy instrument generation when panningEnabled is false', () => {
     const compileData = new CompileData();
     compileData.setPanningEnabled(false);

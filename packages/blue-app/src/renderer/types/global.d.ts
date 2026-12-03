@@ -26,6 +26,8 @@ import type {
   ProjectDocumentCommitReceipt,
   ProjectDocumentPatch,
   ProjectEditorSnapshot,
+  ClipPlacementPreviewRequest,
+  ClipPlacementPreviewResponse,
   ProjectLoadedPayload,
   PlaybackClockSnapshot,
   NoteProcessorChainSnapshot,
@@ -367,6 +369,9 @@ declare global {
       ) => Promise<MidiImportCommitResult>;
       cancelMidiImport: (token: string) => Promise<void>;
       getProjectDocument: () => Promise<ProjectEditorSnapshot | null>;
+      previewClipPlacement: (
+        request: ClipPlacementPreviewRequest,
+      ) => Promise<ClipPlacementPreviewResponse>;
       updateProjectDocument: (patch: ProjectDocumentPatch) => Promise<ProjectEditorSnapshot | null>;
       focusEffectEditor: (request: EffectEditorRequest) => Promise<boolean>;
       openEffectEditor: (request: EffectEditorRequest) => Promise<void>;

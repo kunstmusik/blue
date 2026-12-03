@@ -52,9 +52,16 @@ export function PopoutDropdownMenuPortal({ children }: { children?: ReactNode })
   return <DropdownMenu.Portal container={container}>{children}</DropdownMenu.Portal>;
 }
 
-export function PopoutSelectPortal({ children }: { children?: ReactNode }) {
-  const container = usePortalContainer();
-  return <Select.Portal container={container}>{children}</Select.Portal>;
+export function PopoutSelectPortal({
+  children,
+  container,
+}: {
+  children?: ReactNode;
+  container?: HTMLElement | null;
+}) {
+  const hostContainer = usePortalContainer();
+  // A native modal's siblings are inert, including portals into the host body.
+  return <Select.Portal container={container ?? hostContainer}>{children}</Select.Portal>;
 }
 
 export function PopoutTooltipPortal({ children }: { children?: ReactNode }) {

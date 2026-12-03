@@ -30,11 +30,14 @@ import {
 import type { LegacyBlueLiveTriggerResult } from '../../../../../shared/project-editor';
 import type { ScoreObjectClipboardEntry } from '../../../../stores/score-selection-store';
 import { getLibraryTransferSourceType } from '../../../../../shared/unified-library';
-import { PopoutContextMenuPortal } from '../../../../hooks/host-portals';
+import { PopoutContextMenuPortal, portalEventIsolationProps } from '../../../../hooks/host-portals';
+import { cn } from '../../../../lib/cn';
 import { readScoreEntryXml } from '../score/layer-groups/score-clipboard-utils';
 import { isNodeLike } from '../../../../utils/cross-realm-dom';
+import { isContextMenuKey, openKeyboardContextMenu } from '../../../../utils/keyboard-context-menu';
 import { useHostDocument } from '../../../../hooks/use-host-document';
 import CommitNumberInput from '../../../CommitNumberInput';
+import ClipDestinationDialog, { type ClipDestinationSource } from '../clips/ClipDestinationDialog';
 
 export default function LiveSpaceTab(): React.ReactElement {
   const loaded = useProjectStore((state) => state.loaded);
@@ -50,10 +53,12 @@ export default function LiveSpaceTab(): React.ReactElement {
   const clearTrigger = useBlueLiveStore((s) => s.clearTrigger);
 
   const [selectedCol, setSelectedCol] = useState(-1);
+  const [clipDestination, setClipDestination] = useState<ClipDestinationSource | null>(null);
   const [selectedRow, setSelectedRow] = useState(-1);
   const [selectedSetIndex, setSelectedSetIndex] = useState(-1);
   const [hoveredSetIndex, setHoveredSetIndex] = useState(-1);
   const rootRef = useRef<HTMLDivElement>(null);
+  const copySourceFocus = useRef<HTMLDivElement>(null);
   const scoreObjectClipboard = useScoreSelectionStore((state) => state.clipboard);
   const copyScoreObjects = useScoreSelectionStore((state) => state.copySelected);
   const libraryClipboard = useLibraryStore((state) => state.clipboard);
@@ -861,16 +866,34 @@ export default function LiveSpaceTab(): React.ReactElement {
                         <ContextMenu.Trigger asChild>
                           <div
                             data-blue-live-cell
+                            role="button"
+                            tabIndex={cell?.hasSoundObject ? 0 : -1}
+                            aria-label={cell?.displayName || `Live cell ${ci + 1}, ${ri + 1}`}
+                            aria-current={isSelected || undefined}
+                            aria-haspopup="menu"
                             data-column={ci}
                             data-row={ri}
                             data-flashing={flashingCellPhase === undefined ? undefined : 'true'}
-                            className={
+                            className={cn(
+                              'focus-visible:outline-2 focus-visible:outline-app-focus focus-visible:-outline-offset-2',
                               flashingCellPhase === undefined
                                 ? undefined
-                                : `blue-live-cell--flashing blue-live-cell--flashing-${flashingCellPhase}`
-                            }
+                                : `blue-live-cell--flashing blue-live-cell--flashing-${flashingCellPhase}`,
+                            )}
                             onClick={() => selectCellForEditing(ci, ri, cell)}
-                            onContextMenu={() => setTargetCell(ci, ri)}
+                            onContextMenu={(event) => {
+                              copySourceFocus.current = event.currentTarget;
+                              event.currentTarget.focus();
+                            }}
+                            onKeyDown={(event) => {
+                              if (isContextMenuKey(event)) {
+                                openKeyboardContextMenu(event);
+                              } else if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault();
+                                selectCellForEditing(ci, ri, cell);
+                                event.currentTarget.focus();
+                              }
+                            }}
                             onDoubleClick={() => handleToggleEnabled(ci, ri, cell)}
                             style={{
                               height: '24px',
@@ -912,6 +935,7 @@ export default function LiveSpaceTab(): React.ReactElement {
                           <ContextMenu.Content
                             className="editor-context-menu"
                             data-blue-live-cell-menu
+                            {...portalEventIsolationProps}
                           >
                             <ContextMenu.Sub>
                               <ContextMenu.SubTrigger className="editor-context-menu__item editor-context-menu__subtrigger">
@@ -919,7 +943,10 @@ export default function LiveSpaceTab(): React.ReactElement {
                                 <ChevronRight className="w-3.5 h-3.5 opacity-60" />
                               </ContextMenu.SubTrigger>
                               <PopoutContextMenuPortal>
-                                <ContextMenu.SubContent className="editor-context-menu">
+                                <ContextMenu.SubContent
+                                  className="editor-context-menu"
+                                  {...portalEventIsolationProps}
+                                >
                                   {BLUE_LIVE_SOUND_OBJECT_TYPES.map((objectType) => (
                                     <ContextMenu.Item
                                       key={objectType}
@@ -965,6 +992,19 @@ export default function LiveSpaceTab(): React.ReactElement {
                               }}
                             >
                               Copy
+                            </ContextMenu.Item>
+                            <ContextMenu.Item
+                              className="editor-context-menu__item"
+                              disabled={!cell}
+                              onSelect={() => {
+                                if (cell)
+                                  setClipDestination({
+                                    kind: 'blueLive',
+                                    liveObjectId: cell.uniqueId,
+                                  });
+                              }}
+                            >
+                              Copy to Clips…
                             </ContextMenu.Item>
                             <ContextMenu.Item
                               className="editor-context-menu__item"
@@ -1032,6 +1072,13 @@ export default function LiveSpaceTab(): React.ReactElement {
           </div>
         </div>
       </div>
+      {clipDestination && (
+        <ClipDestinationDialog
+          source={clipDestination}
+          onClose={() => setClipDestination(null)}
+          returnFocus={copySourceFocus.current ?? rootRef.current}
+        />
+      )}
     </div>
   );
 }

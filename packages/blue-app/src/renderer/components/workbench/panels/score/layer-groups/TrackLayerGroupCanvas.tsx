@@ -1,6 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import ShiftObjectsDialog from '../ShiftObjectsDialog';
+import ClipDestinationDialog, {
+  type ClipDestinationSource,
+} from '../../clips/ClipDestinationDialog';
 import { ChevronRight } from 'lucide-react';
 import { toast } from 'sonner';
 import { getAllSoundObjectTypeDescriptors, snapValueToBeats, type SnapValueName } from '@blue/data';
@@ -51,6 +54,7 @@ import {
   collectTimelineLayerSelection,
   findTimelineGlobalLayerAtY,
   findTimelineHit,
+  findTimelineItemAtX,
   findTimelineLayerAtY,
   getTimelineLayerAdjustBounds,
   selectionIntersectsTimelineItem,
@@ -73,6 +77,10 @@ import {
   PopoutContextMenuPortal,
   portalEventIsolationProps,
 } from '../../../../../hooks/host-portals';
+import {
+  isContextMenuKey,
+  openKeyboardContextMenu,
+} from '../../../../../utils/keyboard-context-menu';
 
 interface Props {
   group: TrackLayerGroupSnapshot;
@@ -243,6 +251,7 @@ export default function TrackLayerGroupCanvas({
     [tempoMap, smpteFrameRate, tempo],
   );
   const containerRef = useRef<HTMLDivElement>(null);
+  const copySourceFocus = useRef<HTMLElement>(null);
   const colorPickerRef = useRef<ScoreObjectColorPickerHandle>(null);
   const colorPickerAnchorRef = useRef<ColorPickerAnchorRect | null>(null);
   const colorPickerAnchorElementRef = useRef<HTMLElement | null>(null);
@@ -261,6 +270,7 @@ export default function TrackLayerGroupCanvas({
   } | null>(null);
   const [showShiftDialog, setShowShiftDialog] = useState(false);
   const [contextMenuObjectId, setContextMenuObjectId] = useState<string | null>(null);
+  const [clipDestination, setClipDestination] = useState<ClipDestinationSource | null>(null);
   const [previewByObjectId, setPreviewByObjectId] = useState<Record<string, TrackPreview>>({});
   const [audioPreviewByObjectId, setAudioPreviewByObjectId] = useState<
     Record<string, AudioClipPreview>
@@ -2056,40 +2066,47 @@ export default function TrackLayerGroupCanvas({
           }}
           onContextMenu={(event) => {
             const { x, y } = toLocalXY(event.clientX, event.clientY);
-            const hit = findTimelineHit(
-              group.layers,
-              x / pixelsPerBeat,
-              y,
-              pixelsPerBeat,
-              DEFAULT_ROW_HEIGHT,
-            );
+            const focused = event.currentTarget.ownerDocument.activeElement;
+            const keyboardItem =
+              event.button === 0 && focused === event.target
+                ? focused?.getAttribute('data-track-item-actions')
+                : null;
             const layerHit = findTimelineLayerAtY(group.layers, y, DEFAULT_ROW_HEIGHT);
+            const item = layerHit
+              ? keyboardItem
+                ? layerHit.layer.items.find((candidate) => candidate.objectId === keyboardItem)
+                : findTimelineItemAtX(layerHit.layer, x / pixelsPerBeat, pixelsPerBeat)?.item
+              : undefined;
+            copySourceFocus.current = keyboardItem ? (focused as HTMLElement) : event.currentTarget;
             setContextMenuPos({
-              xBeats: clampBeat(x / pixelsPerBeat, totalBeats),
-              layerIndex: hit?.layerIndex ?? layerHit?.layerIndex ?? 0,
+              xBeats: clampBeat(
+                keyboardItem && item ? item.startBeats : x / pixelsPerBeat,
+                totalBeats,
+              ),
+              layerIndex: layerHit?.layerIndex ?? 0,
             });
-            setContextMenuObjectId(hit?.item.objectId ?? null);
+            setContextMenuObjectId(item?.objectId ?? null);
             setFadeContextMenu(null);
-            if (hit) {
+            if (item && layerHit) {
               const bounds = event.currentTarget.getBoundingClientRect();
-              const rowHeight = hit.layer.height || DEFAULT_ROW_HEIGHT;
+              const rowHeight = layerHit.layer.height || DEFAULT_ROW_HEIGHT;
               colorPickerAnchorRef.current = {
                 left: event.clientX,
                 right: event.clientX,
-                top: bounds.top + hit.layerTop,
-                bottom: bounds.top + hit.layerTop + rowHeight,
+                top: bounds.top + layerHit.layerTop,
+                bottom: bounds.top + layerHit.layerTop + rowHeight,
               };
-              colorPickerAnchorElementRef.current = event.currentTarget as HTMLElement;
-              const display = getDisplayItem(hit.item);
-              if (display.barRenderer.kind === 'audioClip') {
+              colorPickerAnchorElementRef.current = event.currentTarget;
+              const display = getDisplayItem(item);
+              if (!keyboardItem && display.barRenderer.kind === 'audioClip') {
                 const relativeX = x - display.startBeats * pixelsPerBeat;
                 const width = Math.max(display.durationBeats * pixelsPerBeat, 4);
                 const fadeInWidth = display.barRenderer.fadeInBeats * pixelsPerBeat;
                 const fadeOutWidth = display.barRenderer.fadeOutBeats * pixelsPerBeat;
                 if (fadeInWidth > 0 && relativeX >= 0 && relativeX <= fadeInWidth) {
                   setFadeContextMenu({
-                    objectId: hit.item.objectId,
-                    target: hit.item.editorTarget,
+                    objectId: item.objectId,
+                    target: item.editorTarget,
                     side: 'fadeIn',
                   });
                 } else if (
@@ -2098,8 +2115,8 @@ export default function TrackLayerGroupCanvas({
                   relativeX <= width
                 ) {
                   setFadeContextMenu({
-                    objectId: hit.item.objectId,
-                    target: hit.item.editorTarget,
+                    objectId: item.objectId,
+                    target: item.editorTarget,
                     side: 'fadeOut',
                   });
                 }
@@ -2108,8 +2125,8 @@ export default function TrackLayerGroupCanvas({
               colorPickerAnchorRef.current = null;
               colorPickerAnchorElementRef.current = null;
             }
-            if (hit && !selectedObjectIds.has(hit.item.objectId)) {
-              select(hit.item.objectId, false, hit.item.editorTarget);
+            if (item && !selectedObjectIds.has(item.objectId)) {
+              select(item.objectId, false, item.editorTarget);
             }
           }}
         >
@@ -2181,16 +2198,35 @@ export default function TrackLayerGroupCanvas({
                     : 0;
                   return (
                     <Fragment key={item.objectId}>
-                      <RenderBar
-                        item={item}
-                        startBeats={timing.startBeats}
-                        audioClipPreview={audioPreview}
-                        selected={selectedObjectIds.has(item.objectId)}
-                        pixelsPerBeat={pixelsPerBeat}
-                        pixelsPerSecond={tempo > 0 ? (pixelsPerBeat * tempo) / 60 : pixelsPerBeat}
-                        rowHeight={height}
-                        durationBeats={timing.durationBeats}
-                      />
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        aria-haspopup="menu"
+                        aria-label={`${item.name || item.objectType}, Track item actions`}
+                        data-track-item-actions={item.objectId}
+                        className="absolute top-0 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-app-focus focus-visible:-outline-offset-2"
+                        style={{ left, width, height: height - 1 }}
+                        onKeyDown={(event) => {
+                          if (
+                            isContextMenuKey(event) ||
+                            event.key === 'Enter' ||
+                            event.key === ' '
+                          ) {
+                            openKeyboardContextMenu(event);
+                          }
+                        }}
+                      >
+                        <RenderBar
+                          item={item}
+                          startBeats={0}
+                          audioClipPreview={audioPreview}
+                          selected={selectedObjectIds.has(item.objectId)}
+                          pixelsPerBeat={pixelsPerBeat}
+                          pixelsPerSecond={tempo > 0 ? (pixelsPerBeat * tempo) / 60 : pixelsPerBeat}
+                          rowHeight={height}
+                          durationBeats={timing.durationBeats}
+                        />
+                      </div>
                       {showFadeHandles && audioBar && (
                         <>
                           <div
@@ -2376,6 +2412,31 @@ export default function TrackLayerGroupCanvas({
               <ContextMenu.Item className="editor-context-menu__item" onSelect={handleCopy}>
                 Copy<span className="float-right text-blue-muted text-role-callout ml-4">⌘C</span>
               </ContextMenu.Item>
+              <ContextMenu.Item
+                className="editor-context-menu__item"
+                disabled={selectedObjectIds.size !== 1 || scoreContainerPath.length !== 0}
+                onSelect={() => {
+                  if (!contextMenuObjectId) return;
+                  const layer = group.layers.find((track) =>
+                    track.items.some((item) => item.objectId === contextMenuObjectId),
+                  );
+                  if (!layer) return;
+                  setClipDestination({
+                    kind: 'score',
+                    item: {
+                      track: trackRef(
+                        group,
+                        layer.layerId,
+                        projectSessionId,
+                        getEffectiveProjectDocumentRevision(projectSessionId, projectRevision),
+                      ),
+                      objectId: contextMenuObjectId,
+                    },
+                  });
+                }}
+              >
+                Copy to Clips…
+              </ContextMenu.Item>
               <ContextMenu.Separator className="editor-context-menu__separator" />
               <ContextMenu.Item className="editor-context-menu__item" onSelect={handleRemove}>
                 Remove
@@ -2486,6 +2547,13 @@ export default function TrackLayerGroupCanvas({
           onConfirm={handleConfirmShift}
           onClose={() => setShowShiftDialog(false)}
           minStartBeats={minStartBeats}
+        />
+      )}
+      {clipDestination && (
+        <ClipDestinationDialog
+          source={clipDestination}
+          onClose={() => setClipDestination(null)}
+          returnFocus={copySourceFocus.current ?? containerRef.current}
         />
       )}
     </ContextMenu.Root>

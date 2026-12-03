@@ -478,11 +478,15 @@ export class Element {
   }
 
   private _escapeAttr(value: string): string {
+    // XML normalizes literal attribute whitespace, but preserves character references.
     return value
       .replace(/&/g, '&amp;')
       .replace(/"/g, '&quot;')
       .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+      .replace(/>/g, '&gt;')
+      .replace(/\t/g, '&#9;')
+      .replace(/\n/g, '&#10;')
+      .replace(/\r/g, '&#13;');
   }
 
   /**

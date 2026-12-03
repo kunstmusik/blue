@@ -724,11 +724,27 @@ export interface HistoryRuntimeWorkPatch extends ProjectDocumentPatch {
   readonly historyRuntimeWork: PatchRuntimeWork;
 }
 
+export interface HistoryDormantClipsPatch extends ProjectDocumentPatch {
+  readonly historyDormantClips: true;
+}
+
+export function isDormantClipsCommit(patches: readonly ProjectDocumentPatch[]): boolean {
+  return (
+    patches.length > 0 &&
+    patches.every(
+      (patch) =>
+        ('historyDormantClips' in patch || (patch.clips && patch.clips.type !== 'place')) &&
+        Object.keys(patch).length === 1,
+    )
+  );
+}
+
 /** Classifies one committed patch into runtime capability and unresolved work. */
 export function extractPatchRuntimeWork(
   patch: ProjectDocumentPatch,
   options: PatchRuntimeClassificationOptions = {},
 ): PatchRuntimeWork {
+  if ('historyDormantClips' in patch) return emptyPatchWork();
   if ('historyRuntimeWork' in patch) {
     const work = (patch as HistoryRuntimeWorkPatch).historyRuntimeWork;
     if (!options.runtimeScoreOwned || !work.operations.some(isMixerGatesMarker)) return work;
@@ -755,6 +771,11 @@ export function extractPatchRuntimeWork(
   if (patch.mixer !== undefined) return classifyMixerPatch(patch.mixer, options);
   if (patch.blueLive !== undefined) return classifyBlueLivePatch(patch.blueLive);
   if (patch.score !== undefined) return classifyScorePatch(patch.score, options);
+  if (patch.clips) {
+    return patch.clips.type === 'place' && !options.runtimeScoreOwned
+      ? restartWork('score')
+      : emptyPatchWork();
+  }
   return restartWork('unclassified');
 }
 
@@ -852,6 +873,7 @@ export function isPannerFutureIntentParameter(ownerKey: string, parameterId: str
 }
 
 export class ProjectRuntimeReconciliation {
+  private latestRuntimeCommit?: { documentId: string; revision: number };
   private readonly resolveRuntimeScoreGateChange: ProjectRuntimeReconciliationOptions['resolveRuntimeScoreGateChange'];
   private readonly onRuntimeScoreCommit: ProjectRuntimeReconciliationOptions['onRuntimeScoreCommit'];
   private readonly performances = new Map<PerformanceKind, ActivePerformance>();
@@ -939,6 +961,13 @@ export class ProjectRuntimeReconciliation {
     });
     this.restartRequiredOwners.get(kind)?.clear();
     this.outstandingObligations.get(kind)?.clear();
+  }
+
+  hasRuntimeCommitAfter(documentId: string, revision: number): boolean {
+    return (
+      this.latestRuntimeCommit?.documentId === documentId &&
+      this.latestRuntimeCommit.revision > revision
+    );
   }
 
   stopPerformance(kind: PerformanceKind): void {
@@ -1365,6 +1394,8 @@ export class ProjectRuntimeReconciliation {
    * transitions leave existing outcome state untouched.
    */
   async reconcileCommit(request: CommittedRuntimeRevision): Promise<ProjectRuntimeOutcome[]> {
+    if (isDormantClipsCommit(request.patches)) return [];
+    this.latestRuntimeCommit = { documentId: request.documentId, revision: request.revision };
     const works = request.patches.map((patch) => extractPatchRuntimeWork(patch));
     const gates = runtimeGateChange(works);
     const timeline = this.performances.get('timeline');

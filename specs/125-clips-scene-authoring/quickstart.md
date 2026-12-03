@@ -13,7 +13,7 @@ pnpm --filter @blue/engine-client build
 pnpm --filter @blue/data test
 pnpm --filter @blue/data docs:api
 pnpm --filter @blue/app test
-pnpm --filter @blue/app test:browser src/renderer/browser/clips-panel.browser.test.tsx
+pnpm --filter @blue/app run test:browser src/renderer/browser/clips-panel.browser.test.tsx
 pnpm --filter @blue/app exec tsc -p tsconfig.host-tests.json
 pnpm --filter @blue/app build:main
 pnpm --filter @blue/app build:preload
@@ -24,6 +24,23 @@ git diff --check
 ```
 
 Use the existing Chromium setup for browser tests. For desktop verification use `pnpm --filter @blue/app dev` in the configured development environment. The draft PR's `windows-x64` and `linux-x64` jobs exercise the supported filesystem and packaging paths. Exercise native file references with normal joins, spaces, Unicode, relative paths and synthetic Windows forms. Distinguish build/functional results from performance measurements.
+
+## Local verification
+
+Verified on macOS 27.0.1 (arm64) with the implementation applied to Blue revision
+`e591fa133`. The Java compatibility reference was revision `3ca3f40579c48a023299a68130d8ab6b9e950974`.
+
+| Check | Result |
+| --- | --- |
+| Initial workspace tests with `BLUE_REQUIRE_NATIVE_RENDER_TESTS=1` and the repository's pinned vcpkg checkout | Passed before the convergence fixes. 3,507 data tests, 7,026 app tests and all 18 native engine CTest cases passed. |
+| Data build and API docs, app host-test typecheck and main/preload/renderer builds, workspace lint and `git diff --check` | Passed. |
+| Compatibility and project integration | Passed. Tests covered significant XML attribute whitespace, exact media names and cross-drive relocation, library-only dependencies including frozen clips, runtime startup and undo, and fractional placement boundaries. |
+| Clips Chromium tests | All 15 passed on macOS and in the Linux x64 container. Covered source menus, main and detached keyboard copy, placement blockers and remedies, project switches, and a reopened 24-Track × 20-scene sparse grid. |
+| Built Electron app | Opened a saved Clips project, revealed Clips from the native Window menu, created a scene, checked the named partial and empty-scene feedback, placed two full repeats into Score, used native Undo and Redo, and saved the project. |
+| Offline manual | `pnpm --filter @blue/app manual:build` passed. The generated manual linked to Clips from the table of contents, Score and Blue Live. |
+| Linux x64 source checks | In an emulated Debian 12.15 x86_64 container with Node 22.23.5, a frozen-lockfile install, the data and engine-client builds, 32 data tests and 129 app tests passed. Coverage included Clips XML, placement, audio access, Save As, project-library removal, and Score and Blue Live renderer tests. |
+
+Native Windows and Linux release checks remain open under T039 pending the draft PR jobs.
 
 ## 1. Open an older project and organize scenes
 
@@ -37,6 +54,8 @@ Use the existing Chromium setup for browser tests. For desktop verification use 
 On separate Tracks prepare a one-bar PianoRoll, a four-bar phrase and a short zero-fade file-backed cymbal. Copy one source at a time through **Copy to Clips**. Set drums to Loop and leave bass and cymbal as One-shot. The ordinary clipboard, source start positions, routing and original content survive. Replace one cell and cancel once before accepting. Duplicate it to another scene and edit its name/color/mode. Undo restores the original destination and identities.
 
 Use an individual Live Space cell from a multi-member Set. Choose its destination Track and scene. Verify the Set, enabled state and trigger/repeat controls before and after. Attempt an incompatible PolyObject, an unresolved Instance and a stale destination. Each produces a useful reason with zero project writes. A valid project-library Instance remains linked through copy, library replacement/undo and project reopen. Removing the only Score use of a file leaves the clip-owned path resolvable. Missing dormant media or Scala tuning data does not interrupt an unrelated Score render.
+
+In docked and detached panels, Tab to a Score item or populated Live Space cell and press Shift+F10. Choose **Copy to Clips** with the arrow keys and Enter. Confirm with a destination, then repeat and cancel with Escape. Focus returns to the source in both cases. If A was selected and B was copied, **Trigger Selected** still targets A.
 
 ## 3. Place at the playhead
 

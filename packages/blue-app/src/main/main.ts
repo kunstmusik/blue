@@ -1,5 +1,6 @@
 import { recoverMacRenderScratch } from './macos-render-scratch';
 import { AudioFileAccess } from './audio-file-access';
+import { clipMediaBasePath, prepareProjectForSave } from './clip-media-paths';
 import { AUDIO_FILE_PLAYER_EXTENSIONS } from '../shared/audio-player-formats';
 /**
  * Electron main process — manages app window, file dialogs, and engine lifecycle.
@@ -411,6 +412,7 @@ import {
   collectMissingAudioFiles,
   buildReplacementMappings,
   applyReplacementMappings,
+  hasScoreAudioRelink,
   getActiveMissingAudioSession,
   setActiveMissingAudioSession,
   clearMissingAudioSession,
@@ -432,6 +434,7 @@ import { RememberedSessionStore } from './blueshare/remembered-session';
 import { DEFAULT_BLUESHARE_ORIGIN } from './blueshare/transport';
 import { registerBlueShareIpc } from './blueshare/ipc';
 import { registerMainProcessDomainIpc } from './ipc/main-process-domain-ipc';
+import { getClipPlacementPreview } from './ipc/project-document-ipc';
 import type {
   IpcMainEventListener,
   IpcMainInvokeHandler,
@@ -3208,9 +3211,8 @@ async function runPackagedProjectVerificationAndExit(): Promise<never> {
           }
         : null,
     saveProjectCopy: async (savePath) => {
-      if (!getCurrentData()) return false;
+      if (!writeProjectToDisk(savePath)) return false;
       try {
-        writeProjectXml(savePath, getCurrentData().saveToString());
         await readProjectFromDisk(savePath);
         return true;
       } catch {
@@ -3486,9 +3488,14 @@ async function copyBsbFileSelectorToMediaFolder(currentValue?: string): Promise<
  * replacement rather than discard consent. Never performs shutdown.
  */
 function writeProjectToDisk(filePath: string): boolean {
-  if (!getCurrentData()) return false;
+  const snapshot = projectSession.read();
+  if (!snapshot.data) return false;
   try {
-    const xml = getCurrentData().saveToString();
+    const xml = prepareProjectForSave(
+      snapshot.data,
+      clipMediaBasePath(snapshot),
+      filePath,
+    ).saveToString();
     writeProjectXml(filePath, xml);
     return true;
   } catch (err: unknown) {
@@ -4206,7 +4213,10 @@ async function startPlayback(
                 const current = projectSession.read();
                 if (
                   current.documentId === documentId &&
-                  BigInt(current.revision) + 1n > runtimeRevision
+                  projectRuntimeReconciliation.hasRuntimeCommitAfter(
+                    documentId,
+                    documentAtStart.revision,
+                  )
                 ) {
                   // Edits committed during startup predate the live gate bindings.
                   if (current.data)
@@ -4933,11 +4943,19 @@ async function resolveMissingAudioAssets(
 
   const receipt = await projectHistory.commitScopedMutation({
     label: 'Relink Missing Audio',
-    rootFields: ['score'],
+    rootFields: hasScoreAudioRelink(getCurrentData()!.getScore(), mappings)
+      ? ['score', 'clips']
+      : ['clips'],
     expectedDocumentId: getCurrentProjectSessionDocumentId(),
     expectedSessionId: getCurrentProjectSessionId(),
     expectedRevision: getCurrentProjectRevision(),
-    mutator: (candidate) => applyReplacementMappings(candidate, mappings),
+    mutator: (candidate) => {
+      const project = projectSession.read();
+      return applyReplacementMappings(candidate, mappings, {
+        from: clipMediaBasePath(project),
+        to: project.filePath,
+      });
+    },
     proposalToken: request.historyProposalToken,
   });
 
@@ -6157,6 +6175,10 @@ async function syncEngineWithProjectPatch(
     }
   }
 }
+
+ipcRegistration.handle('preview-clip-placement', (_event, request: unknown) =>
+  getClipPlacementPreview(projectSession.read(), request),
+);
 
 ipcRegistration.handle('get-project-document', () => {
   return getCurrentProjectDocument();

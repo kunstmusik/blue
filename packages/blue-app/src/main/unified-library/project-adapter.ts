@@ -13,6 +13,7 @@ import type {
 } from '@blue/data';
 import {
   AudioClip,
+  assertClipItem,
   readResourceXml,
   XmlLoadError,
   BlueSynthBuilder,
@@ -111,7 +112,7 @@ function projectItemMutationRoots(locator: ProjectItemLocator): readonly Project
     case 'udo':
       return opcodeOwnerRoots(locator);
     case 'soundObject':
-      return ['score', 'sObjLib', 'liveData'];
+      return ['score', 'sObjLib', 'liveData', 'clips'];
   }
 }
 
@@ -157,6 +158,7 @@ function findSharedInstanceUses(data: BlueData, libraryId: string) {
     location: string,
     remove?: () => void,
     protectedOwner = false,
+    clearClip?: () => void,
   ): void => {
     if (object instanceof Instance) {
       if (
@@ -166,7 +168,7 @@ function findSharedInstanceUses(data: BlueData, libraryId: string) {
         uses.push({
           instance: object,
           location,
-          remove: protectedOwner ? undefined : remove,
+          remove: clearClip ?? (protectedOwner ? undefined : remove),
         });
       }
       return;
@@ -175,19 +177,26 @@ function findSharedInstanceUses(data: BlueData, libraryId: string) {
     visited.add(object);
     if (object instanceof PolyObject) {
       object.forEach((layer, index) =>
-        visitLayer(layer, `${location}/layer-${index}`, protectedOwner),
+        visitLayer(layer, `${location}/layer-${index}`, protectedOwner, clearClip),
       );
     } else if (object instanceof FrozenSoundObject) {
-      visit(object.getFrozenSoundObject(), `${location}/frozen-source`, undefined, true);
+      visit(object.getFrozenSoundObject(), `${location}/frozen-source`, undefined, true, clearClip);
     }
   };
   const visitLayer = (
     items: (SoundObject | AudioClip)[],
     location: string,
     protectedOwner = false,
+    clearClip?: () => void,
   ): void => {
     items.forEach((item, index) =>
-      visit(item, `${location}/object-${index}`, () => items.splice(index, 1), protectedOwner),
+      visit(
+        item,
+        `${location}/object-${index}`,
+        () => items.splice(index, 1),
+        protectedOwner,
+        clearClip,
+      ),
     );
   };
 
@@ -217,6 +226,16 @@ function findSharedInstanceUses(data: BlueData, libraryId: string) {
   for (const entry of library.getEntries()) {
     if (entry.libraryId !== libraryId)
       visit(entry.object, `library/${entry.libraryId}`, undefined, true);
+  }
+  const clips = data.getClips();
+  for (const scene of clips.scenes) {
+    for (const cell of scene.cells) {
+      if (cell.kind !== 'clip') continue;
+      // A dependent inside a clip invalidates the whole cell, including a frozen original.
+      visit(cell.item, `clips/${scene.id}/${cell.groupId}/${cell.trackId}`, undefined, false, () =>
+        clips.clearCell(scene.id, cell.groupId, cell.trackId),
+      );
+    }
   }
   return uses;
 }
@@ -990,7 +1009,16 @@ export class UnifiedLibraryProjectAdapter {
       if (!value) throw new Error('Unsupported SoundObject payload');
       const uses = findSharedInstanceUses(project.data, key.locator.libraryId);
       const previous = project.data.getSoundObjectLibrary().getObjectById(key.locator.libraryId);
-      if (previous) assertLiveSoundObjectReplacement(project.data, previous, value);
+      if (previous) {
+        assertLiveSoundObjectReplacement(project.data, previous, value);
+        for (const scene of project.data.getClips().scenes) {
+          for (const cell of scene.cells) {
+            if (cell.kind === 'clip') {
+              assertClipItem(project.data, cell.item, { previous, next: value });
+            }
+          }
+        }
+      }
       changed = project.data
         .getSoundObjectLibrary()
         .replaceObjectById(key.locator.libraryId, value);

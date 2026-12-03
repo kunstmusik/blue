@@ -1,0 +1,171 @@
+import { describe, it, expect } from 'vite-plus/test';
+import { readProjectXml } from '../blue-data/xml-policy';
+import { BlueData } from '../blue-data';
+import { AudioClip } from '../score/audio/audio-clip';
+import { PolyObject } from '../sound-objects/poly-object';
+import { TimePosition } from '../time/time-position';
+import { TimeDuration } from '../time/time-duration';
+import { Instance } from '../sound-objects/instance';
+import { authoredClipsFixture, clipFixture } from './clips-test-fixtures';
+
+describe('project Clips version 1', () => {
+  it('omits absent or empty sections and retains empty scenes', () => {
+    const { data } = clipFixture();
+    const original = data.saveToString();
+    expect(original).not.toContain('<clips');
+    expect(
+      BlueData.loadFromString(
+        original.replace('</blueData>', '<clips version="1"/></blueData>'),
+      ).saveToString(),
+    ).toBe(original);
+    const scene = data.getClips().addScene();
+    expect(BlueData.loadFromString(data.saveToString()).getClips().scenes).toEqual([scene]);
+  });
+  it('defers references and targets, writes authored row and Score column order', () => {
+    const { data } = authoredClipsFixture();
+    const xml = data.saveToString();
+    expect(xml.indexOf('</score>')).toBeLessThan(xml.indexOf('<clips '));
+    const section = xml.match(/<clips version="1">[\s\S]*?<\/clips>/)![0];
+    expect(section.indexOf('id="clip-a"')).toBeLessThan(section.indexOf('<stop'));
+    const first = xml
+      .replace(section, '')
+      .replace(/(<blueData[^>]*>)/, '$1' + section.replace('#536e91', '#536E91'));
+    const restored = BlueData.loadFromString(first);
+    const cell = restored.getClips().getCell('verse', 'g1', 't-g1');
+    expect(cell?.kind === 'clip' && (cell.item as Instance).getSoundObject()).toBe(
+      restored.getSoundObjectLibrary().getAllObjects()[0],
+    );
+    expect(restored.saveToString()).toBe(xml);
+  });
+  it('preserves distinct IDs and whitespace in scene names through two round trips', () => {
+    const { data, audio } = clipFixture();
+    const payload = audio.saveAsXML().toXml();
+    const section = `<clips version="1">
+      <scene id="scene&#9;one" name="First&#9;bar&#10;and&#13;second" color="#000000">
+        <clip id="clip&#9;one" groupId="g1" trackId="t-g1" mode="loop">${payload}</clip>
+      </scene>
+      <scene id="scene one" name="Third&#13;&#10;bar&#9;and fourth" color="#000000">
+        <clip id="clip one" groupId="g2" trackId="t-g2" mode="oneShot">${payload}</clip>
+      </scene>
+    </clips>`;
+    const expected = [
+      {
+        id: 'scene\tone',
+        name: 'First\tbar\nand\rsecond',
+        cells: [{ kind: 'clip', id: 'clip\tone', groupId: 'g1', trackId: 't-g1' }],
+      },
+      {
+        id: 'scene one',
+        name: 'Third\r\nbar\tand fourth',
+        cells: [{ kind: 'clip', id: 'clip one', groupId: 'g2', trackId: 't-g2' }],
+      },
+    ];
+    let xml = data.saveToString().replace('</blueData>', section + '</blueData>');
+    for (let iteration = 0; iteration <= 2; iteration++) {
+      const reopened = BlueData.loadFromString(xml);
+      expect(reopened.getClips().scenes).toMatchObject(expected);
+      xml = reopened.saveToString();
+    }
+  });
+  it.each([
+    ['future', '<clips version="2"/>'],
+    ['missing version', '<clips/>'],
+    ['duplicate section', '<clips version="1"/><clips version="1"/>'],
+    ['meaningful text', '<clips version="1">bad</clips>'],
+    ['unknown child', '<clips version="1"><row/></clips>'],
+    ['blank ID', '<scene id=" " name="A" color="#000000"/>'],
+    ['blank name', '<scene id="r" name=" " color="#000000"/>'],
+    ['bad color', '<scene id="r" name="A" color="#123"/>'],
+    ['unknown attribute', '<scene id="r" name="A" color="#000000" foo="x"/>'],
+    [
+      'repeated row',
+      '<scene id="r" name="A" color="#000000"/><scene id="r" name="B" color="#000000"/>',
+    ],
+    ['nonexistent Track', '<stop groupId="g1" trackId="t-g2"/>'],
+    ['duplicate cell', '<stop groupId="g1" trackId="t-g1"/><stop groupId="g1" trackId="t-g1"/>'],
+    ['absent payload', '<clip groupId="g1" trackId="t-g1" mode="loop" id="a"/>'],
+    ['bad mode', '<clip groupId="g1" trackId="t-g1" mode="free" id="a"><audioClip/></clip>'],
+  ])('rejects %s with project provenance', (_case, body) => {
+    const { data } = clipFixture();
+    const section = body.startsWith('<clips')
+      ? body
+      : '<clips version="1">' +
+        (body.startsWith('<scene')
+          ? body
+          : '<scene id="r" name="A" color="#101010">' + body + '</scene>') +
+        '</clips>';
+    const original = data.saveToString();
+    const result = readProjectXml(original.replace('</blueData>', section + '</blueData>'));
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics.at(-1)?.path).toContain('clips');
+    expect(data.saveToString()).toBe(original);
+  });
+  function projectWithPayload(payload: string, more = '') {
+    const { data } = clipFixture();
+    const row = (id: string, body: string) =>
+      '<scene id="' + id + '" name="Row" color="#abcdef">' + body + '</scene>';
+    const clip = (body: string) =>
+      '<clip id="c" groupId="g1" trackId="t-g1" mode="loop">' + body + '</clip>';
+    return data
+      .saveToString()
+      .replace(
+        '</blueData>',
+        '<clips version="1">' +
+          row('one', clip(payload)) +
+          (more ? row('two', clip(more)) : '') +
+          '</clips></blueData>',
+      );
+  }
+
+  it('uses existing historical AudioClip aliases and current typed payloads', () => {
+    const legacy =
+      '<audioClip><audioFile>samples/sound.wav</audioFile><start>0</start><duration>3</duration></audioClip>';
+    const data = BlueData.loadFromString(projectWithPayload(legacy));
+    const cell = data.getClips().getCell('one', 'g1', 't-g1');
+    expect(
+      cell?.kind === 'clip' && cell.item instanceof AudioClip && cell.item.getAudioFile(),
+    ).toBe('samples/sound.wav');
+    const xml = data.saveToString();
+    expect(
+      cell?.kind === 'clip' &&
+        cell.item.getSubjectiveDuration().toBeats(data.getScore().getTimeContext()),
+    ).toBe(3);
+    expect(xml).toContain('<subjectiveDuration type="BEATS">');
+    expect(BlueData.loadFromString(xml).saveToString()).toBe(xml);
+    const sound =
+      '<soundObject type="blue.soundObject.GenericScore"><startTime>0</startTime><subjectiveDuration>3</subjectiveDuration><score>  i1 0 1\n  ; hello  </score></soundObject>';
+    const normal = BlueData.loadFromString(projectWithPayload(sound)).saveToString();
+    expect(normal).toContain('  i1 0 1\n  ; hello  ');
+    expect(BlueData.loadFromString(normal).saveToString()).toBe(normal);
+  });
+
+  it('rejects ambiguous content, invalid local timing, incompatible types, and duplicate identities', () => {
+    const { audio } = clipFixture();
+    const valid = audio.saveAsXML().toXml();
+    audio.setStartTime(TimePosition.beats(1));
+    const moved = audio.saveAsXML().toXml();
+    audio.setStartTime(TimePosition.beats(0));
+    audio.setSubjectiveDuration(TimeDuration.beats(0));
+    const payloads = [
+      projectWithPayload(valid, valid),
+      projectWithPayload(valid + valid),
+      projectWithPayload(new PolyObject().saveAsXML().toXml()),
+      projectWithPayload(moved),
+      projectWithPayload(audio.saveAsXML().toXml()),
+      projectWithPayload(valid.replace('samples/pulse.wav', '   ')),
+      projectWithPayload('<soundObject type="example.Unknown"/>'),
+      projectWithPayload(
+        '<soundObject type="blue.soundObject.Instance"><soundObjectReference soundObjectLibraryID="not-here"/></soundObject>',
+      ),
+    ];
+    for (const xml of payloads) {
+      const result = readProjectXml(xml, { kind: 'project', label: 'Clips fixture' });
+      expect(result.ok).toBe(false);
+      expect(result.diagnostics.at(-1)).toMatchObject({
+        source: { kind: 'project', label: 'Clips fixture' },
+        path: expect.stringContaining('/clips'),
+        recovery: expect.any(String),
+      });
+    }
+  });
+});

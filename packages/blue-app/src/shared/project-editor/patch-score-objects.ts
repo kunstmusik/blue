@@ -225,7 +225,7 @@ interface ResolvedTrackRef {
   trackIndex: number;
 }
 
-function resolveTrackRef(
+export function resolveTrackRef(
   score: Score,
   ref: TrackRef,
   context?: ProjectDocumentPatchContext,
@@ -238,18 +238,20 @@ function resolveTrackRef(
   if (ref.projectSessionId !== context.projectSessionId) return null;
   if (ref.projectRevision !== context.projectRevision) return null;
 
+  let found: ResolvedTrackRef | null = null;
+  let matchedGroup = false;
   for (const group of score) {
     if (!(group instanceof TrackLayerGroup) || group.getUniqueId() !== ref.rootGroupId) continue;
-    let found: ResolvedTrackRef | null = null;
+    if (matchedGroup) return null;
+    matchedGroup = true;
     for (let index = 0; index < group.length; index++) {
       const track = group[index];
       if (track.getUniqueId() !== ref.trackId) continue;
       if (found) return null;
       found = { group, track, trackIndex: index };
     }
-    return found;
   }
-  return null;
+  return found;
 }
 
 interface ResolvedTrackItem {

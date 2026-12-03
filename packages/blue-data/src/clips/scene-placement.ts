@@ -1,0 +1,302 @@
+import type { BlueData } from '../blue-data';
+import { AudioClip } from '../score/audio/audio-clip';
+import type { Track, TrackItem } from '../score/track/track';
+import { TrackLayerGroup } from '../score/track/track-layer-group';
+import { TimeDuration } from '../time/time-duration';
+import { TimePosition } from '../time/time-position';
+import { assertClipItem, copyClipItem } from './clip-copy';
+
+/** A scene or single clip and its requested finite placement in Score beats. */
+export interface ClipPlacementSelection {
+  /** Stable identity of the scene to inspect. */
+  readonly sceneId: string;
+  /** Selects only this clip when supplied. */
+  readonly clipId?: string;
+  /** Captured nonnegative project beat. */
+  readonly startBeat: number;
+  /** Defaults to the longest selected clip. */
+  readonly durationBeats?: number;
+}
+
+/** One half-open occupied interval in Score beats. */
+export interface ClipPlacementInterval {
+  /** Inclusive start in project beats. */
+  readonly startBeat: number;
+  /** Exclusive end in project beats. */
+  readonly endBeat: number;
+  /** True for an AudioClip prefix shorter than its authored length. */
+  readonly partial: boolean;
+}
+
+/** Serializable destination and intervals for a Track in the placement preview. */
+export interface ClipPlacementTrack {
+  /** Stable identity of the root Track group. */
+  readonly groupId: string;
+  /** Stable identity of the Track in that group. */
+  readonly trackId: string;
+  /** Current display name of the group. */
+  readonly groupName: string;
+  /** Current display name of the Track. */
+  readonly trackName: string;
+  /** Proposed occupied intervals in onset order. */
+  readonly intervals: readonly ClipPlacementInterval[];
+}
+
+/** Read-only proposal. Any blocker prevents the entire placement. */
+export interface ClipPlacementPreview {
+  /** Inclusive start of the requested span in project beats. */
+  readonly startBeat: number;
+  /** Exclusive end of the requested span in project beats. */
+  readonly endBeat: number;
+  /** Requested or inferred duration in beats. */
+  readonly durationBeats: number;
+  /** Participating Tracks in Score order. */
+  readonly tracks: readonly ClipPlacementTrack[];
+  /** Reasons the entire operation cannot be applied. */
+  readonly blockers: readonly string[];
+}
+
+/** A detached Score item allocated for insertion into its canonical Track. */
+export interface PreparedClipPlacement {
+  /** Project-owned destination Track. */
+  readonly track: Track;
+  /** New independent item to insert. */
+  readonly item: TrackItem;
+}
+
+// A preview returns every occupied interval. Bound infeasibly large requests
+// before allocating the intervals or copies on the document owner.
+const MAX_PLACEMENTS = 100_000;
+
+function startsBeforeEnd(beat: number, intervalStart: number, intervalEnd: number): boolean {
+  // A copied item adds its typed duration to its own start, which may round
+  // differently from the boundary computed from the scene anchor.
+  const roundoff = Math.min(
+    Number.EPSILON * Math.abs(intervalEnd),
+    (intervalEnd - intervalStart) * Math.sqrt(Number.EPSILON),
+  );
+  return intervalEnd - beat > roundoff;
+}
+
+function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
+  const { startBeat } = request;
+  const blockers: string[] = [];
+  const tracks: ClipPlacementTrack[] = [];
+  const recipes: { track: Track; item: TrackItem; interval: ClipPlacementInterval }[] = [];
+  let durationBeats = request.durationBeats ?? 0;
+  const result = () => ({
+    preview: { startBeat, endBeat: startBeat + durationBeats, durationBeats, tracks, blockers },
+    recipes,
+  });
+  if (!Number.isFinite(startBeat) || startBeat < 0) {
+    blockers.push('Choose a finite, nonnegative insertion beat.');
+    return result();
+  }
+  const scene = data.getClips().getScene(request.sceneId);
+  if (!scene) {
+    blockers.push('The selected scene is no longer available.');
+    return result();
+  }
+  const cells = scene.cells.filter(
+    (cell) => cell.kind === 'clip' && (request.clipId === undefined || cell.id === request.clipId),
+  );
+  if (!cells.length) {
+    if (request.clipId !== undefined) {
+      blockers.push('The selected clip is no longer available.');
+    } else {
+      blockers.push(
+        scene.cells.length
+          ? 'This scene contains only Stop and Keep Playing slots.'
+          : 'This scene is empty.',
+      );
+    }
+    return result();
+  }
+
+  const score = data.getScore();
+  const context = score.getTimeContext();
+  const sources = new Map<
+    Track,
+    {
+      group: TrackLayerGroup;
+      item: TrackItem;
+      loop: boolean;
+      duration: number;
+    }
+  >();
+  const columns = new Map<string, { group: TrackLayerGroup; track: Track }>();
+  // Score order is the display order even if XML or earlier edits ordered the cells differently.
+  for (const group of score) {
+    if (!(group instanceof TrackLayerGroup)) continue;
+    for (const track of group) {
+      const key = JSON.stringify([group.getUniqueId(), track.getUniqueId()]);
+      columns.set(key, { group, track });
+    }
+  }
+  for (const cell of cells) {
+    if (cell.kind !== 'clip') continue;
+    const target = columns.get(JSON.stringify([cell.groupId, cell.trackId]));
+    if (!target) {
+      blockers.push(`The clip's Track could not be found (${cell.groupId} / ${cell.trackId}).`);
+      continue;
+    }
+    try {
+      assertClipItem(data, cell.item);
+      const duration = cell.item.getSubjectiveDuration().toBeats(context);
+      sources.set(target.track, {
+        group: target.group,
+        item: cell.item,
+        loop: cell.mode === 'loop',
+        duration,
+      });
+      if (request.durationBeats === undefined) durationBeats = Math.max(durationBeats, duration);
+    } catch (error) {
+      blockers.push(
+        `${target.track.getName()}. ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  const endBeat = startBeat + durationBeats;
+  if (!Number.isFinite(endBeat) || !Number.isFinite(durationBeats) || endBeat <= startBeat) {
+    blockers.push('Choose a positive duration with a representable end beat.');
+    return result();
+  }
+
+  for (const { track } of columns.values()) {
+    const source = sources.get(track);
+    if (!source) continue;
+    const { group, item, loop, duration } = source;
+    const label = `${group.getName()} / ${track.getName()}`;
+    const ratio = durationBeats / duration;
+    const nearest = Math.round(ratio);
+    const onCycle = nearest >= 1 && Math.abs(ratio - nearest) <= Number.EPSILON * nearest;
+    const count = loop ? (onCycle ? nearest : Math.max(1, Math.ceil(ratio))) : 1;
+    if (!Number.isSafeInteger(count) || count < 1 || count > MAX_PLACEMENTS - recipes.length) {
+      blockers.push(`${label}. Shorten the placement to at most ${MAX_PLACEMENTS} items total.`);
+      continue;
+    }
+    const canTrim =
+      item instanceof AudioClip &&
+      item.getFadeIn() === 0 &&
+      item.getFadeOut() === 0 &&
+      Number.isFinite(item.getFileStartTime()) &&
+      item.getFileStartTime() >= 0 &&
+      Number.isFinite(item.getAudioDuration()) &&
+      item.getAudioDuration() >= 0;
+    const intervals: ClipPlacementInterval[] = [];
+    for (let i = 0; i < count; i++) {
+      const offset = i * duration;
+      const start = startBeat + offset;
+      const wholeEnd = start + duration;
+      const partial = i + 1 === count && !onCycle && (i + 1) * duration > durationBeats;
+      const intendedLength = partial ? durationBeats - offset : duration;
+      const actualEnd = partial ? endBeat : wholeEnd;
+      // Use the same calculation for both sides of a shared cycle boundary.
+      // Keep a full copy only when its typed duration still reaches that boundary.
+      const end =
+        partial || (i + 1 === count && onCycle && nearest === count)
+          ? endBeat
+          : startBeat + (i + 1) * duration;
+      // Large absolute beats can swallow a material fraction of one clip.
+      // A placement needs at least half of binary64's precision at its own scale.
+      const roundoff = intendedLength * Math.sqrt(Number.EPSILON);
+      if (
+        !Number.isFinite(end) ||
+        !(end > start) ||
+        !(start < endBeat) ||
+        Math.abs(actualEnd - end) > roundoff ||
+        Math.abs(actualEnd - start - intendedLength) > roundoff ||
+        (i > 0 && start <= intervals[i - 1]!.startBeat)
+      ) {
+        blockers.push(`${label}. The repeat at beat ${start} is not representable.`);
+        break;
+      }
+      intervals.push({ startBeat: start, endBeat: end, partial });
+      if (partial && !canTrim) {
+        blockers.push(
+          `${label}. The partial clip “${item.getName()}” ending at beat ${endBeat} cannot be copied without changing its content. Use a span of ${(i + 1) * duration} beats for a whole clip.`,
+        );
+      }
+    }
+
+    for (const existing of track) {
+      const existingStart = existing.getStartTime().toBeats(context);
+      const existingDuration = existing.getSubjectiveDuration().toBeats(context);
+      const existingEnd = existingStart + existingDuration;
+      if (
+        !Number.isFinite(existingStart) ||
+        !Number.isFinite(existingEnd) ||
+        existingDuration < 0 ||
+        (existingDuration > 0 && existingEnd <= existingStart)
+      ) {
+        blockers.push(
+          `${label}. Correct the timing of “${existing.getName()}” before placing clips.`,
+        );
+        continue;
+      }
+      if (existingStart === existingEnd) continue;
+      // Interval ends are monotone. Find the first proposal that could overlap this block.
+      let low = 0;
+      let high = intervals.length;
+      while (low < high) {
+        const index = Math.floor((low + high) / 2);
+        const interval = intervals[index]!;
+        if (startsBeforeEnd(existingStart, interval.startBeat, interval.endBeat)) high = index;
+        else low = index + 1;
+      }
+      if (intervals[low] && startsBeforeEnd(intervals[low].startBeat, existingStart, existingEnd)) {
+        blockers.push(
+          `${label}. Placement overlaps “${existing.getName()}” at beats ${existingStart}–${existingEnd}.`,
+        );
+      }
+    }
+
+    tracks.push({
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      groupName: group.getName(),
+      trackName: track.getName(),
+      intervals,
+    });
+    for (const interval of intervals) recipes.push({ track, item, interval });
+  }
+  return result();
+}
+
+/** Computes a finite placement and its blockers without copying items, editing the project, or running Score generation. */
+export function previewClipPlacement(
+  data: BlueData,
+  request: ClipPlacementSelection,
+): ClipPlacementPreview {
+  return buildPlacement(data, request).preview;
+}
+
+/** Recomputes the preview and prepares every editable Score copy before a caller can insert any of them. */
+export function prepareClipPlacement(
+  data: BlueData,
+  request: ClipPlacementSelection,
+): {
+  /** Recomputed intervals and any blockers. */
+  preview: ClipPlacementPreview;
+  /** Complete batch of detached items, or an empty batch on failure. */
+  placements: readonly PreparedClipPlacement[];
+} {
+  const { preview, recipes } = buildPlacement(data, request);
+  if (preview.blockers.length) return { preview, placements: [] };
+  const placements: PreparedClipPlacement[] = [];
+  for (const { track, item, interval } of recipes) {
+    try {
+      const copy = copyClipItem(data, item);
+      copy.setStartTime(TimePosition.beats(interval.startBeat));
+      if (interval.partial)
+        copy.setSubjectiveDuration(TimeDuration.beats(interval.endBeat - interval.startBeat));
+      placements.push({ track, item: copy });
+    } catch (error) {
+      preview.blockers.push(
+        `${track.getName()}. ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return { preview, placements: [] };
+    }
+  }
+  return { preview, placements };
+}

@@ -1,5 +1,8 @@
 # Blue Live
 
+To copy an individual Live Space cell into a Track scene, use
+[Clips and scenes](clips.qmd).
+
 **Blue Live** lets you trigger SoundObjects while a project runs in Csound.
 Open the **Blue Live** panel from **Window → Editors**, then start the engine
 with the **Blue Live** toolbar button. **Recompile** restarts it with the

@@ -44,6 +44,7 @@ import type {
   ScoreObjectEditorTargetSnapshot,
   ProjectPropertiesSnapshot,
   ClojureProjectSnapshot,
+  ClipsSnapshot,
   ProjectEditorSnapshot,
   ProjectEditorSnapshotOptions,
   ScratchPadSnapshot,
@@ -134,6 +135,33 @@ export function createEmptyScratchPadSnapshot(): ScratchPadSnapshot {
   };
 }
 
+function createClipsSnapshot(data: BlueData): ClipsSnapshot {
+  const context = data.getScore().getTimeContext();
+  return {
+    scenes: data.getClips().scenes.map(({ id, name, color, cells }) => ({
+      id,
+      name,
+      color,
+      cells: cells.map((cell) =>
+        cell.kind === 'stop'
+          ? { ...cell }
+          : {
+              kind: 'clip',
+              groupId: cell.groupId,
+              trackId: cell.trackId,
+              clipId: cell.id,
+              mode: cell.mode,
+              name: cell.item.getName(),
+              itemType: cell.item.constructor.name,
+              color:
+                '#' + (cell.item.getBackgroundColor() & 0xffffff).toString(16).padStart(6, '0'),
+              durationBeats: cell.item.getSubjectiveDuration().toBeats(context),
+            },
+      ),
+    })),
+  };
+}
+
 export function createEmptyProjectEditorSnapshot(): ProjectEditorSnapshot {
   return {
     filePath: null,
@@ -150,6 +178,7 @@ export function createEmptyProjectEditorSnapshot(): ProjectEditorSnapshot {
     scratchPad: createEmptyScratchPadSnapshot(),
     projectUdos: [],
     loaded: false,
+    clips: { scenes: [] },
     score: createEmptyScoreDocumentSnapshot(),
     namedChains: { names: [] },
   };
@@ -917,6 +946,7 @@ export type ProjectEditorSnapshotSection =
   | 'tablesText'
   | 'scratchPad'
   | 'projectUdos'
+  | 'clips'
   | 'blueLive'
   | 'midiInput'
   | 'score'
@@ -951,12 +981,15 @@ export function resolveSnapshotSectionsForChangedTargets(
       sections.add('transport');
     } else if (target === 'transport:timeContext') {
       sections.add('transport');
+      sections.add('clips');
       sections.add('score');
       sections.add('blueLive');
     } else if (target === 'udo') {
       sections.add('projectUdos');
     } else if (target === 'midiInput') {
       sections.add('midiInput');
+    } else if (target === 'clips') {
+      sections.add('clips');
     } else if (target === 'blueLive') {
       sections.add('blueLive');
     } else if (target.startsWith('mixerChannel:')) {
@@ -1085,6 +1118,7 @@ export function createScopedProjectEditorSnapshot(
       { includeSerializedXml },
     );
   }
+  if (sections.has('clips')) result.clips = createClipsSnapshot(data);
   if (sections.has('midiInput')) {
     result.midiInput = createMidiInputProcessorSnapshot(data.getMidiInputProcessor());
   }
@@ -1131,6 +1165,7 @@ export function createProjectEditorSnapshot(
     blueLive: createBlueLiveProjectSnapshot(data.getLiveData(), data.getScore().getTimeContext(), {
       includeSerializedXml,
     }),
+    clips: createClipsSnapshot(data),
     midiInput: createMidiInputProcessorSnapshot(data.getMidiInputProcessor()),
     score: createScoreDocumentSnapshot(data, { includeSerializedXml }),
     namedChains: { names: data.getNoteProcessorChainMap().getChainNames() },
