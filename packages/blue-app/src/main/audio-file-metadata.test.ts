@@ -3,7 +3,7 @@ import path from 'node:path';
 import { parseAudioFileMetadata } from '@blue/data';
 import { buildWavBytes, buildAiffBytes } from '@blue/data/test-support/audio-fixtures';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { readAudioFileMetadataHeader } from './audio-file-metadata';
+import { hasRecognizedAudioHeader, readAudioFileMetadataHeader } from './audio-file-metadata';
 
 vi.mock('node:fs/promises', () => ({ open: vi.fn() }));
 
@@ -25,6 +25,17 @@ function mockFile(bytes: Uint8Array, size = bytes.length) {
 afterEach(() => vi.resetAllMocks());
 
 describe('bounded audio metadata reads', () => {
+  it('recognizes an Ogg Vorbis identification page and rejects a different codec', async () => {
+    // First page of a silent stereo stream generated with ffmpeg's anullsrc and Vorbis encoder.
+    const page = Buffer.from(
+      'T2dnUwACAAAAAAAAAADrLzzwAAAAANBFqc8BHgF2b3JiaXMAAAAAAkSsAAAAAAAAAAAAAAAAAAC7AQ==',
+      'base64',
+    );
+    mockFile(page);
+    expect(await hasRecognizedAudioHeader('sample')).toBe(true);
+    page.write('theora', 29, 'ascii');
+    expect(await hasRecognizedAudioHeader('sample')).toBe(false);
+  });
   const aifc = new Uint8Array(42);
   aifc.set(buildAiffBytes(1, 32000, 32, 8));
   aifc.set(Buffer.from('AIFC'), 8);

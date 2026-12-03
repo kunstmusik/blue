@@ -62,9 +62,8 @@ describe('CLI host preparation', () => {
     expect(fs.readFileSync(output, 'utf8')).toBe('previous output');
   });
 
-  it.each([1, 2])(
-    'inspects %s-channel audio and rejects missing sources without replacing output',
-    (channels) => {
+  describe.each([1, 2])('%s-channel audio', (channels) => {
+    function audioFixture() {
       const data = new BlueData();
       data.getMixer().setPanningEnabled(true);
       const group = new TrackLayerGroup();
@@ -90,10 +89,21 @@ describe('CLI host preparation', () => {
       header.writeUInt32LE(channels * 2, 40);
       const sample = path.join(directory, 'sample.wav');
       fs.writeFileSync(sample, header);
-      for (const mode of [[], ['--realtime'], ['--bluelive']]) {
-        execFileSync(process.execPath, [binary, 'compile', '-p', project, '-o', output, ...mode]);
-        expect(fs.readFileSync(output, 'utf8')).toContain('<CsoundSynthesizer>');
-      }
+      return { project, output, sample };
+    }
+
+    it.each([
+      ['disk', []],
+      ['realtime', ['--realtime']],
+      ['Blue Live', ['--bluelive']],
+    ] as const)('compiles in %s mode', (_mode, args) => {
+      const { project, output } = audioFixture();
+      execFileSync(process.execPath, [binary, 'compile', '-p', project, '-o', output, ...args]);
+      expect(fs.readFileSync(output, 'utf8')).toContain('<CsoundSynthesizer>');
+    });
+
+    it('rejects a missing source without replacing output', () => {
+      const { project, output, sample } = audioFixture();
       fs.unlinkSync(sample);
       fs.writeFileSync(output, 'previous output');
       const result = spawnSync(process.execPath, [binary, 'compile', '-p', project, '-o', output], {
@@ -102,8 +112,8 @@ describe('CLI host preparation', () => {
       expect(result.status).toBe(1);
       expect(result.stderr).toContain('Cannot inspect audio file');
       expect(fs.readFileSync(output, 'utf8')).toBe('previous output');
-    },
-  );
+    });
+  });
 
   it('shares on-load JavaScript state with score generation', () => {
     const data = new BlueData();

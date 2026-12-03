@@ -225,6 +225,9 @@ importers:
       '@blue/java-runtime':
         specifier: workspace:*
         version: link:../blue-java
+      '@blue/score-host':
+        specifier: workspace:*
+        version: link:../blue-score-host
       '@codemirror/autocomplete':
         specifier: ^6.20.3
         version: 6.20.3
@@ -416,6 +419,9 @@ importers:
       '@blue/java-runtime':
         specifier: workspace:*
         version: link:../blue-java
+      '@blue/score-host':
+        specifier: workspace:*
+        version: link:../blue-score-host
       commander:
         specifier: ^14.0.3
         version: 14.0.3
@@ -456,6 +462,8 @@ importers:
         version: '@voidzero-dev/vite-plus-core@8.3.8000(@types/node@25.9.8)(esbuild@0.28.2)(jiti@2.7.0)(typescript@5.9.3)(yaml@2.9.1)'
 
   packages/blue-java: {}
+
+  packages/blue-score-host: {}
 
 packages:
 

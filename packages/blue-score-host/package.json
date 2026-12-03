@@ -1,0 +1,9 @@
+{
+  "name": "@blue/score-host",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Node host execution for Blue external score generators",
+  "license": "MIT",
+  "main": "./index.cjs",
+  "types": "./index.d.ts"
+}

@@ -303,7 +303,7 @@ export function initWorkbenchWindowHost(registrationTarget: IpcMainLike = ipcMai
             return { windowId: existingMain };
           }
 
-          // The browser-window-created hook registers a floating BrowserWindow as
+          // The workbench popout handler registers a floating BrowserWindow as
           // soon as its popout page loads. The popout preload then reports the
           // actual Dockview group id; bind that report to the existing OS window
           // instead of creating a duplicate registry entry.

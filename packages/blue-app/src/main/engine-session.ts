@@ -353,17 +353,14 @@ export class EngineSession {
     const pubPort = request.pubPort ?? port + 1;
     this.endpoints = buildSessionEndpoints(this.transport, port, pubPort, this.shmName);
 
-    const spawnArgs =
-      this.transport === 'ipc'
-        ? [
-            '--control-endpoint',
-            this.endpoints.controlEndpoint,
-            '--pub-endpoint',
-            this.endpoints.pubEndpoint,
-            '--shm',
-            this.shmName,
-          ]
-        : ['--port', `${port}`, '--pub-port', `${pubPort}`, '--shm', this.shmName];
+    const spawnArgs = [
+      '--control-endpoint',
+      this.endpoints.controlEndpoint,
+      '--pub-endpoint',
+      this.endpoints.pubEndpoint,
+      '--shm',
+      this.shmName,
+    ];
 
     if (request.ownerLivenessCapability) {
       spawnArgs.push('--owner-pid', `${this.ownerPid}`);

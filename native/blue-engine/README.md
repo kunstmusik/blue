@@ -70,10 +70,12 @@ the pinned vcpkg source and native dependencies.
 ./blue-engine [--port 5555] [--pub-port 5556] [--control-endpoint ipc:///tmp/blue-engine-control.ipc] [--pub-endpoint ipc:///tmp/blue-engine-pub.ipc] [--shm blue-engine]
 ```
 
-- `--port` exposes the control-plane REQ/REP socket.
-- `--pub-port` exposes the engine-state PUB socket and defaults to `port + 1`.
+- `--port` binds the control-plane REQ/REP socket to IPv4 loopback.
+- `--pub-port` binds the engine-state PUB socket to IPv4 loopback and defaults to `port + 1`.
 - `--control-endpoint` and `--pub-endpoint` let you bind alternate ZeroMQ transports such as `ipc://...`.
 - `ipc` transport works on macOS and Linux, but not on Windows with the current libzmq support model.
+- On POSIX, each engine creates an owner-only shared memory object. Concurrent instances
+  and standalone restarts after an unclean exit need distinct `--shm` names.
 
 ### Csound runtime one-shot services
 

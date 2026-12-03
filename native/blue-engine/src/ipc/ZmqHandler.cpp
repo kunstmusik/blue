@@ -24,7 +24,7 @@ namespace blue {
 namespace {
 
 std::string tcpEndpointForPort(int port) {
-    return "tcp://*:" + std::to_string(port);
+    return "tcp://127.0.0.1:" + std::to_string(port);
 }
 
 bool parseNamePayload(const std::string& payload, std::string& name) {

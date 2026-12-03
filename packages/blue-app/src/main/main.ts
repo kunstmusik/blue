@@ -1,5 +1,6 @@
 import { recoverMacRenderScratch } from './macos-render-scratch';
-import { readAudioFileMetadataHeader } from './audio-file-metadata';
+import { AudioFileAccess } from './audio-file-access';
+import { AUDIO_FILE_PLAYER_EXTENSIONS } from '../shared/audio-player-formats';
 /**
  * Electron main process — manages app window, file dialogs, and engine lifecycle.
  */
@@ -15,6 +16,8 @@ import {
   shell,
 } from 'electron';
 import * as path from 'path';
+import { pathToFileURL } from 'node:url';
+import { configureWorkbenchPopouts } from './workbench-popout';
 import { tmpdir } from 'node:os';
 import * as fs from 'fs';
 import { randomUUID } from 'node:crypto';
@@ -71,7 +74,6 @@ import {
 import {
   commitAudioFileDrop,
   getFileManagerRoots,
-  listFileManagerDirectory,
   validateFileManagerDirectory,
 } from './file-manager-service';
 import {
@@ -211,15 +213,10 @@ import {
 import { cleanupTempCsdSnapshots } from './render-command';
 import { saveGeneratedCsdToDisk } from './csd-export';
 import { normalizeWorkDirectory, resolveWorkDirectoryDefaultPath } from './work-directory';
-import {
-  authorizeAudioFilePath,
-  readAuthorizedAudioFileBytes,
-  registerBlueAudioScheme,
-  registerBlueAudioProtocolHandler,
-  resolveAuthorizedAudioFilePath,
-} from './audio-stream-protocol';
+import { registerBlueAudioScheme, registerBlueAudioProtocolHandler } from './audio-stream-protocol';
 import { createMainExternalExecutor } from './external-executor';
 import { inspectSoundFont } from './soundfont-viewer';
+import { writeProjectXml } from './project-file-writer';
 import {
   buildAutomationRuntimeTimingContext,
   collectAffectedProjectScoreAutomationParameterIds,
@@ -493,6 +490,7 @@ let lastApplicationMenuStateKey: string | null = null;
 let lastWindowTitle: string | null = null;
 const exampleFactoryManifestProvider = createFactoryManifestProvider();
 const projectSession = new ProjectSession();
+const audioFiles = new AudioFileAccess(() => projectSession.read());
 // Load diagnostics belong to a candidate, not canonical project content. Only
 // announce them when that candidate is actually installed (opens may cancel).
 const projectCompatibilityWarnings = new WeakMap<BlueData, readonly XmlDiagnostic[]>();
@@ -1183,7 +1181,7 @@ const renderFreezeCoordinator = createRenderFreezeCoordinator({
   getConfiguredWorkDirectory,
   runProjectOnLoad: (data) => runProjectOnLoad(data),
   transferProjectEditorIdentities,
-  authorizeAudioFilePath,
+  authorizeAudioFilePath: (file) => audioFiles.authorizeSelectedFile(file),
   broadcastToWorkbenchWindows,
   rebuildApplicationMenuIfChanged,
 });
@@ -2083,35 +2081,20 @@ function createWindow(): void {
     },
   );
 
-  // Allow Dockview popout groups (SPEC 055 US1 Float) to open as real,
-  // separately focusable OS windows. Dockview calls window.open('popout.html',
-  // features) and appends its group DOM on `load`; we let Electron attach a
-  // native BrowserWindow (with the app preload) to that call so the popout is a
-  // first-class application window sharing the same project session.
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    const isPopout = /popout\.html([?#]|$)/.test(url);
-    if (!isPopout) {
-      return { action: 'deny' };
-    }
-    return {
-      action: 'allow',
-      overrideBrowserWindowOptions: {
-        backgroundColor: '#1a1a2e',
-        preload: path.join(__dirname, '..', 'preload', 'preload.js'),
-        contextIsolation: true,
-        nodeIntegration: false,
-        zoomFactor: appZoomController.getCurrentFactor(),
-        show: true,
-        title: 'Blue',
-      },
-    };
-  });
+  const rendererEntry = path.join(__dirname, '..', 'renderer', 'index.html');
+  configureWorkbenchPopouts(
+    mainWindow.webContents,
+    process.env.VITE_DEV_SERVER_URL || pathToFileURL(rendererEntry).href,
+    path.join(__dirname, '..', 'preload', 'preload.js'),
+    () => appZoomController.getCurrentFactor(),
+    registerFloatingWindow,
+  );
 
   // During development, load from Vite dev server for HMR
   if (process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
-    mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+    mainWindow.loadFile(rendererEntry);
   }
 
   // Resolve the workspace artifact in development and the installed resource
@@ -3227,7 +3210,7 @@ async function runPackagedProjectVerificationAndExit(): Promise<never> {
     saveProjectCopy: async (savePath) => {
       if (!getCurrentData()) return false;
       try {
-        fs.writeFileSync(savePath, getCurrentData().saveToString(), 'utf8');
+        writeProjectXml(savePath, getCurrentData().saveToString());
         await readProjectFromDisk(savePath);
         return true;
       } catch {
@@ -3440,27 +3423,6 @@ function resolveBsbDefaultPath(currentValue?: string): string | undefined {
   return path.resolve(path.dirname(getCurrentFilePath()), currentValue);
 }
 
-function resolveAudioFilePathForRead(filePath: string): string | null {
-  const trimmed = filePath.trim();
-  if (!trimmed) {
-    return null;
-  }
-
-  if (trimmed.startsWith('file://')) {
-    try {
-      return decodeURIComponent(new URL(trimmed).pathname);
-    } catch {
-      return decodeURIComponent(trimmed.slice('file://'.length));
-    }
-  }
-
-  if (path.isAbsolute(trimmed) || !getCurrentFilePath()) {
-    return trimmed;
-  }
-
-  return path.resolve(path.dirname(getCurrentFilePath()), trimmed);
-}
-
 async function openBsbFileSelector(currentValue?: string): Promise<string | null> {
   if (!mainWindow) return null;
 
@@ -3527,7 +3489,7 @@ function writeProjectToDisk(filePath: string): boolean {
   if (!getCurrentData()) return false;
   try {
     const xml = getCurrentData().saveToString();
-    fs.writeFileSync(filePath, xml, 'utf-8');
+    writeProjectXml(filePath, xml);
     return true;
   } catch (err: unknown) {
     if (mainWindow) {
@@ -5796,8 +5758,8 @@ ipcRegistration.handle(FILE_MANAGER_GET_ROOTS_CHANNEL, () => {
   });
 });
 
-ipcRegistration.handle(FILE_MANAGER_LIST_DIRECTORY_CHANNEL, (_event, request: { path: string }) => {
-  return listFileManagerDirectory(request);
+ipcRegistration.handle(FILE_MANAGER_LIST_DIRECTORY_CHANNEL, (event, request: { path: string }) => {
+  return audioFiles.listDirectory(event.sender, request);
 });
 
 ipcRegistration.handle(
@@ -6623,39 +6585,14 @@ ipcRegistration.handle('blue-x7-effective-values', async (_event, request: unkno
   );
 });
 
-ipcRegistration.handle('get-audio-file-metadata', async (_event, filePath: unknown) => {
-  if (typeof filePath !== 'string' || !filePath) return null;
-  try {
-    const resolved = resolveAudioFilePathForRead(filePath);
-    return resolved ? await readAudioFileMetadataHeader(resolved) : null;
-  } catch {
-    return null;
-  }
-});
-
-ipcRegistration.handle(
-  'read-audio-file-bytes',
-  async (_event, filePath: string): Promise<ArrayBuffer | null> => {
-    try {
-      const resolvedFilePath = resolveAudioFilePathForRead(filePath);
-      if (!resolvedFilePath) {
-        return null;
-      }
-
-      const buffer = await fs.promises.readFile(resolvedFilePath);
-      return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
-    } catch {
-      return null;
-    }
-  },
+ipcRegistration.handle('get-audio-file-metadata', (_event, file: unknown) =>
+  audioFiles.metadata(file),
 );
-
-ipcRegistration.handle(
-  'read-authorized-audio-file-bytes',
-  async (_event, filePath: string): Promise<ArrayBuffer | null> => {
-    const resolvedFilePath = resolveAudioFilePathForRead(filePath);
-    return resolvedFilePath ? readAuthorizedAudioFileBytes(resolvedFilePath) : null;
-  },
+ipcRegistration.handle('read-audio-file-bytes', (_event, file: unknown) =>
+  audioFiles.readScoreBytes(file),
+);
+ipcRegistration.handle('read-authorized-audio-file-bytes', (_event, file: unknown) =>
+  audioFiles.readPlayerBytes(file),
 );
 
 ipcRegistration.handle('open-audio-file', async (): Promise<string | null> => {
@@ -6667,53 +6604,21 @@ ipcRegistration.handle('open-audio-file', async (): Promise<string | null> => {
     filters: [
       {
         name: 'Audio Files',
-        extensions: [
-          'wav',
-          'wave',
-          'aif',
-          'aiff',
-          'mp3',
-          'ogg',
-          'oga',
-          'flac',
-          'au',
-          'm4a',
-          'w64',
-          'opus',
-          'weba',
-        ],
+        extensions: [...AUDIO_FILE_PLAYER_EXTENSIONS],
       },
       { name: 'All Files', extensions: ['*'] },
     ],
   });
   if (result.canceled || result.filePaths.length === 0) return null;
   const filePath = result.filePaths[0];
-  return filePath && authorizeAudioFilePath(filePath) ? filePath : null;
+  return filePath && audioFiles.authorizeSelectedFile(filePath) ? filePath : null;
 });
 
-// SPEC 076: authorize a File Manager double-clicked file for the audio
-// stream protocol (same policy as dialog-selected and play-render outputs).
-ipcRegistration.handle('authorize-audio-file', (_event, filePath: string): boolean => {
-  return typeof filePath === 'string' && filePath.length > 0
-    ? authorizeAudioFilePath(filePath)
-    : false;
-});
-
-ipcRegistration.handle(
-  'get-audio-file-stat',
-  async (_event, filePath: string): Promise<{ size: number; mtime: number } | null> => {
-    try {
-      const resolvedFilePath = resolveAudioFilePathForRead(filePath);
-      if (!resolvedFilePath) return null;
-      const authorizedFilePath = await resolveAuthorizedAudioFilePath(resolvedFilePath);
-      if (!authorizedFilePath) return null;
-      const stat = await fs.promises.stat(authorizedFilePath);
-      if (!stat.isFile()) return null;
-      return { size: stat.size, mtime: stat.mtimeMs };
-    } catch {
-      return null;
-    }
-  },
+ipcRegistration.handle('authorize-audio-file', (event, file: unknown) =>
+  audioFiles.authorizeListedFile(event.sender, file),
+);
+ipcRegistration.handle('get-audio-file-stat', (_event, file: unknown) =>
+  audioFiles.playerStat(file),
 );
 
 ipcRegistration.handle(
@@ -7407,32 +7312,19 @@ async function rollbackOscStage(): Promise<void> {
   await service?.shutdown();
 }
 
-function handleFloatingWindowCreated(_event: Electron.Event, window: BrowserWindow): void {
-  window.webContents.once('did-finish-load', () => {
-    const url = window.webContents.getURL();
-    const popoutMatch = /popout\.html\?id=([^&#]+)/.exec(url);
-    if (popoutMatch) {
-      registerFloatingWindow(window, { popoutGroupId: decodeURIComponent(popoutMatch[1]) });
-    } else if (/popout\.html([?#]|$)/.test(url)) {
-      registerFloatingWindow(window);
-    }
-  });
-}
-
 function handleAppActivate(): void {
+  if (isQuitting) return;
   if (BrowserWindow.getAllWindows().length === 0) {
     createWindow();
   }
 }
 
 function registerWindowHooksStage(): void {
-  app.on('browser-window-created', handleFloatingWindowCreated);
   app.on('activate', handleAppActivate);
 }
 
 function rollbackWindowHooksStage(): void {
   app.removeListener('activate', handleAppActivate);
-  app.removeListener('browser-window-created', handleFloatingWindowCreated);
 }
 
 const preReadyStartupLifecycle = createStartupLifecycle([
@@ -7456,7 +7348,7 @@ applicationReadyPromise.then(async () => {
       name: 'protocol and verification',
       irreversible: true,
       start: async () => {
-        registerBlueAudioProtocolHandler();
+        registerBlueAudioProtocolHandler(audioFiles);
         setExternalCommandExecutor(
           createMainExternalExecutor(() =>
             getCurrentFilePath() ? path.dirname(getCurrentFilePath()) : null,

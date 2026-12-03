@@ -412,6 +412,7 @@ export class Element {
   /**
    * Convert this Element tree back to an XML string.
    * Produces output compatible with Java Blue's electric.xml format.
+   * @throws If text or an attribute contains a character forbidden by XML 1.0.
    */
   toXml(): string {
     const parts: string[] = [];
@@ -424,8 +425,11 @@ export class Element {
 
     parts.push(`${indent}<${this._name}`);
 
+    if (this._text !== null) this._validateCharacters(this._text);
+
     // Attributes
     for (const [key, value] of this._attributes) {
+      this._validateCharacters(value, key);
       parts.push(` ${key}="${this._escapeAttr(value)}"`);
     }
 
@@ -457,6 +461,16 @@ export class Element {
     }
 
     parts.push(`${indent}</${this._name}>\n`);
+  }
+
+  private _validateCharacters(value: string, attribute?: string): void {
+    // XML 1.0 Char production. Unicode matching accepts paired surrogates as one code point.
+    const invalid = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u.exec(value);
+    if (invalid) {
+      const member = attribute === undefined ? this._name : `${this._name}/@${attribute}`;
+      const code = invalid[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
+      throw new Error(`Cannot serialize ${member}: U+${code} is invalid in XML 1.0.`);
+    }
   }
 
   private _escapeText(text: string): string {

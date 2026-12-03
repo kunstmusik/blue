@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import { Note } from './note';
 import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
 
@@ -29,6 +29,20 @@ describe('Note', () => {
     const ordinary = Note.createNoteFromText('i5 0 1')!;
     ordinary.setTrackInstrumentTarget('assignable');
     expect(ordinary.getSoundOccurrence()).toBeUndefined();
+  });
+
+  it('evaluates score arithmetic when the host disables dynamic code generation', () => {
+    vi.stubGlobal('Function', () => {
+      throw new Error('dynamic evaluation disabled');
+    });
+    try {
+      const note = Note.createNoteFromText('i1 [1+2] [-(2 - 3) * 4 / 2] [1e-3 + 2**3**2]');
+      expect(note?.getStartTime()).toBe(3);
+      expect(note?.getSubjectiveDuration()).toBe(2);
+      expect(note?.getPField(4)).toBe('512.001');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('seeds blank notes with Java-compatible zero-based pfields', () => {

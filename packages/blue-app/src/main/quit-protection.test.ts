@@ -23,6 +23,7 @@ const source = createSourceFile(
   ScriptTarget.Latest,
 );
 const functionNames = new Set([
+  'handleAppActivate',
   'requestQuit',
   'clearHistoryParticipantsForShutdown',
   'validateHistoryRequestSender',
@@ -83,6 +84,7 @@ function setup(history?: ProjectHistory) {
       on: (event: string, handler: (event: { preventDefault(): void }) => void) =>
         handlers.set(event, handler),
     },
+    createWindow: vi.fn(),
     BrowserWindow: {
       getAllWindows: () => [mainWindow],
       fromWebContents: () => mainWindow,
@@ -112,9 +114,10 @@ function setup(history?: ProjectHistory) {
   const context = createContext(environment);
   runInContext(executable, context);
   const api = runInContext(
-    '({ requestQuit, validateHistoryRequestSender, isHistorySenderActive, trackHistorySender, broadcastHistoryBoundary })',
+    '({ handleAppActivate, requestQuit, validateHistoryRequestSender, isHistorySenderActive, trackHistorySender, broadcastHistoryBoundary })',
     context,
   ) as {
+    handleAppActivate(): void;
     requestQuit(): Promise<void>;
     isHistorySenderActive(contextId: string): boolean;
     trackHistorySender(contents: typeof sender): void;
@@ -135,6 +138,17 @@ function setup(history?: ProjectHistory) {
 }
 
 describe('Quit protection', () => {
+  it('reopens the window on activation only before shutdown', () => {
+    const { environment, api } = setup();
+    environment.BrowserWindow.getAllWindows = () => [];
+    environment.isQuitting = true;
+    api.handleAppActivate();
+    expect(environment.createWindow).not.toHaveBeenCalled();
+    environment.isQuitting = false;
+    api.handleAppActivate();
+    expect(environment.createWindow).toHaveBeenCalledOnce();
+  });
+
   it('rejects crashed or disposed renderer frames even while their window survives', () => {
     const { api, sender } = setup();
     sender.isCrashed.mockReturnValue(true);

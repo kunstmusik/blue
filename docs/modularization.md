@@ -164,6 +164,15 @@ boundary through its existing callers.
   Preserve channel modes, order, and teardown with the
   [IPC inventory test](../packages/blue-app/src/main/ipc/main-process-ipc-inventory.test.ts)
   and [startup lifecycle test](../packages/blue-app/src/main/startup-lifecycle.test.ts).
+- Project history checkpoints a save after the main-owned project writer publishes the
+  flushed file. The writer owns the staged file through replacement or cleanup.
+- `AudioFileAccess` owns session-long grants for user-selected files and completed renders.
+  Each File Manager renderer can select from its own main-produced listings. Score reads
+  resolve references from the current document, invalidated on edit, replacement and Save As.
+  The workbench restricts the Dockview popout preload to the app's popout page.
+  The page's load handler and the renderer's registration request share one registry entry
+  per native window. Whichever arrives first creates the entry. During quit,
+  activation cannot reopen windows and Blue Live cleanup survives a closed renderer.
 - Render and freeze operations, REPL command serialization, and secondary editor
   coordination have separate main-owned coordinators. Inject host capabilities
   at composition, and keep project replacement and Java on-load policy with

@@ -127,13 +127,6 @@ function resolveEngineTransport(): EngineTransport {
   return process.platform === 'win32' ? 'tcp' : 'ipc';
 }
 
-function isUnsupportedIpcEndpointError(stderr: string): boolean {
-  return (
-    stderr.includes('Unknown option: --control-endpoint') ||
-    stderr.includes('Unknown option: --pub-endpoint')
-  );
-}
-
 function isUnknownOwnerPidOptionError(stderr: string): boolean {
   return stderr.includes('Unknown option: --owner-pid');
 }
@@ -296,7 +289,6 @@ function runtimeScoreRejectionMessage(result: RuntimeScoreResult): string {
 }
 
 interface EngineTransportStartResult extends EngineOperationResult {
-  fallbackToTcp: boolean;
   retryWithoutOwnerPid: boolean;
 }
 
@@ -1207,40 +1199,16 @@ export class EngineBridge {
     }
 
     const transport = resolveEngineTransport();
-    const transportsToTry: EngineTransport[] = transport === 'ipc' ? ['ipc', 'tcp'] : ['tcp'];
-    let lastResult: EngineTransportStartResult = {
-      ok: false,
-      failureCategory: 'unexpected',
-      errorMessage: 'The blue-engine process failed to start.',
-      fallbackToTcp: false,
-      retryWithoutOwnerPid: false,
-    };
     let tcpAttempts = 0;
-
-    let transportIndex = 0;
-    while (transportIndex < transportsToTry.length) {
-      const currentTransport = transportsToTry[transportIndex];
-      const result = await this.startEngineWithTransport(enginePath, currentTransport, isCurrent);
-      lastResult = result;
-      if (result.ok) {
-        return result;
-      }
-
+    for (;;) {
+      const result = await this.startEngineWithTransport(enginePath, transport, isCurrent);
       if (result.retryWithoutOwnerPid) {
         // Keep compatibility with an engine whose probe report was stale or
         // inaccurate, but never optimistically pass the flag to unknown engines.
         continue;
       }
-      if (currentTransport === 'ipc' && result.fallbackToTcp) {
-        console.warn(
-          '[EngineBridge] Installed blue-engine does not support IPC endpoints yet; retrying with TCP.',
-        );
-        transportIndex++;
-        continue;
-      }
-
       if (
-        currentTransport === 'tcp' &&
+        transport === 'tcp' &&
         result.failureCategory === 'address-contention' &&
         tcpAttempts < 2
       ) {
@@ -1248,10 +1216,8 @@ export class EngineBridge {
         continue;
       }
 
-      break;
+      return result;
     }
-
-    return lastResult;
   }
 
   private async startEngineWithTransport(
@@ -1313,7 +1279,6 @@ export class EngineBridge {
         return {
           ok: false,
           failureCategory: 'address-contention',
-          fallbackToTcp: false,
           retryWithoutOwnerPid: false,
           errorMessage,
         };
@@ -1358,7 +1323,6 @@ export class EngineBridge {
       return {
         ok: false,
         failureCategory: 'engine-unavailable',
-        fallbackToTcp: false,
         retryWithoutOwnerPid: false,
         errorMessage,
       };
@@ -1371,7 +1335,6 @@ export class EngineBridge {
     }
     if (readyResult.status !== 'ready') {
       const stderrMessage = session.getStderr().trim();
-      const fallbackToTcp = transport === 'ipc' && isUnsupportedIpcEndpointError(stderrMessage);
 
       let retryWithoutOwnerPid = false;
       if (this.ownerLivenessSupported && isUnknownOwnerPidOptionError(stderrMessage)) {
@@ -1395,7 +1358,6 @@ export class EngineBridge {
         return {
           ok: false,
           failureCategory: 'cleanup-failed',
-          fallbackToTcp: false,
           retryWithoutOwnerPid: false,
           errorMessage: `${errorMessage} ${cleanupMessage}`,
         };
@@ -1403,7 +1365,6 @@ export class EngineBridge {
       return {
         ok: false,
         failureCategory,
-        fallbackToTcp,
         retryWithoutOwnerPid,
         errorMessage,
       };
@@ -1470,7 +1431,7 @@ export class EngineBridge {
       });
 
     console.log('[EngineBridge] Engine started successfully');
-    return { ok: true, fallbackToTcp: false, retryWithoutOwnerPid: false };
+    return { ok: true, retryWithoutOwnerPid: false };
   }
 
   /**

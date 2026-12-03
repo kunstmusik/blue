@@ -44,18 +44,6 @@ function formatQuickJSError(value: unknown): ReplConsoleEvaluationError {
   return { message: formatDumpedValue(value) };
 }
 
-function disposeEvalResult(
-  context: QuickJSContext,
-  result: { value?: QuickJSHandle; error?: QuickJSHandle },
-): void {
-  if (result.value) {
-    result.value.dispose();
-  }
-  if (result.error) {
-    result.error.dispose();
-  }
-}
-
 function setGlobalJson(context: QuickJSContext, name: string, value: unknown): void {
   const serialized = JSON.stringify(value) ?? 'null';
   const result = context.evalCode(
@@ -65,20 +53,25 @@ function setGlobalJson(context: QuickJSContext, name: string, value: unknown): v
   );
 
   if (result.error) {
-    const error = formatQuickJSError(context.dump(result.error));
-    disposeEvalResult(context, result);
+    const error = result.error.consume((handle) => formatQuickJSError(context.dump(handle)));
     throw new Error(`Unable to install ${name}: ${error.message}`);
   }
 
-  disposeEvalResult(context, result);
+  result.value.dispose();
 }
 
-function installConsole(context: QuickJSContext, stdout: string[], stderr: string[]): void {
+function installConsole(context: QuickJSContext, stdout: string[], stderr: string[]): () => void {
+  let remainingChars: number | null = 1024 * 1024;
   const formatArguments = (args: QuickJSHandle[]): string =>
     args.map((arg) => formatDumpedValue(context.dump(arg))).join(' ');
   const writer = (target: string[], name: string) =>
     context.newFunction(name, (...args: QuickJSHandle[]) => {
-      target.push(formatArguments(args));
+      if (remainingChars === null) return;
+      const line = formatArguments(args);
+      remainingChars -= line.length + 1;
+      if (remainingChars < 0)
+        throw new Error('JavaScript console output exceeds the 1,048,576 character limit.');
+      target.push(line);
     });
 
   const consoleHandle = context.newObject();
@@ -101,6 +94,12 @@ function installConsole(context: QuickJSContext, stdout: string[], stderr: strin
   warnHandle.dispose();
   errorHandle.dispose();
   printHandle.dispose();
+  return () => {
+    // A project can retain a print function across evaluations. Release its host-side buffer.
+    remainingChars = null;
+    stdout.length = 0;
+    stderr.length = 0;
+  };
 }
 
 export function evaluateJavaScriptConsole(
@@ -111,41 +110,41 @@ export function evaluateJavaScriptConsole(
   const startedAt = Date.now();
   const stdout: string[] = [];
   const stderr: string[] = [];
-  const context = session.getContext();
+  let releaseConsole: (() => void) | undefined;
 
   try {
-    setGlobalJson(context, 'blueProjectDir', project.projectDir);
-    setGlobalJson(context, 'blueData', project.data);
-    setGlobalJson(context, 'blueProject', project.project);
-    installConsole(context, stdout, stderr);
+    return session.withExecutionBudget((context) => {
+      setGlobalJson(context, 'blueProjectDir', project.projectDir);
+      setGlobalJson(context, 'blueData', project.data);
+      setGlobalJson(context, 'blueProject', project.project);
+      releaseConsole = installConsole(context, stdout, stderr);
 
-    const result = context.evalCode(request.code, 'blue-console.js', { type: 'global' });
-    if (result.error) {
-      const error = formatQuickJSError(context.dump(result.error));
-      disposeEvalResult(context, result);
+      const result = context.evalCode(request.code, 'blue-console.js', { type: 'global' });
+      if (result.error) {
+        const error = result.error.consume((handle) => formatQuickJSError(context.dump(handle)));
+        return {
+          ok: false,
+          language: 'javascript',
+          projectSessionId: request.projectSessionId,
+          value: '',
+          stdout: stdout.join('\n'),
+          stderr: stderr.join('\n'),
+          elapsedMs: Date.now() - startedAt,
+          error,
+        };
+      }
+
+      const value = result.value.consume((handle) => formatDumpedValue(context.dump(handle)));
       return {
-        ok: false,
+        ok: true,
         language: 'javascript',
         projectSessionId: request.projectSessionId,
-        value: '',
+        value,
         stdout: stdout.join('\n'),
         stderr: stderr.join('\n'),
         elapsedMs: Date.now() - startedAt,
-        error,
       };
-    }
-
-    const value = formatDumpedValue(context.dump(result.value));
-    disposeEvalResult(context, result);
-    return {
-      ok: true,
-      language: 'javascript',
-      projectSessionId: request.projectSessionId,
-      value,
-      stdout: stdout.join('\n'),
-      stderr: stderr.join('\n'),
-      elapsedMs: Date.now() - startedAt,
-    };
+    });
   } catch (error: unknown) {
     const evaluationError = error instanceof Error ? error : new Error(String(error));
     return {
@@ -161,5 +160,7 @@ export function evaluateJavaScriptConsole(
         ...(evaluationError.stack ? { stack: evaluationError.stack } : {}),
       },
     };
+  } finally {
+    releaseConsole?.();
   }
 }

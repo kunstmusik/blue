@@ -20,6 +20,7 @@ on:
     paths:
       - 'packages/blue-data/**'
       - 'packages/blue-cli/**'
+      - 'packages/blue-score-host/**'
       - 'packages/blue-java/**'
       - 'skills/blue-projects/**'
       - 'scripts/verify-npm-packages*'

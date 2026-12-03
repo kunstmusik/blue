@@ -393,6 +393,8 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(test_engine_concurrency PRIVATE dl pthread)
 endif()
 add_test(NAME EngineConcurrencyTests COMMAND test_engine_concurrency)
+set_tests_properties(EngineConcurrencyTests PROPERTIES
+    FAIL_REGULAR_EXPRESSION "listening on .*tcp://(\\*|0\\.0\\.0\\.0):")
 
 # Short-lived owner termination integration test
 add_executable(test_owner_monitor_integration
