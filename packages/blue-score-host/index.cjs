@@ -48,10 +48,18 @@ function runExternalScoreCommand(commandLine, text, directory, env = process.env
   const cwd = directory || os.tmpdir();
   let input;
   let output;
+  let initialOutput;
   try {
     try {
       input = createTempFile(cwd, 'blue-ext-in-', '.txt', text);
-      if (shouldUseOutFile(commandLine)) output = createTempFile(cwd, 'blue-ext-out-', '.sco', '');
+      if (shouldUseOutFile(commandLine)) {
+        output = createTempFile(cwd, 'blue-ext-out-', '.sco', '');
+        // Keep the private basename reserved. Backdate it so an empty truncation is observable
+        // even on filesystems with coarse timestamps, then read back the stored value.
+        const markerTime = new Date('2000-01-01T00:00:00Z');
+        fs.utimesSync(output.fullPath, markerTime, markerTime);
+        initialOutput = fs.statSync(output.fullPath, { bigint: true });
+      }
     } catch (cause) {
       throw new Error('Failed to create temp file: ' + formatExternalExecutionError(cause), {
         cause,
@@ -64,7 +72,19 @@ function runExternalScoreCommand(commandLine, text, directory, env = process.env
       windows ? ['-NoProfile', '-Command', command] : ['-c', command],
       { cwd, env, encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024, windowsHide: true },
     );
-    return output ? fs.readFileSync(output.fullPath, 'utf8') : stdout;
+    if (!output) return stdout;
+    const score = fs.readFileSync(output.fullPath, 'utf8');
+    if (score === '') {
+      const current = fs.statSync(output.fullPath, { bigint: true });
+      if (
+        current.dev === initialOutput.dev &&
+        current.ino === initialOutput.ino &&
+        current.mtimeNs === initialOutput.mtimeNs
+      ) {
+        throw new Error('External score generator did not write $outfile.');
+      }
+    }
+    return score;
   } finally {
     for (const file of [input, output]) {
       if (file) {

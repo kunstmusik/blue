@@ -295,6 +295,39 @@ describe('executeExternalTest', () => {
     expect(fs.readdirSync(projectDir)).toEqual(['remove.cjs']);
   });
 
+  it.each([
+    ['truncates the file to an empty score', "fs.writeFileSync(out, '');", ''],
+    ['appends score text', "fs.appendFileSync(out, 'i1 0 1');", 'i1 0 1'],
+    [
+      'replaces it with an empty file carrying the original timestamp',
+      [
+        "fs.writeFileSync('replacement.sco', '');",
+        'const { mtime } = fs.statSync(out);',
+        "fs.utimesSync('replacement.sco', mtime, mtime);",
+        "fs.renameSync('replacement.sco', out);",
+      ].join('\n'),
+      '',
+    ],
+  ])('reads $outfile when a generator %s', async (_name, writeOutput, expected) => {
+    const projectDir = makeTempDir();
+    fs.writeFileSync(
+      path.join(projectDir, 'generate.cjs'),
+      [
+        "const fs = require('node:fs');",
+        'const out = process.argv[2];',
+        writeOutput,
+        "process.stdout.write('diagnostic');",
+      ].join('\n'),
+    );
+    const result = await executeExternalTest({
+      commandLine: 'node generate.cjs $outfile $infile',
+      text: 'score',
+      projectDir,
+    });
+    expect(result).toMatchObject({ ok: true, output: expected });
+    expect(fs.readdirSync(projectDir)).toEqual(['generate.cjs']);
+  });
+
   it(
     'handles $outfile mode',
     async () => {

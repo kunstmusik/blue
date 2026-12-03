@@ -33,6 +33,18 @@ it('records setup errors so External cannot hide them as an empty score', () => 
   expect(commands.failure?.message).toContain('synthetic permission failure');
 });
 
+it('records a failure when a successful generator leaves $outfile untouched', () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'ignore.cjs'), "process.stdout.write('diagnostic');");
+
+  const commands = new CliExternalCommands(projectDir);
+  expect(() => commands.execute('node ignore.cjs $outfile $infile', 'score')).toThrow(
+    'did not write $outfile',
+  );
+  expect(commands.failure?.message).toContain('did not write $outfile');
+  expect(fs.readdirSync(projectDir)).toEqual(['ignore.cjs']);
+});
+
 it('passes basename-only $infile/$outfile with cwd=projectDirectory containing spaces and cleans up temp files', () => {
   const base = makeTempDir();
   const projectDir = path.join(base, 'Music & Scores $5', 'Blue Project');

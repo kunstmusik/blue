@@ -1,4 +1,8 @@
-/** Run a project-relative generator with Blue-owned temporary filenames. Throws on a failed command or missing requested output. */
+/**
+ * Run a project-relative generator with Blue-owned temporary filenames. Throws if the command fails.
+ * A requested $outfile must be written. For an empty score, truncate or replace the reserved file.
+ * An empty original file whose modification time is unchanged is reported as unwritten.
+ */
 export function runExternalScoreCommand(
   commandLine: string,
   text: string,
