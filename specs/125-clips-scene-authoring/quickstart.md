@@ -32,7 +32,7 @@ Verified on macOS 27.0.1 (arm64) with the implementation applied to Blue revisio
 
 | Check | Result |
 | --- | --- |
-| Initial workspace tests with `BLUE_REQUIRE_NATIVE_RENDER_TESTS=1` and the repository's pinned vcpkg checkout | Passed before the convergence fixes. 3,507 data tests, 7,026 app tests and all 18 native engine CTest cases passed. |
+| Workspace tests with `BLUE_REQUIRE_NATIVE_RENDER_TESTS=1`, `VITEST_MAX_WORKERS=6` and the repository's pinned vcpkg checkout | Passed after the convergence fixes. 3,511 data tests, 7,028 app tests and all 18 native engine CTest cases passed. |
 | Data build and API docs, app host-test typecheck and main/preload/renderer builds, workspace lint and `git diff --check` | Passed. |
 | Compatibility and project integration | Passed. Tests covered significant XML attribute whitespace, exact media names and cross-drive relocation, library-only dependencies including frozen clips, runtime startup and undo, and fractional placement boundaries. |
 | Clips Chromium tests | All 15 passed on macOS and in the Linux x64 container. Covered source menus, main and detached keyboard copy, placement blockers and remedies, project switches, and a reopened 24-Track × 20-scene sparse grid. |

@@ -76,7 +76,7 @@ export function AppSelect({
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const selectedOption = options.find((option) => String(option.value) === String(value));
-  const modal = open ? triggerRef.current?.closest('dialog[open]') : null;
+  const modal = open ? triggerRef.current?.closest<HTMLDialogElement>('dialog[open]') : null;
 
   return (
     <Select.Root
