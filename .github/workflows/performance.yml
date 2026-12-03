@@ -93,7 +93,11 @@ jobs:
           runtime="$RUNNER_TEMP/csound/csound-linux-minimal-x86_64-7.0.0"
           echo "LIBCSOUND_PATH=$runtime/libcsound64.so" >> "$GITHUB_ENV"
           echo "OPCODE7DIR64=$runtime/plugins" >> "$GITHUB_ENV"
+      # Upstream Csound 7.0.0 is unextended (runtimeScoreHost != available), so
+      # tracked Runtime Score cases are excluded while the 5 core engine cases run.
       - name: Engine measurements
+        env:
+          BLUE_REQUIRE_TRACKED_PERFORMANCE_ENGINE: '0'
         run: pnpm --filter @blue/app test:performance:engine
       - name: Upload observations
         if: always()

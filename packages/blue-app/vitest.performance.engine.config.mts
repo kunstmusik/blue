@@ -1,6 +1,8 @@
 import { defineConfig } from 'vite-plus';
 import base from './vitest.config.mts';
 
+const includeTrackedRuntimeScore = process.env.BLUE_INCLUDE_TRACKED_ENGINE_PERF !== '0';
+
 export default defineConfig({
   ...base,
   test: {
@@ -8,6 +10,7 @@ export default defineConfig({
     include: [
       'src/main/global-history-engine.integration.test.ts',
       'src/main/meter-engine.integration.test.ts',
+      ...(includeTrackedRuntimeScore ? ['src/main/runtime-score.performance.test.ts'] : []),
     ],
     tagsFilter: ['performance && real-engine'],
     fileParallelism: false,

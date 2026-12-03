@@ -13,9 +13,35 @@ const repositoryRoot = fileURLToPath(new URL('../', import.meta.url));
 const suites = {
   node: { directory: 'blue-app', config: 'vitest.performance.config.mts', cases: 8 },
   browser: { directory: 'blue-app', config: 'vitest.performance.browser.config.mts', cases: 4 },
-  engine: { directory: 'blue-app', config: 'vitest.performance.engine.config.mts', cases: 5 },
+  engine: { directory: 'blue-app', config: 'vitest.performance.engine.config.mts', cases: 6 },
   data: { directory: 'blue-data', config: 'vitest.performance.config.mts', cases: 4 },
 };
+
+export function resolveEnginePerformancePlan(engineProbe, env = process.env) {
+  if (!engineProbe?.ready) {
+    throw new Error('Performance setup failure: Blue Engine cannot load Csound 7');
+  }
+  const runtimeScoreHost =
+    engineProbe.csound?.runtimeScoreHost ?? engineProbe.runtimeScoreHost ?? 'not-present';
+  const requireTracked = env.BLUE_REQUIRE_TRACKED_PERFORMANCE_ENGINE === '1';
+  if (runtimeScoreHost === 'available') {
+    return {
+      includeTrackedSuite: true,
+      expectedCases: 6,
+      runtimeScoreTrackedSuite: 'included',
+    };
+  }
+  if (requireTracked) {
+    throw new Error(
+      `Performance setup failure: BLUE_REQUIRE_TRACKED_PERFORMANCE_ENGINE=1 requires a tracked Csound 7 library (csound.runtimeScoreHost=available, got ${runtimeScoreHost}). Set LIBCSOUND_PATH or build a tracked Csound 7 runtime.`,
+    );
+  }
+  return {
+    includeTrackedSuite: false,
+    expectedCases: 5,
+    runtimeScoreTrackedSuite: 'excluded-unextended-host',
+  };
+}
 
 export function readPerformanceResult(report, output, suite) {
   const tests = report.testResults
@@ -81,6 +107,8 @@ async function run() {
   // Persist setup information even if browser launch or test collection fails.
   const summaryPath = path.join(directory, 'measurements.json');
   writeFileSync(summaryPath, JSON.stringify(summary, null, 2));
+  let expectedCases = selected.cases;
+  let childEnv = process.env;
   try {
     if (suite === 'engine') {
       const enginePath =
@@ -97,8 +125,14 @@ async function run() {
       });
       environment.engine = JSON.parse(probe);
       writeFileSync(summaryPath, JSON.stringify(summary, null, 2));
-      if (!environment.engine.ready)
-        throw new Error('Performance setup failure: Blue Engine cannot load Csound 7');
+      const enginePlan = resolveEnginePerformancePlan(environment.engine);
+      expectedCases = enginePlan.expectedCases;
+      environment.runtimeScoreTrackedSuite = enginePlan.runtimeScoreTrackedSuite;
+      childEnv = {
+        ...process.env,
+        BLUE_INCLUDE_TRACKED_ENGINE_PERF: enginePlan.includeTrackedSuite ? '1' : '0',
+      };
+      writeFileSync(summaryPath, JSON.stringify(summary, null, 2));
     }
     if (suite === 'browser') {
       const { chromium } = createRequire(path.join(packageRoot, 'package.json'))('playwright');
@@ -127,7 +161,7 @@ async function run() {
         '--reporter=json',
         `--outputFile=${resultPath}`,
       ],
-      { cwd: packageRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+      { cwd: packageRoot, env: childEnv, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     );
     const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
     writeFileSync(path.join(directory, `round-${round}.log`), output);
@@ -139,7 +173,6 @@ async function run() {
         suite,
       );
       Object.assign(entry, parsed);
-      const expectedCases = selected.cases;
       if (parsed.tests.length !== expectedCases)
         throw new Error(
           `Expected ${expectedCases} ${suite} performance cases; selected ${parsed.tests.length}`,

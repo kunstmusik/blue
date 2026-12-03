@@ -80,22 +80,32 @@ Engine performance requires a built Blue Engine and a loadable **Csound 7** runt
 Build the engine with `pnpm --filter @blue/engine-native build`. `BLUE_ENGINE_PATH`
 may select an explicit engine binary and `LIBCSOUND_PATH` an explicit Csound library.
 The dedicated suite enables `BLUE_RUN_REAL_ENGINE=1`, probes prerequisites, and
-fails collection/setup if they are unavailable. Ordinary engine integration tests
-retain their existing availability rules.
+fails collection/setup if they are unavailable. The runner inspects the probe's
+`csound.runtimeScoreHost` status: when `runtimeScoreHost === 'available'`, it includes
+`runtime-score.performance.test.ts` and requires all six engine cases; on unextended
+Csound 7 hosts (for example upstream Csound 7.0.0 in manual CI), it sets
+`BLUE_INCLUDE_TRACKED_ENGINE_PERF=0`, runs the five core engine cases, and records
+`runtimeScoreTrackedSuite: 'excluded-unextended-host'` in `measurements.json`.
+Set `BLUE_REQUIRE_TRACKED_PERFORMANCE_ENGINE=1` for reference tracked-host acceptance
+runs so setup fails immediately unless `runtimeScoreHost === 'available'`. Ordinary
+engine integration tests retain their existing availability rules.
 
 ## Measurement inventory
 
 The runner checks that each round selects exactly eight app Node, four browser,
-five engine, or four data cases. Update the inventory and expected counts together when adding/removing
+six tracked engine (or five core engine on unextended Csound hosts), or four data cases.
+Update the inventory and expected counts together when adding/removing
 a case. A Node timing check must carry `performance`; an engine timing check must
 carry both `performance` and `real-engine`.
 
-| Suite       | Cases and preserved budgets                                                                                                                                                                                                                                                                                                                                 |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node (8)    | Opcode menu: every warm sample <50 ms; 500-node Custom menu <1 s; 500-node Code Repository React/JSDOM commit <2 s; 1,000-target score color patch <1 s; 600-UDO completion requests p95 <100 ms; 1,000-clip history coordinator commit/undo/redo p95 ≤200 ms; 10,000-item library browse/search/preview limits; 600 direct BlueX7 model edits p95 <100 ms. |
-| Browser (4) | 64-strip meter FPS/interaction regression ≤20%; component-only history publication-to-paint p95 ≤200 ms; renderer history routing through two views p95 ≤200 ms plus injected-error handler ≤1 s; dense 64×256 pattern grid React commit <5 s.                                                                                                              |
-| Engine (5)  | 300-gate publication through applied echo <100 ms; real undo/redo with positive timeline and Blue Live readback p95 ≤250 ms; meter delivery ≥30 Hz with no gap ≥200 ms; stop request to meter reset <1 s; short-score startup/playback/natural reset <5 s.                                                                                                  |
-| Data (4)    | Load 100 clips <500 ms; generate their CSD <200 ms; save 100 clips <100 ms; build/clone/save/load the 1,000-clip, 32-instrument, 128-parameter fixture <1,000 / <500 / <1,000 / <2,000 ms respectively.                                                                                                                                                     |
+| Suite       | Cases and preserved budgets                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node (8)    | Opcode menu: every warm sample <50 ms; 500-node Custom menu <1 s; 500-node Code Repository React/JSDOM commit <2 s; 1,000-target score color patch <1 s; 600-UDO completion requests p95 <100 ms; 1,000-clip history coordinator commit/undo/redo p95 ≤200 ms; 10,000-item library browse/search/preview limits; 600 direct BlueX7 model edits p95 <100 ms.                                                                                                     |
+| Browser (4) | 64-strip meter FPS/interaction regression ≤20%; component-only history publication-to-paint p95 ≤200 ms; renderer history routing through two views p95 ≤200 ms plus injected-error handler ≤1 s; dense 64×256 pattern grid React commit <5 s.                                                                                                                                                                                                                  |
+| Engine (6)  | 300-gate publication through applied echo <100 ms; real undo/redo with positive timeline and Blue Live readback p95 ≤250 ms; meter delivery ≥30 Hz with no gap ≥200 ms; stop request to meter reset <1 s; short-score startup/playback/natural reset <5 s; Runtime Score 48 kHz/64-frame native revision adoption, native 64-start dispatch, IPC publication through applied observation, off-thread preparation-to-application and edit-to-audio observations. |
+| Data (4)    | Load 100 clips <500 ms; generate their CSD <200 ms; save 100 clips <100 ms; build/clone/save/load the 1,000-clip, 32-instrument, 128-parameter fixture <1,000 / <500 / <1,000 / <2,000 ms respectively.                                                                                                                                                                                                                                                         |
+
+The Runtime Score measurement enables `BLUE_RUNTIME_SCORE_PROFILE_BLOCKS=1` in its sidecar. The audio thread samples a monotonic clock around revision adoption and the dispatch loop. The control thread emits the bounded records after playback joins. Each burst is scheduled 100 ms ahead and an init-rate Csound channel counts the actual starts. The ordinary correctness case runs the same count assertion.
 
 All these budgets remain separate from ordinary test timeouts, which prevent hangs.
 Deterministic work-count/render-count guards, fake-clock debounce/grouping tests,
@@ -198,8 +208,10 @@ including when invoked by root `pnpm test`.
 `.github/workflows/performance.yml` supports **manual dispatch only**. Use it for
 targeted cross-platform investigation when useful. It collects serial app Node/data/browser
 measurements on Windows, macOS, and Linux, plus real-engine measurements on Linux
-with Csound 7.0.0, and uploads observations and job summaries. Node failure does not
-suppress browser observations. There is no scheduled performance collection.
+with unextended Csound 7.0.0 (`BLUE_REQUIRE_TRACKED_PERFORMANCE_ENGINE=0`, collecting the
+five core engine cases with `runtimeScoreTrackedSuite: 'excluded-unextended-host'`), and
+uploads observations and job summaries. Node failure does not suppress browser observations.
+There is no scheduled performance collection.
 
 Hosted-runner measurements are diagnostic evidence, not the reference for release
 performance acceptance. Shared hosted runners can remain noisy despite serial
