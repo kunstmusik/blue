@@ -65,7 +65,7 @@
 
 - [X] T037 [P] Document Clips, the older-reader boundary, the four-bar example and unsupported partial remedies in `docs/manual/clips.qmd`. Link it from `docs/manual/_quarto.yml`, `docs/manual/score.qmd` and `docs/manual/blue-live.qmd`. Retain existing GFDL notices and verify offline manual navigation.
 - [X] T038 [P] Exercise a saved sparse grid with many Tracks and scenes plus project switches in `packages/blue-app/src/renderer/browser/clips-panel.browser.test.tsx` and malformed-file activation recovery in `packages/blue-app/src/main/project-replacement-entry-points.test.ts`. Assert deterministic row/placement counts, state and zero writes on view in ordinary CI.
-- [ ] T039 Run affected package tests, API docs, host-test typecheck, main/preload/renderer builds, focused browser tests, workspace tests/lint and `git diff --check` from `specs/125-clips-scene-authoring/quickstart.md`. Verify legacy round trips, libraries, runtime startup/undo, supported Windows/Linux/macOS behavior, detached interactions and desktop manual steps. Record the commands, revisions, platform results and actual limitations with the feature evidence.
+- [X] T039 Run affected package tests, API docs, host-test typecheck, main/preload/renderer builds, focused browser tests, workspace tests/lint and `git diff --check` from `specs/125-clips-scene-authoring/quickstart.md`. Verify legacy round trips, libraries, runtime startup/undo, supported Windows/Linux/macOS behavior, detached interactions and desktop manual steps. Record the commands, revisions, platform results and actual limitations with the feature evidence.
 
 ## Dependencies and execution order
 

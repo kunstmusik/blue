@@ -40,7 +40,20 @@ Verified on macOS 27.0.1 (arm64) with the implementation applied to Blue revisio
 | Offline manual | `pnpm --filter @blue/app manual:build` passed. The generated manual linked to Clips from the table of contents, Score and Blue Live. |
 | Linux x64 source checks | In an emulated Debian 12.15 x86_64 container with Node 22.23.5, a frozen-lockfile install, the data and engine-client builds, 32 data tests and 129 app tests passed. Coverage included Clips XML, placement, audio access, Save As, project-library removal, and Score and Blue Live renderer tests. |
 
-Native Windows and Linux release checks remain open under T039 pending the draft PR jobs.
+## Pull request verification
+
+The PR matrix passed workspace tests, lint, installer builds and packaged-app smoke tests on
+Windows x64, Linux x64 and macOS arm64 at revision `cd5729a753c30211dc65ec2c919876ef99726842`.
+The Linux job also verified the direct and extracted AppImage runtime.
+[Platform run](https://github.com/kunstmusik/blue/actions/runs/47198061994)
+
+The same revision passed Chromium correctness (159 tests, four skipped), documentation
+validation, isolated npm consumer tests on all three platforms, and direct and extracted
+AppImage smoke tests on Debian, Arch and Fedora.
+[Chromium](https://github.com/kunstmusik/blue/actions/runs/47198062136) ·
+[Documentation](https://github.com/kunstmusik/blue/actions/runs/47198062152) ·
+[npm](https://github.com/kunstmusik/blue/actions/runs/47198061992) ·
+[AppImage](https://github.com/kunstmusik/blue/actions/runs/47198062031)
 
 ## 1. Open an older project and organize scenes
 
