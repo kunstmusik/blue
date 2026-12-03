@@ -13,7 +13,14 @@ import {
   MAX_BATCH_CHANNELS,
   type AutomationPoint,
   type BatchAutomationEntry,
+  type BatchChannelWriteResult,
   type EngineStateSnapshot,
+  type RuntimeScoreCandidate,
+  type RuntimeScoreControl,
+  type RuntimeScoreOwner,
+  type RuntimeScoreReadiness,
+  type RuntimeScoreResult,
+  type RuntimeScoreStatus,
 } from '@blue/engine-client';
 import { BrowserWindow } from 'electron';
 import * as fs from 'fs';
@@ -22,11 +29,18 @@ import type { Parameter, TempoMap } from '@blue/data';
 import { AutomationCurve, getEngineAutomationPoints } from '@blue/data';
 import type { PlaybackClockSnapshot } from '../shared/project-editor';
 import { formatRenderCommandLine, writeTempCsdSnapshot } from './render-command';
+import { revisionLoop, type RuntimeScoreSeekRecovery } from './runtime-score-publication';
 import type { EngineSessionKind } from './engine-process-registry';
 import { broadcastToWorkbenchWindows } from './workbench-window-host';
 import type { EngineRuntimeService } from './engine-runtime';
 import type { EngineProbeErrorCode } from '../shared/engine-runtime';
 import type { EngineRecoveryFailureCategory } from '../shared/engine-recovery';
+import {
+  RUNTIME_SCORE_STATUS_CHANNEL,
+  type RuntimeScoreControlRequest,
+  type RuntimeScoreControlResult,
+  type RuntimeScorePlaybackStatus,
+} from '../shared/runtime-score-playback';
 
 export interface EngineControlTrafficObservation {
   readonly readCommands: number;
@@ -211,6 +225,73 @@ export interface EngineOperationResult {
   failureKind?: 'engine' | 'project';
   failureCategory?: EngineRecoveryFailureCategory;
   errorMessage?: string;
+  runtimeFallbackReason?: string;
+}
+
+export type RuntimeScoreRevision = Omit<
+  RuntimeScoreCandidate,
+  'owner' | 'expectedAppliedRevision'
+> & {
+  /** Main-process history label, retained locally for an uncertain publication. */
+  editLabel?: string;
+};
+
+export interface RuntimeScoreStartup {
+  candidate: RuntimeScoreRevision;
+  startBeat: number;
+  loop: { startBeat: number; endBeat: number } | null;
+  documentId: string;
+  isCurrent: () => boolean;
+}
+
+type RuntimeScoreDiagnostic = Extract<
+  RuntimeScorePlaybackStatus,
+  { path: 'runtime' }
+>['diagnostic'];
+
+interface RuntimeScoreSession {
+  client: EngineClient;
+  owner: RuntimeScoreOwner;
+  documentId: string;
+  requestedRevision: bigint;
+  nextCommandId: bigint;
+  status: RuntimeScoreStatus | null;
+  diagnostic?: RuntimeScoreDiagnostic;
+  controlFailure?: string;
+  connectionError?: string;
+  starting?: boolean;
+  stopRequested?: boolean;
+  publicationPending: boolean;
+  unconfirmedPublication?: { revision: bigint; label?: string };
+}
+
+const RUNTIME_SCORE_READINESS_MESSAGES: Record<Exclude<RuntimeScoreReadiness, 'ready'>, string> = {
+  'no-engine': 'Blue Engine has no active Csound performance.',
+  'no-extension': 'The selected Csound library has no tracked-event extension.',
+  'incompatible-extension':
+    'The selected Csound tracked-event extension is incomplete or incompatible.',
+  'unsupported-session': 'This Csound performance cannot use tracked Score events.',
+  unqualified: 'Runtime Score is unavailable for this Csound build or execution profile.',
+};
+
+function runtimeScoreRejectionMessage(result: RuntimeScoreResult): string {
+  const detail = result.rejection;
+  switch (detail?.kind) {
+    case 'missing-channel':
+      return `The running orchestra has no control channel named "${detail.channel}". Correct the binding, then stop and play.`;
+    case 'starts-per-block':
+      return `The Score exceeds the limit of ${detail.limit} starts per control block. Spread the note starts or field changes across blocks and try again.`;
+    case 'voice-records':
+      return `The engine's ${detail.limit} tracked voice records cannot hold these starts and release tails. Reduce overlapping voices and try again.`;
+    case 'invalid-transport':
+      return 'The current transport cannot adopt this render range or loop. Adjust the range, then stop and play.';
+    case 'stale-bindings':
+      return 'The orchestra bindings changed before adoption. Stop and play to bind the new channels.';
+    case 'invalid-score':
+      return 'The engine rejected the Score timing, automation or event data. Correct the edit, then stop and play.';
+    default:
+      return 'The engine rejected this Runtime Score revision. Review the edit, then stop and play.';
+  }
 }
 
 interface EngineTransportStartResult extends EngineOperationResult {
@@ -233,8 +314,10 @@ export class EngineBridge {
   private port: number;
   private pubPort: number;
   private stderr = '';
-  private playbackLock = false;
+  private playbackLock: symbol | null = null;
   private playbackSessionId = 0;
+  private runtimeScoreSession: RuntimeScoreSession | null = null;
+  private runtimeScoreSequence = 0;
   private statePollingTimer: ReturnType<typeof setInterval> | null = null;
   private statePollInFlight: symbol | null = null;
   private outputCallback: EngineOutputCallback | null = null;
@@ -377,6 +460,7 @@ export class EngineBridge {
   }
 
   private resetPlaybackTracking(): void {
+    this.runtimeScoreSession = null;
     this.clearStatePolling();
     this.awaitingPlaybackTerminalState = false;
     this.pendingPolledTerminalState = null;
@@ -413,6 +497,9 @@ export class EngineBridge {
       client === session?.getClient() &&
       this.awaitingPlaybackTerminalState;
     try {
+      const runtime = this.runtimeScoreSession;
+      if (runtime) await this.refreshRuntimeScoreStatus(runtime);
+      if (!isCurrent()) return;
       const resp = await client.getEngineState();
       if (isCurrent() && resp.ok && resp.state) {
         await this.handleEngineState(resp.state, 'poll');
@@ -426,6 +513,428 @@ export class EngineBridge {
     } finally {
       if (this.statePollInFlight === token) this.statePollInFlight = null;
     }
+  }
+
+  getRuntimeScoreSessionId(): number | null {
+    return this.runtimeScoreSession ? Number(this.runtimeScoreSession.owner.sessionId) : null;
+  }
+
+  hasRuntimeScorePlayback(): boolean {
+    return this.runtimeScoreSession !== null;
+  }
+
+  sendRuntimeScoreFallback(documentId: string, reason: string): void {
+    const status: RuntimeScorePlaybackStatus = {
+      path: 'static',
+      sequence: ++this.runtimeScoreSequence,
+      sessionId: this.playbackSessionId,
+      documentId,
+      reason,
+    };
+    broadcastToWorkbenchWindows(RUNTIME_SCORE_STATUS_CHANNEL, status);
+  }
+
+  private sendRuntimeScoreStatus(
+    runtime: RuntimeScoreSession,
+    terminal?: 'completed' | 'stopped',
+  ): void {
+    const status = runtime.status;
+    const toProjectRevision = (value?: bigint): number | null =>
+      value && value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : null;
+    const diagnostic =
+      runtime.diagnostic ??
+      (status && status.lastDispatchError !== 0
+        ? {
+            kind: 'failed' as const,
+            reason: `Runtime Score could not dispatch ${status.failedDispatchCount} event(s). Last error ${status.lastDispatchError}.`,
+          }
+        : undefined);
+    const resolvedStatusTransport =
+      runtime.stopRequested && status?.transport === 'completed' ? 'stopped' : status?.transport;
+    const projection: RuntimeScorePlaybackStatus = {
+      path: 'runtime',
+      sequence: ++this.runtimeScoreSequence,
+      sessionId: Number(runtime.owner.sessionId),
+      documentId: runtime.documentId,
+      transport:
+        terminal ?? (runtime.starting ? 'starting' : (resolvedStatusTransport ?? 'playing')),
+      positionBeat: status?.positionBeat ?? 0,
+      positionSeconds: status?.positionSeconds ?? 0,
+      requestedRevision: toProjectRevision(runtime.requestedRevision),
+      acceptedRevision: toProjectRevision(status?.acceptedRevision),
+      appliedRevision: toProjectRevision(status?.appliedRevision),
+      loopPass: status?.pass?.toString(),
+      appliedFrame: status?.appliedFrame?.toString(),
+      lastControlId: status?.lastCommandId?.toString(),
+      ...(runtime.connectionError ? { connectionError: runtime.connectionError } : {}),
+      ...(runtime.controlFailure ? { controlFailure: runtime.controlFailure } : {}),
+      diagnostic,
+    };
+    broadcastToWorkbenchWindows(RUNTIME_SCORE_STATUS_CHANNEL, projection);
+  }
+
+  private async refreshRuntimeScoreStatus(
+    runtime: RuntimeScoreSession,
+    commandId = 0n,
+  ): Promise<RuntimeScoreStatus | null> {
+    const uncertain =
+      commandId === 0n && runtime.unconfirmedPublication?.revision === runtime.requestedRevision
+        ? runtime.unconfirmedPublication
+        : undefined;
+    const response = uncertain
+      ? await runtime.client.resolveRuntimeScorePublication(runtime.owner, uncertain.revision)
+      : await runtime.client.getRuntimeScoreStatus(runtime.owner, commandId);
+    if (runtime !== this.runtimeScoreSession) return null;
+    if (!response.ok) {
+      runtime.connectionError = response.message;
+      this.sendRuntimeScoreStatus(runtime);
+      return null;
+    }
+    runtime.connectionError = undefined;
+    const status = response.status;
+    if (
+      status.owner.sessionId !== runtime.owner.sessionId ||
+      status.owner.generation !== runtime.owner.generation
+    ) {
+      runtime.diagnostic = {
+        kind: 'unavailable',
+        reason: 'The Runtime Score session was replaced.',
+      };
+      this.sendRuntimeScoreStatus(runtime, 'stopped');
+      this.runtimeScoreSession = null;
+      return null;
+    }
+    if (
+      runtime.status &&
+      (status.frame < runtime.status.frame ||
+        status.appliedRevision < runtime.status.appliedRevision)
+    ) {
+      return commandId ? status : runtime.status;
+    }
+    runtime.status = status;
+    if (
+      uncertain &&
+      uncertain === runtime.unconfirmedPublication &&
+      uncertain.revision === runtime.requestedRevision &&
+      status.result.identity === uncertain.revision
+    ) {
+      const result = status.result;
+      if (result.code === 'rejected' || result.code === 'not-seen') {
+        const reason =
+          result.code === 'rejected'
+            ? runtimeScoreRejectionMessage(result)
+            : 'The engine did not receive this revision. Retry the edit or stop and play.';
+        runtime.diagnostic = {
+          kind: 'failed',
+          reason: uncertain.label ? `${uncertain.label}: ${reason}` : reason,
+        };
+        runtime.unconfirmedPublication = undefined;
+      } else if (result.code === 'applied') {
+        runtime.unconfirmedPublication = undefined;
+      }
+    }
+    if (runtime.diagnostic && status.appliedRevision >= runtime.requestedRevision) {
+      runtime.diagnostic = undefined;
+    }
+    this.sendRuntimeScoreStatus(runtime);
+    return status;
+  }
+
+  reportRuntimeScorePreparation(revision: bigint, diagnostic?: RuntimeScoreDiagnostic): void {
+    const runtime = this.runtimeScoreSession;
+    if (!runtime || revision < runtime.requestedRevision) return;
+    if (runtime.unconfirmedPublication && revision > runtime.unconfirmedPublication.revision)
+      runtime.unconfirmedPublication = undefined;
+    runtime.requestedRevision = revision;
+    runtime.diagnostic = diagnostic;
+    this.sendRuntimeScoreStatus(runtime);
+  }
+
+  reportRuntimeScoreControlFailure(
+    sessionId: number,
+    reason: string | undefined,
+    expected?: string,
+  ): void {
+    const runtime = this.runtimeScoreSession;
+    if (!runtime || Number(runtime.owner.sessionId) !== sessionId) return;
+    if (expected !== undefined && runtime.controlFailure !== expected) return;
+    runtime.controlFailure = reason;
+    this.sendRuntimeScoreStatus(runtime);
+  }
+
+  async getRuntimeScoreCommandOutcome(
+    sessionId: number,
+    commandId: bigint,
+    intent: RuntimeScoreSeekRecovery,
+  ): Promise<'applied' | 'not-applied' | 'unknown'> {
+    const runtime = this.runtimeScoreSession;
+    if (!runtime || Number(runtime.owner.sessionId) !== sessionId) return 'unknown';
+    const lookup =
+      intent === 'abandon'
+        ? await runtime.client.resolveRuntimeScoreCommand(runtime.owner, commandId)
+        : await runtime.client.getRuntimeScoreStatus(runtime.owner, commandId);
+    if (!lookup.ok || runtime !== this.runtimeScoreSession) return 'unknown';
+    const { owner, result } = lookup.status;
+    if (
+      result.identity !== commandId ||
+      owner.sessionId !== runtime.owner.sessionId ||
+      owner.generation !== runtime.owner.generation
+    )
+      return 'unknown';
+    let code = result.code;
+    if (code === 'not-seen') {
+      // Only the atomic abandonment lookup excludes later delivery. A current seek retries its exact mutation.
+      if (intent === 'abandon')
+        return lookup.status.lastCommandId >= commandId ? 'not-applied' : 'unknown';
+      if (!intent.isCurrent()) return 'unknown';
+      const retry = await runtime.client.controlRuntimeScore({
+        owner: runtime.owner,
+        commandId,
+        requiredAppliedRevision: 0n,
+        kind: 'seek',
+        positionBeat: intent.positionBeat,
+      });
+      if (!retry.ok || runtime !== this.runtimeScoreSession || retry.result.identity !== commandId)
+        return 'unknown';
+      code = retry.result.code;
+    }
+    if (code === 'admitted') {
+      let uncertain = false;
+      const outcome = await this.awaitRuntimeCommand(runtime, commandId, 'seek', () => {
+        uncertain = true;
+      });
+      if (runtime !== this.runtimeScoreSession || uncertain || outcome.status === 'unavailable')
+        return 'unknown';
+      return outcome.status === 'applied' ? 'applied' : 'not-applied';
+    }
+    switch (code) {
+      case 'applied':
+        return 'applied';
+      case 'rejected':
+      case 'capacity':
+      case 'dependency':
+        return 'not-applied';
+      default:
+        return 'unknown';
+    }
+  }
+
+  /** Read the original revision's admission state without resubmitting the mixed edit. */
+  async getRuntimeScoreRevisionOutcome(
+    sessionId: number,
+    revision: bigint,
+  ): Promise<'applied' | 'not-applied' | 'unknown'> {
+    const runtime = this.runtimeScoreSession;
+    if (!runtime || Number(runtime.owner.sessionId) !== sessionId) return 'unknown';
+    const reply = await runtime.client.resolveRuntimeScorePublication(runtime.owner, revision);
+    if (!reply.ok || runtime !== this.runtimeScoreSession) return 'unknown';
+    const { owner, result } = reply.status;
+    if (result.identity !== revision) return 'unknown';
+    if (
+      owner.sessionId !== runtime.owner.sessionId ||
+      owner.generation !== runtime.owner.generation
+    )
+      return 'unknown';
+    if (result.code === 'applied') return 'applied';
+    if (result.code === 'not-seen' || result.code === 'rejected') return 'not-applied';
+    return 'unknown';
+  }
+
+  async publishRuntimeScoreRevision(
+    candidate: RuntimeScoreRevision,
+    isCurrent: () => boolean,
+  ): Promise<
+    { ok: true; appliedRevision: bigint } | { ok: false; message: string; ambiguous?: true }
+  > {
+    const runtime = this.runtimeScoreSession;
+    if (!runtime || runtime.publicationPending || !isCurrent()) {
+      return {
+        ok: false,
+        message: 'Runtime Score publication has no current session or is already in progress.',
+      };
+    }
+    runtime.publicationPending = true;
+    const ownsSession = () => runtime === this.runtimeScoreSession;
+    const canSend = () => ownsSession() && isCurrent();
+    const { editLabel, ...candidateBody } = candidate;
+    const unconfirmed = (message: string) => {
+      if (ownsSession() && runtime.requestedRevision <= candidate.revision) {
+        runtime.unconfirmedPublication = { revision: candidate.revision, label: editLabel };
+        runtime.diagnostic = {
+          kind: 'failed',
+          reason: editLabel ? `${editLabel}: ${message}` : message,
+        };
+        this.sendRuntimeScoreStatus(runtime);
+      }
+      return { ok: false as const, ambiguous: true as const, message };
+    };
+    const waitForSettledRevision = async (allowed: () => boolean) => {
+      const deadline = Date.now() + 2000;
+      while (allowed() && Date.now() < deadline) {
+        const status = await this.refreshRuntimeScoreStatus(runtime);
+        if (!status || !allowed()) return null;
+        if (status.acceptedRevision === status.appliedRevision) return status;
+        await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      }
+      return null;
+    };
+    try {
+      const prior = await waitForSettledRevision(canSend);
+      if (!prior || !canSend())
+        return { ok: false, message: 'Runtime Score predecessor could not be established.' };
+      if (prior.appliedRevision === candidate.revision)
+        return { ok: true, appliedRevision: prior.appliedRevision };
+      const mutation = {
+        ...candidateBody,
+        owner: runtime.owner,
+        expectedAppliedRevision: prior.appliedRevision,
+      };
+      const reply = await runtime.client.publishRuntimeScore(mutation, canSend);
+      if (!reply.ok || (reply.result.code !== 'admitted' && reply.result.code !== 'applied')) {
+        if (!reply.ok && reply.ambiguous) {
+          return unconfirmed(`Runtime Score publication outcome is uncertain: ${reply.message}`);
+        }
+        return {
+          ok: false,
+          message:
+            reply.ok && reply.result.code === 'rejected'
+              ? runtimeScoreRejectionMessage(reply.result)
+              : `Runtime Score publication: ${reply.ok ? reply.result.code : reply.message}`,
+        };
+      }
+      // Once sent, the original revision owns its result even if a new edit is waiting.
+      const settled = await waitForSettledRevision(ownsSession);
+      if (settled && ownsSession()) {
+        if (settled.appliedRevision === candidate.revision) {
+          return { ok: true, appliedRevision: settled.appliedRevision };
+        }
+        if (settled.appliedRevision === prior.appliedRevision) {
+          // A boundary rejection restores the accepted predecessor. Same-ID
+          // replay retrieves its retained result without a second adoption.
+          const retained = await runtime.client.publishRuntimeScore(mutation);
+          if (ownsSession() && retained.ok) {
+            if (retained.result.code === 'rejected')
+              return {
+                ok: false,
+                message: runtimeScoreRejectionMessage(retained.result),
+              };
+            if (retained.result.code === 'applied')
+              return { ok: true, appliedRevision: candidate.revision };
+          }
+        }
+      }
+      return unconfirmed(
+        'Runtime Score adoption could not be confirmed. Stop and play to recover.',
+      );
+    } finally {
+      runtime.publicationPending = false;
+    }
+  }
+
+  /** Admission only reserves a command ID. Its retained result describes the audio boundary. */
+  private async awaitRuntimeCommand(
+    runtime: RuntimeScoreSession,
+    commandId: bigint,
+    kind: RuntimeScoreControl['kind'],
+    onUnconfirmed?: (commandId: bigint) => void,
+  ): Promise<RuntimeScoreControlResult> {
+    const deadline = Date.now() + 2000;
+    while (runtime === this.runtimeScoreSession && Date.now() < deadline) {
+      const status = await this.refreshRuntimeScoreStatus(runtime, commandId).catch(() => null);
+      if (status?.result.identity === commandId) {
+        const { code } = status.result;
+        if (code === 'applied') return { status: 'applied' };
+        if (code !== 'admitted') {
+          if (code === 'expired' || code === 'unavailable') onUnconfirmed?.(commandId);
+          return {
+            status: 'rejected',
+            reason: `Runtime Score ${kind}: ${code}. Stop and play to recover.`,
+          };
+        }
+      }
+      if (runtime === this.runtimeScoreSession) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      }
+    }
+    onUnconfirmed?.(commandId);
+    return {
+      status: 'unavailable',
+      reason: `Runtime Score ${kind} could not be confirmed. Stop and play to recover.`,
+    };
+  }
+
+  async runtimeScoreControl(
+    request: RuntimeScoreControlRequest,
+    onUnconfirmed?: (commandId: bigint) => void,
+  ): Promise<RuntimeScoreControlResult> {
+    const runtime = this.runtimeScoreSession;
+    if (!runtime || runtime.owner.sessionId !== BigInt(request.sessionId)) {
+      return {
+        status: 'unavailable',
+        reason: 'Runtime Score is unavailable for this playback session.',
+      };
+    }
+    const input = {
+      owner: runtime.owner,
+      commandId: runtime.nextCommandId++,
+      requiredAppliedRevision: 0n,
+    };
+    let control: RuntimeScoreControl;
+    switch (request.type) {
+      case 'seek':
+        control = { ...input, kind: request.type, positionBeat: request.positionBeat };
+        break;
+      case 'set-loop':
+        control = { ...input, kind: request.type, loop: request.loop };
+        break;
+      default:
+        control = { ...input, kind: request.type };
+        break;
+    }
+    let result;
+    try {
+      result = await runtime.client.controlRuntimeScore(control);
+    } catch (error) {
+      onUnconfirmed?.(control.commandId);
+      return {
+        status: 'unavailable',
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+    if (runtime !== this.runtimeScoreSession) {
+      return {
+        status: 'unavailable',
+        reason: 'The Runtime Score session changed while applying the command.',
+      };
+    }
+    if (!result.ok || (result.result.code !== 'applied' && result.result.code !== 'admitted')) {
+      if (!result.ok && result.ambiguous) {
+        onUnconfirmed?.(control.commandId);
+        void this.refreshRuntimeScoreStatus(runtime);
+        return {
+          status: 'rejected',
+          reason: `Runtime Score control outcome is uncertain: ${result.message}`,
+        };
+      }
+      return {
+        status: 'rejected',
+        reason: result.ok ? `Runtime Score control: ${result.result.code}` : result.message,
+      };
+    }
+    if (request.type === 'stop') {
+      runtime.stopRequested = true;
+    }
+    const outcome =
+      result.result.code === 'applied'
+        ? { status: 'applied' as const }
+        : await this.awaitRuntimeCommand(runtime, control.commandId, control.kind, onUnconfirmed);
+    if (runtime === this.runtimeScoreSession && runtime.nextCommandId === control.commandId + 1n) {
+      if (request.type === 'stop' && outcome.status !== 'applied') runtime.stopRequested = false;
+      runtime.controlFailure = outcome.status === 'applied' ? undefined : outcome.reason;
+      this.sendRuntimeScoreStatus(runtime);
+      if (result.result.code === 'applied') void this.refreshRuntimeScoreStatus(runtime);
+    }
+    return outcome;
   }
 
   private async handleEngineState(
@@ -552,6 +1061,18 @@ export class EngineBridge {
     this.clearStatePolling();
     this.pendingPolledTerminalState = null;
     const { status, message } = this.describeTerminalState(snapshot, source);
+    const runtime = this.runtimeScoreSession;
+    if (runtime) {
+      const terminal =
+        !runtime.stopRequested && source !== 'stop-command' && snapshot.stopReason === 'completed'
+          ? 'completed'
+          : 'stopped';
+      if (status === 'error') {
+        runtime.diagnostic = { kind: 'failed', reason: message };
+      }
+      this.sendRuntimeScoreStatus(runtime, terminal);
+      this.runtimeScoreSession = null;
+    }
 
     this.terminalCleanupPromise = (async () => {
       this.setPlayingState(false);
@@ -582,7 +1103,23 @@ export class EngineBridge {
     return null;
   }
 
-  private async killEngine(): Promise<boolean> {
+  private broadcastRuntimeScoreStopped(diagnostic?: RuntimeScoreDiagnostic): void {
+    const runtime = this.runtimeScoreSession;
+    if (!runtime) return;
+    if (diagnostic) {
+      runtime.diagnostic = diagnostic;
+    } else if (!runtime.stopRequested) {
+      runtime.diagnostic ??= {
+        kind: 'unavailable',
+        reason: 'The Runtime Score playback session was stopped.',
+      };
+    }
+    this.sendRuntimeScoreStatus(runtime, 'stopped');
+    this.runtimeScoreSession = null;
+  }
+
+  private async killEngine(runtimeDiagnostic?: RuntimeScoreDiagnostic): Promise<boolean> {
+    this.broadcastRuntimeScoreStopped(runtimeDiagnostic);
     const pendingTerminalCleanup = this.terminalCleanupPromise;
     if (pendingTerminalCleanup) {
       try {
@@ -624,7 +1161,7 @@ export class EngineBridge {
   /**
    * Start a fresh blue-engine process and connect via ZMQ.
    */
-  async startEngine(): Promise<EngineOperationResult> {
+  async startEngine(isCurrent: () => boolean = () => true): Promise<EngineOperationResult> {
     // Ensure no leftover process
     this.lastDiagnosticReport = null;
     if (!(await this.killEngine())) {
@@ -682,7 +1219,7 @@ export class EngineBridge {
     let transportIndex = 0;
     while (transportIndex < transportsToTry.length) {
       const currentTransport = transportsToTry[transportIndex];
-      const result = await this.startEngineWithTransport(enginePath, currentTransport);
+      const result = await this.startEngineWithTransport(enginePath, currentTransport, isCurrent);
       lastResult = result;
       if (result.ok) {
         return result;
@@ -719,6 +1256,7 @@ export class EngineBridge {
   private async startEngineWithTransport(
     enginePath: string,
     transport: EngineTransport,
+    isCurrent: () => boolean = () => true,
   ): Promise<EngineTransportStartResult> {
     const sharedMemoryDisabled = process.env.BLUE_ENGINE_DISABLE_SHARED_MEMORY === '1';
     const channelMirroringDisabled = process.env.BLUE_ENGINE_DISABLE_CHANNEL_MIRRORING === '1';
@@ -803,6 +1341,13 @@ export class EngineBridge {
       this.outputCallback?.(text, type);
     });
 
+    const cancelled = {
+      ok: false,
+      fenced: true,
+      fallbackToTcp: false,
+      retryWithoutOwnerPid: false,
+    };
+    if (!isCurrent()) return cancelled;
     try {
       await session.spawn(spawnWorkingDirectory);
     } catch (err: unknown) {
@@ -819,6 +1364,10 @@ export class EngineBridge {
     }
 
     const readyResult = await session.awaitReady();
+    if (!isCurrent()) {
+      await session.shutdown('kill');
+      return cancelled;
+    }
     if (readyResult.status !== 'ready') {
       const stderrMessage = session.getStderr().trim();
       const fallbackToTcp = transport === 'ipc' && isUnsupportedIpcEndpointError(stderrMessage);
@@ -884,6 +1433,11 @@ export class EngineBridge {
               `Engine exited unexpectedly (code: ${lifecycleResult.exitCode}, signal: ${lifecycleResult.signalCode})`,
             );
 
+            const exitDetail = stderrMessage
+              ? `Engine error: ${stderrMessage.split('\n').pop()}`
+              : `Engine exited before publishing terminal playback state (code: ${lifecycleResult.exitCode}, signal: ${lifecycleResult.signalCode})`;
+            this.broadcastRuntimeScoreStopped({ kind: 'failed', reason: exitDetail });
+
             this.resetPlaybackTracking();
             this.clearPendingAutomationSyncs();
             this.activeSession = null;
@@ -895,10 +1449,7 @@ export class EngineBridge {
             }
 
             if (awaitingTerminalState && !hadPendingTerminalCleanup) {
-              const detail = stderrMessage
-                ? `Engine error: ${stderrMessage.split('\n').pop()}`
-                : `Engine exited before publishing terminal playback state (code: ${lifecycleResult.exitCode}, signal: ${lifecycleResult.signalCode})`;
-              this.sendPlaybackError(detail);
+              this.sendPlaybackError(exitDetail);
             }
           })();
           let trackedCleanup!: Promise<void>;
@@ -925,6 +1476,9 @@ export class EngineBridge {
    * Stop playback, kill the engine, and reset state.
    */
   async stopEngine(emitStatus = true, message?: string): Promise<void> {
+    if (this.runtimeScoreSession) {
+      this.runtimeScoreSession.stopRequested = true;
+    }
     const session = this.activeSession;
     const client = session?.getClient();
 
@@ -938,7 +1492,10 @@ export class EngineBridge {
         const resp = await stopClientWithTimeout(client);
         console.log(`[EngineBridge] stop: ${resp.ok ? 'OK' : 'FAILED'} ${resp.message}`);
         if (!resp.ok) {
-          await this.killEngine();
+          await this.killEngine({
+            kind: 'failed',
+            reason: `Engine stop failed: ${resp.message}`,
+          });
           if (emitStatus && wasPlaying) {
             this.sendPlaybackStatus('error', `Engine stop failed: ${resp.message}`);
           }
@@ -957,9 +1514,10 @@ export class EngineBridge {
         console.warn(
           `[EngineBridge] stop command error: ${err instanceof Error ? err.message : String(err)}`,
         );
-        await this.killEngine();
+        const reason = err instanceof Error ? err.message : String(err);
+        await this.killEngine({ kind: 'failed', reason });
         if (emitStatus && wasPlaying) {
-          this.sendPlaybackStatus('error', err instanceof Error ? err.message : String(err));
+          this.sendPlaybackStatus('error', reason);
         }
       }
 
@@ -985,6 +1543,7 @@ export class EngineBridge {
     extraOptions: string[] = [],
     meterBindingMap?: MeterBindingMapPayload,
     fence?: EnginePlaybackFence,
+    runtime?: RuntimeScoreStartup,
   ): Promise<EngineOperationResult> {
     if (this.playbackLock) {
       console.warn('[EngineBridge] Playback already in progress, ignoring');
@@ -994,21 +1553,49 @@ export class EngineBridge {
         errorMessage: 'Playback is already in progress.',
       };
     }
-    this.playbackLock = true;
+    const playbackLock = Symbol();
+    this.playbackLock = playbackLock;
     this.setWorkingDirectory(workingDirectory);
 
+    let capturedSession: EngineSession | null = null;
+    let runtimeSession: RuntimeScoreSession | null = null;
+    let pendingStartupCommand: bigint | undefined;
+
     const abortIfFenced = async (): Promise<EngineOperationResult | null> => {
-      if (!fence) return null;
-      const gate = fence.check();
-      if (gate.ok) return null;
-      await this.killEngine();
+      const gate = fence?.check();
+      if (
+        (gate?.ok ?? true) &&
+        (!runtime || runtime.isCurrent()) &&
+        this.playbackLock === playbackLock &&
+        (!capturedSession || this.activeSession === capturedSession)
+      ) {
+        return null;
+      }
+      if (
+        this.playbackLock === playbackLock &&
+        (!capturedSession || this.activeSession === capturedSession)
+      ) {
+        await this.killEngine();
+      }
       return {
         ok: false,
         fenced: true,
         failureKind: 'project',
         failureCategory: 'unexpected',
-        errorMessage: gate.message ?? 'Playback authorization is no longer valid.',
+        errorMessage: gate?.message ?? 'Playback session is no longer current.',
       };
+    };
+
+    const runtimeFallback = async (reason: string): Promise<EngineOperationResult> => {
+      const fenced = await abortIfFenced();
+      if (fenced) return fenced;
+      const cleaned = await this.killEngine();
+      capturedSession = null;
+      const afterCleanup = await abortIfFenced();
+      if (afterCleanup) return afterCleanup;
+      return cleaned
+        ? { ok: false, runtimeFallbackReason: reason }
+        : { ok: false, failureCategory: 'cleanup-failed', errorMessage: reason };
     };
 
     try {
@@ -1033,8 +1620,16 @@ export class EngineBridge {
         'stdout',
       );
 
-      const started = await this.startEngine();
+      const started = await this.startEngine(
+        () =>
+          this.playbackLock === playbackLock &&
+          (!runtime || runtime.isCurrent()) &&
+          (fence?.check().ok ?? true),
+      );
+      const postStartFenced = await abortIfFenced();
+      if (postStartFenced) return postStartFenced;
       if (!started.ok) return started;
+      capturedSession = this.activeSession;
       const postStartEngineFenced = await abortIfFenced();
       if (postStartEngineFenced) return postStartEngineFenced;
 
@@ -1080,8 +1675,12 @@ export class EngineBridge {
         if (preOrcFenced) return preOrcFenced;
         console.log(`[EngineBridge] compileOrc (${orchestra.length} chars)`);
         const resp = await client.compileOrc(orchestra);
+        const postOrcFenced = await abortIfFenced();
+        if (postOrcFenced) return postOrcFenced;
         console.log(`[EngineBridge] compileOrc: ${resp.ok ? 'OK' : 'FAILED'} ${resp.message}`);
         if (!resp.ok) {
+          if (runtime)
+            return await runtimeFallback(`Runtime Score orchestra compile failed: ${resp.message}`);
           this.sendPlaybackError(`Orchestra compile failed: ${resp.message}`);
           const cleaned = await this.killEngine();
           return {
@@ -1096,7 +1695,23 @@ export class EngineBridge {
       if (parameters && parameters.length > 0) {
         const preAutoFenced = await abortIfFenced();
         if (preAutoFenced) return preAutoFenced;
-        await this.sendAutomationDefinitions(client, parameters, automationTiming);
+        if (runtime) {
+          const values = [...this.deduplicateParametersByVarName(parameters)].map(
+            ([name, parameter]) => ({ name, value: parameter.getValue(runtime.startBeat) }),
+          );
+          for (let index = 0; index < values.length; index += MAX_BATCH_CHANNELS) {
+            const channelFenced = await abortIfFenced();
+            if (channelFenced) return channelFenced;
+            await this.flushFixedChannelsChunk(
+              client,
+              values.slice(index, index + MAX_BATCH_CHANNELS),
+            );
+          }
+        } else {
+          await this.sendAutomationDefinitions(client, parameters, automationTiming);
+        }
+        const postParamsFenced = await abortIfFenced();
+        if (postParamsFenced) return postParamsFenced;
       }
 
       if (score) {
@@ -1104,8 +1719,12 @@ export class EngineBridge {
         if (preScoreFenced) return preScoreFenced;
         console.log(`[EngineBridge] readScore (${score.length} chars)`);
         const resp = await client.readScore(score);
+        const postScoreFenced = await abortIfFenced();
+        if (postScoreFenced) return postScoreFenced;
         console.log(`[EngineBridge] readScore: ${resp.ok ? 'OK' : 'FAILED'} ${resp.message}`);
         if (!resp.ok) {
+          if (runtime)
+            return await runtimeFallback(`Runtime Score startup score failed: ${resp.message}`);
           this.sendPlaybackError(`Score read failed: ${resp.message}`);
           const cleaned = await this.killEngine();
           return {
@@ -1120,10 +1739,78 @@ export class EngineBridge {
       const preStartPerfFenced = await abortIfFenced();
       if (preStartPerfFenced) return preStartPerfFenced;
 
+      if (runtime) {
+        if (this.engineSessionKind === 'blue-live') {
+          return await runtimeFallback('Runtime Score is unavailable for Blue Live sessions.');
+        }
+        if (!client.supportsRuntimeScore()) {
+          return await runtimeFallback('Blue Engine does not support the Runtime Score protocol.');
+        }
+        const readiness = await client.getRuntimeScoreStatus();
+        const readinessFenced = await abortIfFenced();
+        if (readinessFenced) return readinessFenced;
+        if (!readiness.ok) return await runtimeFallback(readiness.message);
+        if (readiness.status.readiness !== 'ready') {
+          return await runtimeFallback(
+            RUNTIME_SCORE_READINESS_MESSAGES[readiness.status.readiness],
+          );
+        }
+        const owner = {
+          sessionId: BigInt(this.playbackSessionId + 1),
+          generation: readiness.status.owner.generation,
+        };
+        const { revision } = runtime.candidate;
+        const published = await client.publishRuntimeScore({
+          ...runtime.candidate,
+          loop: revisionLoop(runtime.loop),
+          owner,
+          expectedAppliedRevision: 0n,
+        });
+        const publishFenced = await abortIfFenced();
+        if (publishFenced) return publishFenced;
+        if (
+          !published.ok ||
+          (published.result.code !== 'admitted' && published.result.code !== 'applied')
+        ) {
+          return await runtimeFallback(
+            `Runtime Score startup revision: ${published.ok ? published.result.code : published.message}`,
+          );
+        }
+        const play = await client.controlRuntimeScore({
+          owner,
+          commandId: 1n,
+          requiredAppliedRevision: revision,
+          kind: 'play',
+          positionBeat: runtime.startBeat,
+        });
+        const playFenced = await abortIfFenced();
+        if (playFenced) return playFenced;
+        if (!play.ok || (play.result.code !== 'admitted' && play.result.code !== 'applied')) {
+          return await runtimeFallback(
+            `Runtime Score startup play: ${play.ok ? play.result.code : play.message}`,
+          );
+        }
+        if (play.result.code === 'admitted') pendingStartupCommand = play.result.identity;
+        runtimeSession = {
+          client,
+          owner,
+          documentId: runtime.documentId,
+          requestedRevision: revision,
+          nextCommandId: 2n,
+          starting: pendingStartupCommand !== undefined,
+          status: null,
+          publicationPending: false,
+        };
+      }
+
       console.log(`[EngineBridge] start()`);
       const startResp = await client.start();
       console.log(`[EngineBridge] start: ${startResp.ok ? 'OK' : 'FAILED'} ${startResp.message}`);
       if (!startResp.ok) {
+        const failedStartFenced = await abortIfFenced();
+        if (failedStartFenced) return failedStartFenced;
+        if (runtime)
+          return await runtimeFallback(`Runtime Score engine start failed: ${startResp.message}`);
         this.sendPlaybackError(`Engine start failed: ${startResp.message}`);
         const cleaned = await this.killEngine();
         return {
@@ -1135,12 +1822,30 @@ export class EngineBridge {
         };
       }
 
+      if (runtime || this.playbackLock !== playbackLock) {
+        const afterStartFenced = await abortIfFenced();
+        if (afterStartFenced) return afterStartFenced;
+        this.runtimeScoreSession = runtimeSession;
+        if (runtimeSession && pendingStartupCommand !== undefined) {
+          const applied = await this.awaitRuntimeCommand(
+            runtimeSession,
+            pendingStartupCommand,
+            'play',
+          );
+          const afterPlayFenced = await abortIfFenced();
+          if (afterPlayFenced) return afterPlayFenced;
+          if (applied.status !== 'applied') return await runtimeFallback(applied.reason);
+          runtimeSession.starting = false;
+        }
+      }
+
       this.setPlayingState(true);
       this.playbackSessionId += 1;
       this.awaitingPlaybackTerminalState = true;
       this.pendingPolledTerminalState = null;
       this.lastEngineStateSequence = 0;
       this.startStatePolling(this.playbackSessionId);
+      if (runtimeSession) void this.refreshRuntimeScoreStatus(runtimeSession);
 
       if (this.mixerMeteringSupported) {
         if (meterBindingMap) {
@@ -1163,6 +1868,10 @@ export class EngineBridge {
 
       return { ok: true };
     } catch (error) {
+      const catchFenced = await abortIfFenced();
+      if (catchFenced) return catchFenced;
+      if (runtime)
+        return await runtimeFallback(error instanceof Error ? error.message : String(error));
       const cleaned = await this.killEngine();
       if (!cleaned) {
         return {
@@ -1173,7 +1882,7 @@ export class EngineBridge {
       }
       throw error;
     } finally {
-      this.playbackLock = false;
+      if (this.playbackLock === playbackLock) this.playbackLock = null;
     }
   }
 
@@ -1720,12 +2429,12 @@ export class EngineBridge {
    * Stop playback. Kills the engine and resets state.
    */
   async stopPlayback(): Promise<void> {
+    this.playbackLock = null;
     if (!this.isPlaying && !this.activeSession) {
       this.sendPlaybackStatus('stopped');
       return;
     }
 
-    this.playbackLock = false;
     await this.stopEngine();
   }
 
@@ -1775,14 +2484,15 @@ export class EngineBridge {
    */
   async setChannels(
     entries: readonly { name: string; value: number }[],
-  ): Promise<{ ok: boolean; message: string }> {
+    options?: { orderedGateWrite?: boolean },
+  ): Promise<BatchChannelWriteResult> {
     const client = this.activeSession?.getClient();
     if (!client) {
       return { ok: false, message: 'no-active-engine-session' };
     }
     this.controlTraffic.writeCommands += 1;
     this.controlTraffic.writeEntries += entries.length;
-    return client.setChannels(entries);
+    return client.setChannels(entries, options);
   }
 
   /**
@@ -1818,7 +2528,7 @@ export class EngineBridge {
   }
 
   async dispose(): Promise<void> {
-    this.playbackLock = false;
+    this.playbackLock = null;
     const session = this.activeSession;
     const client = session?.getClient();
     if (session && client && session.isCommandAccepting()) {
@@ -1828,7 +2538,7 @@ export class EngineBridge {
   }
 
   async killAndWait(): Promise<void> {
-    this.playbackLock = false;
+    this.playbackLock = null;
     const session = this.activeSession;
     const client = session?.getClient();
     if (session && client && session.isCommandAccepting()) {
@@ -1867,7 +2577,7 @@ export function parseCSD(csd: string): { orchestra: string; score: string; optio
   return { orchestra, score, options };
 }
 
-function mapAutomationCurve(curve: AutomationCurve): AutomationCurveCode {
+export function mapAutomationCurve(curve: AutomationCurve): AutomationCurveCode {
   switch (curve) {
     case AutomationCurve.STEP:
       return AutomationCurveCode.STEP;
@@ -1880,7 +2590,7 @@ function mapAutomationCurve(curve: AutomationCurve): AutomationCurveCode {
   }
 }
 
-function getAutomationResolutionText(parameter: Parameter): string {
+export function getAutomationResolutionText(parameter: Parameter): string {
   const exactParameter = parameter as Parameter & {
     getResolutionText?: () => string;
   };

@@ -1,5 +1,8 @@
 import { getProjectPatchRootFields } from './project-history-bsb';
-import { compactHistoryRuntimePatches } from './project-history-runtime-patches';
+import {
+  compactHistoryRuntimePatches,
+  structuralRuntimeInverse,
+} from './project-history-runtime-patches';
 import {
   captureProjectGraphDeltaWithSnapshots,
   applyProjectGraphDelta,
@@ -595,6 +598,7 @@ export class ProjectHistory {
       documentId: updatedSnap.documentId!,
       revision: updatedSnap.revision,
       patches: inversePatches,
+      gestureId: gestureIdToDrain,
     });
 
     const updatedEvent: ProjectDocumentUpdatedEvent = {
@@ -1363,6 +1367,7 @@ export class ProjectHistory {
               documentId: updatedSnap.documentId!,
               revision: updatedSnap.revision,
               patches: inversePatches,
+              gestureId: gestureIdToDrain,
             })
           : undefined;
 
@@ -1587,9 +1592,8 @@ export class ProjectHistory {
     const rawComputedInverses =
       transaction.kind === 'scalar'
         ? scalarRecordsToInversePatches(transaction.records)
-        : (computeStructuralInversePatches(current.data, request.patches) ?? [
-            { orchestra: { type: 'structuralChange' } as never },
-          ]);
+        : (computeStructuralInversePatches(current.data, request.patches) ??
+          structuralRuntimeInverse(forwardPatches));
 
     const computedInverses =
       historyRecord.kind !== 'values' || shouldCompactScalarRuntimePatches
@@ -1689,17 +1693,15 @@ export class ProjectHistory {
         mergedRecord.kind === 'values'
           ? mergedHasLargeScalarText
             ? compactHistoryRuntimePatches(
-                accumulateConcreteInversePatches(top.inversePatches, computedInverses) ?? [
-                  { orchestra: { type: 'structuralChange' } as never },
-                ],
+                accumulateConcreteInversePatches(top.inversePatches, computedInverses) ??
+                  structuralRuntimeInverse(candidateForwardPatches),
                 'first',
               )
             : scalarRecordsToInversePatches(mergedRecord.records)
           : compactHistoryRuntimePatches(
               [
-                ...(accumulateConcreteInversePatches(top.inversePatches, computedInverses) ?? [
-                  { orchestra: { type: 'structuralChange' } as never },
-                ]),
+                ...(accumulateConcreteInversePatches(top.inversePatches, computedInverses) ??
+                  structuralRuntimeInverse(candidateForwardPatches)),
               ],
               'first',
             );
@@ -1946,6 +1948,9 @@ export class ProjectHistory {
           documentId: updatedSnap.documentId!,
           revision: updatedSnap.revision,
           patches: request.patches ?? [],
+          ...(request.gestureId &&
+            (isLiveGesture || request.phase === 'end') && { gestureId: request.gestureId }),
+          label: request.label,
         })
       : undefined;
 
@@ -2188,6 +2193,7 @@ export class ProjectHistory {
           documentId: updatedSnap.documentId!,
           revision: updatedSnap.revision,
           patches: [{ orchestra: { type: 'structuralChange' } as never }],
+          label: options.label,
         })
       : undefined;
 
@@ -2392,6 +2398,7 @@ export class ProjectHistory {
           documentId: updatedSnap.documentId!,
           revision: updatedSnap.revision,
           patches: [{ orchestra: { type: 'structuralChange' } as never }],
+          label: options.label,
         })
       : undefined;
 
@@ -2567,6 +2574,7 @@ export class ProjectHistory {
           documentId: updatedSnap.documentId!,
           revision: updatedSnap.revision,
           patches: inversePatches,
+          label: `Undo ${entry.label}`,
         })
       : undefined;
 
@@ -2757,6 +2765,7 @@ export class ProjectHistory {
           documentId: updatedSnap.documentId!,
           revision: updatedSnap.revision,
           patches: forwardPatches,
+          label: `Redo ${entry.label}`,
         })
       : undefined;
 

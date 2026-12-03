@@ -956,7 +956,7 @@ describe('global history engine integration (T040, US3)', () => {
       if (!started.ok) throw new Error(`start failed: ${started.message}`);
 
       const io: MixerGateEngineIO = {
-        setChannels: (entries) => client.setChannels(entries),
+        setChannels: (entries) => client.setChannels(entries, { orderedGateWrite: true }),
         getChannels: (names) => client.getChannels(names),
       };
       const publisher = new MixerGatePublisher(io, {
@@ -978,12 +978,12 @@ describe('global history engine integration (T040, US3)', () => {
       expect(applied.ok && applied.values[0] === 1).toBe(true);
 
       // Bank 1 (inactive at token 0) carries the full staged vector.
-      const bankRead = await client.getChannels(
-        catalog.gates.slice(0, 8).map((gate) => gate.bankSymbols[1]),
-      );
-      expect(bankRead.ok).toBe(true);
-      if (bankRead.ok) {
-        expect(bankRead.values).toEqual(values.slice(0, 8));
+      for (let offset = 0; offset < gateCount; offset += 256) {
+        const gates = catalog.gates.slice(offset, offset + 256);
+        expect(await client.getChannels(gates.map((gate) => gate.bankSymbols[1]))).toMatchObject({
+          ok: true,
+          values: values.slice(offset, offset + gates.length),
+        });
       }
 
       // A second publication alternates banks and advances the token.

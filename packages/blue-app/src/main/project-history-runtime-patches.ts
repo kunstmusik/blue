@@ -22,6 +22,23 @@ function operationKey(operation: RuntimeWorkOperation): string {
   ]);
 }
 
+/** A structural fallback rebuilds the Score. Gate reconciliation reads restored canonical flags. */
+export function structuralRuntimeInverse(
+  forward: readonly ProjectDocumentPatch[],
+): ProjectDocumentPatch[] {
+  const structural: ProjectDocumentPatch = { orchestra: { type: 'structuralChange' } as never };
+  for (const patch of forward) {
+    const gate = extractPatchRuntimeWork(patch).operations.find((op) => op.kind === 'mixer-gates');
+    if (gate) {
+      const restoredGates: HistoryRuntimeWorkPatch = {
+        historyRuntimeWork: { capability: 'live', operations: [gate], restartRequiredOwnerIds: [] },
+      };
+      return [structural, restoredGates];
+    }
+  }
+  return [structural];
+}
+
 /** Retain endpoint runtime intent, never restart-only code/XML payloads or repeated publications. */
 export function compactHistoryRuntimePatches(
   patches: readonly ProjectDocumentPatch[],

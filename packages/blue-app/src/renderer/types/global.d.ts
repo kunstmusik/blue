@@ -1,3 +1,8 @@
+import type {
+  RuntimeScoreControlRequest,
+  RuntimeScoreControlResult,
+  RuntimeScorePlaybackStatus,
+} from '../../shared/runtime-score-playback';
 import type { AudioFileMetadata } from '@blue/data';
 export {};
 
@@ -482,6 +487,10 @@ declare global {
       togglePlay: () => Promise<boolean>;
       restartPlayback: () => Promise<boolean>;
       stopPlayback: () => Promise<void>;
+      controlRuntimeScore: (
+        request: RuntimeScoreControlRequest,
+      ) => Promise<RuntimeScoreControlResult>;
+      onRuntimeScoreStatus: (callback: (status: RuntimeScorePlaybackStatus) => void) => () => void;
       syncFollowPlaybackState: (enabled: boolean) => void;
       syncAuditionScoreObjectAvailability: (canAudition: boolean) => void;
       auditionScoreObjects: (

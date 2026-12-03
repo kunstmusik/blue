@@ -130,6 +130,7 @@ describe('ProjectHistory coordinator', () => {
           expect(reconciliation.reconcileCommit).toHaveBeenLastCalledWith({
             documentId,
             revision: session.read().revision,
+            gestureId: 'net-zero-runtime',
             patches: [patch(baseline)],
           });
         } finally {

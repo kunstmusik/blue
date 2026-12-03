@@ -1,3 +1,10 @@
+import {
+  RUNTIME_SCORE_CONTROL_CHANNEL,
+  RUNTIME_SCORE_STATUS_CHANNEL,
+  type RuntimeScoreControlRequest,
+  type RuntimeScoreControlResult,
+  type RuntimeScorePlaybackStatus,
+} from '../shared/runtime-score-playback';
 import type { AudioFileMetadata } from '@blue/data';
 /**
  * Preload script — exposes safe IPC bridges to the renderer process.
@@ -981,6 +988,11 @@ contextBridge.exposeInMainWorld('blueAPI', {
   togglePlay: () => ipcRenderer.invoke('toggle-play'),
   restartPlayback: () => ipcRenderer.invoke('restart-playback') as Promise<boolean>,
   stopPlayback: () => ipcRenderer.invoke('stop-playback'),
+  controlRuntimeScore: (request: RuntimeScoreControlRequest) =>
+    ipcRenderer.invoke(
+      RUNTIME_SCORE_CONTROL_CHANNEL,
+      request,
+    ) as Promise<RuntimeScoreControlResult>,
   syncFollowPlaybackState: (enabled: boolean) =>
     ipcRenderer.send('sync-follow-playback-state', enabled),
   syncAuditionScoreObjectAvailability: (canAudition: boolean) =>
@@ -1077,6 +1089,14 @@ contextBridge.exposeInMainWorld('blueAPI', {
     ipcRenderer.on('playback-status', handler);
     return () => {
       ipcRenderer.removeListener('playback-status', handler);
+    };
+  },
+  onRuntimeScoreStatus: (callback: (status: RuntimeScorePlaybackStatus) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: RuntimeScorePlaybackStatus) =>
+      callback(status);
+    ipcRenderer.on(RUNTIME_SCORE_STATUS_CHANNEL, handler);
+    return () => {
+      ipcRenderer.removeListener(RUNTIME_SCORE_STATUS_CHANNEL, handler);
     };
   },
   onPlaybackClock: (callback: (clock: PlaybackClockSnapshot) => void) => {
