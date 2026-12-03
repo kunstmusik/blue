@@ -13,14 +13,16 @@ function writeAndFlush(descriptor: number, xml: string): void {
 }
 
 // Use the stock Windows PowerShell/.NET Framework. File.Replace preserves native DACLs
-// and named streams. Only the current user can read the staged XML before replacement.
+// and named streams. Restrict the staging directory before writing in a shared folder.
 const windowsReplace = `
 $ErrorActionPreference = 'Stop'
-$acl = [System.Security.AccessControl.FileSecurity]::new()
+$acl = [System.Security.AccessControl.DirectorySecurity]::new()
 $acl.SetAccessRuleProtection($true, $false)
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'Allow'))
-$file = [System.IO.FileStream]::new($env:BLUE_SAVE_STAGE, 'CreateNew', 'Write', 'None', 4096, 'None', $acl)
+$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+  $user, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+[System.IO.Directory]::SetAccessControl([System.IO.Path]::GetDirectoryName($env:BLUE_SAVE_STAGE), $acl)
+$file = [System.IO.File]::Open($env:BLUE_SAVE_STAGE, 'CreateNew', 'Write', 'None')
 try {
   [Console]::OpenStandardInput().CopyTo($file)
   $file.Flush($true)
@@ -88,6 +90,12 @@ function replaceProject(target: string, stat: fs.Stats, xml: string): void {
       return;
     }
 
+    if (process.platform === 'darwin') {
+      // mkdtemp(0700) on macOS still inherits directory ACLs from shared folders.
+      childProcess.execFileSync('/bin/chmod', ['-N', directory], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+    }
     // macOS cp -p preserves Finder metadata and ACLs. Its explicit clone mode
     // drops ACLs. GNU cp can copy attributes without copying the file contents.
     const flags =

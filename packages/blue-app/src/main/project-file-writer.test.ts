@@ -61,6 +61,19 @@ it('leaves the existing project in place when native metadata preservation fails
 
 it.runIf(process.platform === 'darwin')('preserves macOS Finder info and extended ACLs', () => {
   fs.writeFileSync(project, 'original');
+  childProcess.execFileSync('/bin/chmod', [
+    '+a',
+    'everyone allow list,search,directory_inherit,file_inherit',
+    directory,
+  ]);
+  const removeDirectory = fs.rmdirSync;
+  let stagingAcl = '';
+  vi.spyOn(fs, 'rmdirSync').mockImplementationOnce((stagingDirectory) => {
+    stagingAcl = childProcess.execFileSync('/bin/ls', ['-lde', String(stagingDirectory)], {
+      encoding: 'utf8',
+    });
+    removeDirectory(stagingDirectory);
+  });
   const finderInfo = Buffer.alloc(32);
   finderInfo.write('TEXTBlue');
   childProcess.execFileSync('/usr/bin/xattr', [
@@ -87,6 +100,8 @@ it.runIf(process.platform === 'darwin')('preserves macOS Finder info and extende
   );
   expect(Buffer.from(actual.replace(/\s/g, ''), 'hex')).toEqual(finderInfo);
   expect(readAcl()).toEqual(acl);
+  expect(stagingAcl).toContain('.blue-save-');
+  expect(stagingAcl).not.toContain('group:everyone');
 });
 
 it.runIf(process.platform === 'linux')('preserves Linux user extended attributes', () => {
