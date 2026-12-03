@@ -1,3 +1,4 @@
+import { evaluateScoreExpression } from '../utilities/score-expression';
 import { formatBlueNumber, formatJavaDouble } from '../utilities/number-format';
 import type { ScoreNormalizationOrigin } from '../score/score-generation-options';
 import type { BlueSynthBuilder } from '../instruments/blue-synth-builder';
@@ -35,27 +36,9 @@ export interface SoundOccurrence {
   readonly envelopeDuration: number;
 }
 
-function evalBracketExpression(expr: string): string {
-  try {
-    const sanitized = expr.replace(/[^0-9+\-*/().eE\s]/g, '').trim();
-    if (!sanitized) return '0';
-    const result = new Function(`return (${sanitized})`)();
-    if (typeof result === 'number' && isFinite(result)) {
-      return result.toString();
-    }
-    return expr;
-  } catch {
-    return expr;
-  }
-}
-
-/** Check an authored expression before the legacy evaluator removes unsupported characters. */
+/** Reports whether a bracket expression evaluates to a finite arithmetic result. */
 export function isValidBracketExpression(expr: string): boolean {
-  return (
-    expr.trim().length > 0 &&
-    /^[0-9+\-*/().eE\s]+$/.test(expr) &&
-    Number.isFinite(Number(evalBracketExpression(expr)))
-  );
+  return evaluateScoreExpression(expr) !== null;
 }
 
 /** One Csound instrument event with textual p-fields and numeric timing. */
@@ -144,8 +127,8 @@ export class Note {
       for (const str of m) {
         if (!str) continue;
         if (str.charAt(0) === '[') {
-          const evaluated = evalBracketExpression(str.substring(1, str.length - 1));
-          buffer.push(evaluated);
+          const expr = str.slice(1, -1);
+          buffer.push(evaluateScoreExpression(expr)?.toString() ?? expr);
         } else {
           buffer.push(str);
         }

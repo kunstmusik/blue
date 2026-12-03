@@ -1,7 +1,6 @@
 import { AbstractSoundObject } from './abstract-sound-object';
 import { SoundObjectException } from './sound-object-exception';
 import { NoteList } from './note-list';
-import { Note } from './note';
 import { TimeContext } from '../time/time-context';
 import { CompileData } from '../compile-data';
 import { Element } from '../serialization/xml-reader';
@@ -16,52 +15,10 @@ import {
   applyNoteProcessorChainAsync,
   applyTimeBehavior,
   setScoreStart,
+  getNotes,
 } from '../utilities/score';
-import { getJavaScriptCompileContext, setJavaScriptSession } from '../javascript-runtime';
+import { getCompileJavaScriptSession, setJavaScriptSession } from '../javascript-runtime';
 import type { JavaScriptSession } from '../javascript-runtime';
-
-function parseScoreText(scoreText: string): NoteList {
-  const notes = new NoteList();
-  const lines = scoreText.split('\n');
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith(';') || trimmed.startsWith('#')) continue;
-    const parts = trimmed.split(/\s+/);
-    if (parts.length < 3) continue;
-    const note = new Note();
-    let instr = parts[0];
-    if (instr.startsWith('i') || instr.startsWith('I')) {
-      instr = instr.substring(1);
-    }
-    note.setPField(instr, 1);
-    note.setStartTime(parseFloat(parts[1]));
-    note.setSubjectiveDuration(parseFloat(parts[2]));
-    for (let i = 3; i < parts.length; i++) {
-      note.setPField(parts[i], i + 1);
-    }
-    notes.push(note);
-  }
-  return notes;
-}
-
-function executeInContext(code: string, compileData: CompileData): void {
-  const context = getJavaScriptCompileContext(compileData);
-  const result = context.unwrapResult(
-    context.evalCode(code, 'blue-javascript-object.js', { type: 'global' }),
-  );
-  result.dispose();
-}
-
-function getScoreValue(compileData: CompileData): string {
-  const context = getJavaScriptCompileContext(compileData);
-  const scoreHandle = context.getProp(context.global, 'score');
-
-  try {
-    return String(context.dump(scoreHandle) ?? '');
-  } finally {
-    scoreHandle.dispose();
-  }
-}
 
 export function executeJavaScriptCode(
   code: string,
@@ -69,10 +26,16 @@ export function executeJavaScriptCode(
   compileData: CompileData,
 ): string {
   try {
-    executeInContext(`var blueDuration = ${duration}; var score = '';`, compileData);
-    executeInContext(code, compileData);
-
-    return getScoreValue(compileData);
+    return getCompileJavaScriptSession(compileData).withExecutionBudget((context) => {
+      for (const source of [`var blueDuration = ${duration}; var score = '';`, code]) {
+        context
+          .unwrapResult(context.evalCode(source, 'blue-javascript-object.js', { type: 'global' }))
+          .dispose();
+      }
+      return context
+        .getProp(context.global, 'score')
+        .consume((handle) => String(context.dump(handle) ?? ''));
+    });
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
     throw new SoundObjectException(`JavaScript execution error: ${msg}`, e as Error);
@@ -133,7 +96,7 @@ export class JavaScriptObject extends AbstractSoundObject {
   ): NoteList {
     const duration = this._subjectiveDuration.toBeats(context);
     const scoreText = executeJavaScriptCode(this._javaScriptCode, duration, compileData);
-    const noteList = parseScoreText(scoreText);
+    const noteList = getNotes(scoreText);
     const processed = applyNoteProcessorChain(noteList, this.getNoteProcessorChain());
     const startTime = this.getStartTime().toBeats(context);
     const repeatPoint = this.getRepeatPoint();
@@ -154,7 +117,7 @@ export class JavaScriptObject extends AbstractSoundObject {
   ): Promise<NoteList> {
     const duration = this._subjectiveDuration.toBeats(context);
     const scoreText = executeJavaScriptCode(this._javaScriptCode, duration, compileData);
-    const noteList = parseScoreText(scoreText);
+    const noteList = getNotes(scoreText);
     const processed = await applyNoteProcessorChainAsync(
       noteList,
       this.getNoteProcessorChain(),

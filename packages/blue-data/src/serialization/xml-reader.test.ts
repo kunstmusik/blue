@@ -164,6 +164,28 @@ describe('Element', () => {
   });
 
   describe('XML serialization', () => {
+    it.each([0, 11, 0xd800, 0xdfff, 0xfffe, 0xffff])(
+      'rejects XML 1.0 character %i in text and attributes',
+      (code) => {
+        const value = String.fromCharCode(code);
+        const title = new Element('title');
+        title.setText(value);
+        expect(() => title.toXml()).toThrow(/title.*U\+/);
+        const clip = new Element('clip');
+        clip.setAttribute('label', value);
+        expect(() => clip.toXml()).toThrow(/label.*U\+/);
+      },
+    );
+
+    it('round-trips astral characters and ordinary whitespace', () => {
+      const element = new Element('score');
+      element.setText('music 🎼\n\t');
+      element.setAttribute('title', '🎼');
+      const restored = Element.parse(element.toXml());
+      expect(restored.getTextString()).toBe('music 🎼\n\t');
+      expect(restored.getAttribute('title')).toBe('🎼');
+    });
+
     it('serializes simple element', () => {
       const elem = new Element('name');
       elem.setText('Test');

@@ -6,22 +6,19 @@ import { OpcodeList } from '../opcodes/opcode-list';
 import { appendUserDefinedOpcodes } from '../opcodes/udo-utilities';
 import { Instrument } from './instrument';
 import { CompileData } from '../compile-data';
-import { disposeJavaScriptCompileState, getJavaScriptCompileContext } from '../javascript-runtime';
+import { disposeJavaScriptCompileState, getCompileJavaScriptSession } from '../javascript-runtime';
 
 function executeInstrumentScript(text: string, compileData: CompileData): string {
-  const context = getJavaScriptCompileContext(compileData);
-  for (const code of ["var instrument = '';", text]) {
-    const result = context.unwrapResult(
-      context.evalCode(code, 'blue-javascript-instrument.js', { type: 'global' }),
-    );
-    result.dispose();
-  }
-  const value = context.getProp(context.global, 'instrument');
-  try {
-    return String(context.dump(value) ?? '');
-  } finally {
-    value.dispose();
-  }
+  return getCompileJavaScriptSession(compileData).withExecutionBudget((context) => {
+    for (const code of ["var instrument = '';", text]) {
+      context
+        .unwrapResult(context.evalCode(code, 'blue-javascript-instrument.js', { type: 'global' }))
+        .dispose();
+    }
+    return context
+      .getProp(context.global, 'instrument')
+      .consume((handle) => String(context.dump(handle) ?? ''));
+  });
 }
 
 export class JavaScriptInstrument extends Instrument {
