@@ -4,15 +4,15 @@
 
 **Created**: 2026-12-02
 
-**Status**: Prototype snapshot closed on 2026-12-03. Integration with stock Csound remains open.
+**Status**: Blue-owned implementation on stock Csound, 2026-12-03.
 
 **Input**: Item 1 of the Clips roadmap. Build a shared musical clock, scheduled Score playback and source-scoped voice control. Give composers immediate value through supported edits during Score playback and give a future Track-based launcher a verified scheduling foundation.
 
 ## Closure
 
-All 97 tasks for the tracked-host prototype are complete. Its qualified profile is macOS arm64, tracked Csound 7.0.0, stereo 48 kHz, 64-frame blocks, and the null audio backend. The snapshot uses a companion Csound source checkout for the optional tracked-event API. Stock installations and hardware audio output use standard Score playback. [Completed tasks](tasks.md) · [Qualification and exceptions](quickstart.md#global-tempo-mixer-ordering-and-authored-range-edges-t093t096)
+Blue Engine schedules the Score and tracks individual voices using the public Csound 7 plugin SDK. The qualified path uses stock double-precision Csound 7.0.0 on macOS arm64, stereo 48 kHz, 64-frame blocks and null DAC output. Hardware output and other unqualified configurations use standard Score playback. Blue Live MIDI, cell triggers and Repeat use their existing dedicated Csound performance. [Voice host](contracts/blue-score-voice-host.md) · [Qualification](quickstart.md#blue-owned-host-on-stock-csound)
 
-The intended production design keeps Blue-specific scheduling and voice control in `blue-engine` and runs against stock Csound. A standalone C host demonstrated selective release on stock Csound 7.0.0 using a generated controller instrument and ordinary instrument-instance references. Replacing the prototype backend still requires verification of initialization outcomes, reference lifetime and reuse, block timing, and realtime capacity. Blue Live MIDI, cell triggers, and Repeat continue to use their dedicated Csound session. [Stock Csound probe](quickstart.md#stock-csound-voice-control-probe) · [Playback ownership](contracts/playback-lifecycle.md#owners-and-state)
+The 97-task prototype was snapshotted at `044e21404`. The Blue-owned implementation supersedes its external Csound extension and the host API proposal in the original Runtime Score research. Its generated instrumentation is confined to private copies of explicitly eligible instruments. [Follow-up tasks](tasks.md#blue-owned-voice-host)
 
 ## User Scenarios & Testing *(mandatory)*
 

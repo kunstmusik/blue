@@ -176,7 +176,7 @@ Binary protocol over two ZeroMQ transports:
 | 0x26 | CLEAR_AUTOMATIONS        | none                                                                                                                                                                  |
 | 0x27 | BATCH_CREATE_AUTOMATIONS | `count(u16-le)` + packed automation entries (feature `batch-automations-v1`)                                                                                          |
 | 0x28 | BATCH_UPDATE_AUTOMATIONS | `count(u16-le)` + packed automation entries (feature `batch-automations-v1`)                                                                                          |
-| 0x30 | RUNTIME_SCORE_STATUS     | readiness, owned command lookup, abandon-if-unseen command lookup, or exact revision lookup (feature `runtime-score-v5`)                                              |
+| 0x30 | RUNTIME_SCORE_STATUS     | readiness, owned command lookup, abandon-if-unseen command lookup, or exact revision lookup (feature `runtime-score-v6`)                                              |
 | 0x31 | RUNTIME_SCORE_PUBLISH    | `owner(16B)` + `revision(u64-le)` + `expectedAppliedRevision(u64-le)` + `endBeat(f64)` + `tailSeconds(f64)` + tempo + events + automation batch                       |
 | 0x32 | RUNTIME_SCORE_CONTROL    | `owner(16B)` + `commandId(u64-le)` + `requiredAppliedRevision(u64-le)` + `kind(u8)` + kind-specific parameters                                                        |
 | 0x33 | RUNTIME_SCORE_RETIRE     | `owner(16B)`                                                                                                                                                          |
@@ -253,19 +253,19 @@ floating-point value and there are no behavioral `resolutionScale` or
 `highPrecision` fields. Automation times, values, bounds, and channel values
 remain binary64.
 
-### Runtime Score v5 (`runtime-score-v5`)
+### Runtime Score v6 (`runtime-score-v6`)
 
-`GET_CAPABILITIES` advertises `runtime-score-v5` as an additive capability on
-protocol version 2. `--probe-csound --json` separately reports the loaded
-Csound library's tracked-host readiness in `csound.runtimeScoreHost`
-(`available`, `not-present`, `partial-symbols`, `incompatible-abi`, or
+`GET_CAPABILITIES` advertises `runtime-score-v6` as an additive capability on
+protocol version 2. `--probe-csound --json` separately reports the Blue
+voice host's availability with the selected Csound library in `csound.runtimeScoreHost`
+(`available`, `not-present`, `incompatible-abi`, or
 `unsupported-mode`), and `RUNTIME_SCORE_STATUS` (`0x30`) reports live
 session readiness (`ready`, `no-engine`, `no-extension`,
 `incompatible-extension`, `unsupported-session`, or `unqualified`).
 
 The companion capability `runtime-score-channel-order-v1` orders queued writes to Score-owned mixer parameters. Revisions changing those parameters wait for the audio thread to consume their earlier writes. Current Blue clients require both capabilities for Runtime Score playback.
 
-An owned status query can observe a command for same-ID retry or resolve a cancelled command. The latter fences an unseen ID before returning its result, so a delayed seek cannot move the cursor after rollback. See the [wire format](../../specs/124-runtime-score-scheduling/contracts/engine-runtime.md#runtime-score-v5-wire-format).
+An owned status query can observe a command for same-ID retry or resolve a cancelled command. The latter fences an unseen ID before returning its result, so a delayed seek cannot move the cursor after rollback. See the [wire format](../../specs/124-runtime-score-scheduling/contracts/engine-runtime.md#runtime-score-v6-wire-format).
 
 Rejected Score revisions retain a typed cause. An exact publication lookup returns
 the missing Csound channel name, the applicable start or voice limit, or the
@@ -279,7 +279,7 @@ label and keeps the previously applied revision playing.
   runtime bounds cap 16 pending commands, 32 retained command results, 64 due
   activations per block, 1 loop wrap per block, and 2 retained schedule
   generations, further bounded by the host's reported `maxRecords` (4,096) and
-  `maxPfields` (1,998).
+  `maxPfields` (64).
 - **Supported behavior**: Runs a monotonic engine-frame transport with
   anchor-preserving tempo-map adoption (step and linear BPM segments),
   half-open loop ranges (`[start, end)` with minimum length of one `ksmps`
@@ -301,23 +301,20 @@ label and keeps the previously applied revision playing.
   or capacity failures increment `failedDispatchCount` and record
   `lastFailedTrigger`/`lastDispatchError` without dropping sounding voices;
   host tracking faults require destroying/resetting the engine instance.
-- **Qualification limits & fallback**: Blue Engine loads the 7-symbol tracked
-  Csound ABI (`csoundGetTrackedEventInfo`, `csoundPrepareTrackedEvents`,
-  `csoundDispatchTrackedEvent`, `csoundGetTrackedTrigger`,
-  `csoundGetTrackedActivation`, `csoundReleaseTrackedActivation`,
-  `csoundAcknowledgeTrackedEvent`) as an all-or-nothing optional group,
-  requiring ABI v1, 8-byte `cs_float`/`cs_double`, capability flags `0x7`
-  (synchronous due dispatch, exact release, terminal retention), and
-  single-threaded synchronous initialization (rejecting `--realtime` async
-  init, parallel performance, beat-mode `-t`, and `--sample-accurate`).
-  Default qualification covers macOS ARM64, tracked Csound 7.0.0, 48 kHz,
-  64-frame blocks, and the null backend with DAC output. The sidecar checks
-  the compiled audio configuration before accepting a session.
-  `BLUE_RUNTIME_SCORE_TEST_PROFILE=0` forces whole-CSD playback.
-  `BLUE_RUNTIME_SCORE_TEST_PROFILE=1` enables unpackaged testing of the
-  same audio configuration on other platforms. Unextended Csound libraries, partial symbol groups, ABI
-  mismatches, unsupported session modes, and unqualified builds/platforms
-  report non-ready status and fall back to whole-CSD playback.
+- **Voice ownership and qualification.** Blue Engine builds three native opcodes with
+  the public Csound 7 plugin SDK and registers them on the selected stock library.
+  A runtime-only instrument per qualified target reports its actual activation and
+  teardown. Blue releases the exact instance through Csound's `turnoff` opcode.
+  The original instrument entry remains available for independent input.
+- **Build and selection.** CMake detects `csdl.h` in the installed SDK. Set
+  `BLUE_CSOUND_INCLUDE_DIR` to its include directory for a nonstandard installation.
+  The library is dynamically loaded at playback. The qualified profile is macOS
+  arm64, double-precision Csound 7.0.0, stereo 48 kHz, 64-frame blocks and
+  `-+rtaudio=null -odac`. Async init, parallel performance, beat mode and
+  sample-accurate mode select whole-CSD playback. A build without the plugin
+  SDK supports standard Score and Blue Live. `BLUE_RUNTIME_SCORE_TEST_PROFILE=0`
+  forces fallback. The test override `1` permits exercising equivalent audio
+  settings on other platforms.
 
 ## Test Clients
 

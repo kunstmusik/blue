@@ -289,20 +289,24 @@ async function flushAsyncWork(): Promise<void> {
 }
 
 describe('EngineClient', () => {
-  it.each([false, true])(
-    'qualifies v5 Runtime Score only with audio-thread channel ordering (%s)',
-    async (ordered) => {
+  it.each([
+    { feature: RUNTIME_SCORE_FEATURE, ordered: false, available: false },
+    { feature: 'runtime-score-v5', ordered: true, available: false },
+    { feature: RUNTIME_SCORE_FEATURE, ordered: true, available: true },
+  ])(
+    'negotiates $feature with channel ordering $ordered',
+    async ({ feature, ordered, available }) => {
       const client = new EngineClient();
       await client.connect();
       const socket = mockState.requestInstances[0]!;
-      const features = [AUTOMATION_DECIMAL_FEATURE, RUNTIME_SCORE_FEATURE];
+      const features = [AUTOMATION_DECIMAL_FEATURE, feature];
       if (ordered) features.push('runtime-score-channel-order-v1');
       socket.responses.push(
         encodeOkResponse(capabilities(BLUE_ENGINE_PROTOCOL_VERSION, features)),
         encodeOkResponse(),
       );
       expect((await client.createEngine()).ok).toBe(true);
-      expect(client.supportsRuntimeScore()).toBe(ordered);
+      expect(client.supportsRuntimeScore()).toBe(available);
       await client.disconnect(false);
     },
   );
@@ -1570,7 +1574,7 @@ describe('EngineClient', () => {
       ]);
     });
 
-    it('guards all Runtime Score methods when capability handshake is incomplete or runtime-score-v5 is absent', async () => {
+    it('guards all Runtime Score methods when capability handshake is incomplete or runtime-score-v6 is absent', async () => {
       const unverifiedClient = new EngineClient({ endpoint: 'tcp://localhost:5555' });
       await unverifiedClient.connect();
       const unverifiedSocket = mockState.requestInstances[0];

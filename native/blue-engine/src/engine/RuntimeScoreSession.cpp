@@ -34,7 +34,7 @@ bool validFrame(long double frame) noexcept {
 
 RuntimeScoreSession::RuntimeScoreSession(
     RuntimeScoreOwner owner, double sampleRate, uint32_t quantum,
-    csound::CSOUND *csound, const csound::TrackedEventApi &host,
+    csound::CSOUND *csound, const csound::ScoreVoiceApi &host,
     AutomationManager::ChannelResolver channelResolver,
     AutomationManager::BindingGenerationProvider bindingGeneration)
     : owner_(owner), sampleRate_(sampleRate), quantum_(quantum),
@@ -54,10 +54,10 @@ RuntimeScoreSession::~RuntimeScoreSession() {
   if (blockProfile_) {
     for (size_t i = 0; i < profileCount_; ++i) {
       const auto &row = (*blockProfile_)[i];
-      std::fprintf(stderr, "BLUE_SCORE_PROFILE %llu %lld %zu %lld\n",
+      std::fprintf(stderr, "BLUE_SCORE_PROFILE %llu %lld %zu %lld %lld\n",
                    static_cast<unsigned long long>(row.revision),
                    static_cast<long long>(row.adoptionNs), row.dispatches,
-                   static_cast<long long>(row.dispatchNs));
+                   static_cast<long long>(row.dispatchNs), static_cast<long long>(row.initNs));
     }
     std::fputs("BLUE_SCORE_PROFILE_END\n", stderr);
   }
@@ -207,7 +207,8 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
     const long double end = revision->tempo.secondsAt(event.endBeat) * sampleRate_;
     if (!validFrame(start) || !validFrame(end) || start >= end || event.pfields.size() < 3 ||
         event.pfields.size() > RUNTIME_SCORE_MAX_PFIELDS ||
-        event.pfields.size() > host_.info.maxPfields) {
+        event.pfields.size() > host_.info.maxPfields ||
+        (host_.supportsTarget && !host_.supportsTarget(csound_, event.pfields[0]))) {
       return nullptr;
     }
     const auto size = revision->events.size();
@@ -489,6 +490,7 @@ bool RuntimeScoreSession::isChannelAutomated(const std::string &name) const noex
 }
 
 RuntimeScoreSession::Boundary RuntimeScoreSession::boundary(uint64_t consumedChannelWrites) noexcept {
+  currentProfile_ = nullptr;
   observeVoices();
   using Clock = std::chrono::steady_clock;
   using Nanos = std::chrono::nanoseconds;
@@ -574,7 +576,8 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::boundary(uint64_t consumedCha
     }
     if (blockProfile_ && (adopted || dispatched) && profileCount_ < blockProfile_->size()) {
       const auto dispatchNs = std::chrono::duration_cast<Nanos>(Clock::now() - dispatchStart).count();
-      (*blockProfile_)[profileCount_++] = {active->revision, adoptionNs, dispatched, dispatchNs};
+      currentProfile_ = &(*blockProfile_)[profileCount_++];
+      *currentProfile_ = {active->revision, adoptionNs, dispatched, dispatchNs};
     }
     if (transport_.state() != State::Stopped) {
       active->automation->processAtProjectBeat(transport_.positionBeat());
@@ -595,6 +598,10 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::boundary(uint64_t consumedCha
 }
 
 void RuntimeScoreSession::didPerformBlock() noexcept {
+  if (host_.performed) {
+    const auto initNs = host_.performed(csound_);
+    if (currentProfile_) currentProfile_->initNs = initNs;
+  }
   transport_.didPerformBlock();
 }
 

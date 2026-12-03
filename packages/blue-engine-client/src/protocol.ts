@@ -183,7 +183,7 @@ export const CMD_CLEAR_AUTOMATION = 0x26;
 export const CMD_BATCH_CREATE_AUTOMATIONS = 0x27;
 export const CMD_BATCH_UPDATE_AUTOMATIONS = 0x28;
 
-// Optional runtime-score-v5 sidecar. These values match Protocol.h.
+// Optional runtime-score-v6 sidecar. These values match Protocol.h.
 export const CMD_RUNTIME_SCORE_STATUS = 0x30;
 export const CMD_RUNTIME_SCORE_PUBLISH = 0x31;
 export const CMD_RUNTIME_SCORE_CONTROL = 0x32;

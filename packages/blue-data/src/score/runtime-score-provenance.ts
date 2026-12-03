@@ -23,6 +23,10 @@ export function setRuntimeScoreSources(
   SOURCE_KEYS.set(compileData, sources);
 }
 
+export function isRuntimeScoreGeneration(compileData: CompileData): boolean {
+  return SOURCE_KEYS.has(compileData);
+}
+
 export function getRuntimePianoRollSource(
   compileData: CompileData,
   roll: PianoRoll,

@@ -1,4 +1,5 @@
 #include "CsoundLoader.h"
+#include "RuntimeScoreHost.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -14,6 +15,14 @@
 
 namespace blue {
 
+decltype(CsoundLoader::csoundErrCnt) CsoundLoader::csoundErrCnt = nullptr;
+decltype(CsoundLoader::csoundGetChannels) CsoundLoader::csoundGetChannels = nullptr;
+decltype(CsoundLoader::csoundGetParams) CsoundLoader::csoundGetParams = nullptr;
+decltype(CsoundLoader::csoundEvent) CsoundLoader::csoundEvent = nullptr;
+decltype(CsoundLoader::csoundGetHostData) CsoundLoader::csoundGetHostData = nullptr;
+decltype(CsoundLoader::csoundSetHostData) CsoundLoader::csoundSetHostData = nullptr;
+decltype(CsoundLoader::csoundAppendOpcode) CsoundLoader::csoundAppendOpcode = nullptr;
+decltype(CsoundLoader::csoundGetInstrNumber) CsoundLoader::csoundGetInstrNumber = nullptr;
 csound::csoundGetVersion_t CsoundLoader::csoundGetVersion = nullptr;
 csound::csoundInitialize_t CsoundLoader::csoundInitialize = nullptr;
 csound::csoundCreate_t CsoundLoader::csoundCreate = nullptr;
@@ -56,7 +65,7 @@ struct LoaderState {
   bool loadAttempted = false;
   bool initialized = false;
   CsoundLoadReport report;
-  csound::TrackedEventApi trackedApi;
+  csound::ScoreVoiceApi scoreHostApi;
 };
 
 LoaderState &state() {
@@ -118,48 +127,41 @@ std::string loaderError() {
 
 #endif
 
-CsoundTrackedApiStatus loadTrackedApi(void *handle,
-                                      csound::TrackedEventApi &destination) {
-  csound::TrackedEventApi api;
-  size_t found = 0;
+RuntimeScoreHostStatus loadScoreHost(void *handle,
+                                      csound::ScoreVoiceApi &destination) {
   const auto bind = [&](const char *name, auto &pointer) {
     using Pointer = std::decay_t<decltype(pointer)>;
     pointer = reinterpret_cast<Pointer>(getSymbol(handle, name));
-    if (pointer) {
-      ++found;
-    }
+    return pointer != nullptr;
   };
-  bind("csoundGetTrackedEventInfo", api.discover);
-  bind("csoundPrepareTrackedEvents", api.prepare);
-  bind("csoundDispatchTrackedEvent", api.dispatch);
-  bind("csoundGetTrackedTrigger", api.trigger);
-  bind("csoundGetTrackedActivation", api.activation);
-  bind("csoundReleaseTrackedActivation", api.release);
-  bind("csoundAcknowledgeTrackedEvent", api.acknowledge);
-  if (found == 0) {
-    return CsoundTrackedApiStatus::NOT_PRESENT;
-  }
-  if (found != 7) {
-    return CsoundTrackedApiStatus::PARTIAL_SYMBOLS;
-  }
-  if (api.discover(sizeof(api.info), &api.info) != csound::CSOUND_SUCCESS ||
-      api.info.abiVersion != 1 || api.info.infoSize != sizeof(api.info) ||
-      api.info.handleSize != sizeof(csound::TrackedActivation) ||
-      api.info.triggerResultSize != sizeof(csound::TrackedTriggerResult) ||
-      api.info.sampleBytes != sizeof(double) ||
-      api.info.calculationBytes != sizeof(double) || api.info.reserved != 0) {
-    return CsoundTrackedApiStatus::INCOMPATIBLE_ABI;
-  }
-  constexpr uint32_t requiredCapabilities = 0x7;
-  if ((api.info.capabilities & requiredCapabilities) != requiredCapabilities ||
-      api.info.maxRecords == 0 || api.info.maxPfields < 3) {
-    return CsoundTrackedApiStatus::UNSUPPORTED_MODE;
-  }
-  destination = api;
-  return CsoundTrackedApiStatus::AVAILABLE;
+  int32_t (*sampleBytes)() = nullptr;
+  int32_t (*calculationBytes)() = nullptr;
+  const bool available = bind("csoundGetSizeOfCsFloat", sampleBytes) && bind("csoundGetSizeOfCsDouble", calculationBytes) &&
+      bind("csoundGetChannels", CsoundLoader::csoundGetChannels) &&
+      bind("csoundErrCnt", CsoundLoader::csoundErrCnt) &&
+      bind("csoundEvent", CsoundLoader::csoundEvent) &&
+      bind("csoundGetParams", CsoundLoader::csoundGetParams) &&
+      bind("csoundGetInstrNumber", CsoundLoader::csoundGetInstrNumber) &&
+      bind("csoundAppendOpcode", CsoundLoader::csoundAppendOpcode) &&
+      bind("csoundGetHostData", CsoundLoader::csoundGetHostData) &&
+      bind("csoundSetHostData", CsoundLoader::csoundSetHostData);
+  if (!available) return RuntimeScoreHostStatus::NOT_PRESENT;
+  if (sampleBytes() != sizeof(double) || calculationBytes() != sizeof(double)) return RuntimeScoreHostStatus::INCOMPATIBLE_ABI;
+  if (!runtimeScoreHostBuilt() || state().report.versionRaw != 7000)
+    return RuntimeScoreHostStatus::UNSUPPORTED_MODE;
+  destination = runtimeScoreHostApi();
+  return RuntimeScoreHostStatus::AVAILABLE;
 }
 
 void clearSymbols() {
+  CsoundLoader::csoundErrCnt = nullptr;
+  CsoundLoader::csoundGetChannels = nullptr;
+  CsoundLoader::csoundGetParams = nullptr;
+  CsoundLoader::csoundEvent = nullptr;
+  CsoundLoader::csoundGetInstrNumber = nullptr;
+  CsoundLoader::csoundAppendOpcode = nullptr;
+  CsoundLoader::csoundGetHostData = nullptr;
+  CsoundLoader::csoundSetHostData = nullptr;
   CsoundLoader::csoundGetVersion = nullptr;
   CsoundLoader::csoundInitialize = nullptr;
   CsoundLoader::csoundCreate = nullptr;
@@ -424,7 +426,7 @@ bool CsoundLoader::load(const std::string &explicitPath) {
     loaderState.report.patch = version % 10;
     loaderState.report.missingSymbols.clear();
     loaderState.report.message = "Csound 7 is ready";
-    loaderState.report.trackedApiStatus = loadTrackedApi(handle, loaderState.trackedApi);
+    loaderState.report.scoreHostStatus = loadScoreHost(handle, loaderState.scoreHostApi);
     return true;
   }
 
@@ -496,26 +498,24 @@ const char *CsoundLoader::statusName(CsoundLoadStatus status) {
 
 bool CsoundLoader::isLoaded() { return state().libraryHandle != nullptr; }
 
-const char *CsoundLoader::trackedApiStatusName(CsoundTrackedApiStatus status) {
+const char *CsoundLoader::scoreHostStatusName(RuntimeScoreHostStatus status) {
   switch (status) {
-  case CsoundTrackedApiStatus::NOT_PRESENT:
+  case RuntimeScoreHostStatus::NOT_PRESENT:
     return "not-present";
-  case CsoundTrackedApiStatus::PARTIAL_SYMBOLS:
-    return "partial-symbols";
-  case CsoundTrackedApiStatus::INCOMPATIBLE_ABI:
+  case RuntimeScoreHostStatus::INCOMPATIBLE_ABI:
     return "incompatible-abi";
-  case CsoundTrackedApiStatus::UNSUPPORTED_MODE:
+  case RuntimeScoreHostStatus::UNSUPPORTED_MODE:
     return "unsupported-mode";
-  case CsoundTrackedApiStatus::AVAILABLE:
+  case RuntimeScoreHostStatus::AVAILABLE:
     return "available";
   }
   return "incompatible-abi";
 }
 
-const csound::TrackedEventApi *CsoundLoader::trackedApi() {
+const csound::ScoreVoiceApi *CsoundLoader::scoreHostApi() {
   const auto &loaderState = state();
-  return loaderState.report.trackedApiStatus == CsoundTrackedApiStatus::AVAILABLE
-             ? &loaderState.trackedApi
+  return loaderState.report.scoreHostStatus == RuntimeScoreHostStatus::AVAILABLE
+             ? &loaderState.scoreHostApi
              : nullptr;
 }
 

@@ -160,7 +160,7 @@ std::string csoundProbeJson(const CsoundLoadReport &report) {
   json += ",\"supportedMajors\":" + integerArray(report.supportedMajors);
   json += ",\"missingSymbols\":" + stringArray(report.missingSymbols);
   json += ",\"runtimeScoreHost\":\"" +
-          std::string(CsoundLoader::trackedApiStatusName(report.trackedApiStatus)) + "\"";
+          std::string(CsoundLoader::scoreHostStatusName(report.scoreHostStatus)) + "\"";
   json += ",\"message\":\"" + escapeJson(report.message) + "\"}";
   json += ",\"ready\":";
   json += report.ready() ? "true" : "false";

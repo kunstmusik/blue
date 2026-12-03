@@ -1,5 +1,6 @@
 #include "CsoundEngine.h"
 #include "RuntimeScoreSession.h"
+#include "csound/RuntimeScoreHost.h"
 #include "../automation/AutomationManager.h"
 #include "../automation/AutomationStore.h"
 #include "../csound/CsoundLoader.h"
@@ -306,6 +307,7 @@ void CsoundEngine::destroy() {
   runtimeScoreGeneration_ = 0;
 
   if (csound_) {
+    discardScoreHost(csound_);
     CsoundLoader::csoundDestroy(csound_);
     csound_ = nullptr;
   }
@@ -378,7 +380,7 @@ bool CsoundEngine::compileOrc(const std::string &orc) {
   // Even failed compilation can have changed Csound's symbol table.
   runtimeScoreGeneration_ = allocateRuntimeScoreGeneration();
   runtimeScoreStartupAvailable_ = false;
-  const int result = CsoundLoader::csoundCompileOrc(csound_, orc.c_str(), 0);
+  const int result = compileScoreOrchestra(csound_, orc);
   const bool compiled = result == csound::CSOUND_SUCCESS;
   const bool rebuilt = rebuildControlChannelCache();
 
@@ -408,12 +410,16 @@ bool CsoundEngine::compileOrc(const std::string &orc) {
 }
 
 bool CsoundEngine::readScore(const std::string &sco) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
   if (!csound_) {
     setLastError("Engine not created");
     return false;
   }
 
-  CsoundLoader::csoundEventString(csound_, sco.c_str(), 0);
+  // Runtime Score emits a due note and its init receipt on the performance
+  // thread. Independent live input enters Csound at its next queue drain.
+  const bool enqueue = runtimeScore_ && running_.load(std::memory_order_acquire);
+  CsoundLoader::csoundEventString(csound_, sco.c_str(), enqueue ? 1 : 0);
   clearLastError();
   return true;
 }
@@ -627,19 +633,18 @@ RuntimeScoreReadiness CsoundEngine::runtimeScoreReadinessLocked() const {
   if (!csound_) {
     return RuntimeScoreReadiness::NO_ENGINE;
   }
-  switch (CsoundLoader::getReport().trackedApiStatus) {
-  case CsoundTrackedApiStatus::NOT_PRESENT:
+  switch (CsoundLoader::getReport().scoreHostStatus) {
+  case RuntimeScoreHostStatus::NOT_PRESENT:
     return RuntimeScoreReadiness::NO_EXTENSION;
-  case CsoundTrackedApiStatus::PARTIAL_SYMBOLS:
-  case CsoundTrackedApiStatus::INCOMPATIBLE_ABI:
+  case RuntimeScoreHostStatus::INCOMPATIBLE_ABI:
     return RuntimeScoreReadiness::INCOMPATIBLE_EXTENSION;
-  case CsoundTrackedApiStatus::UNSUPPORTED_MODE:
+  case RuntimeScoreHostStatus::UNSUPPORTED_MODE:
     return RuntimeScoreReadiness::UNSUPPORTED_SESSION;
-  case CsoundTrackedApiStatus::AVAILABLE:
+  case RuntimeScoreHostStatus::AVAILABLE:
     break;
   }
 
-  const auto *api = CsoundLoader::trackedApi();
+  const auto *api = CsoundLoader::scoreHostApi();
   if (!api || api->info.maxRecords == 0 || api->info.maxRecords > 4096) {
     return RuntimeScoreReadiness::UNSUPPORTED_SESSION;
   }
@@ -657,10 +662,11 @@ RuntimeScoreReadiness CsoundEngine::runtimeScoreReadinessLocked() const {
       ? CsoundLoader::csoundGetOutputName(csound_) : nullptr;
   if (!profileQualified || CsoundLoader::getReport().versionRaw != 7000 ||
       CsoundLoader::csoundGetSr(csound_) != 48000 || CsoundLoader::csoundGetKsmps(csound_) != 64 ||
+      CsoundLoader::csoundGetChannels(csound_, 0) != 2 ||
       !backend || std::strcmp(backend, "null") != 0 || !output || std::strcmp(output, "dac") != 0) {
     return RuntimeScoreReadiness::UNQUALIFIED;
   }
-  return runtimeScoreStartupAvailable_ ? RuntimeScoreReadiness::READY
+  return runtimeScoreStartupAvailable_ && hasScoreHost(csound_) ? RuntimeScoreReadiness::READY
                                        : RuntimeScoreReadiness::UNSUPPORTED_SESSION;
 }
 
@@ -677,7 +683,7 @@ RuntimeScoreStatus CsoundEngine::runtimeScoreStatus(const RuntimeScoreStatusQuer
     status.sampleRate = CsoundLoader::csoundGetSr(csound_);
     const int rawKsmps = CsoundLoader::csoundGetKsmps(csound_);
     status.ksmps = rawKsmps > 0 ? static_cast<uint32_t>(rawKsmps) : 0;
-    const auto *api = CsoundLoader::trackedApi();
+    const auto *api = CsoundLoader::scoreHostApi();
     status.limits.voiceRecords = api->info.maxRecords;
     status.limits.terminalRecords = api->info.maxRecords;
   }
@@ -716,7 +722,7 @@ RuntimeScoreResult CsoundEngine::publishRuntimeScore(RuntimeScoreCandidate candi
   }
   const uint32_t quantum = static_cast<uint32_t>(rawKsmps);
   auto session = std::make_unique<RuntimeScoreSession>(
-      candidate.owner, sampleRate, quantum, csound_, *CsoundLoader::trackedApi(),
+      candidate.owner, sampleRate, quantum, csound_, *CsoundLoader::scoreHostApi(),
       [this](const std::string &name) { return findControlChannelPointer(name); },
       [this] { return getChannelBindingGeneration(); });
   const auto result = session->publish(std::move(candidate));
@@ -805,10 +811,11 @@ bool CsoundEngine::start() {
     rebuildMeterLayout(nullptr);
     clearControlChannelCache();
     if (CsoundLoader::csoundReset) {
+      discardScoreHost(csound_);
       CsoundLoader::csoundReset(csound_);
     }
     setLastError(runtimeBindingError.empty()
-                     ? "Selected Csound performance could not prepare tracked Score events"
+                     ? "Selected Csound performance could not prepare the Blue Score voice host"
                      : runtimeBindingError);
     return false;
   }
@@ -1334,6 +1341,7 @@ void CsoundEngine::performThread() {
       preservePerformanceState_.load(std::memory_order_acquire);
   if (!preservePerformanceState && csound_ && CsoundLoader::csoundReset) {
     CsoundLoader::csoundReset(csound_);
+    resetScoreHost(csound_);
   }
 
   clearControlChannelCache();

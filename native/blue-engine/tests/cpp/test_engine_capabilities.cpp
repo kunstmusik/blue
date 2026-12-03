@@ -40,7 +40,7 @@ int main() {
   loadReport.message = "ready";
   auto probeJson = blue::csoundProbeJson(loadReport);
   assert(probeJson.find("\"runtimeScoreHost\":\"not-present\"") != std::string::npos);
-  loadReport.trackedApiStatus = blue::CsoundTrackedApiStatus::AVAILABLE;
+  loadReport.scoreHostStatus = blue::RuntimeScoreHostStatus::AVAILABLE;
   probeJson = blue::csoundProbeJson(loadReport);
   assert(probeJson.find("\"runtimeScoreHost\":\"available\"") != std::string::npos);
   blue::CsoundIoReport ioReport;

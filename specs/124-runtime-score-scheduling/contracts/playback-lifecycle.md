@@ -2,7 +2,7 @@
 
 ## Owners and state
 
-Main owns project selection, playback path selection and session preparation. The native performance thread owns the active project position and transport state. Csound owns the voices. The renderer displays applied state and submits transport intent through the typed bridge. Add a scoped Pause/Resume control where the current transport has no equivalent. Preserve existing controls and cursor behavior on the fallback path.
+Main owns project selection, playback path selection and session preparation. The native performance thread owns the active project position and transport state. Blue Engine owns the voice registry. Csound renders each instrument and invokes Blue’s initialization and teardown callbacks. The renderer displays applied state and submits transport intent through the typed bridge. Add a scoped Pause/Resume control where the current transport has no equivalent. Preserve existing controls and cursor behavior on the fallback path.
 
 Runtime playback uses the same project-position mapping for automation and notes. Qualify global tempo against the audible generated CSD. Conflicting project and global maps, unordered global beats, and a changing global tempo with a nonzero render start use whole-CSD playback. With project tempo alone, a range boundary strictly inside a changing linear ramp also uses whole-CSD playback. A marker on a tempo point or in a constant segment stays eligible. If an edit introduces an ineligible range or tempo form, keep the preceding audible revision and report the cause. Preserve current project position when changing the mapping. The audio clock remains monotonic through seek, pause and wrap. Whole-CSD playback remains available through its existing session lifecycle.
 
@@ -34,4 +34,4 @@ ProjectHistory owns render-start gestures. An accepted gesture update seeks to t
 - Retain the last valid applied revision for an ineligible edit or failed preparation. Mark the difference visibly and preserve the canonical edit. Correct the edit or use the existing stop/play path to rebuild or fall back. Runtime reports stay transient.
 - Pay particular attention to simultaneous boundary actions, cancellation during preparation, late adoption, and completion after replacement. Within the initial qualified profile, no pending start may sound after its source is invalidated. No normal Score release operation may target unrelated MIDI, auditions, mixer infrastructure or Blue Live's independent session.
 
-See [Engine Runtime](engine-runtime.md) for revision and control identity, and [Optional Csound Tracked Host](csound-tracked-host.md) for release and completion semantics.
+See [Engine Runtime](engine-runtime.md) for revision and control identity, and [Blue Score voice host](blue-score-voice-host.md) for release and completion semantics.

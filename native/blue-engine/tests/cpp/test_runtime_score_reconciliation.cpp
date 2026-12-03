@@ -32,8 +32,8 @@ struct FakeHost {
 
   static FakeHost &of(csound::CSOUND *handle) { return *reinterpret_cast<FakeHost *>(handle); }
 
-  csound::TrackedEventApi api() {
-    csound::TrackedEventApi result;
+  csound::ScoreVoiceApi api() {
+    csound::ScoreVoiceApi result;
     result.info.maxRecords = 32;
     result.info.maxPfields = 64;
     result.prepare = [](csound::CSOUND *handle, uint32_t) {
@@ -51,7 +51,7 @@ struct FakeHost {
       host.suppressNext = false;
       return 0;
     };
-    result.trigger = [](csound::CSOUND *handle, uint64_t id, csound::TrackedTriggerResult *out) {
+    result.trigger = [](csound::CSOUND *handle, uint64_t id, csound::ScoreTriggerResult *out) {
       const auto &host = of(handle);
       const auto state = host.states[id];
       const uint32_t triggerState = host.forcedTriggerState != 0 ? host.forcedTriggerState
@@ -59,14 +59,14 @@ struct FakeHost {
       *out = {{11, id, static_cast<uint32_t>(id), 0}, id, triggerState, 0};
       return 0;
     };
-    result.activation = [](csound::CSOUND *handle, const csound::TrackedActivation *voice,
+    result.activation = [](csound::CSOUND *handle, const csound::ScoreActivation *voice,
                            uint32_t *state) {
       auto &host = of(handle);
       host.activationQueries.push_back(voice->slot);
       *state = host.states[voice->slot];
       return 0;
     };
-    result.release = [](csound::CSOUND *handle, const csound::TrackedActivation *voice,
+    result.release = [](csound::CSOUND *handle, const csound::ScoreActivation *voice,
                        uint32_t *state) {
       auto &host = of(handle);
       host.releases.push_back(voice->slot);

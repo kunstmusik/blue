@@ -1,3 +1,4 @@
+#include "csound/RuntimeScoreHost.h"
 #include "csound/CsoundLoader.h"
 #include "csound/CsoundRuntimeServices.h"
 #include "engine/CsoundEngine.h"
@@ -113,32 +114,39 @@ using Command = blue::RuntimeScoreCommandKind;
 using Transport = blue::RuntimeScoreWireTransport;
 
 const char *runtimeOrchestra = R"(
+;@blue-score-host-v1
 sr = 48000
 ksmps = 64
-nchnls = 1
+nchnls = 2
 0dbfs = 1
 gkGain chnexport "runtime-gain", 3
 gkFixed chnexport "runtime-fixed", 3
 gkFixed init 1
 instr 1
+;@blue-score-voice 1
   xtratim 0.020
   krelease release
   asig = p4 * (1 - krelease / 2)
   out asig
   chnmix asig, "runtime-mix"
+;@blue-score-end
 endin
 instr 2
+;@blue-score-voice 2
   istarts chnget "runtime-note-starts"
   chnset istarts + 1, "runtime-note-starts"
   chnset p4, "runtime-last-onset-amplitude"
   asig = p4
   out asig
   chnmix asig, "runtime-mix"
+;@blue-score-end
 endin
 instr 3
+;@blue-score-voice 3
   kage timeinstk
   asignal = p4 * kage
   chnmix asignal, "runtime-track"
+;@blue-score-end
 endin
 instr 99
   atrack chnget "runtime-track"
@@ -179,12 +187,12 @@ struct RuntimeBlock {
 
 class RuntimeFixture {
 public:
-  explicit RuntimeFixture(const blue::csound::TrackedEventApi &api = *Loader::trackedApi())
+  explicit RuntimeFixture(const blue::csound::ScoreVoiceApi &api = *Loader::scoreHostApi())
       : csound(Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy) {
     require(csound != nullptr, "Failed to create Runtime Score audio fixture");
     require(Loader::csoundSetOption(csound.get(), "-n -d -m0") == 0,
             "Failed to configure Runtime Score null audio");
-    require(Loader::csoundCompileOrc(csound.get(), runtimeOrchestra, 0) == 0,
+    require(blue::compileScoreOrchestra(csound.get(), runtimeOrchestra) == 0,
             "Failed to compile Runtime Score tap orchestra");
     require(Loader::csoundStart(csound.get()) == 0, "Failed to start Runtime Score fixture");
     void *gain = nullptr;
@@ -207,6 +215,8 @@ public:
         [] { return uint64_t{1}; });
     require(session->prepareHost(), "Selected Csound rejected Runtime Score test profile");
   }
+
+  ~RuntimeFixture() { blue::discardScoreHost(csound.get()); }
 
   void publish(blue::RuntimeScoreCandidate candidate) {
     const bool initial = candidate.expectedAppliedRevision == 0;
@@ -266,16 +276,16 @@ public:
     Loader::csoundSetControlChannel(csound.get(), "runtime-track-gate", value);
   }
 
-  blue::csound::TrackedActivation activation(uint64_t triggerId) const {
-    blue::csound::TrackedTriggerResult result{};
-    require(Loader::trackedApi()->trigger(csound.get(), triggerId, &result) == 0 && result.state == 1,
+  blue::csound::ScoreActivation activation(uint64_t triggerId) const {
+    blue::csound::ScoreTriggerResult result{};
+    require(Loader::scoreHostApi()->trigger(csound.get(), triggerId, &result) == 0 && result.state == 1,
             "Cannot resolve sounding Track note");
     return result.activation;
   }
 
-  void requireSounding(const blue::csound::TrackedActivation &activation) const {
+  void requireSounding(const blue::csound::ScoreActivation &activation) const {
     uint32_t state = 0;
-    require(Loader::trackedApi()->activation(csound.get(), &activation, &state) == 0 && state == 1,
+    require(Loader::scoreHostApi()->activation(csound.get(), &activation, &state) == 0 && state == 1,
             "Mute or unmute replaced or released a Track note");
   }
 
@@ -396,11 +406,11 @@ void checkRuntimeScoreClock() {
 // dispatch, including two logically distinct onsets delivered in the wrap block.
 int32_t inspectWrapDispatch(blue::csound::CSOUND *csound, uint64_t id,
                             const double *fields, uint32_t count) {
-  const auto *host = Loader::trackedApi();
+  const auto *host = Loader::scoreHostApi();
   const auto stateOf = [&](uint64_t triggerId) {
-    blue::csound::TrackedTriggerResult trigger{};
+    blue::csound::ScoreTriggerResult trigger{};
     uint32_t state = 0;
-    if (host->trigger(csound, triggerId, &trigger) == 0 && trigger.state == 1) {
+    if (host->trigger(csound, triggerId, &trigger) == 0 && (trigger.state == 1 || trigger.state == 4)) {
       host->activation(csound, &trigger.activation, &state);
     }
     return state;
@@ -413,7 +423,7 @@ int32_t inspectWrapDispatch(blue::csound::CSOUND *csound, uint64_t id,
 }
 
 void checkRuntimeScoreWrapRelease() {
-  auto host = *Loader::trackedApi();
+  auto host = *Loader::scoreHostApi();
   host.dispatch = inspectWrapDispatch;
   RuntimeFixture fixture(host);
   constexpr uint64_t loopFrames = 2032;
@@ -453,7 +463,7 @@ void checkRuntimeScoreWrapRelease() {
 void checkForcedLoopWrap() {
   enum Edit { Control, SetLoop, Revision };
   auto render = [](Edit edit) {
-    auto host = *Loader::trackedApi();
+    auto host = *Loader::scoreHostApi();
     host.dispatch = inspectWrapDispatch;
     RuntimeFixture fixture(host);
     constexpr double shortEnd = 112 / kRuntimeSampleRate;
@@ -489,7 +499,7 @@ void checkForcedLoopWrap() {
 
 void checkRuntimeScoreLoopEditAfterCrossing() {
   for (const bool extend : {true, false}) {
-    auto host = *Loader::trackedApi();
+    auto host = *Loader::scoreHostApi();
     host.dispatch = inspectWrapDispatch;
     RuntimeFixture fixture(host);
     constexpr double oldEnd = 96 / kRuntimeSampleRate;
@@ -531,7 +541,7 @@ void checkRuntimeScoreTrackGate() {
     fixture->trackGate(1);
   }
 
-  blue::csound::TrackedActivation first{}, second{};
+  blue::csound::ScoreActivation first{}, second{};
   for (int block = 0; block < 40; ++block) {
     if (block == 3 || block == 32) muted.trackGate(0);
     if (block == 21) muted.trackGate(1);
@@ -560,14 +570,14 @@ void checkRuntimeScoreTrackGate() {
 }
 
 void checkTrackedSlotReuseAndStaleHandle() {
-  const auto *api = Loader::trackedApi();
-  require(api != nullptr, "Tracked ABI missing for slot reuse check");
+  const auto *api = Loader::scoreHostApi();
+  require(api != nullptr, "Blue voice host missing for slot reuse check");
   const std::unique_ptr<blue::csound::CSOUND, blue::csound::csoundDestroy_t>
       csound(Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
   require(csound != nullptr, "Failed to create tracked slot reuse fixture");
   require(Loader::csoundSetOption(csound.get(), "-n -d -m0") == 0,
           "Failed to configure slot reuse null audio");
-  require(Loader::csoundCompileOrc(csound.get(), runtimeOrchestra, 0) == 0,
+  require(blue::compileScoreOrchestra(csound.get(), runtimeOrchestra) == 0,
           "Failed to compile slot reuse orchestra");
   require(Loader::csoundStart(csound.get()) == 0, "Failed to start slot reuse fixture");
   require(api->prepare(csound.get(), 2) == 0,
@@ -581,11 +591,11 @@ void checkTrackedSlotReuseAndStaleHandle() {
   require(api->dispatch(csound.get(), 2, voice2.data(), 4) == 0,
           "Failed to dispatch second slot-reuse voice");
 
-  blue::csound::TrackedTriggerResult first{};
-  blue::csound::TrackedTriggerResult second{};
-  require(api->trigger(csound.get(), 1, &first) == 0 && first.state == 1,
+  blue::csound::ScoreTriggerResult first{};
+  blue::csound::ScoreTriggerResult second{};
+  require(api->trigger(csound.get(), 1, &first) == 0 && first.state == 4,
           "First slot-reuse voice did not activate");
-  require(api->trigger(csound.get(), 2, &second) == 0 && second.state == 1,
+  require(api->trigger(csound.get(), 2, &second) == 0 && second.state == 4,
           "Second slot-reuse voice did not activate");
   require(first.activation.slot != second.activation.slot,
           "Overlapping tracked activations shared a slot");
@@ -594,6 +604,7 @@ void checkTrackedSlotReuseAndStaleHandle() {
   const auto renderMix = [&] {
     require(Loader::csoundPerformKsmps(csound.get()) == 0,
             "Slot reuse fixture stopped unexpectedly");
+    api->performed(csound.get());
     int error = 0;
     const double value = Loader::csoundGetControlChannel(csound.get(), "runtime-rendered", &error);
     require(error == 0, "Could not read runtime-rendered in slot reuse fixture");
@@ -615,8 +626,8 @@ void checkTrackedSlotReuseAndStaleHandle() {
 
   require(api->dispatch(csound.get(), 3, voice3.data(), 4) == 0,
           "Failed to dispatch replacement into reused tracked slot");
-  blue::csound::TrackedTriggerResult reused{};
-  require(api->trigger(csound.get(), 3, &reused) == 0 && reused.state == 1,
+  blue::csound::ScoreTriggerResult reused{};
+  require(api->trigger(csound.get(), 3, &reused) == 0 && reused.state == 4,
           "Replacement voice in reused slot did not activate");
   require(reused.activation.slot == first.activation.slot &&
               reused.activation.generation == first.activation.generation + 1,
@@ -633,6 +644,129 @@ void checkTrackedSlotReuseAndStaleHandle() {
           "Stale handle rejection disturbed active voices");
   require(renderMix() == 0.875 && renderMix() == 0.875,
           "Reused slot voice, surviving voice, and live input did not continue cleanly");
+  blue::discardScoreHost(csound.get());
+}
+
+void checkStockVoiceLifecycle() {
+  const auto *api = Loader::scoreHostApi();
+  auto destroy = [](blue::csound::CSOUND *instance) {
+    blue::discardScoreHost(instance);
+    Loader::csoundDestroy(instance);
+  };
+  std::unique_ptr<blue::csound::CSOUND, decltype(destroy)> instance(Loader::csoundCreate(nullptr, nullptr), destroy);
+  auto *cs = instance.get();
+  const std::string orchestra = std::string(runtimeOrchestra) + R"(
+instr 5
+;@blue-score-voice 5
+  chnset p1, "init-p1"
+  chnset p2, "init-p2"
+  chnset p3, "init-p3"
+  chnset pcount(), "field-count"
+  chnset p4, "field-four"
+  chnset p64, "last-field"
+  kstart = p2
+  kinstr = p1
+  chnset kstart, "perf-p2"
+  chnset kinstr, "perf-p1"
+;@blue-score-end
+endin
+instr 6
+;@blue-score-voice 6
+  ibad pindex 1000
+;@blue-score-end
+endin
+instr 7
+;@blue-score-voice 7
+  turnoff(getinstance())
+;@blue-score-end
+endin
+instr 8
+;@blue-score-voice 8
+  p3 = 0
+;@blue-score-end
+endin
+)";
+  require(cs && Loader::csoundSetOption(cs, "-n -d -m0") == 0, "Stock voice lifecycle setup");
+  const std::string marked = ";@blue-score-host-v1\ninstr 1\n;@blue-score-voice ";
+  require(blue::compileScoreOrchestra(cs, marked + "2147483648\n;@blue-score-end\nendin") != 0 &&
+              blue::compileScoreOrchestra(cs, orchestra + "\ninstr 10\n;@blue-score-voice 1\n;@blue-score-end\nendin") != 0,
+          "Out-of-range and duplicate target declarations must be rejected");
+  require(blue::compileScoreOrchestra(cs, marked + "1\ninvalid_opcode()\n;@blue-score-end\nendin") != 0 &&
+              !blue::hasScoreHost(cs) && api->prepare(cs, 2) != 0,
+          "An unsuccessful compile qualified a voice host");
+  require(blue::compileScoreOrchestra(cs, orchestra) == 0 && Loader::csoundStart(cs) == 0 &&
+              api->prepare(cs, 2) == 0, "Cannot retry the voice host after a failed compile");
+  const auto block = [&] {
+    require(Loader::csoundPerformKsmps(cs) == 0, "Stock voice render stopped");
+    api->performed(cs);
+  };
+  const auto read = [&](const char *name) {
+    int32_t error = 0;
+    auto value = Loader::csoundGetControlChannel(cs, name, &error);
+    require(!error, name);
+    return value;
+  };
+  auto result = [&](uint64_t id) {
+    blue::csound::ScoreTriggerResult out{};
+    require(api->trigger(cs, id, &out) == 0, "Missing trigger outcome");
+    return out;
+  };
+  for (int i = 0; i < 12; ++i) block();
+  std::array<double, 64> fields{5.125, 2.75, 0.008, 0.375};
+  fields.back() = -13.25;
+  require(api->dispatch(cs, 1, fields.data(), fields.size()) == 0 && result(1).state == 4,
+          "Admission must precede the instrument's actual initialization");
+  block();
+  require(read("init-p1") == fields[0] && read("perf-p1") == fields[0] &&
+              read("init-p2") == fields[1] && read("perf-p2") == fields[1] &&
+              read("init-p3") == fields[2] && read("field-count") == fields.size() &&
+              read("field-four") == fields[3] && read("last-field") == fields.back(),
+          "Authored fields changed at init or performance");
+  const auto voice = result(1).activation;
+  uint32_t state = 0;
+  auto foreign = voice;
+  ++foreign.epoch;
+  require(api->release(cs, &foreign, &state) == -4, "Foreign performance handle was accepted");
+  for (int i = 0; i < 7; ++i) block();
+  require(api->activation(cs, &voice, &state) == 0 && state == 3 &&
+              api->acknowledge(cs, 1) == 0, "Finite deadline must use engine time after a seek");
+  const double missing[]{99, 0, 1};
+  const double invalid[]{6, 0, 1};
+  const double self[]{7, 0, 1};
+  require(api->dispatch(cs, 2, missing, 3) != 0 && api->dispatch(cs, 2, invalid, 3) == 0 &&
+              api->dispatch(cs, 3, self, 3) == 0 && api->dispatch(cs, 4, self, 3) == -3,
+          "Target validation and the two-record admission limit");
+  block();
+  const auto failure = result(2);
+  const auto stopped = result(3);
+  require(failure.state == 2 && api->acknowledge(cs, 2) == 0, "A failed init retained as an activation");
+  // Stock Csound completes an init-time turnoff at the next boundary.
+  block();
+  require((stopped.state == 3 || (stopped.state == 1 && api->activation(cs, &stopped.activation, &state) == 0 &&
+              state == 3)) && api->acknowledge(cs, 3) == 0,
+          "Successful self-turnoff must finish without reporting a failed init");
+  require(api->dispatch(cs, 4, fields.data(), 3) == 0, "Freed capacity unavailable");
+  block();
+  require(read("field-count") == 3 && read("field-four") == 0 && read("last-field") == 0,
+          "An omitted field exposed Blue's voice identity");
+
+  // An independent held note can share the exact authored target with a finite Blue voice.
+  Loader::csoundEventString(cs, "i 1.125 0 -1 0.5", 0);
+  block();
+  const double finite[]{1.125, 0.012, 0.5, 0.25};
+  require(api->dispatch(cs, 5, finite, 4) == 0, "Held input prevented independent Score dispatch");
+  block();
+  require(read("runtime-rendered") == 0.75, "Score dispatch tied into the held input");
+  const auto overlapping = result(5).activation;
+  require(api->release(cs, &overlapping, &state) == 0, "Cannot release independent Score voice");
+  for (int i = 0; i < 16; ++i) block();
+  require(read("runtime-rendered") == 0.5, "Releasing the Score voice changed the held input");
+  require(api->acknowledge(cs, 5) == 0, "Release tail did not finish");
+  const double initOnly[]{8, 0, 1};
+  require(api->dispatch(cs, 6, initOnly, 3) == 0, "Cannot submit init-only fixture");
+  block();
+  require(result(6).state == 3 && api->acknowledge(cs, 6) == 0,
+          "A successful initialization that suppressed the voice must produce a retained no-voice result");
 }
 
 void checkTempoEditOnsets() {
@@ -894,6 +1028,7 @@ chn_k "runtime-product", 2
 chn_k "runtime-wrong-products", 2
 chn_k "runtime-filler-at-redo", 2
 instr 4
+;@blue-score-voice 4
   if p6 == 4 && timeinstk() == 1 then
     chnset gkGain, "runtime-filler-at-redo"
   endif
@@ -905,6 +1040,7 @@ instr 4
     kerrors chnget "runtime-wrong-products"
     chnset kerrors + 1, "runtime-wrong-products"
   endif
+;@blue-score-end
 endin
 )";
   require(engine.compileOrc(orchestra) && engine.readScore("f 0 z"), engine.getLastError());
@@ -1040,6 +1176,11 @@ void checkRuntimeScoreEngine() {
     obsolete.owner = {sessionId, earlierOrchestra.owner.generation};
     require(engine.publishRuntimeScore(std::move(obsolete)).code == Code::STALE_OWNER,
             "Recompilation admitted a candidate prepared for the old orchestra");
+    require(engine.runtimeScoreStatus({}).readiness != blue::RuntimeScoreReadiness::READY,
+            "An unmarked orchestra edit kept the old target manifest");
+    engine.destroy();
+    require(engine.create() && engine.setOption("-+rtaudio=null -odac -d -m0"), engine.getLastError());
+    require(engine.compileOrc(runtimeOrchestra), engine.getLastError());
     const auto ready = engine.runtimeScoreStatus({});
     require(ready.readiness == blue::RuntimeScoreReadiness::READY &&
                 ready.owner.generation != previousGeneration,
@@ -1191,8 +1332,8 @@ int main(int argc, char **argv) {
 
     const std::string_view mode = argc == 2 ? argv[1] : "";
     if (mode == "--runtime-score-only") {
-      if (blue::CsoundLoader::trackedApi() == nullptr) {
-        std::cout << "Skipping Runtime Score integration: selected host lacks tracked ABI\n";
+      if (blue::CsoundLoader::scoreHostApi() == nullptr) {
+        std::cout << "Skipping Runtime Score integration: Blue Engine or the selected Csound library lacks stock voice support\n";
         return kCtestSkipReturnCode;
       }
       checkMissingAutomationBinding();
@@ -1207,6 +1348,7 @@ int main(int argc, char **argv) {
       checkPausedTempoSeek();
       checkOffGridReleaseEnvelope();
       checkTrackedSlotReuseAndStaleHandle();
+      checkStockVoiceLifecycle();
       checkRuntimeScoreEngine();
       return 0;
     }

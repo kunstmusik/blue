@@ -105,7 +105,7 @@ function isTrackedRuntimeScoreEngineReady(candidatePath: string | null): boolean
     };
     return (
       parsed.ready === true &&
-      Boolean(parsed.engine?.features?.includes('runtime-score-v5')) &&
+      Boolean(parsed.engine?.features?.includes('runtime-score-v6')) &&
       Boolean(parsed.engine?.features?.includes('runtime-score-channel-order-v1')) &&
       Boolean(parsed.engine?.features?.includes('mixer-metering-v1')) &&
       parsed.csound?.runtimeScoreHost === 'available'
@@ -120,7 +120,7 @@ const isTrackedRuntimeScoreReady = isTrackedRuntimeScoreEngineReady(enginePath);
 
 if (process.env.BLUE_REQUIRE_TRACKED_PERFORMANCE_ENGINE === '1' && !isTrackedRuntimeScoreReady) {
   throw new Error(
-    'Performance setup failure: Blue Engine must load a qualified tracked Csound 7 library (runtimeScoreHost=available).',
+    'Performance setup failure: Build Blue Engine with the Csound 7 plugin SDK and select a compatible stock library (runtimeScoreHost=available).',
   );
 }
 
@@ -747,6 +747,11 @@ describe.skipIf(!isTrackedRuntimeScoreReady)(
       expect(initialStatus.status.sampleRate).toBe(48000);
       expect(initialStatus.status.ksmps).toBe(64);
       expect(initialStatus.status.limits.dueEventsPerBlock).toBe(RUNTIME_SCORE_DUE_BURST_COUNT);
+      // The first transport boundary can be observed before Csound initializes the carrier.
+      await waitForCondition(async () => {
+        const starts = await client.getChannel('runtime-perf-starts');
+        return starts.ok && starts.value === 1;
+      }, 5000);
 
       const publicationSamples: number[] = [];
       const measuredRevisions: bigint[] = [];
@@ -759,8 +764,6 @@ describe.skipIf(!isTrackedRuntimeScoreReady)(
 
         const nextRevision = ++engineRevision;
         const expectedApplied = statusBefore.status.appliedRevision;
-        const startsBefore = await client.getChannel('runtime-perf-starts');
-        expect(startsBefore.ok).toBe(true);
         const burstBeat = statusBefore.status.positionBeat + 0.1;
         const burstEvents = Array.from(
           { length: RUNTIME_SCORE_DUE_BURST_COUNT },
@@ -803,7 +806,7 @@ describe.skipIf(!isTrackedRuntimeScoreReady)(
         }, 5000);
         expect(await client.getChannel('runtime-perf-starts')).toEqual({
           ok: true,
-          value: startsBefore.value + RUNTIME_SCORE_DUE_BURST_COUNT,
+          value: 1 + (idx + 1) * RUNTIME_SCORE_DUE_BURST_COUNT,
         });
         const afterBurst = await client.getRuntimeScoreStatus(owner);
         expect(afterBurst.ok && afterBurst.status.failedDispatchCount === 0n).toBe(true);
@@ -1080,10 +1083,13 @@ describe.skipIf(!isTrackedRuntimeScoreReady)(
           2000,
         );
         const rows = [
-          ...engineSession.getStderr().matchAll(/^BLUE_SCORE_PROFILE (\d+) (-?\d+) (\d+) (\d+)$/gm),
+          ...engineSession
+            .getStderr()
+            .matchAll(/^BLUE_SCORE_PROFILE (\d+) (-?\d+) (\d+) (\d+) (-?\d+)$/gm),
         ];
         const adoptionSamples: number[] = [];
         const dispatchSamples: number[] = [];
+        const initSamples: number[] = [];
         for (const revision of measuredRevisions) {
           const matching = rows.filter((row) => BigInt(row[1]!) === revision);
           const adoptions = matching.filter((row) => Number(row[2]) >= 0);
@@ -1092,9 +1098,12 @@ describe.skipIf(!isTrackedRuntimeScoreReady)(
           expect(bursts).toHaveLength(1);
           adoptionSamples.push(Number(adoptions[0]![2]) / 1e6);
           dispatchSamples.push(Number(bursts[0]![4]) / 1e6);
+          expect(Number(bursts[0]![5])).toBeGreaterThan(0);
+          initSamples.push(Number(bursts[0]![5]) / 1e6);
         }
         reportPerformance('runtime-score native revision adoption', adoptionSamples);
-        reportPerformance('runtime-score native 64-start dispatch', dispatchSamples);
+        reportPerformance('runtime-score native 64-start submission', dispatchSamples);
+        reportPerformance('runtime-score 64-voice Csound initialization', initSamples);
         reportPerformance(
           'runtime-score IPC publication to applied observation',
           publicationSamples,

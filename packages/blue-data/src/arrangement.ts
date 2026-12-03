@@ -17,6 +17,7 @@ import { checkRoot, checkShape } from './utilities/xml';
 import { Mixer } from './mixer/mixer';
 import { Channel } from './mixer/channel';
 import { Tables } from './tables';
+import { isRuntimeScoreGeneration } from './score/runtime-score-provenance';
 import type { CopyMode } from './deep-copyable';
 
 /** Ordered assignments mapping Csound instrument IDs to project instruments. */
@@ -202,6 +203,7 @@ export class Arrangement {
     parameterMap?: Map<Instrument, Parameter[]>,
   ): string {
     const buffer: string[] = [];
+    const runtimeVoice = isRuntimeScoreGeneration(compileData);
 
     for (const ia of this.arrangement) {
       if (!ia.enabled) continue;
@@ -242,7 +244,9 @@ export class Arrangement {
       }
 
       buffer.push(`\tinstr ${ia.arrangementId}\t;${ia.instr.getName()}\n`);
+      if (runtimeVoice) buffer.push(`;@blue-score-voice ${ia.arrangementId}\n`);
       buffer.push(transformed);
+      if (runtimeVoice) buffer.push(';@blue-score-end\n');
       buffer.push('\tendin\n\n');
     }
 

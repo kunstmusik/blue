@@ -7,6 +7,8 @@ namespace blue {
 namespace {
 
 constexpr uint32_t kActivated = 1;
+constexpr uint32_t kAwaitingInit = 4;
+constexpr uint32_t kFailedVoice = 4;
 constexpr uint32_t kInitializationFailed = 2;
 constexpr uint32_t kSelfTurnoff = 3;
 constexpr uint32_t kSounding = 1;
@@ -135,6 +137,12 @@ void RuntimeScoreSession::observeVoices() noexcept {
   const auto firstFinished = std::remove_if(voices_.begin(), voices_.end(), [&](Voice &voice) {
     uint32_t state = 0;
     const auto result = host_.activation(csound_, &voice.activation, &state);
+    if (result == 0 && state == kFailedVoice) {
+      recordDispatchFailure(voice.trigger, kInitializationFailure);
+      if (host_.acknowledge(csound_, voice.trigger) == 0) return true;
+      faulted_ = true;
+      return false;
+    }
     if (result != 0 || state < kSounding || state > kFinished) {
       faulted_ = true;
       return false;
@@ -181,14 +189,14 @@ void RuntimeScoreSession::dispatch(const PreparedEvent &event, uint64_t pass,
     return;
   }
 
-  csound::TrackedTriggerResult outcome{};
+  csound::ScoreTriggerResult outcome{};
   if (host_.trigger(csound_, id, &outcome) != 0 || outcome.triggerId != id) {
     recordDispatchFailure(id, kTrackingFault);
     faulted_ = true;
     return;
   }
 
-  if (outcome.state != kActivated) {
+  if (outcome.state != kActivated && outcome.state != kAwaitingInit) {
     if (outcome.state == kInitializationFailed) {
       recordDispatchFailure(id, outcome.detail == 0 ? kInitializationFailure : outcome.detail);
     } else if (outcome.state != kSelfTurnoff) {

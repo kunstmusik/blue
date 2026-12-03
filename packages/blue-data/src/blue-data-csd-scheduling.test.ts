@@ -199,6 +199,9 @@ describe('BlueData scheduling parity', () => {
     expect(runtime).toMatchObject({ endBeat: 2, tailSeconds: 1.5 });
     expect(extractScoreEvents(runtime.startup.csdText)).toEqual(['i"BlueMixer"\t0.0\t-1']);
     expect(runtime.startup.csdText).toContain('f 0 z');
+    expect(runtime.startup.csdText).toContain(';@blue-score-host-v1');
+    expect(runtime.startup.csdText).toMatch(/;@blue-score-voice \d+\n[\s\S]*?;@blue-score-end/);
+    for (const text of [realtime, offline, before]) expect(text).not.toContain(';@blue-score-');
     expect(runtime.startup.mixerGateBindings?.gates[0]?.initial).toBe(1);
     expect(extractScoreEvents(realtime)).toContainEqual(expect.stringMatching(/^i1\s/));
     expect(extractScoreEvents(offline)).toContainEqual(expect.stringMatching(/^i1\s/));

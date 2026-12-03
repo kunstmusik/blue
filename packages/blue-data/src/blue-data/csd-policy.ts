@@ -613,6 +613,7 @@ function assembleStandardCSDResult(
     '<CsoundSynthesizer>\n\n' +
     '<CsInstruments>\n' +
     orchestraHeader +
+    (state.runtimeScore ? '\n;@blue-score-host-v1' : '') +
     '\n\n' +
     state.globalOrc +
     '\n\n' +

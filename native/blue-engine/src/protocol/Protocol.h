@@ -49,7 +49,7 @@ enum class Command : uint8_t {
     BATCH_CREATE_AUTOMATIONS = 0x27,
     BATCH_UPDATE_AUTOMATIONS = 0x28,
 
-    // Optional runtime-score-v5 sidecar. See the Runtime Score wire contract.
+    // Optional runtime-score-v6 sidecar. See the Runtime Score wire contract.
     RUNTIME_SCORE_STATUS  = 0x30,
     RUNTIME_SCORE_PUBLISH = 0x31,
     RUNTIME_SCORE_CONTROL = 0x32,

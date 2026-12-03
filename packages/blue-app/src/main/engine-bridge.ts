@@ -267,10 +267,11 @@ interface RuntimeScoreSession {
 
 const RUNTIME_SCORE_READINESS_MESSAGES: Record<Exclude<RuntimeScoreReadiness, 'ready'>, string> = {
   'no-engine': 'Blue Engine has no active Csound performance.',
-  'no-extension': 'The selected Csound library has no tracked-event extension.',
+  'no-extension':
+    'The selected Csound library lacks the APIs Blue needs for individual Score voices.',
   'incompatible-extension':
-    'The selected Csound tracked-event extension is incomplete or incompatible.',
-  'unsupported-session': 'This Csound performance cannot use tracked Score events.',
+    'The selected Csound library uses an incompatible numeric format for Runtime Score.',
+  'unsupported-session': 'This performance cannot use the Blue Score voice host.',
   unqualified: 'Runtime Score is unavailable for this Csound build or execution profile.',
 };
 

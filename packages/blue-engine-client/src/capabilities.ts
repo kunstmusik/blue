@@ -24,7 +24,7 @@ export const BATCH_AUTOMATIONS_FEATURE = 'batch-automations-v1';
 export const MIXER_METERING_FEATURE = 'mixer-metering-v1';
 /** Declares the sidecar protocol. The selected session has a separate readiness check. */
 export const RUNTIME_SCORE_CHANNEL_ORDER_FEATURE = 'runtime-score-channel-order-v1';
-export const RUNTIME_SCORE_FEATURE = 'runtime-score-v5';
+export const RUNTIME_SCORE_FEATURE = 'runtime-score-v6';
 
 export interface EngineCapabilities {
   schemaVersion: 1;

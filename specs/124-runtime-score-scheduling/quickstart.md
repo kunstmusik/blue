@@ -1,10 +1,8 @@
 # Validation Quickstart: Runtime Score Scheduling
 
-Use this guide after implementation to collect acceptance evidence for [the specification](spec.md). Current package commands below are real entry points. Scheduler fixtures, tracked-library cases and status controls must be added with the implementation.
-
 ## Setup
 
-Work from the repository root. Use the versions pinned by the workspace and a supported operating system. Prepare one verified unextended Csound 7 library and one qualified build with the tracked extension. Select the library explicitly with `LIBCSOUND_PATH` for real-engine runs. Record the build revision, library architecture and numeric ABI, engine binary, sample rate, control-block size and device/buffer settings. The unextended library remains the compatibility fixture.
+Use the workspace-pinned toolchain, a stock double-precision Csound 7 library and its plugin SDK. The reference configuration is macOS arm64, 48 kHz, stereo, 64-frame blocks and `-+rtaudio=null -odac`. CMake finds the standard macOS framework headers. For another SDK location, set the CMake cache entry `BLUE_CSOUND_INCLUDE_DIR`.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -15,7 +13,7 @@ pnpm --filter @blue/engine-client build
 
 ## Correctness suites
 
-Run the affected suites first, then workspace checks. Keep fake clock, fake host and canonical-history regression scenarios in ordinary CI. Run the real Csound integration suite once against each explicit library. The qualified run must exercise and pass the tracked cases. The unextended run must prove the fallback and identify extension-only cases as unavailable by design. A skipped or missing qualified case does not count as acceptance.
+Run the ordinary workspace suites and the native integration tests against the selected stock library. The probe should report `runtimeScoreHost=available` and the Runtime Score integration test should execute. The missing-symbol and numeric-mismatch cases run against mock libraries.
 
 ```sh
 pnpm --filter @blue/data test
@@ -31,80 +29,49 @@ git diff --check
 ```
 
 ```sh
-LIBCSOUND_PATH=/absolute/path/to/unextended/library pnpm --filter @blue/engine-native test:integration
-LIBCSOUND_PATH=/absolute/path/to/qualified/library pnpm --filter @blue/engine-native test:integration
-LIBCSOUND_PATH=/absolute/path/to/qualified/library pnpm --filter @blue/app dev
+ctest --test-dir native/blue-engine/build-darwin-arm64-release -R 'CsoundProbeTests|RuntimeScore' --output-on-failure
+BLUE_REQUIRE_TRACKED_PERFORMANCE_ENGINE=1 pnpm --filter @blue/app test:performance:engine
 ```
 
 | Case | Procedure and expected outcome |
 | --- | --- |
 | **Timing and transport** (FR-001–003, SC-001) | Use a finite qualified PianoRoll fixture with known reference onsets, equal-time notes, tempo/meter changes and keyed automation. Compare prepared events and static output before playback. Play from a nonzero position, seek, pause/resume, and play a half-open range for at least 100 passes. Include a wrap that falls between block boundaries and a fractional-frame loop length. Check actual native/audio onset is never early and falls within one documented quantum, applied state matches automation, and pass counts and endpoints are exact. Test a non-looping endpoint, an empty range and a fresh Play after drain. |
-| **Release at wrap** (FR-002, FR-004, SC-001) | On the tracked host, loop `[0, 1)` at 60 BPM with a four-beat Score note at beat 0. Use a release envelope long enough to hear across the wrap and keep an independent voice sounding on the same instrument. Trace the initial `p3` of four seconds, one release of the outgoing handle before each loop-start onset, and the tail finishing under its original handle. Repeat with a wrap between block boundaries and onsets on both sides. Also verify release when there is no onset at the loop start. The independent voice continues. |
+| **Release at wrap** (FR-002, FR-004, SC-001) | On the stock Csound voice host, loop `[0, 1)` at 60 BPM with a four-beat Score note at beat 0. Use a release envelope long enough to hear across the wrap and keep an independent voice sounding on the same instrument. Trace the initial `p3` of four seconds, one release of the outgoing handle before each loop-start onset, and the tail finishing under its original handle. Repeat with a wrap between block boundaries and onsets on both sides. Also verify release when there is no onset at the loop start. The independent voice continues. |
 | **Exact voice release** (FR-004, FR-006, SC-002) | In an actual Csound fixture, start three overlapping finite voices with the same authored target. Tag the fixture voices independently with an authored field. Delete the middle source and observe only its release and actual terminal completion. Keep unrelated live input sounding. Reuse storage and submit the prior handle. Verify the now-active voice is unaffected. Exercise scheduled replacement and a late completion. |
 | **Canonical edits** (FR-005–007, SC-003) | Commit a supported edit, undo and redo while playing. Compare project content, identity, dirty state, edit history and applied revision. Move/delete a note, shorten and then undo before its early release deadline, and change tempo while it sounds. Include the 60→240 BPM fixture with a projected earlier endpoint. Check that longer durations do not stretch an initialized voice. |
 | **Track audio mute** (FR-005, FR-006, FR-011, US2/AC5) | With looping off, sustain one tone on a qualified mixer-routed Track and schedule a second pitch to start during mute. Mute from the Track header in Audio mode. After the mixer ramp, check for silent output while both activations advance. Undo the mute before either note ends. Check their handles and compare both tones after the ramp with the same frames from an unmuted run. Redo the mute and verify silence again. Repeat from the mixer strip. Switch the Track header to Event mode, mute from the header, and verify release of sounding notes and suppression of later starts. |
 | **Preparation/recovery** (FR-007–008, SC-003) | Fail preparation for source A, commit valid source B while recovery is pending, and observe an unchanged audible revision until a complete successful candidate includes both. Inject exhaustion, lost reply after application, and project replacement while compile or adoption is pending. Verify authoritative status, no duplicate audible commands and no stale start. Native integration also covers failed initialization, immediate self-turnoff and retained terminal results. |
-| **Compatibility and ownership** (FR-003, FR-009–010, SC-004) | With the unextended library and a deliberately partial mock, confirm ordinary Score Play falls back and reports the reason. With the qualified library, try held/tied or otherwise ineligible content and confirm the same fallback. Use [the legacy Live fixture](../../examples/pieces/stevenYi/06_theLivingOcean/the_living_ocean.blue) to exercise Sets, Trigger, Repeat and Stop. Confirm rendered and saved content retain existing contracts. Test old precompiled hosts and opcode plugins against the qualified Csound library and record the results for each enabled platform. |
+| **Compatibility and ownership** (FR-003, FR-009–010, SC-004) | With a missing-capability mock, confirm ordinary Score Play falls back and reports the reason. With compatible stock Csound, try held/tied or otherwise ineligible content and confirm the same fallback. Use [the legacy Live fixture](../../examples/pieces/stevenYi/06_theLivingOcean/the_living_ocean.blue) to exercise Sets, Trigger, Repeat and Stop. Confirm rendered and saved content retain existing contracts. Test old precompiled hosts and opcode plugins against the qualified Csound library and record the results for each enabled platform. |
 
 Collect fixture and build identifiers, expected/observed onsets, event/activation/result traces, applied revisions and fallback reasons. Document any test that requires a manual audio or precompiled-plugin check and keep the automated portion in the lowest appropriate suite.
 
 The recorded Phase 7 results predate the release-at-wrap and Track audio mute cases. T074 records their qualified-host results after implementation.
 
-## Csound host evidence
+## Blue-owned host on stock Csound
 
-### Unextended baseline
+The local stock framework reports Csound 7.0.0, revision `891a1d2bbce5a3e4701d89bc4420282fea709bcc`, with double samples. The Blue sidecar builds against its public plugin SDK. The runtime integration fixture checks the first rendered block, 110 loop onsets, outgoing and incoming notes at the same wrap, 60 audible tail blocks over four wraps, independent live input, Track audio muting and generation-safe slot reuse. It also exercises init and performance p-fields and retained terminal results. [Host implementation](../../native/blue-engine/src/csound/RuntimeScoreHost.cpp) · [Audio fixtures](../../native/blue-engine/tests/cpp/test_csound_integration.cpp)
 
-Verified on macOS 27.0.1 (26A434), ARM64, using the local Csound 7.0.0 Release build at `/Users/stevenyi/work/csound/csound/build/CsoundLib64.framework/CsoundLib64`. Its version banner names `891a1d2bbce5a3e4701d89bc4420282fea709bcc`, `csoundGetVersion()` returns 7000, and `csoundGetSizeOfMYFLT()` returns 8. The tracked discovery symbol is absent. The SHA-256 is `2ba01f5dd65c6a1bffa60e78cf8bac913b326e548730234111c8af16eec154d7`. The original checkout and build were reused read-only.
+On December 3 the staged Release sidecar reported `runtime-score-v6` and `runtimeScoreHost=available`. Across 110 loop passes the largest onset error was 63.75 frames. All 60 expected tail blocks rendered over four wraps. The lifecycle fixture recovered from a rejected orchestra, preserved the authored field count up to 64, detected a failed init and a successful init-only note, and kept a held live note sounding after release of a Score note with the same authored target. A build of the loader and host without the plugin SDK declined Runtime Score and rendered an ordinary note against the same library.
 
-```sh
-cmake --build native/blue-engine/build-darwin-arm64-debug --target test_csound_integration
-LIBCSOUND_PATH=/Users/stevenyi/work/csound/csound/build/CsoundLib64.framework/CsoundLib64 \
-  native/blue-engine/build-darwin-arm64-debug/tests/cpp/test_csound_integration --legacy-overlap-only
-```
+The workspace suite passed 6,958 app tests, 3,452 data tests, 87 engine-client tests, 26 CLI tests, 18 native unit CTests and 160 tooling tests. Workspace lint, the Electron main build, renderer typecheck and data API documentation build also passed.
 
-The inline fixture in `test_csound_integration.cpp` ran at 48 kHz, 48 frames per control block and null output. Three same-`p1=1` finite voices first rendered on the block at engine frame 48000. Each observed `p2=1.0` and `p3=0.4`. The subsequent negative-`p1` event left all three voices sounding and outside release after 20 more blocks. All three entered their natural 25 ms release tails and stopped after voice block 425. The focused run exited 0. The existing full Blue integration run with this library reached the utility case and failed because the fresh instance's utility list did not yet contain `sndinfo`.
+The real application sidecar passed all six engine performance cases in three fresh rounds on the Apple M3 Pro. The fixture first observed the carrier initialization, then verified the exact cumulative count after every 64-voice burst. All bursts reported zero dispatch failures. Values are p50 / p95 in milliseconds. The two native burst measurements cover separate intervals in the same block.
 
-### Tracked ABI and old binaries
+| Measurement | Round 1 | Round 2 | Round 3 |
+| --- | --- | --- | --- |
+| Blue submission of 64 starts | 0.044 / 0.111 | 0.057 / 0.095 | 0.054 / 0.106 |
+| Csound initialization of 64 voices | 0.255 / 0.445 | 0.314 / 1.133 | 0.308 / 0.687 |
+| Edit to audible meter observation | 30.116 / 59.956 | 28.496 / 58.874 | 29.322 / 58.881 |
 
-The candidate source and build are in `/Users/stevenyi/work/blue3/.worktrees/runtime-score-csound` on local branch `codex/runtime-score-tracked-host`, based on the same Csound revision. Run from that source checkout. The Mac library is `build-tracked/CsoundLib64.framework/CsoundLib64`.
+In an earlier run one initialization burst took 2.942 ms, exceeding the 1.33 ms block duration. Hardware output has no timing qualification from this null-backend run. The full native matrix passed 22 of 24 tests. The `sndinfo` utility and 44.1 kHz / 32-frame metering soak also failed on the pre-existing Blue build. The metering test measured 91.55 µs overhead against its 72.56 µs limit in the new Release build. [Performance test](../../packages/blue-app/src/main/runtime-score.performance.test.ts) · [Measurement procedure](../../docs/performance-testing.md)
 
-```sh
-PATH=/opt/homebrew/opt/bison/bin:/opt/homebrew/opt/flex/bin:/opt/homebrew/bin:/usr/bin:/bin \
-  cmake -S . -B build-tracked -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DBUILD_TESTS=ON -DBUILD_STATIC_LIBRARY=ON -DCMAKE_PREFIX_PATH=/opt/homebrew
-cmake --build build-tracked --target tracked_event_test
-ctest --test-dir build-tracked -R '^tracked_event_test$' --output-on-failure
-```
-
-All four upstream tests passed with AppleClang 21, Csound Release, 8-byte samples and calculations, 48 kHz, a 64-frame control block, synchronous single-thread initialization and null output. The first block started all three finite voices with identical authored `p1=1.125`. The unaffected same-target legacy input sounded alongside them. Releasing only the middle activation changed the mix from `0.9375` to `0.875` for exactly 15 blocks, then to `0.8125`. A deinit callback recorded the middle voice before its handle reported finished. The fixture also verified authored p-fields at nonzero engine uptime, initialization failure, immediate self-turnoff, repeated release, record exhaustion and acknowledgment, slot reuse, natural completion, foreign handle rejection and epoch invalidation on reset.
-
-Build the probe once with the unextended headers, then run the same executable and plug-in against each binary:
-
-```sh
-original=/Users/stevenyi/work/csound/csound
-baseline="$original/build/CsoundLib64.framework/CsoundLib64"
-candidate="$PWD/build-tracked/CsoundLib64.framework/CsoundLib64"
-probe=$(mktemp -d)
-mkdir "$probe/plugins"
-clang -std=c11 -dynamiclib -I "$original/include" -I "$original/build/include" \
-  tests/c/fixtures/tracked_legacy_opcode.c -o "$probe/plugins/libtracked_legacy_opcode.dylib"
-clang++ -std=c++17 -I "$original/include" -I "$original/build/include" \
-  tests/c/fixtures/tracked_legacy_host.cpp -o "$probe/tracked_legacy_host"
-"$probe/tracked_legacy_host" "$baseline" "$probe/plugins"
-"$probe/tracked_legacy_host" "$candidate" "$probe/plugins"
-nm -gUj "$baseline" | sort -u > "$probe/baseline-exports"
-nm -gUj "$candidate" | sort -u > "$probe/candidate-exports"
-comm -23 "$probe/baseline-exports" "$probe/candidate-exports"
-comm -13 "$probe/baseline-exports" "$probe/candidate-exports"
-```
-
-Both probe runs passed. The existing host API rendered the old plug-in's expected samples and ran its deinit callback through the original function table. All 393 baseline exports were present, and exactly seven tracked-event symbols were added. This qualification covers the stated Mac ARM64 null-output profile. Windows, Linux, hardware-device playback, and controlled speed measurements remain unverified. Preparation excludes async-init realtime, parallel performance, beat-mode timing, sample-accurate mode and non-double numeric profiles. [Tracked host ABI](contracts/csound-tracked-host.md)
+The measurements below dated December 2 and the original prototype closure refer to the superseded tracked-Csound build. Its isolated source checkout was removed on December 3. The old build and ABI probes are preserved in the Blue snapshot at `044e21404`.
 
 ## Controlled performance validation
 
 Follow the [performance testing guide](../../docs/performance-testing.md). Start with a controlled desktop at 48 kHz and a 64-frame control block where supported. Repeat on any additional configuration included in the enablement matrix. Use the same eligible timing fixture for correctness and measurement, extended with representative off-thread edit bursts and a worst-case due-event burst at the advertised capacity. Keep native adoption/dispatch cost, compilation-to-application time and user edit-to-audio time as separate observations.
 
-Use dedicated engine-tagged cases with `pnpm --filter @blue/app test:performance:engine` and the existing opt-in runner. Compare under matching hardware, runtime, device and load across the runner's three fresh rounds. Record warmup and sample counts, raw reports and timing outliers. The one-quantum onset bound is an audible scheduling requirement, independent of the throughput or edit-to-audio diagnostic distributions. Missing instrumentation, setup failure, variable host conditions or skipped required cases make a speed run inconclusive. Hosted diagnostic collection does not qualify a desktop or an extension build.
+Use dedicated engine-tagged cases with `pnpm --filter @blue/app test:performance:engine` and the existing opt-in runner. Compare under matching hardware, runtime, device and load across the runner's three fresh rounds. Record warmup and sample counts, raw reports and timing outliers. The one-quantum onset bound is an audible scheduling requirement, independent of the throughput or edit-to-audio diagnostic distributions. Missing instrumentation, setup failure, variable host conditions or skipped required cases make a speed run inconclusive. Qualify each desktop and SDK/library configuration with its own local run.
 
 ## Recorded Verification Evidence (2026-12-02)
 
@@ -391,4 +358,4 @@ turnoff(voice, kstop)
 
 In this fixture `p4` identified the controller slot, `p5` selected the target instrument, `p6` set its duration, and `p7` set its test amplitude. All four target voices observed `p1 = 1.125` and `p3 = 0.4`. The host selected slot 2 with `csoundSetControlChannel()`. Output was 0.46875 before release, 0.40625 during its 25 ms release tail, and 0.34375 afterward. Only voice 2 entered release. The other three continued rendering.
 
-This establishes a stock-library route for the overlapping-note case. Production qualification still needs to cover initialization failure and self-turnoff, stale references after voice reuse or session replacement, command ordering at a block boundary, and sustained workload at the declared limits. [Csound schedule](https://csound.com/manual/opcodes/schedule/) · [Csound turnoff](https://csound.com/manual/opcodes/turnoff/)
+This establishes a stock-library route for the overlapping-note case. The later Blue-owned implementation covers initialization outcomes, stale handles, boundary ordering and 64-event bursts on the stock library. [Current results](#blue-owned-host-on-stock-csound) [Csound schedule](https://csound.com/manual/opcodes/schedule/) · [Csound turnoff](https://csound.com/manual/opcodes/turnoff/)

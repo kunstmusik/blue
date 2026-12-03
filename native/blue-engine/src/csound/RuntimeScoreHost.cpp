@@ -1,0 +1,540 @@
+#include "RuntimeScoreHost.h"
+#include "CsoundLoader.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <limits>
+#include <memory>
+#include <string_view>
+#include <vector>
+
+#ifdef BLUE_CSOUND_OPCODE_SDK
+#include <csdl.h>
+#include <version.h>
+#endif
+
+namespace blue {
+#ifdef BLUE_CSOUND_OPCODE_SDK
+namespace {
+using Instance = csound::CSOUND;
+using Clock = std::chrono::steady_clock;
+constexpr uint32_t pending = 4, sounding = 1, releasing = 2, finished = 3,
+                   initFailed = 4;
+constexpr uint32_t maxFields = 64;
+constexpr std::string_view header = ";@blue-score-host-v1";
+constexpr std::string_view begin = ";@blue-score-voice ";
+constexpr std::string_view end = ";@blue-score-end";
+constexpr char releaseName[] = "BlueScoreControl_v1";
+constexpr char beginCode[] = R"(
+iBlueScoreTarget = p1
+iBlueScoreClock = p2
+blueScoreInstance:Instr = getinstance()
+blueScoreTail:B = isreleasing(blueScoreInstance)
+kBlueScoreTail = (blueScoreTail ? 1 : 0)
+p1, p2, iBlueScoreSlot blueScoreBind iBlueScoreTarget, iBlueScoreClock, kBlueScoreTail
+)";
+constexpr char endCode[] =
+    "p1, p2 blueScoreReady iBlueScoreSlot, iBlueScoreTarget, iBlueScoreClock\n";
+constexpr double slotDivisor = 8192; // Exact binary fractions for 4096 slots.
+std::string privateName(uint32_t target) {
+  return "BlueScoreVoice_v1_" + std::to_string(target);
+}
+
+constexpr char releaseCode[] = R"(
+instr BlueScoreControl_v1
+  voice:Instr, present:i blueScoreControl p4, p5, p6
+  if present == 1 then
+    turnoff(voice)
+  endif
+endin
+)";
+
+struct Record {
+  uint64_t trigger = 0, generation = 0;
+  double p1 = 0, p2 = 0, dispatchP1 = 0;
+  uint32_t outcome = pending, state = sounding;
+  int32_t errorsAtInit = -1;
+  INSDS *instance =
+      nullptr; // Valid only between this opcode's init and deinit.
+};
+
+struct Host {
+  std::atomic<bool> qualified{true};
+  size_t registeredOpcodes = 0;
+  struct Target {
+    uint32_t authored;
+    int32_t compiled = 0;
+  };
+  std::vector<Target> targets;
+  std::vector<Record> records;
+  std::vector<uint32_t> free, submitted;
+  uint64_t epoch = 0, lastId = 0;
+  uint32_t recent = 0;
+  int32_t releaseInstrument = 0;
+  bool profileInit = false;
+  Clock::time_point firstInit{};
+  size_t receipts = 0;
+  int64_t initNs = -1;
+  Record *lookup(uint64_t id) {
+    if (!id || records.empty())
+      return nullptr;
+    if (records[recent].trigger == id)
+      return &records[recent];
+    const auto it = std::find_if(
+        records.begin(), records.end(),
+        [id](const Record &record) { return record.trigger == id; });
+    if (it == records.end())
+      return nullptr;
+    recent = static_cast<uint32_t>(it - records.begin());
+    return &*it;
+  }
+  Record *lookup(const csound::ScoreActivation &handle) {
+    if (handle.epoch != epoch || handle.slot >= records.size())
+      return nullptr;
+    auto &record = records[handle.slot];
+    if (!record.trigger || record.generation != handle.generation)
+      return nullptr;
+    recent = handle.slot;
+    return &record;
+  }
+};
+
+Host *host(Instance *cs) {
+  return static_cast<Host *>(CsoundLoader::csoundGetHostData(cs));
+}
+
+// Explicit opcode operands and the SDK's public instance reference are the
+// only data exchanged with Csound. The registry belongs to one performance.
+struct Bind {
+  OPDS h;
+  double *p1, *p2, *slot, *target, *clock, *tail;
+  Record *record;
+  uint64_t epoch;
+};
+struct Ready {
+  OPDS h;
+  double *p1, *p2, *slot, *target, *clock;
+};
+struct Control {
+  OPDS h;
+  INSTANCEREF *ref;
+  double *present, *slot, *generation, *release;
+};
+
+int32_t bindNote(Instance *cs, void *data) {
+  auto &op = *static_cast<Bind *>(data);
+  op.record = nullptr;
+  *op.slot = -1;
+  auto *owner = host(cs);
+  const double target = *op.target;
+  const double slot = (target - std::trunc(target)) * slotDivisor - 1;
+  if (!owner || !(slot >= 0 && slot < owner->records.size()) ||
+      std::trunc(slot) != slot)
+    return -1;
+  auto &record = owner->records[static_cast<size_t>(slot)];
+  if (!record.trigger || record.outcome != pending || record.instance ||
+      record.dispatchP1 != target)
+    return -1;
+  if (owner->profileInit && owner->firstInit == Clock::time_point{})
+    owner->firstInit = Clock::now();
+  record.errorsAtInit = CsoundLoader::csoundErrCnt(cs);
+  record.instance = op.h.insdshead;
+  op.record = &record;
+  op.epoch = owner->epoch;
+  *op.p1 = record.p1;
+  *op.p2 = record.p2;
+  *op.slot = slot;
+  return 0;
+}
+int32_t performNote(Instance *cs, void *data) {
+  auto &op = *static_cast<Bind *>(data);
+  if (op.record && host(cs) && host(cs)->epoch == op.epoch) {
+    *op.p1 = op.record->p1;
+    *op.p2 = op.record->p2;
+    if (*op.tail != 0)
+      op.record->state = releasing;
+  }
+  return 0;
+}
+int32_t endNote(Instance *cs, void *data) {
+  auto &op = *static_cast<Bind *>(data);
+  if (op.record && host(cs) && host(cs)->epoch == op.epoch) {
+    op.record->instance = nullptr;
+    op.record->state = finished;
+    op.record = nullptr;
+  }
+  return 0;
+}
+int32_t restoreFields(Instance *, void *data) {
+  auto &op = *static_cast<Ready *>(data);
+  *op.p1 = *op.target;
+  *op.p2 = *op.clock; // Csound computes the finite deadline after init.
+  return 0;
+}
+int32_t readyNote(Instance *cs, void *data) {
+  auto &op = *static_cast<Ready *>(data);
+  if (*op.slot >= 0)
+    host(cs)->records[static_cast<size_t>(*op.slot)].outcome = 1;
+  return restoreFields(cs, data);
+}
+int32_t controlNote(Instance *cs, void *data) {
+  auto &op = *static_cast<Control *>(data);
+  op.ref->instance = nullptr;
+  *op.present = 0;
+  auto *owner = host(cs);
+  if (!owner || !(*op.slot >= 0 && *op.slot < owner->records.size()) ||
+      std::trunc(*op.slot) != *op.slot)
+    return 0;
+  auto &record = owner->records[static_cast<size_t>(*op.slot)];
+  if (!record.trigger || record.generation != *op.generation)
+    return 0;
+  if (*op.release == 0) {
+    // The synchronous init has returned. An early self-turnoff and an init
+    // error can both skip the epilogue and run deinit before this receipt.
+    if (record.outcome == pending || record.state == finished) {
+      const bool stopped =
+          record.state == finished &&
+          record.errorsAtInit == CsoundLoader::csoundErrCnt(cs);
+      record.outcome = stopped ? 3 : 2;
+      record.state = stopped ? finished : initFailed;
+    }
+    if (owner->profileInit && ++owner->receipts == owner->submitted.size() &&
+        owner->firstInit != Clock::time_point{}) {
+      owner->initNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          Clock::now() - owner->firstInit)
+                          .count();
+    }
+  } else if (record.instance && record.state == releasing) {
+    op.ref->instance = record.instance;
+    *op.present = 1;
+  }
+  return 0;
+}
+
+bool installOpcodes(Instance *cs, size_t &registered) {
+  struct Opcode {
+    const char *name;
+    size_t size;
+    const char *outputs, *inputs;
+    CsoundLoader::OpcodeCallback init, perform, deinit;
+  };
+  static constexpr Opcode opcodes[] = {
+      {"blueScoreBind", sizeof(Bind), "iii", "iik", bindNote, performNote,
+       endNote},
+      {"blueScoreReady", sizeof(Ready), "ii", "iii", readyNote, restoreFields,
+       nullptr},
+      {"blueScoreControl", sizeof(Control), ":Instr;i", "iii", controlNote,
+       nullptr, nullptr}};
+  for (; registered < std::size(opcodes); ++registered) {
+    const auto &op = opcodes[registered];
+    if (CsoundLoader::csoundAppendOpcode(cs, op.name, op.size, 0, op.outputs,
+                                         op.inputs, op.init, op.perform,
+                                         op.deinit) != 0)
+      return false;
+  }
+  return true;
+}
+
+int32_t prepare(Instance *cs, uint32_t capacity) {
+  auto *owner = host(cs);
+  if (!owner || !owner->qualified || capacity == 0 || capacity > 4096 ||
+      !owner->records.empty())
+    return -2;
+  const auto *params =
+      static_cast<const OPARMS *>(CsoundLoader::csoundGetParams(cs));
+  if (!params || params->realtime || params->numThreads > 1 ||
+      params->Beatmode || params->sampleAccurate)
+    return -2;
+  owner->releaseInstrument =
+      CsoundLoader::csoundGetInstrNumber(cs, releaseName);
+  if (owner->releaseInstrument < 1)
+    return -2;
+  for (auto &target : owner->targets) {
+    target.compiled = CsoundLoader::csoundGetInstrNumber(
+        cs, privateName(target.authored).c_str());
+    if (target.compiled < 1)
+      return -2;
+  }
+  static std::atomic<uint64_t> epochs{1};
+  owner->epoch = epochs.fetch_add(1, std::memory_order_relaxed);
+  const char *profile = std::getenv("BLUE_RUNTIME_SCORE_PROFILE_BLOCKS");
+  owner->profileInit = profile && std::string_view(profile) == "1";
+  owner->records.resize(capacity);
+  owner->free.reserve(capacity);
+  owner->submitted.reserve(capacity);
+  for (uint32_t slot = capacity; slot > 0; --slot)
+    owner->free.push_back(slot - 1);
+  return 0;
+}
+
+const Host::Target *findTarget(const Host &owner, double p1) {
+  if (!(p1 >= 1 && p1 <= INT32_MAX))
+    return nullptr;
+  const auto number = static_cast<uint32_t>(p1);
+  const auto target =
+      std::lower_bound(owner.targets.begin(), owner.targets.end(), number,
+                       [](const Host::Target &entry, uint32_t value) {
+                         return entry.authored < value;
+                       });
+  return target != owner.targets.end() && target->authored == number ? &*target
+                                                                     : nullptr;
+}
+bool supportsTarget(Instance *cs, double p1) {
+  const auto *owner = host(cs);
+  return owner && owner->qualified && findTarget(*owner, p1);
+}
+int32_t dispatch(Instance *cs, uint64_t id, const double *fields,
+                 uint32_t count) {
+  auto &owner = *host(cs);
+  if (!fields || count < 3 || count > maxFields || !(fields[2] > 0) ||
+      !std::all_of(fields, fields + count,
+                   [](double x) { return std::isfinite(x); }))
+    return -1;
+  const auto *target = findTarget(owner, fields[0]);
+  if (!target)
+    return -1;
+  if (!id || id <= owner.lastId)
+    return -8;
+  if (owner.free.empty())
+    return -3;
+  const auto slot = owner.free.back();
+  auto &record = owner.records[slot];
+  // Generation also travels through a Csound numeric operand on release.
+  if (record.generation >= (uint64_t{1} << 53) - 1)
+    return -7;
+  const double dispatchP1 = target->compiled + (slot + 1) / slotDivisor;
+  record = {id, record.generation + 1, fields[0], fields[1], dispatchP1};
+  owner.free.pop_back();
+  owner.recent = slot;
+  owner.lastId = id;
+  owner.submitted.push_back(slot);
+  std::array<double, maxFields> packet;
+  std::copy_n(fields, count, packet.begin());
+  packet[0] = dispatchP1;
+  packet[1] = 0;
+  CsoundLoader::csoundEvent(cs, 0, packet.data(), static_cast<int32_t>(count),
+                            0);
+  const double receipt[]{static_cast<double>(owner.releaseInstrument),
+                         0,
+                         0,
+                         static_cast<double>(slot),
+                         static_cast<double>(record.generation),
+                         0};
+  CsoundLoader::csoundEvent(cs, 0, receipt, 6, 0);
+  return 0;
+}
+int64_t performed(Instance *cs) {
+  auto &owner = *host(cs);
+  for (auto slot : owner.submitted) {
+    auto &record = owner.records[slot];
+    if (record.outcome == pending) {
+      record.outcome = 2;
+      record.state = initFailed;
+    }
+  }
+  owner.submitted.clear();
+  const auto elapsed = owner.initNs;
+  if (owner.profileInit) {
+    owner.firstInit = {};
+    owner.receipts = 0;
+    owner.initNs = -1;
+  }
+  return elapsed;
+}
+int32_t trigger(Instance *cs, uint64_t id, csound::ScoreTriggerResult *out) {
+  auto &owner = *host(cs);
+  const auto *record = owner.lookup(id);
+  if (!record)
+    return -6;
+  *out = {{owner.epoch, record->generation, owner.recent, 0},
+          id,
+          record->outcome,
+          0};
+  return 0;
+}
+int32_t activation(Instance *cs, const csound::ScoreActivation *handle,
+                   uint32_t *state) {
+  const auto *record = host(cs)->lookup(*handle);
+  if (!record)
+    return -4;
+  *state = record->state;
+  return 0;
+}
+int32_t release(Instance *cs, const csound::ScoreActivation *handle,
+                uint32_t *state) {
+  auto &owner = *host(cs);
+  auto *record = owner.lookup(*handle);
+  if (!record)
+    return -4;
+  if (record->state == sounding) {
+    record->state = releasing;
+    const double fields[]{static_cast<double>(owner.releaseInstrument),
+                          0,
+                          0,
+                          static_cast<double>(handle->slot),
+                          static_cast<double>(handle->generation),
+                          1};
+    CsoundLoader::csoundEvent(cs, 0, fields, 6, 0);
+  }
+  *state = record->state;
+  return 0;
+}
+int32_t acknowledge(Instance *cs, uint64_t id) {
+  auto &owner = *host(cs);
+  auto *record = owner.lookup(id);
+  if (!record)
+    return -6;
+  if (record->instance ||
+      (record->state != finished && record->state != initFailed))
+    return -5;
+  record->trigger = 0;
+  owner.free.push_back(owner.recent);
+  return 0;
+}
+} // namespace
+#endif
+
+bool runtimeScoreHostBuilt() noexcept {
+#ifdef BLUE_CSOUND_OPCODE_SDK
+  return CS_VERSION == 7 && CS_SUBVER == 0 &&
+         sizeof(cs_float) == sizeof(double) &&
+         sizeof(cs_double) == sizeof(double);
+#else
+  return false;
+#endif
+}
+
+csound::ScoreVoiceApi runtimeScoreHostApi() noexcept {
+  csound::ScoreVoiceApi api;
+#ifdef BLUE_CSOUND_OPCODE_SDK
+  api.supportsTarget = supportsTarget;
+  api.prepare = prepare;
+  api.dispatch = dispatch;
+  api.trigger = trigger;
+  api.activation = activation;
+  api.release = release;
+  api.acknowledge = acknowledge;
+  api.performed = performed;
+#endif
+  return api;
+}
+
+bool hasScoreHost(csound::CSOUND *cs) noexcept {
+#ifdef BLUE_CSOUND_OPCODE_SDK
+  return cs && CsoundLoader::csoundGetHostData && host(cs) &&
+         host(cs)->qualified;
+#else
+  return false;
+#endif
+}
+
+int compileScoreOrchestra(csound::CSOUND *cs, const std::string &source) {
+#ifdef BLUE_CSOUND_OPCODE_SDK
+  Host *previous = cs && CsoundLoader::csoundGetHostData ? host(cs) : nullptr;
+  if (previous)
+    previous->qualified = false;
+  const auto declaration = source.find(header);
+  if (CsoundLoader::scoreHostApi() && declaration != std::string::npos &&
+      (declaration == 0 || source[declaration - 1] == '\n') &&
+      (source.size() == declaration + header.size() ||
+       source[declaration + header.size()] == '\n' ||
+       source[declaration + header.size()] == '\r')) {
+    auto owner = std::make_unique<Host>();
+    std::string orc;
+    size_t offset = 0;
+    bool inside = false, declared = false;
+    size_t bodyStart = 0;
+    while (offset < source.size()) {
+      const auto next = source.find('\n', offset);
+      auto line = std::string_view(source).substr(
+          offset, next == std::string::npos ? next : next - offset);
+      if (!line.empty() && line.back() == '\r')
+        line.remove_suffix(1);
+      if (line == header) {
+        if (inside || declared)
+          return -1;
+        declared = true;
+      } else if (line.substr(0, begin.size()) == begin) {
+        uint32_t target = 0;
+        auto id = line.substr(begin.size());
+        const auto parsed =
+            std::from_chars(id.data(), id.data() + id.size(), target);
+        if (!declared || inside || parsed.ec != std::errc{} ||
+            parsed.ptr != id.data() + id.size() || !target ||
+            target > INT32_MAX)
+          return -1;
+        owner->targets.push_back({target});
+        bodyStart = orc.size();
+        inside = true;
+      } else if (line == end) {
+        if (!inside)
+          return -1;
+        // Give Blue its own instrument namespace. Legacy inputs still enter the
+        // original definition, including held MIDI notes with the same p1.
+        const auto body = orc.substr(bodyStart);
+        orc += "endin\ninstr " + privateName(owner->targets.back().authored) +
+               "\n";
+        orc += beginCode;
+        orc += body;
+        orc += endCode;
+        inside = false;
+      } else {
+        orc.append(line);
+        orc += '\n';
+      }
+      if (next == std::string::npos)
+        break;
+      offset = next + 1;
+    }
+    if (!declared || inside)
+      return -1;
+    std::sort(owner->targets.begin(), owner->targets.end(),
+              [](auto &a, auto &b) { return a.authored < b.authored; });
+    if (std::adjacent_find(owner->targets.begin(), owner->targets.end(),
+                           [](const auto &a, const auto &b) {
+                             return a.authored == b.authored;
+                           }) != owner->targets.end())
+      return -1;
+    orc += releaseCode;
+    // Opcode registration survives even when Csound rejects this orchestra.
+    // A retry on the same instance resumes after the last installed opcode.
+    auto &installed =
+        previous ? previous->registeredOpcodes : owner->registeredOpcodes;
+    const auto result = installOpcodes(cs, installed)
+                            ? CsoundLoader::csoundCompileOrc(cs, orc.c_str(), 0)
+                            : -1;
+    if (!previous || result == 0) {
+      owner->registeredOpcodes = installed;
+      owner->qualified = result == 0;
+      discardScoreHost(cs);
+      CsoundLoader::csoundSetHostData(cs, owner.release());
+    }
+    return result;
+  }
+#endif
+  return CsoundLoader::csoundCompileOrc(cs, source.c_str(), 0);
+}
+
+void resetScoreHost(csound::CSOUND *cs) noexcept {
+#ifdef BLUE_CSOUND_OPCODE_SDK
+  if (cs && CsoundLoader::csoundGetHostData && host(cs)) {
+    host(cs)->registeredOpcodes = 0;
+    host(cs)->qualified = false;
+  }
+#endif
+}
+
+void discardScoreHost(csound::CSOUND *cs) noexcept {
+#ifdef BLUE_CSOUND_OPCODE_SDK
+  if (cs && CsoundLoader::csoundGetHostData && host(cs)) {
+    auto *owner = host(cs);
+    CsoundLoader::csoundSetHostData(cs, nullptr);
+    delete owner;
+  }
+#endif
+}
+} // namespace blue

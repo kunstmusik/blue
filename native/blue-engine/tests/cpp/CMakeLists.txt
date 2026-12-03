@@ -53,6 +53,7 @@ add_executable(test_automation_protocol
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
     ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
@@ -91,6 +92,7 @@ add_test(NAME AutomationManagerTests COMMAND test_automation_manager)
 add_executable(test_csound_probe
     test_csound_probe.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_csound_probe PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -99,11 +101,11 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(test_csound_probe PRIVATE dl)
 endif()
 set(runtime_score_mock_libraries)
-foreach(profile RANGE 0 6)
-    set(mock_target test_csound_tracked_library_${profile})
-    add_library(${mock_target} SHARED test_csound_tracked_library.cpp)
+foreach(profile RANGE 0 3)
+    set(mock_target test_csound_voice_host_library_${profile})
+    add_library(${mock_target} SHARED test_csound_voice_host_library.cpp)
     target_include_directories(${mock_target} PRIVATE ${CMAKE_SOURCE_DIR}/src)
-    target_compile_definitions(${mock_target} PRIVATE BLUE_TRACKED_TEST_PROFILE=${profile})
+    target_compile_definitions(${mock_target} PRIVATE BLUE_VOICE_HOST_TEST_PROFILE=${profile})
     set_target_properties(${mock_target} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
     add_dependencies(test_csound_probe ${mock_target})
     list(APPEND runtime_score_mock_libraries $<TARGET_FILE:${mock_target}>)
@@ -122,6 +124,7 @@ add_executable(test_csound_runtime_services
     test_csound_runtime_services.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundRuntimeServices.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
 )
 target_include_directories(test_csound_runtime_services PRIVATE ${CMAKE_SOURCE_DIR}/src)
 set_target_properties(test_csound_runtime_services PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -134,6 +137,7 @@ add_executable(test_engine_capabilities
     test_engine_capabilities.cpp
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
 )
 target_include_directories(test_engine_capabilities PRIVATE ${CMAKE_SOURCE_DIR}/src)
 set_target_properties(test_engine_capabilities PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -165,6 +169,7 @@ add_executable(test_channel_bridge
     ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
@@ -189,6 +194,7 @@ add_executable(test_csound_integration
     ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundRuntimeServices.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
@@ -224,6 +230,7 @@ add_executable(test_csound_stress
     ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
@@ -264,6 +271,7 @@ add_executable(test_meter_sampling
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
     ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
@@ -303,6 +311,7 @@ add_executable(test_metering_benchmark
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
     ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
@@ -333,6 +342,7 @@ add_executable(test_zmq_idle_wakeup
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
     ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
@@ -369,6 +379,7 @@ add_executable(test_engine_concurrency
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
     ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp

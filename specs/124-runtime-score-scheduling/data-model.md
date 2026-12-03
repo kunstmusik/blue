@@ -23,4 +23,4 @@
 - Source identity distinguishes Score-owned events from unrelated input and infrastructure. A future Clips source can add its own ownership qualifier through the same scheduler boundary. Project Tracks and legacy Blue Live Sets keep their existing authored identities and separate meanings.
 - A stopped or superseded session invalidates its prepared revisions and stale requests. A releasing activation stays tracked until terminal observation or an authoritative owner reset. No trigger, handle, prepared revision or runtime status enters XML or history.
 
-See [Engine Runtime](contracts/engine-runtime.md), [Tracked Csound Host](contracts/csound-tracked-host.md) and [Playback Lifecycle](contracts/playback-lifecycle.md) for transitions and failure behavior.
+See [Engine Runtime](contracts/engine-runtime.md), [Blue Score voice host](contracts/blue-score-voice-host.md) and [Playback Lifecycle](contracts/playback-lifecycle.md) for transitions and failure behavior.

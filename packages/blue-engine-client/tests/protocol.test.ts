@@ -42,7 +42,7 @@ import {
   type RuntimeScoreCandidate,
 } from '../src/runtime-score-protocol';
 
-describe('Runtime Score v5', () => {
+describe('Runtime Score wire format', () => {
   const fixtures = readFileSync(
     new URL('../../../native/blue-engine/tests/fixtures/runtime-score-wire.tsv', import.meta.url),
     'utf8',

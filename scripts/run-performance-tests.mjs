@@ -33,13 +33,13 @@ export function resolveEnginePerformancePlan(engineProbe, env = process.env) {
   }
   if (requireTracked) {
     throw new Error(
-      `Performance setup failure: BLUE_REQUIRE_TRACKED_PERFORMANCE_ENGINE=1 requires a tracked Csound 7 library (csound.runtimeScoreHost=available, got ${runtimeScoreHost}). Set LIBCSOUND_PATH or build a tracked Csound 7 runtime.`,
+      `Performance setup failure: BLUE_REQUIRE_TRACKED_PERFORMANCE_ENGINE=1 requires the Blue Score voice host (csound.runtimeScoreHost=available, got ${runtimeScoreHost}). Build Blue Engine with the Csound 7 plugin SDK and set LIBCSOUND_PATH to a compatible stock library.`,
     );
   }
   return {
     includeTrackedSuite: false,
     expectedCases: 5,
-    runtimeScoreTrackedSuite: 'excluded-unextended-host',
+    runtimeScoreTrackedSuite: 'excluded-unavailable-host',
   };
 }
 

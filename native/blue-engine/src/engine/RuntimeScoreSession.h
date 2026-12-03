@@ -22,7 +22,7 @@ public:
   enum class Boundary { Continue, Complete, Stopped, Failed };
 
   RuntimeScoreSession(RuntimeScoreOwner owner, double sampleRate, uint32_t quantum,
-                      csound::CSOUND *csound, const csound::TrackedEventApi &host,
+                      csound::CSOUND *csound, const csound::ScoreVoiceApi &host,
                       AutomationManager::ChannelResolver channelResolver,
                       AutomationManager::BindingGenerationProvider bindingGeneration);
 
@@ -83,7 +83,7 @@ private:
 
   struct Voice {
     uint64_t trigger;
-    csound::TrackedActivation activation;
+    csound::ScoreActivation activation;
     uint64_t key;
     uint64_t pass;
     // Engine frame of the original logical endpoint. The host's finite
@@ -142,7 +142,7 @@ private:
   const uint32_t quantum_;
   const uint32_t capacity_;
   csound::CSOUND *const csound_;
-  const csound::TrackedEventApi &host_;
+  const csound::ScoreVoiceApi &host_;
   const AutomationManager::ChannelResolver channelResolver_;
   const AutomationManager::BindingGenerationProvider bindingGeneration_;
 
@@ -181,9 +181,11 @@ private:
     int64_t adoptionNs;
     size_t dispatches;
     int64_t dispatchNs;
+    int64_t initNs = -1;
   };
   std::unique_ptr<std::array<BlockProfile, 128>> blockProfile_;
   size_t profileCount_ = 0;
+  BlockProfile *currentProfile_ = nullptr;
 
   RuntimeScoreTransport transport_;
   uint64_t activeRevisionFrame_ = 0;
