@@ -2660,7 +2660,10 @@ describe('Legacy Blue Live independence from Runtime Score (T034)', () => {
     const blueLiveChild = new FakeChildProcess(9101);
     let blueLiveBridgeRef: EngineBridge | null = null;
     const blueLiveSession = new BlueLiveEngineSession(
-      { webContents: { send: vi.fn() } } as never,
+      {
+        isDestroyed: () => false,
+        webContents: { isDestroyed: () => false, send: vi.fn() },
+      } as never,
       'blue-engine',
       5560,
       5561,
@@ -2811,7 +2814,12 @@ describe('Legacy Blue Live independence from Runtime Score (T034)', () => {
       documentId: 'doc-live',
       revision: 1,
       patches: [
-        { blueLive: { type: 'updateTempoRepeat', tempo: 120, repeat: 1, repeatEnabled: true } },
+        {
+          blueLive: {
+            type: 'updateTempoRepeat',
+            patch: { tempo: 120, repeat: 1, repeatEnabled: true },
+          },
+        },
       ],
     });
     expect(blueLiveOps).toEqual([{ kind: 'blue-live-repeat', ownerKey: 'blueLive' }]);
@@ -3107,7 +3115,7 @@ describe('Phase 7 Convergence: Runtime Score ownership, signature, control decou
     const graph = () => buildMixerRouteGraph(current().getMixer());
     const owner = new RuntimeScoreMixerGates(graph());
     const intent = () => resolveMixerGateIntent(current().getMixer())!;
-    let audible = { beat: 0, gates: [...intent().values] };
+    let audible: { beat: number; gates: number[] } = { beat: 0, gates: [...intent().values] };
     let reject = true;
     const adoptions: (typeof audible)[] = [];
     const report = vi.fn();
@@ -4735,10 +4743,12 @@ describe('Phase 7 Convergence: Runtime Score ownership, signature, control decou
   );
 
   it('publishes the end and loop in one candidate through commit, undo and redo', async () => {
-    const publishRuntimeScoreRevision = vi.fn(async (candidate: { revision: bigint }) => ({
-      ok: true as const,
-      appliedRevision: candidate.revision,
-    }));
+    const publishRuntimeScoreRevision = vi.fn(
+      async (candidate: { revision: bigint; endBeat: number }) => ({
+        ok: true as const,
+        appliedRevision: candidate.revision,
+      }),
+    );
     const runtimeScoreControl = vi.fn();
     const controller = createRuntimeScoreSubmissionController({
       bridge: {

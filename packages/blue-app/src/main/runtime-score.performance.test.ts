@@ -27,6 +27,7 @@ import {
   type EngineClient,
   type RuntimeScoreCandidate,
   type RuntimeScoreOwner,
+  type RuntimeScoreRejection,
 } from '@blue/engine-client';
 import { allocateTcpEndpointPair } from './engine-endpoints';
 import { developmentEnginePath } from './engine-runtime';
@@ -271,7 +272,7 @@ async function verifyBoundaryRejection(client: EngineClient, candidate: RuntimeS
     ok: true,
     result: { identity: abandoned, code: 'dependency' },
   });
-  for (const [changes, rejection] of [
+  const rejectionCases: [Partial<RuntimeScoreCandidate>, RuntimeScoreRejection][] = [
     [
       {
         revision: abandoned + 1n,
@@ -302,7 +303,8 @@ async function verifyBoundaryRejection(client: EngineClient, candidate: RuntimeS
       },
       { kind: 'starts-per-block', limit: 64 },
     ],
-  ] as const) {
+  ];
+  for (const [changes, rejection] of rejectionCases) {
     const edit = { ...candidate, ...changes };
     // Drop the delivered reply. Recovery must identify the original failure from the sidecar.
     await client.publishRuntimeScore(edit);
