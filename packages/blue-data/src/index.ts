@@ -54,6 +54,13 @@ export type {
   MixerRouteNode,
 } from './mixer/mute-solo-policy';
 export { buildStandardCSD, buildStandardCSDAsync } from './blue-data/csd-policy';
+export { prepareRuntimeScore } from './score/runtime-score';
+export type {
+  RuntimeScoreEvent,
+  RuntimeScoreOptions,
+  RuntimeScorePreparation,
+  RuntimeScoreTempoPoint,
+} from './score/runtime-score';
 export { getJavaRuntimeClient, setJavaRuntimeClient } from './java-runtime';
 export type {
   ClojureEvalRequest,

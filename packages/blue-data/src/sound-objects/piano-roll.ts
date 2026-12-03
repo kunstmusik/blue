@@ -3,6 +3,11 @@
  * Mirrors the Java PianoRoll class.
  */
 import { AbstractSoundObject } from './abstract-sound-object';
+import {
+  getRuntimePianoRollSource,
+  recordRuntimeScoreEvent,
+  type RuntimePianoRollSource,
+} from '../score/runtime-score-provenance';
 import { NoteList } from './note-list';
 import { Note } from './note';
 import { TimeContext } from '../time/time-context';
@@ -318,7 +323,7 @@ export class PianoRoll extends AbstractSoundObject {
     return this._timeBehavior;
   }
 
-  private generateRawNotes(): NoteList {
+  private generateRawNotes(runtimeSource?: RuntimePianoRollSource): NoteList {
     const nl = new NoteList();
     let instrId = this._instrumentId.trim();
 
@@ -412,6 +417,7 @@ export class PianoRoll extends AbstractSoundObject {
           }
         }
         const parsed = Note.createFromTokens(tokenBuffer);
+        if (runtimeSource) recordRuntimeScoreEvent(parsed, runtimeSource, note);
         if (parsed) nl.push(parsed);
         continue;
       }
@@ -428,6 +434,7 @@ export class PianoRoll extends AbstractSoundObject {
         rendered = replaceAll(rendered, `<${definition.getFieldName()}>`, value.toString());
       }
 
+      if (runtimeSource) throw new Error('Runtime Score requires a numeric PianoRoll template.');
       try {
         const parsed = Note.createNoteFromText(rendered);
         if (parsed) nl.push(parsed);
@@ -451,11 +458,11 @@ export class PianoRoll extends AbstractSoundObject {
 
   override generateForCSD(
     context: TimeContext,
-    _compileData: CompileData,
+    compileData: CompileData,
     _startTime: number,
     _endTime: number,
   ): NoteList {
-    const nl = this.generateRawNotes();
+    const nl = this.generateRawNotes(getRuntimePianoRollSource(compileData, this));
     const npc = this.getNoteProcessorChain();
     npc.apply(nl);
     this.applyTimeAndOffset(nl, context);
