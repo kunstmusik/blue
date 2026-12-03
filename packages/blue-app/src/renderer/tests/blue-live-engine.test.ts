@@ -16,6 +16,7 @@ vi.mock('electron', () => ({
 }));
 
 class MockWebContents {
+  isDestroyed = vi.fn(() => false);
   send = vi.fn();
 }
 
@@ -77,15 +78,23 @@ function createRunningSession(
     getClient: vi.fn(() => client),
     killAndWait,
   } as unknown as EngineBridge;
+  const window = new MockBrowserWindow();
   const session = trackSession(
-    new BlueLiveEngineSession(createMockWindow(), 'csound', 5560, 5561, undefined, {
-      createBridge: () => bridge,
-      writeTempCsdSnapshot: async () => '/tmp/blue-live-target.csd',
-      cleanupDelayMs: 0,
-    }),
+    new BlueLiveEngineSession(
+      window as unknown as Electron.BrowserWindow,
+      'csound',
+      5560,
+      5561,
+      undefined,
+      {
+        createBridge: () => bridge,
+        writeTempCsdSnapshot: async () => '/tmp/blue-live-target.csd',
+        cleanupDelayMs: 0,
+      },
+    ),
   );
   const data = opts.data ?? new BlueData();
-  return { session, client, bridge, data };
+  return { session, client, bridge, data, window };
 }
 
 describe('BlueLiveEngineSession', () => {
@@ -235,6 +244,16 @@ describe('BlueLiveEngineSession', () => {
     expect(startResult.running).toBe(false);
     expect(startResult.status).not.toBe('running');
     expect(session.isActive()).toBe(false);
+  });
+
+  it.each(['window', 'contents'])('finishes cleanup after the %s is destroyed', async (target) => {
+    const { session, bridge, window, data } = createRunningSession();
+    await session.start(data, 1);
+    (target === 'window' ? window : window.webContents).isDestroyed.mockReturnValue(true);
+    window.webContents.send.mockClear();
+    expect((await session.stop()).status).toBe('stopped');
+    expect(bridge.killAndWait).toHaveBeenCalledOnce();
+    expect(window.webContents.send).not.toHaveBeenCalled();
   });
 
   it('delegates client stop to bridge cleanup on stop', async () => {

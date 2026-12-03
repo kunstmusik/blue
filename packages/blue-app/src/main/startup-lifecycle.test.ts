@@ -207,7 +207,10 @@ describe('StartupLifecycle', () => {
 
   it('uses the app background for native and pre-stylesheet window paint', () => {
     const mainSource = readFileSync(path.join(__dirname, 'main.ts'), 'utf8');
-    expect(mainSource.match(/backgroundColor: '#1a1a2e'/g)).toHaveLength(2);
+    expect(mainSource).toContain("backgroundColor: '#1a1a2e'");
+    expect(readFileSync(path.join(__dirname, 'workbench-popout.ts'), 'utf8')).toContain(
+      "backgroundColor: '#1a1a2e'",
+    );
 
     const rendererDirectory = path.join(__dirname, '..', 'renderer');
     for (const entry of [

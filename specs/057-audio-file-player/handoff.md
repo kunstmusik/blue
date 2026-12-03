@@ -236,11 +236,9 @@ playback in the panel, reporting any platform autoplay denial.
    gated to "playing or seeking" if power use matters.
 5. **No output device selector** (deferred). Java has a system-mixer
    dropdown; Chromium's `setSinkId` is inconsistent across platforms.
-6. **The legacy score waveform byte-read IPC remains broader.** It predates
-   this feature and supports project-relative, absolute, and `file://` score
-   asset paths. The player uses the new authorization-gated byte-read route;
-   hardening the legacy score channel requires a separate project-audio
-   allowlist feature to avoid breaking existing score waveform behavior.
+6. **Score waveform reads follow active project audio references.** Main resolves relative,
+   absolute, and file URL references against the current project. The separate player read
+   and stream use session grants for native selections, File Manager selections, and renders.
 
 ## 7.1 Post-handoff playback diagnosis
 

@@ -144,6 +144,7 @@ Both project loaders parse XML, validate element/attribute shape and `@version` 
 
 `project.saveAsXML()` and `project.saveToString()` serialize the in-memory `BlueData` graph without touching disk:
 
+- `saveToString()` rejects characters forbidden by XML 1.0 in text and attribute values. Its error identifies the affected element or attribute and Unicode code point.
 - Normalizes `<blueData version="...">` to the canonical `BLUE_VERSION` (`2.10.1`).
 - Writes project root sections in Java-compatible order (`projectProperties`, `arrangement`, `mixer`, `tables`, `soundObjectLibrary`, `globalOrcSco`, `opcodeList`, `liveData`, `score`, `scratchPadData`, `noteProcessorChainMap`, `renderStartTime`, `renderEndTime`, `markersList`, `loopRendering`, `midiInputProcessor`, `pluginData`).
 - Emits migrated project structures cleanly (for example, `score`-owned `timeContext` and `mixer`-owned panning attributes) and clones preserved `pluginData` children (`ClojureProjectData`) so external edits to the serialized XML do not mutate `BlueData`.
@@ -284,6 +285,8 @@ This example expects the project's Csound code to work as authored without host-
 script runtimes. For projects that need those services, see the runtime sections below or use the CLI.
 
 ### QuickJS Initialization for `JavaScriptObject`
+
+Each QuickJS session has a 64 MiB heap limit. Blue gives each script evaluation 15 seconds of elapsed time, including guest code run while reading its result. After an interruption the session can evaluate another script.
 
 If a project contains JavaScript generators, such as `JavaScriptObject`, `JavaScriptInstrument`, or JavaScript `ObjectBuilder` objects, await `initializeJavaScriptRuntime()` once before calling `toCSD()`, `toDiskCSD()`, `toRealtimePlaybackCSD()`, `toBlueLiveCSD()`, their `*Async` counterparts, or instantiating `JavaScriptSession`:
 

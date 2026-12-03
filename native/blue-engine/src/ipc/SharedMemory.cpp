@@ -166,7 +166,7 @@ bool SharedMemory::create(const std::string& name) {
     size_ = sizeof(ShmHeader) + MAX_CHANNELS * sizeof(ChannelEntry);
 
     // Create shared memory object
-    fd_ = shm_open(name_.c_str(), O_CREAT | O_RDWR, 0666);
+    fd_ = shm_open(name_.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
     if (fd_ == -1) {
         std::perror("shm_open");
         return false;
@@ -212,7 +212,7 @@ bool SharedMemory::open(const std::string& name) {
     size_ = sizeof(ShmHeader) + MAX_CHANNELS * sizeof(ChannelEntry);
 
     // Open existing shared memory object
-    fd_ = shm_open(name_.c_str(), O_RDWR, 0666);
+    fd_ = shm_open(name_.c_str(), O_RDWR, 0);
     if (fd_ == -1) {
         std::perror("shm_open");
         return false;

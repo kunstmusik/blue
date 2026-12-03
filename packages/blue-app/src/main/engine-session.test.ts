@@ -14,6 +14,24 @@ import {
 } from './engine-session.test-support';
 
 describe('EngineSession lifecycle and ordering', () => {
+  it('passes the local client endpoints explicitly to the TCP listener', () => {
+    const session = new EngineSession({
+      kind: 'realtime',
+      enginePath: 'blue-engine',
+      transport: 'tcp',
+      port: 5100,
+      pubPort: 5200,
+    });
+    expect(session.spawnArgs).toEqual([
+      '--control-endpoint',
+      'tcp://127.0.0.1:5100',
+      '--pub-endpoint',
+      'tcp://127.0.0.1:5200',
+      '--shm',
+      session.shmName,
+    ]);
+  });
+
   it('fences out older sessions so delayed exit does not mutate active replacement', async () => {
     const clock = new ControllableClock();
     const registry = new FakeProcessRegistry();

@@ -142,7 +142,9 @@ export class BlueLiveEngineSession {
     if (wasRunning !== isRunning) {
       this.runtimeStateChangeCallback?.(isRunning);
     }
-    this.mainWindow.webContents.send('blue-live-status', this.getSnapshot());
+    if (!this.mainWindow.isDestroyed() && !this.mainWindow.webContents.isDestroyed()) {
+      this.mainWindow.webContents.send('blue-live-status', this.getSnapshot());
+    }
   }
 
   setRuntimeStateChangeCallback(cb: BlueLiveStateChangeCallback | null): void {

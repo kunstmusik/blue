@@ -27,8 +27,13 @@ export async function verifyRepositoryBackup(backupPath: string): Promise<boolea
   let database: DatabaseSync | null = null;
   try {
     database = new DatabaseSync(backupPath, { readOnly: true });
+    database.exec('PRAGMA trusted_schema = OFF');
     const row = database.prepare('PRAGMA integrity_check').get();
-    return String(row ? Object.values(row)[0] : '') === 'ok';
+    if (row?.integrity_check !== 'ok') return false;
+    const state = database
+      .prepare('SELECT content_revision FROM library_store_state WHERE singleton_id = 1')
+      .get();
+    return typeof state?.content_revision === 'number' && state.content_revision >= 0;
   } catch {
     return false;
   } finally {

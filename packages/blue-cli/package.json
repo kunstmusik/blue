@@ -42,6 +42,7 @@
   "devDependencies": {
     "@blue/data": "workspace:*",
     "@blue/java-runtime": "workspace:*",
+    "@blue/score-host": "workspace:*",
     "commander": "^14.0.3",
     "esbuild": "^0.28.2"
   },

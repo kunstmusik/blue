@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import type { FileManagerRootSnapshot } from '../../../../../shared/file-manager';
 import { emitPendingAudioFile } from '../audio-player/audio-player-bus';
 import { emitPendingSoundFontFile } from './soundfont-viewer-bus';
-import { isAudioFilePlayerSourcePath } from '../audio-player/audio-player-formats';
+import { isAudioFilePlayerSourcePath } from '../../../../../shared/audio-player-formats';
 import { useWorkbenchStore } from '../../../../stores/workbench-store';
 import FileManagerTree from './file-manager/FileManagerTree';
 

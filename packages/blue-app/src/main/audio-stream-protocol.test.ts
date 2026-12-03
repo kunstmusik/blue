@@ -12,13 +12,17 @@ vi.mock('electron', () => ({ protocol: protocolMock }));
 
 import {
   AUDIO_SCHEME,
-  authorizeAudioFilePath,
   decodeAudioUrl,
   encodeAudioPath,
-  readAuthorizedAudioFileBytes,
   registerBlueAudioProtocolHandler,
   registerBlueAudioScheme,
 } from './audio-stream-protocol';
+
+import { AudioFileAccess } from './audio-file-access';
+import { ProjectSession } from './project-session';
+
+const session = new ProjectSession();
+const audioFiles = new AudioFileAccess(() => session.read());
 
 interface FakeRequest {
   url: string;
@@ -87,7 +91,7 @@ describe('blue-audio protocol handler', () => {
     protocolMock.handle.mockImplementation((_scheme, fn: Handler) => {
       handler = fn;
     });
-    registerBlueAudioProtocolHandler();
+    registerBlueAudioProtocolHandler(audioFiles);
   });
 
   afterEach(() => {
@@ -102,7 +106,7 @@ describe('blue-audio protocol handler', () => {
     const file = path.join(os.tmpdir(), `blue-audio-${Date.now()}.bin`);
     tempFiles.push(file);
     fs.writeFileSync(file, Buffer.from([0, 1, 2, 3, 4, 5, 6, 7]));
-    expect(authorizeAudioFilePath(file)).toBe(true);
+    expect(audioFiles.authorizeSelectedFile(file)).toBe(true);
 
     const res = await handler!(makeRequest(encodeAudioPath(file)));
     expect(res.status).toBe(200);
@@ -116,7 +120,7 @@ describe('blue-audio protocol handler', () => {
     const file = path.join(os.tmpdir(), `blue-audio-${Date.now()}.bin`);
     tempFiles.push(file);
     fs.writeFileSync(file, Buffer.from([0, 1, 2, 3, 4, 5, 6, 7]));
-    expect(authorizeAudioFilePath(file)).toBe(true);
+    expect(audioFiles.authorizeSelectedFile(file)).toBe(true);
 
     const res = await handler!(makeRequest(encodeAudioPath(file), 'bytes=2-5'));
     expect(res.status).toBe(206);
@@ -130,7 +134,7 @@ describe('blue-audio protocol handler', () => {
     const file = path.join(os.tmpdir(), `blue-audio-${Date.now()}.bin`);
     tempFiles.push(file);
     fs.writeFileSync(file, Buffer.from([0, 1, 2, 3, 4, 5, 6, 7]));
-    expect(authorizeAudioFilePath(file)).toBe(true);
+    expect(audioFiles.authorizeSelectedFile(file)).toBe(true);
 
     const res = await handler!(makeRequest(encodeAudioPath(file), 'bytes=6-'));
     expect(res.status).toBe(206);
@@ -157,7 +161,7 @@ describe('blue-audio protocol handler', () => {
     const file = path.join(os.tmpdir(), `blue-audio-${Date.now()}.wav`);
     tempFiles.push(file);
     fs.writeFileSync(file, 'x');
-    expect(authorizeAudioFilePath(file)).toBe(true);
+    expect(audioFiles.authorizeSelectedFile(file)).toBe(true);
     const res = await handler!(makeRequest(encodeAudioPath(file)));
     expect(res.headers.get('Content-Type')).toBe('audio/wav');
   });
@@ -166,7 +170,7 @@ describe('blue-audio protocol handler', () => {
     const file = path.join(os.tmpdir(), `blue-audio-${Date.now()}.bin`);
     tempFiles.push(file);
     fs.writeFileSync(file, Buffer.from([0, 1, 2, 3]));
-    expect(authorizeAudioFilePath(file)).toBe(true);
+    expect(audioFiles.authorizeSelectedFile(file)).toBe(true);
     const res = await handler!(makeRequest(encodeAudioPath(file), 'bytes=-2'));
     expect(res.status).toBe(206);
     expect(res.headers.get('Content-Range')).toBe('bytes 2-3/4');
@@ -177,7 +181,7 @@ describe('blue-audio protocol handler', () => {
     const file = path.join(os.tmpdir(), `blue-audio-${Date.now()}.bin`);
     tempFiles.push(file);
     fs.writeFileSync(file, Buffer.from([0, 1, 2, 3]));
-    expect(authorizeAudioFilePath(file)).toBe(true);
+    expect(audioFiles.authorizeSelectedFile(file)).toBe(true);
     const res = await handler!(makeRequest(encodeAudioPath(file), 'bytes=abc'));
     expect(res.status).toBe(416);
     expect(res.headers.get('Content-Range')).toBe('bytes */4');
@@ -198,16 +202,16 @@ describe('authorized audio byte reads', () => {
     tempFiles.push(file);
     fs.writeFileSync(file, Buffer.from([4, 5, 6]));
 
-    await expect(readAuthorizedAudioFileBytes(file)).resolves.toBeNull();
+    await expect(audioFiles.readPlayerBytes(file)).resolves.toBeNull();
   });
 
   it('reads exact bytes after main authorizes the file', async () => {
     const file = path.join(os.tmpdir(), `blue-audio-approved-${Date.now()}.bin`);
     tempFiles.push(file);
     fs.writeFileSync(file, Buffer.from([4, 5, 6]));
-    expect(authorizeAudioFilePath(file)).toBe(true);
+    expect(audioFiles.authorizeSelectedFile(file)).toBe(true);
 
-    const bytes = await readAuthorizedAudioFileBytes(file);
+    const bytes = await audioFiles.readPlayerBytes(file);
     expect(bytes).not.toBeNull();
     expect(Array.from(new Uint8Array(bytes!))).toEqual([4, 5, 6]);
   });

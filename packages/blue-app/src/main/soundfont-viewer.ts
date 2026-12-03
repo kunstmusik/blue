@@ -30,7 +30,8 @@ sr = 44100
 kr = 441
 ksmps = 100
 nchnls = 2
-gi_sf sfload "$filename"
+gS_fontPath strget 1
+gi_sf sfload gS_fontPath
 sfilist gi_sf
 sfplist gi_sf
 instr 1
@@ -41,16 +42,8 @@ e
 </CsScore>
 </CsoundSynthesizer>`;
 
-function normalizeSoundFontPath(filePath: string): string {
-  return filePath.replaceAll('\\', '/').replaceAll('"', '\\"');
-}
-
 function isSoundFontFile(filePath: string): boolean {
   return path.extname(filePath).toLowerCase() === '.sf2';
-}
-
-export function buildSoundFontProbeCsd(filePath: string): string {
-  return SOUND_FONT_PROBE_CSD.replace('$filename', normalizeSoundFontPath(filePath));
 }
 
 export function parseSoundFontOutput(
@@ -108,6 +101,9 @@ export async function inspectSoundFont(
   executionSeam: SoundFontExecutionSeam,
   temporaryDirectory: string = os.tmpdir(),
 ): Promise<SoundFontInfo> {
+  if (filePath.includes('\0') || filePath.includes('\r') || filePath.includes('\n')) {
+    throw new Error('SoundFont paths cannot contain a line break or NUL character.');
+  }
   const resolvedFilePath = path.resolve(filePath);
   if (!isSoundFontFile(resolvedFilePath)) {
     throw new Error('SoundFont Viewer accepts .sf2 files only.');
@@ -122,8 +118,12 @@ export async function inspectSoundFont(
   const csdPath = path.join(tempDirectory, 'probe.csd');
 
   try {
-    await fs.promises.writeFile(csdPath, buildSoundFontProbeCsd(resolvedFilePath), 'utf-8');
-    const result = await executionSeam.runCsound(['-n', csdPath], tempDirectory);
+    await fs.promises.writeFile(csdPath, SOUND_FONT_PROBE_CSD, 'utf-8');
+    // Passing a string-table entry keeps the native path out of Csound's macro preprocessor.
+    const result = await executionSeam.runCsound(
+      ['-n', `--strset1=${resolvedFilePath}`, csdPath],
+      tempDirectory,
+    );
     if (result.cancelled) {
       throw new Error('SoundFont inspection cancelled.');
     }
