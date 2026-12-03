@@ -377,3 +377,18 @@ A PianoRoll used a project tempo ramp from 60 BPM at beat 0 to 120 BPM at beat 4
 All three ranges now select whole-CSD playback with a reason identifying the tempo ramp. A live history edit moving the end from beat 4.5 to beat 2 reported that reason while the previous revision continued playing. Undo restored the eligible range and published the new revision.
 
 With the corrected preparation, both paths produced the same first audible frame for each control. The full [0, 4) ramp started the beat-2 note at frame 84,033. The constant 90 BPM [1, 3) range started the beat-2 note at frame 32,001. A serialized zero-start, zero-end range with the project ramp used its initial 60 BPM and started the beat-2 note at frame 96,001. All 12 global and project tempo comparisons passed on tracked Csound.
+
+### Stock Csound voice-control probe
+
+On 2026-12-03 a standalone C host linked to the installed, unextended Csound 7.0.0 library at revision `891a1d2bbce5a3e4701d89bc4420282fea709bcc` and verified that the tracked discovery symbol was absent. It rendered stereo at 48 kHz with 64-frame blocks and device output disabled. The host submitted three controller events through `csoundEventString()`. Each controller obtained a separate `Instr` reference for the target it scheduled. A fourth note went directly to the target as an independent input.
+
+```csound
+voice:Instr = schedule(p5, 0, p6, p4, p7)
+ktarget chnget "release-slot"
+kstop = (ktarget == p4 ? 1 : 0)
+turnoff(voice, kstop)
+```
+
+In this fixture `p4` identified the controller slot, `p5` selected the target instrument, `p6` set its duration, and `p7` set its test amplitude. All four target voices observed `p1 = 1.125` and `p3 = 0.4`. The host selected slot 2 with `csoundSetControlChannel()`. Output was 0.46875 before release, 0.40625 during its 25 ms release tail, and 0.34375 afterward. Only voice 2 entered release. The other three continued rendering.
+
+This establishes a stock-library route for the overlapping-note case. Production qualification still needs to cover initialization failure and self-turnoff, stale references after voice reuse or session replacement, command ordering at a block boundary, and sustained workload at the declared limits. [Csound schedule](https://csound.com/manual/opcodes/schedule/) · [Csound turnoff](https://csound.com/manual/opcodes/turnoff/)
