@@ -4,13 +4,18 @@
  * Manages connection to a running blue-engine executable and provides
  * methods for all protocol commands plus a pub/sub state stream.
  */
+import { isUtf8 } from 'node:buffer';
+import { randomBytes } from 'node:crypto';
 import { Request, Subscriber } from 'zeromq';
 import {
   BLUE_ENGINE_PROTOCOL_VERSION,
   AUTOMATION_DECIMAL_FEATURE,
   BATCH_CHANNELS_FEATURE,
+  ORDERED_GATE_WRITE_FEATURE,
   BATCH_AUTOMATIONS_FEATURE,
   MIXER_METERING_FEATURE,
+  RUNTIME_SCORE_FEATURE,
+  RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
   decodeEngineCapabilitiesJson,
   EngineCapabilities,
   hasEngineFeature,
@@ -44,11 +49,16 @@ import {
   CMD_DESTROY_ENGINE,
   CMD_GET_ENGINE_STATE,
   CMD_GET_CAPABILITIES,
+  CMD_RUNTIME_SCORE_STATUS,
+  CMD_RUNTIME_SCORE_PUBLISH,
+  CMD_RUNTIME_SCORE_CONTROL,
+  CMD_RUNTIME_SCORE_RETIRE,
   CMD_CREATE_CHANNEL,
   CMD_SET_CHANNEL,
   CMD_GET_CHANNEL,
   CMD_GET_SHM_NAME,
   CMD_BATCH_SET_CHANNELS,
+  CMD_ORDERED_GATE_WRITE,
   CMD_BATCH_GET_CHANNELS,
   encodeSetChannels,
   encodeGetChannels,
@@ -64,9 +74,23 @@ import {
   CMD_LIST_AUTOMATION,
   CMD_CLEAR_AUTOMATION,
 } from './protocol';
+import {
+  decodeRuntimeScoreResult,
+  decodeRuntimeScoreStatus,
+  encodeRuntimeScoreControl,
+  encodeRuntimeScorePublish,
+  encodeRuntimeScoreRetire,
+  encodeRuntimeScoreStatus,
+  type RuntimeScoreCandidate,
+  type RuntimeScoreControl,
+  type RuntimeScoreOwner,
+  type RuntimeScoreResult,
+  type RuntimeScoreStatus,
+} from './runtime-score-protocol';
 
 // Status codes (from engine protocol)
 const STATUS_OK = 0x00;
+const STATUS_ERROR = 0x01;
 
 export interface EngineClientOptions {
   /** ZMQ endpoint (default: tcp://localhost:5555) */
@@ -80,13 +104,75 @@ export interface EngineClientOptions {
 export type EngineStateListener = (snapshot: EngineStateSnapshot) => void;
 export type EngineMeterListener = (frame: DecodedMeterFrame) => void;
 
+enum GateWriteReceipt {
+  Drained = 0,
+  Rejected = 1,
+  Fenced = 2,
+  Unavailable = 3,
+  Queued = 4,
+}
+
+export type BatchChannelWriteOutcome = 'accepted' | 'not-applied' | 'unknown';
+
+export interface BatchChannelWriteResult {
+  ok: boolean;
+  message: string;
+  ambiguous?: true;
+  resolve?: () => Promise<BatchChannelWriteOutcome>;
+}
+
+function binaryCommand(command: number, payload: Buffer): Buffer {
+  const header = Buffer.alloc(5);
+  header[0] = command;
+  header.writeUInt32LE(payload.length, 1);
+  return Buffer.concat([header, payload]);
+}
+
 interface EngineResponse {
   ok: boolean;
   message: string;
   payload: Buffer;
 }
 
+export type RuntimeScoreMutationReply =
+  | { ok: true; result: RuntimeScoreResult }
+  | { ok: false; message: string; ambiguous?: true };
+
+export type RuntimeScoreStatusReply =
+  | { ok: true; status: RuntimeScoreStatus }
+  | { ok: false; message: string };
+
 const EMPTY_PAYLOAD = Buffer.alloc(0);
+const MAX_RUNTIME_SCORE_STATUS_ATTEMPTS = 3;
+const RECOVERABLE_CONTROL_CODES = new Set([
+  'admitted',
+  'applied',
+  'rejected',
+  'dependency',
+  'capacity',
+  'unavailable',
+]);
+
+type RuntimeScoreMutationContext =
+  | {
+      command: typeof CMD_RUNTIME_SCORE_PUBLISH;
+      identity: bigint;
+      owner: RuntimeScoreOwner;
+      expectedAppliedRevision: bigint;
+      encode: () => Buffer;
+    }
+  | {
+      command: typeof CMD_RUNTIME_SCORE_CONTROL;
+      identity: bigint;
+      owner: RuntimeScoreOwner;
+      encode: () => Buffer;
+    }
+  | {
+      command: typeof CMD_RUNTIME_SCORE_RETIRE;
+      identity: 0n;
+      owner: RuntimeScoreOwner;
+      encode: () => Buffer;
+    };
 
 export class EngineClient {
   private socket: Request | null = null;
@@ -105,12 +191,42 @@ export class EngineClient {
     payload: Buffer.alloc(0),
   });
   private disconnectPromise: Promise<void> | null = null;
+  private gateWriter: Buffer | null = null;
+  private gateWriteId = 0n;
   private verifiedCapabilities: EngineCapabilities | null = null;
 
   constructor(options: EngineClientOptions = {}) {
     this.endpoint = options.endpoint ?? 'tcp://localhost:5555';
     this.pubEndpoint = options.pubEndpoint ?? derivePubEndpoint(this.endpoint);
     this.timeout = options.timeout ?? 5000;
+  }
+
+  private createRequestSocket(): Request {
+    const socket = new Request();
+    socket.sendTimeout = this.timeout;
+    socket.receiveTimeout = this.timeout;
+    socket.linger = 0;
+    socket.connect(this.endpoint);
+    return socket;
+  }
+
+  /**
+   * Close and recreate the ZMQ REQ socket after a transport timeout or failure
+   * so ZeroMQ's strict REQ/REP state machine is not left wedged in wait-for-reply.
+   */
+  private resetRequestSocket(): boolean {
+    if (!this.socket || this.disconnectPromise || this.subscriptionClosed) {
+      return false;
+    }
+    const oldSocket = this.socket;
+    this.socket = null;
+    try {
+      oldSocket.close();
+    } catch {
+      // Best-effort close on a wedged or disconnected socket.
+    }
+    this.socket = this.createRequestSocket();
+    return true;
   }
 
   /**
@@ -121,11 +237,7 @@ export class EngineClient {
       return; // Already connected
     }
 
-    this.socket = new Request();
-    this.socket.sendTimeout = this.timeout;
-    this.socket.receiveTimeout = this.timeout;
-    this.socket.linger = 0;
-    this.socket.connect(this.endpoint);
+    this.socket = this.createRequestSocket();
 
     this.subscriber = new Subscriber();
     this.subscriber.linger = 0;
@@ -136,6 +248,7 @@ export class EngineClient {
     this.subscriber.connect(this.pubEndpoint);
     this.subscriptionClosed = false;
     this.subscriptionError = null;
+    this.gateWriter = null;
     this.verifiedCapabilities = null;
     this.subscriptionLoop = this.consumeStateEvents().catch((error: unknown) => {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
@@ -168,6 +281,7 @@ export class EngineClient {
 
   private async performDisconnect(destroyEngine: boolean): Promise<void> {
     this.subscriptionClosed = true;
+    this.gateWriter = null;
 
     const subscriber = this.subscriber;
     this.subscriber = null;
@@ -218,6 +332,7 @@ export class EngineClient {
     }
 
     this.subscriptionError = null;
+    this.gateWriter = null;
     this.verifiedCapabilities = null;
   }
 
@@ -247,10 +362,29 @@ export class EngineClient {
    * All requests must use the 5-byte header format, even with no payload.
    */
   private async sendRaw(cmd: number, payload?: Buffer): Promise<EngineResponse> {
-    return (this.requestQueue = this.requestQueue
+    const { response } = await this.sendRawWithTransport(cmd, payload);
+    return response;
+  }
+
+  private async sendRawWithTransport(
+    cmd: number,
+    payload?: Buffer,
+    canSend?: () => boolean,
+    staleMessage = 'Runtime Score revision was superseded before publication.',
+  ): Promise<{ response: EngineResponse; unreliableReply: boolean }> {
+    let unreliableReply = false;
+    const response = await (this.requestQueue = this.requestQueue
       .then(async () => {
         if (!this.socket) {
           throw new Error('EngineClient not connected. Call connect() first.');
+        }
+
+        if (canSend && !canSend()) {
+          return {
+            ok: false,
+            message: staleMessage,
+            payload: EMPTY_PAYLOAD,
+          };
         }
 
         let data: Buffer;
@@ -263,28 +397,40 @@ export class EngineClient {
           data.writeUInt32LE(0, 1);
         }
 
-        await this.socket.send(data);
+        try {
+          await this.socket.send(data);
 
-        const [response] = await this.socket.receive();
-        const respBuf = response as Buffer;
+          const [reply] = await this.socket.receive();
+          const respBuf = reply as Buffer;
 
-        if (respBuf.length < 5) {
-          return { ok: false, message: 'Invalid response (too short)', payload: Buffer.alloc(0) };
+          if (respBuf.length < 5) {
+            unreliableReply = true;
+            return { ok: false, message: 'Invalid response (too short)', payload: Buffer.alloc(0) };
+          }
+
+          const status = respBuf.readUInt8(0);
+          const msgLen = respBuf.readUInt32LE(1);
+          if (respBuf.length !== 5 + msgLen) {
+            unreliableReply = true;
+            return {
+              ok: false,
+              message: 'Invalid response (length mismatch)',
+              payload: Buffer.alloc(0),
+            };
+          }
+          if (status !== STATUS_OK && status !== STATUS_ERROR) {
+            unreliableReply = true;
+            return { ok: false, message: 'Invalid response status', payload: EMPTY_PAYLOAD };
+          }
+          const rawPayload = msgLen > 0 ? respBuf.subarray(5, 5 + msgLen) : EMPTY_PAYLOAD;
+          const message = rawPayload.toString('utf-8');
+
+          return { ok: status === STATUS_OK, message, payload: rawPayload };
+        } catch (error: unknown) {
+          unreliableReply = true;
+          this.resetRequestSocket();
+          throw error;
         }
-
-        const status = respBuf.readUInt8(0);
-        const msgLen = respBuf.readUInt32LE(1);
-        if (respBuf.length !== 5 + msgLen) {
-          return {
-            ok: false,
-            message: 'Invalid response (length mismatch)',
-            payload: Buffer.alloc(0),
-          };
-        }
-        const rawPayload = msgLen > 0 ? respBuf.subarray(5, 5 + msgLen) : EMPTY_PAYLOAD;
-        const message = rawPayload.toString('utf-8');
-
-        return { ok: status === STATUS_OK, message, payload: rawPayload };
       })
       .catch((error: unknown) => {
         // Ensure the queue remains functional even after an error
@@ -294,6 +440,7 @@ export class EngineClient {
           payload: Buffer.alloc(0),
         };
       }));
+    return { response, unreliableReply };
   }
 
   /**
@@ -337,10 +484,10 @@ export class EngineClient {
     }
 
     // If engine already exists, destroy it first
-    let resp = await this.sendRaw(CMD_CREATE_ENGINE);
+    let resp = await this.beginGateWriter(CMD_CREATE_ENGINE);
     if (!resp.ok && resp.message.includes('Engine already created')) {
-      await this.sendRaw(CMD_DESTROY_ENGINE);
-      resp = await this.sendRaw(CMD_CREATE_ENGINE);
+      await this.destroyEngine();
+      resp = await this.beginGateWriter(CMD_CREATE_ENGINE);
     }
     return resp;
   }
@@ -349,6 +496,7 @@ export class EngineClient {
    * Destroy the engine instance.
    */
   async destroyEngine(): Promise<{ ok: boolean; message: string }> {
+    this.gateWriter = null;
     return this.sendRaw(CMD_DESTROY_ENGINE);
   }
 
@@ -377,13 +525,35 @@ export class EngineClient {
    * Start Csound performance.
    */
   async start(): Promise<{ ok: boolean; message: string }> {
-    return this.sendRaw(CMD_START);
+    return this.beginGateWriter(CMD_START);
+  }
+
+  private async beginGateWriter(
+    command: typeof CMD_CREATE_ENGINE | typeof CMD_START,
+  ): Promise<EngineResponse> {
+    const writer =
+      this.verifiedCapabilities &&
+      hasEngineFeature(this.verifiedCapabilities, ORDERED_GATE_WRITE_FEATURE)
+        ? randomBytes(16)
+        : null;
+    const { response, unreliableReply } = await this.sendRawWithTransport(
+      command,
+      writer ? binaryCommand(command, writer) : undefined,
+    );
+    if (response.ok) {
+      this.gateWriter = writer;
+      this.gateWriteId = 0n;
+    } else if (unreliableReply) {
+      this.gateWriter = null;
+    }
+    return response;
   }
 
   /**
    * Stop Csound performance.
    */
   async stop(): Promise<{ ok: boolean; message: string }> {
+    this.gateWriter = null;
     return this.sendRaw(CMD_STOP);
   }
 
@@ -397,6 +567,343 @@ export class EngineClient {
       ok: true,
       state: decodeEngineStatePayload(resp.payload),
       message: resp.message,
+    };
+  }
+
+  supportsRuntimeScore(): boolean {
+    return (
+      this.featureGuard(RUNTIME_SCORE_FEATURE, 'Runtime Score commands').ok &&
+      this.featureGuard(RUNTIME_SCORE_CHANNEL_ORDER_FEATURE, 'Runtime Score channel ordering').ok
+    );
+  }
+
+  async getRuntimeScoreStatus(
+    owner?: RuntimeScoreOwner,
+    commandId = 0n,
+  ): Promise<RuntimeScoreStatusReply> {
+    const reply = await this.getRuntimeScoreStatusInternal(owner, commandId);
+    return reply.ok ? { ok: true, status: reply.status } : { ok: false, message: reply.message };
+  }
+
+  /** Abandon an unseen command under its original owner and identity, or return its retained outcome. */
+  async resolveRuntimeScoreCommand(
+    owner: RuntimeScoreOwner,
+    commandId: bigint,
+  ): Promise<RuntimeScoreStatusReply> {
+    const reply = await this.getRuntimeScoreStatusInternal(
+      owner,
+      commandId,
+      'abandon-unseen-command',
+    );
+    return reply.ok ? { ok: true, status: reply.status } : { ok: false, message: reply.message };
+  }
+
+  /** Resolve an uncertain publication. A confirmed unseen revision cannot be admitted later. */
+  async resolveRuntimeScorePublication(
+    owner: RuntimeScoreOwner,
+    revision: bigint,
+  ): Promise<RuntimeScoreStatusReply> {
+    const reply = await this.getRuntimeScoreStatusInternal(owner, 0n, revision);
+    return reply.ok ? { ok: true, status: reply.status } : { ok: false, message: reply.message };
+  }
+
+  private async getRuntimeScoreStatusInternal(
+    owner?: RuntimeScoreOwner,
+    commandId = 0n,
+    resolve?: bigint | 'abandon-unseen-command',
+  ): Promise<
+    | { ok: true; status: RuntimeScoreStatus }
+    | { ok: false; message: string; unreliableReply: boolean }
+  > {
+    const guard = this.featureGuard(RUNTIME_SCORE_FEATURE, 'Runtime Score commands');
+    if (!guard.ok) return { ...guard, unreliableReply: false };
+    let encoded: Buffer;
+    try {
+      encoded = encodeRuntimeScoreStatus(owner, commandId, resolve);
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+        unreliableReply: false,
+      };
+    }
+    const { response, unreliableReply } = await this.sendRawWithTransport(
+      CMD_RUNTIME_SCORE_STATUS,
+      encoded,
+    );
+    if (!response.ok) return { ok: false, message: response.message, unreliableReply };
+    try {
+      return { ok: true, status: decodeRuntimeScoreStatus(response.payload) };
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+        unreliableReply: false,
+      };
+    }
+  }
+
+  async publishRuntimeScore(
+    candidate: RuntimeScoreCandidate,
+    canSend?: () => boolean,
+  ): Promise<RuntimeScoreMutationReply> {
+    return this.sendRuntimeScoreMutation(
+      {
+        command: CMD_RUNTIME_SCORE_PUBLISH,
+        identity: candidate.revision,
+        owner: candidate.owner,
+        expectedAppliedRevision: candidate.expectedAppliedRevision,
+        encode: () => encodeRuntimeScorePublish(candidate),
+      },
+      canSend,
+    );
+  }
+
+  async controlRuntimeScore(control: RuntimeScoreControl): Promise<RuntimeScoreMutationReply> {
+    return this.sendRuntimeScoreMutation({
+      command: CMD_RUNTIME_SCORE_CONTROL,
+      identity: control.commandId,
+      owner: control.owner,
+      encode: () => encodeRuntimeScoreControl(control),
+    });
+  }
+
+  async retireRuntimeScore(owner: RuntimeScoreOwner): Promise<RuntimeScoreMutationReply> {
+    return this.sendRuntimeScoreMutation({
+      command: CMD_RUNTIME_SCORE_RETIRE,
+      identity: 0n,
+      owner,
+      encode: () => encodeRuntimeScoreRetire(owner),
+    });
+  }
+
+  private async sendRuntimeScoreAttempt(
+    command: number,
+    identity: bigint,
+    encoded: Buffer,
+    canSend?: () => boolean,
+  ): Promise<
+    { ambiguous: true; message: string } | { ambiguous: false; reply: RuntimeScoreMutationReply }
+  > {
+    const { response, unreliableReply } = await this.sendRawWithTransport(
+      command,
+      encoded,
+      canSend,
+    );
+    if (unreliableReply) {
+      return { ambiguous: true, message: response.message };
+    }
+    if (!response.ok) {
+      return { ambiguous: false, reply: { ok: false, message: response.message } };
+    }
+    try {
+      const result = decodeRuntimeScoreResult(response.payload);
+      if (result.identity !== identity) {
+        throw new RangeError('Runtime Score response has the wrong identity');
+      }
+      return { ambiguous: false, reply: { ok: true, result } };
+    } catch (error) {
+      return {
+        ambiguous: true,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  private async queryRuntimeScoreStatusForRecovery(
+    owner: RuntimeScoreOwner,
+    lookupId: bigint,
+    initialError: string,
+  ): Promise<{ ok: true; status: RuntimeScoreStatus } | { ok: false; message: string }> {
+    let lastError = initialError;
+    for (let attempt = 0; attempt < MAX_RUNTIME_SCORE_STATUS_ATTEMPTS; attempt++) {
+      if (!this.socket || this.disconnectPromise || this.subscriptionClosed) {
+        break;
+      }
+      const statusReply = await this.getRuntimeScoreStatusInternal(owner, lookupId);
+      if (statusReply.ok) {
+        return { ok: true, status: statusReply.status };
+      }
+      lastError = statusReply.message;
+      if (!statusReply.unreliableReply) {
+        break;
+      }
+    }
+    return {
+      ok: false,
+      message: `Runtime Score status recovery failed after an uncertain reply (${initialError}): ${lastError}`,
+    };
+  }
+
+  private resolveAmbiguousRuntimeScoreStatus(
+    mutation: RuntimeScoreMutationContext,
+    status: RuntimeScoreStatus,
+  ): { action: 'retry' } | { action: 'return'; reply: RuntimeScoreMutationReply } {
+    const sameOwner =
+      status.owner.sessionId === mutation.owner.sessionId &&
+      status.owner.generation === mutation.owner.generation;
+
+    if (mutation.command === CMD_RUNTIME_SCORE_PUBLISH) {
+      // Initial publication creates the engine session; before admission the engine
+      // reports sessionId 0 with result stale-owner while keeping the same generation.
+      if (
+        mutation.expectedAppliedRevision === 0n &&
+        status.owner.sessionId === 0n &&
+        status.owner.generation === mutation.owner.generation
+      ) {
+        if (
+          status.readiness === 'ready' &&
+          status.acceptedRevision === 0n &&
+          status.appliedRevision === 0n
+        ) {
+          return { action: 'retry' };
+        }
+        return {
+          action: 'return',
+          reply: {
+            ok: false,
+            ambiguous: true,
+            message: `Runtime Score initial publication outcome is ambiguous (readiness: ${status.readiness})`,
+          },
+        };
+      }
+
+      if (!sameOwner || status.result.code === 'stale-owner') {
+        return {
+          action: 'return',
+          reply: {
+            ok: false,
+            ambiguous: true,
+            message: 'Runtime Score owner or generation changed; publication outcome is ambiguous',
+          },
+        };
+      }
+
+      if (status.appliedRevision === mutation.identity) {
+        return {
+          action: 'return',
+          reply: {
+            ok: true,
+            result: {
+              identity: mutation.identity,
+              code: 'applied',
+              effectiveFrame: status.appliedFrame,
+            },
+          },
+        };
+      }
+
+      if (status.acceptedRevision === mutation.identity) {
+        return {
+          action: 'return',
+          reply: {
+            ok: true,
+            result: {
+              identity: mutation.identity,
+              code: 'admitted',
+              effectiveFrame: 0n,
+            },
+          },
+        };
+      }
+
+      if (
+        status.acceptedRevision < mutation.identity &&
+        status.appliedRevision === mutation.expectedAppliedRevision
+      ) {
+        return { action: 'retry' };
+      }
+
+      return {
+        action: 'return',
+        reply: {
+          ok: false,
+          ambiguous: true,
+          message: `Runtime Score publication revision ${mutation.identity} could not be established from status (accepted=${status.acceptedRevision}, applied=${status.appliedRevision})`,
+        },
+      };
+    }
+
+    if (!sameOwner || status.result.code === 'stale-owner') {
+      return {
+        action: 'return',
+        reply: {
+          ok: false,
+          ambiguous: true,
+          message: 'Runtime Score owner or generation changed; command outcome is ambiguous',
+        },
+      };
+    }
+
+    if (mutation.command === CMD_RUNTIME_SCORE_RETIRE) {
+      return { action: 'retry' };
+    }
+
+    if (status.result.identity === mutation.identity) {
+      if (RECOVERABLE_CONTROL_CODES.has(status.result.code)) {
+        return { action: 'return', reply: { ok: true, result: status.result } };
+      }
+      if (status.result.code === 'not-seen') {
+        return { action: 'retry' };
+      }
+      return {
+        action: 'return',
+        reply: {
+          ok: false,
+          ambiguous: true,
+          message: `Runtime Score control command ${mutation.identity} status is ${status.result.code}`,
+        },
+      };
+    }
+
+    return {
+      action: 'return',
+      reply: {
+        ok: false,
+        ambiguous: true,
+        message: `Runtime Score control command ${mutation.identity} could not be matched in status`,
+      },
+    };
+  }
+
+  private async sendRuntimeScoreMutation(
+    mutation: RuntimeScoreMutationContext,
+    canSend?: () => boolean,
+  ): Promise<RuntimeScoreMutationReply> {
+    const guard = this.featureGuard(RUNTIME_SCORE_FEATURE, 'Runtime Score commands');
+    if (!guard.ok) return guard;
+
+    let encoded: Buffer;
+    try {
+      encoded = mutation.encode();
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+
+    // A publication retry uses the same payload and revision. Only an explicit
+    // abandonment query may fence it; normal recovery inspects the owner watermarks.
+    const lookupId = mutation.command === CMD_RUNTIME_SCORE_CONTROL ? mutation.identity : 0n;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const sent = await this.sendRuntimeScoreAttempt(
+        mutation.command,
+        mutation.identity,
+        encoded,
+        attempt === 0 ? canSend : undefined,
+      );
+      if (!sent.ambiguous) return sent.reply;
+      const lookup = await this.queryRuntimeScoreStatusForRecovery(
+        mutation.owner,
+        lookupId,
+        sent.message,
+      );
+      if (!lookup.ok) return { ok: false, ambiguous: true, message: lookup.message };
+      const decision = this.resolveAmbiguousRuntimeScoreStatus(mutation, lookup.status);
+      if (decision.action === 'return') return decision.reply;
+    }
+    return {
+      ok: false,
+      ambiguous: true,
+      message: 'Runtime Score mutation could not be confirmed after its same-identity retry.',
     };
   }
 
@@ -545,16 +1052,102 @@ export class EngineClient {
    */
   async setChannels(
     entries: readonly BatchChannelEntry[],
-  ): Promise<{ ok: boolean; message: string }> {
+    options?: { orderedGateWrite?: boolean },
+  ): Promise<BatchChannelWriteResult> {
     if (!this.socket) {
-      throw new Error('EngineClient not connected.');
+      return { ok: false, message: 'EngineClient not connected.' };
     }
     const guard = this.batchChannelsGuard();
     if (!guard.ok) {
       return guard;
     }
-    const data = encodeSetChannels(entries);
-    return this.sendRaw(CMD_BATCH_SET_CHANNELS, data);
+    let data: Buffer;
+    try {
+      data = encodeSetChannels(entries);
+    } catch (error) {
+      // The encoder ran before any packet was sent, so the caller can retry safely.
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+    if (
+      options?.orderedGateWrite &&
+      this.verifiedCapabilities &&
+      hasEngineFeature(this.verifiedCapabilities, ORDERED_GATE_WRITE_FEATURE)
+    ) {
+      const writer = this.gateWriter;
+      if (!writer) return { ok: false, message: 'No active ordered gate writer' };
+      const identity = Buffer.alloc(24);
+      writer.copy(identity);
+      identity.writeBigUInt64LE(++this.gateWriteId, 16);
+      const resolve = async () => (await this.orderedGateWrite(writer, identity)).outcome;
+      const { outcome, message } = await this.orderedGateWrite(writer, identity, data.subarray(5));
+      if (outcome === 'unknown') {
+        return { ok: false, message, ambiguous: true, resolve };
+      }
+      return { ok: outcome === 'accepted', message };
+    }
+    const { response, unreliableReply } = await this.sendRawWithTransport(
+      CMD_BATCH_SET_CHANNELS,
+      data,
+    );
+    if (
+      unreliableReply ||
+      (response.ok ? response.payload.length > 0 : !response.message || !isUtf8(response.payload))
+    ) {
+      return {
+        ok: false,
+        message: response.ok ? 'Invalid batch channel write reply' : response.message,
+        ambiguous: true,
+      };
+    }
+    return { ok: response.ok, message: response.message };
+  }
+
+  private async orderedGateWrite(
+    writer: Buffer,
+    identity: Buffer,
+    body?: Buffer,
+  ): Promise<{ outcome: BatchChannelWriteOutcome; message: string }> {
+    // Only the first packet may contain values. A lookup fences any original still in flight.
+    let payload = body ? Buffer.concat([identity, body]) : identity;
+    for (let poll = 0; poll < 24; ++poll) {
+      if (this.gateWriter !== writer)
+        return { outcome: 'unknown', message: 'Gate writer was replaced' };
+      const request = binaryCommand(CMD_ORDERED_GATE_WRITE, payload);
+      const { response } = await this.sendRawWithTransport(
+        CMD_ORDERED_GATE_WRITE,
+        request,
+        () => this.gateWriter === writer,
+        'Gate writer was replaced',
+      );
+      const reply = response.payload;
+      if (!response.ok || reply.length < 25 || !reply.subarray(0, 24).equals(identity)) {
+        return {
+          outcome: 'unknown',
+          message: response.ok ? 'Invalid gate write receipt' : response.message,
+        };
+      }
+      const code = reply[24];
+      if (code === GateWriteReceipt.Rejected && reply.length > 25) {
+        const reason = reply.subarray(25);
+        if (isUtf8(reason)) return { outcome: 'not-applied', message: reason.toString('utf8') };
+      }
+      if (reply.length !== 25) return { outcome: 'unknown', message: 'Invalid gate write receipt' };
+      if (code === GateWriteReceipt.Drained) return { outcome: 'accepted', message: '' };
+      if (code === GateWriteReceipt.Fenced)
+        return { outcome: 'not-applied', message: 'gate-write-fenced' };
+      if (code === GateWriteReceipt.Unavailable)
+        return {
+          outcome: 'unknown',
+          message: 'Gate write expired or belongs to another performance',
+        };
+      if (code !== GateWriteReceipt.Queued)
+        return { outcome: 'unknown', message: 'Invalid gate write receipt' };
+      // A mixed Score edit installs its fixed channels outside the batch FIFO. Confirm the
+      // audio thread drained this write before a later edit is allowed to select its bank.
+      payload = identity;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return { outcome: 'unknown', message: 'Timed out waiting for the gate write to drain' };
   }
 
   /**

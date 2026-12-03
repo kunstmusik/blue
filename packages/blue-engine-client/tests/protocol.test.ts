@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vite-plus/test';
 import {
   encodeCreateAutomation,
@@ -31,6 +32,454 @@ import {
   encodeSetChannel,
   encodeGetChannel,
 } from '../src/protocol';
+import {
+  encodeRuntimeScoreStatus,
+  encodeRuntimeScorePublish,
+  encodeRuntimeScoreControl,
+  encodeRuntimeScoreRetire,
+  decodeRuntimeScoreStatus,
+  decodeRuntimeScoreResult,
+  type RuntimeScoreCandidate,
+} from '../src/runtime-score-protocol';
+
+describe('Runtime Score v5', () => {
+  const fixtures = readFileSync(
+    new URL('../../../native/blue-engine/tests/fixtures/runtime-score-wire.tsv', import.meta.url),
+    'utf8',
+  )
+    .trim()
+    .split('\n')
+    .slice(1)
+    .map((row) => {
+      const [name, kind, valid, hex] = row.split('\t');
+      return { name, kind, valid: valid === '1', bytes: Buffer.from(hex, 'hex') };
+    });
+  const owner = { sessionId: 9_007_199_254_740_993n, generation: 0xfedc_ba98_7654_3210n };
+  const commandId = 0xffff_ffff_ffff_fffen;
+  const revision = 9_007_199_254_740_999n;
+  const effectiveFrame = 0xf000_0000_0000_0001n;
+  const candidate: RuntimeScoreCandidate = {
+    owner,
+    revision,
+    expectedAppliedRevision: revision - 1n,
+    endBeat: 8,
+    tailSeconds: 0.25,
+    tempo: [
+      { beat: 0, bpm: 60, linear: true },
+      { beat: 4, bpm: 120, linear: false },
+    ],
+    events: [
+      {
+        key: 0x8000_0000_0000_0001n,
+        startBeat: 0.125,
+        endBeat: 1.25,
+        pfields: [7.25, 0.125, 1.125, -0.5],
+      },
+    ],
+    automations: [
+      {
+        name: 'kvol',
+        curve: AutomationCurveCode.LINEAR,
+        enabled: true,
+        resolutionDecimal: '0.01',
+        points: [
+          { time: 0, value: 0.125 },
+          { time: 0.5, value: 0.875 },
+        ],
+      },
+    ],
+  };
+
+  it('encodes the native request goldens without rounding identities', () => {
+    const requests: Record<string, Buffer> = {
+      'current-status': encodeRuntimeScoreStatus(),
+      'command-status': encodeRuntimeScoreStatus(owner, commandId),
+      'abandon-command': encodeRuntimeScoreStatus(owner, commandId, 'abandon-unseen-command'),
+      'resolve-publication': encodeRuntimeScoreStatus(owner, 0n, revision),
+      retire: encodeRuntimeScoreRetire(owner),
+      seek: encodeRuntimeScoreControl({
+        owner,
+        commandId,
+        requiredAppliedRevision: revision,
+        kind: 'seek',
+        positionBeat: 0.125,
+      }),
+      publish: encodeRuntimeScorePublish(candidate),
+      'publish-reanchor-fixed': encodeRuntimeScorePublish({
+        ...candidate,
+        loop: { enabled: false, startBeat: 0, endBeat: 0 },
+        fixedChannels: [{ name: 'gain', value: -2.5 }],
+        reanchorBeat: 4,
+      }),
+      'publish-loop-fixed': encodeRuntimeScorePublish({
+        ...candidate,
+        loop: { enabled: true, startBeat: 0, endBeat: 4 },
+        fixedChannels: [{ name: 'gain', value: -2.5 }],
+      }),
+      'publish-loop': encodeRuntimeScorePublish({
+        ...candidate,
+        loop: { enabled: true, startBeat: 0, endBeat: 4 },
+      }),
+      'publish-disable-loop': encodeRuntimeScorePublish({
+        ...candidate,
+        loop: { enabled: false, startBeat: 0, endBeat: 0 },
+      }),
+    };
+    for (const fixture of fixtures.filter(({ kind, valid }) => kind === 'request' && valid)) {
+      expect(requests[fixture.name], fixture.name).toEqual(fixture.bytes);
+    }
+  });
+
+  it('rejects invalid ownership, revisions, duplicate keys and non-finite fields before sending', () => {
+    expect(() => encodeRuntimeScoreStatus(owner, 0n, 'abandon-unseen-command')).toThrow(RangeError);
+    expect(() => encodeRuntimeScoreStatus(undefined, commandId, 'abandon-unseen-command')).toThrow(
+      RangeError,
+    );
+    expect(() => encodeRuntimeScoreStatus(owner, commandId, revision)).toThrow(RangeError);
+    expect(() => encodeRuntimeScoreStatus(owner, 0n, 0n)).toThrow(RangeError);
+    expect(() => encodeRuntimeScoreStatus(undefined, 0n, revision)).toThrow(RangeError);
+    for (const reanchorBeat of [-1, NaN, Infinity, candidate.endBeat + 1]) {
+      expect(() => encodeRuntimeScorePublish({ ...candidate, reanchorBeat })).toThrow(RangeError);
+    }
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        reanchorBeat: 2,
+        loop: { enabled: true, startBeat: 0, endBeat: 4 },
+      }),
+    ).toThrow(RangeError);
+    expect(() => encodeRuntimeScoreRetire({ ...owner, sessionId: 0n })).toThrow(RangeError);
+    expect(() =>
+      encodeRuntimeScorePublish({ ...candidate, expectedAppliedRevision: revision }),
+    ).toThrow(RangeError);
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        events: [candidate.events[0], candidate.events[0]],
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        events: [{ ...candidate.events[0], pfields: [1, 0, 0.5, NaN] }],
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      encodeRuntimeScoreControl({
+        owner,
+        commandId,
+        requiredAppliedRevision: revision,
+        kind: 'seek',
+        positionBeat: Infinity,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      encodeRuntimeScorePublish({ ...candidate, tempo: [{ beat: 0, bpm: 0, linear: true }] }),
+    ).toThrow(RangeError);
+  });
+
+  it('reads bounded rejection causes in mutation and retained lookup replies', () => {
+    const result = Buffer.from(fixtures.find((row) => row.name === 'rejected-result')!.bytes);
+    const status = Buffer.from(fixtures.find((row) => row.name === 'runtime-status')!.bytes);
+    result.copy(status, 74);
+    for (const [trailer, rejection] of [
+      [Buffer.from([1, 4, ...Buffer.from('gain')]), { kind: 'missing-channel', channel: 'gain' }],
+      [Buffer.from([2, 64, 0, 0, 0]), { kind: 'starts-per-block', limit: 64 }],
+    ] as const) {
+      expect(decodeRuntimeScoreResult(Buffer.concat([result, trailer])).rejection).toEqual(
+        rejection,
+      );
+      expect(decodeRuntimeScoreStatus(Buffer.concat([status, trailer])).result.rejection).toEqual(
+        rejection,
+      );
+    }
+    for (const invalid of [
+      [0],
+      [9],
+      [1, 0],
+      [1, 1, 0],
+      [1, 1, 255],
+      [1, 3, 65],
+      [2, 0, 0, 0, 0],
+      [2, 64],
+      [4, 0],
+    ]) {
+      expect(() => decodeRuntimeScoreResult(Buffer.concat([result, Buffer.from(invalid)]))).toThrow(
+        RangeError,
+      );
+    }
+    result[8] = 5;
+    expect(() => decodeRuntimeScoreResult(Buffer.concat([result, Buffer.from([4])]))).toThrow(
+      RangeError,
+    );
+  });
+
+  it('decodes exact applied frames and rejects malformed results and status', () => {
+    for (const { name, kind, valid, bytes } of fixtures.filter(({ kind }) => kind !== 'request')) {
+      if (!valid) {
+        const decode = kind === 'result' ? decodeRuntimeScoreResult : decodeRuntimeScoreStatus;
+        expect(() => decode(bytes), name).toThrow(RangeError);
+      } else if (name.startsWith('rejected-missing-') || name.startsWith('rejected-limit-')) {
+        const result =
+          kind === 'result'
+            ? decodeRuntimeScoreResult(bytes)
+            : decodeRuntimeScoreStatus(bytes).result;
+        expect(result).toEqual({
+          identity: commandId,
+          code: 'rejected',
+          effectiveFrame: 0n,
+          rejection: name.startsWith('rejected-missing-')
+            ? { kind: 'missing-channel', channel: 'gain' }
+            : { kind: 'starts-per-block', limit: 64 },
+        });
+      } else if (kind === 'result') {
+        expect(decodeRuntimeScoreResult(bytes)).toEqual({
+          identity: commandId,
+          code: name.split('-')[0],
+          effectiveFrame: name === 'applied-result' ? effectiveFrame : 0n,
+        });
+      } else {
+        expect(decodeRuntimeScoreStatus(bytes)).toMatchObject({
+          readiness: 'ready',
+          owner,
+          acceptedRevision: revision,
+          appliedRevision: revision - 1n,
+          appliedFrame: effectiveFrame - 8n,
+          frame: effectiveFrame,
+          positionBeat: 0.125,
+          positionSeconds: 0.1240234375,
+          pass: 0x8000_0000_0000_0002n,
+          transport: 'paused',
+          lastCommandId: commandId,
+          result: { identity: commandId, code: 'applied', effectiveFrame },
+          sampleRate: 48_000,
+          ksmps: 32,
+          limits: { candidateBytes: 4 * 1024 * 1024, events: 8192, voiceRecords: 4096 },
+          failedDispatchCount: 0x8000_0000_0000_0003n,
+          lastFailedTrigger: 0x8000_0000_0000_0004n,
+          lastDispatchError: -42,
+        });
+      }
+    }
+  });
+
+  it('enforces v1 codec bounds for payload bytes, events, tempo, pfields, automations, tail, resolutions, and UTF-8 names', () => {
+    // 8192 events boundary (with 3 pfields to stay under 4 MiB)
+    const maxEvents = Array.from({ length: 8192 }, (_, index) => ({
+      key: BigInt(index + 1),
+      startBeat: index * 0.25,
+      endBeat: index * 0.25 + 0.25,
+      pfields: [1, index * 0.25, 0.25],
+    }));
+    expect(() => encodeRuntimeScorePublish({ ...candidate, events: maxEvents })).not.toThrow();
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        events: [
+          ...maxEvents,
+          { key: 8193n, startBeat: 3000, endBeat: 3001, pfields: [1, 3000, 1] },
+        ],
+      }),
+    ).toThrow(RangeError);
+
+    // 1024 tempo rows boundary
+    const maxTempo = Array.from({ length: 1024 }, (_, index) => ({
+      beat: index,
+      bpm: 60 + (index % 60),
+      linear: index % 2 === 0,
+    }));
+    expect(() => encodeRuntimeScorePublish({ ...candidate, tempo: maxTempo })).not.toThrow();
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        tempo: [...maxTempo, { beat: 1024, bpm: 120, linear: false }],
+      }),
+    ).toThrow(RangeError);
+
+    // 64 pfields boundary (and minimum 3 pfields)
+    const maxPfields = [1, 0, 1, ...Array.from({ length: 61 }, (_, i) => i)];
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        events: [{ key: 1n, startBeat: 0, endBeat: 1, pfields: maxPfields }],
+      }),
+    ).not.toThrow();
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        events: [{ key: 1n, startBeat: 0, endBeat: 1, pfields: [...maxPfields, 64] }],
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        events: [{ key: 1n, startBeat: 0, endBeat: 1, pfields: [1, 0] }],
+      }),
+    ).toThrow(RangeError);
+
+    // 4 MiB payload cap (7810 * 537 + 257 + 75 = 4,194,302 <= 4,194,304; +8 bytes = 4,194,310 > 4 MiB)
+    const denseEvents = Array.from({ length: 7810 }, (_, index) => ({
+      key: BigInt(index + 1),
+      startBeat: index * 0.25,
+      endBeat: index * 0.25 + 0.25,
+      pfields: maxPfields,
+    }));
+    const nearCapEvents = [
+      ...denseEvents,
+      {
+        key: 7811n,
+        startBeat: 2000,
+        endBeat: 2001,
+        pfields: [1, 2000, 1, ...Array.from({ length: 26 }, () => 0)],
+      },
+    ];
+    const encodedNearCap = encodeRuntimeScorePublish({
+      ...candidate,
+      tempo: [{ beat: 0, bpm: 60, linear: false }],
+      events: nearCapEvents,
+      automations: [],
+    });
+    expect(encodedNearCap.length - 5).toBeLessThanOrEqual(4 * 1024 * 1024);
+
+    const overCapEvents = [
+      ...denseEvents,
+      {
+        key: 7811n,
+        startBeat: 2000,
+        endBeat: 2001,
+        pfields: [1, 2000, 1, ...Array.from({ length: 27 }, () => 0)],
+      },
+    ];
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        tempo: [{ beat: 0, bpm: 60, linear: false }],
+        events: overCapEvents,
+        automations: [],
+      }),
+    ).toThrow(RangeError);
+
+    // 256 automation channels boundary
+    const maxAutomations = Array.from({ length: 256 }, (_, index) => ({
+      name: `gk_ch_${index}`,
+      curve: AutomationCurveCode.LINEAR,
+      enabled: true,
+      resolutionDecimal: '-1',
+      points: [{ time: 0, value: 0.5 }],
+    }));
+    expect(() =>
+      encodeRuntimeScorePublish({ ...candidate, automations: maxAutomations }),
+    ).not.toThrow();
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        automations: [
+          ...maxAutomations,
+          {
+            name: 'gk_ch_256',
+            curve: AutomationCurveCode.LINEAR,
+            enabled: true,
+            resolutionDecimal: '-1',
+            points: [{ time: 0, value: 0.5 }],
+          },
+        ],
+      }),
+    ).toThrow(RangeError);
+
+    // 65536 total automation points boundary
+    const maxPoints = Array.from({ length: 32_768 }, (_, index) => ({
+      time: index * 0.01,
+      value: 0.5,
+    }));
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        automations: [
+          {
+            name: 'gk_p0',
+            curve: AutomationCurveCode.LINEAR,
+            enabled: true,
+            resolutionDecimal: '-1',
+            points: maxPoints,
+          },
+          {
+            name: 'gk_p1',
+            curve: AutomationCurveCode.LINEAR,
+            enabled: true,
+            resolutionDecimal: '-1',
+            points: maxPoints,
+          },
+        ],
+      }),
+    ).not.toThrow();
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        automations: [
+          {
+            name: 'gk_p0',
+            curve: AutomationCurveCode.LINEAR,
+            enabled: true,
+            resolutionDecimal: '-1',
+            points: maxPoints,
+          },
+          {
+            name: 'gk_p1',
+            curve: AutomationCurveCode.LINEAR,
+            enabled: true,
+            resolutionDecimal: '-1',
+            points: [...maxPoints, { time: 400, value: 0.5 }],
+          },
+        ],
+      }),
+    ).toThrow(RangeError);
+
+    // 60s tail cap
+    expect(() => encodeRuntimeScorePublish({ ...candidate, tailSeconds: 60 })).not.toThrow();
+    expect(() => encodeRuntimeScorePublish({ ...candidate, tailSeconds: 60.001 })).toThrow(
+      RangeError,
+    );
+    expect(() => encodeRuntimeScorePublish({ ...candidate, tailSeconds: -0.1 })).toThrow(
+      RangeError,
+    );
+
+    // Non-ASCII and overlong resolution text
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        automations: [{ ...candidate.automations[0], resolutionDecimal: `1${'0'.repeat(255)}` }],
+      }),
+    ).not.toThrow();
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        automations: [{ ...candidate.automations[0], resolutionDecimal: `1${'0'.repeat(256)}` }],
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        automations: [{ ...candidate.automations[0], resolutionDecimal: '0.1µ' }],
+      }),
+    ).toThrow(RangeError);
+
+    // Invalid UTF-8, NUL, empty, and overlong channel names
+    expect(() =>
+      encodeRuntimeScorePublish({
+        ...candidate,
+        automations: [{ ...candidate.automations[0], name: '調'.repeat(21) }],
+      }),
+    ).not.toThrow();
+    for (const badName of ['gk_\uD800', 'gk\0bad', '', 'a'.repeat(64), '調'.repeat(22)]) {
+      expect(() =>
+        encodeRuntimeScorePublish({
+          ...candidate,
+          automations: [{ ...candidate.automations[0], name: badName }],
+        }),
+      ).toThrow(RangeError);
+    }
+  });
+});
 
 describe('Automation Protocol Encoding', () => {
   it('encodes createAutomation with correct binary layout', () => {
