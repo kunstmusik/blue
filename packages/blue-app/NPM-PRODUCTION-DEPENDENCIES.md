@@ -26,6 +26,8 @@ Generated from the installed production dependency graph with `pnpm licenses lis
 
 ## MIT
 
+- `@blue/score-host` 0.0.1 (Blue workspace package)
+
 - `xmlchars` 2.2.0 (through `saxes`)
 
 - `@tanstack/react-query` 5.104.4 (added 2026-10-18; Tanner Linsley notice in `TanStack-Query-MIT.txt`)

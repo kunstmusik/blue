@@ -407,6 +407,7 @@ export { InversionProcessor } from './note-processors/inversion-processor';
 export { RetrogradeProcessor } from './note-processors/retrograde-processor';
 export { RotateProcessor } from './note-processors/rotate-processor';
 export { TimeWarpProcessor } from './note-processors/time-warp-processor';
+export { collectReferencedTuningProcessors, visitScoreGraph } from './score/visit-score-graph';
 export { TuningProcessor } from './note-processors/tuning-processor';
 export { SwitchProcessor } from './note-processors/switch-processor';
 export { SubListProcessor } from './note-processors/sublist-processor';

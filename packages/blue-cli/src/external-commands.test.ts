@@ -35,7 +35,7 @@ it('records setup errors so External cannot hide them as an empty score', () => 
 
 it('passes basename-only $infile/$outfile with cwd=projectDirectory containing spaces and cleans up temp files', () => {
   const base = makeTempDir();
-  const projectDir = path.join(base, 'Application Support', 'Blue Project');
+  const projectDir = path.join(base, 'Music & Scores $5', 'Blue Project');
   fs.mkdirSync(projectDir, { recursive: true });
   fs.writeFileSync(path.join(projectDir, 'sibling.txt'), 'cli-sibling');
   fs.writeFileSync(

@@ -1,20 +1,9 @@
-import { execFileSync } from 'child_process';
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { ExternalCommandExecutor } from '@blue/data';
-import {
-  prepareCommandLine,
-  shouldUseOutFile,
-  type ExternalTestRequest,
-  type ExternalTestResult,
-} from '../shared/external-executor';
-
-interface TempFileHandle {
-  fileName: string;
-  filePath: string;
-}
+import type { ExternalTestRequest, ExternalTestResult } from '../shared/external-executor';
+import { formatExternalExecutionError, runExternalScoreCommand } from '@blue/score-host';
 
 export interface ExternalProcessEnvOptions {
   baseEnv?: NodeJS.ProcessEnv;
@@ -25,30 +14,7 @@ export interface ExternalProcessEnvOptions {
 }
 
 const SYSTEM_PATH_ENTRIES = new Set(['/usr/bin', '/bin', '/usr/sbin', '/sbin']);
-const MAX_TEMP_FILE_ATTEMPTS = 16;
 const macOsSystemPathsCache = new Map<string, string[]>();
-
-function createTempFileSync(
-  dir: string,
-  prefix: string,
-  suffix: string,
-  content: string,
-): TempFileHandle {
-  for (let attempt = 0; attempt < MAX_TEMP_FILE_ATTEMPTS; attempt++) {
-    const fileName = `${prefix}${crypto.randomBytes(6).toString('hex')}${suffix}`;
-    const filePath = path.join(dir, fileName);
-    try {
-      fs.writeFileSync(filePath, content, { flag: 'wx', encoding: 'utf-8' });
-      return { fileName, filePath };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
-        continue;
-      }
-      throw err;
-    }
-  }
-  throw new Error('Failed to allocate unique temporary file');
-}
 
 function parsePathEntriesFile(filePath: string, homeDir: string): string[] {
   let content: string;
@@ -193,112 +159,16 @@ export function buildExternalProcessEnv(options?: ExternalProcessEnvOptions): No
   };
 }
 
-function toTrimmedOutput(value: string | Buffer | undefined): string {
-  if (typeof value === 'string') {
-    return value.trim();
-  }
-  if (Buffer.isBuffer(value)) {
-    return value.toString('utf-8').trim();
-  }
-  return '';
-}
-
-/** Formats child-process failures, surfacing stdout/stderr when not already in the error message. */
-export function formatExternalExecutionError(err: unknown): string {
-  const baseMessage = (err instanceof Error ? err.message : String(err)).trim();
-  const outputFields = err as { stdout?: string | Buffer; stderr?: string | Buffer } | null;
-  const stderr = toTrimmedOutput(outputFields?.stderr);
-  const stdout = toTrimmedOutput(outputFields?.stdout);
-
-  const parts = [baseMessage];
-  if (stderr && !baseMessage.includes(stderr)) {
-    parts.push(`stderr:\n${stderr}`);
-  }
-  if (stdout && !baseMessage.includes(stdout)) {
-    parts.push(`stdout:\n${stdout}`);
-  }
-  return parts.join('\n');
-}
-
 export function executeExternalTestSync(request: ExternalTestRequest): ExternalTestResult {
   const { commandLine, text, projectDir } = request;
-
-  if (commandLine.trim().length === 0 && text.trim().length === 0) {
-    return { ok: false, output: '', error: 'No command line or text to execute.' };
-  }
-
-  const workDir = projectDir || os.tmpdir();
-  let inFile: TempFileHandle | undefined;
-  let outFile: TempFileHandle | undefined;
-
   try {
-    const useOutFile = shouldUseOutFile(commandLine);
-    try {
-      inFile = createTempFileSync(workDir, 'blue-ext-in-', '.txt', text);
-      if (useOutFile) {
-        outFile = createTempFileSync(workDir, 'blue-ext-out-', '.sco', '');
-      }
-    } catch (err) {
-      return {
-        ok: false,
-        output: '',
-        error: `Failed to create temp file: ${err instanceof Error ? err.message : String(err)}`,
-      };
-    }
-
-    const preparedCmd = prepareCommandLine(commandLine, inFile.fileName, outFile?.fileName);
-
-    try {
-      const output = runCommandSync(preparedCmd, workDir, buildExternalProcessEnv());
-      let result: string;
-      if (useOutFile && outFile) {
-        try {
-          result = fs.readFileSync(outFile.filePath, 'utf-8');
-        } catch {
-          result = output;
-        }
-      } else {
-        result = output;
-      }
-      return { ok: true, output: result };
-    } catch (err) {
-      return {
-        ok: false,
-        output: '',
-        error: formatExternalExecutionError(err),
-      };
-    }
-  } finally {
-    if (inFile) {
-      try {
-        fs.rmSync(inFile.filePath, { force: true });
-      } catch {
-        /* ignore */
-      }
-    }
-    if (outFile) {
-      try {
-        fs.rmSync(outFile.filePath, { force: true });
-      } catch {
-        /* ignore */
-      }
-    }
+    return {
+      ok: true,
+      output: runExternalScoreCommand(commandLine, text, projectDir, buildExternalProcessEnv()),
+    };
+  } catch (error) {
+    return { ok: false, output: '', error: formatExternalExecutionError(error) };
   }
-}
-
-function runCommandSync(commandLine: string, cwd: string, env: NodeJS.ProcessEnv): string {
-  const isWindows = process.platform === 'win32';
-  const cmd = isWindows ? 'powershell.exe' : '/bin/sh';
-  const cmdArgs = isWindows ? ['-NoProfile', '-Command', commandLine] : ['-c', commandLine];
-
-  return execFileSync(cmd, cmdArgs, {
-    cwd,
-    env,
-    timeout: 30000,
-    maxBuffer: 1024 * 1024,
-    encoding: 'utf-8',
-    ...(isWindows ? { windowsHide: true } : {}),
-  });
 }
 
 export async function executeExternalTest(

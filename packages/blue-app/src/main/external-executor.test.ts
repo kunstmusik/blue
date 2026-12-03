@@ -2,12 +2,15 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
-import { prepareCommandLine, shouldUseOutFile } from '../shared/external-executor';
+import {
+  prepareCommandLine,
+  shouldUseOutFile,
+  formatExternalExecutionError,
+} from '@blue/score-host';
 import {
   buildExternalProcessEnv,
   createMainExternalExecutor,
   executeExternalTest,
-  formatExternalExecutionError,
 } from './external-executor';
 
 const EXTERNAL_PROCESS_TEST_TIMEOUT = 35_000;
@@ -277,6 +280,21 @@ describe('executeExternalTest', () => {
     EXTERNAL_PROCESS_TEST_TIMEOUT,
   );
 
+  it('reports a missing requested output file even when the generator writes to stdout', async () => {
+    const projectDir = makeTempDir();
+    fs.writeFileSync(
+      path.join(projectDir, 'remove.cjs'),
+      "require('node:fs').unlinkSync(process.argv[2]); process.stdout.write('diagnostic');",
+    );
+    const result = await executeExternalTest({
+      commandLine: 'node remove.cjs $outfile $infile',
+      text: 'score',
+      projectDir,
+    });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('ENOENT') });
+    expect(fs.readdirSync(projectDir)).toEqual(['remove.cjs']);
+  });
+
   it(
     'handles $outfile mode',
     async () => {
@@ -296,7 +314,7 @@ describe('executeExternalTest', () => {
     'uses basename-only $infile/$outfile with cwd=projectDir when projectDir contains spaces and cleans up temp files',
     async () => {
       const base = makeTempDir();
-      const projectDir = path.join(base, 'Application Support', 'Blue Project');
+      const projectDir = path.join(base, 'Music & Scores $5', 'Blue Project');
       fs.mkdirSync(projectDir, { recursive: true });
       fs.writeFileSync(path.join(projectDir, 'sibling.txt'), 'from-sibling');
       fs.writeFileSync(
