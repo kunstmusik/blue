@@ -192,23 +192,25 @@ function generateFixture(fixture: MixerFixture): {
   data: BlueData;
 } {
   const data = fixture.build();
-  const layout = fixture.id.startsWith('pan-contract-')
-    ? preflightAudioLayout(data, { projectDirectory: path.dirname(fixture.options.audioFile!) })
+  const { audioFile } = fixture.options;
+  const layout = audioFile
+    ? preflightAudioLayout(data, {
+        projectDirectory: path.dirname(audioFile),
+        isDiskRender: fixture.profile === 'disk',
+      })
     : null;
-  if (layout && !layout.success) throw new Error('panning fixture layout preflight failed');
+  if (layout && !layout.success)
+    throw new Error(`Audio layout preflight failed for fixture '${fixture.id}'`);
   const emitMetering = fixture.id === 'metering' || fixture.id === 'live-control-trace';
   if (fixture.profile === 'blueLive') {
-    const result = data.toBlueLiveCSD(undefined, emitMetering);
+    const result = data.toBlueLiveCSD(undefined, emitMetering, layout?.manifest);
     return { result, csdText: result.csdText, emitMetering, data };
   }
   if (fixture.profile === 'disk') {
-    const result = buildStandardCSD(data, 'disk', undefined, false);
+    const result = buildStandardCSD(data, 'disk', undefined, false, layout?.manifest);
     return { result, csdText: result.csdText, emitMetering: false, data };
   }
-  const result =
-    fixture.profile === 'realtime'
-      ? buildStandardCSD(data, 'realtime', undefined, emitMetering, layout?.manifest)
-      : buildStandardCSD(data, 'disk');
+  const result = buildStandardCSD(data, 'realtime', undefined, emitMetering, layout?.manifest);
   return { result, csdText: result.csdText, emitMetering, data };
 }
 
