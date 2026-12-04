@@ -79,7 +79,7 @@ if (ifadeOutTime > 0) then
   if (ifadeOutType == 0) then
     ioutCoef init -(1.0 - $GAIN_COEF_SMALL) / ifadeOutSamps
     if(imidStart == 1) then
-      kval init (1.0 - $GAIN_COEF_SMALL) * (ifadeStep / ifadeOutSamps)
+      kval init 1.0 + ioutCoef * ifadeStep
     endif
   elseif (ifadeOutType == 1) then
   elseif (ifadeOutType == 3) then
@@ -153,12 +153,12 @@ until (kcount >= ksmps) do
       kval = $GAIN_COEF_UNITY
       kval2 = $GAIN_COEF_UNITY
       kfadeStep = 0
+    else
+      asig[kcount] = $GAIN_COEF_UNITY
+      ainverse[kcount] = $GAIN_COEF_ZERO
+      kcount += 1
+      ktime += 1
     endif
-
-    asig[kcount] = $GAIN_COEF_UNITY
-    ainverse[kcount] = $GAIN_COEF_ZERO
-    kcount += 1
-    ktime += 1
 
   elseif (kstate == 3) then
     if(ktime >= idurSamps) then

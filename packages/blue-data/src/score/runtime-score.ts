@@ -133,8 +133,18 @@ function readGlobalTempo(globalScore: string): RuntimeScoreTempoPoint[] {
   return points;
 }
 
-function readTempo(data: BlueData): RuntimeScoreTempoPoint[] {
-  const global = readGlobalTempo(data.getGlobalOrcSco().getGlobalSco());
+export function readRuntimeScoreTempo(data: BlueData, clips = false): RuntimeScoreTempoPoint[] {
+  const authoredScore = data.getGlobalOrcSco().getGlobalSco();
+  const global = readGlobalTempo(
+    clips
+      ? authoredScore
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .split(/\r?\n/)
+          .map((line) => line.split(/;|\/\//, 1)[0]!.trim())
+          .filter((line) => /^t(?:\s|[+\-0-9.]|$)/.test(line))
+          .join('\n')
+      : authoredScore,
+  );
   const projectTempo = data.getScore().getTimeContext().getTempoMap();
   const project = projectTempo.isEnabled()
     ? projectTempo.getTempoPoints().map((point) => ({
@@ -145,7 +155,11 @@ function readTempo(data: BlueData): RuntimeScoreTempoPoint[] {
     : null;
   if (global.length) {
     // Whole-CSD playback rebases note times, but emits the global statement verbatim.
-    if (data.getRenderStartTime() !== 0 && global.some((point) => point.bpm !== global[0]!.bpm)) {
+    if (
+      !clips &&
+      data.getRenderStartTime() !== 0 &&
+      global.some((point) => point.bpm !== global[0]!.bpm)
+    ) {
       throw new Error(
         'Global tempo changes at a nonzero playback start require whole-CSD playback.',
       );
@@ -184,7 +198,7 @@ function readTempo(data: BlueData): RuntimeScoreTempoPoint[] {
       'Runtime Score requires finite positive tempo and unique ordered beats starting at zero.',
     );
   }
-  if (project && global.length === 0) {
+  if (!clips && project && global.length === 0) {
     const start = data.getRenderStartTime();
     const end = data.getRenderEndTime();
     // getTempoScore emits only the initial BPM for the legacy open range [0, 0].
@@ -206,23 +220,30 @@ function readTempo(data: BlueData): RuntimeScoreTempoPoint[] {
   return tempo;
 }
 
-function qualifyInstrument(instrument: Instrument): void {
-  const body =
-    instrument instanceof GenericInstrument
-      ? instrument.getText().trim().replace(/\r\n/g, '\n')
-      : '';
-  const oscillator =
-    /^aout oscili p([1-9]\d{0,4}), p([1-9]\d{0,4})\n(?:outs|blueMixerOut) aout, aout$/.exec(body);
+function getRuntimeVoiceBody(instrument: Instrument): string | undefined {
   if (
     !(instrument instanceof GenericInstrument) ||
     Object.getPrototypeOf(instrument) !== GenericInstrument.prototype ||
     instrument.getGlobalOrc().trim() ||
     instrument.getGlobalSco().trim() ||
     instrument.getOpcodeList().getOpcodes().length > 0 ||
-    /[\r\n]/.test(instrument.getName()) ||
+    /[\r\n]/.test(instrument.getName())
+  ) {
+    return undefined;
+  }
+  return instrument.getText().trim().replace(/\r\n/g, '\n');
+}
+
+function qualifyInstrument(instrument: Instrument): void {
+  const body = getRuntimeVoiceBody(instrument);
+  const oscillator =
+    body &&
+    /^aout oscili p([1-9]\d{0,4}), p([1-9]\d{0,4})\n(?:outs|blueMixerOut) aout, aout$/.exec(body);
+  if (
+    !oscillator ||
     !oscillator
-      ?.slice(1)
-      .every((field) => Number(field) >= 4 && Number(field) <= MAX_RUNTIME_SCORE_PFIELDS)
+      .slice(1)
+      .every((value) => Number(value) >= 4 && Number(value) <= MAX_RUNTIME_SCORE_PFIELDS)
   ) {
     throw new Error(`Runtime Score does not qualify the instrument "${instrument.getName()}".`);
   }
@@ -255,7 +276,7 @@ function isAsciiPrintable(text: string): boolean {
   return true;
 }
 
-function qualifyProjectDependencies(data: BlueData): void {
+function qualifyRuntimeScoreProject(data: BlueData): void {
   if (
     data.getGlobalOrcSco().getGlobalOrc().trim() ||
     data.getTableSet().getTables().trim() ||
@@ -316,7 +337,7 @@ function qualifyProjectDependencies(data: BlueData): void {
   }
 }
 
-function qualifyProcessors(chain: NoteProcessorChain): void {
+export function qualifyRuntimeScoreProcessors(chain: NoteProcessorChain): void {
   for (const processor of chain.getProcessors()) {
     const isArithmetic =
       (processor instanceof AddProcessor &&
@@ -348,13 +369,13 @@ function qualifyPlacement(object: PianoRoll | PolyObject, context: TimeContext):
       'Runtime Score requires finite nonnegative placements and finite repeat points.',
     );
   }
-  qualifyProcessors(object.getNoteProcessorChain());
+  qualifyRuntimeScoreProcessors(object.getNoteProcessorChain());
 }
 
 function qualifyScore(score: Score): PianoRoll[] {
   const rolls: PianoRoll[] = [];
   const context = score.getTimeContext();
-  qualifyProcessors(score.getNoteProcessorChain());
+  qualifyRuntimeScoreProcessors(score.getNoteProcessorChain());
 
   function addItem(item: unknown): void {
     if (!(item instanceof PianoRoll) || Object.getPrototypeOf(item) !== PianoRoll.prototype) {
@@ -374,7 +395,7 @@ function qualifyScore(score: Score): PianoRoll[] {
       }
       qualifyPlacement(group, context);
       for (const layer of group) {
-        qualifyProcessors(layer.getNoteProcessorChain());
+        qualifyRuntimeScoreProcessors(layer.getNoteProcessorChain());
         for (const item of layer) addItem(item);
       }
     } else if (
@@ -382,7 +403,7 @@ function qualifyScore(score: Score): PianoRoll[] {
       Object.getPrototypeOf(group) === TrackLayerGroup.prototype
     ) {
       for (const track of group) {
-        qualifyProcessors(track.getNoteProcessorChain());
+        qualifyRuntimeScoreProcessors(track.getNoteProcessorChain());
         const instrument = track.getInstrument();
         if (instrument?.isEnabled()) qualifyInstrument(instrument);
         for (const item of track) addItem(item);
@@ -418,7 +439,10 @@ function qualifyTemplate(roll: PianoRoll, noteTemplate: string, fields: Readonly
   }
 }
 
-function qualifyRollNotes(rolls: readonly PianoRoll[], context: TimeContext): void {
+export function qualifyRuntimeScoreRollNotes(
+  rolls: readonly PianoRoll[],
+  context: TimeContext,
+): void {
   let upperEventCount = 0;
   for (const roll of rolls) {
     const rollFieldNames = new Set(
@@ -457,7 +481,7 @@ function qualifyRollNotes(rolls: readonly PianoRoll[], context: TimeContext): vo
   }
 }
 
-function copySourceKeys(
+export function copyRuntimeScoreSourceKeys(
   rolls: readonly PianoRoll[],
   copiedRolls: readonly PianoRoll[],
   getIdentity: (node: object) => string,
@@ -567,17 +591,17 @@ export function prepareRuntimeScore(
   options: RuntimeScoreOptions = {},
 ): RuntimeScorePreparation {
   try {
-    qualifyProjectDependencies(data);
+    qualifyRuntimeScoreProject(data);
     const score = data.getScore();
-    const tempo = readTempo(data);
+    const tempo = readRuntimeScoreTempo(data);
     const rolls = qualifyScore(score);
-    qualifyRollNotes(rolls, score.getTimeContext());
+    qualifyRuntimeScoreRollNotes(rolls, score.getTimeContext());
 
     const snapshot = data.deepCopy('history');
     const snapshotScore = snapshot.getScore();
     snapshotScore.getTimeContext().setSampleRate(score.getTimeContext().getSampleRate());
     const copiedRolls = qualifyScore(snapshotScore);
-    const sources = copySourceKeys(
+    const sources = copyRuntimeScoreSourceKeys(
       rolls,
       copiedRolls,
       options.getSourceIdentity ?? getPortableSourceId,

@@ -6,7 +6,14 @@ import type { XmlLoadContext } from '../serialization/xml-load';
 import { Element } from '../serialization/xml-reader';
 import { loadSoundObjectFromXML } from '../sound-objects/sound-object-registry';
 import { checkShape } from '../utilities/xml';
-import { Clips, assertOwnedClip, type SceneCell, type ClipScene } from './clips';
+import {
+  Clips,
+  assertOwnedClip,
+  isClipLaunchMode,
+  isClipLaunchQuantization,
+  type SceneCell,
+  type ClipScene,
+} from './clips';
 import { assertClipItem } from './clip-copy';
 
 function addressKey(groupId: string, trackId: string): string {
@@ -57,10 +64,22 @@ export function readClips(
       message,
       recovery: 'Correct the scene, Track address or clip in a Clips-aware editor.',
     });
-  checkShape(root, ['version'], ['scene'], context, ['scene']);
+  checkShape(root, ['version', 'launchQuantization', 'launchMode'], ['scene'], context, ['scene']);
   const version = requireAttribute(root, 'version', context);
   if (version !== '1') throw error(root, '@version', version, 'Unsupported Clips version.');
   const clips = new Clips();
+  const grid = root.getAttribute('launchQuantization');
+  if (grid !== null) {
+    if (!isClipLaunchQuantization(grid))
+      throw error(root, '@launchQuantization', grid, 'Unsupported clip launch quantization.');
+    clips.launchQuantization = grid;
+  }
+  const launchMode = root.getAttribute('launchMode');
+  if (launchMode !== null) {
+    if (!isClipLaunchMode(launchMode))
+      throw error(root, '@launchMode', launchMode, 'Unsupported clip launch mode.');
+    clips.launchMode = launchMode;
+  }
   const { order, ambiguousGroups } = indexTrackAddresses(data);
   const scenes = new Set<string>(),
     clipIds = new Set<string>();
@@ -161,6 +180,12 @@ export function readClips(
 export function writeClips(data: BlueData, refs: ObjRefSaveMap): Element {
   const root = new Element('clips');
   root.setAttribute('version', '1');
+  const grid = data.getClips().launchQuantization;
+  if (!isClipLaunchQuantization(grid)) throw new Error('Unsupported clip launch quantization.');
+  if (grid !== '1 bar') root.setAttribute('launchQuantization', grid);
+  const launchMode = data.getClips().launchMode;
+  if (!isClipLaunchMode(launchMode)) throw new Error('Unsupported clip launch mode.');
+  if (launchMode !== 'triggerFromStart') root.setAttribute('launchMode', launchMode);
   const { order, ambiguousGroups } = indexTrackAddresses(data);
   function ordinal(cell: SceneCell): number {
     if (ambiguousGroups.has(cell.groupId))

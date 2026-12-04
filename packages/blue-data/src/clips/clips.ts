@@ -8,6 +8,30 @@ import { assertClipItem, cloneTrackItem } from './clip-copy';
 /** Arrangement behavior of a clip over a chosen scene span. */
 export type ClipMode = 'oneShot' | 'loop';
 
+/** Project-wide launcher grid. Fractions are divisions of a whole note. */
+export const CLIP_LAUNCH_QUANTIZATIONS = ['1 bar', '1/2', '1/4', '1/8', '1/16', 'None'] as const;
+/** Musical interval used to launch a clip or scene on the running performance clock. */
+export type ClipLaunchQuantization = (typeof CLIP_LAUNCH_QUANTIZATIONS)[number];
+
+/** Returns whether a serialized value names a supported launcher grid. */
+export function isClipLaunchQuantization(value: unknown): value is ClipLaunchQuantization {
+  return CLIP_LAUNCH_QUANTIZATIONS.some((setting) => setting === value);
+}
+
+/** Supported references for a newly launched clip's play position. */
+export const CLIP_LAUNCH_MODES = [
+  'triggerFromStart',
+  'legatoFromClip',
+  'legatoFromProject',
+] as const;
+/** Start at zero, inherit the playing Track clip’s local beat, or follow the Clips transport. */
+export type ClipLaunchMode = (typeof CLIP_LAUNCH_MODES)[number];
+
+/** Returns whether a serialized value names a supported clip launch mode. */
+export function isClipLaunchMode(value: unknown): value is ClipLaunchMode {
+  return CLIP_LAUNCH_MODES.some((mode) => mode === value);
+}
+
 /** Persistent address of a root Track in its owning group. */
 export interface ClipTrackAddress {
   /** Stable ID of the root Track group. */
@@ -61,6 +85,10 @@ export function assertOwnedClip(data: BlueData, cell: SceneCell): void {
 
 /** Ordered, dormant scene material owned by one project. */
 export class Clips {
+  /** Launch grid for this project. Older projects and new projects default to the next bar. */
+  launchQuantization: ClipLaunchQuantization = '1 bar';
+  /** Starting position for future launches, independently of the grid. Defaults to local beat zero. */
+  launchMode: ClipLaunchMode = 'triggerFromStart';
   /** Authored scene order, independent of Score Track order. */
   readonly scenes: ClipScene[] = [];
 
@@ -226,6 +254,8 @@ export class Clips {
   /** Copies all authored identities and content, retaining reference targets until project remapping. */
   deepCopy(mode: CopyMode = 'history'): Clips {
     const copy = new Clips();
+    copy.launchQuantization = this.launchQuantization;
+    copy.launchMode = this.launchMode;
     for (const scene of this.scenes)
       copy.scenes.push({
         ...scene,

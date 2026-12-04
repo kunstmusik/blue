@@ -394,7 +394,13 @@ export function saveAsXML(blueData: BlueData, objRefMap = new ObjRefSaveMap()): 
   root.addElement(state.opcodeList.saveAsXML());
   root.addElement(state.liveData.saveAsXML(objRefMap));
   root.addElement(state.score.saveAsXML(objRefMap));
-  if (blueData.getClips().scenes.length) root.addElement(writeClips(blueData, objRefMap));
+  const clips = blueData.getClips();
+  if (
+    clips.scenes.length ||
+    clips.launchQuantization !== '1 bar' ||
+    clips.launchMode !== 'triggerFromStart'
+  )
+    root.addElement(writeClips(blueData, objRefMap));
   root.addElement(state.scratchData.saveAsXML());
   root.addElement(state.noteProcessorChainMap.saveAsXML());
   root.addElement('renderStartTime').setText(state.renderStartTime.toString());

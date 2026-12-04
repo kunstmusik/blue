@@ -55,6 +55,12 @@ export type {
 } from './mixer/mute-solo-policy';
 export { buildStandardCSD, buildStandardCSDAsync } from './blue-data/csd-policy';
 export { prepareRuntimeScore } from './score/runtime-score';
+export { prepareClipPlayback, prepareClipPlaybackAsync } from './clips/clip-playback';
+export type {
+  ClipPlaybackPreparation,
+  ClipPlaybackSelection,
+  PreparedPlaybackClip,
+} from './clips/clip-playback';
 export type {
   RuntimeScoreEvent,
   RuntimeScoreOptions,
@@ -301,8 +307,22 @@ export {
 } from './score/layers/layer-color';
 
 // ─── Audio Score Layers ───
-export { Clips, createClipId } from './clips/clips';
-export type { ClipMode, ClipScene, SceneCell, ClipTrackAddress } from './clips/clips';
+export {
+  Clips,
+  createClipId,
+  CLIP_LAUNCH_MODES,
+  isClipLaunchMode,
+  CLIP_LAUNCH_QUANTIZATIONS,
+  isClipLaunchQuantization,
+} from './clips/clips';
+export type {
+  ClipLaunchMode,
+  ClipLaunchQuantization,
+  ClipMode,
+  ClipScene,
+  SceneCell,
+  ClipTrackAddress,
+} from './clips/clips';
 export type { ClipLibraryReplacement } from './clips/clip-copy';
 export { assertClipItem, copyClipItem } from './clips/clip-copy';
 export { AudioClip } from './score/audio/audio-clip';

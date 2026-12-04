@@ -2,6 +2,10 @@ import type { CompileData } from '../compile-data';
 import type { Note } from '../sound-objects/note';
 import type { PianoRoll } from '../sound-objects/piano-roll';
 import type { PianoNote } from '../sound-objects/piano-roll/piano-note';
+import type { NoteList } from '../sound-objects/note-list';
+
+// Numeric targets emitted into this transient Clips orchestra. Named helpers still compile normally.
+export const compiledClipTargets = new WeakMap<CompileData, Set<number>>();
 
 export const MAX_RUNTIME_SCORE_EVENTS = 8192;
 export const MAX_RUNTIME_SCORE_PFIELDS = 32_767;
@@ -17,6 +21,7 @@ export interface RuntimePianoRollSource {
 }
 
 const SOURCE_KEYS = new WeakMap<CompileData, ReadonlyMap<PianoRoll, RuntimePianoRollSource>>();
+const CLIP_SCORE_BUDGETS = new WeakMap<CompileData, RuntimePianoRollSource['budget']>();
 const EVENTS = new WeakMap<Note, { key: string; budget: RuntimePianoRollSource['budget'] }>();
 
 function recordEvent(note: Note, key: string, budget: RuntimePianoRollSource['budget']): void {
@@ -32,6 +37,17 @@ export function setRuntimeScoreSources(
   sources: ReadonlyMap<PianoRoll, RuntimePianoRollSource>,
 ): void {
   SOURCE_KEYS.set(compileData, sources);
+}
+
+export function beginRuntimeClipScore(compileData: CompileData): void {
+  CLIP_SCORE_BUDGETS.set(compileData, { remainingFields: MAX_RUNTIME_SCORE_TOTAL_PFIELDS });
+}
+
+export function recordRuntimeClipScoreNotes(compileData: CompileData, notes: NoteList): void {
+  const budget = CLIP_SCORE_BUDGETS.get(compileData);
+  if (!budget) return;
+  let index = 0;
+  for (const note of notes) recordEvent(note, String(index++), budget);
 }
 
 export function isRuntimeScoreGeneration(compileData: CompileData): boolean {

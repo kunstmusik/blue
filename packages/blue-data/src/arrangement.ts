@@ -17,7 +17,7 @@ import { checkRoot, checkShape } from './utilities/xml';
 import { Mixer } from './mixer/mixer';
 import { Channel } from './mixer/channel';
 import { Tables } from './tables';
-import { isRuntimeScoreGeneration } from './score/runtime-score-provenance';
+import { compiledClipTargets, isRuntimeScoreGeneration } from './score/runtime-score-provenance';
 import type { CopyMode } from './deep-copyable';
 
 /** Ordered assignments mapping Csound instrument IDs to project instruments. */
@@ -188,6 +188,32 @@ export class Arrangement {
 
   // ─── CSD Generation ───
 
+  private emitInstrument(
+    compileData: CompileData,
+    ia: InstrumentAssignment,
+    transformed: string,
+  ): string {
+    // Keep Java's intervening blank line before endin.
+    if (!transformed.endsWith('\n')) transformed += '\n';
+    if (!transformed.endsWith('\n\n')) transformed += '\n';
+    let entry = '',
+      exit = '';
+    const targets = compiledClipTargets.get(compileData);
+    if (targets) {
+      for (const label of ia.arrangementId.split(',')) {
+        const id = label.trim();
+        if (/^[1-9]\d*$/.test(id)) {
+          targets.add(Number(id));
+          entry = 'blueClipVoice p1\n';
+        }
+      }
+    } else if (isRuntimeScoreGeneration(compileData)) {
+      entry = `;@blue-score-voice ${ia.arrangementId}\n`;
+      exit = ';@blue-score-end\n';
+    }
+    return `\tinstr ${ia.arrangementId}\t;${ia.instr!.getName()}\n${entry}${transformed}${exit}\tendin\n\n`;
+  }
+
   /**
    * Generate the orchestra section from all enabled instruments.
    * Skips assignments where the instrument reference is not resolved
@@ -203,7 +229,6 @@ export class Arrangement {
     parameterMap?: Map<Instrument, Parameter[]>,
   ): string {
     const buffer: string[] = [];
-    const runtimeVoice = isRuntimeScoreGeneration(compileData);
 
     for (const ia of this.arrangement) {
       if (!ia.enabled) continue;
@@ -233,21 +258,7 @@ export class Arrangement {
         nchnls,
       );
 
-      // Java CSDRender appends "\n" after transformed text:
-      // buffer.append(transformed).append("\n");
-      // This ensures endin is on its own line
-      if (!transformed.endsWith('\n')) {
-        transformed += '\n';
-      }
-      if (!transformed.endsWith('\n\n')) {
-        transformed += '\n';
-      }
-
-      buffer.push(`\tinstr ${ia.arrangementId}\t;${ia.instr.getName()}\n`);
-      if (runtimeVoice) buffer.push(`;@blue-score-voice ${ia.arrangementId}\n`);
-      buffer.push(transformed);
-      if (runtimeVoice) buffer.push(';@blue-score-end\n');
-      buffer.push('\tendin\n\n');
+      buffer.push(this.emitInstrument(compileData, ia, transformed));
     }
 
     return buffer.join('');
@@ -280,16 +291,7 @@ export class Arrangement {
         nchnls,
       );
 
-      if (!transformed.endsWith('\n')) {
-        transformed += '\n';
-      }
-      if (!transformed.endsWith('\n\n')) {
-        transformed += '\n';
-      }
-
-      buffer.push(`\tinstr ${ia.arrangementId}\t;${ia.instr.getName()}\n`);
-      buffer.push(transformed);
-      buffer.push('\tendin\n\n');
+      buffer.push(this.emitInstrument(compileData, ia, transformed));
     }
 
     return buffer.join('');

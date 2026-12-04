@@ -15,6 +15,74 @@ import { AudioLayoutCompileError } from '../audio/audio-layout';
 import { fadeTypeToCsound } from '../audio/fade-type';
 
 const AUDIO_INSTRUMENT_PREFIX = 'track-audio-instrument:';
+const clipPlaybackClocks = new WeakMap<CompileData, number>();
+const filenameEncoder = new TextEncoder();
+const filenameDecoder = new TextDecoder();
+const MAX_CLIP_PLAYBACK_PATH_BYTES = 4096;
+
+// Runtime voice dispatch accepts only numeric p-fields. p4 replaces the usual
+// string with its byte count, and p13 onward carries the host-verified path.
+// This runs at initialization and leaves the normal file reader and fades intact.
+const CLIP_PLAYBACK_FILENAME_ORC = `iPathLength = p4
+Saudio_file init ""
+iField = 13
+while iField < 13 + iPathLength do
+    iByte pindex iField
+    Sbyte sprintf "%c", iByte
+    Saudio_file strcat Saudio_file, Sbyte
+    iField += 1
+od`;
+
+export function prepareClipAudioReaders(
+  compileData: CompileData,
+  trackIds: Iterable<string>,
+  context: TimeContext,
+  secondsPerBeat: number,
+): void {
+  clipPlaybackClocks.set(compileData, secondsPerBeat);
+  for (const id of trackIds) ensureTrackAudioPlaybackInstrument(id, context, compileData);
+}
+
+function readClipPlaybackFilename(clip: AudioClip, compileData: CompileData): Uint8Array {
+  const authoredPath = clip.getAudioFile();
+  const manifest = compileData.getAudioLayoutManifest();
+  const media = manifest?.observations.get(authoredPath);
+  const path = manifest?.playbackPaths?.get(authoredPath);
+  if (
+    media?.status === 'unsupported' ||
+    (media?.status === 'verified' && media.channels !== 1 && media.channels !== 2)
+  ) {
+    throw new Error(`Clips playback requires a mono or stereo recording ("${authoredPath}").`);
+  }
+  if (!media || media.status !== 'verified' || !path) {
+    throw new Error(
+      `Resolve or relink the audio file "${authoredPath}" before launching this clip.`,
+    );
+  }
+  const bytes = filenameEncoder.encode(path);
+  if (
+    bytes.length === 0 ||
+    bytes.length > MAX_CLIP_PLAYBACK_PATH_BYTES ||
+    path.includes('\0') ||
+    filenameDecoder.decode(bytes) !== path
+  ) {
+    throw new Error(`Relink "${authoredPath}" to an audio file with a supported UTF-8 path.`);
+  }
+  if (
+    !Number.isFinite(clip.getFileStartTime()) ||
+    clip.getFileStartTime() < 0 ||
+    (!clip.isLooping() && media.duration !== undefined && clip.getFileStartTime() >= media.duration)
+  ) {
+    throw new Error(`Set a source offset within the audio file "${authoredPath}".`);
+  }
+  return bytes;
+}
+
+function ensureTrackFadeOpcode(compileData: CompileData): void {
+  if (compileData.getCompilationVariable('BLUE_FADE_UDO') != null) return;
+  compileData.appendGlobalOrc(BLUE_FADE_UDO);
+  compileData.setCompilationVariable('BLUE_FADE_UDO', {});
+}
 
 function findAssociatedChannel(compileData: CompileData, trackId: string): Channel | undefined {
   for (const channel of compileData.getChannelIdAssignments().keys()) {
@@ -39,7 +107,8 @@ export function generateTrackAudioPlaybackNotes(
   if (clips.length === 0) return new NoteList();
 
   const manifest = compileData.getAudioLayoutManifest();
-  if (compileData.isPanningEnabled()) {
+  const secondsPerBeat = clipPlaybackClocks.get(compileData);
+  if (secondsPerBeat === undefined && compileData.isPanningEnabled()) {
     if (compileData.getNchnls() > 2) {
       throw new AudioLayoutCompileError(
         `Unsupported project output channel count (${compileData.getNchnls()})`,
@@ -84,10 +153,7 @@ export function generateTrackAudioPlaybackNotes(
     }
   }
 
-  if (compileData.getCompilationVariable('BLUE_FADE_UDO') == null) {
-    compileData.appendGlobalOrc(BLUE_FADE_UDO);
-    compileData.setCompilationVariable('BLUE_FADE_UDO', {});
-  }
+  ensureTrackFadeOpcode(compileData);
 
   const instrId = ensureTrackAudioPlaybackInstrument(trackId, context, compileData);
   const notes = new NoteList();
@@ -107,13 +173,15 @@ export function generateTrackAudioPlaybackNotes(
     const newDuration =
       usesEndTime && newEnd > adjustedEndTime ? adjustedEndTime - newStart : newEnd - newStart;
 
-    const note = Note.createNote(12);
+    const filename =
+      secondsPerBeat === undefined ? undefined : readClipPlaybackFilename(clip, compileData);
+    const note = Note.createNote(12 + (filename?.length ?? 0));
     note.setPField(String(instrId), 1);
     note.setStartTime(newStart);
     note.setSubjectiveDuration(newDuration);
     const filePath = clip.getAudioFile();
     const playbackPath = manifest?.playbackPaths?.get(filePath) ?? filePath;
-    if (playbackPath.includes('\\')) {
+    if (!filename && playbackPath.includes('\\')) {
       throw new AudioLayoutCompileError(
         'Csound cannot faithfully open audio file ' +
           JSON.stringify(filePath) +
@@ -121,15 +189,20 @@ export function generateTrackAudioPlaybackNotes(
         { code: 'UNREADABLE_AUDIO_FILE', filePath },
       );
     }
-    const scoreFile = playbackPath
-      .replaceAll('"', '\\"')
-      .replaceAll('$', '\\$')
-      .replaceAll('\r', '\\r')
-      .replaceAll('\n', '\\n');
-    note.setPField(`"${scoreFile}"`, 4);
+    if (filename) {
+      note.setPField(String(filename.length), 4);
+      filename.forEach((byte, index) => note.setPField(String(byte), 13 + index));
+    } else {
+      const scoreFile = playbackPath
+        .replaceAll('"', '\\"')
+        .replaceAll('$', '\\$')
+        .replaceAll('\r', '\\r')
+        .replaceAll('\n', '\\n');
+      note.setPField(`"${scoreFile}"`, 4);
+    }
     note.setPField(String(clipFileStart), 5);
-    note.setPField(String(startOffset), 6);
-    note.setPField(String(clipDur), 7);
+    note.setPField(String(startOffset * (secondsPerBeat ?? 1)), 6);
+    note.setPField(String(clipDur * (secondsPerBeat ?? 1)), 7);
     note.setPField(fadeTypeToCsound(clip.getFadeInType()).toString(), 8);
     note.setPField(String(clip.getFadeIn()), 9);
     note.setPField(fadeTypeToCsound(clip.getFadeOutType()).toString(), 10);
@@ -158,7 +231,28 @@ export function ensureTrackAudioPlaybackInstrument(
   const panningEnabled = compileData.isPanningEnabled();
   const nchnls = compileData.getNchnls();
 
-  if (!panningEnabled) {
+  if (clipPlaybackClocks.has(compileData)) {
+    ensureTrackFadeOpcode(compileData);
+    const channelId =
+      associatedChannel && compileData.getChannelIdAssignments().get(associatedChannel);
+    // A legato entry dispatches this full-cycle reader with only the remaining seconds in p3.
+    const template = getPlaybackInstrumentOrc(panningEnabled, nchnls)
+      .replace('Saudio_file = p4', CLIP_PLAYBACK_FILENAME_ORC)
+      .replace('ioffset = p6', 'ioffset = max(p6, p7 - p3)');
+    const direct = !mixerEnabled;
+    const output = (index: 0 | 1) =>
+      direct
+        ? index === 0
+          ? 'aDirectL'
+          : 'aDirectR'
+        : channelId === undefined
+          ? Mixer.getSubChannelVar(Mixer.MASTER_CHANNEL, index)
+          : Mixer.getChannelVar(channelId, index);
+    const body = template.replaceAll('{0}', output(0)).replaceAll('{1}', output(1));
+    instrument.setText(
+      direct ? `aDirectL init 0\naDirectR init 0\n${body}\noutc aDirectL, aDirectR\n` : body,
+    );
+  } else if (!panningEnabled) {
     if (!mixerEnabled) {
       // With the mixer disabled no BlueMixer instrument reads ga_bluemix_* or
       // ga_bluesub_* variables, so clips must output directly, matching how the
@@ -229,7 +323,11 @@ export function ensureTrackAudioPlaybackInstrument(
     }
   }
 
-  instrument.setName(`Track Audio Playback (${trackId})`);
+  instrument.setName(
+    clipPlaybackClocks.has(compileData)
+      ? 'Track Audio Playback'
+      : `Track Audio Playback (${trackId})`,
+  );
 
   const instrId = compileData.addInstrument(instrument);
   compileData.addInstrSourceId(instrument, trackId);
