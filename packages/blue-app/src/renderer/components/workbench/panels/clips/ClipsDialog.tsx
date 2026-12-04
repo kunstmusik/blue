@@ -16,10 +16,11 @@ interface Props {
   action: string;
   onAccept: () => void;
   disabled?: boolean;
+  actionDescriptionId?: string;
   destructive?: boolean;
   error?: string;
   returnFocus?: HTMLElement | null;
-  fallbackFocus?: HTMLElement | null;
+  getFallbackFocus?: () => HTMLElement | null;
 }
 
 export function ClipsDialog({
@@ -29,10 +30,11 @@ export function ClipsDialog({
   action,
   onAccept,
   disabled,
+  actionDescriptionId,
   destructive,
   error,
   returnFocus,
-  fallbackFocus,
+  getFallbackFocus,
 }: Props) {
   const host = useHostDocument();
   const ref = useRef<HTMLDialogElement>(null);
@@ -44,13 +46,28 @@ export function ClipsDialog({
     dialog.showModal();
     if (destructive) dialog.querySelector<HTMLButtonElement>('[data-cancel]')?.focus();
     return () => {
+      const ownsFocus = dialog.contains(host.activeElement) || host.activeElement === host.body;
       dialog.close();
-      const target = [opener, fallbackFocus].find(
-        (element) => element?.isConnected && element.ownerDocument === host,
-      );
-      target?.focus();
+      if (!ownsFocus) return;
+      const restoreFocus = () => {
+        const target =
+          opener?.isConnected && opener.ownerDocument === host ? opener : getFallbackFocus?.();
+        if (target?.isConnected && target.ownerDocument === host) target.focus();
+      };
+      if (!getFallbackFocus) {
+        restoreFocus();
+        return;
+      }
+      // A source canvas can disappear in this commit. Resolve its fallback
+      // after refs settle, while the dialog still owns focus recovery.
+      const focusAfterClose = host.activeElement;
+      queueMicrotask(() => {
+        if (host.activeElement === focusAfterClose || host.activeElement === host.body) {
+          restoreFocus();
+        }
+      });
     };
-  }, [host, destructive, returnFocus, fallbackFocus]);
+  }, [host, destructive, returnFocus, getFallbackFocus]);
   return host
     ? createPortal(
         <dialog
@@ -91,6 +108,7 @@ export function ClipsDialog({
                 )}
                 type="submit"
                 disabled={disabled}
+                aria-describedby={actionDescriptionId}
               >
                 {action}
               </button>

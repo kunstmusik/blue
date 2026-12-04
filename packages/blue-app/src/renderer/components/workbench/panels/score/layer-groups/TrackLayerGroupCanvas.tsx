@@ -103,6 +103,7 @@ interface Props {
   smpteFrameRate: number;
   meterMap: MeterMapSnapshot;
   onDoubleClickObject?: ScoreObjectDoubleClick;
+  getCopyFocusFallback?: () => HTMLElement | null;
 }
 
 type GestureMode =
@@ -242,6 +243,7 @@ export default function TrackLayerGroupCanvas({
   smpteFrameRate,
   meterMap,
   onDoubleClickObject,
+  getCopyFocusFallback,
 }: Props) {
   const { visibleStartBeats, visibleEndBeats } = useScoreViewportBounds(
     pixelsPerBeat,
@@ -253,6 +255,10 @@ export default function TrackLayerGroupCanvas({
     [tempoMap, smpteFrameRate, tempo],
   );
   const containerRef = useRef<HTMLDivElement>(null);
+  const getLocalCopyFocusFallback = useCallback(
+    () => containerRef.current ?? getCopyFocusFallback?.() ?? null,
+    [getCopyFocusFallback],
+  );
   const copySourceFocus = useRef<HTMLElement>(null);
   const colorPickerRef = useRef<ScoreObjectColorPickerHandle>(null);
   const colorPickerAnchorRef = useRef<ColorPickerAnchorRect | null>(null);
@@ -2567,7 +2573,7 @@ export default function TrackLayerGroupCanvas({
           source={clipDestination}
           onClose={() => setClipDestination(null)}
           returnFocus={copySourceFocus.current}
-          fallbackFocus={containerRef.current}
+          getFallbackFocus={getLocalCopyFocusFallback}
         />
       )}
     </ContextMenu.Root>

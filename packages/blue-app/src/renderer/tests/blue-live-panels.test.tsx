@@ -422,8 +422,8 @@ describe('Blue Live panel tab render tests (T045)', () => {
     });
     const menu = await openCellMenu(1, 0);
     expect(menu).not.toBeNull();
-    const labels = Array.from(menu.querySelectorAll('[role="menuitem"]')).map((item) =>
-      item.textContent?.trim(),
+    const labels = Array.from(menu.querySelectorAll('[role="menuitem"]')).map(
+      (item) => item.getAttribute('aria-label') ?? item.textContent?.trim(),
     );
     expect(labels).toEqual([
       'Add SoundObject',
@@ -448,7 +448,9 @@ describe('Blue Live panel tab render tests (T045)', () => {
     expect(byLabel('Remove')?.hasAttribute('data-disabled')).toBe(true);
     expect(byLabel('Cut')?.hasAttribute('data-disabled')).toBe(true);
     expect(byLabel('Copy')?.hasAttribute('data-disabled')).toBe(true);
-    expect(byLabel('Copy to Clips…')?.hasAttribute('data-disabled')).toBe(true);
+    expect(menu.querySelector('[aria-label="Copy to Clips…"]')?.getAttribute('aria-disabled')).toBe(
+      'true',
+    );
     expect(byLabel('Paste')?.hasAttribute('data-disabled')).toBe(true);
     expect(byLabel('Remove Row')?.hasAttribute('data-disabled')).toBe(false);
     expect(byLabel('Remove Column')?.hasAttribute('data-disabled')).toBe(false);

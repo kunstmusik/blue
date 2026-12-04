@@ -7,6 +7,7 @@ import type {
   TrackRef,
 } from '../../../../../shared/project-editor';
 import {
+  acceptProjectDocumentRevision,
   flushProjectDocumentPatches,
   getProjectDocumentRevision,
   getProjectHistoryParticipantContextId,
@@ -31,8 +32,9 @@ export async function commitClipsPatch(
   label: string,
   operationId: string = crypto.randomUUID(),
   isActive = () => true,
+  allowDuringSettlement = false,
 ): Promise<void> {
-  await flushProjectDocumentPatches();
+  await flushProjectDocumentPatches({ allowDuringSettlement });
   const current = captureClipsContext();
   if (
     !isActive() ||
@@ -51,8 +53,19 @@ export async function commitClipsPatch(
     label,
     patches: [{ clips }],
   });
-  // The canonical publication applies the new projection and revision together.
-  if (result.status === 'committed' || result.status === 'unchanged') return;
+  if (result.status === 'committed' || result.status === 'unchanged') {
+    // The history boundary may need to acknowledge this receipt before
+    // the renderer receives the matching canonical publication.
+    const { documentId, sessionId } = useProjectStore.getState();
+    if (
+      allowDuringSettlement &&
+      documentId === context.documentId &&
+      sessionId === context.sessionId
+    ) {
+      acceptProjectDocumentRevision(sessionId, result.revision);
+    }
+    return;
+  }
   throw new Error(
     result.status === 'failed'
       ? result.error
@@ -63,17 +76,19 @@ export async function commitClipsPatch(
 }
 
 export function clipTrackColumns(groups: ScoreLayerGroupSnapshot[]) {
-  return groups.flatMap((group) =>
-    group.groupType === 'track'
-      ? group.layers.map((track) => ({
-          groupId: group.groupId,
-          trackId: track.layerId,
-          groupName: group.name,
-          trackName: track.name,
-          items: track.items,
-        }))
-      : [],
-  );
+  return groups
+    .flatMap((group) =>
+      group.groupType === 'track'
+        ? group.layers.map((track) => ({
+            groupId: group.groupId,
+            trackId: track.layerId,
+            groupName: group.name,
+            trackName: track.name.trim(),
+            items: track.items,
+          }))
+        : [],
+    )
+    .map((column, index) => ({ ...column, trackName: column.trackName || 'Track ' + (index + 1) }));
 }
 
 export type ClipColumn = ReturnType<typeof clipTrackColumns>[number];

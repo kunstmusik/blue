@@ -54,11 +54,12 @@ export default function ScoreObjectEditorPanel(): React.ReactElement {
     // Timeline replacements (freeze/unfreeze) keep the stable objectId/location
     // while changing the concrete object type. Prefer the refreshed row target
     // over the selection store's pre-replacement target.
-    if (selectedRow?.editorTarget) return selectedRow.editorTarget;
+    if (!selectedObjectTarget?.clips && selectedRow?.editorTarget) return selectedRow.editorTarget;
     return selectedObjectTarget;
   }, [selectedObjectTarget, selectedRow]);
   const editorTargetKey = editorTarget ? JSON.stringify(editorTarget) : null;
-  const jmaskRevision = editorTarget?.editorObjectType === 'JMask' ? historyRevision : null;
+  const editorRevision =
+    editorTarget?.clips || editorTarget?.editorObjectType === 'JMask' ? historyRevision : null;
   const libraryEditorSession = useLibraryEditorStore((state) => {
     const libraryId = editorTarget?.library?.libraryId;
     if (!libraryId) return undefined;
@@ -91,13 +92,13 @@ export default function ScoreObjectEditorPanel(): React.ReactElement {
       try {
         // Undo and redo can publish while the patch queue is still paused.
         const doc = await window.blueAPI.getScoreObjectEditorDocument({ target: editorTarget });
-        if (!cancelled && (jmaskRevision === null || localPatchVersion.current === patchVersion)) {
+        if (!cancelled && (editorRevision === null || localPatchVersion.current === patchVersion)) {
           setDocument(doc);
         }
       } catch {
         if (!cancelled) {
           setDocument((current) =>
-            jmaskRevision !== null && current && JSON.stringify(current.target) === editorTargetKey
+            editorRevision !== null && current && JSON.stringify(current.target) === editorTargetKey
               ? current
               : null,
           );
@@ -109,7 +110,7 @@ export default function ScoreObjectEditorPanel(): React.ReactElement {
     return () => {
       cancelled = true;
     };
-  }, [loaded, selectedObjectId, editorTargetKey, jmaskRevision]);
+  }, [loaded, selectedObjectId, editorTargetKey, editorRevision]);
 
   useEffect(() => {
     if (document?.editor.kind !== 'polyObject') return;
@@ -207,6 +208,9 @@ export default function ScoreObjectEditorPanel(): React.ReactElement {
 
   if (
     (loading && !document) ||
+    (editorTarget?.clips &&
+      document &&
+      JSON.stringify(document.target.clips) !== JSON.stringify(editorTarget.clips)) ||
     (document?.editor.kind === 'structured' &&
       document.editor.editorFamily === 'JMask' &&
       JSON.stringify(document.target) !== editorTargetKey)

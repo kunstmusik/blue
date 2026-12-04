@@ -4,24 +4,41 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
-  type ReactNode,
   type RefObject,
 } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { ChevronDown, Plus, Square } from 'lucide-react';
+import { Ellipsis, Play, Plus } from 'lucide-react';
+import {
+  CLIP_LAUNCH_QUANTIZATIONS,
+  createClipId,
+  isClipLaunchMode,
+  isClipLaunchQuantization,
+} from '@blue/data';
+import { AppSelect } from '../../AppSelect';
 import type {
   ClipCellSnapshot,
   ClipSceneSnapshot,
   ClipsPatch,
 } from '../../../../shared/project-editor';
-import { clipsPatchActionLabel } from '../../../../shared/project-editor';
-import { getProjectDocumentRevision, useProjectStore } from '../../../stores/project-store';
+import { CLIP_SOUND_OBJECT_TYPES, clipsPatchActionLabel } from '../../../../shared/project-editor';
+import {
+  flushProjectDocumentPatches,
+  getProjectDocumentRevision,
+  useProjectStore,
+} from '../../../stores/project-store';
 import {
   PopoutDropdownMenuPortal,
   navigatePopoutMenu,
   portalEventIsolationProps,
 } from '../../../hooks/host-portals';
+import { useScoreSelectionStore } from '../../../stores/score-selection-store';
+import { useWorkbenchStore } from '../../../stores/workbench-store';
+import { useClipPlayback } from './clips/use-clip-playback';
+import { clipClipboardEntry, clipPasteDisabled } from './clips/clip-clipboard';
+import { readScoreEntryXml } from './score/layer-groups/score-clipboard-utils';
+import ClipBin, { type ClipGridAction } from './clips/ClipBin';
 import { useHostDocument } from '../../../hooks/use-host-document';
+import { registerHistoryEditorSettlement } from '../../../lib/history-scope-router';
 import ClipDestinationDialog from './clips/ClipDestinationDialog';
 import ClipMetadataDialog from './clips/ClipMetadataDialog';
 import ScenePlacementDialog from './clips/ScenePlacementDialog';
@@ -40,7 +57,6 @@ import {
 } from './clips/clip-commands';
 
 type GridTarget = { sceneId: string; groupId?: string; trackId?: string };
-type Action = { label: string; run: (context: ClipsContext) => void; disabledReason?: string };
 type Dialog =
   | {
       kind: 'edit' | 'duplicate' | 'place';
@@ -57,26 +73,31 @@ type Dialog =
       description: string;
     };
 
+function isCurrent(context: ClipsContext) {
+  const current = captureClipsContext();
+  return (
+    current?.documentId === context.documentId &&
+    current.sessionId === context.sessionId &&
+    current.revision === context.revision
+  );
+}
+
 function targetKey(target: GridTarget) {
   return JSON.stringify([target.sceneId, target.groupId, target.trackId]);
 }
 
 function GridActions({
   label,
-  children,
   actions,
   selected,
   onFocus,
   navigate,
-  color,
 }: {
   label: string;
-  children: ReactNode;
-  actions: Action[];
+  actions: ClipGridAction[];
   selected: boolean;
   onFocus: () => void;
   navigate: (e: KeyboardEvent<HTMLButtonElement>) => void;
-  color?: string;
 }) {
   const host = useHostDocument();
   const [context, setContext] = useState<ClipsContext | null>(null);
@@ -89,10 +110,10 @@ function GridActions({
       <DropdownMenu.Trigger asChild>
         <button
           type="button"
+          data-grid-focus
           tabIndex={selected ? 0 : -1}
           aria-label={label}
-          className="flex min-h-10 w-full items-center gap-2 rounded border border-app-border bg-app-surface px-2 py-1.5 text-left text-role-body hover:bg-app-hover focus-visible:outline-2 focus-visible:outline-app-focus"
-          style={color ? { borderLeftColor: color, borderLeftWidth: 4 } : undefined}
+          className="grid w-7 place-items-center rounded-r text-app-text-muted hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
           onFocus={onFocus}
           onPointerDown={(event) => event.currentTarget.focus()}
           onKeyDown={(e) => {
@@ -107,12 +128,7 @@ function GridActions({
             setContext(captureClipsContext());
           }}
         >
-          {children}
-          <ChevronDown
-            size={12}
-            aria-hidden="true"
-            className="ml-auto shrink-0 text-app-text-muted"
-          />
+          <Ellipsis size={14} aria-hidden="true" />
         </button>
       </DropdownMenu.Trigger>
       {host && context && (
@@ -149,13 +165,38 @@ export default function ClipsPanel() {
 
 function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null> }) {
   const scenes = useProjectStore((s) => s.clips.scenes);
+  const launchMode = useProjectStore((s) => s.clips.launchMode ?? 'triggerFromStart');
+  const launchQuantization = useProjectStore((s) => s.clips.launchQuantization ?? '1 bar');
   const groups = useProjectStore((s) => s.score.layerGroups);
   const loaded = useProjectStore((s) => s.loaded);
+  const {
+    playingClipIds,
+    queuedClipIds,
+    error: playbackError,
+    launchScene,
+    launchClip,
+    stopClip,
+    cancelLaunch,
+  } = useClipPlayback();
+  const openPanel = useWorkbenchStore((s) => s.openPanel);
+  const clipboard = useScoreSelectionStore((s) => s.clipboard);
+  const clipboardSequence = useRef(0);
+  const slotCommands = useRef(Promise.resolve());
+  const host = useHostDocument();
+  useLayoutEffect(() => {
+    if (host) return registerHistoryEditorSettlement(host, () => slotCommands.current);
+  }, [host]);
   const columns = clipTrackColumns(groups);
+  const showGroupName = new Set(columns.map((column) => column.groupId)).size > 1;
   const section = useRef<HTMLElement>(null);
   const createButton = useRef<HTMLButtonElement>(null);
   const lastFocused = useRef<Element | null>(null);
   const [selection, select] = useState<GridTarget | null>(null);
+  const focusedTarget = useRef<string | null>(null);
+  function selectTarget(target: GridTarget) {
+    focusedTarget.current = targetKey(target);
+    select(target);
+  }
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -167,9 +208,10 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     const host = section.current;
     const button =
       target &&
-      Array.from(
-        host?.querySelectorAll<HTMLButtonElement>('[data-grid-target] > button') ?? [],
-      ).find((b) => b.parentElement?.dataset.gridTarget === targetKey(target));
+      Array.from(host?.querySelectorAll<HTMLButtonElement>('[data-grid-focus]') ?? []).find(
+        (b) =>
+          b.closest<HTMLElement>('[data-grid-target]')?.dataset.gridTarget === targetKey(target),
+      );
     (button || createButton.current)?.focus();
   }, []);
   const chosenScene = scenes.find((s) => s.id === selection?.sceneId) ?? scenes[0];
@@ -254,28 +296,135 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       focusTarget(chosen);
     }
   }, [dialog, chosen, focusTarget]);
-  async function submit(context: ClipsContext, command: ClipsPatch) {
+  async function submit(
+    context: ClipsContext,
+    command: ClipsPatch,
+    label = clipsPatchActionLabel(command),
+  ) {
     setDialog(null);
     setBusy(true);
     setError('');
     const creating = command.type === 'createScene' || command.type === 'duplicateScene';
     try {
-      await commitClipsPatch(
-        context,
-        command,
-        clipsPatchActionLabel(command),
-        undefined,
-        () => active.current,
-      );
+      await commitClipsPatch(context, command, label, undefined, () => active.current);
       if (creating && active.current) setBeforeCreation(new Set(scenes.map((s) => s.id)));
+      return true;
     } catch (cause) {
       if (active.current) {
         setError(cause instanceof Error ? cause.message : String(cause));
       }
+      return false;
     } finally {
       if (active.current) setBusy(false);
     }
   }
+  async function runAction(command: () => Promise<void>) {
+    setError('');
+    try {
+      await slotCommands.current;
+      if (active.current) await command();
+    } catch (cause) {
+      if (active.current) setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  function selectClip(cell: ClipCellSnapshot | undefined, edit = false) {
+    if (cell?.kind !== 'clip' || !cell.editorTarget) return;
+    useScoreSelectionStore.getState().select(cell.clipId, false, cell.editorTarget);
+    if (edit) openPanel('ScoreObjectEditorTopComponent');
+  }
+
+  function toggleStop(
+    context: ClipsContext,
+    sceneId: string,
+    column: ClipColumn,
+    cell?: ClipCellSnapshot,
+  ) {
+    // A second bin can settle while the first history commit is in flight.
+    // Re-read its own slot and revision at the head of the queue.
+    setError('');
+    const submission = slotCommands.current
+      .catch(() => {})
+      .then(async () => {
+        await flushProjectDocumentPatches({ allowDuringSettlement: true });
+        const current = captureClipsContext();
+        if (
+          !active.current ||
+          !current ||
+          current.documentId !== context.documentId ||
+          current.sessionId !== context.sessionId
+        )
+          return;
+        const scene = useProjectStore.getState().clips.scenes.find((entry) => entry.id === sceneId);
+        if (!scene || clipCellAt(scene, column)?.kind !== cell?.kind) return;
+        const patch = {
+          type: cell?.kind === 'stop' ? ('clearCell' as const) : ('setStop' as const),
+          sceneId,
+          track: clipTrackRef(column, current),
+          expected: expectedClipCell(cell),
+        };
+        await commitClipsPatch(
+          current,
+          patch,
+          clipsPatchActionLabel(patch),
+          undefined,
+          () => active.current,
+          true,
+        );
+      });
+    slotCommands.current = submission;
+    void submission
+      .catch((cause) => {
+        if (active.current) setError(cause instanceof Error ? cause.message : String(cause));
+      })
+      .finally(() => {
+        if (slotCommands.current === submission) slotCommands.current = Promise.resolve();
+      });
+    return submission;
+  }
+
+  async function createClip(
+    context: ClipsContext,
+    sceneId: string,
+    column: ClipColumn,
+    cell: ClipCellSnapshot | undefined,
+    objectType: string,
+  ) {
+    if (cell?.kind === 'clip') return;
+    await slotCommands.current.catch(() => {});
+    const current = captureClipsContext();
+    if (
+      !active.current ||
+      !current ||
+      current.documentId !== context.documentId ||
+      current.sessionId !== context.sessionId
+    )
+      return;
+    const currentScene = useProjectStore
+      .getState()
+      .clips.scenes.find((entry) => entry.id === sceneId);
+    if (!currentScene || clipCellAt(currentScene, column)?.kind !== cell?.kind) return;
+    const target = targetKey({ sceneId, groupId: column.groupId, trackId: column.trackId });
+    const clipId = createClipId();
+    if (
+      !(await submit(current, {
+        type: 'createClip',
+        sceneId,
+        track: clipTrackRef(column, current),
+        expected: { kind: cell?.kind ?? 'keep' },
+        clipId,
+        objectType,
+      })) ||
+      !active.current ||
+      focusedTarget.current !== target
+    )
+      return;
+
+    const scene = useProjectStore.getState().clips.scenes.find((entry) => entry.id === sceneId);
+    const created = scene && clipCellAt(scene, column);
+    if (created?.kind === 'clip' && created.clipId === clipId) selectClip(created, true);
+  }
+
   function navigate(e: KeyboardEvent<HTMLButtonElement>, row: number, column: number) {
     let nextRow = row,
       nextColumn = column;
@@ -311,7 +460,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     row: number,
     column?: ClipColumn,
     cell?: ClipCellSnapshot,
-  ): Action[] {
+  ): ClipGridAction[] {
     const target = { sceneId: scene.id, groupId: column?.groupId, trackId: column?.trackId };
     const open = (kind: 'edit' | 'duplicate' | 'place', context: ClipsContext) =>
       setDialog({ kind, context, target, clipId: cell?.kind === 'clip' ? cell.clipId : undefined });
@@ -370,49 +519,71 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       track: clipTrackRef(column, c),
       expected: expectedClipCell(cell),
     });
-    const result: Action[] = [];
-    if (cell?.kind === 'clip')
-      result.push(
-        { label: 'Edit clip', run: (c) => open('edit', c) },
-        { label: 'Duplicate clip', run: (c) => open('duplicate', c) },
-        { label: 'Place in Score', run: (c) => open('place', c) },
-      );
-    if (cell?.kind !== 'stop')
-      result.push({
-        label: 'Set Stop',
-        run: (c) => {
-          const patch = { type: 'setStop' as const, ...slot(c) };
-          if (cell)
-            confirm(
-              c,
-              patch,
-              'Set Stop',
-              `Replace ${clipCellName(cell)} with Stop on ${column.groupName} / ${column.trackName}?`,
-            );
-          else void submit(c, patch);
-        },
+    const paste: ClipGridAction = {
+      label: 'Paste',
+      shortcut: 'v',
+      disabledReason: clipPasteDisabled(clipboard),
+      run: (context) =>
+        void runAction(async () => {
+          const entry = clipboard[0];
+          if (!entry) return;
+          const serializedXml = await readScoreEntryXml(entry);
+          if (!serializedXml) throw new Error('Could not read the copied SoundObject.');
+          if (!active.current || !isCurrent(context)) return;
+          await submit(context, {
+            type: 'pasteClip',
+            ...slot(context),
+            clipId: createClipId(),
+            serializedXml,
+            mode: entry.clipMode ?? 'oneShot',
+          });
+        }),
+    };
+    if (cell?.kind !== 'clip') {
+      return [
+        paste,
+        ...CLIP_SOUND_OBJECT_TYPES.map((type) => ({
+          label: type,
+          run: (context: ClipsContext) => void createClip(context, scene.id, column, cell, type),
+        })),
+      ];
+    }
+    const toClipboard = (context: ClipsContext, cut: boolean) =>
+      void runAction(async () => {
+        const sequence = ++clipboardSequence.current;
+        const previous = useScoreSelectionStore.getState().clipboard;
+        const serializedXml = await window.blueAPI.readScoreObjectXml(cell.editorTarget);
+        if (!serializedXml) throw new Error('Could not read this SoundObject.');
+        const stillCopying = () =>
+          sequence === clipboardSequence.current &&
+          previous === useScoreSelectionStore.getState().clipboard;
+        if (!active.current || !isCurrent(context) || !stillCopying()) return;
+        const entry = clipClipboardEntry(cell, serializedXml);
+        if (cut && !(await submit(context, { type: 'clearCell', ...slot(context) }, 'Cut clip')))
+          return;
+        if (stillCopying()) useScoreSelectionStore.getState().copySelected([entry]);
       });
-    if (cell)
-      result.push({
+    return [
+      { label: 'Open SoundObject', run: () => selectClip(cell, true) },
+      { label: 'Edit clip', run: (c) => open('edit', c) },
+      { label: 'Duplicate clip', run: (c) => open('duplicate', c) },
+      { label: 'Place in Score', run: (c) => open('place', c) },
+      {
         label: 'Clear slot',
         run: (c) =>
           confirm(
             c,
             { type: 'clearCell', ...slot(c) },
             'Clear slot',
-            'Clear ' +
-              clipCellName(cell) +
-              ' in ' +
-              scene.name +
-              ' on ' +
-              column.groupName +
-              ' / ' +
-              column.trackName +
-              '?',
+            'Clear ' + clipCellName(cell) + ' in ' + scene.name + ' on ' + column.trackName + '?',
           ),
-      });
-    return result;
+      },
+      { label: 'Cut', shortcut: 'x', run: (context) => toClipboard(context, true) },
+      { label: 'Copy', shortcut: 'c', run: (context) => toClipboard(context, false) },
+      paste,
+    ];
   }
+
   const dialogScene = scenes.find((s) => s.id === dialog?.target.sceneId);
   const dialogColumn = columns.find(
     (c) => c.groupId === dialog?.target.groupId && c.trackId === dialog?.target.trackId,
@@ -473,15 +644,50 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
           <Plus size={14} aria-hidden="true" />
           Create Scene
         </button>
+        <label className="inline-flex items-center gap-2 text-role-body text-app-text-muted">
+          Launch Quantization
+          <AppSelect
+            aria-label="Launch Quantization"
+            disabled={!loaded}
+            value={launchQuantization}
+            options={CLIP_LAUNCH_QUANTIZATIONS.map((value) => ({
+              value,
+              label: value === '1 bar' ? '1 Bar' : value,
+            }))}
+            onValueChange={(value) => {
+              const context = captureClipsContext();
+              if (context && isClipLaunchQuantization(value))
+                void submit(context, { type: 'setLaunchQuantization', value });
+            }}
+          />
+        </label>
+        <label className="inline-flex items-center gap-2 text-role-body text-app-text-muted">
+          Launch Mode
+          <AppSelect
+            aria-label="Launch Mode"
+            disabled={!loaded}
+            value={launchMode}
+            options={[
+              { value: 'triggerFromStart', label: 'Trigger from Start' },
+              { value: 'legatoFromClip', label: 'Legato from Clip' },
+              { value: 'legatoFromProject', label: 'Legato from Project' },
+            ]}
+            onValueChange={(value) => {
+              const context = captureClipsContext();
+              if (context && isClipLaunchMode(value))
+                void submit(context, { type: 'setLaunchMode', value });
+            }}
+          />
+        </label>
         {!columns.length && (
           <button className={clipButton} disabled={!loaded} onClick={addTrack}>
             Add Track Layer
           </button>
         )}
       </div>
-      {error && (
+      {(error || playbackError) && (
         <p role="alert" className="px-3 py-1 text-role-body text-app-danger">
-          {error}
+          {error || playbackError}
         </p>
       )}
       {!columns.length && (
@@ -512,8 +718,12 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                   key={JSON.stringify([c.groupId, c.trackId])}
                   className="min-w-36 px-2 pb-1"
                 >
-                  <span className="block text-role-callout text-app-text-muted">{c.groupName}</span>
-                  <span className="text-role-body">{c.trackName}</span>
+                  <span className="block text-role-headline font-bold">{c.trackName}</span>
+                  {showGroupName && c.groupName && c.groupName !== c.trackName && (
+                    <span className="block text-role-callout text-app-text-muted">
+                      {c.groupName}
+                    </span>
+                  )}
                 </th>
               ))}
             </tr>
@@ -528,16 +738,30 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                     className="sticky left-0 bg-app-bg"
                     data-grid-target={targetKey(rowTarget)}
                   >
-                    <GridActions
-                      label={s.name + ', scene actions'}
-                      actions={actions(s, row)}
-                      selected={chosen?.sceneId === s.id && !chosenColumn}
-                      navigate={(e) => navigate(e, row, -1)}
-                      onFocus={() => select(rowTarget)}
-                      color={s.color}
+                    <div
+                      className="flex min-h-10 rounded border border-app-border bg-app-surface"
+                      style={{ borderLeft: '3px solid ' + s.color }}
                     >
-                      {s.name}
-                    </GridActions>
+                      <button
+                        type="button"
+                        tabIndex={chosen?.sceneId === s.id && !chosenColumn ? 0 : -1}
+                        className="flex min-w-0 flex-1 items-center gap-2 px-2 text-left text-role-body hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
+                        aria-label={'Launch scene ' + s.name}
+                        onClick={() => void runAction(() => launchScene(s.id))}
+                        onFocus={() => selectTarget(rowTarget)}
+                        onKeyDown={(event) => navigate(event, row, -1)}
+                      >
+                        <Play size={13} className="shrink-0" aria-hidden="true" />
+                        <span className="truncate">{s.name}</span>
+                      </button>
+                      <GridActions
+                        label={s.name + ', scene actions'}
+                        actions={actions(s, row)}
+                        selected={chosen?.sceneId === s.id && !chosenColumn}
+                        navigate={(e) => navigate(e, row, -1)}
+                        onFocus={() => selectTarget(rowTarget)}
+                      />
+                    </div>
                   </th>
                   {columns.map((c, col) => {
                     const target = { sceneId: s.id, groupId: c.groupId, trackId: c.trackId };
@@ -551,33 +775,39 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                         : undefined;
                     return (
                       <td key={targetKey(target)} data-grid-target={targetKey(target)}>
-                        <GridActions
+                        <ClipBin
                           label={[
                             s.name,
-                            c.groupName + ' / ' + c.trackName,
+                            c.groupName ? c.groupName + ' / ' + c.trackName : c.trackName,
                             cell?.kind === 'clip' ? 'Clip ' + name : name,
                             mode,
                           ]
                             .filter(Boolean)
                             .join(', ')}
+                          address={s.name + ' on ' + c.trackName}
+                          cell={cell}
+                          playing={cell?.kind === 'clip' && playingClipIds.has(cell.clipId)}
+                          queued={cell?.kind === 'clip' && queuedClipIds.has(cell.clipId)}
                           actions={actions(s, row, c, cell)}
                           selected={chosen != null && targetKey(chosen) === targetKey(target)}
-                          onFocus={() => select(target)}
+                          onFocus={() => selectTarget(target)}
                           navigate={(e) => navigate(e, row, col)}
-                          color={cell?.kind === 'clip' ? cell.color : undefined}
-                        >
-                          {cell?.kind === 'stop' && (
-                            <Square size={11} fill="currentColor" aria-hidden="true" />
-                          )}
-                          <span className={cell ? '' : 'text-app-text-muted'}>
-                            {name}
-                            {mode && (
-                              <small className="block text-role-callout text-app-text-muted">
-                                {mode} · {cell?.kind === 'clip' && cell.durationBeats} beats
-                              </small>
-                            )}
-                          </span>
-                        </GridActions>
+                          onSelect={() => selectClip(cell)}
+                          onEdit={(context) => {
+                            if (cell?.kind === 'clip') selectClip(cell, true);
+                            else void createClip(context, s.id, c, cell, 'PianoRoll');
+                          }}
+                          onToggleStop={(context) => toggleStop(context, s.id, c, cell)}
+                          onTransport={() => {
+                            if (cell?.kind !== 'clip') return;
+                            const transport = queuedClipIds.has(cell.clipId)
+                              ? cancelLaunch
+                              : playingClipIds.has(cell.clipId)
+                                ? stopClip
+                                : launchClip;
+                            void runAction(() => transport(s.id, cell.clipId));
+                          }}
+                        />
                       </td>
                     );
                   })}

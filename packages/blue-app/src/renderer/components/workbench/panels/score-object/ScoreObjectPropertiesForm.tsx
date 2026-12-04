@@ -296,15 +296,17 @@ export default function ScoreObjectPropertiesForm({
         <CommitTextInput value={shared.name} onCommit={handleNameCommit} />
       </FieldRow>
 
-      <FieldRow label="Start Time:">
-        <TimeUnitEditor
-          valueBeats={shared.startTime.value}
-          timeBase={shared.startTime.timeBase}
-          timeContext={timeCtx}
-          durationMode={false}
-          onCommit={handleStartTimeCommit}
-        />
-      </FieldRow>
+      {!target.clips && (
+        <FieldRow label="Start Time:">
+          <TimeUnitEditor
+            valueBeats={shared.startTime.value}
+            timeBase={shared.startTime.timeBase}
+            timeContext={timeCtx}
+            durationMode={false}
+            onCommit={handleStartTimeCommit}
+          />
+        </FieldRow>
+      )}
 
       <FieldRow label="Subjective Duration:">
         <TimeUnitEditor

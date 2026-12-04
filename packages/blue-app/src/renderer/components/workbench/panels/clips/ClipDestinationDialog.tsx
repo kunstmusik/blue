@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   clipsPatchActionLabel,
-  type ClipCellExpected,
   type TrackItemRef,
   type TrackRef,
 } from '../../../../../shared/project-editor';
@@ -11,7 +10,6 @@ import { ClipsDialog } from './ClipsDialog';
 import {
   captureClipsContext,
   clipCellAt,
-  clipCellName,
   clipTrackColumns,
   clipTrackRef,
   commitClipsPatch,
@@ -27,12 +25,12 @@ export default function ClipDestinationDialog({
   source,
   onClose,
   returnFocus,
-  fallbackFocus,
+  getFallbackFocus,
 }: {
   source: ClipDestinationSource;
   onClose: () => void;
   returnFocus?: HTMLElement | null;
-  fallbackFocus?: HTMLElement | null;
+  getFallbackFocus?: () => HTMLElement | null;
 }) {
   const [context] = useState(captureClipsContext);
   const documentId = useProjectStore((s) => s.documentId);
@@ -42,9 +40,9 @@ export default function ClipDestinationDialog({
   const live = useProjectStore((s) => s.blueLive);
   const [sceneId, setSceneId] = useState('');
   const [trackKey, setTrackKey] = useState('');
-  const [replacement, setReplacement] = useState<ClipCellExpected | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const fixedTrackReasonId = useId();
   const active = useRef(true);
   useEffect(() => {
     active.current = true;
@@ -58,15 +56,17 @@ export default function ClipDestinationDialog({
       : source.kind === 'duplicate'
         ? source.track
         : undefined;
+  const fixedTrackReason =
+    source.kind === 'score'
+      ? 'Score copies stay on the source Track to keep its routing.'
+      : source.kind === 'duplicate'
+        ? 'Clip duplicates stay on the source Track to keep its routing.'
+        : undefined;
   const key = (groupId: string, trackId: string) => JSON.stringify([groupId, trackId]);
   const selectedKey = fixed ? key(fixed.rootGroupId, fixed.trackId) : trackKey;
   const column = columns.find((c) => key(c.groupId, c.trackId) === selectedKey);
   const scene = scenes.find((s) => s.id === sceneId);
   const cell = scene && column ? clipCellAt(scene, column) : undefined;
-  const changedDestination =
-    replacement &&
-    (replacement.kind !== cell?.kind ||
-      (replacement.kind === 'clip' && cell?.kind === 'clip' && replacement.clipId !== cell.clipId));
   const eligibleScenes = scenes.filter(
     (s) => source.kind !== 'duplicate' || s.id !== source.sceneId,
   );
@@ -74,7 +74,9 @@ export default function ClipDestinationDialog({
     source.kind === 'score'
       ? column?.items.some((i) => i.objectId === source.item.objectId)
       : source.kind === 'blueLive'
-        ? live?.bins.cells.some((col) => col.some((c) => c?.uniqueId === source.liveObjectId))
+        ? live?.bins.cells.some((col) =>
+            col.some((c) => c?.uniqueId === source.liveObjectId && c.hasSoundObject),
+          )
         : scenes
             .find((s) => s.id === source.sceneId)
             ?.cells.some(
@@ -90,30 +92,24 @@ export default function ClipDestinationDialog({
     context.revision !== revision ||
     !sourceExists ||
     (fixed && (fixed.projectSessionId !== sessionId || fixed.projectRevision !== revision));
-  const reason = changedDestination
-    ? 'The destination changed. Cancel and choose the destination again.'
-    : stale
-      ? 'The source or project changed. Cancel and choose the source again.'
-      : !eligibleScenes.length
-        ? 'Create a destination scene in Clips first.'
-        : !columns.length
-          ? 'Add a Track Layer in Clips first.'
-          : '';
+  const reason = stale
+    ? 'The source or project changed. Cancel and choose the source again.'
+    : !eligibleScenes.length
+      ? 'Create a destination scene in Clips first.'
+      : !columns.length
+        ? 'Add a Track Layer in Clips first.'
+        : '';
   useEffect(() => {
     if (!context || context.documentId !== documentId || context.sessionId !== sessionId) onClose();
   }, [context, documentId, sessionId, onClose]);
 
   async function accept() {
     if (busy || reason || !scene || !column || !context) return;
-    if (cell && !replacement) {
-      setReplacement(expectedClipCell(cell));
-      return;
-    }
     setBusy(true);
     const slot = {
       sceneId: scene.id,
       track: clipTrackRef(column, context),
-      expected: replacement ?? expectedClipCell(cell),
+      expected: expectedClipCell(cell),
     };
     try {
       const command =
@@ -143,66 +139,57 @@ export default function ClipDestinationDialog({
       }
     }
   }
-  const replacing = !!replacement && !changedDestination && !!cell && !stale;
   return (
     <ClipsDialog
-      key={replacing ? 'replace' : 'choose'}
-      title={
-        replacing
-          ? 'Replace clip slot?'
-          : source.kind === 'duplicate'
-            ? 'Duplicate clip'
-            : 'Copy to Clips'
-      }
+      title={source.kind === 'duplicate' ? 'Duplicate clip' : 'Copy to Clips'}
       onClose={onClose}
       returnFocus={returnFocus}
-      fallbackFocus={fallbackFocus}
+      getFallbackFocus={getFallbackFocus}
       onAccept={() => void accept()}
       disabled={busy || !!reason || !column || !scene}
-      action={replacing ? 'Replace' : source.kind === 'duplicate' ? 'Duplicate' : 'Copy'}
-      destructive={replacing}
+      action={source.kind === 'duplicate' ? 'Duplicate' : 'Copy'}
       error={reason || error}
     >
-      {replacing ? (
-        <p>
-          Replace {clipCellName(cell)} in {scene?.name} on {column?.groupName} / {column?.trackName}
-          ?
-        </p>
-      ) : (
-        <>
-          <label className="block">
-            Scene
-            <AppSelect
-              aria-label="Scene"
-              className="w-full"
-              disabled={!!changedDestination || !!stale}
-              value={sceneId}
-              onValueChange={setSceneId}
-              options={[
-                { value: '', label: 'Choose a scene' },
-                ...eligibleScenes.map((s) => ({ value: s.id, label: s.name })),
-              ]}
-            />
-          </label>
-          <label className="block">
-            Track
-            <AppSelect
-              aria-label="Track"
-              className="w-full"
-              disabled={!!fixed || !!changedDestination || !!stale}
-              value={selectedKey}
-              onValueChange={setTrackKey}
-              options={[
-                { value: '', label: 'Choose a Track' },
-                ...columns.map((c) => ({
-                  value: key(c.groupId, c.trackId),
-                  label: `${c.groupName} / ${c.trackName}`,
-                })),
-              ]}
-            />
-          </label>
-        </>
-      )}
+      <label className="block">
+        Scene
+        <AppSelect
+          aria-label="Scene"
+          className="w-full"
+          disabled={!!stale}
+          value={sceneId}
+          onValueChange={setSceneId}
+          options={[
+            { value: '', label: 'Choose a scene' },
+            ...eligibleScenes.map((s) => ({ value: s.id, label: s.name })),
+          ]}
+        />
+      </label>
+      <label className="block">
+        Track
+        <AppSelect
+          aria-label="Track"
+          aria-describedby={fixedTrackReason ? fixedTrackReasonId : undefined}
+          className="w-full"
+          disabled={!!fixed || !!stale}
+          value={selectedKey}
+          onValueChange={setTrackKey}
+          options={[
+            { value: '', label: 'Choose a Track' },
+            ...columns.map((c) => ({
+              value: key(c.groupId, c.trackId),
+              label: `${c.groupName} / ${c.trackName}`,
+            })),
+          ]}
+        />
+        {fixedTrackReason && (
+          <span
+            id={fixedTrackReasonId}
+            className="mt-1 block text-role-callout text-app-text-muted"
+          >
+            {fixedTrackReason}
+          </span>
+        )}
+      </label>
     </ClipsDialog>
   );
 }

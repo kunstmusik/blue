@@ -38,6 +38,7 @@ import { isContextMenuKey, openKeyboardContextMenu } from '../../../../utils/key
 import { useHostDocument } from '../../../../hooks/use-host-document';
 import CommitNumberInput from '../../../CommitNumberInput';
 import ClipDestinationDialog, { type ClipDestinationSource } from '../clips/ClipDestinationDialog';
+import { ClipsMenuItem } from '../clips/ClipsMenuItem';
 
 export default function LiveSpaceTab(): React.ReactElement {
   const loaded = useProjectStore((state) => state.loaded);
@@ -59,6 +60,12 @@ export default function LiveSpaceTab(): React.ReactElement {
   const [hoveredSetIndex, setHoveredSetIndex] = useState(-1);
   const rootRef = useRef<HTMLDivElement>(null);
   const copySourceFocus = useRef<HTMLDivElement>(null);
+  const getCopyFocusFallback = useCallback(
+    () =>
+      rootRef.current?.querySelector<HTMLElement>('[data-blue-live-cell][tabindex="0"]') ??
+      rootRef.current,
+    [],
+  );
   const scoreObjectClipboard = useScoreSelectionStore((state) => state.clipboard);
   const copyScoreObjects = useScoreSelectionStore((state) => state.copySelected);
   const libraryClipboard = useLibraryStore((state) => state.clipboard);
@@ -993,19 +1000,22 @@ export default function LiveSpaceTab(): React.ReactElement {
                             >
                               Copy
                             </ContextMenu.Item>
-                            <ContextMenu.Item
-                              className="editor-context-menu__item"
-                              disabled={!cell}
+                            <ClipsMenuItem
+                              as={ContextMenu.Item}
+                              label="Copy to Clips…"
+                              disabledReason={
+                                cell?.hasSoundObject
+                                  ? undefined
+                                  : 'This Live cell has no SoundObject to copy.'
+                              }
                               onSelect={() => {
-                                if (cell)
+                                if (cell?.hasSoundObject)
                                   setClipDestination({
                                     kind: 'blueLive',
                                     liveObjectId: cell.uniqueId,
                                   });
                               }}
-                            >
-                              Copy to Clips…
-                            </ContextMenu.Item>
+                            />
                             <ContextMenu.Item
                               className="editor-context-menu__item"
                               disabled={!canPasteCell}
@@ -1076,7 +1086,8 @@ export default function LiveSpaceTab(): React.ReactElement {
         <ClipDestinationDialog
           source={clipDestination}
           onClose={() => setClipDestination(null)}
-          returnFocus={copySourceFocus.current ?? rootRef.current}
+          returnFocus={copySourceFocus.current}
+          getFallbackFocus={getCopyFocusFallback}
         />
       )}
     </div>

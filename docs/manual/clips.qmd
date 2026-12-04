@@ -2,11 +2,94 @@
 
 Open **Window → Editors → Clips**. Each column is a Track from the root
 [Score](score.qmd). If the project has no Tracks, choose **Add Track Layer**.
-Create scenes to arrange rows of reusable material. Each slot holds a clip,
-**Stop**, or **Keep Playing**. Clearing a slot returns it to **Keep Playing**.
+Choose **Create Scene** to add a row. Find the column for the Track you want.
 Scene commands let you name, color, duplicate, reorder, and delete rows.
 
-## Copy a source
+## Create and edit a clip
+
+Double-click the empty body of a bin to create a **PianoRoll** and open its
+editor. To choose a different SoundObject, right-click the bin and pick its
+type. Double-click an existing clip's name to reopen its editor.
+
+A single click in an empty bin adds a square Stop marker. Click again to
+clear it. A blank bin allows the Track to keep playing when the scene
+launches. A Stop marker tells that scene to stop the Track. Editing the marker
+is one undoable action.
+
+## Launch a clip or scene
+
+With Score playback stopped, click the triangle to the left of a clip's name.
+Its lit square stops that clip. Click a scene's triangle to launch the whole
+row together. For example, put drums and bass in Verse. Put a bass fill in
+the next scene and leave its drum bin blank. Launching that scene changes
+the bass while the drums carry on from their current beat.
+
+**Launch Quantization** defaults to **1 Bar**. During playback, a clip you
+launch shows a clock until the next bar line. Click the clock to cancel it,
+or launch another clip on that Track to change your choice. Scene launches
+use the same grid for incoming clips and Stop markers. Choose a note division
+for a shorter wait, or **None** for immediate switches. Blue saves this
+setting with the project. The first launch from a stopped transport starts
+immediately.
+
+**Launch Mode** chooses where the incoming clip begins. Blue saves it with
+the project independently of **Launch Quantization**.
+
+- **Trigger from Start** begins at the clip’s first beat. This is the default.
+- **Legato from Clip** takes the outgoing clip’s current beat on the same
+  Track, wrapping it into the new clip’s length. If no clip is playing on
+  that Track at the switch, the new clip starts at its beginning.
+- **Legato from Project** uses the Clips transport position wrapped to the
+  new clip’s length. With a four-bar loop launched on project bar 3, you hear
+  clip bar 3.
+
+A file-backed clip seeks into its recording. A note clip plays note attacks
+from the entry beat onward. Changing Launch Mode affects the next launch
+you request. A queued clip keeps the mode you chose when launching it.
+
+**One-shot** plays from the entry beat to the end. **Loop** continues from
+the beginning after its first pass.
+You can drag, add, or delete PianoRoll notes while a loop plays. The current
+pass finishes, then the next pass plays the latest committed edit. Other
+Tracks keep their place. Deleting all the notes leaves a silent loop. Add
+notes again to hear them on its next pass. Undo and Redo use the same timing.
+The transport's Stop button ends the Clips performance. Use a Clips-capable
+Blue Engine, a constant tempo, stereo output at 44.1 or 48 kHz, and
+`ksmps` 64 in Project Properties.
+
+For notes, add a note to a PianoRoll and assign an instrument to its Track.
+Clips plays the Track’s compiled instrument with its usual mixer routing.
+Open **Mixer** to see levels on the routed Track, buses and Master. A
+BlueSynthBuilder can use its interface controls, filters and user-defined
+opcodes. For example, to use `<CUTOFF>` in the instrument code, set the
+knob’s **Object Name** to `CUTOFF`. Its **Label** controls the text displayed
+on the knob.
+
+A numeric GenericScore can address an enabled Arrangement instrument by
+number. Library Instances of playable PianoRolls and numeric GenericScores
+can also play. Instruments receive the note's numeric p-fields in their
+authored order. Global Score runs when the Clips performance starts, so a
+long-running effect there can process clip audio. For audio clips, use a
+readable mono or stereo file.
+
+If Csound reports an orchestra error, open **Output** for the full compiler
+diagnostic. Clip and scene launches leave the project and undo history intact.
+
+## Cut, copy, and paste
+
+Clips and the Score timeline share a SoundObject clipboard. Right-click a
+clip or timeline object and choose **Cut** or **Copy**. Right-click the
+destination bin or timeline position and choose **Paste**. A focused clip
+bin also accepts **⌘X**, **⌘C**, and **⌘V** on macOS, or **Ctrl+X**,
+**Ctrl+C**, and **Ctrl+V** on Windows and Linux.
+
+Each bin holds one Track-compatible SoundObject. Paste starts a fresh copy
+at the beginning of the bin. Pasting over a clip or Stop marker replaces it
+immediately. One **Undo** brings the previous bin back.
+Timeline objects arrive as One-shots. Copies between bins keep their Loop
+or One-shot setting. Cut and Paste each have their own Undo step.
+
+## Copy directly to a scene
 
 Open a single Track item's context menu and choose **Copy to Clips** to copy
 it to a scene on that Track. You can also copy one cell from
@@ -19,8 +102,8 @@ to open its context menu.
 
 In a clip's menu, edit its name, color, or placement mode. **One-shot** places
 it once. **Loop** repeats its authored length within the placement span.
-Duplicate to another scene on the same Track. Replacing an occupied slot or
-deleting a scene asks for confirmation.
+Duplicate to another scene on the same Track. Choosing **Duplicate** or **Copy**
+in the destination picker replaces the selected bin in one undoable step.
 
 ## Place material in Score
 
@@ -44,7 +127,7 @@ previewing again.
 
 ## Save and reopen
 
-Scenes are part of the Blue project. Use Clips-aware Blue to edit a project
-saved with scenes. Blue 3.0 may reject those files, and older Java Blue can
-discard the scene data on save. Opening Clips in a project with zero scenes
+Blue stores scenes and both launch settings together. Use Clips-aware
+Blue to edit a project saved with scenes or a custom launch setting. Blue 3.0
+may reject those files, and older Java Blue can discard the Clips data on save. Opening Clips in a project with zero scenes
 leaves the file clean.

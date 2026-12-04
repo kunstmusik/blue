@@ -27,18 +27,21 @@ export default function ClipMetadataDialog({
   const [color, setColor] = useState(initial.color);
   const [mode, setMode] = useState(clip?.mode ?? 'oneShot');
   const nameErrorId = useId();
+  const unchangedId = useId();
   const invalidName = name !== initial.name && !name.trim();
   const changed = {
     ...(name !== initial.name ? { name } : {}),
     ...(color !== initial.color ? { color } : {}),
     ...(clip && mode !== clip.mode ? { mode } : {}),
   };
+  const unchanged = Object.keys(changed).length === 0;
   return (
     <ClipsDialog
       title={clip ? 'Edit clip' : 'Edit scene'}
       onClose={onClose}
       action="Apply"
-      disabled={Object.keys(changed).length === 0 || invalidName}
+      disabled={unchanged || invalidName}
+      actionDescriptionId={unchanged ? unchangedId : invalidName ? nameErrorId : undefined}
       onAccept={() => {
         onApply(
           clip && column
@@ -87,6 +90,9 @@ export default function ClipMetadataDialog({
           </select>
         </label>
       )}
+      <div id={unchangedId} role="status" className="text-role-callout text-app-text-muted">
+        {unchanged ? 'There are no changes to apply.' : null}
+      </div>
     </ClipsDialog>
   );
 }

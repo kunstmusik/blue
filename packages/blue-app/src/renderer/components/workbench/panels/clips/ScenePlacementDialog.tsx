@@ -25,12 +25,15 @@ export default function ScenePlacementDialog({ sceneId, clipId, onClose }: Props
     response: Extract<ClipPlacementPreviewResponse, { ok: true }>;
     operationId: string;
   } | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [previewStatus, setPreviewStatus] = useState<'loading' | 'durationChanged' | 'settled'>(
+    'loading',
+  );
   const [committing, setCommitting] = useState(false);
   const [error, setError] = useState('');
   const active = useRef(false);
   const activeRequest = useRef<symbol | null>(null);
   const durationId = useId();
+  const statusId = useId();
   const documentId = useProjectStore((state) => state.documentId);
   const sessionId = useProjectStore((state) => state.sessionId);
   const revision = useProjectStore(getProjectDocumentRevision);
@@ -98,7 +101,7 @@ export default function ScenePlacementDialog({ sceneId, clipId, onClose }: Props
       } catch (cause) {
         if (isPending()) setError(cause instanceof Error ? cause.message : String(cause));
       } finally {
-        if (isPending()) setLoading(false);
+        if (isPending()) setPreviewStatus('settled');
       }
     };
     void preview();
@@ -108,10 +111,12 @@ export default function ScenePlacementDialog({ sceneId, clipId, onClose }: Props
   }, [clipId, openingContext, requestNumber, requestedDuration, sceneId, startBeat, wrongProject]);
 
   const proposal = result?.response.preview;
+  const loading = previewStatus === 'loading';
+  const durationChanged = previewStatus === 'durationChanged';
   const refresh = () => {
     setResult(null);
     setError('');
-    setLoading(true);
+    setPreviewStatus('loading');
     setRequestedDuration(duration);
     setRequestNumber(requestNumber + 1);
   };
@@ -160,33 +165,41 @@ export default function ScenePlacementDialog({ sceneId, clipId, onClose }: Props
       <label htmlFor={durationId} className="block">
         Duration in beats
       </label>
-      <div className="flex gap-2">
-        <DraftNumberInput
-          className={clipField}
-          containerClassName="min-w-0 flex-1"
-          id={durationId}
-          step="any"
-          value={duration}
-          placeholder={proposal?.durationBeats ? String(proposal.durationBeats) : undefined}
-          disabled={committing}
-          onChange={(value) => {
-            activeRequest.current = null;
-            setDuration(value);
-            setResult(null);
-            setError('');
-            setLoading(false);
-          }}
-        />
-        <button
-          type="button"
-          className={clipButton + ' shrink-0'}
-          onClick={refresh}
-          disabled={loading || committing}
-        >
-          Refresh Preview
-        </button>
+      <div>
+        <div className="flex gap-2">
+          <DraftNumberInput
+            className={clipField}
+            containerClassName="min-w-0 flex-1"
+            id={durationId}
+            step="any"
+            value={duration}
+            placeholder={proposal?.durationBeats ? String(proposal.durationBeats) : undefined}
+            disabled={committing}
+            onChange={(value) => {
+              activeRequest.current = null;
+              setDuration(value);
+              setResult(null);
+              setError('');
+              setPreviewStatus('durationChanged');
+            }}
+          />
+          <button
+            type="button"
+            className={clipButton + ' shrink-0'}
+            onClick={refresh}
+            disabled={loading || committing}
+            aria-describedby={durationChanged ? statusId : undefined}
+          >
+            Refresh Preview
+          </button>
+        </div>
+        <div id={statusId} role="status">
+          {loading ? <p className="mt-3">Calculating placement…</p> : null}
+          {durationChanged ? (
+            <p className="mt-3">Duration changed. Refresh the preview before placing in Score.</p>
+          ) : null}
+        </div>
       </div>
-      {loading && <p role="status">Calculating placement…</p>}
       {!!proposal?.tracks.length && (
         <>
           <p>

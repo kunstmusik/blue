@@ -1,3 +1,4 @@
+import { useLibraryStore } from '../stores/library-store';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
@@ -16,11 +17,17 @@ import {
 } from '@blue/data';
 import {
   createEmptyProjectEditorSnapshot,
+  createScoreObjectPropertiesTarget,
+  resolveEditorTarget,
+  applyProjectDocumentPatch,
   createProjectEditorSnapshot,
   type ClipPlacementPreviewRequest,
   type TrackLayerGroupSnapshot,
 } from '../../shared/project-editor';
+import type { ClipPlaybackStatus } from '../../shared/clip-playback';
+import { useWorkbenchStore } from '../stores/workbench-store';
 import ClipsPanel from '../components/workbench/panels/ClipsPanel';
+import ScorePanel from '../components/workbench/panels/ScorePanel';
 import LiveSpaceTab from '../components/workbench/panels/blue-live/LiveSpaceTab';
 import TrackLayerGroupCanvas from '../components/workbench/panels/score/layer-groups/TrackLayerGroupCanvas';
 import { applyClipsPatch } from '../../shared/project-editor/patch-clips';
@@ -29,14 +36,21 @@ import { HostDocumentContext } from '../hooks/use-host-document';
 import {
   acceptProjectDocumentRevision,
   getProjectDocumentRevision,
+  handleProjectHistoryBoundary,
+  handleProjectHistoryRelease,
   useProjectStore,
 } from '../stores/project-store';
+import { settleHistoryEditors } from '../lib/history-scope-router';
 import { usePlaybackStore } from '../stores/playback-store';
 import '../styles/index.css';
 
 let root: Root | undefined;
 let popout: Window | null = null;
 const commitProjectHistory = vi.fn();
+const requestClipPlayback = vi.fn();
+const acknowledgeHistoryBoundary = vi.fn(async () => {});
+let onPlaybackStatus: ((status: ClipPlaybackStatus) => void) | undefined;
+
 const preview =
   vi.fn<
     (request: ClipPlacementPreviewRequest) => ReturnType<typeof window.blueAPI.previewClipPlacement>
@@ -105,7 +119,21 @@ beforeEach(() => {
   preview.mockReset();
   usePlaybackStore.getState().reset();
   commitProjectHistory.mockResolvedValue({ status: 'committed' });
-  vi.stubGlobal('blueAPI', { commitProjectHistory, previewClipPlacement: preview });
+  acknowledgeHistoryBoundary.mockClear();
+  requestClipPlayback.mockReset().mockResolvedValue({ ok: true });
+  vi.stubGlobal('blueAPI', {
+    commitProjectHistory,
+    previewClipPlacement: preview,
+    requestClipPlayback,
+    acknowledgeHistoryBoundary,
+    getClipPlaybackStatus: async () => ({ documentId: null, sequence: 0, playingClipIds: [] }),
+    onClipPlaybackStatus: (listener: (status: ClipPlaybackStatus) => void) => {
+      onPlaybackStatus = listener;
+      return () => {
+        onPlaybackStatus = undefined;
+      };
+    },
+  });
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -113,7 +141,10 @@ afterEach(() => {
   popout?.close();
   popout = null;
   document.body.replaceChildren();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
+  useScoreSelectionStore.getState().clearSelection();
+  useScoreSelectionStore.getState().clearClipboard();
   useProjectStore.getState().clearProject();
 });
 
@@ -139,7 +170,7 @@ it('shows scenes without Tracks and adds through the existing Score actions', as
   addLayer.mockRestore();
 });
 
-it('navigates same-named Tracks by keyboard, defaults destructive actions to Cancel, and abandons a replaced project', async () => {
+it('navigates same-named Tracks and opens their keyboard menus before abandoning a replaced project', async () => {
   load([group('synth', 'Synths'), group('bass', 'Basses')]);
   mount();
   const grid = page.getByRole('grid', { name: 'Clips' });
@@ -154,10 +185,10 @@ it('navigates same-named Tracks by keyboard, defaults destructive actions to Can
   await userEvent.keyboard('{ArrowRight}');
   const stop = page.getByRole('button', { name: 'Verse, Basses / Lead, Stop' });
   expect(document.activeElement).toBe(stop.element());
-  await userEvent.keyboard('{Enter}');
-  await page.getByRole('menuitem', { name: 'Clear slot' }).click();
-  await expect.element(page.getByRole('dialog', { name: 'Clear slot?' })).toBeVisible();
-  expect(document.activeElement?.textContent).toBe('Cancel');
+  await userEvent.keyboard('{Shift>}{F10}{/Shift}');
+  await expect.element(page.getByRole('menu', { name: 'New SoundObject' })).toBeVisible();
+  await expect.element(page.getByRole('menuitem', { name: 'PianoRoll' })).toBeVisible();
+  await expect.element(page.getByRole('menuitem', { name: 'Clear slot' })).not.toBeInTheDocument();
   await userEvent.keyboard('{Escape}');
   await vi.waitFor(() => expect(document.activeElement).toBe(stop.element()));
   await userEvent.keyboard('{ArrowDown}');
@@ -284,7 +315,7 @@ it.each(['main', 'detached'])(
     const editor = host.querySelector<HTMLInputElement>('[aria-label="Score editor"]')!;
     const typeInEditor = async (key: string, contents: string) => {
       expect(host.activeElement).toBe(editor);
-      if (popout) await commands.pressPopoutKey(windowName, key);
+      if (popout) await vi.waitFor(() => commands.pressPopoutKey(windowName, key));
       else await userEvent.keyboard(key);
       expect(editor.value).toBe(contents);
     };
@@ -360,7 +391,7 @@ it('focuses Create Scene when the final deletion publishes before its commit ret
   expect(document.activeElement).toBe(create.element());
 });
 
-it('duplicates only to the source Track and confirms a named replacement before writing history', async () => {
+it('duplicates on the source Track as soon as the chosen destination is accepted', async () => {
   load([group('synth', 'Synths'), group('bass', 'Basses')]);
   useProjectStore.setState({
     clips: {
@@ -379,6 +410,22 @@ it('duplicates only to the source Track and confirms a named replacement before 
               color: '#225588',
               durationBeats: 4,
               itemType: 'PianoRoll',
+              editorTarget: {
+                selectionId: 'solo',
+                selectedObjectType: 'PianoRoll',
+                editorObjectType: 'PianoRoll',
+                ownerKind: 'clips',
+                displayContext: 'clips',
+                clips: {
+                  sceneId: 'verse',
+                  groupId: 'synth',
+                  trackId: 'track-synth',
+                  clipId: 'solo',
+                },
+                supportsTimeBehavior: true,
+                supportsRepeatPoint: true,
+                supportsNoteProcessorChain: true,
+              },
               mode: 'oneShot',
             },
           ],
@@ -394,41 +441,29 @@ it('duplicates only to the source Track and confirms a named replacement before 
   });
   mount();
   async function chooseDestination() {
-    await page.getByRole('button', { name: 'Verse, Synths / Lead, Clip Solo, One-shot' }).click();
+    await page
+      .getByRole('button', { name: 'Verse, Synths / Lead, Clip Solo, One-shot' })
+      .click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Duplicate clip' }).click();
+    const reason = 'Clip duplicates stay on the source Track to keep its routing.';
+    const track = page.getByRole('combobox', { name: 'Track' });
+    await expect.element(track).toBeDisabled();
+    await expect.element(track).toHaveAccessibleDescription(reason);
+    await expect.element(page.getByText(reason)).toBeVisible();
+    expect(commitProjectHistory).not.toHaveBeenCalled();
     const scene = page.getByRole('combobox', { name: 'Scene' });
     await expect.element(scene).toBeVisible();
     expect(scene.element().textContent).not.toContain('Verse');
     await expect.element(page.getByRole('combobox', { name: 'Track' })).toBeDisabled();
     await scene.click();
     await page.getByRole('option', { name: 'Chorus', exact: true }).click();
-    await page.getByRole('button', { name: 'Duplicate', exact: true }).click();
-    const replacement = page.getByRole('dialog', { name: 'Replace clip slot?' });
-    await expect.element(replacement).toBeVisible();
-    expect(replacement.element().textContent).toContain('Replace Stop in Chorus on Synths / Lead?');
-    expect(document.activeElement?.textContent).toBe('Cancel');
   }
   await chooseDestination();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   expect(commitProjectHistory).not.toHaveBeenCalled();
   await chooseDestination();
-  const original = useProjectStore.getState().clips;
-  act(() =>
-    useProjectStore.setState({
-      clips: {
-        scenes: original.scenes.map((scene) =>
-          scene.id === 'chorus' ? { ...scene, cells: [] } : scene,
-        ),
-      },
-    }),
-  );
-  await expect.element(page.getByRole('alert')).toBeVisible();
-  expect(page.getByRole('alert').element().textContent).toContain('The destination changed.');
-  expect(commitProjectHistory).not.toHaveBeenCalled();
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-  act(() => useProjectStore.setState({ clips: original }));
-  await chooseDestination();
-  await page.getByRole('button', { name: 'Replace', exact: true }).click();
+  await page.getByRole('button', { name: 'Duplicate', exact: true }).click();
+  await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
   expect(commitProjectHistory).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       documentId: 'clips',
@@ -487,7 +522,14 @@ it('opens cell actions and edit dialogs in the detached host document', async ()
   )!;
   act(() => {
     lead.focus();
-    lead.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    lead.dispatchEvent(
+      new host.defaultView!.KeyboardEvent('keydown', {
+        key: 'F10',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
   });
   await vi.waitFor(() => expect(host.querySelector('[role="menu"]')).toBeTruthy());
   const place = Array.from(host.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
@@ -559,35 +601,365 @@ function placementFixture(
   return { data, tracks, scene, publish };
 }
 
-it.each(['scene', 'clip'])('explains a blank %s rename at the Name field', async (kind) => {
-  placementFixture([{ name: 'Lead', beats: 2 }]);
+function useCanonicalClipCommits(fixture: ReturnType<typeof placementFixture>) {
+  commitProjectHistory.mockImplementation(async (request) => {
+    const patch = request.patches[0].clips;
+    applyClipsPatch(fixture.data, patch, {
+      projectSessionId: 23,
+      projectRevision: request.expectedRevision,
+    });
+    fixture.publish(request.expectedRevision + 1);
+    return { status: 'committed' };
+  });
+}
+
+it('shows a one-bar project grid by default and changes it through project history', async () => {
+  const fixture = placementFixture([]);
+  useCanonicalClipCommits(fixture);
   mount();
-  const source =
-    kind === 'scene' ? 'Verse, scene actions' : 'Verse, Band / Lead, Clip Lead, One-shot';
-  await act(() => page.getByRole('button', { name: source, exact: true }).click());
-  await act(() => page.getByRole('menuitem', { name: 'Edit ' + kind }).click());
-  const dialog = page.getByRole('dialog', { name: 'Edit ' + kind });
-  const name = dialog.getByRole('textbox', { name: 'Name', exact: true });
-  const apply = dialog.getByRole('button', { name: 'Apply', exact: true });
-  const reason = dialog.getByText('Name cannot be blank.', { exact: true });
-  for (const invalid of ['', '   ']) {
-    await act(() => name.fill(invalid));
-    await expect.element(apply).toBeDisabled();
-    await expect.element(reason).toBeVisible();
-    await expect.element(name).toHaveAttribute('aria-invalid', 'true');
-    await expect.element(name).toHaveAccessibleDescription('Name cannot be blank.');
-  }
-  await act(() => name.fill('Renamed'));
-  await expect.element(apply).toBeEnabled();
-  await expect.element(reason).not.toBeInTheDocument();
-  expect(commitProjectHistory).not.toHaveBeenCalled();
+  const grid = page.getByRole('combobox', { name: 'Launch Quantization' });
+  await expect.element(grid).toHaveTextContent('1 Bar');
+  await grid.click();
+  await page.getByRole('option', { name: '1/8', exact: true }).click();
+  await expect.element(grid).toHaveTextContent('1/8');
+  expect(fixture.data.getClips().launchQuantization).toBe('1/8');
+  expect(commitProjectHistory).toHaveBeenCalledTimes(1);
+  expect(requestClipPlayback).not.toHaveBeenCalled();
 });
+
+it.each(['main', 'detached'])(
+  'keeps launch mode independent of quantization in the %s window',
+  async (hostKind) => {
+    const { host, tabTo, press } = keyboardHost(hostKind, 'clips-launch-mode-keys');
+    const fixture = placementFixture([]);
+    useCanonicalClipCommits(fixture);
+    mount(host);
+    const mode = host.querySelector<HTMLElement>('[role="combobox"][aria-label="Launch Mode"]')!;
+    const grid = host.querySelector<HTMLElement>(
+      '[role="combobox"][aria-label="Launch Quantization"]',
+    )!;
+    expect(mode).toHaveTextContent('Trigger from Start');
+    await tabTo(mode);
+    await press('Enter');
+    await vi.waitFor(() => expect(host.querySelector('[role="listbox"]')).toBeTruthy());
+    await press('Escape');
+    expect(host.querySelector('[role="listbox"]')).toBeNull();
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+    await press('Enter');
+    await press('End');
+    await press('Enter');
+    await vi.waitFor(() => expect(mode).toHaveTextContent('Legato from Project'));
+    expect(grid).toHaveTextContent('1 Bar');
+    expect(fixture.data.getClips().launchMode).toBe('legatoFromProject');
+    expect(commitProjectHistory).toHaveBeenCalledTimes(1);
+    expect(requestClipPlayback).not.toHaveBeenCalled();
+  },
+);
+
+it('selects an occupied body and launches or stops only through the runtime transport', async () => {
+  placementFixture([
+    { name: 'Lead', beats: 2 },
+    { name: '   ', clipName: 'Bassline', beats: 2 },
+  ]);
+  const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
+  mount();
+  try {
+    await expect.element(page.getByRole('columnheader', { name: 'Track 2' })).toBeVisible();
+    const body = page.getByRole('button', { name: 'Verse, Band / Lead, Clip Lead, One-shot' });
+    await body.click();
+    expect(useScoreSelectionStore.getState().selectedObjectTarget?.clips?.clipId).toBe('clip-0');
+    expect(open).not.toHaveBeenCalled();
+    const launch = page.getByRole('button', { name: 'Launch Lead in Verse on Lead' });
+    await launch.click();
+    expect(requestClipPlayback).toHaveBeenCalledWith({
+      documentId: 'band',
+      revision: 0,
+      sessionId: 23,
+      type: 'launch-clip',
+      sceneId: useProjectStore.getState().clips.scenes[0].id,
+      clipId: 'clip-0',
+    });
+    await expect.element(launch).toBeVisible();
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'different-project',
+        sequence: 1,
+        playingClipIds: ['clip-0'],
+      }),
+    );
+    await expect.element(launch).toBeVisible();
+    act(() => onPlaybackStatus?.({ documentId: 'band', sequence: 2, playingClipIds: ['clip-0'] }));
+    const stop = page.getByRole('button', { name: 'Stop Lead in Verse on Lead' });
+    await stop.click();
+    expect(requestClipPlayback).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'stop-clip', clipId: 'clip-0' }),
+    );
+    await expect.element(stop).toBeVisible();
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'band',
+        sequence: 3,
+        playingClipIds: ['clip-0'],
+        queuedClipIds: ['clip-0'],
+      }),
+    );
+    const queued = page.getByRole('button', {
+      name: 'Cancel queued launch of Lead in Verse on Lead',
+    });
+    await queued.click();
+    expect(requestClipPlayback).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'cancel-launch', clipId: 'clip-0' }),
+    );
+    act(() => onPlaybackStatus?.({ documentId: 'band', sequence: 4, playingClipIds: [] }));
+    await expect.element(launch).toBeVisible();
+    requestClipPlayback.mockResolvedValueOnce({ ok: false, reason: 'Runtime Score is busy.' });
+    await page.getByRole('button', { name: 'Launch scene Verse' }).click();
+    expect(requestClipPlayback).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'launch-scene' }),
+    );
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Runtime Score is busy.');
+    await body.dblClick();
+    expect(open).toHaveBeenCalledWith('ScoreObjectEditorTopComponent');
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+  } finally {
+    open.mockRestore();
+  }
+});
+
+it.each(['Keep Playing', 'Stop'])(
+  'double-clicks a %s body into its usual PianoRoll editor without toggling a marker',
+  async (state) => {
+    const fixture = placementFixture([]);
+    useCanonicalClipCommits(fixture);
+    const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
+    mount();
+    const trackName = state === 'Stop' ? 'Stop' : 'Keep';
+    try {
+      await page
+        .getByRole('button', { name: 'Verse, Band / ' + trackName + ', ' + state })
+        .dblClick();
+      await vi.waitFor(() => expect(open).toHaveBeenCalledWith('ScoreObjectEditorTopComponent'));
+      expect(commitProjectHistory).toHaveBeenCalledTimes(1);
+      expect(commitProjectHistory.mock.calls[0][0].patches[0].clips).toMatchObject({
+        type: 'createClip',
+        objectType: 'PianoRoll',
+        expected: { kind: state === 'Stop' ? 'stop' : 'keep' },
+      });
+      expect(useScoreSelectionStore.getState().selectedObjectTarget).toMatchObject({
+        editorObjectType: 'PianoRoll',
+        ownerKind: 'clips',
+      });
+      expect(requestClipPlayback).not.toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+    }
+  },
+);
+
+it('toggles different bins from rapid primary clicks and removes a marker directly from its rail', async () => {
+  const fixture = placementFixture([]);
+  useCanonicalClipCommits(fixture);
+  mount();
+  const stop = page.getByRole('button', { name: 'Verse, Band / Stop, Stop' });
+  const keep = page.getByRole('button', { name: 'Verse, Band / Keep, Keep Playing' });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await act(async () => {
+      for (const slot of [stop, keep]) {
+        const button = slot.element() as HTMLButtonElement;
+        button.focus();
+        button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      }
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(
+      commitProjectHistory.mock.calls.map(([request]) => [
+        request.expectedRevision,
+        request.patches[0].clips.type,
+      ]),
+    ).toEqual([
+      [0, 'clearCell'],
+      [1, 'setStop'],
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+  const rail = page.getByRole('button', { name: 'Remove stop marker in Verse on Keep' });
+  await rail.click();
+  await expect.element(keep).toBeVisible();
+  expect(commitProjectHistory.mock.calls[2][0].patches[0].clips.type).toBe('clearCell');
+  expect(requestClipPlayback).not.toHaveBeenCalled();
+});
+
+it('keeps the second press authoritative when its release follows the single-click deadline', async () => {
+  const fixture = placementFixture([]);
+  useCanonicalClipCommits(fixture);
+  const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
+  mount();
+  const body = page
+    .getByRole('button', { name: 'Verse, Band / Keep, Keep Playing' })
+    .element() as HTMLButtonElement;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await act(async () => {
+      body.focus();
+      body.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      await vi.advanceTimersByTimeAsync(900);
+      body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, detail: 2 }));
+      await vi.advanceTimersByTimeAsync(300);
+      expect(commitProjectHistory).not.toHaveBeenCalled();
+      body.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+      body.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+    });
+    expect(
+      commitProjectHistory.mock.calls.map(([request]) => request.patches[0].clips.type),
+    ).toEqual(['createClip']);
+    expect(open).toHaveBeenCalledWith('ScoreObjectEditorTopComponent');
+  } finally {
+    vi.useRealTimers();
+    open.mockRestore();
+  }
+});
+
+it('does not create from a repeated press after the original single click has committed', async () => {
+  const fixture = placementFixture([]);
+  useCanonicalClipCommits(fixture);
+  mount();
+  const button = page
+    .getByRole('button', { name: 'Verse, Band / Keep, Keep Playing' })
+    .element() as HTMLButtonElement;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await act(async () => {
+      button.focus();
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      await vi.advanceTimersByTimeAsync(1001);
+    });
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, detail: 2 }));
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+      button.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+    });
+    expect(
+      commitProjectHistory.mock.calls.map(([request]) => request.patches[0].clips.type),
+    ).toEqual(['setStop']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('settles a visible stop preview before an acknowledged native Save boundary', async () => {
+  const fixture = placementFixture([]);
+  useCanonicalClipCommits(fixture);
+  mount();
+  const button = page
+    .getByRole('button', { name: 'Verse, Band / Keep, Keep Playing' })
+    .element() as HTMLButtonElement;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const barrierId = 'save-from-menu';
+  try {
+    act(() => {
+      button.focus();
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    });
+    expect(button.parentElement?.dataset.stopPreview).toBe('true');
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await handleProjectHistoryBoundary({ barrierId, reason: 'save' }, () =>
+        settleHistoryEditors(document),
+      );
+      handleProjectHistoryRelease({ barrierId });
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+
+    expect(fixture.scene.cells.filter((cell) => cell.kind === 'stop')).toHaveLength(2);
+    expect(commitProjectHistory).toHaveBeenCalledTimes(1);
+    expect(acknowledgeHistoryBoundary).toHaveBeenCalledWith(
+      expect.objectContaining({
+        barrierId,
+        lastAcknowledgedRevision: 1,
+        outstandingPrefixCount: 0,
+      }),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('right-clicks a neutral bin to choose a different registered SoundObject without a stop mutation', async () => {
+  const fixture = placementFixture([]);
+  useCanonicalClipCommits(fixture);
+  const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
+  mount();
+  try {
+    const keep = page.getByRole('button', { name: 'Verse, Band / Keep, Keep Playing' });
+    await keep.click();
+    await keep.click({ button: 'right' });
+    await expect.element(page.getByRole('menu', { name: 'New SoundObject' })).toBeVisible();
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+    await page.getByRole('menuitem', { name: 'GenericScore', exact: true }).click();
+    await vi.waitFor(() => expect(open).toHaveBeenCalledWith('ScoreObjectEditorTopComponent'));
+    expect(commitProjectHistory.mock.calls.map(([request]) => request.patches[0].clips)).toEqual([
+      expect.objectContaining({
+        type: 'createClip',
+        objectType: 'GenericScore',
+        expected: { kind: 'keep' },
+      }),
+    ]);
+  } finally {
+    open.mockRestore();
+  }
+});
+
+it.each(['scene', 'clip'])(
+  'explains when a %s edit has no changes or a blank name',
+  async (kind) => {
+    placementFixture([{ name: 'Lead', beats: 2 }]);
+    mount();
+    const source =
+      kind === 'scene' ? 'Verse, scene actions' : 'Verse, Band / Lead, Clip Lead, One-shot';
+    await act(() =>
+      page
+        .getByRole('button', { name: source, exact: true })
+        .click(kind === 'clip' ? { button: 'right' } : undefined),
+    );
+    await act(() => page.getByRole('menuitem', { name: 'Edit ' + kind }).click());
+    const dialog = page.getByRole('dialog', { name: 'Edit ' + kind });
+    const name = dialog.getByRole('textbox', { name: 'Name', exact: true });
+    const apply = dialog.getByRole('button', { name: 'Apply', exact: true });
+    const reason = dialog.getByText('Name cannot be blank.', { exact: true });
+    const unchanged = 'There are no changes to apply.';
+    const unchangedHint = dialog.getByText(unchanged, { exact: true });
+    await expect.element(apply).toBeDisabled();
+    await expect.element(apply).toHaveAccessibleDescription(unchanged);
+    await expect.element(unchangedHint).toBeVisible();
+    for (const invalid of ['', '   ']) {
+      await act(() => name.fill(invalid));
+      await expect.element(apply).toBeDisabled();
+      await expect.element(reason).toBeVisible();
+      await expect.element(name).toHaveAttribute('aria-invalid', 'true');
+      await expect.element(name).toHaveAccessibleDescription('Name cannot be blank.');
+      await expect.element(unchangedHint).not.toBeInTheDocument();
+    }
+    await act(() => name.fill('Renamed'));
+    await expect.element(apply).toBeEnabled();
+    await expect.element(reason).not.toBeInTheDocument();
+    await act(() => name.fill(kind === 'scene' ? 'Verse' : 'Lead'));
+    await expect.element(apply).toBeDisabled();
+    await expect.element(apply).toHaveAccessibleDescription(unchanged);
+    await expect.element(unchangedHint).toBeVisible();
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+  },
+);
 
 it('lets an imported unnamed clip change color and mode without renaming', async () => {
   placementFixture([{ name: 'Lead', beats: 2, clipName: '' }]);
   mount();
   await act(() =>
-    page.getByRole('button', { name: 'Verse, Band / Lead, Clip PianoRoll, One-shot' }).click(),
+    page
+      .getByRole('button', { name: 'Verse, Band / Lead, Clip PianoRoll, One-shot' })
+      .click({ button: 'right' }),
   );
   await act(() => page.getByRole('menuitem', { name: 'Edit clip' }).click());
   const dialog = page.getByRole('dialog', { name: 'Edit clip' });
@@ -620,6 +992,45 @@ async function openScenePreview() {
   await expect.element(dialog).toBeVisible();
   return dialog;
 }
+
+it('explains why a changed duration needs a fresh preview before placement', async () => {
+  const { tracks } = placementFixture([{ name: 'Drums', beats: 4, loop: true }], 16);
+  mount();
+  const dialog = await openScenePreview();
+  const duration = page.getByRole('spinbutton', { name: 'Duration in beats' });
+  const place = page.getByRole('button', { name: 'Place in Score', exact: true });
+  const refresh = page.getByRole('button', { name: 'Refresh Preview' });
+  const expectedPrompt = 'Duration changed. Refresh the preview before placing in Score.';
+  const prompt = page.getByText(expectedPrompt);
+  await expect.element(place).toBeEnabled();
+  expect(dialog.element().textContent).toContain('Beats [16, 20)');
+
+  await duration.fill('8');
+  await expect.element(place).toBeDisabled();
+  await expect.element(prompt).toBeVisible();
+  await expect.element(page.getByRole('status')).toHaveTextContent(expectedPrompt);
+  await expect.element(refresh).toHaveAccessibleDescription(expectedPrompt);
+  expect(preview).toHaveBeenCalledTimes(1);
+
+  act(() =>
+    useProjectStore.setState((state) => ({
+      transport: { ...state.transport, renderStartTime: 64 },
+    })),
+  );
+  await userEvent.tab();
+  await expect.element(refresh).toHaveFocus();
+  await userEvent.keyboard('{Enter}');
+  await expect.element(place).toBeEnabled();
+  await expect.element(prompt).not.toBeInTheDocument();
+  expect(dialog.element().textContent).toContain('Beats [16, 24)');
+  expect(dialog.element().textContent).toContain('[16, 20)');
+  expect(dialog.element().textContent).toContain('[20, 24)');
+  expect(preview).toHaveBeenLastCalledWith(
+    expect.objectContaining({ startBeat: 16, durationBeats: 8 }),
+  );
+  expect(commitProjectHistory).not.toHaveBeenCalled();
+  expect(tracks[0]).toHaveLength(0);
+});
 
 it('holds the stopped playhead through refresh and retries the same mixed-scene proposal with one operation ID', async () => {
   const { scene } = placementFixture(
@@ -770,8 +1181,8 @@ it('explains empty and Stop-only scenes when previewed from their keyboard menus
   expect(data.saveToString()).toBe(original);
 });
 
-async function choosePlacementWithKeyboard() {
-  await userEvent.keyboard('{Enter}');
+async function choosePlacementWithKeyboard(clip = false) {
+  await userEvent.keyboard(clip ? '{Shift>}{F10}{/Shift}' : '{Enter}');
   const action = page.getByRole('menuitem', { name: 'Place in Score' });
   await expect.element(action).toBeVisible();
   await userEvent.keyboard('p');
@@ -788,7 +1199,7 @@ it.each(['clip', 'scene'] as const)(
       name: kind === 'clip' ? /Verse, Band \/ Lead/ : 'Verse, scene actions',
     });
     act(() => (source.element() as HTMLButtonElement).focus());
-    await choosePlacementWithKeyboard();
+    await choosePlacementWithKeyboard(kind === 'clip');
     const place = page.getByRole('button', { name: 'Place in Score', exact: true });
     await expect.element(place).toBeEnabled();
     const clips = data.getClips();
@@ -908,6 +1319,180 @@ function mountCopySources(host: Document) {
   };
 }
 
+function readClipboardFrom(data: BlueData) {
+  window.blueAPI.readScoreObjectXml = vi.fn(
+    async (target) =>
+      resolveEditorTarget(data, createScoreObjectPropertiesTarget(target))
+        ?.sObj.saveAsXML()
+        .toXml() ?? null,
+  );
+}
+
+function rightClickAt(target: HTMLElement, x = 5, y = 5) {
+  const bounds = target.getBoundingClientRect();
+  const host = target.ownerDocument.defaultView!;
+  act(() =>
+    target.dispatchEvent(
+      new host.MouseEvent('contextmenu', {
+        button: 2,
+        bubbles: true,
+        cancelable: true,
+        clientX: bounds.left + x,
+        clientY: bounds.top + y,
+      }),
+    ),
+  );
+}
+
+it('keeps the source and shared clipboard when a cut cannot read the SoundObject', async () => {
+  placementFixture([{ name: 'Lead', beats: 2 }]);
+  const previous = [
+    {
+      objectId: 'prior',
+      objectType: 'PianoRoll',
+      name: 'Prior',
+      startBeats: 0,
+      durationBeats: 2,
+      backgroundColor: 0,
+      isContainer: false,
+      groupId: 'clips',
+      layerIndex: 0,
+    },
+  ];
+  useScoreSelectionStore.getState().copySelected(previous);
+  window.blueAPI.readScoreObjectXml = vi.fn().mockResolvedValue(null);
+  mount();
+  const body = page.getByRole('button', { name: 'Verse, Band / Lead, Clip Lead, One-shot' });
+  await body.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Cut', exact: true }).click();
+  await expect.element(page.getByText('Could not read this SoundObject.')).toBeVisible();
+  await expect.element(body).toBeVisible();
+  expect(commitProjectHistory).not.toHaveBeenCalled();
+  expect(useScoreSelectionStore.getState().clipboard).toBe(previous);
+});
+
+it('uses the Score and Clips popup menus to cut and paste a SoundObject both ways', async () => {
+  const fixture = placementFixture([{ name: 'Lead', beats: 2 }]);
+  const { data, tracks, scene, publish } = fixture;
+  const phrase = new PianoRoll();
+  phrase.setName('Timeline melody');
+  phrase.setStartTime(TimePosition.beats(0));
+  phrase.setSubjectiveDuration(TimeDuration.beats(2));
+  tracks[0]!.push(phrase);
+  publish(0);
+  const apply = vi
+    .spyOn(useProjectStore.getState(), 'applyProjectDocumentPatch')
+    .mockImplementation(async (patch) => {
+      const revision = getProjectDocumentRevision();
+      expect(
+        applyProjectDocumentPatch(data, patch, { projectSessionId: 23, projectRevision: revision }),
+      ).toBe(true);
+      publish(revision + 1);
+    });
+  const library = vi
+    .spyOn(useLibraryStore.getState(), 'captureScoreSoundObject')
+    .mockResolvedValue(true);
+  readClipboardFrom(data);
+  useCanonicalClipCommits(fixture);
+  try {
+    mount(
+      document,
+      <>
+        <div style={{ height: 190 }}>
+          <ClipsPanel />
+        </div>
+        <div style={{ height: 220 }}>
+          <CopySourceScore />
+        </div>
+      </>,
+    );
+    const track = document.querySelector<HTMLElement>('[data-track-layer-group="true"]')!;
+    rightClickAt(track, 12, 10);
+    await page.getByRole('menuitem', { name: /^Cut/ }).click();
+    await vi.waitFor(() => expect(tracks[0]).toHaveLength(0));
+    expect(useScoreSelectionStore.getState().clipboard[0]?.serializedXml).toContain(
+      'Timeline melody',
+    );
+    const empty = page.getByRole('button', { name: 'Verse, Band / Keep, Keep Playing' });
+    await empty.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Paste', exact: true }).click();
+    const clip = page.getByRole('button', {
+      name: 'Verse, Band / Keep, Clip Timeline melody, One-shot',
+    });
+    await expect.element(clip).toBeVisible();
+    await clip.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Cut', exact: true }).click();
+    await expect.element(empty).toBeVisible();
+    expect(scene.cells.filter((c) => c.kind === 'clip')).toHaveLength(1);
+    rightClickAt(track, 125, 10);
+    await page.getByRole('menuitem', { name: 'Paste', exact: true }).click();
+    await vi.waitFor(() => expect(tracks[0]).toHaveLength(1));
+    expect(tracks[0]![0]).toBeInstanceOf(PianoRoll);
+    expect(tracks[0]![0]!.getName()).toBe('Timeline melody');
+    expect(tracks[0]![0]!.getStartTime().toBeats(data.getScore().getTimeContext())).toBe(5);
+    expect(commitProjectHistory.mock.calls.map(([request]) => request.label)).toEqual([
+      'Paste clip',
+      'Cut clip',
+    ]);
+  } finally {
+    apply.mockRestore();
+    library.mockRestore();
+  }
+});
+
+it.each(['docked', 'detached'])(
+  'pastes directly over a Stop marker or clip in a %s Clips panel',
+  async (kind) => {
+    const { host, press } = keyboardHost(kind, 'clips-clipboard-test');
+    const fixture = placementFixture([{ name: 'Lead', beats: 3, loop: true }]);
+    readClipboardFrom(fixture.data);
+    useCanonicalClipCommits(fixture);
+    mount(host);
+    const body = (name: string) =>
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+    const source = body('Verse, Band / Lead, Clip Lead, Loop');
+    const marker = body('Verse, Band / Stop, Stop');
+    act(() => source.focus());
+    await press('Shift+F10');
+    const copy = host.querySelector<HTMLElement>('[role="menuitem"][aria-label="Copy"]')!;
+    expect(copy).toBeTruthy();
+    act(() => copy.click());
+    await vi.waitFor(() =>
+      expect(useScoreSelectionStore.getState().clipboard[0]).toMatchObject({
+        name: 'Lead',
+        clipMode: 'loop',
+      }),
+    );
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+    const paste = (bin: HTMLElement) =>
+      act(() => {
+        bin.focus();
+        bin.dispatchEvent(
+          new host.defaultView!.KeyboardEvent('keydown', {
+            key: 'v',
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+    paste(marker);
+    const copied = () => body('Verse, Band / Stop, Clip Lead, Loop');
+    await vi.waitFor(() => expect(copied()).toBeTruthy());
+    expect(host.querySelector('dialog[open]')).toBeNull();
+    expect(commitProjectHistory).toHaveBeenCalledTimes(1);
+    const firstPaste = commitProjectHistory.mock.calls[0]![0].patches[0].clips;
+    expect(firstPaste.expected).toEqual({ kind: 'stop' });
+    paste(copied());
+    await vi.waitFor(() => expect(commitProjectHistory).toHaveBeenCalledTimes(2));
+    expect(host.querySelector('dialog[open]')).toBeNull();
+    expect(commitProjectHistory.mock.calls[1]![0].patches[0].clips.expected).toEqual({
+      kind: 'clip',
+      clipId: firstPaste.clipId,
+    });
+  },
+);
+
 it('copies from the actual Score and Blue Live menus through the destination picker', async () => {
   const { data, destination, live, source, originalLive, clipboard, tracks } =
     mountCopySources(document);
@@ -933,12 +1518,17 @@ it('copies from the actual Score and Blue Live menus through the destination pic
   await copyMenu(document.querySelector<HTMLElement>('[data-track-layer-group="true"]')!);
   const track = page.getByRole('combobox', { name: 'Track' });
   await expect.element(track).toBeDisabled();
+  const fixedTrack = 'Score copies stay on the source Track to keep its routing.';
+  await expect.element(track).toHaveAccessibleDescription(fixedTrack);
+  await expect.element(page.getByText(fixedTrack)).toBeVisible();
+  expect(commitProjectHistory).not.toHaveBeenCalled();
   await page.getByRole('button', { name: 'Copy', exact: true }).click();
   await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
   await copyMenu(
     document.querySelector<HTMLElement>('[data-blue-live-cell][data-column="0"][data-row="0"]')!,
   );
   await expect.element(track).toBeEnabled();
+  await expect.element(page.getByText(fixedTrack)).not.toBeInTheDocument();
   const copy = page.getByRole('button', { name: 'Copy', exact: true });
   await expect.element(copy).toBeDisabled();
   await track.click();
@@ -1026,6 +1616,53 @@ async function checkDisabledMenuItem(
   await press('Escape');
 }
 
+it('explains Copy to Clips for both null and saved empty Blue Live cells', async () => {
+  const keys = keyboardHost('main', 'clips-empty-live');
+  const { data, publish } = placementFixture([{ name: 'Lead', beats: 2 }]);
+  const live = data.getLiveData();
+  const bins = new LiveObjectBins(3, 1);
+  const populated = new LiveObject();
+  const roll = new PianoRoll();
+  roll.setName('Selected Live melody');
+  populated.setSoundObject(roll);
+  populated.setEnabled(true);
+  const empty = new LiveObject();
+  bins.setLiveObject(0, 0, populated);
+  bins.setLiveObject(2, 0, empty);
+  live.setLiveObjectBins(bins);
+  const set = new LiveObjectSet();
+  set.setLiveObjectIds([populated.getUniqueId(), empty.getUniqueId()]);
+  live.getLiveObjectSets().add(set);
+  data.setLiveData(BlueData.loadFromString(data.saveToString()).getLiveData());
+  const savedLive = data.getLiveData().saveAsXML().toXml();
+  publish(0);
+  mount(keys.host, <LiveSpaceTab />);
+
+  const cell = (column: number) =>
+    keys.host.querySelector<HTMLElement>(`[data-blue-live-cell][data-column="${column}"]`)!;
+  const selected = cell(0);
+  await keys.tabTo(selected);
+  await keys.press('Enter');
+  for (const column of [1, 2]) {
+    act(() => cell(column).focus());
+    await keys.press('Shift+F10');
+    await checkDisabledMenuItem(
+      keys,
+      'Copy to Clips…',
+      'This Live cell has no SoundObject to copy.',
+    );
+    expect(keys.host.querySelector('dialog[open]')).toBeNull();
+  }
+  expect(selected).toHaveAttribute('aria-current', 'true');
+  expect(data.getLiveData().saveAsXML().toXml()).toBe(savedLive);
+  expect(useProjectStore.getState().blueLive?.bins.cells[1]?.[0]).toBeNull();
+  expect(useProjectStore.getState().blueLive?.bins.cells[2]?.[0]).toMatchObject({
+    uniqueId: empty.getUniqueId(),
+    hasSoundObject: false,
+  });
+  expect(commitProjectHistory).not.toHaveBeenCalled();
+});
+
 it.each(['main', 'detached'])('explains scene order boundaries in the %s host', async (kind) => {
   const keys = keyboardHost(kind, 'clips-scene-boundaries');
   load([group('synth', 'Synths')]);
@@ -1096,6 +1733,105 @@ it.each(['main', 'detached'])(
     expect(keys.host.activeElement?.getAttribute('aria-label')).toBe(
       'Score melody, Track item actions',
     );
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ['main', false],
+  ['detached', false],
+  ['main', true],
+] as const)(
+  'handles Score picker focus when its group disappears in the %s host (outside focus: %s)',
+  async (kind, focusOutside) => {
+    const keys = keyboardHost(kind, 'clips-removed-score-group');
+    const { data, tracks, publish } = placementFixture([{ name: 'Lead', beats: 2 }]);
+    const first = data.getScore().find((group) => group instanceof TrackLayerGroup)!;
+    const second = new TrackLayerGroup();
+    second.setName('Strings');
+    const secondTrack = second.newLayerAt(0);
+    const roll = new PianoRoll();
+    roll.setSubjectiveDuration(TimeDuration.beats(2));
+    roll.setName('First melody');
+    tracks[0]!.push(roll);
+    const survivor = roll.deepCopy();
+    survivor.setName('Second melody');
+    secondTrack.push(survivor);
+    data.getScore().push(second);
+    publish(0);
+    mount(
+      keys.host,
+      <>
+        <ScorePanel />
+        <input aria-label="Other panel input" />
+      </>,
+    );
+
+    const firstAction = keys.host.querySelector<HTMLElement>(
+      '[aria-label="First melody, Track item actions"]',
+    )!;
+    const secondAction = keys.host.querySelector<HTMLElement>(
+      '[aria-label="Second melody, Track item actions"]',
+    )!;
+    const removeGroup = (group: TrackLayerGroup, revision: number) =>
+      act(() => {
+        data.getClips().removeTrackCells(group.getUniqueId());
+        data.getScore().splice(data.getScore().indexOf(group), 1);
+        publish(revision);
+      });
+    act(() => firstAction.focus());
+    await openKeyboardCopy(keys, firstAction);
+    removeGroup(first, 1);
+    expect(firstAction.isConnected).toBe(false);
+    expect(keys.host.querySelector('dialog[open]')).toBeNull();
+    if (focusOutside) {
+      const outside = keys.host.querySelector<HTMLInputElement>(
+        '[aria-label="Other panel input"]',
+      )!;
+      outside.focus();
+      await keys.press('x');
+      expect(keys.host.activeElement).toBe(outside);
+      expect(outside.value).toBe('x');
+      expect(commitProjectHistory).not.toHaveBeenCalled();
+      return;
+    }
+    await vi.waitFor(() => expect(keys.host.activeElement).toBe(secondAction));
+
+    await openKeyboardCopy(keys, secondAction);
+    removeGroup(second, 2);
+    expect(secondAction.isConnected).toBe(false);
+    expect(keys.host.querySelector('dialog[open]')).toBeNull();
+    const scoreLayers = keys.host.querySelector('[data-layer-headers-list]')!;
+    await vi.waitFor(() => expect(keys.host.activeElement).toBe(scoreLayers));
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['main', 'detached'])(
+  'restores focus within Live Space after the picker source column disappears in the %s host',
+  async (kind) => {
+    const keys = keyboardHost(kind, 'clips-removed-live-column');
+    const { live, publish } = mountCopySources(keys.host);
+    const surviving = keys.host.querySelector<HTMLElement>(
+      '[data-blue-live-cell][data-column="0"]',
+    )!;
+    const source = keys.host.querySelector<HTMLElement>('[data-blue-live-cell][data-column="1"]')!;
+    await keys.tabTo(surviving);
+    await keys.press('Enter');
+    const picker = await openKeyboardCopy(keys, source);
+    act(() => {
+      expect(live.getLiveObjectBins().removeColumn(1)).toBe(true);
+      publish(1);
+    });
+    expect(source.isConnected).toBe(false);
+    expect(picker.querySelector('[role="alert"]')).toHaveTextContent(
+      'The source or project changed. Cancel and choose the source again.',
+    );
+    expect(picker.querySelector('button[type="submit"]')).toBeDisabled();
+    await keys.press('Escape');
+    expect(keys.host.querySelector('dialog[open]')).toBeNull();
+    await vi.waitFor(() => expect(keys.host.activeElement).toBe(surviving));
+    expect(surviving).toHaveAttribute('aria-current', 'true');
     expect(commitProjectHistory).not.toHaveBeenCalled();
   },
 );
@@ -1236,7 +1972,7 @@ it('reopens a saved sparse grid, counts authored placements, and switches projec
   await expect.element(grid).toBeVisible();
   expect(grid.element().querySelectorAll('tbody tr')).toHaveLength(24);
   expect(grid.element().querySelectorAll('[scope="col"]')).toHaveLength(21);
-  expect(grid.element().querySelectorAll('td button')).toHaveLength(480);
+  expect(grid.element().querySelectorAll('tbody td')).toHaveLength(480);
   expect(grid.element().querySelectorAll('[aria-label$=", Keep Playing"]')).toHaveLength(432);
   expect(grid.element().querySelectorAll('[aria-label$=", Stop"]')).toHaveLength(24);
   await page.getByRole('button', { name: 'Scene 24, scene actions', exact: true }).click();

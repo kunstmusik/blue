@@ -452,11 +452,14 @@ function getProjectPatchQueue(): ProjectPatchQueue {
       },
       commit: async (patches, context) => {
         const metadata = context?.metadata;
-        const selectedObjectIds = [...useScoreSelectionStore.getState().selectedObjectIds];
+        const { selectedObjectIds, selectedObjectTargets } = useScoreSelectionStore.getState();
+        const scoreSelectionIds = [...selectedObjectIds].filter(
+          (id) => !selectedObjectTargets[id]?.clips,
+        );
         const selection: ProjectHistorySelectionHint[] | undefined =
           metadata?.origin?.selection ??
           (patches.some((patch) => patch.score !== undefined)
-            ? selectedObjectIds.map((targetId) => ({ targetType: 'scoreObject', targetId }))
+            ? scoreSelectionIds.map((targetId) => ({ targetType: 'scoreObject', targetId }))
             : undefined);
         const receipt = await window.blueAPI.commitProjectDocumentPatches([...patches], {
           ...metadata,
@@ -553,9 +556,13 @@ export function resolveClojureFieldConflict(
   return getProjectPatchQueue().resolveClojureConflict(...args);
 }
 
-export async function flushProjectDocumentPatches(): Promise<number> {
+export async function flushProjectDocumentPatches({
+  allowDuringSettlement = false,
+}: { allowDuringSettlement?: boolean } = {}): Promise<number> {
   const queue = getProjectPatchQueue();
-  await queue.flush();
+  // Direct history writers already participating in the boundary submit
+  // their own prefix. The queued prefix drains after their settlement.
+  if (!allowDuringSettlement || !queue.isSettlementPaused()) await queue.flush();
   return queue.getRevision();
 }
 
@@ -848,9 +855,26 @@ function applyProjectInfoToState(
   ) {
     selection.clearSelection();
   }
+  if (info.clips) reconcileClipSelection(info.clips);
   if (reconciliation) {
     useMidiRoutingStore.getState().reconcileFocus(reconciliation);
   }
+}
+
+function reconcileClipSelection(clips: ClipsSnapshot): void {
+  const selection = useScoreSelectionStore.getState();
+  const clip = selection.selectedObjectTarget?.clips;
+  if (!clip) return;
+  const scene = clips.scenes.find((row) => row.id === clip.sceneId);
+  if (!scene?.cells.some((cell) => cell.kind === 'clip' && cell.clipId === clip.clipId)) {
+    selection.clearSelection();
+  }
+}
+
+/** Applies the authoritative Clips slice of a local history receipt. */
+export function publishCanonicalClipsSnapshot(clips: ClipsSnapshot): void {
+  useProjectStore.setState({ clips });
+  reconcileClipSelection(clips);
 }
 
 function buildMidiRoutingReconciliation(

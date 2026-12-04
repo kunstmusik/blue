@@ -39,10 +39,10 @@ function encodeValue(value: string | number): string {
   return value === '' ? EMPTY_OPTION_VALUE : String(value);
 }
 
-function navigateModalOptions(event: KeyboardEvent<HTMLDivElement>): void {
+function navigateHostOptions(event: KeyboardEvent<HTMLDivElement>): void {
   const { key, currentTarget: listbox } = event;
   if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End') return;
-  // Radix checks the main document's focus while the modal may live in a popout.
+  // Radix checks the main document's focus, even when the list lives in a popout.
   const options = [
     ...listbox.querySelectorAll<HTMLElement>('[role="option"]:not([data-disabled])'),
   ];
@@ -108,7 +108,11 @@ export function AppSelect({
             position="popper"
             sideOffset={4}
             collisionPadding={8}
-            onKeyDown={modal ? navigateModalOptions : undefined}
+            onKeyDown={
+              modal || triggerRef.current?.ownerDocument !== document
+                ? navigateHostOptions
+                : undefined
+            }
             className={cn(
               'z-[1000] min-w-[var(--radix-select-trigger-width)] max-w-[var(--radix-select-content-available-width)] overflow-hidden rounded border border-app-border bg-app-menu shadow-lg',
               contentClassName,
