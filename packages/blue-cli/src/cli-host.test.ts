@@ -18,7 +18,6 @@ import {
   ObjectBuilder,
   SoundLayer,
 } from '@blue/data';
-import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
 
 const binary = path.resolve('dist/blue-cli.cjs');
 const directories: string[] = [];
@@ -84,20 +83,7 @@ describe('CLI host preparation', () => {
       data.getScore().length = 0;
       data.getScore().push(group);
       fs.writeFileSync(project, data.saveToString());
-      const header = Buffer.alloc(44 + channels * 2);
-      header.write('RIFF');
-      header.writeUInt32LE(header.length - 8, 4);
-      header.write('WAVEfmt ', 8);
-      header.writeUInt32LE(16, 16);
-      header.writeUInt16LE(1, 20);
-      header.writeUInt16LE(channels, 22);
-      header.writeUInt32LE(44100, 24);
-      header.writeUInt32LE(44100 * channels * 2, 28);
-      header.writeUInt16LE(channels * 2, 32);
-      header.writeUInt16LE(16, 34);
-      header.write('data', 36);
-      header.writeUInt32LE(channels * 2, 40);
-      fs.writeFileSync(sample, header);
+      writeClipSample(sample, { channels });
       return { project, output, sample, reference };
     }
 
@@ -199,11 +185,24 @@ describe('CLI host preparation', () => {
     return { directory, project, output, sample, source };
   }
 
-  function writeClipSample(filePath: string, amplitude: number) {
-    const frames = 48000 * 4;
-    const wav = Buffer.from(buildWavBytes(1, 48000, 16, frames));
-    for (let frame = 0; frame < frames; frame++)
-      wav.writeInt16LE(frame % 20 < 10 ? amplitude : -amplitude, 44 + frame * 2);
+  function writeClipSample(filePath: string, { channels = 1, frames = 1, amplitude = 0 } = {}) {
+    const sampleRate = 44100;
+    const frameBytes = channels * 2;
+    const wav = Buffer.alloc(44 + frames * frameBytes);
+    wav.write('RIFF');
+    wav.writeUInt32LE(wav.length - 8, 4);
+    wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(channels, 22);
+    wav.writeUInt32LE(sampleRate, 24);
+    wav.writeUInt32LE(sampleRate * frameBytes, 28);
+    wav.writeUInt16LE(frameBytes, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write('data', 36);
+    wav.writeUInt32LE(frames * frameBytes, 40);
+    for (let sample = 0; sample < frames * channels; sample++)
+      wav.writeInt16LE(sample % 20 < 10 ? amplitude : -amplitude, 44 + sample * 2);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, wav);
   }
@@ -223,7 +222,7 @@ describe('CLI host preparation', () => {
   it.each([true, false])('writes native path separators with panning %s', (panning) => {
     const filename = path.join('Kick', 'Room.wav');
     const { project, output, sample, source } = placedAudioFixture(filename, panning, false);
-    writeClipSample(sample, 5000);
+    writeClipSample(sample, { frames: 44100 * 4, amplitude: 5000 });
 
     execFileSync(process.execPath, [binary, 'compile', '-p', project, '-o', output]);
 
@@ -240,8 +239,11 @@ describe('CLI host preparation', () => {
           panning,
           useFileUrl,
         );
-        writeClipSample(sample, 9000);
-        writeClipSample(path.join(directory, 'Kick', 'Room.wav'), 5000);
+        writeClipSample(sample, { frames: 44100 * 4, amplitude: 9000 });
+        writeClipSample(path.join(directory, 'Kick', 'Room.wav'), {
+          frames: 44100 * 4,
+          amplitude: 5000,
+        });
         fs.writeFileSync(output, 'previous output');
 
         const result = spawnSync(
@@ -266,7 +268,10 @@ describe('CLI host preparation', () => {
             panning,
             useFileUrl,
           );
-          writeClipSample(sample, filename.includes('\r') ? 13000 : 16000);
+          writeClipSample(sample, {
+            frames: 44100 * 4,
+            amplitude: filename.includes('\r') ? 13000 : 16000,
+          });
 
           execFileSync(process.execPath, [binary, 'compile', '-p', project, '-o', output]);
 
