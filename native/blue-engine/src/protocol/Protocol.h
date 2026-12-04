@@ -54,6 +54,7 @@ enum class Command : uint8_t {
     RUNTIME_SCORE_PUBLISH = 0x31,
     RUNTIME_SCORE_CONTROL = 0x32,
     RUNTIME_SCORE_RETIRE  = 0x33,
+    RUNTIME_SCORE_CLIPS_STATUS = 0x34,
 };
 
 /*

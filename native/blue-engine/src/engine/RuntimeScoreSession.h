@@ -24,7 +24,8 @@ public:
   RuntimeScoreSession(RuntimeScoreOwner owner, double sampleRate, uint32_t quantum,
                       csound::CSOUND *csound, const csound::ScoreVoiceApi &host,
                       AutomationManager::ChannelResolver channelResolver,
-                      AutomationManager::BindingGenerationProvider bindingGeneration);
+                      AutomationManager::BindingGenerationProvider bindingGeneration,
+                      bool clips = false);
 
   ~RuntimeScoreSession();
 
@@ -33,12 +34,14 @@ public:
   RuntimeScoreResult publish(RuntimeScoreCandidate candidate, uint64_t channelReceipt = 0);
   RuntimeScoreResult control(const RuntimeScoreControl &request);
   RuntimeScoreStatus status(const RuntimeScoreStatusQuery &query);
+  RuntimeScoreClipsStatus clipsStatus() noexcept;
 
   Boundary boundary(uint64_t consumedChannelWrites = 0) noexcept;
   void didPerformBlock() noexcept;
   void finish() noexcept;
 
   RuntimeScoreOwner owner() const noexcept { return owner_; }
+  bool isClips() const noexcept { return clips_; }
   bool isClosed() const noexcept { return closed_.load(std::memory_order_acquire); }
   bool isChannelAutomated(const std::string &name) const noexcept;
 
@@ -53,6 +56,36 @@ private:
     std::string name;
     double value;
     double *binding = nullptr;
+  };
+
+  struct PreparedClip {
+    uint64_t id;
+    long double duration;
+    bool loop;
+    std::vector<PreparedEvent> events;
+    uint32_t trackKey = 0;
+    bool audioReader = false;
+    size_t peakVoices = 0;
+    size_t startsPerBlock = 0, firstBlockStarts = 0, lastBlockStarts = 0;
+    size_t voicesAtWrap = 0;
+
+    size_t peakStarts(uint32_t quantum) const noexcept;
+    size_t peakVoiceRecords(uint32_t quantum) const;
+  };
+
+  struct ClipCursor {
+    std::shared_ptr<const PreparedClip> playing;
+    long double origin = 0;
+    uint64_t cycle = 0;
+    size_t nextEvent = 0;
+    bool complete = false;
+    bool started = false;
+    std::optional<long double> stopFrame;
+    // Before activation, origin is the launch boundary. entryReference is a
+    // project/clip position in frames; phaseSource resolves a still-playing Track at that boundary.
+    long double entryReference = 0;
+    uint64_t phaseSource = 0;
+    long double positionAt(long double frame, const PreparedClip &nextCycle) const noexcept;
   };
 
   struct PreparedRevision {
@@ -71,6 +104,13 @@ private:
     std::vector<FixedChannel> fixedChannels;
     std::optional<uint64_t> bindingGeneration;
     uint64_t channelReceipt = 0;
+    std::vector<std::shared_ptr<const PreparedClip>> clips;
+    std::array<uint64_t, RUNTIME_SCORE_MAX_CLIPS> clipStops{};
+    struct GridSegment { long double startFrame, intervalFrames; };
+    std::vector<GridSegment> clipGrid;
+    ClipLaunchMode launchMode = ClipLaunchMode::FromStart;
+    long double nextLaunchFrame(uint64_t now) const noexcept;
+    size_t clipIndex(uint64_t id) const noexcept;
 
     using Iterator = std::vector<PreparedEvent>::const_iterator;
     Iterator firstAt(long double frame) const noexcept;
@@ -91,6 +131,7 @@ private:
     long double originalScoreEnd;
     long double releaseFrame;
     bool releasing;
+    uint64_t clipId;
   };
 
   struct Replacement {
@@ -115,6 +156,10 @@ private:
     uint64_t dispatchFailures = 0;
     uint64_t lastFailedTrigger = 0;
     int32_t lastDispatchError = 0;
+    uint16_t activeClipCount = 0;
+    std::array<uint64_t, RUNTIME_SCORE_MAX_CLIPS> activeClipIds{};
+    uint16_t queuedClipCount = 0;
+    std::array<uint64_t, RUNTIME_SCORE_MAX_CLIPS> queuedClipIds{};
   };
 
   const std::string *bindChannels(PreparedRevision &revision);
@@ -129,18 +174,25 @@ private:
   TransportStatus readTransport() noexcept;
   bool reserveStarts(const PreparedRevision &next, const PreparedRevision *previous,
                      RuntimeScoreTransport staged) noexcept;
+  bool prepareClips(std::vector<RuntimeScoreClip> clips, long double framesPerBeat, PreparedRevision &revision,
+                    RuntimeScoreRejection &failure);
+  RuntimeScoreRejectionKind adoptClips(const PreparedRevision &next,
+                                       const PreparedRevision *previous) noexcept;
+  void dispatchClips(const PreparedRevision &active) noexcept;
   void reconcile(const PreparedRevision &next, const PreparedRevision &previous) noexcept;
   bool release(Voice &voice) noexcept;
   void releaseAll() noexcept;
   void releaseDueVoices() noexcept;
   void observeVoices() noexcept;
   void recordDispatchFailure(uint64_t trigger, int32_t error) noexcept;
-  void dispatch(const PreparedEvent &event, uint64_t pass, long double remaining) noexcept;
+  void dispatch(const PreparedEvent &event, uint64_t pass, long double remaining,
+                uint64_t clipId = 0, long double deadline = 0) noexcept;
 
   const RuntimeScoreOwner owner_;
   const double sampleRate_;
   const uint32_t quantum_;
   const uint32_t capacity_;
+  const bool clips_;
   csound::CSOUND *const csound_;
   const csound::ScoreVoiceApi &host_;
   const AutomationManager::ChannelResolver channelResolver_;
@@ -188,6 +240,10 @@ private:
   BlockProfile *currentProfile_ = nullptr;
 
   RuntimeScoreTransport transport_;
+  // The control thread keeps the last reference so no audio callback destroys event data.
+  std::vector<std::shared_ptr<const PreparedClip>> clipStorage_;
+  std::array<ClipCursor, RUNTIME_SCORE_MAX_CLIPS> clipCursors_{};
+  bool clipsStopped_ = false;
   uint64_t activeRevisionFrame_ = 0;
   uint64_t nextTrigger_ = 1;
   uint64_t dispatchPass_ = 0;

@@ -115,6 +115,7 @@ set(BLUE_RUNTIME_SCORE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreTransport.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreSession.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreReconciliation.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreClips.cpp
 )
 
 # Main executable

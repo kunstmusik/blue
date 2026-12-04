@@ -13,5 +13,6 @@ csound::ScoreVoiceApi runtimeScoreHostApi() noexcept;
 int compileScoreOrchestra(csound::CSOUND *csound, const std::string &source);
 void resetScoreHost(csound::CSOUND *csound) noexcept;
 void discardScoreHost(csound::CSOUND *csound) noexcept;
+bool hasScoreClipsHost(csound::CSOUND *cs) noexcept;
 bool hasScoreHost(csound::CSOUND *csound) noexcept;
 } // namespace blue

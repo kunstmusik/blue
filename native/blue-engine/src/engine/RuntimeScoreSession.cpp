@@ -36,9 +36,9 @@ RuntimeScoreSession::RuntimeScoreSession(
     RuntimeScoreOwner owner, double sampleRate, uint32_t quantum,
     csound::CSOUND *csound, const csound::ScoreVoiceApi &host,
     AutomationManager::ChannelResolver channelResolver,
-    AutomationManager::BindingGenerationProvider bindingGeneration)
+    AutomationManager::BindingGenerationProvider bindingGeneration, bool clips)
     : owner_(owner), sampleRate_(sampleRate), quantum_(quantum),
-      capacity_(host.info.maxRecords), csound_(csound), host_(host),
+      capacity_(host.info.maxRecords), clips_(clips), csound_(csound), host_(host),
       channelResolver_(std::move(channelResolver)), bindingGeneration_(std::move(bindingGeneration)),
       transport_(sampleRate, quantum) {
   const size_t initialReserve = std::min<uint32_t>(capacity_, 4096);
@@ -165,6 +165,11 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
     points.push_back({point.beat, point.bpm, point.linear});
   }
   auto tempo = RuntimeScoreTempoMap::prepare(points);
+  if (candidate.clips.has_value() != clips_ ||
+      (clips_ && (!candidate.events.empty() || !candidate.automations.empty() ||
+                   candidate.tempo.size() != 1 || candidate.tempo.front().linear ||
+                   candidate.endBeat != 0 || candidate.tailSeconds != 0 || candidate.loop ||
+                   candidate.reanchorBeat))) return nullptr;
   if (!tempo || !validFrame(tempo->secondsAt(candidate.endBeat) * sampleRate_)) {
     return nullptr;
   }
@@ -186,7 +191,7 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
       candidate.tailSeconds, std::move(*tempo), {}, {},
       std::make_unique<AutomationManager>(store, AutomationManager::ChannelWriter{},
                                           channelResolver_, bindingGeneration_),
-      std::move(automatedChannels), candidate.loop, candidate.reanchorBeat, {}, std::nullopt,
+      std::move(automatedChannels), candidate.loop, candidate.reanchorBeat, {}, std::nullopt, 0, {}, {}, {},
   });
   for (auto &[name, value] : candidate.fixedChannels) {
     revision->fixedChannels.push_back({std::move(name), value});
@@ -223,6 +228,20 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
   std::sort(revision->byKey.begin(), revision->byKey.end(), [&](size_t left, size_t right) {
     return revision->events[left].event.key < revision->events[right].event.key;
   });
+  if (clips_) {
+    revision->launchMode = candidate.clipLaunchMode;
+    if (revision->launchMode > ClipLaunchMode::FromProject ||
+        candidate.clipLaunchGrid.size() > RUNTIME_SCORE_MAX_TEMPO_POINTS) return nullptr;
+    const long double framesPerBeat = sampleRate_ * 60.0L / candidate.tempo.front().bpm;
+    for (const auto &point : candidate.clipLaunchGrid) {
+      const auto start = point.startBeat * framesPerBeat;
+      const auto interval = point.intervalBeats * framesPerBeat;
+      if (!validFrame(start) || !validFrame(interval) || interval <= 0 ||
+          (revision->clipGrid.empty() ? start != 0 : start <= revision->clipGrid.back().startFrame)) return nullptr;
+      revision->clipGrid.push_back({start, interval});
+    }
+    if (!prepareClips(std::move(*candidate.clips), framesPerBeat, *revision, failure)) return nullptr;
+  } else if (!candidate.clipLaunchGrid.empty() || candidate.clipLaunchMode != ClipLaunchMode::FromStart) return nullptr;
   return revision;
 }
 
@@ -373,6 +392,12 @@ RuntimeScoreResultCode RuntimeScoreSession::apply(const RuntimeScoreControl &req
   }
 
   using Kind = RuntimeScoreCommandKind;
+  if (clips_) {
+    if (request.kind != Kind::STOP || clipsStopped_) return Code::REJECTED;
+    clipsStopped_ = true;
+    releaseAll();
+    return Code::APPLIED;
+  }
   auto staged = transport_;
   bool applied = false;
   switch (request.kind) {
@@ -403,10 +428,28 @@ RuntimeScoreResultCode RuntimeScoreSession::apply(const RuntimeScoreControl &req
 
 void RuntimeScoreSession::captureTransport() noexcept {
   const auto *active = publication_.active();
-  statusSlots_[statusWrite_] = {transport_.frame(), transport_.positionBeat(),
-                               transport_.positionSeconds(), active ? active->revision : 0,
-                               activeRevisionFrame_, transport_.pass(), wireTransport(transport_.state()),
-                               dispatchFailures_, lastFailedTrigger_, lastDispatchError_};
+  auto &slot = statusSlots_[statusWrite_];
+  slot.frame = transport_.frame();
+  slot.beat = transport_.positionBeat();
+  slot.seconds = transport_.positionSeconds();
+  slot.revision = active ? active->revision : 0;
+  slot.revisionFrame = activeRevisionFrame_;
+  slot.pass = transport_.pass();
+  slot.transport = clips_ && active && !clipsStopped_ ? Transport::PLAYING : wireTransport(transport_.state());
+  slot.dispatchFailures = dispatchFailures_;
+  slot.lastFailedTrigger = lastFailedTrigger_;
+  slot.lastDispatchError = lastDispatchError_;
+  slot.activeClipCount = 0;
+  slot.queuedClipCount = 0;
+  if (clips_ && active && !clipsStopped_) {
+    for (size_t index = 0; index < active->clips.size(); ++index) {
+      const auto &cursor = clipCursors_[index];
+      if (cursor.complete) continue;
+      const auto id = active->clips[index]->id;
+      if (cursor.started) slot.activeClipIds[slot.activeClipCount++] = id;
+      else slot.queuedClipIds[slot.queuedClipCount++] = id;
+    }
+  }
   statusWrite_ = statusMiddle_.exchange(statusWrite_ | kReadyBit, std::memory_order_acq_rel) &
                  ~kReadyBit;
 }
@@ -479,6 +522,13 @@ RuntimeScoreStatus RuntimeScoreSession::status(const RuntimeScoreStatusQuery &qu
   return result;
 }
 
+RuntimeScoreClipsStatus RuntimeScoreSession::clipsStatus() noexcept {
+  reclaim();
+  const auto transport = readTransport();
+  return {RuntimeScoreReadiness::READY, owner_, transport.revision, transport.frame,
+          transport.activeClipCount, transport.activeClipIds, transport.queuedClipCount, transport.queuedClipIds};
+}
+
 bool RuntimeScoreSession::isChannelAutomated(const std::string &name) const noexcept {
   if (isClosed()) {
     return false;
@@ -492,6 +542,7 @@ bool RuntimeScoreSession::isChannelAutomated(const std::string &name) const noex
 RuntimeScoreSession::Boundary RuntimeScoreSession::boundary(uint64_t consumedChannelWrites) noexcept {
   currentProfile_ = nullptr;
   observeVoices();
+  if (clips_ && faulted_) return Boundary::Failed;
   using Clock = std::chrono::steady_clock;
   using Nanos = std::chrono::nanoseconds;
   const auto adoptionStart = blockProfile_ ? Clock::now() : Clock::time_point{};
@@ -523,7 +574,10 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::boundary(uint64_t consumedCha
         next.bindingGeneration != (bindingGeneration_ ? bindingGeneration_() : 0)) {
       return reject(Rejection::STALE_BINDINGS);
     }
-    if (!reserveStarts(next, previous, staged)) {
+    if (clips_) {
+      const auto reason = adoptClips(next, previous);
+      if (reason != Rejection::NONE) return reject(reason);
+    } else if (!reserveStarts(next, previous, staged)) {
       return reject(capacity_ - voices_.size() < RUNTIME_SCORE_MAX_DUE_EVENTS
                     ? Rejection::VOICE_RECORDS : Rejection::STARTS_PER_BLOCK);
     }
@@ -531,7 +585,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::boundary(uint64_t consumedCha
     if (next.reanchorBeat) {
       releaseAll();
       dispatchPass_ = transport_.pass();
-    } else if (previous) {
+    } else if (previous && !clips_) {
       reconcile(next, *previous);
     }
     for (const auto &channel : next.fixedChannels) *channel.binding = channel.value;
@@ -543,6 +597,16 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::boundary(uint64_t consumedCha
   const auto adoptionNs = blockProfile_ && adopted
       ? std::chrono::duration_cast<Nanos>(Clock::now() - adoptionStart).count() : -1;
   const auto processed = processControls(waitingRevision);
+  if (clips_) {
+    if (!clipsStopped_) {
+      releaseDueVoices();
+      if (const auto *active = publication_.active()) dispatchClips(*active);
+    }
+    captureTransport();
+    controlProcessed_.store(processed, std::memory_order_release);
+    if (faulted_) return Boundary::Failed;
+    return clipsStopped_ ? Boundary::Stopped : Boundary::Continue;
+  }
   // At a crossed loop end, release the outgoing pass between its final onsets
   // and the incoming head. This also covers shortened voices due in this block.
   if (dispatchPass_ == transport_.pass()) releaseDueVoices();
@@ -608,6 +672,7 @@ void RuntimeScoreSession::didPerformBlock() noexcept {
 void RuntimeScoreSession::finish() noexcept {
   closed_.store(true, std::memory_order_release);
   activeRevision_.store(nullptr, std::memory_order_release);
+  clipsStopped_ = true;
   transport_.terminate();
   auto read = controlProcessed_.load(std::memory_order_relaxed);
   const auto write = controlWrite_.load(std::memory_order_acquire);

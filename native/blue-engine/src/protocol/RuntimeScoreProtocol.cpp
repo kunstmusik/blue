@@ -381,10 +381,50 @@ bool parseRuntimeScoreControl(const std::string& payload, RuntimeScoreControl& o
     return true;
 }
 
+namespace {
+
+constexpr size_t kEventFixedBytes = 25;
+constexpr size_t kMinimumEventBytes = kEventFixedBytes + 3 * 8;
+bool parseRuntimeScoreEvents(Reader& reader, uint32_t eventCount, std::vector<RuntimeScoreEvent>& events,
+                             double endBeat = std::numeric_limits<double>::infinity()) {
+    if (eventCount * kMinimumEventBytes > reader.remaining()) return false;
+    events.reserve(eventCount);
+    std::unordered_set<uint64_t> keys;
+    keys.reserve(eventCount);
+    double previous = -1;
+    for (uint32_t index = 0; index < eventCount; ++index) {
+        if (reader.remaining() < kEventFixedBytes) return false;
+        RuntimeScoreEvent event{reader.u64(), reader.f64(), reader.f64(), {}};
+        uint16_t fields = reader.byte();
+        if (fields == 0) {
+            if (reader.remaining() < sizeof(uint16_t)) return false;
+            fields = reader.u16();
+            if (fields <= UINT8_MAX) return false;
+        }
+        if (event.key == 0 || !keys.insert(event.key).second ||
+            !isBeat(event.startBeat) || !isBeat(event.endBeat) ||
+            event.startBeat < previous || event.endBeat <= event.startBeat || event.endBeat > endBeat ||
+            fields < 3 || fields > RUNTIME_SCORE_MAX_PFIELDS || fields * 8u > reader.remaining()) {
+            return false;
+        }
+        event.pfields.reserve(fields);
+        for (uint16_t field = 0; field < fields; ++field) {
+            const double value = reader.f64();
+            if (!std::isfinite(value)) return false;
+            event.pfields.push_back(value);
+        }
+        if (event.pfields[0] <= 0 || event.pfields[1] < 0 || event.pfields[2] <= 0) return false;
+        previous = event.startBeat;
+        events.push_back(std::move(event));
+    }
+
+    return true;
+}
+
+} // namespace
+
 bool parseRuntimeScoreCandidate(const std::string& payload, RuntimeScoreCandidate& output) {
     constexpr size_t kTempoRowBytes = 17;
-    constexpr size_t kEventFixedBytes = 25;
-    constexpr size_t kMinimumEventBytes = kEventFixedBytes + 3 * 8;
     RuntimeScoreCandidate candidate;
     Reader reader(payload);
     if (payload.size() < 58 || payload.size() > RUNTIME_SCORE_MAX_BYTES ||
@@ -417,40 +457,13 @@ bool parseRuntimeScoreCandidate(const std::string& payload, RuntimeScoreCandidat
         previous = beat;
     }
 
-    candidate.events.reserve(eventCount);
-    std::unordered_set<uint64_t> keys;
-    keys.reserve(eventCount);
-    previous = -1;
-    for (uint32_t index = 0; index < eventCount; ++index) {
-        if (reader.remaining() < kEventFixedBytes) return false;
-        RuntimeScoreEvent event{reader.u64(), reader.f64(), reader.f64(), {}};
-        uint16_t fields = reader.byte();
-        if (fields == 0) {
-            if (reader.remaining() < sizeof(uint16_t)) return false;
-            fields = reader.u16();
-            if (fields <= UINT8_MAX) return false;
-        }
-        if (event.key == 0 || !keys.insert(event.key).second ||
-            !isBeat(event.startBeat) || !isBeat(event.endBeat) ||
-            event.startBeat < previous || event.endBeat <= event.startBeat ||
-            fields < 3 || fields > RUNTIME_SCORE_MAX_PFIELDS || fields * 8u > reader.remaining()) {
-            return false;
-        }
-        event.pfields.reserve(fields);
-        for (uint16_t field = 0; field < fields; ++field) {
-            const double value = reader.f64();
-            if (!std::isfinite(value)) return false;
-            event.pfields.push_back(value);
-        }
-        if (event.pfields[0] <= 0 || event.pfields[1] < 0 || event.pfields[2] <= 0) return false;
-        previous = event.startBeat;
-        candidate.events.push_back(std::move(event));
-    }
+    if (!parseRuntimeScoreEvents(reader, eventCount, candidate.events)) return false;
 
     if (!parseAutomationBatch(payload, reader, candidate.automations)) return false;
     if (reader.remaining() > 0) {
         const auto flags = reader.byte();
-        if (!flags || (flags & ~15u) || (flags & 3u) == 3u || (flags & 9u) == 9u) return false;
+        if (!flags || (flags & ~127u) || ((flags & (32u | 64u)) && !(flags & 16u)) ||
+            (flags & 3u) == 3u || (flags & 9u) == 9u) return false;
         if (flags & 1) {
             if (reader.remaining() < 16) return false;
             const auto start = reader.f64();
@@ -485,6 +498,56 @@ bool parseRuntimeScoreCandidate(const std::string& payload, RuntimeScoreCandidat
             if (!isBeat(beat) || beat > candidate.endBeat) return false;
             candidate.reanchorBeat = beat;
         }
+        if (flags & 16) {
+            if ((flags & 11) || reader.remaining() < 2 || !candidate.events.empty() ||
+                !candidate.automations.empty() || candidate.tempo.size() != 1 ||
+                candidate.tempo.front().linear || candidate.endBeat != 0 || candidate.tailSeconds != 0) return false;
+            const bool positioned = flags & 64;
+            if (positioned) {
+                if (reader.remaining() < 3) return false;
+                const auto mode = reader.byte();
+                if (mode > static_cast<uint8_t>(ClipLaunchMode::FromProject)) return false;
+                candidate.clipLaunchMode = static_cast<ClipLaunchMode>(mode);
+            }
+            const auto clipCount = reader.u16();
+            const auto recordSize = 21u + (flags & 32 ? 8u : 0u) + (positioned ? 4u : 0u);
+            if (clipCount > RUNTIME_SCORE_MAX_CLIPS || clipCount * recordSize > reader.remaining()) return false;
+            std::unordered_set<uint64_t> identities;
+            uint32_t remainingEvents = RUNTIME_SCORE_MAX_EVENTS;
+            auto& clips = candidate.clips.emplace();
+            clips.reserve(clipCount);
+            for (uint16_t index = 0; index < clipCount; ++index) {
+                if (reader.remaining() < recordSize) return false;
+                const auto id = reader.u64();
+                const auto beats = reader.f64();
+                const auto playback = reader.byte();
+                const auto trackKey = positioned ? reader.u32() : 0;
+                const auto stopRevision = (flags & 32) ? reader.u64() : 0;
+                const auto count = reader.u32();
+                if (id == 0 || !identities.insert(id).second || !isBeat(beats) ||
+                    beats <= 0 || beats > RUNTIME_SCORE_MAX_CLIP_BEATS || playback > (positioned ? 3 : 1) ||
+                    (positioned && trackKey == 0) ||
+                    count > remainingEvents || stopRevision > candidate.revision) return false;
+                RuntimeScoreClip clip{id, beats, (playback & 1) != 0, {}, stopRevision, trackKey, (playback & 2) != 0};
+                if (!parseRuntimeScoreEvents(reader, count, clip.events, beats)) return false;
+                if (clip.audioReader && (clip.events.size() != 1 || clip.events[0].startBeat != 0 ||
+                                         clip.events[0].endBeat != beats)) return false;
+                remainingEvents -= count;
+                clips.push_back(std::move(clip));
+            }
+            if (flags & 32) {
+                if (reader.remaining() < 2) return false;
+                const auto count = reader.u16();
+                if (count > RUNTIME_SCORE_MAX_TEMPO_POINTS || reader.remaining() != count * 16u) return false;
+                for (uint16_t i = 0; i < count; ++i) {
+                    const auto beat = reader.f64();
+                    const auto interval = reader.f64();
+                    if (!isBeat(beat) || !std::isfinite(interval) || interval <= 0 ||
+                        (i == 0 ? beat != 0 : beat <= candidate.clipLaunchGrid.back().startBeat)) return false;
+                    candidate.clipLaunchGrid.push_back({beat, interval});
+                }
+            }
+        }
         if (reader.remaining()) return false;
     }
     output = std::move(candidate);
@@ -496,6 +559,28 @@ std::string serializeRuntimeScoreResult(const RuntimeScoreResult& result) {
     output.reserve(17);
     appendResult(output, result);
     appendRejection(output, result.rejection);
+    return output;
+}
+
+std::string serializeRuntimeScoreClipsStatus(const RuntimeScoreClipsStatus& status) {
+    std::string output;
+    output.reserve(35 + 8 * status.activeCount + (status.queuedCount ? 2 + 8 * status.queuedCount : 0));
+    output.push_back(static_cast<char>(status.readiness));
+    appendU64(output, status.owner.sessionId);
+    appendU64(output, status.owner.generation);
+    appendU64(output, status.appliedRevision);
+    appendU64(output, status.frame);
+    output.push_back(static_cast<char>(status.activeCount));
+    output.push_back(static_cast<char>(status.activeCount >> 8));
+    for (uint16_t index = 0; index < status.activeCount; ++index) {
+        appendU64(output, status.activeInstanceIds[index]);
+    }
+    if (status.queuedCount) {
+        output.push_back(static_cast<char>(status.queuedCount));
+        output.push_back(static_cast<char>(status.queuedCount >> 8));
+        for (uint16_t index = 0; index < status.queuedCount; ++index)
+            appendU64(output, status.queuedInstanceIds[index]);
+    }
     return output;
 }
 

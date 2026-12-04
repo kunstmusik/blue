@@ -15,6 +15,8 @@ namespace blue {
 
 constexpr uint32_t RUNTIME_SCORE_MAX_BYTES = 4 * 1024 * 1024;
 constexpr uint32_t RUNTIME_SCORE_MAX_EVENTS = 8192;
+constexpr uint16_t RUNTIME_SCORE_MAX_CLIPS = 128;
+constexpr double RUNTIME_SCORE_MAX_CLIP_BEATS = 65536;
 constexpr uint32_t RUNTIME_SCORE_MAX_TEMPO_POINTS = 1024;
 constexpr uint16_t RUNTIME_SCORE_MAX_PFIELDS = csound::MAX_EVENT_PFIELDS;
 constexpr uint16_t RUNTIME_SCORE_MAX_AUTOMATIONS = 256;
@@ -49,6 +51,23 @@ struct RuntimeScoreEvent {
     std::vector<double> pfields;
 };
 
+enum class ClipLaunchMode : uint8_t { FromStart = 0, FromClip = 1, FromProject = 2 };
+
+struct RuntimeScoreClip {
+    uint64_t instanceId;
+    double durationBeats;
+    bool loop;
+    std::vector<RuntimeScoreEvent> events;
+    uint64_t stopRevision = 0;
+    uint32_t trackKey = 0;
+    bool audioReader = false;
+};
+
+struct ClipLaunchGridPoint {
+    double startBeat;
+    double intervalBeats;
+};
+
 struct RuntimeScoreLoop {
     bool enabled;
     double startBeat;
@@ -67,6 +86,9 @@ struct RuntimeScoreCandidate {
     std::optional<RuntimeScoreLoop> loop;
     std::vector<std::pair<std::string, double>> fixedChannels;
     std::optional<double> reanchorBeat;
+    std::optional<std::vector<RuntimeScoreClip>> clips;
+    std::vector<ClipLaunchGridPoint> clipLaunchGrid;
+    ClipLaunchMode clipLaunchMode = ClipLaunchMode::FromStart;
 };
 
 enum class RuntimeScoreCommandKind : uint8_t { PLAY = 1, PAUSE, RESUME, SEEK, SET_LOOP, STOP };
@@ -149,10 +171,22 @@ struct RuntimeScoreStatus {
     double positionSeconds = 0;
 };
 
+struct RuntimeScoreClipsStatus {
+    RuntimeScoreReadiness readiness = RuntimeScoreReadiness::NO_ENGINE;
+    RuntimeScoreOwner owner;
+    uint64_t appliedRevision = 0;
+    uint64_t frame = 0;
+    uint16_t activeCount = 0;
+    std::array<uint64_t, RUNTIME_SCORE_MAX_CLIPS> activeInstanceIds{};
+    uint16_t queuedCount = 0;
+    std::array<uint64_t, RUNTIME_SCORE_MAX_CLIPS> queuedInstanceIds{};
+};
+
 bool parseRuntimeScoreStatusQuery(const std::string& payload, RuntimeScoreStatusQuery& output);
 bool parseRuntimeScoreCandidate(const std::string& payload, RuntimeScoreCandidate& output);
 bool parseRuntimeScoreControl(const std::string& payload, RuntimeScoreControl& output);
 bool parseRuntimeScoreRetire(const std::string& payload, RuntimeScoreOwner& output);
+std::string serializeRuntimeScoreClipsStatus(const RuntimeScoreClipsStatus& status);
 std::string serializeRuntimeScoreStatus(const RuntimeScoreStatus& status);
 std::string serializeRuntimeScoreResult(const RuntimeScoreResult& result);
 

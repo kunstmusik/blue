@@ -34,6 +34,8 @@ import {
 } from '../src/protocol';
 import {
   encodeRuntimeScoreStatus,
+  encodeRuntimeScoreClipsStatus,
+  decodeRuntimeScoreClipsStatus,
   encodeRuntimeScorePublish,
   encodeRuntimeScoreControl,
   encodeRuntimeScoreRetire,
@@ -90,9 +92,110 @@ describe('Runtime Score wire format', () => {
     ],
   };
 
+  const clipsCandidate: RuntimeScoreCandidate = {
+    ...candidate,
+    endBeat: 0,
+    tailSeconds: 0,
+    tempo: [{ beat: 0, bpm: 60, linear: false }],
+    events: [],
+    automations: [],
+    clips: [
+      {
+        instanceId: 0x8000_0000_0000_0001n,
+        durationBeats: 2,
+        loop: true,
+        events: candidate.events,
+      },
+      {
+        instanceId: 0x8000_0000_0000_0002n,
+        durationBeats: 2,
+        loop: false,
+        events: candidate.events,
+      },
+    ],
+  };
+
+  it('decodes clip ownership and active IDs and rejects invalid launcher candidates', () => {
+    for (const { name, valid, bytes } of fixtures.filter(({ kind }) => kind === 'clips-status')) {
+      if (valid) {
+        expect(decodeRuntimeScoreClipsStatus(bytes), name).toEqual({
+          readiness: 'ready',
+          owner,
+          appliedRevision: revision,
+          frame: effectiveFrame,
+          ...(name === 'clips-status-queued'
+            ? {
+                activeInstanceIds: [0x8000_0000_0000_0001n],
+                queuedInstanceIds: [0x8000_0000_0000_0002n],
+              }
+            : { activeInstanceIds: [0x8000_0000_0000_0001n, 0x8000_0000_0000_0002n] }),
+        });
+      } else {
+        expect(() => decodeRuntimeScoreClipsStatus(bytes), name).toThrow(RangeError);
+      }
+    }
+    const first = clipsCandidate.clips![0]!;
+    for (const invalid of [
+      { ...clipsCandidate, events: candidate.events },
+      { ...clipsCandidate, tempo: candidate.tempo },
+      { ...clipsCandidate, clips: [first, first] },
+      { ...clipsCandidate, clips: [{ ...first, trackKey: 0 }] },
+      { ...clipsCandidate, clips: [{ ...first, trackKey: 2 ** 32 }] },
+      { ...clipsCandidate, clips: [{ ...first, trackKey: 1, audioReader: true }] },
+      { ...clipsCandidate, clips: [{ ...first, stopRevision: revision + 1n }] },
+      { ...clipsCandidate, clipLaunchGrid: [{ startBeat: 2, intervalBeats: 4 }] },
+      { ...clipsCandidate, clipLaunchGrid: [{ startBeat: 0, intervalBeats: 0 }] },
+      { ...clipsCandidate, clipLaunchGrid: [{ startBeat: 0, intervalBeats: Infinity }] },
+      { ...clipsCandidate, clips: [{ ...first, durationBeats: 1 }] },
+      { ...clipsCandidate, clips: [{ ...first, durationBeats: 65_537 }] },
+    ]) {
+      expect(() => encodeRuntimeScorePublish(invalid)).toThrow(RangeError);
+    }
+  });
+
   it('encodes the native request goldens without rounding identities', () => {
+    const legato = (clipLaunchMode: 'legatoFromClip' | 'legatoFromProject') =>
+      encodeRuntimeScorePublish({
+        ...clipsCandidate,
+        clipLaunchMode,
+        clipLaunchGrid: [{ startBeat: 0, intervalBeats: 4 }],
+        clips: [
+          {
+            instanceId: 1n,
+            trackKey: 0xfedcba98,
+            durationBeats: 2,
+            loop: true,
+            events: [],
+            stopRevision: revision,
+          },
+          {
+            instanceId: 2n,
+            trackKey: 0xfedcba98,
+            durationBeats: 2,
+            loop: true,
+            audioReader: true,
+            events: [{ key: 9n, startBeat: 0, endBeat: 2, pfields: [9, 0, 2, 0.125] }],
+          },
+        ],
+      });
     const requests: Record<string, Buffer> = {
+      'publish-clips-legato-clip': legato('legatoFromClip'),
+      'publish-clips-legato-project': legato('legatoFromProject'),
       'current-status': encodeRuntimeScoreStatus(),
+      'clips-current': encodeRuntimeScoreClipsStatus(),
+      'clips-owner': encodeRuntimeScoreClipsStatus(owner),
+      'publish-clips': encodeRuntimeScorePublish(clipsCandidate),
+      'publish-clips-quantized': encodeRuntimeScorePublish({
+        ...clipsCandidate,
+        clips: [
+          { instanceId: 1n, durationBeats: 2, loop: true, events: [], stopRevision: revision },
+          { instanceId: 2n, durationBeats: 2, loop: false, events: [] },
+        ],
+        clipLaunchGrid: [
+          { startBeat: 0, intervalBeats: 3 },
+          { startBeat: 3, intervalBeats: 2.5 },
+        ],
+      }),
       'command-status': encodeRuntimeScoreStatus(owner, commandId),
       'abandon-command': encodeRuntimeScoreStatus(owner, commandId, 'abandon-unseen-command'),
       'resolve-publication': encodeRuntimeScoreStatus(owner, 0n, revision),
@@ -215,7 +318,9 @@ describe('Runtime Score wire format', () => {
   });
 
   it('decodes exact applied frames and rejects malformed results and status', () => {
-    for (const { name, kind, valid, bytes } of fixtures.filter(({ kind }) => kind !== 'request')) {
+    for (const { name, kind, valid, bytes } of fixtures.filter(
+      ({ kind }) => kind === 'result' || kind === 'status',
+    )) {
       if (!valid) {
         const decode = kind === 'result' ? decodeRuntimeScoreResult : decodeRuntimeScoreStatus;
         expect(() => decode(bytes), name).toThrow(RangeError);

@@ -126,6 +126,8 @@ import {
   AUTOMATION_DECIMAL_FEATURE,
   BATCH_AUTOMATIONS_FEATURE,
   RUNTIME_SCORE_FEATURE,
+  RUNTIME_SCORE_CLIPS_FEATURE,
+  RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
   RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
 } from '../src/capabilities';
 import {
@@ -137,6 +139,7 @@ import {
   CMD_GET_CAPABILITIES,
   CMD_GET_ENGINE_STATE,
   CMD_RUNTIME_SCORE_CONTROL,
+  CMD_RUNTIME_SCORE_CLIPS_STATUS,
   CMD_RUNTIME_SCORE_PUBLISH,
   CMD_RUNTIME_SCORE_RETIRE,
   CMD_RUNTIME_SCORE_STATUS,
@@ -909,6 +912,54 @@ describe('EngineClient', () => {
       initialSocket.sent.length = 0;
       return client;
     }
+
+    it.each([false, true])('negotiates the launcher sidecar (supported %s)', async (supported) => {
+      const client = await createRuntimeScoreClient(
+        supported ? [RUNTIME_SCORE_CLIPS_FEATURE, RUNTIME_SCORE_CHANNEL_ORDER_FEATURE] : [],
+      );
+      const socket = mockState.requestInstances[0]!;
+      const candidate = makeCandidate({
+        endBeat: 0,
+        tailSeconds: 0,
+        clips: [{ instanceId: 103n, durationBeats: 2, loop: true, events: makeCandidate().events }],
+        events: [],
+      });
+      if (supported) {
+        const status = Buffer.alloc(43);
+        status.writeBigUInt64LE(owner.sessionId, 1);
+        status.writeBigUInt64LE(owner.generation, 9);
+        status.writeBigUInt64LE(candidate.revision, 17);
+        status.writeBigUInt64LE(128n, 25);
+        status.writeUInt16LE(1, 33);
+        status.writeBigUInt64LE(103n, 35);
+        socket.responses.push(
+          encodeOkBinaryResponse(status),
+          encodeRuntimeScoreResultResponse(candidate.revision, 'admitted'),
+        );
+      }
+      expect(client.supportsRuntimeScoreClips()).toBe(supported);
+      const status = await client.getRuntimeScoreClipsStatus(owner);
+      const publication = await client.publishRuntimeScore(candidate);
+      if (supported) {
+        expect(status).toMatchObject({
+          ok: true,
+          status: { activeInstanceIds: [103n], frame: 128n },
+        });
+        expect(publication).toMatchObject({ ok: true, result: { code: 'admitted' } });
+        expect(socket.sent.map((message) => message[0])).toEqual([
+          CMD_RUNTIME_SCORE_CLIPS_STATUS,
+          CMD_RUNTIME_SCORE_PUBLISH,
+        ]);
+      } else {
+        const missing = {
+          ok: false,
+          message: expect.stringContaining(RUNTIME_SCORE_CLIPS_FEATURE),
+        };
+        expect(status).toMatchObject(missing);
+        expect(publication).toMatchObject(missing);
+        expect(socket.sent).toHaveLength(0);
+      }
+    });
 
     it.each([
       { count: 64, wide: false, admitted: true },

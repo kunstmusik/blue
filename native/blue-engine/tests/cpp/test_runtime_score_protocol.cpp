@@ -59,6 +59,13 @@ bool decodeRequest(const std::string& name, const std::string& bytes) {
         return false;
     }
     switch (request.command) {
+    case Command::RUNTIME_SCORE_CLIPS_STATUS: {
+        if (request.payload.empty()) return name == "clips-current";
+        RuntimeScoreOwner queried;
+        if (!parseRuntimeScoreRetire(request.payload, queried)) return false;
+        assert(queried == owner);
+        return true;
+    }
     case Command::RUNTIME_SCORE_STATUS: {
         RuntimeScoreStatusQuery query;
         if (!parseRuntimeScoreStatusQuery(request.payload, query)) return false;
@@ -98,6 +105,30 @@ bool decodeRequest(const std::string& name, const std::string& bytes) {
         if (name == "publish-loop" || name == "publish-disable-loop") {
             assert(candidate.loop && candidate.loop->enabled == (name == "publish-loop"));
             assert(candidate.loop->startBeat == 0 && candidate.loop->endBeat == (candidate.loop->enabled ? 4 : 0));
+        }
+        if (name == "publish-clips-legato-clip" || name == "publish-clips-legato-project") {
+            assert(candidate.clipLaunchMode == (name == "publish-clips-legato-clip" ? ClipLaunchMode::FromClip : ClipLaunchMode::FromProject));
+            assert(candidate.clips && candidate.clips->size() == 2 && candidate.clipLaunchGrid.size() == 1);
+            assert(candidate.clips->front().trackKey == 0xfedcba98 && candidate.clips->front().stopRevision == revision);
+            assert(candidate.clips->back().trackKey == 0xfedcba98 && candidate.clips->back().audioReader);
+            assert(candidate.clips->back().events.front().pfields.back() == 0.125);
+        }
+        if (name == "publish-clips-quantized") {
+            assert(candidate.clips && candidate.clips->size() == 2);
+            assert(candidate.clips->front().instanceId == 1 && candidate.clips->front().stopRevision == revision);
+            assert(candidate.clips->back().instanceId == 2 && candidate.clips->back().stopRevision == 0);
+            assert(candidate.clipLaunchGrid.size() == 2);
+            assert(candidate.clipLaunchGrid[0].startBeat == 0 && candidate.clipLaunchGrid[0].intervalBeats == 3);
+            assert(candidate.clipLaunchGrid[1].startBeat == 3 && candidate.clipLaunchGrid[1].intervalBeats == 2.5);
+        }
+        if (name == "publish-clips") {
+            assert(candidate.clips && candidate.clips->size() == 2 && candidate.events.empty());
+            const auto& first = candidate.clips->front();
+            const auto& second = candidate.clips->back();
+            assert(first.instanceId == 0x8000000000000001ull && first.durationBeats == 2 && first.loop);
+            assert(second.instanceId == 0x8000000000000002ull && !second.loop);
+            assert(first.events.size() == 1 && second.events.size() == 1 &&
+                   first.events[0].key == second.events[0].key);
         }
         if (name == "publish") {
             checkWideFieldEncoding(request.payload);
@@ -182,6 +213,15 @@ int main() {
         if (kind == "request") {
             assert(decodeRequest(name, bytes) == (valid == "1"));
             ++requests;
+        } else if (kind == "clips-status" && valid == "1") {
+            RuntimeScoreClipsStatus status{RuntimeScoreReadiness::READY, owner, revision, boundary,
+                                                2, {0x8000000000000001ull, 0x8000000000000002ull}};
+            if (name == "clips-status-queued") {
+                status.activeCount = status.queuedCount = 1;
+                status.queuedInstanceIds[0] = 0x8000000000000002ull;
+            }
+            assert(bytes == serializeRuntimeScoreClipsStatus(status));
+            ++responses;
         } else if (valid == "1") {
             auto result = RuntimeScoreResult{command, RuntimeScoreResultCode::APPLIED, boundary};
             if (name == "rejected-result") result = {command, RuntimeScoreResultCode::REJECTED, 0};
@@ -204,5 +244,5 @@ int main() {
             ++responses;
         }
     }
-    assert(requests >= 18 && responses == 8);
+    assert(requests >= 18 && responses == 10);
 }

@@ -221,6 +221,13 @@ set_tests_properties(RuntimeScoreCsoundIntegrationTests PROPERTIES
     SKIP_RETURN_CODE 77
 )
 
+add_test(NAME RuntimeScoreClipsCsoundIntegrationTests
+    COMMAND test_csound_integration --runtime-score-clips-only)
+set_tests_properties(RuntimeScoreClipsCsoundIntegrationTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+)
+
 # Lifecycle stress target used by AddressSanitizer/ThreadSanitizer runs. The
 # default CTest invocation keeps it short; the documented stress command
 # passes --duration-seconds 600 for the full soak.

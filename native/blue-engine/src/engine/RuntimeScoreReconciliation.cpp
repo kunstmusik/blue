@@ -163,10 +163,11 @@ void RuntimeScoreSession::recordDispatchFailure(uint64_t trigger, int32_t error)
   ++dispatchFailures_;
   lastFailedTrigger_ = trigger;
   lastDispatchError_ = error;
+  if (clips_) faulted_ = true;
 }
 
 void RuntimeScoreSession::dispatch(const PreparedEvent &event, uint64_t pass,
-                                   long double remaining) noexcept {
+                                   long double remaining, uint64_t clipId, long double deadline) noexcept {
   if (voices_.size() >= capacity_) {
     recordDispatchFailure(0, kDispatchCapacity);
     return;
@@ -213,7 +214,7 @@ void RuntimeScoreSession::dispatch(const PreparedEvent &event, uint64_t pass,
   const auto originalScoreEnd = static_cast<long double>(now) +
                                 (event.endFrame - transport_.projectFrame());
   voices_.push_back({id, outcome.activation, event.event.key, pass, originalScoreEnd,
-                    std::numeric_limits<long double>::infinity(), false});
+                    clipId ? deadline : std::numeric_limits<long double>::infinity(), false, clipId});
 }
 
 } // namespace blue

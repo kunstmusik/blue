@@ -1,0 +1,361 @@
+#include "RuntimeScoreSession.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iterator>
+
+namespace blue {
+namespace {
+
+using Rejection = RuntimeScoreRejectionKind;
+
+// Frame arithmetic can land on either side of a musically exact onset or wrap.
+long double phaseTolerance(long double duration) noexcept {
+  return std::min(1e-7L, duration * 1e-12L);
+}
+
+long double phaseInCycle(long double elapsed, long double duration) noexcept {
+  const auto phase = std::fmod(elapsed, duration);
+  const auto tolerance = phaseTolerance(duration);
+  return phase <= tolerance || duration - phase <= tolerance ? 0 : phase;
+}
+
+} // namespace
+
+long double RuntimeScoreSession::PreparedRevision::nextLaunchFrame(uint64_t now) const noexcept {
+  if (clipGrid.empty()) return now;
+  const auto next = std::upper_bound(clipGrid.begin(), clipGrid.end(), now,
+      [](uint64_t frame, const GridSegment &segment) { return frame < segment.startFrame; });
+  const auto &grid = *std::prev(next);
+  const auto boundary = grid.startFrame +
+      std::ceil((now - grid.startFrame) / grid.intervalFrames) * grid.intervalFrames;
+  return next == clipGrid.end() ? boundary : std::min(boundary, next->startFrame);
+}
+
+size_t RuntimeScoreSession::PreparedRevision::clipIndex(uint64_t id) const noexcept {
+  const auto found = std::lower_bound(clips.begin(), clips.end(), id,
+      [](const auto &clip, uint64_t value) { return clip->id < value; });
+  return found != clips.end() && (*found)->id == id ? static_cast<size_t>(found - clips.begin()) : clips.size();
+}
+
+long double RuntimeScoreSession::ClipCursor::positionAt(long double frame, const PreparedClip &nextCycle) const noexcept {
+  if (!started || complete || (stopFrame && *stopFrame < frame)) return 0;
+  const auto elapsed = frame - (origin + cycle * playing->duration);
+  if (elapsed < 0) return 0;
+  if (elapsed < playing->duration) return phaseInCycle(elapsed, playing->duration);
+  // A retained edit becomes audible at this very wrap, before its cursor advances.
+  return playing->loop ? phaseInCycle(elapsed - playing->duration, nextCycle.duration) : 0;
+}
+
+// A finite score event may start up to one control block after its onset,
+// and Csound can retain its record until the block after its endpoint.
+size_t RuntimeScoreSession::PreparedClip::peakVoiceRecords(uint32_t quantum) const {
+  std::vector<std::pair<long double, int>> edges;
+  edges.reserve(events.size() * (loop ? 4 : 2));
+  size_t baseline = 0;
+  for (const auto &event : events) {
+    const long double length = event.endFrame - event.startFrame + 2 * quantum;
+    auto end = event.startFrame + length;
+    if (loop) {
+      // Fold each periodic interval onto a single pass, retaining the voices
+      // that are still present when the pass begins.
+      const auto fullCycles = static_cast<size_t>(length / duration);
+      baseline += fullCycles;
+      end -= fullCycles * duration;
+      if (end > duration) {
+        ++baseline;
+        end -= duration;
+      }
+    }
+    edges.emplace_back(event.startFrame, 1);
+    edges.emplace_back(end, -1);
+  }
+  std::sort(edges.begin(), edges.end());
+  auto count = static_cast<int>(baseline);
+  int maximum = count;
+  for (size_t index = 0; index < edges.size();) {
+    const auto time = edges[index].first;
+    do {
+      count += edges[index++].second;
+    } while (index < edges.size() && edges[index].first == time);
+    maximum = std::max(maximum, count);
+  }
+  return static_cast<size_t>(maximum);
+}
+
+size_t RuntimeScoreSession::PreparedClip::peakStarts(uint32_t quantum) const noexcept {
+  const auto count = events.size();
+  const auto onset = [&](size_t index) {
+    return events[index % count].startFrame + (index >= count ? duration : 0);
+  };
+  size_t first = 0;
+  size_t maximum = 0;
+  for (size_t last = 0; last < count * (loop ? 2 : 1); ++last) {
+    while (onset(last) - onset(first) >= quantum) ++first;
+    maximum = std::max(maximum, last - first + 1);
+  }
+  return maximum;
+}
+
+bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long double framesPerBeat, PreparedRevision &revision,
+                                       RuntimeScoreRejection &failure) {
+  if (clips.size() > RUNTIME_SCORE_MAX_CLIPS) return false;
+  clipStorage_.erase(std::remove_if(clipStorage_.begin(), clipStorage_.end(),
+      [](const auto &cycle) { return cycle.use_count() == 1; }), clipStorage_.end());
+  std::sort(clips.begin(), clips.end(), [](const auto &left, const auto &right) {
+    return left.instanceId < right.instanceId;
+  });
+  const auto *previous = activeRevision_.load(std::memory_order_acquire);
+  std::unordered_set<uint32_t> destinationTracks;
+  size_t totalEvents = 0;
+  size_t totalStarts = 0;
+  size_t totalVoices = 0;
+  const bool hasScheduledStops = std::any_of(clips.begin(), clips.end(),
+      [](const auto &clip) { return clip.stopRevision != 0; });
+  for (auto &clip : clips) {
+    totalEvents += clip.events.size();
+    const long double duration = clip.durationBeats * framesPerBeat;
+    if (clip.instanceId == 0 || (!revision.clips.empty() && revision.clips.back()->id == clip.instanceId) ||
+        !std::isfinite(clip.durationBeats) || clip.durationBeats <= 0 ||
+        clip.durationBeats > RUNTIME_SCORE_MAX_CLIP_BEATS || !(duration > 0 && duration <= 0x1p52) ||
+        (clip.loop && duration < quantum_) || totalEvents > RUNTIME_SCORE_MAX_EVENTS) return false;
+
+    if ((!clip.trackKey && revision.launchMode == ClipLaunchMode::FromClip) ||
+        (clip.trackKey && !clip.stopRevision && !destinationTracks.insert(clip.trackKey).second) ||
+        (clip.audioReader && (clip.events.size() != 1 || clip.events[0].startBeat != 0 ||
+                              clip.events[0].endBeat != clip.durationBeats))) return false;
+    PreparedClip prepared{clip.instanceId, duration, clip.loop, {}, clip.trackKey, clip.audioReader};
+    prepared.events.reserve(clip.events.size());
+    for (auto &event : clip.events) {
+      const long double start = event.startBeat * framesPerBeat;
+      const long double end = event.endBeat * framesPerBeat;
+      if (!(start >= 0 && end > start && end <= duration) ||
+          (!prepared.events.empty() && prepared.events.back().startFrame > start) ||
+          event.pfields.size() < 3 || event.pfields.size() > host_.info.maxPfields ||
+          (host_.supportsTarget && !host_.supportsTarget(csound_, event.pfields[0]))) return false;
+      prepared.events.push_back({std::move(event), start, end});
+    }
+
+    std::shared_ptr<const PreparedClip> cycle;
+    if (previous) {
+      const auto found = std::lower_bound(previous->clips.begin(), previous->clips.end(), prepared.id,
+                                          [](const auto &value, uint64_t id) { return value->id < id; });
+      if (found != previous->clips.end() && (*found)->id == prepared.id) {
+        const auto &old = **found;
+        if (old.trackKey != clip.trackKey || old.audioReader != clip.audioReader) return false;
+        if (old.duration == duration && old.loop == clip.loop &&
+            std::equal(old.events.begin(), old.events.end(), prepared.events.begin(), prepared.events.end(),
+                       [](const auto &left, const auto &right) {
+              return left.startFrame == right.startFrame && left.endFrame == right.endFrame &&
+                     left.event.key == right.event.key && left.event.pfields == right.event.pfields;
+            })) cycle = *found;
+        else if (!old.loop || !clip.loop) return false;
+      }
+    }
+    if (!cycle) {
+      prepared.peakVoices = prepared.peakVoiceRecords(quantum_);
+      prepared.startsPerBlock = prepared.peakStarts(quantum_);
+      for (const auto &event : prepared.events) {
+        if (event.startFrame < quantum_) ++prepared.firstBlockStarts;
+        if (event.startFrame > duration - quantum_) ++prepared.lastBlockStarts;
+        if (clip.loop) {
+          // Count previous passes whose voice record can still be live at the wrap.
+          const auto end = event.endFrame + 2 * quantum_;
+          prepared.voicesAtWrap += static_cast<size_t>(std::ceil(end / duration) - 1);
+        }
+      }
+      cycle = std::make_shared<const PreparedClip>(std::move(prepared));
+      clipStorage_.push_back(cycle);
+    }
+    totalStarts += cycle->startsPerBlock;
+    if (cycle->startsPerBlock > RUNTIME_SCORE_MAX_DUE_EVENTS ||
+        (!hasScheduledStops && totalStarts > RUNTIME_SCORE_MAX_DUE_EVENTS)) {
+      failure = {Rejection::STARTS_PER_BLOCK, RUNTIME_SCORE_MAX_DUE_EVENTS};
+      return false;
+    }
+    totalVoices += cycle->peakVoices;
+    if (revision.predecessor == 0 && totalVoices > capacity_) {
+      failure = {Rejection::VOICE_RECORDS, capacity_};
+      return false;
+    }
+    if (clip.stopRevision > revision.revision) return false;
+    revision.clipStops[revision.clips.size()] = clip.stopRevision;
+    revision.clips.push_back(std::move(cycle));
+  }
+  return true;
+}
+
+RuntimeScoreRejectionKind RuntimeScoreSession::adoptClips(const PreparedRevision &next,
+                                                          const PreparedRevision *previous) noexcept {
+  std::array<ClipCursor, RUNTIME_SCORE_MAX_CLIPS> staged{};
+  size_t remainingVoices = 0, startsBeforeLaunch = 0, startsAfterLaunch = 0;
+  size_t before = 0;
+  const auto launchFrame = next.nextLaunchFrame(transport_.frame());
+  for (size_t index = 0; index < next.clips.size(); ++index) {
+    const auto &clip = *next.clips[index];
+    if (previous) {
+      while (before < previous->clips.size() && previous->clips[before]->id < clip.id) ++before;
+    }
+    const bool retained = previous && before < previous->clips.size() && previous->clips[before]->id == clip.id;
+    auto &cursor = staged[index];
+    if (retained) cursor = clipCursors_[before];
+    else {
+      cursor.playing = next.clips[index];
+      cursor.origin = launchFrame;
+      if (next.launchMode == ClipLaunchMode::FromProject) {
+        cursor.entryReference = launchFrame;
+      } else if (next.launchMode == ClipLaunchMode::FromClip && previous) {
+        for (size_t j = 0; j < previous->clips.size(); ++j) {
+          const auto &old = *previous->clips[j];
+          const auto &source = clipCursors_[j];
+          if (old.trackKey != clip.trackKey || !source.started || source.complete) continue;
+          if (launchFrame == transport_.frame()) cursor.entryReference = source.positionAt(launchFrame, old);
+          else cursor.phaseSource = old.id;
+          break;
+        }
+      }
+    }
+    const auto stopRevision = next.clipStops[index];
+    if (!stopRevision) cursor.stopFrame.reset();
+    else if (!retained || (stopRevision != next.revision && previous->clipStops[before] != stopRevision))
+      return Rejection::INVALID_SCORE;
+    else if (stopRevision == next.revision) {
+      // Without a grid this is a conditional queue cancellation. A late
+      // request cannot cut off a clip whose first block has already sounded.
+      if (!cursor.started) cursor.complete = true;
+      if (!next.clipGrid.empty()) cursor.stopFrame = launchFrame;
+    }
+    if (!cursor.started) cursor.playing = next.clips[index];
+    if (staged[index].complete) continue;
+    const auto &current = *staged[index].playing;
+    auto peakStarts = clip.startsPerBlock;
+    if (&current == &clip) {
+      remainingVoices += clip.peakVoices;
+    } else {
+      // Account for both sides of a wrap in the same control block.
+      peakStarts = std::max({current.startsPerBlock, clip.startsPerBlock, current.lastBlockStarts + clip.firstBlockStarts});
+      remainingVoices += std::max(current.peakVoices, current.voicesAtWrap + clip.peakVoices);
+    }
+    // A block dispatches either side of the launch. Instrument release tails
+    // still reserve voice records, but never consume another note start.
+    if (cursor.origin < launchFrame) startsBeforeLaunch += peakStarts;
+    if (!cursor.stopFrame || *cursor.stopFrame > launchFrame) startsAfterLaunch += peakStarts;
+  }
+  if (std::max(startsBeforeLaunch, startsAfterLaunch) > RUNTIME_SCORE_MAX_DUE_EVENTS)
+    return Rejection::STARTS_PER_BLOCK;
+  for (const auto &voice : voices_) {
+    const auto index = next.clipIndex(voice.clipId);
+    if (voice.releasing || index == next.clips.size() || staged[index].complete) ++remainingVoices;
+  }
+  if (remainingVoices > capacity_) return Rejection::VOICE_RECORDS;
+
+  clipCursors_ = staged;
+  const auto finished = std::remove_if(voices_.begin(), voices_.end(), [&](Voice &voice) {
+    return next.clipIndex(voice.clipId) == next.clips.size() && release(voice);
+  });
+  voices_.erase(finished, voices_.end());
+  return Rejection::NONE;
+}
+
+void RuntimeScoreSession::dispatchClips(const PreparedRevision &active) noexcept {
+  struct Start {
+    const PreparedEvent *event;
+    uint64_t instanceId;
+    uint64_t cycle;
+    long double end;
+    long double duration;
+  };
+  std::array<Start, RUNTIME_SCORE_MAX_DUE_EVENTS> due;
+  // On a wrap, due[] may still point into the outgoing pass until all starts have dispatched.
+  std::array<std::shared_ptr<const PreparedClip>, RUNTIME_SCORE_MAX_CLIPS> outgoing;
+  size_t count = 0;
+  const long double now = transport_.frame();
+  std::array<uint64_t, RUNTIME_SCORE_MAX_CLIPS> stopped;
+  // Resolve queued sources before releasing outgoing voices or advancing either
+  // Track. A stopped/deleted source falls back to the beginning of the incoming clip.
+  for (size_t index = 0; index < active.clips.size(); ++index) {
+    auto &cursor = clipCursors_[index];
+    if (!cursor.phaseSource || cursor.complete || now < cursor.origin) continue;
+    const auto source = active.clipIndex(cursor.phaseSource);
+    if (source < active.clips.size())
+      cursor.entryReference = clipCursors_[source].positionAt(cursor.origin, *active.clips[source]);
+    cursor.phaseSource = 0;
+  }
+  size_t stopCount = 0;
+  for (size_t index = 0; index < active.clips.size(); ++index) {
+    auto &cursor = clipCursors_[index];
+    if (cursor.stopFrame && *cursor.stopFrame <= now) {
+      cursor.complete = true;
+      cursor.stopFrame.reset();
+      stopped[stopCount++] = active.clips[index]->id;
+    }
+  }
+  if (stopCount) {
+    const auto finished = std::remove_if(voices_.begin(), voices_.end(), [&](Voice &voice) {
+      return std::binary_search(stopped.begin(), stopped.begin() + stopCount, voice.clipId) && release(voice);
+    });
+    voices_.erase(finished, voices_.end());
+  }
+  const auto capacity = std::min<size_t>(due.size(), capacity_ - voices_.size());
+  for (size_t index = 0; index < active.clips.size(); ++index) {
+    auto &cursor = clipCursors_[index];
+    if (cursor.complete || now < cursor.origin) continue;
+    long double entryPhase = 0;
+    if (!cursor.started) {
+      cursor.started = true;
+      const auto &clip = *cursor.playing;
+      entryPhase = phaseInCycle(cursor.entryReference, clip.duration);
+      cursor.origin -= entryPhase;
+      if (entryPhase > 0 && !clip.audioReader) {
+        const auto tolerance = phaseTolerance(clip.duration);
+        cursor.nextEvent = std::lower_bound(clip.events.begin(), clip.events.end(), entryPhase - tolerance,
+            [](const auto &event, long double frame) { return event.startFrame < frame; }) - clip.events.begin();
+      }
+    }
+    // Loops are at least one quantum, so a block can cover at most one wrap.
+    while (true) {
+      const auto &clip = *cursor.playing;
+      const auto start = cursor.origin + cursor.cycle * clip.duration;
+      while (cursor.nextEvent < clip.events.size()) {
+        const auto &event = clip.events[cursor.nextEvent];
+        if (start + event.startFrame > now + phaseTolerance(clip.duration)) break;
+        // A partial file pass can expire between its grid line and this first control block.
+        if (clip.audioReader && entryPhase > 0 && start + event.endFrame <= now) {
+          ++cursor.nextEvent;
+          continue;
+        }
+        if (count == capacity) {
+          // A Csound instrument can extend its release beyond its authored
+          // duration. Fail this boundary before sending a partial block.
+          recordDispatchFailure(0, -3);
+          return;
+        }
+        const auto eventStart = clip.audioReader ? std::max(event.startFrame, entryPhase) : event.startFrame;
+        due[count++] = {&event, clip.id, cursor.cycle, start + event.endFrame, event.endFrame - eventStart};
+        ++cursor.nextEvent;
+      }
+      if (now < start + clip.duration) break;
+      if (!clip.loop) {
+        cursor.complete = true;
+        break;
+      }
+      if (cursor.playing != active.clips[index]) {
+        outgoing[index] = std::move(cursor.playing);
+        cursor.playing = active.clips[index];
+        cursor.origin = start + clip.duration;
+        cursor.cycle = 0;
+      } else {
+        ++cursor.cycle;
+      }
+      cursor.nextEvent = 0;
+      entryPhase = 0;
+    }
+  }
+  for (size_t index = 0; index < count && !faulted_; ++index) {
+    const auto &start = due[index];
+    dispatch(*start.event, start.cycle, start.duration,
+             start.instanceId, std::max(now + quantum_, start.end));
+  }
+}
+
+} // namespace blue

@@ -170,6 +170,7 @@ public:
                    std::vector<double> &values);
 
   RuntimeScoreStatus runtimeScoreStatus(const RuntimeScoreStatusQuery &query);
+  RuntimeScoreClipsStatus runtimeScoreClipsStatus(const RuntimeScoreOwner &owner);
   RuntimeScoreResult publishRuntimeScore(RuntimeScoreCandidate candidate);
   RuntimeScoreResult controlRuntimeScore(const RuntimeScoreControl &request);
   RuntimeScoreResult retireRuntimeScore(const RuntimeScoreOwner &owner);
@@ -211,7 +212,7 @@ public:
 private:
   std::atomic<uint64_t> captureHotPathAllocationCount_{0};
   void performThread();
-  RuntimeScoreReadiness runtimeScoreReadinessLocked() const;
+  RuntimeScoreReadiness runtimeScoreReadinessLocked(bool clips = false) const;
   bool rebuildControlChannelCache();
   void clearControlChannelCache();
   void applyPendingChannelValues();

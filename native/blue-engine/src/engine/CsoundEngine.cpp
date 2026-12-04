@@ -416,6 +416,11 @@ bool CsoundEngine::readScore(const std::string &sco) {
     return false;
   }
 
+  if (runtimeScore_ && runtimeScore_->isClips() && !runtimeScoreStartupAvailable_) {
+    setLastError("Clips owns the active Csound note input");
+    return false;
+  }
+
   // Runtime Score emits a due note and its init receipt on the performance
   // thread. Independent live input enters Csound at its next queue drain.
   const bool enqueue = runtimeScore_ && running_.load(std::memory_order_acquire);
@@ -629,7 +634,7 @@ bool CsoundEngine::readCsoundControlChannelForTesting(const std::string &name,
 }
 #endif
 
-RuntimeScoreReadiness CsoundEngine::runtimeScoreReadinessLocked() const {
+RuntimeScoreReadiness CsoundEngine::runtimeScoreReadinessLocked(bool clips) const {
   if (!csound_) {
     return RuntimeScoreReadiness::NO_ENGINE;
   }
@@ -660,14 +665,23 @@ RuntimeScoreReadiness CsoundEngine::runtimeScoreReadinessLocked() const {
       : nullptr;
   const auto *output = CsoundLoader::csoundGetOutputName
       ? CsoundLoader::csoundGetOutputName(csound_) : nullptr;
-  if (!profileQualified || CsoundLoader::getReport().versionRaw != 7000 ||
-      CsoundLoader::csoundGetSr(csound_) != 48000 || CsoundLoader::csoundGetKsmps(csound_) != 64 ||
-      CsoundLoader::csoundGetChannels(csound_, 0) != 2 ||
-      !backend || std::strcmp(backend, "null") != 0 || !output || std::strcmp(output, "dac") != 0) {
+  const double rate = CsoundLoader::csoundGetSr(csound_);
+  const bool stereo = CsoundLoader::csoundGetChannels(csound_, 0) == 2;
+  if (clips) {
+    // Let the user's configured Csound realtime backend open the DAC at start.
+    const bool dac = output && (std::strcmp(output, "dac") == 0 ||
+                               std::strncmp(output, "dac:", 4) == 0 ||
+                               (std::strncmp(output, "dac", 3) == 0 &&
+                                output[3] >= '0' && output[3] <= '9'));
+    if ((rate != 44100 && rate != 48000) || CsoundLoader::csoundGetKsmps(csound_) != 64 ||
+        !stereo || !dac) return RuntimeScoreReadiness::UNQUALIFIED;
+  } else if (!profileQualified || CsoundLoader::getReport().versionRaw != 7000 ||
+             rate != 48000 || CsoundLoader::csoundGetKsmps(csound_) != 64 || !stereo ||
+             !backend || std::strcmp(backend, "null") != 0 || !output || std::strcmp(output, "dac") != 0) {
     return RuntimeScoreReadiness::UNQUALIFIED;
   }
-  return runtimeScoreStartupAvailable_ && hasScoreHost(csound_) ? RuntimeScoreReadiness::READY
-                                       : RuntimeScoreReadiness::UNSUPPORTED_SESSION;
+  return runtimeScoreStartupAvailable_ && hasScoreHost(csound_) && hasScoreClipsHost(csound_) == clips
+      ? RuntimeScoreReadiness::READY : RuntimeScoreReadiness::UNSUPPORTED_SESSION;
 }
 
 RuntimeScoreStatus CsoundEngine::runtimeScoreStatus(const RuntimeScoreStatusQuery &query) {
@@ -694,6 +708,19 @@ RuntimeScoreStatus CsoundEngine::runtimeScoreStatus(const RuntimeScoreStatusQuer
   return status;
 }
 
+RuntimeScoreClipsStatus CsoundEngine::runtimeScoreClipsStatus(const RuntimeScoreOwner &owner) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  if (runtimeScore_ && runtimeScore_->isClips() &&
+      (owner.sessionId == 0 || owner == runtimeScore_->owner())) {
+    return runtimeScore_->clipsStatus();
+  }
+  RuntimeScoreClipsStatus result;
+  result.readiness = owner.sessionId == 0
+      ? runtimeScoreReadinessLocked(true) : RuntimeScoreReadiness::UNSUPPORTED_SESSION;
+  result.owner.generation = runtimeScoreGeneration_;
+  return result;
+}
+
 RuntimeScoreResult CsoundEngine::publishRuntimeScore(RuntimeScoreCandidate candidate) {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
   if (candidate.owner.generation != runtimeScoreGeneration_ || candidate.owner.sessionId == 0) {
@@ -709,7 +736,7 @@ RuntimeScoreResult CsoundEngine::publishRuntimeScore(RuntimeScoreCandidate candi
     for (const auto &automation : candidate.automations) includeChannel(automation.channelName);
     return runtimeScore_->publish(std::move(candidate), receipt);
   }
-  if (runtimeScoreReadinessLocked() != RuntimeScoreReadiness::READY) {
+  if (runtimeScoreReadinessLocked(candidate.clips.has_value()) != RuntimeScoreReadiness::READY) {
     return {candidate.revision, RuntimeScoreResultCode::UNAVAILABLE};
   }
   if (candidate.revision == 0 || candidate.expectedAppliedRevision != 0) {
@@ -724,7 +751,7 @@ RuntimeScoreResult CsoundEngine::publishRuntimeScore(RuntimeScoreCandidate candi
   auto session = std::make_unique<RuntimeScoreSession>(
       candidate.owner, sampleRate, quantum, csound_, *CsoundLoader::scoreHostApi(),
       [this](const std::string &name) { return findControlChannelPointer(name); },
-      [this] { return getChannelBindingGeneration(); });
+      [this] { return getChannelBindingGeneration(); }, candidate.clips.has_value());
   const auto result = session->publish(std::move(candidate));
   if (result.code == RuntimeScoreResultCode::ADMITTED) {
     runtimeScore_ = std::move(session);
@@ -1138,7 +1165,9 @@ void CsoundEngine::performThread() {
       if (boundary != RuntimeScoreSession::Boundary::Continue) {
         if (boundary == RuntimeScoreSession::Boundary::Failed) {
           stopReason = EngineStopReason::FAILED;
-          terminalError = "Runtime Score could not reconcile tracked activations";
+          terminalError = runtimeScore_->isClips()
+              ? "Csound could not continue playback of the active Clips voices"
+              : "Runtime Score could not reconcile tracked activations";
         } else if (boundary == RuntimeScoreSession::Boundary::Stopped) {
           stopReason = EngineStopReason::STOP_REQUESTED;
         } else {

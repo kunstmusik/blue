@@ -25,6 +25,8 @@ using Clock = std::chrono::steady_clock;
 constexpr uint32_t pending = 4, sounding = 1, releasing = 2, finished = 3,
                    initFailed = 4;
 constexpr std::string_view header = ";@blue-score-host-v1";
+constexpr std::string_view clipsPreamble =
+    "\n;@blue-score-clips-v2\n;@blue-clip-targets";
 constexpr std::string_view begin = ";@blue-score-voice ";
 constexpr std::string_view end = ";@blue-score-end";
 constexpr char releaseName[] = "BlueScoreControl_v1";
@@ -64,6 +66,8 @@ struct Record {
 struct Host {
   std::atomic<bool> qualified{true};
   size_t registeredOpcodes = 0;
+  bool clips = false;
+  Record *armedClip = nullptr;
   struct Target {
     uint32_t authored;
     int32_t compiled = 0;
@@ -181,6 +185,47 @@ int32_t readyNote(Instance *cs, void *data) {
     host(cs)->records[static_cast<size_t>(*op.slot)].outcome = 1;
   return restoreFields(cs, data);
 }
+// The performance thread queues arm, the ordinary Csound note, then its
+// receipt. Only the first matching instrument initialization in that interval
+// belongs to Blue.
+struct ClipVoice {
+  OPDS h;
+  double *target;
+  Record *record;
+  uint64_t epoch;
+};
+
+int32_t bindClip(Instance *cs, void *data) {
+  auto &op = *static_cast<ClipVoice *>(data);
+  auto *owner = host(cs);
+  if (owner && owner->armedClip && owner->armedClip->p1 == *op.target) {
+    auto *record = owner->armedClip;
+    owner->armedClip = nullptr;
+    op.record = record;
+    op.epoch = owner->epoch;
+    record->instance = op.h.insdshead;
+    record->errorsAtInit = CsoundLoader::csoundErrCnt(cs);
+    record->outcome = 1;
+  }
+  return 0;
+}
+int32_t performClip(Instance *cs, void *data) {
+  auto &op = *static_cast<ClipVoice *>(data);
+  if (op.record && host(cs) && host(cs)->epoch == op.epoch &&
+      GetReleaseFlag(&op))
+    op.record->state = releasing;
+  return 0;
+}
+int32_t endClip(Instance *cs, void *data) {
+  auto &op = *static_cast<ClipVoice *>(data);
+  if (op.record && host(cs) && host(cs)->epoch == op.epoch) {
+    op.record->state = finished;
+    op.record->instance = nullptr;
+  }
+  op.record = nullptr;
+  return 0;
+}
+
 int32_t controlNote(Instance *cs, void *data) {
   auto &op = *static_cast<Control *>(data);
   op.ref->instance = nullptr;
@@ -192,7 +237,12 @@ int32_t controlNote(Instance *cs, void *data) {
   auto &record = owner->records[static_cast<size_t>(*op.slot)];
   if (!record.trigger || record.generation != *op.generation)
     return 0;
+  if (owner->clips && *op.release == 2) {
+    owner->armedClip = &record;
+    return 0;
+  }
   if (*op.release == 0) {
+    owner->armedClip = nullptr;
     // The synchronous init has returned. An early self-turnoff and an init
     // error can both skip the epilogue and run deinit before this receipt.
     if (record.outcome == pending || record.state == finished) {
@@ -228,7 +278,9 @@ bool installOpcodes(Instance *cs, size_t &registered) {
       {"blueScoreReady", sizeof(Ready), "ii", "iii", readyNote, restoreFields,
        nullptr},
       {"blueScoreControl", sizeof(Control), ":Instr;i", "iii", controlNote,
-       nullptr, nullptr}};
+       nullptr, nullptr},
+      {"blueClipVoice", sizeof(ClipVoice), "", "i", bindClip, performClip,
+       endClip}};
   for (; registered < std::size(opcodes); ++registered) {
     const auto &op = opcodes[registered];
     if (CsoundLoader::csoundAppendOpcode(cs, op.name, op.size, 0, op.outputs,
@@ -254,8 +306,10 @@ int32_t prepare(Instance *cs, uint32_t capacity) {
   if (owner->releaseInstrument < 1)
     return -2;
   for (auto &target : owner->targets) {
-    target.compiled = CsoundLoader::csoundGetInstrNumber(
-        cs, privateName(target.authored).c_str());
+    target.compiled = owner->clips
+                          ? static_cast<int32_t>(target.authored)
+                          : CsoundLoader::csoundGetInstrNumber(
+                                cs, privateName(target.authored).c_str());
     if (target.compiled < 1)
       return -2;
   }
@@ -308,12 +362,22 @@ int32_t dispatch(Instance *cs, uint64_t id, const double *fields,
   // Generation also travels through a Csound numeric operand on release.
   if (record.generation >= (uint64_t{1} << 53) - 1)
     return -7;
-  const double dispatchP1 = target->compiled + (slot + 1) / slotDivisor;
+  const double dispatchP1 =
+      owner.clips ? fields[0] : target->compiled + (slot + 1) / slotDivisor;
   record = {id, record.generation + 1, fields[0], fields[1], dispatchP1};
   owner.free.pop_back();
   owner.recent = slot;
   owner.lastId = id;
   owner.submitted.push_back(slot);
+  if (owner.clips) {
+    const double arm[]{static_cast<double>(owner.releaseInstrument),
+                       0,
+                       0,
+                       static_cast<double>(slot),
+                       static_cast<double>(record.generation),
+                       2};
+    CsoundLoader::csoundEvent(cs, 0, arm, 6, 0);
+  }
   owner.packet[0] = dispatchP1;
   owner.packet[1] = 0;
   owner.packet[2] = duration;
@@ -397,6 +461,71 @@ int32_t acknowledge(Instance *cs, uint64_t id) {
   owner.free.push_back(owner.recent);
   return 0;
 }
+bool collectClipTargets(Host &owner, std::string_view ids) {
+  while (!ids.empty()) {
+    if (ids.front() != ' ')
+      return false;
+    ids.remove_prefix(1);
+    uint32_t target = 0;
+    const auto parsed =
+        std::from_chars(ids.data(), ids.data() + ids.size(), target);
+    if (parsed.ec != std::errc{} || !target || target > INT32_MAX)
+      return false;
+    ids.remove_prefix(static_cast<size_t>(parsed.ptr - ids.data()));
+    owner.targets.push_back({target});
+  }
+  return true;
+}
+
+bool buildTimelineVoices(Host &owner, const std::string &source,
+                         std::string &orc) {
+  size_t offset = 0, bodyStart = 0;
+  bool inside = false, declared = false;
+  while (offset < source.size()) {
+    const auto next = source.find('\n', offset);
+    auto line = std::string_view(source).substr(
+        offset, next == std::string::npos ? next : next - offset);
+    if (!line.empty() && line.back() == '\r')
+      line.remove_suffix(1);
+    if (line == header) {
+      if (inside || declared)
+        return false;
+      declared = true;
+
+    } else if (line.substr(0, begin.size()) == begin) {
+      uint32_t target = 0;
+      auto id = line.substr(begin.size());
+      const auto parsed =
+          std::from_chars(id.data(), id.data() + id.size(), target);
+      if (!declared || inside || parsed.ec != std::errc{} ||
+          parsed.ptr != id.data() + id.size() || !target || target > INT32_MAX)
+        return false;
+      owner.targets.push_back({target});
+      bodyStart = orc.size();
+      inside = true;
+    } else if (line == end) {
+      if (!inside)
+        return false;
+      // Give Blue its own instrument namespace. Legacy inputs still enter the
+      // original definition, including held MIDI notes with the same p1.
+      const auto body = orc.substr(bodyStart);
+      orc +=
+          "endin\ninstr " + privateName(owner.targets.back().authored) + "\n";
+      orc += beginCode;
+      orc += body;
+      orc += endCode;
+      inside = false;
+    } else {
+      orc.append(line);
+      orc += '\n';
+    }
+    if (next == std::string::npos)
+      break;
+    offset = next + 1;
+  }
+  return declared && !inside;
+}
+
 } // namespace
 #endif
 
@@ -434,6 +563,14 @@ bool hasScoreHost(csound::CSOUND *cs) noexcept {
 #endif
 }
 
+bool hasScoreClipsHost(csound::CSOUND *cs) noexcept {
+#ifdef BLUE_CSOUND_OPCODE_SDK
+  return hasScoreHost(cs) && host(cs)->clips;
+#else
+  return false;
+#endif
+}
+
 int compileScoreOrchestra(csound::CSOUND *cs, const std::string &source) {
 #ifdef BLUE_CSOUND_OPCODE_SDK
   Host *previous = cs && CsoundLoader::csoundGetHostData ? host(cs) : nullptr;
@@ -447,53 +584,21 @@ int compileScoreOrchestra(csound::CSOUND *cs, const std::string &source) {
        source[declaration + header.size()] == '\r')) {
     auto owner = std::make_unique<Host>();
     std::string orc;
-    size_t offset = 0;
-    bool inside = false, declared = false;
-    size_t bodyStart = 0;
-    while (offset < source.size()) {
-      const auto next = source.find('\n', offset);
-      auto line = std::string_view(source).substr(
-          offset, next == std::string::npos ? next : next - offset);
-      if (!line.empty() && line.back() == '\r')
-        line.remove_suffix(1);
-      if (line == header) {
-        if (inside || declared)
-          return -1;
-        declared = true;
-      } else if (line.substr(0, begin.size()) == begin) {
-        uint32_t target = 0;
-        auto id = line.substr(begin.size());
-        const auto parsed =
-            std::from_chars(id.data(), id.data() + id.size(), target);
-        if (!declared || inside || parsed.ec != std::errc{} ||
-            parsed.ptr != id.data() + id.size() || !target ||
-            target > INT32_MAX)
-          return -1;
-        owner->targets.push_back({target});
-        bodyStart = orc.size();
-        inside = true;
-      } else if (line == end) {
-        if (!inside)
-          return -1;
-        // Give Blue its own instrument namespace. Legacy inputs still enter the
-        // original definition, including held MIDI notes with the same p1.
-        const auto body = orc.substr(bodyStart);
-        orc += "endin\ninstr " + privateName(owner->targets.back().authored) +
-               "\n";
-        orc += beginCode;
-        orc += body;
-        orc += endCode;
-        inside = false;
-      } else {
-        orc.append(line);
-        orc += '\n';
-      }
-      if (next == std::string::npos)
-        break;
-      offset = next + 1;
-    }
-    if (!declared || inside)
+    const auto afterHeader = declaration + header.size();
+    if (std::string_view(source).substr(afterHeader, clipsPreamble.size()) ==
+        clipsPreamble) {
+      const auto start = afterHeader + clipsPreamble.size();
+      const auto eol = source.find('\n', start);
+      if (!collectClipTargets(
+              *owner, std::string_view(source).substr(start, eol - start)))
+        return -1;
+      // Launch directly into the compiled definitions, with their authored
+      // instrument order and p1.
+      owner->clips = true;
+      orc = source;
+    } else if (!buildTimelineVoices(*owner, source, orc)) {
       return -1;
+    }
     std::sort(owner->targets.begin(), owner->targets.end(),
               [](auto &a, auto &b) { return a.authored < b.authored; });
     if (std::adjacent_find(owner->targets.begin(), owner->targets.end(),

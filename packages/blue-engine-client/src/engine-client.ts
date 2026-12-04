@@ -15,6 +15,7 @@ import {
   BATCH_AUTOMATIONS_FEATURE,
   MIXER_METERING_FEATURE,
   RUNTIME_SCORE_FEATURE,
+  RUNTIME_SCORE_CLIPS_FEATURE,
   RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
   RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
   decodeEngineCapabilitiesJson,
@@ -51,6 +52,7 @@ import {
   CMD_GET_ENGINE_STATE,
   CMD_GET_CAPABILITIES,
   CMD_RUNTIME_SCORE_STATUS,
+  CMD_RUNTIME_SCORE_CLIPS_STATUS,
   CMD_RUNTIME_SCORE_PUBLISH,
   CMD_RUNTIME_SCORE_CONTROL,
   CMD_RUNTIME_SCORE_RETIRE,
@@ -77,6 +79,8 @@ import {
 } from './protocol';
 import {
   decodeRuntimeScoreResult,
+  decodeRuntimeScoreClipsStatus,
+  encodeRuntimeScoreClipsStatus,
   decodeRuntimeScoreStatus,
   encodeRuntimeScoreControl,
   encodeRuntimeScorePublish,
@@ -87,6 +91,7 @@ import {
   type RuntimeScoreOwner,
   type RuntimeScoreResult,
   type RuntimeScoreStatus,
+  type RuntimeScoreClipsStatus,
 } from './runtime-score-protocol';
 
 // Status codes (from engine protocol)
@@ -141,6 +146,10 @@ export type RuntimeScoreMutationReply =
 
 export type RuntimeScoreStatusReply =
   | { ok: true; status: RuntimeScoreStatus }
+  | { ok: false; message: string };
+
+export type RuntimeScoreClipsStatusReply =
+  | { ok: true; status: RuntimeScoreClipsStatus }
   | { ok: false; message: string };
 
 const EMPTY_PAYLOAD = Buffer.alloc(0);
@@ -578,6 +587,39 @@ export class EngineClient {
     );
   }
 
+  supportsRuntimeScoreClips(): boolean {
+    return this.runtimeScoreClipsGuard().ok;
+  }
+
+  private runtimeScoreClipsGuard(): ReturnType<EngineClient['featureGuard']> {
+    for (const feature of [
+      RUNTIME_SCORE_CLIPS_FEATURE,
+      RUNTIME_SCORE_FEATURE,
+      RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
+    ]) {
+      const guard = this.featureGuard(feature, 'Runtime Score Clips');
+      if (!guard.ok) return guard;
+    }
+    return { ok: true };
+  }
+
+  async getRuntimeScoreClipsStatus(
+    owner?: RuntimeScoreOwner,
+  ): Promise<RuntimeScoreClipsStatusReply> {
+    const guard = this.runtimeScoreClipsGuard();
+    if (!guard.ok) return guard;
+    try {
+      const { response } = await this.sendRawWithTransport(
+        CMD_RUNTIME_SCORE_CLIPS_STATUS,
+        encodeRuntimeScoreClipsStatus(owner),
+      );
+      if (!response.ok) return { ok: false, message: response.message };
+      return { ok: true, status: decodeRuntimeScoreClipsStatus(response.payload) };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   async getRuntimeScoreStatus(
     owner?: RuntimeScoreOwner,
     commandId = 0n,
@@ -655,7 +697,16 @@ export class EngineClient {
         owner: candidate.owner,
         expectedAppliedRevision: candidate.expectedAppliedRevision,
         encode: () => {
-          if (candidate.events.some((event) => event.pfields.length > 64)) {
+          if (candidate.clips !== undefined) {
+            const guard = this.runtimeScoreClipsGuard();
+            if (!guard.ok) throw new Error(guard.message);
+          }
+          const hasWideFields = (events: RuntimeScoreCandidate['events']) =>
+            events.some((event) => event.pfields.length > 64);
+          if (
+            hasWideFields(candidate.events) ||
+            candidate.clips?.some(({ events }) => hasWideFields(events))
+          ) {
             const guard = this.featureGuard(
               RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
               'Wide Runtime Score events',

@@ -1,6 +1,7 @@
 #include "engine/RuntimeScoreSession.h"
 
 #include <array>
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -91,6 +92,471 @@ RuntimeScoreEvent event(uint64_t identity, double start, double end, double tag)
 RuntimeScoreCandidate revision(uint64_t id, std::vector<RuntimeScoreEvent> events,
                                double bpm = 60) {
   return {owner, id, id - 1, 10, 1, {{0, bpm, false}}, std::move(events), {}};
+}
+
+RuntimeScoreCandidate clipsRevision(uint64_t id, std::vector<RuntimeScoreClip> clips) {
+  auto candidate = revision(id, {});
+  candidate.endBeat = 0;
+  candidate.tailSeconds = 0;
+  candidate.clips = std::move(clips);
+  return candidate;
+}
+
+void testClipSceneAdoptionAndScope() {
+  FakeHost host;
+  host.zeroTailRelease = true;
+  const auto api = host.api();
+  RuntimeScoreSession session(owner, 8, 2, reinterpret_cast<csound::CSOUND *>(&host), api, {}, {}, true);
+  const RuntimeScoreClip loop{5, 1, true, {event(1, 0, 0.375, 50), event(2, 0.5, 0.75, 51)}};
+  const RuntimeScoreClip longShot{6, 2, false, {event(1, 0, 2, 60)}};
+  const RuntimeScoreClip shortShot{7, 1, false, {event(1, 0.25, 1, 70)}};
+  require(session.publish(clipsRevision(1, {longShot, loop})).code == Code::ADMITTED,
+          "scene with independent instances and the same event key is eligible");
+  require(session.clipsStatus().activeCount == 0 && session.boundary() == RuntimeScoreSession::Boundary::Continue &&
+              host.tags == std::vector<double>{50, 60}, "scene starts both notes at adoption with no PLAY");
+  auto status = session.clipsStatus();
+  require(status.frame == 0 && status.appliedRevision == 1 && status.activeCount == 2 &&
+              status.activeInstanceIds[0] == 5 && status.activeInstanceIds[1] == 6,
+          "native status reports the actual applied scene frame and instances");
+
+  session.didPerformBlock();
+  require(session.publish(clipsRevision(2, {loop, longShot, shortShot})).code == Code::ADMITTED,
+          "new instance can be added while two unrelated voices sound");
+  session.boundary(); // frame 2, no onset
+  require(host.tags == std::vector<double>{50, 60} && host.releases.empty(),
+          "unchanged IDs preserve voices and phase");
+  session.didPerformBlock();
+  session.boundary(); // frame 4, loop midpoint and one-shot offset from frame 2
+  require(host.tags == std::vector<double>{50, 60, 51, 70} &&
+              host.releases == std::vector<uint32_t>{1},
+          "only new instance gets a new origin while a retained instance advances");
+
+  session.didPerformBlock();
+  require(session.publish(clipsRevision(3, {loop, shortShot})).code == Code::ADMITTED,
+          "scene removes one source");
+  session.boundary();
+  require(host.states[2] == 3 && host.states[4] == 1 && host.releases == std::vector<uint32_t>{1, 2, 3},
+          "removal releases only its own same-target voice plus independently due note endpoints");
+  session.didPerformBlock();
+  session.boundary();
+  require(host.tags.back() == 50, "retained loop restarts on the original frame-8 boundary");
+  session.didPerformBlock();
+  session.boundary(); // short one-shot finishes at its own frame 10
+  require(session.clipsStatus().activeCount == 1 && session.clipsStatus().activeInstanceIds[0] == 5,
+          "completed one-shot leaves the native activity set");
+  session.didPerformBlock();
+  require(session.publish(clipsRevision(4, {loop, shortShot})).code == Code::ADMITTED,
+          "a full publication can still contain a completed instance");
+  session.boundary();
+  require(session.clipsStatus().activeCount == 1 && host.tags.back() == 51,
+          "retaining a completed instance does not replay it");
+  require(session.control({owner, 1, 4, RuntimeScoreCommandKind::STOP}).code == Code::ADMITTED,
+          "global stop is queued");
+  require(session.boundary() == RuntimeScoreSession::Boundary::Stopped &&
+              session.clipsStatus().activeCount == 0 && host.releases.back() == 6,
+          "global stop clears the launcher and releases remaining activations");
+}
+
+void testQuantizedClipSwitch() {
+  FakeHost host;
+  host.zeroTailRelease = true;
+  const auto api = host.api();
+  RuntimeScoreSession session(owner, 8, 2, reinterpret_cast<csound::CSOUND *>(&host), api, {}, {}, true);
+  RuntimeScoreClip lead{1, 12, true, {event(1, 0, 12, 10)}};
+  RuntimeScoreClip skipped{2, 1, true, {event(1, 0, 1, 20)}};
+  const RuntimeScoreClip next{3, 1, true, {event(1, 0, 1, 30)}};
+  const RuntimeScoreClip neighbor{4, 1, true, {event(1, 0.5, 0.75, 40)}};
+  const auto step = [&] { session.boundary(); session.didPerformBlock(); };
+  require(session.publish(clipsRevision(1, {lead, neighbor})).code == Code::ADMITTED, "start at frame zero");
+  step();
+  lead.stopRevision = 2;
+  auto switchTo = clipsRevision(2, {lead, skipped, neighbor});
+  switchTo.clipLaunchGrid = {{0, 3}, {3, 2.5}};
+  require(session.publish(switchTo).code == Code::ADMITTED, "queue to a three-beat bar");
+  step(); // frame 2
+  auto status = session.clipsStatus();
+  require(status.activeCount == 2 && status.queuedCount == 1 && status.queuedInstanceIds[0] == 2 &&
+          host.tags == std::vector<double>{10} && host.releases.empty(), "old voice plays while the new clip waits");
+  lead.stopRevision = skipped.stopRevision = 3;
+  auto replacement = clipsRevision(3, {lead, skipped, next, neighbor});
+  replacement.clipLaunchGrid = switchTo.clipLaunchGrid;
+  require(session.publish(replacement).code == Code::ADMITTED, "replace the previous queued launch");
+  step(); // frame 4
+  status = session.clipsStatus();
+  require(status.queuedCount == 1 && status.queuedInstanceIds[0] == 3 && status.activeCount == 2,
+          "only the last selection waits for the downbeat");
+  for (int frame = 6; frame < 24; frame += 2) step();
+  require(host.tags == std::vector<double>{10,40,40,40} && host.states[1] == 1,
+          "untouched lane retains its phase and the outgoing voice sustains");
+  step(); // frame 24 is the next shared downbeat, independent of the 12-beat clip
+  status = session.clipsStatus();
+  require(status.queuedCount == 0 && status.activeCount == 2 && status.activeInstanceIds[0] == 3 &&
+          host.tags.back() == 30 && host.states[1] == 3, "switch and scoped release fall on the same engine block");
+  auto stopping = next;
+  stopping.stopRevision = 4;
+  auto sceneStop = clipsRevision(4, {stopping, neighbor});
+  sceneStop.clipLaunchGrid = replacement.clipLaunchGrid;
+  require(session.publish(sceneStop).code == Code::ADMITTED, "queue scene Stop using changed meter");
+  for (int frame = 26; frame < 44; frame += 2) step();
+  require(session.clipsStatus().activeCount == 2, "wait through the 5/8 bar");
+  step(); // 3 + 2.5 beats at 8 frames per beat
+  require(session.clipsStatus().activeCount == 1 && session.clipsStatus().activeInstanceIds[0] == 4,
+          "scene Stop shares the new meter's downbeat");
+}
+
+void testLegatoClipAndScenePositions() {
+  for (const auto mode : {ClipLaunchMode::FromStart, ClipLaunchMode::FromClip, ClipLaunchMode::FromProject}) {
+    FakeHost host;
+    host.zeroTailRelease = true;
+    const auto api = host.api();
+    RuntimeScoreSession session(owner, 8, 2, reinterpret_cast<csound::CSOUND *>(&host), api, {}, {}, true);
+    const auto step = [&] { session.boundary(); session.didPerformBlock(); };
+    require(session.publish(clipsRevision(1, {})).code == Code::ADMITTED, "start an empty Clips clock");
+    for (int frame = 0; frame < 16; frame += 2) step();
+    RuntimeScoreClip source{1, 4, true, {event(1, 0, 1, 10)}, 0, 11};
+    require(session.publish(clipsRevision(2, {source})).code == Code::ADMITTED, "outgoing loop starts at project beat two");
+    for (int frame = 16; frame <= 40; frame += 2) step();
+    source.stopRevision = 3;
+    RuntimeScoreClip phrase{2, 16, true, {}, 0, 11}, silentTrack{3, 3, false, {}, 0, 22};
+    for (int beat = 0; beat < 16; ++beat) phrase.events.push_back(event(beat + 1, beat, beat + 0.25, 100 + beat));
+    for (int beat = 0; beat < 3; ++beat) silentTrack.events.push_back(event(beat + 1, beat, beat + 0.25, 200 + beat));
+    auto queued = clipsRevision(3, {source, phrase, silentTrack});
+    queued.clipLaunchGrid = {{0, 4}};
+    queued.clipLaunchMode = mode;
+    require(session.publish(queued).code == Code::ADMITTED, "queue the full scene");
+    step(); // frame 42
+    require(session.clipsStatus().queuedCount == 2, "both tracks wait for project bar three");
+    // A later publication while they wait must preserve both entry references.
+    queued.revision = 4;
+    queued.expectedAppliedRevision = 3;
+    queued.clipLaunchMode = ClipLaunchMode::FromStart;
+    queued.clipLaunchGrid.clear();
+    require(session.publish(queued).code == Code::ADMITTED, "carry pending scene after mode change");
+    for (int frame = 44; frame < 64; frame += 2) step();
+    host.tags.clear();
+    step();
+    const int phraseBeat = mode == ClipLaunchMode::FromProject ? 8 : mode == ClipLaunchMode::FromClip ? 2 : 0;
+    const int shotBeat = mode == ClipLaunchMode::FromProject ? 2 : 0;
+    require(host.tags == std::vector<double>{100.0 + phraseBeat, 200.0 + shotBeat} &&
+                session.clipsStatus().queuedCount == 0, "launch notes once at their Track-specific entry beats");
+    const auto wrap = 64 + (16 - phraseBeat) * 8;
+    for (int frame = 66; frame <= wrap; frame += 2) step();
+    require(host.tags.back() == 100 && session.clipsStatus().activeCount == 1,
+            "a partial loop wraps to zero and the one-shot ends after its remaining pass");
+    require(std::count(host.tags.begin(), host.tags.end(), 200.0) == (shotBeat == 0 ? 1 : 0),
+            "the one-shot never wraps or replays an earlier onset");
+  }
+}
+
+void testLegatoImmediateAndLostSources() {
+  for (bool sourceEnds : {false, true}) {
+    FakeHost host;
+    host.zeroTailRelease = true;
+    const auto api = host.api();
+    RuntimeScoreSession session(owner, 8, 2, reinterpret_cast<csound::CSOUND *>(&host), api, {}, {}, true);
+    const auto step = [&] { session.boundary(); session.didPerformBlock(); };
+    RuntimeScoreClip source{1, 1, !sourceEnds, {event(1, 0, 1, 10)}, 0, 5};
+    RuntimeScoreClip next{2, 3, true, {event(1, 0, 0.5, 20), event(2, 0.5, 2, 21)}, 0, 5};
+    require(session.publish(clipsRevision(1, {source})).code == Code::ADMITTED, "start short source");
+    step(); step(); // next block is project beat 0.5
+    auto handoff = clipsRevision(2, {next});
+    handoff.clipLaunchMode = ClipLaunchMode::FromClip;
+    if (sourceEnds) {
+      source.stopRevision = 2;
+      handoff.clips->push_back(source);
+      handoff.clipLaunchGrid = {{0, 2}};
+    }
+    require(session.publish(handoff).code == Code::ADMITTED, "accept immediate or scheduled handoff");
+    for (int frame = 4; frame <= (sourceEnds ? 16 : 4); frame += 2) step();
+    require(host.tags == std::vector<double>{10, sourceEnds ? 20.0 : 21.0},
+            "immediate handoff inherits the removed source; an ended one-shot falls back to zero");
+  }
+}
+
+void testLegatoAudioAndNoteEntry() {
+  FakeHost host;
+  host.zeroTailRelease = true;
+  const auto api = host.api();
+  RuntimeScoreSession session(owner, 8, 2, reinterpret_cast<csound::CSOUND *>(&host), api, {}, {}, true);
+  const auto step = [&] { session.boundary(); session.didPerformBlock(); };
+  require(session.publish(clipsRevision(1, {})).code == Code::ADMITTED, "start transport");
+  for (int frame = 0; frame < 14; frame += 2) step();
+  RuntimeScoreClip notes{1, 2, false, {event(1, 0, 2, 10), event(2, 1.75, 2, 11)}, 0, 10};
+  RuntimeScoreClip audio{2, 2, false, {event(1, 0, 2, 20)}, 0, 20, true};
+  auto now = clipsRevision(2, {notes, audio});
+  now.clipLaunchMode = ClipLaunchMode::FromProject;
+  require(session.publish(now).code == Code::ADMITTED, "enter a one-shot near its end");
+  step();
+  require(host.tags == std::vector<double>{11, 20} && host.lastDuration == 0.25,
+          "skip earlier note attacks and dispatch a file reader with exactly its remaining seconds");
+  step();
+  require(session.clipsStatus().activeCount == 0, "partial one-shots finish at the original endpoint");
+  now.revision = 3;
+  now.expectedAppliedRevision = 2;
+  now.clipLaunchGrid = {{0, 2}};
+  now.clips->at(0).instanceId = 3;
+  now.clips->at(1).instanceId = 4;
+  require(session.publish(now).code == Code::ADMITTED, "queue at exact multiple of the cycle");
+  for (int frame = 18; frame <= 32; frame += 2) step();
+  require(host.tags == std::vector<double>{11, 20, 10, 20} && host.lastDuration == 2,
+          "an exact phase wrap starts at zero with the full reader duration");
+}
+
+void testLegatoFilePassEndsBetweenBlocks() {
+  FakeHost host;
+  const auto api = host.api();
+  RuntimeScoreSession session(owner, 8, 2, reinterpret_cast<csound::CSOUND *>(&host), api, {}, {}, true);
+  require(session.publish(clipsRevision(1, {})).code == Code::ADMITTED, "start transport");
+  session.boundary();
+  session.didPerformBlock();
+  RuntimeScoreClip loop{1, 0.5, true, {event(1, 0, 0.5, 10)}, 0, 1, true};
+  RuntimeScoreClip shot{2, 0.5, false, {event(1, 0, 0.5, 20)}, 0, 2, true};
+  auto next = clipsRevision(2, {loop, shot});
+  next.clipLaunchMode = ClipLaunchMode::FromProject;
+  next.clipLaunchGrid = {{0, 0.4375}}; // Grid at frame 3.5, clip end at frame 4.
+  require(session.publish(next).code == Code::ADMITTED, "admit the two file readers");
+  session.boundary();
+  session.didPerformBlock();
+  session.boundary();
+  require(host.tags == std::vector<double>{10} && host.lastDuration == 0.5 &&
+              session.clipsStatus().activeCount == 1,
+          "only the loop's full second pass can sound on the first available block");
+}
+
+void testLegatoReadsTheSoundingCycleAtTheSwitch() {
+  for (const bool removeSource : {false, true}) {
+    FakeHost host;
+    const auto api = host.api();
+    RuntimeScoreSession session(owner, 8, 2, reinterpret_cast<csound::CSOUND *>(&host), api, {}, {}, true);
+    const auto step = [&] { session.boundary(); session.didPerformBlock(); };
+    require(session.publish(clipsRevision(1, {})).code == Code::ADMITTED, "start transport");
+    step(); step();
+    RuntimeScoreClip source{1, 2, true, {}, 0, 1};
+    require(session.publish(clipsRevision(2, {source})).code == Code::ADMITTED, "start source at beat 0.5");
+    step(); step();
+    source.stopRevision = 3;
+    RuntimeScoreClip incoming{2, 4, true, {event(1, 0, 0.25, 10), event(2, 0.25, 0.5, 20)}, 0, 1};
+    auto queued = clipsRevision(3, {source, incoming});
+    queued.clipLaunchGrid = {{0, 4}};
+    queued.clipLaunchMode = ClipLaunchMode::FromClip;
+    require(session.publish(queued).code == Code::ADMITTED, "queue switch at beat four");
+    step();
+    source.durationBeats = 1.25;
+    auto edit = clipsRevision(4, {incoming});
+    if (!removeSource) edit.clips->push_back(source);
+    require(session.publish(edit).code == Code::ADMITTED, "remove or shorten the outgoing loop before handoff");
+    for (int frame = 10; frame <= 32; frame += 2) step();
+    require(host.tags == std::vector<double>{removeSource ? 10.0 : 20.0},
+            "a removed source falls back to zero; a sounding source contributes its edited cycle phase");
+  }
+}
+
+void testQuantizedChordsHaveSeparateStartBudgets() {
+  FakeHost host;
+  host.zeroTailRelease = true;
+  auto api = host.api();
+  api.info.maxRecords = 256;
+  RuntimeScoreSession session(owner, 8, 2, reinterpret_cast<csound::CSOUND *>(&host), api, {}, {}, true);
+  RuntimeScoreClip first{1, 8, false, {}}, second{2, 8, false, {}};
+  for (uint32_t i = 1; i <= RUNTIME_SCORE_MAX_DUE_EVENTS; ++i) {
+    first.events.push_back(event(i, 0, 8, 10));
+    second.events.push_back(event(i, 0, 8, 20));
+  }
+  require(session.prepareHost() && session.publish(clipsRevision(1, {first})).code == Code::ADMITTED,
+          "start a chord at the per-block limit");
+  session.boundary();
+  session.didPerformBlock();
+  first.stopRevision = 2;
+  auto next = clipsRevision(2, {first, second});
+  next.clipLaunchGrid = {{0, 1}};
+  require(session.publish(next).code == Code::ADMITTED, "queue another full chord for a later block");
+  for (int frame = 2; frame <= 8; frame += 2) {
+    session.boundary();
+    session.didPerformBlock();
+    const auto expected = frame < 8 ? RUNTIME_SCORE_MAX_DUE_EVENTS : 2 * RUNTIME_SCORE_MAX_DUE_EVENTS;
+    require(host.tags.size() == expected, "each chord sounds once on its own boundary");
+  }
+}
+
+void testCancelClipAtDownbeat() {
+  for (bool afterDownbeat : {false, true}) {
+    FakeHost host;
+    host.zeroTailRelease = true;
+    const auto api = host.api();
+    RuntimeScoreSession session(owner, 8, 2, reinterpret_cast<csound::CSOUND *>(&host), api, {}, {}, true);
+    RuntimeScoreClip outgoing{1, 8, true, {event(1, 0, 8, 10)}};
+    RuntimeScoreClip incoming{2, 8, true, {event(1, 0, 8, 20)}};
+    require(session.prepareHost(), "prepare the pending launch");
+    require(session.publish(clipsRevision(1, {outgoing})).code == Code::ADMITTED, "start first clip");
+    const auto step = [&] { session.boundary(); session.didPerformBlock(); };
+    step();
+    outgoing.stopRevision = 2;
+    auto next = clipsRevision(2, {outgoing, incoming});
+    next.clipLaunchGrid = {{0, 1}};
+    require(session.publish(next).code == Code::ADMITTED, "queue the second clip");
+    step();
+    if (afterDownbeat) { step(); step(); step(); } // through frame 8
+    outgoing.stopRevision = 0;
+    incoming.stopRevision = 3;
+    require(session.publish(clipsRevision(3, {outgoing, incoming})).code == Code::ADMITTED,
+            "submit cancellation using the last displayed queue");
+    for (int block = 0; block < 6; ++block) step();
+    const auto status = session.clipsStatus();
+    require(status.queuedCount == 0 && status.activeCount == 1 &&
+                status.activeInstanceIds[0] == (afterDownbeat ? incoming.instanceId : outgoing.instanceId),
+            "a clock click leaves whichever clip has sounded playing");
+    require(host.tags == (afterDownbeat ? std::vector<double>{10, 20} : std::vector<double>{10}),
+            "cancellation never retriggers an already sounding note");
+  }
+}
+
+void testEditedLoopChangesOnlyAtItsWrap() {
+  FakeHost host;
+  host.zeroTailRelease = true;
+  const auto api = host.api();
+  RuntimeScoreSession session(owner, 8, 2, reinterpret_cast<csound::CSOUND *>(&host), api, {}, {}, true);
+  const RuntimeScoreClip neighbor{2, 0.75, true, {event(1, 0, 0.25, 90)}};
+  RuntimeScoreClip loop{1, 1, true, {event(1, 0, 0.25, 10), event(2, 0.75, 1, 11)}};
+  uint64_t revisionId = 0;
+  auto publish = [&](bool includeLoop = true) {
+    std::vector<RuntimeScoreClip> clips{neighbor};
+    if (includeLoop) clips.push_back(loop);
+    require(session.publish(clipsRevision(++revisionId, std::move(clips))).code == Code::ADMITTED,
+            "edit admitted for a retained looping instance");
+  };
+  auto block = [&] { session.boundary(); session.didPerformBlock(); };
+  publish();
+  block(); // frame 0
+  loop.events = {event(1, 0, 0.25, 20)};
+  publish();
+  block(); // frame 2
+  loop.durationBeats = 0.5;
+  loop.events = {event(1, 0, 0.25, 30)};
+  publish();
+  block(); // frame 4
+  block(); // frame 6, last old note and neighbor's own wrap
+  require(host.tags == std::vector<double>{10, 90, 11, 90}, "edits preserve the remainder of the original cycle");
+  block(); // frame 8, new shorter cycle
+  block();
+  block(); // frame 12, both wrap
+  require(host.tags == std::vector<double>{10, 90, 11, 90, 30, 30, 90},
+          "only the latest edit plays at the old wrap, then at its new duration; neighbor keeps phase");
+
+  loop.events.clear();
+  publish();
+  block();
+  block(); // frame 16, silent wrap
+  block(); // frame 18, neighbor
+  require(session.clipsStatus().activeCount == 2 && host.tags.back() == 90 && host.tags.size() == 8,
+          "deleting the last note leaves the loop active and silent");
+  loop.durationBeats = 1;
+  loop.events = {event(1, 0, 0.25, 40)};
+  publish();
+  block(); // frame 20, old silent loop wraps
+  require(host.tags.back() == 40 && host.tags.size() == 9, "refilled loop resumes at the silent loop's wrap");
+  loop.events = {event(1, 0, 0.25, 50)};
+  publish();
+  block();
+  publish(false);
+  for (int i = 0; i < 5; ++i) block();
+  require(session.clipsStatus().activeCount == 1 && host.tags == std::vector<double>{10, 90, 11, 90, 30, 30, 90, 90, 40, 90, 90},
+          "stopping before a wrap cancels its queued edit and leaves the neighbor running");
+}
+
+void testEditedLoopReusesVoiceCapacityAcrossPasses() {
+  FakeHost host;
+  host.zeroTailRelease = true;
+  auto api = host.api();
+  api.info.maxRecords = 2;
+  RuntimeScoreSession session(owner, 8, 2, reinterpret_cast<csound::CSOUND *>(&host), api, {}, {}, true);
+  RuntimeScoreClip clip{1, 2, true, {event(1, 0, 0.25, 10), event(2, 0, 0.25, 11)}};
+  require(session.publish(clipsRevision(1, {clip})).code == Code::ADMITTED, "initial chord fits its two voice records");
+  session.boundary();
+  session.didPerformBlock();
+  clip.events.front() = event(1, 0, 0.25, 20);
+  require(session.publish(clipsRevision(2, {clip})).code == Code::ADMITTED, "edit fits within the same capacity");
+  for (int i = 0; i < 8; ++i) {
+    session.boundary();
+    session.didPerformBlock();
+  }
+  require(session.clipsStatus().appliedRevision == 2 && host.tags == std::vector<double>{10, 11, 20, 11},
+          "a chord released before the wrap does not reserve two sets of voices");
+}
+
+void testClipSceneRejectionIsAtomic() {
+  FakeHost host;
+  auto api = host.api();
+  api.info.maxRecords = 2;
+  RuntimeScoreSession session(owner, 8, 2, reinterpret_cast<csound::CSOUND *>(&host), api, {}, {}, true);
+  const RuntimeScoreClip before{1, 2, false, {event(1, 0, 2, 1)}};
+  require(session.publish(clipsRevision(1, {before})).code == Code::ADMITTED, "first clip admitted");
+  session.boundary();
+  session.didPerformBlock();
+  const RuntimeScoreClip left{2, 2, false, {event(1, 0, 2, 2)}};
+  const RuntimeScoreClip right{3, 2, false, {event(1, 0, 2, 3)}};
+  const auto overloaded = clipsRevision(2, {left, right});
+  require(session.publish(overloaded).code == Code::ADMITTED, "stage scene for boundary capacity check");
+  session.boundary();
+  const auto rejected = session.publish(overloaded);
+  require(rejected.code == Code::REJECTED && rejected.rejection.kind == RuntimeScoreRejectionKind::VOICE_RECORDS &&
+              rejected.rejection.limit == 2 && host.actions == std::vector<int64_t>{1} &&
+              session.clipsStatus().appliedRevision == 1 && session.clipsStatus().activeInstanceIds[0] == 1,
+          "full scene rejects without releasing the old source or launching either new one");
+
+  auto changed = before;
+  changed.events[0] = event(1, 0, 2, 2);
+  auto invalid = clipsRevision(3, {changed});
+  invalid.expectedAppliedRevision = 1;
+  require(session.publish(invalid).rejection.kind == RuntimeScoreRejectionKind::INVALID_SCORE,
+          "an unchanged identity cannot replace playback content");
+  auto dense = clipsRevision(4, {{4, 3, false, {}}, {5, 3, false, {}}});
+  dense.expectedAppliedRevision = 1;
+  for (uint64_t key = 1; key <= 33; ++key) {
+    dense.clips->front().events.push_back(event(key, 0, 1, 3));
+    dense.clips->back().events.push_back(event(key, 0, 1, 4));
+  }
+  require(session.publish(dense).rejection.kind == RuntimeScoreRejectionKind::STARTS_PER_BLOCK,
+          "aggregate scene density is validated before adoption");
+  auto ordinary = revision(5, {event(1, 0, 1, 99)});
+  ordinary.expectedAppliedRevision = 1;
+  require(session.publish(ordinary).rejection.kind == RuntimeScoreRejectionKind::INVALID_SCORE,
+          "a launcher owner cannot admit ordinary Score events");
+}
+
+void testClipDispatchFailureClosesActivity() {
+  FakeHost host;
+  host.forcedTriggerState = 2;
+  const auto api = host.api();
+  RuntimeScoreSession session(owner, 8, 2, reinterpret_cast<csound::CSOUND *>(&host), api, {}, {}, true);
+  require(session.publish(clipsRevision(1, {{1, 2, false, {event(1, 0, 2, 1)}}})).code == Code::ADMITTED,
+          "valid clip can stage before Csound initializes its voice");
+  require(session.boundary() == RuntimeScoreSession::Boundary::Failed,
+          "a host initialization error terminates the launcher");
+  session.finish();
+  require(session.status({owner, 0}).failedDispatchCount == 1 && session.clipsStatus().activeCount == 0,
+          "terminal failure keeps the dispatch diagnosis and clears launcher activity");
+}
+
+void testClipLoopUsesAbsoluteClock() {
+  FakeHost host;
+  host.zeroTailRelease = true;
+  const auto api = host.api();
+  constexpr double rate = 8;
+  constexpr uint64_t quantum = 2;
+  constexpr double durationFrames = 7.25;
+  RuntimeScoreSession session(owner, rate, quantum, reinterpret_cast<csound::CSOUND *>(&host), api, {}, {}, true);
+  const RuntimeScoreClip clip{1, durationFrames / rate, true, {event(1, 0, 0.25, 1)}};
+  require(session.publish(clipsRevision(1, {clip})).code == Code::ADMITTED, "fractional loop period admitted");
+  for (uint64_t frame = 0; frame < 75000; frame += quantum) {
+    const auto before = host.tags.size();
+    session.boundary();
+    const auto due = static_cast<size_t>(std::floor(frame / durationFrames)) + 1;
+    require(host.tags.size() == due && host.tags.size() - before <= 1,
+            "each pass starts at the first engine block after its absolute onset");
+    session.didPerformBlock();
+  }
+  require(host.tags.size() > 10000 && session.status({owner, 0}).failedDispatchCount == 0,
+          "elapsed loops do not accumulate rounding drift or exhaust voice records");
 }
 
 void testSourceReconciliation() {
@@ -1165,6 +1631,20 @@ int main() {
   try {
     testCancelledSeekCannotArriveAfterCoveringEdit();
     testSourceReconciliation();
+    testClipSceneAdoptionAndScope();
+    testQuantizedClipSwitch();
+    testLegatoClipAndScenePositions();
+    testLegatoImmediateAndLostSources();
+    testLegatoAudioAndNoteEntry();
+    testLegatoFilePassEndsBetweenBlocks();
+    testLegatoReadsTheSoundingCycleAtTheSwitch();
+    testCancelClipAtDownbeat();
+    testQuantizedChordsHaveSeparateStartBudgets();
+    testClipSceneRejectionIsAtomic();
+    testEditedLoopChangesOnlyAtItsWrap();
+    testEditedLoopReusesVoiceCapacityAcrossPasses();
+    testClipLoopUsesAbsoluteClock();
+    testClipDispatchFailureClosesActivity();
     testDurationAndUndo();
     testOffGridReleaseDeadlines();
     testZeroTailSynchronousEviction();

@@ -1,4 +1,5 @@
 import {
+  CMD_RUNTIME_SCORE_CLIPS_STATUS,
   CMD_RUNTIME_SCORE_CONTROL,
   CMD_RUNTIME_SCORE_PUBLISH,
   CMD_RUNTIME_SCORE_RETIRE,
@@ -12,6 +13,8 @@ import {
 
 export const MAX_RUNTIME_SCORE_BYTES = 4 * 1024 * 1024;
 export const MAX_RUNTIME_SCORE_EVENTS = 8192;
+export const MAX_RUNTIME_SCORE_CLIPS = 128;
+export const MAX_RUNTIME_SCORE_CLIP_BEATS = 65_536;
 export const MAX_RUNTIME_SCORE_TEMPO_POINTS = 1024;
 /** Maximum numeric field count in a stock Csound 7 realtime event, including p1–p3. */
 export const MAX_RUNTIME_SCORE_PFIELDS = 32_767;
@@ -40,6 +43,23 @@ export interface RuntimeScoreEvent {
   pfields: readonly number[];
 }
 
+const clipLaunchModes = ['triggerFromStart', 'legatoFromClip', 'legatoFromProject'] as const;
+
+/** A clip has fixed playback content and events in local beats from zero. */
+export interface RuntimeScoreClip {
+  instanceId: bigint;
+  /** Session-local identity of the owning Track, shared by all its launch instances. */
+  trackKey?: number;
+  /** A single Blue file-reader event covering the cycle can seek into its source. */
+  audioReader?: boolean;
+  /** Omit to keep playing. A new stop revision schedules release on its launch
+   * grid or, when the grid is absent, cancels an instance still in the queue. */
+  stopRevision?: bigint;
+  durationBeats: number;
+  loop: boolean;
+  events: readonly RuntimeScoreEvent[];
+}
+
 export interface RuntimeScoreCandidate {
   owner: RuntimeScoreOwner;
   revision: bigint;
@@ -51,6 +71,13 @@ export interface RuntimeScoreCandidate {
   automations: readonly BatchAutomationEntry[];
   fixedChannels?: readonly BatchChannelEntry[];
   reanchorBeat?: number;
+  /** Full desired set for a Clips-owned performance. An empty set keeps the engine available. */
+  /** Presence selects launcher mode. The list replaces the full active clip set. */
+  clips?: readonly RuntimeScoreClip[];
+  /** Grid segments in project beats. New clips and new stops share the next grid line. */
+  clipLaunchGrid?: readonly { startBeat: number; intervalBeats: number }[];
+  /** Position reference captured by newly queued clips, independent of the launch grid. */
+  clipLaunchMode?: (typeof clipLaunchModes)[number];
   loop?: { enabled: boolean; startBeat: number; endBeat: number };
 }
 
@@ -140,6 +167,16 @@ export interface RuntimeScoreStatus {
   positionSeconds: number;
 }
 
+export interface RuntimeScoreClipsStatus {
+  readiness: RuntimeScoreReadiness;
+  owner: RuntimeScoreOwner;
+  appliedRevision: bigint;
+  frame: bigint;
+  activeInstanceIds: readonly bigint[];
+  /** Instances scheduled for a future boundary. Absent when all launches have settled. */
+  queuedInstanceIds?: readonly bigint[];
+}
+
 function checkU64(value: bigint, allowZero = false): void {
   if (typeof value !== 'bigint' || value < (allowZero ? 0n : 1n) || value > MAX_U64) {
     throw new RangeError('Invalid Runtime Score identity');
@@ -189,6 +226,55 @@ export function encodeRuntimeScoreStatus(
   if (typeof resolve === 'bigint') buffer.writeBigUInt64LE(resolve, 29);
   if (resolve === 'abandon-unseen-command') buffer.writeUInt8(1, 29);
   return buffer;
+}
+
+export function encodeRuntimeScoreClipsStatus(owner?: RuntimeScoreOwner): Buffer {
+  const buffer = request(CMD_RUNTIME_SCORE_CLIPS_STATUS, owner ? 16 : 0);
+  if (owner) writeOwner(buffer, owner);
+  return buffer;
+}
+
+export function decodeRuntimeScoreClipsStatus(payload: Buffer): RuntimeScoreClipsStatus {
+  const headerBytes = 35;
+  if (payload.length < headerBytes)
+    throw new RangeError('Invalid Runtime Score Clips status length');
+  const readiness = readinessCodes[payload.readUInt8(0)];
+  const owner = { sessionId: payload.readBigUInt64LE(1), generation: payload.readBigUInt64LE(9) };
+  const appliedRevision = payload.readBigUInt64LE(17);
+  const frame = payload.readBigUInt64LE(25);
+  const count = payload.readUInt16LE(33);
+  const activeEnd = headerBytes + count * 8;
+  const hasQueue = payload.length > activeEnd;
+  if (hasQueue && payload.length < activeEnd + 2) throw new RangeError('Invalid Clips queue');
+  const queued = hasQueue ? payload.readUInt16LE(activeEnd) : 0;
+  if (
+    !readiness ||
+    count + queued > MAX_RUNTIME_SCORE_CLIPS ||
+    (hasQueue && !queued) ||
+    payload.length !== activeEnd + (hasQueue ? 2 + queued * 8 : 0) ||
+    (owner.generation === 0n && (owner.sessionId !== 0n || readiness === 'ready')) ||
+    ((owner.sessionId === 0n || readiness !== 'ready') &&
+      (count + queued > 0 || appliedRevision !== 0n || frame !== 0n)) ||
+    (count + queued > 0 && appliedRevision === 0n)
+  ) {
+    throw new RangeError('Invalid Runtime Score Clips status');
+  }
+  const activeInstanceIds = new Set<bigint>();
+  const queuedInstanceIds = new Set<bigint>();
+  for (let index = 0; index < count + queued; index++) {
+    const id = payload.readBigUInt64LE(headerBytes + index * 8 + (index >= count ? 2 : 0));
+    if (id === 0n || activeInstanceIds.has(id) || queuedInstanceIds.has(id))
+      throw new RangeError('Invalid Runtime Score clip instance identity');
+    (index < count ? activeInstanceIds : queuedInstanceIds).add(id);
+  }
+  return {
+    readiness,
+    owner,
+    appliedRevision,
+    frame,
+    activeInstanceIds: [...activeInstanceIds],
+    ...(queued && { queuedInstanceIds: [...queuedInstanceIds] }),
+  };
 }
 
 export function encodeRuntimeScoreRetire(owner: RuntimeScoreOwner): Buffer {
@@ -258,6 +344,64 @@ function encodeRuntimeScoreAutomations(automations: readonly BatchAutomationEntr
     : Buffer.alloc(2);
 }
 
+function runtimeScoreEventBytes(events: readonly RuntimeScoreEvent[], endBeat = Infinity): number {
+  const keys = new Set<bigint>();
+  let eventBytes = 0;
+  let previousBeat = -1;
+  for (const event of events) {
+    checkU64(event.key);
+    if (
+      keys.has(event.key) ||
+      !isBeat(event.startBeat) ||
+      !isBeat(event.endBeat) ||
+      event.startBeat < previousBeat ||
+      event.endBeat <= event.startBeat ||
+      event.endBeat > endBeat
+    ) {
+      throw new RangeError('Invalid Runtime Score event identity or timing');
+    }
+    const fields = event.pfields;
+    if (
+      fields.length < 3 ||
+      fields.length > MAX_RUNTIME_SCORE_PFIELDS ||
+      fields[0] <= 0 ||
+      fields[1] < 0 ||
+      fields[2] <= 0
+    ) {
+      throw new RangeError('Invalid Runtime Score p-fields');
+    }
+    for (const field of fields) {
+      if (!Number.isFinite(field)) throw new RangeError('Invalid Runtime Score p-field');
+    }
+    keys.add(event.key);
+    previousBeat = event.startBeat;
+    eventBytes += (fields.length > 0xff ? 27 : 25) + 8 * fields.length;
+    if (eventBytes > MAX_RUNTIME_SCORE_BYTES)
+      throw new RangeError('Runtime Score events exceed the wire byte limit');
+  }
+  return eventBytes;
+}
+
+function writeRuntimeScoreEvents(
+  buffer: Buffer,
+  offset: number,
+  events: readonly RuntimeScoreEvent[],
+): number {
+  for (const event of events) {
+    offset = buffer.writeBigUInt64LE(event.key, offset);
+    offset = buffer.writeDoubleLE(event.startBeat, offset);
+    offset = buffer.writeDoubleLE(event.endBeat, offset);
+    if (event.pfields.length > 0xff) {
+      offset = buffer.writeUInt8(0, offset);
+      offset = buffer.writeUInt16LE(event.pfields.length, offset);
+    } else {
+      offset = buffer.writeUInt8(event.pfields.length, offset);
+    }
+    for (const field of event.pfields) offset = buffer.writeDoubleLE(field, offset);
+  }
+  return offset;
+}
+
 export function encodeRuntimeScorePublish(candidate: RuntimeScoreCandidate): Buffer {
   checkU64(candidate.revision);
   checkU64(candidate.expectedAppliedRevision, true);
@@ -286,39 +430,87 @@ export function encodeRuntimeScorePublish(candidate: RuntimeScoreCandidate): Buf
     }
     previousBeat = point.beat;
   }
-  const keys = new Set<bigint>();
-  let eventBytes = 0;
-  previousBeat = -1;
-  for (const event of candidate.events) {
-    checkU64(event.key);
+  const clips = candidate.clips;
+  const grid = candidate.clipLaunchGrid ?? [];
+  const positioned =
+    candidate.clipLaunchMode !== undefined ||
+    !!clips?.some((clip) => clip.trackKey !== undefined || clip.audioReader);
+  const mode = clipLaunchModes.indexOf(
+    candidate.clipLaunchMode === undefined ? 'triggerFromStart' : candidate.clipLaunchMode,
+  );
+  if (positioned && (!clips || mode < 0)) throw new RangeError('Invalid clip launch mode');
+  const scheduled = !!grid.length || !!clips?.some((clip) => clip.stopRevision !== undefined);
+  if (
+    (candidate.clipLaunchGrid !== undefined && !clips) ||
+    grid.length > MAX_RUNTIME_SCORE_TEMPO_POINTS ||
+    grid.some(
+      (point, i) =>
+        !isBeat(point.startBeat) ||
+        !Number.isFinite(point.intervalBeats) ||
+        point.intervalBeats <= 0 ||
+        (i === 0 ? point.startBeat !== 0 : point.startBeat <= grid[i - 1]!.startBeat),
+    )
+  )
+    throw new RangeError('Invalid clip launch grid');
+  let clipBytes = 0;
+  if (clips !== undefined) {
     if (
-      keys.has(event.key) ||
-      !isBeat(event.startBeat) ||
-      !isBeat(event.endBeat) ||
-      event.startBeat < previousBeat ||
-      event.endBeat <= event.startBeat
+      clips.length > MAX_RUNTIME_SCORE_CLIPS ||
+      candidate.events.length ||
+      candidate.automations.length ||
+      candidate.tempo.length !== 1 ||
+      candidate.tempo[0]?.linear ||
+      candidate.endBeat !== 0 ||
+      candidate.tailSeconds !== 0 ||
+      candidate.loop ||
+      candidate.reanchorBeat !== undefined
     ) {
-      throw new RangeError('Invalid Runtime Score event identity or timing');
+      throw new RangeError('Invalid Runtime Score Clips performance');
     }
-    const fields = event.pfields;
-    if (
-      fields.length < 3 ||
-      fields.length > MAX_RUNTIME_SCORE_PFIELDS ||
-      fields[0] <= 0 ||
-      fields[1] < 0 ||
-      fields[2] <= 0
-    ) {
-      throw new RangeError('Invalid Runtime Score p-fields');
+    const ids = new Set<bigint>();
+    let eventCount = 0;
+    clipBytes = 2 + (positioned ? 1 : 0) + (scheduled ? 2 + grid.length * 16 : 0);
+    for (const clip of clips) {
+      checkU64(clip.instanceId);
+      if (
+        positioned &&
+        (!Number.isInteger(clip.trackKey) || !(clip.trackKey! > 0 && clip.trackKey! <= 0xffffffff))
+      )
+        throw new RangeError('Invalid clip Track key');
+      if (
+        (clip.audioReader !== undefined && typeof clip.audioReader !== 'boolean') ||
+        (clip.audioReader &&
+          (clip.events.length !== 1 ||
+            clip.events[0]!.startBeat !== 0 ||
+            clip.events[0]!.endBeat !== clip.durationBeats))
+      )
+        throw new RangeError('Invalid clip audio reader');
+      if (clip.stopRevision !== undefined) {
+        checkU64(clip.stopRevision);
+        if (clip.stopRevision > candidate.revision)
+          throw new RangeError('Invalid clip stop revision');
+      }
+      eventCount += clip.events.length;
+      if (
+        ids.has(clip.instanceId) ||
+        !isBeat(clip.durationBeats) ||
+        clip.durationBeats <= 0 ||
+        clip.durationBeats > MAX_RUNTIME_SCORE_CLIP_BEATS ||
+        typeof clip.loop !== 'boolean' ||
+        eventCount > MAX_RUNTIME_SCORE_EVENTS
+      ) {
+        throw new RangeError('Invalid Runtime Score clip identity, timing or counts');
+      }
+      ids.add(clip.instanceId);
+      clipBytes +=
+        (scheduled ? 29 : 21) +
+        (positioned ? 4 : 0) +
+        runtimeScoreEventBytes(clip.events, clip.durationBeats);
+      if (clipBytes > MAX_RUNTIME_SCORE_BYTES)
+        throw new RangeError('Runtime Score clips exceed the wire byte limit');
     }
-    for (const field of fields) {
-      if (!Number.isFinite(field)) throw new RangeError('Invalid Runtime Score p-field');
-    }
-    keys.add(event.key);
-    previousBeat = event.startBeat;
-    eventBytes += (fields.length > 0xff ? 27 : 25) + 8 * fields.length;
-    if (eventBytes > MAX_RUNTIME_SCORE_BYTES)
-      throw new RangeError('Runtime Score events exceed the wire byte limit');
   }
+  const eventBytes = runtimeScoreEventBytes(candidate.events);
   const automations = encodeRuntimeScoreAutomations(candidate.automations);
   const loop = candidate.loop;
   if (
@@ -358,9 +550,18 @@ export function encodeRuntimeScorePublish(candidate: RuntimeScoreCandidate): Buf
     throw new RangeError('Invalid Runtime Score reanchor');
   }
   const flags =
-    (loop ? (loop.enabled ? 1 : 2) : 0) | (fixed.length ? 4 : 0) | (reanchor !== undefined ? 8 : 0);
+    (loop ? (loop.enabled ? 1 : 2) : 0) |
+    (fixed.length ? 4 : 0) |
+    (reanchor !== undefined ? 8 : 0) |
+    (clips !== undefined ? 16 : 0) |
+    (scheduled ? 32 : 0) |
+    (positioned ? 64 : 0);
   const extraBytes =
-    (flags ? 1 : 0) + (loop?.enabled ? 16 : 0) + fixedBytes + (reanchor !== undefined ? 8 : 0);
+    (flags ? 1 : 0) +
+    (loop?.enabled ? 16 : 0) +
+    fixedBytes +
+    (reanchor !== undefined ? 8 : 0) +
+    clipBytes;
   const payloadBytes =
     56 + extraBytes + candidate.tempo.length * 17 + eventBytes + automations.length;
   if (payloadBytes > MAX_RUNTIME_SCORE_BYTES)
@@ -378,18 +579,7 @@ export function encodeRuntimeScorePublish(candidate: RuntimeScoreCandidate): Buf
     offset = buffer.writeDoubleLE(point.bpm, offset);
     offset = buffer.writeUInt8(point.linear ? 1 : 0, offset);
   }
-  for (const event of candidate.events) {
-    offset = buffer.writeBigUInt64LE(event.key, offset);
-    offset = buffer.writeDoubleLE(event.startBeat, offset);
-    offset = buffer.writeDoubleLE(event.endBeat, offset);
-    if (event.pfields.length > 0xff) {
-      offset = buffer.writeUInt8(0, offset);
-      offset = buffer.writeUInt16LE(event.pfields.length, offset);
-    } else {
-      offset = buffer.writeUInt8(event.pfields.length, offset);
-    }
-    for (const field of event.pfields) offset = buffer.writeDoubleLE(field, offset);
-  }
+  offset = writeRuntimeScoreEvents(buffer, offset, candidate.events);
   offset += automations.copy(buffer, offset);
   if (flags) offset = buffer.writeUInt8(flags, offset);
   if (loop?.enabled) {
@@ -404,7 +594,27 @@ export function encodeRuntimeScorePublish(candidate: RuntimeScoreCandidate): Buf
       offset = buffer.writeDoubleLE(fixed[i]!.value, offset);
     }
   }
-  if (reanchor !== undefined) buffer.writeDoubleLE(reanchor, offset);
+  if (reanchor !== undefined) offset = buffer.writeDoubleLE(reanchor, offset);
+  if (clips !== undefined) {
+    if (positioned) offset = buffer.writeUInt8(mode, offset);
+    offset = buffer.writeUInt16LE(clips.length, offset);
+    for (const clip of clips) {
+      offset = buffer.writeBigUInt64LE(clip.instanceId, offset);
+      offset = buffer.writeDoubleLE(clip.durationBeats, offset);
+      offset = buffer.writeUInt8((clip.loop ? 1 : 0) | (clip.audioReader ? 2 : 0), offset);
+      if (positioned) offset = buffer.writeUInt32LE(clip.trackKey!, offset);
+      if (scheduled) offset = buffer.writeBigUInt64LE(clip.stopRevision ?? 0n, offset);
+      offset = buffer.writeUInt32LE(clip.events.length, offset);
+      offset = writeRuntimeScoreEvents(buffer, offset, clip.events);
+    }
+    if (scheduled) {
+      offset = buffer.writeUInt16LE(grid.length, offset);
+      for (const point of grid) {
+        offset = buffer.writeDoubleLE(point.startBeat, offset);
+        offset = buffer.writeDoubleLE(point.intervalBeats, offset);
+      }
+    }
+  }
   return buffer;
 }
 
