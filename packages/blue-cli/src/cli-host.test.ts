@@ -12,11 +12,13 @@ import {
   AudioClip,
   TimeDuration,
   TrackLayerGroup,
+  prepareClipPlacement,
   External,
   JavaScriptObject,
   ObjectBuilder,
   SoundLayer,
 } from '@blue/data';
+import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
 
 const binary = path.resolve('dist/blue-cli.cjs');
 const directories: string[] = [];
@@ -160,6 +162,121 @@ describe('CLI host preparation', () => {
       expect(fs.readFileSync(output, 'utf8')).toBe('previous output');
     });
   });
+
+  function placedAudioFixture(relativePath: string, panning: boolean, useFileUrl: boolean) {
+    const { directory, project, output } = fixture();
+    const sample = path.join(directory, relativePath);
+    const reference = useFileUrl ? pathToFileURL(sample).href : relativePath;
+    const data = new BlueData();
+    data.getMixer().setPanningEnabled(panning);
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    data.getScore().push(group);
+    const clip = new AudioClip();
+    clip.setAudioFile(reference);
+    clip.setAudioDuration(4);
+    clip.setFileStartTime(0.625);
+    clip.setSubjectiveDuration(TimeDuration.beats(3));
+    const scene = data.getClips().addScene();
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: 'wav-clip',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'loop',
+      item: clip,
+    });
+    const { preview, placements } = prepareClipPlacement(data, {
+      sceneId: scene.id,
+      startBeat: 4,
+      durationBeats: 4,
+    });
+    expect(preview.blockers).toEqual([]);
+    expect(placements).toHaveLength(2);
+    for (const { item } of placements) track.push(item);
+    const source = data.saveToString();
+    fs.writeFileSync(project, source);
+    return { directory, project, output, sample, source };
+  }
+
+  function writeClipSample(filePath: string, amplitude: number) {
+    const frames = 48000 * 4;
+    const wav = Buffer.from(buildWavBytes(1, 48000, 16, frames));
+    for (let frame = 0; frame < frames; frame++)
+      wav.writeInt16LE(frame % 20 < 10 ? amplitude : -amplitude, 44 + frame * 2);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, wav);
+  }
+
+  function expectPlacementNotes(output: string, scoreFile: string) {
+    const notes = fs
+      .readFileSync(output, 'utf8')
+      .split('\n')
+      .map((line) => line.split('\t'));
+    const file = '"' + scoreFile + '"';
+    expect(notes.filter((fields) => fields[3] === file).map((fields) => fields.slice(1))).toEqual([
+      ['4.0', '3', file, '0.625', '0', '3', '0', '0', '0', '0', '1'],
+      ['7.0', '1', file, '0.625', '0', '1', '0', '0', '0', '0', '1'],
+    ]);
+  }
+
+  it.each([true, false])('writes native path separators with panning %s', (panning) => {
+    const filename = path.join('Kick', 'Room.wav');
+    const { project, output, sample, source } = placedAudioFixture(filename, panning, false);
+    writeClipSample(sample, 5000);
+
+    execFileSync(process.execPath, [binary, 'compile', '-p', project, '-o', output]);
+
+    expectPlacementNotes(output, (panning ? sample : filename).replaceAll('\\', '/'));
+    expect(fs.readFileSync(project, 'utf8')).toBe(source);
+  });
+
+  describe.skipIf(process.platform === 'win32').each([true, false])(
+    'placed POSIX filenames with panning %s',
+    (panning) => {
+      it.each([true, false])('rejects a literal backslash (file URL %s)', (useFileUrl) => {
+        const { directory, project, output, sample, source } = placedAudioFixture(
+          'Kick\\Room.wav',
+          panning,
+          useFileUrl,
+        );
+        writeClipSample(sample, 9000);
+        writeClipSample(path.join(directory, 'Kick', 'Room.wav'), 5000);
+        fs.writeFileSync(output, 'previous output');
+
+        const result = spawnSync(
+          process.execPath,
+          [binary, 'compile', '-p', project, '-o', output],
+          {
+            encoding: 'utf8',
+          },
+        );
+
+        expect(result.status).toBe(1);
+        expect(result.stderr).toMatch(/backslash/i);
+        expect(result.stderr).toMatch(/rename.*relink/i);
+        expect(fs.readFileSync(output, 'utf8')).toBe('previous output');
+        expect(fs.readFileSync(project, 'utf8')).toBe(source);
+      });
+
+      it.each([true, false])('escapes CR and LF (file URL %s)', (useFileUrl) => {
+        for (const filename of ['Kick\rRoom.wav', 'Kick\nRoom.wav']) {
+          const { project, output, sample, source } = placedAudioFixture(
+            filename,
+            panning,
+            useFileUrl,
+          );
+          writeClipSample(sample, filename.includes('\r') ? 13000 : 16000);
+
+          execFileSync(process.execPath, [binary, 'compile', '-p', project, '-o', output]);
+
+          const playback = panning || useFileUrl ? sample : filename;
+          expectPlacementNotes(output, playback.replaceAll('\r', '\\r').replaceAll('\n', '\\n'));
+          expect(fs.readFileSync(project, 'utf8')).toBe(source);
+        }
+      });
+    },
+  );
 
   it('shares on-load JavaScript state with score generation', () => {
     const data = new BlueData();

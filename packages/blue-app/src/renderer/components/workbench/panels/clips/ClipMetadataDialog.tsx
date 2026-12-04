@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type {
   ClipCellSnapshot,
   ClipSceneSnapshot,
@@ -26,6 +26,8 @@ export default function ClipMetadataDialog({
   const [name, setName] = useState(initial.name);
   const [color, setColor] = useState(initial.color);
   const [mode, setMode] = useState(clip?.mode ?? 'oneShot');
+  const nameErrorId = useId();
+  const invalidName = name !== initial.name && !name.trim();
   const changed = {
     ...(name !== initial.name ? { name } : {}),
     ...(color !== initial.color ? { color } : {}),
@@ -36,7 +38,7 @@ export default function ClipMetadataDialog({
       title={clip ? 'Edit clip' : 'Edit scene'}
       onClose={onClose}
       action="Apply"
-      disabled={Object.keys(changed).length === 0 || (name !== initial.name && !name.trim())}
+      disabled={Object.keys(changed).length === 0 || invalidName}
       onAccept={() => {
         onApply(
           clip && column
@@ -51,10 +53,23 @@ export default function ClipMetadataDialog({
         );
       }}
     >
-      <label className="block">
-        Name
-        <input className={clipField} value={name} onChange={(e) => setName(e.target.value)} />
-      </label>
+      <div>
+        <label className="block">
+          Name
+          <input
+            className={clipField}
+            value={name}
+            aria-invalid={invalidName || undefined}
+            aria-describedby={invalidName ? nameErrorId : undefined}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        {invalidName && (
+          <p id={nameErrorId} className="mt-1 text-role-callout text-app-danger">
+            Name cannot be blank.
+          </p>
+        )}
+      </div>
       <label className="flex items-center gap-3">
         Color
         <input type="color" value={color} onChange={(e) => setColor(e.target.value)} />

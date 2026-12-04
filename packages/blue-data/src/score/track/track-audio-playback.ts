@@ -23,7 +23,11 @@ function findAssociatedChannel(compileData: CompileData, trackId: string): Chann
   return undefined;
 }
 
-/** Generates Csound playback notes for audio clips in a track render window. */
+/**
+ * Generates Csound playback notes for audio clips in a track render window.
+ * Windows separators and file URLs are resolved in the host's audio layout manifest.
+ * @throws {AudioLayoutCompileError} If the layout is unsupported or a filename cannot be played faithfully.
+ */
 export function generateTrackAudioPlaybackNotes(
   trackId: string,
   clips: readonly AudioClip[],
@@ -108,8 +112,19 @@ export function generateTrackAudioPlaybackNotes(
     note.setStartTime(newStart);
     note.setSubjectiveDuration(newDuration);
     const filePath = clip.getAudioFile();
-    const playbackPath = manifest?.playbackPaths?.get(filePath) ?? filePath.replaceAll('\\', '/');
-    const scoreFile = playbackPath.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+    const playbackPath = manifest?.playbackPaths?.get(filePath) ?? filePath;
+    if (playbackPath.includes('\\')) {
+      throw new AudioLayoutCompileError(
+        'Csound cannot faithfully open audio file ' +
+          JSON.stringify(filePath) +
+          ' because its playback path contains a literal backslash. Rename or relink the file using a path without backslashes.',
+        { code: 'UNREADABLE_AUDIO_FILE', filePath },
+      );
+    }
+    const scoreFile = playbackPath
+      .replaceAll('"', '\\"')
+      .replaceAll('\r', '\\r')
+      .replaceAll('\n', '\\n');
     note.setPField(`"${scoreFile}"`, 4);
     note.setPField(String(clipFileStart), 5);
     note.setPField(String(startOffset), 6);

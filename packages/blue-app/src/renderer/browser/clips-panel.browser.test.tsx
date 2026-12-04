@@ -243,6 +243,67 @@ it.each(['main', 'detached'])(
   },
 );
 
+it.each(['main', 'detached'])(
+  'preserves the keyboard focus owner when Tracks or scenes disappear in the %s host',
+  async (hostKind) => {
+    const windowName = 'clips-deletion-focus';
+    if (hostKind === 'detached') {
+      popout = window.open('about:blank', windowName, 'popup,width=850,height=700');
+      expect(popout).toBeTruthy();
+    }
+    const host = popout?.document ?? document;
+    if (popout) {
+      for (const style of document.head.querySelectorAll('style, link[rel="stylesheet"]'))
+        host.head.appendChild(style.cloneNode(true));
+    }
+    const synth = group('synth', 'Synths');
+    const bass = group('bass', 'Basses');
+    load([synth, bass]);
+    mount(
+      host,
+      <>
+        <input aria-label="Score editor" />
+        <ClipsPanel />
+      </>,
+    );
+
+    const target = (label: string) =>
+      host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+    const removeTracks = (layerGroups: TrackLayerGroupSnapshot[]) =>
+      act(() => useProjectStore.setState((state) => ({ score: { ...state.score, layerGroups } })));
+    const removeScene = (id: string) =>
+      act(() =>
+        useProjectStore.setState((state) => ({
+          clips: { scenes: state.clips.scenes.filter((scene) => scene.id !== id) },
+        })),
+      );
+    const editor = host.querySelector<HTMLInputElement>('[aria-label="Score editor"]')!;
+    const typeInEditor = async (key: string, contents: string) => {
+      expect(host.activeElement).toBe(editor);
+      if (popout) await commands.pressPopoutKey(windowName, key);
+      else await userEvent.keyboard(key);
+      expect(editor.value).toBe(contents);
+    };
+
+    act(() => target('Verse, Synths / Lead, Keep Playing').focus());
+    act(() => editor.focus());
+    removeTracks([bass]);
+    await typeInEditor('a', 'a');
+
+    act(() => target('Chorus, Basses / Lead, Keep Playing').focus());
+    act(() => editor.focus());
+    removeScene('chorus');
+    await typeInEditor('b', 'ab');
+
+    act(() => target('Verse, Basses / Lead, Stop').focus());
+    removeTracks([]);
+    expect(host.activeElement).toBe(target('Verse, scene actions'));
+    removeScene('verse');
+    expect(host.activeElement?.textContent).toBe('Create Scene');
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+  },
+);
+
 it('focuses the canonical new row and a surviving neighbor after deletion', async () => {
   load([group('synth', 'Synths')]);
   const before = useProjectStore.getState().clips.scenes;
@@ -271,6 +332,28 @@ it('focuses the canonical new row and a surviving neighbor after deletion', asyn
     [{ clips: { type: 'createScene' } }],
     [{ clips: { type: 'removeScene', sceneId: 'new-id' } }],
   ]);
+});
+
+it('focuses Create Scene when the final deletion publishes before its commit returns', async () => {
+  load([group('synth', 'Synths')]);
+  useProjectStore.setState((state) => ({ clips: { scenes: state.clips.scenes.slice(0, 1) } }));
+  const commit = Promise.withResolvers<{ status: 'committed' }>();
+  commitProjectHistory.mockReturnValueOnce(commit.promise);
+  mount();
+  await act(() => page.getByRole('button', { name: 'Verse, scene actions', exact: true }).click());
+  await act(() => page.getByRole('menuitem', { name: 'Delete scene', exact: true }).click());
+  await act(() => page.getByRole('button', { name: 'Delete scene', exact: true }).click());
+  const create = page.getByRole('button', { name: 'Create Scene', exact: true });
+  await expect.element(create).toHaveAttribute('aria-disabled', 'true');
+
+  act(() => useProjectStore.setState({ clips: { scenes: [] } }));
+  expect(document.activeElement).toBe(create.element());
+  await act(() => userEvent.keyboard('{Enter}'));
+  expect(commitProjectHistory).toHaveBeenCalledTimes(1);
+
+  await act(async () => commit.resolve({ status: 'committed' }));
+  await expect.element(create).toBeEnabled();
+  expect(document.activeElement).toBe(create.element());
 });
 
 it('duplicates only to the source Track and confirms a named replacement before writing history', async () => {
@@ -471,6 +554,61 @@ function placementFixture(
   }));
   return { data, tracks, scene, publish };
 }
+
+it.each(['scene', 'clip'])('explains a blank %s rename at the Name field', async (kind) => {
+  placementFixture([{ name: 'Lead', beats: 2 }]);
+  mount();
+  const source =
+    kind === 'scene' ? 'Verse, scene actions' : 'Verse, Band / Lead, Clip Lead, One-shot';
+  await act(() => page.getByRole('button', { name: source, exact: true }).click());
+  await act(() => page.getByRole('menuitem', { name: 'Edit ' + kind }).click());
+  const dialog = page.getByRole('dialog', { name: 'Edit ' + kind });
+  const name = dialog.getByRole('textbox', { name: 'Name', exact: true });
+  const apply = dialog.getByRole('button', { name: 'Apply', exact: true });
+  const reason = dialog.getByText('Name cannot be blank.', { exact: true });
+  for (const invalid of ['', '   ']) {
+    await act(() => name.fill(invalid));
+    await expect.element(apply).toBeDisabled();
+    await expect.element(reason).toBeVisible();
+    await expect.element(name).toHaveAttribute('aria-invalid', 'true');
+    await expect.element(name).toHaveAccessibleDescription('Name cannot be blank.');
+  }
+  await act(() => name.fill('Renamed'));
+  await expect.element(apply).toBeEnabled();
+  await expect.element(reason).not.toBeInTheDocument();
+  expect(commitProjectHistory).not.toHaveBeenCalled();
+});
+
+it('lets an imported unnamed clip change color and mode without renaming', async () => {
+  placementFixture([{ name: 'Lead', beats: 2, clipName: '' }]);
+  mount();
+  await act(() =>
+    page.getByRole('button', { name: 'Verse, Band / Lead, Clip PianoRoll, One-shot' }).click(),
+  );
+  await act(() => page.getByRole('menuitem', { name: 'Edit clip' }).click());
+  const dialog = page.getByRole('dialog', { name: 'Edit clip' });
+  const name = dialog.getByRole('textbox', { name: 'Name', exact: true });
+  const apply = dialog.getByRole('button', { name: 'Apply', exact: true });
+  await expect.element(name).toHaveValue('');
+  await expect.element(name).not.toHaveAttribute('aria-invalid', 'true');
+  await expect.element(apply).toBeDisabled();
+  const color = dialog.getByLabelText('Color', { exact: true });
+  const initialColor = (color.element() as HTMLInputElement).value;
+  await act(() => color.fill('#2468ac'));
+  await expect.element(apply).toBeEnabled();
+  await act(() => color.fill(initialColor));
+  await expect.element(apply).toBeDisabled();
+  const mode = dialog.getByRole('combobox', { name: 'Mode', exact: true });
+  await act(() => mode.selectOptions('loop'));
+  await expect.element(apply).toBeEnabled();
+  await act(() => color.fill('#2468ac'));
+  await expect.element(apply).toBeEnabled();
+  await act(() => apply.click());
+  const patch = commitProjectHistory.mock.calls[0]?.[0].patches[0].clips;
+  expect(patch).toMatchObject({ type: 'updateClip', mode: 'loop', color: '#2468ac' });
+  expect(patch).not.toHaveProperty('name');
+});
+
 async function openScenePreview() {
   await page.getByRole('button', { name: 'Verse, scene actions' }).click();
   await page.getByRole('menuitem', { name: 'Place in Score' }).click();

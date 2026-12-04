@@ -97,6 +97,26 @@ The workspace suite passed with 3,516 data, 7,047 app, and 42 CLI tests and all
 18 native engine CTest cases. Lint, host-test typecheck, the app builds, and
 API documentation generation passed.
 
+## Phase 10 regressions
+
+App and CLI playback use the filename selected during header inspection. Stock Csound 7
+at revision `1a2665f95a96` opened the slash, CR, and LF recordings for whole clips and
+prefixes, from native paths and file URLs. A literal POSIX backslash can address a
+different recording in Csound, so that spelling now produces a rename or relink
+diagnostic. Synthetic Windows controls covered separator conversion. Placement and
+save/reopen retained the authored paths and offsets. An absolute reference uses its own
+file even when another recording exists under the project directory. Read-only CSD
+inspection formats paths without opening samples.
+
+An unnamed PianoRoll now identifies its source type in the unsupported-partial blocker.
+It still saves with an empty name. All 23 Clips Chromium tests passed, covering focus
+after deletion and inline Name feedback in docked and detached panels. Color and mode
+remain editable for imported unnamed clips.
+
+The workspace suite passed with 3,518 data, 7,057 app, and 52 CLI tests and all
+18 native engine CTest cases. Lint, host-test typecheck, app builds, and API
+documentation generation passed.
+
 ## 1. Open an older project and organize scenes
 
 1. Open a disposable copy of [The Living Ocean](../../examples/pieces/stevenYi/06_theLivingOcean/the_living_ocean.blue). Note the individual members of Blue Live Set 1, its enabled cells and the saved indicator. Open Clips from Window → Editors. The project stays clean.

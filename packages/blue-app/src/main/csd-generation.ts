@@ -40,6 +40,7 @@ import {
   type JavaScriptSession,
   type NoteProcessorChain,
 } from '@blue/data';
+import { preflightAudioLayout } from './audio-layout-preflight';
 import { prepareProjectTuningDependencies } from './tuning-scale-dependencies';
 
 export interface ObservationCsdBudget {
@@ -656,7 +657,15 @@ export async function generateObservationOnlyDiskCsd(
 
   try {
     const detached = options?.skipCopy ? data : data.historyCopy();
-    const csd = detached.toDiskCSD(undefined, null);
+    const audio = preflightAudioLayout(detached, { inspectHeaders: false });
+    if (!audio.success) {
+      return {
+        ok: false,
+        code: 'UNSUPPORTED_CONTENT',
+        message: audio.diagnostics[0]?.message ?? 'Could not resolve audio playback paths.',
+      };
+    }
+    const csd = detached.toDiskCSD(undefined, audio.manifest);
     const outputBytes = Buffer.byteLength(csd, 'utf8');
     if (outputBytes > budget.maxOutputBytes) {
       return {

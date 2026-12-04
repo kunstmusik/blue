@@ -136,6 +136,31 @@ describe('finite scene placement', () => {
     expect(preview(4).blockers[0]).toMatch(/Drums.*partial/i);
   });
 
+  it('identifies an unnamed reopened clip by its type and suggests a whole cycle', () => {
+    const { data, scene, put } = fixture();
+    put(0, 3, 'loop').setName('');
+    const reopened = BlueData.loadFromString(data.saveToString());
+    const clip = reopened
+      .getClips()
+      .getScene(scene.id)
+      ?.cells.find((cell) => cell.kind === 'clip');
+    expect(clip?.item.getName()).toBe('');
+
+    const selection = { sceneId: scene.id, startBeat: 0 };
+    const partial = previewClipPlacement(reopened, { ...selection, durationBeats: 4 });
+    expect(partial.blockers).toEqual([
+      expect.stringMatching(/Band \/ Drums.*“PianoRoll”.*beat 4\b.*6 beats/),
+    ]);
+
+    const whole = previewClipPlacement(reopened, { ...selection, durationBeats: 6 });
+    expect(whole.blockers).toEqual([]);
+    expect(whole.tracks[0]?.intervals).toEqual([
+      { startBeat: 0, endBeat: 3, partial: false },
+      { startBeat: 3, endBeat: 6, partial: false },
+    ]);
+    expect(clip?.item.getName()).toBe('');
+  });
+
   it('uses Score duration conversions and excludes decimal roundoff tails', () => {
     const { data, preview, setAudio } = fixture();
     const context = data.getScore().getTimeContext();

@@ -7,6 +7,7 @@
  * Native paths and identities are preserved.
  */
 import * as fs from 'fs';
+import * as path from 'node:path';
 import {
   AudioClip,
   AudioLayoutCompileError,
@@ -30,6 +31,8 @@ import { resolveAudioPath } from './audio-path';
 export interface PreflightAudioLayoutOptions {
   readonly isDiskRender?: boolean;
   readonly projectDirectory?: string | null;
+  /** Resolve playback filenames for CSD inspection without probing or reading samples. */
+  readonly inspectHeaders?: boolean;
 }
 
 export interface AudioLayoutPreflightDeps {
@@ -66,7 +69,11 @@ export function preflightAudioLayout(
   deps?: AudioLayoutPreflightDeps,
 ): AudioLayoutPreflightResult {
   const score = project.getScore();
-  const panningEnabled = project.getMixer().isPanningEnabled();
+  const inspectHeaders = options?.inspectHeaders !== false && project.getMixer().isPanningEnabled();
+  const windows = (deps?.platform ?? process.platform) === 'win32';
+  const nativePathApi = windows ? path.win32 : path.posix;
+  const playbackFilename = (nativePath: string) =>
+    windows ? nativePath.replaceAll('\\', '/') : nativePath;
 
   const clipFilePaths = new Set<string>();
   for (const item of score) {
@@ -84,10 +91,15 @@ export function preflightAudioLayout(
     }
   }
 
-  // Csound reads filenames. Decode URLs for playback even when channel inspection is off.
+  // Decode URLs and convert Windows separators for Csound even without channel inspection.
   const playbackPaths = new Map<string, string>();
   for (const filePath of clipFilePaths) {
-    if (!/^file:/i.test(filePath)) continue;
+    if (!/^file:/i.test(filePath)) {
+      if (windows && filePath.includes('\\')) {
+        playbackPaths.set(filePath, playbackFilename(filePath));
+      }
+      continue;
+    }
     const nativePath = resolveAudioPath(filePath, null);
     if (!nativePath || nativePath.includes('\0')) {
       return {
@@ -102,12 +114,9 @@ export function preflightAudioLayout(
         ],
       };
     }
-    playbackPaths.set(
-      filePath,
-      process.platform === 'win32' ? nativePath.replaceAll('\\', '/') : nativePath,
-    );
+    playbackPaths.set(filePath, playbackFilename(nativePath));
   }
-  if (!panningEnabled) {
+  if (!inspectHeaders) {
     return {
       success: true,
       manifest: playbackPaths.size ? { ...createAudioLayoutManifest(), playbackPaths } : null,
@@ -161,7 +170,27 @@ export function preflightAudioLayout(
   const fileGroups = new Map<string, { aliases: string[]; resolvedPath: string | null }>();
 
   for (const rawPath of clipFilePaths) {
-    const resolvedPath = findAudioFile(rawPath, resolutionContext, probe);
+    let resolvedPath: string | null;
+    if (nativePathApi.isAbsolute(rawPath)) {
+      const usesProjectDrive = windows && nativePathApi.parse(rawPath).root.length === 1;
+      const absolutePath = usesProjectDrive
+        ? nativePathApi.resolve(options?.projectDirectory ?? '.', rawPath)
+        : rawPath;
+      resolvedPath = probe.isFile(absolutePath) ? absolutePath : null;
+    } else {
+      resolvedPath = findAudioFile(rawPath, resolutionContext, probe);
+    }
+    if (resolvedPath) {
+      // Keep this alias's filename for playback after its header is verified below.
+      let absolutePath = resolvedPath;
+      if (!nativePathApi.isAbsolute(resolvedPath)) {
+        // Preserve POSIX symlink traversal in a cwd-relative match.
+        absolutePath = windows
+          ? nativePathApi.resolve(resolvedPath)
+          : process.cwd() + '/' + resolvedPath;
+      }
+      playbackPaths.set(rawPath, playbackFilename(absolutePath));
+    }
     const identity = canonicalAudioFileIdentity(resolvedPath ?? rawPath, identityOptions);
     const key = `${resolvedPath ? 'file' : 'missing'}:${identity}`;
     const group = fileGroups.get(key) ?? { aliases: [], resolvedPath };

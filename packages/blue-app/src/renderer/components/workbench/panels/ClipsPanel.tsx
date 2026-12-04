@@ -206,17 +206,29 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       focusTarget({ sceneId: created.id });
       return;
     }
+
+    let target: GridTarget | null;
     if (selection && !scenes.some((s) => s.id === selection.sceneId)) {
       const index = previous.findIndex((s) => s.id === selection.sceneId);
       const neighbor = scenes[Math.min(Math.max(index, 0), scenes.length - 1)];
-      const target = neighbor ? { sceneId: neighbor.id } : null;
-      select(target);
-      if (!dialog) focusTarget(target);
+      target = neighbor ? { sceneId: neighbor.id } : null;
     } else if (selection?.trackId && !chosenColumn) {
-      const target = { sceneId: selection.sceneId };
-      select(target);
-      if (!dialog) focusTarget(target);
+      target = { sceneId: selection.sceneId };
+    } else {
+      return;
     }
+
+    select(target);
+    const focused = lastFocused.current;
+    const host = section.current?.ownerDocument;
+    if (
+      !dialog &&
+      host?.hasFocus() &&
+      focused?.ownerDocument === host &&
+      !focused.isConnected &&
+      host.activeElement === host.body
+    )
+      focusTarget(target);
   }, [
     beforeCreation,
     scenes,
@@ -436,14 +448,19 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         // React also reports focus in this panel's portaled menus and dialogs.
         lastFocused.current = event.target;
       }}
+      onBlurCapture={(event) => {
+        if (event.relatedTarget && lastFocused.current === event.target) lastFocused.current = null;
+      }}
       className="flex h-full min-h-0 flex-col bg-app-bg text-app-text"
     >
       <div className="flex flex-wrap items-center gap-2 border-b border-app-border bg-app-surface-strong px-3 py-2">
         <button
-          className={clipButton + ' inline-flex items-center gap-1'}
+          className={clipButton + ' inline-flex items-center gap-1 aria-disabled:opacity-50'}
           ref={createButton}
-          disabled={!loaded || busy}
+          disabled={!loaded}
+          aria-disabled={busy || undefined}
           onClick={() => {
+            if (busy) return;
             const c = captureClipsContext();
             if (c) void submit(c, { type: 'createScene' });
           }}

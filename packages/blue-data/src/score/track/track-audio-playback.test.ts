@@ -70,6 +70,11 @@ describe('track-audio-playback with panning context (T013, T017, T020)', () => {
 
   it('quotes an ordinary Track item and keeps its file and render-window offsets separate', () => {
     const clip = makeClip('media\\Tom "Room".wav');
+    const compileData = new CompileData();
+    compileData.setAudioLayoutManifest({
+      ...createAudioLayoutManifest(),
+      playbackPaths: new Map([[clip.getAudioFile(), 'media/Tom "Room".wav']]),
+    });
     clip.setSubjectiveDuration(TimeDuration.beats(3));
     clip.setFileStartTime(0.625);
     clip.setLooping(null, false);
@@ -77,7 +82,7 @@ describe('track-audio-playback with panning context (T013, T017, T020)', () => {
       'track',
       [clip],
       new TimeContext(),
-      new CompileData(),
+      compileData,
       1,
       2,
     );
@@ -85,6 +90,21 @@ describe('track-audio-playback with panning context (T013, T017, T020)', () => {
     expect(notes.getNote(0).toScoreText()).toContain(
       '"media/Tom \\"Room\\".wav"\t0.625\t1\t3\t0\t0\t0\t0\t0',
     );
+  });
+
+  it('rejects literal backslashes without a host-resolved Windows spelling', () => {
+    const file = 'Kick\\Room.wav';
+    const compileData = new CompileData();
+    expect(() =>
+      generateTrackAudioPlaybackNotes(
+        'track',
+        [makeClip(file)],
+        new TimeContext(),
+        compileData,
+        0,
+        -1,
+      ),
+    ).toThrow(/literal backslash.*relink/i);
   });
   it('preserves legacy instrument generation when panningEnabled is false', () => {
     const compileData = new CompileData();

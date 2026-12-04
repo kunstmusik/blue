@@ -13,6 +13,7 @@ import {
 /** Prepare playback paths and inspect source headers when mixer panning is enabled. */
 export function prepareCliAudioLayout(project: BlueData, projectDirectory: string) {
   const panningEnabled = project.getMixer().isPanningEnabled();
+  const windows = process.platform === 'win32';
   const observations = new Map<string, AudioFileLayoutObservation>();
   const playbackPaths = new Map<string, string>();
   for (const group of project.getScore()) {
@@ -22,23 +23,25 @@ export function prepareCliAudioLayout(project: BlueData, projectDirectory: strin
         if (!(item instanceof AudioClip)) continue;
         const filename = item.getAudioFile();
         if (observations.has(filename) || playbackPaths.has(filename)) continue;
-        let urlPath: string | undefined;
-        if (/^file:/i.test(filename)) {
+        const isFileUrl = /^file:/i.test(filename);
+        let source = filename;
+        if (isFileUrl) {
           try {
-            urlPath = fileURLToPath(filename);
-            if (urlPath.includes('\0'))
+            source = fileURLToPath(filename);
+            if (source.includes('\0'))
               throw new Error('Decoded filename contains a null character');
           } catch (error) {
             throw new Error('Cannot resolve audio file URL ' + filename + ': ' + String(error));
           }
-          playbackPaths.set(
-            filename,
-            process.platform === 'win32' ? urlPath.replaceAll('\\', '/') : urlPath,
-          );
+        } else if (panningEnabled) {
+          const local = path.resolve(projectDirectory, filename);
+          source = fs.existsSync(local) ? local : path.resolve(filename);
+        }
+        // Csound must play the same file whose header supplied the verified layout.
+        if (panningEnabled || isFileUrl || windows) {
+          playbackPaths.set(filename, windows ? source.replaceAll('\\', '/') : source);
         }
         if (!panningEnabled) continue;
-        const local = urlPath ?? path.resolve(projectDirectory, filename);
-        const source = urlPath ?? (fs.existsSync(local) ? local : filename);
         let metadata;
         try {
           const file = fs.openSync(source, 'r');

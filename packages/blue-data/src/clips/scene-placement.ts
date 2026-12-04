@@ -219,8 +219,9 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
       }
       intervals.push({ startBeat: start, endBeat: end, partial });
       if (partial && !canTrim) {
+        const clipName = item.getName() || item.constructor.name;
         blockers.push(
-          `${label}. The partial clip “${item.getName()}” ending at beat ${endBeat} cannot be copied without changing its content. Use a span of ${(i + 1) * duration} beats for a whole clip.`,
+          `${label}. The partial clip “${clipName}” ending at beat ${endBeat} cannot be copied without changing its content. Use a span of ${(i + 1) * duration} beats for a whole clip.`,
         );
       }
     }

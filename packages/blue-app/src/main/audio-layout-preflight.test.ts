@@ -12,7 +12,11 @@ import {
   prepareClipPlacement,
 } from '@blue/data';
 import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
-import { preflightAudioLayout, type AudioLayoutPreflightDeps } from './audio-layout-preflight';
+import {
+  audioLayoutDiagnosticFromError,
+  preflightAudioLayout,
+  type AudioLayoutPreflightDeps,
+} from './audio-layout-preflight';
 
 describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
   let tmpDir: string;
@@ -26,6 +30,38 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  function placeLoop(source: string, panning: boolean) {
+    const data = new BlueData();
+    data.getMixer().setPanningEnabled(panning);
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    data.getScore().push(group);
+    const clip = new AudioClip();
+    clip.setAudioFile(source);
+    clip.setFileStartTime(0.625);
+    clip.setAudioDuration(4);
+    clip.setSubjectiveDuration(TimeDuration.beats(3));
+    const clips = data.getClips();
+    const scene = clips.addScene();
+    clips.setCell(scene.id, {
+      kind: 'clip',
+      id: 'wav-clip',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'loop',
+      item: clip,
+    });
+    const { preview, placements } = prepareClipPlacement(data, {
+      sceneId: scene.id,
+      startBeat: 4,
+      durationBeats: 4,
+    });
+    expect(preview.blockers).toEqual([]);
+    expect(placements).toHaveLength(2);
+    for (const { item } of placements) track.push(item);
+    return data;
+  }
 
   it('skips preflight when Mixer panning is disabled', () => {
     const data = new BlueData();
@@ -50,38 +86,6 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
     const url = pathToFileURL(wav).href;
     expect(url).toContain('loop%20take.wav');
     fs.writeFileSync(wav, buildWavBytes(1, 48000, 16, 48000 * 4));
-
-    function place(source: string) {
-      const data = new BlueData();
-      data.getMixer().setPanningEnabled(panning);
-      const group = new TrackLayerGroup();
-      const track = group.newLayerAt(0);
-      data.getScore().push(group);
-      const clip = new AudioClip();
-      clip.setAudioFile(source);
-      clip.setFileStartTime(0.625);
-      clip.setAudioDuration(4);
-      clip.setSubjectiveDuration(TimeDuration.beats(3));
-      const clips = data.getClips();
-      const scene = clips.addScene();
-      clips.setCell(scene.id, {
-        kind: 'clip',
-        id: 'wav-clip',
-        groupId: group.getUniqueId(),
-        trackId: track.getUniqueId(),
-        mode: 'loop',
-        item: clip,
-      });
-      const { preview, placements } = prepareClipPlacement(data, {
-        sceneId: scene.id,
-        startBeat: 4,
-        durationBeats: 4,
-      });
-      expect(preview.blockers).toEqual([]);
-      expect(placements).toHaveLength(2);
-      for (const { item } of placements) track.push(item);
-      return data;
-    }
 
     function playbackNotes(data: BlueData) {
       const before = data.saveToString();
@@ -109,11 +113,11 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
       return csd.split('\n').filter((line) => line.includes(`\t"${scoreFile}"\t`));
     }
 
-    const control = playbackNotes(place(wav));
+    const control = playbackNotes(placeLoop(wav, panning));
     expect(control).toHaveLength(2);
     expect(control[0]).toMatch(/\t4\.0\t3\t.*\t0\.625\t0\t3\t0\t0\t0\t0\t1$/);
     expect(control[1]).toMatch(/\t7\.0\t1\t.*\t0\.625\t0\t1\t0\t0\t0\t0\t1$/);
-    const saved = place(url).saveToString();
+    const saved = placeLoop(url, panning).saveToString();
     expect(saved).toContain(url);
     expect(playbackNotes(BlueData.loadFromString(saved))).toEqual(control);
   });
@@ -132,6 +136,82 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
       success: false,
       diagnostics: [{ code: 'UNREADABLE_AUDIO_FILE', filePath }],
     });
+  });
+
+  it.skipIf(process.platform === 'win32').each([false, true])(
+    'keeps distinct backslash and slash recordings separate with panning %s',
+    (panning) => {
+      const literal = path.join(tmpDir, 'Kick\\Room.wav');
+      const nested = path.join(tmpDir, 'Kick', 'Room.wav');
+      fs.mkdirSync(path.dirname(nested));
+      fs.writeFileSync(literal, buildWavBytes(1, 48000, 16, 100));
+      fs.writeFileSync(nested, buildWavBytes(2, 48000, 16, 100));
+      const options = { projectDirectory: tmpDir, isDiskRender: true };
+      for (const source of ['Kick\\Room.wav', pathToFileURL(literal).href]) {
+        const data = BlueData.loadFromString(placeLoop(source, panning).saveToString());
+        const saved = data.saveToString();
+        const preflight = preflightAudioLayout(data, options);
+        expect(preflight.success).toBe(true);
+        if (panning) {
+          expect(preflight.manifest?.observations.get(source)).toMatchObject({ channels: 1 });
+        }
+        let diagnostic;
+        try {
+          data.toDiskCSD(undefined, preflight.manifest);
+        } catch (error) {
+          diagnostic = audioLayoutDiagnosticFromError(error);
+        }
+        expect(diagnostic).toMatchObject({
+          code: 'UNREADABLE_AUDIO_FILE',
+          filePath: source,
+          message: expect.stringMatching(/literal backslash.*relink/i),
+        });
+        expect(data.saveToString()).toBe(saved);
+      }
+
+      const control = placeLoop('Kick/Room.wav', panning);
+      const preflight = preflightAudioLayout(control, options);
+      expect(preflight.success).toBe(true);
+      if (panning) {
+        expect(preflight.manifest?.observations.get('Kick/Room.wav')).toMatchObject({
+          channels: 2,
+        });
+      }
+      const scoreFile = panning ? nested : 'Kick/Room.wav';
+      const notes = control.toDiskCSD(undefined, preflight.manifest).split('\n');
+      expect(notes.filter((line) => line.includes('\t"' + scoreFile + '"\t'))).toHaveLength(2);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32').each([
+    ['\r', false],
+    ['\r', true],
+    ['\n', false],
+    ['\n', true],
+  ] as const)('escapes a line break in the WAV name %j with panning %s', (lineBreak, panning) => {
+    const wav = path.join(tmpDir, 'Line' + lineBreak + 'Break.wav');
+    fs.writeFileSync(wav, buildWavBytes(1, 48000, 16, 100));
+    const pfield = '\t"' + wav.replaceAll('\r', '\\r').replaceAll('\n', '\\n') + '"\t';
+    for (const source of [panning ? path.basename(wav) : wav, pathToFileURL(wav).href]) {
+      const data = BlueData.loadFromString(placeLoop(source, panning).saveToString());
+      const saved = data.saveToString();
+      const preflight = preflightAudioLayout(data, {
+        projectDirectory: tmpDir,
+        isDiskRender: true,
+      });
+      expect(preflight.success).toBe(true);
+      if (panning) {
+        expect(preflight.manifest?.observations.get(source)).toMatchObject({ channels: 1 });
+      }
+      const notes = data
+        .toDiskCSD(undefined, preflight.manifest)
+        .split('\n')
+        .filter((line) => line.includes(pfield));
+      expect(notes).toHaveLength(2);
+      expect(notes[0]).toContain(pfield + '0.625\t0\t3\t');
+      expect(notes[1]).toContain(pfield + '0.625\t0\t1\t');
+      expect(data.saveToString()).toBe(saved);
+    }
   });
 
   it('makes actual file header authoritative over cached AudioClip.numChannels', () => {
@@ -159,6 +239,45 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
     expect(obs).toBeDefined();
     expect(obs?.channels).toBe(1); // Authoritative real header wins!
     expect(obs?.status).toBe('verified');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not select a project shadow of an absolute WAV',
+    () => {
+      const wav = path.join(tmpDir, 'take.wav');
+      const projectDirectory = path.join(tmpDir, 'project');
+      const shadow = path.join(projectDirectory, wav);
+      fs.mkdirSync(path.dirname(shadow), { recursive: true });
+      fs.writeFileSync(wav, buildWavBytes(1, 48000, 16, 100));
+      fs.writeFileSync(shadow, buildWavBytes(2, 48000, 16, 100));
+
+      const data = placeLoop(wav, true);
+      const result = preflightAudioLayout(data, { projectDirectory });
+      expect(result.success).toBe(true);
+      expect(result.manifest?.observations.get(wav)?.channels).toBe(1);
+      expect(result.manifest?.playbackPaths?.get(wav)).toBe(wav);
+      expect(data.toDiskCSD(undefined, result.manifest)).not.toContain(shadow);
+    },
+  );
+
+  it('resolves a Windows drive-rooted file on the project drive before probing it', () => {
+    const source = '\\Audio\\take.wav';
+    const projectDirectory = 'D:\\project';
+    const intended = 'D:\\Audio\\take.wav';
+    const oldJoinedPath = path.join(projectDirectory, source);
+    const data = placeLoop(source, true);
+    const result = preflightAudioLayout(
+      data,
+      { projectDirectory },
+      {
+        platform: 'win32',
+        probe: { isFile: (candidate) => candidate === intended || candidate === oldJoinedPath },
+        readFileBytes: (candidate) => buildWavBytes(candidate === intended ? 1 : 2, 48000, 16, 100),
+      },
+    );
+    expect(result.success).toBe(true);
+    expect(result.manifest?.observations.get(source)?.channels).toBe(1);
+    expect(result.manifest?.playbackPaths?.get(source)).toBe('D:/Audio/take.wav');
   });
 
   it('deduplicates multiple clips referencing the same unique file', () => {
@@ -315,20 +434,22 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
     expect(result.diagnostics[0].outputChannels).toBe(6);
   });
 
-  it('supports synthetic Windows paths without crashing or mangling', () => {
+  it.each([false, true])('embeds synthetic Windows paths with panning %s', (panning) => {
     const winPath = 'C:\\Projects\\Audio\\clip.wav';
     const data = new BlueData();
-    data.getMixer().setPanningEnabled(true);
+    data.getMixer().setPanningEnabled(panning);
 
     const group = new TrackLayerGroup();
     const track = new ScoreTrack();
     const clip = new AudioClip();
     clip.setAudioFile(winPath);
+    clip.setSubjectiveDuration(TimeDuration.beats(1));
     track.push(clip);
     group.push(track);
     data.getScore().push(group);
 
     const deps: AudioLayoutPreflightDeps = {
+      platform: 'win32',
       probe: {
         isFile: (p) => p === winPath,
       },
@@ -340,6 +461,7 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
 
     const result = preflightAudioLayout(data, undefined, deps);
     expect(result.success).toBe(true);
-    expect(result.manifest?.observations.get(winPath)?.channels).toBe(1);
+    if (panning) expect(result.manifest?.observations.get(winPath)?.channels).toBe(1);
+    expect(data.toDiskCSD(undefined, result.manifest)).toContain('"C:/Projects/Audio/clip.wav"');
   });
 });
