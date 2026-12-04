@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
 import {
@@ -12,6 +13,7 @@ import {
   prepareClipPlacement,
 } from '@blue/data';
 import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
+import { decodeWavFile } from '@blue/data/test-support';
 import {
   audioLayoutDiagnosticFromError,
   preflightAudioLayout,
@@ -121,6 +123,48 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
     expect(saved).toContain(url);
     expect(playbackNotes(BlueData.loadFromString(saved))).toEqual(control);
   });
+
+  const csound = process.env.BLUE_CSOUND_PATH || 'csound';
+  const csoundError: NodeJS.ErrnoException | undefined = spawnSync(csound, ['--version']).error;
+  const missingCsound = !process.env.BLUE_CSOUND_PATH && csoundError?.code === 'ENOENT';
+  it.skipIf(missingCsound).each([false, true])(
+    'plays a dollar sign filename for the whole loop and prefix in Csound with panning %s',
+    (panning) => {
+      const wav = path.join(tmpDir, 'Kick $Take.wav');
+      const bytes = buildWavBytes(2, 8000, 16, 8000 * 4);
+      bytes.fill(0x20, 44); // Constant 0x2020 in each PCM channel.
+      fs.writeFileSync(wav, bytes);
+      const output = path.join(tmpDir, 'render.wav');
+      const csd = path.join(tmpDir, 'project.csd');
+      for (const source of [wav, pathToFileURL(wav).href]) {
+        const project = placeLoop(source, panning);
+        project.getProjectProperties().diskSampleRate = '8000';
+        const saved = project.saveToString();
+        const reopened = BlueData.loadFromString(saved);
+        const cell = reopened.getClips().scenes[0]!.cells[0]!;
+        expect(
+          cell.kind === 'clip' && cell.item instanceof AudioClip && cell.item.getAudioFile(),
+        ).toBe(source);
+        const layout = preflightAudioLayout(reopened, {
+          projectDirectory: tmpDir,
+          isDiskRender: true,
+        });
+        expect(layout.diagnostics).toEqual([]);
+        fs.writeFileSync(csd, reopened.toDiskCSD(undefined, layout.manifest));
+        const result = spawnSync(csound, ['-d', '-W', '-f', '-o', output, csd], {
+          cwd: tmpDir,
+          encoding: 'utf8',
+          timeout: 15_000,
+        });
+        expect(result.status, result.stderr).toBe(0);
+        const { samples, sampleRate, channels } = decodeWavFile(output);
+        for (const time of [4.5, 7.5]) {
+          expect(samples[time * sampleRate * channels]).toBeCloseTo(0x2020 / 32768, 3);
+        }
+        expect(reopened.saveToString()).toBe(saved);
+      }
+    },
+  );
 
   it('diagnoses a decoded NUL in a playback URL before compiling with panning disabled', () => {
     const data = new BlueData();

@@ -16,12 +16,17 @@ import type {
 } from '../../../../shared/project-editor';
 import { clipsPatchActionLabel } from '../../../../shared/project-editor';
 import { getProjectDocumentRevision, useProjectStore } from '../../../stores/project-store';
-import { PopoutDropdownMenuPortal, portalEventIsolationProps } from '../../../hooks/host-portals';
+import {
+  PopoutDropdownMenuPortal,
+  navigatePopoutMenu,
+  portalEventIsolationProps,
+} from '../../../hooks/host-portals';
 import { useHostDocument } from '../../../hooks/use-host-document';
 import ClipDestinationDialog from './clips/ClipDestinationDialog';
 import ClipMetadataDialog from './clips/ClipMetadataDialog';
 import ScenePlacementDialog from './clips/ScenePlacementDialog';
 import { ClipsDialog, clipButton } from './clips/ClipsDialog';
+import { ClipsMenuItem } from './clips/ClipsMenuItem';
 import {
   captureClipsContext,
   clipCellAt,
@@ -35,7 +40,7 @@ import {
 } from './clips/clip-commands';
 
 type GridTarget = { sceneId: string; groupId?: string; trackId?: string };
-type Action = { label: string; run: (context: ClipsContext) => void; disabled?: boolean };
+type Action = { label: string; run: (context: ClipsContext) => void; disabledReason?: string };
 type Dialog =
   | {
       kind: 'edit' | 'duplicate' | 'place';
@@ -114,19 +119,19 @@ function GridActions({
         <PopoutDropdownMenuPortal>
           <DropdownMenu.Content
             className="editor-context-menu"
+            onKeyDownCapture={navigatePopoutMenu}
             align="start"
             sideOffset={2}
             {...portalEventIsolationProps}
           >
             {actions.map((action) => (
-              <DropdownMenu.Item
+              <ClipsMenuItem
                 key={action.label}
-                className="editor-context-menu__item"
-                disabled={action.disabled}
+                as={DropdownMenu.Item}
+                label={action.label}
+                disabledReason={action.disabledReason}
                 onSelect={() => action.run(context)}
-              >
-                {action.label}
-              </DropdownMenu.Item>
+              />
             ))}
           </DropdownMenu.Content>
         </PopoutDropdownMenuPortal>
@@ -325,7 +330,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         },
         {
           label: 'Move up',
-          disabled: row === 0,
+          disabledReason: row === 0 ? 'This is the first scene.' : undefined,
           run: (c) =>
             void submit(c, {
               type: 'moveScene',
@@ -335,7 +340,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         },
         {
           label: 'Move down',
-          disabled: row === scenes.length - 1,
+          disabledReason: row === scenes.length - 1 ? 'This is the last scene.' : undefined,
           run: (c) =>
             void submit(c, {
               type: 'moveScene',

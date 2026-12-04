@@ -32,7 +32,7 @@ describe('track-audio-playback with panning context (T013, T017, T020)', () => {
     const group = new TrackLayerGroup();
     const track = group.newLayerAt(0);
     data.getScore().push(group);
-    const item = makeClip('media/Tom "Room".wav');
+    const item = makeClip('media/Kick $Take "Room".wav');
     item.setSubjectiveDuration(TimeDuration.beats(3));
     item.setFileStartTime(0.625);
     const row = data.getClips().addScene();
@@ -63,7 +63,7 @@ describe('track-audio-playback with panning context (T013, T017, T020)', () => {
     const prefix = notes.getNote(1);
     expect(prefix.getStartTime()).toBe(3);
     expect(prefix.getSubjectiveDuration()).toBe(1);
-    const fileField = '"media/Tom \\"Room\\".wav"';
+    const fileField = '"media/Kick \\$Take \\"Room\\".wav"';
     expect(whole.toScoreText()).toContain(fileField + '\t0.625\t0\t3\t0\t0\t0\t0\t1');
     expect(prefix.toScoreText()).toContain(fileField + '\t0.625\t0\t1\t0\t0\t0\t0\t1');
   });

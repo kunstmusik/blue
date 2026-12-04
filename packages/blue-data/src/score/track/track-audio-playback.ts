@@ -123,6 +123,7 @@ export function generateTrackAudioPlaybackNotes(
     }
     const scoreFile = playbackPath
       .replaceAll('"', '\\"')
+      .replaceAll('$', '\\$')
       .replaceAll('\r', '\\r')
       .replaceAll('\n', '\\n');
     note.setPField(`"${scoreFile}"`, 4);

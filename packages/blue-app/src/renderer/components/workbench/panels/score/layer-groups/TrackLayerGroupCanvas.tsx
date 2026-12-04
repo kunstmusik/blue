@@ -4,6 +4,7 @@ import ShiftObjectsDialog from '../ShiftObjectsDialog';
 import ClipDestinationDialog, {
   type ClipDestinationSource,
 } from '../../clips/ClipDestinationDialog';
+import { ClipsMenuItem } from '../../clips/ClipsMenuItem';
 import { ChevronRight } from 'lucide-react';
 import { toast } from 'sonner';
 import { getAllSoundObjectTypeDescriptors, snapValueToBeats, type SnapValueName } from '@blue/data';
@@ -75,6 +76,7 @@ import ScoreObjectColorPicker, {
 import type { ColorPickerAnchorRect } from '../../../../ColorPicker';
 import {
   PopoutContextMenuPortal,
+  navigatePopoutMenu,
   portalEventIsolationProps,
 } from '../../../../../hooks/host-portals';
 import {
@@ -1975,6 +1977,8 @@ export default function TrackLayerGroupCanvas({
         <div
           ref={containerRef}
           tabIndex={0}
+          role="group"
+          aria-label={group.name || 'Score Tracks'}
           data-group-id={group.groupId}
           data-track-layer-group="true"
           className="relative select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-app-focus focus-visible:ring-inset"
@@ -2326,7 +2330,11 @@ export default function TrackLayerGroupCanvas({
         </div>
       </ContextMenu.Trigger>
       <PopoutContextMenuPortal>
-        <ContextMenu.Content className="editor-context-menu" {...portalEventIsolationProps}>
+        <ContextMenu.Content
+          className="editor-context-menu"
+          {...portalEventIsolationProps}
+          onKeyDownCapture={navigatePopoutMenu}
+        >
           {fadeContextMenu ? (
             AUDIO_FADE_TYPE_OPTIONS.map((option) => (
               <ContextMenu.Item
@@ -2412,9 +2420,16 @@ export default function TrackLayerGroupCanvas({
               <ContextMenu.Item className="editor-context-menu__item" onSelect={handleCopy}>
                 Copy<span className="float-right text-blue-muted text-role-callout ml-4">⌘C</span>
               </ContextMenu.Item>
-              <ContextMenu.Item
-                className="editor-context-menu__item"
-                disabled={selectedObjectIds.size !== 1 || scoreContainerPath.length !== 0}
+              <ClipsMenuItem
+                as={ContextMenu.Item}
+                label="Copy to Clips…"
+                disabledReason={
+                  selectedObjectIds.size !== 1
+                    ? 'Select one Score item to copy.'
+                    : scoreContainerPath.length !== 0
+                      ? 'Choose an item on a root Score Track.'
+                      : undefined
+                }
                 onSelect={() => {
                   if (!contextMenuObjectId) return;
                   const layer = group.layers.find((track) =>
@@ -2434,9 +2449,7 @@ export default function TrackLayerGroupCanvas({
                     },
                   });
                 }}
-              >
-                Copy to Clips…
-              </ContextMenu.Item>
+              />
               <ContextMenu.Separator className="editor-context-menu__separator" />
               <ContextMenu.Item className="editor-context-menu__item" onSelect={handleRemove}>
                 Remove
@@ -2553,7 +2566,8 @@ export default function TrackLayerGroupCanvas({
         <ClipDestinationDialog
           source={clipDestination}
           onClose={() => setClipDestination(null)}
-          returnFocus={copySourceFocus.current ?? containerRef.current}
+          returnFocus={copySourceFocus.current}
+          fallbackFocus={containerRef.current}
         />
       )}
     </ContextMenu.Root>

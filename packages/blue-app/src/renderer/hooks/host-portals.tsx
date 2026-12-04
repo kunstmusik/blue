@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Select from '@radix-ui/react-select';
@@ -30,6 +30,28 @@ export const portalEventIsolationProps = {
   onDoubleClick: stopPortalReactTreePropagation,
   onContextMenu: stopPortalReactTreePropagation,
 };
+
+/** Radix checks the main document after focusing a candidate, even for a menu in another window. */
+export function navigatePopoutMenu(event: KeyboardEvent<HTMLDivElement>): void {
+  const menu = event.currentTarget;
+  const host = menu.ownerDocument;
+  if (host === globalThis.document || host.activeElement?.closest('[role="menu"]') !== menu) return;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const { key } = event;
+  if (key !== 'ArrowUp' && key !== 'ArrowDown' && key !== 'Home' && key !== 'End') return;
+
+  const items = [...menu.querySelectorAll<HTMLElement>('[role^="menuitem"]:not([data-disabled])')];
+  const index = items.findIndex((item) => item === host.activeElement);
+  let next: number;
+  if (key === 'Home') next = 0;
+  else if (key === 'End') next = items.length - 1;
+  else if (key === 'ArrowDown') next = index + 1;
+  else next = index < 0 ? items.length - 1 : index - 1;
+
+  event.preventDefault();
+  event.stopPropagation();
+  items[next]?.focus();
+}
 
 /**
  * Radix portals bound to the panel's hosting window.

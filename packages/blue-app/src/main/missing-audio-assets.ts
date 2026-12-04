@@ -88,6 +88,19 @@ export function findAudioFile(
   return null;
 }
 
+/** Absolute clip references identify one native file. Relative clips use the project's search order. */
+export function findClipAudioFile(
+  file: string,
+  context: MissingAudioResolutionContext,
+  probe: MissingAudioFileProbe = defaultFileProbe,
+  native: typeof path.posix = path,
+): string | null {
+  if (!native.isAbsolute(file)) return findAudioFile(file, context, probe);
+  const driveRooted = native.sep === '\\' && native.parse(file).root.length === 1;
+  const candidate = driveRooted ? native.resolve(context.projectDirectory ?? '.', file) : file;
+  return probe.isFile(candidate) ? candidate : null;
+}
+
 /**
  * Walk every PolyObject layer group (root and nested) and invoke the visitor
  * for each AudioFile sound object encountered. Mirrors Java's recursive
@@ -141,20 +154,21 @@ export function collectMissingAudioFiles(
   const seen = new Set<string>();
   const rows: MissingAudioAssetRow[] = [];
 
-  const addMissing = (soundFileName: string) => {
+  const addMissing = (soundFileName: string, find: typeof findAudioFile) => {
     if (soundFileName.length === 0 || soundFileName.trim().length === 0) {
       return;
     }
     if (seen.has(soundFileName)) {
       return;
     }
-    if (findAudioFile(soundFileName, context, probe) !== null) {
+    if (find(soundFileName, context, probe) !== null) {
       return;
     }
     seen.add(soundFileName);
     rows.push({ originalPath: soundFileName, replacementPath: '' });
   };
-  forEachRelinkableFile(data, addMissing);
+  forEachAudioFile(data.getScore(), (item) => addMissing(item.getSoundFileName(), findAudioFile));
+  forEachOwnedClipMedia(data, (file) => addMissing(file, findClipAudioFile));
 
   return rows;
 }

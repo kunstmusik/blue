@@ -20,7 +20,7 @@ import {
 } from '@blue/data';
 import { isAudioLayoutDiagnostic, type AudioLayoutDiagnostic } from '../shared/audio-layout';
 import {
-  findAudioFile,
+  findClipAudioFile,
   defaultFileProbe,
   type MissingAudioFileProbe,
   type MissingAudioResolutionContext,
@@ -170,16 +170,7 @@ export function preflightAudioLayout(
   const fileGroups = new Map<string, { aliases: string[]; resolvedPath: string | null }>();
 
   for (const rawPath of clipFilePaths) {
-    let resolvedPath: string | null;
-    if (nativePathApi.isAbsolute(rawPath)) {
-      const usesProjectDrive = windows && nativePathApi.parse(rawPath).root.length === 1;
-      const absolutePath = usesProjectDrive
-        ? nativePathApi.resolve(options?.projectDirectory ?? '.', rawPath)
-        : rawPath;
-      resolvedPath = probe.isFile(absolutePath) ? absolutePath : null;
-    } else {
-      resolvedPath = findAudioFile(rawPath, resolutionContext, probe);
-    }
+    const resolvedPath = findClipAudioFile(rawPath, resolutionContext, probe, nativePathApi);
     if (resolvedPath) {
       // Keep this alias's filename for playback after its header is verified below.
       let absolutePath = resolvedPath;

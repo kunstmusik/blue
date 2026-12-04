@@ -27,10 +27,12 @@ export default function ClipDestinationDialog({
   source,
   onClose,
   returnFocus,
+  fallbackFocus,
 }: {
   source: ClipDestinationSource;
   onClose: () => void;
   returnFocus?: HTMLElement | null;
+  fallbackFocus?: HTMLElement | null;
 }) {
   const [context] = useState(captureClipsContext);
   const documentId = useProjectStore((s) => s.documentId);
@@ -154,6 +156,7 @@ export default function ClipDestinationDialog({
       }
       onClose={onClose}
       returnFocus={returnFocus}
+      fallbackFocus={fallbackFocus}
       onAccept={() => void accept()}
       disabled={busy || !!reason || !column || !scene}
       action={replacing ? 'Replace' : source.kind === 'duplicate' ? 'Duplicate' : 'Copy'}

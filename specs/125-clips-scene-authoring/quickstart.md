@@ -117,6 +117,30 @@ The workspace suite passed with 3,518 data, 7,057 app, and 52 CLI tests and all
 18 native engine CTest cases. Lint, host-test typecheck, app builds, and API
 documentation generation passed.
 
+## Phase 11 regressions
+
+Stock Csound 7 (`1a2665f95a96`) expanded the unescaped `$Take` inside the quoted
+score filename. Java's AudioLayer at `3ca3f405` quotes this field directly.
+Blue now escapes the dollar sign in p4. After save and reopen, the regression
+renders `Kick $Take.wav` from both a native path and a file URL, with panning
+on and off. It checks a known PCM sample inside the three-beat clip and again
+inside the one-beat prefix.
+
+Open a project with two Clips cells pointing to the same missing absolute WAV
+and a different WAV under the project directory at the joined path. The relink
+list shows the authored path once. Relink it, save and reopen to verify both
+cells use the replacement. Repeat with a file URL and with the intended WAV present.
+
+In either window, open the Score context menu with two items selected or open
+the first or last scene's actions. Arrow to the unavailable Copy or Move command
+and read its reason. Open Copy to Clips for a single Score item, remove it from
+another view, then press Escape. Focus returns to the Track group and Tab reaches
+the next Score item. Dismissing the picker adds no history entry.
+
+Local validation passed all 29 Clips Chromium tests, the workspace suite
+(3,518 data, 7,060 app, 52 CLI and 18 native engine tests), lint, the host-test
+typecheck, app builds and API documentation generation.
+
 ## 1. Open an older project and organize scenes
 
 1. Open a disposable copy of [The Living Ocean](../../examples/pieces/stevenYi/06_theLivingOcean/the_living_ocean.blue). Note the individual members of Blue Live Set 1, its enabled cells and the saved indicator. Open Clips from Window → Editors. The project stays clean.

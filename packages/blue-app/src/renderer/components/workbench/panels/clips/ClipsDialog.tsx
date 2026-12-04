@@ -19,6 +19,7 @@ interface Props {
   destructive?: boolean;
   error?: string;
   returnFocus?: HTMLElement | null;
+  fallbackFocus?: HTMLElement | null;
 }
 
 export function ClipsDialog({
@@ -31,6 +32,7 @@ export function ClipsDialog({
   destructive,
   error,
   returnFocus,
+  fallbackFocus,
 }: Props) {
   const host = useHostDocument();
   const ref = useRef<HTMLDialogElement>(null);
@@ -43,9 +45,12 @@ export function ClipsDialog({
     if (destructive) dialog.querySelector<HTMLButtonElement>('[data-cancel]')?.focus();
     return () => {
       dialog.close();
-      if (opener?.isConnected && opener.ownerDocument === host) opener.focus();
+      const target = [opener, fallbackFocus].find(
+        (element) => element?.isConnected && element.ownerDocument === host,
+      );
+      target?.focus();
     };
-  }, [host, destructive, returnFocus]);
+  }, [host, destructive, returnFocus, fallbackFocus]);
   return host
     ? createPortal(
         <dialog

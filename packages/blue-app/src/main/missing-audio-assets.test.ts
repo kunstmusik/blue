@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach } from 'vite-plus/test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import * as os from 'os';
 import * as path from 'path';
@@ -94,42 +94,72 @@ describe('collectMissingAudioFiles — Java Blue parity scope', () => {
     expect(collectMissingAudioFiles(data, ctx('/proj'), makeProbe(existing))).toEqual([]);
   });
 
-  it('probes clip file URLs as native paths and retains the authored missing URL', () => {
-    const directory = mkdtempSync(path.join(os.tmpdir(), 'blue-missing-clip-url-'));
-    try {
-      const present = path.join(directory, 'present take.wav');
-      const missingUrl = pathToFileURL(path.join(directory, 'missing take.wav')).href;
-      writeFileSync(present, buildWavBytes(1, 44100, 16, 8));
-      const data = new BlueData();
-      const group = new TrackLayerGroup();
-      const track = group.newLayerAt(0);
-      data.getScore().push(group);
-      const addClip = (reference: string, id: string) => {
-        const item = new AudioClip();
-        item.setAudioFile(reference);
-        item.setSubjectiveDuration(TimeDuration.beats(1));
-        const sceneId = data.getClips().addScene().id;
-        data.getClips().setCell(sceneId, {
-          kind: 'clip',
-          groupId: group.getUniqueId(),
-          trackId: track.getUniqueId(),
-          id,
-          item,
-          mode: 'oneShot',
-        });
-      };
-      addClip(pathToFileURL(present).href, 'present-audio');
-      addClip(missingUrl, 'missing-audio');
-      const reopened = BlueData.loadFromString(data.saveToString());
-      expect(collectMissingAudioFiles(reopened, ctx(directory))).toEqual([
-        { originalPath: missingUrl, replacementPath: '' },
-      ]);
-      expect(applyReplacementMappings(reopened, new Map([[missingUrl, present]]))).toBe(true);
-      expect(collectMissingAudioFiles(reopened, ctx(directory))).toEqual([]);
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
+  it.each([false, true])(
+    'relinks the intended absolute clip file after reopen (file URL %s)',
+    (useUrl) => {
+      const directory = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'blue-missing-clip-')));
+      try {
+        const projectDirectory = path.join(directory, 'project');
+        const intended = path.join(directory, 'missing take.wav');
+        // A drive-rooted path can also name a real shadow beneath a Windows project directory.
+        const rooted = path.sep + path.relative(path.parse(intended).root, intended);
+        const shadow = path.join(projectDirectory, rooted);
+        mkdirSync(path.dirname(shadow), { recursive: true });
+        writeFileSync(shadow, buildWavBytes(2, 44100, 16, 8));
+        const replacement = 'present take.wav';
+        const present = path.join(projectDirectory, replacement);
+        writeFileSync(present, buildWavBytes(1, 44100, 16, 8));
+        const original = useUrl ? pathToFileURL(intended).href : rooted;
+        const data = new BlueData();
+        const group = new TrackLayerGroup();
+        const track = group.newLayerAt(0);
+        data.getScore().push(group);
+        const addClip = (reference: string, id: string) => {
+          const item = new AudioClip();
+          item.setAudioFile(reference);
+          item.setSubjectiveDuration(TimeDuration.beats(1));
+          const sceneId = data.getClips().addScene().id;
+          data.getClips().setCell(sceneId, {
+            kind: 'clip',
+            groupId: group.getUniqueId(),
+            trackId: track.getUniqueId(),
+            id,
+            item,
+            mode: 'oneShot',
+          });
+        };
+        addClip(useUrl ? pathToFileURL(present).href : present, 'present-audio');
+        addClip(replacement, 'relative-audio');
+        addClip(original, 'missing-audio');
+        addClip(original, 'also-missing');
+        const reopened = BlueData.loadFromString(data.saveToString());
+        const context = ctx(projectDirectory);
+        expect(
+          collectMissingAudioFiles(makeDataWithRootObjects([makeAudioFile(rooted)]), context),
+        ).toEqual([]);
+        expect(collectMissingAudioFiles(reopened, context)).toEqual([
+          { originalPath: original, replacementPath: '' },
+        ]);
+        const mappings = buildReplacementMappings(
+          [{ originalPath: original, replacementPath: present }],
+          projectDirectory,
+        );
+        expect(applyReplacementMappings(reopened, mappings)).toBe(true);
+        const relinked = BlueData.loadFromString(reopened.saveToString());
+        for (const scene of relinked.getClips().scenes.slice(-2)) {
+          const cell = scene.cells[0]!;
+          expect(
+            cell.kind === 'clip' && cell.item instanceof AudioClip && cell.item.getAudioFile(),
+          ).toBe(replacement);
+        }
+        expect(collectMissingAudioFiles(relinked, context)).toEqual([]);
+        writeFileSync(intended, buildWavBytes(1, 44100, 16, 8));
+        expect(collectMissingAudioFiles(data, context)).toEqual([]);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('returns no rows when a separator-less name resolves via SFDIR', () => {
     const existing = new Set([path.join('/sfx', 'kick.wav')]);

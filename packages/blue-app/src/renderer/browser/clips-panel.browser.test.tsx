@@ -26,7 +26,11 @@ import TrackLayerGroupCanvas from '../components/workbench/panels/score/layer-gr
 import { applyClipsPatch } from '../../shared/project-editor/patch-clips';
 import { useScoreSelectionStore } from '../stores/score-selection-store';
 import { HostDocumentContext } from '../hooks/use-host-document';
-import { acceptProjectDocumentRevision, useProjectStore } from '../stores/project-store';
+import {
+  acceptProjectDocumentRevision,
+  getProjectDocumentRevision,
+  useProjectStore,
+} from '../stores/project-store';
 import { usePlaybackStore } from '../stores/playback-store';
 import '../styles/index.css';
 
@@ -813,6 +817,30 @@ it.each(['clip', 'scene'] as const)(
   },
 );
 
+function CopySourceScore() {
+  const groups = useProjectStore((s) => s.score.layerGroups);
+  const tempoMap = useProjectStore((s) => s.transport.tempoMap);
+  const group = groups.find((g) => g.groupType === 'track')!;
+  return (
+    <TrackLayerGroupCanvas
+      group={group}
+      allLayerGroups={groups}
+      projectSessionId={23}
+      projectRevision={getProjectDocumentRevision()}
+      scoreRootGroupId={group.groupId}
+      scoreContainerPath={[]}
+      totalBeats={16}
+      pixelsPerBeat={25}
+      snapEnabled={false}
+      snapValue="BEAT"
+      tempo={120}
+      tempoMap={tempoMap}
+      smpteFrameRate={30}
+      meterMap={{ entries: [{ measure: 0, numBeats: 4, beatLength: 4, startBeat: 0 }] }}
+    />
+  );
+}
+
 function mountCopySources(host: Document) {
   const { data, tracks, publish } = placementFixture([
     { name: 'Lead', beats: 2 },
@@ -845,7 +873,7 @@ function mountCopySources(host: Document) {
   live.getLiveObjectSets().add(set);
   const originalLive = live.saveAsXML().toXml();
   publish(0);
-  const { score, transport } = useProjectStore.getState();
+  const { score } = useProjectStore.getState();
   const group = score.layerGroups.find((g) => g.groupType === 'track')!;
   if (group.groupType !== 'track') throw new Error('Missing Track group');
   const melodyId = group.layers[0]!.items.find((item) => item.name === 'Later melody')!.objectId;
@@ -859,22 +887,7 @@ function mountCopySources(host: Document) {
   mount(
     host,
     <>
-      <TrackLayerGroupCanvas
-        group={group}
-        allLayerGroups={score.layerGroups}
-        projectSessionId={23}
-        projectRevision={0}
-        scoreRootGroupId={group.groupId}
-        scoreContainerPath={[]}
-        totalBeats={16}
-        pixelsPerBeat={25}
-        snapEnabled={false}
-        snapValue="BEAT"
-        tempo={120}
-        tempoMap={transport.tempoMap}
-        smpteFrameRate={30}
-        meterMap={{ entries: [{ measure: 0, numBeats: 4, beatLength: 4, startBeat: 0 }] }}
-      />
+      <CopySourceScore />
       <div className="h-96">
         <LiveSpaceTab />
       </div>
@@ -891,6 +904,7 @@ function mountCopySources(host: Document) {
     originalLive,
     clipboard,
     tracks,
+    publish,
   };
 }
 
@@ -946,32 +960,152 @@ it('copies from the actual Score and Blue Live menus through the destination pic
   expect(useScoreSelectionStore.getState().clipboard).toBe(clipboard);
 });
 
+function keyboardHost(hostKind: string, windowName: string) {
+  if (hostKind === 'detached') {
+    popout = window.open('about:blank', windowName, 'popup,width=850,height=700');
+    expect(popout).toBeTruthy();
+  }
+  const host = popout?.document ?? document;
+  if (popout) {
+    for (const style of document.head.querySelectorAll('style, link[rel="stylesheet"]'))
+      host.head.appendChild(style.cloneNode(true));
+  }
+  const press = async (key: string) => {
+    await act(async () => {
+      if (popout) await vi.waitFor(() => commands.pressPopoutKey(windowName, key));
+      else if (key === 'Shift+F10') await userEvent.keyboard('{Shift>}{F10}{/Shift}');
+      else await userEvent.keyboard(key === 'Space' ? '[Space]' : `{${key}}`);
+    });
+  };
+  const tabTo = async (target: HTMLElement) => {
+    expect(target).toBeTruthy();
+    for (let i = 0; i < 40 && host.activeElement !== target; i++) await press('Tab');
+    expect(host.activeElement).toBe(target);
+  };
+  return { host, press, tabTo };
+}
+
+async function openKeyboardCopy(
+  { host, press, tabTo }: ReturnType<typeof keyboardHost>,
+  source: HTMLElement,
+) {
+  await tabTo(source);
+  await press('Shift+F10');
+  const menu = host.querySelector<HTMLElement>('[role="menu"]')!;
+  expect(menu).toBeTruthy();
+  const copy = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (item) => item.textContent === 'Copy to Clips…',
+  )!;
+  expect(copy).toBeTruthy();
+  for (const key of ['c', 'o', 'p', 'y', 'Space', 't']) await press(key);
+  await vi.waitFor(() => expect(host.activeElement).toBe(copy));
+  await press('Enter');
+  const picker = host.querySelector<HTMLDialogElement>('dialog[open]')!;
+  expect(picker.querySelector('h2')?.textContent).toBe('Copy to Clips');
+  if (popout) expect(document.querySelector('dialog')).toBeNull();
+  return picker;
+}
+
+async function checkDisabledMenuItem(
+  { host, press }: ReturnType<typeof keyboardHost>,
+  label: string,
+  reason: string,
+) {
+  const items = [...host.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  const item = items.find((el) => el.textContent?.startsWith(label))!;
+  expect(item).toHaveAccessibleName(label);
+  expect(item).toHaveAttribute('aria-disabled', 'true');
+  expect(item).toHaveAccessibleDescription(reason);
+  const description = host.getElementById(item.getAttribute('aria-describedby')!);
+  expect(description).toBeVisible();
+  await press('Home');
+  for (let i = 0; i < items.length && host.activeElement !== item; i++) await press('ArrowDown');
+  expect(host.activeElement).toBe(item);
+  await press('Enter');
+  expect(host.activeElement).toBe(item);
+  await press('Escape');
+}
+
+it.each(['main', 'detached'])('explains scene order boundaries in the %s host', async (kind) => {
+  const keys = keyboardHost(kind, 'clips-scene-boundaries');
+  load([group('synth', 'Synths')]);
+  mount(keys.host);
+  const first = keys.host.querySelector<HTMLElement>('[aria-label="Verse, scene actions"]')!;
+  await keys.tabTo(first);
+  await keys.press('Shift+F10');
+  await checkDisabledMenuItem(keys, 'Move up', 'This is the first scene.');
+  await keys.press('ArrowDown');
+  const last = keys.host.querySelector<HTMLElement>('[aria-label="Chorus, scene actions"]')!;
+  expect(keys.host.activeElement).toBe(last);
+  await keys.press('Shift+F10');
+  await checkDisabledMenuItem(keys, 'Move down', 'This is the last scene.');
+  expect(keys.host.activeElement).toBe(last);
+  expect(useProjectStore.getState().clips.scenes.map((scene) => scene.name)).toEqual([
+    'Verse',
+    'Chorus',
+  ]);
+  expect(commitProjectHistory).not.toHaveBeenCalled();
+});
+
+it.each(['main', 'detached'])(
+  'explains Copy to Clips for a compound Score selection in the %s host',
+  async (kind) => {
+    const keys = keyboardHost(kind, 'clips-compound-selection');
+    mountCopySources(keys.host);
+    const items = [...keys.host.querySelectorAll<HTMLElement>('[data-track-item-actions]')];
+    const ids = items.map((item) => item.dataset.trackItemActions!);
+    expect(ids).toHaveLength(2);
+    act(() => useScoreSelectionStore.getState().setSelection(ids));
+    try {
+      await keys.tabTo(items[1]!);
+      await keys.press('Shift+F10');
+      await checkDisabledMenuItem(keys, 'Copy to Clips…', 'Select one Score item to copy.');
+      expect([...useScoreSelectionStore.getState().selectedObjectIds]).toEqual(ids);
+      expect(keys.host.querySelector('dialog[open]')).toBeNull();
+      expect(commitProjectHistory).not.toHaveBeenCalled();
+    } finally {
+      act(() => useScoreSelectionStore.getState().clearSelection());
+    }
+  },
+);
+
+it.each(['main', 'detached'])(
+  'restores Score focus after the picker source disappears in the %s host',
+  async (kind) => {
+    const keys = keyboardHost(kind, 'clips-removed-score-source');
+    const { tracks, publish } = mountCopySources(keys.host);
+    const source = keys.host.querySelector<HTMLElement>(
+      '[aria-label="Later melody, Track item actions"]',
+    )!;
+    const canvas = source.closest<HTMLElement>('[data-track-layer-group]')!;
+    const picker = await openKeyboardCopy(keys, source);
+    act(() => {
+      tracks[0]!.splice(1, 1);
+      publish(1);
+    });
+    expect(source.isConnected).toBe(false);
+    expect(picker.querySelector('[role="alert"]')).toHaveTextContent(
+      'The source or project changed. Cancel and choose the source again.',
+    );
+    expect(picker.querySelector('button[type="submit"]')).toBeDisabled();
+    await keys.press('Escape');
+    expect(keys.host.querySelector('dialog[open]')).toBeNull();
+    expect(keys.host.activeElement).toBe(canvas);
+    expect(canvas).toHaveAccessibleName('Band');
+    await keys.press('Tab');
+    expect(keys.host.activeElement?.getAttribute('aria-label')).toBe(
+      'Score melody, Track item actions',
+    );
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+  },
+);
+
 it.each(['main', 'detached'])(
   'uses only keys to copy individual Score and Blue Live items in the %s host',
   async (hostKind) => {
-    const windowName = 'clip-source-keys';
-    if (hostKind === 'detached') {
-      popout = window.open('about:blank', windowName, 'popup,width=850,height=700');
-      expect(popout).toBeTruthy();
-    }
-    const host = popout?.document ?? document;
-    if (popout) {
-      for (const style of document.head.querySelectorAll('style, link[rel="stylesheet"]'))
-        host.head.appendChild(style.cloneNode(true));
-    }
+    const keys = keyboardHost(hostKind, 'clip-source-keys');
+    const { host, press, tabTo } = keys;
     const { data, destination, member, other, melodyId, tracks } = mountCopySources(host);
-    const press = async (key: string) => {
-      await act(async () => {
-        if (popout) await commands.pressPopoutKey(windowName, key);
-        else if (key === 'Shift+F10') await userEvent.keyboard('{Shift>}{F10}{/Shift}');
-        else await userEvent.keyboard(key === 'Space' ? '[Space]' : `{${key}}`);
-      });
-    };
-    const tabTo = async (target: HTMLElement) => {
-      expect(target).toBeTruthy();
-      for (let i = 0; i < 40 && host.activeElement !== target; i++) await press('Tab');
-      expect(host.activeElement).toBe(target);
-    };
     const choose = async (target: HTMLElement, label: string) => {
       await tabTo(target);
       await press('Enter');
@@ -989,31 +1123,14 @@ it.each(['main', 'detached'])(
       await press('Enter');
       expect(target.textContent).toBe(label);
     };
-    const openCopy = async (source: HTMLElement) => {
-      await tabTo(source);
-      await press('Shift+F10');
-      const menu = host.querySelector<HTMLElement>('[role="menu"]')!;
-      expect(menu).toBeTruthy();
-      const copy = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-        (item) => item.textContent === 'Copy to Clips…',
-      )!;
-      expect(copy).toBeTruthy();
-      for (const key of ['c', 'o', 'p', 'y', 'Space', 't']) await press(key);
-      await vi.waitFor(() => expect(host.activeElement).toBe(copy));
-      await press('Enter');
-      const picker = host.querySelector<HTMLDialogElement>('dialog[open]')!;
-      expect(picker.querySelector('h2')?.textContent).toBe('Copy to Clips');
-      if (popout) expect(document.querySelector('dialog')).toBeNull();
-      return picker;
-    };
     const score = host.querySelector<HTMLElement>(
       '[aria-label="Later melody, Track item actions"]',
     )!;
-    await openCopy(score);
+    await openKeyboardCopy(keys, score);
     await press('Escape');
     expect(host.activeElement).toBe(score);
     expect(commitProjectHistory).not.toHaveBeenCalled();
-    const scorePicker = await openCopy(score);
+    const scorePicker = await openKeyboardCopy(keys, score);
     const scoreScene = scorePicker.querySelector<HTMLElement>('[aria-label="Scene"]')!;
     await choose(scoreScene, destination.name);
     await tabTo(scorePicker.querySelector<HTMLButtonElement>('button[type="submit"]')!);
@@ -1040,11 +1157,11 @@ it.each(['main', 'detached'])(
     try {
       await tabTo(selected);
       await press('Enter');
-      await openCopy(source);
+      await openKeyboardCopy(keys, source);
       await press('Escape');
       expect(host.activeElement).toBe(source);
       expect(commitProjectHistory).toHaveBeenCalledTimes(1);
-      const livePicker = await openCopy(source);
+      const livePicker = await openKeyboardCopy(keys, source);
       const [scene, track] = [...livePicker.querySelectorAll<HTMLElement>('[role="combobox"]')];
       await choose(scene!, destination.name);
       await choose(track!, 'Band / Bass');
