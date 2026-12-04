@@ -10,10 +10,62 @@ import {
 import type { ClipsPatch, ScorePatch } from '../shared/project-editor/contract';
 
 describe('Clips scene history', () => {
+  it('saves the launch grid even before the first scene and restores it through Undo and Redo', async () => {
+    const { data, history, apply, undo, redo } = clipsHistory();
+    const original = data.saveToString();
+    expect(original).not.toContain('<clips');
+    expect((await apply({ type: 'setLaunchQuantization', value: '1/8' })).status).toBe('committed');
+    expect(history.read().undoLabel).toBe('Change clip launch quantization');
+    const saved = data.saveToString();
+    expect(BlueData.loadFromString(saved).getClips().launchQuantization).toBe('1/8');
+    expect(() =>
+      BlueData.loadFromString(
+        saved.replace('launchQuantization="1/8"', 'launchQuantization="invalid"'),
+      ),
+    ).toThrow(/quantization/i);
+    expect((await undo()).status).toBe('committed');
+    expect(history.isDirty()).toBe(false);
+    expect(data.saveToString()).toBe(original);
+    expect((await redo()).status).toBe('committed');
+    expect(data.saveToString()).toBe(saved);
+  });
+  it.each(['legatoFromClip', 'legatoFromProject'] as const)(
+    'saves %s independently of the grid and restores it with Undo and Redo',
+    async (value) => {
+      const { data, history, apply, undo, redo } = clipsHistory();
+      const original = data.saveToString();
+      expect(BlueData.loadFromString(original).getClips().launchMode).toBe('triggerFromStart');
+      expect((await apply({ type: 'setLaunchMode', value })).status).toBe('committed');
+      expect(history.read().undoLabel).toBe('Change clip launch mode');
+      const saved = data.saveToString();
+      expect(saved).toContain('launchMode="' + value + '"');
+      expect(saved).not.toContain('launchQuantization=');
+      expect(BlueData.loadFromString(saved).getClips().launchMode).toBe(value);
+      expect(() => BlueData.loadFromString(saved.replace(value, 'unknownMode'))).toThrow(
+        /launch mode/i,
+      );
+      expect((await undo()).status).toBe('committed');
+      expect(history.isDirty()).toBe(false);
+      expect(data.saveToString()).toBe(original);
+      expect((await redo()).status).toBe('committed');
+      expect(data.saveToString()).toBe(saved);
+      await apply({ type: 'setLaunchQuantization', value: '1/8' });
+      const mixed = BlueData.loadFromString(data.saveToString()).getClips();
+      expect([mixed.launchMode, mixed.launchQuantization]).toEqual([value, '1/8']);
+      await apply({ type: 'setLaunchMode', value: 'triggerFromStart' });
+      expect(data.saveToString()).not.toContain('launchMode=');
+      expect(data.getClips().launchQuantization).toBe('1/8');
+    },
+  );
+
   it('publishes sparse rows and restores the ordered, independently identified scene children', async () => {
     const { data, history, track, apply, undo, redo, revision } = clipsHistory();
     const clips = data.getClips();
-    expect(createProjectEditorSnapshot(data, null).clips).toEqual({ scenes: [] });
+    expect(createProjectEditorSnapshot(data, null).clips).toEqual({
+      scenes: [],
+      launchQuantization: '1 bar',
+      launchMode: 'triggerFromStart',
+    });
     expect(history.isDirty()).toBe(false);
     expect((await apply({ type: 'createScene' })).status).toBe('committed');
     const sceneId = clips.scenes[0].id;

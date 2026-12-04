@@ -1,7 +1,9 @@
+import { clipboardLibraryRefs, readClipboardItem } from './sound-object-clipboard';
 import {
   BlueData,
+  assertClipItem,
+  describeInvalidXmlCharacter,
   CompileData,
-  Element,
   Score,
   type Layer,
   PolyObject,
@@ -18,13 +20,11 @@ import {
   AbstractSoundObject,
   NoteProcessorChain,
   AudioClip,
-  ObjRefLoadMap,
   GenericScore,
   PythonObject,
   External,
   Machine,
   createSoundObject,
-  loadSoundObjectFromXML,
   beatsToTimePosition,
   beatsToDuration,
   getNotes as parseScoreNotes,
@@ -592,10 +592,7 @@ function applyAddScoreObjectsPatch(
   if (!targetGroup || targetGroup instanceof PatternsLayerGroup) return false;
 
   const context = score.getTimeContext();
-  const soundObjectRefMap = new ObjRefLoadMap();
-  for (const entry of data.getSoundObjectLibrary().getEntries()) {
-    soundObjectRefMap.register(entry.libraryId, entry.object);
-  }
+  const soundObjectRefMap = clipboardLibraryRefs(data.getSoundObjectLibrary());
   // Validate every serialized candidate before the first timeline mutation.
   const loaded = new Map<number, SoundObject | AudioClip>();
   const linkedSources = new Map<number, Instance>();
@@ -615,12 +612,7 @@ function applyAddScoreObjectsPatch(
         linkedSources.set(index, resolved.sObj);
       }
       if (object.serializedXml === undefined) continue;
-      const root = Element.parse(object.serializedXml);
-      const candidate =
-        root.getName() === 'audioClip'
-          ? AudioClip.loadFromXML(root)
-          : loadSoundObjectFromXML(root, soundObjectRefMap);
-      if (!candidate) return false;
+      const candidate = readClipboardItem(object.serializedXml, soundObjectRefMap);
       loaded.set(index, candidate);
     }
   } catch {
@@ -1342,8 +1334,23 @@ export function applyScoreObjectPatch(
     patch.type === 'updateSharedProperties' && patch.patch.backgroundColor !== undefined
       ? isScoreColorPatchAccepted(data, patch)
       : true;
-  return applyScoreObjectLeafPatch(resolved.sObj, patch, data.getScore().getTimeContext(), {
-    colorAccepted,
-    projectData: data,
-  });
+  const clipOwned = patch.target.ownerKind === 'clips';
+  if (clipOwned && patch.type === 'updateSharedProperties') {
+    if (patch.patch.startTime) throw new Error('A clip starts at beat zero.');
+    if (patch.patch.name !== undefined) {
+      const reason = describeInvalidXmlCharacter(patch.patch.name);
+      if (reason) throw new Error('Invalid clip name. ' + reason);
+    }
+  }
+  const changed = applyScoreObjectLeafPatch(
+    resolved.sObj,
+    patch,
+    data.getScore().getTimeContext(),
+    {
+      colorAccepted,
+      projectData: data,
+    },
+  );
+  if (changed && clipOwned) assertClipItem(data, resolved.sObj);
+  return changed;
 }

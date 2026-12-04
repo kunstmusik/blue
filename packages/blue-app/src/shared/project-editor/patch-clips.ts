@@ -1,7 +1,13 @@
+import { clipboardLibraryRefs, readClipboardItem } from './sound-object-clipboard';
 import {
   AudioClip,
   copyClipItem,
   createClipId,
+  createSoundObject,
+  getAllSoundObjectTypeDescriptors,
+  isClipLaunchMode,
+  isClipLaunchQuantization,
+  TimePosition,
   describeInvalidXmlCharacter,
   prepareClipPlacement,
   type BlueData,
@@ -11,6 +17,23 @@ import {
 import type { ClipCellExpected, ClipsPatch, ProjectDocumentPatchContext } from './contract';
 import { assignScoreObjectId, getScoreObjectId, recordScoreObjectIdForData } from './identity';
 import { resolveTrackRef } from './patch-score-objects';
+
+// These need a file or library source, a nested Score layer, or legacy migration.
+const nonStandaloneTypes = new Set([
+  'AudioFile',
+  'FrozenSoundObject',
+  'Instance',
+  'ObjectBuilder',
+  'PolyObject',
+  'Sound',
+]);
+export const CLIP_SOUND_OBJECT_TYPES = getAllSoundObjectTypeDescriptors()
+  .filter(
+    (descriptor) =>
+      descriptor.trackPlacement === 'compatible' && !nonStandaloneTypes.has(descriptor.typeName),
+  )
+  .map((descriptor) => descriptor.typeName)
+  .sort((a, b) => a.localeCompare(b));
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -53,6 +76,10 @@ function editedFields(value: Record<string, unknown>): boolean {
 export function isClipsPatch(value: unknown): value is ClipsPatch {
   if (!record(value)) return false;
   if (value.type === 'createScene') return keys(value, 'type');
+  if (value.type === 'setLaunchMode')
+    return keys(value, 'type', 'value') && isClipLaunchMode(value.value);
+  if (value.type === 'setLaunchQuantization')
+    return keys(value, 'type', 'value') && isClipLaunchQuantization(value.value);
   if (!id(value.sceneId)) return false;
   const row = ['type', 'sceneId'];
   switch (value.type) {
@@ -90,6 +117,23 @@ export function isClipsPatch(value: unknown): value is ClipsPatch {
     case 'clearCell':
     case 'setStop':
       return keys(value, ...slot, 'expected') && expected(value.expected);
+    case 'pasteClip':
+      return (
+        keys(value, ...slot, 'clipId', 'expected', 'mode', 'serializedXml') &&
+        id(value.clipId) &&
+        expected(value.expected) &&
+        id(value.serializedXml) &&
+        (value.mode === 'oneShot' || value.mode === 'loop')
+      );
+    case 'createClip':
+      return (
+        keys(value, ...slot, 'clipId', 'objectType', 'expected') &&
+        id(value.clipId) &&
+        typeof value.objectType === 'string' &&
+        CLIP_SOUND_OBJECT_TYPES.includes(value.objectType) &&
+        expected(value.expected) &&
+        (value.expected as ClipCellExpected).kind !== 'clip'
+      );
     case 'updateClip':
       return (
         keys(value, ...slot, 'clipId', 'name', 'color', 'mode') &&
@@ -130,6 +174,10 @@ export function isClipsPatch(value: unknown): value is ClipsPatch {
 
 export function clipsPatchActionLabel(patch: ClipsPatch): string {
   switch (patch.type) {
+    case 'setLaunchMode':
+      return 'Change clip launch mode';
+    case 'setLaunchQuantization':
+      return 'Change clip launch quantization';
     case 'createScene':
       return 'Create scene';
     case 'duplicateScene':
@@ -141,9 +189,13 @@ export function clipsPatchActionLabel(patch: ClipsPatch): string {
     case 'updateScene':
       return patch.name !== undefined ? 'Rename scene' : 'Change scene color';
     case 'setStop':
-      return 'Set Stop';
+      return 'Add stop marker';
     case 'clearCell':
-      return 'Clear clip slot';
+      return patch.expected.kind === 'stop' ? 'Remove stop marker' : 'Clear clip slot';
+    case 'createClip':
+      return 'Create ' + patch.objectType + ' clip';
+    case 'pasteClip':
+      return 'Paste clip';
     case 'copyScore':
       return 'Copy Score item to Clips';
     case 'copyLive':
@@ -184,6 +236,16 @@ export function applyClipsPatch(
   context?: ProjectDocumentPatchContext,
 ): boolean {
   const clips = data.getClips();
+  if (patch.type === 'setLaunchMode') {
+    if (patch.value === clips.launchMode) return false;
+    clips.launchMode = patch.value;
+    return true;
+  }
+  if (patch.type === 'setLaunchQuantization') {
+    if (patch.value === clips.launchQuantization) return false;
+    clips.launchQuantization = patch.value;
+    return true;
+  }
   if (patch.type === 'createScene') {
     clips.addScene();
     return true;
@@ -257,6 +319,38 @@ export function applyClipsPatch(
   }
   checkExpected(cell, patch.expected);
   switch (patch.type) {
+    case 'pasteClip': {
+      if (cell?.kind === 'clip' && cell.id === patch.clipId)
+        throw new Error('A pasted clip needs a new identity.');
+      const item = copyClipItem(
+        data,
+        readClipboardItem(patch.serializedXml, clipboardLibraryRefs(data.getSoundObjectLibrary())),
+      );
+      context?.relocateClipMedia?.(item, 'clips');
+      return clips.setCell(patch.sceneId, {
+        kind: 'clip',
+        groupId,
+        trackId,
+        id: patch.clipId,
+        mode: patch.mode,
+        item,
+      });
+    }
+    case 'createClip': {
+      const item =
+        CLIP_SOUND_OBJECT_TYPES.includes(patch.objectType) && createSoundObject(patch.objectType);
+      if (!item || cell?.kind === 'clip')
+        throw new Error('Choose a registered SoundObject for an empty clip slot.');
+      item.setStartTime(TimePosition.beats(0));
+      return clips.setCell(patch.sceneId, {
+        kind: 'clip',
+        groupId,
+        trackId,
+        id: patch.clipId,
+        mode: 'oneShot',
+        item,
+      });
+    }
     case 'setStop':
       return clips.setCell(patch.sceneId, { groupId, trackId, kind: 'stop' });
     case 'clearCell':
@@ -299,8 +393,9 @@ export function applyClipsPatch(
           sourceObject = live;
         }
       }
-      const source = sourceObject?.getSoundObject();
-      if (!source) throw new Error('The Blue Live source has changed. Choose it again.');
+      if (!sourceObject) throw new Error('The Blue Live source has changed. Choose it again.');
+      const source = sourceObject.getSoundObject();
+      if (!source) throw new Error('The Blue Live source has no SoundObject to copy.');
       const item = copyClipItem(data, source);
       context?.relocateClipMedia?.(item, 'clips');
       return clips.setCell(patch.sceneId, {

@@ -2,6 +2,8 @@ import {
   getBlueX7Descriptor,
   type MeterProfileKey,
   type ClipPlacementSelection,
+  type ClipLaunchMode,
+  type ClipLaunchQuantization,
   type ClipPlacementPreview,
   type TrackItem,
   type XmlDiagnostic,
@@ -351,12 +353,13 @@ export interface ScoreObjectEditorTargetSnapshot {
   selectionId: string;
   selectedObjectType: string;
   editorObjectType: string;
-  ownerKind: 'timeline' | 'library' | 'blueLive';
-  displayContext: 'timeline' | 'library' | 'instance' | 'blueLive';
+  ownerKind: 'timeline' | 'library' | 'blueLive' | 'clips';
+  displayContext: 'timeline' | 'library' | 'instance' | 'blueLive' | 'clips';
   location?: ScoreObjectLocationRef;
   sourceInstanceLocation?: ScoreObjectLocationRef;
   library?: ScoreObjectLibraryEntryRef;
   blueLive?: BlueLiveScoreObjectRef;
+  clips?: ClipTrackAddress & { sceneId: string; clipId: string };
   /** Present when the target is a pattern layer's embedded source object.
    *  Such targets are resolved through the pattern group/row/source chain and
    *  are invalid for ordinary timeline add/move/remove/conversion handlers. */
@@ -674,6 +677,8 @@ export type ClipCellSnapshot = ClipTrackAddress &
         name: string;
         color: string;
         itemType: string;
+        durationTimeBase?: string;
+        editorTarget: ScoreObjectEditorTargetSnapshot;
         durationBeats: number;
         mode: 'oneShot' | 'loop';
       }
@@ -685,15 +690,25 @@ export interface ClipSceneSnapshot {
   cells: ClipCellSnapshot[];
 }
 export interface ClipsSnapshot {
+  launchQuantization?: ClipLaunchQuantization;
+  launchMode?: ClipLaunchMode;
   scenes: ClipSceneSnapshot[];
 }
 type ClipSlot = { sceneId: string; track: TrackRef };
 export type ClipsPatch =
   | { type: 'createScene' }
+  | { type: 'setLaunchQuantization'; value: ClipLaunchQuantization }
+  | { type: 'setLaunchMode'; value: ClipLaunchMode }
   | { type: 'updateScene'; sceneId: string; name?: string; color?: string }
   | { type: 'moveScene'; sceneId: string; beforeSceneId: string | null }
   | { type: 'duplicateScene' | 'removeScene'; sceneId: string }
   | (ClipSlot & { type: 'setStop' | 'clearCell'; expected: ClipCellExpected })
+  | (ClipSlot & {
+      type: 'createClip';
+      clipId: string;
+      objectType: string;
+      expected: { kind: 'keep' | 'stop' };
+    })
   | (ClipSlot & {
       type: 'updateClip';
       clipId: string;
@@ -705,6 +720,13 @@ export type ClipsPatch =
       type: 'duplicateClip';
       clipId: string;
       destinationSceneId: string;
+      expected: ClipCellExpected;
+    })
+  | (ClipSlot & {
+      type: 'pasteClip';
+      clipId: string;
+      serializedXml: string;
+      mode: 'oneShot' | 'loop';
       expected: ClipCellExpected;
     })
   | (ClipSlot & { type: 'copyScore'; source: TrackItemRef; expected: ClipCellExpected })

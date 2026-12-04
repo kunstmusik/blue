@@ -1,7 +1,10 @@
+import { clipboardSaveRefs } from '../shared/project-editor/sound-object-clipboard';
 import {
   AudioClip,
+  BlueData,
   GenericScore,
   Instance,
+  PianoNote,
   LiveObject,
   LiveObjectSet,
   PianoRoll,
@@ -13,6 +16,165 @@ import { assignScoreObjectId, createProjectEditorSnapshot } from '../shared/proj
 import { clipsHistory } from './clips-history-test-support';
 
 describe('Clips copying through project history', () => {
+  it('restores a replaced Stop or clip in one Undo and reuses the pasted identity on Redo', async () => {
+    const { data, group, track, apply, undo, redo, history } = clipsHistory();
+    const clips = data.getClips();
+    const sceneId = clips.addScene().id;
+    clips.setCell(sceneId, {
+      kind: 'stop',
+      groupId: group.getUniqueId(),
+      trackId: track().trackId,
+    });
+    const paste = {
+      type: 'pasteClip' as const,
+      sceneId,
+      mode: 'loop' as const,
+      serializedXml: new PianoRoll().saveAsXML().toXml(),
+    };
+    for (const [clipId, expected] of [
+      ['first', { kind: 'stop' }],
+      ['second', { kind: 'clip', clipId: 'first' }],
+    ] as const) {
+      const before = data.saveToString();
+      history.markClean();
+      expect((await apply({ ...paste, clipId, expected, track: track() })).status).toBe(
+        'committed',
+      );
+      const after = data.saveToString();
+      expect(clips.getCell(sceneId, group.getUniqueId(), track().trackId)).toMatchObject({
+        kind: 'clip',
+        id: clipId,
+        mode: 'loop',
+      });
+      expect((await undo()).status).toBe('committed');
+      expect(data.saveToString()).toBe(before);
+      expect(history.isDirty()).toBe(false);
+      expect((await redo()).status).toBe('committed');
+      expect(data.saveToString()).toBe(after);
+    }
+  });
+  it('pastes captured Score and clip SoundObjects after a cut, preserving notes, identity and history', async () => {
+    const { data, group, track, commit, history, apply, undo, redo } = clipsHistory();
+    const scene = data.getClips().addScene();
+    const roll = new PianoRoll();
+    const note = new PianoNote();
+    note.scaleDegree = 5;
+    roll.addNote(note);
+    roll.setStartTime(TimePosition.beats(8));
+    roll.setSubjectiveDuration(TimeDuration.seconds(2));
+    group[0].push(roll);
+    const source = createProjectEditorSnapshot(data, null, 0, undefined, {
+      includeSerializedXml: true,
+    }).score!.layerGroups.find((g) => g.groupId === group.getUniqueId())!.layers[0]!.items[0]!;
+    const original = data.saveToString();
+    history.markClean();
+    const xml = roll.saveAsXML(clipboardSaveRefs(data.getSoundObjectLibrary())).toXml();
+    expect(
+      await commit({ score: { type: 'removeScoreObjects', targets: [source.editorTarget!] } }),
+    ).toMatchObject({ status: 'committed' });
+    expect(group[0]).toHaveLength(0);
+    const paste = {
+      type: 'pasteClip' as const,
+      sceneId: scene.id,
+      clipId: 'copied-roll',
+      serializedXml: xml,
+      mode: 'oneShot' as const,
+      expected: { kind: 'keep' as const },
+    };
+    expect(await apply({ ...paste, track: track(1) })).toMatchObject({ status: 'committed' });
+    expect(history.read().undoLabel).toBe('Paste clip');
+    const read = () =>
+      data.getClips().getCell(scene.id, group.getUniqueId(), group[1].getUniqueId());
+    const cell = read();
+    if (cell?.kind !== 'clip' || !(cell.item instanceof PianoRoll))
+      throw new Error('Missing pasted roll');
+    expect(cell.item.getNotes()[0]!.scaleDegree).toBe(5);
+    expect(cell.item.getStartTime().toBeats(data.getScore().getTimeContext())).toBe(0);
+    expect(cell.item.getSubjectiveDuration().getTimeBase()).toBe(
+      roll.getSubjectiveDuration().getTimeBase(),
+    );
+    const clipboard = cell.item.saveAsXML().toXml();
+    expect(await undo()).toMatchObject({ status: 'committed' });
+    expect(read()).toBeUndefined();
+    expect(await undo()).toMatchObject({ status: 'committed' });
+    expect(data.saveToString()).toBe(original);
+    expect(history.isDirty()).toBe(false);
+    expect(await redo()).toMatchObject({ status: 'committed' });
+    expect(await redo()).toMatchObject({ status: 'committed' });
+    expect(read()).toMatchObject({ id: 'copied-roll' });
+    expect(
+      await apply({
+        type: 'clearCell',
+        sceneId: scene.id,
+        track: track(1),
+        expected: { kind: 'clip', clipId: 'copied-roll' },
+      }),
+    ).toMatchObject({ status: 'committed' });
+    expect(
+      await commit({
+        score: {
+          type: 'addTrackItem',
+          track: track(),
+          item: { objectType: 'PianoRoll', serializedXml: clipboard },
+          startBeats: 7,
+        },
+      }),
+    ).toMatchObject({ status: 'committed' });
+    const placed = group[0][0] as PianoRoll;
+    expect(placed.getStartTime().toBeats(data.getScore().getTimeContext())).toBe(7);
+    expect(placed.getNotes()[0]!.scaleDegree).toBe(5);
+    expect(placed).not.toBe(roll);
+  });
+
+  it('preserves the canonical library definition through clipboard XML, replacement and replay', async () => {
+    const { data, group, track, apply, undo, redo, history } = clipsHistory();
+    const sceneId = data.getClips().addScene().id;
+    const definition = new GenericScore();
+    data.getSoundObjectLibrary().addObject(new GenericScore());
+    data.getSoundObjectLibrary().addObject(definition);
+    const link = new Instance();
+    link.setSoundObject(definition);
+    group[0].push(link);
+    const snapshot = createProjectEditorSnapshot(data, null, 0, undefined, {
+      includeSerializedXml: true,
+    });
+    const row = snapshot.score!.layerGroups.find((g) => g.groupId === group.getUniqueId())!
+      .layers[0]!.items[0]!;
+    const paste = {
+      type: 'pasteClip' as const,
+      sceneId,
+      clipId: 'link-copy',
+      mode: 'loop' as const,
+      expected: { kind: 'keep' as const },
+      serializedXml: row.serializedXml!,
+    };
+    expect(await apply({ ...paste, track: track(1) })).toMatchObject({ status: 'committed' });
+    const read = () => data.getClips().getCell(sceneId, group.getUniqueId(), track(1).trackId);
+    const check = () => {
+      const c = read();
+      expect(c).toMatchObject({ kind: 'clip', id: 'link-copy', mode: 'loop' });
+      expect(c?.kind === 'clip' && c.item instanceof Instance && c.item.getSoundObject()).toBe(
+        data.getSoundObjectLibrary().getAllObjects()[1],
+      );
+    };
+    check();
+    expect(await undo()).toMatchObject({ status: 'committed' });
+    expect(await redo()).toMatchObject({ status: 'committed' });
+    check();
+    const prior = history.read();
+    expect(
+      await apply({
+        ...paste,
+        track: track(1),
+        clipId: 'bad',
+        serializedXml: '<broken/>',
+        expected: { kind: 'clip', clipId: 'link-copy' },
+      }),
+    ).toMatchObject({ status: 'invalid' });
+    expect(history.read()).toEqual(prior);
+    check();
+  });
+
   it('copies the exact Score source and performs independent duplicates, replacements and clears', async () => {
     const { data, group, revision, track, request, history, apply, undo, redo } = clipsHistory();
     const clips = data.getClips();
@@ -187,6 +349,15 @@ describe('Clips copying through project history', () => {
     const set = new LiveObjectSet();
     set.setLiveObjectIds(liveCells.map((c) => c.getUniqueId()));
     live.getLiveObjectSets().add(set);
+    const empty = new LiveObject();
+    bins.setLiveObject(0, 3, empty);
+    const reopenedEmpty = BlueData.loadFromString(data.saveToString())
+      .getLiveData()
+      .getLiveObjectBins()
+      .getLiveObject(0, 3);
+    expect(reopenedEmpty?.getUniqueId()).toBe(empty.getUniqueId());
+    expect(reopenedEmpty?.getSoundObject()).toBeNull();
+    bins.setLiveObject(0, 3, reopenedEmpty);
     const xml = live.saveAsXML().toString();
     const intent = {
       type: 'copyLive' as const,
@@ -195,7 +366,18 @@ describe('Clips copying through project history', () => {
       sceneId,
       liveObjectId: liveCells[1].getUniqueId(),
     };
-    expect((await apply({ ...intent, liveObjectId: 'gone' })).status).toBe('invalid');
+    const before = data.saveToString();
+    expect(await apply({ ...intent, liveObjectId: 'gone' })).toMatchObject({
+      status: 'invalid',
+      reason: 'The Blue Live source has changed. Choose it again.',
+    });
+    expect(await apply({ ...intent, liveObjectId: empty.getUniqueId() })).toMatchObject({
+      status: 'invalid',
+      reason: 'The Blue Live source has no SoundObject to copy.',
+    });
+    expect(data.saveToString()).toBe(before);
+    expect(history.isDirty()).toBe(false);
+    expect(history.read().canUndo).toBe(false);
     const duplicate = new LiveObject();
     duplicate.setUniqueId(liveCells[1].getUniqueId());
     bins.setLiveObject(0, 2, duplicate);

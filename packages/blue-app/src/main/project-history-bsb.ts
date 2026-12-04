@@ -388,6 +388,7 @@ function tryPrepareLeafOwnerTransaction(
         continue;
       }
       const scorePatch = patch.score;
+      if (scorePatch.target.ownerKind === 'clips') return null;
       const resolved = resolveEditorTarget(data, scorePatch.target);
       if (!resolved) {
         patchChanged.push(false);
@@ -576,6 +577,11 @@ function addIsolatedSectionsForPatch(
     )
       sections.add('clips');
     const targets = getScorePatchTargets(sp);
+    if (isScoreObjectLeafPatch(sp) && sp.target.ownerKind === 'clips') {
+      sections.add('clips');
+      rootFields.add('score');
+      return;
+    }
     if (writesLibraryDefinition(sp)) {
       // A definition can be reached through any of these owners. Capture
       // their alias graph together when a batch may mutate a definition.

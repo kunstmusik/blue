@@ -207,7 +207,7 @@ export function createScoreObjectPropertiesTarget(
   if (
     target.selectedObjectType !== 'Instance' ||
     target.displayContext !== 'instance' ||
-    !target.sourceInstanceLocation
+    (!target.sourceInstanceLocation && !target.clips)
   ) {
     return target;
   }
@@ -215,8 +215,8 @@ export function createScoreObjectPropertiesTarget(
   return {
     ...instanceTarget,
     editorObjectType: 'Instance',
-    ownerKind: 'timeline',
-    displayContext: 'timeline',
+    ownerKind: target.clips ? 'clips' : 'timeline',
+    displayContext: target.clips ? 'clips' : 'timeline',
     location: sourceInstanceLocation,
   };
 }
@@ -567,6 +567,30 @@ export function resolveEditorTarget(
 
   let sObj: SoundObject | AudioClip | null = null;
   let isLibraryOwned = false;
+
+  if (target.clips) {
+    const { sceneId, groupId, trackId, clipId } = target.clips;
+    const cell = data.getClips().getCell(sceneId, groupId, trackId);
+    if (cell?.kind !== 'clip' || cell.id !== clipId || target.selectionId !== clipId) return null;
+    const item = cell.item;
+    if (item.constructor.name !== target.selectedObjectType) return null;
+    if (
+      target.ownerKind === 'library' &&
+      target.displayContext === 'instance' &&
+      item instanceof Instance
+    ) {
+      const definition = item.getSoundObject();
+      return definition && definition.constructor.name === target.editorObjectType
+        ? { sObj: definition, isLibraryOwned: true }
+        : null;
+    }
+    return target.ownerKind === 'clips' &&
+      target.displayContext === 'clips' &&
+      target.editorObjectType === target.selectedObjectType
+      ? { sObj: item, isLibraryOwned: false }
+      : null;
+  }
+  if (target.ownerKind === 'clips') return null;
 
   if (target.patternSource) {
     const source = resolvePatternSourceTarget(score, target.patternSource);

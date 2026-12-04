@@ -1,3 +1,4 @@
+import { clipboardSaveRefs } from './sound-object-clipboard';
 import {
   BlueData,
   PolyObject,
@@ -12,12 +13,14 @@ import {
   Comment,
   AudioFile,
   FrozenSoundObject,
+  Instance,
   PatternObject,
   PianoRoll,
   ScratchPadData,
   getProjectParameterCatalog,
 } from '@blue/data';
 import type {
+  ObjRefSaveMap,
   Parameter as BlueDataParameter,
   Arrangement as BlueDataArrangement,
   Mixer as BlueDataMixer,
@@ -138,26 +141,47 @@ export function createEmptyScratchPadSnapshot(): ScratchPadSnapshot {
 function createClipsSnapshot(data: BlueData): ClipsSnapshot {
   const context = data.getScore().getTimeContext();
   return {
+    launchQuantization: data.getClips().launchQuantization,
+    launchMode: data.getClips().launchMode,
     scenes: data.getClips().scenes.map(({ id, name, color, cells }) => ({
       id,
       name,
       color,
-      cells: cells.map((cell) =>
-        cell.kind === 'stop'
-          ? { ...cell }
-          : {
-              kind: 'clip',
-              groupId: cell.groupId,
-              trackId: cell.trackId,
-              clipId: cell.id,
-              mode: cell.mode,
-              name: cell.item.getName(),
-              itemType: cell.item.constructor.name,
-              color:
-                '#' + (cell.item.getBackgroundColor() & 0xffffff).toString(16).padStart(6, '0'),
-              durationBeats: cell.item.getSubjectiveDuration().toBeats(context),
-            },
-      ),
+      cells: cells.map((cell) => {
+        if (cell.kind === 'stop') return { ...cell };
+        const itemType = cell.item.constructor.name;
+        const isSoundObject = cell.item instanceof AbstractSoundObject;
+        const definition = cell.item instanceof Instance ? cell.item.getSoundObject() : null;
+        const libraryId = cell.item instanceof Instance ? cell.item.getLibraryId() : null;
+        return {
+          kind: 'clip',
+          groupId: cell.groupId,
+          trackId: cell.trackId,
+          clipId: cell.id,
+          mode: cell.mode,
+          name: cell.item.getName(),
+          itemType,
+          editorTarget: {
+            selectionId: cell.id,
+            selectedObjectType: itemType,
+            editorObjectType: definition?.constructor.name ?? itemType,
+            ownerKind: definition ? 'library' : 'clips',
+            displayContext: definition ? 'instance' : 'clips',
+            clips: { sceneId: id, groupId: cell.groupId, trackId: cell.trackId, clipId: cell.id },
+            ...(definition && libraryId
+              ? {
+                  library: { libraryId, libraryIndex: -1, objectType: definition.constructor.name },
+                }
+              : {}),
+            supportsTimeBehavior: isSoundObject,
+            supportsRepeatPoint: isSoundObject,
+            supportsNoteProcessorChain: isSoundObject,
+          },
+          color: '#' + (cell.item.getBackgroundColor() & 0xffffff).toString(16).padStart(6, '0'),
+          durationBeats: cell.item.getSubjectiveDuration().toBeats(context),
+          durationTimeBase: cell.item.getSubjectiveDuration().getTimeBase(),
+        };
+      }),
     })),
   };
 }
@@ -420,6 +444,7 @@ function createScoreLayerGroupSnapshots(
   const score = data.getScore();
   const context = score.getTimeContext();
   const result: ScoreLayerGroupSnapshot[] = [];
+  const refs = includeSerializedXml ? clipboardSaveRefs(data.getSoundObjectLibrary()) : undefined;
 
   const arrangement = data.getArrangement();
   const mixer = data.getMixer();
@@ -448,7 +473,7 @@ function createScoreLayerGroupSnapshots(
           assignedLayerMap,
           projectParameterCatalog,
           sharedAutomationData,
-          includeSerializedXml,
+          refs,
         ),
       );
     } else if (lg instanceof TrackLayerGroup) {
@@ -463,11 +488,11 @@ function createScoreLayerGroupSnapshots(
           assignedLayerMap,
           projectParameterCatalog,
           sharedAutomationData,
-          includeSerializedXml,
+          refs,
         ),
       );
     } else if (lg instanceof PatternsLayerGroup) {
-      result.push(createPatternsLayerGroupSnapshot(lg, context, includeSerializedXml));
+      result.push(createPatternsLayerGroupSnapshot(lg, context, refs));
     }
   }
 
@@ -487,7 +512,7 @@ function createPolyObjectGroupSnapshot(
     paramMap: Map<string, BlueDataParameter>;
     metadataMap: Map<string, ParameterMetadata>;
   },
-  includeSerializedXml = true,
+  refs?: ObjRefSaveMap,
 ): PolyObjectLayerGroupSnapshot {
   const groupId = assignLayerGroupId(lg);
   const layers: ScoreLayerSnapshot[] = [];
@@ -516,7 +541,7 @@ function createPolyObjectGroupSnapshot(
         backgroundColor: sObj.getBackgroundColor(),
         isContainer: sObj instanceof PolyObject,
         editorTarget: buildEditorTargetSnapshot(sObj, objectId, location),
-        ...(includeSerializedXml ? { serializedXml: sObj.saveAsXML().toXml() } : {}),
+        ...(refs ? { serializedXml: sObj.saveAsXML(refs).toXml() } : {}),
         barRenderer:
           sObj instanceof AbstractSoundObject
             ? createBarRendererForSoundObject(sObj, context)
@@ -587,7 +612,7 @@ function createTrackLayerGroupSnapshot(
     paramMap: Map<string, BlueDataParameter>;
     metadataMap: Map<string, ParameterMetadata>;
   },
-  includeSerializedXml = true,
+  refs?: ObjRefSaveMap,
 ): TrackLayerGroupSnapshot {
   const groupId = lg.getUniqueId();
   const layers: TrackSnapshot[] = [];
@@ -631,7 +656,7 @@ function createTrackLayerGroupSnapshot(
             supportsRepeatPoint: false,
             supportsNoteProcessorChain: false,
           },
-          ...(includeSerializedXml ? { serializedXml: item.saveAsXML().toXml() } : {}),
+          ...(refs ? { serializedXml: item.saveAsXML(refs).toXml() } : {}),
           barRenderer: createBarRendererForAudioClip(item, context),
         });
         continue;
@@ -648,7 +673,7 @@ function createTrackLayerGroupSnapshot(
         backgroundColor: item.getBackgroundColor(),
         isContainer: item instanceof PolyObject,
         editorTarget: buildEditorTargetSnapshot(item, objectId, location),
-        ...(includeSerializedXml ? { serializedXml: item.saveAsXML().toXml() } : {}),
+        ...(refs ? { serializedXml: item.saveAsXML(refs).toXml() } : {}),
         barRenderer:
           item instanceof AbstractSoundObject
             ? createBarRendererForSoundObject(item, context)
@@ -740,7 +765,7 @@ function collectActivePatternCellIndices(layer: PatternLayer): number[] {
 function createPatternsLayerGroupSnapshot(
   lg: PatternsLayerGroup,
   context: TimeContext,
-  includeSerializedXml = true,
+  refs?: ObjRefSaveMap,
 ): PatternsLayerGroupSnapshot {
   const groupId = assignLayerGroupId(lg);
   const rawBeatsLength = lg.getPatternBeatsLength();
@@ -782,7 +807,7 @@ function createPatternsLayerGroupSnapshot(
         name: source.getName(),
         backgroundColor: source.getBackgroundColor(),
         editorTarget,
-        ...(includeSerializedXml ? { serializedXml: source.saveAsXML().toXml() } : {}),
+        ...(refs ? { serializedXml: source.saveAsXML(refs).toXml() } : {}),
         barRenderer:
           source instanceof AbstractSoundObject
             ? createBarRendererForSoundObject(source, context)

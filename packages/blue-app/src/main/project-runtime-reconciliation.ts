@@ -1,3 +1,4 @@
+import { isScoreObjectLeafPatch } from '../shared/project-editor/patch-score-objects';
 import type { RuntimeScoreFixedChannels } from './runtime-score-candidate';
 import type { RuntimeScoreGateChange } from './runtime-score-publication';
 import type { BsbInterfacePatch, ProjectDocumentPatch } from '../shared/project-editor/contract';
@@ -617,6 +618,7 @@ function classifyScorePatch(
   patch: ScoreUpdatePatch,
   options: PatchRuntimeClassificationOptions = {},
 ): PatchRuntimeWork {
+  if (isScoreObjectLeafPatch(patch) && patch.target.ownerKind === 'clips') return emptyPatchWork();
   switch (patch.type) {
     case 'renameLayer':
     case 'renameLayerGroup':
@@ -733,7 +735,11 @@ export function isDormantClipsCommit(patches: readonly ProjectDocumentPatch[]): 
     patches.length > 0 &&
     patches.every(
       (patch) =>
-        ('historyDormantClips' in patch || (patch.clips && patch.clips.type !== 'place')) &&
+        ('historyDormantClips' in patch ||
+          (patch.clips && patch.clips.type !== 'place') ||
+          (patch.score &&
+            isScoreObjectLeafPatch(patch.score) &&
+            patch.score.target.ownerKind === 'clips')) &&
         Object.keys(patch).length === 1,
     )
   );

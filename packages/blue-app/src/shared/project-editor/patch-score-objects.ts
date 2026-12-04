@@ -1,7 +1,7 @@
+import { clipboardLibraryRefs, readClipboardItem } from './sound-object-clipboard';
 import { assertMachineLiveEligibility } from './machine-live-eligibility';
 import {
   BlueData,
-  Element,
   Score,
   PolyObject,
   SoundLayer,
@@ -20,7 +20,6 @@ import {
   parseJavaDecimal,
   NoteProcessorChain,
   AudioClip,
-  ObjRefLoadMap,
   TimePosition,
   TimeContext,
   PythonObject,
@@ -43,7 +42,6 @@ import {
   loadFieldFromSnapshot,
   Sound,
   createSoundObject,
-  loadSoundObjectFromXML,
   beatsToTimePosition,
   beatsToDuration,
   FadeType,
@@ -331,18 +329,11 @@ function reifyTrackItemTransfer(
   let item: TrackLayer[number] | null = null;
   if (transfer.serializedXml) {
     try {
-      const serialized = Element.parse(transfer.serializedXml);
-      if (serialized.getName() === 'audioClip') {
-        item = AudioClip.loadFromXML(serialized);
-      } else {
-        const soundObjectRefMap = new ObjRefLoadMap();
-        if (soundObjectLibrary) {
-          for (const entry of soundObjectLibrary.getEntries()) {
-            soundObjectRefMap.register(entry.libraryId, entry.object);
-          }
-        }
-        item = loadSoundObjectFromXML(serialized, soundObjectRefMap)?.deepCopy() ?? null;
-      }
+      const loaded = readClipboardItem(
+        transfer.serializedXml,
+        clipboardLibraryRefs(soundObjectLibrary),
+      );
+      item = loaded instanceof AudioClip ? loaded : loaded.deepCopy();
     } catch {
       return null;
     }
