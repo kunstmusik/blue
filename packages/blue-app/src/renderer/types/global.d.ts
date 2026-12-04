@@ -3,6 +3,11 @@ import type {
   RuntimeScoreControlResult,
   RuntimeScorePlaybackStatus,
 } from '../../shared/runtime-score-playback';
+import type {
+  ClipPlaybackRequest,
+  ClipPlaybackResult,
+  ClipPlaybackStatus,
+} from '../../shared/clip-playback';
 import type { AudioFileMetadata } from '@blue/data';
 import type { ProjectAudioOwner } from '../../shared/audio-player-formats';
 export {};
@@ -499,6 +504,9 @@ declare global {
       controlRuntimeScore: (
         request: RuntimeScoreControlRequest,
       ) => Promise<RuntimeScoreControlResult>;
+      requestClipPlayback: (request: ClipPlaybackRequest) => Promise<ClipPlaybackResult>;
+      getClipPlaybackStatus: () => Promise<ClipPlaybackStatus>;
+      onClipPlaybackStatus: (callback: (status: ClipPlaybackStatus) => void) => () => void;
       onRuntimeScoreStatus: (callback: (status: RuntimeScorePlaybackStatus) => void) => () => void;
       syncFollowPlaybackState: (enabled: boolean) => void;
       syncAuditionScoreObjectAvailability: (canAudition: boolean) => void;

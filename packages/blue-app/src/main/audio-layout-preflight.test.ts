@@ -83,6 +83,26 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
     expect(result.diagnostics).toEqual([]);
   });
 
+  it('resolves a selected launcher sample in the media folder while dormant Score files stay unprobed', () => {
+    const data = placeLoop('dormant.wav', false);
+    const sfDir = path.join(tmpDir, 'samples');
+    fs.mkdirSync(sfDir);
+    const file = path.join(sfDir, 'hit.wav');
+    fs.writeFileSync(file, buildWavBytes(2, 44100, 16, 44100));
+    const layout = preflightAudioLayout(data, {
+      projectDirectory: tmpDir,
+      sfDir,
+      clipAudioFiles: new Set(['hit.wav']),
+    });
+    expect(layout.success).toBe(true);
+    expect([...layout.manifest!.observations.keys()]).toEqual(['hit.wav']);
+    expect(layout.manifest!.observations.get('hit.wav')).toMatchObject({
+      status: 'verified',
+      channels: 2,
+    });
+    expect(layout.manifest!.playbackPaths?.get('hit.wav')).toBe(file.split(path.sep).join('/'));
+  });
+
   it.each([false, true])('uses the native WAV for placed file URLs with panning %s', (panning) => {
     const wav = path.join(tmpDir, 'loop take.wav');
     const url = pathToFileURL(wav).href;

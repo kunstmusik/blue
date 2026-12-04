@@ -3,6 +3,7 @@ import {
   RUNTIME_SCORE_CONTROL_CHANNEL,
   type RuntimeScoreControlResult,
 } from '../../shared/runtime-score-playback';
+import { CLIP_PLAYBACK_READ, CLIP_PLAYBACK_REQUEST } from '../../shared/clip-playback';
 import {
   registerIpcTransaction,
   type IpcMainEventListener,
@@ -15,6 +16,8 @@ export const PLAYBACK_RUNTIME_IPC_CHANNELS = [
   'restart-playback',
   'stop-playback',
   RUNTIME_SCORE_CONTROL_CHANNEL,
+  CLIP_PLAYBACK_REQUEST,
+  CLIP_PLAYBACK_READ,
   'audition-score-objects',
   'sync-audition-score-object-availability',
   'sync-follow-playback-state',

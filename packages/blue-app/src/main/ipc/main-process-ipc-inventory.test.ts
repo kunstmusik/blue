@@ -218,7 +218,7 @@ function collectedDomainHandlers(): {
 }
 
 describe('main-process IPC inventory oracle', () => {
-  it('executes the full 219-endpoint composition in startup order with exact teardown', async () => {
+  it('executes the full 221-endpoint composition in startup order with exact teardown', async () => {
     const ipcMain = new CapturingIpcMain();
     const collected = collectedDomainHandlers();
     const expected = expectedProcessWideRegistrations(collected);
@@ -226,9 +226,11 @@ describe('main-process IPC inventory oracle', () => {
 
     try {
       expect(ipcMain.registrations).toEqual(expected);
-      expect(ipcMain.registrations).toHaveLength(219);
-      expect(new Set(ipcMain.registrations).size).toBe(219);
-      expect(ipcMain.handlers.size).toBe(212);
+      expect(ipcMain.registrations).toHaveLength(221);
+      expect(new Set(ipcMain.registrations).size).toBe(221);
+      expect(ipcMain.handlers.size).toBe(214);
+      expect(ipcMain.handlers.has('clips:playback')).toBe(true);
+      expect(ipcMain.handlers.has('clips:read-playback')).toBe(true);
       expect(ipcMain.listeners.size).toBe(7);
 
       expect(ipcMain.handlers.get('open-file')?.({ sender: {} })).toEqual({
@@ -269,7 +271,7 @@ describe('main-process IPC inventory oracle', () => {
     expect(ipcMain.listeners.size).toBe(0);
   });
 
-  it('executes all 138 domain registrations in startup order and tears them down exactly', () => {
+  it('executes all 140 domain registrations in startup order and tears them down exactly', () => {
     const ipcMain = new CapturingIpcMain();
     const collected = collectedDomainHandlers();
     const dispose = registerMainProcessDomainIpc({ ipcMain, ...collected });
@@ -279,7 +281,7 @@ describe('main-process IPC inventory oracle', () => {
         collected.listeners.has(channel) ? `on:${channel}` : `handle:${channel}`,
       ),
     );
-    expect(ipcMain.handlers.size).toBe(134);
+    expect(ipcMain.handlers.size).toBe(136);
     expect(ipcMain.listeners.size).toBe(4);
 
     dispose();
@@ -302,7 +304,7 @@ describe('main-process IPC inventory oracle', () => {
     expect(ipcMain.listeners.size).toBe(0);
   });
 
-  it('captures the current 219 inbound endpoint surface and registration modes', async () => {
+  it('captures the current 221 inbound endpoint surface and registration modes', async () => {
     const directMain = await registrations('main.ts', 'ipcMain');
     const collected = await registrations('main.ts', 'ipcRegistration');
     const unified = await registrations('unified-library/ipc.ts', 'scope');
@@ -322,19 +324,19 @@ describe('main-process IPC inventory oracle', () => {
     const domainChannels = DOMAIN_CHANNELS;
 
     expect(directMain).toHaveLength(0);
-    expect(collected).toHaveLength(136);
-    expect(collectedInvoke).toHaveLength(132);
+    expect(collected).toHaveLength(138);
+    expect(collectedInvoke).toHaveLength(134);
     expect(collectedListeners).toHaveLength(4);
-    expect(collectedExpandedCount).toBe(138);
-    expect(domainChannels).toHaveLength(138);
-    expect(new Set(domainChannels).size).toBe(138);
+    expect(collectedExpandedCount).toBe(140);
+    expect(domainChannels).toHaveLength(140);
+    expect(new Set(domainChannels).size).toBe(140);
     expect(unified).toHaveLength(44);
     expect(code).toHaveLength(11);
     expect(blueshare).toHaveLength(16);
     expect(workbench).toHaveLength(5);
     expect(midi).toHaveLength(5);
     expect(existing).toHaveLength(81);
-    expect(domainChannels.length + existing.length).toBe(219);
+    expect(domainChannels.length + existing.length).toBe(221);
   });
 
   it('keeps registration expressions unique by mode', async () => {

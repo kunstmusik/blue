@@ -16,6 +16,7 @@ import {
   type BatchChannelWriteResult,
   type EngineStateSnapshot,
   type RuntimeScoreCandidate,
+  type RuntimeScoreClipsStatus,
   type RuntimeScoreControl,
   type RuntimeScoreOwner,
   type RuntimeScoreReadiness,
@@ -235,6 +236,7 @@ export interface RuntimeScoreStartup {
   loop: { startBeat: number; endBeat: number } | null;
   documentId: string;
   isCurrent: () => boolean;
+  onClipsStatus?: (status: RuntimeScoreClipsStatus | null, error?: string) => void;
 }
 
 type RuntimeScoreDiagnostic = Extract<
@@ -248,6 +250,7 @@ interface RuntimeScoreSession {
   documentId: string;
   requestedRevision: bigint;
   nextCommandId: bigint;
+  onClipsStatus?: RuntimeScoreStartup['onClipsStatus'];
   status: RuntimeScoreStatus | null;
   diagnostic?: RuntimeScoreDiagnostic;
   controlFailure?: string;
@@ -268,7 +271,7 @@ const RUNTIME_SCORE_READINESS_MESSAGES: Record<Exclude<RuntimeScoreReadiness, 'r
   unqualified: 'Runtime Score is unavailable for this Csound build or execution profile.',
 };
 
-function runtimeScoreRejectionMessage(result: RuntimeScoreResult): string {
+function runtimeScoreRejectionMessage(result: RuntimeScoreResult, clips = false): string {
   const detail = result.rejection;
   switch (detail?.kind) {
     case 'missing-channel':
@@ -282,6 +285,8 @@ function runtimeScoreRejectionMessage(result: RuntimeScoreResult): string {
     case 'stale-bindings':
       return 'The orchestra bindings changed before adoption. Stop and play to bind the new channels.';
     case 'invalid-score':
+      if (clips)
+        return 'Blue Engine could not apply the edited clip events. The last accepted cycle keeps playing.';
       return 'The engine rejected the Score timing, automation or event data. Correct the edit, then stop and play.';
     default:
       return 'The engine rejected this Runtime Score revision. Review the edit, then stop and play.';
@@ -441,6 +446,7 @@ export class EngineBridge {
   }
 
   private sendPlaybackClock(snapshot: PlaybackClockSnapshot): void {
+    if (this.runtimeScoreSession?.onClipsStatus) return;
     broadcastToWorkbenchWindows('playback-clock', snapshot);
   }
 
@@ -491,7 +497,10 @@ export class EngineBridge {
       this.awaitingPlaybackTerminalState;
     try {
       const runtime = this.runtimeScoreSession;
-      if (runtime) await this.refreshRuntimeScoreStatus(runtime);
+      if (runtime) {
+        await this.refreshRuntimeScoreStatus(runtime);
+        if (isCurrent() && runtime.onClipsStatus) await this.readClipStatus(runtime);
+      }
       if (!isCurrent()) return;
       const resp = await client.getEngineState();
       if (isCurrent() && resp.ok && resp.state) {
@@ -532,6 +541,10 @@ export class EngineBridge {
     runtime: RuntimeScoreSession,
     terminal?: 'completed' | 'stopped',
   ): void {
+    if (runtime.onClipsStatus) {
+      if (terminal) runtime.onClipsStatus(null, runtime.diagnostic?.reason);
+      return;
+    }
     const status = runtime.status;
     const toProjectRevision = (value?: bigint): number | null =>
       value && value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : null;
@@ -616,7 +629,7 @@ export class EngineBridge {
       if (result.code === 'rejected' || result.code === 'not-seen') {
         const reason =
           result.code === 'rejected'
-            ? runtimeScoreRejectionMessage(result)
+            ? runtimeScoreRejectionMessage(result, !!runtime.onClipsStatus)
             : 'The engine did not receive this revision. Retry the edit or stop and play.';
         runtime.diagnostic = {
           kind: 'failed',
@@ -734,6 +747,54 @@ export class EngineBridge {
     return 'unknown';
   }
 
+  private async readClipStatus(
+    runtime: RuntimeScoreSession,
+  ): Promise<RuntimeScoreClipsStatus | null> {
+    const reply = await runtime.client.getRuntimeScoreClipsStatus(runtime.owner);
+    if (
+      runtime !== this.runtimeScoreSession ||
+      !reply.ok ||
+      reply.status.owner.sessionId !== runtime.owner.sessionId ||
+      reply.status.owner.generation !== runtime.owner.generation
+    )
+      return null;
+    const failed = runtime.status?.lastDispatchError;
+    runtime.onClipsStatus?.(
+      reply.status,
+      failed ? `Blue Engine could not play a clip event (error ${failed}).` : undefined,
+    );
+    return reply.status;
+  }
+
+  private async confirmClipRevision(
+    runtime: RuntimeScoreSession,
+    revision: bigint,
+  ): Promise<boolean> {
+    const deadline = Date.now() + 2000;
+    while (this.runtimeScoreSession === runtime && Date.now() < deadline) {
+      const status = await this.readClipStatus(runtime);
+      if (!status || status.appliedRevision > revision) return false;
+      if (status.appliedRevision === revision) return true;
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    }
+    return false;
+  }
+
+  async publishClipRevision(candidate: RuntimeScoreRevision, isCurrent: () => boolean) {
+    const runtime = this.runtimeScoreSession;
+    if (!runtime?.onClipsStatus)
+      return { ok: false as const, message: 'The Clips performance has stopped.' };
+    this.reportRuntimeScorePreparation(candidate.revision);
+    const result = await this.publishRuntimeScoreRevision(candidate, isCurrent);
+    if (!result.ok) return result;
+    if (await this.confirmClipRevision(runtime, candidate.revision)) return result;
+    return {
+      ok: false as const,
+      ambiguous: true as const,
+      message: 'Blue Engine could not confirm which clips are playing.',
+    };
+  }
+
   async publishRuntimeScoreRevision(
     candidate: RuntimeScoreRevision,
     isCurrent: () => boolean,
@@ -792,7 +853,7 @@ export class EngineBridge {
           ok: false,
           message:
             reply.ok && reply.result.code === 'rejected'
-              ? runtimeScoreRejectionMessage(reply.result)
+              ? runtimeScoreRejectionMessage(reply.result, !!runtime.onClipsStatus)
               : `Runtime Score publication: ${reply.ok ? reply.result.code : reply.message}`,
         };
       }
@@ -810,7 +871,7 @@ export class EngineBridge {
             if (retained.result.code === 'rejected')
               return {
                 ok: false,
-                message: runtimeScoreRejectionMessage(retained.result),
+                message: runtimeScoreRejectionMessage(retained.result, !!runtime.onClipsStatus),
               };
             if (retained.result.code === 'applied')
               return { ok: true, appliedRevision: candidate.revision };
@@ -862,7 +923,11 @@ export class EngineBridge {
     onUnconfirmed?: (commandId: bigint) => void,
   ): Promise<RuntimeScoreControlResult> {
     const runtime = this.runtimeScoreSession;
-    if (!runtime || runtime.owner.sessionId !== BigInt(request.sessionId)) {
+    if (
+      !runtime ||
+      runtime.onClipsStatus ||
+      runtime.owner.sessionId !== BigInt(request.sessionId)
+    ) {
       return {
         status: 'unavailable',
         reason: 'Runtime Score is unavailable for this playback session.',
@@ -1606,6 +1671,12 @@ export class EngineBridge {
         };
       }
 
+      if (runtime?.onClipsStatus && !client.supportsRuntimeScoreClips()) {
+        return await runtimeFallback(
+          'Select a Blue Engine that supports Clips playback and live loop edits in Settings.',
+        );
+      }
+
       if (!orchestra && !score) {
         console.warn('[EngineBridge] Empty CSD — no orchestra or score to play');
         this.sendPlaybackStatus('error', 'No instruments or score events to play');
@@ -1642,6 +1713,16 @@ export class EngineBridge {
         if (postOrcFenced) return postOrcFenced;
         console.log(`[EngineBridge] compileOrc: ${resp.ok ? 'OK' : 'FAILED'} ${resp.message}`);
         if (!resp.ok) {
+          if (runtime?.onClipsStatus) {
+            const diagnostic = capturedSession
+              ?.getStderr()
+              .split(/\r?\n/)
+              .find((line) => /\b(?:syntax error|error:)/i.test(line))
+              ?.trim();
+            return await runtimeFallback(
+              `Csound could not compile the project orchestra. ${diagnostic || resp.message}. See Output for the full diagnostic.`,
+            );
+          }
           if (runtime)
             return await runtimeFallback(`Runtime Score orchestra compile failed: ${resp.message}`);
           this.sendPlaybackError(`Orchestra compile failed: ${resp.message}`);
@@ -1709,13 +1790,17 @@ export class EngineBridge {
         if (!client.supportsRuntimeScore()) {
           return await runtimeFallback('Blue Engine does not support the Runtime Score protocol.');
         }
-        const readiness = await client.getRuntimeScoreStatus();
+        const readiness = runtime.onClipsStatus
+          ? await client.getRuntimeScoreClipsStatus()
+          : await client.getRuntimeScoreStatus();
         const readinessFenced = await abortIfFenced();
         if (readinessFenced) return readinessFenced;
         if (!readiness.ok) return await runtimeFallback(readiness.message);
         if (readiness.status.readiness !== 'ready') {
           return await runtimeFallback(
-            RUNTIME_SCORE_READINESS_MESSAGES[readiness.status.readiness],
+            runtime.onClipsStatus && readiness.status.readiness === 'unqualified'
+              ? 'This Csound build or audio output is unavailable for Clips. Check the realtime audio settings and selected Blue Engine.'
+              : RUNTIME_SCORE_READINESS_MESSAGES[readiness.status.readiness],
           );
         }
         const owner = {
@@ -1725,7 +1810,7 @@ export class EngineBridge {
         const { revision } = runtime.candidate;
         const published = await client.publishRuntimeScore({
           ...runtime.candidate,
-          loop: revisionLoop(runtime.loop),
+          ...(!runtime.onClipsStatus && { loop: revisionLoop(runtime.loop) }),
           owner,
           expectedAppliedRevision: 0n,
         });
@@ -1739,21 +1824,23 @@ export class EngineBridge {
             `Runtime Score startup revision: ${published.ok ? published.result.code : published.message}`,
           );
         }
-        const play = await client.controlRuntimeScore({
-          owner,
-          commandId: 1n,
-          requiredAppliedRevision: revision,
-          kind: 'play',
-          positionBeat: runtime.startBeat,
-        });
-        const playFenced = await abortIfFenced();
-        if (playFenced) return playFenced;
-        if (!play.ok || (play.result.code !== 'admitted' && play.result.code !== 'applied')) {
-          return await runtimeFallback(
-            `Runtime Score startup play: ${play.ok ? play.result.code : play.message}`,
-          );
+        if (!runtime.onClipsStatus) {
+          const play = await client.controlRuntimeScore({
+            owner,
+            commandId: 1n,
+            requiredAppliedRevision: revision,
+            kind: 'play',
+            positionBeat: runtime.startBeat,
+          });
+          const playFenced = await abortIfFenced();
+          if (playFenced) return playFenced;
+          if (!play.ok || (play.result.code !== 'admitted' && play.result.code !== 'applied')) {
+            return await runtimeFallback(
+              `Runtime Score startup play: ${play.ok ? play.result.code : play.message}`,
+            );
+          }
+          if (play.result.code === 'admitted') pendingStartupCommand = play.result.identity;
         }
-        if (play.result.code === 'admitted') pendingStartupCommand = play.result.identity;
         runtimeSession = {
           client,
           owner,
@@ -1763,6 +1850,7 @@ export class EngineBridge {
           starting: pendingStartupCommand !== undefined,
           status: null,
           publicationPending: false,
+          onClipsStatus: runtime.onClipsStatus,
         };
       }
 
@@ -1789,6 +1877,13 @@ export class EngineBridge {
         const afterStartFenced = await abortIfFenced();
         if (afterStartFenced) return afterStartFenced;
         this.runtimeScoreSession = runtimeSession;
+        if (runtimeSession?.onClipsStatus && runtime) {
+          if (!(await this.confirmClipRevision(runtimeSession, runtime.candidate.revision))) {
+            return await runtimeFallback('Blue Engine could not confirm the initial Clips launch.');
+          }
+          const afterClipFenced = await abortIfFenced();
+          if (afterClipFenced) return afterClipFenced;
+        }
         if (runtimeSession && pendingStartupCommand !== undefined) {
           const applied = await this.awaitRuntimeCommand(
             runtimeSession,

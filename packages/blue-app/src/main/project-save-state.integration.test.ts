@@ -14,6 +14,7 @@ import { createProjectLifecycle } from './project-lifecycle';
 import { relocateClipMediaPath } from './clip-media-paths';
 import { AudioFileAccess } from './audio-file-access';
 import { resolveAudioPath } from './audio-path';
+import { collectMissingAudioFiles, prepareMissingAudioRelink } from './missing-audio-assets';
 
 /**
  * Cross-consumer consistency matrix (spec 109 US3): the window title and the
@@ -23,6 +24,80 @@ import { resolveAudioPath } from './audio-path';
  * save-before-redo-tip cases.
  */
 describe('project save-state consumers stay consistent (spec 109 US3)', () => {
+  it('relinks the original clip reference when Save As moves the project before repair', async () => {
+    const { session, history } = setup();
+    const directory = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'blue-relink-save-as-')),
+    );
+    try {
+      const source = path.join(directory, 'source.blue');
+      const destination = path.join(directory, 'moved', 'copy.blue');
+      const replacement = path.join(path.dirname(destination), 'new recording.wav');
+      const authored = path.join('offline', 'audio.wav');
+      const bytes = buildWavBytes(2, 48000, 16, 8);
+      const data = new BlueData();
+      const group = new TrackLayerGroup();
+      const track = group.newLayerAt(0);
+      data.getScore().push(group);
+      const item = new AudioClip();
+      item.setAudioFile(authored);
+      item.setSubjectiveDuration(TimeDuration.beats(1));
+      const scene = data.getClips().addScene();
+      data.getClips().setCell(scene.id, {
+        kind: 'clip',
+        groupId: group.getUniqueId(),
+        trackId: track.getUniqueId(),
+        id: 'missing-clip',
+        item,
+        mode: 'oneShot',
+      });
+      const lifecycle = createProjectLifecycle({ session, history });
+      const write = (project: BlueData, file: string) =>
+        fs.writeFileSync(file, project.saveToString());
+      await lifecycle.open(() => ({
+        data: BlueData.loadFromString(data.saveToString()),
+        filePath: source,
+      }));
+      const missing = collectMissingAudioFiles(session.read().data!, {
+        projectDirectory: directory,
+        sfDir: null,
+      });
+      expect(missing).toEqual([{ originalPath: authored, owners: new Set(['clips']) }]);
+
+      fs.mkdirSync(path.dirname(destination));
+      fs.writeFileSync(replacement, bytes);
+      await lifecycle.saveAs(destination, write);
+      const current = session.read();
+      const mutation = prepareMissingAudioRelink(current, missing, [
+        { originalPath: authored, replacementPath: replacement },
+      ]);
+      if (!mutation) throw new Error('Expected a missing-audio relink mutation');
+      expect(mutation.rootFields).toEqual(['clips']);
+      expect(
+        await history.commitScopedMutation({ ...mutation, label: 'Relink Missing Audio' }),
+      ).toMatchObject({ changed: true });
+      const clipPath = () => {
+        const slot = session.read().data!.getClips().scenes[0]?.cells[0];
+        if (slot?.kind !== 'clip' || !(slot.item instanceof AudioClip))
+          throw new Error('Expected audio clip');
+        return slot.item.getAudioFile();
+      };
+      const access = new AudioFileAccess(() => session.read());
+      expect(clipPath()).toBe(path.relative(directory, replacement));
+      expect(new Uint8Array((await access.readScoreBytes(clipPath(), 'clip'))!)).toEqual(bytes);
+
+      await lifecycle.save(write);
+      await lifecycle.open(() => ({
+        data: BlueData.loadFromString(fs.readFileSync(destination, 'utf8')),
+        filePath: destination,
+      }));
+      expect(clipPath()).toBe(path.basename(replacement));
+      expect(new Uint8Array((await access.readScoreBytes(clipPath(), 'clip'))!)).toEqual(bytes);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('keeps relative clip media anchored through failed and successful Save As, placement and undo', async () => {
     const { session, history, context } = setup();
     const base = path.resolve('authoring', 'source.blue');

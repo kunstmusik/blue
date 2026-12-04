@@ -31,8 +31,12 @@ import { resolveAudioPath } from './audio-path';
 export interface PreflightAudioLayoutOptions {
   readonly isDiskRender?: boolean;
   readonly projectDirectory?: string | null;
+  /** Host sample directory for a bare filename after the normal project lookup. */
+  readonly sfDir?: string | null;
   /** Resolve playback filenames for CSD inspection without probing or reading samples. */
   readonly inspectHeaders?: boolean;
+  /** A Clips launch inspects just the selected files, including on Tracks with panning disabled. */
+  readonly clipAudioFiles?: ReadonlySet<string>;
 }
 
 export interface AudioLayoutPreflightDeps {
@@ -63,33 +67,33 @@ export function audioLayoutDiagnosticFromError(error: unknown): AudioLayoutDiagn
   return isAudioLayoutDiagnostic(candidate) ? candidate : null;
 }
 
+function scoreAudioFiles(project: BlueData): Set<string> {
+  const files = new Set<string>();
+  for (const group of project.getScore()) {
+    if (!(group instanceof TrackLayerGroup)) continue;
+    for (const track of group) {
+      for (const item of track) {
+        if (item instanceof AudioClip && item.getAudioFile()) files.add(item.getAudioFile());
+      }
+    }
+  }
+  return files;
+}
+
 export function preflightAudioLayout(
   project: BlueData,
   options?: PreflightAudioLayoutOptions,
   deps?: AudioLayoutPreflightDeps,
 ): AudioLayoutPreflightResult {
-  const score = project.getScore();
-  const inspectHeaders = options?.inspectHeaders !== false && project.getMixer().isPanningEnabled();
+  const inspectHeaders =
+    options?.clipAudioFiles !== undefined ||
+    (options?.inspectHeaders !== false && project.getMixer().isPanningEnabled());
   const windows = (deps?.platform ?? process.platform) === 'win32';
   const nativePathApi = windows ? path.win32 : path.posix;
   const playbackFilename = (nativePath: string) =>
     windows ? nativePath.replaceAll('\\', '/') : nativePath;
 
-  const clipFilePaths = new Set<string>();
-  for (const item of score) {
-    if (item instanceof TrackLayerGroup) {
-      for (const track of item) {
-        for (const soundObject of track) {
-          if (soundObject instanceof AudioClip) {
-            const rawPath = soundObject.getAudioFile();
-            if (rawPath) {
-              clipFilePaths.add(rawPath);
-            }
-          }
-        }
-      }
-    }
-  }
+  const clipFilePaths = options?.clipAudioFiles ?? scoreAudioFiles(project);
 
   // Decode URLs and convert Windows separators for Csound even without channel inspection.
   const playbackPaths = new Map<string, string>();
@@ -156,7 +160,7 @@ export function preflightAudioLayout(
 
   const resolutionContext: MissingAudioResolutionContext = {
     projectDirectory: options?.projectDirectory ?? null,
-    sfDir: null,
+    sfDir: options?.sfDir ?? null,
   };
 
   const observations = new Map<string, AudioFileLayoutObservation>();

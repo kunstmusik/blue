@@ -5,6 +5,14 @@ import {
   type RuntimeScoreControlResult,
   type RuntimeScorePlaybackStatus,
 } from '../shared/runtime-score-playback';
+import {
+  CLIP_PLAYBACK_READ,
+  CLIP_PLAYBACK_REQUEST,
+  CLIP_PLAYBACK_STATUS,
+  type ClipPlaybackRequest,
+  type ClipPlaybackResult,
+  type ClipPlaybackStatus,
+} from '../shared/clip-playback';
 import type { AudioFileMetadata } from '@blue/data';
 import type { ProjectAudioOwner } from '../shared/audio-player-formats';
 /**
@@ -1102,6 +1110,17 @@ contextBridge.exposeInMainWorld('blueAPI', {
     ipcRenderer.on('playback-status', handler);
     return () => {
       ipcRenderer.removeListener('playback-status', handler);
+    };
+  },
+  requestClipPlayback: (request: ClipPlaybackRequest): Promise<ClipPlaybackResult> =>
+    ipcRenderer.invoke(CLIP_PLAYBACK_REQUEST, request),
+  getClipPlaybackStatus: (): Promise<ClipPlaybackStatus> => ipcRenderer.invoke(CLIP_PLAYBACK_READ),
+  onClipPlaybackStatus: (callback: (status: ClipPlaybackStatus) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: ClipPlaybackStatus) =>
+      callback(status);
+    ipcRenderer.on(CLIP_PLAYBACK_STATUS, handler);
+    return () => {
+      ipcRenderer.removeListener(CLIP_PLAYBACK_STATUS, handler);
     };
   },
   onRuntimeScoreStatus: (callback: (status: RuntimeScorePlaybackStatus) => void) => {
