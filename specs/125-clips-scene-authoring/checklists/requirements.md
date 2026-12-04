@@ -1,6 +1,6 @@
 # Specification quality checklist — Clips panel and scene authoring
 
-**Purpose** Validate the feature before implementation planning.
+**Purpose** Verify the scope and acceptance coverage for Spec 125.
 
 **Created** 2026-12-03 · [Feature specification](../spec.md)
 
@@ -19,16 +19,17 @@
 - [x] States outcomes independently of the implementation technology.
 - [x] Gives acceptance scenarios for each story.
 - [x] Covers empty, stale, incompatible, partial and conflicting operations.
-- [x] Defines the Blue 3.1 authoring scope and subsequent performance work.
+- [x] Defines the Blue 3.1 authoring and playback scope and the deferred Score and Clips transport work.
 - [x] Identifies project, Track, library and transport dependencies.
 
 ## Feature readiness
 
-- [x] Gives acceptance coverage for all fifteen functional requirements.
-- [x] Covers scene organization, both copy sources and finite Score placement.
-- [x] Defines how to verify all six measurable outcomes.
+- [x] Gives acceptance coverage for FR-001 through FR-022.
+- [x] Covers direct bin authoring, both copy sources, the shared SoundObject clipboard and finite Score placement.
+- [x] Exercises clip and scene playback, live loop edits, mixer readings, launch quantization and each entry mode.
+- [x] Defines how to verify SC-001 through SC-009.
 - [x] Keeps design and source-code details in planning artifacts.
 
 ## Validation notes
 
-The four-bar example yields six placements. The three-against-four example exercises the partial-tail rule. Each story includes a stopped-engine path and its own acceptance test. Legacy Set membership and the older-reader boundary are explicit.
+The four-bar example yields six editable placements. The three-against-four example exercises the partial-tail rule. The bar-three launch example distinguishes all three entry modes audibly at the same switch boundary. The quickstart records these scenarios alongside the legacy project, undo and detached-window checks. [Acceptance evidence](../quickstart.md)

@@ -17,6 +17,8 @@ At preparation Blue resolves the private instrument numbers and reserves the per
 
 Preparation and orchestra compilation run on the control thread. The performance thread owns mutable voice state from the first boundary through the final block. Reset or teardown invalidates the performance. The wire protocol exposes transport and diagnostics and keeps raw Csound references inside the sidecar.
 
+The clip launcher shares the scheduling and lifecycle API. The Clips orchestra’s v2 marker identifies instruments that receive notes directly. A Blue-owned opcode records each instance of the compiled Track or Arrangement instrument for scoped release. The `runtime-score-clips-v5` engine capability carries the launch grid, independent entry mode and owning Track key. The private instrument copies above apply to timeline Score reconciliation. [Clips playback contract](../../125-clips-scene-authoring/contracts/authoring-and-placement.md)
+
 ## Qualification
 
 The enabled profile is macOS arm64 with double-precision stock Csound 7.0.0, stereo 48 kHz, 64-frame blocks and the null DAC backend. Stock Csound stores the numeric event count in a signed 16-bit field. The host therefore accepts 3–32,767 finite numeric p-fields per note, including `p1`–`p3`. The scheduler separately admits up to 64 due starts per block and 4,096 voice records. [Csound 7.0.0 numeric event implementation](https://github.com/csound/csound/blob/7.0.0/Top/csound_events.c#L35-L50)
