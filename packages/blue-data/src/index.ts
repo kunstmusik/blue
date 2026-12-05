@@ -57,6 +57,7 @@ export { buildStandardCSD, buildStandardCSDAsync } from './blue-data/csd-policy'
 export { prepareRuntimeScore } from './score/runtime-score';
 export {
   getClipPlaybackProfile,
+  getClipPlaybackTempo,
   prepareClipPlayback,
   prepareClipPlaybackAsync,
   type ClipPlaybackOptions,
@@ -744,3 +745,4 @@ export type { XmlResourceKind, XmlResource } from './resource-xml-policy';
 export { parseScalaScale } from './utilities/scala-scale';
 
 export { collectAudibleScoreAudioExcerpts } from './blue-data/csd-audio-clip-score';
+export { readAudioClipScoreTempo } from './utilities/csd-render';

@@ -167,13 +167,11 @@ export class AudioClip implements ScoreObject {
     this.editTiming(context, { kind: 'rightEdge', beat });
   }
 
-  /** Returns the occupied project beats, including the placement of a bounded Original clip. */
-  getTimelineDurationBeats(context: TimeContext): number {
+  /** Returns the occupied project beats. An explicit playback clock can supply a bounded Original clip's elapsed time. */
+  getTimelineDurationBeats(context: TimeContext, clock = context.getTempoMap()): number {
     if (this._excerpt?.mode !== 'original') return this._durationUnit.toBeats(context);
     const start = this._startTimePosition.toBeats(context);
-    return (
-      edgeForSourceDelta(context, start, this._excerpt.endSeconds - this._fileStartTime) - start
-    );
+    return edgeForSourceDelta(clock, start, this._excerpt.endSeconds - this._fileStartTime) - start;
   }
 
   /** Returns an independent copy of the authored excerpt, or undefined for legacy Original playback. */
@@ -184,11 +182,14 @@ export class AudioClip implements ScoreObject {
   /**
    * Applies one source-aware timing edit. All source values are seconds and timeline edges are
    * absolute project quarter-note beats. The clip remains unchanged if the edit fails validation.
+   * @param context - Authored context used to resolve the clip's timeline position and time base.
+   * @param edit - The proposed source or timeline change.
+   * @param clock - Effective playback clock for bounded source edges and fade duration checks.
    * @throws RangeError when a source boundary, calibration, edge or fade is out of range.
    */
-  editTiming(context: TimeContext, edit: AudioClipTimingEdit): void {
+  editTiming(context: TimeContext, edit: AudioClipTimingEdit, clock = context.getTempoMap()): void {
     let start = this._startTimePosition.toBeats(context);
-    let end = start + this.getTimelineDurationBeats(context);
+    let end = start + this.getTimelineDurationBeats(context, clock);
     let source = this._fileStartTime;
     let excerpt = this._excerpt;
     let duration = this._durationUnit;
@@ -200,7 +201,7 @@ export class AudioClip implements ScoreObject {
         (left ? edit.beat < 0 || edit.beat >= end : edit.beat <= start)
       )
         throw new RangeError('The AudioClip edges must enclose a positive interval.');
-      const sourceDelta = sourceDeltaAtEdge(context, edge, edit.beat, excerpt);
+      const sourceDelta = sourceDeltaAtEdge(excerpt ? clock : context, edge, edit.beat, excerpt);
       if (left) {
         start = edit.beat;
         source += sourceDelta;
@@ -248,7 +249,7 @@ export class AudioClip implements ScoreObject {
       const seconds =
         excerpt.mode === 'original'
           ? excerpt.endSeconds - source
-          : sourceDeltaAtEdge(context, start, start + duration.toBeats(context));
+          : sourceDeltaAtEdge(clock, start, start + duration.toBeats(context));
       validateAudioClipFades(this._fadeIn, this._fadeOut, seconds);
     }
     if (edit.kind === 'leftEdge') {
@@ -320,12 +321,23 @@ export class AudioClip implements ScoreObject {
 
   /**
    * Sets both fade lengths in output seconds. A bounded excerpt must contain both fades.
+   * @param context - Authored context used to resolve the clip's timeline position.
+   * @param fadeIn - Fade-in duration in output seconds.
+   * @param fadeOut - Fade-out duration in output seconds.
+   * @param clock - Effective playback clock used to validate a synced pass.
    * @throws If either value is not finite and nonnegative or the fades exceed a bounded pass.
    */
-  editFades(context: TimeContext, fadeIn: number, fadeOut: number): void {
+  editFades(
+    context: TimeContext,
+    fadeIn: number,
+    fadeOut: number,
+    clock = context.getTempoMap(),
+  ): void {
     const start = this.getStartTime().toBeats(context);
     const seconds = this._excerpt
-      ? sourceDeltaAtEdge(context, start, start + this.getTimelineDurationBeats(context))
+      ? this._excerpt.mode === 'original'
+        ? this._excerpt.endSeconds - this._fileStartTime
+        : sourceDeltaAtEdge(clock, start, start + this.getTimelineDurationBeats(context, clock))
       : Infinity;
     validateAudioClipFades(fadeIn, fadeOut, seconds);
     this._fadeIn = fadeIn;

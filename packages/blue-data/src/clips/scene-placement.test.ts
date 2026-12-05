@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { BlueData } from '../blue-data';
 import { AudioClip } from '../score/audio/audio-clip';
+import { createAudioLayoutManifest } from '../score/audio/audio-layout';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
 import { PianoRoll } from '../sound-objects/piano-roll';
 import { CurveType } from '../time/curve-type';
@@ -308,4 +309,134 @@ it('materializes only the source prefix at the existing sync calibration', () =>
   expect(preview(6).blockers[0]).toContain('partial clip');
   expect(prepareClipPlacement(data, request).placements).toHaveLength(0);
   expect(tracks[0]).toHaveLength(0);
+});
+
+it('places a bounded Original clip at the destination clock and blocks a late overlap', () => {
+  const { data, scene, tracks, put, setAudio, preview } = fixture();
+  const context = data.getScore().getTimeContext();
+  const tempo = context.getTempoMap();
+  tempo.setEnabled(true);
+  tempo.setTempoPoint(1, 4, 120, CurveType.CONSTANT);
+  const clip = audio(TimeDuration.seconds(2));
+  clip.editTiming(context, { kind: 'excerpt', startSeconds: 6, endSeconds: 8 });
+  put(0, 1, 'oneShot');
+  setAudio(1, clip, 'oneShot');
+  const selection = { sceneId: scene.id, startBeat: 8 };
+  const result = prepareClipPlacement(data, selection);
+  expect(result.preview).toMatchObject({ endBeat: 12, durationBeats: 4, blockers: [] });
+  expect(result.preview.tracks[1]?.intervals).toEqual([
+    { startBeat: 8, endBeat: 12, partial: false },
+  ]);
+  const placed = result.placements[1]?.item as AudioClip;
+  expect(placed.getFileStartTime()).toBe(6);
+  expect(placed.getExcerpt()).toEqual({ mode: 'original', endSeconds: 8 });
+  expect(placed.getTimelineDurationBeats(context)).toBe(4);
+
+  const existing = new PianoRoll();
+  existing.setStartTime(TimePosition.beats(11));
+  existing.setSubjectiveDuration(TimeDuration.beats(1));
+  tracks[1]!.push(existing);
+  expect(preview(undefined, 8).blockers).toEqual([expect.stringMatching(/Bass.*overlaps/)]);
+  expect(prepareClipPlacement(data, selection).placements).toEqual([]);
+  expect(tracks[0]).toHaveLength(0);
+  expect([...tracks[1]!]).toEqual([existing]);
+});
+
+it('recomputes each bounded Original repeat and a prefix across a tempo step', () => {
+  const { data, scene, tracks, setAudio, preview } = fixture();
+  const context = data.getScore().getTimeContext();
+  const tempo = context.getTempoMap();
+  tempo.setEnabled(true);
+  tempo.setTempoPoint(1, 4, 120, CurveType.CONSTANT);
+  const clip = audio(TimeDuration.seconds(2));
+  clip.editTiming(context, { kind: 'excerpt', startSeconds: 6, endSeconds: 8 });
+  setAudio(0, clip, 'loop');
+  const request = { sceneId: scene.id, startBeat: 3, durationBeats: 9 };
+  const result = prepareClipPlacement(data, request);
+  expect(result.preview.blockers).toEqual([]);
+  expect(result.preview.tracks[0]?.intervals).toEqual([
+    { startBeat: 3, endBeat: 6, partial: false },
+    { startBeat: 6, endBeat: 10, partial: false },
+    { startBeat: 10, endBeat: 12, partial: true },
+  ]);
+  const copies = result.placements.map(({ item }) => item as AudioClip);
+  expect(copies.map((item) => item.getTimelineDurationBeats(context))).toEqual([3, 4, 2]);
+  expect(copies.map((item) => [item.getFileStartTime(), item.getExcerpt()?.endSeconds])).toEqual([
+    [6, 8],
+    [6, 8],
+    [6, 7],
+  ]);
+  for (const { track, item } of result.placements) track.push(item);
+  const filePath = clip.getAudioFile();
+  const manifest = createAudioLayoutManifest({
+    [filePath]: { filePath, status: 'verified', channels: 2, sampleRate: 48000, duration: 12 },
+  });
+  const scoreEvents = data
+    .toDiskCSD(undefined, manifest)
+    .split(/\r?\n/)
+    .filter((line) => /^i\d+\t/.test(line))
+    .map((line) => line.split('\t').map(Number))
+    .filter((fields) => fields[4] === 6)
+    .map((fields) => [fields[1], fields[2], fields[6]]);
+  expect(scoreEvents).toEqual([
+    [3, 3, 2],
+    [6, 4, 2],
+    [10, 2, 1],
+  ]);
+  tracks[0]!.length = 0;
+  expect(preview(7, 3).tracks[0]?.intervals).toHaveLength(2);
+  clip.setFadeIn(0.1);
+  expect(prepareClipPlacement(data, request)).toMatchObject({
+    preview: { blockers: [expect.stringMatching(/partial.*11 beats/)] },
+    placements: [],
+  });
+});
+
+it('uses the audible Global Score clock for bounded Original repeats and existing clips', () => {
+  const { data, scene, tracks, setAudio, preview } = fixture();
+  data.getGlobalOrcSco().setGlobalSco('t 0 90');
+  const context = data.getScore().getTimeContext();
+  const clip = audio(TimeDuration.seconds(2));
+  clip.editTiming(context, { kind: 'excerpt', startSeconds: 6, endSeconds: 8 });
+  setAudio(0, clip, 'loop');
+  const result = prepareClipPlacement(data, { sceneId: scene.id, startBeat: 3, durationBeats: 8 });
+  expect(result.preview.blockers).toEqual([]);
+  expect(result.preview.tracks[0]?.intervals).toEqual([
+    { startBeat: 3, endBeat: 6, partial: false },
+    { startBeat: 6, endBeat: 9, partial: false },
+    { startBeat: 9, endBeat: 11, partial: true },
+  ]);
+  const prefix = result.placements[2]!.item as AudioClip;
+  expect(prefix.getExcerpt()?.endSeconds).toBeCloseTo(22 / 3);
+  const first = result.placements[0]!;
+  tracks[0]!.push(first.item);
+  expect(preview(undefined, 5.5).blockers).toEqual([expect.stringMatching(/overlaps/)]);
+});
+
+it('keeps native loop periods in seconds across a ramp without a roundoff prefix', () => {
+  const { data, setAudio, preview } = fixture();
+  const context = data.getScore().getTimeContext();
+  const tempo = context.getTempoMap();
+  tempo.setEnabled(true);
+  tempo.setTempoPoint(0, 0, 60, CurveType.LINEAR);
+  tempo.setTempoPoint(1, 8, 120, CurveType.CONSTANT);
+  const clip = audio(TimeDuration.seconds(2));
+  clip.editTiming(context, { kind: 'excerpt', startSeconds: 6, endSeconds: 8 });
+  clip.setFadeIn(0.1);
+  setAudio(0, clip, 'loop');
+  const startBeat = 2.77;
+  const startSeconds = context.beatsToSeconds(startBeat);
+  const endBeat = context.secondsToBeats(startSeconds + 4);
+  const result = preview(endBeat - startBeat, startBeat);
+  expect(result.blockers).toEqual([]);
+  const intervals = result.tracks[0]!.intervals;
+  expect(intervals).toHaveLength(2);
+  expect(intervals[0]!.endBeat).toBe(intervals[1]!.startBeat);
+  expect(intervals[1]!.endBeat).toBe(endBeat);
+  for (const interval of intervals) {
+    expect(interval.partial).toBe(false);
+    expect(
+      context.beatsToSeconds(interval.endBeat) - context.beatsToSeconds(interval.startBeat),
+    ).toBeCloseTo(2, 12);
+  }
 });

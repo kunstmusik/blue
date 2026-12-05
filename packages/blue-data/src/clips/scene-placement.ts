@@ -5,6 +5,7 @@ import type { Track, TrackItem } from '../score/track/track';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
 import { TimeDuration } from '../time/time-duration';
 import { TimePosition } from '../time/time-position';
+import { readAudioClipScoreTempo } from '../utilities/csd-render';
 import { assertClipItem, copyClipItem } from './clip-copy';
 
 /** A scene or single clip and its requested finite placement in Score beats. */
@@ -69,6 +70,12 @@ export interface PreparedClipPlacement {
 // before allocating the intervals or copies on the document owner.
 const MAX_PLACEMENTS = 100_000;
 
+function originalExcerptSeconds(item: TrackItem): number | undefined {
+  if (!(item instanceof AudioClip)) return undefined;
+  const excerpt = item.getExcerpt();
+  return excerpt?.mode === 'original' ? excerpt.endSeconds - item.getFileStartTime() : undefined;
+}
+
 function startsBeforeEnd(
   beat: number,
   intervalStart: number,
@@ -127,13 +134,19 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
 
   const score = data.getScore();
   const context = score.getTimeContext();
+  const projectClock = context.getTempoMap();
+  const clock = projectClock.isEnabled()
+    ? projectClock
+    : (readAudioClipScoreTempo(data.getGlobalOrcSco().getGlobalSco())?.clock ?? projectClock);
+  const startSeconds = clock.beatsToSeconds(startBeat);
   const sources = new Map<
     Track,
     {
       group: TrackLayerGroup;
       item: TrackItem;
       loop: boolean;
-      duration: number;
+      period: number;
+      inSeconds: boolean;
     }
   >();
   const columns = new Map<string, { group: TrackLayerGroup; track: Track }>();
@@ -154,14 +167,22 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
     }
     try {
       assertClipItem(data, cell.item);
-      const duration = cell.item.getSubjectiveDuration().toBeats(context);
+      const originalSeconds = originalExcerptSeconds(cell.item);
+      const period = originalSeconds ?? cell.item.getSubjectiveDuration().toBeats(context);
       sources.set(target.track, {
         group: target.group,
         item: cell.item,
         loop: cell.mode === 'loop',
-        duration,
+        period,
+        inSeconds: originalSeconds !== undefined,
       });
-      if (request.durationBeats === undefined) durationBeats = Math.max(durationBeats, duration);
+      if (request.durationBeats === undefined) {
+        const duration =
+          originalSeconds === undefined
+            ? period
+            : clock.secondsToBeats(startSeconds + originalSeconds) - startBeat;
+        durationBeats = Math.max(durationBeats, duration);
+      }
     } catch (error) {
       blockers.push(
         `${target.track.getName()}. ${error instanceof Error ? error.message : String(error)}`,
@@ -177,11 +198,28 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
   for (const { track } of columns.values()) {
     const source = sources.get(track);
     if (!source) continue;
-    const { group, item, loop, duration } = source;
+    const { group, item, loop, period, inSeconds } = source;
     const label = `${group.getName()} / ${track.getName()}`;
-    const ratio = durationBeats / duration;
+    // Keep calibrated and legacy cycles in beats. Bounded Original cycles have a
+    // constant period in seconds even when consecutive copies occupy different beats.
+    const endSeconds = inSeconds ? clock.beatsToSeconds(endBeat) : 0;
+    const span = inSeconds ? endSeconds - startSeconds : durationBeats;
+    if (!(span > 0) || !Number.isFinite(span)) {
+      blockers.push(`${label}. Choose a span with a representable duration.`);
+      continue;
+    }
+    const beatAt = (offset: number) =>
+      inSeconds && offset !== 0 ? clock.secondsToBeats(startSeconds + offset) : startBeat + offset;
+    const elapsed = (from: number, to: number) =>
+      inSeconds ? clock.beatsToSeconds(to) - clock.beatsToSeconds(from) : to - from;
+    const ratio = span / period;
     const nearest = Math.round(ratio);
-    const onCycle = nearest >= 1 && Math.abs(ratio - nearest) <= Number.EPSILON * nearest;
+    const onCycle =
+      nearest >= 1 &&
+      (inSeconds
+        ? Math.abs(startSeconds + nearest * period - endSeconds) <=
+          Math.min(4 * Number.EPSILON * Math.abs(endSeconds), period * Math.sqrt(Number.EPSILON))
+        : Math.abs(ratio - nearest) <= Number.EPSILON * nearest);
     const count = loop ? (onCycle ? nearest : Math.max(1, Math.ceil(ratio))) : 1;
     if (!Number.isSafeInteger(count) || count < 1 || count > MAX_PLACEMENTS - recipes.length) {
       blockers.push(`${label}. Shorten the placement to at most ${MAX_PLACEMENTS} items total.`);
@@ -198,27 +236,30 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
     const intervals: ClipPlacementInterval[] = [];
     const boundedEnds = new Map<ClipPlacementInterval, number>();
     for (let i = 0; i < count; i++) {
-      const offset = i * duration;
-      const start = startBeat + offset;
-      const wholeEnd = start + duration;
-      const partial = i + 1 === count && !onCycle && (i + 1) * duration > durationBeats;
-      const intendedLength = partial ? durationBeats - offset : duration;
+      const offset = i * period;
+      const start = beatAt(offset);
+      const wholeEnd = inSeconds
+        ? clock.secondsToBeats(clock.beatsToSeconds(start) + period)
+        : start + period;
+      const partial = i + 1 === count && !onCycle && (i + 1) * period > span;
+      const intendedLength = partial ? span - offset : period;
       const actualEnd = partial ? endBeat : wholeEnd;
       // Use the same calculation for both sides of a shared cycle boundary.
       // Keep a full copy only when its typed duration still reaches that boundary.
       const end =
         partial || (i + 1 === count && onCycle && nearest === count)
           ? endBeat
-          : startBeat + (i + 1) * duration;
+          : beatAt((i + 1) * period);
       // Large absolute beats can swallow a material fraction of one clip.
       // A placement needs at least half of binary64's precision at its own scale.
       const roundoff = intendedLength * Math.sqrt(Number.EPSILON);
       if (
         !Number.isFinite(end) ||
+        !Number.isFinite(actualEnd) ||
         !(end > start) ||
         !(start < endBeat) ||
-        Math.abs(actualEnd - end) > roundoff ||
-        Math.abs(actualEnd - start - intendedLength) > roundoff ||
+        Math.abs(elapsed(end, actualEnd)) > roundoff ||
+        Math.abs(elapsed(start, actualEnd) - intendedLength) > roundoff ||
         (i > 0 && start <= intervals[i - 1]!.startBeat)
       ) {
         blockers.push(`${label}. The repeat at beat ${start} is not representable.`);
@@ -230,7 +271,9 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
         const excerpt = item.getExcerpt();
         if (excerpt) {
           const sourceStart = item.getFileStartTime();
-          const sourceEnd = sourceStart + sourceDeltaAtEdge(context, start, end, excerpt);
+          const sourceEnd =
+            sourceStart +
+            (inSeconds ? elapsed(start, end) : sourceDeltaAtEdge(context, start, end, excerpt));
           try {
             const shortened = excerptDuration(sourceStart, { ...excerpt, endSeconds: sourceEnd });
             if (
@@ -250,18 +293,19 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
       if (partial && !canTrim) {
         const clipName = item.getName() || item.constructor.name;
         blockers.push(
-          `${label}. The partial clip “${clipName}” ending at beat ${endBeat} cannot be copied without changing its content. Use a span of ${(i + 1) * duration} beats for a whole clip.`,
+          `${label}. The partial clip “${clipName}” ending at beat ${endBeat} cannot be copied without changing its content. Use a span of ${inSeconds ? wholeEnd - startBeat : (i + 1) * period} beats for a whole clip.`,
         );
       }
     }
 
     for (const existing of track) {
       const existingStart = existing.getStartTime().toBeats(context);
-      const existingDuration =
-        existing instanceof AudioClip
-          ? existing.getTimelineDurationBeats(context)
-          : existing.getSubjectiveDuration().toBeats(context);
-      const existingEnd = existingStart + existingDuration;
+      const originalSeconds = originalExcerptSeconds(existing);
+      const existingDuration = originalSeconds ?? existing.getSubjectiveDuration().toBeats(context);
+      const existingEnd =
+        originalSeconds === undefined
+          ? existingStart + existingDuration
+          : clock.secondsToBeats(clock.beatsToSeconds(existingStart) + originalSeconds);
       if (
         !Number.isFinite(existingStart) ||
         !Number.isFinite(existingEnd) ||

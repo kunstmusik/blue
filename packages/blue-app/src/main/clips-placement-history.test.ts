@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   AudioClip,
   BlueData,
+  CurveType,
   PianoRoll,
   TimeDuration,
   TimePosition,
@@ -142,6 +143,58 @@ describe('Place in Score commits the exact preview as one edit', () => {
     const stale = await apply({ type: 'place', ...selection, previewRevision: 0 });
     expect(stale).toMatchObject({ status: 'invalid', reason: expect.stringMatching(/refresh/i) });
     expect(revision()).toBe(1);
+  });
+
+  it('keeps all Tracks unchanged when the destination tempo extends an Original clip into an item', async () => {
+    const { data, group, apply, revision, history, selection, undo, redo } = setup();
+    const context = data.getScore().getTimeContext();
+    const tempo = context.getTempoMap();
+    tempo.setEnabled(true);
+    tempo.setTempoPoint(1, 4, 120, CurveType.CONSTANT);
+    const clip = new AudioClip();
+    clip.setAudioFile('media/original.wav');
+    clip.setAudioDuration(12);
+    clip.editTiming(context, { kind: 'excerpt', startSeconds: 6, endSeconds: 8 });
+    const previous = data.getClips().getScene(selection.sceneId)!.cells[1]!;
+    if (previous.kind !== 'clip') throw new Error('Missing bin fixture');
+    data.getClips().setCell(selection.sceneId, { ...previous, item: clip });
+    const existing = new PianoRoll();
+    existing.setStartTime(TimePosition.beats(11));
+    existing.setSubjectiveDuration(TimeDuration.beats(1));
+    group[1].push(existing);
+    const original = data.saveToString();
+    const request = { type: 'place' as const, sceneId: selection.sceneId, startBeat: 8 };
+    expect(previewClipPlacement(data, request)).toMatchObject({
+      endBeat: 12,
+      blockers: [expect.stringMatching(/overlap/)],
+    });
+    expect(await apply({ ...request, previewRevision: revision() })).toMatchObject({
+      status: 'invalid',
+      reason: expect.stringMatching(/overlap/),
+    });
+    expect(data.saveToString()).toBe(original);
+    expect(history.read().canUndo).toBe(false);
+    expect(history.isDirty()).toBe(false);
+
+    const touching = { ...request, startBeat: 12 };
+    expect(previewClipPlacement(data, touching)).toMatchObject({ endBeat: 16, blockers: [] });
+    expect(await apply({ ...touching, previewRevision: revision() })).toMatchObject({
+      status: 'committed',
+    });
+    expect(group[0]).toHaveLength(2);
+    expect(group[1]).toHaveLength(2);
+    const placed = group[1][1] as AudioClip;
+    expect(placed.getStartTime().toBeats(context) + placed.getTimelineDurationBeats(context)).toBe(
+      16,
+    );
+    expect(placed.getExcerpt()).toEqual({ mode: 'original', endSeconds: 8 });
+    expect(history.isDirty()).toBe(true);
+    const committed = data.saveToString();
+    await undo();
+    expect(data.saveToString()).toBe(original);
+    expect(history.isDirty()).toBe(false);
+    await redo();
+    expect(data.saveToString()).toBe(committed);
   });
 
   it.each([false, true])(

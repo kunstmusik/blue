@@ -130,7 +130,7 @@ export function editExcerpt(
 }
 
 export function sourceDeltaAtEdge(
-  context: TimeContext,
+  context: TimeContext | TempoMap,
   fromBeat: number,
   toBeat: number,
   excerpt?: AudioClipExcerpt,
@@ -141,7 +141,7 @@ export function sourceDeltaAtEdge(
 }
 
 export function edgeForSourceDelta(
-  context: TimeContext,
+  context: TimeContext | TempoMap,
   fromBeat: number,
   seconds: number,
   excerpt?: AudioClipExcerpt,
@@ -198,7 +198,7 @@ export function getAudioClipScoreInterval(
   const end =
     excerpt?.mode === 'original'
       ? clock.secondsToBeats(
-          clock.beatsToSeconds(start) + excerpt.endSeconds - clip.getFileStartTime(),
+          clock.beatsToSeconds(start) + (excerpt.endSeconds - clip.getFileStartTime()),
         )
       : start + clip.getSubjectiveDuration().toBeats(context);
   const entry = Math.max(start, startTime);

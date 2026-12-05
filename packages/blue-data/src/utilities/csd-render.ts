@@ -157,10 +157,16 @@ export function getScoreTempoLines(text: string): string[] {
   return text.split(/\r?\n/).filter((line) => SCORE_TEMPO_LINE.test(line.trimStart()));
 }
 
-/** Read a literal Global Score tempo statement when its ordering and scope are provable. */
-export function readAudioClipScoreTempo(
-  text: string,
-): { clock: TempoMap; statement?: string } | null {
+/**
+ * Read a literal Global Score tempo statement when its ordering and scope are provable.
+ * Returns null when Score playback cannot establish a single supported clock from the text.
+ */
+export function readAudioClipScoreTempo(text: string): {
+  /** The parsed clock, or a disabled 60 BPM map when the text has no tempo statement. */
+  clock: TempoMap;
+  /** Verbatim text of the authored statement when present. */
+  statement?: string;
+} | null {
   const lines = getScoreTempoLines(text);
   if (lines.length > 1 || /(^|\n)\s*(?:#|s(?:\s|$)|m(?:\s|$)|n(?:\s|$)|r(?:\s|$))/.test(text))
     return null;

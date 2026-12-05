@@ -215,6 +215,23 @@ export interface ClipPlaybackProfile {
 }
 
 /**
+ * Resolves the constant tempo of Clips playback in quarter-note beats per minute.
+ * @throws If the project cannot provide a single effective playback tempo.
+ */
+export function getClipPlaybackTempo(data: BlueData): number {
+  const tempo = readRuntimeScoreTempo(data, true);
+  const bpm = tempo[0]!.bpm;
+  const secondsPerBeat = 60 / bpm;
+  if (tempo.some((point) => point.bpm !== bpm)) {
+    throw new Error('Use a constant project tempo for Clips playback.');
+  }
+  if (!Number.isFinite(secondsPerBeat)) {
+    throw new Error('Use a project tempo with a finite beat duration for Clips playback.');
+  }
+  return bpm;
+}
+
+/**
  * Resolves the fixed realtime clock and output rate for a native Clips performance.
  * @throws If the project tempo or realtime audio layout cannot support Clips.
  */
@@ -231,16 +248,7 @@ export function getClipPlaybackProfile(data: BlueData): ClipPlaybackProfile {
       'Use stereo realtime output at 44,100 or 48,000 Hz with positive 0dBFS and ksmps 64 for Clips playback.',
     );
   }
-  const tempo = readRuntimeScoreTempo(data, true);
-  const bpm = tempo[0]!.bpm;
-  const secondsPerBeat = 60 / bpm;
-  if (tempo.some((point) => point.bpm !== bpm)) {
-    throw new Error('Use a constant project tempo for Clips playback.');
-  }
-  if (!Number.isFinite(secondsPerBeat)) {
-    throw new Error('Use a project tempo with a finite beat duration for Clips playback.');
-  }
-  return { bpm, sampleRate: Number(properties.sampleRate) };
+  return { bpm: getClipPlaybackTempo(data), sampleRate: Number(properties.sampleRate) };
 }
 
 /** Disposable audio prepared by the host for selected synced Clips. */
