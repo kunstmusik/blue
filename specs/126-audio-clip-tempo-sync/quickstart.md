@@ -363,6 +363,28 @@ file cleanup on every platform. It checks executable permissions on POSIX
 and fresh-inode replacement on macOS. The macOS arm64 run passed. Hosted
 CI exercises the same test under the other supported platforms.
 
+### Reversed Duration and unpanned mono rendering
+
+In the rebuilt macOS app, Score and independently floating Clips editors
+agreed with shared Properties. Changing the Duration of a reversed
+0.5–3.5 s Original clip to one second kept seconds 2.5–3.5. Undo restored
+the original bounds. Extending a reversed 2–3.5 s Sync excerpt calibrated
+at 120 BPM to six beats produced seconds 0.5–3.5. Focused tests covered
+Re-Pitch, an invalid extension past zero, the exact source-zero boundary,
+and an Original Duration entered to eight decimal places. Project history
+and XML reopen preserved the source bounds, media reference and typed
+duration in both owners.
+
+Stock macOS Csound exercised native, gain-processed, bounded Original,
+Reverse, Sync and Re-Pitch mono playback through both standard Score and
+disk generation with stereo outputs and mixer/panning disabled. A fresh
+disk CLI export and a realtime CLI export of the reported reverse loop
+each reproduced two traversals of the source PCM exactly on the left,
+with a peak of 8,192 PCM counts and a silent right channel. The local
+stock CLI suite passed all 65 tests. The new cases use native paths for
+subprocesses and verified path encoding for Csound. The Windows audit
+found no additional platform-specific assumptions in these cases.
+
 ### Hosted platform verification
 
 Revision `b193f8096` passed all 16 build and test checks on draft PR #817.
