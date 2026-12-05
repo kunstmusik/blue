@@ -146,6 +146,76 @@ describe('AudioClipScoreObjectEditor — Compact UI, TimeUnits, Processing, and 
     root = null;
   });
 
+  it.each([
+    { Editor: AudioClipScoreObjectEditor, ownerKind: 'timeline', mode: 'original' },
+    { Editor: ScoreObjectPropertiesForm, ownerKind: 'clips', mode: 'original' },
+    { Editor: AudioClipScoreObjectEditor, ownerKind: 'clips', mode: 'sync' },
+    { Editor: ScoreObjectPropertiesForm, ownerKind: 'timeline', mode: 'repitch' },
+  ] as const)(
+    'edits the audible right edge of a reversed $mode clip in $ownerKind with $Editor.name',
+    ({ Editor, ownerKind, mode }) => {
+      const original = mode === 'original';
+      const doc = createDoc({
+        reverse: true,
+        fileStartTime: original ? 0.5 : 2,
+        audioDuration: 4,
+        durationBeats: 3,
+        excerpt: { mode, endSeconds: 3.5, ...(original ? {} : { sourceBpm: 120 }) },
+        fadeIn: 0.1,
+        fadeOut: 0.1,
+      });
+      doc.target = {
+        ...baseTarget,
+        ownerKind,
+        ...(ownerKind === 'clips'
+          ? { clips: { groupId: 'g', trackId: 't', sceneId: 's', clipId: 'c' } }
+          : {}),
+      };
+      const onPatch = vi.fn();
+      act(() => root!.render(<Editor document={doc} onPatch={onPatch} />));
+      const field = container!.querySelector<HTMLInputElement>('input[aria-label="Duration"]')!;
+      act(() => field.focus());
+      const commit = (text: string) => {
+        act(() => setInputValue(field, text));
+        act(() =>
+          field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
+        );
+      };
+
+      commit('0');
+      expect(onPatch).not.toHaveBeenCalled();
+      commit(original ? '3.51' : '7.01');
+      expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+        original ? 'remaining recording (3.5 s)' : 'remaining recording (7 beats)',
+      );
+      expect(onPatch).not.toHaveBeenCalled();
+
+      const value = original ? 1.00012345 : 6;
+      commit(String(value));
+      expect(onPatch).toHaveBeenCalledExactlyOnceWith(
+        {
+          type: 'editAudioClipTiming',
+          target: doc.target,
+          edit: original
+            ? { kind: 'excerpt', startSeconds: 3.5 - value, endSeconds: 3.5 }
+            : { kind: 'rightEdge', beat: value },
+        },
+        { label: 'Trim Audio Clip' },
+      );
+      const changed = applyPatchToDocument(doc, onPatch.mock.calls[0][0]);
+      expect(changed.editor).toMatchObject({
+        fileStartTime: original ? 3.5 - value : 0.5,
+        excerpt: { mode, endSeconds: 3.5 },
+      });
+      expect(changed.shared.subjectiveDuration.timeBase).toBe(original ? 'SECONDS' : 'BEATS');
+      expect(changed.shared.subjectiveDuration.value).toBeCloseTo(value, 12);
+
+      commit(original ? '3.5' : '7');
+      const full = applyPatchToDocument(doc, onPatch.mock.calls[1][0]);
+      expect(full.editor).toMatchObject({ fileStartTime: 0, excerpt: { endSeconds: 3.5 } });
+    },
+  );
+
   it.each(['timeline', 'clips'] as const)(
     'settles only authored drafts in the %s editor before Save',
     async (ownerKind) => {

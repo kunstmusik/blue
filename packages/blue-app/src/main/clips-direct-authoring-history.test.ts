@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
-import { AudioClip, GenericScore, PianoRoll, TimeDuration, TimePosition } from '@blue/data';
+import {
+  AudioClip,
+  BlueData,
+  GenericScore,
+  PianoRoll,
+  TimeDuration,
+  TimePosition,
+} from '@blue/data';
 import {
   createProjectEditorSnapshot,
   createScoreObjectEditorDocument,
@@ -176,6 +183,101 @@ describe('Direct clip authoring', () => {
       ).not.toBe('committed');
       expect(data.saveToString()).toBe(updated);
       expect(history.isDirty()).toBe(false);
+    },
+  );
+
+  it.each(['score', 'clips'] as const)(
+    'round-trips a reversed %s Duration edit and preserves the audible start',
+    async (owner) => {
+      const { data, group, track, history, context, documentId, revision, undo, redo } =
+        clipsHistory();
+      const clock = data.getScore().getTimeContext();
+      clock.getTempoMap().setEnabled(true);
+      clock.getTempoMap().setTempo(120);
+      const bin = owner === 'clips';
+      const startBeat = bin ? 0 : 3;
+      const clip = new AudioClip();
+      clip.setAudioFile('offline.wav');
+      clip.setAudioDuration(4);
+      clip.setStartTime(TimePosition.beats(startBeat));
+      const range = { startSeconds: bin ? 2 : 0.5, endSeconds: 3.5 };
+      clip.editTiming(
+        clock,
+        bin ? { kind: 'fitBpm', bpm: 120, ...range } : { kind: 'excerpt', ...range },
+      );
+      clip.setReverse(true);
+      if (bin) {
+        const scene = data.getClips().addScene();
+        data.getClips().setCell(scene.id, {
+          kind: 'clip',
+          id: 'reversed',
+          groupId: track().rootGroupId,
+          trackId: track().trackId,
+          mode: 'loop',
+          item: clip,
+        });
+      } else {
+        group[0]!.push(clip);
+      }
+      const snapshot = createProjectEditorSnapshot(data, null);
+      const cell = snapshot.clips?.scenes[0]?.cells[0];
+      const target =
+        cell?.kind === 'clip'
+          ? cell.editorTarget
+          : snapshot.score?.layerGroups[0]?.layers[0]?.items[0]?.editorTarget;
+      if (!target) throw new Error('No reversed audio editor target');
+      history.markClean();
+      const before = data.saveToString();
+
+      const seconds = 1.00012345;
+      const endBeat = startBeat + (bin ? 6 : seconds * 2);
+      const edge = AudioClip.copyFrom(clip);
+      edge.resizeRight(clock, endBeat);
+      const label = 'Trim Audio Clip';
+      expect(
+        await history.commit(
+          context.nextCommitRequest(documentId, revision(), label, [
+            {
+              score: {
+                type: 'editAudioClipTiming',
+                target,
+                edit: bin
+                  ? { kind: 'rightEdge', beat: endBeat }
+                  : {
+                      kind: 'excerpt',
+                      startSeconds: range.endSeconds - seconds,
+                      endSeconds: range.endSeconds,
+                    },
+              },
+            },
+          ]),
+        ),
+      ).toMatchObject({ status: 'committed' });
+      expect(clip.getFileStartTime()).toBeCloseTo(edge.getFileStartTime(), 12);
+      expect(clip.getExcerpt()).toEqual(edge.getExcerpt());
+      expect(resolveEditorTarget(data, target)?.sObj).toBe(clip);
+      expect(history.read()).toMatchObject({ undoLabel: label, length: 1 });
+      expect(history.isDirty()).toBe(true);
+
+      const after = data.saveToString();
+      const reopened = BlueData.loadFromString(after);
+      const restored = resolveEditorTarget(reopened, target)?.sObj;
+      expect(restored).toBeInstanceOf(AudioClip);
+      if (!(restored instanceof AudioClip)) throw new Error('Missing reopened AudioClip');
+      expect(restored.getAudioFile()).toBe('offline.wav');
+      expect(restored.getFileStartTime()).toBe(clip.getFileStartTime());
+      expect(restored.getExcerpt()).toEqual(clip.getExcerpt());
+      expect(restored.getSubjectiveDuration()).toEqual(clip.getSubjectiveDuration());
+      expect(restored.getSubjectiveDuration().getValue()).toBeCloseTo(bin ? 6 : seconds, 12);
+
+      expect(await undo()).toMatchObject({ status: 'committed' });
+      expect(resolveEditorTarget(data, target)?.sObj).toBe(clip);
+      expect(data.saveToString()).toBe(before);
+      expect(history.isDirty()).toBe(false);
+      expect(await redo()).toMatchObject({ status: 'committed' });
+      expect(resolveEditorTarget(data, target)?.sObj).toBe(clip);
+      expect(data.saveToString()).toBe(after);
+      expect(history.isDirty()).toBe(true);
     },
   );
 

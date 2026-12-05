@@ -1217,18 +1217,20 @@ export function applyPatchToDocument(
               tempoPoints: doc.editor.playbackTempoPoints,
             }
           : doc.timeContext;
-        let nextEndSeconds: number;
+        let sourceDelta: number;
         if (doc.editor.excerpt.mode === 'original') {
           const oldEnd =
             startBeat + (doc.editor.playbackDurationBeats ?? doc.shared.subjectiveDuration.value);
-          const deltaSec = beatsToSeconds(edit.beat, clock) - beatsToSeconds(oldEnd, clock);
-          nextEndSeconds = doc.editor.excerpt.endSeconds + deltaSec;
+          sourceDelta = beatsToSeconds(edit.beat, clock) - beatsToSeconds(oldEnd, clock);
         } else {
           const sourceBpm = doc.editor.excerpt.sourceBpm;
           if (!sourceBpm) return doc;
           const oldEnd = startBeat + doc.shared.subjectiveDuration.value;
-          nextEndSeconds = doc.editor.excerpt.endSeconds + ((edit.beat - oldEnd) * 60) / sourceBpm;
+          sourceDelta = (edit.beat - oldEnd) * (60 / sourceBpm);
         }
+        const nextStartSeconds = doc.editor.fileStartTime - (doc.editor.reverse ? sourceDelta : 0);
+        let nextEndSeconds = doc.editor.excerpt.endSeconds + (doc.editor.reverse ? 0 : sourceDelta);
+        if (nextStartSeconds < -1e-9) return doc;
         if (
           doc.editor.audioDuration > 0 &&
           nextEndSeconds > doc.editor.audioDuration &&
@@ -1239,7 +1241,7 @@ export function applyPatchToDocument(
         }
         next = editExcerpt(doc.editor.fileStartTime, doc.editor.excerpt, {
           kind: 'excerpt',
-          startSeconds: doc.editor.fileStartTime,
+          startSeconds: Math.max(0, nextStartSeconds),
           endSeconds: nextEndSeconds,
         });
       } else {

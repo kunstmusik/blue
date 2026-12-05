@@ -214,7 +214,9 @@ export default function ScoreObjectPropertiesForm({
           beats: value,
           startBeat: shared.startTime.value,
           fileStartTime: audioClipEditor.fileStartTime,
+          sourceEndSeconds: audioExcerpt.endSeconds,
           audioDuration: audioClipEditor.audioDuration,
+          reverse: audioClipEditor.reverse,
           sourceBpm: audioExcerpt.sourceBpm,
           fadeIn: audioClipEditor.fadeIn,
           fadeOut: audioClipEditor.fadeOut,
@@ -363,11 +365,13 @@ export default function ScoreObjectPropertiesForm({
 
   const handleDurationSecondsCommit = useCallback(
     (seconds: number): string | void => {
-      if (!audioClipEditor) return;
+      if (!audioClipEditor || !audioExcerpt) return;
       const result = buildValidatedBoundedAudioClipDurationSecondsEdit({
         seconds,
         fileStartTime: audioClipEditor.fileStartTime,
+        sourceEndSeconds: audioExcerpt.endSeconds,
         audioDuration: audioClipEditor.audioDuration,
+        reverse: audioClipEditor.reverse,
         fadeIn: audioClipEditor.fadeIn,
         fadeOut: audioClipEditor.fadeOut,
       });
@@ -383,7 +387,7 @@ export default function ScoreObjectPropertiesForm({
         );
       }
     },
-    [audioClipEditor, onPatch, target],
+    [audioClipEditor, audioExcerpt, onPatch, target],
   );
 
   return (

@@ -574,51 +574,67 @@ function formatBoundedDurationMax(value: number): string {
   return Number(value.toFixed(3)).toString();
 }
 
-export function buildValidatedBoundedAudioClipDurationSecondsEdit(params: {
-  seconds: number;
+interface BoundedAudioClipDurationParams {
   fileStartTime: number;
+  sourceEndSeconds: number;
   audioDuration: number;
+  reverse: boolean;
   fadeIn: number;
   fadeOut: number;
-}): AudioClipDurationValidationResult {
-  const { seconds, fileStartTime, audioDuration, fadeIn, fadeOut } = params;
+}
+
+function maxBoundedAudioClipDurationSeconds({
+  audioDuration,
+  fileStartTime,
+  reverse,
+  sourceEndSeconds,
+}: BoundedAudioClipDurationParams): number {
+  if (reverse) return sourceEndSeconds;
+  return audioDuration > 0 ? Math.max(0, audioDuration - fileStartTime) : Infinity;
+}
+
+export function buildValidatedBoundedAudioClipDurationSecondsEdit(
+  params: BoundedAudioClipDurationParams & { seconds: number },
+): AudioClipDurationValidationResult {
+  const { seconds, fileStartTime, sourceEndSeconds, reverse, fadeIn, fadeOut } = params;
   if (!Number.isFinite(seconds) || seconds <= 0) {
     return { error: 'Enter a valid positive duration.' };
   }
-  const maxSeconds = audioDuration > 0 ? Math.max(0, audioDuration - fileStartTime) : Infinity;
-  if (audioDuration > 0 && seconds > maxSeconds + 1e-6) {
+  const maxSeconds = maxBoundedAudioClipDurationSeconds(params);
+  if (seconds > maxSeconds + 1e-6) {
     return {
       error: `Duration cannot exceed remaining recording (${formatBoundedDurationMax(maxSeconds)} s). Switch to Sync or Re-Pitch and edit Beats to stretch.`,
     };
   }
-  const clampedSeconds = audioDuration > 0 ? Math.min(seconds, maxSeconds) : seconds;
+  const clampedSeconds = Math.min(seconds, maxSeconds);
   if (fadeIn + fadeOut > clampedSeconds + 1e-9) {
     return { error: 'Shorten the fades to fit this duration.' };
   }
+  // Keep the playback start fixed and avoid a round trip through the Score clock.
   return {
     edit: {
       kind: 'excerpt',
-      startSeconds: fileStartTime,
-      endSeconds: fileStartTime + clampedSeconds,
+      startSeconds: reverse ? sourceEndSeconds - clampedSeconds : fileStartTime,
+      endSeconds: reverse ? sourceEndSeconds : fileStartTime + clampedSeconds,
     },
   };
 }
 
-export function buildValidatedBoundedAudioClipDurationBeatsEdit(params: {
-  beats: number;
-  startBeat: number;
-  fileStartTime: number;
-  audioDuration: number;
-  sourceBpm?: number;
-  fadeIn: number;
-  fadeOut: number;
-  playbackClock: TimeConversionContext;
-}): AudioClipDurationValidationResult {
+export function buildValidatedBoundedAudioClipDurationBeatsEdit(
+  params: BoundedAudioClipDurationParams & {
+    beats: number;
+    startBeat: number;
+    sourceBpm?: number;
+    playbackClock: TimeConversionContext;
+  },
+): AudioClipDurationValidationResult {
   const {
     beats,
     startBeat,
     fileStartTime,
+    sourceEndSeconds,
     audioDuration,
+    reverse,
     sourceBpm,
     fadeIn,
     fadeOut,
@@ -627,21 +643,29 @@ export function buildValidatedBoundedAudioClipDurationBeatsEdit(params: {
   if (!Number.isFinite(beats) || beats <= 0) {
     return { error: 'Enter a valid positive duration.' };
   }
-  const maxSeconds = audioDuration > 0 ? Math.max(0, audioDuration - fileStartTime) : Infinity;
-  const maxBeats = audioDuration > 0 && sourceBpm ? (maxSeconds * sourceBpm) / 60 : Infinity;
-  if (audioDuration > 0 && sourceBpm && beats > maxBeats + 1e-6) {
+  const maxSeconds = maxBoundedAudioClipDurationSeconds(params);
+  const maxBeats = sourceBpm ? (maxSeconds * sourceBpm) / 60 : Infinity;
+  if (beats > maxBeats + 1e-6) {
     return {
       error: `Duration cannot exceed remaining recording (${formatBoundedDurationMax(maxBeats)} beats). Edit Beats to stretch.`,
     };
   }
-  const effectiveBeats = audioDuration > 0 && sourceBpm ? Math.min(beats, maxBeats) : beats;
+  const effectiveBeats = Math.min(beats, maxBeats);
   const nextOutputSeconds =
     beatsToSeconds(startBeat + effectiveBeats, playbackClock) -
     beatsToSeconds(startBeat, playbackClock);
   if (fadeIn + fadeOut > nextOutputSeconds + 1e-9) {
     return { error: 'Shorten the fades to fit this duration.' };
   }
-  if (audioDuration > 0 && sourceBpm && fileStartTime + (beats * 60) / sourceBpm > audioDuration) {
+  if (reverse && effectiveBeats === maxBeats) {
+    return { edit: { kind: 'excerpt', startSeconds: 0, endSeconds: sourceEndSeconds } };
+  }
+  if (
+    !reverse &&
+    audioDuration > 0 &&
+    sourceBpm &&
+    fileStartTime + (beats * 60) / sourceBpm > audioDuration
+  ) {
     return {
       edit: {
         kind: 'excerpt',
@@ -650,10 +674,5 @@ export function buildValidatedBoundedAudioClipDurationBeatsEdit(params: {
       },
     };
   }
-  return {
-    edit: {
-      kind: 'rightEdge',
-      beat: startBeat + beats,
-    },
-  };
+  return { edit: { kind: 'rightEdge', beat: startBeat + effectiveBeats } };
 }

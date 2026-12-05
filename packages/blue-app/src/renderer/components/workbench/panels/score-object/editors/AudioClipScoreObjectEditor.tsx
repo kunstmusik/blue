@@ -513,7 +513,9 @@ function AudioClipScoreObjectEditorContent({
           beats: value,
           startBeat: document.shared.startTime.value,
           fileStartTime: canonicalStart,
+          sourceEndSeconds: editor.excerpt.endSeconds,
           audioDuration: sourceLength,
+          reverse: editor.reverse,
           sourceBpm: editor.excerpt.sourceBpm,
           fadeIn: editor.fadeIn,
           fadeOut: editor.fadeOut,
@@ -553,6 +555,7 @@ function AudioClipScoreObjectEditorContent({
       editor.fadeOut,
       editor.fileStartTime,
       editor.looping,
+      editor.reverse,
       onPatch,
       playbackClock,
       sourceLength,
@@ -561,17 +564,28 @@ function AudioClipScoreObjectEditorContent({
 
   const handleDurationSecondsCommit = useCallback(
     (seconds: number): string | void => {
+      if (!editor.excerpt) return;
       const result = buildValidatedBoundedAudioClipDurationSecondsEdit({
         seconds,
         fileStartTime: canonicalStart,
+        sourceEndSeconds: editor.excerpt.endSeconds,
         audioDuration: sourceLength,
+        reverse: editor.reverse,
         fadeIn: editor.fadeIn,
         fadeOut: editor.fadeOut,
       });
       if (result.error) return result.error;
       if (result.edit) commitTiming(result.edit, 'Trim Audio Clip');
     },
-    [canonicalStart, commitTiming, editor.fadeIn, editor.fadeOut, sourceLength],
+    [
+      canonicalStart,
+      commitTiming,
+      editor.excerpt,
+      editor.fadeIn,
+      editor.fadeOut,
+      editor.reverse,
+      sourceLength,
+    ],
   );
 
   const commitSourceStart = useCallback(
