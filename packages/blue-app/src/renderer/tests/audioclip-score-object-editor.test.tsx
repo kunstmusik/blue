@@ -18,7 +18,16 @@ import {
   type ScoreObjectEditorDocumentSnapshot,
 } from '../../shared/project-editor';
 import AudioClipScoreObjectEditor from '../components/workbench/panels/score-object/editors/AudioClipScoreObjectEditor';
+import ScoreObjectPropertiesForm from '../components/workbench/panels/score-object/ScoreObjectPropertiesForm';
 import { applyPatchToDocument } from '../components/workbench/panels/score-object/score-object-document-reducer';
+import { clearWaveformCache } from '../components/workbench/panels/score/bar-renderers/waveform-cache';
+import {
+  getProjectHistoryProjection,
+  setProjectHistoryProjection,
+} from '../hooks/use-project-history';
+import { settleHistoryEditors } from '../lib/history-scope-router';
+import { usePlaybackStore } from '../stores/playback-store';
+import { useProjectStore } from '../stores/project-store';
 
 function setInputValue(input: HTMLInputElement, value: string) {
   const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
@@ -39,7 +48,7 @@ function triggerBlur(input: HTMLInputElement) {
   input.dispatchEvent(new Event('blur', { bubbles: false }));
 }
 
-describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
+describe('AudioClipScoreObjectEditor — Compact UI, TimeUnits, Processing, and Interactions', () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
 
@@ -105,6 +114,12 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
         fadeOut: 0.75,
         fadeOutType: 'CONSTANT_POWER',
         looping: true,
+        gainDb: 0,
+        transposeSemitones: 0,
+        detuneCents: 0,
+        reverse: false,
+        invertPolarity: false,
+        channelMode: 'stereo',
         ...editorOverrides,
       },
       timeContext,
@@ -126,66 +141,179 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
     if (container && container.parentNode) {
       container.parentNode.removeChild(container);
     }
+    clearWaveformCache();
     container = null;
     root = null;
   });
 
-  it('renders all fields with proper timecode formats and tooltips, without extraneous bottom rows', () => {
+  it.each(['timeline', 'clips'] as const)(
+    'settles only authored drafts in the %s editor before Save',
+    async (ownerKind) => {
+      const onPatch = vi.fn();
+      const initial = createDoc({ fadeIn: 0.123456, fadeOut: 0.234567, fileStartTime: 0.5 });
+      initial.target = {
+        ...initial.target,
+        ownerKind,
+        ...(ownerKind === 'clips'
+          ? { clips: { groupId: 'g', trackId: 't', sceneId: 's', clipId: 'c' } }
+          : {}),
+      };
+      act(() => root!.render(<AudioClipScoreObjectEditor document={initial} onPatch={onPatch} />));
+      const bpm = container!.querySelector<HTMLInputElement>('[aria-label="Source BPM"]')!;
+      const beats = container!.querySelector<HTMLInputElement>('[name="beats"]')!;
+      const fadeIn = container!.querySelector<HTMLInputElement>('[aria-label="Fade In (s)"]')!;
+      const fadeOut = container!.querySelector<HTMLInputElement>('[aria-label="Fade Out (s)"]')!;
+      act(() => {
+        beats.focus();
+        bpm.focus();
+        fadeIn.focus();
+        fadeOut.focus();
+        setInputValue(fadeOut, '0.9');
+      });
+      act(() =>
+        fadeOut.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+      );
+      act(() => bpm.focus());
+      expect(onPatch).not.toHaveBeenCalled();
+
+      act(() => setInputValue(bpm, '129'));
+      await act(async () => settleHistoryEditors());
+      expect(onPatch).toHaveBeenCalledTimes(1);
+      expect(onPatch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ edit: expect.objectContaining({ kind: 'fitBpm', bpm: 129 }) }),
+        { label: 'Fit Audio Clip to Beats' },
+      );
+      const gain = container!.querySelector<HTMLInputElement>('[aria-label="Gain (dB)"]')!;
+      act(() => gain.focus());
+      act(() => setInputValue(gain, '-3.5'));
+      await act(async () => settleHistoryEditors());
+      act(() => gain.blur());
+      expect(onPatch).toHaveBeenCalledTimes(2);
+      expect(onPatch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ patch: { gainDb: -3.5 } }),
+        { label: 'Edit Audio Clip Gain' },
+      );
+    },
+  );
+
+  it.each([AudioClipScoreObjectEditor, ScoreObjectPropertiesForm])(
+    'reconciles committed Duration after focused Undo and Redo in $name',
+    (Editor) => {
+      const onPatch = vi.fn();
+      const doc = createDoc({
+        durationBeats: 3,
+        fileStartTime: 0.5,
+        excerpt: { mode: 'original', endSeconds: 3.5 },
+      });
+      const render = (snapshot: ScoreObjectEditorDocumentSnapshot) =>
+        act(() => root!.render(<Editor document={snapshot} onPatch={onPatch} />));
+      render(doc);
+      const field = container!.querySelector<HTMLInputElement>('input[aria-label="Duration"]')!;
+      const format = container!.querySelector<HTMLElement>('[aria-label="Duration format"]')!;
+      act(() => field.focus());
+      act(() => setInputValue(field, '2oops'));
+      act(() => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+      expect(field.getAttribute('aria-invalid')).toBe('true');
+      expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+        'valid positive duration',
+      );
+      expect(onPatch).not.toHaveBeenCalled();
+      act(() => setInputValue(field, '1.75'));
+      act(() => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+      expect(onPatch).toHaveBeenCalledTimes(1);
+      const changed = applyPatchToDocument(doc, onPatch.mock.calls[0][0]);
+      render(changed);
+      expect(field.value).toBe('1.75');
+      expect(format.textContent).toMatch(/Sec/);
+
+      render(doc);
+      expect(document.activeElement).toBe(field);
+      expect(field.value).toBe('3');
+      act(() => field.blur());
+      expect(onPatch).toHaveBeenCalledTimes(1);
+
+      act(() => field.focus());
+      render(changed);
+      expect(field.value).toBe('1.75');
+      act(() => setInputValue(field, '1.625'));
+      act(() => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+      expect(onPatch).toHaveBeenCalledTimes(2);
+      const next = applyPatchToDocument(changed, onPatch.mock.calls[1][0]);
+      expect(next.shared.subjectiveDuration).toMatchObject({ value: 1.625, timeBase: 'SECONDS' });
+    },
+  );
+
+  it.each(['timeline', 'clips'] as const)(
+    'rejects overlapping numeric fades and accepts either exact boundary in the %s owner',
+    (ownerKind) => {
+      const onPatch = vi.fn();
+      const doc = createDoc({
+        fileStartTime: 0.5,
+        excerpt: { mode: 'original', endSeconds: 3.5 },
+        fadeIn: 0.123456,
+        fadeOut: 0.234567,
+      });
+      doc.target = { ...doc.target, ownerKind };
+      act(() => root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={onPatch} />));
+      for (const [side, invalid, exact, key] of [
+        ['In', '2.9', '2.765433', 'fadeIn'],
+        ['Out', '2.95', '2.876544', 'fadeOut'],
+      ] as const) {
+        onPatch.mockClear();
+        const input = container!.querySelector<HTMLInputElement>(
+          `[aria-label="Fade ${side} (s)"]`,
+        )!;
+        act(() => setInputValue(input, invalid));
+        act(() => triggerBlur(input));
+        expect(onPatch).not.toHaveBeenCalled();
+        expect(container!.querySelector('[role="alert"]')?.textContent).toContain('both fades');
+
+        act(() => setInputValue(input, exact));
+        act(() => triggerBlur(input));
+        expect(onPatch).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ patch: { [key]: Number(exact) } }),
+          { label: 'Edit Audio Clip Fades' },
+        );
+      }
+    },
+  );
+
+  it('renders compact header metadata, paired fade controls, and no extraneous Channels row', () => {
     const doc = createDoc();
     act(() => {
       root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={() => {}} />);
     });
 
-    const inputs = container!.querySelectorAll('input[type="text"]');
-    const inputValues = Array.from(inputs).map((input) => (input as HTMLInputElement).value);
+    const audioFileLabel = container!.querySelector('[aria-label="Audio File"]');
+    expect(audioFileLabel?.textContent).toBe('kick.wav');
+    expect(audioFileLabel?.getAttribute('title')).toBe('samples/kick.wav');
 
-    // Audio File
-    expect(inputValues).toContain('samples/kick.wav');
+    const textContent = container!.textContent ?? '';
+    expect(textContent).toContain('Stereo');
+    expect(textContent).toContain('0:00:10.000');
+    expect(textContent).not.toContain('Channels');
 
-    // File Start: 1.5s -> 0:00:01.500
-    const fileStartInput = container!.querySelector(
-      'input[title="File start offset (H:MM:SS.mmm)"]',
-    ) as HTMLInputElement;
-    expect(fileStartInput).not.toBeNull();
-    expect(fileStartInput.value).toBe('0:00:01.500');
+    const startInput = container!.querySelector<HTMLInputElement>('input[name="sourceStart"]')!;
+    expect(startInput.value).toBe('1.5');
 
-    // File Duration: 10s -> 0:00:10.000
-    const durationInput = container!.querySelector(
-      'input[title="Total audio file duration"]',
-    ) as HTMLInputElement;
-    expect(durationInput).not.toBeNull();
-    expect(durationInput.value).toBe('0:00:10.000');
-    expect(durationInput.disabled).toBe(true);
-
-    // Fade In: 0.5s -> 0:00:00.500
     const fadeInInput = container!.querySelector(
       'input[title="Fade in time in seconds"]',
     ) as HTMLInputElement;
-    expect(fadeInInput).not.toBeNull();
     expect(fadeInInput.value).toBe('0:00:00.500');
 
-    // Fade Out: 0.75s -> 0:00:00.750
     const fadeOutInput = container!.querySelector(
       'input[title="Fade out time in seconds"]',
     ) as HTMLInputElement;
-    expect(fadeOutInput).not.toBeNull();
     expect(fadeOutInput.value).toBe('0:00:00.750');
 
-    // Looping checkbox
     const loopingInput = container!.querySelector('input[type="checkbox"]') as HTMLInputElement;
-    expect(loopingInput).not.toBeNull();
     expect(loopingInput.checked).toBe(true);
 
-    // Fade Types selects
     const selects = container!.querySelectorAll('[role="combobox"]');
-    expect(selects.length).toBeGreaterThanOrEqual(2);
-
-    // Parity: Extraneous "Channels" and "Audio Duration" bottom rows should NOT exist
-    const textContent = container!.textContent ?? '';
-    expect(textContent).not.toContain('Channels');
+    expect(selects.length).toBeGreaterThanOrEqual(5);
   });
 
-  it('clamps a bounded fade in output seconds at the clip placement tempo', () => {
+  it('rejects overlap and accepts a fade through the exact boundary at the clip placement tempo', () => {
     const onPatch = vi.fn();
     const doc = createDoc(
       { durationBeats: 4, excerpt: { mode: 'sync', sourceBpm: 120, endSeconds: 3.5 } },
@@ -208,11 +336,18 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
     )!;
     act(() => setInputValue(input, '2'));
     act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-    expect(onPatch).toHaveBeenCalledWith({
-      type: 'updateTypeSpecificEditor',
-      target: baseTarget,
-      patch: { fadeOut: 1.5 },
-    });
+    expect(onPatch).not.toHaveBeenCalled();
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain('both fades');
+    act(() => setInputValue(input, '1.5'));
+    act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(onPatch).toHaveBeenCalledExactlyOnceWith(
+      {
+        type: 'updateTypeSpecificEditor',
+        target: baseTarget,
+        patch: { fadeOut: 1.5 },
+      },
+      { label: 'Edit Audio Clip Fades' },
+    );
     expect(input.value).toBe('0:00:01.500');
   });
 
@@ -249,7 +384,22 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
     },
   );
 
-  it('checks prospective Fit from Original with the effective playback tempo', () => {
+  it('locates the output fades at the audible reversed excerpt boundaries', () => {
+    const doc = createDoc({
+      fileStartTime: 1.5,
+      excerpt: { mode: 'original', endSeconds: 3.5 },
+      fadeIn: 0.25,
+      fadeOut: 0.5,
+      reverse: true,
+    });
+    act(() => root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={() => {}} />));
+    const description = container!.querySelector('[role="img"]')!.getAttribute('aria-describedby')!;
+    expect(document.getElementById(description)?.textContent).toBe(
+      'Fade in from 3.250 to 3.500 source seconds. Fade out from 1.500 to 2.000 source seconds.',
+    );
+  });
+
+  it('checks prospective Fit from Original with the effective playback tempo and commits immediately', () => {
     const onPatch = vi.fn();
     const doc = createDoc({
       durationBeats: 2,
@@ -258,20 +408,22 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
     act(() => {
       root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={onPatch} />);
     });
-    const form = container!.querySelector<HTMLFormElement>(
-      'form[aria-label="AudioClip source timing"]',
+
+    const syncButton = Array.from(container!.querySelectorAll('button')).find(
+      (btn) => btn.textContent === 'Sync',
     )!;
-    act(() => form.requestSubmit());
+    act(() => syncButton.click());
     expect(onPatch).not.toHaveBeenCalled();
-    expect(form.textContent).toContain('Shorten the fades to fit the selected passage.');
-    const beats = form.querySelector<HTMLInputElement>('input[name="beats"]')!;
+    expect(container!.textContent).toContain('Shorten the fades to fit the selected passage.');
+
+    const beats = container!.querySelector<HTMLInputElement>('input[name="beats"]')!;
     act(() => setInputValue(beats, '3'));
-    act(() => form.requestSubmit());
+    act(() => beats.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
     expect(onPatch).toHaveBeenCalledWith(
       {
         type: 'editAudioClipTiming',
         target: baseTarget,
-        edit: { kind: 'fitBeats', beats: 3, startSeconds: 1.5, endSeconds: 10 },
+        edit: { kind: 'fitBeats', beats: 3, startSeconds: 1.5, endSeconds: 10, mode: 'sync' },
       },
       { label: 'Fit Audio Clip to Beats' },
     );
@@ -297,9 +449,9 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
     expect(container!.querySelector('[data-fade="out"]')).toBeNull();
   });
 
-  it('handles Fade In text commit, parsing timecode and clamping against duration - fadeOut', () => {
+  it('handles Fade In text commit, parsing timecode and rejecting overlap with Fade Out', () => {
     const onPatch = vi.fn();
-    const doc = createDoc({ durationBeats: 4, fadeOut: 1.0 }); // max fadeIn = 4 - 1 = 3.0
+    const doc = createDoc({ durationBeats: 4, fadeOut: 1.0 });
 
     act(() => {
       root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={onPatch} />);
@@ -309,7 +461,6 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
       'input[title="Fade in time in seconds"]',
     ) as HTMLInputElement;
 
-    // Enter valid plain seconds "2.25"
     act(() => {
       setInputValue(fadeInInput, '2.25');
     });
@@ -317,16 +468,18 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
       fadeInInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
 
-    expect(onPatch).toHaveBeenCalledWith({
-      type: 'updateTypeSpecificEditor',
-      target: baseTarget,
-      patch: { fadeIn: 2.25 },
-    });
+    expect(onPatch).toHaveBeenCalledWith(
+      {
+        type: 'updateTypeSpecificEditor',
+        target: baseTarget,
+        patch: { fadeIn: 2.25 },
+      },
+      { label: 'Edit Audio Clip Fades' },
+    );
     expect(fadeInInput.value).toBe('0:00:02.250');
 
     onPatch.mockClear();
 
-    // Enter value exceeding limit (5.0 > 3.0) -> clamped to 3.0 via Enter or Blur
     act(() => {
       setInputValue(fadeInInput, '5.0');
     });
@@ -334,17 +487,14 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
       triggerBlur(fadeInInput);
     });
 
-    expect(onPatch).toHaveBeenCalledWith({
-      type: 'updateTypeSpecificEditor',
-      target: baseTarget,
-      patch: { fadeIn: 3.0 },
-    });
-    expect(fadeInInput.value).toBe('0:00:03.000');
+    expect(onPatch).not.toHaveBeenCalled();
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain('both fades');
+    expect(fadeInInput.value).toBe('0:00:00.500');
   });
 
-  it('handles Fade Out text commit, parsing timecode and clamping against duration - fadeIn', () => {
+  it('handles Fade Out text commit, parsing timecode and rejecting overlap with Fade In', () => {
     const onPatch = vi.fn();
-    const doc = createDoc({ durationBeats: 5, fadeIn: 1.5 }); // max fadeOut = 5 - 1.5 = 3.5
+    const doc = createDoc({ durationBeats: 5, fadeIn: 1.5 });
 
     act(() => {
       root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={onPatch} />);
@@ -354,7 +504,6 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
       'input[title="Fade out time in seconds"]',
     ) as HTMLInputElement;
 
-    // Enter timecode "0:00:02.000"
     act(() => {
       setInputValue(fadeOutInput, '0:00:02.000');
     });
@@ -362,16 +511,18 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
       fadeOutInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
 
-    expect(onPatch).toHaveBeenCalledWith({
-      type: 'updateTypeSpecificEditor',
-      target: baseTarget,
-      patch: { fadeOut: 2.0 },
-    });
+    expect(onPatch).toHaveBeenCalledWith(
+      {
+        type: 'updateTypeSpecificEditor',
+        target: baseTarget,
+        patch: { fadeOut: 2.0 },
+      },
+      { label: 'Edit Audio Clip Fades' },
+    );
     expect(fadeOutInput.value).toBe('0:00:02.000');
 
     onPatch.mockClear();
 
-    // Enter value exceeding limit (10.0 > 3.5) -> clamped to 3.5
     act(() => {
       setInputValue(fadeOutInput, '10.0');
     });
@@ -379,15 +530,12 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
       triggerBlur(fadeOutInput);
     });
 
-    expect(onPatch).toHaveBeenCalledWith({
-      type: 'updateTypeSpecificEditor',
-      target: baseTarget,
-      patch: { fadeOut: 3.5 },
-    });
-    expect(fadeOutInput.value).toBe('0:00:03.500');
+    expect(onPatch).not.toHaveBeenCalled();
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain('both fades');
+    expect(fadeOutInput.value).toBe('0:00:00.750');
   });
 
-  it('clamps seconds-based fades against beat durations at the active tempo', () => {
+  it('rejects seconds-based fades exceeding the beat duration at the active tempo', () => {
     const onPatch = vi.fn();
     const doc = createDoc({ durationBeats: 20, fadeOut: 0 }, tempo120Context);
 
@@ -403,13 +551,9 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
       fadeInInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
 
-    // 20 beats at 120 BPM is 10 seconds, not 20 seconds.
-    expect(onPatch).toHaveBeenCalledWith({
-      type: 'updateTypeSpecificEditor',
-      target: baseTarget,
-      patch: { fadeIn: 10 },
-    });
-    expect(fadeInInput.value).toBe('0:00:10.000');
+    expect(onPatch).not.toHaveBeenCalled();
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain('both fades');
+    expect(fadeInInput.value).toBe('0:00:00.500');
   });
 
   it('clamps the duration editor in canonical beats at the active tempo', () => {
@@ -428,23 +572,22 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
       root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={onPatch} />);
     });
 
-    const durationLabel = Array.from(container!.querySelectorAll('label')).find(
-      (label) => label.textContent === 'Duration',
-    );
-    const durationInput =
-      durationLabel?.parentElement?.querySelector<HTMLInputElement>('input[type="text"]');
-    expect(durationInput).toBeDefined();
-
+    const durationInput = container!.querySelector<HTMLInputElement>(
+      'input[aria-label="Duration"]',
+    )!;
     act(() => {
-      setInputValue(durationInput!, '40');
-      durationInput!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      setInputValue(durationInput, '40');
+      durationInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
 
-    expect(onPatch).toHaveBeenCalledWith({
-      type: 'updateSharedProperties',
-      target: baseTarget,
-      patch: { subjectiveDuration: { value: 20, timeBase: 'BEATS' } },
-    });
+    expect(onPatch).toHaveBeenCalledWith(
+      {
+        type: 'updateSharedProperties',
+        target: baseTarget,
+        patch: { subjectiveDuration: { value: 20, timeBase: 'BEATS' } },
+      },
+      { label: 'Edit Audio Clip Duration' },
+    );
   });
 
   it('optimistically clamps duration in beats when tempo is enabled', () => {
@@ -463,7 +606,6 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
       patch: { looping: false },
     });
 
-    // 10 seconds at 120 BPM is 20 beats.
     expect(next.shared.subjectiveDuration.value).toBe(20);
   });
 
@@ -539,10 +681,7 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
     );
     doc.shared.startTime.value = 6;
     act(() => root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={onPatch} />));
-    const duration = Array.from(container!.querySelectorAll('label')).find(
-      (label) => label.textContent === 'Duration',
-    );
-    const input = duration!.parentElement!.querySelector<HTMLInputElement>('input[type="text"]')!;
+    const input = container!.querySelector<HTMLInputElement>('input[aria-label="Duration"]')!;
     act(() => {
       setInputValue(input, '2');
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
@@ -553,7 +692,7 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
     );
   });
 
-  it('fits a timeline selection through accessible numeric inputs without opening Clips', () => {
+  it('fits a timeline selection through immediate-commit numeric inputs and ÷2 / ×2 buttons', () => {
     const onPatch = vi.fn();
     act(() =>
       root!.render(
@@ -563,49 +702,786 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
         />,
       ),
     );
-    const form = container!.querySelector('form')!;
-    const beats = form.querySelector<HTMLInputElement>('input[name="beats"]')!;
+    const beats = container!.querySelector<HTMLInputElement>('input[name="beats"]')!;
     expect(beats.labels?.[0]?.textContent).toBe('Beats');
     act(() => setInputValue(beats, '6'));
-    expect(form.querySelector<HTMLInputElement>('input[name="sourceBpm"]')?.value).toBe('180');
+    expect(container!.querySelector<HTMLInputElement>('input[name="sourceBpm"]')?.value).toBe(
+      '180',
+    );
     act(() => beats.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
     expect(beats.value).toBe('4');
     expect(onPatch).not.toHaveBeenCalled();
-    act(() => form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true })));
+
+    act(() => setInputValue(beats, '4'));
+    act(() => beats.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
     expect(onPatch).toHaveBeenCalledExactlyOnceWith(
       {
         target: baseTarget,
         type: 'editAudioClipTiming',
-        edit: { kind: 'fitBeats', beats: 4, startSeconds: 6, endSeconds: 8 },
+        edit: { kind: 'fitBeats', beats: 4, startSeconds: 6, endSeconds: 8, mode: 'sync' },
+      },
+      { label: 'Fit Audio Clip to Beats' },
+    );
+
+    onPatch.mockClear();
+    const doubleBtn = container!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Double beats"]',
+    )!;
+    act(() => doubleBtn.click());
+    expect(onPatch).toHaveBeenCalledExactlyOnceWith(
+      {
+        target: baseTarget,
+        type: 'editAudioClipTiming',
+        edit: { kind: 'fitBeats', beats: 8, startSeconds: 6, endSeconds: 8, mode: 'sync' },
       },
       { label: 'Fit Audio Clip to Beats' },
     );
   });
 
-  it('clamps File Start offset to audioDuration on commit', () => {
+  it('rejects trim to EOF and retains the native-speed remainder for a new non-looping clip', () => {
     const onPatch = vi.fn();
-    const doc = createDoc({ audioDuration: 8.0, fileStartTime: 1.0 });
+    const doc = createDoc({
+      audioDuration: 4,
+      fileStartTime: 0,
+      durationBeats: 4,
+      looping: false,
+      fadeIn: 0,
+      fadeOut: 0,
+    });
+    act(() => root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={onPatch} />));
+    const input = container!.querySelector<HTMLInputElement>('input[name="sourceStart"]')!;
+    act(() => setInputValue(input, '4'));
+    act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(onPatch).not.toHaveBeenCalled();
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'within the recording',
+    );
+
+    act(() => setInputValue(input, '1'));
+    act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(onPatch).toHaveBeenCalledExactlyOnceWith(
+      {
+        type: 'editAudioClipTiming',
+        target: baseTarget,
+        edit: { kind: 'excerpt', startSeconds: 1, endSeconds: 4 },
+      },
+      { label: 'Trim Audio Clip' },
+    );
+    const trimmed = applyPatchToDocument(doc, onPatch.mock.calls[0][0]);
+    expect(trimmed.shared.subjectiveDuration).toMatchObject({ value: 3, timeBase: 'SECONDS' });
+  });
+
+  it('enforces appropriate TimeUnits for bounded Original vs Sync clips in both editors', () => {
+    const originalDoc = createDoc(
+      {
+        fileStartTime: 1,
+        audioDuration: 10,
+        excerpt: { mode: 'original', endSeconds: 3 },
+        durationBeats: 6,
+      },
+      tempo120Context,
+    );
+    originalDoc.shared.subjectiveDuration = {
+      value: 4,
+      timeBase: 'SECONDS',
+      displayText: '2.0000',
+    };
+    const onPatch = vi.fn();
+
+    act(() => {
+      root!.render(
+        <div>
+          <AudioClipScoreObjectEditor document={originalDoc} onPatch={onPatch} />
+          <ScoreObjectPropertiesForm document={originalDoc} onPatch={onPatch} />
+        </div>,
+      );
+    });
+
+    // Bounded Original duration input displays exact 2s (not tempo-warped) and accepts wall-clock seconds.
+    const editorDuration = container!.querySelector<HTMLInputElement>(
+      'input[aria-label="Duration"]',
+    )!;
+    expect(editorDuration.value).toBe('2');
+    act(() => {
+      setInputValue(editorDuration, '3.5');
+      editorDuration.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(onPatch).toHaveBeenCalledWith(
+      {
+        type: 'editAudioClipTiming',
+        target: baseTarget,
+        edit: { kind: 'excerpt', startSeconds: 1, endSeconds: 4.5 },
+      },
+      { label: 'Trim Audio Clip' },
+    );
+  });
+
+  it('edits gain, normalize, polarity, reverse, pitch, channel mode, repitch, relink, and Clips mode', async () => {
+    const onPatch = vi.fn();
+    const editAudioClipMedia = vi.fn().mockResolvedValue({ status: 'cancelled' });
+    const prevBlueApi = window.blueAPI;
+    const commitProjectHistory = vi.fn().mockResolvedValue({ status: 'committed', revision: 1 });
+    window.blueAPI = { ...prevBlueApi, editAudioClipMedia, commitProjectHistory };
+    const previousDocumentId = useProjectStore.getState().documentId;
+    useProjectStore.setState({ documentId: 'media-editor-test' });
+
+    try {
+      const clipsTarget = {
+        ...baseTarget,
+        selectionId: 'clip-1',
+        ownerKind: 'clips' as const,
+        displayContext: 'clips' as const,
+        location: undefined,
+        clips: { sceneId: 'scene-1', groupId: 'g-1', trackId: 't-1', clipId: 'clip-1' },
+      };
+      const doc = createDoc({
+        target: clipsTarget,
+        excerpt: { mode: 'repitch', sourceBpm: 120, endSeconds: 5 },
+        clipMode: 'oneShot',
+      });
+      doc.target = clipsTarget;
+
+      act(() => {
+        root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={onPatch} />);
+      });
+
+      // Pitch & Detune are disabled in Re-Pitch mode
+      const pitchInput = container!.querySelector<HTMLInputElement>(
+        'input[aria-label="Pitch (semitones)"]',
+      )!;
+      const detuneInput = container!.querySelector<HTMLInputElement>(
+        'input[aria-label="Detune (cents)"]',
+      )!;
+      expect(pitchInput.disabled).toBe(true);
+      expect(detuneInput.disabled).toBe(true);
+
+      const normBtn = container!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Normalize Gain"]',
+      )!;
+      await act(async () => normBtn.click());
+      expect(editAudioClipMedia).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'normalize',
+          documentId: 'media-editor-test',
+          selectionId: clipsTarget.selectionId,
+          clips: clipsTarget.clips,
+        }),
+      );
+
+      // Polarity & Reverse
+      onPatch.mockClear();
+      act(() =>
+        container!
+          .querySelector<HTMLButtonElement>('button[aria-label="Invert Polarity"]')!
+          .click(),
+      );
+      expect(onPatch).toHaveBeenCalledWith(
+        {
+          type: 'updateTypeSpecificEditor',
+          target: clipsTarget,
+          patch: { invertPolarity: true },
+        },
+        { label: 'Toggle Audio Clip Polarity' },
+      );
+
+      onPatch.mockClear();
+      act(() =>
+        container!.querySelector<HTMLButtonElement>('button[aria-label="Reverse"]')!.click(),
+      );
+      expect(onPatch).toHaveBeenCalledWith(
+        {
+          type: 'updateTypeSpecificEditor',
+          target: clipsTarget,
+          patch: { reverse: true },
+        },
+        { label: 'Toggle Audio Clip Reverse' },
+      );
+
+      onPatch.mockClear();
+      await act(async () => {
+        container!
+          .querySelector<HTMLButtonElement>('button[aria-label="Replace Audio File"]')!
+          .click();
+      });
+      expect(editAudioClipMedia).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'relink',
+          documentId: 'media-editor-test',
+          selectionId: clipsTarget.selectionId,
+          clips: clipsTarget.clips,
+        }),
+      );
+      expect(onPatch).not.toHaveBeenCalled();
+
+      // Clips bin Loop toggle dispatches clips patch
+      const loopBtn = Array.from(container!.querySelectorAll('button')).find(
+        (btn) => btn.textContent === 'Loop',
+      )!;
+      await act(async () => loopBtn.click());
+      expect(commitProjectHistory).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          documentId: 'media-editor-test',
+          patches: [
+            {
+              clips: {
+                type: 'updateClip',
+                sceneId: 'scene-1',
+                track: {
+                  rootGroupId: 'g-1',
+                  trackId: 't-1',
+                  projectSessionId: expect.any(Number),
+                  projectRevision: expect.any(Number),
+                },
+                clipId: 'clip-1',
+                mode: 'loop',
+              },
+            },
+          ],
+          label: 'Change Clip Playback Mode',
+        }),
+      );
+    } finally {
+      useProjectStore.setState({ documentId: previousDocumentId });
+      window.blueAPI = prevBlueApi;
+    }
+  });
+
+  it('triggers timeline audition on Preview click', () => {
+    const auditionSpy = vi
+      .spyOn(usePlaybackStore.getState(), 'auditionScoreObjects')
+      .mockResolvedValue();
+    const doc = createDoc();
+    act(() => {
+      root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={() => {}} />);
+    });
+    act(() =>
+      container!
+        .querySelector<HTMLButtonElement>('button[aria-label="Preview Audio Clip"]')!
+        .click(),
+    );
+    expect(auditionSpy).toHaveBeenCalledWith([baseTarget.selectionId]);
+    auditionSpy.mockRestore();
+  });
+
+  it('updates cross-panel AudioClip document optimistically for editAudioClipTiming', () => {
+    const doc = createDoc({ fileStartTime: 2, audioDuration: 10, durationBeats: 4 });
+    const next = applyPatchToDocument(doc, {
+      type: 'editAudioClipTiming',
+      target: baseTarget,
+      edit: { kind: 'fitBpm', bpm: 120, startSeconds: 2, endSeconds: 4, mode: 'repitch' },
+    });
+    expect(next.editor.kind === 'audioClip' && next.editor.excerpt).toEqual({
+      mode: 'repitch',
+      endSeconds: 4,
+      sourceBpm: 120,
+    });
+    expect(next.shared.subjectiveDuration.value).toBe(4);
+    expect(next.shared.subjectiveDuration.timeBase).toBe('BEATS');
+  });
+
+  it('supports waveform pointer drags, Escape/pointercancel cancellation, Alt-slip, and D downbeat shortcut', () => {
+    const prevResizeObserver = window.ResizeObserver;
+    const prevGetBCR = HTMLElement.prototype.getBoundingClientRect;
+    const onPatch = vi.fn();
+    const PointerCtor = window.PointerEvent ?? window.MouseEvent;
+
+    class MockResizeObserver {
+      private cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+      }
+      observe(target: Element) {
+        this.cb(
+          [
+            {
+              target,
+              contentRect: { width: 400, height: 160 } as DOMRectReadOnly,
+            } as ResizeObserverEntry,
+          ],
+          this as unknown as ResizeObserver,
+        );
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    window.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      return {
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 400,
+        bottom: 160,
+        width: 400,
+        height: 160,
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+
+    try {
+      const doc = createDoc({
+        audioDuration: 10,
+        fileStartTime: 1,
+        fadeIn: 0.25,
+        fadeOut: 0.25,
+        excerpt: { mode: 'original', endSeconds: 6 },
+      });
+
+      act(() => {
+        root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={onPatch} />);
+      });
+
+      const startHandle = container!.querySelector<HTMLElement>('[data-handle="excerpt-start"]')!;
+      expect(startHandle).toBeTruthy();
+
+      // 1. Pointer drag on excerpt-start (+40px out of 400px over 10s = +1.0s => 2.0s)
+      act(() => {
+        startHandle.dispatchEvent(
+          new PointerCtor('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            clientX: 40,
+          }),
+        );
+      });
+      act(() => {
+        document.dispatchEvent(new PointerCtor('pointermove', { bubbles: true, clientX: 80 }));
+        document.dispatchEvent(new PointerCtor('pointerup', { bubbles: true, clientX: 80 }));
+      });
+      expect(onPatch).toHaveBeenCalledWith(
+        {
+          type: 'editAudioClipTiming',
+          target: baseTarget,
+          edit: { kind: 'excerpt', startSeconds: 2, endSeconds: 6 },
+        },
+        { label: 'Trim Audio Clip' },
+      );
+
+      // 2. Escape cancels drag without committing
+      onPatch.mockClear();
+      act(() => {
+        startHandle.dispatchEvent(
+          new PointerCtor('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            clientX: 40,
+          }),
+        );
+      });
+      act(() => {
+        document.dispatchEvent(new PointerCtor('pointermove', { bubbles: true, clientX: 80 }));
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        document.dispatchEvent(new PointerCtor('pointerup', { bubbles: true, clientX: 80 }));
+      });
+      expect(onPatch).not.toHaveBeenCalled();
+
+      // 3. pointercancel cancels drag without committing
+      act(() => {
+        startHandle.dispatchEvent(
+          new PointerCtor('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            clientX: 40,
+          }),
+        );
+      });
+      act(() => {
+        document.dispatchEvent(new PointerCtor('pointermove', { bubbles: true, clientX: 80 }));
+        document.dispatchEvent(new PointerCtor('pointercancel', { bubbles: true }));
+      });
+      expect(onPatch).not.toHaveBeenCalled();
+
+      // A canonical revision supersedes a pending pointer edit before pointerup.
+      const oldProjection = getProjectHistoryProjection();
+      try {
+        const end = container!.querySelector<HTMLElement>('[data-handle="excerpt-end"]')!;
+        act(() => {
+          end.dispatchEvent(
+            new PointerCtor('pointerdown', {
+              bubbles: true,
+              button: 0,
+              clientX: 240,
+              pointerId: 1,
+            }),
+          );
+          document.dispatchEvent(new PointerCtor('pointermove', { clientX: 225, pointerId: 1 }));
+        });
+        expect(end.getAttribute('aria-valuenow')).not.toBe('6');
+        act(() =>
+          setProjectHistoryProjection({
+            ...oldProjection,
+            revision: (oldProjection?.revision ?? 0) + 1,
+          } as NonNullable<typeof oldProjection>),
+        );
+        expect(end.getAttribute('aria-valuenow')).toBe('6');
+        act(() =>
+          document.dispatchEvent(new PointerCtor('pointerup', { clientX: 225, pointerId: 1 })),
+        );
+        expect(onPatch).not.toHaveBeenCalled();
+      } finally {
+        act(() => setProjectHistoryProjection(oldProjection));
+      }
+
+      // 4. Dragging fade-in handle (+20px out of 400px over 10s = +0.5s => 0.75s)
+      const fadeInHandle = container!.querySelector<HTMLElement>('[data-handle="fade-in"]')!;
+      act(() => {
+        fadeInHandle.dispatchEvent(
+          new PointerCtor('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            clientX: 50,
+          }),
+        );
+      });
+      act(() => {
+        document.dispatchEvent(new PointerCtor('pointermove', { bubbles: true, clientX: 70 }));
+        document.dispatchEvent(new PointerCtor('pointerup', { bubbles: true, clientX: 70 }));
+      });
+      expect(onPatch).toHaveBeenCalledWith(
+        {
+          type: 'updateTypeSpecificEditor',
+          target: baseTarget,
+          patch: { fadeIn: 0.75 },
+        },
+        { label: 'Edit Audio Clip Fades' },
+      );
+
+      // 5. Alt+drag on waveform body inside active excerpt performs slip edit
+      onPatch.mockClear();
+      const viewport = container!.querySelector<HTMLElement>(
+        '[role="img"][aria-label="Recording waveform and source beat grid"]',
+      )!;
+      act(() => {
+        viewport.dispatchEvent(
+          new PointerCtor('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            altKey: true,
+            clientX: 120,
+          }),
+        );
+      });
+      act(() => {
+        document.dispatchEvent(new PointerCtor('pointermove', { bubbles: true, clientX: 160 }));
+        document.dispatchEvent(new PointerCtor('pointerup', { bubbles: true, clientX: 160 }));
+      });
+      expect(onPatch).toHaveBeenCalledWith(
+        {
+          type: 'editAudioClipTiming',
+          target: baseTarget,
+          edit: { kind: 'slip', startSeconds: 2 },
+        },
+        { label: 'Slip Audio Clip' },
+      );
+
+      // 6. Click sets cursor then pressing D commits downbeat at cursor
+      onPatch.mockClear();
+      act(() => {
+        viewport.dispatchEvent(
+          new PointerCtor('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            clientX: 100, // 100/400 * 10s = 2.5s
+          }),
+        );
+      });
+      act(() => {
+        viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true }));
+      });
+      expect(onPatch).toHaveBeenCalledWith(
+        {
+          type: 'editAudioClipTiming',
+          target: baseTarget,
+          edit: { kind: 'excerpt', startSeconds: 2.5, endSeconds: 6 },
+        },
+        { label: 'Trim Audio Clip' },
+      );
+      // A native non-looping import uses the same excerpt edit for keyboard and pointer.
+      onPatch.mockClear();
+      const native = createDoc({
+        fileStartTime: 0,
+        audioDuration: 4,
+        durationBeats: 4,
+        looping: false,
+        fadeIn: 0,
+        fadeOut: 0,
+      });
+      act(() => root!.render(<AudioClipScoreObjectEditor document={native} onPatch={onPatch} />));
+      const nativeStart = container!.querySelector<HTMLElement>('[data-handle="excerpt-start"]')!;
+      act(() =>
+        nativeStart.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'ArrowRight',
+            bubbles: true,
+          }),
+        ),
+      );
+      expect(onPatch).toHaveBeenLastCalledWith(
+        {
+          type: 'editAudioClipTiming',
+          target: baseTarget,
+          edit: { kind: 'excerpt', startSeconds: 0.01, endSeconds: 4 },
+        },
+        { label: 'Trim Audio Clip' },
+      );
+      act(() => {
+        nativeStart.dispatchEvent(
+          new PointerCtor('pointerdown', {
+            bubbles: true,
+            button: 0,
+            clientX: 0,
+            pointerId: 2,
+          }),
+        );
+        document.dispatchEvent(new PointerCtor('pointermove', { clientX: 100, pointerId: 2 }));
+        document.dispatchEvent(new PointerCtor('pointerup', { clientX: 100, pointerId: 2 }));
+      });
+      expect(onPatch).toHaveBeenLastCalledWith(
+        {
+          type: 'editAudioClipTiming',
+          target: baseTarget,
+          edit: { kind: 'excerpt', startSeconds: 1, endSeconds: 4 },
+        },
+        { label: 'Trim Audio Clip' },
+      );
+    } finally {
+      window.ResizeObserver = prevResizeObserver;
+      HTMLElement.prototype.getBoundingClientRect = prevGetBCR;
+    }
+  });
+
+  it('bounds the beat ruler to visible beats and pixel spacing at full view and deep zoom', () => {
+    const previous = window.ResizeObserver;
+    window.ResizeObserver = class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.callback(
+          [{ target, contentRect: { width: 863, height: 160 } } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        );
+      }
+      disconnect() {}
+    } as typeof ResizeObserver;
+
+    try {
+      const doc = createDoc({
+        audioDuration: 4,
+        fileStartTime: 0,
+        durationBeats: 32768,
+        excerpt: { mode: 'sync', sourceBpm: 491520, endSeconds: 4 },
+      });
+      act(() => root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={() => {}} />));
+      const ruler = container!.querySelector<HTMLElement>('[data-source-ruler]')!;
+      const read = () =>
+        Array.from(ruler.children).map((tick) => ({
+          beat: Number(tick.textContent) - 1,
+          px: parseFloat((tick as HTMLElement).style.left),
+        }));
+      const full = read();
+      expect(full.length).toBeLessThanOrEqual(19);
+      expect(full[0]).toEqual({ beat: 0, px: 0 });
+      expect(full[1]?.px).toBeCloseTo((full[1]!.beat / 32768) * 863);
+
+      const zoom = container!.querySelector<HTMLButtonElement>('[aria-label="Zoom in waveform"]')!;
+      for (let click = 0; click < 9; click++) act(() => zoom.click());
+      const pan = container!.querySelector<HTMLInputElement>('[aria-label="Waveform pan"]')!;
+      act(() => setInputValue(pan, String(Number(pan.max) / 2)));
+      const deep = read();
+      expect(deep.length).toBeGreaterThan(1);
+      expect(deep.length).toBeLessThanOrEqual(19);
+      expect(deep[0]!.beat).toBeGreaterThan(8192);
+      expect(deep.at(-1)!.beat - deep[0]!.beat).toBeLessThan(2049);
+      expect(deep.every(({ px }) => px >= -0.001 && px <= 863.001)).toBe(true);
+    } finally {
+      window.ResizeObserver = previous;
+    }
+  });
+
+  it('rejects out-of-bounds or fade-exceeding Duration edits inline without dispatching invalid patches', () => {
+    const onPatch = vi.fn();
+
+    // 1. Bounded Sync clip extending beyond recording end (0..5s @ 120 BPM = max 10 beats)
+    const syncDoc = createDoc({
+      fileStartTime: 0,
+      audioDuration: 5,
+      fadeIn: 0,
+      fadeOut: 0,
+      durationBeats: 8,
+      excerpt: { mode: 'sync', sourceBpm: 120, endSeconds: 4 },
+    });
+    act(() => {
+      root!.render(<AudioClipScoreObjectEditor document={syncDoc} onPatch={onPatch} />);
+    });
+
+    const editorDuration = container!.querySelector<HTMLInputElement>(
+      'input[aria-label="Duration"]',
+    )!;
+    act(() => {
+      setInputValue(editorDuration, '12');
+      editorDuration.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(onPatch).not.toHaveBeenCalled();
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Duration cannot exceed remaining recording (10 beats)',
+    );
+    act(() => {
+      editorDuration.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(editorDuration.value).toBe('8');
+
+    // Float-epsilon overshoot on extending back to full recording (10.0000004 beats) snaps cleanly
+    act(() => {
+      setInputValue(editorDuration, '10.0000004');
+      editorDuration.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(onPatch).toHaveBeenCalledWith(
+      {
+        type: 'editAudioClipTiming',
+        target: baseTarget,
+        edit: { kind: 'excerpt', startSeconds: 0, endSeconds: 5 },
+      },
+      { label: 'Trim Audio Clip' },
+    );
+
+    // 2. Bounded Original clip extending beyond remaining recording in ScoreObjectPropertiesForm
+    onPatch.mockClear();
+    const originalDoc = createDoc({
+      fileStartTime: 1,
+      audioDuration: 5,
+      fadeIn: 0,
+      fadeOut: 0,
+      excerpt: { mode: 'original', endSeconds: 3 },
+    });
+    originalDoc.shared.subjectiveDuration = { value: 2, timeBase: 'SECONDS', displayText: '2.0' };
+    act(() => {
+      root!.render(<ScoreObjectPropertiesForm document={originalDoc} onPatch={onPatch} />);
+    });
+
+    const propsInputs = Array.from(
+      container!.querySelectorAll<HTMLInputElement>('input[type="text"]'),
+    );
+    const propsDuration = propsInputs[2]!;
+    act(() => {
+      setInputValue(propsDuration, '6');
+      propsDuration.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(onPatch).not.toHaveBeenCalled();
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Duration cannot exceed remaining recording (4 s)',
+    );
+
+    // 3. Duration shorter than fadeIn + fadeOut shows fade error
+    const fadeDoc = createDoc({
+      fileStartTime: 0,
+      audioDuration: 5,
+      fadeIn: 1.5,
+      fadeOut: 1.5,
+      excerpt: { mode: 'original', endSeconds: 4 },
+    });
+    fadeDoc.shared.subjectiveDuration = { value: 4, timeBase: 'SECONDS', displayText: '4.0' };
+    act(() => {
+      root!.render(<AudioClipScoreObjectEditor document={fadeDoc} onPatch={onPatch} />);
+    });
+    const fadeDurationInput = container!.querySelector<HTMLInputElement>(
+      'input[aria-label="Duration"]',
+    )!;
+    act(() => {
+      setInputValue(fadeDurationInput, '2');
+      fadeDurationInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(onPatch).not.toHaveBeenCalled();
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Shorten the fades to fit this duration.',
+    );
+
+    // 4. Optimistic rightEdge update syncs subjectiveDuration & endSeconds across panels
+    const next = applyPatchToDocument(syncDoc, {
+      type: 'editAudioClipTiming',
+      target: baseTarget,
+      edit: { kind: 'rightEdge', beat: 6 },
+    });
+    expect(next.shared.subjectiveDuration.value).toBe(6);
+    expect(next.editor.kind === 'audioClip' && next.editor.excerpt?.endSeconds).toBeCloseTo(3);
+  });
+
+  it('uses unrounded canonical endSeconds when 4-decimal endDraft rounds up past audioDuration', () => {
+    const exactDuration = 1.3115646258503401; // rounds to '1.3116' > exactDuration
+    const onPatch = vi.fn();
+    const doc = createDoc({
+      audioDuration: exactDuration,
+      fileStartTime: 0,
+      fadeIn: 0,
+      fadeOut: 0,
+      excerpt: { mode: 'sync', sourceBpm: 120, endSeconds: exactDuration },
+    });
 
     act(() => {
       root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={onPatch} />);
     });
 
-    const fileStartInput = container!.querySelector(
-      'input[title="File start offset (H:MM:SS.mmm)"]',
-    ) as HTMLInputElement;
+    const sourceEndInput = container!.querySelector<HTMLInputElement>('input[name="sourceEnd"]')!;
+    expect(sourceEndInput.value).toBe('1.3116');
 
-    // Enter value exceeding audioDuration (12.0 > 8.0) -> clamped to 8.0
+    // Blurring untouched rounded sourceEnd is a no-op with no error
     act(() => {
-      setInputValue(fileStartInput, '12.0');
-      fileStartInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      triggerBlur(sourceEndInput);
     });
+    expect(onPatch).not.toHaveBeenCalled();
+    expect(container!.querySelector('[role="alert"]')).toBeNull();
 
-    expect(onPatch).toHaveBeenCalledWith({
-      type: 'updateTypeSpecificEditor',
-      target: baseTarget,
-      patch: { fileStartTime: 8.0 },
+    // Fitting to 4 beats succeeds using the exact canonical endSeconds
+    const beatsInput = container!.querySelector<HTMLInputElement>('input[name="beats"]')!;
+    act(() => {
+      setInputValue(beatsInput, '4');
+      beatsInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
-    expect(fileStartInput.value).toBe('0:00:08.000');
+    expect(container!.querySelector('[role="alert"]')).toBeNull();
+    expect(onPatch).toHaveBeenCalledWith(
+      {
+        type: 'editAudioClipTiming',
+        target: baseTarget,
+        edit: {
+          kind: 'fitBeats',
+          beats: 4,
+          startSeconds: 0,
+          endSeconds: exactDuration,
+          mode: 'sync',
+        },
+      },
+      { label: 'Fit Audio Clip to Beats' },
+    );
+
+    // Editing sourceStart also preserves exact canonical endSeconds
+    onPatch.mockClear();
+    const sourceStartInput = container!.querySelector<HTMLInputElement>(
+      'input[name="sourceStart"]',
+    )!;
+    act(() => {
+      setInputValue(sourceStartInput, '0.1');
+      sourceStartInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(container!.querySelector('[role="alert"]')).toBeNull();
+    expect(onPatch).toHaveBeenCalledWith(
+      {
+        type: 'editAudioClipTiming',
+        target: baseTarget,
+        edit: {
+          kind: 'excerpt',
+          startSeconds: 0.1,
+          endSeconds: exactDuration,
+        },
+      },
+      { label: 'Trim Audio Clip' },
+    );
   });
 });
 
@@ -618,9 +1494,9 @@ describe('AudioClip Patch Application with TimeContext parity', () => {
     const clip = new AudioClip();
     clip.setName('Test Clip');
     clip.setAudioFile('sound.wav');
-    clip.setAudioDuration(5.0); // 5 seconds audio file
-    clip.setFileStartTime(1.0); // starts at 1.0s -> remaining is 4.0s
-    clip.setSubjectiveDuration(TimeDuration.beats(10.0)); // 10 beats duration
+    clip.setAudioDuration(5.0);
+    clip.setFileStartTime(1.0);
+    clip.setSubjectiveDuration(TimeDuration.beats(10.0));
     clip.setLooping(null, true);
     layer.push(clip);
     alg.push(layer);
@@ -641,7 +1517,6 @@ describe('AudioClip Patch Application with TimeContext parity', () => {
     expect(clip.isLooping()).toBe(true);
     expect(clip.getSubjectiveDuration().toBeats(data.getScore().getTimeContext())).toBe(10.0);
 
-    // Toggle looping off via patch
     applyProjectDocumentPatch(data, {
       score: {
         type: 'updateTypeSpecificEditor',
@@ -651,7 +1526,6 @@ describe('AudioClip Patch Application with TimeContext parity', () => {
     });
 
     expect(clip.isLooping()).toBe(false);
-    // Subjective duration should now be clamped to audioDuration - fileStartTime = 5.0 - 1.0 = 4.0 beats!
     expect(clip.getSubjectiveDuration().toBeats(data.getScore().getTimeContext())).toBe(4.0);
   });
 

@@ -1,5 +1,6 @@
 import type { BarRendererProps } from './renderer-registry';
 import { useMemo } from 'react';
+import { isSyncedAudioClipMode } from '@blue/data';
 import { beatsToSeconds } from '../../../../../time/time-unit-logic';
 import {
   argbToRGB,
@@ -42,27 +43,29 @@ export default function AudioClipBar({
   durationBeats,
 }: BarRendererProps) {
   const br = item.barRenderer;
-  const originalSourceSeconds = useMemo(() => {
-    if (
-      !audioClipClock ||
-      br.kind !== 'audioClip' ||
-      br.excerpt?.mode === 'sync' ||
-      br.sourceStartSeconds === undefined
-    )
-      return undefined;
-    const firstSecond = beatsToSeconds(audioClipProjectStart, audioClipClock);
-    const source = Math.max(0, audioClipPreview?.sourceStartSeconds ?? br.sourceStartSeconds);
-    return (pixel: number) =>
-      source +
-      beatsToSeconds(audioClipProjectStart + pixel / Math.max(1, pixelsPerBeat), audioClipClock) -
-      firstSecond;
-  }, [
-    audioClipClock,
-    audioClipPreview?.sourceStartSeconds,
-    audioClipProjectStart,
-    br,
-    pixelsPerBeat,
-  ]);
+  const width = Math.max(durationBeats * pixelsPerBeat, 4);
+  const sourceStart =
+    audioClipPreview?.sourceStartSeconds ??
+    (br.kind === 'audioClip' ? br.sourceStartSeconds : undefined);
+  const sourceEnd =
+    audioClipPreview?.sourceEndSeconds ??
+    (br.kind === 'audioClip' ? br.excerpt?.endSeconds : undefined);
+  const sourceSecondsAtPixel = useMemo(() => {
+    if (br.kind !== 'audioClip' || sourceStart === undefined) return undefined;
+    if (audioClipClock && !isSyncedAudioClipMode(br.excerpt?.mode)) {
+      const firstSecond = beatsToSeconds(audioClipProjectStart, audioClipClock);
+      const elapsed = (pixel: number) =>
+        beatsToSeconds(audioClipProjectStart + pixel / Math.max(1, pixelsPerBeat), audioClipClock) -
+        firstSecond;
+      if (!br.reverse) return (pixel: number) => Math.max(0, sourceStart) + elapsed(pixel);
+      const firstSourceSecond = sourceEnd ?? (br.sourceDurationSeconds ?? 0) - sourceStart;
+      return (pixel: number) => firstSourceSecond - elapsed(pixel + 0.5);
+    }
+    if (br.reverse && sourceEnd !== undefined) {
+      return (pixel: number) => sourceEnd - ((pixel + 0.5) / width) * (sourceEnd - sourceStart);
+    }
+    return undefined;
+  }, [audioClipClock, audioClipProjectStart, br, pixelsPerBeat, sourceEnd, sourceStart, width]);
   if (br.kind !== 'audioClip') return null;
 
   const barHeight = rowHeight;
@@ -96,14 +99,9 @@ export default function AudioClipBar({
   }
 
   const left = startBeats * pixelsPerBeat;
-  const width = Math.max(durationBeats * pixelsPerBeat, 4);
   const h = barHeight - 4;
-  const sourceStart = audioClipPreview?.sourceStartSeconds ?? br.sourceStartSeconds;
   const excerptLength =
-    br.excerpt && br.sourceStartSeconds !== undefined
-      ? (audioClipPreview?.sourceEndSeconds ?? br.excerpt.endSeconds) -
-        (sourceStart ?? br.sourceStartSeconds)
-      : undefined;
+    sourceEnd === undefined || sourceStart === undefined ? undefined : sourceEnd - sourceStart;
   const fadeOverlayTop = 2;
   const fadeOverlayLeft = 1;
   const fadeOverlayHeight = Math.max(h, 1);
@@ -165,10 +163,10 @@ export default function AudioClipBar({
           filePath={br.audioFilePath}
           owner="score"
           sourceStartSeconds={sourceStart}
-          sourceSecondsAtPixel={originalSourceSeconds}
+          sourceSecondsAtPixel={sourceSecondsAtPixel}
           sourceSecondsPerPixel={excerptLength === undefined ? undefined : excerptLength / width}
           pixelSecond={
-            br.excerpt || originalSourceSeconds ? 128 : (pixelsPerSecond ?? pixelsPerBeat)
+            br.excerpt || sourceSecondsAtPixel ? 128 : (pixelsPerSecond ?? pixelsPerBeat)
           }
           pixelsPerBeat={pixelsPerBeat}
           timelineLeftPx={left}

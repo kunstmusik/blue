@@ -6,6 +6,7 @@ import {
   AudioFile,
   FrozenSoundObject,
   visitScoreGraph,
+  type AudioClipChannelMode,
   type AudioFileMetadata,
 } from '@blue/data';
 import {
@@ -15,6 +16,7 @@ import {
 import { isCsoundAudioSourcePath } from '../shared/file-manager';
 import {
   hasRecognizedAudioHeader,
+  measureAudioExcerptPeak,
   readAudioFileMetadataBytes,
   readAudioFileMetadataHeader,
 } from './audio-file-metadata';
@@ -339,6 +341,35 @@ export class AudioFileAccess {
     )
       return null;
     return readAudioFileMetadataHeader(canonical).catch(() => null);
+  }
+
+  async measureExcerptPeak(
+    file: string,
+    owner: ProjectAudioOwner,
+    start: number,
+    end: number | undefined,
+    channelMode: AudioClipChannelMode,
+    isCurrent: () => boolean,
+  ): Promise<number | null> {
+    const project = this.current();
+    const canonical = this.referencedFile(file, project, owner);
+    if (!canonical || !isCurrent()) return null;
+    const before = await observeProjectMedia(canonical);
+    if (!before || !isCurrent()) return null;
+    const peak = await measureAudioExcerptPeak(canonical, start, end, channelMode, isCurrent).catch(
+      () => null,
+    );
+    if (peak === null || !isCurrent()) return null;
+    const after = await observeProjectMedia(canonical);
+    const latest = this.current();
+    if (
+      !isCurrent() ||
+      before.identity !== after?.identity ||
+      project.sessionId !== latest.sessionId ||
+      this.referencedFile(file, latest, owner) !== canonical
+    )
+      return null;
+    return peak;
   }
 
   async playerStat(file: unknown) {

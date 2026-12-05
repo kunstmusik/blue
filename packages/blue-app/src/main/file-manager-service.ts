@@ -487,6 +487,8 @@ function binImportStale(): AudioClipImportResult {
   };
 }
 
+const currentBinImports = new Map<string, symbol>();
+
 /** Acquires and adopts one verified recording as an independent bin item. */
 export async function importAudioClip(
   input: unknown,
@@ -498,7 +500,7 @@ export async function importAudioClip(
   const request: AudioClipImportRequest = input;
   const baseline = context.readProject();
   const { rootGroupId, trackId, projectRevision, projectSessionId } = request.track;
-  const isCurrent = () => {
+  const isDestinationCurrent = () => {
     const current = context.readProject();
     return (
       context.isOwnerCurrent() &&
@@ -519,7 +521,17 @@ export async function importAudioClip(
       )
     );
   };
-  if (!isCurrent() || !baseline.data) return binImportStale();
+  if (!isDestinationCurrent() || !baseline.data) return binImportStale();
+  const key = JSON.stringify([
+    request.documentId,
+    projectSessionId,
+    request.sceneId,
+    rootGroupId,
+    trackId,
+  ]);
+  const attempt = Symbol();
+  currentBinImports.set(key, attempt);
+  const isCurrent = () => currentBinImports.get(key) === attempt && isDestinationCurrent();
   const data = baseline.data;
   const projectDirectory = baseline.filePath ? path.dirname(baseline.filePath) : null;
   const props = data.getProjectProperties();
@@ -637,5 +649,7 @@ export async function importAudioClip(
     if (cleanupError) return { status: 'rejected', message: cleanupError };
     if (!isCurrent()) return binImportStale();
     return { status: 'rejected', message: cause instanceof Error ? cause.message : String(cause) };
+  } finally {
+    if (currentBinImports.get(key) === attempt) currentBinImports.delete(key);
   }
 }

@@ -925,33 +925,53 @@ describe('application menu follow playback mirror (SPEC 079)', () => {
       expect(redoItem?.accelerator).toBe('Shift+Cmd+Z');
     });
 
-    it('uses the focused renderer scope instead of combining project and draft availability', () => {
-      const handlers = createHandlers();
-      const projectFocused = buildApplicationMenuTemplate({
+    it('uses the canonical project cursor for a focused popout with a stale project projection', () => {
+      const options = {
         hasLoadedProject: true,
         isDarwin: true,
         recentProjects: [],
         canRevertProject: false,
         followPlaybackEnabled: false,
         followPlaybackOnStartEnabled: false,
-        canUndo: true,
         draftCanUndo: true,
         draftUndoLabel: 'Local Draft',
         focusedHistory: {
-          scope: 'project',
+          scope: 'project' as const,
           canUndo: false,
           canRedo: false,
           undoLabel: null,
           redoLabel: null,
         },
-        ...handlers,
-      });
-      const projectUndo = getSubmenu(projectFocused.find((item) => item.label === 'Edit')).find(
-        (item) => item.accelerator === 'CmdOrCtrl+Z',
-      );
-      expect(projectUndo?.enabled).toBe(false);
-      expect(projectUndo?.label).toBe('Undo');
+        ...createHandlers(),
+      };
+      const editItems = (canUndo: boolean) =>
+        getSubmenu(
+          buildApplicationMenuTemplate({
+            ...options,
+            canUndo,
+            canRedo: !canUndo,
+            undoLabel: canUndo ? 'Edit Audio Clip Gain' : undefined,
+            redoLabel: canUndo ? undefined : 'Edit Audio Clip Gain',
+          }).find((item) => item.label === 'Edit'),
+        );
 
+      const beforeUndo = editItems(true);
+      expect(beforeUndo.find((item) => item.accelerator === 'CmdOrCtrl+Z')).toMatchObject({
+        enabled: true,
+        label: 'Undo Edit Audio Clip Gain',
+      });
+      expect(beforeUndo.find((item) => item.accelerator === 'Shift+Cmd+Z')?.enabled).toBe(false);
+
+      const afterUndo = editItems(false);
+      expect(afterUndo.find((item) => item.accelerator === 'CmdOrCtrl+Z')?.enabled).toBe(false);
+      expect(afterUndo.find((item) => item.accelerator === 'Shift+Cmd+Z')).toMatchObject({
+        enabled: true,
+        label: 'Redo Edit Audio Clip Gain',
+      });
+    });
+
+    it('lets draft and disabled scopes control their own native menu items', () => {
+      const handlers = createHandlers();
       const draftFocused = buildApplicationMenuTemplate({
         hasLoadedProject: true,
         isDarwin: true,

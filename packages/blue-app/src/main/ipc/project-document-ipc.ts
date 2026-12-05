@@ -38,6 +38,7 @@ export const PROJECT_DOCUMENT_IPC_CHANNELS = [
   'get-score-object-editor-document',
   'read-score-object-xml',
   'select-score-object-audio-file',
+  'edit-audio-clip-media',
   'save-frozen-sound-object-copy',
   'get-named-chain-names',
   'get-named-chain',

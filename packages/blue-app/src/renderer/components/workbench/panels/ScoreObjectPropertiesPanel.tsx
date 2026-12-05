@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { useScoreSelectionStore } from '../../../stores/score-selection-store';
 import { useProjectStore } from '../../../stores/project-store';
+import { useProjectHistory } from '../../../hooks/use-project-history';
 import type {
   ScoreObjectEditorDocumentSnapshot,
   ScoreObjectEditorTargetSnapshot,
@@ -9,6 +10,7 @@ import type {
 import type { ProjectDocumentCommitMetadata } from '../../../../shared/project-history';
 import { createScoreObjectPropertiesTarget } from '../../../../shared/project-editor';
 import ScoreObjectPropertiesForm from './score-object/ScoreObjectPropertiesForm';
+import { applyPatchToDocument as applyEditorPatchToDocument } from './score-object/score-object-document-reducer';
 
 function EmptyState({ message }: { message: string }): React.ReactElement {
   return (
@@ -64,6 +66,12 @@ function applyPatchToDocument(
   if (patch.type === 'replaceNoteProcessorChain') {
     const shared = { ...doc.shared, noteProcessorChain: patch.chain };
     return { ...doc, shared };
+  }
+  if (
+    patch.type === 'editAudioClipTiming' ||
+    (patch.type === 'updateTypeSpecificEditor' && doc.editor.kind === 'audioClip')
+  ) {
+    return applyEditorPatchToDocument(doc, patch);
   }
   return doc;
 }
@@ -124,6 +132,7 @@ export default function ScoreObjectPropertiesPanel(): React.ReactElement {
   const liveSharedProperties = useScoreSelectionStore((s) => s.liveSharedProperties) ?? {};
   const [document, setDocument] = useState<ScoreObjectEditorDocumentSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
+  const { revision: historyRevision } = useProjectHistory();
   const documentRef = useRef<ScoreObjectEditorDocumentSnapshot | null>(null);
   documentRef.current = document;
 
@@ -154,6 +163,10 @@ export default function ScoreObjectPropertiesPanel(): React.ReactElement {
   const propertiesTargetKey = propertiesTarget ? JSON.stringify(propertiesTarget) : null;
 
   const clipPublication = propertiesTarget?.clips ? clips : null;
+  const propertiesRevision =
+    propertiesTarget?.clips || propertiesTarget?.editorObjectType === 'AudioClip'
+      ? historyRevision
+      : null;
   const primaryTimeDisplay = score.timeState.primaryTimeDisplay;
   const selectedLiveShared = selectedObjectId ? liveSharedProperties[selectedObjectId] : undefined;
 
@@ -195,6 +208,7 @@ export default function ScoreObjectPropertiesPanel(): React.ReactElement {
     loaded,
     selectedObjectId,
     propertiesTargetKey,
+    propertiesRevision,
     clipPublication,
     primaryTimeDisplay,
     meterMap,
@@ -206,7 +220,9 @@ export default function ScoreObjectPropertiesPanel(): React.ReactElement {
     if (
       (lastScorePatch.type === 'updateSharedProperties' ||
         lastScorePatch.type === 'updateSoundObjectBehavior' ||
-        lastScorePatch.type === 'replaceNoteProcessorChain') &&
+        lastScorePatch.type === 'replaceNoteProcessorChain' ||
+        lastScorePatch.type === 'editAudioClipTiming' ||
+        lastScorePatch.type === 'updateTypeSpecificEditor') &&
       sameTarget(lastScorePatch.target, propertiesTarget)
     ) {
       setDocument((prev) => (prev ? applyPatchToDocument(prev, lastScorePatch) : prev));

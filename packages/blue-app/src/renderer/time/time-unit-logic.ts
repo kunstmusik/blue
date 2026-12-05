@@ -1,5 +1,13 @@
 import type { TimeConversionContext, TimeConversionMeterEntry } from '../../shared/project-editor';
-import { CurveType, TempoMap, TempoPoint, formatSmpte, parseSmpte } from '@blue/data';
+import {
+  CurveType,
+  TempoMap,
+  TempoPoint,
+  formatSmpte,
+  parseSmpte,
+  type AudioClipSpeedMode,
+  type AudioClipTimingEdit,
+} from '@blue/data';
 
 export type { TimeConversionContext };
 
@@ -15,6 +23,27 @@ export const TIME_BASE_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'SMPTE', label: 'SMPTE (HH:MM:SS:FF)' },
   { value: 'FRAME', label: 'Sample Frames' },
 ];
+
+export const COMPACT_TIME_BASE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'BEATS', label: 'Beats' },
+  { value: 'BBT', label: 'BBT' },
+  { value: 'BBST', label: 'BBST' },
+  { value: 'BBF', label: 'BBF' },
+  { value: 'TIME', label: 'Time' },
+  { value: 'SECONDS', label: 'Sec' },
+  { value: 'SMPTE', label: 'SMPTE' },
+  { value: 'FRAME', label: 'Frame' },
+];
+
+export const MUSICAL_TIME_BASES = ['BEATS', 'BBT', 'BBST', 'BBF'] as const;
+export const WALLCLOCK_TIME_BASES = ['SECONDS', 'TIME', 'SMPTE', 'FRAME'] as const;
+
+export function getAllowedAudioClipDurationTimeBases(
+  excerptMode?: AudioClipSpeedMode,
+): readonly string[] | undefined {
+  if (!excerptMode) return undefined;
+  return excerptMode === 'original' ? WALLCLOCK_TIME_BASES : MUSICAL_TIME_BASES;
+}
 
 const tempoMapCache = new WeakMap<TimeConversionContext, TempoMap>();
 
@@ -291,11 +320,84 @@ export function totalSecondsToTime(secs: number): {
   return { hours, minutes, seconds, ms };
 }
 
+export interface TimeUnitFormatOptions {
+  readonly referenceStartBeats?: number;
+  readonly exactDurationSeconds?: number;
+}
+
+export function formatWallClockSeconds(
+  secs: number,
+  base: string,
+  ctx: TimeConversionContext,
+): string {
+  switch (base) {
+    case 'TIME': {
+      const t = totalSecondsToTime(secs);
+      return formatTime(t.hours, t.minutes, t.seconds, t.ms);
+    }
+    case 'SECONDS':
+      return formatSeconds(secs);
+    case 'SMPTE':
+      return formatSMPTE(secs, ctx.smpteFrameRate ?? 24, ctx.smpteDropFrame ?? false);
+    case 'FRAME':
+      return String(Math.round(secs * ctx.sampleRate));
+    default:
+      return formatSeconds(secs);
+  }
+}
+
+/** Parses a complete, nonnegative decimal value, with optional scientific notation. */
+function parseNonnegativeDecimal(text: string): number | null {
+  const trimmed = text.trim();
+  if (!/^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value : null;
+}
+
+function parseUnsignedInteger(text: string): number {
+  const trimmed = text.trim();
+  return /^\d+$/.test(trimmed) && Number.isSafeInteger(Number(trimmed)) ? Number(trimmed) : NaN;
+}
+
+export function parseWallClockSeconds(
+  text: string,
+  base: string,
+  ctx: TimeConversionContext,
+): number | null {
+  switch (base) {
+    case 'TIME': {
+      const match = /^(?:(\d+):)?(\d+):(\d{1,2}(?:\.\d+)?)$/.exec(text.trim());
+      if (!match) return null;
+      const hours = parseUnsignedInteger(match[1] ?? '0');
+      const minutes = parseUnsignedInteger(match[2]);
+      const seconds = Number(match[3]);
+      if (!Number.isFinite(hours + minutes) || (match[1] && minutes >= 60) || seconds >= 60) {
+        return null;
+      }
+      return hours * 3600 + minutes * 60 + seconds;
+    }
+    case 'SECONDS':
+      return parseNonnegativeDecimal(text);
+    case 'SMPTE':
+      return parseSmpte(text.trim(), {
+        frameRate: ctx.smpteFrameRate ?? 24,
+        dropFrame: ctx.smpteDropFrame ?? false,
+      });
+    case 'FRAME': {
+      const frames = parseUnsignedInteger(text);
+      return Number.isFinite(frames) ? frames / ctx.sampleRate : null;
+    }
+    default:
+      return null;
+  }
+}
+
 export function formatForBase(
   beats: number,
   base: string,
   ctx: TimeConversionContext,
   durationMode: boolean,
+  options?: TimeUnitFormatOptions,
 ): string {
   switch (base) {
     case 'BEATS':
@@ -334,23 +436,18 @@ export function formatForBase(
       return formatBBF(bbf.bar, bbf.beat, bbf.fraction);
     }
 
-    case 'TIME': {
-      const secs = beatsToSeconds(beats, ctx);
-      const t = totalSecondsToTime(secs);
-      return formatTime(t.hours, t.minutes, t.seconds, t.ms);
-    }
-
+    case 'TIME':
     case 'SECONDS':
-      return formatSeconds(beatsToSeconds(beats, ctx));
-
-    case 'SMPTE': {
-      const secs = beatsToSeconds(beats, ctx);
-      return formatSMPTE(secs, ctx.smpteFrameRate ?? 24, ctx.smpteDropFrame ?? false);
-    }
-
+    case 'SMPTE':
     case 'FRAME': {
-      const secs = beatsToSeconds(beats, ctx);
-      return String(Math.round(secs * ctx.sampleRate));
+      const secs =
+        durationMode && options?.exactDurationSeconds !== undefined
+          ? options.exactDurationSeconds
+          : durationMode && options?.referenceStartBeats !== undefined
+            ? beatsToSeconds(options.referenceStartBeats + beats, ctx) -
+              beatsToSeconds(options.referenceStartBeats, ctx)
+            : beatsToSeconds(beats, ctx);
+      return formatWallClockSeconds(secs, base, ctx);
     }
 
     default:
@@ -363,21 +460,19 @@ export function parseForBase(
   base: string,
   ctx: TimeConversionContext,
   durationMode: boolean,
+  options?: TimeUnitFormatOptions,
 ): number | null {
   try {
     switch (base) {
-      case 'BEATS': {
-        const v = parseFloat(text);
-        if (!isFinite(v) || v < 0) return null;
-        return v;
-      }
+      case 'BEATS':
+        return parseNonnegativeDecimal(text);
 
       case 'BBT': {
         const parts = text.split('.');
         if (parts.length < 2 || parts.length > 3) return null;
-        const bar = parseInt(parts[0], 10);
-        const beat = parseInt(parts[1], 10);
-        const ticks = parts.length > 2 ? parseInt(parts[2], 10) : 0;
+        const bar = parseUnsignedInteger(parts[0]);
+        const beat = parseUnsignedInteger(parts[1]);
+        const ticks = parts.length > 2 ? parseUnsignedInteger(parts[2]) : 0;
         if (isNaN(bar) || isNaN(beat) || isNaN(ticks)) return null;
         if (durationMode) {
           return bbtToBeats(bar + 1, beat + 1, ticks, ctx);
@@ -388,10 +483,10 @@ export function parseForBase(
       case 'BBST': {
         const parts = text.split('.');
         if (parts.length < 3 || parts.length > 4) return null;
-        const bar = parseInt(parts[0], 10);
-        const beat = parseInt(parts[1], 10);
-        const sixteenth = parseInt(parts[2], 10);
-        const ticks = parts.length > 3 ? parseInt(parts[3], 10) : 0;
+        const bar = parseUnsignedInteger(parts[0]);
+        const beat = parseUnsignedInteger(parts[1]);
+        const sixteenth = parseUnsignedInteger(parts[2]);
+        const ticks = parts.length > 3 ? parseUnsignedInteger(parts[3]) : 0;
         if (isNaN(bar) || isNaN(beat) || isNaN(sixteenth) || isNaN(ticks)) return null;
         const totalTicks = (durationMode ? sixteenth : sixteenth - 1) * (DEFAULT_PPQ / 4) + ticks;
         if (durationMode) {
@@ -403,8 +498,8 @@ export function parseForBase(
       case 'BBF': {
         const parts = text.split('.');
         if (parts.length < 2 || parts.length > 3) return null;
-        const bar = parseInt(parts[0], 10);
-        const beat = parseInt(parts[1], 10);
+        const bar = parseUnsignedInteger(parts[0]);
+        const beat = parseUnsignedInteger(parts[1]);
         const fractionText = parts.length > 2 ? parts[2] : '0';
         if (isNaN(bar) || isNaN(beat)) return null;
         const fraction = parseBbfFraction(fractionText);
@@ -427,57 +522,23 @@ export function parseForBase(
         );
       }
 
-      case 'TIME': {
-        const colonParts = text.split(':');
-        const lastPart = colonParts[colonParts.length - 1];
-        const dotParts = lastPart.split('.');
-        let hours = 0,
-          minutes = 0,
-          seconds = 0,
-          ms = 0;
-
-        if (colonParts.length === 3) {
-          hours = parseInt(colonParts[0], 10);
-          minutes = parseInt(colonParts[1], 10);
-          seconds = parseInt(dotParts[0], 10);
-          ms = dotParts.length > 1 ? parseInt(dotParts[1], 10) : 0;
-        } else if (colonParts.length === 2) {
-          minutes = parseInt(colonParts[0], 10);
-          seconds = parseInt(dotParts[0], 10);
-          ms = dotParts.length > 1 ? parseInt(dotParts[1], 10) : 0;
-        } else {
-          return null;
+      case 'TIME':
+      case 'SECONDS':
+      case 'SMPTE':
+      case 'FRAME': {
+        const totalSecs = parseWallClockSeconds(text, base, ctx);
+        if (totalSecs === null) return null;
+        if (durationMode && options?.referenceStartBeats !== undefined) {
+          return (
+            secondsToBeats(beatsToSeconds(options.referenceStartBeats, ctx) + totalSecs, ctx) -
+            options.referenceStartBeats
+          );
         }
-        if (isNaN(hours) || isNaN(minutes) || isNaN(seconds) || isNaN(ms)) return null;
-        const totalSecs = hours * 3600 + minutes * 60 + seconds + ms / 1000;
         return secondsToBeats(totalSecs, ctx);
       }
 
-      case 'SECONDS': {
-        const v = parseFloat(text);
-        if (!isFinite(v) || v < 0) return null;
-        return secondsToBeats(v, ctx);
-      }
-
-      case 'SMPTE': {
-        const seconds = parseSmpte(text, {
-          frameRate: ctx.smpteFrameRate ?? 24,
-          dropFrame: ctx.smpteDropFrame ?? false,
-        });
-        return seconds === null ? null : secondsToBeats(seconds, ctx);
-      }
-
-      case 'FRAME': {
-        const v = parseInt(text, 10);
-        if (isNaN(v) || v < 0) return null;
-        return secondsToBeats(v / ctx.sampleRate, ctx);
-      }
-
-      default: {
-        const v = parseFloat(text);
-        if (!isFinite(v) || v < 0) return null;
-        return v;
-      }
+      default:
+        return parseNonnegativeDecimal(text);
     }
   } catch {
     return null;
@@ -502,4 +563,97 @@ function parseBbfFraction(text: string): number {
   }
 
   return Math.round(numeric * 100);
+}
+
+export interface AudioClipDurationValidationResult {
+  readonly error?: string;
+  readonly edit?: AudioClipTimingEdit;
+}
+
+function formatBoundedDurationMax(value: number): string {
+  return Number(value.toFixed(3)).toString();
+}
+
+export function buildValidatedBoundedAudioClipDurationSecondsEdit(params: {
+  seconds: number;
+  fileStartTime: number;
+  audioDuration: number;
+  fadeIn: number;
+  fadeOut: number;
+}): AudioClipDurationValidationResult {
+  const { seconds, fileStartTime, audioDuration, fadeIn, fadeOut } = params;
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    return { error: 'Enter a valid positive duration.' };
+  }
+  const maxSeconds = audioDuration > 0 ? Math.max(0, audioDuration - fileStartTime) : Infinity;
+  if (audioDuration > 0 && seconds > maxSeconds + 1e-6) {
+    return {
+      error: `Duration cannot exceed remaining recording (${formatBoundedDurationMax(maxSeconds)} s). Switch to Sync or Re-Pitch and edit Beats to stretch.`,
+    };
+  }
+  const clampedSeconds = audioDuration > 0 ? Math.min(seconds, maxSeconds) : seconds;
+  if (fadeIn + fadeOut > clampedSeconds + 1e-9) {
+    return { error: 'Shorten the fades to fit this duration.' };
+  }
+  return {
+    edit: {
+      kind: 'excerpt',
+      startSeconds: fileStartTime,
+      endSeconds: fileStartTime + clampedSeconds,
+    },
+  };
+}
+
+export function buildValidatedBoundedAudioClipDurationBeatsEdit(params: {
+  beats: number;
+  startBeat: number;
+  fileStartTime: number;
+  audioDuration: number;
+  sourceBpm?: number;
+  fadeIn: number;
+  fadeOut: number;
+  playbackClock: TimeConversionContext;
+}): AudioClipDurationValidationResult {
+  const {
+    beats,
+    startBeat,
+    fileStartTime,
+    audioDuration,
+    sourceBpm,
+    fadeIn,
+    fadeOut,
+    playbackClock,
+  } = params;
+  if (!Number.isFinite(beats) || beats <= 0) {
+    return { error: 'Enter a valid positive duration.' };
+  }
+  const maxSeconds = audioDuration > 0 ? Math.max(0, audioDuration - fileStartTime) : Infinity;
+  const maxBeats = audioDuration > 0 && sourceBpm ? (maxSeconds * sourceBpm) / 60 : Infinity;
+  if (audioDuration > 0 && sourceBpm && beats > maxBeats + 1e-6) {
+    return {
+      error: `Duration cannot exceed remaining recording (${formatBoundedDurationMax(maxBeats)} beats). Edit Beats to stretch.`,
+    };
+  }
+  const effectiveBeats = audioDuration > 0 && sourceBpm ? Math.min(beats, maxBeats) : beats;
+  const nextOutputSeconds =
+    beatsToSeconds(startBeat + effectiveBeats, playbackClock) -
+    beatsToSeconds(startBeat, playbackClock);
+  if (fadeIn + fadeOut > nextOutputSeconds + 1e-9) {
+    return { error: 'Shorten the fades to fit this duration.' };
+  }
+  if (audioDuration > 0 && sourceBpm && fileStartTime + (beats * 60) / sourceBpm > audioDuration) {
+    return {
+      edit: {
+        kind: 'excerpt',
+        startSeconds: fileStartTime,
+        endSeconds: audioDuration,
+      },
+    };
+  }
+  return {
+    edit: {
+      kind: 'rightEdge',
+      beat: startBeat + beats,
+    },
+  };
 }

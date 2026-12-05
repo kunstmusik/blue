@@ -1,4 +1,10 @@
-import { TimeBehavior } from '@blue/data';
+import {
+  TimeBehavior,
+  editExcerpt,
+  excerptDuration,
+  type AudioClipChannelMode,
+  type AudioClipExcerpt,
+} from '@blue/data';
 import { applyBsbInterfacePatchToSnapshot } from '../../../../stores/project-store/bsb-interface-snapshot';
 import type {
   BlueSynthBuilderInstrumentSnapshot,
@@ -16,7 +22,7 @@ import {
   createJMaskPayloadSummary,
 } from '../../../../../shared/project-editor';
 import { applyPianoRollPatchToPayload, type PianoRollPayload } from './editors/pianoroll/types';
-import { secondsToBeats } from '../../../../time/time-unit-logic';
+import { beatsToSeconds, secondsToBeats } from '../../../../time/time-unit-logic';
 
 interface SnapshotAutomationSpec {
   name: string;
@@ -1193,10 +1199,114 @@ export function applyPatchToDocument(
     } as typeof doc.editor;
     return { ...doc, editor };
   }
+  if (patch.type === 'editAudioClipTiming' && doc.editor.kind === 'audioClip') {
+    const edit = patch.edit;
+    if (edit.kind === 'leftEdge') {
+      return doc;
+    }
+    try {
+      let next: { startSeconds: number; excerpt: AudioClipExcerpt | undefined };
+      if (edit.kind === 'rightEdge') {
+        if (!doc.editor.excerpt) return doc;
+        const startBeat = doc.shared.startTime.value;
+        if (!Number.isFinite(edit.beat) || edit.beat <= startBeat) return doc;
+        const clock = doc.editor.playbackTempoPoints
+          ? {
+              ...doc.timeContext,
+              tempoEnabled: true,
+              tempoPoints: doc.editor.playbackTempoPoints,
+            }
+          : doc.timeContext;
+        let nextEndSeconds: number;
+        if (doc.editor.excerpt.mode === 'original') {
+          const oldEnd =
+            startBeat + (doc.editor.playbackDurationBeats ?? doc.shared.subjectiveDuration.value);
+          const deltaSec = beatsToSeconds(edit.beat, clock) - beatsToSeconds(oldEnd, clock);
+          nextEndSeconds = doc.editor.excerpt.endSeconds + deltaSec;
+        } else {
+          const sourceBpm = doc.editor.excerpt.sourceBpm;
+          if (!sourceBpm) return doc;
+          const oldEnd = startBeat + doc.shared.subjectiveDuration.value;
+          nextEndSeconds = doc.editor.excerpt.endSeconds + ((edit.beat - oldEnd) * 60) / sourceBpm;
+        }
+        if (
+          doc.editor.audioDuration > 0 &&
+          nextEndSeconds > doc.editor.audioDuration &&
+          nextEndSeconds <=
+            doc.editor.audioDuration + Math.abs(doc.editor.audioDuration) * Number.EPSILON * 8
+        ) {
+          nextEndSeconds = doc.editor.audioDuration;
+        }
+        next = editExcerpt(doc.editor.fileStartTime, doc.editor.excerpt, {
+          kind: 'excerpt',
+          startSeconds: doc.editor.fileStartTime,
+          endSeconds: nextEndSeconds,
+        });
+      } else {
+        next = editExcerpt(doc.editor.fileStartTime, doc.editor.excerpt, edit);
+      }
+      if (!next.excerpt) return doc;
+      const dur = excerptDuration(next.startSeconds, next.excerpt);
+      const playbackClock = doc.editor.playbackTempoPoints
+        ? {
+            ...doc.timeContext,
+            tempoEnabled: true,
+            tempoPoints: doc.editor.playbackTempoPoints,
+          }
+        : doc.timeContext;
+      const startBeat = doc.shared.startTime.value;
+      const durationBeats =
+        next.excerpt.mode === 'original'
+          ? secondsToBeats(
+              beatsToSeconds(startBeat, doc.timeContext) + dur.getTotalSeconds(),
+              doc.timeContext,
+            ) - startBeat
+          : dur.getCsoundBeats();
+      const playbackDurationBeats =
+        doc.editor.playbackTempoPoints && doc.target.ownerKind === 'clips'
+          ? next.excerpt.mode === 'original'
+            ? secondsToBeats(
+                beatsToSeconds(startBeat, playbackClock) + dur.getTotalSeconds(),
+                playbackClock,
+              ) - startBeat
+            : dur.getCsoundBeats()
+          : doc.editor.playbackDurationBeats;
+      return {
+        ...doc,
+        shared: {
+          ...doc.shared,
+          subjectiveDuration: {
+            ...doc.shared.subjectiveDuration,
+            value: durationBeats,
+            timeBase: next.excerpt.mode === 'original' ? 'SECONDS' : 'BEATS',
+            displayText:
+              next.excerpt.mode === 'original'
+                ? dur.getTotalSeconds().toFixed(4)
+                : durationBeats.toFixed(4),
+          },
+          endTimeDisplay: (startBeat + durationBeats).toFixed(4),
+        },
+        editor: {
+          ...doc.editor,
+          fileStartTime: next.startSeconds,
+          excerpt: next.excerpt,
+          playbackDurationBeats,
+        },
+      };
+    } catch {
+      return doc;
+    }
+  }
   if (patch.type === 'updateTypeSpecificEditor' && doc.editor.kind === 'audioClip') {
     const editor: TypeSpecificScoreObjectEditorSnapshot = {
       ...doc.editor,
       ...(patch.patch.audioFile !== undefined && { audioFile: patch.patch.audioFile as string }),
+      ...(patch.patch.numChannels !== undefined && {
+        numChannels: patch.patch.numChannels as number,
+      }),
+      ...(patch.patch.audioDuration !== undefined && {
+        audioDuration: patch.patch.audioDuration as number,
+      }),
       ...(patch.patch.fileStartTime !== undefined && {
         fileStartTime: patch.patch.fileStartTime as number,
       }),
@@ -1207,6 +1317,20 @@ export function applyPatchToDocument(
         fadeOutType: patch.patch.fadeOutType as string,
       }),
       ...(patch.patch.looping !== undefined && { looping: patch.patch.looping as boolean }),
+      ...(patch.patch.gainDb !== undefined && { gainDb: patch.patch.gainDb as number }),
+      ...(patch.patch.transposeSemitones !== undefined && {
+        transposeSemitones: patch.patch.transposeSemitones as number,
+      }),
+      ...(patch.patch.detuneCents !== undefined && {
+        detuneCents: patch.patch.detuneCents as number,
+      }),
+      ...(patch.patch.reverse !== undefined && { reverse: patch.patch.reverse as boolean }),
+      ...(patch.patch.invertPolarity !== undefined && {
+        invertPolarity: patch.patch.invertPolarity as boolean,
+      }),
+      ...(patch.patch.channelMode !== undefined && {
+        channelMode: patch.patch.channelMode as AudioClipChannelMode,
+      }),
     };
     let shared = doc.shared;
     if (patch.patch.looping === false && doc.editor.audioDuration > 0) {

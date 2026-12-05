@@ -21,6 +21,7 @@ import {
   parseJavaDecimal,
   NoteProcessorChain,
   AudioClip,
+  isAudioClipChannelMode,
   TimePosition,
   TimeContext,
   PythonObject,
@@ -1176,13 +1177,24 @@ export function applyScoreObjectLeafPatch(
       } as const;
       const validKeys = edit && Object.hasOwn(numbers, edit.kind) ? numbers[edit.kind] : undefined;
       const values = edit as unknown as Record<string, unknown>;
+      const validOptionalSyncMode =
+        (edit.kind === 'fitBeats' || edit.kind === 'fitBpm') &&
+        (edit.mode === undefined || edit.mode === 'sync' || edit.mode === 'repitch');
       if (
         validKeys === undefined ||
-        (edit.kind === 'mode' && edit.mode !== 'original' && edit.mode !== 'sync') ||
+        (edit.kind === 'mode' &&
+          edit.mode !== 'original' &&
+          edit.mode !== 'sync' &&
+          edit.mode !== 'repitch') ||
+        ((edit.kind === 'fitBeats' || edit.kind === 'fitBpm') && !validOptionalSyncMode) ||
         Object.keys(values).some(
           (key) =>
             key !== 'kind' &&
-            (edit.kind === 'mode' ? key !== 'mode' : !validKeys.some((field) => field === key)),
+            (edit.kind === 'mode'
+              ? key !== 'mode'
+              : (edit.kind === 'fitBeats' || edit.kind === 'fitBpm') && key === 'mode'
+                ? false
+                : !validKeys.some((field) => field === key)),
         ) ||
         validKeys.some((key) => !Number.isFinite(values[key])) ||
         (patch.target.ownerKind === 'clips' && edit.kind === 'leftEdge')
@@ -1763,6 +1775,30 @@ export function applyScoreObjectLeafPatch(
           ? resolveAudioClipTimeContext(options.projectData, patch.target.ownerKind)
           : context;
         const clock = playbackContext.getTempoMap();
+        if (p.numChannels !== undefined) {
+          if (!Number.isSafeInteger(p.numChannels) || (p.numChannels as number) < 0) {
+            throw new Error('Invalid AudioClip channel count.');
+          }
+          clip.setNumChannels(p.numChannels as number);
+        }
+        if (p.audioDuration !== undefined) {
+          if (
+            typeof p.audioDuration !== 'number' ||
+            !Number.isFinite(p.audioDuration) ||
+            p.audioDuration < 0
+          ) {
+            throw new Error('Invalid AudioClip duration.');
+          }
+          const newDuration = p.audioDuration;
+          const currentExcerpt = clip.getExcerpt();
+          if (
+            (currentExcerpt && currentExcerpt.endSeconds > newDuration) ||
+            (newDuration > 0 && clip.getFileStartTime() >= newDuration)
+          ) {
+            throw new Error('The replacement audio file cannot supply the selected passage.');
+          }
+          clip.setAudioDuration(newDuration);
+        }
         if (p.audioFile !== undefined) clip.setAudioFile(p.audioFile as string);
         if (p.fileStartTime !== undefined) {
           if (clip.getExcerpt())
@@ -1786,6 +1822,25 @@ export function applyScoreObjectLeafPatch(
         if (p.fadeOutType !== undefined)
           clip.setFadeOutType(toBlueDataFadeType(p.fadeOutType as string));
         if (p.looping !== undefined) clip.setLooping(context, p.looping as boolean);
+        if (p.gainDb !== undefined) clip.setGainDb(p.gainDb as number);
+        if (p.transposeSemitones !== undefined)
+          clip.setTransposeSemitones(p.transposeSemitones as number);
+        if (p.detuneCents !== undefined) clip.setDetuneCents(p.detuneCents as number);
+        if (p.reverse !== undefined) {
+          if (typeof p.reverse !== 'boolean') throw new Error('Invalid AudioClip reverse flag.');
+          clip.setReverse(p.reverse);
+        }
+        if (p.invertPolarity !== undefined) {
+          if (typeof p.invertPolarity !== 'boolean')
+            throw new Error('Invalid AudioClip polarity flag.');
+          clip.setInvertPolarity(p.invertPolarity);
+        }
+        if (p.channelMode !== undefined) {
+          if (typeof p.channelMode !== 'string' || !isAudioClipChannelMode(p.channelMode)) {
+            throw new Error('Invalid AudioClip channel mode.');
+          }
+          clip.setChannelMode(p.channelMode);
+        }
         return true;
       }
       if (sObj instanceof AudioFile) {

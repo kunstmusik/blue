@@ -1097,6 +1097,38 @@ const cases: RoundTripCase[] = [
             edit: { kind: 'fitBpm', bpm: 120, startSeconds: 0.5, endSeconds: 2.5 },
           },
         },
+        {
+          score: {
+            type: 'editAudioClipTiming',
+            target,
+            edit: { kind: 'mode', mode: 'repitch' },
+          },
+        },
+        {
+          score: {
+            type: 'updateTypeSpecificEditor',
+            target,
+            patch: {
+              gainDb: -4.5,
+              transposeSemitones: 3,
+              detuneCents: -15,
+              reverse: true,
+              invertPolarity: true,
+              channelMode: 'mono',
+            },
+          },
+        },
+        {
+          score: {
+            type: 'updateTypeSpecificEditor',
+            target,
+            patch: {
+              audioFile: 'media/relinked.wav',
+              audioDuration: 5,
+              numChannels: 1,
+            },
+          },
+        },
       ];
     },
   },
@@ -3552,6 +3584,64 @@ describe('Project patch round trips through real ProjectHistory (T117)', () => {
       canUndo: baselineHistory.canUndo,
       canRedo: baselineHistory.canRedo,
     });
+  });
+});
+
+describe('native AudioClip time and file Loop history', () => {
+  it.each([
+    ['Edit Audio Clip Start Time', { startTime: { value: 1.75, timeBase: 'SECONDS' } }],
+    ['Edit Audio Clip Duration', { subjectiveDuration: { value: 1.75, timeBase: 'SECONDS' } }],
+    ['Change Audio Clip File Loop', undefined],
+  ] as const)('restores the exact Score clip for %s', async (label, property) => {
+    const data = buildProject();
+    const clip = new AudioClip();
+    clip.setName('Native audio');
+    clip.setAudioFile('media/native.wav');
+    clip.setAudioDuration(4);
+    clip.setSubjectiveDuration(TimeDuration.seconds(4));
+    scoreLayer(data, 1).push(clip);
+    const session = new ProjectSession();
+    session.replace(data, null);
+    const target = createProjectEditorSnapshot(data, null).score?.layerGroups[0]?.layers[1]
+      ?.items[0]?.editorTarget;
+    if (!target) throw new Error('No AudioClip fixture target');
+    const id = getScoreObjectId(clip);
+    const history = new ProjectHistory({ session });
+    const context = new MockHistoryContext('audio-clip-semantic-history');
+    const documentId = session.read().documentId!;
+    const live = () => scoreLayer(session.read().data!, 1)[0] as AudioClip;
+    history.markClean();
+    const before = live().saveAsXML().toXml();
+
+    expect(
+      (
+        await history.commit(
+          context.nextCommitRequest(documentId, 0, label, [
+            {
+              score: property
+                ? { type: 'updateSharedProperties', target, patch: property }
+                : { type: 'updateTypeSpecificEditor', target, patch: { looping: false } },
+            },
+          ]),
+        )
+      ).status,
+    ).toBe('committed');
+    expect(history.read()).toMatchObject({ cursor: 1, length: 1, undoLabel: label });
+    expect(history.isDirty()).toBe(true);
+    expect(getScoreObjectId(live())).toBe(id);
+    const after = live().saveAsXML().toXml();
+    expect(after).not.toBe(before);
+
+    expect((await history.undo(context.nextUndoRequest(documentId, 1))).status).toBe('committed');
+    expect(history.read()).toMatchObject({ cursor: 0, redoLabel: label });
+    expect(history.isDirty()).toBe(false);
+    expect(getScoreObjectId(live())).toBe(id);
+    expect(live().saveAsXML().toXml()).toBe(before);
+
+    expect((await history.redo(context.nextRedoRequest(documentId, 2))).status).toBe('committed');
+    expect(history.isDirty()).toBe(true);
+    expect(getScoreObjectId(live())).toBe(id);
+    expect(live().saveAsXML().toXml()).toBe(after);
   });
 });
 

@@ -453,16 +453,26 @@ export function buildWaveformSegments(
     sourceStartSeconds?: number;
     sourceSecondsPerPixel?: number;
     sourceSecondsAtPixel?: (pixel: number) => number;
+    samplesPerPixel?: number;
     looping?: boolean;
     clipStartPx?: number;
     clipEndPx?: number;
   },
-): { left: number; width: number; height: number; segments: number[] } | null {
+): {
+  left: number;
+  width: number;
+  height: number;
+  segments: number[];
+  channelOffsets: number[];
+  channelHeight: number;
+  channelMiddle: number;
+} | null {
   const width = Math.max(0, Math.floor(options.width));
   const height = Math.max(1, Math.floor(options.height));
   const pixelsPerBeat = Math.max(1, options.pixelsPerBeat);
   const startOffsetBeats = Math.max(0, options.startOffsetBeats ?? 0);
   const looping = options.looping === true;
+  const spp = Math.max(1, Math.min(4, Math.round(options.samplesPerPixel ?? 1)));
 
   const startX = Math.max(0, Math.floor(options.clipStartPx ?? 0));
   const endX = Math.min(width, Math.ceil(options.clipEndPx ?? width));
@@ -472,12 +482,76 @@ export function buildWaveformSegments(
   // geometry for the center so mono and multichannel files scale the same way.
   const channelHeight = Math.floor(height / entry.channels.length);
   const channelMiddle = Math.floor(channelHeight / 2);
+  const amplitude = spp > 1 ? Math.max(1, channelMiddle - 1) : channelMiddle;
   const startOffsetPixels = Math.max(0, startOffsetBeats * pixelsPerBeat);
   const segments: number[] = [];
+  const channelOffsets: number[] = [];
+  const useContinuousProjection =
+    options.sourceSecondsPerPixel !== undefined &&
+    options.sourceSecondsAtPixel === undefined &&
+    Boolean(entry.sourceDurationSeconds);
+
   for (const [channelIndex, channel] of entry.channels.entries()) {
     const sampleCount = Math.min(channel.min.length, channel.max.length);
     if (sampleCount === 0) continue;
+    channelOffsets.push(segments.length);
     const center = channelMiddle + channelIndex * channelHeight;
+
+    if (useContinuousProjection && entry.sourceDurationSeconds) {
+      const sppSeconds = options.sourceSecondsPerPixel!;
+      const sourceStart = options.sourceStartSeconds ?? 0;
+      const stepPx = 1 / spp;
+      const colCount = Math.ceil((endX - startX) * spp);
+      const xCenterOffset = spp === 1 ? 0.5 : 0.5 * stepPx;
+      for (let col = 0; col < colCount; col += 1) {
+        const x = startX + col * stepPx;
+        const t0 = sourceStart + x * sppSeconds;
+        const t1 = t0 + stepPx * sppSeconds;
+        const f0 = (t0 * sampleCount) / entry.sourceDurationSeconds;
+        const f1 = (t1 * sampleCount) / entry.sourceDurationSeconds;
+        if (!looping && f0 >= sampleCount) break;
+        const i0 = Math.floor(f0);
+        const i1 = Math.floor(f1);
+        let min: number;
+        let max: number;
+        if (i1 > i0) {
+          min = Infinity;
+          max = -Infinity;
+          const limit = looping ? i1 : Math.min(sampleCount - 1, i1);
+          const maxSteps = Math.min(limit, i0 + 4096);
+          for (let i = Math.max(0, i0); i <= maxSteps; i += 1) {
+            const idx = looping ? ((i % sampleCount) + sampleCount) % sampleCount : i;
+            const lo = channel.min[idx] ?? 0;
+            const hi = channel.max[idx] ?? 0;
+            if (lo < min) min = lo;
+            if (hi > max) max = hi;
+          }
+          if (min === Infinity) {
+            min = 0;
+            max = 0;
+          }
+        } else {
+          const idx0 = looping
+            ? ((i0 % sampleCount) + sampleCount) % sampleCount
+            : Math.max(0, Math.min(sampleCount - 1, i0));
+          const idx1 = looping ? (idx0 + 1) % sampleCount : Math.min(sampleCount - 1, idx0 + 1);
+          const frac = Math.max(0, Math.min(1, f0 - i0));
+          const min0 = channel.min[idx0] ?? 0;
+          const min1 = channel.min[idx1] ?? 0;
+          const max0 = channel.max[idx0] ?? 0;
+          const max1 = channel.max[idx1] ?? 0;
+          min = min0 + (min1 - min0) * frac;
+          max = max0 + (max1 - max0) * frac;
+        }
+        segments.push(
+          x - startX + xCenterOffset,
+          center - max * amplitude,
+          center - min * amplitude,
+        );
+      }
+      continue;
+    }
+
     for (let x = startX; x < endX; x += 1) {
       const seconds =
         options.sourceSecondsAtPixel?.(x) ??
@@ -489,8 +563,8 @@ export function buildWaveformSegments(
           ? Math.floor((seconds * sampleCount) / entry.sourceDurationSeconds)
           : Math.floor(startOffsetPixels + x);
       if (looping) {
-        sampleIndex %= sampleCount;
-      } else if (sampleIndex >= sampleCount) {
+        sampleIndex = ((sampleIndex % sampleCount) + sampleCount) % sampleCount;
+      } else if (sampleIndex < 0 || sampleIndex >= sampleCount) {
         break;
       }
       const min = channel.min[sampleIndex] ?? 0;
@@ -498,5 +572,15 @@ export function buildWaveformSegments(
       segments.push(x - startX + 0.5, center - max * channelMiddle, center - min * channelMiddle);
     }
   }
-  return segments.length ? { left: startX, width: endX - startX, height, segments } : null;
+  return segments.length
+    ? {
+        left: startX,
+        width: endX - startX,
+        height,
+        segments,
+        channelOffsets,
+        channelHeight,
+        channelMiddle,
+      }
+    : null;
 }

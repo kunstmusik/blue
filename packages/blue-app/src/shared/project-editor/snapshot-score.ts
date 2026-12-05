@@ -9,6 +9,7 @@ import {
   SoundObject,
   AbstractSoundObject,
   AudioClip,
+  usesScoreAudioClipTable,
   CurveType,
   TimeContext,
   GenericScore,
@@ -390,6 +391,9 @@ export function createBarRendererForAudioClip(
   const fadeOutStart = clock.secondsToBeats(
     Math.max(0, clock.beatsToSeconds(end) - clip.getFadeOut()),
   );
+  const legacyFadeLength = usesScoreAudioClipTable(clip)
+    ? clock.beatsToSeconds(end) - startSeconds
+    : end - start;
   const legacyGate =
     !clip.isLooping() && clip.getAudioDuration() > 0
       ? Math.min(
@@ -406,6 +410,7 @@ export function createBarRendererForAudioClip(
     waveformKey: audioFile ? `aclp:${audioFile}` : null,
     sourceStartSeconds: clip.getFileStartTime(),
     sourceDurationSeconds: clip.getAudioDuration(),
+    ...(clip.isReverse() ? { reverse: true } : {}),
     excerpt,
     edgeOffsets: {
       left: clip.getResizeLeftLimits(context, clock)[0],
@@ -427,9 +432,10 @@ export function createBarRendererForAudioClip(
           legacyFadeOverlay: {
             fadeInEndBeats: Math.max(0, fadeInEnd - start),
             fadeOutStartBeats:
-              clock.secondsToBeats(startSeconds + Math.max(0, end - start - clip.getFadeOut())) -
-              start,
-            fadeOutEndBeats: clock.secondsToBeats(startSeconds + end - start) - start,
+              clock.secondsToBeats(
+                startSeconds + Math.max(0, legacyFadeLength - clip.getFadeOut()),
+              ) - start,
+            fadeOutEndBeats: clock.secondsToBeats(startSeconds + legacyFadeLength) - start,
             audibleEndBeats: Math.max(0, legacyGate - start),
           },
         }

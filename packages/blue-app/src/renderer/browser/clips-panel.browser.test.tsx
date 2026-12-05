@@ -1,6 +1,7 @@
 import { useLibraryStore } from '../stores/library-store';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { commands, page, userEvent } from 'vite-plus/test/browser';
 import {
@@ -21,6 +22,7 @@ import {
   resolveEditorTarget,
   applyProjectDocumentPatch,
   createProjectEditorSnapshot,
+  createScoreObjectEditorDocument,
   type ClipPlacementPreviewRequest,
   type TrackLayerGroupSnapshot,
 } from '../../shared/project-editor';
@@ -34,6 +36,7 @@ import {
 import { useWorkbenchStore } from '../stores/workbench-store';
 import ClipsPanel from '../components/workbench/panels/ClipsPanel';
 import ScorePanel from '../components/workbench/panels/ScorePanel';
+import ScoreObjectEditorPanel from '../components/workbench/panels/ScoreObjectEditorPanel';
 import LiveSpaceTab from '../components/workbench/panels/blue-live/LiveSpaceTab';
 import TrackLayerGroupCanvas from '../components/workbench/panels/score/layer-groups/TrackLayerGroupCanvas';
 import { applyClipsPatch } from '../../shared/project-editor/patch-clips';
@@ -718,12 +721,26 @@ it('selects an occupied body and launches or stops only through the runtime tran
     );
     act(() => onPlaybackStatus?.({ documentId: 'band', sequence: 4, playingClipIds: [] }));
     await expect.element(launch).toBeVisible();
-    requestClipPlayback.mockResolvedValueOnce({ ok: false, reason: 'Runtime Score is busy.' });
-    await page.getByRole('button', { name: 'Launch scene Verse' }).click();
-    expect(requestClipPlayback).toHaveBeenLastCalledWith(
-      expect.objectContaining({ type: 'launch-scene' }),
-    );
-    await expect.element(page.getByRole('alert')).toHaveTextContent('Runtime Score is busy.');
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    try {
+      requestClipPlayback.mockResolvedValueOnce({ ok: false, reason: 'Runtime Score is busy.' });
+      await page.getByRole('button', { name: 'Launch scene Verse' }).click();
+      expect(requestClipPlayback).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'launch-scene' }),
+      );
+      await vi.waitFor(() =>
+        expect(toastError).toHaveBeenCalledWith(
+          'Playback failed',
+          expect.objectContaining({
+            id: 'playback-error',
+            description: 'Runtime Score is busy.',
+          }),
+        ),
+      );
+      expect(document.querySelector('[role="alert"]:not(:empty)')).toBeNull();
+    } finally {
+      toastError.mockRestore();
+    }
     await body.dblClick();
     expect(open).toHaveBeenCalledWith('ScoreObjectEditorTopComponent');
     expect(commitProjectHistory).not.toHaveBeenCalled();
@@ -1064,8 +1081,7 @@ it('holds the stopped playhead through refresh and retries the same mixed-scene 
   expect(preview.mock.calls.map(([r]) => r.startBeat)).toEqual([16, 16]);
   commitProjectHistory.mockRejectedValueOnce(new Error('Reply lost'));
   await place.click();
-  await expect.element(page.getByRole('alert')).toBeVisible();
-  expect(page.getByRole('alert').element().textContent).toBe('Reply lost');
+  await expect.element(dialog.getByRole('alert')).toHaveTextContent('Reply lost');
   await place.click();
   await expect.element(dialog).not.toBeInTheDocument();
   const requests = commitProjectHistory.mock.calls.map(([request]) => request);
@@ -1368,13 +1384,21 @@ it('keeps the source and shared clipboard when a cut cannot read the SoundObject
   useScoreSelectionStore.getState().copySelected(previous);
   window.blueAPI.readScoreObjectXml = vi.fn().mockResolvedValue(null);
   mount();
-  const body = page.getByRole('button', { name: 'Verse, Band / Lead, Clip Lead, One-shot' });
-  await body.click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Cut', exact: true }).click();
-  await expect.element(page.getByText('Could not read this SoundObject.')).toBeVisible();
-  await expect.element(body).toBeVisible();
-  expect(commitProjectHistory).not.toHaveBeenCalled();
-  expect(useScoreSelectionStore.getState().clipboard).toBe(previous);
+  const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
+  try {
+    const body = page.getByRole('button', { name: 'Verse, Band / Lead, Clip Lead, One-shot' });
+    await body.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Cut', exact: true }).click();
+    await vi.waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith('Could not read this SoundObject.'),
+    );
+    expect(document.querySelector('[role="alert"]:not(:empty)')).toBeNull();
+    await expect.element(body).toBeVisible();
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+    expect(useScoreSelectionStore.getState().clipboard).toBe(previous);
+  } finally {
+    toastError.mockRestore();
+  }
 });
 
 it('uses the Score and Clips popup menus to cut and paste a SoundObject both ways', async () => {
@@ -1581,12 +1605,18 @@ it('reports a stale detached picker without replacing the bin or opening an edit
     await vi.waitFor(() =>
       expect(host.activeElement?.getAttribute('aria-label')).toBe('Replace with audio file…'),
     );
-    await press('Enter');
-    await vi.waitFor(() =>
-      expect(host.querySelector('[role="alert"]')).toHaveTextContent(
-        'The destination changed. Import again.',
-      ),
-    );
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    try {
+      await press('Enter');
+      await vi.waitFor(() =>
+        expect(host.querySelector('[role="alert"]')).toHaveTextContent(
+          'The destination changed. Import again.',
+        ),
+      );
+      expect(toastError).not.toHaveBeenCalled();
+    } finally {
+      toastError.mockRestore();
+    }
     expect(submit).toHaveBeenCalledWith(
       expect.objectContaining({ expected: { kind: 'clip', clipId: 'clip-0' } }),
     );
@@ -1656,6 +1686,103 @@ function mockAudioImport(window: Window, fixture: ReturnType<typeof placementFix
   return submit;
 }
 
+it('settles focused drafts and cancels a superseded relink from a detached AudioClip editor', async () => {
+  const { host } = keyboardHost('detached', 'detached-audio-clip-editor');
+  const fixture = placementFixture([{ name: 'Audio', beats: 4, audio: true }]);
+  const { data, scene, publish, tracks } = fixture;
+  const trackId = tracks[0]!.getUniqueId();
+  const cell = scene.cells.find((candidate) => candidate.trackId === trackId);
+  if (cell?.kind !== 'clip' || !(cell.item instanceof AudioClip)) throw new Error('Missing clip');
+  const target = {
+    ownerKind: 'clips',
+    displayContext: 'clips',
+    selectionId: cell.id,
+    selectedObjectType: 'AudioClip',
+    editorObjectType: 'AudioClip',
+    supportsTimeBehavior: false,
+    supportsRepeatPoint: false,
+    supportsNoteProcessorChain: false,
+    clips: { sceneId: scene.id, trackId, groupId: cell.groupId, clipId: cell.id },
+  } as const;
+  window.blueAPI.getScoreObjectEditorDocument = async (request) =>
+    createScoreObjectEditorDocument(data, request);
+  const reply =
+    Promise.withResolvers<Awaited<ReturnType<typeof window.blueAPI.editAudioClipMedia>>>();
+  const editAudioClipMedia = vi.fn<typeof window.blueAPI.editAudioClipMedia>(async ({ kind }) =>
+    kind === 'cancel' ? { status: 'cancelled' } : reply.promise,
+  );
+  const commitDraft = vi.fn<typeof window.blueAPI.commitProjectDocumentPatches>(
+    async (patches, options) => {
+      const revision = options?.expectedRevision ?? getProjectDocumentRevision();
+      expect(
+        applyProjectDocumentPatch(data, patches[0]!, {
+          projectSessionId: 23,
+          projectRevision: revision,
+        }),
+      ).toBe(true);
+      publish(revision + 1);
+      return { documentId: 'band', revision: revision + 1, sessionId: 23, changed: true };
+    },
+  );
+  window.blueAPI.commitProjectDocumentPatches = commitDraft;
+  window.blueAPI.getProjectDocument = async () =>
+    createProjectEditorSnapshot(data, null, 23, 'band');
+  const view = host.defaultView!;
+  view.blueAPI = { ...window.blueAPI, editAudioClipMedia };
+  useScoreSelectionStore.getState().select(cell.id, false, target);
+  await act(async () => mount(host, <ScoreObjectEditorPanel />));
+
+  async function settleDraft(label: string, value: string) {
+    const input = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    expect(input).toBeTruthy();
+    act(() => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(view.HTMLInputElement.prototype, 'value')!.set!.call(
+        input,
+        value,
+      );
+      input.dispatchEvent(new view.Event('input', { bubbles: true }));
+    });
+    expect(host.activeElement).toBe(input);
+    expect(input.value).toBe(value);
+    const barrierId = `save-${label}`;
+    await act(async () => {
+      await handleProjectHistoryBoundary({ barrierId, reason: 'save' }, () =>
+        settleHistoryEditors(host),
+      );
+      handleProjectHistoryRelease({ barrierId });
+    });
+    expect(acknowledgeHistoryBoundary).toHaveBeenCalledWith(
+      expect.objectContaining({ barrierId, outstandingPrefixCount: 0 }),
+    );
+  }
+
+  await vi.waitFor(() => expect(host.querySelector('[aria-label="Source BPM"]')).toBeTruthy());
+  await settleDraft('Source BPM', '129');
+  expect(cell.item.getExcerpt()?.sourceBpm).toBe(129);
+  await settleDraft('Gain (dB)', '-4');
+  expect(cell.item.getGainDb()).toBe(-4);
+  expect(commitDraft.mock.calls.map(([, options]) => options?.label)).toEqual([
+    'Fit Audio Clip to Beats',
+    'Edit Audio Clip Gain',
+  ]);
+
+  act(() =>
+    host.querySelector<HTMLButtonElement>('button[aria-label="Replace Audio File"]')!.click(),
+  );
+  await vi.waitFor(() => expect(editAudioClipMedia).toHaveBeenCalledOnce());
+  expect(editAudioClipMedia.mock.calls[0]![0]).toMatchObject({
+    kind: 'relink',
+    clips: target.clips,
+  });
+  const { requestId } = editAudioClipMedia.mock.calls[0]![0];
+  act(() => useScoreSelectionStore.getState().clearSelection());
+  expect(editAudioClipMedia).toHaveBeenLastCalledWith({ kind: 'cancel', requestId });
+  await act(async () => reply.resolve({ status: 'error', message: 'Superseded file' }));
+  expect(host.body.textContent).not.toContain('Superseded file');
+  expect(commitDraft).toHaveBeenCalledTimes(2);
+});
+
 it.each(['docked', 'detached'])(
   'uses the %s window picker from the keyboard and opens the bin-owned AudioClip editor',
   async (kind) => {
@@ -1664,6 +1791,8 @@ it.each(['docked', 'detached'])(
     const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
     const submit = mockAudioImport(host.defaultView!, fixture);
     submit.mockResolvedValueOnce({ status: 'cancelled' });
+    submit.mockResolvedValueOnce({ status: 'rejected', message: 'Could not read missing.wav.' });
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
     mount(host);
     const bin = () =>
       host.querySelector<HTMLButtonElement>('button[aria-label="Verse, Band / Stop, Stop"]')!;
@@ -1691,7 +1820,18 @@ it.each(['docked', 'detached'])(
       expect(bin()).toBeTruthy();
       expect(open).not.toHaveBeenCalled();
       await keyboardImport();
+      await vi.waitFor(() =>
+        expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+          'Could not read missing.wav.',
+        ),
+      );
+      expect(host.activeElement).toBe(bin());
+      expect(toastError).not.toHaveBeenCalled();
+      if (popout) expect(document.body.textContent).not.toContain('Could not read missing.wav.');
+      expect(open).not.toHaveBeenCalled();
+      await keyboardImport();
       await vi.waitFor(() => expect(open).toHaveBeenCalledWith('ScoreObjectEditorTopComponent'));
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe('');
       expect(submit).toHaveBeenLastCalledWith(
         expect.objectContaining({
           documentId: 'band',
@@ -1714,6 +1854,7 @@ it.each(['docked', 'detached'])(
       ).toEqual([]);
       expect(host.querySelector('button[aria-label*="Imported take"]')).toBeTruthy();
     } finally {
+      toastError.mockRestore();
       open.mockRestore();
     }
   },
@@ -1726,6 +1867,10 @@ it.each(['docked', 'detached'])(
     const fixture = placementFixture([]);
     const view = host.defaultView!;
     const submit = mockAudioImport(view, fixture);
+    submit.mockResolvedValueOnce({
+      status: 'rejected',
+      message: 'Could not read the dropped file.',
+    });
     const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
     mount(host);
     const marker = host
@@ -1738,14 +1883,20 @@ it.each(['docked', 'detached'])(
         ),
       );
     try {
-      const invalid = new view.DataTransfer();
-      invalid.items.add(new view.File(['wav'], 'one.wav'));
-      invalid.items.add(new view.File(['aif'], 'two.aif'));
-      await emit('dragover', invalid);
-      await emit('drop', invalid);
-      expect(host.querySelector('[role="alert"]')).toHaveTextContent(
-        'Choose one audio file for this bin.',
-      );
+      const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
+      try {
+        const invalid = new view.DataTransfer();
+        invalid.items.add(new view.File(['wav'], 'one.wav'));
+        invalid.items.add(new view.File(['aif'], 'two.aif'));
+        await emit('dragover', invalid);
+        await emit('drop', invalid);
+        expect(toastError).not.toHaveBeenCalled();
+        expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+          'Choose one audio file for this bin.',
+        );
+      } finally {
+        toastError.mockRestore();
+      }
       expect(submit).not.toHaveBeenCalled();
       const internal = new view.DataTransfer();
       internal.setData(
@@ -1760,6 +1911,15 @@ it.each(['docked', 'detached'])(
       internal.setData('text/plain', '/recordings/take.wav');
       await emit('dragover', internal);
       expect(marker).toHaveAttribute('data-audio-drop', 'true');
+      await emit('drop', internal);
+      await vi.waitFor(() =>
+        expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+          'Could not read the dropped file.',
+        ),
+      );
+      expect(marker.querySelector('button[aria-label$="Stop"]')).toBeTruthy();
+      expect(open).not.toHaveBeenCalled();
+      await emit('dragover', internal);
       await emit('drop', internal);
       await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
       expect(submit).toHaveBeenLastCalledWith(

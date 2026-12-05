@@ -25,7 +25,7 @@ export type HistoryScopeResolution =
   | { scope: 'draft'; type: 'custom' }
   | { scope: 'project' };
 
-const registeredHostDocuments = new Set<Document>();
+const registeredHostDocuments = new Map<Document, number>();
 const editorSettlements = new Map<Document, Set<() => Promise<void> | void>>();
 
 /**
@@ -33,9 +33,11 @@ const editorSettlements = new Map<Document, Set<() => Promise<void> | void>>();
  * resolution inspects all live host documents in this JS realm.
  */
 export function registerHostDocument(doc: Document): () => void {
-  registeredHostDocuments.add(doc);
+  registeredHostDocuments.set(doc, (registeredHostDocuments.get(doc) ?? 0) + 1);
   return () => {
-    registeredHostDocuments.delete(doc);
+    const remaining = (registeredHostDocuments.get(doc) ?? 1) - 1;
+    if (remaining > 0) registeredHostDocuments.set(doc, remaining);
+    else registeredHostDocuments.delete(doc);
   };
 }
 
@@ -68,7 +70,7 @@ export async function settleHistoryEditors(preferredDocument?: Document): Promis
     ...new Set([
       ...(preferredDocument ? [preferredDocument] : []),
       ...(typeof document === 'undefined' ? [] : [document]),
-      ...registeredHostDocuments,
+      ...registeredHostDocuments.keys(),
       ...editorSettlements.keys(),
     ]),
   ];
@@ -96,7 +98,7 @@ export function getActiveHostDocument(preferredDocument?: Document): Document | 
   if (preferredDocument) return preferredDocument;
   if (typeof document === 'undefined') return null;
 
-  for (const doc of registeredHostDocuments) {
+  for (const doc of registeredHostDocuments.keys()) {
     if (doc !== document && typeof doc.hasFocus === 'function' && doc.hasFocus()) {
       return doc;
     }
@@ -375,8 +377,10 @@ export function publishFocusedHistoryAvailability(
   projectProjection?: ProjectHistoryStateProjection | null,
   hostDocument?: Document,
 ): void {
-  window.blueAPI?.syncHistoryAvailability?.(
-    getFocusedHistoryAvailability(hostDocument, projectProjection),
+  const activeHost = getActiveHostDocument(hostDocument);
+  const hostWindow = activeHost?.defaultView ?? window;
+  hostWindow.blueAPI?.syncHistoryAvailability?.(
+    getFocusedHistoryAvailability(activeHost ?? undefined, projectProjection),
   );
 }
 

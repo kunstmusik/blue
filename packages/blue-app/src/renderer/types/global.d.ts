@@ -461,6 +461,9 @@ declare global {
       selectScoreObjectAudioFile: (request?: {
         currentPath?: string;
       }) => Promise<AudioFileSelectionResult>;
+      editAudioClipMedia: (
+        request: import('../../shared/audio-clip-media-edit').AudioClipMediaEditRequest,
+      ) => Promise<import('../../shared/audio-clip-media-edit').AudioClipMediaEditResult>;
       saveFrozenSoundObjectCopy: (request: {
         frozenWaveFileName: string;
       }) => Promise<FrozenSoundObjectSaveCopyResult>;

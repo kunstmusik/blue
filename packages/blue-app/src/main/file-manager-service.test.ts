@@ -8,6 +8,7 @@ import type { AudioClipImportRequest } from '../shared/file-manager';
 import { createProjectEditorSnapshot } from '../shared/project-editor';
 import { clipsHistory } from './clips-history-test-support';
 import { clipMediaBasePath, prepareProjectForSave } from './clip-media-paths';
+import { createDeferred } from './project-history-test-support';
 import {
   commitAudioFileDrop,
   importAudioClip,
@@ -240,6 +241,30 @@ describe('direct audio import into Clips', () => {
     ).toBe('stale');
     expect(call).not.toHaveBeenCalled();
     expect(fs.readdirSync(directory)).toEqual([]);
+  });
+
+  it('supersedes an older picker when the same bin starts a new import', async () => {
+    const { context, request, call, cell } = fixture(true);
+    const earlier = createDeferred<string>();
+    const later = createDeferred<string>();
+    const older = recording('older.wav');
+    const newer = recording('newer.wav');
+    context.pickAudioFile = vi
+      .fn()
+      .mockReturnValueOnce(earlier.promise)
+      .mockReturnValueOnce(later.promise);
+    const first = importAudioClip(request({ kind: 'picker' }), context);
+    const second = importAudioClip(request({ kind: 'picker' }), context);
+
+    earlier.resolve(older);
+    expect(await first).toMatchObject({ status: 'stale' });
+    expect(call).not.toHaveBeenCalled();
+    expect(cell()).toBeUndefined();
+    later.resolve(newer);
+    expect(await second).toMatchObject({ status: 'created' });
+    expect(call).toHaveBeenCalledOnce();
+    const imported = cell();
+    expect(imported?.kind === 'clip' && imported.item.getName()).toBe('newer.wav');
   });
 
   it('serializes copy rollback with a competing Score import of the same recording', async () => {

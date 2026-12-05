@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   fingerprintAudioFileExcerpt,
   hasRecognizedAudioHeader,
+  measureAudioExcerptPeak,
   readAudioFileMetadataHeader,
 } from './audio-file-metadata';
 
@@ -29,6 +30,27 @@ function mockFile(bytes: Uint8Array, size = bytes.length) {
 afterEach(() => vi.resetAllMocks());
 
 describe('bounded audio metadata reads', () => {
+  it('measures only the requested native frames and honors Stereo, Left, Right and Mono', async () => {
+    const wav = Buffer.from(buildWavBytes(2, 8000, 16, 8));
+    wav.writeInt16LE(32767, 44 + 4);
+    wav.writeInt16LE(4096, 44 + 8);
+    wav.writeInt16LE(-8192, 46 + 8);
+    wav.writeInt16LE(32767, 44 + 16);
+    const from = 1.1 / 8000;
+    const to = 3.7 / 8000;
+    for (const [mode, peak] of [
+      ['stereo', 0.25],
+      ['left', 0.125],
+      ['right', 0.25],
+      ['mono', 0.0625],
+      ['swap', 0.25],
+    ] as const) {
+      const file = mockFile(wav);
+      expect(await measureAudioExcerptPeak('sample.wav', from, to, mode, () => true)).toBe(peak);
+      expect(file.read.mock.calls.at(-1)?.slice(2)).toEqual([8, 52]);
+    }
+  });
+
   it('recognizes an Ogg Vorbis identification page and rejects a different codec', async () => {
     // First page of a silent stereo stream generated with ffmpeg's anullsrc and Vorbis encoder.
     const page = Buffer.from(

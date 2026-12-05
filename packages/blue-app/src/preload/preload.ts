@@ -943,6 +943,12 @@ contextBridge.exposeInMainWorld('blueAPI', {
       'select-score-object-audio-file',
       request,
     ) as Promise<AudioFileSelectionResult>,
+  editAudioClipMedia: (
+    request: import('../shared/audio-clip-media-edit').AudioClipMediaEditRequest,
+  ) =>
+    ipcRenderer.invoke('edit-audio-clip-media', request) as Promise<
+      import('../shared/audio-clip-media-edit').AudioClipMediaEditResult
+    >,
   saveFrozenSoundObjectCopy: (request: { frozenWaveFileName: string }) =>
     ipcRenderer.invoke(
       'save-frozen-sound-object-copy',

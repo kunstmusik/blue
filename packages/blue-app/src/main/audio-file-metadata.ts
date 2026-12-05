@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
-import { parseAudioFileMetadata, type AudioFileMetadata } from '@blue/data';
+import {
+  parseAudioFileMetadata,
+  type AudioClipChannelMode,
+  type AudioFileMetadata,
+} from '@blue/data';
 
 /** Recognize supported audio in a file whose canonical name supplies no format. */
 export async function hasRecognizedAudioHeader(filePath: string): Promise<boolean> {
@@ -147,6 +151,110 @@ export async function readAudioFileMetadataHeader(
     const stat = await file.stat();
     if (!stat.isFile()) return null;
     return (await readAudioHeaderFromFile(file, stat.size, verifySamples))?.metadata ?? null;
+  } finally {
+    await file.close();
+  }
+}
+
+function audioSampleReader(
+  metadata: AudioFileMetadata,
+  bytesPerSample: number,
+): ((bytes: Buffer, offset: number) => number) | null {
+  const { encodingType, isBigEndian } = metadata;
+  if (encodingType === 'PCM' && bytesPerSample >= 1 && bytesPerSample <= 4) {
+    if (bytesPerSample === 1 && metadata.format === 'WAV') {
+      return (bytes, offset) => (bytes[offset]! - 128) / 128;
+    }
+    const scale = 2 ** (8 * bytesPerSample - 1);
+    return isBigEndian
+      ? (bytes, offset) => bytes.readIntBE(offset, bytesPerSample) / scale
+      : (bytes, offset) => bytes.readIntLE(offset, bytesPerSample) / scale;
+  }
+  if (encodingType === 'IEEE_FLOAT') {
+    if (bytesPerSample === 4) {
+      return isBigEndian
+        ? (bytes, offset) => bytes.readFloatBE(offset)
+        : (bytes, offset) => bytes.readFloatLE(offset);
+    }
+    if (bytesPerSample === 8) {
+      return isBigEndian
+        ? (bytes, offset) => bytes.readDoubleBE(offset)
+        : (bytes, offset) => bytes.readDoubleLE(offset);
+    }
+  }
+  if (bytesPerSample === 1 && encodingType === 'ALAW') {
+    return (bytes, offset) => {
+      const value = bytes[offset]! ^ 0x55;
+      const segment = (value >> 4) & 7;
+      const magnitude = ((value & 15) << 4) + (segment > 0 ? 264 : 8);
+      return ((value & 128 ? 1 : -1) * (magnitude << Math.max(0, segment - 1))) / 32768;
+    };
+  }
+  if (bytesPerSample === 1 && encodingType === 'MULAW') {
+    return (bytes, offset) => {
+      const value = bytes[offset]! ^ 0xff;
+      const magnitude = ((((value & 15) << 3) + 132) << ((value >> 4) & 7)) - 132;
+      return ((value & 128 ? -1 : 1) * magnitude) / 32768;
+    };
+  }
+  return null;
+}
+
+/** Measures the source frames whose timestamps are in the half-open selection. */
+export async function measureAudioExcerptPeak(
+  filePath: string,
+  start: number,
+  end: number | undefined,
+  channelMode: AudioClipChannelMode,
+  isCurrent: () => boolean,
+): Promise<number | null> {
+  const file = await open(filePath, 'r');
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || !isCurrent()) return null;
+    const audio = await readAudioHeaderFromFile(file, stat.size, true);
+    if (!audio?.samples || ![1, 2].includes(audio.metadata.channels)) return null;
+    const { metadata, samples } = audio;
+    const { frameSize, offset } = samples;
+    const out = end ?? metadata.durationSeconds;
+    if (!Number.isFinite(start) || start < 0 || out <= start || out > metadata.durationSeconds)
+      return null;
+    const firstFrameAtOrAfter = (seconds: number) => {
+      const position = seconds * metadata.sampleRate;
+      return Math.ceil(position - 4 * Number.EPSILON * position);
+    };
+    const firstFrame = firstFrameAtOrAfter(start);
+    const lastFrame = firstFrameAtOrAfter(out);
+    if (lastFrame <= firstFrame) return null;
+    const sampleSize = frameSize / metadata.channels;
+    const readSample = audioSampleReader(metadata, sampleSize);
+    if (!readSample) return null;
+    const chunkFrames = Math.max(1, Math.floor((64 * 1024) / frameSize));
+    const buffer = Buffer.allocUnsafe(Math.min(chunkFrames, lastFrame - firstFrame) * frameSize);
+    let peak = 0;
+    for (let frame = firstFrame; frame < lastFrame; frame += chunkFrames) {
+      if (!isCurrent()) return null;
+      const length = Math.min(chunkFrames, lastFrame - frame) * frameSize;
+      for (let read = 0; read < length;) {
+        const position = offset + frame * frameSize + read;
+        const { bytesRead } = await file.read(buffer, read, length - read, position);
+        if (bytesRead === 0 || !isCurrent()) return null;
+        read += bytesRead;
+      }
+      for (let index = 0; index < length; index += frameSize) {
+        const left = readSample(buffer, index);
+        let magnitude = Math.abs(left);
+        if (metadata.channels === 2 && channelMode !== 'left') {
+          const right = readSample(buffer, index + sampleSize);
+          if (channelMode === 'right') magnitude = Math.abs(right);
+          else if (channelMode === 'mono') magnitude = Math.abs((left + right) / 2);
+          else magnitude = Math.max(magnitude, Math.abs(right));
+        }
+        if (!Number.isFinite(magnitude)) return null;
+        peak = Math.max(peak, magnitude);
+      }
+    }
+    return peak;
   } finally {
     await file.close();
   }

@@ -9,7 +9,12 @@ import ClipDestinationDialog, {
 import { ClipsMenuItem } from '../../clips/ClipsMenuItem';
 import { ChevronRight } from 'lucide-react';
 import { toast } from 'sonner';
-import { getAllSoundObjectTypeDescriptors, snapValueToBeats, type SnapValueName } from '@blue/data';
+import {
+  getAllSoundObjectTypeDescriptors,
+  isSyncedAudioClipMode,
+  snapValueToBeats,
+  type SnapValueName,
+} from '@blue/data';
 import type {
   AudioFadeType,
   AudioClipBarRendererSnapshot,
@@ -1599,17 +1604,15 @@ export default function TrackLayerGroupCanvas({
               const from = original.startBeats + (left ? 0 : original.durationBeats);
               const to = resize.targetStartBeats + (left ? 0 : resize.targetDurationBeats);
               const seconds =
-                audio.excerpt.mode === 'sync' && audio.excerpt.sourceBpm
+                isSyncedAudioClipMode(audio.excerpt.mode) && audio.excerpt.sourceBpm
                   ? ((to - from) * 60) / audio.excerpt.sourceBpm
                   : audioOutputSeconds(from, to);
-              return [
-                [
-                  resize.objectId,
-                  left
-                    ? { sourceStartSeconds: Math.max(0, audio.sourceStartSeconds + seconds) }
-                    : { sourceEndSeconds: audio.excerpt.endSeconds + seconds },
-                ],
-              ];
+              const sourceDelta = audio.reverse ? -seconds : seconds;
+              const source =
+                left !== !!audio.reverse
+                  ? { sourceStartSeconds: Math.max(0, audio.sourceStartSeconds + sourceDelta) }
+                  : { sourceEndSeconds: audio.excerpt.endSeconds + sourceDelta };
+              return [[resize.objectId, source]];
             }),
           ),
         );
@@ -1631,13 +1634,16 @@ export default function TrackLayerGroupCanvas({
           const { sourceStartSeconds, excerpt } = audio;
           const sourceLength = excerpt.endSeconds - sourceStartSeconds;
           const offset =
-            excerpt.mode === 'sync' && excerpt.sourceBpm
+            isSyncedAudioClipMode(excerpt.mode) && excerpt.sourceBpm
               ? (delta * 60) / excerpt.sourceBpm
               : audioOutputSeconds(active.startBeats, Math.max(0, active.startBeats + delta));
           const lastStart = audio.sourceDurationSeconds
             ? audio.sourceDurationSeconds - sourceLength
             : Infinity;
-          const next = Math.max(0, Math.min(lastStart, sourceStartSeconds - offset));
+          const next = Math.max(
+            0,
+            Math.min(lastStart, sourceStartSeconds + (audio.reverse ? offset : -offset)),
+          );
           setAudioPreviewByObjectId({
             [active.objectId]: { sourceStartSeconds: next, sourceEndSeconds: next + sourceLength },
           });

@@ -1,5 +1,5 @@
 import type { ProjectDocumentCommitMetadata } from '../../../../../shared/project-history';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   NoteProcessorChainSnapshot,
   ScoreObjectEditorDocumentSnapshot,
@@ -15,7 +15,13 @@ import TimeUnitEditor from './TimeUnitEditor';
 import NoteProcessorChainEditor from './note-processors/NoteProcessorChainEditor';
 import ColorPickerButton from '../../../ColorPicker';
 import { AppSelect } from '../../../AppSelect';
-import { formatForBase } from '../../../../time/time-unit-logic';
+import {
+  buildValidatedBoundedAudioClipDurationBeatsEdit,
+  buildValidatedBoundedAudioClipDurationSecondsEdit,
+  formatForBase,
+  getAllowedAudioClipDurationTimeBases,
+  secondsToBeats,
+} from '../../../../time/time-unit-logic';
 
 interface ScoreObjectPropertiesFormProps {
   document: ScoreObjectEditorDocumentSnapshot;
@@ -177,37 +183,82 @@ export default function ScoreObjectPropertiesForm({
     [target, onPatch],
   );
 
+  const audioClipEditor = document.editor.kind === 'audioClip' ? document.editor : null;
   const handleStartTimeCommit = useCallback(
     (value: number, timeBase: string) => {
-      onPatch({
-        type: 'updateSharedProperties',
-        target,
-        patch: { startTime: { value, timeBase } },
-      });
+      onPatch(
+        {
+          type: 'updateSharedProperties',
+          target,
+          patch: { startTime: { value, timeBase } },
+        },
+        audioClipEditor ? { label: 'Edit Audio Clip Start Time' } : undefined,
+      );
     },
-    [target, onPatch],
+    [audioClipEditor, target, onPatch],
+  );
+
+  const audioExcerpt = audioClipEditor?.excerpt;
+  const audioPlaybackClock = useMemo(
+    () =>
+      audioClipEditor?.playbackTempoPoints
+        ? { ...timeCtx, tempoEnabled: true, tempoPoints: audioClipEditor.playbackTempoPoints }
+        : timeCtx,
+    [audioClipEditor?.playbackTempoPoints, timeCtx],
   );
 
   const handleDurationCommit = useCallback(
-    (value: number, timeBase: string) => {
-      if (target.editorObjectType === 'AudioClip') {
-        onPatch(
-          {
-            type: 'editAudioClipTiming',
-            target,
-            edit: { kind: 'rightEdge', beat: shared.startTime.value + value },
-          },
-          { label: 'Trim Audio Clip' },
+    (value: number, timeBase: string): string | void => {
+      if (audioClipEditor && audioExcerpt) {
+        const result = buildValidatedBoundedAudioClipDurationBeatsEdit({
+          beats: value,
+          startBeat: shared.startTime.value,
+          fileStartTime: audioClipEditor.fileStartTime,
+          audioDuration: audioClipEditor.audioDuration,
+          sourceBpm: audioExcerpt.sourceBpm,
+          fadeIn: audioClipEditor.fadeIn,
+          fadeOut: audioClipEditor.fadeOut,
+          playbackClock: audioPlaybackClock,
+        });
+        if (result.error) return result.error;
+        if (result.edit) {
+          onPatch(
+            {
+              type: 'editAudioClipTiming',
+              target,
+              edit: result.edit,
+            },
+            { label: 'Trim Audio Clip' },
+          );
+        }
+        return;
+      }
+      let nextValue = value;
+      if (audioClipEditor && !audioClipEditor.looping && audioClipEditor.audioDuration > 0) {
+        const availableDurationBeats = secondsToBeats(
+          Math.max(0, audioClipEditor.audioDuration - audioClipEditor.fileStartTime),
+          timeCtx,
         );
-      } else {
-        onPatch({
+        nextValue = Math.max(0.0001, Math.min(value, availableDurationBeats));
+      }
+      onPatch(
+        {
           type: 'updateSharedProperties',
           target,
-          patch: { subjectiveDuration: { value, timeBase } },
-        });
-      }
+          patch: { subjectiveDuration: { value: nextValue, timeBase } },
+        },
+        audioClipEditor ? { label: 'Edit Audio Clip Duration' } : undefined,
+      );
     },
-    [target, shared.startTime.value, onPatch],
+    [
+      audioClipEditor,
+      audioExcerpt,
+      audioPlaybackClock,
+      target,
+      shared.startTime.value,
+      timeCtx,
+      onPatch,
+    ],
   );
 
   const handleColorChange = useCallback(
@@ -302,6 +353,39 @@ export default function ScoreObjectPropertiesForm({
     tb !== undefined &&
     (machineLocalControls ?? target.supportsTimeBehavior);
 
+  const audioAllowedTimeBases = audioClipEditor
+    ? getAllowedAudioClipDurationTimeBases(audioExcerpt?.mode)
+    : undefined;
+  const audioExactSeconds =
+    audioClipEditor && audioExcerpt?.mode === 'original'
+      ? Math.max(0, audioExcerpt.endSeconds - audioClipEditor.fileStartTime)
+      : undefined;
+
+  const handleDurationSecondsCommit = useCallback(
+    (seconds: number): string | void => {
+      if (!audioClipEditor) return;
+      const result = buildValidatedBoundedAudioClipDurationSecondsEdit({
+        seconds,
+        fileStartTime: audioClipEditor.fileStartTime,
+        audioDuration: audioClipEditor.audioDuration,
+        fadeIn: audioClipEditor.fadeIn,
+        fadeOut: audioClipEditor.fadeOut,
+      });
+      if (result.error) return result.error;
+      if (result.edit) {
+        onPatch(
+          {
+            type: 'editAudioClipTiming',
+            target,
+            edit: result.edit,
+          },
+          { label: 'Trim Audio Clip' },
+        );
+      }
+    },
+    [audioClipEditor, onPatch, target],
+  );
+
   return (
     <div className="py-2">
       <FieldRow label="Name:">
@@ -311,6 +395,8 @@ export default function ScoreObjectPropertiesForm({
       {!target.clips && (
         <FieldRow label="Start Time:">
           <TimeUnitEditor
+            settleProjectEdit={Boolean(audioClipEditor)}
+            ariaLabel="Start Time"
             valueBeats={shared.startTime.value}
             timeBase={shared.startTime.timeBase}
             timeContext={timeCtx}
@@ -322,10 +408,19 @@ export default function ScoreObjectPropertiesForm({
 
       <FieldRow label="Subjective Duration:">
         <TimeUnitEditor
+          settleProjectEdit={Boolean(audioClipEditor)}
+          ariaLabel="Duration"
           valueBeats={shared.subjectiveDuration.value}
           timeBase={shared.subjectiveDuration.timeBase}
           timeContext={timeCtx}
           durationMode={true}
+          allowedTimeBases={audioAllowedTimeBases}
+          localBaseOnly={Boolean(audioExcerpt)}
+          referenceStartBeats={audioClipEditor ? shared.startTime.value : undefined}
+          exactDurationSeconds={audioExactSeconds}
+          onCommitSeconds={
+            audioExcerpt?.mode === 'original' ? handleDurationSecondsCommit : undefined
+          }
           onCommit={handleDurationCommit}
         />
       </FieldRow>
@@ -369,6 +464,7 @@ export default function ScoreObjectPropertiesForm({
 
               <FieldRow label="Repeat Point:">
                 <TimeUnitEditor
+                  settleProjectEdit={Boolean(audioClipEditor)}
                   valueBeats={shared.repeatPoint?.value ?? 0}
                   timeBase={shared.repeatPoint?.timeBase ?? 'beats'}
                   timeContext={timeCtx}

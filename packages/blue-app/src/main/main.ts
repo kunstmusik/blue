@@ -1,5 +1,6 @@
 import { recoverMacRenderScratch } from './macos-render-scratch';
 import { AudioFileAccess } from './audio-file-access';
+import { AudioClipMediaEdits } from './audio-clip-media-edits';
 import { clipboardSaveRefs } from '../shared/project-editor/sound-object-clipboard';
 import {
   clipMediaBasePath,
@@ -1825,7 +1826,7 @@ function sendNativeMenuCommandToFocusedWindow(command: NativeMenuCommand): void 
 }
 
 function sendHistoryCommandToFocusedWindow(command: { type: 'undo' | 'redo' }): void {
-  sendNativeMenuCommandToFocusedWindow(command);
+  sendToFocusedWorkbenchWindow('native-menu-command', command);
 }
 
 function applyWindowMenuBarVisibility(window: BrowserWindow): void {
@@ -5951,7 +5952,7 @@ ipcRegistration.handle(
   },
 );
 
-ipcRegistration.handle(IMPORT_AUDIO_CLIP_CHANNEL, (event, request: unknown) => {
+function workbenchMediaOrigin(event: Electron.IpcMainInvokeEvent) {
   const owner = BrowserWindow.fromWebContents(event.sender);
   const frame = event.senderFrame;
   const isOwnerCurrent = () =>
@@ -5963,21 +5964,90 @@ ipcRegistration.handle(IMPORT_AUDIO_CLIP_CHANNEL, (event, request: unknown) => {
     getWorkbenchWindowManager()
       .getAll()
       .some((known) => known.browserWindowId === owner.id);
+  async function pickAudioFile(title: string, defaultPath?: string) {
+    if (!owner || !isOwnerCurrent()) return null;
+    const picked = await dialog.showOpenDialog(owner, {
+      title,
+      defaultPath: defaultPath ?? getConfiguredWorkDirectory(),
+      properties: ['openFile'],
+      filters: [
+        { name: 'WAV and AIFF recordings', extensions: ['wav', 'wave', 'aif', 'aiff', 'aifc'] },
+      ],
+    });
+    return !picked.canceled && picked.filePaths.length === 1 ? picked.filePaths[0]! : null;
+  }
+  return { isOwnerCurrent, pickAudioFile };
+}
+
+async function commitGuardedAudioClipEdit(
+  patch: ProjectDocumentPatch,
+  label: string,
+  isCurrent: () => boolean,
+): Promise<ProjectDocumentCommitReceipt | null> {
+  const current = projectSession.read();
+  if (!isCurrent() || !current.documentId || !current.stateId) return null;
+  const result = await projectHistory.commitGuarded(
+    {
+      operationId: randomUUID(),
+      documentId: current.documentId,
+      expectedRevision: current.revision,
+      contextSequence: 0,
+      label,
+      phase: 'single',
+      patches: [patch],
+    },
+    {
+      expectedDocumentId: current.documentId,
+      expectedRevision: current.revision,
+      expectedStateId: current.stateId,
+      authorizeBeforeCommit: () =>
+        isCurrent()
+          ? { ok: true }
+          : { ok: false, code: 'CONFLICT', reason: 'The AudioClip edit destination changed.' },
+      rejectOversize: true,
+    },
+  );
+  if (result.status === 'denied' || result.status === 'stale') return null;
+  if (result.status === 'committed' || result.status === 'unchanged') {
+    return (
+      result.receipt ?? {
+        revision: result.revision,
+        sessionId: current.sessionId,
+        changed: result.status === 'committed',
+        documentId: result.documentId,
+      }
+    );
+  }
+  throw new Error(
+    result.status === 'failed'
+      ? result.error
+      : result.status === 'oversize'
+        ? result.explanation
+        : result.reason,
+  );
+}
+
+const audioClipMediaEdits = new AudioClipMediaEdits({
+  readProject: () => projectSession.read(),
+  measurePeak: (...args) => audioFiles.measureExcerptPeak(...args),
+  commit: commitGuardedAudioClipEdit,
+});
+
+ipcRegistration.handle('edit-audio-clip-media', (event, request: unknown) => {
+  const { isOwnerCurrent, pickAudioFile } = workbenchMediaOrigin(event);
+  return audioClipMediaEdits.edit(request, {
+    owner: event.sender,
+    isOwnerCurrent,
+    pickFile: (defaultPath) => pickAudioFile('Replace Audio Clip File', defaultPath),
+  });
+});
+
+ipcRegistration.handle(IMPORT_AUDIO_CLIP_CHANNEL, (event, request: unknown) => {
+  const { isOwnerCurrent, pickAudioFile } = workbenchMediaOrigin(event);
   return importAudioClip(request, {
     readProject: () => projectSession.read(),
     isOwnerCurrent,
-    pickAudioFile: async (defaultPath) => {
-      if (!owner || !isOwnerCurrent()) return null;
-      const picked = await dialog.showOpenDialog(owner, {
-        title: 'Import Audio Clip',
-        defaultPath: defaultPath ?? getConfiguredWorkDirectory(),
-        properties: ['openFile'],
-        filters: [
-          { name: 'WAV and AIFF recordings', extensions: ['wav', 'wave', 'aif', 'aiff', 'aifc'] },
-        ],
-      });
-      return !picked.canceled && picked.filePaths.length === 1 ? picked.filePaths[0]! : null;
-    },
+    pickAudioFile: (defaultPath) => pickAudioFile('Import Audio Clip', defaultPath),
     authorizeListedFile: async (file) =>
       (await audioFiles.authorizeListedFile(event.sender, file)) ||
       Boolean(
@@ -5985,49 +6055,7 @@ ipcRegistration.handle(IMPORT_AUDIO_CLIP_CHANNEL, (event, request: unknown) => {
         !mainWindow.isDestroyed() &&
         (await audioFiles.authorizeListedFile(mainWindow.webContents, file)),
       ),
-    commit: async (patch, label, isCurrent) => {
-      const current = projectSession.read();
-      if (!isCurrent() || !current.documentId || !current.stateId) return null;
-      const result = await projectHistory.commitGuarded(
-        {
-          operationId: randomUUID(),
-          documentId: current.documentId,
-          expectedRevision: current.revision,
-          contextSequence: 0,
-          label,
-          phase: 'single',
-          patches: [patch],
-        },
-        {
-          expectedDocumentId: current.documentId,
-          expectedRevision: current.revision,
-          expectedStateId: current.stateId,
-          authorizeBeforeCommit: () =>
-            isCurrent()
-              ? { ok: true }
-              : { ok: false, code: 'CONFLICT', reason: 'The audio import destination changed.' },
-          rejectOversize: true,
-        },
-      );
-      if (result.status === 'denied' || result.status === 'stale') return null;
-      if (result.status === 'committed' || result.status === 'unchanged') {
-        return (
-          result.receipt ?? {
-            revision: result.revision,
-            sessionId: current.sessionId,
-            changed: result.status === 'committed',
-            documentId: result.documentId,
-          }
-        );
-      }
-      throw new Error(
-        result.status === 'failed'
-          ? result.error
-          : result.status === 'oversize'
-            ? result.explanation
-            : result.reason,
-      );
-    },
+    commit: commitGuardedAudioClipEdit,
   });
 });
 

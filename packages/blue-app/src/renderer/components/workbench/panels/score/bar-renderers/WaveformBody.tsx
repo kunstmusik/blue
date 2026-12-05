@@ -28,6 +28,7 @@ interface Props {
   sourceStartSeconds?: number;
   sourceSecondsPerPixel?: number;
   sourceSecondsAtPixel?: (pixel: number) => number;
+  renderStyle?: 'bars' | 'envelope';
 }
 
 export default function WaveformBody({
@@ -45,6 +46,7 @@ export default function WaveformBody({
   sourceStartSeconds,
   sourceSecondsPerPixel,
   sourceSecondsAtPixel,
+  renderStyle = 'bars',
 }: Props) {
   const sessionId = useProjectStore((state) => (owner ? state.sessionId : null));
   const projectPath = useProjectStore((state) => (owner ? state.filePath : null));
@@ -60,19 +62,45 @@ export default function WaveformBody({
   const [entry, setEntry] = useState<WaveformCacheEntry | undefined>(() =>
     getWaveformCacheEntry(cacheKey),
   );
+  const lastReadyRef = useRef<{ ownerKey: string; entry: WaveformCacheEntry } | null>(null);
+
+  useEffect(() => {
+    lastReadyRef.current = null;
+  }, [cacheGeneration]);
+
+  useEffect(() => {
+    if (
+      entry &&
+      !entry.loading &&
+      entry.channels.length > 0 &&
+      (!owner || entry.key.startsWith(JSON.stringify([ownerKey]).slice(0, -1) + ','))
+    ) {
+      lastReadyRef.current = { ownerKey, entry };
+    }
+  }, [entry, owner, ownerKey]);
 
   useEffect(() => {
     if (!owner) {
-      setEntry(requestWaveform(ownerKey, filePath, pixelSecond));
+      if (lastReadyRef.current?.ownerKey !== ownerKey) {
+        setEntry(requestWaveform(ownerKey, filePath, pixelSecond));
+      } else {
+        const next = requestWaveform(ownerKey, filePath, pixelSecond);
+        if (!next.loading && next.channels.length > 0) setEntry(next);
+      }
       return subscribeWaveformCacheEntry(cacheKey, setEntry);
     }
     let cancelled = false;
     let unsubscribe = () => {};
-    setEntry(undefined);
+    if (lastReadyRef.current?.ownerKey !== ownerKey) {
+      setEntry(undefined);
+    }
     const receive = (identity?: string) => {
       if (cancelled) return;
       const key = JSON.stringify([ownerKey, identity]);
-      setEntry(requestWaveform(key, filePath, pixelSecond, owner, identity));
+      const next = requestWaveform(key, filePath, pixelSecond, owner, identity);
+      if (!next.loading || lastReadyRef.current?.ownerKey !== ownerKey) {
+        setEntry(next);
+      }
       unsubscribe = subscribeWaveformCacheEntry(buildWaveformCacheKey(key, pixelSecond), setEntry);
     };
     const metadata = window.blueAPI?.getAudioFileMetadata?.(filePath, owner);
@@ -99,15 +127,22 @@ export default function WaveformBody({
       ? width
       : Math.min(width, visibleEndBeats * pixelsPerBeat - waveformLeft);
 
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const samplesPerPixel =
+    renderStyle === 'envelope' ? Math.max(1, Math.min(2, Math.round(dpr))) : 1;
+
   const geometry = useMemo(() => {
-    if (
-      !entry ||
-      entry.loading ||
-      entry.channels.length === 0 ||
-      (owner && !entry.key.startsWith(JSON.stringify([ownerKey]).slice(0, -1) + ','))
-    )
-      return null;
-    return buildWaveformSegments(entry, {
+    const readyEntry =
+      entry &&
+      !entry.loading &&
+      entry.channels.length > 0 &&
+      (!owner || entry.key.startsWith(JSON.stringify([ownerKey]).slice(0, -1) + ','))
+        ? entry
+        : lastReadyRef.current?.ownerKey === ownerKey
+          ? lastReadyRef.current.entry
+          : null;
+    if (!readyEntry) return null;
+    return buildWaveformSegments(readyEntry, {
       width,
       height,
       pixelsPerBeat,
@@ -116,6 +151,7 @@ export default function WaveformBody({
       sourceStartSeconds,
       sourceSecondsPerPixel,
       sourceSecondsAtPixel,
+      samplesPerPixel,
       clipStartPx,
       clipEndPx,
     });
@@ -129,6 +165,7 @@ export default function WaveformBody({
     sourceStartSeconds,
     sourceSecondsPerPixel,
     sourceSecondsAtPixel,
+    samplesPerPixel,
     clipStartPx,
     clipEndPx,
     owner,
@@ -148,7 +185,72 @@ export default function WaveformBody({
     if (!context) return;
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.clearRect(0, 0, geometry.width, geometry.height);
-    context.strokeStyle = color === 'currentColor' ? view.getComputedStyle(canvas).color : color;
+    const strokeColor = color === 'currentColor' ? view.getComputedStyle(canvas).color : color;
+    if (renderStyle === 'envelope') {
+      const { segments, channelOffsets, channelHeight, channelMiddle } = geometry;
+      for (let channelIndex = 0; channelIndex < channelOffsets.length; channelIndex += 1) {
+        const segStart = channelOffsets[channelIndex]!;
+        const segEnd =
+          channelIndex + 1 < channelOffsets.length
+            ? channelOffsets[channelIndex + 1]!
+            : segments.length;
+        const center = channelMiddle + channelIndex * channelHeight;
+
+        context.strokeStyle = strokeColor;
+        context.lineWidth = 1;
+        if (channelIndex > 0) {
+          context.globalAlpha = 0.14;
+          context.beginPath();
+          context.moveTo(0, channelIndex * channelHeight + 0.5);
+          context.lineTo(geometry.width, channelIndex * channelHeight + 0.5);
+          context.stroke();
+        }
+        context.globalAlpha = 0.18;
+        context.beginPath();
+        context.moveTo(0, center + 0.5);
+        context.lineTo(geometry.width, center + 0.5);
+        context.stroke();
+
+        if (segEnd - segStart === 3) {
+          context.globalAlpha = 0.92;
+          context.beginPath();
+          const x = segments[segStart]!;
+          context.moveTo(x, segments[segStart + 1]!);
+          context.lineTo(x, segments[segStart + 2]!);
+          context.stroke();
+        } else if (segEnd > segStart) {
+          context.beginPath();
+          context.moveTo(segments[segStart]!, segments[segStart + 1]!);
+          for (let index = segStart + 3; index < segEnd; index += 3) {
+            context.lineTo(segments[index]!, segments[index + 1]!);
+          }
+          for (let index = segEnd - 3; index >= segStart; index -= 3) {
+            context.lineTo(segments[index]!, segments[index + 2]!);
+          }
+          context.closePath();
+          context.fillStyle = strokeColor;
+          context.globalAlpha = 0.34;
+          context.fill();
+
+          context.globalAlpha = 0.92;
+          context.lineJoin = 'round';
+          context.beginPath();
+          context.moveTo(segments[segStart]!, segments[segStart + 1]!);
+          for (let index = segStart + 3; index < segEnd; index += 3) {
+            context.lineTo(segments[index]!, segments[index + 1]!);
+          }
+          context.moveTo(segments[segStart]!, segments[segStart + 2]!);
+          for (let index = segStart + 3; index < segEnd; index += 3) {
+            context.lineTo(segments[index]!, segments[index + 2]!);
+          }
+          context.stroke();
+        }
+      }
+      context.globalAlpha = 1;
+      return;
+    }
+
+    context.strokeStyle = strokeColor;
     context.lineWidth = 1;
     context.beginPath();
     const { segments } = geometry;
@@ -158,7 +260,7 @@ export default function WaveformBody({
       context.lineTo(x, segments[index + 2]!);
     }
     context.stroke();
-  }, [color, geometry]);
+  }, [color, geometry, renderStyle]);
 
   if (!geometry) return null;
 

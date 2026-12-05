@@ -531,4 +531,62 @@ describe('AudioClip bar renderer', () => {
     expect(html).toContain('height="40"');
     expect(html.match(/<canvas/g)).toHaveLength(1);
   });
+
+  it('aggregates min/max buckets when over-sampled and linearly interpolates when under-sampled', () => {
+    // 1. Over-sampled: 10 buckets across 4s (2.5 buckets/sec) projected onto 2 pixels (2s/px)
+    // Bucket index 2 has a narrow transient spike (-0.9 / +0.9) in the middle of pixel 0
+    const over = buildWaveformSegments(
+      {
+        key: 'over',
+        filePath: 'over.wav',
+        pixelSecond: 2.5,
+        sourceDurationSeconds: 4,
+        loading: false,
+        channels: [
+          {
+            min: [-0.1, -0.1, -0.9, -0.1, -0.1, -0.2, -0.2, -0.2, -0.2, -0.2],
+            max: [0.1, 0.1, 0.9, 0.1, 0.1, 0.2, 0.2, 0.2, 0.2, 0.2],
+          },
+        ],
+      },
+      {
+        width: 2,
+        height: 20,
+        pixelsPerBeat: 1,
+        sourceStartSeconds: 0,
+        sourceSecondsPerPixel: 2,
+      },
+    )!;
+    // Pixel 0 covers 0..2s (buckets 0..5), capturing the -0.9/+0.9 peak -> yTop=1, yBottom=19
+    expect(over.segments[1]).toBeCloseTo(1);
+    expect(over.segments[2]).toBeCloseTo(19);
+
+    // 2. Under-sampled: 2 buckets across 2s projected onto 4 pixels (0.5s/px)
+    // Interpolates smoothly across columns instead of repeating identical staircase heights
+    const under = buildWaveformSegments(
+      {
+        key: 'under',
+        filePath: 'under.wav',
+        pixelSecond: 1,
+        sourceDurationSeconds: 2,
+        loading: false,
+        channels: [{ min: [-0.2, -0.8], max: [0.2, 0.8] }],
+      },
+      {
+        width: 4,
+        height: 20,
+        pixelsPerBeat: 1,
+        sourceStartSeconds: 0,
+        sourceSecondsPerPixel: 0.5,
+        samplesPerPixel: 2,
+      },
+    )!;
+    // 4 px * 2 samplesPerPixel = 8 points * 3 numbers = 24
+    expect(under.segments).toHaveLength(24);
+    expect(under.segments[0]).toBeCloseTo(0.25);
+    expect(under.segments[3]).toBeCloseTo(0.75);
+    // Monotonically growing top peak toward center (decreasing yTop) across the first half
+    expect(under.segments[4]!).toBeLessThan(under.segments[1]!);
+    expect(under.segments[7]!).toBeLessThan(under.segments[4]!);
+  });
 });

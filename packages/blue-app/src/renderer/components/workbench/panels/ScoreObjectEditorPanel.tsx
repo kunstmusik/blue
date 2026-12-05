@@ -171,6 +171,22 @@ export default function ScoreObjectEditorPanel(): React.ReactElement {
     };
   }, [editorTargetKey, flushPendingPatches, libraryEditorSession?.dirty]);
 
+  useEffect(() => {
+    if (!lastScorePatch || !editorTarget) return;
+    if (
+      lastScorePatch.type !== 'updateSharedProperties' &&
+      lastScorePatch.type !== 'editAudioClipTiming' &&
+      lastScorePatch.type !== 'updateTypeSpecificEditor'
+    ) {
+      return;
+    }
+    if (lastScorePatch.target.selectionId !== editorTarget.selectionId) return;
+    setDocument((current) => {
+      if (!current || current.editor.kind !== 'audioClip') return current;
+      return applyPatchToDocument(current, lastScorePatch);
+    });
+  }, [editorTarget, lastScorePatch]);
+
   const handlePatch = useCallback(
     (patch: ScorePatch, metadata?: ProjectDocumentCommitMetadata): void => {
       localPatchVersion.current += 1;

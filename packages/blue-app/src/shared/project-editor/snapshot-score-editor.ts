@@ -862,6 +862,9 @@ export function createScoreObjectEditorDocument(
       const clip = sObj as AudioClip;
       const playbackContext = resolveAudioClipTimeContext(data, target.ownerKind);
       const overrideClock = playbackContext !== context;
+      const clipCell = target.clips
+        ? data.getClips().getCell(target.clips.sceneId, target.clips.groupId, target.clips.trackId)
+        : undefined;
       editor = {
         kind: 'audioClip',
         target,
@@ -886,6 +889,13 @@ export function createScoreObjectEditorDocument(
           clip.getFadeOutType ? String(clip.getFadeOutType()) : 'LINEAR',
         ),
         looping: clip.isLooping ? clip.isLooping() : false,
+        gainDb: clip.getGainDb ? clip.getGainDb() : 0,
+        transposeSemitones: clip.getTransposeSemitones ? clip.getTransposeSemitones() : 0,
+        detuneCents: clip.getDetuneCents ? clip.getDetuneCents() : 0,
+        reverse: clip.isReverse ? clip.isReverse() : false,
+        invertPolarity: clip.isInvertPolarity ? clip.isInvertPolarity() : false,
+        channelMode: clip.getChannelMode ? clip.getChannelMode() : 'stereo',
+        ...(clipCell?.kind === 'clip' ? { clipMode: clipCell.mode } : {}),
       };
       break;
     }

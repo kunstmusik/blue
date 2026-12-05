@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -8,6 +9,7 @@ import {
 } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { Ellipsis, Play, Plus } from 'lucide-react';
+import { toast } from 'sonner';
 import {
   CLIP_LAUNCH_QUANTIZATIONS,
   createClipId,
@@ -169,6 +171,18 @@ export default function ClipsPanel() {
   return <ClipsGrid key={JSON.stringify([sessionId, documentId])} replacedFocus={replacedFocus} />;
 }
 
+function reportPlaybackError(message: string): void {
+  toast.error('Playback failed', {
+    id: 'playback-error',
+    description: message,
+    classNames: { description: 'whitespace-pre-wrap wrap-anywhere' },
+  });
+}
+
+function reportClipError(message: string): void {
+  toast.error(message);
+}
+
 function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null> }) {
   const scenes = useProjectStore((s) => s.clips.scenes);
   const launchMode = useProjectStore((s) => s.clips.launchMode ?? 'triggerFromStart');
@@ -204,10 +218,22 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     select(target);
   }
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const [error, setError] = useState('');
   const [audioDropTarget, setAudioDropTarget] = useState<string | null>(null);
+  const [importError, setImportError] = useState('');
+  const importAttempt = useRef(0);
   const [busy, setBusy] = useState(false);
   const active = useRef(true);
+  const lastPlaybackErrorRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!playbackError) {
+      lastPlaybackErrorRef.current = undefined;
+      return;
+    }
+    if (lastPlaybackErrorRef.current !== playbackError) {
+      lastPlaybackErrorRef.current = playbackError;
+      reportPlaybackError(playbackError);
+    }
+  }, [playbackError]);
   const [beforeCreation, setBeforeCreation] = useState<Set<string> | null>(null);
   const priorScenes = useRef(scenes);
   const restoreFocus = useRef(false);
@@ -310,7 +336,6 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   ) {
     setDialog(null);
     setBusy(true);
-    setError('');
     const creating = command.type === 'createScene' || command.type === 'duplicateScene';
     try {
       await commitClipsPatch(context, command, label, undefined, () => active.current);
@@ -318,20 +343,22 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       return true;
     } catch (cause) {
       if (active.current) {
-        setError(cause instanceof Error ? cause.message : String(cause));
+        reportClipError(cause instanceof Error ? cause.message : String(cause));
       }
       return false;
     } finally {
       if (active.current) setBusy(false);
     }
   }
-  async function runAction(command: () => Promise<void>) {
-    setError('');
+  async function runAction(
+    command: () => Promise<void>,
+    onError: (message: string) => void = reportClipError,
+  ) {
     try {
       await slotCommands.current;
       if (active.current) await command();
     } catch (cause) {
-      if (active.current) setError(cause instanceof Error ? cause.message : String(cause));
+      if (active.current) onError(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
@@ -348,13 +375,15 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     cell: ClipCellSnapshot | undefined,
     source: AudioClipImportIntent['source'],
   ) {
+    const attempt = ++importAttempt.current;
+    setImportError('');
+    const target = { sceneId, groupId: column.groupId, trackId: column.trackId };
     const initiatingWindow = section.current?.ownerDocument.defaultView;
     const stillInWindow = () =>
       active.current &&
       initiatingWindow &&
       !initiatingWindow.closed &&
       section.current?.ownerDocument.defaultView === initiatingWindow;
-    setError('');
     try {
       await slotCommands.current;
       await flushProjectDocumentPatches();
@@ -379,7 +408,6 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         return;
       if (result.status === 'cancelled') return;
       if (result.status !== 'created') throw new Error(result.message);
-      const target = { sceneId, groupId: column.groupId, trackId: column.trackId };
       const latestScene = useProjectStore
         .getState()
         .clips.scenes.find((entry) => entry.id === sceneId);
@@ -403,7 +431,14 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       });
       openPanel('ScoreObjectEditorTopComponent');
     } catch (cause) {
-      if (stillInWindow()) setError(cause instanceof Error ? cause.message : String(cause));
+      if (stillInWindow() && attempt === importAttempt.current) {
+        setImportError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      if (source.kind === 'picker' && stillInWindow() && attempt === importAttempt.current) {
+        const ownerDocument = section.current?.ownerDocument;
+        if (ownerDocument?.activeElement === ownerDocument?.body) focusTarget(target);
+      }
     }
   }
 
@@ -415,7 +450,6 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   ) {
     // A second bin can settle while the first history commit is in flight.
     // Re-read its own slot and revision at the head of the queue.
-    setError('');
     const submission = slotCommands.current
       .catch(() => {})
       .then(async () => {
@@ -448,7 +482,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     slotCommands.current = submission;
     void submission
       .catch((cause) => {
-        if (active.current) setError(cause instanceof Error ? cause.message : String(cause));
+        if (active.current) reportClipError(cause instanceof Error ? cause.message : String(cause));
       })
       .finally(() => {
         if (slotCommands.current === submission) slotCommands.current = Promise.resolve();
@@ -681,7 +715,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     if (dialog && dialog.kind !== 'place' && (!dialogValid || stale)) {
       restoreFocus.current = true;
       setDialog(null);
-      setError('The project changed. Reopen the action to use the current scene and Track.');
+      reportClipError('The project changed. Reopen the action to use the current scene and Track.');
     }
   }, [dialog, dialogValid, stale]);
   function addTrack() {
@@ -708,6 +742,9 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       }}
       className="flex h-full min-h-0 flex-col bg-app-bg text-app-text"
     >
+      <div role="alert">
+        {importError && <p className="px-3 py-2 text-role-body text-app-danger">{importError}</p>}
+      </div>
       <div className="flex flex-wrap items-center gap-2 border-b border-app-border bg-app-surface-strong px-3 py-2">
         <button
           className={clipButton + ' inline-flex items-center gap-1 aria-disabled:opacity-50'}
@@ -764,11 +801,6 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
           </button>
         )}
       </div>
-      {(error || playbackError) && (
-        <p role="alert" className="px-3 py-1 text-role-body text-app-danger">
-          {error || playbackError}
-        </p>
-      )}
       {!columns.length && (
         <p className="px-3 pt-2 text-role-body text-app-text-muted">
           Add a Track Layer to give scenes a clip destination.
@@ -826,7 +858,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                         tabIndex={chosen?.sceneId === s.id && !chosenColumn ? 0 : -1}
                         className="flex min-w-0 flex-1 items-center gap-2 px-2 text-left text-role-body hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
                         aria-label={'Launch scene ' + s.name}
-                        onClick={() => void runAction(() => launchScene(s.id))}
+                        onClick={() => void runAction(() => launchScene(s.id), reportPlaybackError)}
                         onFocus={() => selectTarget(rowTarget)}
                         onKeyDown={(event) => navigate(event, row, -1)}
                       >
@@ -890,7 +922,10 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                           const source = readClipAudioDropIntent(event.dataTransfer);
                           const context = captureClipsContext();
                           if (source && context) void importAudio(context, s.id, c, cell, source);
-                          else setError('Choose one audio file for this bin.');
+                          else {
+                            ++importAttempt.current;
+                            setImportError('Choose one audio file for this bin.');
+                          }
                         }}
                       >
                         <ClipBin
@@ -923,7 +958,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                               : playingClipIds.has(cell.clipId)
                                 ? stopClip
                                 : launchClip;
-                            void runAction(() => transport(s.id, cell.clipId));
+                            void runAction(() => transport(s.id, cell.clipId), reportPlaybackError);
                           }}
                         />
                       </td>

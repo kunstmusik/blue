@@ -253,6 +253,18 @@ function scorePatchRequiresCanonicalProjectRefresh(patch: ScorePatch): boolean {
     case 'addLayerGroup':
     case 'editAudioClipTiming':
       return true;
+    case 'updateTypeSpecificEditor':
+      return (
+        patch.target.editorObjectType === 'AudioClip' &&
+        (patch.patch.fadeIn !== undefined ||
+          patch.patch.fadeOut !== undefined ||
+          patch.patch.fadeInType !== undefined ||
+          patch.patch.fadeOutType !== undefined ||
+          patch.patch.fileStartTime !== undefined ||
+          patch.patch.audioFile !== undefined ||
+          patch.patch.audioDuration !== undefined ||
+          patch.patch.looping !== undefined)
+      );
     case 'updateSoundObjectBehavior':
     case 'replaceNoteProcessorChain':
       return (

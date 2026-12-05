@@ -6,6 +6,7 @@ import {
   type ClipLaunchQuantization,
   type ClipPlacementPreview,
   type TrackItem,
+  type AudioClipChannelMode,
   type AudioClipExcerpt,
   type AudioClipTimingEdit,
   type XmlDiagnostic,
@@ -125,6 +126,7 @@ export interface AudioClipBarRendererSnapshot {
   fileStartTimeBeats: number;
   sourceStartSeconds?: number;
   sourceDurationSeconds?: number;
+  reverse?: boolean;
   excerpt?: AudioClipExcerpt;
   edgeOffsets?: { left: number; right: number };
   audioDurationBeats: number;
@@ -563,6 +565,13 @@ export type TypeSpecificScoreObjectEditorSnapshot =
       fadeOut: number;
       fadeOutType: string;
       looping: boolean;
+      gainDb: number;
+      transposeSemitones: number;
+      detuneCents: number;
+      reverse: boolean;
+      invertPolarity: boolean;
+      channelMode: AudioClipChannelMode;
+      clipMode?: 'oneShot' | 'loop';
     }
   | {
       kind: 'audioFile';
