@@ -1,6 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, realpath, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
-import { freemem, tmpdir } from 'node:os';
+import {
+  constants,
+  copyFile,
+  mkdtemp,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+  statfs,
+  writeFile,
+} from 'node:fs/promises';
+import { freemem, platform, tmpdir } from 'node:os';
 import { isAbsolute, join, sep } from 'node:path';
 import {
   AUDIO_CLIP_STRETCH_ORC,
@@ -17,6 +28,7 @@ const prefix = 'blue-audio-clip-stretch-';
 const maxPrivateBytes = 512 * 1024 * 1024;
 const wavOverhead = 4096;
 const outputBlockFrames = 64;
+const localSource = 'source.wav';
 
 export interface ClipStretchPreparationRequest {
   sourcePath: string;
@@ -50,6 +62,7 @@ interface PreparationOptions {
 interface VerifiedRequest {
   readonly identity: string;
   readonly bytes: Uint8Array;
+  readonly alias?: { path: string; size: bigint };
   readonly input: ReturnType<typeof getAudioClipStretchBounds>;
   readonly outputFrames: number;
   readonly outputBytes: number;
@@ -67,11 +80,13 @@ interface Preparation {
   directory?: string;
 }
 
-async function fileIdentity(path: string): Promise<string> {
+async function sourceRevision(path: string) {
   const facts = await stat(path, { bigint: true });
   if (!facts.isFile()) throw new Error('Select a verified mono or stereo recording.');
-  // Birth/change and write times distinguish replacement or rewrite even if the file length is unchanged.
-  return [facts.dev, facts.ino, facts.size, facts.mtimeNs, facts.ctimeNs].join(':');
+  return {
+    identity: [facts.dev, facts.ino, facts.size, facts.mtimeNs, facts.ctimeNs].join(':'),
+    size: facts.size,
+  };
 }
 
 async function verify(request: ClipStretchPreparationRequest): Promise<VerifiedRequest> {
@@ -97,16 +112,23 @@ async function verify(request: ClipStretchPreparationRequest): Promise<VerifiedR
   }
   const path = await realpath(request.sourcePath);
   const embeddedPath = sep === '\\' ? path.replaceAll('\\', '/') : path;
-  const bytes = new TextEncoder().encode(embeddedPath);
+  const revision = await sourceRevision(path);
+  // Stock Windows Csound and libsndfile still open audio through narrow path APIs.
+  const alias =
+    platform() === 'win32' && /[^\x20-\x7e]/.test(embeddedPath)
+      ? { path, size: revision.size }
+      : undefined;
+  const filename = alias ? `./${localSource}` : embeddedPath;
+  const bytes = new TextEncoder().encode(filename);
   if (
-    embeddedPath.includes('\\') ||
-    embeddedPath.includes('\0') ||
+    filename.includes('\\') ||
+    filename.includes('\0') ||
     bytes.length > 4096 ||
-    new TextDecoder().decode(bytes) !== embeddedPath
+    new TextDecoder().decode(bytes) !== filename
   ) {
     throw new Error('Relink the recording to a path Csound can open.');
   }
-  return { identity: await fileIdentity(path), bytes, input, outputFrames, outputBytes };
+  return { identity: revision.identity, bytes, alias, input, outputFrames, outputBytes };
 }
 
 function workerCsd(request: ClipStretchPreparationRequest, source: VerifiedRequest): string {
@@ -175,6 +197,7 @@ export class ClipStretchPreparation {
   private recovery?: Promise<void>;
   private reservedBytes = 0;
   private workingSourceBytes = 0;
+  private workingCopyBytes = 0n;
   private disposed = false;
 
   constructor(private readonly options: PreparationOptions) {}
@@ -227,6 +250,8 @@ export class ClipStretchPreparation {
       }
       this.reservedBytes += source.outputBytes;
       this.workingSourceBytes += sourceBytes;
+      const copyBytes = source.alias?.size ?? 0n;
+      this.workingCopyBytes += copyBytes;
       const record: Preparation = {
         refs: 0,
         abort: new AbortController(),
@@ -238,6 +263,7 @@ export class ClipStretchPreparation {
           .finally(() => {
             record.working = false;
             this.workingSourceBytes -= record.sourceBytes;
+            this.workingCopyBytes -= copyBytes;
           }),
       };
       this.entries.set(key, record);
@@ -269,7 +295,7 @@ export class ClipStretchPreparation {
               else signal.addEventListener('abort', cancel, { once: true });
             }),
           ]);
-      if ((await fileIdentity(await realpath(request.sourcePath))) !== source.identity) {
+      if ((await sourceRevision(await realpath(request.sourcePath))).identity !== source.identity) {
         throw new Error('The recording changed during preparation. Launch it again.');
       }
       this.checkActive(signal);
@@ -295,20 +321,27 @@ export class ClipStretchPreparation {
     const signal = entry.abort.signal;
     signal.throwIfAborted();
     const disk = await statfs(tmpdir(), { bigint: true });
-    if (disk.bavail * disk.bsize < BigInt(this.reservedBytes)) {
+    if (disk.bavail * disk.bsize < BigInt(this.reservedBytes) + this.workingCopyBytes) {
       throw new Error('Free space in the temporary directory or select a shorter excerpt.');
     }
     entry.directory = await mkdtemp(join(tmpdir(), `${prefix}${process.pid}-`));
     const csd = join(entry.directory, 'prepare.csd');
     const partial = join(entry.directory, 'preparing.wav');
     const ready = join(entry.directory, 'ready.wav');
+    const aliasPath = join(entry.directory, localSource);
+    if (source.alias) {
+      await copyFile(source.alias.path, aliasPath, constants.COPYFILE_EXCL);
+      if ((await sourceRevision(await realpath(request.sourcePath))).identity !== source.identity) {
+        throw new Error('The recording changed during preparation. Launch it again.');
+      }
+    }
     await writeFile(csd, workerCsd(request, source), { flag: 'wx' });
     signal.throwIfAborted();
     const result = await this.options.executeCsound(
       {
         kind: 'performance',
         operationId: `clip-stretch-${randomUUID()}`,
-        args: ['-d', '-m0', '-W', '-f', '-o', partial, csd],
+        args: ['-d', '-m0', '-W', '-f', '-o', './preparing.wav', './prepare.csd'],
         cwd: entry.directory,
       },
       { signal },
@@ -319,7 +352,7 @@ export class ClipStretchPreparation {
         result.stderr.trim() || result.message || 'The private Csound worker failed.',
       );
     }
-    if ((await fileIdentity(await realpath(request.sourcePath))) !== source.identity) {
+    if ((await sourceRevision(await realpath(request.sourcePath))).identity !== source.identity) {
       throw new Error('The recording changed during preparation. Launch it again.');
     }
     const metadata = await readAudioFileMetadataHeader(partial, true);
@@ -334,6 +367,7 @@ export class ClipStretchPreparation {
       throw new Error('Csound did not produce the complete expected float audio file.');
     }
     signal.throwIfAborted();
+    if (source.alias) await rm(aliasPath);
     await rename(partial, ready);
     signal.throwIfAborted();
     return {
