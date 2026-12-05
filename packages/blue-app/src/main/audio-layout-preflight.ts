@@ -12,9 +12,10 @@ import {
   AudioClip,
   AudioLayoutCompileError,
   TrackLayerGroup,
-  collectAudibleScoreAudioExcerpts,
+  collectAudibleScoreAudioReaderUses,
   createAudioLayoutManifest,
-  getAudioClipStretchBounds,
+  getScoreAudioClipSourceBounds,
+  usesScoreAudioClipTable,
   type AudioFileLayoutObservation,
   type AudioLayoutManifest,
   type BlueData,
@@ -53,6 +54,7 @@ export interface AudioLayoutPreflightDeps {
   readonly readFileBytes?: (filePath: string) => Uint8Array;
   readonly platform?: string;
   readonly realpath?: (filePath: string) => string;
+  readonly availableMemory?: number;
   readonly resolveWindowsAudioPaths?: typeof resolveStockWindowsAudioPaths;
 }
 
@@ -77,13 +79,18 @@ export function audioLayoutDiagnosticFromError(error: unknown): AudioLayoutDiagn
   return isAudioLayoutDiagnostic(candidate) ? candidate : null;
 }
 
-function legacyScoreAudioFiles(project: BlueData): Set<string> {
+function legacyScoreAudioFiles(project: BlueData, includeProcessed: boolean): Set<string> {
   const files = new Set<string>();
   for (const group of project.getScore()) {
     if (!(group instanceof TrackLayerGroup)) continue;
     for (const track of group) {
       for (const item of track) {
-        if (item instanceof AudioClip && !item.getExcerpt() && item.getAudioFile())
+        if (
+          item instanceof AudioClip &&
+          !item.getExcerpt() &&
+          (includeProcessed || !usesScoreAudioClipTable(item)) &&
+          item.getAudioFile()
+        )
           files.add(item.getAudioFile());
       }
     }
@@ -98,9 +105,9 @@ export function preflightAudioLayout(
 ): AudioLayoutPreflightResult {
   const bounded =
     options?.clipAudioFiles === undefined && options?.includeScoreExcerpts !== false
-      ? collectAudibleScoreAudioExcerpts(project, options?.isDiskRender)
+      ? collectAudibleScoreAudioReaderUses(project, options?.isDiskRender)
       : [];
-  const byFile = new Map(bounded.map((clip) => [clip.getAudioFile(), clip]));
+  const byFile = new Map(bounded.map(({ clip }) => [clip.getAudioFile(), clip]));
   const inspectLegacy =
     options?.clipAudioFiles !== undefined ||
     (options?.inspectHeaders !== false && project.getMixer().isPanningEnabled());
@@ -111,9 +118,13 @@ export function preflightAudioLayout(
     windows ? nativePath.replaceAll('\\', '/') : nativePath;
 
   const clipFilePaths =
-    options?.clipAudioFiles ?? new Set([...legacyScoreAudioFiles(project), ...byFile.keys()]);
+    options?.clipAudioFiles ??
+    new Set([
+      ...legacyScoreAudioFiles(project, options?.includeScoreExcerpts === false),
+      ...byFile.keys(),
+    ]);
   if (options?.inspectHeaders === false && bounded[0]) {
-    const first = bounded[0];
+    const first = bounded[0].clip;
     return {
       success: false,
       manifest: null,
@@ -280,54 +291,37 @@ export function preflightAudioLayout(
     }
   }
 
-  const tables = new Map<string, number>();
+  const tables = new Set<string>();
+  const tableFiles = new Set<string>();
+  const availableMemory = deps?.availableMemory ?? freemem();
   let allocated = 0;
-  for (const clip of bounded) {
+  for (const use of bounded) {
+    const { clip } = use;
     const filePath = clip.getAudioFile();
     const observation = observations.get(filePath);
-    const excerpt = clip.getExcerpt()!;
-    const rate = observation?.sampleRate ?? 0;
-    const inFrame = Math.round(clip.getFileStartTime() * rate);
-    const outFrame = Math.round(excerpt.endSeconds * rate);
     try {
-      if (
-        observation?.status !== 'verified' ||
-        !rate ||
-        outFrame <= inFrame ||
-        outFrame > (observation?.frameCount ?? 0)
-      )
+      const bounds = getScoreAudioClipSourceBounds(use, observation);
+      if (!bounds?.sampleCount) continue;
+      tableFiles.add(filePath);
+      const playbackPath = playbackPaths.get(filePath) ?? filePath;
+      if (!windows && Buffer.byteLength(playbackPath, 'utf8') > STOCK_CSOUND_FILENAME_LIMIT)
         throw new Error(
-          'Relink a verified mono or stereo WAV/AIFF file or select an excerpt within the recording.',
+          'The original filename is too long for stock Csound GEN01. Relink the recording from a shorter path.',
         );
-      if (excerpt.mode === 'sync') {
-        const playbackPath = playbackPaths.get(filePath) ?? filePath;
-        if (!windows && Buffer.byteLength(playbackPath, 'utf8') > STOCK_CSOUND_FILENAME_LIMIT)
+      const table = JSON.stringify([
+        playbackPath,
+        bounds.sourceInFrame,
+        bounds.sourceOutFrame,
+        observation?.sampleRate,
+        observation?.channels,
+      ]);
+      if (!tables.has(table)) {
+        allocated += bounds.sampleCount * 8;
+        tables.add(table);
+        if (allocated > availableMemory)
           throw new Error(
-            'the original filename is too long for stock Csound GEN01. Relink the recording from a shorter path.',
+            'There is insufficient memory for the selected audio. Select a shorter excerpt.',
           );
-        const { sampleCount } = getAudioClipStretchBounds({
-          sourceInSeconds: clip.getFileStartTime(),
-          sourceOutSeconds: excerpt.endSeconds,
-          sourceSampleRate: rate,
-          sourceFrames: observation.frameCount!,
-          channels: Number(observation.channels),
-        });
-        const table = JSON.stringify([
-          playbackPaths.get(filePath),
-          inFrame,
-          outFrame,
-          rate,
-          observation.channels,
-        ]);
-        if (!tables.has(table)) {
-          const bytes = sampleCount * 8;
-          allocated += bytes;
-          tables.set(table, bytes);
-          if (allocated > freemem())
-            throw new Error(
-              'There is insufficient memory for the selected audio. Select a shorter excerpt.',
-            );
-        }
       }
     } catch (error) {
       diagnostics.unshift({
@@ -339,18 +333,13 @@ export function preflightAudioLayout(
   }
   const windowsPlaybackPathBytes = new Map<string, readonly number[]>();
   if (windows && (process.platform === 'win32' || deps?.resolveWindowsAudioPaths)) {
-    const syncFiles = new Set(
-      bounded
-        .filter((clip) => clip.getExcerpt()?.mode === 'sync')
-        .map((clip) => clip.getAudioFile()),
-    );
     const candidatesByLimit = new Map<
       number,
       Map<string, { nativePath: string; clip: AudioClip }>
     >();
     for (const [filePath, clip] of byFile) {
       const playbackPath = playbackPaths.get(filePath);
-      const limit = syncFiles.has(filePath) ? STOCK_CSOUND_FILENAME_LIMIT : 1023;
+      const limit = tableFiles.has(filePath) ? STOCK_CSOUND_FILENAME_LIMIT : 1023;
       if (
         playbackPath &&
         (/[^\x20-\x7e]/.test(playbackPath) || Buffer.byteLength(playbackPath, 'utf8') > limit) &&

@@ -1,6 +1,8 @@
 import {
   AudioClip,
   Instance,
+  isSyncedAudioClipMode,
+  needsPreparedClipAudio,
   prepareClipPlaybackAsync,
   getClipPlaybackProfile,
   type JavaScriptSession,
@@ -116,7 +118,7 @@ export async function prepareProjectClips(
     clipAudioFiles: files,
     boundedClipAudioFiles: new Set(
       [...selectedAudio.values()]
-        .filter((clip) => clip.getExcerpt() !== undefined)
+        .filter((clip) => clip.getExcerpt() !== undefined || needsPreparedClipAudio(clip))
         .map((clip) => clip.getAudioFile()),
     ),
   });
@@ -130,23 +132,28 @@ export async function prepareProjectClips(
     const profile = getClipPlaybackProfile(data);
     for (const [clipId, clip] of selectedAudio) {
       const excerpt = clip.getExcerpt();
-      if (!excerpt) continue;
+      const needsPreparation = needsPreparedClipAudio(clip);
+      if (!excerpt && !needsPreparation) continue;
       const file = clip.getAudioFile();
       const source = layout.manifest?.observations.get(file);
+      const sourceInSeconds = excerpt ? clip.getFileStartTime() : 0;
+      const sourceOutSeconds =
+        excerpt?.endSeconds ?? (source?.frameCount ?? 0) / (source?.sampleRate ?? 0);
       if (
         !source ||
         source.status !== 'verified' ||
         !source.sampleRate ||
         !source.frameCount ||
         source.channels === 'unsupported' ||
-        Math.round(excerpt.endSeconds * source.sampleRate) > source.frameCount ||
-        Math.round(excerpt.endSeconds * source.sampleRate) <=
-          Math.round(clip.getFileStartTime() * source.sampleRate)
+        !Number.isFinite(sourceOutSeconds) ||
+        Math.round(sourceOutSeconds * source.sampleRate) > source.frameCount ||
+        Math.round(sourceOutSeconds * source.sampleRate) <=
+          Math.round(sourceInSeconds * source.sampleRate)
       )
         throw new Error(
           `AudioClip "${clip.getName() || file}": verify the source excerpt or relink the recording.`,
         );
-      if (excerpt.mode !== 'sync') continue;
+      if (!needsPreparation) continue;
       const sourcePath = findClipAudioFile(file, {
         projectDirectory: mediaDirectory,
         sfDir: options.sfDir ?? null,
@@ -155,18 +162,29 @@ export async function prepareProjectClips(
         throw new Error(
           `AudioClip "${clip.getName() || file}": source preparation is unavailable.`,
         );
+      const mode = excerpt?.mode ?? 'original';
       const lease = await options.preparation.prepare(
         {
           sourcePath,
-          sourceInSeconds: clip.getFileStartTime(),
-          sourceOutSeconds: excerpt.endSeconds,
+          sourceInSeconds,
+          sourceOutSeconds,
           sourceSampleRate: source.sampleRate,
           sourceFrames: source.frameCount,
           channels: source.channels,
-          sourceBpm: excerpt.sourceBpm!,
+          mode,
+          ...(excerpt ? {} : { fullFile: true }),
+          ...(isSyncedAudioClipMode(mode) && excerpt?.sourceBpm !== undefined
+            ? { sourceBpm: excerpt.sourceBpm }
+            : {}),
           targetBpm: profile.bpm,
           outputSampleRate: profile.sampleRate,
           clipName: clip.getName() || file,
+          gainDb: clip.getGainDb(),
+          transposeSemitones: clip.getTransposeSemitones(),
+          detuneCents: clip.getDetuneCents(),
+          reverse: clip.isReverse(),
+          invertPolarity: clip.isInvertPolarity(),
+          channelMode: clip.getChannelMode(),
         },
         options.scope.signal,
       );

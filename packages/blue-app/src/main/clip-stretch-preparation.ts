@@ -17,7 +17,12 @@ import { isAbsolute, join, sep } from 'node:path';
 import {
   AUDIO_CLIP_STRETCH_ORC,
   AUDIO_CLIP_STRETCH_REVISION,
+  audioClipChannelModeToNumber,
+  dbToLinearGain,
   getAudioClipStretchBounds,
+  isSyncedAudioClipMode,
+  type AudioClipChannelMode,
+  type AudioClipSpeedMode,
 } from '@blue/data';
 import type {
   CsoundExecutionResult,
@@ -43,10 +48,19 @@ export interface ClipStretchPreparationRequest {
   sourceSampleRate: number;
   sourceFrames: number;
   channels: 1 | 2;
-  sourceBpm: number;
+  sourceBpm?: number;
   targetBpm: number;
   outputSampleRate: number;
   clipName: string;
+  mode?: AudioClipSpeedMode;
+  /** Preserve the entire native traversal for diskin2's legacy offset, loop and EOF. */
+  fullFile?: boolean;
+  gainDb?: number;
+  transposeSemitones?: number;
+  detuneCents?: number;
+  reverse?: boolean;
+  invertPolarity?: boolean;
+  channelMode?: AudioClipChannelMode;
 }
 
 export interface ClipStretchLease {
@@ -116,10 +130,11 @@ async function verify(
   request: ClipStretchPreparationRequest,
   signal?: AbortSignal,
 ): Promise<VerifiedRequest> {
+  const mode = request.mode ?? 'sync';
+  const synced = isSyncedAudioClipMode(mode);
   if (
     !isAbsolute(request.sourcePath) ||
-    !Number.isFinite(request.sourceBpm) ||
-    request.sourceBpm <= 0 ||
+    (synced && (!Number.isFinite(request.sourceBpm) || (request.sourceBpm ?? 0) <= 0)) ||
     !Number.isFinite(request.targetBpm) ||
     request.targetBpm <= 0 ||
     (request.outputSampleRate !== 44100 && request.outputSampleRate !== 48000)
@@ -127,12 +142,13 @@ async function verify(
     throw new Error('Set valid source and project tempos and select a verified recording.');
   }
   const input = getAudioClipStretchBounds(request);
-  const outputFrames = Math.round(
-    (request.sourceOutSeconds - request.sourceInSeconds) *
-      (request.sourceBpm / request.targetBpm) *
-      request.outputSampleRate,
-  );
-  const outputBytes = outputFrames * request.channels * 4 + wavOverhead;
+  const durationSeconds = synced
+    ? (request.sourceOutSeconds - request.sourceInSeconds) *
+      (request.sourceBpm! / request.targetBpm)
+    : request.sourceOutSeconds - request.sourceInSeconds;
+  const outputFrames = Math.round(durationSeconds * request.outputSampleRate);
+  const outputChannels = request.channels;
+  const outputBytes = outputFrames * outputChannels * 4 + wavOverhead;
   if (!Number.isSafeInteger(outputFrames) || outputFrames < 1 || outputBytes > maxPrivateBytes) {
     throw new Error('Select a shorter excerpt that fits in the private audio cache.');
   }
@@ -171,8 +187,22 @@ function workerCsd(
   source: VerifiedRequest,
   bytes: readonly number[] | Uint8Array,
 ): string {
-  const seconds = source.outputFrames / request.outputSampleRate;
-  const edgeSeconds = outputBlockFrames / request.outputSampleRate;
+  const seconds = request.fullFile
+    ? (source.input.sourceOutFrame - source.input.sourceInFrame) / request.sourceSampleRate
+    : source.outputFrames / request.outputSampleRate;
+  const edgeSeconds = request.fullFile ? 0 : outputBlockFrames / request.outputSampleRate;
+  const mode = request.mode ?? 'sync';
+  const transpose = request.transposeSemitones ?? 0;
+  const detune = request.detuneCents ?? 0;
+  const pitchRatio = mode === 'repitch' ? 1 : 2 ** ((transpose + detune / 100) / 12);
+  const reverse = request.reverse ? 1 : 0;
+  const gainLinear = dbToLinearGain(request.gainDb ?? 0);
+  const invert = request.invertPolarity ? 1 : 0;
+  const channelCode = audioClipChannelModeToNumber(request.channelMode ?? 'stereo');
+  const useRepitchOpcode = mode === 'repitch' || (mode === 'original' && pitchRatio === 1);
+  const readerCall = useRepitchOpcode
+    ? `aL, aR BlueAudioClipRepitchRead giTable, ${source.input.sourceInFrame}, ${source.input.sourceOutFrame}, ${request.sourceSampleRate}, ${request.channels}, ${seconds}, 0, ${edgeSeconds}, ${reverse}`
+    : `aL, aR BlueAudioClipRead giTable, ${source.input.sourceInFrame}, ${source.input.sourceOutFrame}, ${request.sourceSampleRate}, ${request.channels}, ${seconds}, 0, ${edgeSeconds}, ${pitchRatio}, ${reverse}`;
   return `<CsoundSynthesizer>
 <CsInstruments>
 sr = ${request.outputSampleRate}
@@ -191,8 +221,9 @@ while giByteIndex < lenarray(giSourceBytes) do
 od
 giTable BlueAudioClipTable gSSource, ${source.input.sourceInFrame}, ${source.input.sourceOutFrame}, ${request.sourceSampleRate}, ${request.channels}
 instr 1
-    aL, aR BlueAudioClipRead giTable, ${source.input.sourceInFrame}, ${source.input.sourceOutFrame}, ${request.sourceSampleRate}, ${request.channels}, ${seconds}, 0, ${edgeSeconds}
-    ${request.channels === 1 ? 'out aL' : 'outs aL, aR'}
+    ${readerCall}
+    aOutL, aOutR BlueAudioClipCondition aL, aR, ${request.channels}, ${channelCode}, ${gainLinear}, ${invert}
+    ${request.channels === 1 ? 'out aOutL' : 'outs aOutL, aOutR'}
 endin
 </CsInstruments>
 <CsScore>
@@ -270,10 +301,18 @@ export class ClipStretchPreparation {
       source.input.sourceOutFrame,
       request.channels,
       request.sourceSampleRate,
-      request.sourceBpm,
+      request.mode ?? 'sync',
+      request.fullFile ?? false,
+      request.sourceBpm ?? null,
       request.targetBpm,
       request.outputSampleRate,
       source.outputFrames,
+      request.gainDb ?? 0,
+      request.transposeSemitones ?? 0,
+      request.detuneCents ?? 0,
+      request.reverse ?? false,
+      request.invertPolarity ?? false,
+      request.channelMode ?? 'stereo',
     ]);
     let entry = this.entries.get(key);
     if (!entry) {

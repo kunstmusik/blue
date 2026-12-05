@@ -710,6 +710,64 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
     });
   });
 
+  it('does not probe an unbounded processed file outside the Score window with panning enabled', () => {
+    const data = placeLoop('not-present.wav', true);
+    const track = data.getScore().find((entry) => entry instanceof TrackLayerGroup)![0]!;
+    for (const item of track) if (item instanceof AudioClip) item.setReverse(true);
+    data.setRenderEndTime(4);
+    const probe = vi.fn(() => false);
+    expect(
+      preflightAudioLayout(data, { isDiskRender: true }, { probe: { isFile: probe } }).success,
+    ).toBe(true);
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('budgets only audible table bounds and deduplicates identical reader allocations', () => {
+    const source = path.posix.join('/media', 'recording.wav');
+    const data = placeLoop(source, false);
+    const track = data.getScore().find((entry) => entry instanceof TrackLayerGroup)![0]!;
+    track.splice(1);
+    const first = track[0] as AudioClip;
+    const context = data.getScore().getTimeContext();
+    first.setName('First use');
+    first.setReverse(true);
+    first.setLooping(context, false);
+    first.setFileStartTime(0.5);
+    first.setSubjectiveDuration(TimeDuration.seconds(1));
+    const second = AudioClip.copyFrom(first);
+    second.setName('Second use');
+    second.setStartTime(TimePosition.beats(8));
+    track.push(second);
+    const deps: AudioLayoutPreflightDeps = {
+      platform: 'linux',
+      probe: { isFile: (candidate) => candidate === source },
+      readFileBytes: () => buildWavBytes(1, 44100, 16, 44100 * 3),
+      availableMemory: 44100 * 8,
+    };
+    const options = { isDiskRender: true };
+    const result = preflightAudioLayout(data, options, deps);
+    expect(result.success).toBe(true);
+    expect(data.toDiskCSD(undefined, result.manifest)).toMatch(
+      /giBlueClipSource0 BlueAudioClipTable .*, 66150, 110250, 44100, 1/,
+    );
+
+    second.setFileStartTime(0.75);
+    expect(preflightAudioLayout(data, options, deps)).toMatchObject({
+      success: false,
+      diagnostics: [
+        expect.objectContaining({ message: expect.stringMatching(/Second use.*memory/) }),
+      ],
+    });
+
+    second.setLooping(context, true);
+    // A looping legacy reader needs the whole source, even when the timeline gate is one second.
+    data.setRenderStartTime(8);
+    expect(preflightAudioLayout(data, options, deps).success).toBe(false);
+    second.setReverse(false);
+    second.editTiming(context, { kind: 'excerpt', startSeconds: 0, endSeconds: 2 });
+    expect(preflightAudioLayout(data, options, deps).success).toBe(true);
+  });
+
   it('rejects an intersecting synced Posix path beyond stock GEN01 capacity', () => {
     const source = path.posix.join(
       '/media',
@@ -744,6 +802,16 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
     });
     expect(() => data.toDiskCSD(undefined, result.manifest)).toThrow(/Long source.*shorter/i);
     clip.editTiming(score.getTimeContext(), { kind: 'mode', mode: 'original' });
+    expect(preflightAudioLayout(data, { isDiskRender: true }, deps).success).toBe(true);
+    clip.setTransposeSemitones(2);
+    expect(preflightAudioLayout(data, { isDiskRender: true }, deps)).toMatchObject({
+      success: false,
+      diagnostics: [
+        expect.objectContaining({ message: expect.stringMatching(/Long source.*GEN01/) }),
+      ],
+    });
+    clip.setTransposeSemitones(1);
+    clip.setDetuneCents(-100);
     expect(preflightAudioLayout(data, { isDiskRender: true }, deps).success).toBe(true);
   });
 });

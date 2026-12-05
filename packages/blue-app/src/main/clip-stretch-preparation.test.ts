@@ -484,3 +484,35 @@ it.runIf(Boolean(nativePcmRoot))(
     }
   },
 );
+
+it('distinguishes cache keys and worker CSDs by mode and audio processing options', async () => {
+  const csdTexts: string[] = [];
+  const coordinator = setup(async (operation) => {
+    const csd = await readFile(join(operation.cwd!, 'prepare.csd'), 'utf8');
+    csdTexts.push(csd);
+    await writeFile(join(operation.cwd!, 'preparing.wav'), wave(frames, 32, rate, [440]));
+    return completed(operation);
+  });
+
+  const leaseRepitch = await coordinator.prepare({
+    ...request,
+    mode: 'repitch',
+    gainDb: -3,
+    reverse: true,
+    invertPolarity: true,
+    channelMode: 'mono',
+  });
+  held.push(leaseRepitch);
+  expect(csdTexts[0]).toContain('BlueAudioClipRepitchRead');
+  expect(csdTexts[0]).toContain('BlueAudioClipCondition');
+
+  const leaseSyncPitch = await coordinator.prepare({
+    ...request,
+    mode: 'sync',
+    transposeSemitones: 5,
+    detuneCents: -10,
+  });
+  held.push(leaseSyncPitch);
+  expect(csdTexts[1]).toContain('BlueAudioClipRead');
+  expect(leaseSyncPitch.path).not.toBe(leaseRepitch.path);
+});

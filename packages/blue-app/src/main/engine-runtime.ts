@@ -50,6 +50,7 @@ interface EngineArtifactManifest {
 
 export interface ProbeProcessResult {
   exitCode: number | null;
+  signal?: NodeJS.Signals | null;
   stdout: string;
   stderr: string;
   timedOut: boolean;
@@ -166,10 +167,12 @@ async function defaultProbeProcess(
           | (NodeJS.ErrnoException & {
               code?: string | number;
               killed?: boolean;
+              signal?: NodeJS.Signals | null;
             })
           | null;
         resolve({
           exitCode: typeof processError?.code === 'number' ? processError.code : error ? null : 0,
+          signal: processError?.signal ?? null,
           stdout,
           stderr,
           timedOut: Boolean(processError?.killed),
@@ -704,9 +707,12 @@ export class EngineRuntimeService {
         );
       }
       if (!processResult.stdout.trim()) {
+        const fallback = processResult.signal
+          ? `Blue Engine exited with signal ${processResult.signal} before returning a probe report`
+          : 'Blue Engine returned no probe report';
         throw new EngineRuntimeError(
           'ENGINE_PROBE_FAILED',
-          boundedDiagnostic(processResult.stderr || 'Blue Engine returned no probe report'),
+          boundedDiagnostic(processResult.stderr || fallback),
         );
       }
 

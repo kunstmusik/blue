@@ -2,10 +2,18 @@ import { spawnSync } from 'node:child_process';
 import { link, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { AudioClip, BlueData, Channel, TimePosition, TrackLayerGroup } from '@blue/data';
+import {
+  AudioClip,
+  BlueData,
+  Channel,
+  TimeDuration,
+  TimePosition,
+  TrackLayerGroup,
+} from '@blue/data';
 import { afterEach, expect, it } from 'vite-plus/test';
 import { buildAiffBytes, buildWavBytes } from '../../blue-data/src/test-support/audio-fixtures';
 import { decodeWavFile } from '../../blue-data/src/test-support/csd-render-fixtures';
+import { prepareCliAudioLayout } from './audio-layout';
 
 const cli = resolve('dist/blue-cli.cjs');
 const rate = 48000;
@@ -257,6 +265,69 @@ it('checks every bounded use of a shared recording before writing the CSD', asyn
   expect(result.stderr).toMatch(/Later excerpt.*within the verified recording/);
   expect(await readFile(files.output, 'utf8')).toBe('previous output');
 }, 35_000);
+
+it('exports an unbounded Original table reader against the original Unicode file', async () => {
+  const files = await fixture(false);
+  const data = BlueData.loadFromString(await readFile(files.project, 'utf8'));
+  const track = data.getScore().find((entry) => entry instanceof TrackLayerGroup)![0]!;
+  const clip = new AudioClip();
+  clip.setName('Legacy reversed recording');
+  clip.setAudioFile(wavName);
+  clip.setAudioDuration(2);
+  clip.setFileStartTime(0.25);
+  clip.setLooping(data.getScore().getTimeContext(), true);
+  clip.setSubjectiveDuration(TimeDuration.beats(6));
+  clip.setReverse(true);
+  track.splice(0, track.length, clip);
+  await writeFile(files.project, data.saveToString());
+  const compiled = compile(files.project, files.output, false);
+  expect(compiled.status, compiled.error?.message ?? compiled.stderr + compiled.stdout).toBe(0);
+  expect(await readFile(files.output, 'utf8')).toMatch(
+    /giBlueClipSource0 BlueAudioClipTable .*, 0, 96000, 48000, 2/,
+  );
+  if (process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1') {
+    const result = render(files.outputDirectory, 'legacy-reverse.wav');
+    expectTone(result.samples, rate / 2, 0, 440);
+    expectTone(result.samples, (5 * rate) / 2, 1, 660);
+  }
+
+  const second = AudioClip.copyFrom(clip);
+  second.setName('Different table');
+  second.setStartTime(TimePosition.beats(7));
+  second.setLooping(data.getScore().getTimeContext(), false);
+  second.setSubjectiveDuration(TimeDuration.beats(1));
+  track.push(second);
+  expect(() =>
+    prepareCliAudioLayout(data, files.directory, 'disk', files.output, 2 * frames * 8),
+  ).toThrow(/Different table.*memory/);
+}, 35_000);
+
+it.skipIf(process.platform === 'win32')(
+  'applies the GEN01 path bound to Original processing without replacing an existing export',
+  async () => {
+    const files = await fixture(false);
+    const mediaDir = join(files.directory, ...Array.from({ length: 3 }, () => 'a'.repeat(180)));
+    await mkdir(mediaDir, { recursive: true });
+    const source = join(mediaDir, 'room.wav');
+    await writeFile(source, files.wav);
+    const data = BlueData.loadFromString(await readFile(files.project, 'utf8'));
+    const track = data.getScore().find((entry) => entry instanceof TrackLayerGroup)![0]!;
+    const clip = new AudioClip();
+    clip.setName('Oversized table path');
+    clip.setAudioFile(source);
+    clip.setAudioDuration(2);
+    clip.setSubjectiveDuration(TimeDuration.beats(2));
+    clip.setTransposeSemitones(3);
+    track.splice(0, track.length, clip);
+    await writeFile(files.project, data.saveToString());
+    await writeFile(files.output, 'previous export');
+    const compiled = compile(files.project, files.output, false);
+    expect(compiled.status, compiled.stderr + compiled.stdout).toBe(1);
+    expect(compiled.stderr).toMatch(/Oversized table path.*shorter path.*GEN01/);
+    expect(await readFile(files.output, 'utf8')).toBe('previous export');
+  },
+  35_000,
+);
 
 it('refuses a CSD output that aliases an original bounded recording', async () => {
   const files = await fixture(false);

@@ -181,6 +181,17 @@ describe('EngineRuntimeService', () => {
     runner = async () => ({ exitCode: null, stdout: '', stderr: '', timedOut: true });
     expect((await service().probe()).errorCode).toBe('ENGINE_PROBE_TIMEOUT');
 
+    runner = async () => ({
+      exitCode: null,
+      signal: 'SIGKILL',
+      stdout: '',
+      stderr: '',
+      timedOut: false,
+    });
+    const killedProbe = await service().probe();
+    expect(killedProbe.errorCode).toBe('ENGINE_PROBE_FAILED');
+    expect(killedProbe.message).toContain('SIGKILL');
+
     runner = async () => ({ exitCode: 0, stdout: '{', stderr: '', timedOut: false });
     expect((await service().probe()).errorCode).toBe('ENGINE_PROBE_INVALID_JSON');
 

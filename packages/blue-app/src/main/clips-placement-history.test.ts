@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   AudioClip,
@@ -8,6 +12,9 @@ import {
   TimePosition,
   previewClipPlacement,
 } from '@blue/data';
+import { decodeWavFile } from '@blue/data/test-support';
+import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
+import { preflightAudioLayout } from './audio-layout-preflight';
 import { getScoreObjectId } from '../shared/project-editor/identity';
 import { createProjectEditorSnapshot } from '../shared/project-editor';
 import { MockHistoryContext } from './project-history-test-support';
@@ -306,48 +313,175 @@ describe('Place in Score commits the exact preview as one edit', () => {
   );
 });
 
-it('places an independent synced prefix and restores it with one history entry', async () => {
-  const { data, group, request, history, selection, revision, undo, redo } = setup();
-  const clip = new AudioClip();
-  clip.setAudioFile('media/once.wav');
-  clip.setAudioDuration(8);
-  clip.editTiming(data.getScore().getTimeContext(), {
-    kind: 'fitBeats',
-    beats: 4,
-    startSeconds: 6,
-    endSeconds: 8,
-  });
-  data.getClips().setCell(selection.sceneId, {
-    kind: 'clip',
-    id: 'fit',
-    item: clip,
-    mode: 'oneShot',
-    groupId: group.getUniqueId(),
-    trackId: group[0]!.getUniqueId(),
-  });
-  history.markClean();
-  const before = data.saveToString();
-  expect(
-    await history.commit(
-      request({
-        type: 'place',
-        ...selection,
-        clipId: 'fit',
-        durationBeats: 2,
-        previewRevision: revision(),
-      }),
-    ),
-  ).toMatchObject({ status: 'committed' });
-  const item = group[0]![0] as AudioClip;
-  expect(item).not.toBe(clip);
-  expect(item.getExcerpt()).toEqual({ mode: 'sync', endSeconds: 7, sourceBpm: 120 });
-  expect(item.getAudioFile()).toBe('media/once.wav');
-  const saved = data.saveToString();
-  expect(BlueData.loadFromString(saved).saveToString()).toBe(saved);
-  expect(history.isDirty()).toBe(true);
-  expect(await undo()).toMatchObject({ status: 'committed' });
-  expect(data.saveToString()).toBe(before);
-  expect(history.isDirty()).toBe(false);
-  expect(await redo()).toMatchObject({ status: 'committed' });
-  expect(data.saveToString()).toBe(saved);
-});
+it.each([false, true])(
+  'places an independent synced prefix with reverse=%s in one history entry',
+  async (reverse) => {
+    const { data, group, request, history, selection, revision, undo, redo } = setup();
+    const clip = new AudioClip();
+    clip.setAudioFile('media/once.wav');
+    clip.setAudioDuration(8);
+    clip.editTiming(data.getScore().getTimeContext(), {
+      kind: 'fitBeats',
+      beats: 4,
+      startSeconds: 6,
+      endSeconds: 8,
+    });
+    clip.setReverse(reverse);
+    data.getClips().setCell(selection.sceneId, {
+      kind: 'clip',
+      id: 'fit',
+      item: clip,
+      mode: 'oneShot',
+      groupId: group.getUniqueId(),
+      trackId: group[0]!.getUniqueId(),
+    });
+    history.markClean();
+    const before = data.saveToString();
+    expect(
+      await history.commit(
+        request({
+          type: 'place',
+          ...selection,
+          clipId: 'fit',
+          durationBeats: 2,
+          previewRevision: revision(),
+        }),
+      ),
+    ).toMatchObject({ status: 'committed' });
+    const item = group[0]![0] as AudioClip;
+    expect(item).not.toBe(clip);
+    expect(item.getFileStartTime()).toBe(reverse ? 7 : 6);
+    expect(item.getExcerpt()).toEqual({
+      mode: 'sync',
+      endSeconds: reverse ? 8 : 7,
+      sourceBpm: 120,
+    });
+    expect(item.getAudioFile()).toBe('media/once.wav');
+    const saved = data.saveToString();
+    expect(BlueData.loadFromString(saved).saveToString()).toBe(saved);
+    expect(history.isDirty()).toBe(true);
+    expect(await undo()).toMatchObject({ status: 'committed' });
+    expect(data.saveToString()).toBe(before);
+    expect(history.isDirty()).toBe(false);
+    expect(await redo()).toMatchObject({ status: 'committed' });
+    expect(data.saveToString()).toBe(saved);
+  },
+);
+
+it.each([
+  { kind: 'leftEdge', startSeconds: 1, endSeconds: 2 },
+  { kind: 'rightEdge', startSeconds: 2, endSeconds: 3 },
+] as const)(
+  'keeps the physical bounds and project identity through a reverse $kind edit',
+  async ({ kind, startSeconds, endSeconds }) => {
+    const { data, group, history, commit, undo, redo } = clipsHistory();
+    const context = data.getScore().getTimeContext();
+    const clip = new AudioClip();
+    clip.setAudioFile('asymmetric.wav');
+    clip.setAudioDuration(4);
+    clip.setStartTime(TimePosition.beats(2));
+    clip.editTiming(context, { kind: 'excerpt', startSeconds: 1, endSeconds: 3 });
+    clip.setReverse(true);
+    group[0]!.push(clip);
+    const item = () =>
+      createProjectEditorSnapshot(data, null).score?.layerGroups[0]?.layers[0]?.items[0];
+    const target = item()?.editorTarget;
+    if (!target) throw new Error('Missing reversed AudioClip target');
+    const original = item();
+    expect(original?.barRenderer).toMatchObject({
+      reverse: true,
+      edgeOffsets: { left: -1, right: 1 },
+    });
+    const committed = await commit({
+      score: { type: 'editAudioClipTiming', target, edit: { kind, beat: 3 } },
+    });
+    expect(committed.status).toBe('committed');
+    expect(item()).toMatchObject({
+      objectId: original?.objectId,
+      startBeats: kind === 'leftEdge' ? 3 : 2,
+      durationBeats: 1,
+      barRenderer: { sourceStartSeconds: startSeconds, excerpt: { endSeconds } },
+    });
+    const changed = item();
+    expect(history.isDirty()).toBe(true);
+    await undo();
+    expect(item()).toEqual(original);
+    expect(history.isDirty()).toBe(false);
+    await redo();
+    expect(item()).toEqual(changed);
+  },
+);
+
+it.runIf(process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+  'restores the actual Original file traversal after undoing Reverse',
+  async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'blue-reverse-undo-'));
+    try {
+      const rate = 48000;
+      const source = join(directory, 'source.wav');
+      const bytes = Buffer.from(buildWavBytes(1, rate, 16, 2 * rate));
+      for (let frame = 0; frame < 2 * rate; frame++) {
+        const frequency = frame < rate ? 240 : 720;
+        const pcm = Math.round(8000 * Math.sin((2 * Math.PI * frequency * frame) / rate));
+        bytes.writeInt16LE(pcm, 44 + 2 * frame);
+      }
+      writeFileSync(source, bytes);
+      const { data, group, history, commit, undo, redo } = clipsHistory();
+      data.getMixer().setEnabled(false);
+      data.getMixer().setPanningEnabled(false);
+      Object.assign(data.getProjectProperties(), {
+        diskChannels: '1',
+        diskSampleRate: String(rate),
+        diskUseZeroDbFS: true,
+        diskZeroDbFS: '1',
+      });
+      const clip = new AudioClip();
+      clip.setAudioFile(source);
+      clip.setAudioDuration(2);
+      clip.setFileStartTime(0.25);
+      clip.setSubjectiveDuration(TimeDuration.seconds(4));
+      group[0]!.push(clip);
+      const target = createProjectEditorSnapshot(data, null).score?.layerGroups[0]?.layers[0]
+        ?.items[0]?.editorTarget;
+      if (!target) throw new Error('Missing historical AudioClip target');
+
+      const render = (name: string) => {
+        const layout = preflightAudioLayout(data, { isDiskRender: true });
+        expect(layout.success, JSON.stringify(layout.diagnostics)).toBe(true);
+        const csd = join(directory, name + '.csd');
+        const wav = join(directory, name + '.wav');
+        writeFileSync(csd, data.toDiskCSD(undefined, layout.manifest));
+        const result = spawnSync('csound', ['-d', '-m0', '-W', '-f', '-o', wav, csd], {
+          encoding: 'utf8',
+        });
+        expect(result.status, result.stderr + result.stdout).toBe(0);
+        return decodeWavFile(wav).samples;
+      };
+      const original = render('original');
+      expect(
+        await commit({
+          score: { type: 'updateTypeSpecificEditor', target, patch: { reverse: true } },
+        }),
+      ).toMatchObject({ status: 'committed' });
+      const reversed = render('reversed');
+      const crossings = (samples: Float64Array, seconds: number) => {
+        const first = Math.round(seconds * rate);
+        let count = 0;
+        for (let frame = first; frame < first + rate / 4; frame++) {
+          if (samples[frame]! >= 0 && samples[frame - 1]! < 0) count++;
+        }
+        return count;
+      };
+      expect(crossings(original, 0.2)).toBeCloseTo(60, 0);
+      expect(crossings(reversed, 0.2)).toBeCloseTo(180, 0);
+      expect(crossings(reversed, 2.2)).toBeCloseTo(180, 0);
+      await undo();
+      expect(render('undo')).toEqual(original);
+      expect(history.isDirty()).toBe(false);
+      await redo();
+      expect(render('redo')).toEqual(reversed);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);

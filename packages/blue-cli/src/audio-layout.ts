@@ -1,13 +1,15 @@
 import fs from 'node:fs';
+import { freemem } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   AudioClip,
   TrackLayerGroup,
-  collectAudibleScoreAudioExcerpts,
+  collectAudibleScoreAudioReaderUses,
   createAudioLayoutManifest,
-  getAudioClipStretchBounds,
+  getScoreAudioClipSourceBounds,
   parseAudioFileMetadata,
+  usesScoreAudioClipTable,
   type AudioFileLayoutObservation,
   type AudioFileMetadata,
   type BlueData,
@@ -52,38 +54,22 @@ function clipError(clip: AudioClip, cause: unknown): Error {
   return new Error(`AudioClip "${clip.getName() || clip.getAudioFile()}": ${reason}`);
 }
 
-function verifyClip(clip: AudioClip, metadata: AudioFileMetadata): void {
-  const excerpt = clip.getExcerpt()!;
-  const start = Math.round(clip.getFileStartTime() * metadata.sampleRate);
-  const end = Math.round(excerpt.endSeconds * metadata.sampleRate);
-  if (start < 0 || end <= start || end > metadata.frameCount)
-    throw new Error('Select an excerpt within the verified recording.');
-  if (excerpt.mode === 'sync') {
-    getAudioClipStretchBounds({
-      sourceInSeconds: clip.getFileStartTime(),
-      sourceOutSeconds: excerpt.endSeconds,
-      sourceSampleRate: metadata.sampleRate,
-      sourceFrames: metadata.frameCount,
-      channels: metadata.channels,
-    });
-  }
-}
-
 /** Build the host observations for the selected Score generation mode. */
 export function prepareCliAudioLayout(
   project: BlueData,
   projectDirectory: string,
   mode: CompileMode,
   outputPath: string,
+  availableMemory = freemem(),
 ) {
   const panning = project.getMixer().isPanningEnabled();
   const windows = process.platform === 'win32';
-  const bounded = new Map<string, AudioClip[]>();
+  const bounded = new Map<string, ReturnType<typeof collectAudibleScoreAudioReaderUses>>();
   if (mode !== 'bluelive') {
-    for (const clip of collectAudibleScoreAudioExcerpts(project, mode === 'disk')) {
-      const filename = clip.getAudioFile();
+    for (const use of collectAudibleScoreAudioReaderUses(project, mode === 'disk')) {
+      const filename = use.clip.getAudioFile();
       const list = bounded.get(filename) ?? [];
-      list.push(clip);
+      list.push(use);
       bounded.set(filename, list);
     }
   }
@@ -92,7 +78,12 @@ export function prepareCliAudioLayout(
     if (!(group instanceof TrackLayerGroup)) continue;
     for (const track of group)
       for (const item of track)
-        if (item instanceof AudioClip && !item.getExcerpt()) names.add(item.getAudioFile());
+        if (
+          item instanceof AudioClip &&
+          !item.getExcerpt() &&
+          (mode === 'bluelive' || !usesScoreAudioClipTable(item))
+        )
+          names.add(item.getAudioFile());
   }
 
   const observations = new Map<string, AudioFileLayoutObservation>();
@@ -103,7 +94,7 @@ export function prepareCliAudioLayout(
     ? fs.statSync(outputPath, { throwIfNoEntry: false, bigint: true })
     : undefined;
   for (const filename of names) {
-    const first = bounded.get(filename)?.[0];
+    const first = bounded.get(filename)?.[0]?.clip;
     const inspect = panning || !!first;
     const fileUrl = /^file:/i.test(filename);
     let native: string;
@@ -141,6 +132,8 @@ export function prepareCliAudioLayout(
   }
 
   const headers = new Map<string, AudioFileMetadata>();
+  const tables = new Set<string>();
+  let allocatedTableBytes = 0;
   const windowsCandidates = new Map<number, Map<string, string>>();
   for (const [filename, { native, fileKey }] of aliases) {
     const clips = bounded.get(filename);
@@ -151,37 +144,54 @@ export function prepareCliAudioLayout(
         : readLegacyHeader(native);
       headers.set(fileKey, metadata);
     } catch (error) {
-      if (clips) throw clipError(clips[0]!, error);
+      if (clips) throw clipError(clips[0]!.clip, error);
       throw new Error('Cannot inspect audio file ' + filename + ': ' + String(error));
     }
     if (metadata.channels !== 1 && metadata.channels !== 2) {
       const reason = 'Unsupported audio channel count for ' + filename + ': ' + metadata.channels;
-      throw clips ? clipError(clips[0]!, reason) : new Error(reason);
+      throw clips ? clipError(clips[0]!.clip, reason) : new Error(reason);
     }
-    for (const clip of clips ?? []) {
-      try {
-        verifyClip(clip, metadata);
-      } catch (error) {
-        throw clipError(clip, error);
-      }
-    }
-    observations.set(filename, {
+    const observation = {
       filePath: filename,
       channels: metadata.channels,
       status: 'verified',
       sampleRate: metadata.sampleRate,
       duration: metadata.durationSeconds,
       frameCount: metadata.frameCount,
-    });
-
+    } satisfies AudioFileLayoutObservation;
+    observations.set(filename, observation);
     if (!clips) continue;
-    const sync = clips.find((clip) => clip.getExcerpt()?.mode === 'sync');
     const playback = playbackPaths.get(filename)!;
-    const limit = sync ? STOCK_CSOUND_FILENAME_LIMIT : 1023;
+    let tableClip: AudioClip | undefined;
+    for (const use of clips) {
+      try {
+        const bounds = getScoreAudioClipSourceBounds(use, observation);
+        if (!bounds?.sampleCount) continue;
+        tableClip ??= use.clip;
+        const table = JSON.stringify([
+          playback,
+          bounds.sourceInFrame,
+          bounds.sourceOutFrame,
+          metadata.sampleRate,
+          metadata.channels,
+        ]);
+        if (!tables.has(table)) {
+          tables.add(table);
+          allocatedTableBytes += bounds.sampleCount * 8;
+          if (allocatedTableBytes > availableMemory)
+            throw new Error(
+              'There is insufficient memory for the selected audio. Select a shorter excerpt.',
+            );
+        }
+      } catch (error) {
+        throw clipError(use.clip, error);
+      }
+    }
+    const limit = tableClip ? STOCK_CSOUND_FILENAME_LIMIT : 1023;
     const tooLong = Buffer.byteLength(playback, 'utf8') > limit;
-    if (!windows && sync && tooLong)
+    if (!windows && tableClip && tooLong)
       throw clipError(
-        sync,
+        tableClip,
         'Relink the original recording from a shorter path for stock Csound GEN01.',
       );
     if (windows && (tooLong || /[^\x20-\x7e]/.test(playback))) {
@@ -197,13 +207,13 @@ export function prepareCliAudioLayout(
     try {
       resolved = resolveStockWindowsAudioPaths(candidates.values(), limit);
     } catch (error) {
-      throw clipError(bounded.get(candidates.keys().next().value!)![0]!, error);
+      throw clipError(bounded.get(candidates.keys().next().value!)![0]!.clip, error);
     }
     for (const [filename, native] of candidates) {
       const bytes = resolved.get(native);
       if (!bytes?.length || bytes.length > limit)
         throw clipError(
-          bounded.get(filename)![0]!,
+          bounded.get(filename)![0]!.clip,
           'Relink the recording from a path stock Windows Csound can open.',
         );
       windowsPlaybackPathBytes.set(filename, bytes);
