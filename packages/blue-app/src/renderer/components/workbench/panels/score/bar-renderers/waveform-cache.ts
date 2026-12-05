@@ -452,6 +452,7 @@ export function buildWaveformSegments(
     startOffsetBeats?: number;
     sourceStartSeconds?: number;
     sourceSecondsPerPixel?: number;
+    sourceSecondsAtPixel?: (pixel: number) => number;
     looping?: boolean;
     clipStartPx?: number;
     clipEndPx?: number;
@@ -478,13 +479,14 @@ export function buildWaveformSegments(
     if (sampleCount === 0) continue;
     const center = channelMiddle + channelIndex * channelHeight;
     for (let x = startX; x < endX; x += 1) {
+      const seconds =
+        options.sourceSecondsAtPixel?.(x) ??
+        (options.sourceSecondsPerPixel === undefined
+          ? undefined
+          : (options.sourceStartSeconds ?? 0) + x * options.sourceSecondsPerPixel);
       let sampleIndex =
-        options.sourceSecondsPerPixel !== undefined && entry.sourceDurationSeconds
-          ? Math.floor(
-              (((options.sourceStartSeconds ?? 0) + x * options.sourceSecondsPerPixel) *
-                sampleCount) /
-                entry.sourceDurationSeconds,
-            )
+        seconds !== undefined && entry.sourceDurationSeconds
+          ? Math.floor((seconds * sampleCount) / entry.sourceDurationSeconds)
           : Math.floor(startOffsetPixels + x);
       if (looping) {
         sampleIndex %= sampleCount;

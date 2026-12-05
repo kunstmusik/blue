@@ -17,6 +17,8 @@ import {
   summarizeAiffPcmBytes,
 } from '../components/workbench/panels/score/bar-renderers/waveform-cache';
 import type { AudioFadeType } from '../../shared/project-editor';
+import { AudioClip, CurveType, TempoMap, TimeContext, TimeDuration } from '@blue/data';
+import { createBarRendererForAudioClip } from '../../shared/project-editor/snapshot-score';
 import { buildAiffBytes } from '@blue/data/test-support/audio-fixtures';
 
 afterEach(() => {
@@ -24,6 +26,46 @@ afterEach(() => {
 });
 
 describe('AudioClip bar renderer', () => {
+  it('hides an inaudible legacy fade and keeps the full phase of a clipped legacy fade', () => {
+    const context = new TimeContext();
+    const playback = new TempoMap();
+    playback.setTempoPoint(0, 0, 90, CurveType.CONSTANT);
+    playback.setEnabled(true);
+    const clip = new AudioClip();
+    clip.setAudioFile('room.wav');
+    clip.setAudioDuration(2);
+    clip.setSubjectiveDuration(TimeDuration.seconds(2));
+    clip.setFadeOut(0.5);
+    const render = () => {
+      const geometry = createBarRendererForAudioClip(clip, context, playback);
+      const { legacyFadeOverlay } = geometry;
+      if (!legacyFadeOverlay) throw new Error('Expected a historical envelope projection');
+      return {
+        geometry,
+        polygon: buildFadePolygon(
+          legacyFadeOverlay.fadeOutEndBeats - legacyFadeOverlay.fadeOutStartBeats,
+          100,
+          44,
+          'LINEAR',
+          false,
+          Math.round(legacyFadeOverlay.fadeOutStartBeats * 100),
+          legacyFadeOverlay.audibleEndBeats * 100,
+        ),
+      };
+    };
+    expect(render()).toMatchObject({
+      geometry: {
+        legacyFadeOverlay: { fadeOutStartBeats: 2.25, fadeOutEndBeats: 3, audibleEndBeats: 2 },
+      },
+      polygon: null,
+    });
+    clip.setFadeOut(1);
+    const partial = render();
+    expect(partial.geometry).toMatchObject({
+      legacyFadeOverlay: { fadeOutStartBeats: 1.5, fadeOutEndBeats: 3, audibleEndBeats: 2 },
+    });
+    expect(partial.polygon?.endsWith('200,13,200,0,150,0')).toBe(true);
+  });
   describe('fade curves', () => {
     const fadeTypes: AudioFadeType[] = ['LINEAR', 'CONSTANT_POWER', 'S_CURVE', 'FAST', 'SLOW'];
     const tolerance = 0.02;
@@ -220,6 +262,27 @@ describe('AudioClip bar renderer', () => {
       );
 
       expect(geometry?.segments).toEqual([0.5, 0, 20, 0.5, 20, 40]);
+    });
+
+    it('projects each Original-speed pixel through its own elapsed source time', () => {
+      const values = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
+      const geometry = buildWaveformSegments(
+        {
+          key: 'source',
+          filePath: 'source.wav',
+          pixelSecond: 2,
+          loading: false,
+          sourceDurationSeconds: 4,
+          channels: [{ min: values.map((value) => -value), max: values }],
+        },
+        {
+          width: 4,
+          height: 20,
+          pixelsPerBeat: 1,
+          sourceSecondsAtPixel: (pixel) => [0.5, 1.5, 2, 2.5][pixel]!,
+        },
+      );
+      expect(geometry?.segments).toEqual([0.5, 8, 12, 1.5, 6, 14, 2.5, 5, 15, 3.5, 4, 16]);
     });
   });
 

@@ -57,9 +57,12 @@ export function buildFadePolygon(
   fadeType: AudioFadeType,
   fadeIn: boolean,
   xOffset: number,
+  audibleEndPixel?: number,
 ): string | null {
   const len = Math.trunc(fadeTimeBeats * pixelsPerBeat);
-  if (len < 2) return null;
+  const drawn =
+    audibleEndPixel === undefined ? len : Math.min(len, Math.floor(audibleEndPixel - xOffset));
+  if (!(drawn >= 2)) return null;
 
   const h = barHeight - 4;
   if (h <= 0) return null;
@@ -67,7 +70,7 @@ export function buildFadePolygon(
   const dlen = len;
   const points: Array<{ x: number; y: number }> = [];
 
-  for (let i = 0; i < len; i++) {
+  for (let i = 0; i < drawn; i++) {
     const xNorm = i / dlen;
     const fadeY = getAudioFadeValue(xNorm, fadeType, fadeIn);
     points.push({
@@ -76,13 +79,22 @@ export function buildFadePolygon(
     });
   }
 
+  const lastX = xOffset + drawn;
+  const lastY =
+    drawn === len
+      ? fadeIn
+        ? 0
+        : h
+      : Math.trunc((1 - getAudioFadeValue(drawn / dlen, fadeType, fadeIn)) * h);
+
   if (fadeIn) {
-    points.push({ x: xOffset + len, y: 0 });
+    points.push({ x: lastX, y: lastY });
+    if (lastY) points.push({ x: lastX, y: 0 });
     points.push({ x: xOffset, y: 0 });
     points.push({ x: xOffset, y: h });
   } else {
-    points.push({ x: xOffset + len, y: h });
-    points.push({ x: xOffset + len, y: 0 });
+    points.push({ x: lastX, y: lastY });
+    points.push({ x: lastX, y: 0 });
     points.push({ x: xOffset, y: 0 });
   }
 

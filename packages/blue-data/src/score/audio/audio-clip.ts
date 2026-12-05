@@ -134,22 +134,27 @@ export class AudioClip implements ScoreObject {
   }
 
   /** Returns the permitted offsets of the left edge, in project beats. */
-  getResizeLeftLimits(context: TimeContext): number[] {
+  getResizeLeftLimits(context: TimeContext, clock = context.getTempoMap()): number[] {
     const start = this._startTimePosition.toBeats(context);
     const earliest =
       !this._excerpt && this._looping
         ? 0
-        : edgeForSourceDelta(context, start, -this._fileStartTime, this._excerpt);
-    return [Math.max(0, earliest) - start, this.getTimelineDurationBeats(context)];
+        : edgeForSourceDelta(
+            this._excerpt ? clock : context,
+            start,
+            -this._fileStartTime,
+            this._excerpt,
+          );
+    return [Math.max(0, earliest) - start, this.getTimelineDurationBeats(context, clock)];
   }
 
   /** Returns the permitted offsets of the right edge, in project beats. */
-  getResizeRightLimits(context: TimeContext): number[] {
-    const duration = this.getTimelineDurationBeats(context);
+  getResizeRightLimits(context: TimeContext, clock = context.getTempoMap()): number[] {
+    const duration = this.getTimelineDurationBeats(context, clock);
     if ((!this._excerpt && this._looping) || this._audioDuration <= 0) return [-duration, Infinity];
     const start = this._startTimePosition.toBeats(context);
     const latest = edgeForSourceDelta(
-      context,
+      this._excerpt ? clock : context,
       start,
       this._audioDuration - this._fileStartTime,
       this._excerpt,

@@ -262,6 +262,18 @@ export default function TrackLayerGroupCanvas({
     () => createFrameSnapContext(tempoMap, smpteFrameRate, tempo),
     [tempoMap, smpteFrameRate, tempo],
   );
+  const audioClipClock = useMemo(
+    () =>
+      group.audioClipTempoMap
+        ? createFrameSnapContext(group.audioClipTempoMap, smpteFrameRate)
+        : frameSnapContext,
+    [frameSnapContext, group.audioClipTempoMap, smpteFrameRate],
+  );
+  const audioOutputSeconds = useCallback(
+    (from: number, to: number) =>
+      projectBeatsToSeconds(to, audioClipClock) - projectBeatsToSeconds(from, audioClipClock),
+    [audioClipClock],
+  );
   const containerRef = useRef<HTMLDivElement>(null);
   const getLocalCopyFocusFallback = useCallback(
     () => containerRef.current ?? getCopyFocusFallback?.() ?? null,
@@ -1357,6 +1369,7 @@ export default function TrackLayerGroupCanvas({
               durationTimeBase: item.durationTimeBase,
               fadeInBeats: displayItem.barRenderer.fadeInBeats,
               fadeOutBeats: displayItem.barRenderer.fadeOutBeats,
+              audio: displayItem.barRenderer,
               editorTarget: item.editorTarget,
             },
           ],
@@ -1588,8 +1601,7 @@ export default function TrackLayerGroupCanvas({
               const seconds =
                 audio.excerpt.mode === 'sync' && audio.excerpt.sourceBpm
                   ? ((to - from) * 60) / audio.excerpt.sourceBpm
-                  : projectBeatsToSeconds(to, frameSnapContext) -
-                    projectBeatsToSeconds(from, frameSnapContext);
+                  : audioOutputSeconds(from, to);
               return [
                 [
                   resize.objectId,
@@ -1621,8 +1633,7 @@ export default function TrackLayerGroupCanvas({
           const offset =
             excerpt.mode === 'sync' && excerpt.sourceBpm
               ? (delta * 60) / excerpt.sourceBpm
-              : projectBeatsToSeconds(Math.max(0, active.startBeats + delta), frameSnapContext) -
-                projectBeatsToSeconds(active.startBeats, frameSnapContext);
+              : audioOutputSeconds(active.startBeats, Math.max(0, active.startBeats + delta));
           const lastStart = audio.sourceDurationSeconds
             ? audio.sourceDurationSeconds - sourceLength
             : Infinity;
@@ -1688,6 +1699,7 @@ export default function TrackLayerGroupCanvas({
     },
     [
       allLayerGroups,
+      audioOutputSeconds,
       beatsToSeconds,
       getDisplayItem,
       group.layers,
@@ -1847,23 +1859,33 @@ export default function TrackLayerGroupCanvas({
       void (async () => {
         for (let i = 0; i < total; i++) {
           const [objectId, values] = pending[i]!;
-          const target = gesture.originals.find(
-            (entry) => entry.objectId === objectId,
-          )?.editorTarget;
-          if (!target) continue;
+          const item = gesture.originals.find((entry) => entry.objectId === objectId);
+          if (!item?.editorTarget) continue;
+          const end = item.startBeats + item.durationBeats;
           const phase =
             total === 1 ? 'single' : i === 0 ? 'begin' : i === total - 1 ? 'end' : 'update';
           await applyProjectDocumentPatch(
             {
               score: {
                 type: 'updateTypeSpecificEditor',
-                target,
+                target: item.editorTarget,
                 patch: {
                   ...(values.fadeInBeats !== undefined
-                    ? { fadeIn: beatsToSeconds(values.fadeInBeats) }
+                    ? {
+                        fadeIn: item.audio?.excerpt
+                          ? audioOutputSeconds(
+                              item.startBeats,
+                              item.startBeats + values.fadeInBeats,
+                            )
+                          : beatsToSeconds(values.fadeInBeats),
+                      }
                     : {}),
                   ...(values.fadeOutBeats !== undefined
-                    ? { fadeOut: beatsToSeconds(values.fadeOutBeats) }
+                    ? {
+                        fadeOut: item.audio?.excerpt
+                          ? audioOutputSeconds(end - values.fadeOutBeats, end)
+                          : beatsToSeconds(values.fadeOutBeats),
+                      }
                     : {}),
                 },
               },
@@ -1917,6 +1939,7 @@ export default function TrackLayerGroupCanvas({
     allLayerGroups,
     applyProjectDocumentPatch,
     beatsToSeconds,
+    audioOutputSeconds,
     clearAudioClipEditorPreview,
     clearGestureProjection,
     clearLiveSharedProperties,
@@ -2336,6 +2359,8 @@ export default function TrackLayerGroupCanvas({
                           item={item}
                           startBeats={0}
                           audioClipPreview={audioPreview}
+                          audioClipClock={audioClipClock}
+                          audioClipProjectStart={timing.startBeats}
                           selected={selectedObjectIds.has(item.objectId)}
                           pixelsPerBeat={pixelsPerBeat}
                           pixelsPerSecond={tempo > 0 ? (pixelsPerBeat * tempo) / 60 : pixelsPerBeat}

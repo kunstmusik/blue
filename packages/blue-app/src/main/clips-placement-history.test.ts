@@ -9,6 +9,7 @@ import {
   previewClipPlacement,
 } from '@blue/data';
 import { getScoreObjectId } from '../shared/project-editor/identity';
+import { createProjectEditorSnapshot } from '../shared/project-editor';
 import { MockHistoryContext } from './project-history-test-support';
 import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
 import { clipsHistory } from './clips-history-test-support';
@@ -195,6 +196,68 @@ describe('Place in Score commits the exact preview as one edit', () => {
     expect(history.isDirty()).toBe(false);
     await redo();
     expect(data.saveToString()).toBe(committed);
+  });
+
+  it('keeps Score geometry and Clips length on their playback clocks through a fade edit and Undo', async () => {
+    const { data, group, track, history, commit, undo, redo } = clipsHistory();
+    data.getGlobalOrcSco().setGlobalSco('t 0 120');
+    const context = data.getScore().getTimeContext();
+    const clip = new AudioClip();
+    clip.setAudioFile('media/original.wav');
+    clip.setAudioDuration(5);
+    clip.setStartTime(TimePosition.beats(8));
+    clip.editTiming(context, { kind: 'excerpt', startSeconds: 1, endSeconds: 3 });
+    clip.setFadeIn(0.25);
+    clip.setFadeOut(0.25);
+    group[0]!.push(clip);
+    const bin = AudioClip.copyFrom(clip);
+    bin.setStartTime(TimePosition.beats(0));
+    const scene = data.getClips().addScene();
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: 'bounded',
+      mode: 'oneShot',
+      item: bin,
+      groupId: track().rootGroupId,
+      trackId: track().trackId,
+    });
+    const snapshot = () => createProjectEditorSnapshot(data, null);
+    const score = () =>
+      snapshot().score?.layerGroups.find(({ groupId }) => groupId === group.getUniqueId());
+    const item = () => score()?.layers[0]?.items[0];
+    expect(score()).toMatchObject({
+      audioClipTempoMap: { enabled: true, points: [{ beat: 0, tempo: 120 }] },
+    });
+    expect(item()).toMatchObject({
+      startBeats: 8,
+      durationBeats: 4,
+      durationTimeBase: 'SECONDS',
+      barRenderer: {
+        sourceStartSeconds: 1,
+        fadeInBeats: 0.5,
+        fadeOutBeats: 0.5,
+        edgeOffsets: { left: -2, right: 4 },
+      },
+    });
+    expect(snapshot().clips?.scenes[0]?.cells[0]).toMatchObject({
+      durationBeats: 4,
+      durationTimeBase: 'SECONDS',
+    });
+    const target = item()?.editorTarget;
+    if (!target) throw new Error('Missing bounded AudioClip editor target');
+    history.markClean();
+    expect(
+      await commit({
+        score: { type: 'updateTypeSpecificEditor', target, patch: { fadeIn: 0.75 } },
+      }),
+    ).toMatchObject({ status: 'committed' });
+    expect(item()?.barRenderer).toMatchObject({ fadeInBeats: 1.5, fadeOutBeats: 0.5 });
+    await undo();
+    expect(item()?.barRenderer).toMatchObject({ fadeInBeats: 0.5, fadeOutBeats: 0.5 });
+    expect(history.isDirty()).toBe(false);
+    await redo();
+    expect(item()?.barRenderer).toMatchObject({ fadeInBeats: 1.5, fadeOutBeats: 0.5 });
+    expect(item()).toMatchObject({ startBeats: 8, durationBeats: 4, durationTimeBase: 'SECONDS' });
   });
 
   it.each([false, true])(

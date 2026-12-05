@@ -1,4 +1,5 @@
 import { clipboardSaveRefs } from './sound-object-clipboard';
+import { resolveAudioClipTimeContext } from './audio-clip-playback-clock';
 import {
   BlueData,
   PolyObject,
@@ -8,6 +9,7 @@ import {
   SoundObject,
   AbstractSoundObject,
   AudioClip,
+  CurveType,
   TimeContext,
   GenericScore,
   Comment,
@@ -140,6 +142,7 @@ export function createEmptyScratchPadSnapshot(): ScratchPadSnapshot {
 
 function createClipsSnapshot(data: BlueData): ClipsSnapshot {
   const context = data.getScore().getTimeContext();
+  const playback = resolveAudioClipTimeContext(data, 'clips');
   return {
     launchQuantization: data.getClips().launchQuantization,
     launchMode: data.getClips().launchMode,
@@ -180,7 +183,7 @@ function createClipsSnapshot(data: BlueData): ClipsSnapshot {
           color: '#' + (cell.item.getBackgroundColor() & 0xffffff).toString(16).padStart(6, '0'),
           durationBeats:
             cell.item instanceof AudioClip
-              ? cell.item.getTimelineDurationBeats(context)
+              ? cell.item.getTimelineDurationBeats(playback)
               : cell.item.getSubjectiveDuration().toBeats(context),
           durationTimeBase: cell.item.getSubjectiveDuration().getTimeBase(),
         };
@@ -368,6 +371,7 @@ export function createBarRendererForSoundObject(
 export function createBarRendererForAudioClip(
   clip: AudioClip,
   context: TimeContext,
+  clock = context.getTempoMap(),
 ): AudioClipBarRendererSnapshot {
   const labelLines = splitLabelLines(clip.getName());
   const audioFile = clip.getAudioFile ? clip.getAudioFile() : '';
@@ -379,11 +383,22 @@ export function createBarRendererForAudioClip(
     return tempoMap.secondsToBeats(seconds);
   };
   const start = clip.getStartTime().toBeats(context);
-  const end = start + clip.getTimelineDurationBeats(context);
-  const fadeInEnd = context.secondsToBeats(context.beatsToSeconds(start) + clip.getFadeIn());
-  const fadeOutStart = context.secondsToBeats(
-    Math.max(0, context.beatsToSeconds(end) - clip.getFadeOut()),
+  const excerpt = clip.getExcerpt();
+  const end = start + clip.getTimelineDurationBeats(context, clock);
+  const startSeconds = clock.beatsToSeconds(start);
+  const fadeInEnd = clock.secondsToBeats(startSeconds + clip.getFadeIn());
+  const fadeOutStart = clock.secondsToBeats(
+    Math.max(0, clock.beatsToSeconds(end) - clip.getFadeOut()),
   );
+  const legacyGate =
+    !clip.isLooping() && clip.getAudioDuration() > 0
+      ? Math.min(
+          end,
+          clock.secondsToBeats(
+            startSeconds + Math.max(0, clip.getAudioDuration() - clip.getFileStartTime()),
+          ),
+        )
+      : end;
   return {
     kind: 'audioClip',
     labelLines,
@@ -391,10 +406,10 @@ export function createBarRendererForAudioClip(
     waveformKey: audioFile ? `aclp:${audioFile}` : null,
     sourceStartSeconds: clip.getFileStartTime(),
     sourceDurationSeconds: clip.getAudioDuration(),
-    excerpt: clip.getExcerpt(),
+    excerpt,
     edgeOffsets: {
-      left: clip.getResizeLeftLimits(context)[0],
-      right: clip.getResizeRightLimits(context)[1],
+      left: clip.getResizeLeftLimits(context, clock)[0],
+      right: clip.getResizeRightLimits(context, clock)[1],
     },
     fileStartTimeBeats: secondsToBeats(clip.getFileStartTime ? clip.getFileStartTime() : 0),
     audioDurationBeats: secondsToBeats(clip.getAudioDuration ? clip.getAudioDuration() : 0),
@@ -407,6 +422,18 @@ export function createBarRendererForAudioClip(
     fadeOutType: normalizeAudioFadeType(
       clip.getFadeOutType ? String(clip.getFadeOutType()) : 'LINEAR',
     ),
+    ...(!excerpt
+      ? {
+          legacyFadeOverlay: {
+            fadeInEndBeats: Math.max(0, fadeInEnd - start),
+            fadeOutStartBeats:
+              clock.secondsToBeats(startSeconds + Math.max(0, end - start - clip.getFadeOut())) -
+              start,
+            fadeOutEndBeats: clock.secondsToBeats(startSeconds + end - start) - start,
+            audibleEndBeats: Math.max(0, legacyGate - start),
+          },
+        }
+      : {}),
   };
 }
 
@@ -459,6 +486,7 @@ function createScoreLayerGroupSnapshots(
 ): ScoreLayerGroupSnapshot[] {
   const score = data.getScore();
   const context = score.getTimeContext();
+  const audioClipContext = resolveAudioClipTimeContext(data, 'timeline');
   const result: ScoreLayerGroupSnapshot[] = [];
   const refs = includeSerializedXml ? clipboardSaveRefs(data.getSoundObjectLibrary()) : undefined;
 
@@ -497,6 +525,7 @@ function createScoreLayerGroupSnapshots(
         createTrackLayerGroupSnapshot(
           lg,
           context,
+          audioClipContext,
           i,
           allParameters,
           arrangement,
@@ -618,6 +647,7 @@ function createPolyObjectGroupSnapshot(
 function createTrackLayerGroupSnapshot(
   lg: TrackLayerGroup,
   context: TimeContext,
+  audioClipContext: TimeContext,
   rootGroupIndex: number,
   allParameters: BlueDataParameter[],
   arrangement: BlueDataArrangement,
@@ -631,6 +661,7 @@ function createTrackLayerGroupSnapshot(
   refs?: ObjRefSaveMap,
 ): TrackLayerGroupSnapshot {
   const groupId = lg.getUniqueId();
+  const audioClipClock = audioClipContext.getTempoMap();
   const layers: TrackSnapshot[] = [];
 
   for (let i = 0; i < lg.length; i++) {
@@ -656,7 +687,7 @@ function createTrackLayerGroupSnapshot(
           objectType: 'AudioClip',
           name: item.getName(),
           startBeats: item.getStartTime().toBeats(context),
-          durationBeats: item.getTimelineDurationBeats(context),
+          durationBeats: item.getTimelineDurationBeats(context, audioClipClock),
           startTimeBase: String(item.getStartTime().getTimeBase()),
           durationTimeBase: String(item.getSubjectiveDuration().getTimeBase()),
           backgroundColor: item.getBackgroundColor(),
@@ -673,7 +704,7 @@ function createTrackLayerGroupSnapshot(
             supportsNoteProcessorChain: false,
           },
           ...(refs ? { serializedXml: item.saveAsXML(refs).toXml() } : {}),
-          barRenderer: createBarRendererForAudioClip(item, context),
+          barRenderer: createBarRendererForAudioClip(item, context, audioClipClock),
         });
         continue;
       }
@@ -762,6 +793,19 @@ function createTrackLayerGroupSnapshot(
     layerCount: lg.length,
     isOpenableContainer: false,
     layers,
+    ...(audioClipContext !== context
+      ? {
+          audioClipTempoMap: {
+            enabled: true,
+            visible: false,
+            points: audioClipClock.getTempoPoints().map((point) => ({
+              beat: point.beat,
+              tempo: point.tempo,
+              curveType: point.curveType === CurveType.CONSTANT ? 'constant' : 'linear',
+            })),
+          },
+        }
+      : {}),
   };
 }
 

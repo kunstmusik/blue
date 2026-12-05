@@ -1024,6 +1024,42 @@ describe('Track layer timeline gestures', () => {
     act(() => root.unmount());
   });
 
+  it('commits a bounded fade drag at the actual timeline onset under Global Score tempo', () => {
+    const item = makeAudioItem('bounded', 8, 4);
+    if (item.barRenderer.kind !== 'audioClip') throw new Error('Missing AudioClip fixture');
+    item.barRenderer.excerpt = { mode: 'original', endSeconds: 3 };
+    item.barRenderer.sourceStartSeconds = 1;
+    const group = makeTrackGroup([item]);
+    group.audioClipTempoMap = {
+      enabled: true,
+      visible: false,
+      points: [
+        { beat: 0, tempo: 60, curveType: 'constant' },
+        { beat: 4, tempo: 120, curveType: 'constant' },
+      ],
+    };
+    const { host, root, surface } = renderTrackCanvas(group, [group], { tempo: 60 });
+    act(() => mouse(surface, 'mousemove', 212, 15));
+    const fadeIn = host.querySelector('[data-fade-handle="in"]');
+    expect(fadeIn).toBeTruthy();
+    act(() => {
+      mouse(fadeIn!, 'mousedown', 213, 4);
+      mouse(window, 'mousemove', 238, 4);
+      mouse(window, 'mouseup', 238, 4);
+    });
+    expect(useProjectStore.getState().applyProjectDocumentPatch).toHaveBeenCalledWith(
+      {
+        score: {
+          type: 'updateTypeSpecificEditor',
+          target: expect.objectContaining(item.editorTarget!),
+          patch: { fadeIn: 0.75 },
+        },
+      },
+      expect.objectContaining({ label: 'Edit Audio Fade', phase: 'single' }),
+    );
+    act(() => root.unmount());
+  });
+
   it('shows the Track background selection commands', () => {
     const group = makeTrackGroup([makeItem('track-object', 1, 1)]);
     const { root, surface } = renderTrackCanvas(group);

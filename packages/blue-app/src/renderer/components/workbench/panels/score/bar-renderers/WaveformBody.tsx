@@ -27,6 +27,7 @@ interface Props {
   owner?: ProjectAudioOwner;
   sourceStartSeconds?: number;
   sourceSecondsPerPixel?: number;
+  sourceSecondsAtPixel?: (pixel: number) => number;
 }
 
 export default function WaveformBody({
@@ -43,6 +44,7 @@ export default function WaveformBody({
   owner,
   sourceStartSeconds,
   sourceSecondsPerPixel,
+  sourceSecondsAtPixel,
 }: Props) {
   const sessionId = useProjectStore((state) => (owner ? state.sessionId : null));
   const projectPath = useProjectStore((state) => (owner ? state.filePath : null));
@@ -113,6 +115,7 @@ export default function WaveformBody({
       looping,
       sourceStartSeconds,
       sourceSecondsPerPixel,
+      sourceSecondsAtPixel,
       clipStartPx,
       clipEndPx,
     });
@@ -125,6 +128,7 @@ export default function WaveformBody({
     looping,
     sourceStartSeconds,
     sourceSecondsPerPixel,
+    sourceSecondsAtPixel,
     clipStartPx,
     clipEndPx,
     owner,

@@ -133,6 +133,13 @@ export interface AudioClipBarRendererSnapshot {
   fadeInType: AudioFadeType;
   fadeOutBeats: number;
   fadeOutType: AudioFadeType;
+  /** Full historical fade geometry and the last audible position, measured from the item start. */
+  legacyFadeOverlay?: {
+    fadeInEndBeats: number;
+    fadeOutStartBeats: number;
+    fadeOutEndBeats: number;
+    audibleEndBeats: number;
+  };
 }
 
 export interface FallbackBarRendererSnapshot {
@@ -278,6 +285,8 @@ export interface TrackLayerGroupSnapshot {
   layerCount: number;
   isOpenableContainer: boolean;
   layers: TrackSnapshot[];
+  /** Effective Global Score clock for the group's AudioClips when the project map is disabled. */
+  audioClipTempoMap?: TempoMapSnapshot;
   noteProcessorChain?: NoteProcessorChainSnapshot;
 }
 
