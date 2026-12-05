@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   constants,
   copyFile,
+  link,
   mkdtemp,
   readdir,
   realpath,
@@ -22,13 +23,18 @@ import type {
   CsoundExecutionResult,
   CsoundPerformanceExecutionRequest,
 } from '../shared/csound-runtime';
-import { readAudioFileMetadataHeader } from './audio-file-metadata';
+import { fingerprintAudioFileExcerpt, readAudioFileMetadataHeader } from './audio-file-metadata';
+import {
+  resolveStockWindowsAudioPaths,
+  STOCK_CSOUND_FILENAME_LIMIT,
+} from './csound-windows-filename';
 
 const prefix = 'blue-audio-clip-stretch-';
 const maxPrivateBytes = 512 * 1024 * 1024;
 const wavOverhead = 4096;
 const outputBlockFrames = 64;
 const localSource = 'source.wav';
+const sourceChanged = 'The recording changed during preparation. Launch it again.';
 
 export interface ClipStretchPreparationRequest {
   sourcePath: string;
@@ -60,9 +66,12 @@ interface PreparationOptions {
 }
 
 interface VerifiedRequest {
+  readonly path: string;
+  readonly size: bigint;
   readonly identity: string;
-  readonly bytes: Uint8Array;
-  readonly alias?: { path: string; size: bigint };
+  readonly statIdentity: string;
+  readonly digest: string;
+  readonly bytes: Uint8Array | null;
   readonly input: ReturnType<typeof getAudioClipStretchBounds>;
   readonly outputFrames: number;
   readonly outputBytes: number;
@@ -74,22 +83,39 @@ interface Preparation {
   refs: number;
   readonly abort: AbortController;
   readonly promise: Promise<Material>;
-  readonly bytes: number;
+  bytes: number;
   readonly sourceBytes: number;
   working: boolean;
   directory?: string;
 }
 
-async function sourceRevision(path: string) {
+async function sourceFacts(path: string) {
   const facts = await stat(path, { bigint: true });
   if (!facts.isFile()) throw new Error('Select a verified mono or stereo recording.');
   return {
-    identity: [facts.dev, facts.ino, facts.size, facts.mtimeNs, facts.ctimeNs].join(':'),
+    // Creating a private hard link can change ctime without changing the audio.
+    statIdentity: [facts.dev, facts.ino, facts.size, facts.mtimeNs].join(':'),
     size: facts.size,
   };
 }
 
-async function verify(request: ClipStretchPreparationRequest): Promise<VerifiedRequest> {
+async function sourceRevision(path: string, input: VerifiedRequest['input'], signal?: AbortSignal) {
+  const before = await sourceFacts(path);
+  const fingerprint = await fingerprintAudioFileExcerpt(
+    path,
+    input.sourceInFrame,
+    input.sourceOutFrame,
+    signal,
+  );
+  if (!fingerprint || (await sourceFacts(path)).statIdentity !== before.statIdentity)
+    throw new Error(sourceChanged);
+  return { ...before, ...fingerprint, identity: `${before.statIdentity}:${fingerprint.digest}` };
+}
+
+async function verify(
+  request: ClipStretchPreparationRequest,
+  signal?: AbortSignal,
+): Promise<VerifiedRequest> {
   if (
     !isAbsolute(request.sourcePath) ||
     !Number.isFinite(request.sourceBpm) ||
@@ -112,26 +138,39 @@ async function verify(request: ClipStretchPreparationRequest): Promise<VerifiedR
   }
   const path = await realpath(request.sourcePath);
   const embeddedPath = sep === '\\' ? path.replaceAll('\\', '/') : path;
-  const revision = await sourceRevision(path);
-  // Stock Windows Csound and libsndfile still open audio through narrow path APIs.
-  const alias =
-    platform() === 'win32' && /[^\x20-\x7e]/.test(embeddedPath)
-      ? { path, size: revision.size }
-      : undefined;
-  const filename = alias ? `./${localSource}` : embeddedPath;
-  const bytes = new TextEncoder().encode(filename);
+  const revision = await sourceRevision(path, input, signal);
   if (
-    filename.includes('\\') ||
-    filename.includes('\0') ||
-    bytes.length > 4096 ||
-    new TextDecoder().decode(bytes) !== filename
+    revision.metadata.sampleRate !== request.sourceSampleRate ||
+    revision.metadata.channels !== request.channels ||
+    revision.metadata.frameCount !== request.sourceFrames
+  )
+    throw new Error(sourceChanged);
+  const bytes = new TextEncoder().encode(embeddedPath);
+  const needsShortSpelling =
+    bytes.length > STOCK_CSOUND_FILENAME_LIMIT ||
+    (platform() === 'win32' && /[^\x20-\x7e]/.test(embeddedPath));
+  if (
+    embeddedPath.includes('\\') ||
+    embeddedPath.includes('\0') ||
+    new TextDecoder().decode(bytes) !== embeddedPath
   ) {
     throw new Error('Relink the recording to a path Csound can open.');
   }
-  return { identity: revision.identity, bytes, alias, input, outputFrames, outputBytes };
+  return {
+    ...revision,
+    path,
+    bytes: needsShortSpelling ? null : bytes,
+    input,
+    outputFrames,
+    outputBytes,
+  };
 }
 
-function workerCsd(request: ClipStretchPreparationRequest, source: VerifiedRequest): string {
+function workerCsd(
+  request: ClipStretchPreparationRequest,
+  source: VerifiedRequest,
+  bytes: readonly number[] | Uint8Array,
+): string {
   const seconds = source.outputFrames / request.outputSampleRate;
   const edgeSeconds = outputBlockFrames / request.outputSampleRate;
   return `<CsoundSynthesizer>
@@ -141,8 +180,8 @@ ksmps = 1
 nchnls = ${request.channels}
 0dbfs = 1
 ${AUDIO_CLIP_STRETCH_ORC}
-; Decode UTF-8 bytes at initialization so an original path cannot become Csound source.
-giSourceBytes[] fillarray ${[...source.bytes].join(',')}
+; Decode filename bytes at initialization so an original path cannot become Csound source.
+giSourceBytes[] fillarray ${bytes.join(',')}
 gSSource init ""
 giByteIndex = 0
 while giByteIndex < lenarray(giSourceBytes) do
@@ -197,7 +236,6 @@ export class ClipStretchPreparation {
   private recovery?: Promise<void>;
   private reservedBytes = 0;
   private workingSourceBytes = 0;
-  private workingCopyBytes = 0n;
   private disposed = false;
 
   constructor(private readonly options: PreparationOptions) {}
@@ -223,7 +261,7 @@ export class ClipStretchPreparation {
     this.recovery ??= recoverAbandonedJobs(tmpdir());
     await this.recovery;
     await this.retryDeferredCleanup();
-    const source = await verify(request);
+    const source = await verify(request, signal);
     this.checkActive(signal);
     const key = JSON.stringify([
       AUDIO_CLIP_STRETCH_REVISION,
@@ -250,8 +288,6 @@ export class ClipStretchPreparation {
       }
       this.reservedBytes += source.outputBytes;
       this.workingSourceBytes += sourceBytes;
-      const copyBytes = source.alias?.size ?? 0n;
-      this.workingCopyBytes += copyBytes;
       const record: Preparation = {
         refs: 0,
         abort: new AbortController(),
@@ -263,7 +299,6 @@ export class ClipStretchPreparation {
           .finally(() => {
             record.working = false;
             this.workingSourceBytes -= record.sourceBytes;
-            this.workingCopyBytes -= copyBytes;
           }),
       };
       this.entries.set(key, record);
@@ -295,9 +330,10 @@ export class ClipStretchPreparation {
               else signal.addEventListener('abort', cancel, { once: true });
             }),
           ]);
-      if ((await sourceRevision(await realpath(request.sourcePath))).identity !== source.identity) {
-        throw new Error('The recording changed during preparation. Launch it again.');
-      }
+      if (
+        (await sourceFacts(await realpath(request.sourcePath))).statIdentity !== source.statIdentity
+      )
+        throw new Error(sourceChanged);
       this.checkActive(signal);
       return { ...material, release };
     } catch (error) {
@@ -313,6 +349,29 @@ export class ClipStretchPreparation {
     if (this.disposed) throw new Error('Clip preparation has stopped.');
   }
 
+  private async stageSource(
+    source: VerifiedRequest,
+    path: string,
+    entry: Preparation,
+  ): Promise<number> {
+    try {
+      await link(source.path, path);
+      return 0;
+    } catch {
+      // Hard links can be unavailable across volumes or on network and removable storage.
+    }
+    const disk = await statfs(tmpdir(), { bigint: true });
+    const required = BigInt(this.reservedBytes) + source.size;
+    if (required > BigInt(maxPrivateBytes) || required > disk.bavail * disk.bsize) {
+      throw new Error('Relink the recording to a path Csound can open without a private copy.');
+    }
+    const copiedBytes = Number(source.size);
+    this.reservedBytes += copiedBytes;
+    entry.bytes += copiedBytes;
+    await copyFile(source.path, path, constants.COPYFILE_EXCL);
+    return copiedBytes;
+  }
+
   private async prepareMaterial(
     request: ClipStretchPreparationRequest,
     source: VerifiedRequest,
@@ -321,7 +380,7 @@ export class ClipStretchPreparation {
     const signal = entry.abort.signal;
     signal.throwIfAborted();
     const disk = await statfs(tmpdir(), { bigint: true });
-    if (disk.bavail * disk.bsize < BigInt(this.reservedBytes) + this.workingCopyBytes) {
+    if (disk.bavail * disk.bsize < BigInt(this.reservedBytes)) {
       throw new Error('Free space in the temporary directory or select a shorter excerpt.');
     }
     entry.directory = await mkdtemp(join(tmpdir(), `${prefix}${process.pid}-`));
@@ -329,13 +388,35 @@ export class ClipStretchPreparation {
     const partial = join(entry.directory, 'preparing.wav');
     const ready = join(entry.directory, 'ready.wav');
     const aliasPath = join(entry.directory, localSource);
-    if (source.alias) {
-      await copyFile(source.alias.path, aliasPath, constants.COPYFILE_EXCL);
-      if ((await sourceRevision(await realpath(request.sourcePath))).identity !== source.identity) {
-        throw new Error('The recording changed during preparation. Launch it again.');
+    let bytes: readonly number[] | Uint8Array | null = source.bytes;
+    if (!bytes && platform() === 'win32') {
+      try {
+        bytes =
+          resolveStockWindowsAudioPaths([source.path], STOCK_CSOUND_FILENAME_LIMIT).get(
+            source.path,
+          ) ?? null;
+      } catch {
+        // The private worker can use the original through a staged ASCII filename.
       }
     }
-    await writeFile(csd, workerCsd(request, source), { flag: 'wx' });
+    const staged = bytes === null;
+    let copiedBytes = 0;
+    if (!bytes) {
+      copiedBytes = await this.stageSource(source, aliasPath, entry);
+      const copied = await fingerprintAudioFileExcerpt(
+        aliasPath,
+        source.input.sourceInFrame,
+        source.input.sourceOutFrame,
+        signal,
+      );
+      if (
+        copied?.digest !== source.digest ||
+        (await sourceFacts(await realpath(request.sourcePath))).statIdentity !== source.statIdentity
+      )
+        throw new Error(sourceChanged);
+      bytes = new TextEncoder().encode(`./${localSource}`);
+    }
+    await writeFile(csd, workerCsd(request, source, bytes), { flag: 'wx' });
     signal.throwIfAborted();
     const result = await this.options.executeCsound(
       {
@@ -352,9 +433,6 @@ export class ClipStretchPreparation {
         result.stderr.trim() || result.message || 'The private Csound worker failed.',
       );
     }
-    if ((await sourceRevision(await realpath(request.sourcePath))).identity !== source.identity) {
-      throw new Error('The recording changed during preparation. Launch it again.');
-    }
     const metadata = await readAudioFileMetadataHeader(partial, true);
     if (
       metadata?.format !== 'WAV' ||
@@ -367,7 +445,13 @@ export class ClipStretchPreparation {
       throw new Error('Csound did not produce the complete expected float audio file.');
     }
     signal.throwIfAborted();
-    if (source.alias) await rm(aliasPath);
+    if (staged) {
+      await rm(aliasPath);
+      this.reservedBytes -= copiedBytes;
+      entry.bytes -= copiedBytes;
+    }
+    const released = await sourceRevision(await realpath(request.sourcePath), source.input, signal);
+    if (released.identity !== source.identity) throw new Error(sourceChanged);
     await rename(partial, ready);
     signal.throwIfAborted();
     return {

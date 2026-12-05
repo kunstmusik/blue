@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { open, type FileHandle } from 'node:fs/promises';
 import { parseAudioFileMetadata, type AudioFileMetadata } from '@blue/data';
 
 /** Recognize supported audio in a file whose canonical name supplies no format. */
@@ -39,10 +40,19 @@ interface HeaderRead {
   readonly length: number;
 }
 
+interface AudioHeader {
+  readonly metadata: AudioFileMetadata;
+  readonly samples?: {
+    readonly offset: number;
+    readonly frameSize: number;
+    readonly header: Buffer;
+  };
+}
+
 function* scanAudioHeader(
   fileSize: number,
   verifySamples: boolean,
-): Generator<HeaderRead, AudioFileMetadata | null, Buffer | null> {
+): Generator<HeaderRead, AudioHeader | null, Buffer | null> {
   if (fileSize < 12) return null;
   const header = yield { offset: 0, length: 12 };
   if (!header) return null;
@@ -56,6 +66,7 @@ function* scanAudioHeader(
   let format: Buffer | null = null;
   let data: Buffer | null = null;
   let sampleBytes = 0;
+  let sampleOffset: number | undefined;
   let offset = 12;
   let chunks = 0;
   // Bound malformed files with arbitrarily many tiny chunks. Large valid metadata and sample
@@ -69,6 +80,7 @@ function* scanAudioHeader(
     const chunkStart = offset + 8;
     if (verifySamples && chunkStart + size > scanEnd) return null;
     if ((wav && id === 'fmt ') || (aiff && id === 'COMM')) {
+      if (verifySamples && format) return null;
       const length = wav ? 16 : container === 'AIFC' && size >= 22 ? 22 : 18;
       if (size < length) return null;
       const body = yield { offset: chunkStart, length };
@@ -77,25 +89,29 @@ function* scanAudioHeader(
       else chunk.writeUInt32BE(length, 4);
       format = Buffer.concat([chunk, body]);
     } else if (wav && id === 'data') {
+      if (verifySamples && sampleOffset !== undefined) return null;
       data = chunk;
       sampleBytes = size;
+      sampleOffset = chunkStart;
     } else if (verifySamples && aiff && id === 'SSND') {
-      if (size < 8) return null;
+      if (size < 8 || sampleOffset !== undefined) return null;
       const prefix = yield { offset: chunkStart, length: 8 };
       if (!prefix) return null;
-      sampleBytes = size - 8 - prefix.readUInt32BE(0);
+      const leadingBytes = prefix.readUInt32BE(0);
+      sampleBytes = size - 8 - leadingBytes;
+      sampleOffset = chunkStart + 8 + leadingBytes;
     }
     offset = chunkStart + size + (size % 2);
   }
   if (!format) return null;
-  const metadata = parseAudioFileMetadata(
-    Buffer.concat([header, format, ...(wav ? [data ?? Buffer.alloc(8)] : [])]),
-  );
+  const layout = Buffer.concat([header, format, ...(wav ? [data ?? Buffer.alloc(8)] : [])]);
+  const metadata = { ...parseAudioFileMetadata(layout), byteLength: fileSize };
   if (verifySamples) {
     const frameSize = Math.ceil(metadata.bitsPerSample / 8) * metadata.channels;
     if (
       !['PCM', 'IEEE_FLOAT', 'ALAW', 'MULAW'].includes(metadata.encodingType) ||
       !Number.isSafeInteger(metadata.sampleRate) ||
+      sampleOffset === undefined ||
       metadata.sampleRate <= 0 ||
       frameSize <= 0 ||
       metadata.frameCount <= 0 ||
@@ -103,8 +119,22 @@ function* scanAudioHeader(
       metadata.frameCount * frameSize > sampleBytes
     )
       return null;
+    return { metadata, samples: { offset: sampleOffset, frameSize, header: layout } };
   }
-  return { ...metadata, byteLength: fileSize };
+  return { metadata };
+}
+
+async function readAudioHeaderFromFile(file: FileHandle, size: number, verifySamples: boolean) {
+  const scan = scanAudioHeader(size, verifySamples);
+  let next = scan.next();
+  while (!next.done) {
+    const { offset, length } = next.value;
+    const bytes = Buffer.alloc(length);
+    next = scan.next(
+      (await file.read(bytes, 0, length, offset)).bytesRead === length ? bytes : null,
+    );
+  }
+  return next.value;
 }
 
 /** Read WAV/AIFF metadata by seeking over sample data and unrelated chunks. */
@@ -116,16 +146,54 @@ export async function readAudioFileMetadataHeader(
   try {
     const stat = await file.stat();
     if (!stat.isFile()) return null;
-    const scan = scanAudioHeader(stat.size, verifySamples);
-    let next = scan.next();
-    while (!next.done) {
-      const { offset, length } = next.value;
-      const bytes = Buffer.alloc(length);
-      next = scan.next(
-        (await file.read(bytes, 0, length, offset)).bytesRead === length ? bytes : null,
+    return (await readAudioHeaderFromFile(file, stat.size, verifySamples))?.metadata ?? null;
+  } finally {
+    await file.close();
+  }
+}
+
+/** Fingerprint the verified WAV/AIFF frames used by GEN01, including its guard sample. */
+export async function fingerprintAudioFileExcerpt(
+  filePath: string,
+  startFrame: number,
+  endFrame: number,
+  signal?: AbortSignal,
+): Promise<{ metadata: AudioFileMetadata; digest: string } | null> {
+  signal?.throwIfAborted();
+  const file = await open(filePath, 'r');
+  try {
+    const facts = await file.stat();
+    if (!facts.isFile()) return null;
+    const audio = await readAudioHeaderFromFile(file, facts.size, true);
+    if (
+      !audio?.samples ||
+      !Number.isSafeInteger(startFrame) ||
+      !Number.isSafeInteger(endFrame) ||
+      startFrame < 0 ||
+      endFrame <= startFrame ||
+      endFrame > audio.metadata.frameCount
+    )
+      return null;
+    const { offset, frameSize, header } = audio.samples;
+    const end = offset + Math.min(endFrame + 1, audio.metadata.frameCount) * frameSize;
+    let position = offset + startFrame * frameSize;
+    const hash = createHash('sha256')
+      .update(JSON.stringify([offset, position, end]))
+      .update(header);
+    const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, end - position));
+    while (position < end) {
+      signal?.throwIfAborted();
+      const { bytesRead } = await file.read(
+        buffer,
+        0,
+        Math.min(buffer.length, end - position),
+        position,
       );
+      if (bytesRead === 0) return null;
+      hash.update(buffer.subarray(0, bytesRead));
+      position += bytesRead;
     }
-    return next.value;
+    return { metadata: audio.metadata, digest: hash.digest('hex') };
   } finally {
     await file.close();
   }
@@ -139,7 +207,7 @@ function readAudioHeader(
   const scan = scanAudioHeader(fileSize, verifySamples);
   let next = scan.next();
   while (!next.done) next = scan.next(read(next.value));
-  return next.value;
+  return next.value?.metadata ?? null;
 }
 
 /** Inspect an in-memory recording with the same container and payload rules as file preflight. */

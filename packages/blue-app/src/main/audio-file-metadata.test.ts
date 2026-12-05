@@ -3,7 +3,11 @@ import path from 'node:path';
 import { parseAudioFileMetadata } from '@blue/data';
 import { buildWavBytes, buildAiffBytes } from '@blue/data/test-support/audio-fixtures';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { hasRecognizedAudioHeader, readAudioFileMetadataHeader } from './audio-file-metadata';
+import {
+  fingerprintAudioFileExcerpt,
+  hasRecognizedAudioHeader,
+  readAudioFileMetadataHeader,
+} from './audio-file-metadata';
 
 vi.mock('node:fs/promises', () => ({ open: vi.fn() }));
 
@@ -66,6 +70,49 @@ describe('bounded audio metadata reads', () => {
     });
     expect(open).toHaveBeenCalledWith(filePath, 'r');
     expect(file.read.mock.calls.map((call) => call[2])).toEqual([12, 8, 16, 8]);
+  });
+
+  it('fingerprints only a far WAV excerpt and the GEN01 guard inside a 1 GiB recording', async () => {
+    const header = Buffer.from(buildWavBytes(2, 48000, 16, 0));
+    const sampleBytes = 1024 * 1024 * 1024;
+    header.writeUInt32LE(sampleBytes + 36, 4);
+    header.writeUInt32LE(sampleBytes, 40);
+    const start = sampleBytes / 4 - 9;
+    const file = mockFile(header, header.length + sampleBytes);
+    const readHeader = file.read.getMockImplementation()!;
+    file.read.mockImplementation((buffer, offset, length, position) => {
+      if (position < header.length) return readHeader(buffer, offset, length, position);
+      buffer.fill(0x5a, offset, offset + length);
+      return Promise.resolve({ bytesRead: length, buffer });
+    });
+
+    const revision = await fingerprintAudioFileExcerpt('sparse.wav', start, start + 2);
+    expect(revision?.digest).toMatch(/^[a-f0-9]{64}$/);
+    expect(file.read.mock.calls.map(([, , length, position]) => [position, length])).toEqual([
+      [0, 12],
+      [12, 8],
+      [20, 16],
+      [36, 8],
+      [44 + start * 4, 12],
+    ]);
+  });
+
+  it('fingerprints AIFF samples after a nonzero SSND offset', async () => {
+    const comm = Buffer.from(buildAiffBytes(1, 48000, 16, 5));
+    const ssnd = Buffer.alloc(16 + 6 + 10);
+    ssnd.write('SSND');
+    ssnd.writeUInt32BE(ssnd.length - 8, 4);
+    ssnd.writeUInt32BE(6, 8);
+    const recording = Buffer.concat([comm, ssnd]);
+    recording.writeUInt32BE(recording.length - 8, 4);
+    const file = mockFile(recording);
+    const original = await fingerprintAudioFileExcerpt('excerpt.aiff', 2, 4);
+    expect(original?.metadata).toMatchObject({ frameCount: 5, isBigEndian: true });
+    expect(file.read.mock.calls.at(-1)?.slice(2)).toEqual([6, comm.length + 16 + 6 + 4]);
+    recording.writeInt16BE(77, comm.length + 16 + 6 + 4);
+    expect((await fingerprintAudioFileExcerpt('excerpt.aiff', 2, 4))?.digest).not.toBe(
+      original?.digest,
+    );
   });
 
   it('seeks past large unrelated chunks, including word padding', async () => {

@@ -1,5 +1,15 @@
 import { spawnSync } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
@@ -8,13 +18,15 @@ import type {
   CsoundPerformanceExecutionRequest,
 } from '../shared/csound-runtime';
 import { readAudioFileMetadataHeader } from './audio-file-metadata';
+import { resolveStockWindowsAudioPaths } from './csound-windows-filename';
 import {
   ClipStretchPreparation,
   type ClipStretchPreparationRequest,
 } from './clip-stretch-preparation';
 
 const blockedRemovals = vi.hoisted(() => new Set<string>());
-const windows = vi.hoisted(() => ({ staging: false }));
+const windows = vi.hoisted(() => ({ staging: false, crossVolume: false }));
+const unchangedStats = vi.hoisted(() => new Map<string, BigIntStats>());
 vi.mock('node:os', async (load) => {
   const actual = await load<typeof import('node:os')>();
   return { ...actual, platform: () => (windows.staging ? 'win32' : actual.platform()) };
@@ -23,6 +35,17 @@ vi.mock('node:fs/promises', async (load) => {
   const actual = await load<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    link: async (...args: Parameters<typeof actual.link>) => {
+      if (windows.crossVolume)
+        throw Object.assign(new Error('Different volume'), { code: 'EXDEV' });
+      return actual.link(...args);
+    },
+    stat: async (...args: Parameters<typeof actual.stat>) => {
+      const [path, options] = args;
+      if (typeof path === 'string' && options?.bigint && unchangedStats.has(path))
+        return unchangedStats.get(path)!;
+      return actual.stat(...args);
+    },
     rm: async (...args: Parameters<typeof actual.rm>) => {
       if (typeof args[0] === 'string' && blockedRemovals.has(args[0])) {
         throw Object.assign(new Error('The reader still holds this file'), { code: 'EPERM' });
@@ -30,6 +53,10 @@ vi.mock('node:fs/promises', async (load) => {
       return actual.rm(...args);
     },
   };
+});
+vi.mock('./csound-windows-filename', async (load) => {
+  const actual = await load<typeof import('./csound-windows-filename')>();
+  return { ...actual, resolveStockWindowsAudioPaths: vi.fn(actual.resolveStockWindowsAudioPaths) };
 });
 
 const rate = 48000;
@@ -121,6 +148,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   windows.staging = false;
+  windows.crossVolume = false;
+  unchangedStats.clear();
   blockedRemovals.clear();
   for (const lease of held.splice(0)) lease.release();
   await Promise.all(coordinators.splice(0).map((coordinator) => coordinator.dispose()));
@@ -159,20 +188,22 @@ it('deduplicates equal requests before publishing a verified file and retains in
   await expect(stat(leases[1]!.path)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
-it('keeps a published recording alive on a source revision change and stages a separate file', async () => {
+it('stages changed audio with identical file metadata while an earlier lease remains readable', async () => {
   const worker = vi.fn(async (operation: CsoundPerformanceExecutionRequest) => {
     await writeFile(output(operation), wave(frames));
     return completed(operation);
   });
   const coordinator = setup(worker);
+  const canonical = await realpath(request.sourcePath);
+  const facts = await stat(canonical, { bigint: true });
+  unchangedStats.set(canonical, facts);
   const first = await coordinator.prepare(request);
   held.push(first);
   const changed = wave(frames, 16);
   changed.writeInt16LE(123, 46);
-  const previous = await stat(request.sourcePath);
   await writeFile(request.sourcePath, changed);
-  // A same-size overwrite can stay within the filesystem's timestamp resolution.
-  await utimes(request.sourcePath, previous.atime, new Date(previous.mtimeMs + 2000));
+  expect(BigInt(changed.byteLength)).toBe(facts.size);
+  expect(await stat(canonical, { bigint: true })).toBe(facts);
   const next = await coordinator.prepare(request);
   held.push(next);
   expect(worker).toHaveBeenCalledTimes(2);
@@ -181,26 +212,53 @@ it('keeps a published recording alive on a source revision change and stages a s
   await expect(stat(first.path)).resolves.toBeTruthy();
 });
 
-it('gives the Windows worker private ASCII paths and discards the copied input before publishing', async () => {
+it.each([false, true])(
+  'uses and removes a private ASCII input when cross-volume is %s',
+  async (crossVolume) => {
+    windows.staging = true;
+    windows.crossVolume = crossVolume;
+    const sourcePath = await realpath(request.sourcePath);
+    vi.mocked(resolveStockWindowsAudioPaths).mockReturnValueOnce(new Map([[sourcePath, null]]));
+    const original = await readFile(sourcePath);
+    const worker = vi.fn(async (operation: CsoundPerformanceExecutionRequest) => {
+      expect(operation.args.slice(-2)).toEqual(['./preparing.wav', './prepare.csd']);
+      const staged = join(operation.cwd, 'source.wav');
+      expect(await readFile(staged)).toEqual(original);
+      const [sourceFacts, stagedFacts] = await Promise.all([stat(sourcePath), stat(staged)]);
+      expect(sourceFacts.ino === stagedFacts.ino && sourceFacts.dev === stagedFacts.dev).toBe(
+        !crossVolume,
+      );
+      const csd = await readFile(join(operation.cwd, 'prepare.csd'), 'utf8');
+      expect(csd).toContain('fillarray 46,47,115,111,117,114,99,101,46,119,97,118');
+      await writeFile(output(operation), wave(frames));
+      return completed(operation);
+    });
+    const recording = await setup(worker).prepare(request);
+    held.push(recording);
+    await expect(stat(join(dirname(recording.path), 'source.wav'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    expect(await readFile(sourcePath)).toEqual(original);
+  },
+);
+
+it('uses the verified Windows spelling without staging another source file', async () => {
   windows.staging = true;
-  const original = await readFile(request.sourcePath);
+  const sourcePath = await realpath(request.sourcePath);
+  const narrow = [...Buffer.from('D:/Recordings/Töm $1 Room.wav', 'latin1')];
+  vi.mocked(resolveStockWindowsAudioPaths).mockReturnValueOnce(new Map([[sourcePath, narrow]]));
   const worker = vi.fn(async (operation: CsoundPerformanceExecutionRequest) => {
-    expect(operation.args.slice(-2)).toEqual(['./preparing.wav', './prepare.csd']);
-    expect(await readFile(join(operation.cwd, 'source.wav'))).toEqual(original);
+    await expect(stat(join(operation.cwd, 'source.wav'))).rejects.toMatchObject({ code: 'ENOENT' });
     const csd = await readFile(join(operation.cwd, 'prepare.csd'), 'utf8');
-    expect(csd).toContain('fillarray 46,47,115,111,117,114,99,101,46,119,97,118');
+    expect(csd).toContain(`fillarray ${narrow.join(',')}`);
     await writeFile(output(operation), wave(frames));
     return completed(operation);
   });
-  const recording = await setup(worker).prepare(request);
-  held.push(recording);
-  await expect(stat(join(dirname(recording.path), 'source.wav'))).rejects.toMatchObject({
-    code: 'ENOENT',
-  });
-  expect(await readFile(request.sourcePath)).toEqual(original);
+  held.push(await setup(worker).prepare(request));
+  expect(worker).toHaveBeenCalledOnce();
 });
 
-it('rejects media changed during a worker and removes its unpublished output', async () => {
+it('rejects an equal-metadata rewrite during a worker and removes its unpublished output', async () => {
   const ready = gate();
   const entered = gate();
   const worker = vi.fn(async (operation: CsoundPerformanceExecutionRequest) => {
@@ -210,10 +268,16 @@ it('rejects media changed during a worker and removes its unpublished output', a
     return completed(operation);
   });
   const coordinator = setup(worker);
+  const canonical = await realpath(request.sourcePath);
+  const facts = await stat(canonical, { bigint: true });
+  unchangedStats.set(canonical, facts);
   const pending = coordinator.prepare(request);
   const failed = expect(pending).rejects.toThrow(/Test AudioClip.*recording changed/i);
   await entered.wait;
-  await writeFile(request.sourcePath, wave(frames + 1, 16));
+  const changed = wave(frames, 16);
+  changed.writeInt16LE(123, 46);
+  await writeFile(request.sourcePath, changed);
+  expect(await stat(canonical, { bigint: true })).toBe(facts);
   ready.resolve();
   await failed;
   await coordinator.dispose();
@@ -367,6 +431,23 @@ it.skipIf(!hasCsound7)(
       position += 8 + size + (size % 2);
     }
     expect(Math.abs(wav.readFloatLE(position + 8 + 100 * 4))).toBeGreaterThan(0.1);
+  },
+);
+
+it.skipIf(!hasCsound7 || process.platform === 'win32')(
+  'prepares a long original through a bounded-lifetime relative filename',
+  async () => {
+    const deep = join(directory, ...Array.from({ length: 4 }, () => 'recording'.repeat(16)));
+    const sourcePath = join(deep, 'excerpt.wav');
+    await mkdir(deep, { recursive: true });
+    const original = await readFile(request.sourcePath);
+    await writeFile(sourcePath, original);
+    const coordinator = setup(async (operation) => runStockCsound(operation));
+    const lease = await coordinator.prepare({ ...request, sourcePath });
+    held.push(lease);
+    expect(lease).toMatchObject({ frames, channels: 1, sampleRate: rate });
+    expect((await readAudioFileMetadataHeader(lease.path, true))?.frameCount).toBe(frames);
+    expect(await readFile(sourcePath)).toEqual(original);
   },
 );
 
