@@ -1,0 +1,91 @@
+name: Setup stock Csound 7 audio test runtime
+description: Install the pinned Csound 7.0.0 CLI, library, and plugin SDK for acoustic tests.
+runs:
+  using: composite
+  steps:
+    - name: Set up Csound on Linux
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        asset=csound-linux-minimal-x86_64-7.0.0
+        directory="$RUNNER_TEMP/stock-csound"
+        mkdir -p "$directory"
+        curl --fail --location --retry 3 \
+          "https://github.com/csound/csound/releases/download/7.0.0/$asset.zip" \
+          --output "$directory/runtime.zip"
+        printf '%s  %s\n' f74e897cbd1f266d85aaa0dc9d331dfb8fe4b976d8724b44aefe7eb5f4f6a43f "$directory/runtime.zip" | sha256sum --check
+        unzip -q "$directory/runtime.zip" -d "$directory"
+
+        # The minimal archive omits the SDK. Configure the public headers
+        # from the exact release commit, with the binary's double-precision ABI.
+        revision=c58f4de6b8056b9356f31615b395b3bfd9bd0775
+        curl --fail --location --retry 3 \
+          "https://codeload.github.com/csound/csound/tar.gz/$revision" \
+          --output "$directory/source.tar.gz"
+        printf '%s  %s\n' 299ec39e9de49cb9d6328b07b92c7f9e64be4421540b2cee6f4beff91053a59b "$directory/source.tar.gz" | sha256sum --check
+        mkdir -p "$directory/sdk"
+        tar -xzf "$directory/source.tar.gz" -C "$directory/sdk" --strip-components=1 "csound-$revision/include"
+        cmake "-DCSOUND_HEADERS=$directory/sdk/include" -P "$GITHUB_ACTION_PATH/configure-linux-sdk.cmake"
+
+        runtime="$directory/$asset"
+        printf '%s\n' "$runtime" >> "$GITHUB_PATH"
+        {
+          printf '%s\n' "LD_LIBRARY_PATH=$runtime" "LIBCSOUND_PATH=$runtime/libcsound64.so"
+          printf '%s\n' "OPCODE7DIR64=$runtime/plugins" "CMAKE_INCLUDE_PATH=$directory/sdk/include"
+        } >> "$GITHUB_ENV"
+
+    - name: Set up Csound on macOS
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        directory="$RUNNER_TEMP/stock-csound"
+        mkdir -p "$directory"
+        curl --fail --location --retry 3 \
+          https://github.com/csound/csound/releases/download/7.0.0/csound-macos-7.0.0.zip \
+          --output "$directory/runtime.zip"
+        printf '%s  %s\n' a3fc98b7b5e4bf40de10a904977991ea20f97686e7207c0105e6e91a0f0fce67 "$directory/runtime.zip" | shasum -a 256 --check
+        unzip -q "$directory/runtime.zip" -d "$directory"
+        sudo installer -pkg "$directory/CsoundLib64-7.0.0-universal.pkg" -target /
+        runtime=/Applications/Csound
+        framework="$runtime/CsoundLib64.framework/Versions/7.0"
+        printf '%s\n' "$runtime" >> "$GITHUB_PATH"
+        {
+          printf '%s\n' "LIBCSOUND_PATH=$framework/CsoundLib64" "OPCODE7DIR64=$framework/Resources/Opcodes64"
+          printf '%s\n' "CMAKE_INCLUDE_PATH=$framework/Headers"
+        } >> "$GITHUB_ENV"
+
+    - name: Set up Csound on Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $directory = Join-Path $env:RUNNER_TEMP 'stock-csound'
+        New-Item -ItemType Directory -Path $directory | Out-Null
+        $archive = Join-Path $directory 'runtime.zip'
+        Invoke-WebRequest -Uri 'https://github.com/csound/csound/releases/download/7.0.0/csound-windows-7.0.0.zip' -OutFile $archive
+        if ((Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant() -ne 'ec90bd6e4d4374158c442712763ab7e43c260c8c610869b7c6c0e5aeedc4f3b0') {
+          throw 'Stock Csound 7.0.0 Windows archive checksum did not match.'
+        }
+        Expand-Archive -LiteralPath $archive -DestinationPath $directory
+        $installer = Join-Path $directory 'csound-windows-7.0.0/Csound7-windows_x86_64-7.0.0-7619.exe'
+        $runtime = Join-Path $directory 'installed'
+        $options = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', '/COMPONENTS=core', ('/DIR="{0}"' -f $runtime))
+        $process = Start-Process -FilePath $installer -ArgumentList $options -Wait -PassThru
+        if ($process.ExitCode -ne 0) { throw "Stock Csound installer failed: $($process.ExitCode)" }
+        $bin = Join-Path $runtime 'bin'
+        $library = Join-Path $bin 'csound64.dll'
+        $opcodes = Join-Path $runtime 'plugins64'
+        $headers = Join-Path $runtime 'include/csound'
+        $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        @("LIBCSOUND_PATH=$library", "OPCODE7DIR64=$opcodes", "CMAKE_INCLUDE_PATH=$headers") |
+          Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+    - name: Require the stock runtime and SDK
+      shell: bash
+      run: |
+        test -f "$LIBCSOUND_PATH"
+        test -d "$OPCODE7DIR64"
+        test -f "$CMAKE_INCLUDE_PATH/csdl.h"
+        test -f "$CMAKE_INCLUDE_PATH/version.h"
+        banner="$(csound --version 2>&1)"
+        printf '%s\n' "$banner"
+        grep -E 'Csound version 7\.0(\.0)? \(double samples\)' <<< "$banner"

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -191,13 +192,14 @@ struct RuntimeBlock {
 class RuntimeFixture {
 public:
   explicit RuntimeFixture(const blue::csound::ScoreVoiceApi &api = *Loader::scoreHostApi(),
-                          bool clips = false, const char *options = "-n -d -m0")
+                          bool clips = false, const char *options = "-n -d -m0",
+                          std::string customOrchestra = {}, double sampleRate = kRuntimeSampleRate)
       : csound(Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy) {
     require(csound != nullptr, "Failed to create Runtime Score audio fixture");
     require(Loader::csoundSetOption(csound.get(), options) == 0,
             "Failed to configure Runtime Score test audio");
-    std::string orchestra = runtimeOrchestra;
-    if (clips) {
+    std::string orchestra = customOrchestra.empty() ? runtimeOrchestra : customOrchestra;
+    if (clips && customOrchestra.empty()) {
       orchestra.insert(orchestra.find("sr ="), ";@blue-score-clips-v2\n;@blue-clip-targets 1 2 3 4\n");
       orchestra += R"(
 instr 4
@@ -228,7 +230,7 @@ endin
                                            blue::csound::CSOUND_INPUT_CHANNEL) == 0 && fixed,
             "Failed to bind Runtime Score fixed channel");
     session = std::make_unique<blue::RuntimeScoreSession>(
-        kFixtureOwner, kRuntimeSampleRate, kRuntimeBlock, csound.get(), api,
+        kFixtureOwner, sampleRate, kRuntimeBlock, csound.get(), api,
         [gain, fixed](const std::string &name) {
           if (name == "runtime-gain") return static_cast<double *>(gain);
           return name == "runtime-fixed" ? static_cast<double *>(fixed) : nullptr;
@@ -511,6 +513,326 @@ void checkLegatoClipAudio(const char *options) {
                             mode == blue::ClipLaunchMode::FromClip ? 0.375 : 0.625;
     require(fixture.step().samples == expected && fixture.channel("runtime-note-starts") == 1,
             "stock Csound renders only the attack at the selected entry beat on the downbeat");
+  }
+}
+
+struct AudioClipCaptureDirectory {
+  const std::filesystem::path path = std::filesystem::temp_directory_path() /
+      ("blue-clip-audio-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  AudioClipCaptureDirectory() {
+    require(std::filesystem::create_directory(path), "Could not create the clip audio fixture directory");
+  }
+  ~AudioClipCaptureDirectory() {
+    if (std::getenv("BLUE_KEEP_CLIP_AUDIO_FIXTURES")) {
+      std::cout << "Retained native clip audio fixtures in " << path.u8string() << '\n';
+    } else {
+      std::error_code error;
+      std::filesystem::remove_all(path, error);
+    }
+  }
+};
+
+void writeDryStereoClip(const std::filesystem::path &path, int rate, uint32_t frames, bool differentTrack) {
+  std::ofstream out(path, std::ios::binary);
+  require(out.good(), "Could not write the precomputed clip PCM fixture");
+  const auto littleEndian = [&](uint32_t value, int width) {
+    for (int byte = 0; byte < width; ++byte) out.put(static_cast<char>((value >> (8 * byte)) & 255));
+  };
+  out.write("RIFF", 4);
+  littleEndian(36 + 4 * frames, 4);
+  out.write("WAVEfmt ", 8);
+  littleEndian(16, 4);
+  littleEndian(1, 2);
+  littleEndian(2, 2);
+  littleEndian(rate, 4);
+  littleEndian(4 * rate, 4);
+  littleEndian(4, 2);
+  littleEndian(16, 2);
+  out.write("data", 4);
+  littleEndian(4 * frames, 4);
+  for (uint32_t frame = 0; frame < frames; ++frame) {
+    const double phase = 2 * std::acos(-1.) * frame / rate;
+    // Model the production dry file's in-budget edge guard without requiring Node in native CI.
+    const double ramp = std::clamp((static_cast<double>(frames - frame) - kRuntimeBlock) /
+                                      (0.001 * rate), 0., 1.);
+    const double edge = ramp * ramp * (3 - 2 * ramp);
+    const double left = 0.30 * edge * std::sin(phase * (differentTrack ? 560 : 440));
+    const double right = -0.13 * edge * std::sin(phase * (differentTrack ? 880 : 660));
+    littleEndian(static_cast<uint16_t>(std::lround(left * 32767)), 2);
+    littleEndian(static_cast<uint16_t>(std::lround(right * 32767)), 2);
+  }
+  require(out.good(), "Could not finish the precomputed clip PCM fixture");
+}
+
+std::string clipPathLiteral(const std::filesystem::path &path) {
+  std::string quoted = "\"";
+  for (const auto character : path.generic_u8string()) {
+    if (character == '"' || character == '\\') quoted += '\\';
+    quoted += character;
+  }
+  return quoted + '"';
+}
+
+std::string clipTapOrchestra(int rate, const std::filesystem::path &capture, bool launcher) {
+  std::string orchestra = "sr = " + std::to_string(rate) + R"(
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+gkGain chnexport "runtime-gain", 3
+gkFixed chnexport "runtime-fixed", 3
+)";
+  if (launcher) orchestra += ";@blue-score-host-v1\n;@blue-score-clips-v2\n;@blue-clip-targets 1 2\n";
+  for (const auto track : {1, 2}) {
+    const auto trackText = std::to_string(track);
+    orchestra += "instr " + trackText + "\n";
+    if (launcher) {
+      // The launcher uses the same numeric UTF-8 path packet and remaining p3
+      // contract as the generated Track AudioClip reader.
+      orchestra += R"(blueClipVoice p1
+Sfile init ""
+iField = 13
+while iField < 13 + p4 do
+  iByte pindex iField
+  Sbyte sprintf "%c", iByte
+  Sfile strcat Sfile, Sbyte
+  iField += 1
+od
+iOffset = p5 + max(p6, p7 - p3)
+)";
+    } else {
+      orchestra += "Sfile = p4\niOffset = p5\n";
+    }
+    orchestra += R"(aLeft, aRight diskin2 Sfile, 1, iOffset, 0
+outs aLeft, aRight
+)";
+    orchestra += "iStarts chnget \"starts-" + trackText + "\"\n";
+    orchestra += "chnset iStarts + 1, \"starts-" + trackText + "\"\n";
+    orchestra += "chnset filesr(Sfile), \"source-rate-" + trackText + "\"\n";
+    orchestra += "chnset filenchnls(Sfile), \"source-channels-" + trackText + "\"\n";
+    orchestra += "chnset filelen(Sfile), \"source-seconds-" + trackText + "\"\n";
+    orchestra += "chnmix aLeft, \"left-" + trackText + "\"\n";
+    orchestra += "chnmix aRight, \"right-" + trackText + "\"\nendin\n";
+  }
+  orchestra += R"(instr 99
+aL1 chnget "left-1"
+aR1 chnget "right-1"
+aL2 chnget "left-2"
+aR2 chnget "right-2"
+)";
+  orchestra += "fout " + clipPathLiteral(capture) + R"(, 0, aL1, aR1, aL2, aR2
+chnclear "left-1", "right-1", "left-2", "right-2"
+chnset 0, "runtime-rendered"
+chnset 0, "runtime-observed-gain"
+endin
+alwayson 99
+)";
+  return orchestra;
+}
+
+using ClipTapFrame = std::array<float, 4>;
+
+std::vector<ClipTapFrame> readClipTap(const std::filesystem::path &file) {
+  const auto bytes = std::filesystem::file_size(file);
+  require(bytes > 0 && bytes % sizeof(ClipTapFrame) == 0, "Csound wrote an incomplete clip audio capture");
+  std::vector<ClipTapFrame> frames(bytes / sizeof(ClipTapFrame));
+  std::ifstream input(file, std::ios::binary);
+  require(static_cast<bool>(input.read(reinterpret_cast<char *>(frames.data()), bytes)),
+          "Could not read captured Csound audio");
+  return frames;
+}
+
+std::vector<ClipTapFrame> directClipReference(
+    int rate, const std::filesystem::path &capture,
+    const std::filesystem::path &shortClip, const std::filesystem::path &longClip) {
+  {
+    const std::unique_ptr<blue::csound::CSOUND, blue::csound::csoundDestroy_t>
+        instance(Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
+    auto *csound = instance.get();
+    const auto orchestra = clipTapOrchestra(rate, capture, false);
+    require(csound && Loader::csoundSetOption(csound, "-n -d -m0") == 0 &&
+                Loader::csoundCompileOrc(csound, orchestra.c_str(), 0) == 0 &&
+                Loader::csoundStart(csound) == 0,
+            "Could not start the direct Score audio reference");
+    const auto scoreText = "i 1 0 0.1 " + clipPathLiteral(shortClip) +
+        " 0\ni 2 0 0.15 " + clipPathLiteral(longClip) + " 0";
+    Loader::csoundEventString(csound, scoreText.c_str(), 0);
+    for (int frame = 0; frame < rate / 5; frame += kRuntimeBlock) {
+      require(Loader::csoundPerformKsmps(csound) == 0, "Direct Score reference stopped early");
+    }
+    for (const int track : {1, 2}) {
+      const auto read = [&](const std::string &property) {
+        int error = 0;
+        const auto key = "source-" + property + '-' + std::to_string(track);
+        const auto value = Loader::csoundGetControlChannel(csound, key.c_str(), &error);
+        require(error == 0, "Could not inspect prepared WAV metadata");
+        return value;
+      };
+      require(read("rate") == rate && read("channels") == 2 &&
+                  std::lround(read("seconds") * rate) == (track == 1 ? rate / 10 : 3 * rate / 20),
+              "The prepared audio must be stereo, at the output rate, and exactly one musical cycle");
+    }
+  }
+  return readClipTap(capture);
+}
+
+blue::RuntimeScoreClip preparedAudioClip(
+    uint64_t instance, uint32_t track, double beats, const std::filesystem::path &dryFile) {
+  const auto filename = dryFile.generic_u8string();
+  auto note = event(1, 0, beats, track, static_cast<double>(filename.size()));
+  note.pfields.insert(note.pfields.end(), {0, 0, beats * 0.4, 0, 0, 0, 0, 0});
+  for (const unsigned char byte : filename) note.pfields.push_back(byte);
+  return {instance, beats, true, {std::move(note)}, 0, track, true};
+}
+
+void compareClipTap(const ClipTapFrame &actual, const ClipTapFrame &expected,
+                    size_t actualChannel, size_t expectedChannel) {
+  require(std::abs(actual[actualChannel] - expected[expectedChannel]) < 0.0001 &&
+              std::abs(actual[actualChannel + 1] - expected[expectedChannel + 1]) < 0.0001,
+          "The numerical reader's audible phase, level or stereo order disagreed with direct Score");
+}
+
+void checkPreparedClipPcm(const char *options) {
+  constexpr int wraps = 32;
+  const AudioClipCaptureDirectory workspace;
+  const char *preparedRoot = std::getenv("BLUE_PREPARED_CLIP_PCM_ROOT");
+  for (const int rate : {44100, 48000}) {
+    const std::string suffix = std::to_string(rate);
+    const auto shortFile = (preparedRoot ? std::filesystem::u8path(preparedRoot) : workspace.path) /
+        ("short-" + suffix + ".wav");
+    const auto launcherShortFile = workspace.path / ("dry beat $short-" + suffix + ".wav");
+    const auto longFile = (preparedRoot ? std::filesystem::u8path(preparedRoot) : workspace.path) /
+        ("long-" + suffix + ".wav");
+    const uint64_t shortFrames = rate / 10, longFrames = 3 * rate / 20;
+    if (!preparedRoot) {
+      writeDryStereoClip(shortFile, rate, shortFrames, false);
+      writeDryStereoClip(longFile, rate, longFrames, true);
+    }
+    std::filesystem::copy_file(shortFile, launcherShortFile);
+    const auto oracle = directClipReference(rate, workspace.path / ("score-" + suffix + ".raw"), shortFile, longFile);
+    require(oracle.size() >= longFrames, "The direct Score capture ended prematurely");
+    for (const size_t channel : {0, 1, 2, 3}) {
+      const auto end = oracle.begin() + 256;
+      require(std::any_of(oracle.begin(), end, [channel](const auto &sample) {
+                return std::abs(sample[channel]) > 0.1;
+              }), "The direct Score reference has no stereo audio");
+    }
+
+    const auto capturedFile = workspace.path / ("launcher-" + suffix + ".raw");
+    const auto shortClip = preparedAudioClip(111, 1, 0.25, launcherShortFile);
+    const auto longClip = preparedAudioClip(222, 2, 0.375, longFile);
+    auto candidate = score(1, 0, {});
+    candidate.tempo.front().bpm = 150;
+    candidate.tailSeconds = 0;
+    candidate.clips = {{shortClip, longClip}};
+    std::array<std::vector<uint64_t>, 2> onsets;
+    uint64_t released = 0;
+    {
+      RuntimeFixture fixture(*Loader::scoreHostApi(), true, options,
+                             clipTapOrchestra(rate, capturedFile, true), rate);
+      fixture.publish(candidate);
+      while (onsets[1].size() <= wraps) {
+        const auto block = fixture.step();
+        const auto captureStart = [&](size_t track, const char *channel, uint64_t duration) {
+          const auto starts = fixture.channel(channel);
+          if (starts == onsets[track].size()) return;
+          const auto expected = onsets[track].size() * duration;
+          require(starts == onsets[track].size() + 1 && block.status.frame >= expected &&
+                      block.status.frame - expected < kRuntimeBlock,
+                  "A captured clip onset missed its absolute beat boundary");
+          onsets[track].push_back(block.status.frame);
+        };
+        captureStart(0, "starts-1", shortFrames);
+        captureStart(1, "starts-2", longFrames);
+        require(block.status.frame <= wraps * longFrames + kRuntimeBlock, "A clip skipped its 32nd wrap");
+      }
+      require(fixture.clipsStatus().activeCount == 2, "Mixed-length scene lost a voice");
+      candidate.revision = 2;
+      candidate.expectedAppliedRevision = 1;
+      candidate.clips->clear();
+      fixture.publish(candidate);
+      released = fixture.step().status.frame;
+      for (int block = 0; block < 8; ++block) fixture.step();
+      require(fixture.clipsStatus().activeCount == 0, "Clip release left an active file reader");
+    }
+    const auto pcm = readClipTap(capturedFile);
+    require(pcm.size() >= released + 3 * kRuntimeBlock, "The launcher capture ended prematurely");
+    for (size_t track = 0; track < onsets.size(); ++track) {
+      const auto channel = track * 2;
+      const auto duration = track == 0 ? shortFrames : longFrames;
+      const auto edge = rate / 400; // 2.5 ms on each side of a wrap.
+      uint64_t maxOnsetDelay = 0;
+      for (size_t pass = 0; pass < onsets[track].size(); ++pass) {
+        const auto time = onsets[track][pass];
+        maxOnsetDelay = std::max(maxOnsetDelay, time - pass * duration);
+        if (time + 128 < released) {
+          for (uint64_t sample = 32; sample < 128; ++sample)
+            compareClipTap(pcm[time + sample], oracle[sample], channel, channel);
+        }
+      }
+      double stepRatio = 0, rmsRatio = 1;
+      for (const auto side : {channel, channel + 1}) {
+        double referenceStep = 0, referenceEnergy = 0;
+        for (uint64_t i = kRuntimeBlock; i < duration - 2 * kRuntimeBlock; ++i) {
+          const double sample = oracle[i][side];
+          referenceStep = std::max(referenceStep, std::abs(sample - oracle[i - 1][side]));
+          referenceEnergy += sample * sample;
+        }
+        const double typicalRms = std::sqrt(referenceEnergy / (duration - 3 * kRuntimeBlock));
+        double worstStep = 0, lowestRms = typicalRms;
+        for (size_t pass = 1; pass < onsets[track].size(); ++pass) {
+          const auto time = onsets[track][pass];
+          if (time + edge >= released) continue;
+          double seamEnergy = 0;
+          for (uint64_t sample = time - edge; sample < time + edge; ++sample) {
+            const double value = pcm[sample][side];
+            worstStep = std::max(worstStep, std::abs(value - pcm[sample - 1][side]));
+            seamEnergy += value * value;
+          }
+          lowestRms = std::min(lowestRms, std::sqrt(seamEnergy / (2 * edge)));
+        }
+        stepRatio = std::max(stepRatio, worstStep / referenceStep);
+        rmsRatio = std::min(rmsRatio, lowestRms / typicalRms);
+      }
+      std::cout << "Prepared clips " << rate << " Hz Track " << track + 1
+                << ": " << onsets[track].size() - 1 << " wraps, max onset delay " << maxOnsetDelay
+                << " frames, stereo seam-step ratio " << stepRatio << ", RMS ratio " << rmsRatio << '\n';
+      require(stepRatio <= 2 && rmsRatio >= 0.5,
+              "The prepared clip wrap exceeded the audible seam bound");
+    }
+    require(std::all_of(pcm.begin() + static_cast<ptrdiff_t>(released + 2 * kRuntimeBlock), pcm.end(),
+                        [](const ClipTapFrame &sample) { return sample == ClipTapFrame{}; }),
+            "The stock file reader still sounded after the scene was released");
+
+    for (const auto mode : {blue::ClipLaunchMode::FromStart, blue::ClipLaunchMode::FromClip,
+                            blue::ClipLaunchMode::FromProject}) {
+      const auto file = workspace.path / ("entry-" + suffix + '-' + std::to_string(static_cast<int>(mode)) + ".raw");
+      const uint64_t replacement = ((9 * rate / 50 + kRuntimeBlock - 1) / kRuntimeBlock) * kRuntimeBlock;
+      const auto incoming = preparedAudioClip(333, 1, 0.375, longFile);
+      candidate.revision = 1;
+      candidate.expectedAppliedRevision = 0;
+      candidate.clipLaunchMode = mode;
+      candidate.clips = {{shortClip, longClip}};
+      {
+        RuntimeFixture fixture(*Loader::scoreHostApi(), true, options, clipTapOrchestra(rate, file, true), rate);
+        fixture.publish(candidate);
+        for (uint64_t frame = 0; frame < replacement; frame += kRuntimeBlock) fixture.step();
+        candidate.revision = 2;
+        candidate.expectedAppliedRevision = 1;
+        candidate.clips = {{incoming, longClip}};
+        fixture.publish(candidate);
+        for (int block = 0; block < 5; ++block) fixture.step();
+      }
+      const auto entry = readClipTap(file);
+      require(entry.size() >= replacement + 128, "The legato capture ended prematurely");
+      const uint64_t source = mode == blue::ClipLaunchMode::FromStart ? 0 :
+                              mode == blue::ClipLaunchMode::FromClip ? replacement % shortFrames :
+                                                                      replacement % longFrames;
+      const uint64_t retainedStart = ((longFrames + kRuntimeBlock - 1) / kRuntimeBlock) * kRuntimeBlock;
+      for (uint64_t sample = 32; sample < 128; ++sample) {
+        compareClipTap(entry[replacement + sample], oracle[source + sample], 0, 2);
+        compareClipTap(entry[replacement + sample], oracle[replacement - retainedStart + sample], 2, 2);
+      }
+    }
   }
 }
 
@@ -1565,6 +1887,7 @@ int main(int argc, char **argv) {
         checkRuntimeScoreClipsAudio("-+rtaudio=null -odac -d -m0");
         checkQuantizedClipAudio("-+rtaudio=null -odac -d -m0");
         checkLegatoClipAudio("-+rtaudio=null -odac -d -m0");
+        checkPreparedClipPcm("-+rtaudio=null -odac -d -m0");
         checkRuntimeScoreClipsEngine("-+rtaudio=null -odac -d -m0");
       }
       return 0;
