@@ -1,0 +1,306 @@
+import { spawnSync } from 'node:child_process';
+import { link, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { AudioClip, BlueData, Channel, TimePosition, TrackLayerGroup } from '@blue/data';
+import { afterEach, expect, it } from 'vite-plus/test';
+import { buildAiffBytes, buildWavBytes } from '../../blue-data/src/test-support/audio-fixtures';
+import { decodeWavFile } from '../../blue-data/src/test-support/csd-render-fixtures';
+
+const cli = resolve('dist/blue-cli.cjs');
+const rate = 48000;
+const frames = 2 * rate;
+const wavName = 'Töm $1 Room.wav';
+const aiffName = 'Second take.aiff';
+const binName = 'unavailable-bin-recording.wav';
+const directories: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(
+    directories.splice(0).map((path) => rm(path, { recursive: true, force: true })),
+  );
+});
+
+function wave(tones: readonly [number, number]): Buffer {
+  const headerAndSamples = Buffer.from(buildWavBytes(2, rate, 16, frames));
+  const padding = Buffer.alloc(8 + 0x12000);
+  padding.write('JUNK');
+  padding.writeUInt32LE(padding.length - 8, 4);
+  for (let frame = 0; frame < frames; frame++) {
+    headerAndSamples.writeInt16LE(
+      Math.round(10000 * Math.sin((2 * Math.PI * tones[0] * frame) / rate)),
+      44 + 4 * frame,
+    );
+    headerAndSamples.writeInt16LE(
+      Math.round(-4700 * Math.sin((2 * Math.PI * tones[1] * frame) / rate)),
+      46 + 4 * frame,
+    );
+  }
+  const recording = Buffer.concat([
+    headerAndSamples.subarray(0, 12),
+    padding,
+    headerAndSamples.subarray(12),
+  ]);
+  recording.writeUInt32LE(recording.length - 8, 4);
+  return recording;
+}
+
+function aiff(tones: readonly [number, number]): Buffer {
+  const base = Buffer.from(buildAiffBytes(2, rate, 16, frames));
+  // A large standard application chunk can be skipped by the audio reader.
+  const application = Buffer.alloc(8 + 0x13000);
+  application.write('APPL');
+  application.writeUInt32BE(application.length - 8, 4);
+  application.write('BLUE', 8);
+  const sound = Buffer.alloc(16 + 4 * frames);
+  sound.write('SSND');
+  sound.writeUInt32BE(sound.length - 8, 4);
+  for (let frame = 0; frame < frames; frame++) {
+    sound.writeInt16BE(
+      Math.round(9000 * Math.sin((2 * Math.PI * tones[0] * frame) / rate)),
+      16 + 4 * frame,
+    );
+    sound.writeInt16BE(
+      Math.round(-4100 * Math.sin((2 * Math.PI * tones[1] * frame) / rate)),
+      18 + 4 * frame,
+    );
+  }
+  const recording = Buffer.concat([base.subarray(0, 12), application, base.subarray(12), sound]);
+  recording.writeUInt32BE(recording.length - 8, 4);
+  return recording;
+}
+
+async function fixture(panning: boolean) {
+  const directory = await mkdtemp(join(tmpdir(), 'blue-cli-audio-'));
+  directories.push(directory);
+  const outputDirectory = join(directory, 'export');
+  await mkdir(outputDirectory);
+  const wav = wave([440, 660]);
+  const original = aiff([330, 550]);
+  await writeFile(join(directory, wavName), wav);
+  await writeFile(join(directory, aiffName), original);
+
+  const data = new BlueData();
+  const properties = data.getProjectProperties();
+  properties.sampleRate = String(rate);
+  properties.diskSampleRate = String(rate);
+  properties.useZeroDbFS = true;
+  properties.diskUseZeroDbFS = true;
+  properties.useAudioOut = false;
+  const score = data.getScore();
+  const time = score.getTimeContext();
+  time.getTempoMap().setEnabled(true);
+  time.getTempoMap().setTempo(90);
+  const group = new TrackLayerGroup();
+  score.push(group);
+  const track = group.newLayerAt(0);
+  track.setName('Recorded passages');
+  const mixer = data.getMixer();
+  mixer.setEnabled(panning);
+  mixer.setPanningEnabled(panning);
+  const channel = new Channel();
+  channel.setName(track.getName());
+  channel.setAssociation(track.getUniqueId());
+  channel.setOutChannel('Master');
+  mixer.getChannels().push(channel);
+
+  for (const [file, start] of [
+    [wavName, 0],
+    [aiffName, 3],
+  ] as const) {
+    const clip = new AudioClip();
+    clip.setName(file);
+    clip.setAudioFile(file);
+    clip.setAudioDuration(2);
+    clip.setStartTime(TimePosition.beats(start));
+    const range = { startSeconds: 0.25, endSeconds: 1.25 };
+    clip.editTiming(
+      time,
+      start === 0 ? { kind: 'fitBpm', bpm: 120, ...range } : { kind: 'excerpt', ...range },
+    );
+    track.push(clip);
+  }
+  const dormant = new AudioClip();
+  dormant.setAudioFile(binName);
+  dormant.setAudioDuration(2);
+  dormant.editTiming(time, { kind: 'excerpt', startSeconds: 0, endSeconds: 1 });
+  data.getClips().setCell(data.getClips().addScene().id, {
+    kind: 'clip',
+    id: 'dormant-audio',
+    groupId: group.getUniqueId(),
+    trackId: track.getUniqueId(),
+    mode: 'oneShot',
+    item: dormant,
+  });
+  const project = join(directory, 'project.blue');
+  const output = join(outputDirectory, 'score.csd');
+  await writeFile(project, data.saveToString());
+  return { directory, outputDirectory, project, output, wav, original };
+}
+
+function compile(project: string, output: string, realtime: boolean) {
+  return spawnSync(
+    process.execPath,
+    [cli, 'compile', '-p', project, '-o', output, ...(realtime ? ['--realtime'] : [])],
+    { encoding: 'utf8', timeout: 25_000 },
+  );
+}
+
+function render(cwd: string, output: string) {
+  const run = spawnSync('csound', ['-d', '-m0', '-W', '-f', '-o', output, 'score.csd'], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 25_000,
+  });
+  expect(run.status, run.error?.message ?? run.stderr + run.stdout).toBe(0);
+  return decodeWavFile(join(cwd, output));
+}
+
+function expectTone(samples: Float64Array, startFrame: number, channel: number, frequency: number) {
+  let crossings = 0;
+  let peak = 0;
+  for (let frame = startFrame; frame < startFrame + rate / 2; frame++) {
+    const index = 2 * frame + channel;
+    const current = samples[index]!;
+    peak = Math.max(peak, Math.abs(current));
+    if (current > 0 && samples[index - 2]! <= 0) crossings++;
+  }
+  expect(Math.abs(crossings - frequency / 2)).toBeLessThanOrEqual(2);
+  expect(peak).toBeGreaterThan(0.06);
+}
+
+it.runIf(process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1').each([
+  { realtime: false, panning: false },
+  { realtime: false, panning: true },
+  { realtime: true, panning: false },
+  { realtime: true, panning: true },
+])(
+  'renders built CLI exports with realtime $realtime and panning $panning',
+  async ({ realtime, panning }) => {
+    const files = await fixture(panning);
+    const compiled = compile(files.project, files.output, realtime);
+    expect(compiled.status, compiled.error?.message ?? compiled.stderr + compiled.stdout).toBe(0);
+    expect(await readdir(files.outputDirectory)).toEqual(['score.csd']);
+    const csd = await readFile(files.output, 'utf8');
+    expect(csd).toMatch(new RegExp(`ksmps\\s*=\\s*${realtime ? 64 : 1}\\b`));
+    expect(csd).not.toContain(binName);
+
+    const result = render(files.outputDirectory, 'render.wav');
+    expect(result).toMatchObject({ sampleRate: rate, channels: 2, isFloat: true });
+    expect(result.samples.length).toBeGreaterThanOrEqual(6 * rate);
+    expectTone(result.samples, rate / 4, 0, 440);
+    expectTone(result.samples, rate / 4, 1, 660);
+    expectTone(result.samples, (9 * rate) / 4, 0, 330);
+    expectTone(result.samples, (9 * rate) / 4, 1, 550);
+    const gap = result.samples.subarray(3 * rate, (18 * rate) / 5);
+    expect(gap.every((sample) => Math.abs(sample) < 1e-6)).toBe(true);
+
+    if (process.platform === 'win32') {
+      await writeFile(
+        join(files.directory, 'TÃ¶m $1 Room.wav'),
+        buildWavBytes(2, rate, 16, frames),
+      );
+      const withDecoy = render(files.outputDirectory, 'decoy-check.wav');
+      expect(Buffer.from(withDecoy.samples.buffer).equals(Buffer.from(result.samples.buffer))).toBe(
+        true,
+      );
+    }
+    expect((await readFile(join(files.directory, wavName))).equals(files.wav)).toBe(true);
+    expect((await readFile(join(files.directory, aiffName))).equals(files.original)).toBe(true);
+  },
+  35_000,
+);
+
+it.each([
+  { name: wavName, realtime: true, panning: true, damage: 'truncated' },
+  { name: aiffName, realtime: false, panning: false, damage: 'invalid' },
+])(
+  'preserves existing output after $damage source media',
+  async ({ name, realtime, panning, damage }) => {
+    const files = await fixture(panning);
+    const bad =
+      damage === 'truncated' ? files.wav.subarray(0, -4) : Buffer.from('invalid AIFF data');
+    await writeFile(join(files.directory, name), bad);
+    const previous = Buffer.from('existing Csound document\n');
+    await writeFile(files.output, previous);
+
+    const compiled = compile(files.project, files.output, realtime);
+    expect(compiled.status, compiled.error?.message ?? compiled.stderr + compiled.stdout).toBe(1);
+    expect(compiled.stderr).toContain(name);
+    expect(await readFile(files.output)).toEqual(previous);
+    expect(await readdir(files.outputDirectory)).toEqual(['score.csd']);
+  },
+  35_000,
+);
+
+it('checks every bounded use of a shared recording before writing the CSD', async () => {
+  const files = await fixture(false);
+  const data = BlueData.loadFromString(await readFile(files.project, 'utf8'));
+  const score = data.getScore();
+  const group = score.find((entry) => entry instanceof TrackLayerGroup)!;
+  const first = group[0]![0];
+  if (!(first instanceof AudioClip)) throw new Error('Missing first recording');
+  const second = AudioClip.copyFrom(first);
+  second.setName('Later excerpt');
+  second.setStartTime(TimePosition.beats(5));
+  second.setAudioDuration(3);
+  second.editTiming(score.getTimeContext(), {
+    kind: 'excerpt',
+    startSeconds: 1.5,
+    endSeconds: 2.5,
+  });
+  group[0]!.push(second);
+  await writeFile(files.project, data.saveToString());
+  await writeFile(files.output, 'previous output');
+  const result = compile(files.project, files.output, false);
+  expect(result.status, result.error?.message ?? result.stderr + result.stdout).toBe(1);
+  expect(result.stderr).toMatch(/Later excerpt.*within the verified recording/);
+  expect(await readFile(files.output, 'utf8')).toBe('previous output');
+}, 35_000);
+
+it('refuses a CSD output that aliases an original bounded recording', async () => {
+  const files = await fixture(false);
+  const original = join(files.directory, wavName);
+  await link(original, files.output);
+  const result = compile(files.project, files.output, true);
+  expect(result.status, result.error?.message ?? result.stderr + result.stdout).toBe(1);
+  expect(result.stderr).toMatch(/CSD output must be a different file from the original recording/);
+  expect(await readFile(files.output)).toEqual(files.wav);
+  expect(await readFile(original)).toEqual(files.wav);
+}, 35_000);
+
+it.skipIf(process.platform === 'win32')(
+  'resolves a bounded POSIX absolute path through a symlink before traversing its parent',
+  async () => {
+    const files = await fixture(false);
+    const physical = join(files.directory, 'physical');
+    const child = join(physical, 'child');
+    await mkdir(child, { recursive: true });
+    await symlink(child, join(files.directory, 'linked-child'));
+    await writeFile(join(physical, wavName), files.wav);
+    const decoy = files.wav.subarray(0, -4);
+    await writeFile(join(files.directory, wavName), decoy);
+
+    const data = BlueData.loadFromString(await readFile(files.project, 'utf8'));
+    const track = data.getScore().find((entry) => entry instanceof TrackLayerGroup)![0]!;
+    const clip = track[0];
+    if (!(clip instanceof AudioClip)) throw new Error('Missing original recording');
+    const relative = 'linked-child/../' + wavName;
+    const absolute = files.directory + '/' + relative;
+    for (const authored of [absolute, relative]) {
+      clip.setAudioFile(authored);
+      await writeFile(files.project, data.saveToString());
+      const compiled = compile(files.project, files.output, false);
+      expect(compiled.status, compiled.error?.message ?? compiled.stderr + compiled.stdout).toBe(0);
+      expect(await readFile(files.output, 'utf8')).toContain(absolute.replace('$', '\\$'));
+    }
+    expect(await readFile(join(files.directory, wavName))).toEqual(decoy);
+    expect((await readFile(join(physical, wavName))).equals(files.wav)).toBe(true);
+    if (process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1') {
+      const result = render(files.outputDirectory, 'physical.wav');
+      expectTone(result.samples, rate / 4, 0, 440);
+      expectTone(result.samples, rate / 4, 1, 660);
+    }
+  },
+  35_000,
+);

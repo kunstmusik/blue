@@ -47,6 +47,11 @@ jobs:
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
         shell: bash
         run: pnpm --filter @blue/app test src/main/csd-unicode-export.integration.test.ts
+      - name: Render built Blue CLI exports with their original recordings
+        env:
+          BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
+        shell: bash
+        run: pnpm --filter blue-cli test src/cli-audioclip.integration.test.ts
       - name: Test standalone audio and private clip preparation
         env:
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'

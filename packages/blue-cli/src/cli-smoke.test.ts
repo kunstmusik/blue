@@ -61,7 +61,7 @@ describe('blue-cli binary smoke test', () => {
       const diskOutput = fs.readFileSync(outputPath, 'utf8');
       expect(diskOutput).toContain('<CsoundSynthesizer>');
 
-      track.push(instance.deepCopy('history'));
+      track.push(instance.deepCopy());
       fs.writeFileSync(projectPath, data.saveToString(), 'utf8');
       await expect(execFileAsync('node', args)).rejects.toMatchObject({
         code: 1,
