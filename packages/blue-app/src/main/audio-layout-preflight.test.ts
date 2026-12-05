@@ -124,6 +124,44 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
     expect(preflightAudioLayout(data, options).success).toBe(true);
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'probes the physical POSIX parent of a symlink for both authored spellings',
+    () => {
+      const media = path.join(tmpDir, 'physical');
+      const child = path.join(media, 'child');
+      fs.mkdirSync(child, { recursive: true });
+      fs.symlinkSync(child, path.join(tmpDir, 'linked-child'));
+      fs.writeFileSync(path.join(media, 'take.wav'), buildWavBytes(2, 48000, 16, 2 * 48000));
+      fs.writeFileSync(path.join(tmpDir, 'take.wav'), 'truncated decoy');
+
+      const data = placeLoop('take.wav', false);
+      const score = data.getScore();
+      const group = score.find((entry) => entry instanceof TrackLayerGroup)!;
+      const clip = group[0]![0] as AudioClip;
+      group[0]!.splice(1);
+      clip.editTiming(score.getTimeContext(), {
+        kind: 'fitBeats',
+        startSeconds: 0,
+        endSeconds: 2,
+        beats: 4,
+      });
+      const relative = 'linked-child/../take.wav';
+      const absolute = tmpDir + '/' + relative;
+      for (const authored of [relative, absolute]) {
+        clip.setAudioFile(authored);
+        const result = preflightAudioLayout(data, { projectDirectory: tmpDir, isDiskRender: true });
+        expect(result.success, JSON.stringify(result.diagnostics)).toBe(true);
+        expect(result.manifest?.observations.get(authored)).toMatchObject({
+          channels: 2,
+          sampleRate: 48000,
+          frameCount: 96000,
+        });
+        expect(result.manifest?.playbackPaths?.get(authored)).toBe(absolute);
+        expect(data.toDiskCSD(undefined, result.manifest)).toContain(absolute);
+      }
+    },
+  );
+
   it.each(['WAV', 'AIFF'] as const)(
     'seeks past large valid %s metadata and rejects an incomplete payload',
     (format) => {

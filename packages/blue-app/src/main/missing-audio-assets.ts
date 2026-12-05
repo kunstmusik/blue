@@ -12,7 +12,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { AudioFile, PolyObject, type BlueData } from '@blue/data';
-import { resolveAudioPath } from './audio-path';
+import { joinPosixAudioPath, resolveAudioPath } from './audio-path';
 import {
   clipMediaBasePath,
   forEachOwnedClipMedia,
@@ -80,10 +80,20 @@ export function findAudioFile(
     const native = resolveAudioPath(originalPath, null);
     return native && probe.isFile(native) ? native : null;
   }
+  return findAudioInSearchPath(originalPath, context, probe, path.join, path.sep);
+}
+
+function findAudioInSearchPath(
+  originalPath: string,
+  context: MissingAudioResolutionContext,
+  probe: MissingAudioFileProbe,
+  join: (directory: string, name: string) => string,
+  separator: string,
+): string | null {
   const { projectDirectory, sfDir } = context;
 
   if (projectDirectory) {
-    const candidate = path.join(projectDirectory, originalPath);
+    const candidate = join(projectDirectory, originalPath);
     if (probe.isFile(candidate)) {
       return candidate;
     }
@@ -93,8 +103,8 @@ export function findAudioFile(
     return originalPath;
   }
 
-  if (!originalPath.includes(path.sep) && sfDir) {
-    const candidate = path.join(sfDir, originalPath);
+  if (!originalPath.includes(separator) && sfDir) {
+    const candidate = join(sfDir, originalPath);
     if (probe.isFile(candidate)) {
       return candidate;
     }
@@ -110,7 +120,18 @@ export function findClipAudioFile(
   probe: MissingAudioFileProbe = defaultFileProbe,
   native: typeof path.posix = path,
 ): string | null {
-  if (!native.isAbsolute(file)) return findAudioFile(file, context, probe);
+  if (/^file:/i.test(file)) {
+    const candidate = resolveAudioPath(file, null, native.sep === '\\' ? 'win32' : 'linux');
+    return candidate && probe.isFile(candidate) ? candidate : null;
+  }
+  if (!native.isAbsolute(file))
+    return findAudioInSearchPath(
+      file,
+      context,
+      probe,
+      native.sep === '/' ? joinPosixAudioPath : native.join,
+      native.sep,
+    );
   const driveRooted = native.sep === '\\' && native.parse(file).root.length === 1;
   const candidate = driveRooted ? native.resolve(context.projectDirectory ?? '.', file) : file;
   return probe.isFile(candidate) ? candidate : null;
