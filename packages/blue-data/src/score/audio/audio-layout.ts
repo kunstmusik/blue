@@ -21,6 +21,8 @@ export interface AudioFileLayoutObservation {
   readonly status: SourceObservationStatus;
   /** Sample rate in hertz when the host could determine it. */
   readonly sampleRate?: number;
+  /** Observed complete length in source frames (samples per channel). */
+  readonly frameCount?: number;
   /** Source duration in seconds when available. */
   readonly duration?: number;
 }

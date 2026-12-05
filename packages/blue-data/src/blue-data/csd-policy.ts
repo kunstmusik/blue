@@ -80,6 +80,7 @@ import {
   appendFtgenTableNumbers,
 } from './csd-parameter-score';
 export { buildScoreText };
+import { getBoundedScoreGlobalScore, planScoreAudioExcerpts } from './csd-audio-clip-score';
 import { computeDiskPruningSet, getEffectiveTrackLayerMuteSoloMode } from './csd-disk-pruning';
 
 /** Generated Csound text and render-local bindings that a host can use to control the compiled snapshot. */
@@ -349,6 +350,8 @@ function prepareStandardCSDScoreGeneration(state: StandardCSDState) {
   const pruneInaudibleTracks =
     gateContext?.mode === 'fixed' ? computeDiskPruningSet(blueData, gateContext) : undefined;
   const prunedDurationSink = { value: 0 };
+  if (!state.runtimeScore)
+    planScoreAudioExcerpts(blueData, compileData, baseGlobalSco, startTime, endTime);
   deferSoundInstruments(compileData);
 
   Object.assign(state, {
@@ -433,6 +436,9 @@ function prepareStandardCSDOrchestraInputs(
   }
 
   const arrangementGlobalSco = clonedArrangement.generateGlobalSco(compileData);
+  scoreGlobalPrefix =
+    getBoundedScoreGlobalScore(compileData, arrangementGlobalSco, startTime, endTime) ??
+    scoreGlobalPrefix;
   // Pruned tracks still hold their scheduling share of the render length.
   const totalDur = Math.max(getNoteListDuration(blueData, noteList), prunedDurationSink.value);
   const processingStart = startTime;

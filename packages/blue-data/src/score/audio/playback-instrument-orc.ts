@@ -162,3 +162,37 @@ export function getPlaybackInstrumentOrc(panningEnabled = false, nchnls = 2): st
   }
   return PLAYBACK_INSTRUMENT_ORC_PANNING;
 }
+
+export function boundedPlaybackInstrumentOrc(options: {
+  readonly reader: string;
+  readonly channels: 1 | 2;
+  readonly nchnls: number;
+  readonly panning: boolean;
+  readonly outputs?: readonly [string, string];
+}): string {
+  const { reader, channels, nchnls, panning, outputs } = options;
+  const sourceMono = channels === 1;
+  const width = sourceMono && panning && nchnls !== 1 ? ' / sqrt(2)' : '';
+  const left =
+    nchnls === 1 && !sourceMono
+      ? '(aBlueClipLeft + aBlueClipRight) * 0.5'
+      : `aBlueClipLeft${width}`;
+  const right = sourceMono ? `aBlueClipLeft${width}` : 'aBlueClipRight';
+  const lines = [
+    reader,
+    'aBlueClipFade, aBlueClipInverse blue_fade p6, p7, p9, p8, p11, p10',
+    `aBlueClipOutL = ${left} * aBlueClipFade`,
+  ];
+  if (nchnls !== 1) lines.push(`aBlueClipOutR = ${right} * aBlueClipFade`);
+  if (outputs) {
+    lines.push(`${outputs[0]} += aBlueClipOutL`);
+    if (nchnls !== 1 && (!sourceMono || panning)) lines.push(`${outputs[1]} += aBlueClipOutR`);
+  } else if (nchnls === 1) {
+    lines.push('outc aBlueClipOutL');
+  } else {
+    lines.push(
+      sourceMono && !panning ? 'outc aBlueClipOutL, 0' : 'outc aBlueClipOutL, aBlueClipOutR',
+    );
+  }
+  return lines.join('\n') + '\n';
+}

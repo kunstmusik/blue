@@ -239,3 +239,35 @@ describe('project Clips version 1', () => {
     }
   });
 });
+
+it('validates and retains a bounded offline AudioClip through the owning project root', () => {
+  const { data } = clipFixture();
+  const original = data.saveToString();
+  const timing = '<audioTiming version="1" mode="sync" endSeconds="8" sourceBpm="120"/>';
+  const section = `<clips version="1"><scene id="scene" name="Audio" color="#000000">
+    <clip groupId="g1" trackId="t-g1" id="audio" mode="loop"><audioClip>
+      <audioFile>offline.wav</audioFile><fileStart>6</fileStart><start>0</start><duration>4</duration>
+      ${timing}
+    </audioClip></clip></scene></clips>`;
+  const project = (input: string) => original.replace('</blueData>', input + '</blueData>');
+  const loaded = BlueData.loadFromString(project(section));
+  const cell = loaded.getClips().getCell('scene', 'g1', 't-g1');
+  expect(cell?.kind).toBe('clip');
+  const item = (cell as { item: AudioClip }).item;
+  expect(item.getExcerpt()).toEqual({ mode: 'sync', endSeconds: 8, sourceBpm: 120 });
+  const saved = loaded.saveToString();
+  expect(BlueData.loadFromString(saved).saveToString()).toBe(saved);
+  for (const bad of [
+    timing + timing,
+    timing.replace('version="1"', 'version="2"'),
+    timing.replace('mode="sync"', 'mode="original"'),
+    timing.replace('sourceBpm="120"', 'unknown="120"'),
+    timing.replace('endSeconds="8"', 'endSeconds="6"'),
+    timing.replace('endSeconds="8"', 'endSeconds="8junk"'),
+    timing.replace('/>', '>payload</audioTiming>'),
+  ]) {
+    const rejected = readProjectXml(project(section.replace(timing, bad)));
+    expect(rejected.ok).toBe(false);
+    expect(rejected.diagnostics.at(-1)?.path).toContain('audioClip');
+  }
+});

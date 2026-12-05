@@ -31,7 +31,10 @@ import {
   setRuntimeScoreSources,
 } from '../score/runtime-score-provenance';
 import { Track, type TrackItem } from '../score/track/track';
-import { prepareClipAudioReaders } from '../score/track/track-audio-playback';
+import {
+  prepareClipAudioReaders,
+  registerPreparedClipAudio,
+} from '../score/track/track-audio-playback';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
 import { GenericScore } from '../sound-objects/generic-score';
 import { Instance } from '../sound-objects/instance';
@@ -203,7 +206,19 @@ interface CompiledClips {
   startupDependencySignature: string;
 }
 
-function clipPlan(data: BlueData, clips: readonly ClipPlaybackSelection[]) {
+/** Fixed clock and output layout used by native Clips playback. */
+export interface ClipPlaybackProfile {
+  /** Quarter-note beats per minute. */
+  readonly bpm: number;
+  /** Audio sample frames per second. */
+  readonly sampleRate: number;
+}
+
+/**
+ * Resolves the fixed realtime clock and output rate for a native Clips performance.
+ * @throws If the project tempo or realtime audio layout cannot support Clips.
+ */
+export function getClipPlaybackProfile(data: BlueData): ClipPlaybackProfile {
   const properties = data.getProjectProperties();
   if (
     getNchnls(data) !== 2 ||
@@ -225,6 +240,22 @@ function clipPlan(data: BlueData, clips: readonly ClipPlaybackSelection[]) {
   if (!Number.isFinite(secondsPerBeat)) {
     throw new Error('Use a project tempo with a finite beat duration for Clips playback.');
   }
+  return { bpm, sampleRate: Number(properties.sampleRate) };
+}
+
+/** Disposable audio prepared by the host for selected synced Clips. */
+export interface ClipPlaybackOptions extends RuntimeScoreOptions {
+  /** Verified private playback filenames, keyed by occupied bin ID. */
+  readonly preparedAudioByClipId?: ReadonlyMap<string, string>;
+}
+
+function clipPlan(
+  data: BlueData,
+  clips: readonly ClipPlaybackSelection[],
+  options: ClipPlaybackOptions,
+) {
+  const { bpm } = getClipPlaybackProfile(data);
+  const secondsPerBeat = 60 / bpm;
   const sources = data.getScore();
   const snapshot = data.deepCopyWithoutScoreLayers('history');
   snapshot.setRenderStartTime(0);
@@ -307,7 +338,16 @@ function clipPlan(data: BlueData, clips: readonly ClipPlaybackSelection[]) {
         );
       }
       const roll = qualifyClipSource(item, context);
-      const durationBeats = item.getSubjectiveDuration().toBeats(context);
+      const durationBeats =
+        item instanceof AudioClip
+          ? item.getTimelineDurationBeats(context)
+          : item.getSubjectiveDuration().toBeats(context);
+      if (item instanceof AudioClip && item.getExcerpt()?.mode === 'sync') {
+        const prepared = options.preparedAudioByClipId?.get(cell.id);
+        if (!prepared)
+          throw new Error('Prepare the synced original recording before launching this clip.');
+        registerPreparedClipAudio(compileData, item, prepared);
+      }
       if (!Number.isFinite(durationBeats) || durationBeats <= 0)
         throw new Error('Set a finite positive clip duration.');
       if (
@@ -416,10 +456,10 @@ function clipPreparationError(error: unknown): ClipPlaybackPreparation {
 export function prepareClipPlayback(
   data: BlueData,
   clips: readonly ClipPlaybackSelection[],
-  options: RuntimeScoreOptions = {},
+  options: ClipPlaybackOptions = {},
 ): ClipPlaybackPreparation {
   try {
-    const plan = clipPlan(data, clips);
+    const plan = clipPlan(data, clips, options);
     return plan.finish(
       buildRuntimeScoreCSD(
         plan.snapshot,
@@ -447,13 +487,13 @@ export function prepareClipPlayback(
 export async function prepareClipPlaybackAsync(
   data: BlueData,
   clips: readonly ClipPlaybackSelection[],
-  options: RuntimeScoreOptions = {},
+  options: ClipPlaybackOptions = {},
   session?: JavaScriptSession,
   runtimeClient?: JavaRuntimeClientContract | null,
   compiled?: Extract<ClipPlaybackPreparation, { eligible: true }>,
 ): Promise<ClipPlaybackPreparation> {
   try {
-    const plan = clipPlan(data, clips);
+    const plan = clipPlan(data, clips, options);
     if (compiled) {
       const { compileData, mixer } = createRenderSnapshot(
         plan.snapshot,

@@ -3,6 +3,7 @@ import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
 import { BSBKnob } from '../instruments/blue-synth-builder/bsb-knob';
 import { OpcodeDefinition } from '../opcodes/opcode-definition';
 import { GenericInstrument } from '../instruments/generic-instrument';
+import { AudioClip } from '../score/audio/audio-clip';
 import { Channel } from '../mixer/channel';
 import { AddProcessor } from '../note-processors/add-processor';
 import { PythonObject } from '../sound-objects/python-object';
@@ -322,4 +323,35 @@ describe('portable Clips playback', () => {
     );
     expect(level?.getCompilationVarName()).toBeTruthy();
   });
+});
+
+it('dispatches a detached synced derivative from output zero and keeps compilation stable', () => {
+  const { data, track, group, audioSelection } = fixture();
+  const cell = data
+    .getClips()
+    .getCell(audioSelection.sceneId, group.getUniqueId(), track.getUniqueId());
+  if (cell?.kind !== 'clip' || !(cell.item instanceof AudioClip))
+    throw new Error('Expected AudioClip');
+  const context = data.getScore().getTimeContext();
+  cell.item.editTiming(context, { kind: 'fitBpm', bpm: 120, startSeconds: 2, endSeconds: 4 });
+  data.getGlobalOrcSco().setGlobalSco('t 0 120');
+  const original = data.saveToString();
+  const prepare = (file: string) =>
+    prepareClipPlayback(data, [audioSelection], {
+      layoutManifest: manifest,
+      preparedAudioByClipId: new Map([[audioSelection.clipId, file]]),
+    });
+  expect(prepareClipPlayback(data, [audioSelection], { layoutManifest: manifest })).toMatchObject({
+    eligible: false,
+    reason: expect.stringContaining('Prepare the synced original recording'),
+  });
+  const first = prepare('/private/one.wav');
+  const second = prepare('/private/two.wav');
+  if (!first.eligible || !second.eligible) throw new Error('Clip preparation was rejected');
+  expect(first.startupDependencySignature).toBe(second.startupDependencySignature);
+  expect(first.startup.csdText).toBe(second.startup.csdText);
+  const fields = first.clips[0]!.events[0]!.pfields;
+  expect(fields.slice(4, 12)).toEqual([0, 0, 2, 0, 0.125, 0, 0.25, 0]);
+  expect(new TextDecoder().decode(Uint8Array.from(fields.slice(12)))).toBe('/private/one.wav');
+  expect(data.saveToString()).toBe(original);
 });

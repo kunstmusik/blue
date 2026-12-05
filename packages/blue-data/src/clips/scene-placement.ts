@@ -1,4 +1,5 @@
 import type { BlueData } from '../blue-data';
+import { excerptDuration, sourceDeltaAtEdge } from '../score/audio/audio-clip-timing';
 import { AudioClip } from '../score/audio/audio-clip';
 import type { Track, TrackItem } from '../score/track/track';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
@@ -88,7 +89,12 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
   const { startBeat } = request;
   const blockers: string[] = [];
   const tracks: ClipPlacementTrack[] = [];
-  const recipes: { track: Track; item: TrackItem; interval: ClipPlacementInterval }[] = [];
+  const recipes: {
+    track: Track;
+    item: TrackItem;
+    interval: ClipPlacementInterval;
+    boundedEndSeconds?: number;
+  }[] = [];
   let durationBeats = request.durationBeats ?? 0;
   const result = () => ({
     preview: { startBeat, endBeat: startBeat + durationBeats, durationBeats, tracks, blockers },
@@ -190,6 +196,7 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
       Number.isFinite(item.getAudioDuration()) &&
       item.getAudioDuration() >= 0;
     const intervals: ClipPlacementInterval[] = [];
+    const boundedEnds = new Map<ClipPlacementInterval, number>();
     for (let i = 0; i < count; i++) {
       const offset = i * duration;
       const start = startBeat + offset;
@@ -217,7 +224,29 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
         blockers.push(`${label}. The repeat at beat ${start} is not representable.`);
         break;
       }
-      intervals.push({ startBeat: start, endBeat: end, partial });
+      const interval = { startBeat: start, endBeat: end, partial };
+      intervals.push(interval);
+      if (partial && item instanceof AudioClip && canTrim) {
+        const excerpt = item.getExcerpt();
+        if (excerpt) {
+          const sourceStart = item.getFileStartTime();
+          const sourceEnd = sourceStart + sourceDeltaAtEdge(context, start, end, excerpt);
+          try {
+            const shortened = excerptDuration(sourceStart, { ...excerpt, endSeconds: sourceEnd });
+            if (
+              sourceEnd > excerpt.endSeconds ||
+              (excerpt.mode === 'sync' &&
+                Math.abs(shortened.getCsoundBeats() - intendedLength) > roundoff)
+            )
+              throw new RangeError(
+                'The requested source prefix is outside the excerpt or too short.',
+              );
+            boundedEnds.set(interval, sourceEnd);
+          } catch (error) {
+            blockers.push(`${label}. ${(error as Error).message}`);
+          }
+        }
+      }
       if (partial && !canTrim) {
         const clipName = item.getName() || item.constructor.name;
         blockers.push(
@@ -228,7 +257,10 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
 
     for (const existing of track) {
       const existingStart = existing.getStartTime().toBeats(context);
-      const existingDuration = existing.getSubjectiveDuration().toBeats(context);
+      const existingDuration =
+        existing instanceof AudioClip
+          ? existing.getTimelineDurationBeats(context)
+          : existing.getSubjectiveDuration().toBeats(context);
       const existingEnd = existingStart + existingDuration;
       if (
         !Number.isFinite(existingStart) ||
@@ -271,7 +303,8 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
       trackName: track.getName(),
       intervals,
     });
-    for (const interval of intervals) recipes.push({ track, item, interval });
+    for (const interval of intervals)
+      recipes.push({ track, item, interval, boundedEndSeconds: boundedEnds.get(interval) });
   }
   return result();
 }
@@ -297,12 +330,19 @@ export function prepareClipPlacement(
   const { preview, recipes } = buildPlacement(data, request);
   if (preview.blockers.length) return { preview, placements: [] };
   const placements: PreparedClipPlacement[] = [];
-  for (const { track, item, interval } of recipes) {
+  for (const { track, item, interval, boundedEndSeconds } of recipes) {
     try {
       const copy = copyClipItem(data, item);
       copy.setStartTime(TimePosition.beats(interval.startBeat));
-      if (interval.partial)
-        copy.setSubjectiveDuration(TimeDuration.beats(interval.endBeat - interval.startBeat));
+      if (interval.partial) {
+        if (copy instanceof AudioClip && boundedEndSeconds !== undefined)
+          copy.editTiming(data.getScore().getTimeContext(), {
+            kind: 'excerpt',
+            startSeconds: copy.getFileStartTime(),
+            endSeconds: boundedEndSeconds,
+          });
+        else copy.setSubjectiveDuration(TimeDuration.beats(interval.endBeat - interval.startBeat));
+      }
       placements.push({ track, item: copy });
     } catch (error) {
       preview.blockers.push(

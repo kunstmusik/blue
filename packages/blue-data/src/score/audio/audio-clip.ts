@@ -8,10 +8,20 @@
  */
 import { ScoreObject } from '../../score/score-object';
 import { TimePosition } from '../../time/time-position';
+import { TimeBase } from '../../time/time-base';
 import { TimeDuration } from '../../time/time-duration';
 import { TimeContext } from '../../time/time-context';
 import { beatsToDuration } from '../../time/time-unit-math';
 import { beatsToTimePosition } from '../../time/time-utilities';
+import {
+  edgeForSourceDelta,
+  editExcerpt,
+  excerptDuration,
+  sourceDeltaAtEdge,
+  validateAudioClipFades,
+  type AudioClipExcerpt,
+  type AudioClipTimingEdit,
+} from './audio-clip-timing';
 import { FadeType, fadeTypeFromString } from './fade-type';
 import { Element } from '../../serialization/xml-reader';
 import { checkRoot, checkShape, parseXmlNumber, readText, readBoolean } from '../../utilities/xml';
@@ -57,6 +67,7 @@ export class AudioClip implements ScoreObject {
   private _numChannels = 0;
   private _audioDuration = 0;
   private _fileStartTime = 0;
+  private _excerpt?: AudioClipExcerpt;
   private _fadeIn = 0;
   private _fadeInType = FadeType.LINEAR;
   private _fadeOut = 0;
@@ -79,6 +90,7 @@ export class AudioClip implements ScoreObject {
     clip._numChannels = src._numChannels;
     clip._audioDuration = src._audioDuration;
     clip._fileStartTime = src._fileStartTime;
+    clip._excerpt = src.getExcerpt();
     clip._fadeIn = src._fadeIn;
     clip._fadeInType = src._fadeInType;
     clip._fadeOut = src._fadeOut;
@@ -107,7 +119,10 @@ export class AudioClip implements ScoreObject {
   getSubjectiveDuration(): TimeDuration {
     return this._durationUnit;
   }
+  /** Sets the legacy duration. Bounded AudioClip duration is owned by the excerpt. */
   setSubjectiveDuration(value: TimeDuration): void {
+    if (this._excerpt && !value.equals(this._durationUnit))
+      throw new RangeError('Trim the source excerpt to change the bounded AudioClip duration.');
     this._durationUnit = value;
   }
 
@@ -118,45 +133,134 @@ export class AudioClip implements ScoreObject {
     this._color = color;
   }
 
+  /** Returns the permitted offsets of the left edge, in project beats. */
   getResizeLeftLimits(context: TimeContext): number[] {
-    const startBeats = this._startTimePosition.toBeats(context);
-    const durBeats = this._durationUnit.toBeats(context);
-    const leftLimit = this._looping ? -startBeats : Math.max(-startBeats, -this._fileStartTime);
-    return [leftLimit, durBeats];
+    const start = this._startTimePosition.toBeats(context);
+    const earliest =
+      !this._excerpt && this._looping
+        ? 0
+        : edgeForSourceDelta(context, start, -this._fileStartTime, this._excerpt);
+    return [Math.max(0, earliest) - start, this.getTimelineDurationBeats(context)];
   }
 
-  /** Returns the permitted offsets of the clip's right edge in beats for the supplied timing context. */
+  /** Returns the permitted offsets of the right edge, in project beats. */
   getResizeRightLimits(context: TimeContext): number[] {
-    const durBeats = this._durationUnit.toBeats(context);
-    return this._looping
-      ? [-durBeats, Infinity]
-      : [-durBeats, this._audioDuration - (durBeats + this._fileStartTime)];
-  }
-
-  resizeLeft(context: TimeContext, newStartTime: number): void {
-    const currentStart = this._startTimePosition.toBeats(context);
-    const currentDuration = this._durationUnit.toBeats(context);
-    const diff = currentStart - newStartTime;
-    let fileStart = this._fileStartTime - diff;
-    const audioDur = this._audioDuration;
-
-    if (audioDur > 0) {
-      while (fileStart < 0) fileStart += audioDur;
-      while (fileStart > audioDur) fileStart -= audioDur;
-    }
-
-    this._startTimePosition = beatsToTimePosition(
-      newStartTime,
-      this._startTimePosition.getTimeBase(),
+    const duration = this.getTimelineDurationBeats(context);
+    if ((!this._excerpt && this._looping) || this._audioDuration <= 0) return [-duration, Infinity];
+    const start = this._startTimePosition.toBeats(context);
+    const latest = edgeForSourceDelta(
       context,
+      start,
+      this._audioDuration - this._fileStartTime,
+      this._excerpt,
     );
-    this._fileStartTime = fileStart;
-    this._durationUnit = TimeDuration.beats(currentDuration + diff);
+    return [-duration, latest - start - duration];
   }
 
-  resizeRight(context: TimeContext, newEndTime: number): void {
-    const currentStart = this._startTimePosition.toBeats(context);
-    this._durationUnit = TimeDuration.beats(newEndTime - currentStart);
+  /** Trims the left edge at an absolute project beat, maintaining the authored source rate. */
+  resizeLeft(context: TimeContext, beat: number): void {
+    this.editTiming(context, { kind: 'leftEdge', beat });
+  }
+
+  /** Trims the right edge at an absolute project beat, maintaining the authored source rate. */
+  resizeRight(context: TimeContext, beat: number): void {
+    this.editTiming(context, { kind: 'rightEdge', beat });
+  }
+
+  /** Returns the occupied project beats, including the placement of a bounded Original clip. */
+  getTimelineDurationBeats(context: TimeContext): number {
+    if (this._excerpt?.mode !== 'original') return this._durationUnit.toBeats(context);
+    const start = this._startTimePosition.toBeats(context);
+    return (
+      edgeForSourceDelta(context, start, this._excerpt.endSeconds - this._fileStartTime) - start
+    );
+  }
+
+  /** Returns an independent copy of the authored excerpt, or undefined for legacy Original playback. */
+  getExcerpt(): AudioClipExcerpt | undefined {
+    return this._excerpt && { ...this._excerpt };
+  }
+
+  /**
+   * Applies one source-aware timing edit. All source values are seconds and timeline edges are
+   * absolute project quarter-note beats. The clip remains unchanged if the edit fails validation.
+   * @throws RangeError when a source boundary, calibration, edge or fade is out of range.
+   */
+  editTiming(context: TimeContext, edit: AudioClipTimingEdit): void {
+    let start = this._startTimePosition.toBeats(context);
+    let end = start + this.getTimelineDurationBeats(context);
+    let source = this._fileStartTime;
+    let excerpt = this._excerpt;
+    let duration = this._durationUnit;
+    if (edit.kind === 'leftEdge' || edit.kind === 'rightEdge') {
+      const left = edit.kind === 'leftEdge';
+      const edge = left ? start : end;
+      if (
+        !Number.isFinite(edit.beat) ||
+        (left ? edit.beat < 0 || edit.beat >= end : edit.beat <= start)
+      )
+        throw new RangeError('The AudioClip edges must enclose a positive interval.');
+      const sourceDelta = sourceDeltaAtEdge(context, edge, edit.beat, excerpt);
+      if (left) {
+        start = edit.beat;
+        source += sourceDelta;
+        if (
+          !excerpt &&
+          this._looping &&
+          this._audioDuration > 0 &&
+          (source < 0 || source > this._audioDuration)
+        )
+          source = ((source % this._audioDuration) + this._audioDuration) % this._audioDuration;
+      } else {
+        end = edit.beat;
+        if (excerpt) excerpt = { ...excerpt, endSeconds: excerpt.endSeconds + sourceDelta };
+      }
+      if (!excerpt) {
+        if (left && this._audioDuration <= 0) source = Math.max(0, source);
+        if (
+          !this._looping &&
+          this._audioDuration > 0 &&
+          source + sourceDeltaAtEdge(context, start, end) > this._audioDuration + 1e-9
+        )
+          throw new RangeError('The AudioClip trim extends beyond the recording.');
+        duration = beatsToDuration(end - start, duration.getTimeBase(), context);
+      }
+    } else {
+      ({ startSeconds: source, excerpt } = editExcerpt(source, excerpt, edit));
+    }
+    if (
+      !Number.isFinite(source) ||
+      source < -1e-9 ||
+      (this._audioDuration > 0 && source > this._audioDuration)
+    )
+      throw new RangeError('Source start is outside the recording.');
+    source = Math.max(0, source);
+    if (excerpt) {
+      if (this._audioDuration > 0 && excerpt.endSeconds > this._audioDuration) {
+        if (
+          excerpt.endSeconds >
+          this._audioDuration + Math.abs(this._audioDuration) * Number.EPSILON * 8
+        )
+          throw new RangeError('Source end is outside the recording.');
+        excerpt = { ...excerpt, endSeconds: this._audioDuration };
+      }
+      duration = excerptDuration(source, excerpt);
+      const seconds =
+        excerpt.mode === 'original'
+          ? excerpt.endSeconds - source
+          : sourceDeltaAtEdge(context, start, start + duration.toBeats(context));
+      validateAudioClipFades(this._fadeIn, this._fadeOut, seconds);
+    }
+    if (edit.kind === 'leftEdge') {
+      this._startTimePosition = beatsToTimePosition(
+        start,
+        this._startTimePosition.getTimeBase(),
+        context,
+      );
+    }
+    this._fileStartTime = source;
+    this._durationUnit = duration;
+    this._excerpt = excerpt;
   }
 
   getCloneSourceHashCode(): number {
@@ -198,8 +302,10 @@ export class AudioClip implements ScoreObject {
   getFileStartTime(): number {
     return this._fileStartTime;
   }
-  /** Sets the offset into the source file in seconds. */
+  /** Sets the legacy source offset in seconds. Bounded excerpts use {@link editTiming}. */
   setFileStartTime(t: number): void {
+    if (this._excerpt && t !== this._fileStartTime)
+      throw new RangeError('Trim or slip the excerpt to change its source start.');
     this._fileStartTime = t;
   }
 
@@ -210,6 +316,20 @@ export class AudioClip implements ScoreObject {
   /** Sets the fade-in duration in seconds. */
   setFadeIn(t: number): void {
     this._fadeIn = t;
+  }
+
+  /**
+   * Sets both fade lengths in output seconds. A bounded excerpt must contain both fades.
+   * @throws If either value is not finite and nonnegative or the fades exceed a bounded pass.
+   */
+  editFades(context: TimeContext, fadeIn: number, fadeOut: number): void {
+    const start = this.getStartTime().toBeats(context);
+    const seconds = this._excerpt
+      ? sourceDeltaAtEdge(context, start, start + this.getTimelineDurationBeats(context))
+      : Infinity;
+    validateAudioClipFades(fadeIn, fadeOut, seconds);
+    this._fadeIn = fadeIn;
+    this._fadeOut = fadeOut;
   }
 
   /** Returns the fade-in gain curve. */
@@ -246,10 +366,11 @@ export class AudioClip implements ScoreObject {
   /** Sets the looping stored on the audio clip. */
   setLooping(context: TimeContext | null, looping: boolean): void {
     this._looping = looping;
-    if (!looping && context && this._audioDuration > 0) {
-      const durLimitBeats = context.secondsToBeats(
-        Math.max(0, this._audioDuration - this._fileStartTime),
-      );
+    if (!this._excerpt && !looping && context && this._audioDuration > 0) {
+      const start = this._startTimePosition.toBeats(context);
+      const durLimitBeats =
+        edgeForSourceDelta(context, start, Math.max(0, this._audioDuration - this._fileStartTime)) -
+        start;
       const durBeats = this._durationUnit.toBeats(context);
       if (durBeats > durLimitBeats) {
         this._durationUnit = beatsToDuration(
@@ -274,6 +395,14 @@ export class AudioClip implements ScoreObject {
     root.addElement(writeDouble('fileStart', this._fileStartTime));
     root.addElement(this._startTimePosition.saveAsXML().setName('startTime'));
     root.addElement(this._durationUnit.saveAsXML().setName('subjectiveDuration'));
+    if (this._excerpt) {
+      const timing = root.addElement('audioTiming');
+      timing.setAttribute('version', '1');
+      timing.setAttribute('mode', this._excerpt.mode);
+      timing.setAttribute('endSeconds', String(this._excerpt.endSeconds));
+      if (this._excerpt.sourceBpm !== undefined)
+        timing.setAttribute('sourceBpm', String(this._excerpt.sourceBpm));
+    }
     root.addElement(writeDouble('fadeIn', this._fadeIn));
     root.addElement('fadeInType').setText(this._fadeInType);
     root.addElement(writeDouble('fadeOut', this._fadeOut));
@@ -311,6 +440,7 @@ export class AudioClip implements ScoreObject {
         'fadeOutType',
         'looping',
         'backgroundColor',
+        'audioTiming',
       ],
       context,
     );
@@ -427,6 +557,59 @@ export class AudioClip implements ScoreObject {
           recovery: 'Make both duration forms agree.',
         });
       clip._durationUnit = value;
+    }
+    const timing = data.getElement('audioTiming');
+    if (timing) {
+      checkShape(timing, ['version', 'mode', 'endSeconds', 'sourceBpm'], [], context);
+      const at = context.at(timing);
+      const fail = (member: string, message: string) =>
+        at.error({
+          code: 'value',
+          member,
+          message,
+          recovery: 'Correct the AudioClip excerpt settings before reopening the resource.',
+        });
+      if (timing.getAttribute('version') !== '1')
+        throw fail('@version', 'Unsupported or missing AudioClip timing version.');
+      const mode = timing.getAttribute('mode');
+      if (mode !== 'original' && mode !== 'sync')
+        throw fail('@mode', 'AudioClip mode must be original or sync.');
+      const endSeconds = parseXmlNumber(timing.getAttribute('endSeconds') ?? '', at, '@endSeconds');
+      const sourceBpm = timing.hasAttribute('sourceBpm')
+        ? parseXmlNumber(timing.getAttribute('sourceBpm')!, at, '@sourceBpm')
+        : undefined;
+      if (sourceBpm === undefined ? mode === 'sync' : sourceBpm <= 0)
+        throw fail('@sourceBpm', 'Source BPM must be positive and is required for Sync.');
+      if (endSeconds <= clip._fileStartTime)
+        throw fail('@endSeconds', 'Source end must be later than fileStart.');
+      const excerpt: AudioClipExcerpt = {
+        mode,
+        endSeconds,
+        ...(sourceBpm === undefined ? {} : { sourceBpm }),
+      };
+      try {
+        const expected = excerptDuration(clip._fileStartTime, excerpt);
+        const base = expected.getTimeBase();
+        const value =
+          base === TimeBase.BEATS ? expected.getCsoundBeats() : expected.getTotalSeconds();
+        const actual =
+          base === TimeBase.BEATS
+            ? clip._durationUnit.getCsoundBeats()
+            : clip._durationUnit.getTotalSeconds();
+        if (
+          (!duration && !oldDuration) ||
+          clip._durationUnit.getTimeBase() !== base ||
+          Math.abs(actual - value) > Math.max(1e-9, 8 * Number.EPSILON * Math.abs(value))
+        )
+          throw new RangeError(
+            'Subjective duration must match the derived excerpt duration and unit.',
+          );
+        if (mode === 'original') validateAudioClipFades(clip._fadeIn, clip._fadeOut, value);
+        clip._durationUnit = expected;
+        clip._excerpt = excerpt;
+      } catch (error) {
+        throw fail('subjectiveDuration', (error as Error).message);
+      }
     }
     return providedContext ? clip : requireXmlValue(context.result(clip), sink);
   }

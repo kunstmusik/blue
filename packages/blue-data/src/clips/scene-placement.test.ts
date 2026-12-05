@@ -277,3 +277,35 @@ describe('finite scene placement', () => {
     expect(tracks.every((track) => track.length === 0)).toBe(true);
   });
 });
+
+it('materializes only the source prefix at the existing sync calibration', () => {
+  const { data, scene, tracks, setAudio, preview } = fixture();
+  const clip = audio(TimeDuration.beats(4));
+  const context = data.getScore().getTimeContext();
+  clip.editTiming(context, { kind: 'fitBeats', startSeconds: 6, endSeconds: 8, beats: 4 });
+  setAudio(0, clip, 'loop');
+  const request = { sceneId: scene.id, startBeat: 16, durationBeats: 6 };
+  const result = prepareClipPlacement(data, request);
+  expect(result.preview.blockers).toEqual([]);
+  const items = result.placements.map(({ item }) => item as AudioClip);
+  expect(
+    items.map((item) => [
+      item.getStartTime().toBeats(context),
+      item.getFileStartTime(),
+      item.getExcerpt()?.endSeconds,
+      item.getExcerpt()?.sourceBpm,
+      item.getSubjectiveDuration().toBeats(context),
+    ]),
+  ).toEqual([
+    [16, 6, 8, 120, 4],
+    [20, 6, 7, 120, 2],
+  ]);
+  expect(items.every((item) => item !== clip && item.getAudioFile() === clip.getAudioFile())).toBe(
+    true,
+  );
+  expect(items[0]).not.toBe(items[1]);
+  clip.setFadeIn(0.125);
+  expect(preview(6).blockers[0]).toContain('partial clip');
+  expect(prepareClipPlacement(data, request).placements).toHaveLength(0);
+  expect(tracks[0]).toHaveLength(0);
+});

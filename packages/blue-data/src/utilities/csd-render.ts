@@ -150,3 +150,68 @@ function getTempoAtSegmentEnd(tempoMap: TempoMap, beat: number): number {
 
   return tempoMap.getTempoAt(beat);
 }
+
+const SCORE_TEMPO_LINE = /^t(?:\s|[+-.0-9]|$)/;
+
+export function getScoreTempoLines(text: string): string[] {
+  return text.split(/\r?\n/).filter((line) => SCORE_TEMPO_LINE.test(line.trimStart()));
+}
+
+/** Read a literal Global Score tempo statement when its ordering and scope are provable. */
+export function readAudioClipScoreTempo(
+  text: string,
+): { clock: TempoMap; statement?: string } | null {
+  const lines = getScoreTempoLines(text);
+  if (lines.length > 1 || /(^|\n)\s*(?:#|s(?:\s|$)|m(?:\s|$)|n(?:\s|$)|r(?:\s|$))/.test(text))
+    return null;
+  const statement = lines[0];
+  if (statement === undefined) return { clock: new TempoMap() };
+  const tokens = statement.trim().slice(1).split(';', 1)[0].trim().split(/\s+/);
+  if (
+    tokens.length < 2 ||
+    tokens.length % 2 ||
+    Number(tokens[0]) !== 0 ||
+    tokens.some((token) => !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(token))
+  )
+    return null;
+  let previousBeat = -1;
+  for (let i = 0; i < tokens.length; i += 2) {
+    const beat = Number(tokens[i]);
+    const tempo = Number(tokens[i + 1]);
+    if (!Number.isFinite(beat) || beat < previousBeat || !Number.isFinite(tempo) || tempo <= 0)
+      return null;
+    previousBeat = beat;
+  }
+  const clock = TempoMap.createTempoMap(tokens.join(' '));
+  return clock ? { clock, statement } : null;
+}
+
+function audioClipTempoAt(clock: TempoMap, beat: number, left: boolean): number {
+  for (let i = 0; i + 1 < clock.size(); i++) {
+    const from = clock.getBeat(i);
+    const to = clock.getBeat(i + 1);
+    if (beat < from || (left ? beat > to : beat >= to) || from === to) continue;
+    const tempo = clock.getTempo(i);
+    if (clock.getCurveType(i) === CurveType.CONSTANT) return tempo;
+    // Csound interpolates seconds per beat, so a truncated ramp needs the same period.
+    const fraction = (beat - from) / (to - from);
+    return 1 / ((1 - fraction) / tempo + fraction / clock.getTempo(i + 1));
+  }
+  return clock.getTempoAt(beat);
+}
+
+export function rebaseAudioClipTempoStatement(clock: TempoMap, start: number, end: number): string {
+  if (!clock.isEnabled()) return '';
+  const points = [`t 0 ${formatJavaDouble(audioClipTempoAt(clock, start, false))}`];
+  for (let i = 0; i < clock.size(); i++) {
+    const beat = clock.getBeat(i);
+    if (beat > start && (end <= start || beat < end)) appendTempoPoint(points, clock, i, start);
+  }
+  if (end > start) {
+    points.push(
+      formatJavaDouble(end - start),
+      formatJavaDouble(audioClipTempoAt(clock, end, true)),
+    );
+  }
+  return points.join(' ');
+}
