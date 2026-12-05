@@ -27,7 +27,9 @@ file the project will use under its managed-copy or reference policy. The host r
 files and the project directory with the same native filesystem operation before comparing them.
 A file inside the project keeps a relative reference that resolves after moving the project
 directory. An external selection keeps its original path spelling. Saving a Clips project through
-another pathname for the same directory preserves its relative references.
+another pathname for the same directory preserves its relative references. Saving in a different
+directory preserves how the filesystem follows the authored path, including symlink parent
+traversal and paths to temporarily missing recordings.
 
 Normalize scans the verified source at native sample rate. It includes frames whose sample times
 fall in the half-open source interval `[start, end)`. It measures peak magnitude across both

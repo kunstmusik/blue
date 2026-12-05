@@ -167,3 +167,7 @@ Deliver T001–T021 first for a usable timeline AudioClip with zero scenes. Add 
 ## Phase 14: Convergence
 
 - [X] T075 CRITICAL — Preserve project-relative managed recording references when relinking AudioClips in Score and Clips on Windows. The native CI run saved an absolute temporary path for a file copied inside the project's media folder. Resolve the recording and its project base consistently at the host path boundary, retain the intended external location for unmanaged files, and verify the saved reference, playback resolution after moving and reopening the project, and Undo/Redo. Cover Windows path aliases or casing and the actual Windows run per FR-011, SC-005, T041 and the constitution's host-path portability rules (contradicts).
+
+## Phase 15: Convergence
+
+- [X] T076 CRITICAL — Preserve the physical recording selected by an authored relative Clips path when Save As moves the project file into a different directory. An existing `link/../drum.wav` reached the intended take before saving, but the reopened project selected a different recording at the lexically shortened path. Verify original-file identity through save/reopen for a real symbolic-link parent traversal, retain unresolved references for later relink, and preserve the existing behavior of ordinary relative, absolute and Windows paths per SC-005, the plan's Save As decision and the constitution's host-path portability rules (contradicts).

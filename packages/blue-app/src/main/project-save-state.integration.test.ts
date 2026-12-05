@@ -11,6 +11,7 @@ import { resolveProjectSaveDecision } from './project-replacement-flow';
 import { getWindowTitle } from '../shared/window-title';
 import { MockHistoryContext } from './project-history-test-support';
 import { createProjectLifecycle } from './project-lifecycle';
+import { writeProjectXml } from './project-file-writer';
 import { relocateClipMediaPath } from './clip-media-paths';
 import { AudioFileAccess } from './audio-file-access';
 import { resolveAudioPath } from './audio-path';
@@ -267,6 +268,105 @@ describe('project save-state consumers stay consistent (spec 109 US3)', () => {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform === 'win32').each([
+    { link: 'live', available: true, aliases: false },
+    { link: 'dangling', available: false, aliases: false },
+    { link: 'live with aliased project directories', available: true, aliases: true },
+  ])(
+    'preserves a $link symlink parent traversal across Save As and reopen',
+    async ({ available, aliases }) => {
+      const { session, history } = setup();
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-symlink-save-as-'));
+      try {
+        const sourceDirectory = path.join(directory, 'authoring');
+        const destinationDirectory = path.join(directory, 'moved');
+        const mediaDirectory = path.join(directory, 'recordings');
+        const linkTarget = path.join(mediaDirectory, 'nested');
+        fs.mkdirSync(sourceDirectory);
+        fs.mkdirSync(destinationDirectory);
+        fs.mkdirSync(mediaDirectory);
+        if (available) fs.mkdirSync(linkTarget);
+        fs.symlinkSync(
+          path.relative(sourceDirectory, linkTarget),
+          path.join(sourceDirectory, 'link'),
+        );
+
+        const original = buildWavBytes(2, 48000, 16, 12);
+        const decoy = buildWavBytes(1, 44100, 16, 8);
+        fs.writeFileSync(path.join(mediaDirectory, 'drum.wav'), original);
+        fs.writeFileSync(path.join(sourceDirectory, 'drum.wav'), decoy);
+
+        const data = new BlueData();
+        const group = new TrackLayerGroup();
+        const track = group.newLayerAt(0);
+        data.getScore().push(group);
+        const item = new AudioClip();
+        item.setAudioFile('link/../drum.wav');
+        item.setSubjectiveDuration(TimeDuration.beats(1));
+        const scene = data.getClips().addScene();
+        data.getClips().setCell(scene.id, {
+          kind: 'clip',
+          groupId: group.getUniqueId(),
+          trackId: track.getUniqueId(),
+          id: 'symlink-clip',
+          item,
+          mode: 'oneShot',
+        });
+        let source = path.join(sourceDirectory, 'source.blue');
+        let destination = path.join(destinationDirectory, 'copy.blue');
+        if (aliases) {
+          const aliasParent = path.join(directory, 'aliases');
+          fs.mkdirSync(aliasParent);
+          const sourceAlias = path.join(directory, 'source alias');
+          const destinationAlias = path.join(aliasParent, 'destination alias');
+          fs.symlinkSync(sourceDirectory, sourceAlias);
+          fs.symlinkSync(destinationDirectory, destinationAlias);
+          source = path.join(sourceAlias, 'source.blue');
+          destination = path.join(destinationAlias, 'copy.blue');
+        }
+        const write = (project: BlueData, file: string) =>
+          writeProjectXml(file, project.saveToString());
+        const lifecycle = createProjectLifecycle({ session, history });
+        const open = (filePath: string) =>
+          lifecycle.open(() => ({
+            data: BlueData.loadFromString(fs.readFileSync(filePath, 'utf8')),
+            filePath,
+          }));
+        const access = new AudioFileAccess(() => session.read());
+        const readRecording = async () => {
+          const cell = session.read().data?.getClips().getScene(scene.id)?.cells[0];
+          if (cell?.kind !== 'clip' || !(cell.item instanceof AudioClip))
+            throw new Error('Expected saved audio clip');
+          const bytes = await access.readScoreBytes(cell.item.getAudioFile(), 'clip');
+          return bytes && new Uint8Array(bytes);
+        };
+
+        write(data, source);
+        await open(source);
+        expect(await readRecording()).toEqual(available ? original : null);
+        expect(await lifecycle.saveAs(destination, write)).toBe(true);
+        await open(destination);
+        expect(await readRecording()).toEqual(available ? original : null);
+
+        if (!available) {
+          const missing = () =>
+            collectMissingAudioFiles(session.read().data!, {
+              projectDirectory: path.dirname(destination),
+              sfDir: null,
+            });
+          expect(missing()).toEqual([
+            { originalPath: expect.any(String), owners: new Set(['clips']) },
+          ]);
+          fs.mkdirSync(linkTarget);
+          expect(await readRecording()).toEqual(original);
+          expect(missing()).toEqual([]);
+        }
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('preserves the exact Windows clip media reference across drive changes', () => {
     const original = path.win32.join('C:\\music', 'source.blue');

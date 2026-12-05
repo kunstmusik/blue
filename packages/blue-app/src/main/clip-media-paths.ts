@@ -8,6 +8,7 @@ import {
   type BlueData,
   type TrackItem,
 } from '@blue/data';
+import { joinPosixAudioPath } from './audio-path';
 import type { ProjectSessionSnapshot } from './project-session';
 import { isSameProjectPathIdentity } from './project-path';
 
@@ -32,7 +33,7 @@ function clipMediaRelocation(from: string | null, to: string | null, platform = 
   const native = platform === 'win32' ? path.win32 : path.posix;
   const fromDirectory = from ? native.dirname(from) : native.resolve('.');
   const toDirectory = to ? native.dirname(to) : native.resolve('.');
-  let sameDirectory: boolean | undefined;
+  let relocateRelative: ((file: string) => string) | undefined;
   return (file: string): string => {
     const windowsRootRelative = platform === 'win32' && /^[\\/](?![\\/])/.test(file);
     if (
@@ -41,30 +42,51 @@ function clipMediaRelocation(from: string | null, to: string | null, platform = 
       (!windowsRootRelative && (path.win32.isAbsolute(file) || path.posix.isAbsolute(file)))
     )
       return file;
-    const source = native.resolve(fromDirectory, file);
     if (windowsRootRelative) {
+      const source = native.resolve(fromDirectory, file);
       return isSameProjectPathIdentity(source, native.resolve(toDirectory, file), platform)
         ? file
         : source;
     }
-    sameDirectory ??= sameClipMediaDirectory(fromDirectory, toDirectory, native, platform);
-    return sameDirectory ? file : native.relative(toDirectory, source);
+    relocateRelative ??= relativeMediaRelocation(fromDirectory, toDirectory, native, platform);
+    return relocateRelative(file);
   };
 }
 
-function sameClipMediaDirectory(
+function relativeMediaRelocation(
   from: string,
   to: string,
   native: typeof path.posix,
   platform: string,
-): boolean {
-  if (from === to) return true;
+): (file: string) => string {
+  if (from === to) return (file) => file;
+  let sourceDirectory: string;
+  let destinationDirectory: string;
   try {
-    return isSameProjectPathIdentity(realpathSync.native(from), realpathSync.native(to), platform);
+    sourceDirectory = realpathSync.native(from);
+    destinationDirectory = realpathSync.native(to);
+    if (isSameProjectPathIdentity(sourceDirectory, destinationDirectory, platform)) {
+      return (file) => file;
+    }
   } catch {
-    // New or missing destinations still use the authored lexical anchors.
-    return native.resolve(from) === native.resolve(to);
+    if (native === path.posix) {
+      // Without both physical anchors, preserve the original source path and let the host walk it.
+      const originalDirectory = native.isAbsolute(from)
+        ? from
+        : joinPosixAudioPath(process.cwd(), from);
+      return (file) => joinPosixAudioPath(originalDirectory, file);
+    }
+    if (native.resolve(from) === native.resolve(to)) return (file) => file;
+    return (file) => native.relative(to, native.resolve(from, file));
   }
+  if (native === path.win32) return (file) => native.relative(to, native.resolve(from, file));
+
+  const prefix = native.relative(destinationDirectory, sourceDirectory);
+  return (file) =>
+    // A parent component can depend on a preceding symlink, even if it is dangling.
+    file.split('/').includes('..')
+      ? joinPosixAudioPath(prefix, file)
+      : native.relative(destinationDirectory, joinPosixAudioPath(sourceDirectory, file));
 }
 
 export function forEachOwnedClipMedia(
