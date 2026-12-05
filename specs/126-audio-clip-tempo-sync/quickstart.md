@@ -16,7 +16,7 @@ pnpm --filter @blue/app dev
 
 ## 1. Fit audio on Score with zero scenes (US1)
 
-1. Create a project with a Score Track, no scenes, zero render tail and a constant 90 BPM. Leave Clips closed. Drop the 120 BPM four-beat recording on the timeline, choose **Fit to Beats**, and enter 4. Repeat using source BPM 120. Check the waveform grid, start, end, fades and unchanged file path.
+1. Create a project with a Score Track, no scenes, zero render tail and a constant 90 BPM. Leave Clips closed. Drop the 120 BPM four-beat recording onto the timeline. Focus it, press Shift+F10 and choose **Fit to Beats…**. Tab to **Beats**, type 4 and press Enter. Check **Sync**, the beat ruler, source boundaries, fades and original file reference. Use the native **Edit > Undo** to restore Original. Tab to **BPM**, type 120 and invoke **File > Save** while the field stays focused. Reopen the file, confirm the fit, and check that Save and Save As each settle one labeled edit.
 2. From beat zero play, render to WAV and export a CSD. Close Blue and run the exported file with its original media available and the app’s private cache unavailable. For example, in the export directory run `csound -W -s -o check.wav exported.csd`. Expect four beats in 2.667 s, 440 Hz within 10 cents, and the phrase endpoint within 2 ms. At 150 BPM expect 1.600 s. At Original speed an unclipped two-second file still reads at its recorded pitch/rate.
 3. On the stereo fixture fit seconds 6–8 to four beats. Test a timeline item beginning at a nonzero beat and start both Play and disk render at its midpoint. Identify the second phrase by its distinct frequencies/levels. The post-excerpt sentinel must be inaudible. Test original/synced left and right trims, slip and whole-item move, a 120 BPM native left trim of one beat (0.5 source seconds), and a fade whose phase is audible on seek. Undo/Redo each committed edit.
 4. Add a tempo step just before the clip, at its start and at its exclusive end. Each steady audible span works. Put an unequal step or a crossing ramp inside it. The diagnostic identifies the item and leaves an existing output intact. Seek into a constant tail after a change. Repeat with effective Global Score tempo and with an unplaced or missing bin unrelated to the timeline.
@@ -24,6 +24,10 @@ pnpm --filter @blue/app dev
 ## 2. Import audio straight into a bin (US2)
 
 Use an empty, Stop and occupied bin. Import via File Manager, an OS file and the focused bin’s file picker. Each successful import creates one native One-shot and zero timeline items. Test both managed-copy and external-reference policies. Undo and redo restore the precise previous occupant, target ID, media and dirty state. Repeat the picker and editor using the keyboard in a detached window. Try cancellation, multiselect, unreadable/unsupported media, a changed destination, and two simultaneous imports of the same managed file. The losing operation cannot remove an adopted recording.
+
+Open the bin editor in docked Clips and again from detached Clips. Float the Score Object Editor to exercise its independent window. Tab to **Beats** or **BPM**, type the calibration and press Enter or Tab. During a second edit invoke native Save As while the input remains focused. Check the reopened fit and edit history. Use **Original**, **Sync** and **Re-Pitch**, try **Set Downbeat** from the waveform cursor, and switch between **One-shot** and **Loop**. Native Undo/Redo must restore the setting, bin ID, saved-state indicator and fit.
+
+For both owners, fit a three-second excerpt with a silent leader and unequal stereo tones. Edit Gain, Pitch, Detune, Reverse, Invert Polarity and Channel Mode in separate history steps. Verify Re-Pitch duration and its pitch multiplier at a different project BPM, then return to Sync and confirm that stored Pitch and Detune apply again. Normalize a selection starting on a non-overview boundary after a louder transient and check the gain against the selected channel mix. Try a silent range and a replacement too short for the authored excerpt. Confirm both reject without a project edit. Use the native menu to Undo while dragging a source edge, then release the pointer and confirm Redo remains available.
 
 ## 3. Launch, transfer and place synced audio (US3)
 
@@ -230,6 +234,42 @@ revision includes the selected sample bytes, so equal-length edits with
 unchanged filesystem metadata produce a separate preparation. The sparse
 one-GiB fixture verified that a small excerpt needs only 56 bytes of reads,
 including the container headers.
+
+### Shared editor and processed playback
+
+The native macOS checkout exercised the shared AudioClip editor from Score
+with zero scenes and from docked and detached Clips. Focus and Tab without
+an edit left Original timing and history intact. Cancelled and untouched
+fades retained 0.123456 s and 0.234567 s in XML. Undo during a source-end
+drag restored the previous 0.5 s source start and kept Redo available.
+Numeric fades rejected overlap in both directions. An exact boundary was
+accepted in one edit. Native File Save wrote a focused 129 BPM draft to
+the Score project and to an independently floating bin editor, including
+the visible calibration and saved checkpoint. The floating editor also
+saved focused gain and Save As carried a focused BPM draft to the new file.
+Native Undo/Redo updated the menu labels and restored the saved state.
+Undo while a committed Duration field was still focused restored its
+canonical display before Tab. Keyboard and pointer source-start trims agreed with
+the numeric trim, leaving three seconds of a four-second native recording
+when the start moved to one second.
+
+A non-aligned quarter-peak excerpt produced +12.04 dB of Normalize gain in
+both hosts. The same fixture placed a louder sample just before the selection.
+A short replacement left the whole source range and fit intact. A newer
+relink remained authoritative after the older picker completed. Picker and
+drop errors appeared in the initiating host without editing the bin.
+The beat ruler kept its whole-beat positions at full view and a panned,
+deep zoom of a 32,768-beat fit, with fewer than 20 labels at 863 pixels.
+
+Stock macOS Csound rendered the retained Clip processing settings. A full
+reversed two-tone clip played 720 Hz then 240 Hz, and its one-beat scene
+prefix played 720 Hz. A longer Original file-loop gate repeated the reversed
+two-tone order at its native period. A non-looping processed clip went
+silent at EOF. Native launcher captures covered gain, inversion, stereo
+swap, transpose, detune, Re-Pitch, reverse, and both file-loop states.
+Portable CLI and Electron exports verified selected table bounds and original
+source paths. The qualified local platform was macOS arm64. The CLI's
+Windows path cases used synthetic paths.
 
 ### Workspace and platform checks
 

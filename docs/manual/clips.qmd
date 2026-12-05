@@ -25,11 +25,19 @@ or managed-copy policy and opens the AudioClip editor with a One-shot at
 Original speed. Undo restores the preceding bin. Managed media stays
 available for Redo and for other references.
 
-The editor uses the same source waveform, excerpt and [Fit to Beats](score.qmd#fit-an-audioclip-to-beats)
-controls as the Score. Choose Start, End and a beat count or the original BPM,
-then Fit. The bin's position is always local beat zero. Use the missing-audio
-relink action to find a moved recording. Sync preparation verifies the bounds
-against the relinked file before it plays.
+The AudioClip editor uses the same [waveform and fit controls as
+Score](score.qmd#fit-an-audioclip-to-beats). Set Source Start and Source
+End in seconds. Use **Set Downbeat** to move Source Start to the waveform
+cursor. Tab to **Beats** or **BPM**, type the source beat count or tempo,
+then press Enter or Tab to apply it. Choose **Original**, **Sync** or
+**Re-Pitch** under **Speed**. With a valid edit still focused, **File >
+Save** saves it. **Edit > Undo** restores the preceding value.
+
+A bin starts at local beat zero. The editor's **One-shot** and **Loop**
+controls choose whether the launcher repeats the bin. Either choice
+keeps the clip's source range and fit. Use **Relink…** to
+locate a moved recording. Blue verifies that the recording contains the
+authored passage before replacing the reference.
 
 ## Launch a clip or scene
 

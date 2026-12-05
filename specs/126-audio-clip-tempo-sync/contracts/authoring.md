@@ -8,6 +8,30 @@ Use the existing typed ScoreObject target (timeline item or scene/group/Track/cl
 
 Waveform requests must carry the checked Score or Clips owner. Resolve `score` and `clip` relative media from their respective anchors, including after Save As. Cache source peaks by document, owner and validated media identity/revision. Beat overlays and fades derive from the current mapping. Peak decoding and opening an editor create zero history entries.
 
+## Relink and Normalize
+
+Relink keeps the clip identity, source start and end, source BPM, typed duration, fades and Clips
+launch mode. The host reports a replacement that is shorter than the selected passage with the
+candidate filename and requested range. Relinking checks both the chosen recording and the
+file the project will use under its managed-copy or reference policy.
+
+Normalize scans the verified source at native sample rate. It includes frames whose sample times
+fall in the half-open source interval `[start, end)`. It measures peak magnitude across both
+channels for Stereo and Swap, the selected channel for Left or Right, and the averaged channels
+for Mono. It measures before gain, phase, rate conversion and fades. It applies the gain needed
+to reach 0 dBFS, within the supported gain range. A silent or unreadable selection yields a
+diagnostic and leaves gain and history alone. The waveform overview is for display.
+
+| Owner and phase | Transition | Cleanup and publication |
+| --- | --- | --- |
+| Initiating editor and workbench window | Start Relink or Normalize | Send the stable target, document session and accepted revision. Attach the picker to this window. |
+| Main media editor | Choose recording or measure source | The latest request for the AudioClip replaces the earlier one. Recheck the window, request and project after waits. Verify media identity across the measurement. |
+| Editor and main | Target changes, window closes, Undo, project switch or cancellation | Abandon that request. Cancelled work discards only an unused managed copy it created. |
+| Main and ProjectHistory | Verified and still current | Commit one labeled history entry. Keep an adopted recording available to Undo and Redo. |
+
+Send picker and drop errors to the initiating Clips panel. Keep focus on the addressed bin when
+the picker returns and let the panel announce its error without moving focus.
+
 ## Direct file import
 
 | Boundary | Request and result |

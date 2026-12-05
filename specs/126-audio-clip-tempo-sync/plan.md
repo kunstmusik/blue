@@ -4,16 +4,16 @@
 
 ## Summary
 
-Ship a usable timeline-only increment first. An existing Score AudioClip gains a waveform-based Fit to Beats command, a uniform pitch-preserving clock and portable Score rendering with zero launcher scenes. Direct bin import can then use the existing media service and history, and Clips can perform and place the same recording with correct phase. One AudioClip owns the source calibration. Score exports describe original media in stock Csound. Clips reads a privately prepared dry excerpt through its existing Track reader.
+Ship a usable timeline-only increment first. An existing Score AudioClip gains a waveform-based Fit to Beats command, a uniform clock with Sync and Re-Pitch modes and portable Score rendering with zero launcher scenes. Direct bin import can then use the existing media service and history, and Clips can perform and place the same recording with correct phase. One AudioClip owns the source calibration. Score exports describe original media in stock Csound. Clips reads a privately prepared dry excerpt through its existing Track reader.
 
 ## Technical Context
 
 | Area | Design |
 | --- | --- |
 | Platform | Existing TypeScript, browser-safe `@blue/data`, Electron main/preload and React 19 workbench. Use workspace pnpm/Vite+, Chromium browser tests and the stock double-precision Csound 7 runtime. Target macOS, Linux and Windows under the existing engine profiles. |
-| Persistence and media | Add one optional locally versioned AudioClip XML element. Source media uses the existing reference/managed-copy and Save As rules. Main owns the document, history, verified media observations and transient preparation files. No new bundled dependency. |
-| Playback | Bounded GEN01 + shared-cursor `mincer` recipe with explicit warm-up and seam qualification. Score emits original-media CSD. For Clips, a private one-shot `csound-performance-v1` job renders dry float PCM before the normal reader is scheduled. Fixed positive effective tempo per audible Score interval and existing fixed whole-project Clips profile. |
-| Components and cost | Fit arithmetic is constant per clip. Static content loads only the selected excerpt per distinct table. Live preparation cost scales with distinct requested excerpts/output frames. Deduplicate and lease completed files. Compare clips with differing source and output rates, simultaneous Tracks and far offsets. |
+| Persistence and media | Add the optional class-local AudioClip XML elements `audioTiming` for an explicit excerpt and `audioProcessing` for gain, transpose, detune, direction, polarity and channel selection. Both use version 1. They belong to the AudioClip in Score, Clips and clipboard XML. Drafts, media observations, Normalize measurements and prepared output stay transient. Existing unextended projects and version-1 projects saved during development use the same reader without migration. Source media uses the existing reference/managed-copy and Save As rules. Main owns the document, history, verified media observations and transient preparation files. No new bundled dependency. |
+| Playback | Table readers derive verified source frames and use a shared cursor with `mincer` for Sync and pitch adjustments, or rate-dependent interpolation for Re-Pitch and untransposed reverse. Original without reverse or a non-unity pitch adjustment retains its streaming file reader. Apply gain, polarity and channel selection before Track mix. The readers retain the authored gate and use the recording's native EOF and repeat period for unbounded Original. Score emits original-media CSD. For Clips, a private one-shot `csound-performance-v1` job renders dry float PCM before the normal reader is scheduled. Fixed positive effective tempo per audible Score interval and existing fixed whole-project Clips profile. |
+| Components and cost | Fit arithmetic is constant per clip. Static content loads only the selected excerpt per distinct table. Live preparation cost scales with distinct requested excerpts/output frames. Deduplicate and lease completed files. Compare clips with differing source and output rates, simultaneous Tracks and far offsets. Ruler traversal starts at the first visible beat and advances by a pixel-dependent integer stride. Normalize streams the verified selected source frames and the selected channel mix instead of consulting overview peaks. |
 | Validation | Portable XML and arithmetic tests, main/history/ingress tests, browser tests in both hosts, stock audio renders including independent export, and local listening. Musical-boundary, channel, seam and pitch bounds are measured on audio samples. Existing opt-in tools own scheduling/CPU wall-time measurements. |
 
 ## Constitution Check
@@ -46,6 +46,16 @@ Ship a usable timeline-only increment first. An existing Score AudioClip gains a
 | `packages/blue-app/src/main/file-manager-service.ts`, `score-object-file-operations.ts`, `audio-file-access.ts`, `clip-media-paths.ts`, preload and `ClipsPanel.tsx` | Verified OS/File Manager/picker ingress, owner-aware access, shared managed-file adoption and stale request protection. |
 | `packages/blue-app/src/main/audio-layout-preflight.ts`, `csd-generation.ts`, `csd-export.ts`, `render-to-disk.ts`, `clip-playback.ts`, `engine-runtime.ts` | Manifest scope, portable exports, isolated preparation, stale jobs, file leases and publication at existing boundaries. |
 | `native/blue-engine/tests/cpp/`, package tests, `docs/manual/` | Real stock-engine audio correctness, renderer and history coverage, cross-platform evidence and musician-facing instructions. |
+
+## Editor ownership and settlement
+
+| Owner and phase | Event | Result |
+| --- | --- | --- |
+| Host input, clean | Focus or Tab | Show the canonical formatted value and keep the history cursor. |
+| Host input, edited | Enter, blur or project settlement | Validate and enqueue one labeled patch. The native Save or Save As barrier drains the patch before writing. Escape discards the draft. Invalid input leaves the document unchanged. Canonical Undo/Redo refreshes committed text even while focused. |
+| Waveform editor, preview | Matching pointer release on the same target and revision | Publish the validated selection or fade once. A pointer cancel, Escape, host blur, competing edit, history boundary or changed project/target/revision discards the preview and removes listeners. |
+| Main media operation, pending | Replacement completes | Verify the recording and retained excerpt. Publish through history only while the request is current. A newer request, Undo/Redo, changed owner/project or a failed read cancels the attempt and releases its unused managed copy. |
+| Clips command, pending | One-shot or Loop changes | Resolve the current stable bin reference, submit one labeled command, then use canonical publication to show the mode. A stale bin produces a diagnostic. |
 
 ## Delivery and acceptance gates
 
