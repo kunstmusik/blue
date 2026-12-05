@@ -163,6 +163,19 @@ export function getPlaybackInstrumentOrc(panningEnabled = false, nchnls = 2): st
   return PLAYBACK_INSTRUMENT_ORC_PANNING;
 }
 
+/** Renders the legacy reader into local audio signals when the Blue Mixer is disabled. */
+export function directPlaybackInstrumentOrc(panningEnabled: boolean, nchnls: number): string {
+  // The reader adds to buses the mixer normally clears every control block.
+  if (nchnls === 1) {
+    const body = PLAYBACK_INSTRUMENT_ORC_MONO.replaceAll('{0}', 'aDirectL');
+    return `aDirectL = 0\n${body}\noutc aDirectL\n`;
+  }
+  const body = getPlaybackInstrumentOrc(panningEnabled, nchnls)
+    .replaceAll('{0}', 'aDirectL')
+    .replaceAll('{1}', 'aDirectR');
+  return `aDirectL = 0\naDirectR = 0\n${body}\noutc aDirectL, aDirectR\n`;
+}
+
 export function boundedPlaybackInstrumentOrc(options: {
   readonly reader: string;
   readonly channels: 1 | 2;

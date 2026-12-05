@@ -9,8 +9,8 @@ import { AudioClip } from '../audio/audio-clip';
 import { BLUE_FADE_UDO } from '../audio/blue-fade-udo';
 import {
   boundedPlaybackInstrumentOrc,
+  directPlaybackInstrumentOrc,
   getPlaybackInstrumentOrc,
-  PLAYBACK_INSTRUMENT_ORC,
 } from '../audio/playback-instrument-orc';
 import { AudioLayoutCompileError } from '../audio/audio-layout';
 import {
@@ -445,104 +445,35 @@ export function ensureTrackAudioPlaybackInstrument(
   const instrument = new GenericInstrument();
   const panningEnabled = compileData.isPanningEnabled();
   const nchnls = compileData.getNchnls();
+  const launcher = clipPlaybackClocks.has(compileData);
+  let body: string;
 
-  if (clipPlaybackClocks.has(compileData)) {
-    ensureTrackFadeOpcode(compileData);
+  if (!mixerEnabled) {
+    body = directPlaybackInstrumentOrc(panningEnabled, nchnls);
+  } else {
     const channelId =
       associatedChannel && compileData.getChannelIdAssignments().get(associatedChannel);
-    // A legato entry dispatches this full-cycle reader with only the remaining seconds in p3.
-    const template = getPlaybackInstrumentOrc(panningEnabled, nchnls)
-      .replace('Saudio_file = p4', CLIP_PLAYBACK_FILENAME_ORC)
-      .replace('ioffset = p6', 'ioffset = max(p6, p7 - p3)');
-    const direct = !mixerEnabled;
+    if (associatedChannel && channelId == null) {
+      throw new Error(`Missing mixer channel assignment for Track '${trackId}'`);
+    }
     const output = (index: 0 | 1) =>
-      direct
-        ? index === 0
-          ? 'aDirectL'
-          : 'aDirectR'
-        : channelId === undefined
-          ? Mixer.getSubChannelVar(Mixer.MASTER_CHANNEL, index)
-          : Mixer.getChannelVar(channelId, index);
-    const body = template.replaceAll('{0}', output(0)).replaceAll('{1}', output(1));
-    instrument.setText(
-      direct ? `aDirectL init 0\naDirectR init 0\n${body}\noutc aDirectL, aDirectR\n` : body,
-    );
-  } else if (!panningEnabled) {
-    if (!mixerEnabled) {
-      // With the mixer disabled no BlueMixer instrument reads ga_bluemix_* or
-      // ga_bluesub_* variables, so clips must output directly, matching how the
-      // arrangement compiler rewrites blueMixerOut to outc for that case.
-      instrument.setText(
-        `${PLAYBACK_INSTRUMENT_ORC.replaceAll('{0}', 'a1').replaceAll('{1}', 'a2')}\noutc a1, a2\n`,
-      );
-    } else if (associatedChannel) {
-      const channelId = compileData.getChannelIdAssignments().get(associatedChannel);
-      if (channelId == null) {
-        throw new Error(`Missing mixer channel assignment for Track '${trackId}'`);
-      }
-      instrument.setText(
-        PLAYBACK_INSTRUMENT_ORC.replaceAll('{0}', Mixer.getChannelVar(channelId, 0)).replaceAll(
-          '{1}',
-          Mixer.getChannelVar(channelId, 1),
-        ),
-      );
-    } else {
-      // No channel is associated with this Track. Route into the Master
-      // sub-channel so the clip stays audible under the BlueMixer, mirroring
-      // the arrangement compiler's fallback for instruments without a channel.
-      instrument.setText(
-        PLAYBACK_INSTRUMENT_ORC.replaceAll(
-          '{0}',
-          Mixer.getSubChannelVar(Mixer.MASTER_CHANNEL, 0),
-        ).replaceAll('{1}', Mixer.getSubChannelVar(Mixer.MASTER_CHANNEL, 1)),
-      );
-    }
-  } else {
-    const template = getPlaybackInstrumentOrc(true, nchnls);
-    if (nchnls === 1) {
-      if (!mixerEnabled) {
-        instrument.setText(`${template.replaceAll('{0}', 'a1')}\noutc a1\n`);
-      } else if (associatedChannel) {
-        const channelId = compileData.getChannelIdAssignments().get(associatedChannel);
-        if (channelId == null) {
-          throw new Error(`Missing mixer channel assignment for Track '${trackId}'`);
-        }
-        instrument.setText(template.replaceAll('{0}', Mixer.getChannelVar(channelId, 0)));
-      } else {
-        instrument.setText(
-          template.replaceAll('{0}', Mixer.getSubChannelVar(Mixer.MASTER_CHANNEL, 0)),
-        );
-      }
-    } else {
-      if (!mixerEnabled) {
-        instrument.setText(
-          `${template.replaceAll('{0}', 'a1').replaceAll('{1}', 'a2')}\noutc a1, a2\n`,
-        );
-      } else if (associatedChannel) {
-        const channelId = compileData.getChannelIdAssignments().get(associatedChannel);
-        if (channelId == null) {
-          throw new Error(`Missing mixer channel assignment for Track '${trackId}'`);
-        }
-        instrument.setText(
-          template
-            .replaceAll('{0}', Mixer.getChannelVar(channelId, 0))
-            .replaceAll('{1}', Mixer.getChannelVar(channelId, 1)),
-        );
-      } else {
-        instrument.setText(
-          template
-            .replaceAll('{0}', Mixer.getSubChannelVar(Mixer.MASTER_CHANNEL, 0))
-            .replaceAll('{1}', Mixer.getSubChannelVar(Mixer.MASTER_CHANNEL, 1)),
-        );
-      }
-    }
+      channelId === undefined
+        ? Mixer.getSubChannelVar(Mixer.MASTER_CHANNEL, index)
+        : Mixer.getChannelVar(channelId, index);
+    body = getPlaybackInstrumentOrc(panningEnabled, nchnls)
+      .replaceAll('{0}', output(0))
+      .replaceAll('{1}', output(1));
   }
 
-  instrument.setName(
-    clipPlaybackClocks.has(compileData)
-      ? 'Track Audio Playback'
-      : `Track Audio Playback (${trackId})`,
-  );
+  if (launcher) {
+    ensureTrackFadeOpcode(compileData);
+    // A legato entry dispatches this full-cycle reader with only the remaining seconds in p3.
+    body = body
+      .replace('Saudio_file = p4', CLIP_PLAYBACK_FILENAME_ORC)
+      .replace('ioffset = p6', 'ioffset = max(p6, p7 - p3)');
+  }
+  instrument.setText(body);
+  instrument.setName(launcher ? 'Track Audio Playback' : `Track Audio Playback (${trackId})`);
 
   const instrId = compileData.addInstrument(instrument);
   compileData.addInstrSourceId(instrument, trackId);

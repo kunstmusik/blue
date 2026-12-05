@@ -2,6 +2,12 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { BlueData } from '../../blue-data';
+import { prepareClipPlayback } from '../../clips/clip-playback';
+import { TimeDuration } from '../../time/time-duration';
+import { TrackLayerGroup } from '../track/track-layer-group';
+import { AudioClip } from './audio-clip';
+import { createAudioLayoutManifest } from './audio-layout';
 import { AUDIO_CLIP_STRETCH_ORC, getAudioClipStretchBounds } from './audio-clip-stretch';
 
 const csoundVersion = spawnSync('csound', ['--version'], { encoding: 'utf8' });
@@ -18,18 +24,24 @@ it.runIf(process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
 
 type Fixture = { fileName: string; sampleRate: number; channels: 1 | 2; frames: number };
 
-function readStereoWav(bytes: Buffer): [Int16Array, Int16Array] {
+function readPcmWav(bytes: Buffer, channels: 1 | 2 = 2): [Int16Array, Int16Array] {
   expect(bytes.toString('ascii', 0, 4)).toBe('RIFF');
   let cursor = 12;
   while (cursor + 8 <= bytes.length) {
     const length = bytes.readUInt32LE(cursor + 4);
-    if (bytes.toString('ascii', cursor, cursor + 4) === 'data') {
-      const frames = length / 4;
+    const chunk = bytes.toString('ascii', cursor, cursor + 4);
+    if (chunk === 'fmt ') {
+      expect(bytes.readUInt16LE(cursor + 10)).toBe(channels);
+      expect(bytes.readUInt16LE(cursor + 22)).toBe(16);
+    }
+    if (chunk === 'data') {
+      const frameBytes = channels * 2;
+      const frames = length / frameBytes;
       const left = new Int16Array(frames);
-      const right = new Int16Array(frames);
+      const right = new Int16Array(channels === 2 ? frames : 0);
       for (let i = 0; i < frames; i++) {
-        left[i] = bytes.readInt16LE(cursor + 8 + i * 4);
-        right[i] = bytes.readInt16LE(cursor + 10 + i * 4);
+        left[i] = bytes.readInt16LE(cursor + 8 + i * frameBytes);
+        if (channels === 2) right[i] = bytes.readInt16LE(cursor + 10 + i * frameBytes);
       }
       return [left, right];
     }
@@ -189,8 +201,169 @@ e
     if (scheduleExactSamples) args.unshift('--sample-accurate');
     const run = spawnSync('csound', args, { encoding: 'utf8' });
     expect(run.status, run.stdout + run.stderr).toBe(0);
-    return readStereoWav(readFileSync(wav));
+    return readPcmWav(readFileSync(wav));
   }
+
+  function renderOriginal(
+    fixtureName: string,
+    profile: 'standard' | 'disk' | 'launcher',
+    panning: boolean,
+    channels: 1 | 2,
+  ): [Int16Array, Int16Array] {
+    const rate = 48000;
+    const source = fixture(fixtureName, rate);
+    const sourcePath = join(directory, source.fileName);
+    const duration = source.frames / rate;
+    const data = new BlueData();
+    data.getMixer().setEnabled(false);
+    data.getMixer().setPanningEnabled(panning);
+    data.getScore().getTimeContext().getTempoMap().setEnabled(false);
+    data.getGlobalOrcSco().setGlobalSco('t 0 90');
+    Object.assign(data.getProjectProperties(), {
+      channels: String(channels),
+      sampleRate: String(rate),
+      ksmps: '64',
+      useZeroDbFS: true,
+      zeroDbFS: '1',
+      useAudioOut: false,
+      diskChannels: String(channels),
+      diskSampleRate: String(rate),
+      diskKsmps: '64',
+      diskUseZeroDbFS: true,
+      diskZeroDbFS: '1',
+    });
+
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    data.getScore().push(group);
+    const clip = new AudioClip();
+    clip.setAudioFile(sourcePath);
+    clip.setNumChannels(source.channels);
+    clip.setAudioDuration(duration);
+    clip.setSubjectiveDuration(TimeDuration.seconds(2));
+    clip.setFadeIn(0.025);
+    clip.setFadeOut(0.05);
+
+    const layout = createAudioLayoutManifest({
+      [sourcePath]: {
+        filePath: sourcePath,
+        status: 'verified',
+        channels: source.channels,
+        sampleRate: rate,
+        duration,
+        frameCount: source.frames,
+      },
+    });
+    const file = join(directory, `original-${fixtureName}-${profile}-${panning}-${channels}`);
+    const csd = `${file}.csd`;
+    const wav = `${file}.wav`;
+    let text: string;
+    if (profile === 'launcher') {
+      const scene = data.getClips().addScene();
+      const clipId = 'clip-under-test';
+      data.getClips().setCell(scene.id, {
+        kind: 'clip',
+        id: clipId,
+        groupId: group.getUniqueId(),
+        trackId: track.getUniqueId(),
+        mode: 'loop',
+        item: clip,
+      });
+      const prepared = prepareClipPlayback(data, [{ sceneId: scene.id, clipId }], {
+        layoutManifest: {
+          ...layout,
+          playbackPaths: new Map([[sourcePath, sourcePath.split(sep).join('/')]]),
+        },
+      });
+      if (!prepared.eligible) throw new Error(prepared.reason);
+      const pfields = [...prepared.clips[0]!.events[0]!.pfields];
+      pfields[2] = pfields[2]! - 0.5;
+      // The host sends numeric p-fields in seconds and provides the binding opcode.
+      text = prepared.startup.csdText
+        .replace(/^blueClipVoice p1\r?\n/gm, '')
+        .replace(/^t 0 90\r?\n/m, '')
+        .replace('f 0 z', `i ${pfields.join(' ')}`);
+    } else {
+      track.push(clip);
+      text =
+        profile === 'standard' ? data.toCSD(undefined, layout) : data.toDiskCSD(undefined, layout);
+    }
+    expect(text).toContain('diskin2');
+    writeFileSync(csd, text);
+    const run = spawnSync('csound', ['-d', '-m0', '-W', '-s', '-o', wav, csd], {
+      encoding: 'utf8',
+    });
+    expect(run.status, run.stdout + run.stderr).toBe(0);
+    return readPcmWav(readFileSync(wav), channels);
+  }
+
+  it.each([
+    ['standard', false],
+    ['standard', true],
+    ['disk', false],
+    ['disk', true],
+  ] as const)(
+    'routes unbounded Original audio in the %s CSD with panning=%s and no mixer',
+    (profile, panning) => {
+      const from = 4800;
+      const to = 19200;
+      const [monoLeft, monoRight] = renderOriginal('continuous-tone', profile, panning, 2);
+      const [monoOutput] = renderOriginal('continuous-tone', profile, panning, 1);
+      expect(rms(monoOutput, from, to)).toBeCloseTo((0.35 * 32767) / Math.SQRT2, 0);
+      expect(rms(monoLeft, from, to) / rms(monoOutput, from, to)).toBeCloseTo(
+        panning ? 1 / Math.SQRT2 : 1,
+        3,
+      );
+      expect(rms(monoRight, from, to)).toBe(panning ? rms(monoLeft, from, to) : 0);
+
+      const [oppositeLeft, oppositeRight] = renderOriginal('opposite-stereo', profile, panning, 2);
+      expect(rms(oppositeLeft, from, to)).toBeGreaterThan(7000);
+      let polarityError = 0;
+      for (let frame = from; frame < to; frame++) {
+        polarityError = Math.max(
+          polarityError,
+          Math.abs(oppositeLeft[frame]! + oppositeRight[frame]!),
+        );
+      }
+      expect(polarityError).toBeLessThanOrEqual(2);
+
+      const [left, right] = renderOriginal('offset-stereo', profile, panning, 2);
+      const [downmix] = renderOriginal('offset-stereo', profile, panning, 1);
+      expect(measurePitch(left, 48000, 0.1, 0.4)).toBeCloseTo(220, 1);
+      expect(measurePitch(right, 48000, 0.1, 0.4)).toBeCloseTo(330, 1);
+      expect(rms(left, from, to) / rms(right, from, to)).toBeCloseTo(2, 3);
+      let downmixError = 0;
+      for (let frame = from; frame < to; frame++) {
+        downmixError = Math.max(
+          downmixError,
+          Math.abs((left[frame]! + right[frame]!) / 2 - downmix[frame]!),
+        );
+      }
+      expect(downmixError).toBeLessThanOrEqual(2);
+    },
+  );
+
+  it.each([false, true])(
+    'renders the numeric launcher reader without the mixer (panning=%s)',
+    (panning) => {
+      const from = 4800;
+      const to = 19200;
+      const [left, right] = renderOriginal('continuous-tone', 'launcher', panning, 2);
+      const amplitude = (0.35 * 32767) / Math.SQRT2;
+      expect(rms(left, from, to)).toBeCloseTo(panning ? amplitude / Math.SQRT2 : amplitude, 0);
+      expect(rms(right, from, to)).toBe(panning ? rms(left, from, to) : 0);
+
+      const [asymmetricLeft, asymmetricRight] = renderOriginal(
+        'offset-stereo',
+        'launcher',
+        panning,
+        2,
+      );
+      expect(measurePitch(asymmetricLeft, 48000, 0.1, 0.4)).toBeCloseTo(220, 1);
+      expect(measurePitch(asymmetricRight, 48000, 0.1, 0.4)).toBeCloseTo(330, 1);
+      expect(rms(asymmetricLeft, from, to) / rms(asymmetricRight, from, to)).toBeCloseTo(2, 3);
+    },
+  );
 
   it.each([90, 150])('keeps the four-beat mono phrase at 440 Hz at %s BPM', (bpm) => {
     const rate = 48000;
