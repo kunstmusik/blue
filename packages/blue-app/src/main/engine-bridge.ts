@@ -237,6 +237,8 @@ export interface RuntimeScoreStartup {
   documentId: string;
   isCurrent: () => boolean;
   onClipsStatus?: (status: RuntimeScoreClipsStatus | null, error?: string) => void;
+  /** Releases the starting performance's files after the engine process closes its readers. */
+  onClipsReadersClosed?: () => void;
 }
 
 type RuntimeScoreDiagnostic = Extract<
@@ -1574,6 +1576,7 @@ export class EngineBridge {
     runtime?: RuntimeScoreStartup,
   ): Promise<EngineOperationResult> {
     if (this.playbackLock) {
+      runtime?.onClipsReadersClosed?.();
       console.warn('[EngineBridge] Playback already in progress, ignoring');
       return {
         ok: false,
@@ -1588,6 +1591,7 @@ export class EngineBridge {
     let capturedSession: EngineSession | null = null;
     let runtimeSession: RuntimeScoreSession | null = null;
     let pendingStartupCommand: bigint | undefined;
+    let observingReaderExit = false;
 
     const abortIfFenced = async (): Promise<EngineOperationResult | null> => {
       const gate = fence?.check();
@@ -1658,6 +1662,10 @@ export class EngineBridge {
       if (postStartFenced) return postStartFenced;
       if (!started.ok) return started;
       capturedSession = this.activeSession;
+      if (capturedSession && runtime?.onClipsReadersClosed) {
+        observingReaderExit = true;
+        void capturedSession.awaitExit().then(runtime.onClipsReadersClosed);
+      }
       const postStartEngineFenced = await abortIfFenced();
       if (postStartEngineFenced) return postStartEngineFenced;
 
@@ -1940,6 +1948,7 @@ export class EngineBridge {
       }
       throw error;
     } finally {
+      if (!observingReaderExit) runtime?.onClipsReadersClosed?.();
       if (this.playbackLock === playbackLock) this.playbackLock = null;
     }
   }

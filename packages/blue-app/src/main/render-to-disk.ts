@@ -10,6 +10,7 @@ import * as path from 'path';
 
 import {
   BlueData,
+  collectAudibleScoreAudioExcerpts,
   type AudioLayoutManifest,
   type JavaRuntimeClientContract,
   type JavaScriptSession,
@@ -27,6 +28,7 @@ import type {
 import type { AudioLayoutDiagnostic } from '../shared/audio-layout';
 import { planDiskCommand } from './disk-render-command';
 import { writeTempCsdSnapshot, cleanupTempCsdSnapshots } from './render-command';
+import { canonicalAudioFileIdentity } from './audio-file-identity';
 import { audioLayoutDiagnosticFromError, preflightAudioLayout } from './audio-layout-preflight';
 import { prepareProjectTuningDependencies } from './tuning-scale-dependencies';
 
@@ -202,6 +204,15 @@ export async function executeRenderToDisk(
     );
   }
 
+  const excerpts = collectAudibleScoreAudioExcerpts(data, true);
+  const outputIdentity = canonicalAudioFileIdentity(verifyPath);
+  for (const clip of excerpts) {
+    const source = preflightResult.manifest?.playbackPaths?.get(clip.getAudioFile());
+    if (source && canonicalAudioFileIdentity(path.normalize(source)) === outputIdentity)
+      return reportFailure(
+        'Choose a render destination other than the original AudioClip recording.',
+      );
+  }
   const csdPath = await writeTempCsdSnapshot(csdText, projectDirectory);
   if (!csdPath) return reportFailure('Failed to write temporary CSD file.');
 
@@ -215,14 +226,37 @@ export async function executeRenderToDisk(
     error: null,
   });
 
-  const allArgs = [...plan.args, csdPath];
+  let staging: string | undefined;
+  let renderPath = verifyPath;
+  const args = [...plan.args];
 
   const totalDuration = estimateTotalScoreDuration(csdText);
 
-  let result: { exitCode: number; stderr: string };
   try {
-    result = await executionSeam.runCsound(
-      allArgs,
+    if (excerpts.length) {
+      // Keep the previous output through Csound initialization failure, cancellation and media races.
+      staging = await fs.promises.mkdtemp(path.join(path.dirname(verifyPath), '.blue-render-'));
+      renderPath = path.join(staging, path.basename(verifyPath));
+      let output = args.length - 1;
+      while (
+        output >= 0 &&
+        !(
+          (args[output] === '-o' && args[output + 1] === plan.outputPath) ||
+          args[output] === '-o' + plan.outputPath
+        )
+      )
+        output--;
+      if (output >= 0) {
+        if (args[output] === '-o') args[output + 1] = renderPath;
+        else args[output] = '-o' + renderPath;
+      } else {
+        const fallback = args.lastIndexOf(plan.outputPath!);
+        if (fallback >= 0) args.splice(fallback, 1, '-o', renderPath);
+        else args.push('-o', renderPath);
+      }
+    }
+    const result = await executionSeam.runCsound(
+      [...args, csdPath],
       projectDirectory,
       (progress) => {
         statusCallback({
@@ -237,24 +271,19 @@ export async function executeRenderToDisk(
       },
       totalDuration,
     );
+    if (isCancelled?.()) return reportCancelled();
+    if (result.exitCode !== 0)
+      return reportFailure(`Csound exited with code ${result.exitCode}. ${result.stderr}`);
+    if (!fs.existsSync(renderPath))
+      return reportFailure(`Render completed but output file not found: ${verifyPath}`);
+    if (staging) await fs.promises.rename(renderPath, verifyPath);
   } catch (err) {
-    await cleanupTempCsdSnapshots();
     return reportFailure(
-      `Could not start Csound: ${err instanceof Error ? err.message : String(err)}`,
+      `${staging ? 'Could not complete Csound render' : 'Could not start Csound'}: ${err instanceof Error ? err.message : String(err)}`,
     );
-  }
-
-  await cleanupTempCsdSnapshots();
-
-  if (isCancelled?.()) return reportCancelled();
-
-  if (result.exitCode !== 0) {
-    return reportFailure(`Csound exited with code ${result.exitCode}. ${result.stderr}`);
-  }
-
-  // Verify output exists
-  if (!fs.existsSync(verifyPath)) {
-    return reportFailure(`Render completed but output file not found: ${verifyPath}`);
+  } finally {
+    await cleanupTempCsdSnapshots();
+    if (staging) await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => {});
   }
 
   statusCallback({

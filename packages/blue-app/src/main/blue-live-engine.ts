@@ -368,6 +368,7 @@ export class BlueLiveEngineSession {
 
     try {
       const preflightResult = preflightAudioLayout(data, {
+        includeScoreExcerpts: false,
         projectDirectory: this.projectDirectory,
       });
       if (!preflightResult.success) {

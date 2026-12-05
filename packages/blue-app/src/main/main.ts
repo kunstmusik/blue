@@ -118,6 +118,7 @@ import type { CsoundIoQueryRequest, CsoundIoQueryResult } from '../shared/csound
 import { initializeJavaScriptRuntime, JavaScriptSession } from '@blue/data';
 import type { AudioLayoutManifest } from '@blue/data';
 import { EngineBridge } from './engine-bridge';
+import { ClipStretchPreparation } from './clip-stretch-preparation';
 import { ClipPlaybackController, prepareProjectClips } from './clip-playback';
 import {
   CLIP_PLAYBACK_READ,
@@ -1212,30 +1213,41 @@ const {
   handleCancelRenderOperation,
 } = renderFreezeCoordinator;
 
+const clipStretchPreparation = new ClipStretchPreparation({
+  executeCsound: (request, hooks) => {
+    if (!engineRuntimeService) throw new Error('Blue Engine is unavailable for audio preparation.');
+    return engineRuntimeService.executeCsound(request, hooks);
+  },
+});
 const clipPlayback = new ClipPlaybackController({
   read: () => projectSession.read(),
-  prepare: async (data, selection, compiled) => {
+  prepare: async (data, selection, compiled, scope) => {
     const base = clipMediaBasePath(projectSession.read());
     const directory = base ? path.dirname(base) : null;
     const samples = getProjectMediaDirectory(data, directory);
     const sfDir = samples && fs.existsSync(samples) ? samples : process.env.SFDIR;
-    if (compiled) return prepareProjectClips(data, selection, directory, { sfDir, compiled });
+    const preparation = { sfDir, preparation: clipStretchPreparation, scope };
+    if (compiled)
+      return prepareProjectClips(data, selection, directory, { ...preparation, compiled });
     await ensureJavaScriptEngine();
     if (getCurrentData() !== data) throw new Error('The project changed during Clips preparation.');
     const runtimeClient = await runProjectOnLoad(data);
     return prepareProjectClips(data, selection, directory, {
-      sfDir,
+      ...preparation,
       session: javaScriptSession ?? undefined,
       runtimeClient,
       emitMetering: (await engineBridge?.probeMixerMeteringSupport()) ?? false,
     });
   },
-  async start(prepared, candidate, documentId, isCurrent, onClipsStatus) {
+  async start(prepared, candidate, documentId, isCurrent, onClipsStatus, onClipsReadersClosed) {
     const bridge = engineBridge;
-    if (!bridge || isQuitting)
+    if (!bridge || isQuitting) {
+      onClipsReadersClosed();
       throw new Error('Open Blue Engine settings and select an available engine.');
-    if (isRenderOperationActive() || playbackStartPromise || bridge.isCurrentlyPlaying()) {
-      throw new Error('Stop Score playback, audition or rendering before launching clips.');
+    }
+    if (playbackStartPromise || bridge.isCurrentlyPlaying()) {
+      onClipsReadersClosed();
+      throw new Error('Stop Score playback or audition before launching clips.');
     }
     const data = getCurrentData(),
       directory = getCurrentProjectDirectory();
@@ -1257,7 +1269,15 @@ const clipPlayback = new ClipPlaybackController({
         prepared.startup.meterBindingMap &&
           buildMeterBindingMapPayload(data, prepared.startup.meterBindingMap),
         undefined,
-        { candidate, startBeat: 0, loop: null, documentId, isCurrent, onClipsStatus },
+        {
+          candidate,
+          startBeat: 0,
+          loop: null,
+          documentId,
+          isCurrent,
+          onClipsStatus,
+          onClipsReadersClosed,
+        },
       );
       if (!result.ok)
         throw new Error(
@@ -2577,11 +2597,11 @@ async function doQuit(trigger: ShutdownTrigger = 'user'): Promise<void> {
         }
       });
 
-      // Gracefully stop engine
+      // Close the native readers before releasing prepared media.
+      clipPlayback.reset();
       await runShutdownStep('engine', async () => {
-        if (engineBridge) {
-          await engineBridge.dispose();
-        }
+        if (engineBridge) await engineBridge.dispose();
+        await clipStretchPreparation.dispose();
       });
       engineBridge = null;
       activePlaybackDocumentId = null;
@@ -4675,8 +4695,7 @@ async function stopPlaybackInternal(): Promise<void> {
   activePlaybackDocumentId = null;
   clipPlayback.reset();
   invalidateTimelinePerformanceGeneration();
-  if (!engineBridge) return;
-  await engineBridge.stopPlayback();
+  if (engineBridge) await engineBridge.stopPlayback();
   clearOrFlushTimelineOutputBatch?.(false);
 }
 

@@ -2,6 +2,7 @@ import {
   AudioClip,
   Instance,
   prepareClipPlaybackAsync,
+  getClipPlaybackProfile,
   type JavaScriptSession,
   type JavaRuntimeClientContract,
   type BlueData,
@@ -15,6 +16,8 @@ import type {
   ClipPlaybackResult,
   ClipPlaybackStatus,
 } from '../shared/clip-playback';
+import type { ClipStretchPreparation } from './clip-stretch-preparation';
+import { findClipAudioFile } from './missing-audio-assets';
 import { preflightAudioLayout } from './audio-layout-preflight';
 import type { RuntimeScoreRevision } from './engine-bridge';
 import type { ProjectSessionSnapshot } from './project-session';
@@ -24,6 +27,11 @@ type EngineUpdate = Pick<
   RuntimeScoreClipsStatus,
   'activeInstanceIds' | 'queuedInstanceIds' | 'appliedRevision' | 'frame'
 >;
+type PreparedAudioLease = Awaited<ReturnType<ClipStretchPreparation['prepare']>>;
+interface PreparationScope {
+  readonly signal: AbortSignal;
+  retain(lease: PreparedAudioLease): void;
+}
 type EngineObserver = (status: EngineUpdate | null, error?: string) => void;
 
 interface ClipPlaybackHost {
@@ -32,6 +40,7 @@ interface ClipPlaybackHost {
     data: BlueData,
     selection: readonly ClipPlaybackSelection[],
     compiled?: Prepared,
+    scope?: PreparationScope,
   ): Promise<ClipPlaybackPreparation>;
   start(
     prepared: Prepared,
@@ -39,6 +48,7 @@ interface ClipPlaybackHost {
     documentId: string,
     isCurrent: () => boolean,
     observe: EngineObserver,
+    readersClosed: () => void,
   ): Promise<void>;
   publish(revision: RuntimeScoreRevision, isCurrent: () => boolean): Promise<void>;
   stop(): Promise<void>;
@@ -70,6 +80,7 @@ interface Performance {
   frame: bigint;
   nextRevision: bigint;
   editSequence: number;
+  preparedAudio: Map<string, PreparedAudioLease>;
   editError?: string;
 }
 
@@ -83,31 +94,95 @@ export async function prepareProjectClips(
     runtimeClient?: JavaRuntimeClientContract | null;
     emitMetering?: boolean;
     compiled?: Prepared;
+    preparation?: Pick<ClipStretchPreparation, 'prepare'>;
+    scope?: PreparationScope;
   } = {},
 ): Promise<ClipPlaybackPreparation> {
   const files = new Set<string>();
+  const selectedAudio = new Map<string, AudioClip>();
   for (const { sceneId, clipId } of selection) {
     const cell = data
       .getClips()
       .getScene(sceneId)
       ?.cells.find((c) => c.kind === 'clip' && c.id === clipId);
-    if (cell?.kind === 'clip' && cell.item instanceof AudioClip)
+    if (cell?.kind === 'clip' && cell.item instanceof AudioClip) {
       files.add(cell.item.getAudioFile());
+      selectedAudio.set(clipId, cell.item);
+    }
   }
   const layout = preflightAudioLayout(data, {
     projectDirectory: mediaDirectory,
     sfDir: options.sfDir,
     clipAudioFiles: files,
+    boundedClipAudioFiles: new Set(
+      [...selectedAudio.values()]
+        .filter((clip) => clip.getExcerpt() !== undefined)
+        .map((clip) => clip.getAudioFile()),
+    ),
   });
   if (!layout.success)
     return {
       eligible: false,
       reason: layout.diagnostics[0]?.message ?? 'The clip audio layout is unavailable.',
     };
+  const preparedAudioByClipId = new Map<string, string>();
+  try {
+    const profile = getClipPlaybackProfile(data);
+    for (const [clipId, clip] of selectedAudio) {
+      const excerpt = clip.getExcerpt();
+      if (!excerpt) continue;
+      const file = clip.getAudioFile();
+      const source = layout.manifest?.observations.get(file);
+      if (
+        !source ||
+        source.status !== 'verified' ||
+        !source.sampleRate ||
+        !source.frameCount ||
+        source.channels === 'unsupported' ||
+        Math.round(excerpt.endSeconds * source.sampleRate) > source.frameCount ||
+        Math.round(excerpt.endSeconds * source.sampleRate) <=
+          Math.round(clip.getFileStartTime() * source.sampleRate)
+      )
+        throw new Error(
+          `AudioClip "${clip.getName() || file}": verify the source excerpt or relink the recording.`,
+        );
+      if (excerpt.mode !== 'sync') continue;
+      const sourcePath = findClipAudioFile(file, {
+        projectDirectory: mediaDirectory,
+        sfDir: options.sfDir ?? null,
+      });
+      if (!sourcePath || !options.preparation || !options.scope)
+        throw new Error(
+          `AudioClip "${clip.getName() || file}": source preparation is unavailable.`,
+        );
+      const lease = await options.preparation.prepare(
+        {
+          sourcePath,
+          sourceInSeconds: clip.getFileStartTime(),
+          sourceOutSeconds: excerpt.endSeconds,
+          sourceSampleRate: source.sampleRate,
+          sourceFrames: source.frameCount,
+          channels: source.channels,
+          sourceBpm: excerpt.sourceBpm!,
+          targetBpm: profile.bpm,
+          outputSampleRate: profile.sampleRate,
+          clipName: clip.getName() || file,
+        },
+        options.scope.signal,
+      );
+      options.scope.retain(lease);
+      preparedAudioByClipId.set(
+        clipId,
+        process.platform === 'win32' ? lease.path.replaceAll('\\', '/') : lease.path,
+      );
+    }
+  } catch (error) {
+    return { eligible: false, reason: error instanceof Error ? error.message : String(error) };
+  }
   return prepareClipPlaybackAsync(
     data,
     selection,
-    { layoutManifest: layout.manifest, emitMetering: options.emitMetering },
+    { layoutManifest: layout.manifest, emitMetering: options.emitMetering, preparedAudioByClipId },
     options.session,
     options.runtimeClient,
     options.compiled,
@@ -177,6 +252,61 @@ export class ClipPlaybackController {
   private generation = 0;
   private nextInstance = 1n;
   private queue: Promise<unknown> = Promise.resolve();
+  private preparation:
+    | {
+        controller: AbortController;
+        clipIds: ReadonlySet<string>;
+        purpose: 'launch' | 'edit';
+      }
+    | undefined;
+
+  private async prepareSources(
+    data: BlueData,
+    selection: readonly ClipPlaybackSelection[],
+    compiled: Prepared | undefined,
+    purpose: 'launch' | 'edit' = 'launch',
+  ) {
+    const controller = new AbortController();
+    this.preparation = {
+      controller,
+      clipIds: new Set(selection.map(({ clipId }) => clipId)),
+      purpose,
+    };
+    const leases: PreparedAudioLease[] = [];
+    const release = () => {
+      for (const lease of leases.splice(0)) lease.release();
+    };
+    try {
+      const prepared = await this.host.prepare(data, selection, compiled, {
+        signal: controller.signal,
+        retain: (lease) => {
+          if (controller.signal.aborted) lease.release();
+          else leases.push(lease);
+        },
+      });
+      if (controller.signal.aborted) throw new Error('Clips audio preparation was cancelled.');
+      return {
+        prepared,
+        release,
+        adopt(owner: Performance) {
+          for (const lease of leases.splice(0)) {
+            if (owner.preparedAudio.has(lease.path)) lease.release();
+            else owner.preparedAudio.set(lease.path, lease);
+          }
+        },
+      };
+    } catch (error) {
+      release();
+      throw error;
+    } finally {
+      if (this.preparation?.controller === controller) this.preparation = undefined;
+    }
+  }
+
+  private releaseReaders(owner: Performance | null) {
+    for (const lease of owner?.preparedAudio.values() ?? []) lease.release();
+    owner?.preparedAudio.clear();
+  }
   private status: ClipPlaybackStatus = { documentId: null, sequence: 0, playingClipIds: [] };
 
   constructor(private readonly host: ClipPlaybackHost) {}
@@ -226,6 +356,7 @@ export class ClipPlaybackController {
   /** Invalidate queued work synchronously, before the transport or project is replaced. */
   reset() {
     this.generation++;
+    this.preparation?.controller.abort();
     this.performance = null;
     this.show(null, []);
   }
@@ -257,6 +388,16 @@ export class ClipPlaybackController {
   }
 
   command(request: ClipPlaybackRequest): Promise<ClipPlaybackResult> {
+    if (request.type === 'cancel-launch' || request.type === 'stop-clip') {
+      const current = this.host.read();
+      if (
+        current.documentId === request.documentId &&
+        current.sessionId === request.sessionId &&
+        current.revision === request.revision &&
+        this.preparation?.clipIds.has(request.clipId)
+      )
+        this.preparation.controller.abort();
+    }
     const generation = this.generation;
     const job = this.queue.then(() => this.run(request, generation));
     this.queue = job.catch(() => {});
@@ -300,15 +441,22 @@ export class ClipPlaybackController {
         );
     let session = this.performance;
     const compiled = session?.documentRevision === current.revision ? session.compiled : undefined;
-    const prepared = selection.length ? await this.host.prepare(data, selection, compiled) : null;
-    if (!isCurrentRequest())
+    const result = selection.length ? await this.prepareSources(data, selection, compiled) : null;
+    const prepared = result?.prepared ?? null;
+    if (!isCurrentRequest()) {
+      result?.release();
       throw new Error('The project changed. Launch from the current Clips grid.');
-    if (prepared && !prepared.eligible) throw new Error(prepared.reason);
+    }
+    if (prepared && !prepared.eligible) {
+      result?.release();
+      throw new Error(prepared.reason);
+    }
     if (
       session &&
       prepared &&
       session.compiled.startupDependencySignature !== prepared.startupDependencySignature
     ) {
+      result?.release();
       throw new Error(
         'The project instruments, mixer or timing changed. Stop playback and launch again.',
       );
@@ -327,6 +475,7 @@ export class ClipPlaybackController {
         frame: 0n,
         nextRevision: 1n,
         editSequence: 0,
+        preparedAudio: new Map(),
       };
       this.performance = session;
     } else if (prepared) {
@@ -385,6 +534,7 @@ export class ClipPlaybackController {
       retained.every((source, i) => source === session.applied.sources[i])
     )
       return;
+    result?.adopt(session);
     const revision = { id: revisionId, sources: [...retained, ...incoming] };
     const candidate = {
       ...session.base,
@@ -406,6 +556,7 @@ export class ClipPlaybackController {
           documentId,
           isCurrent,
           (status, error) => this.observe(owner, status, error),
+          () => this.releaseReaders(owner),
         );
       } else {
         await this.host.publish(candidate, isCurrent);
@@ -420,7 +571,10 @@ export class ClipPlaybackController {
         this.showPerformance(owner);
       }
     } catch (error) {
-      if (starting && this.performance === owner) this.reset();
+      if (starting && this.performance === owner) {
+        this.reset();
+        await this.host.stop();
+      }
       throw error;
     } finally {
       if (owner.pending === revision) owner.pending = undefined;
@@ -442,6 +596,8 @@ export class ClipPlaybackController {
 
   /** Capture deletions before Undo can restore the same ID. Edits to retained loops take effect at their own wraps. */
   onProjectEdit(targets?: readonly string[]) {
+    const preparingLoopEdit = this.preparation?.purpose === 'edit';
+    this.preparation?.controller.abort();
     const session = this.performance;
     const { data, revision } = this.host.read();
     if (!session || !data) return;
@@ -461,7 +617,7 @@ export class ClipPlaybackController {
     )
       session.documentRevision = revision;
     const refresh =
-      (!targets?.length || targets.includes('clips') || linked) &&
+      (!targets?.length || targets.includes('clips') || linked || preparingLoopEdit) &&
       known.some((source) => source.clip.loop && !removed.has(source.clip.instanceId));
     if (!removed.size && !refresh) return;
     const sequence = ++session.editSequence;
@@ -506,13 +662,19 @@ export class ClipPlaybackController {
         clipId,
         allowEmptyCycle: true,
       }));
-      const prepared = await this.host.prepare(data, selection, compiled);
-      if (!isCurrent()) return;
-      if (!prepared.eligible) return prepared.reason;
-      if (prepared.startupDependencySignature !== session.compiled.startupDependencySignature)
+      const result = await this.prepareSources(data, selection, compiled, 'edit');
+      const { prepared } = result;
+      if (!isCurrent() || !prepared.eligible) {
+        result.release();
+        return prepared.eligible ? undefined : prepared.reason;
+      }
+      if (prepared.startupDependencySignature !== session.compiled.startupDependencySignature) {
+        result.release();
         throw new Error(
           'The project instruments, mixer or timing changed. Stop playback and launch again.',
         );
+      }
+      result.adopt(session);
       compiled = prepared;
       for (const [index, source] of sources.entries()) {
         const next = prepared.clips[index]!;

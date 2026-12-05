@@ -9,10 +9,11 @@ import {
   BlueData,
   ScoreTrack,
   TimeDuration,
+  TimePosition,
   TrackLayerGroup,
   prepareClipPlacement,
 } from '@blue/data';
-import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
+import { buildAiffBytes, buildWavBytes } from '@blue/data/test-support/audio-fixtures';
 import { decodeWavFile } from '@blue/data/test-support';
 import {
   audioLayoutDiagnosticFromError,
@@ -82,6 +83,104 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
     expect(result.manifest).toBeNull();
     expect(result.diagnostics).toEqual([]);
   });
+
+  it('checks intersecting bounded Score media without panning and ignores missing bins', () => {
+    const data = placeLoop('original.wav', false);
+    const group = data.getScore().find((entry) => entry instanceof TrackLayerGroup)!;
+    const context = data.getScore().getTimeContext();
+    const item = group[0]![0] as AudioClip;
+    group[0]!.splice(1);
+    item.setName('Steady four');
+    item.setStartTime(TimePosition.beats(8));
+    item.editTiming(context, { kind: 'fitBpm', bpm: 120, startSeconds: 1, endSeconds: 3 });
+    const file = path.join(tmpDir, 'original.wav');
+    fs.writeFileSync(file, buildWavBytes(2, 44100, 16, 44100 * 4));
+    const options = { projectDirectory: tmpDir };
+    expect(
+      preflightAudioLayout(data, options).manifest?.observations.get('original.wav'),
+    ).toMatchObject({ frameCount: 176400, channels: 2, sampleRate: 44100 });
+    expect(
+      preflightAudioLayout(
+        data,
+        { ...options, inspectHeaders: false },
+        {
+          probe: {
+            isFile() {
+              throw new Error('observation attempted filesystem access');
+            },
+          },
+        },
+      ),
+    ).toMatchObject({
+      success: false,
+      diagnostics: [{ message: expect.stringContaining('Steady four') }],
+    });
+    fs.writeFileSync(file, buildWavBytes(2, 44100, 16, 44100));
+    expect(preflightAudioLayout(data, options).diagnostics[0]).toMatchObject({
+      code: 'INVALID_AUDIO_CLIP_EXCERPT',
+      message: expect.stringContaining('Steady four'),
+    });
+    data.setRenderStartTime(12);
+    expect(preflightAudioLayout(data, options).success).toBe(true);
+  });
+
+  it.each(['WAV', 'AIFF'] as const)(
+    'seeks past large valid %s metadata and rejects an incomplete payload',
+    (format) => {
+      const wav = format === 'WAV';
+      const rate = 48000;
+      const frames = 96000;
+      const extra = Buffer.alloc(8 + 72 * 1024);
+      extra.write(wav ? 'JUNK' : 'ANNO', 0);
+      if (wav) extra.writeUInt32LE(extra.length - 8, 4);
+      else extra.writeUInt32BE(extra.length - 8, 4);
+      let recording: Buffer;
+      if (wav) {
+        const source = Buffer.from(buildWavBytes(2, rate, 16, frames));
+        recording = Buffer.concat([source.subarray(0, 36), extra, source.subarray(36)]);
+        recording.writeUInt32LE(recording.length - 8, 4);
+      } else {
+        const source = buildAiffBytes(2, rate, 16, frames);
+        const sound = Buffer.alloc(16 + frames * 4);
+        sound.write('SSND', 0);
+        sound.writeUInt32BE(sound.length - 8, 4);
+        recording = Buffer.concat([source, extra, sound]);
+        recording.writeUInt32BE(recording.length - 8, 4);
+      }
+      const name = wav ? 'padded.wav' : 'padded.aiff';
+      const file = path.join(tmpDir, name);
+      fs.writeFileSync(file, recording);
+      const data = placeLoop(name, false);
+      const group = data.getScore().find((entry) => entry instanceof TrackLayerGroup)!;
+      const clip = group[0]![0] as AudioClip;
+      group[0]!.splice(1);
+      clip.editTiming(data.getScore().getTimeContext(), {
+        kind: 'fitBeats',
+        beats: 4,
+        startSeconds: 0,
+        endSeconds: 2,
+      });
+      expect(preflightAudioLayout(data, { projectDirectory: tmpDir })).toMatchObject({
+        success: true,
+      });
+      const selected = {
+        projectDirectory: tmpDir,
+        clipAudioFiles: new Set([name]),
+        boundedClipAudioFiles: new Set([name]),
+      };
+      expect(preflightAudioLayout(data, selected).manifest?.observations.get(name)).toMatchObject({
+        status: 'verified',
+        channels: 2,
+        frameCount: frames,
+        sampleRate: rate,
+      });
+      fs.truncateSync(file, recording.length - 2);
+      expect(preflightAudioLayout(data, selected)).toMatchObject({ success: false });
+      expect(preflightAudioLayout(data, { projectDirectory: tmpDir })).toMatchObject({
+        success: false,
+      });
+    },
+  );
 
   it('resolves a selected launcher sample in the media folder while dormant Score files stay unprobed', () => {
     const data = placeLoop('dormant.wav', false);

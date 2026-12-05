@@ -1,3 +1,7 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
 import { createProjectEditorSnapshot, getMixerChannelSnapshotId } from '../shared/project-editor';
 import {
   AudioClip,
@@ -45,6 +49,7 @@ function launcher(grid: ClipLaunchQuantization = 'None') {
   const stop = vi.fn(async () => {});
   type Host = ConstructorParameters<typeof ClipPlaybackController>[0];
   let observe: Parameters<Host['start']>[4];
+  let readersClosed: Parameters<Host['start']>[5];
   let frame = 64n;
   const ack = (revision: RuntimeScoreRevision) => {
     observe({
@@ -57,11 +62,14 @@ function launcher(grid: ClipLaunchQuantization = 'None') {
     sent.push(candidate);
     ack(candidate);
   });
-  const start = vi.fn<Host['start']>(async (_prep, candidate, _doc, _fence, listener) => {
-    observe = listener;
-    sent.push(candidate);
-    ack(candidate);
-  });
+  const start = vi.fn<Host['start']>(
+    async (_prep, candidate, _doc, _fence, listener, afterReadersClosed) => {
+      observe = listener;
+      readersClosed = afterReadersClosed;
+      sent.push(candidate);
+      ack(candidate);
+    },
+  );
   const prepare = vi.fn<Host['prepare']>((project, selection, compiled) =>
     prepareProjectClips(project, selection, null, { compiled }),
   );
@@ -93,6 +101,7 @@ function launcher(grid: ClipLaunchQuantization = 'None') {
     ack,
     addr,
     report: (state: Parameters<typeof observe>[0]) => observe(state),
+    closeReaders: () => readersClosed(),
     verse,
     fill,
     rest,
@@ -466,4 +475,64 @@ describe('Clips launcher ownership', () => {
     expect(isClipPlaybackRequest({ ...valid, revision: NaN })).toBe(false);
     expect(isClipPlaybackRequest({ ...valid, type: 'stop-clip', clipId: '' })).toBe(false);
   });
+});
+
+it('keeps a synced derivative across a hot edit until its owning reader closes', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'blue-clips-ready-'));
+  try {
+    const { data, controller, request, addr, verse, prepare, report, closeReaders, sent } =
+      launcher();
+    const path = join(directory, 'source.wav');
+    await writeFile(path, buildWavBytes(1, 44100, 16, 4 * 44100));
+    const clip = new AudioClip();
+    clip.setName('Fitted audio');
+    clip.setAudioFile(path);
+    clip.setAudioDuration(4);
+    const context = data.getScore().getTimeContext();
+    clip.editTiming(context, { kind: 'fitBpm', bpm: 120, startSeconds: 1, endSeconds: 2 });
+    data.getClips().setCell(verse.id, {
+      ...addr(0),
+      kind: 'clip',
+      id: 'fitted',
+      mode: 'loop',
+      item: clip,
+    });
+    const leases = [vi.fn(), vi.fn()];
+    const prepareFile = vi.fn().mockImplementation(async () => {
+      const index = prepareFile.mock.calls.length - 1;
+      return {
+        path: join(directory, `derived-${index}.wav`),
+        sampleRate: 48000,
+        channels: 1,
+        frames: 96000,
+        release: leases[index],
+      };
+    });
+    prepare.mockImplementation((project, selection, compiled, scope) =>
+      prepareProjectClips(project, selection, directory, {
+        compiled,
+        scope,
+        preparation: { prepare: prepareFile },
+      }),
+    );
+    expect(await controller.command(request(verse.id, 'fitted'))).toEqual({ ok: true });
+    const first = sent.at(-1)!.clips![0]!;
+    expect(first.events[0]?.pfields.slice(4, 7)).toEqual([0, 0, 2]);
+    clip.editTiming(context, { kind: 'fitBpm', bpm: 90, startSeconds: 2, endSeconds: 3 });
+    controller.onProjectEdit(['clips']);
+    await vi.waitFor(() => expect(sent.at(-1)!.clips![0]?.durationBeats).toBe(1.5));
+    const changed = sent.at(-1)!.clips![0]!;
+    expect(changed.instanceId).toBe(first.instanceId);
+    expect(changed.events[0]?.pfields.slice(4, 7)).toEqual([0, 0, 1.5]);
+    expect(leases.every((release) => release.mock.calls.length === 0)).toBe(true);
+    controller.reset();
+    expect(leases.every((release) => release.mock.calls.length === 0)).toBe(true);
+    report(null);
+    expect(leases.every((release) => release.mock.calls.length === 0)).toBe(true);
+    closeReaders();
+    expect(leases.every((release) => release.mock.calls.length === 1)).toBe(true);
+    expect(data.saveToString()).not.toContain('derived-');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

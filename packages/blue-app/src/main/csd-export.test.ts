@@ -3,8 +3,9 @@ import os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vite-plus/test';
 
-import { BlueData, Channel } from '@blue/data';
+import { AudioClip, BlueData, Channel, TrackLayerGroup } from '@blue/data';
 
+import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
 import { saveGeneratedCsdToDisk } from './csd-export';
 import { createClipWithLibraryScale } from './tuning-scale-test-support';
 
@@ -178,4 +179,46 @@ describe('saveGeneratedCsdToDisk', () => {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
+});
+
+it('exports synced original media and retains a prior CSD when the recording changes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-export-excerpt-'));
+  try {
+    const source = path.join(dir, 'Original $ Take.wav');
+    fs.writeFileSync(source, buildWavBytes(2, 44100, 16, 88200));
+    const data = new BlueData();
+    data.getMixer().setPanningEnabled(false);
+    const score = data.getScore();
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    score.push(group);
+    const clip = new AudioClip();
+    clip.setName('Exported passage');
+    clip.setAudioDuration(2);
+    clip.setAudioFile(path.basename(source));
+    clip.editTiming(score.getTimeContext(), {
+      kind: 'fitBeats',
+      beats: 4,
+      startSeconds: 0,
+      endSeconds: 2,
+    });
+    track.push(clip);
+    const filePath = path.join(dir, 'export.csd');
+    const request = {
+      currentData: data,
+      currentFilePath: path.join(dir, 'test.blue'),
+      mainWindow: { webContents: { send: vi.fn() } } as any,
+      dialogApi: { showSaveDialog: vi.fn(async () => ({ canceled: false, filePath })) } as any,
+    };
+    await saveGeneratedCsdToDisk(request);
+    const exported = fs.readFileSync(filePath, 'utf8');
+    expect(exported).toContain('BlueAudioClipTable');
+    expect(exported).toContain('Original');
+    expect(exported).not.toContain('ready.wav');
+    fs.writeFileSync(source, buildWavBytes(2, 44100, 16, 44100));
+    await expect(saveGeneratedCsdToDisk(request)).rejects.toThrow(/Exported passage/);
+    expect(fs.readFileSync(filePath, 'utf8')).toBe(exported);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

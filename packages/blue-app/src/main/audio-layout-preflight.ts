@@ -6,14 +6,15 @@
  * Real file header channel count is authoritative over cached AudioClip.numChannels.
  * Native paths and identities are preserved.
  */
-import * as fs from 'fs';
 import * as path from 'node:path';
+import { freemem } from 'node:os';
 import {
   AudioClip,
   AudioLayoutCompileError,
   TrackLayerGroup,
+  collectAudibleScoreAudioExcerpts,
   createAudioLayoutManifest,
-  parseAudioFileMetadata,
+  getAudioClipStretchBounds,
   type AudioFileLayoutObservation,
   type AudioLayoutManifest,
   type BlueData,
@@ -26,6 +27,7 @@ import {
   type MissingAudioResolutionContext,
 } from './missing-audio-assets';
 import { canonicalAudioFileIdentity, type AudioFileIdentityOptions } from './audio-file-identity';
+import { readAudioFileMetadataBytes, readAudioFileMetadataHeaderSync } from './audio-file-metadata';
 import { resolveAudioPath } from './audio-path';
 
 export interface PreflightAudioLayoutOptions {
@@ -37,6 +39,9 @@ export interface PreflightAudioLayoutOptions {
   readonly inspectHeaders?: boolean;
   /** A Clips launch inspects just the selected files, including on Tracks with panning disabled. */
   readonly clipAudioFiles?: ReadonlySet<string>;
+  /** Selected bin sources with an explicit excerpt require a complete sample payload. */
+  readonly boundedClipAudioFiles?: ReadonlySet<string>;
+  readonly includeScoreExcerpts?: boolean;
 }
 
 export interface AudioLayoutPreflightDeps {
@@ -67,13 +72,14 @@ export function audioLayoutDiagnosticFromError(error: unknown): AudioLayoutDiagn
   return isAudioLayoutDiagnostic(candidate) ? candidate : null;
 }
 
-function scoreAudioFiles(project: BlueData): Set<string> {
+function legacyScoreAudioFiles(project: BlueData): Set<string> {
   const files = new Set<string>();
   for (const group of project.getScore()) {
     if (!(group instanceof TrackLayerGroup)) continue;
     for (const track of group) {
       for (const item of track) {
-        if (item instanceof AudioClip && item.getAudioFile()) files.add(item.getAudioFile());
+        if (item instanceof AudioClip && !item.getExcerpt() && item.getAudioFile())
+          files.add(item.getAudioFile());
       }
     }
   }
@@ -85,15 +91,36 @@ export function preflightAudioLayout(
   options?: PreflightAudioLayoutOptions,
   deps?: AudioLayoutPreflightDeps,
 ): AudioLayoutPreflightResult {
-  const inspectHeaders =
+  const bounded =
+    options?.clipAudioFiles === undefined && options?.includeScoreExcerpts !== false
+      ? collectAudibleScoreAudioExcerpts(project, options?.isDiskRender)
+      : [];
+  const byFile = new Map(bounded.map((clip) => [clip.getAudioFile(), clip]));
+  const inspectLegacy =
     options?.clipAudioFiles !== undefined ||
     (options?.inspectHeaders !== false && project.getMixer().isPanningEnabled());
+  const inspectHeaders = options?.inspectHeaders !== false && (inspectLegacy || byFile.size > 0);
   const windows = (deps?.platform ?? process.platform) === 'win32';
   const nativePathApi = windows ? path.win32 : path.posix;
   const playbackFilename = (nativePath: string) =>
     windows ? nativePath.replaceAll('\\', '/') : nativePath;
 
-  const clipFilePaths = options?.clipAudioFiles ?? scoreAudioFiles(project);
+  const clipFilePaths =
+    options?.clipAudioFiles ?? new Set([...legacyScoreAudioFiles(project), ...byFile.keys()]);
+  if (options?.inspectHeaders === false && bounded[0]) {
+    const first = bounded[0];
+    return {
+      success: false,
+      manifest: null,
+      diagnostics: [
+        {
+          code: 'MISSING_AUDIO_LAYOUT',
+          filePath: first.getAudioFile(),
+          message: `AudioClip "${first.getName() || first.getAudioFile()}" requires a verified recording. Generate or export the CSD from the workbench to verify the file.`,
+        },
+      ],
+    };
+  }
 
   // Decode URLs and convert Windows separators for Csound even without channel inspection.
   const playbackPaths = new Map<string, string>();
@@ -142,22 +169,6 @@ export function preflightAudioLayout(
   }
 
   const probe = deps?.probe ?? defaultFileProbe;
-  const readFile =
-    deps?.readFileBytes ??
-    ((filePath: string) => {
-      // Read up to 64KB for header parsing, or entire file if smaller
-      const fd = fs.openSync(filePath, 'r');
-      try {
-        const stats = fs.fstatSync(fd);
-        const readSize = Math.min(stats.size, 65536);
-        const buffer = Buffer.alloc(readSize);
-        fs.readSync(fd, buffer, 0, readSize, 0);
-        return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-      } finally {
-        fs.closeSync(fd);
-      }
-    });
-
   const resolutionContext: MissingAudioResolutionContext = {
     projectDirectory: options?.projectDirectory ?? null,
     sfDir: options?.sfDir ?? null,
@@ -174,6 +185,7 @@ export function preflightAudioLayout(
   const fileGroups = new Map<string, { aliases: string[]; resolvedPath: string | null }>();
 
   for (const rawPath of clipFilePaths) {
+    if (!inspectLegacy && !byFile.has(rawPath)) continue;
     const resolvedPath = findClipAudioFile(rawPath, resolutionContext, probe, nativePathApi);
     if (resolvedPath) {
       // Keep this alias's filename for playback after its header is verified below.
@@ -214,30 +226,21 @@ export function preflightAudioLayout(
       continue;
     }
 
-    let bytes: Uint8Array;
     try {
-      bytes = readFile(resolvedPath);
-    } catch {
-      setObservation({
-        channels: 'unsupported',
-        status: 'unreadable',
-      });
-      diagnostics.push({
-        code: 'UNREADABLE_AUDIO_FILE',
-        filePath: rawPath,
-        message: `Audio file is unreadable: '${rawPath}'`,
-      });
-      continue;
-    }
-
-    try {
-      const metadata = parseAudioFileMetadata(bytes);
+      const verifySamples = aliases.some(
+        (alias) => byFile.has(alias) || options?.boundedClipAudioFiles?.has(alias),
+      );
+      const metadata = deps?.readFileBytes
+        ? readAudioFileMetadataBytes(deps.readFileBytes(resolvedPath), verifySamples)
+        : readAudioFileMetadataHeaderSync(resolvedPath, verifySamples);
+      if (!metadata) throw new Error('Unsupported or incomplete audio header');
       if (metadata.channels === 1) {
         setObservation({
           channels: 1,
           status: 'verified',
           sampleRate: metadata.sampleRate,
           duration: metadata.durationSeconds,
+          frameCount: metadata.frameCount,
         });
       } else if (metadata.channels === 2) {
         setObservation({
@@ -245,6 +248,7 @@ export function preflightAudioLayout(
           status: 'verified',
           sampleRate: metadata.sampleRate,
           duration: metadata.durationSeconds,
+          frameCount: metadata.frameCount,
         });
       } else {
         setObservation({
@@ -271,6 +275,58 @@ export function preflightAudioLayout(
     }
   }
 
+  const tables = new Map<string, number>();
+  let allocated = 0;
+  for (const clip of bounded) {
+    const filePath = clip.getAudioFile();
+    const observation = observations.get(filePath);
+    const excerpt = clip.getExcerpt()!;
+    const rate = observation?.sampleRate ?? 0;
+    const inFrame = Math.round(clip.getFileStartTime() * rate);
+    const outFrame = Math.round(excerpt.endSeconds * rate);
+    try {
+      if (
+        observation?.status !== 'verified' ||
+        !rate ||
+        outFrame <= inFrame ||
+        outFrame > (observation?.frameCount ?? 0)
+      )
+        throw new Error(
+          'Relink a verified mono or stereo WAV/AIFF file or select an excerpt within the recording.',
+        );
+      if (excerpt.mode === 'sync') {
+        const { sampleCount } = getAudioClipStretchBounds({
+          sourceInSeconds: clip.getFileStartTime(),
+          sourceOutSeconds: excerpt.endSeconds,
+          sourceSampleRate: rate,
+          sourceFrames: observation.frameCount!,
+          channels: Number(observation.channels),
+        });
+        const table = JSON.stringify([
+          playbackPaths.get(filePath),
+          inFrame,
+          outFrame,
+          rate,
+          observation.channels,
+        ]);
+        if (!tables.has(table)) {
+          const bytes = sampleCount * 8;
+          allocated += bytes;
+          tables.set(table, bytes);
+          if (allocated > freemem())
+            throw new Error(
+              'There is insufficient memory for the selected audio. Select a shorter excerpt.',
+            );
+        }
+      }
+    } catch (error) {
+      diagnostics.unshift({
+        code: 'INVALID_AUDIO_CLIP_EXCERPT',
+        filePath,
+        message: `AudioClip "${clip.getName() || filePath}": ${(error as Error).message}`,
+      });
+    }
+  }
   const manifest = createAudioLayoutManifest(observations);
 
   return {
