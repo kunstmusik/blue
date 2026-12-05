@@ -34,8 +34,7 @@ constexpr char beginCode[] = R"(
 iBlueScoreTarget = p1
 iBlueScoreClock = p2
 blueScoreInstance:Instr = getinstance()
-blueScoreTail:B = isreleasing(blueScoreInstance)
-kBlueScoreTail = (blueScoreTail ? 1 : 0)
+kBlueScoreTail = (isreleasing:B(blueScoreInstance) ? 1 : 0)
 p1, p2, iBlueScoreSlot blueScoreBind iBlueScoreTarget, iBlueScoreClock, kBlueScoreTail
 )";
 constexpr char endCode[] =
