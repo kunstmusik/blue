@@ -178,4 +178,65 @@ describe('Direct clip authoring', () => {
       expect(history.isDirty()).toBe(false);
     },
   );
+
+  it.each(['score', 'clips'] as const)(
+    'uses the effective Global Score clock when fitting and editing %s fades',
+    async (owner) => {
+      const { data, group, track, history, commit, undo, redo } = clipsHistory();
+      data.getGlobalOrcSco().setGlobalSco('t 0 120');
+      const clip = new AudioClip();
+      clip.setAudioFile('offline.wav');
+      clip.setAudioDuration(9);
+      clip.setStartTime(TimePosition.beats(owner === 'clips' ? 0 : 3));
+      clip.setSubjectiveDuration(TimeDuration.seconds(3));
+      clip.setFadeIn(1.25);
+      clip.setFadeOut(1);
+      if (owner === 'clips') {
+        const scene = data.getClips().addScene();
+        data.getClips().setCell(scene.id, {
+          kind: 'clip',
+          id: 'fit-fades',
+          groupId: track().rootGroupId,
+          trackId: track().trackId,
+          mode: 'oneShot',
+          item: clip,
+        });
+      } else {
+        group[0]!.push(clip);
+      }
+      const snapshot = createProjectEditorSnapshot(data, null);
+      const cell = snapshot.clips?.scenes[0]?.cells[0];
+      const target =
+        cell?.kind === 'clip'
+          ? cell.editorTarget
+          : snapshot.score?.layerGroups[0]?.layers[0]?.items[0]?.editorTarget;
+      if (!target) throw new Error('No audio editor target');
+      const shortFit = {
+        type: 'editAudioClipTiming' as const,
+        target,
+        edit: { kind: 'fitBeats' as const, beats: 4, startSeconds: 6, endSeconds: 8 },
+      };
+      history.markClean();
+      const original = data.saveToString();
+      expect(await commit({ score: shortFit })).toMatchObject({ status: 'invalid' });
+      expect(data.saveToString()).toBe(original);
+      expect(history.isDirty()).toBe(false);
+      expect(
+        await commit({ score: { ...shortFit, edit: { ...shortFit.edit, beats: 6 } } }),
+      ).toMatchObject({
+        status: 'committed',
+      });
+      const fitted = data.saveToString();
+      const fade = (fadeIn: number) =>
+        commit({ score: { type: 'updateTypeSpecificEditor', target, patch: { fadeIn } } });
+      expect(await fade(2.1)).toMatchObject({ status: 'invalid' });
+      expect(data.saveToString()).toBe(fitted);
+      expect(await fade(2)).toMatchObject({ status: 'committed' });
+      expect(clip.getFadeIn()).toBe(2);
+      await undo();
+      expect(data.saveToString()).toBe(fitted);
+      await redo();
+      expect(clip.getFadeIn()).toBe(2);
+    },
+  );
 });

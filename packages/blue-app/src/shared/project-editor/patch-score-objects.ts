@@ -1,5 +1,6 @@
 import { clipboardLibraryRefs, readClipboardItem } from './sound-object-clipboard';
 import { assertMachineLiveEligibility } from './machine-live-eligibility';
+import { resolveAudioClipTimeContext } from './audio-clip-playback-clock';
 import {
   BlueData,
   Score,
@@ -1191,7 +1192,10 @@ export function applyScoreObjectLeafPatch(
       const oldSource = sObj.getFileStartTime();
       const oldExcerpt = sObj.getExcerpt();
       const oldDuration = sObj.getSubjectiveDuration();
-      sObj.editTiming(context, edit);
+      const playbackContext = options?.projectData
+        ? resolveAudioClipTimeContext(options.projectData, patch.target.ownerKind)
+        : context;
+      sObj.editTiming(context, edit, playbackContext.getTempoMap());
       const excerpt = sObj.getExcerpt();
       return (
         !oldStart.equals(sObj.getStartTime()) ||
@@ -1755,10 +1759,18 @@ export function applyScoreObjectLeafPatch(
       if (sObj instanceof AudioClip) {
         const clip = sObj as AudioClip;
         const p = patch.patch;
+        const playbackContext = options?.projectData
+          ? resolveAudioClipTimeContext(options.projectData, patch.target.ownerKind)
+          : context;
+        const clock = playbackContext.getTempoMap();
         if (p.audioFile !== undefined) clip.setAudioFile(p.audioFile as string);
         if (p.fileStartTime !== undefined) {
           if (clip.getExcerpt())
-            clip.editTiming(context, { kind: 'slip', startSeconds: p.fileStartTime as number });
+            clip.editTiming(
+              context,
+              { kind: 'slip', startSeconds: p.fileStartTime as number },
+              clock,
+            );
           else clip.setFileStartTime(p.fileStartTime as number);
         }
         if (p.fadeIn !== undefined || p.fadeOut !== undefined) {
@@ -1766,6 +1778,7 @@ export function applyScoreObjectLeafPatch(
             context,
             (p.fadeIn ?? clip.getFadeIn()) as number,
             (p.fadeOut ?? clip.getFadeOut()) as number,
+            clock,
           );
         }
         if (p.fadeInType !== undefined)

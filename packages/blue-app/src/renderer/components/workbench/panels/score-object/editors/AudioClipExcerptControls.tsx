@@ -1,18 +1,45 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { AudioClipTimingEdit } from '@blue/data';
 import { DraftNumberInput } from '../../../../CommitNumberInput';
-import { beatsToSeconds } from '../../../../../time/time-unit-logic';
 import {
-  BLUE_INSPECTOR_FIELD_LABEL_CLASS,
+  beatsToSeconds,
+  secondsToBeats,
+  type TimeConversionContext,
+} from '../../../../../time/time-unit-logic';
+import {
+  BLUE_INSPECTOR_LABEL_TEXT_CLASS,
   BLUE_INSPECTOR_INPUT_CLASS as INPUT_CLASS,
 } from '../../shared/compactFieldStyles';
 import WaveformBody from '../../score/bar-renderers/WaveformBody';
 import type { ScoreObjectEditorComponentProps } from '../editor-registry';
 
+type SourceRange = { from: number; to: number };
+
+function rangesOnRecording(
+  from: number,
+  to: number,
+  fileLength: number,
+  wraps: boolean,
+): SourceRange[] {
+  if (to <= from) return [];
+  if (!wraps) return from < fileLength ? [{ from, to: Math.min(to, fileLength) }] : [];
+  const length = to - from;
+  if (length >= fileLength) return [{ from: 0, to: fileLength }];
+  from %= fileLength;
+  to = from + length;
+  return to <= fileLength
+    ? [{ from, to }]
+    : [
+        { from, to: fileLength },
+        { from: 0, to: to - fileLength },
+      ];
+}
+
 export default function AudioClipExcerptControls({
   document,
   onPatch,
-}: ScoreObjectEditorComponentProps) {
+  playbackClock,
+}: ScoreObjectEditorComponentProps & { playbackClock: TimeConversionContext }) {
   const editor = document.editor;
   if (editor.kind !== 'audioClip') return null;
   const id = useId();
@@ -42,6 +69,11 @@ export default function AudioClipExcerptControls({
     fitUnit === 'bpm' ? Number(bpm) : (Number(beats) * 60) / (displayEnd - downbeat);
   const projectStart = document.shared.startTime.value;
   const projectDuration = document.shared.subjectiveDuration.value;
+  const timelineStart = beatsToSeconds(projectStart, playbackClock);
+  const timelineEnd = beatsToSeconds(
+    projectStart + (editor.playbackDurationBeats ?? projectDuration),
+    playbackClock,
+  );
 
   useEffect(() => {
     const element = waveformContainer.current;
@@ -81,8 +113,8 @@ export default function AudioClipExcerptControls({
         ? displayEnd - sourceStart
         : beatsToSeconds(
             projectStart + ((displayEnd - sourceStart) * candidateBpm) / 60,
-            document.timeContext,
-          ) - beatsToSeconds(projectStart, document.timeContext);
+            playbackClock,
+          ) - timelineStart;
     if (editor.fadeIn + editor.fadeOut > seconds + 1e-9) {
       setError('Shorten the fades to fit the selected passage.');
       return;
@@ -100,6 +132,44 @@ export default function AudioClipExcerptControls({
   const left = sourceLength > 0 ? Math.floor((downbeat / sourceLength) * width) : 0;
   const excerptWidth =
     sourceLength > 0 ? Math.floor(((displayEnd - downbeat) / sourceLength) * width) : 0;
+  const fades: Array<SourceRange & { direction: 'in' | 'out' }> = [];
+  // The selected range can be a draft. Show the audible fades once the range is committed.
+  if (
+    editor.audioFile &&
+    downbeat === canonicalStart &&
+    displayEnd === canonicalEnd &&
+    canonicalStart >= 0 &&
+    sourceLength > 0 &&
+    canonicalEnd <= sourceLength
+  ) {
+    const soundingEnd = editor.excerpt
+      ? canonicalEnd
+      : canonicalStart + timelineEnd - timelineStart;
+    // The legacy Score reader receives raw beats in p7 and interprets them as seconds.
+    const envelopeEnd =
+      !editor.excerpt && document.target.ownerKind === 'timeline'
+        ? canonicalStart + projectDuration
+        : soundingEnd;
+    let fadeInEnd = Math.min(soundingEnd, canonicalStart + editor.fadeIn);
+    let fadeOutStart = Math.max(canonicalStart, envelopeEnd - editor.fadeOut);
+    if (mode === 'sync' && authoredBpm !== undefined) {
+      const toSource = (seconds: number) =>
+        canonicalStart +
+        (secondsToBeats(seconds, playbackClock) - projectStart) * (60 / authoredBpm);
+      if (editor.fadeIn > 0)
+        fadeInEnd = Math.min(soundingEnd, toSource(timelineStart + editor.fadeIn));
+      if (editor.fadeOut > 0)
+        fadeOutStart = Math.max(canonicalStart, toSource(timelineEnd - editor.fadeOut));
+    }
+    const wraps = editor.looping && !editor.excerpt;
+    for (const [direction, from, to] of [
+      ['in', canonicalStart, fadeInEnd],
+      ['out', fadeOutStart, Math.min(envelopeEnd, soundingEnd)],
+    ] as const) {
+      for (const range of rangesOnRecording(from, to, sourceLength, wraps))
+        fades.push({ direction, ...range });
+    }
+  }
   return (
     <form
       className="mx-3 mt-2 rounded border border-blue-border/60 p-2"
@@ -152,7 +222,8 @@ export default function AudioClipExcerptControls({
         ref={waveformContainer}
         role="img"
         aria-label="Recording waveform and source beat grid"
-        className="relative h-14 overflow-hidden rounded border border-blue-border/60 bg-app-canvas"
+        aria-describedby={fades.length ? id + '-fades' : undefined}
+        className="relative h-14 overflow-hidden rounded border border-blue-border/60 bg-app-canvas text-app-text"
       >
         {canDraw && (
           <WaveformBody
@@ -163,7 +234,7 @@ export default function AudioClipExcerptControls({
             pixelsPerBeat={1}
             width={width}
             height={50}
-            color="var(--color-app-text)"
+            color="currentColor"
             sourceStartSeconds={0}
             sourceSecondsPerPixel={sourceLength / width}
           />
@@ -183,7 +254,33 @@ export default function AudioClipExcerptControls({
             }}
           />
         )}
+        {fades.map(({ direction, from, to }) => (
+          <div
+            key={`${direction}-${from}`}
+            aria-hidden="true"
+            data-fade={direction}
+            className="pointer-events-none absolute top-1 h-2.5 bg-app-text"
+            style={{
+              left: `${(from / sourceLength) * 100}%`,
+              width: `${((to - from) / sourceLength) * 100}%`,
+              clipPath:
+                direction === 'in'
+                  ? 'polygon(0 100%, 100% 0, 100% 100%)'
+                  : 'polygon(0 0, 100% 100%, 0 100%)',
+            }}
+          />
+        ))}
       </div>
+      {fades.length > 0 && (
+        <span id={id + '-fades'} className="sr-only">
+          {fades
+            .map(
+              ({ direction, from, to }) =>
+                `Fade ${direction} from ${from.toFixed(3)} to ${to.toFixed(3)} source seconds.`,
+            )
+            .join(' ')}
+        </span>
+      )}
       <div className="flex justify-between text-role-subheadline">
         <span>0 s</span>
         <span>{sourceLength.toFixed(3)} s</span>
@@ -211,10 +308,10 @@ export default function AudioClipExcerptControls({
         </div>
       )}
       <div className="mt-2 grid grid-cols-2 gap-2">
-        <label className={BLUE_INSPECTOR_FIELD_LABEL_CLASS} htmlFor={id + '-start'}>
+        <label className={BLUE_INSPECTOR_LABEL_TEXT_CLASS} htmlFor={id + '-start'}>
           Start / Downbeat (s)
         </label>
-        <label className={BLUE_INSPECTOR_FIELD_LABEL_CLASS} htmlFor={id + '-end'}>
+        <label className={BLUE_INSPECTOR_LABEL_TEXT_CLASS} htmlFor={id + '-end'}>
           Source End (s)
         </label>
         <DraftNumberInput
@@ -243,10 +340,10 @@ export default function AudioClipExcerptControls({
             clearError();
           }}
         />
-        <label className={BLUE_INSPECTOR_FIELD_LABEL_CLASS} htmlFor={id + '-beats'}>
+        <label className={BLUE_INSPECTOR_LABEL_TEXT_CLASS} htmlFor={id + '-beats'}>
           Beats
         </label>
-        <label className={BLUE_INSPECTOR_FIELD_LABEL_CLASS} htmlFor={id + '-bpm'}>
+        <label className={BLUE_INSPECTOR_LABEL_TEXT_CLASS} htmlFor={id + '-bpm'}>
           Source BPM
         </label>
         <DraftNumberInput

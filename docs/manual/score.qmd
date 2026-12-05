@@ -69,6 +69,8 @@ the same menu from the focused clip using the Menu key or Shift+F10. The
 editor shows source seconds from the beginning of the file. Set the start and
 exclusive end in seconds, or move the source cursor and choose **Set Start to
 Downbeat**. That point becomes the first audible sample and the first beat.
+The markers above the waveform show where fades occur in the recording.
+**Fade In** and **Fade Out** set their lengths in playback time.
 
 For a two-second, four-beat recording, enter **4** in **Beats** or **120** in
 **Source BPM**, then choose **Fit to Beats**. At 90 BPM the passage takes

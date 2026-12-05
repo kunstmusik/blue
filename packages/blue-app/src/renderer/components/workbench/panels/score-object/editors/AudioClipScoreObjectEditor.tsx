@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import type { ScoreObjectEditorComponentProps } from '../editor-registry';
 import TimeUnitEditor from '../TimeUnitEditor';
 import {
@@ -26,14 +26,18 @@ const FADE_TYPE_OPTIONS = [
 
 function FieldRow({
   label,
+  htmlFor,
   children,
 }: {
   label: string;
+  htmlFor?: string;
   children: React.ReactNode;
 }): React.ReactElement {
   return (
     <div className={BLUE_INSPECTOR_ROW_CLASS}>
-      <label className={BLUE_INSPECTOR_FIELD_LABEL_CLASS}>{label}</label>
+      <label htmlFor={htmlFor} className={BLUE_INSPECTOR_FIELD_LABEL_CLASS}>
+        {label}
+      </label>
       <div className="flex-1 min-w-0">{children}</div>
     </div>
   );
@@ -98,6 +102,7 @@ export default function AudioClipScoreObjectEditor({
 }: ScoreObjectEditorComponentProps): React.ReactElement {
   const editor = document.editor;
   if (editor.kind !== 'audioClip') return <></>;
+  const fieldId = useId();
 
   const [fileStartDraft, setFileStartDraft] = useState(() =>
     formatSecondsAsTime(editor.fileStartTime),
@@ -225,28 +230,22 @@ export default function AudioClipScoreObjectEditor({
     [commitFileStartDraft, editor.fileStartTime],
   );
 
-  const handleFadeInChange = useCallback(
-    (fadeIn: number) => {
-      const durationSeconds = Math.max(
-        0,
-        beatsToSeconds(document.shared.subjectiveDuration.value, document.timeContext),
-      );
-      const maxFadeIn = Math.max(0, durationSeconds - editor.fadeOut);
-      const clamped = Math.max(0, Math.min(fadeIn, maxFadeIn));
-      onPatch({
-        type: 'updateTypeSpecificEditor',
-        target: document.target,
-        patch: { fadeIn: clamped },
-      });
-    },
-    [
-      document.shared.subjectiveDuration.value,
-      document.target,
-      document.timeContext,
-      editor.fadeOut,
-      onPatch,
-    ],
+  const playbackTempoPoints = editor.playbackTempoPoints;
+  const playbackClock = useMemo(
+    () =>
+      playbackTempoPoints
+        ? { ...document.timeContext, tempoEnabled: true, tempoPoints: playbackTempoPoints }
+        : document.timeContext,
+    [document.timeContext, playbackTempoPoints],
   );
+  const fadeStartBeat = document.shared.startTime.value;
+  const playbackDurationBeats =
+    editor.playbackDurationBeats ?? document.shared.subjectiveDuration.value;
+  const fadeDurationSeconds =
+    editor.excerpt?.mode === 'original'
+      ? editor.excerpt.endSeconds - editor.fileStartTime
+      : beatsToSeconds(fadeStartBeat + playbackDurationBeats, playbackClock) -
+        beatsToSeconds(fadeStartBeat, playbackClock);
 
   const commitFadeInDraft = useCallback(() => {
     const parsed = parseSecondsText(fadeInDraft);
@@ -255,22 +254,15 @@ export default function AudioClipScoreObjectEditor({
       return;
     }
 
-    const durationSeconds = Math.max(
-      0,
-      beatsToSeconds(document.shared.subjectiveDuration.value, document.timeContext),
-    );
-    const maxFadeIn = Math.max(0, durationSeconds - editor.fadeOut);
+    const maxFadeIn = Math.max(0, fadeDurationSeconds - editor.fadeOut);
     const clamped = Math.max(0, Math.min(parsed, maxFadeIn));
-    handleFadeInChange(clamped);
+    onPatch({
+      type: 'updateTypeSpecificEditor',
+      target: document.target,
+      patch: { fadeIn: clamped },
+    });
     setFadeInDraft(formatSecondsAsTime(clamped));
-  }, [
-    document.shared.subjectiveDuration.value,
-    document.timeContext,
-    editor.fadeIn,
-    editor.fadeOut,
-    fadeInDraft,
-    handleFadeInChange,
-  ]);
+  }, [document.target, editor.fadeIn, editor.fadeOut, fadeDurationSeconds, fadeInDraft, onPatch]);
 
   const handleFadeInKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -288,29 +280,6 @@ export default function AudioClipScoreObjectEditor({
     [commitFadeInDraft, editor.fadeIn],
   );
 
-  const handleFadeOutChange = useCallback(
-    (fadeOut: number) => {
-      const durationSeconds = Math.max(
-        0,
-        beatsToSeconds(document.shared.subjectiveDuration.value, document.timeContext),
-      );
-      const maxFadeOut = Math.max(0, durationSeconds - editor.fadeIn);
-      const clamped = Math.max(0, Math.min(fadeOut, maxFadeOut));
-      onPatch({
-        type: 'updateTypeSpecificEditor',
-        target: document.target,
-        patch: { fadeOut: clamped },
-      });
-    },
-    [
-      document.shared.subjectiveDuration.value,
-      document.target,
-      document.timeContext,
-      editor.fadeIn,
-      onPatch,
-    ],
-  );
-
   const commitFadeOutDraft = useCallback(() => {
     const parsed = parseSecondsText(fadeOutDraft);
     if (parsed === null) {
@@ -318,22 +287,15 @@ export default function AudioClipScoreObjectEditor({
       return;
     }
 
-    const durationSeconds = Math.max(
-      0,
-      beatsToSeconds(document.shared.subjectiveDuration.value, document.timeContext),
-    );
-    const maxFadeOut = Math.max(0, durationSeconds - editor.fadeIn);
+    const maxFadeOut = Math.max(0, fadeDurationSeconds - editor.fadeIn);
     const clamped = Math.max(0, Math.min(parsed, maxFadeOut));
-    handleFadeOutChange(clamped);
+    onPatch({
+      type: 'updateTypeSpecificEditor',
+      target: document.target,
+      patch: { fadeOut: clamped },
+    });
     setFadeOutDraft(formatSecondsAsTime(clamped));
-  }, [
-    document.shared.subjectiveDuration.value,
-    document.timeContext,
-    editor.fadeIn,
-    editor.fadeOut,
-    fadeOutDraft,
-    handleFadeOutChange,
-  ]);
+  }, [document.target, editor.fadeIn, editor.fadeOut, fadeDurationSeconds, fadeOutDraft, onPatch]);
 
   const handleFadeOutKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -432,6 +394,7 @@ export default function AudioClipScoreObjectEditor({
         ])}
         document={document}
         onPatch={onPatch}
+        playbackClock={playbackClock}
       />
 
       <div className="mx-3 mt-2 rounded border border-blue-border/60 p-2">
@@ -462,8 +425,9 @@ export default function AudioClipScoreObjectEditor({
           />
         </FieldRow>
 
-        <FieldRow label="Fade In (s)">
+        <FieldRow label="Fade In (s)" htmlFor={fieldId + '-fade-in'}>
           <input
+            id={fieldId + '-fade-in'}
             type="text"
             className={INPUT_CLASS}
             value={fadeInDraft}
@@ -483,8 +447,9 @@ export default function AudioClipScoreObjectEditor({
           />
         </FieldRow>
 
-        <FieldRow label="Fade Out (s)">
+        <FieldRow label="Fade Out (s)" htmlFor={fieldId + '-fade-out'}>
           <input
+            id={fieldId + '-fade-out'}
             type="text"
             className={INPUT_CLASS}
             value={fadeOutDraft}

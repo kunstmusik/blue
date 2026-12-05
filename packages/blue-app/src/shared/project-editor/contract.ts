@@ -545,6 +545,10 @@ export type TypeSpecificScoreObjectEditorSnapshot =
       audioDuration: number;
       fileStartTime: number;
       excerpt?: AudioClipExcerpt;
+      /** Effective Global Score clock when the authored tempo map is disabled. */
+      playbackTempoPoints?: TempoPointSnapshot[];
+      /** Bin duration when its playback clock converts the authored time unit differently. */
+      playbackDurationBeats?: number;
       fadeIn: number;
       fadeInType: string;
       fadeOut: number;

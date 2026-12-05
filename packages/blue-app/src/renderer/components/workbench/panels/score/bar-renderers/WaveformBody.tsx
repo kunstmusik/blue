@@ -144,7 +144,7 @@ export default function WaveformBody({
     if (!context) return;
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.clearRect(0, 0, geometry.width, geometry.height);
-    context.strokeStyle = color;
+    context.strokeStyle = color === 'currentColor' ? view.getComputedStyle(canvas).color : color;
     context.lineWidth = 1;
     context.beginPath();
     const { segments } = geometry;
