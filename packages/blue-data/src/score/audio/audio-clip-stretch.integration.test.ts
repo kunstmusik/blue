@@ -244,16 +244,19 @@ e
     clip.setFadeIn(0.025);
     clip.setFadeOut(0.05);
 
-    const layout = createAudioLayoutManifest({
-      [sourcePath]: {
-        filePath: sourcePath,
-        status: 'verified',
-        channels: source.channels,
-        sampleRate: rate,
-        duration,
-        frameCount: source.frames,
-      },
-    });
+    const layout = {
+      ...createAudioLayoutManifest({
+        [sourcePath]: {
+          filePath: sourcePath,
+          status: 'verified',
+          channels: source.channels,
+          sampleRate: rate,
+          duration,
+          frameCount: source.frames,
+        },
+      }),
+      playbackPaths: new Map([[sourcePath, sourcePath.split(sep).join('/')]]),
+    };
     const file = join(directory, `original-${fixtureName}-${profile}-${panning}-${channels}`);
     const csd = `${file}.csd`;
     const wav = `${file}.wav`;
@@ -270,10 +273,7 @@ e
         item: clip,
       });
       const prepared = prepareClipPlayback(data, [{ sceneId: scene.id, clipId }], {
-        layoutManifest: {
-          ...layout,
-          playbackPaths: new Map([[sourcePath, sourcePath.split(sep).join('/')]]),
-        },
+        layoutManifest: layout,
       });
       if (!prepared.eligible) throw new Error(prepared.reason);
       const pfields = [...prepared.clips[0]!.events[0]!.pfields];

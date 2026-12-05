@@ -127,6 +127,7 @@ describe('CLI host preparation', () => {
           [binary, 'compile', '-p', project, '-o', output],
           {
             encoding: 'utf8',
+            timeout: process.platform === 'win32' ? 15_000 : undefined,
           },
         );
         expect(result.status).toBe(1);
@@ -134,6 +135,8 @@ describe('CLI host preparation', () => {
         expect(fs.readFileSync(output, 'utf8')).toBe('previous output');
         expect(fs.readFileSync(project, 'utf8')).toBe(source);
       },
+      // Process startup can exceed the unit-test timeout on a shared Windows runner.
+      process.platform === 'win32' ? 20_000 : undefined,
     );
 
     it('rejects a missing source without replacing output', () => {
