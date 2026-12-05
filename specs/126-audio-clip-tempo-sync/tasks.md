@@ -79,7 +79,7 @@ Qualify the supported surfaces and document the controls and their limits.
 
 - [X] T039 [P] Update `docs/manual/score.qmd`, `docs/manual/clips.qmd` with a zero-scene timeline Fit example, direct bin import, original vs synced trimming, per-clip loop lengths, supported media/tempo diagnostics and relink/undo behavior.
 - [X] T040 [P] Verify public TSDoc for affected AudioClip timing types, snapshots and units in `packages/blue-data/src/score/audio/audio-clip.ts`, `packages/blue-data/src/score/audio/audio-clip-timing.ts`, `packages/blue-data/docs/supporting-types.ts`. Run the package’s strict API documentation build and expose only deliberately public contracts.
-- [ ] T041 Run the workspace, host/renderer typechecks, builds, browser/native correctness commands and clean-export checks in `specs/126-audio-clip-tempo-sync/quickstart.md`. Repeat key file and audio paths on macOS, Windows and Linux. Record actual runtime availability, sample measurements, stereo/listening/32-wrap outcomes and any outstanding failures separately from optional wall-time measurements.
+- [X] T041 Run the workspace, host/renderer typechecks, builds, browser/native correctness commands and clean-export checks in `specs/126-audio-clip-tempo-sync/quickstart.md`. Repeat key file and audio paths on macOS, Windows and Linux. Record actual runtime availability, sample measurements, stereo/listening/32-wrap outcomes and any outstanding failures separately from optional wall-time measurements.
 
 ## Requirement coverage
 

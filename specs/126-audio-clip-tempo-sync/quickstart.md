@@ -291,9 +291,15 @@ Windows separator error in their test manifest. The corrected fixtures retain
 the same stock playback assertions.
 
 Two ordinary Windows PR runs exceeded the five-second test timeout in
-existing malformed URL subprocess cases. The four parameterized cases now
-use a Windows-only subprocess deadline and test timeout. Linux and macOS
-and all other test suites retain their existing timeouts.
+existing malformed URL subprocess cases. The four parameterized cases
+use a Windows-only subprocess deadline and test timeout.
+
+Three Windows CLI subprocess checks subsequently took between 5.1 and
+6.8 s on the shared runner. The real External command, CLI host and
+binary smoke suites now have a 20 s Windows default. Their longer
+per-case deadlines still apply. They run the real processes and assert
+the compiled score, diagnostic text and temporary-file cleanup. All 65
+CLI tests passed locally with the pinned stock Csound 7.0.0 release.
 
 ### Command-line Score export
 
@@ -418,14 +424,52 @@ was still down on Hue discarded that preview and restored `#123456`.
 Releasing the pointer preserved the Redo entry. Redo restored `#654321`
 and the clean Save As checkpoint.
 
+A separate built-app pass exercised 35 operations in Score with zero
+scenes and 35 in floating Clips. In each host, 28 edits produced one
+labeled history entry and restored the expected project data through
+Undo and Redo. The other seven operations, including cancelled drags,
+invalid input and waveform navigation, left history intact. During a
+running 0.1 s Loop, the edited gain measured −12 dB for seven consecutive
+cycles and native Undo restored the original level.
+
+The macOS workspace run with stock Csound required passed 7,238 app,
+3,614 data, 65 CLI and 103 engine-client tests. It also passed all 18
+native CTests, 39 native-script tests and 160 repository script tests.
+The host and renderer typechecks, builds, strict API documentation, lint
+and whitespace checks passed. The final Chromium run covered Clips,
+waveforms and global project history, with 70 passes and two existing
+skips. Lint reported 125 warnings and zero errors.
+
+### Relink and move a project
+
+In the built macOS app, a project opened as `BLUE PROJECT` on a
+case-insensitive volume kept a replacement WAV relative to the actual
+`Blue Project` folder. Score and floating Clips saved `media/new.wav`.
+Native Undo restored the original reference and Redo restored the
+replacement and excerpt. After the folder was moved and the project
+reopened, both hosts read the same 192,000 stereo frames as the selected
+file. Repeating the operation after Save As through the alternate folder
+spelling produced the same WAV bytes. The test fixtures also check
+Windows drive casing, short directory names and external files.
+
+A second native Save As test used two different recordings named
+`drum.wav`. The original bin reached its recording through a symbolic
+link followed by `..`. Before the fix, opening the saved copy read the
+other WAV. The rebuilt app read the intended WAV before and after Save
+As, with SHA-256 prefix `a9ec13f2c2406b5e` in both cases. An automated
+save/reopen test also restored the correct media when a dangling link
+became available again.
+
 ### Hosted platform verification
 
-Revision `b193f8096` passed all 16 build and test checks on draft PR #817.
-Windows, macOS and Linux each built the application and rendered the desktop
-and CLI exports with stock Csound 7.0.0. The Windows workspace also passed
-the Save As waveform regression. Chromium, npm consumer installs on all
-three platforms and the Debian, Fedora and Arch AppImage checks passed.
-[Desktop builds](https://github.com/kunstmusik/blue/actions/runs/47481333542) · [Stock Csound renders](https://github.com/kunstmusik/blue/actions/runs/47481333523) · [PR checks](https://github.com/kunstmusik/blue/pull/817/checks)
+Revision `165e33646` passed all 16 build and test checks, including
+installer packaging on macOS arm64, Windows x64 and Linux x64. The
+Windows workspace run covered managed relinking through a
+folder alias, Save As, reopening the moved project and resolving the
+recording for playback. On all three platforms, stock Csound 7.0.0
+rendered the desktop export, the CLI export and the native Clips cases.
+Chromium, npm consumer installs and the Debian, Fedora and Arch AppImage
+checks also passed. [Desktop builds](https://github.com/kunstmusik/blue/actions/runs/47562717282) · [Stock Csound renders](https://github.com/kunstmusik/blue/actions/runs/47562717318) · [Chromium](https://github.com/kunstmusik/blue/actions/runs/47562717274) · [PR checks](https://github.com/kunstmusik/blue/pull/817/checks)
 
 ### Optional metering measurement
 
@@ -434,10 +478,17 @@ its 72.56 µs workload-overhead threshold on both revisions. With the same
 Csound installation, the pre-feature revision `946594abc` measured 80.50 µs
 and the rebuilt `b193f8096` measured 79.41 µs.
 
-### Remaining listening check
+### Listening check
 
-T041 remains open for the listening portion of SC-006. The 15.75-second
-stereo comparison pairs each original at 120 BPM with its four-beat fit at
-90 BPM, in the order drums, pitched phrase and stereo excerpt. Listen for
-extra clicks, missing attacks, pitch changes or swapped channels and
-record the outcome here.
+On December 5, 2026, the project owner listened to the 15.75-second stereo
+comparison and reported that it sounded correct. Each 120 BPM original was
+followed by its four-beat fit at 90 BPM. The check covered drum attacks
+and clicks, the pitch of the sustained phrase, and the channel order of
+the stereo excerpt.
+
+The rebuilt Score and disk exports for each fixture reproduced the PCM
+in the listening comparison sample for sample with stock Linux Csound
+7.0.0. Each of the six renders contained 128,064 stereo frames at 48 kHz.
+The PCM SHA-256 prefixes for both exports were `7a759befea0888d2`
+(drums), `7141c09d18f0cc92` (pitched phrase) and `2ce5c41e7e6a70da`
+(stereo excerpt).
