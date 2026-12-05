@@ -255,9 +255,69 @@ existing malformed URL subprocess cases. The four parameterized cases now
 use a Windows-only subprocess deadline and test timeout. Linux and macOS
 and all other test suites retain their existing timeouts.
 
-### Remaining acceptance
+### Command-line Score export
 
-The acoustic checks use recorded samples and deterministic thresholds.
-The listener's disposition and the final hosted platform and PR runs remain
-open. They are tracked separately from the passing local sample checks and
-the completed earlier hosted acoustic run.
+From a different working directory, `blue-cli compile` exported all eight
+combinations of disk or realtime, panning enabled or disabled, and 90 or
+150 BPM. The zero-scene project referenced an accented relative WAV path
+with a 72 KiB ancillary chunk before its audio format. Official stock Linux
+Csound 7.0.0 rendered with the original recording mounted read-only. The
+output measured 128,000 frames at 90 BPM and 76,800 at 150 BPM, both at
+48 kHz and 440.0000 Hz. The disk and realtime versions matched sample for
+sample at each tempo and routing setting.
+
+The macOS CLI suite passed 61 tests with stock Csound required. The new
+cases also rendered a bounded Original-speed AIFF with a large ancillary
+chunk, preserved a previous output after a truncated source or an invalid
+second excerpt of the same recording, and protected a hard-linked original
+from CSD overwrite. A truncated decoy sat on the lexical POSIX path while
+the valid recording was reached through a symlink and its physical parent.
+Both the absolute and project-relative spellings exported that original,
+and stock Csound played the expected asymmetric stereo tones. Workbench
+preflight resolved both spellings to the same media layout.
+
+The rebuilt CLI and Electron main bundles both contain the shared MIT
+Windows filename resolver. The acoustic workflow runs the built CLI
+against stock Csound on each platform. Its Windows check introduces the
+silent mojibake sibling and compares the resulting PCM with the clean
+render to verify original-file identity.
+
+Score and Clips waveform regression tests replace a recording with a
+different same-size recording while keeping its observed timestamps
+identical. Both owners reject stale reads and accept a fresh metadata
+identity. Metadata lookup checks the WAV/AIFF layout and at most 4 KiB
+from each end. Reading the waveform checks those observations against
+the bytes it returns. Both owners also resolve the physical recording
+through either spelling of the symlink-parent path.
+
+The final local workspace run with native and stock Csound gates passed
+7,159 app, 3,562 data, 103 engine-client, 61 CLI, 18 native and 160
+repository script tests. Chromium passed 60 Clips and waveform cases.
+All six separately run Csound correctness cases passed with prepared
+PCM and the arm64 Csound 7.0 framework (double samples, commit
+`1a2665f95a96996a24049d18a6bc7e8a24914693`). Builds, host type checks and
+workflow validation passed. Workspace lint found 124 warnings and no errors.
+
+### Hosted platform verification
+
+Revision `b193f8096` passed all 16 build and test checks on draft PR #817.
+Windows, macOS and Linux each built the application and rendered the desktop
+and CLI exports with stock Csound 7.0.0. The Windows workspace also passed
+the Save As waveform regression. Chromium, npm consumer installs on all
+three platforms and the Debian, Fedora and Arch AppImage checks passed.
+[Desktop builds](https://github.com/kunstmusik/blue/actions/runs/47481333542) · [Stock Csound renders](https://github.com/kunstmusik/blue/actions/runs/47481333523) · [PR checks](https://github.com/kunstmusik/blue/pull/817/checks)
+
+### Optional metering measurement
+
+On the local macOS arm64 machine, the 64-strip metering benchmark exceeded
+its 72.56 µs workload-overhead threshold on both revisions. With the same
+Csound installation, the pre-feature revision `946594abc` measured 80.50 µs
+and the rebuilt `b193f8096` measured 79.41 µs.
+
+### Remaining listening check
+
+T041 remains open for the listening portion of SC-006. The 15.75-second
+stereo comparison pairs each original at 120 BPM with its four-beat fit at
+90 BPM, in the order drums, pitched phrase and stereo excerpt. Listen for
+extra clicks, missing attacks, pitch changes or swapped channels and
+record the outcome here.

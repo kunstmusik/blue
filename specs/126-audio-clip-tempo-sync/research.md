@@ -57,6 +57,19 @@ Research on 2026-12-04 used the clip-launcher branch at `946594abc`, Java Blue a
 
 **Alternatives considered.** Separate bin file copying, speculative renderer paths or automatic removal of media on undo would conflict with existing references and redo.
 
+## 7. Verify command-line original media
+
+The MIT CLI reads positioned chunk headers to verify the fixed-width source
+payload selected by Score generation. It uses the existing MIT metadata
+decoder for layout fields. The parser was implemented from the published
+RIFF chunk layout and the AIFF Common and Sound Data chunk descriptions.
+[Microsoft RIFF documentation](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-) · [Apple AIFF 1.3 specification](https://mmsp.ece.mcgill.ca/Documents/AudioFormats/AIFF/Docs/AIFF-1.3.pdf)
+
+Both hosts use the original MIT `@blue/score-host` adapter for stock Windows
+filename encoding. It uses the system ANSI code page with a lossless
+round trip and checks file identity before accepting an existing short path.
+The adapter follows the published Windows interfaces. [GetACP](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-getacp) · [GetShortPathNameW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getshortpathnamew) · [FILE_ID_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info)
+
 ## Provenance
 
 All planned Blue implementation and synthetic tone/percussion fixtures are original work within their existing package scopes. The Java and Csound source revisions above are behavioral evidence. Csound is an external runtime. No third-party DSP code or sample pack is incorporated by this design. [Repository licensing](../../LICENSING.md)
