@@ -28,6 +28,7 @@ runs:
         cmake "-DCSOUND_HEADERS=$directory/sdk/include" -P "$GITHUB_ACTION_PATH/configure-linux-sdk.cmake"
 
         runtime="$directory/$asset"
+        chmod u+x "$runtime/csound"
         printf '%s\n' "$runtime" >> "$GITHUB_PATH"
         {
           printf '%s\n' "LD_LIBRARY_PATH=$runtime" "LIBCSOUND_PATH=$runtime/libcsound64.so"
@@ -72,20 +73,60 @@ runs:
         $process = Start-Process -FilePath $installer -ArgumentList $options -Wait -PassThru
         if ($process.ExitCode -ne 0) { throw "Stock Csound installer failed: $($process.ExitCode)" }
         $bin = Join-Path $runtime 'bin'
-        $library = Join-Path $bin 'csound64.dll'
+        $cli = Join-Path $bin 'csound.exe'
         $opcodes = Join-Path $runtime 'plugins64'
         $headers = Join-Path $runtime 'include/csound'
+        $library = Join-Path $bin 'csound7_64.dll'
+
+        # Use Windows-native paths here and export them for LoadLibraryEx and CMake.
+        $required = @(
+          @{ Name = 'CLI'; Path = $cli; Type = 'Leaf' },
+          @{ Name = 'library'; Path = $library; Type = 'Leaf' },
+          @{ Name = 'plugin directory'; Path = $opcodes; Type = 'Container' },
+          @{ Name = 'plugin SDK'; Path = (Join-Path $headers 'csdl.h'); Type = 'Leaf' },
+          @{ Name = 'SDK version'; Path = (Join-Path $headers 'version.h'); Type = 'Leaf' },
+          @{ Name = 'SDK precision'; Path = (Join-Path $headers 'float-version.h'); Type = 'Leaf' }
+        )
+        $missing = foreach ($item in $required) {
+          if (Test-Path -LiteralPath $item.Path -PathType $item.Type) {
+            Write-Host "Found Csound $($item.Name): $($item.Path)"
+          } else {
+            "Missing Csound $($item.Name): $($item.Path)"
+          }
+        }
+        if ($missing) { throw ($missing -join [Environment]::NewLine) }
+
+        $env:OPCODE7DIR64 = $opcodes
+        $banner = & $cli --version 2>&1 | Out-String
+        Write-Host $banner
+        if ($LASTEXITCODE -ne 0 -or $banner -notmatch 'Csound version 7\.0(\.0)? \(double samples\)') {
+          throw "Stock Csound CLI did not report the required double-precision Csound 7.0 version: $cli"
+        }
         $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
         @("LIBCSOUND_PATH=$library", "OPCODE7DIR64=$opcodes", "CMAKE_INCLUDE_PATH=$headers") |
           Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-    - name: Require the stock runtime and SDK
+    - name: Require the stock runtime and SDK on Unix
+      if: runner.os != 'Windows'
       shell: bash
       run: |
-        test -f "$LIBCSOUND_PATH"
-        test -d "$OPCODE7DIR64"
-        test -f "$CMAKE_INCLUDE_PATH/csdl.h"
-        test -f "$CMAKE_INCLUDE_PATH/version.h"
-        banner="$(csound --version 2>&1)"
+        require_file() {
+          if [[ ! -f "$2" ]]; then
+            printf 'Missing Csound %s: %s\n' "$1" "$2" >&2
+            exit 1
+          fi
+        }
+        require_file library "$LIBCSOUND_PATH"
+        if [[ ! -d "$OPCODE7DIR64" ]]; then
+          printf 'Missing Csound plugin directory: %s\n' "$OPCODE7DIR64" >&2
+          exit 1
+        fi
+        require_file 'plugin SDK' "$CMAKE_INCLUDE_PATH/csdl.h"
+        require_file 'SDK version' "$CMAKE_INCLUDE_PATH/version.h"
+        require_file 'SDK precision' "$CMAKE_INCLUDE_PATH/float-version.h"
+        if ! banner="$(csound --version 2>&1)"; then
+          printf '%s\n' "$banner" >&2
+          exit 1
+        fi
         printf '%s\n' "$banner"
         grep -E 'Csound version 7\.0(\.0)? \(double samples\)' <<< "$banner"
