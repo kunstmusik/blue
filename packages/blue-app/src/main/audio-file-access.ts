@@ -13,8 +13,12 @@ import {
   type ProjectAudioOwner,
 } from '../shared/audio-player-formats';
 import { isCsoundAudioSourcePath } from '../shared/file-manager';
-import { hasRecognizedAudioHeader, readAudioFileMetadataHeader } from './audio-file-metadata';
-import { resolveAudioPath } from './audio-path';
+import {
+  hasRecognizedAudioHeader,
+  readAudioFileMetadataBytes,
+  readAudioFileMetadataHeader,
+} from './audio-file-metadata';
+import { resolveAudioPath, resolveOwnedAudioPath } from './audio-path';
 import { listFileManagerDirectory } from './file-manager-service';
 import { canonicalProjectPathIdentity } from './project-path';
 import type { ProjectSessionSnapshot } from './project-session';
@@ -30,9 +34,12 @@ function regularFile(nativePath: string | null): string | null {
   }
 }
 
-async function projectMediaIdentity(canonical: string): Promise<string | null> {
-  const details = await fs.promises.stat(canonical, { bigint: true }).catch(() => null);
-  if (!details?.isFile()) return null;
+function projectMediaIdentity(
+  canonical: string,
+  details: fs.BigIntStats,
+  metadata: AudioFileMetadata,
+  witness: readonly Uint8Array[],
+): string {
   return createHash('sha256')
     .update(
       [
@@ -42,9 +49,75 @@ async function projectMediaIdentity(canonical: string): Promise<string | null> {
         details.size,
         details.mtimeNs,
         details.ctimeNs,
+        JSON.stringify(metadata),
       ].join('\0'),
     )
+    .update(Buffer.concat(witness))
     .digest('hex');
+}
+
+const witnessBytes = 4096;
+
+// A waveform lookup reads metadata and at most two small windows, never the full recording.
+function witnessRanges(size: number): Array<{ offset: number; length: number }> {
+  const head = Math.min(size, witnessBytes);
+  const tail = Math.min(size - head, witnessBytes);
+  return tail
+    ? [
+        { offset: 0, length: head },
+        { offset: size - tail, length: tail },
+      ]
+    : [{ offset: 0, length: head }];
+}
+
+async function observeProjectMedia(canonical: string) {
+  const details = await fs.promises.stat(canonical, { bigint: true }).catch(() => null);
+  if (!details?.isFile()) return null;
+  const metadata = await readAudioFileMetadataHeader(canonical).catch(() => null);
+  if (!metadata || BigInt(metadata.byteLength) !== details.size) return null;
+  try {
+    const file = await fs.promises.open(canonical, 'r');
+    try {
+      const witness = [];
+      for (const { offset, length } of witnessRanges(metadata.byteLength)) {
+        const bytes = Buffer.alloc(length);
+        const { bytesRead } = await file.read(bytes, 0, length, offset);
+        if (bytesRead !== length) return null;
+        witness.push(bytes);
+      }
+      return {
+        metadata,
+        details,
+        identity: projectMediaIdentity(canonical, details, metadata, witness),
+      };
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+function matchesProjectMediaBytes(
+  canonical: string,
+  observation: NonNullable<Awaited<ReturnType<typeof observeProjectMedia>>>,
+  bytes: ArrayBuffer,
+): boolean {
+  if (BigInt(bytes.byteLength) !== observation.details.size) return false;
+  const view = new Uint8Array(bytes);
+  try {
+    const metadata = readAudioFileMetadataBytes(view);
+    if (!metadata) return false;
+    const witness = witnessRanges(bytes.byteLength).map(({ offset, length }) =>
+      view.subarray(offset, offset + length),
+    );
+    return (
+      projectMediaIdentity(canonical, observation.details, metadata, witness) ===
+      observation.identity
+    );
+  } catch {
+    return false;
+  }
 }
 
 async function readBytes(canonical: string | null): Promise<ArrayBuffer | null> {
@@ -150,8 +223,8 @@ export class AudioFileAccess {
     const paths = { score: new Set<string>(), clip: new Set<string>() };
     if (data) {
       const authorizePath = (authored: string, owner: ProjectAudioOwner) => {
-        const resolved = resolveAudioPath(authored, owner === 'clip' ? clipBase : filePath);
-        if (resolved) paths[owner].add(canonicalProjectPathIdentity(resolved));
+        const resolved = resolveOwnedAudioPath(authored, owner === 'clip' ? clipBase : filePath);
+        if (resolved) paths[owner].add(resolved);
       };
       visitScoreGraph(data, (node) => {
         let authored: string;
@@ -173,11 +246,17 @@ export class AudioFileAccess {
     owner: ProjectAudioOwner,
   ): string | null {
     const base = owner === 'clip' ? clipMediaBasePath(project) : project.filePath;
-    const native = resolveAudioPath(file, base);
-    return native &&
-      this.projectReferences(project)[owner].has(canonicalProjectPathIdentity(native))
-      ? regularFile(native)
-      : null;
+    const native = resolveOwnedAudioPath(file, base);
+    if (!native) return null;
+    const references = this.projectReferences(project)[owner];
+    const canonical = regularFile(native);
+    if (!canonical || references.has(native)) return canonical;
+    const identity = canonicalProjectPathIdentity(canonical);
+    for (const reference of references) {
+      const target = regularFile(reference);
+      if (target && canonicalProjectPathIdentity(target) === identity) return canonical;
+    }
+    return null;
   }
 
   async readScoreBytes(
@@ -192,16 +271,17 @@ export class AudioFileAccess {
       return null;
     if (owner !== undefined && owner !== 'score' && owner !== 'clip') return null;
     const project = this.current();
-    if (owner === undefined) {
+    if (owner === undefined && expectedIdentity === undefined) {
       const selected = regularFile(resolveAudioPath(file, project.filePath));
       if (selected && this.playerFiles.has(canonicalProjectPathIdentity(selected)))
         return readBytes(selected);
     }
-    const canonical =
+    const resolve = (snapshot: Readonly<ProjectSessionSnapshot>) =>
       owner === undefined
-        ? (this.referencedFile(file, project, 'score') ??
-          this.referencedFile(file, project, 'clip'))
-        : this.referencedFile(file, project, owner);
+        ? (this.referencedFile(file, snapshot, 'score') ??
+          this.referencedFile(file, snapshot, 'clip'))
+        : this.referencedFile(file, snapshot, owner);
+    const canonical = resolve(project);
     if (!canonical) return null;
     const name = path.basename(canonical);
     // Historical assets can be extensionless. A recognized audio header also establishes their type.
@@ -211,24 +291,18 @@ export class AudioFileAccess {
       !(await hasRecognizedAudioHeader(canonical).catch(() => false))
     )
       return null;
-    if (
-      expectedIdentity !== undefined &&
-      (await projectMediaIdentity(canonical)) !== expectedIdentity
-    )
-      return null;
+    const before = expectedIdentity === undefined ? null : await observeProjectMedia(canonical);
+    if (expectedIdentity !== undefined && before?.identity !== expectedIdentity) return null;
     const bytes = await readBytes(canonical);
+    if (!bytes) return null;
     if (
-      expectedIdentity !== undefined &&
-      (await projectMediaIdentity(canonical)) !== expectedIdentity
+      before &&
+      (!matchesProjectMediaBytes(canonical, before, bytes) ||
+        (await observeProjectMedia(canonical))?.identity !== before.identity)
     )
       return null;
     const current = this.current();
-    if (
-      owner !== undefined &&
-      (project.sessionId !== current.sessionId ||
-        this.referencedFile(file, current, owner) !== canonical)
-    )
-      return null;
+    if (project.sessionId !== current.sessionId || resolve(current) !== canonical) return null;
     return bytes;
   }
 
@@ -241,19 +315,17 @@ export class AudioFileAccess {
     if (owner !== undefined) {
       const referenced = this.referencedFile(file, project, owner);
       if (!referenced) return null;
-      const before = await projectMediaIdentity(referenced);
-      const metadata = await readAudioFileMetadataHeader(referenced).catch(() => null);
-      const after = await projectMediaIdentity(referenced);
+      const before = await observeProjectMedia(referenced);
+      if (!before) return null;
+      const after = await observeProjectMedia(referenced);
       const latest = this.current();
       if (
-        !metadata ||
-        !before ||
-        before !== after ||
+        before.identity !== after?.identity ||
         project.sessionId !== latest.sessionId ||
         this.referencedFile(file, latest, owner) !== referenced
       )
         return null;
-      return { ...metadata, mediaIdentity: before };
+      return { ...before.metadata, mediaIdentity: before.identity };
     }
     const native = resolveAudioPath(file, project.filePath);
     const canonical = regularFile(native);
