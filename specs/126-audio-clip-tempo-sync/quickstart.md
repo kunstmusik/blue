@@ -1,0 +1,159 @@
+# Quickstart — AudioClip import and tempo sync
+
+This is the acceptance procedure for implementation. Planning-time Csound probes are recorded in [research](research.md). Use the [playback contract](contracts/playback.md) for window and preparation rules.
+
+## Setup
+
+Use a development build of this worktree, its pinned pnpm, a stock Csound 7 installation and a Clips-capable Blue Engine. From the repository root run the following after the corresponding code and tests exist. The fixture command writes original synthetic audio in a temporary directory and prints the path. It produces a two-second four-beat mono 440 Hz phrase, a phase-continuous tone, a drum/transient pattern and a longer asymmetric 44.1 kHz stereo file with distinctive sounds before, inside and after seconds 6–8.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter @blue/data build
+pnpm --filter @blue/engine-client build
+node scripts/generate-audio-clip-sync-fixtures.mjs
+pnpm --filter @blue/app dev
+```
+
+## 1. Fit audio on Score with zero scenes (US1)
+
+1. Create a project with a Score Track, no scenes, zero render tail and a constant 90 BPM. Leave Clips closed. Drop the 120 BPM four-beat recording on the timeline, choose **Fit to Beats**, and enter 4. Repeat using source BPM 120. Check the waveform grid, start, end, fades and unchanged file path.
+2. From beat zero play, render to WAV and export a CSD. Close Blue and run the exported file with its original media available and the app’s private cache unavailable. For example, in the export directory run `csound -W -s -o check.wav exported.csd`. Expect four beats in 2.667 s, 440 Hz within 10 cents, and the phrase endpoint within 2 ms. At 150 BPM expect 1.600 s. At Original speed an unclipped two-second file still reads at its recorded pitch/rate.
+3. On the stereo fixture fit seconds 6–8 to four beats. Test a timeline item beginning at a nonzero beat and start both Play and disk render at its midpoint. Identify the second phrase by its distinct frequencies/levels. The post-excerpt sentinel must be inaudible. Test original/synced left and right trims, slip and whole-item move, a 120 BPM native left trim of one beat (0.5 source seconds), and a fade whose phase is audible on seek. Undo/Redo each committed edit.
+4. Add a tempo step just before the clip, at its start and at its exclusive end. Each steady audible span works. Put an unequal step or a crossing ramp inside it. The diagnostic identifies the item and leaves an existing output intact. Seek into a constant tail after a change. Repeat with effective Global Score tempo and with an unplaced or missing bin unrelated to the timeline.
+
+## 2. Import audio straight into a bin (US2)
+
+Use an empty, Stop and occupied bin. Import via File Manager, an OS file and the focused bin’s file picker. Each successful import creates one native One-shot and zero timeline items. Test both managed-copy and external-reference policies. Undo and redo restore the precise previous occupant, target ID, media and dirty state. Repeat the picker and editor using the keyboard in a detached window. Try cancellation, multiselect, unreadable/unsupported media, a changed destination, and two simultaneous imports of the same managed file. The losing operation cannot remove an adopted recording.
+
+## 3. Launch, transfer and place synced audio (US3)
+
+Combine a one-bar drum Loop, four-bar bass and one-shot cymbal on three Tracks at fixed tempo. Check Trigger from Start, Legato from Clip and Legato from Project using beat-specific sounds. Compare a halfway entry and 32 wraps against the timeline at the same BPM. Edit the active loop, Undo/Redo before preparation completes, stop while preparing and switch projects. Observe stable outgoing audio, the first eligible prepared wrap, and no stale voice or edit. Verify that a live prepare can coexist with a user disk render.
+
+Copy the drum clip between Score and Clips, duplicate it, reopen and relink its source. Place a full scene and a zero-fade two-beat prefix of a four-beat synced excerpt. The prefix plays the original first two beats at its existing rate. A faded partial or colliding placement produces zero insertions. Use Score and Clips sources with equal relative names in different media roots after Save As. Confirm owner-specific waveforms and audible files.
+
+## Audio qualification and evidence
+
+Measure musical boundaries in rendered samples, excluding explicit project tail. Compare against absolute beat-derived sample positions to within 2 ms including after 32 passes. Measure 440 Hz over the sustained body by estimating zero-crossing periods. For stereo use distinct per-channel tones and levels, a correlated in-phase pair and an opposite-polarity pair. Verify order/polarity, level ratio within 1 dB and relative transient position within one output sample. Compare direct Score, standalone CSD and a launcher recording at 44.1/48 kHz. Keep the original source checksum.
+
+For the phase-continuous tone, measure the largest adjacent-sample jump within 2 ms on either side of each seam. It must be at most twice the native reference tone’s maximum adjacent step. For a sustained-tone seam, also require each 5 ms window straddling the seam to retain at least half the steady-state RMS. Inspect isolated drum attacks and listen to a pitched phrase and a stereo excerpt for added clicks, dropped attacks, channel swaps and audible pitch shifts. Compare a cropped/legato entry to the reference phase. Record source, builds, hardware/output settings, calculated bounds, raw readings and listening disposition. These are audio-signal correctness checks, independent of wall-clock test speed.
+
+## Regression commands
+
+```sh
+pnpm --filter @blue/data test
+pnpm --filter @blue/data docs:api
+pnpm --filter @blue/app test
+pnpm --filter @blue/app run test:browser src/renderer/browser/clips-panel.browser.test.tsx src/renderer/browser/waveform-canvas.browser.test.tsx
+pnpm --filter @blue/app exec tsc -p tsconfig.host-tests.json
+pnpm --filter @blue/app typecheck:renderer
+pnpm --filter @blue/app build:main
+pnpm --filter @blue/app build:preload
+pnpm --filter @blue/app build:renderer
+pnpm test
+pnpm lint
+git diff --check
+```
+
+Run the native tests in each configured build directory, for example `ctest --test-dir native/blue-engine/build-darwin-arm64-release -R 'CsoundIntegrationTests|RuntimeScore' --output-on-failure`. Retain Windows and Linux results alongside macOS checks and identify any actual-Csound test skipped for a missing runtime. Exercise a built app at normal size in docked and detached windows. If measuring preparation wall time or system load, use the separate [opt-in performance procedure](../../docs/performance-testing.md). Record measured outcomes here during implementation.
+
+## Implementation evidence
+
+### Score and portable export
+
+The macOS arm64 development build opened Fit to Beats from the keyboard on a
+selected timeline item with zero scenes. Entering 120 in Source BPM produced
+a four-beat selection and displayed the waveform. An actual Generate CSD to
+File export from this project was rendered after the app closed. Stock Linux
+Csound measured 128,000 frames at 48 kHz and 440.000 Hz in both channels.
+Save retained the original
+file and bounded timing. The native Edit menu Undo returned to Original speed
+and Redo restored the fit. The saved project and normal-size screenshot were
+retained under `/private/tmp/blue-126-csound.NeLRhwdg/profile-DETvyX`.
+
+Official stock Csound 7.0.0 x86-64 in a Debian container independently opened
+the generated Score and disk CSDs using only their original recordings. There
+was no Blue installation or prepared-media directory available in that
+container. Rendered Score and disk PCM matched across eight cases. Source
+paths with spaces, accented characters, literal double quotes and a dollar
+sign opened successfully.
+
+| Case | Outcome |
+| --- | --- |
+| Four recorded beats, 90 BPM | 128,000 audible frames at 48 kHz, 2.666667 s. Pitch 440.001 Hz. |
+| Four recorded beats, 150 BPM | 76,800 audible frames at 48 kHz, 1.600000 s. Pitch 440.001 Hz. |
+| Asymmetric stereo, source seconds 6–8 | 440.003/659.993 Hz followed by 550.001/769.997 Hz. Level-ratio difference below 0.01 dB. Midpoint seek began with 550.002/769.997 Hz. |
+| Global Score tempo changed from 150 to 90 BPM before a halfway seek | The elapsed phase was 0.8 s on a 1.4 s fade. Measured RMS ratio 0.643 at 0.1 s matched the expected fade level. |
+| 33 phase-continuous Score passes, 44.1 kHz | Final musical boundary 88.000 s. Across 32 seams the largest step was 0.015503 and the minimum 5 ms RMS was 62.9% of steady level. |
+| Same Score passes, 48 kHz | Largest seam step 0.014252. Minimum 5 ms RMS 72.0% of steady level. |
+
+The real fixtures and generated output were retained under
+`/private/tmp/blue-126-csound.NeLRhwdg/guarded`. Focused tests cover a step at
+either window edge, equal points, ramps crossing the audible span, native
+left trim at beat four and 120 BPM, loss of source media and preservation of
+an existing disk export when Csound aborts after opening its staging output.
+
+### Bin import and owner-specific media
+
+The main-process and Chromium suites exercised picker, File Manager and
+operating-system drop requests, including empty, Stop and occupied targets.
+They covered references, managed files, preservation after Undo and Redo,
+cancellation and stale targets, and two imports competing to adopt the same
+media. The picker and successful editor opening passed in docked and detached
+browser hosts. In the built docked app, a controlled native picker cancelled
+once and then supplied an actual WAV. The public import replaced Stop, the
+keyboard Fit switched it to Sync, and undo/redo restored Stop and the same
+original file. The saved project contained one One-shot and zero timeline
+items. Its profile was kept under
+`/private/tmp/blue-126-csound.NeLRhwdg/picker-F0QJ3o`. A Save As test used two recordings of the same relative name.
+The Score received the mono 44.1 kHz recording and Clips received the stereo
+48 kHz recording, with distinct owner-bound media identities. The obsolete
+waveform response was discarded. WAV and AIFF fixtures with a 72 KiB metadata chunk before
+the audio payload passed playback and export preflight. Truncating the sample
+payload rejected both fixtures.
+
+### Native prepared playback and placement
+
+The one-shot Blue Engine worker prepared four real, bounded float WAVs at
+44.1 and 48 kHz. For each, the Clip reader received the verified private path,
+zero output-file seek origin, and the expected duration. The real same-source
+Score render agreed with the dry PCM to within 2% normalized residual over
+the sustained interior. The two actual Csound worker operations shared the
+same engine service and completed concurrently without cross-cancellation.
+These WAVs and their original recordings were
+retained under `/private/tmp/blue-126-real-prepared-pcm`. To reproduce the
+native reader test against the same files:
+
+```sh
+BLUE_PREPARED_CLIP_PCM_ROOT=/private/tmp/blue-126-real-prepared-pcm \
+  pnpm --filter @blue/app test src/main/clip-playback-sync.integration.test.ts
+BLUE_PREPARED_CLIP_PCM_ROOT=/private/tmp/blue-126-real-prepared-pcm \
+  ctest --test-dir native/blue-engine/build-darwin-arm64-release \
+    -R RuntimeScoreClipsCsoundIntegrationTests --output-on-failure
+```
+
+The native test used these prepared files for 48/32 wraps and multiple Tracks.
+Worst onset deviation was 62 frames, the largest stereo seam step was
+1.000 times the steady native step, and minimum 5 ms seam RMS was 70.8% of
+steady. The real Electron launcher used a test output tap at 44.1 kHz and
+150 BPM. At project bar three, all three modes began within two samples of
+3.200 s. The measured source frequencies were 220.003/330.000 Hz for Trigger
+from Start, 330.000/495.002 Hz for Legato from Clip, and 440.001/660.004 Hz for
+Legato from Project. Another Electron recording captured 32 wraps of a
+0.1-second stereo Loop. Its largest seam step was 0.015503, or 0.998 times
+steady, and minimum 5 ms seam RMS on both channels was 69.46%. The capture
+files were retained in `/private/tmp/blue-126-csound.NeLRhwdg/capture-wMUHkx`.
+
+The hot-edit tests verify source preparation failure retains the old cycle;
+a successful ratio change keeps the existing reader and instance; superseded
+work is cancelled; and leased files are released after process exit. Whole
+and zero-fade partial placements preserve the original path and BPM. The
+tested two-beat prefix changes the exclusive source end from 8 s to 7 s while
+keeping source start at 6 s and calibration at 120 BPM. The history test
+covers an independent copy, save/reopen, Undo and Redo. A partial that would
+change a fade is blocked before insertion.
+
+### Remaining acceptance
+
+The acoustic checks use recorded samples and deterministic thresholds.
+The user listening comparison and final hosted Windows/Linux evidence remain
+open. They are tracked separately from the passing local sample checks.
