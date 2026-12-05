@@ -286,22 +286,28 @@ describe('CLI host preparation', () => {
     },
   );
 
-  it('shares on-load JavaScript state with score generation', () => {
-    const data = new BlueData();
-    const init = new JavaScriptObject();
-    init.setOnLoadProcessable(true);
-    init.setJavaScriptCode('var sharedFrequency = 523;');
-    const muted = new SoundLayer();
-    muted.setMuted(true);
-    muted.push(init);
-    data.getScore()[0]!.push(muted);
-    const score = new JavaScriptObject();
-    score.setJavaScriptCode('score = "i1 0 1 " + sharedFrequency;');
-    (data.getScore()[0]![0]! as SoundLayer).push(score);
-    const { project, output } = fixture(data);
-    execFileSync(process.execPath, [binary, 'compile', '-p', project, '-o', output]);
-    expect(fs.readFileSync(output, 'utf8')).toMatch(/i1\s+0\.0\s+4\s+523/);
-  });
+  it(
+    'shares on-load JavaScript state with score generation',
+    () => {
+      const data = new BlueData();
+      const init = new JavaScriptObject();
+      init.setOnLoadProcessable(true);
+      init.setJavaScriptCode('var sharedFrequency = 523;');
+      const muted = new SoundLayer();
+      muted.setMuted(true);
+      muted.push(init);
+      data.getScore()[0]!.push(muted);
+      const score = new JavaScriptObject();
+      score.setJavaScriptCode('score = "i1 0 1 " + sharedFrequency;');
+      (data.getScore()[0]![0]! as SoundLayer).push(score);
+      const { project, output } = fixture(data);
+      execFileSync(process.execPath, [binary, 'compile', '-p', project, '-o', output], {
+        timeout: process.platform === 'win32' ? 15_000 : undefined,
+      });
+      expect(fs.readFileSync(output, 'utf8')).toMatch(/i1\s+0\.0\s+4\s+523/);
+    },
+    process.platform === 'win32' ? 20_000 : undefined,
+  );
 
   it.each(['External', 'ObjectBuilder'])(
     'runs %s commands in the project directory and fails on errors',

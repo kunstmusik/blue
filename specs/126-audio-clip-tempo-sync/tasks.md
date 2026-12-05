@@ -171,3 +171,7 @@ Deliver T001–T021 first for a usable timeline AudioClip with zero scenes. Add 
 ## Phase 15: Convergence
 
 - [X] T076 CRITICAL — Preserve the physical recording selected by an authored relative Clips path when Save As moves the project file into a different directory. An existing `link/../drum.wav` reached the intended take before saving, but the reopened project selected a different recording at the lexically shortened path. Verify original-file identity through save/reopen for a real symbolic-link parent traversal, retain unresolved references for later relink, and preserve the existing behavior of ordinary relative, absolute and Windows paths per SC-005, the plan's Save As decision and the constitution's host-path portability rules (contradicts).
+
+## Phase 16: Convergence
+
+- [X] T077 Give the affected Windows CLI child-process correctness cases bounded time to finish on the shared build runner. The error-stdout test exceeded the default five seconds on two revisions, and the on-load script state test took 6.6 seconds on the latest run. Preserve checks of the real generated score, the external program's diagnostic and file cleanup. Keep the change local to the affected test paths and rerun the Windows workspace per T041 and the plan's cross-platform validation decision (partial).

@@ -79,17 +79,21 @@ it('passes basename-only $infile/$outfile with cwd=projectDirectory containing s
   expect(fs.readdirSync(projectDir).sort()).toEqual(['inspect.cjs', 'sibling.txt']);
 });
 
-it('surfaces stdout in failure message when failing command writes errors to stdout', () => {
-  const projectDir = makeTempDir();
-  fs.writeFileSync(
-    path.join(projectDir, 'fail-stdout.cjs'),
-    "process.stdout.write('Usage: cmask parameterfilename [scorefilename]\\n'); process.exit(255);\n",
-  );
+it(
+  'surfaces stdout in failure message when failing command writes errors to stdout',
+  () => {
+    const projectDir = makeTempDir();
+    fs.writeFileSync(
+      path.join(projectDir, 'fail-stdout.cjs'),
+      "process.stdout.write('Usage: cmask parameterfilename [scorefilename]\\n'); process.exit(255);\n",
+    );
 
-  const commands = new CliExternalCommands(projectDir);
-  expect(() => commands.execute('node fail-stdout.cjs $infile', 'input data')).toThrow(
-    'Usage: cmask parameterfilename [scorefilename]',
-  );
-  expect(commands.failure?.message).toContain('Usage: cmask parameterfilename [scorefilename]');
-  expect(fs.readdirSync(projectDir)).toEqual(['fail-stdout.cjs']);
-});
+    const commands = new CliExternalCommands(projectDir);
+    expect(() => commands.execute('node fail-stdout.cjs $infile', 'input data')).toThrow(
+      'Usage: cmask parameterfilename [scorefilename]',
+    );
+    expect(commands.failure?.message).toContain('Usage: cmask parameterfilename [scorefilename]');
+    expect(fs.readdirSync(projectDir)).toEqual(['fail-stdout.cjs']);
+  },
+  process.platform === 'win32' ? 20_000 : undefined,
+);
