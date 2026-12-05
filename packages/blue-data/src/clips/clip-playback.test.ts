@@ -355,3 +355,29 @@ it('dispatches a detached synced derivative from output zero and keeps compilati
   expect(new TextDecoder().decode(Uint8Array.from(fields.slice(12)))).toBe('/private/one.wav');
   expect(data.saveToString()).toBe(original);
 });
+
+it('requires host preparation for repitch and non-default audio processing Clips', () => {
+  const { data, track, group, audioSelection } = fixture();
+  const cell = data
+    .getClips()
+    .getCell(audioSelection.sceneId, group.getUniqueId(), track.getUniqueId());
+  if (cell?.kind !== 'clip' || !(cell.item instanceof AudioClip))
+    throw new Error('Expected AudioClip');
+  cell.item.setGainDb(-3);
+  cell.item.setFileStartTime(0.5);
+  cell.item.setLooping(data.getScore().getTimeContext(), true);
+  data.getGlobalOrcSco().setGlobalSco('t 0 120');
+  expect(prepareClipPlayback(data, [audioSelection], { layoutManifest: manifest })).toMatchObject({
+    eligible: false,
+    reason: expect.stringContaining('Prepare the synced original recording'),
+  });
+  const ok = prepareClipPlayback(data, [audioSelection], {
+    layoutManifest: manifest,
+    preparedAudioByClipId: new Map([[audioSelection.clipId, '/private/processed.wav']]),
+  });
+  expect(ok.eligible).toBe(true);
+  if (!ok.eligible) throw new Error(ok.reason);
+  const fields = ok.clips[0]!.events[0]!.pfields;
+  expect(fields[4]).toBe(0.5);
+  expect(fields[11]).toBe(1);
+});

@@ -1,3 +1,6 @@
+import type { AudioClipChannelMode } from './audio-clip';
+import { dbToLinearGain } from './audio-clip-stretch';
+
 /**
  * Playback instrument template for audio clip playback.
  * Mirrors the Java playback_instrument.orc resource.
@@ -182,21 +185,52 @@ export function boundedPlaybackInstrumentOrc(options: {
   readonly nchnls: number;
   readonly panning: boolean;
   readonly outputs?: readonly [string, string];
+  readonly processing?: {
+    readonly gainDb: number;
+    readonly invertPolarity: boolean;
+    readonly channelMode: AudioClipChannelMode;
+  };
 }): string {
-  const { reader, channels, nchnls, panning, outputs } = options;
+  const { reader, channels, nchnls, panning, outputs, processing } = options;
   const sourceMono = channels === 1;
   const width = sourceMono && panning && nchnls !== 1 ? ' / sqrt(2)' : '';
+  const channelMode = processing?.channelMode ?? 'stereo';
+  let leftRaw = `aBlueClipLeft${width}`;
+  let rightRaw = sourceMono ? `aBlueClipLeft${width}` : 'aBlueClipRight';
+  if (!sourceMono) {
+    if (channelMode === 'mono') {
+      leftRaw = '(aBlueClipLeft + aBlueClipRight) * 0.5';
+      rightRaw = leftRaw;
+    } else if (channelMode === 'left') {
+      leftRaw = 'aBlueClipLeft';
+      rightRaw = 'aBlueClipLeft';
+    } else if (channelMode === 'right') {
+      leftRaw = 'aBlueClipRight';
+      rightRaw = 'aBlueClipRight';
+    } else if (channelMode === 'swap') {
+      leftRaw = 'aBlueClipRight';
+      rightRaw = 'aBlueClipLeft';
+    }
+  }
   const left =
     nchnls === 1 && !sourceMono
-      ? '(aBlueClipLeft + aBlueClipRight) * 0.5'
-      : `aBlueClipLeft${width}`;
-  const right = sourceMono ? `aBlueClipLeft${width}` : 'aBlueClipRight';
+      ? channelMode === 'left'
+        ? 'aBlueClipLeft'
+        : channelMode === 'right'
+          ? 'aBlueClipRight'
+          : '(aBlueClipLeft + aBlueClipRight) * 0.5'
+      : leftRaw;
+  const right = rightRaw;
+  const gainScale =
+    (processing?.invertPolarity ? -1 : 1) *
+    (processing && processing.gainDb !== 0 ? dbToLinearGain(processing.gainDb) : 1);
+  const envExpr = gainScale === 1 ? 'aBlueClipFade' : `(aBlueClipFade * ${gainScale})`;
   const lines = [
     reader,
     'aBlueClipFade, aBlueClipInverse blue_fade p6, p7, p9, p8, p11, p10',
-    `aBlueClipOutL = ${left} * aBlueClipFade`,
+    `aBlueClipOutL = ${left} * ${envExpr}`,
   ];
-  if (nchnls !== 1) lines.push(`aBlueClipOutR = ${right} * aBlueClipFade`);
+  if (nchnls !== 1) lines.push(`aBlueClipOutR = ${right} * ${envExpr}`);
   if (outputs) {
     lines.push(`${outputs[0]} += aBlueClipOutL`);
     if (nchnls !== 1 && (!sourceMono || panning)) lines.push(`${outputs[1]} += aBlueClipOutR`);

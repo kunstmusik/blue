@@ -299,4 +299,46 @@ describe('track-audio-playback with panning context (T013, T017, T020)', () => {
     expect(text).toContain(Mixer.getChannelVar(3, 0));
     expect(text).not.toContain(Mixer.getChannelVar(3, 1));
   });
+
+  it('generates repitch and audio processing instruments for bounded AudioClips', () => {
+    const compileData = new CompileData();
+    compileData.setPanningEnabled(true);
+    compileData.setMixerEnabled(false);
+    compileData.setNchnls(2);
+    const manifest = createAudioLayoutManifest([
+      [
+        '/audio/loop.wav',
+        {
+          filePath: '/audio/loop.wav',
+          channels: 2,
+          sampleRate: 48000,
+          frameCount: 96000,
+          status: 'verified',
+        },
+      ],
+    ]);
+    compileData.setAudioLayoutManifest(manifest);
+
+    const clip = makeClip('/audio/loop.wav');
+    clip.setAudioDuration(2);
+    const context = new TimeContext();
+    clip.editTiming(context, {
+      kind: 'fitBpm',
+      bpm: 120,
+      startSeconds: 0,
+      endSeconds: 2,
+      mode: 'repitch',
+    });
+    clip.setGainDb(-6);
+    clip.setInvertPolarity(true);
+    clip.setReverse(true);
+    clip.setChannelMode('swap');
+
+    const notes = generateTrackAudioPlaybackNotes('track-1', [clip], context, compileData, 0, -1);
+    expect(notes).toHaveLength(1);
+    const text = getInstrumentText(compileData, notes.getNote(0).getPField(1)!);
+    expect(text).toContain('BlueAudioClipRepitchRead');
+    expect(text).toContain('aBlueClipOutL = aBlueClipRight * (aBlueClipFade * -');
+    expect(text).toContain('aBlueClipOutR = aBlueClipLeft * (aBlueClipFade * -');
+  });
 });

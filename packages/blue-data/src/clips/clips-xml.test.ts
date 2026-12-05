@@ -257,6 +257,28 @@ it('validates and retains a bounded offline AudioClip through the owning project
   expect(item.getExcerpt()).toEqual({ mode: 'sync', endSeconds: 8, sourceBpm: 120 });
   const saved = loaded.saveToString();
   expect(BlueData.loadFromString(saved).saveToString()).toBe(saved);
+
+  const repitchProcessing = project(
+    section.replace(
+      timing,
+      '<audioTiming version="1" mode="repitch" endSeconds="8" sourceBpm="120"/>' +
+        '<audioProcessing version="1" gainDb="-3" transpose="2" detune="15" reverse="true" invertPolarity="true" channelMode="mono"/>',
+    ),
+  );
+  const loadedRepitch = BlueData.loadFromString(repitchProcessing);
+  const repitchCell = loadedRepitch.getClips().getCell('scene', 'g1', 't-g1');
+  expect(repitchCell?.kind).toBe('clip');
+  const repitchItem = (repitchCell as { item: AudioClip }).item;
+  expect(repitchItem.getExcerpt()).toEqual({ mode: 'repitch', endSeconds: 8, sourceBpm: 120 });
+  expect(repitchItem.getGainDb()).toBe(-3);
+  expect(repitchItem.getTransposeSemitones()).toBe(2);
+  expect(repitchItem.getDetuneCents()).toBe(15);
+  expect(repitchItem.isReverse()).toBe(true);
+  expect(repitchItem.isInvertPolarity()).toBe(true);
+  expect(repitchItem.getChannelMode()).toBe('mono');
+  expect(BlueData.loadFromString(loadedRepitch.saveToString()).saveToString()).toBe(
+    loadedRepitch.saveToString(),
+  );
   for (const bad of [
     timing + timing,
     timing.replace('version="1"', 'version="2"'),

@@ -15,13 +15,20 @@ import {
 } from '../audio/playback-instrument-orc';
 import { AudioLayoutCompileError } from '../audio/audio-layout';
 import {
+  getScoreAudioClipSourceBounds,
   namedClipCompileError,
   scoreAudioExcerptPlans,
+  usesScoreAudioClipTable,
 } from '../../blue-data/csd-audio-clip-score';
-import { AUDIO_CLIP_STRETCH_ORC, getAudioClipStretchBounds } from '../audio/audio-clip-stretch';
+import {
+  AUDIO_CLIP_STRETCH_ORC,
+  audioClipChannelModeToNumber,
+  dbToLinearGain,
+} from '../audio/audio-clip-stretch';
 import {
   getAudioClipScoreInterval,
   getConstantTempo,
+  isSyncedAudioClipMode,
   validateAudioClipFades,
   type AudioClipScoreInterval,
 } from '../audio/audio-clip-timing';
@@ -151,7 +158,7 @@ export function generateTrackAudioPlaybackNotes(
     }
 
     for (const clip of clips) {
-      if (clip.getExcerpt()) continue;
+      if (clip.getExcerpt() || usesScoreAudioClipTable(clip)) continue;
       const filePath = clip.getAudioFile();
       const observation =
         manifest?.observations.get(filePath) ??
@@ -193,7 +200,7 @@ export function generateTrackAudioPlaybackNotes(
   const adjustedEndTime = endTime - startTime;
 
   for (const clip of clips) {
-    if (clip.getExcerpt() && secondsPerBeat === undefined) {
+    if (secondsPerBeat === undefined && (clip.getExcerpt() || usesScoreAudioClipTable(clip))) {
       const event = plan?.events.get(clip);
       const interval = plan
         ? event?.interval
@@ -202,15 +209,22 @@ export function generateTrackAudioPlaybackNotes(
         const tempo = plan
           ? (event?.tempo ?? null)
           : getConstantTempo(clock, interval.entry, interval.exit);
-        notes.add(
-          makeBoundedScoreNote(trackId, clip, compileData, interval, clock, tempo, startTime),
+        const note = makeBoundedScoreNote(
+          trackId,
+          clip,
+          compileData,
+          interval,
+          clock,
+          tempo,
+          startTime,
         );
+        if (note) notes.add(note);
       }
       continue;
     }
     const clipStart = clip.getStartTime().toBeats(context);
     const prepared = preparedClips.get(compileData)?.has(clip) ?? false;
-    const clipFileStart = prepared ? 0 : clip.getFileStartTime();
+    const clipFileStart = prepared && clip.getExcerpt() ? 0 : clip.getFileStartTime();
     const clipDur = clip.getTimelineDurationBeats(context);
     const clipEnd = clipStart + clipDur;
     if (clipEnd <= startTime || (usesEndTime && clipStart >= endTime)) continue;
@@ -224,8 +238,27 @@ export function generateTrackAudioPlaybackNotes(
     const filename =
       secondsPerBeat === undefined ? undefined : readClipPlaybackFilename(clip, compileData);
     const note = Note.createNote(12 + (filename?.length ?? 0));
-    legacyInstrumentId ??= ensureTrackAudioPlaybackInstrument(trackId, context, compileData);
-    note.setPField(String(legacyInstrumentId), 1);
+    const legacyProcessing =
+      !prepared &&
+      secondsPerBeat === undefined &&
+      (clip.getGainDb() !== 0 || clip.isInvertPolarity() || clip.getChannelMode() !== 'stereo')
+        ? {
+            gainDb: clip.getGainDb(),
+            invertPolarity: clip.isInvertPolarity(),
+            channelMode: clip.getChannelMode(),
+          }
+        : undefined;
+    if (legacyProcessing) {
+      note.setPField(
+        String(
+          ensureProcessedLegacyAudioInstrument(trackId, context, compileData, legacyProcessing),
+        ),
+        1,
+      );
+    } else {
+      legacyInstrumentId ??= ensureTrackAudioPlaybackInstrument(trackId, context, compileData);
+      note.setPField(String(legacyInstrumentId), 1);
+    }
     note.setStartTime(newStart);
     note.setSubjectiveDuration(newDuration);
     const filePath = clip.getAudioFile();
@@ -290,12 +323,18 @@ function makeBoundedScoreNote(
   clock: TempoMap,
   tempo: number | null,
   windowStart: number,
-): Note {
+): Note | null {
   const file = clip.getAudioFile();
   const manifest = compileData.getAudioLayoutManifest();
   const media = manifest?.observations.get(file);
-  const excerpt = clip.getExcerpt()!;
-  const sync = excerpt.mode === 'sync';
+  const authoredExcerpt = clip.getExcerpt();
+  const mode = authoredExcerpt?.mode ?? 'original';
+  const synced = isSyncedAudioClipMode(mode);
+  const pitchRatio = mode === 'repitch' ? 1 : clip.getPitchRatio();
+  const reverse = clip.isReverse();
+  const gainDb = clip.getGainDb();
+  const invertPolarity = clip.isInvertPolarity();
+  const channelMode = clip.getChannelMode();
   if (
     media?.status !== 'verified' ||
     typeof media.channels !== 'number' ||
@@ -309,16 +348,34 @@ function makeBoundedScoreNote(
     );
 
   const { channels, sampleRate } = media;
-  const sourceFrames = media.frameCount ?? Math.round(media.duration! * sampleRate);
-  const enteredSeconds =
-    clock.beatsToSeconds(interval.entry) - clock.beatsToSeconds(interval.start);
-  const outputSeconds = clock.beatsToSeconds(interval.end) - clock.beatsToSeconds(interval.start);
-  const sourceStart = clip.getFileStartTime();
-  const sourceEnd = excerpt.endSeconds;
+  const startSeconds = clock.beatsToSeconds(interval.start);
+  const enteredSeconds = clock.beatsToSeconds(interval.entry) - startSeconds;
+  const outputSeconds = clock.beatsToSeconds(interval.end) - startSeconds;
+  if (synced && !tempo)
+    throw namedClipCompileError(
+      clip,
+      'use a constant tempo for the audible interval.',
+      'UNSUPPORTED_AUDIO_CLIP_TEMPO',
+    );
+  let bounds;
+  try {
+    if (authoredExcerpt) {
+      validateAudioClipFades(clip.getFadeIn(), clip.getFadeOut(), outputSeconds);
+    }
+    bounds = getScoreAudioClipSourceBounds(
+      { clip, outputSeconds, entrySeconds: enteredSeconds },
+      media,
+    );
+  } catch (error) {
+    throw namedClipCompileError(clip, (error as Error).message, 'INVALID_AUDIO_CLIP_EXCERPT');
+  }
+  if (!bounds) return null;
+  const { sourceInFrame, sourceOutFrame, sampleCount } = bounds;
+  const usesTableReader = sampleCount > 0;
   const filename = manifest?.playbackPaths?.get(file) ?? file;
   const windowsBytes = manifest?.windowsPlaybackPathBytes?.get(file);
   // Stock GEN01 copies the filename into a 512-byte buffer, including its terminator.
-  if (sync && (windowsBytes?.length ?? new TextEncoder().encode(filename).length) > 511)
+  if (usesTableReader && (windowsBytes?.length ?? filenameEncoder.encode(filename).length) > 511)
     throw namedClipCompileError(
       clip,
       'relink the original recording from a shorter path for stock Csound GEN01.',
@@ -329,33 +386,6 @@ function makeBoundedScoreNote(
     csoundAudioPath(filename, clip),
     windowsBytes,
   );
-  if (sync && !tempo)
-    throw namedClipCompileError(
-      clip,
-      'use a constant tempo for the audible interval.',
-      'UNSUPPORTED_AUDIO_CLIP_TEMPO',
-    );
-  let sourceInFrame: number;
-  let sourceOutFrame: number;
-  try {
-    validateAudioClipFades(clip.getFadeIn(), clip.getFadeOut(), outputSeconds);
-    if (sync) {
-      ({ sourceInFrame, sourceOutFrame } = getAudioClipStretchBounds({
-        sourceInSeconds: sourceStart,
-        sourceOutSeconds: sourceEnd,
-        sourceSampleRate: sampleRate,
-        sourceFrames,
-        channels,
-      }));
-    } else {
-      sourceInFrame = Math.round(sourceStart * sampleRate);
-      sourceOutFrame = Math.round(sourceEnd * sampleRate);
-      if (sourceInFrame >= sourceOutFrame || sourceOutFrame > sourceFrames)
-        throw new RangeError('Select at least one frame within the original recording.');
-    }
-  } catch (error) {
-    throw namedClipCompileError(clip, (error as Error).message, 'INVALID_AUDIO_CLIP_EXCERPT');
-  }
 
   const key = JSON.stringify([
     'bounded-track-audio',
@@ -365,12 +395,18 @@ function makeBoundedScoreNote(
     sampleRate,
     sourceInFrame,
     sourceOutFrame,
-    sync,
+    mode,
+    !!authoredExcerpt,
+    pitchRatio,
+    reverse,
+    gainDb,
+    invertPolarity,
+    channelMode,
   ]);
   let instrumentId = compileData.getCompilationVariable(key);
   if (typeof instrumentId !== 'number') {
     let reader: string;
-    if (sync) {
+    if (usesTableReader) {
       if (compileData.getCompilationVariable(AUDIO_CLIP_STRETCH_ORC) === undefined) {
         compileData.appendGlobalOrc(AUDIO_CLIP_STRETCH_ORC);
         compileData.setCompilationVariable(AUDIO_CLIP_STRETCH_ORC, true);
@@ -392,9 +428,15 @@ function makeBoundedScoreNote(
         compileData.appendGlobalOrc(`${table} BlueAudioClipTable ${playbackPath}, ${sourceInFrame}, ${sourceOutFrame}, ${sampleRate}, ${channels}
 `);
       }
-      reader = `iBluePassSeconds = round(p13 * sr) / sr
+      const useRepitchOpcode = mode === 'repitch' || (mode === 'original' && pitchRatio === 1);
+      const boundsArguments = `${table}, ${sourceInFrame}, ${sourceOutFrame}, ${sampleRate}, ${channels}, iBluePassSeconds, iBlueEntrySeconds, iBlueEndBlock`;
+      const read = useRepitchOpcode
+        ? `BlueAudioClipRepitchRead ${boundsArguments}, ${reverse ? 1 : 0}, p12`
+        : `BlueAudioClipRead ${boundsArguments}, ${pitchRatio}, ${reverse ? 1 : 0}, p12`;
+      reader = `iBluePassSeconds = ${authoredExcerpt ? 'round(p13 * sr) / sr' : 'p13'}
 iBlueEntrySeconds = round(p14 * sr) / sr
-aBlueClipLeft, aBlueClipRight BlueAudioClipRead ${table}, ${sourceInFrame}, ${sourceOutFrame}, ${sampleRate}, ${channels}, iBluePassSeconds, iBlueEntrySeconds, ksmps / sr`;
+iBlueEndBlock = ${authoredExcerpt ? 'ksmps / sr' : '0'}
+aBlueClipLeft, aBlueClipRight ${read}`;
     } else {
       const operands = `${playbackPath}, 1, p5 + p6, 0, 0, 1`;
       reader =
@@ -416,6 +458,7 @@ aBlueClipLeft, aBlueClipRight BlueAudioClipRead ${table}, ${sourceInFrame}, ${so
         nchnls: compileData.getNchnls(),
         panning: compileData.isPanningEnabled(),
         outputs: compileData.isMixerEnabled() ? [output(0), output(1)] : undefined,
+        processing: { gainDb, invertPolarity, channelMode },
       }),
     );
     instrument.setName(`Track Audio Excerpt (${trackId})`);
@@ -423,7 +466,20 @@ aBlueClipLeft, aBlueClipRight BlueAudioClipRead ${table}, ${sourceInFrame}, ${so
     compileData.addInstrSourceId(instrument, trackId);
     compileData.setCompilationVariable(key, instrumentId);
   }
-  const note = Note.createNote(sync ? 14 : 12);
+  const legacyLoop = !authoredExcerpt && clip.isLooping();
+  let passSeconds = outputSeconds;
+  let entrySeconds = enteredSeconds;
+  if (!authoredExcerpt) {
+    passSeconds = (sourceOutFrame - sourceInFrame) / sampleRate;
+    if (legacyLoop) {
+      const offset = clip.getFileStartTime() % passSeconds;
+      entrySeconds = (offset + enteredSeconds) % passSeconds;
+    }
+  } else if (synced && tempo) {
+    passSeconds = ((interval.end - interval.start) * 60) / tempo;
+    entrySeconds = ((interval.entry - interval.start) * 60) / tempo;
+  }
+  const note = Note.createNote(usesTableReader ? 14 : 12);
   note.setPField(String(instrumentId), 1);
   note.setStartTime(interval.entry - windowStart);
   note.setSubjectiveDuration(interval.exit - interval.entry);
@@ -435,13 +491,96 @@ aBlueClipLeft, aBlueClipRight BlueAudioClipRead ${table}, ${sourceInFrame}, ${so
   note.setPField(String(clip.getFadeIn()), 9);
   note.setPField(String(fadeTypeToCsound(clip.getFadeOutType())), 10);
   note.setPField(String(clip.getFadeOut()), 11);
-  note.setPField('0', 12);
-  if (sync && tempo) {
-    note.setPField(String(((interval.end - interval.start) * 60) / tempo), 13);
-    note.setPField(String(((interval.entry - interval.start) * 60) / tempo), 14);
+  note.setPField(legacyLoop ? '1' : '0', 12);
+  if (usesTableReader) {
+    note.setPField(String(passSeconds), 13);
+    note.setPField(String(entrySeconds), 14);
   }
   note.setTrackInstrumentTarget('preserve');
   return note;
+}
+
+function ensureProcessedLegacyAudioInstrument(
+  trackId: string,
+  _context: TimeContext,
+  compileData: CompileData,
+  processing: {
+    readonly gainDb: number;
+    readonly invertPolarity: boolean;
+    readonly channelMode: ReturnType<AudioClip['getChannelMode']>;
+  },
+): number {
+  const key = JSON.stringify([
+    AUDIO_INSTRUMENT_PREFIX,
+    trackId,
+    processing.gainDb,
+    processing.invertPolarity,
+    processing.channelMode,
+  ]);
+  const existing = compileData.getCompilationVariable(key);
+  if (typeof existing === 'number') return existing;
+
+  const mixerEnabled = compileData.isMixerEnabled();
+  const associatedChannel = mixerEnabled ? findAssociatedChannel(compileData, trackId) : undefined;
+  const instrument = new GenericInstrument();
+  const panningEnabled = compileData.isPanningEnabled();
+  const nchnls = compileData.getNchnls();
+
+  let body: string;
+  if (!mixerEnabled) {
+    body = directPlaybackInstrumentOrc(panningEnabled, nchnls);
+  } else {
+    const channelId =
+      associatedChannel && compileData.getChannelIdAssignments().get(associatedChannel);
+    if (associatedChannel && channelId == null) {
+      throw new Error(`Missing mixer channel assignment for Track '${trackId}'`);
+    }
+    const output = (index: 0 | 1) =>
+      channelId === undefined
+        ? Mixer.getSubChannelVar(Mixer.MASTER_CHANNEL, index)
+        : Mixer.getChannelVar(channelId, index);
+    body = getPlaybackInstrumentOrc(panningEnabled, nchnls)
+      .replaceAll('{0}', output(0))
+      .replaceAll('{1}', output(1));
+  }
+
+  const gainScale =
+    (processing.invertPolarity ? -1 : 1) *
+    (processing.gainDb !== 0 ? dbToLinearGain(processing.gainDb) : 1);
+  const channelCode = audioClipChannelModeToNumber(processing.channelMode);
+  const monoPatch = `a0 *= ${gainScale}`;
+  const stereoPatchLines: string[] = [];
+  if (channelCode === 1) {
+    stereoPatchLines.push('a_cm = (a0 + a1) * 0.5', 'a0 = a_cm', 'a1 = a_cm');
+  } else if (channelCode === 2) {
+    stereoPatchLines.push('a1 = a0');
+  } else if (channelCode === 3) {
+    stereoPatchLines.push('a0 = a1');
+  } else if (channelCode === 4) {
+    stereoPatchLines.push('a_sw = a0', 'a0 = a1', 'a1 = a_sw');
+  }
+  if (gainScale !== 1) {
+    stereoPatchLines.push(`a0 *= ${gainScale}`, `a1 *= ${gainScale}`);
+  }
+  const stereoPatch = stereoPatchLines.join('\n    ');
+
+  body = body
+    .replace(
+      'a0  diskin2 Saudio_file, 1, ifileStart, iwrap',
+      `a0  diskin2 Saudio_file, 1, ifileStart, iwrap\n    ${monoPatch}`,
+    )
+    .replace(
+      'a0, a1  diskin2 Saudio_file, 1, ifileStart, iwrap',
+      stereoPatch
+        ? `a0, a1  diskin2 Saudio_file, 1, ifileStart, iwrap\n    ${stereoPatch}`
+        : 'a0, a1  diskin2 Saudio_file, 1, ifileStart, iwrap',
+    );
+  instrument.setText(body);
+  instrument.setName(`Track Audio Playback (${trackId})`);
+  const instrId = compileData.addInstrument(instrument);
+  compileData.addInstrSourceId(instrument, trackId);
+  compileData.setCompilationVariable(key, instrId);
+  return instrId;
 }
 
 /** Obtains or creates the render instrument used to play track audio clips. */

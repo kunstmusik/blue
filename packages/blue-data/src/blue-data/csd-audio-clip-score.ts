@@ -1,10 +1,18 @@
 import type { BlueData } from '../blue-data';
 import type { CompileData } from '../compile-data';
 import { AudioClip } from '../score/audio/audio-clip';
-import { AudioLayoutCompileError } from '../score/audio/audio-layout';
+import {
+  AudioLayoutCompileError,
+  type AudioFileLayoutObservation,
+} from '../score/audio/audio-layout';
+import {
+  getAudioClipStretchBounds,
+  type AudioClipStretchBounds,
+} from '../score/audio/audio-clip-stretch';
 import {
   getAudioClipScoreInterval,
   getConstantTempo,
+  isSyncedAudioClipMode,
   type AudioClipScoreInterval,
 } from '../score/audio/audio-clip-timing';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
@@ -46,6 +54,88 @@ export function namedClipCompileError(
   });
 }
 
+/** A Score reader that needs verified media, with the effective playback clock in seconds. */
+export interface ScoreAudioClipReaderUse {
+  /** Clip whose source facts must be verified. */
+  readonly clip: AudioClip;
+  /** Full timeline gate duration in output seconds. */
+  readonly outputSeconds: number;
+  /** Render entry measured in output seconds from the clip's leading edge. */
+  readonly entrySeconds: number;
+}
+
+/** Reports whether the standard Score reader needs a verified GEN01 source table. */
+export function usesScoreAudioClipTable(clip: AudioClip): boolean {
+  return (
+    isSyncedAudioClipMode(clip.getExcerpt()?.mode) || clip.getPitchRatio() !== 1 || clip.isReverse()
+  );
+}
+
+/**
+ * Resolves the verified source frames used by the Score reader.
+ * @param use - The audible timeline gate and render entry for this clip.
+ * @param media - Host observations for the original recording.
+ * @returns Reader bounds with zero table samples for a streaming excerpt, or null when a
+ * non-looping historical clip has already passed the end of its source.
+ * @throws RangeError when media or source bounds cannot support playback.
+ */
+export function getScoreAudioClipSourceBounds(
+  { clip, outputSeconds, entrySeconds }: ScoreAudioClipReaderUse,
+  media: AudioFileLayoutObservation | undefined,
+): AudioClipStretchBounds | null {
+  const sampleRate = media?.sampleRate;
+  const channels = media?.channels;
+  if (
+    media?.status !== 'verified' ||
+    !sampleRate ||
+    (channels !== 1 && channels !== 2) ||
+    (media.frameCount === undefined && media.duration === undefined)
+  )
+    throw new RangeError('Verify or relink the original mono or stereo WAV/AIFF recording.');
+
+  const sourceFrames = media.frameCount ?? Math.round(media.duration! * sampleRate);
+  const fileSeconds = sourceFrames / sampleRate;
+  const excerpt = clip.getExcerpt();
+  const offset = clip.getFileStartTime();
+  let sourceInSeconds = offset;
+  let sourceOutSeconds = excerpt?.endSeconds ?? fileSeconds;
+  if (!excerpt) {
+    if (!Number.isFinite(offset) || offset < 0)
+      throw new RangeError('Set a finite nonnegative source offset.');
+    if (clip.isLooping()) {
+      sourceInSeconds = 0;
+    } else {
+      const passSeconds = Math.min(outputSeconds, fileSeconds - offset);
+      if (entrySeconds >= passSeconds) return null;
+      if (clip.isReverse()) {
+        sourceOutSeconds = fileSeconds - offset;
+        sourceInSeconds = Math.max(0, sourceOutSeconds - passSeconds);
+      } else {
+        sourceOutSeconds = Math.min(fileSeconds, offset + passSeconds);
+      }
+    }
+  }
+  if (usesScoreAudioClipTable(clip))
+    return getAudioClipStretchBounds({
+      sourceInSeconds,
+      sourceOutSeconds,
+      sourceSampleRate: sampleRate,
+      sourceFrames,
+      channels,
+    });
+  const sourceInFrame = Math.round(sourceInSeconds * sampleRate);
+  const sourceOutFrame = Math.round(sourceOutSeconds * sampleRate);
+  if (
+    !Number.isSafeInteger(sourceInFrame) ||
+    !Number.isSafeInteger(sourceOutFrame) ||
+    sourceInFrame < 0 ||
+    sourceInFrame >= sourceOutFrame ||
+    sourceOutFrame > sourceFrames
+  )
+    throw new RangeError('Select an excerpt within the verified recording.');
+  return { sourceInFrame, sourceOutFrame, sampleCount: 0 };
+}
+
 function collectAudioExcerpts(data: BlueData, start: number, end: number, clock: TempoMap) {
   const score = data.getScore();
   const context = score.getTimeContext();
@@ -75,7 +165,8 @@ function collectAudioExcerpts(data: BlueData, start: number, end: number, clock:
       )
         continue;
       for (const item of track) {
-        if (!(item instanceof AudioClip) || !item.getExcerpt()) continue;
+        if (!(item instanceof AudioClip)) continue;
+        if (!item.getExcerpt() && !usesScoreAudioClipTable(item)) continue;
         const interval = getAudioClipScoreInterval(item, context, start, end, clock);
         if (interval) events.push({ clip: item, track, interval });
       }
@@ -84,18 +175,33 @@ function collectAudioExcerpts(data: BlueData, start: number, end: number, clock:
   return events;
 }
 
-/** Returns bounded AudioClips intersecting the selected and audible standard Score render window. */
+/** Returns AudioClips needing verified media in the selected and audible standard Score window. */
 export function collectAudibleScoreAudioExcerpts(
   data: BlueData,
   isDiskRender = false,
 ): AudioClip[] {
+  return collectAudibleScoreAudioReaderUses(data, isDiskRender).map(({ clip }) => clip);
+}
+
+/** Collects Score readers requiring verified media, using the same effective clock as code generation. */
+export function collectAudibleScoreAudioReaderUses(
+  data: BlueData,
+  isDiskRender = false,
+): ScoreAudioClipReaderUse[] {
   const context = data.getScore().getTimeContext();
   const projectClock = context.getTempoMap();
   const clock = projectClock.isEnabled()
     ? projectClock
     : (readAudioClipScoreTempo(data.getGlobalOrcSco().getGlobalSco())?.clock ?? projectClock);
   const { startTime, endTime } = getRenderWindow(data, isDiskRender ? 'disk' : 'realtime');
-  return collectAudioExcerpts(data, startTime, endTime, clock).map(({ clip }) => clip);
+  return collectAudioExcerpts(data, startTime, endTime, clock).map(({ clip, interval }) => {
+    const startSeconds = clock.beatsToSeconds(interval.start);
+    return {
+      clip,
+      outputSeconds: clock.beatsToSeconds(interval.end) - startSeconds,
+      entrySeconds: clock.beatsToSeconds(interval.entry) - startSeconds,
+    };
+  });
 }
 
 export function planScoreAudioExcerpts(
@@ -112,7 +218,7 @@ export function planScoreAudioExcerpts(
   const events = new Map<AudioClip, ScoreAudioEvent>();
   let syncedClip: AudioClip | undefined;
   for (const { clip, track, interval } of collectAudioExcerpts(data, start, end, clock)) {
-    const sync = clip.getExcerpt()?.mode === 'sync';
+    const sync = isSyncedAudioClipMode(clip.getExcerpt()?.mode);
     let tempo: number | null = null;
     if (sync) {
       syncedClip ??= clip;

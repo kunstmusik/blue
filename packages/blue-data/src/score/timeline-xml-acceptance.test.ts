@@ -49,6 +49,22 @@ describe('timeline owner acceptance', () => {
     [AudioClip.loadFromXML, '<audioClip><numChannels>2junk</numChannels></audioClip>'],
     [AudioClip.loadFromXML, '<audioClip><start>1</start><startTime>2</startTime></audioClip>'],
     [AudioClip.loadFromXML, '<audioClip future="x"/>'],
+    [AudioClip.loadFromXML, '<audioClip><audioProcessing version="2"/></audioClip>'],
+    [AudioClip.loadFromXML, '<audioClip><audioProcessing version="1" extra="1"/></audioClip>'],
+    [AudioClip.loadFromXML, '<audioClip><audioProcessing version="1" gainDb="30"/></audioClip>'],
+    [
+      AudioClip.loadFromXML,
+      '<audioClip><audioProcessing version="1" transpose="1.5"/></audioClip>',
+    ],
+    [
+      AudioClip.loadFromXML,
+      '<audioClip><audioProcessing version="1" channelMode="quad"/></audioClip>',
+    ],
+    [AudioClip.loadFromXML, '<audioClip><audioProcessing version="1" reverse="yes"/></audioClip>'],
+    [
+      AudioClip.loadFromXML,
+      '<audioClip><audioProcessing version="1"><child/></audioProcessing></audioClip>',
+    ],
     [SoundLayer.loadFromXML, '<soundLayer><future/></soundLayer>'],
   ])('rejects malformed timeline XML %#', (load, xml) => {
     expect(() => load(Element.parse(xml))).toThrow();
@@ -71,6 +87,7 @@ describe('timeline owner acceptance', () => {
     expect(saved.getElement('startTime')?.getAttribute('type')).toBe('BEATS');
     expect(saved.getElement('subjectiveDuration')?.getTextString('csoundBeats')).toBe('4');
     expect(saved.hasElement('audioTiming')).toBe(false);
+    expect(saved.hasElement('audioProcessing')).toBe(false);
     expect(AudioClip.loadFromXML(saved).saveAsXML().toXml()).toBe(saved.toXml());
   });
 

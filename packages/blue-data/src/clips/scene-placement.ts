@@ -1,5 +1,9 @@
 import type { BlueData } from '../blue-data';
-import { excerptDuration, sourceDeltaAtEdge } from '../score/audio/audio-clip-timing';
+import {
+  excerptDuration,
+  isSyncedAudioClipMode,
+  sourceDeltaAtEdge,
+} from '../score/audio/audio-clip-timing';
 import { AudioClip } from '../score/audio/audio-clip';
 import type { Track, TrackItem } from '../score/track/track';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
@@ -100,7 +104,7 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
     track: Track;
     item: TrackItem;
     interval: ClipPlacementInterval;
-    boundedEndSeconds?: number;
+    sourcePrefix?: { startSeconds: number; endSeconds: number };
   }[] = [];
   let durationBeats = request.durationBeats ?? 0;
   const result = () => ({
@@ -234,7 +238,10 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
       Number.isFinite(item.getAudioDuration()) &&
       item.getAudioDuration() >= 0;
     const intervals: ClipPlacementInterval[] = [];
-    const boundedEnds = new Map<ClipPlacementInterval, number>();
+    const sourcePrefixes = new Map<
+      ClipPlacementInterval,
+      { startSeconds: number; endSeconds: number }
+    >();
     for (let i = 0; i < count; i++) {
       const offset = i * period;
       const start = beatAt(offset);
@@ -270,21 +277,24 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
       if (partial && item instanceof AudioClip && canTrim) {
         const excerpt = item.getExcerpt();
         if (excerpt) {
-          const sourceStart = item.getFileStartTime();
-          const sourceEnd =
-            sourceStart +
-            (inSeconds ? elapsed(start, end) : sourceDeltaAtEdge(context, start, end, excerpt));
+          const originalStart = item.getFileStartTime();
+          const span = inSeconds
+            ? elapsed(start, end)
+            : sourceDeltaAtEdge(context, start, end, excerpt);
+          const startSeconds = item.isReverse() ? excerpt.endSeconds - span : originalStart;
+          const endSeconds = item.isReverse() ? excerpt.endSeconds : originalStart + span;
           try {
-            const shortened = excerptDuration(sourceStart, { ...excerpt, endSeconds: sourceEnd });
+            const shortened = excerptDuration(startSeconds, { ...excerpt, endSeconds });
             if (
-              sourceEnd > excerpt.endSeconds ||
-              (excerpt.mode === 'sync' &&
+              startSeconds < originalStart ||
+              endSeconds > excerpt.endSeconds ||
+              (isSyncedAudioClipMode(excerpt.mode) &&
                 Math.abs(shortened.getCsoundBeats() - intendedLength) > roundoff)
             )
               throw new RangeError(
                 'The requested source prefix is outside the excerpt or too short.',
               );
-            boundedEnds.set(interval, sourceEnd);
+            sourcePrefixes.set(interval, { startSeconds, endSeconds });
           } catch (error) {
             blockers.push(`${label}. ${(error as Error).message}`);
           }
@@ -348,7 +358,7 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
       intervals,
     });
     for (const interval of intervals)
-      recipes.push({ track, item, interval, boundedEndSeconds: boundedEnds.get(interval) });
+      recipes.push({ track, item, interval, sourcePrefix: sourcePrefixes.get(interval) });
   }
   return result();
 }
@@ -374,16 +384,15 @@ export function prepareClipPlacement(
   const { preview, recipes } = buildPlacement(data, request);
   if (preview.blockers.length) return { preview, placements: [] };
   const placements: PreparedClipPlacement[] = [];
-  for (const { track, item, interval, boundedEndSeconds } of recipes) {
+  for (const { track, item, interval, sourcePrefix } of recipes) {
     try {
       const copy = copyClipItem(data, item);
       copy.setStartTime(TimePosition.beats(interval.startBeat));
       if (interval.partial) {
-        if (copy instanceof AudioClip && boundedEndSeconds !== undefined)
+        if (copy instanceof AudioClip && sourcePrefix)
           copy.editTiming(data.getScore().getTimeContext(), {
             kind: 'excerpt',
-            startSeconds: copy.getFileStartTime(),
-            endSeconds: boundedEndSeconds,
+            ...sourcePrefix,
           });
         else copy.setSubjectiveDuration(TimeDuration.beats(interval.endBeat - interval.startBeat));
       }

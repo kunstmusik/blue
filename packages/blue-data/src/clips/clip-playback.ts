@@ -12,6 +12,7 @@ import { createRenderSnapshot, getNchnls } from '../blue-data/csd-parameter-scor
 import { getEffectiveTrackLayerMuteSoloMode } from '../blue-data/csd-disk-pruning';
 import { NoteProcessorChain } from '../note-processors/note-processor-chain';
 import { AudioClip } from '../score/audio/audio-clip';
+import { isSyncedAudioClipMode } from '../score/audio/audio-clip-timing';
 import {
   copyRuntimeScoreSourceKeys,
   qualifyRuntimeScoreProcessors,
@@ -251,6 +252,11 @@ export function getClipPlaybackProfile(data: BlueData): ClipPlaybackProfile {
   return { bpm: getClipPlaybackTempo(data), sampleRate: Number(properties.sampleRate) };
 }
 
+/** Reports whether launching this AudioClip requires host-prepared dry audio. */
+export function needsPreparedClipAudio(clip: AudioClip): boolean {
+  return isSyncedAudioClipMode(clip.getExcerpt()?.mode) || clip.hasNonDefaultProcessing();
+}
+
 /** Disposable audio prepared by the host for selected synced Clips. */
 export interface ClipPlaybackOptions extends RuntimeScoreOptions {
   /** Verified private playback filenames, keyed by occupied bin ID. */
@@ -350,7 +356,7 @@ function clipPlan(
         item instanceof AudioClip
           ? item.getTimelineDurationBeats(context)
           : item.getSubjectiveDuration().toBeats(context);
-      if (item instanceof AudioClip && item.getExcerpt()?.mode === 'sync') {
+      if (item instanceof AudioClip && needsPreparedClipAudio(item)) {
         const prepared = options.preparedAudioByClipId?.get(cell.id);
         if (!prepared)
           throw new Error('Prepare the synced original recording before launching this clip.');

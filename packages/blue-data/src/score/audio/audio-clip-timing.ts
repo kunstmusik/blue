@@ -5,15 +5,22 @@ import type { TimeContext } from '../../time/time-context';
 import { TimeDuration } from '../../time/time-duration';
 
 /** Whether a selected AudioClip excerpt traverses source seconds or calibrated project beats. */
-export type AudioClipSpeedMode = 'original' | 'sync';
+export type AudioClipSpeedMode = 'original' | 'sync' | 'repitch';
+
+/** Returns whether a speed mode stretches or repitches an excerpt to follow project tempo. */
+export function isSyncedAudioClipMode(
+  mode: AudioClipSpeedMode | undefined,
+): mode is 'sync' | 'repitch' {
+  return mode === 'sync' || mode === 'repitch';
+}
 
 /** Authored timing for one traversal from the AudioClip's source start to an exclusive end. */
 export interface AudioClipExcerpt {
-  /** Original speed or a musical fit. */
+  /** Original speed, pitch-preserving sync, or tape-style repitch. */
   readonly mode: AudioClipSpeedMode;
   /** Exclusive source end in seconds. */
   readonly endSeconds: number;
-  /** Original quarter-note beats per minute. Required for Sync. */
+  /** Original quarter-note beats per minute. Required for Sync and Re-Pitch. */
   readonly sourceBpm?: number;
 }
 
@@ -28,6 +35,8 @@ export type AudioClipTimingEdit =
       startSeconds: number;
       /** Exclusive source end in seconds. */
       endSeconds: number;
+      /** Target synced mode; defaults to preserving `'repitch'` or using `'sync'`. */
+      mode?: 'sync' | 'repitch';
     }
   | {
       /** Calibrate by the tempo of the recording. */
@@ -38,6 +47,8 @@ export type AudioClipTimingEdit =
       startSeconds: number;
       /** Exclusive source end in seconds. */
       endSeconds: number;
+      /** Target synced mode; defaults to preserving `'repitch'` or using `'sync'`. */
+      mode?: 'sync' | 'repitch';
     }
   | {
       /** Set the excerpt while retaining its current speed mode and rate. */
@@ -72,6 +83,7 @@ export type AudioClipTimingEdit =
       beat: number;
     };
 
+/** Computes the typed duration of a bounded {@link AudioClipExcerpt} from `startSeconds`. */
 export function excerptDuration(startSeconds: number, excerpt: AudioClipExcerpt): TimeDuration {
   const { endSeconds, sourceBpm, mode } = excerpt;
   if (!Number.isFinite(startSeconds) || startSeconds < 0)
@@ -83,7 +95,7 @@ export function excerptDuration(startSeconds: number, excerpt: AudioClipExcerpt)
 
   const seconds = endSeconds - startSeconds;
   if (mode === 'original') return TimeDuration.seconds(seconds);
-  if (mode !== 'sync' || sourceBpm === undefined)
+  if (!isSyncedAudioClipMode(mode) || sourceBpm === undefined)
     throw new RangeError('Sync requires a positive source BPM.');
   const beats = seconds * (sourceBpm / 60);
   if (!Number.isFinite(beats) || beats <= 0)
@@ -91,18 +103,27 @@ export function excerptDuration(startSeconds: number, excerpt: AudioClipExcerpt)
   return TimeDuration.beats(beats);
 }
 
+/** Resulting source start and excerpt from {@link editExcerpt}. */
+export interface AudioClipExcerptEditResult {
+  /** Inclusive source start in seconds. */
+  startSeconds: number;
+  /** Updated bounded excerpt, or `undefined` for legacy unbounded playback. */
+  excerpt: AudioClipExcerpt | undefined;
+}
+
+/** Applies an excerpt or speed-mode edit and returns the resulting source start and excerpt. */
 export function editExcerpt(
   startSeconds: number,
   excerpt: AudioClipExcerpt | undefined,
   edit: Exclude<AudioClipTimingEdit, { kind: 'leftEdge' | 'rightEdge' }>,
-): { startSeconds: number; excerpt: AudioClipExcerpt | undefined } {
+): AudioClipExcerptEditResult {
   switch (edit.kind) {
     case 'fitBeats':
     case 'fitBpm':
       return {
         startSeconds: edit.startSeconds,
         excerpt: {
-          mode: 'sync',
+          mode: edit.mode ?? (excerpt?.mode === 'repitch' ? 'repitch' : 'sync'),
           endSeconds: edit.endSeconds,
           sourceBpm:
             edit.kind === 'fitBpm'
@@ -135,7 +156,7 @@ export function sourceDeltaAtEdge(
   toBeat: number,
   excerpt?: AudioClipExcerpt,
 ): number {
-  return excerpt?.mode === 'sync'
+  return isSyncedAudioClipMode(excerpt?.mode)
     ? (toBeat - fromBeat) * (60 / excerpt.sourceBpm!)
     : context.beatsToSeconds(toBeat) - context.beatsToSeconds(fromBeat);
 }
@@ -146,7 +167,7 @@ export function edgeForSourceDelta(
   seconds: number,
   excerpt?: AudioClipExcerpt,
 ): number {
-  return excerpt?.mode === 'sync'
+  return isSyncedAudioClipMode(excerpt?.mode)
     ? fromBeat + seconds * (excerpt.sourceBpm! / 60)
     : context.secondsToBeats(Math.max(0, context.beatsToSeconds(fromBeat) + seconds));
 }

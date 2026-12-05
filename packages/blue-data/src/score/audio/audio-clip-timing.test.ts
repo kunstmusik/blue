@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
+import { Element } from '../../serialization/xml-reader';
 import { AudioClip } from './audio-clip';
 import { TimeBase } from '../../time/time-base';
 import { TimeContext } from '../../time/time-context';
@@ -57,5 +58,58 @@ describe('AudioClip source and project timing', () => {
     }
     clip.editTiming(context, { kind: 'slip', startSeconds: 7 });
     expect(clip.getExcerpt()?.endSeconds).toBe(8);
+  });
+
+  it('supports repitch mode with the same beat calibration and preserves processing through copy and XML', () => {
+    const { clip, context } = audioFixture();
+    clip.editTiming(context, {
+      kind: 'fitBpm',
+      bpm: 120,
+      startSeconds: 2,
+      endSeconds: 4,
+      mode: 'repitch',
+    });
+    expect(clip.getExcerpt()).toEqual({ mode: 'repitch', endSeconds: 4, sourceBpm: 120 });
+    expect(clip.getSubjectiveDuration().getTimeBase()).toBe(TimeBase.BEATS);
+    expect(clip.getSubjectiveDuration().toBeats(context)).toBe(4);
+    expect(clip.getTimelineDurationBeats(context)).toBe(4);
+    clip.resizeRight(context, 7);
+    expect(clip.getExcerpt()).toEqual({ mode: 'repitch', endSeconds: 3.5, sourceBpm: 120 });
+    clip.editTiming(context, { kind: 'mode', mode: 'sync' });
+    expect(clip.getExcerpt()?.mode).toBe('sync');
+    clip.editTiming(context, { kind: 'mode', mode: 'repitch' });
+
+    clip.setGainDb(-6.5);
+    clip.setTransposeSemitones(5);
+    clip.setDetuneCents(-25);
+    clip.setReverse(true);
+    clip.setInvertPolarity(true);
+    clip.setChannelMode('swap');
+    expect(clip.hasNonDefaultProcessing()).toBe(true);
+    expect(clip.getPitchRatio()).toBeCloseTo(2 ** (4.75 / 12), 10);
+
+    const copy = AudioClip.copyFrom(clip);
+    const saved = copy.saveAsXML();
+    expect(saved.getElement('audioTiming')?.getAttribute('mode')).toBe('repitch');
+    expect(saved.getElement('audioProcessing')?.getAttribute('gainDb')).toBe('-6.5');
+    const loaded = AudioClip.loadFromXML(Element.parse(saved.toXml()));
+    expect(loaded.getExcerpt()).toEqual({ mode: 'repitch', endSeconds: 3.5, sourceBpm: 120 });
+    expect(loaded.getGainDb()).toBe(-6.5);
+    expect(loaded.getTransposeSemitones()).toBe(5);
+    expect(loaded.getDetuneCents()).toBe(-25);
+    expect(loaded.isReverse()).toBe(true);
+    expect(loaded.isInvertPolarity()).toBe(true);
+    expect(loaded.getChannelMode()).toBe('swap');
+  });
+
+  it('rejects out-of-range audio processing values cleanly', () => {
+    const clip = new AudioClip();
+    expect(() => clip.setGainDb(25)).toThrow(RangeError);
+    expect(() => clip.setGainDb(-49)).toThrow(RangeError);
+    expect(() => clip.setTransposeSemitones(1.5)).toThrow(RangeError);
+    expect(() => clip.setTransposeSemitones(49)).toThrow(RangeError);
+    expect(() => clip.setDetuneCents(101)).toThrow(RangeError);
+    expect(() => clip.setChannelMode('quad' as unknown as 'stereo')).toThrow(RangeError);
+    expect(clip.hasNonDefaultProcessing()).toBe(false);
   });
 });

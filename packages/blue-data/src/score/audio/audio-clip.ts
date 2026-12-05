@@ -17,6 +17,7 @@ import {
   edgeForSourceDelta,
   editExcerpt,
   excerptDuration,
+  isSyncedAudioClipMode,
   sourceDeltaAtEdge,
   validateAudioClipFades,
   type AudioClipExcerpt,
@@ -32,6 +33,30 @@ import {
 } from '../../serialization/xml-load';
 import { ObjRefSaveMap } from '../../serialization/obj-ref-map';
 import { readInt, readDouble, writeInt, writeDouble, writeBoolean } from '../../utilities/xml';
+
+/** Channel interpretation for mono or stereo {@link AudioClip} playback. */
+export type AudioClipChannelMode = 'stereo' | 'mono' | 'left' | 'right' | 'swap';
+
+/** Supported channel modes for an {@link AudioClip}. */
+export const AUDIO_CLIP_CHANNEL_MODES = ['stereo', 'mono', 'left', 'right', 'swap'] as const;
+
+/** Minimum per-clip gain in decibels. */
+export const AUDIO_CLIP_GAIN_MIN_DB = -48;
+/** Maximum per-clip gain in decibels. */
+export const AUDIO_CLIP_GAIN_MAX_DB = 24;
+/** Minimum per-clip coarse transposition in semitones. */
+export const AUDIO_CLIP_TRANSPOSE_MIN = -48;
+/** Maximum per-clip coarse transposition in semitones. */
+export const AUDIO_CLIP_TRANSPOSE_MAX = 48;
+/** Minimum per-clip fine tuning in cents. */
+export const AUDIO_CLIP_DETUNE_MIN_CENTS = -100;
+/** Maximum per-clip fine tuning in cents. */
+export const AUDIO_CLIP_DETUNE_MAX_CENTS = 100;
+
+/** Reports whether a string is a supported {@link AudioClipChannelMode} value. */
+export function isAudioClipChannelMode(value: string): value is AudioClipChannelMode {
+  return (AUDIO_CLIP_CHANNEL_MODES as readonly string[]).includes(value);
+}
 
 /** Places and trims part of an audio file on a score track, with optional fades. */
 export class AudioClip implements ScoreObject {
@@ -57,6 +82,18 @@ export class AudioClip implements ScoreObject {
   static readonly LOOPING = 'looping';
   /** Property name used to identify changes to the audio file. */
   static readonly AUDIO_FILE = 'audioFile';
+  /** Property name used to identify changes to per-clip gain in dB. */
+  static readonly GAIN_DB = 'gainDb';
+  /** Property name used to identify changes to coarse transposition in semitones. */
+  static readonly TRANSPOSE_SEMITONES = 'transposeSemitones';
+  /** Property name used to identify changes to fine tuning in cents. */
+  static readonly DETUNE_CENTS = 'detuneCents';
+  /** Property name used to identify changes to reverse playback. */
+  static readonly REVERSE = 'reverse';
+  /** Property name used to identify changes to polarity inversion. */
+  static readonly INVERT_POLARITY = 'invertPolarity';
+  /** Property name used to identify changes to channel mode. */
+  static readonly CHANNEL_MODE = 'channelMode';
 
   private _name = '';
   private _startTimePosition = TimePosition.beats(0);
@@ -73,6 +110,12 @@ export class AudioClip implements ScoreObject {
   private _fadeOut = 0;
   private _fadeOutType = FadeType.LINEAR;
   private _looping = true;
+  private _gainDb = 0;
+  private _transposeSemitones = 0;
+  private _detuneCents = 0;
+  private _reverse = false;
+  private _invertPolarity = false;
+  private _channelMode: AudioClipChannelMode = 'stereo';
 
   private _cloneSourceHashCode = 0;
 
@@ -96,6 +139,12 @@ export class AudioClip implements ScoreObject {
     clip._fadeOut = src._fadeOut;
     clip._fadeOutType = src._fadeOutType;
     clip._looping = src._looping;
+    clip._gainDb = src._gainDb;
+    clip._transposeSemitones = src._transposeSemitones;
+    clip._detuneCents = src._detuneCents;
+    clip._reverse = src._reverse;
+    clip._invertPolarity = src._invertPolarity;
+    clip._channelMode = src._channelMode;
     clip._cloneSourceHashCode = src.hashCode();
     return clip;
   }
@@ -136,13 +185,17 @@ export class AudioClip implements ScoreObject {
   /** Returns the permitted offsets of the left edge, in project beats. */
   getResizeLeftLimits(context: TimeContext, clock = context.getTempoMap()): number[] {
     const start = this._startTimePosition.toBeats(context);
+    const reversedExcerpt = this._reverse ? this._excerpt : undefined;
+    const editableBefore = reversedExcerpt
+      ? this._audioDuration - reversedExcerpt.endSeconds
+      : this._fileStartTime;
     const earliest =
-      !this._excerpt && this._looping
+      (!this._excerpt && this._looping) || (reversedExcerpt && this._audioDuration <= 0)
         ? 0
         : edgeForSourceDelta(
             this._excerpt ? clock : context,
             start,
-            -this._fileStartTime,
+            -editableBefore,
             this._excerpt,
           );
     return [Math.max(0, earliest) - start, this.getTimelineDurationBeats(context, clock)];
@@ -151,6 +204,10 @@ export class AudioClip implements ScoreObject {
   /** Returns the permitted offsets of the right edge, in project beats. */
   getResizeRightLimits(context: TimeContext, clock = context.getTempoMap()): number[] {
     const duration = this.getTimelineDurationBeats(context, clock);
+    if (this._excerpt && this._reverse) {
+      const end = this._startTimePosition.toBeats(context) + duration;
+      return [-duration, edgeForSourceDelta(clock, end, this._fileStartTime, this._excerpt) - end];
+    }
     if ((!this._excerpt && this._looping) || this._audioDuration <= 0) return [-duration, Infinity];
     const start = this._startTimePosition.toBeats(context);
     const latest = edgeForSourceDelta(
@@ -209,7 +266,11 @@ export class AudioClip implements ScoreObject {
       const sourceDelta = sourceDeltaAtEdge(excerpt ? clock : context, edge, edit.beat, excerpt);
       if (left) {
         start = edit.beat;
-        source += sourceDelta;
+        if (excerpt && this._reverse) {
+          excerpt = { ...excerpt, endSeconds: excerpt.endSeconds - sourceDelta };
+        } else {
+          source += sourceDelta;
+        }
         if (
           !excerpt &&
           this._looping &&
@@ -219,7 +280,10 @@ export class AudioClip implements ScoreObject {
           source = ((source % this._audioDuration) + this._audioDuration) % this._audioDuration;
       } else {
         end = edit.beat;
-        if (excerpt) excerpt = { ...excerpt, endSeconds: excerpt.endSeconds + sourceDelta };
+        if (excerpt) {
+          if (this._reverse) source -= sourceDelta;
+          else excerpt = { ...excerpt, endSeconds: excerpt.endSeconds + sourceDelta };
+        }
       }
       if (!excerpt) {
         if (left && this._audioDuration <= 0) source = Math.max(0, source);
@@ -399,6 +463,123 @@ export class AudioClip implements ScoreObject {
     }
   }
 
+  /** Returns the non-destructive per-clip gain in decibels (`0` = unity). */
+  getGainDb(): number {
+    return this._gainDb;
+  }
+  /**
+   * Sets the non-destructive per-clip gain in decibels.
+   * @param gainDb - Finite gain in `[-48, 24]` dB.
+   * @throws {RangeError} When `gainDb` is not finite or outside `[-48, 24]`.
+   */
+  setGainDb(gainDb: number): void {
+    if (
+      !Number.isFinite(gainDb) ||
+      gainDb < AUDIO_CLIP_GAIN_MIN_DB ||
+      gainDb > AUDIO_CLIP_GAIN_MAX_DB
+    ) {
+      throw new RangeError(
+        `Gain must be between ${AUDIO_CLIP_GAIN_MIN_DB} and ${AUDIO_CLIP_GAIN_MAX_DB} dB.`,
+      );
+    }
+    this._gainDb = Object.is(gainDb, -0) ? 0 : gainDb;
+  }
+
+  /** Returns the coarse pitch shift in semitones (`0` = unshifted). */
+  getTransposeSemitones(): number {
+    return this._transposeSemitones;
+  }
+  /**
+   * Sets the coarse pitch shift in integer semitones.
+   * @param semitones - Integer in `[-48, 48]`.
+   * @throws {RangeError} When `semitones` is not an integer within `[-48, 48]`.
+   */
+  setTransposeSemitones(semitones: number): void {
+    if (
+      !Number.isSafeInteger(semitones) ||
+      semitones < AUDIO_CLIP_TRANSPOSE_MIN ||
+      semitones > AUDIO_CLIP_TRANSPOSE_MAX
+    ) {
+      throw new RangeError(
+        `Transpose must be an integer between ${AUDIO_CLIP_TRANSPOSE_MIN} and ${AUDIO_CLIP_TRANSPOSE_MAX} semitones.`,
+      );
+    }
+    this._transposeSemitones = Object.is(semitones, -0) ? 0 : semitones;
+  }
+
+  /** Returns the fine pitch tuning in cents (`0` = unshifted). */
+  getDetuneCents(): number {
+    return this._detuneCents;
+  }
+  /**
+   * Sets the fine pitch tuning in cents.
+   * @param cents - Finite number in `[-100, 100]` cents.
+   * @throws {RangeError} When `cents` is not finite or outside `[-100, 100]`.
+   */
+  setDetuneCents(cents: number): void {
+    if (
+      !Number.isFinite(cents) ||
+      cents < AUDIO_CLIP_DETUNE_MIN_CENTS ||
+      cents > AUDIO_CLIP_DETUNE_MAX_CENTS
+    ) {
+      throw new RangeError(
+        `Detune must be between ${AUDIO_CLIP_DETUNE_MIN_CENTS} and ${AUDIO_CLIP_DETUNE_MAX_CENTS} cents.`,
+      );
+    }
+    this._detuneCents = Object.is(cents, -0) ? 0 : cents;
+  }
+
+  /** Reports whether the clip plays backwards from end to start. */
+  isReverse(): boolean {
+    return this._reverse;
+  }
+  /** Sets whether the clip plays backwards from end to start. */
+  setReverse(reverse: boolean): void {
+    this._reverse = Boolean(reverse);
+  }
+
+  /** Reports whether waveform polarity is inverted (180-degree phase flip). */
+  isInvertPolarity(): boolean {
+    return this._invertPolarity;
+  }
+  /** Sets whether waveform polarity is inverted. */
+  setInvertPolarity(invert: boolean): void {
+    this._invertPolarity = Boolean(invert);
+  }
+
+  /** Returns how mono or stereo source channels are routed for playback. */
+  getChannelMode(): AudioClipChannelMode {
+    return this._channelMode;
+  }
+  /**
+   * Sets how source channels are routed during playback.
+   * @param mode - One of `'stereo'`, `'mono'`, `'left'`, `'right'`, or `'swap'`.
+   * @throws {RangeError} When `mode` is not a supported channel mode.
+   */
+  setChannelMode(mode: AudioClipChannelMode): void {
+    if (!isAudioClipChannelMode(mode)) {
+      throw new RangeError('Unsupported AudioClip channel mode.');
+    }
+    this._channelMode = mode;
+  }
+
+  /** Reports whether any audio processing setting differs from transparent unity playback. */
+  hasNonDefaultProcessing(): boolean {
+    return (
+      this._gainDb !== 0 ||
+      this._transposeSemitones !== 0 ||
+      this._detuneCents !== 0 ||
+      this._reverse ||
+      this._invertPolarity ||
+      this._channelMode !== 'stereo'
+    );
+  }
+
+  /** Returns the linear pitch multiplier derived from transpose semitones and detune cents. */
+  getPitchRatio(): number {
+    return 2 ** ((this._transposeSemitones + this._detuneCents / 100) / 12);
+  }
+
   // ─── XML Serialization ───
 
   /** Serializes the audio clip and its persisted settings to a new Blue XML element. */
@@ -419,6 +600,17 @@ export class AudioClip implements ScoreObject {
       timing.setAttribute('endSeconds', String(this._excerpt.endSeconds));
       if (this._excerpt.sourceBpm !== undefined)
         timing.setAttribute('sourceBpm', String(this._excerpt.sourceBpm));
+    }
+    if (this.hasNonDefaultProcessing()) {
+      const proc = root.addElement('audioProcessing');
+      proc.setAttribute('version', '1');
+      if (this._gainDb !== 0) proc.setAttribute('gainDb', String(this._gainDb));
+      if (this._transposeSemitones !== 0)
+        proc.setAttribute('transpose', String(this._transposeSemitones));
+      if (this._detuneCents !== 0) proc.setAttribute('detune', String(this._detuneCents));
+      if (this._reverse) proc.setAttribute('reverse', 'true');
+      if (this._invertPolarity) proc.setAttribute('invertPolarity', 'true');
+      if (this._channelMode !== 'stereo') proc.setAttribute('channelMode', this._channelMode);
     }
     root.addElement(writeDouble('fadeIn', this._fadeIn));
     root.addElement('fadeInType').setText(this._fadeInType);
@@ -458,6 +650,7 @@ export class AudioClip implements ScoreObject {
         'looping',
         'backgroundColor',
         'audioTiming',
+        'audioProcessing',
       ],
       context,
     );
@@ -589,14 +782,17 @@ export class AudioClip implements ScoreObject {
       if (timing.getAttribute('version') !== '1')
         throw fail('@version', 'Unsupported or missing AudioClip timing version.');
       const mode = timing.getAttribute('mode');
-      if (mode !== 'original' && mode !== 'sync')
-        throw fail('@mode', 'AudioClip mode must be original or sync.');
+      if (mode !== 'original' && mode !== 'sync' && mode !== 'repitch')
+        throw fail('@mode', 'AudioClip mode must be original, sync, or repitch.');
       const endSeconds = parseXmlNumber(timing.getAttribute('endSeconds') ?? '', at, '@endSeconds');
       const sourceBpm = timing.hasAttribute('sourceBpm')
         ? parseXmlNumber(timing.getAttribute('sourceBpm')!, at, '@sourceBpm')
         : undefined;
-      if (sourceBpm === undefined ? mode === 'sync' : sourceBpm <= 0)
-        throw fail('@sourceBpm', 'Source BPM must be positive and is required for Sync.');
+      if (sourceBpm === undefined ? isSyncedAudioClipMode(mode) : sourceBpm <= 0)
+        throw fail(
+          '@sourceBpm',
+          'Source BPM must be positive and is required for Sync and Re-Pitch.',
+        );
       if (endSeconds <= clip._fileStartTime)
         throw fail('@endSeconds', 'Source end must be later than fileStart.');
       const excerpt: AudioClipExcerpt = {
@@ -626,6 +822,59 @@ export class AudioClip implements ScoreObject {
         clip._excerpt = excerpt;
       } catch (error) {
         throw fail('subjectiveDuration', (error as Error).message);
+      }
+    }
+    const processing = data.getElement('audioProcessing');
+    if (processing) {
+      checkShape(
+        processing,
+        ['version', 'gainDb', 'transpose', 'detune', 'reverse', 'invertPolarity', 'channelMode'],
+        [],
+        context,
+      );
+      const at = context.at(processing);
+      const fail = (member: string, message: string, value?: string) =>
+        at.error({
+          code: 'value',
+          member,
+          ...(value === undefined ? {} : { value }),
+          message,
+          recovery: 'Correct the AudioClip processing settings before reopening the resource.',
+        });
+      if (processing.getAttribute('version') !== '1')
+        throw fail(
+          '@version',
+          'Unsupported or missing AudioClip processing version.',
+          processing.getAttribute('version') ?? undefined,
+        );
+      const readProcBool = (attr: 'reverse' | 'invertPolarity'): boolean => {
+        if (!processing.hasAttribute(attr)) return false;
+        const raw = processing.getAttribute(attr)!;
+        if (raw === 'true') return true;
+        if (raw === 'false') return false;
+        throw fail(`@${attr}`, `AudioClip ${attr} must be true or false.`, raw);
+      };
+      try {
+        if (processing.hasAttribute('gainDb'))
+          clip.setGainDb(parseXmlNumber(processing.getAttribute('gainDb')!, at, '@gainDb'));
+        if (processing.hasAttribute('transpose')) {
+          const transpose = parseXmlNumber(processing.getAttribute('transpose')!, at, '@transpose');
+          clip.setTransposeSemitones(transpose);
+        }
+        if (processing.hasAttribute('detune'))
+          clip.setDetuneCents(parseXmlNumber(processing.getAttribute('detune')!, at, '@detune'));
+        clip.setReverse(readProcBool('reverse'));
+        clip.setInvertPolarity(readProcBool('invertPolarity'));
+        if (processing.hasAttribute('channelMode')) {
+          const channelMode = processing.getAttribute('channelMode')!;
+          if (!isAudioClipChannelMode(channelMode)) {
+            throw fail('@channelMode', 'Unsupported AudioClip channel mode.', channelMode);
+          }
+          clip.setChannelMode(channelMode);
+        }
+      } catch (error) {
+        if (error && typeof error === 'object' && 'diagnostic' in error) throw error;
+        throw fail('audioProcessing', (error as Error).message);
       }
     }
     return providedContext ? clip : requireXmlValue(context.result(clip), sink);

@@ -46,6 +46,7 @@ export function generateAudioClipSyncFixtures(directory) {
       return 0.4 * tone(440, t) * Math.max(0, Math.min(1, phase / 0.01, (0.4 - phase) / 0.01));
     });
     write('continuous-tone', rate, 2, 1, (t) => 0.35 * tone(440, t));
+    write('two-tone', rate, 2, 1, (t) => 0.35 * tone(t < 1 ? 240 : 720, t));
     write('drum-attacks', rate, 2, 1, (t) => {
       const phase = t % 0.5;
       return Math.exp(-phase * 70) * (0.45 * tone(130, phase) + 0.25 * tone(2113, phase));

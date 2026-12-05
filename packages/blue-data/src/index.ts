@@ -58,6 +58,7 @@ export { prepareRuntimeScore } from './score/runtime-score';
 export {
   getClipPlaybackProfile,
   getClipPlaybackTempo,
+  needsPreparedClipAudio,
   prepareClipPlayback,
   prepareClipPlaybackAsync,
   type ClipPlaybackOptions,
@@ -331,12 +332,30 @@ export type {
 } from './clips/clips';
 export type { ClipLibraryReplacement } from './clips/clip-copy';
 export { assertClipItem, copyClipItem } from './clips/clip-copy';
-export { AudioClip } from './score/audio/audio-clip';
+export {
+  AudioClip,
+  AUDIO_CLIP_CHANNEL_MODES,
+  AUDIO_CLIP_DETUNE_MAX_CENTS,
+  AUDIO_CLIP_DETUNE_MIN_CENTS,
+  AUDIO_CLIP_GAIN_MAX_DB,
+  AUDIO_CLIP_GAIN_MIN_DB,
+  AUDIO_CLIP_TRANSPOSE_MAX,
+  AUDIO_CLIP_TRANSPOSE_MIN,
+  isAudioClipChannelMode,
+} from './score/audio/audio-clip';
+export type { AudioClipChannelMode } from './score/audio/audio-clip';
 export {
   AUDIO_CLIP_STRETCH_ORC,
   AUDIO_CLIP_STRETCH_REVISION,
+  audioClipChannelModeToNumber,
+  dbToLinearGain,
   getAudioClipStretchBounds,
 } from './score/audio/audio-clip-stretch';
+export {
+  editExcerpt,
+  excerptDuration,
+  isSyncedAudioClipMode,
+} from './score/audio/audio-clip-timing';
 export type {
   AudioClipExcerpt,
   AudioClipSpeedMode,
@@ -744,5 +763,10 @@ export type { XmlResourceKind, XmlResource } from './resource-xml-policy';
 
 export { parseScalaScale } from './utilities/scala-scale';
 
-export { collectAudibleScoreAudioExcerpts } from './blue-data/csd-audio-clip-score';
+export {
+  collectAudibleScoreAudioExcerpts,
+  collectAudibleScoreAudioReaderUses,
+  getScoreAudioClipSourceBounds,
+  usesScoreAudioClipTable,
+} from './blue-data/csd-audio-clip-score';
 export { readAudioClipScoreTempo } from './utilities/csd-render';

@@ -4,7 +4,9 @@ import { join, resolve, sep } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { BlueData } from '../../blue-data';
 import { prepareClipPlayback } from '../../clips/clip-playback';
+import { prepareClipPlacement, previewClipPlacement } from '../../clips/scene-placement';
 import { TimeDuration } from '../../time/time-duration';
+import { TimePosition } from '../../time/time-position';
 import { TrackLayerGroup } from '../track/track-layer-group';
 import { AudioClip } from './audio-clip';
 import { createAudioLayoutManifest } from './audio-layout';
@@ -498,4 +500,232 @@ e
       }
     },
   );
+
+  function twoToneScore() {
+    const rate = 48000;
+    const source = fixture('two-tone', rate);
+    const file = join(directory, source.fileName);
+    const data = new BlueData();
+    data.getMixer().setEnabled(false);
+    const score = data.getScore();
+    const context = score.getTimeContext();
+    context.getTempoMap().setEnabled(false);
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    score.push(group);
+    Object.assign(data.getProjectProperties(), {
+      diskChannels: '2',
+      diskSampleRate: String(rate),
+      diskKsmps: '64',
+      diskUseZeroDbFS: true,
+      diskZeroDbFS: '1',
+    });
+
+    const clip = new AudioClip();
+    clip.setAudioFile(file);
+    clip.setAudioDuration(source.frames / rate);
+    const layout = {
+      ...createAudioLayoutManifest({
+        [file]: {
+          filePath: file,
+          status: 'verified',
+          channels: source.channels,
+          sampleRate: rate,
+          frameCount: source.frames,
+        },
+      }),
+      playbackPaths: new Map([[file, file.split(sep).join('/')]]),
+    };
+    const renderScore = (name: string) => {
+      const csd = join(directory, name + '.csd');
+      const wav = join(directory, name + '.wav');
+      writeFileSync(csd, data.toDiskCSD(undefined, layout));
+      const run = spawnSync('csound', ['-d', '-m0', '-W', '-s', '-o', wav, csd], {
+        encoding: 'utf8',
+      });
+      expect(run.status, run.stdout + run.stderr).toBe(0);
+      return readPcmWav(readFileSync(wav))[0];
+    };
+    return { data, context, group, track, clip, rate, renderScore };
+  }
+
+  it('renders the same reversed passage from either retained timeline edge', () => {
+    const { context, track, clip, rate, renderScore } = twoToneScore();
+    clip.setStartTime(TimePosition.beats(0.25));
+    clip.editTiming(context, { kind: 'excerpt', startSeconds: 0.25, endSeconds: 1.75 });
+    clip.setReverse(true);
+    const left = AudioClip.copyFrom(clip);
+    left.resizeLeft(context, 1);
+    const right = AudioClip.copyFrom(clip);
+    right.resizeRight(context, 1);
+    track.push(left);
+    expect(measurePitch(renderScore('reverse-left-edge'), rate, 1.2, 1.6)).toBeCloseTo(240, 0);
+    track[0] = right;
+    expect(measurePitch(renderScore('reverse-right-edge'), rate, 0.45, 0.85)).toBeCloseTo(720, 0);
+    expect(left.getFileStartTime()).toBe(0.25);
+    expect(left.getExcerpt()?.endSeconds).toBe(1);
+    expect(right.getFileStartTime()).toBe(1);
+    expect(right.getExcerpt()?.endSeconds).toBe(1.75);
+  });
+
+  it.each([1.5, 3])(
+    'renders a %s beat placement in the original reversed audible order',
+    (beats) => {
+      const { data, context, group, track, clip, rate, renderScore } = twoToneScore();
+      clip.editTiming(context, {
+        kind: 'fitBeats',
+        startSeconds: 0.25,
+        endSeconds: 1.75,
+        beats: 3,
+      });
+      clip.setReverse(true);
+      const scene = data.getClips().addScene();
+      data.getClips().setCell(scene.id, {
+        kind: 'clip',
+        id: 'reverse',
+        groupId: group.getUniqueId(),
+        trackId: track.getUniqueId(),
+        mode: 'loop',
+        item: clip,
+      });
+      const selection = { sceneId: scene.id, startBeat: 0, durationBeats: beats };
+      const preview = previewClipPlacement(data, selection);
+      expect(preview.blockers).toEqual([]);
+      const prepared = prepareClipPlacement(data, selection);
+      expect(prepared.preview).toEqual(preview);
+      const copy = prepared.placements[0]?.item;
+      expect(copy).toBeInstanceOf(AudioClip);
+      if (!(copy instanceof AudioClip)) throw new Error('Missing placed audio');
+      track.push(copy);
+      const output = renderScore('reverse-placement-' + beats);
+      expect(measurePitch(output, rate, 0.35, 0.9)).toBeCloseTo(720, 0);
+      if (beats === 3) expect(measurePitch(output, rate, 1.85, 2.6)).toBeCloseTo(240, 0);
+      expect(copy.getFileStartTime()).toBe(beats === 3 ? 0.25 : 1);
+      expect(copy.getExcerpt()).toEqual({ mode: 'sync', endSeconds: 1.75, sourceBpm: 120 });
+    },
+  );
+
+  it.each([
+    { loop: true, reverse: true, tones: [720, 240, 720, 240] },
+    { loop: false, reverse: true, tones: [720, 240] },
+    { loop: true, reverse: false, tones: [480, 1440, 480, 1440] },
+    { loop: false, reverse: false, tones: [480, 1440] },
+  ])(
+    'keeps native file traversal after a partial Original render begins ($loop loop, $reverse reverse)',
+    ({ loop, reverse, tones }) => {
+      const { data, context, track, clip, rate, renderScore } = twoToneScore();
+      clip.setFileStartTime(0.25);
+      clip.setLooping(context, loop);
+      // Historical projects can have a longer gate than the available recording.
+      clip.setSubjectiveDuration(TimeDuration.seconds(4.75));
+      clip.setReverse(reverse);
+      if (!reverse) clip.setTransposeSemitones(12);
+      track.push(clip);
+      data.setRenderStartTime(0.25);
+      data.setRenderEndTime(4.75);
+      const output = renderScore(`original-processing-${loop}-${reverse}`);
+      for (const [index, frequency] of tones.entries()) {
+        expect(measurePitch(output, rate, 0.15 + index, 0.4 + index)).toBeCloseTo(frequency, 0);
+      }
+      if (!loop) expect(peak(output, 1.6 * rate, 4.4 * rate)).toBe(0);
+    },
+  );
+
+  it('supports repitch, transpose/detune, gainDb, invertPolarity, reverse, and channelMode in stock Csound 7', () => {
+    const rate = 48000;
+    const tone = fixture('continuous-tone', rate);
+    const drums = fixture('drum-attacks', rate);
+    const stereo = fixture('opposite-stereo', rate);
+
+    const runCustom = (
+      name: string,
+      source: Fixture,
+      body: string,
+      passSeconds: number,
+    ): [Int16Array, Int16Array] => {
+      const csd = join(directory, `${name}.csd`);
+      const wav = join(directory, `${name}.wav`);
+      const mediaPath = join(directory, source.fileName).split(sep).join('/');
+      writeFileSync(
+        csd,
+        `<CsoundSynthesizer>
+<CsInstruments>
+sr = ${rate}
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+${AUDIO_CLIP_STRETCH_ORC}
+giSource BlueAudioClipTable "${mediaPath}", 0, ${source.frames}, ${source.sampleRate}, ${source.channels}
+instr 1
+${body}
+endin
+</CsInstruments>
+<CsScore>
+i1 0 ${passSeconds}
+e
+</CsScore>
+</CsoundSynthesizer>`,
+      );
+      const run = spawnSync('csound', ['-d', '-m0', '-W', '-s', '-o', wav, csd], {
+        encoding: 'utf8',
+      });
+      expect(run.status, run.stdout + run.stderr).toBe(0);
+      return readPcmWav(readFileSync(wav));
+    };
+
+    // 1. Repitch: 2s source stretched to 4s -> 0.5x rate -> 440 Hz becomes ~220 Hz.
+    const [repitchL] = runCustom(
+      'repitch-half',
+      tone,
+      `    aL, aR BlueAudioClipRepitchRead giSource, 0, ${tone.frames}, ${tone.sampleRate}, ${tone.channels}, 4, 0, ksmps / sr, 0
+    outs aL, aR`,
+      4,
+    );
+    expect(Math.abs(measurePitch(repitchL, rate, 0.2, 3.8) - 220)).toBeLessThan(2);
+
+    // 2. Sync transpose +12 st (pitchRatio = 2): 440 Hz becomes ~880 Hz at 1.6s pass.
+    const [pitchL] = runCustom(
+      'sync-octave-up',
+      tone,
+      `    aL, aR BlueAudioClipRead giSource, 0, ${tone.frames}, ${tone.sampleRate}, ${tone.channels}, 1.6, 0, ksmps / sr, 2, 0
+    outs aL, aR`,
+      1.6,
+    );
+    expect(Math.abs(measurePitch(pitchL, rate, 0.2, 1.4) - 880)).toBeLessThan(8);
+
+    // 3. Reverse: drum-attacks has strong attack near t=0 and decays; reversed puts strong energy near end.
+    const [revL] = runCustom(
+      'reverse-drums',
+      drums,
+      `    aL, aR BlueAudioClipRepitchRead giSource, 0, ${drums.frames}, ${drums.sampleRate}, ${drums.channels}, 2, 0, ksmps / sr, 1
+    outs aL, aR`,
+      2,
+    );
+    const tailPeak = peak(revL, Math.round(1.9 * rate), Math.round(1.999 * rate));
+    const midSilence = peak(revL, Math.round(0.05 * rate), Math.round(0.2 * rate));
+    expect(tailPeak).toBeGreaterThan(10000);
+    expect(midSilence).toBeLessThan(tailPeak * 0.25);
+
+    // 4. Gain (-6.02 dB ~= 0.5x) + Polarity invert + Channel mode (left-only on opposite-stereo).
+    const [condBaseL] = runCustom(
+      'cond-base',
+      stereo,
+      `    aL, aR BlueAudioClipRepitchRead giSource, 0, ${stereo.frames}, ${stereo.sampleRate}, ${stereo.channels}, 1, 0, ksmps / sr, 0
+    outs aL, aR`,
+      1,
+    );
+    const [condInvL, condInvR] = runCustom(
+      'cond-inv-left',
+      stereo,
+      `    aL, aR BlueAudioClipRepitchRead giSource, 0, ${stereo.frames}, ${stereo.sampleRate}, ${stereo.channels}, 1, 0, ksmps / sr, 0
+    aOutL, aOutR BlueAudioClipCondition aL, aR, ${stereo.channels}, 2, 0.5, 1
+    outs aOutL, aOutR`,
+      1,
+    );
+    // channelMode = 2 (left-only) makes L === R, inverted & halved relative to condBaseL.
+    for (let i = 1000; i < 40000; i += 137) {
+      expect(condInvL[i]).toBe(condInvR[i]);
+      expect(Math.abs(condInvL[i]! + condBaseL[i]! * 0.5)).toBeLessThanOrEqual(2);
+    }
+  });
 });
