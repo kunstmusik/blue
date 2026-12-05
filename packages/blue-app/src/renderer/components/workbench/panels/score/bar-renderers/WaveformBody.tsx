@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { ProjectAudioOwner } from '../../../../../../shared/audio-player-formats';
+import { useProjectStore } from '../../../../../stores/project-store';
 import { useScoreViewportBounds } from '../score-viewport-scroll';
 import {
   buildWaveformCacheKey,
@@ -22,6 +24,9 @@ interface Props {
   color: string;
   startOffsetBeats?: number;
   looping?: boolean;
+  owner?: ProjectAudioOwner;
+  sourceStartSeconds?: number;
+  sourceSecondsPerPixel?: number;
 }
 
 export default function WaveformBody({
@@ -35,8 +40,16 @@ export default function WaveformBody({
   color,
   startOffsetBeats = 0,
   looping = false,
+  owner,
+  sourceStartSeconds,
+  sourceSecondsPerPixel,
 }: Props) {
-  const cacheKey = buildWaveformCacheKey(waveformKey, pixelSecond);
+  const sessionId = useProjectStore((state) => (owner ? state.sessionId : null));
+  const projectPath = useProjectStore((state) => (owner ? state.filePath : null));
+  const ownerKey = owner
+    ? JSON.stringify([sessionId, projectPath, owner, waveformKey, filePath])
+    : waveformKey;
+  const cacheKey = buildWaveformCacheKey(ownerKey, pixelSecond);
   const cacheGeneration = useSyncExternalStore(
     subscribeWaveformCacheReset,
     getWaveformCacheGeneration,
@@ -47,11 +60,31 @@ export default function WaveformBody({
   );
 
   useEffect(() => {
-    const requested = requestWaveform(waveformKey, filePath, pixelSecond);
-    setEntry(requested);
-
-    return subscribeWaveformCacheEntry(cacheKey, setEntry);
-  }, [cacheKey, cacheGeneration, filePath, pixelSecond, waveformKey]);
+    if (!owner) {
+      setEntry(requestWaveform(ownerKey, filePath, pixelSecond));
+      return subscribeWaveformCacheEntry(cacheKey, setEntry);
+    }
+    let cancelled = false;
+    let unsubscribe = () => {};
+    setEntry(undefined);
+    const receive = (identity?: string) => {
+      if (cancelled) return;
+      const key = JSON.stringify([ownerKey, identity]);
+      setEntry(requestWaveform(key, filePath, pixelSecond, owner, identity));
+      unsubscribe = subscribeWaveformCacheEntry(buildWaveformCacheKey(key, pixelSecond), setEntry);
+    };
+    const metadata = window.blueAPI?.getAudioFileMetadata?.(filePath, owner);
+    if (metadata)
+      void metadata.then(
+        (result) => receive(result?.mediaIdentity),
+        () => receive(),
+      );
+    else if (window.blueAPI) receive();
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [cacheKey, cacheGeneration, filePath, owner, ownerKey, pixelSecond]);
 
   const { visibleStartBeats, visibleEndBeats } = useScoreViewportBounds(pixelsPerBeat);
   const waveformLeft = timelineLeftPx === undefined ? undefined : timelineLeftPx + 1;
@@ -65,17 +98,38 @@ export default function WaveformBody({
       : Math.min(width, visibleEndBeats * pixelsPerBeat - waveformLeft);
 
   const geometry = useMemo(() => {
-    if (!entry || entry.loading || entry.channels.length === 0) return null;
+    if (
+      !entry ||
+      entry.loading ||
+      entry.channels.length === 0 ||
+      (owner && !entry.key.startsWith(JSON.stringify([ownerKey]).slice(0, -1) + ','))
+    )
+      return null;
     return buildWaveformSegments(entry, {
       width,
       height,
       pixelsPerBeat,
       startOffsetBeats,
       looping,
+      sourceStartSeconds,
+      sourceSecondsPerPixel,
       clipStartPx,
       clipEndPx,
     });
-  }, [entry, width, height, pixelsPerBeat, startOffsetBeats, looping, clipStartPx, clipEndPx]);
+  }, [
+    entry,
+    width,
+    height,
+    pixelsPerBeat,
+    startOffsetBeats,
+    looping,
+    sourceStartSeconds,
+    sourceSecondsPerPixel,
+    clipStartPx,
+    clipEndPx,
+    owner,
+    ownerKey,
+  ]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const canvas = canvasRef.current;

@@ -114,11 +114,15 @@ import {
 } from '../shared/blueshare';
 import {
   COMMIT_AUDIO_FILE_DROP_CHANNEL,
+  IMPORT_AUDIO_CLIP_CHANNEL,
   FILE_MANAGER_GET_ROOTS_CHANNEL,
   FILE_MANAGER_LIST_DIRECTORY_CHANNEL,
   FILE_MANAGER_VALIDATE_DIRECTORY_CHANNEL,
   type CommitAudioFileDropRequest,
   type CommitAudioFileDropResult,
+  type AudioClipImportIntent,
+  type AudioClipImportResult,
+  isAudioClipImportRequest,
   type FileManagerDirectoryResult,
   type FileManagerRootSnapshot,
   type FileManagerValidateDirectoryResult,
@@ -916,12 +920,16 @@ contextBridge.exposeInMainWorld('blueAPI', {
       'get-audio-file-metadata',
       filePath,
       ...(owner === undefined ? [] : [owner]),
-    ) as Promise<AudioFileMetadata | null>,
-  readAudioFileBytes: (filePath: string, owner?: ProjectAudioOwner) =>
+    ) as Promise<(AudioFileMetadata & { mediaIdentity?: string }) | null>,
+  readAudioFileBytes: (filePath: string, owner?: ProjectAudioOwner, expectedIdentity?: string) =>
     ipcRenderer.invoke(
       'read-audio-file-bytes',
       filePath,
-      ...(owner === undefined ? [] : [owner]),
+      ...(expectedIdentity !== undefined
+        ? [owner, expectedIdentity]
+        : owner === undefined
+          ? []
+          : [owner]),
     ) as Promise<ArrayBuffer | null>,
   readAuthorizedAudioFileBytes: (filePath: string) =>
     ipcRenderer.invoke('read-authorized-audio-file-bytes', filePath) as Promise<ArrayBuffer | null>,
@@ -1049,6 +1057,24 @@ contextBridge.exposeInMainWorld('blueAPI', {
       COMMIT_AUDIO_FILE_DROP_CHANNEL,
       request,
     ) as Promise<CommitAudioFileDropResult>,
+  importAudioClip: async (intent: AudioClipImportIntent): Promise<AudioClipImportResult> => {
+    try {
+      const source = intent?.source;
+      const request =
+        source?.kind === 'external-os' && Object.keys(source).length === 2
+          ? { ...intent, source: { kind: source.kind, path: webUtils.getPathForFile(source.file) } }
+          : intent;
+      if (isAudioClipImportRequest(request)) {
+        return ipcRenderer.invoke(
+          IMPORT_AUDIO_CLIP_CHANNEL,
+          request,
+        ) as Promise<AudioClipImportResult>;
+      }
+    } catch {
+      // A synthetic File cannot identify an OS file.
+    }
+    return { status: 'rejected', message: 'Choose one audio file and a valid Clips bin.' };
+  },
 
   // About
   getAppMetadata: () => ipcRenderer.invoke(APP_METADATA_GET_CHANNEL) as Promise<AppMetadata>,

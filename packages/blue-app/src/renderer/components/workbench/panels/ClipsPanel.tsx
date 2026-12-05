@@ -15,6 +15,10 @@ import {
   isClipLaunchQuantization,
 } from '@blue/data';
 import { AppSelect } from '../../AppSelect';
+import {
+  BLUE_FILE_MANAGER_DRAG_MIME,
+  type AudioClipImportIntent,
+} from '../../../../shared/file-manager';
 import type {
   ClipCellSnapshot,
   ClipSceneSnapshot,
@@ -44,6 +48,8 @@ import ClipMetadataDialog from './clips/ClipMetadataDialog';
 import ScenePlacementDialog from './clips/ScenePlacementDialog';
 import { ClipsDialog, clipButton } from './clips/ClipsDialog';
 import { ClipsMenuItem } from './clips/ClipsMenuItem';
+import { readClipAudioDropIntent } from './tools/file-manager/file-manager-drag-drop';
+import { containsNode } from '../../../utils/cross-realm-dom';
 import {
   captureClipsContext,
   clipCellAt,
@@ -199,6 +205,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   }
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [error, setError] = useState('');
+  const [audioDropTarget, setAudioDropTarget] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const active = useRef(true);
   const [beforeCreation, setBeforeCreation] = useState<Set<string> | null>(null);
@@ -332,6 +339,72 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     if (cell?.kind !== 'clip' || !cell.editorTarget) return;
     useScoreSelectionStore.getState().select(cell.clipId, false, cell.editorTarget);
     if (edit) openPanel('ScoreObjectEditorTopComponent');
+  }
+
+  async function importAudio(
+    context: ClipsContext,
+    sceneId: string,
+    column: ClipColumn,
+    cell: ClipCellSnapshot | undefined,
+    source: AudioClipImportIntent['source'],
+  ) {
+    const initiatingWindow = section.current?.ownerDocument.defaultView;
+    const stillInWindow = () =>
+      active.current &&
+      initiatingWindow &&
+      !initiatingWindow.closed &&
+      section.current?.ownerDocument.defaultView === initiatingWindow;
+    setError('');
+    try {
+      await slotCommands.current;
+      await flushProjectDocumentPatches();
+      if (!stillInWindow()) return;
+      if (!isCurrent(context)) throw new Error('The project changed. Import audio again.');
+      if (!initiatingWindow?.blueAPI?.importAudioClip) {
+        throw new Error('Audio import is unavailable in this window.');
+      }
+      const result = await initiatingWindow.blueAPI.importAudioClip({
+        documentId: context.documentId,
+        sceneId,
+        track: clipTrackRef(column, context),
+        expected: expectedClipCell(cell),
+        source,
+      });
+      const current = captureClipsContext();
+      if (
+        !stillInWindow() ||
+        current?.documentId !== context.documentId ||
+        current.sessionId !== context.sessionId
+      )
+        return;
+      if (result.status === 'cancelled') return;
+      if (result.status !== 'created') throw new Error(result.message);
+      const target = { sceneId, groupId: column.groupId, trackId: column.trackId };
+      const latestScene = useProjectStore
+        .getState()
+        .clips.scenes.find((entry) => entry.id === sceneId);
+      const occupant = latestScene && clipCellAt(latestScene, column);
+      if (
+        current.revision >= result.receipt.revision &&
+        (occupant?.kind !== 'clip' || occupant.clipId !== result.clipId)
+      )
+        return;
+      selectTarget(target);
+      useScoreSelectionStore.getState().select(result.clipId, false, {
+        selectionId: result.clipId,
+        selectedObjectType: 'AudioClip',
+        editorObjectType: 'AudioClip',
+        ownerKind: 'clips',
+        displayContext: 'clips',
+        clips: { ...target, clipId: result.clipId },
+        supportsTimeBehavior: false,
+        supportsRepeatPoint: false,
+        supportsNoteProcessorChain: false,
+      });
+      openPanel('ScoreObjectEditorTopComponent');
+    } catch (cause) {
+      if (stillInWindow()) setError(cause instanceof Error ? cause.message : String(cause));
+    }
   }
 
   function toggleStop(
@@ -539,8 +612,13 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
           });
         }),
     };
+    const audioImport: ClipGridAction = {
+      label: cell?.kind === 'clip' ? 'Replace with audio file…' : 'Import audio file…',
+      run: (context) => void importAudio(context, scene.id, column, cell, { kind: 'picker' }),
+    };
     if (cell?.kind !== 'clip') {
       return [
+        audioImport,
         paste,
         ...CLIP_SOUND_OBJECT_TYPES.map((type) => ({
           label: type,
@@ -580,6 +658,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       },
       { label: 'Cut', shortcut: 'x', run: (context) => toClipboard(context, true) },
       { label: 'Copy', shortcut: 'c', run: (context) => toClipboard(context, false) },
+      audioImport,
       paste,
     ];
   }
@@ -774,7 +853,46 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                           : 'One-shot'
                         : undefined;
                     return (
-                      <td key={targetKey(target)} data-grid-target={targetKey(target)}>
+                      <td
+                        key={targetKey(target)}
+                        data-grid-target={targetKey(target)}
+                        data-audio-drop={audioDropTarget === targetKey(target) || undefined}
+                        className="data-[audio-drop=true]:outline-2 data-[audio-drop=true]:-outline-offset-2 data-[audio-drop=true]:outline-app-focus"
+                        onDragOver={(event) => {
+                          const { types, files, items } = event.dataTransfer;
+                          if (
+                            !types.includes('Files') &&
+                            !types.includes(BLUE_FILE_MANAGER_DRAG_MIME)
+                          )
+                            return;
+                          event.preventDefault();
+                          const valid = types.includes(BLUE_FILE_MANAGER_DRAG_MIME)
+                            ? files.length === 0
+                            : files.length <= 1 &&
+                              Array.from(items).filter((item) => item.kind === 'file').length <= 1;
+                          event.dataTransfer.dropEffect = valid ? 'copy' : 'none';
+                          setAudioDropTarget(valid ? targetKey(target) : null);
+                        }}
+                        onDragLeave={(event) => {
+                          if (!containsNode(event.currentTarget, event.relatedTarget))
+                            setAudioDropTarget(null);
+                        }}
+                        onDrop={(event) => {
+                          const { types } = event.dataTransfer;
+                          if (
+                            !types.includes('Files') &&
+                            !types.includes(BLUE_FILE_MANAGER_DRAG_MIME)
+                          )
+                            return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setAudioDropTarget(null);
+                          const source = readClipAudioDropIntent(event.dataTransfer);
+                          const context = captureClipsContext();
+                          if (source && context) void importAudio(context, s.id, c, cell, source);
+                          else setError('Choose one audio file for this bin.');
+                        }}
+                      >
                         <ClipBin
                           label={[
                             s.name,

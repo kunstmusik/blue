@@ -61,6 +61,33 @@ in its editor shows that source offset. Blue 3 has no dedicated split-clip
 command in the current Track-layer canvas; make two clips and trim them for
 separate segments. Track layers can route audio through the [Mixer](mixer.qmd).
 
+
+### Fit an AudioClip to Beats
+
+On a Track, right-click a recording and choose **Fit to Beats…**. You can open
+the same menu from the focused clip using the Menu key or Shift+F10. The
+editor shows source seconds from the beginning of the file. Set the start and
+exclusive end in seconds, or move the source cursor and choose **Set Start to
+Downbeat**. That point becomes the first audible sample and the first beat.
+
+For a two-second, four-beat recording, enter **4** in **Beats** or **120** in
+**Source BPM**, then choose **Fit to Beats**. At 90 BPM the passage takes
+about 2.667 seconds. Its pitch stays fixed. This works from Score in a project
+with zero scenes.
+
+In Sync mode, trimming an edge keeps the fit rate and changes the excerpt.
+In Original speed a bounded clip plays one pass in source seconds. Use
+**Use Original Speed** to return to that timing and **Use Tempo Sync** to
+reuse the source BPM. A timeline move changes the position. Alt-drag slips
+the selected passage through the recording without moving the item. Edits
+work on the project reference and can be undone.
+
+A fitted clip needs a verified mono or stereo WAV or AIFF and a constant
+effective tempo while it is audible. If a tempo change or note processor makes
+that interval ambiguous, Blue identifies the clip. Shorten or move the clip,
+adjust the tempo, or use Original speed. Disk renders and exported CSDs use
+the original recording. Relink missing media before rendering.
+
 Patterns layers use cells to place repeated triggers. Open the source
 SoundObject from the layer header to change the material those cells play.
 Click or drag across cells to toggle a row's triggers; the row's context menu

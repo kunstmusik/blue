@@ -916,6 +916,80 @@ describe('Track layer timeline gestures', () => {
     act(() => root.unmount());
   });
 
+  it('settles a fitted left trim or source slip once and discards a trim after selection changes', () => {
+    const item = makeAudioItem('fitted', 2, 4);
+    if (item.barRenderer.kind !== 'audioClip') throw new Error('Expected AudioClip bar');
+    Object.assign(item.barRenderer, {
+      excerpt: { mode: 'sync', endSeconds: 8, sourceBpm: 120 },
+      sourceStartSeconds: 6,
+      sourceDurationSeconds: 10,
+      edgeOffsets: { left: -2, right: 4 },
+    });
+    const group = makeTrackGroup([item]);
+    const { root, surface } = renderTrackCanvas(group);
+    const target = group.layers[0]!.items[0]!.editorTarget;
+    const selectItem = () =>
+      act(() =>
+        useScoreSelectionStore
+          .getState()
+          .setSelection([{ objectId: item.objectId, editorTarget: target }]),
+      );
+    selectItem();
+    const applyPatch = vi.mocked(useProjectStore.getState().applyProjectDocumentPatch);
+    act(() => {
+      mouse(surface, 'mousedown', 51, 20);
+      mouse(window, 'mousemove', 76, 20);
+    });
+    expect(applyPatch).not.toHaveBeenCalled();
+    expect(useScoreSelectionStore.getState().gestureProjection?.objects.fitted).toMatchObject({
+      startBeats: 3,
+      durationBeats: 3,
+    });
+    act(() => useScoreSelectionStore.getState().setSelection([]));
+    act(() => mouse(window, 'mouseup', 76, 20));
+    expect(applyPatch).not.toHaveBeenCalled();
+    expect(useScoreSelectionStore.getState().gestureProjection).toBeNull();
+
+    selectItem();
+    act(() => {
+      mouse(surface, 'mousedown', 51, 20);
+      mouse(window, 'mousemove', 76, 20);
+      mouse(window, 'mouseup', 76, 20);
+    });
+    expect(applyPatch).toHaveBeenCalledExactlyOnceWith(
+      { score: { type: 'editAudioClipTiming', target, edit: { kind: 'leftEdge', beat: 3 } } },
+      expect.objectContaining({ label: 'Trim Audio Clip', phase: 'single' }),
+    );
+
+    applyPatch.mockClear();
+    act(() => {
+      mouse(surface, 'mousedown', 95, 20, { altKey: true });
+      mouse(window, 'mousemove', 120, 20);
+      mouse(window, 'mouseup', 120, 20);
+    });
+    expect(applyPatch).toHaveBeenCalledExactlyOnceWith(
+      { score: { type: 'editAudioClipTiming', target, edit: { kind: 'slip', startSeconds: 5.5 } } },
+      expect.objectContaining({ label: 'Slip Audio Clip', phase: 'single' }),
+    );
+
+    applyPatch.mockClear();
+    act(() => {
+      mouse(surface, 'mousedown', 95, 20);
+      mouse(window, 'mousemove', 120, 20);
+      mouse(window, 'mouseup', 120, 20);
+    });
+    expect(applyPatch).toHaveBeenCalledExactlyOnceWith(
+      {
+        score: {
+          type: 'moveScoreObjects',
+          moves: [expect.objectContaining({ targetStartBeats: 3 })],
+        },
+      },
+      expect.objectContaining({ phase: 'single' }),
+    );
+    act(() => root.unmount());
+  });
+
   it('drags an AudioClip fade handle and commits the fade in seconds', () => {
     const group = makeTrackGroup([makeAudioItem('audio-object', 3, 2)]);
     const { host, root, surface } = renderTrackCanvas(group);

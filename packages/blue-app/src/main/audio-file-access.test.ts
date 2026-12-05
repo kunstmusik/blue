@@ -72,6 +72,50 @@ describe('main-owned audio reads', () => {
     session.recordMutation({ changed: true });
     expect(await access.readScoreBytes(file)).toBeNull();
   });
+  it('identifies the actual Score and Clips media after Save As with the same filename', async () => {
+    const { dir, access, session } = setup();
+    const newer = path.join(dir, 'new');
+    fs.mkdirSync(newer);
+    const name = 'same.wav';
+    const clipsBytes = buildWavBytes(2, 48000, 16, 32);
+    const scoreBytes = buildWavBytes(1, 44100, 16, 64);
+    fs.writeFileSync(path.join(dir, name), clipsBytes);
+    fs.writeFileSync(path.join(newer, name), scoreBytes);
+    const data = new BlueData();
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    data.getScore().push(group);
+    const source = new AudioClip();
+    source.setAudioFile(name);
+    source.setSubjectiveDuration(TimeDuration.beats(1));
+    track.push(source);
+    const row = data.getClips().addScene();
+    data.getClips().setCell(row.id, {
+      kind: 'clip',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      id: 'same',
+      mode: 'oneShot',
+      item: AudioClip.copyFrom(source),
+    });
+    session.replace(data, path.join(dir, 'a.blue'));
+    session.publishPath(path.join(newer, 'b.blue'));
+    const metadata = await Promise.all([
+      access.metadata(name, 'score'),
+      access.metadata(name, 'clip'),
+    ]);
+    expect(metadata[0]).toMatchObject({ channels: 1, mediaIdentity: expect.any(String) });
+    expect(metadata[1]).toMatchObject({ channels: 2, mediaIdentity: expect.any(String) });
+    expect(metadata[0]?.mediaIdentity).not.toBe(metadata[1]?.mediaIdentity);
+    expect(await access.readScoreBytes(name, 'score')).toEqual(scoreBytes.buffer);
+    expect(await access.readScoreBytes(name, 'clip', metadata[1]?.mediaIdentity)).toEqual(
+      clipsBytes.buffer,
+    );
+    expect(await access.readScoreBytes(name, 'score', metadata[1]?.mediaIdentity)).toBeNull();
+    fs.writeFileSync(path.join(dir, name), scoreBytes);
+    expect(await access.readScoreBytes(name, 'clip', metadata[1]?.mediaIdentity)).toBeNull();
+  });
+
   it('reads currently referenced assets until edit, Save As or project replacement', async () => {
     const { dir, file, text, session, access } = setup();
     const data = new BlueData();

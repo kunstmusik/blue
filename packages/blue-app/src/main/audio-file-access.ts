@@ -1,6 +1,13 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { AudioClip, AudioFile, FrozenSoundObject, visitScoreGraph } from '@blue/data';
+import {
+  AudioClip,
+  AudioFile,
+  FrozenSoundObject,
+  visitScoreGraph,
+  type AudioFileMetadata,
+} from '@blue/data';
 import {
   isAudioFilePlayerSourcePath,
   type ProjectAudioOwner,
@@ -21,6 +28,23 @@ function regularFile(nativePath: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+async function projectMediaIdentity(canonical: string): Promise<string | null> {
+  const details = await fs.promises.stat(canonical, { bigint: true }).catch(() => null);
+  if (!details?.isFile()) return null;
+  return createHash('sha256')
+    .update(
+      [
+        canonicalProjectPathIdentity(canonical),
+        details.dev,
+        details.ino,
+        details.size,
+        details.mtimeNs,
+        details.ctimeNs,
+      ].join('\0'),
+    )
+    .digest('hex');
 }
 
 async function readBytes(canonical: string | null): Promise<ArrayBuffer | null> {
@@ -156,7 +180,16 @@ export class AudioFileAccess {
       : null;
   }
 
-  async readScoreBytes(file: unknown, owner?: unknown): Promise<ArrayBuffer | null> {
+  async readScoreBytes(
+    file: unknown,
+    owner?: unknown,
+    expectedIdentity?: unknown,
+  ): Promise<ArrayBuffer | null> {
+    if (
+      expectedIdentity !== undefined &&
+      (typeof expectedIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(expectedIdentity))
+    )
+      return null;
     if (owner !== undefined && owner !== 'score' && owner !== 'clip') return null;
     const project = this.current();
     if (owner === undefined) {
@@ -178,15 +211,49 @@ export class AudioFileAccess {
       !(await hasRecognizedAudioHeader(canonical).catch(() => false))
     )
       return null;
-    return readBytes(canonical);
+    if (
+      expectedIdentity !== undefined &&
+      (await projectMediaIdentity(canonical)) !== expectedIdentity
+    )
+      return null;
+    const bytes = await readBytes(canonical);
+    if (
+      expectedIdentity !== undefined &&
+      (await projectMediaIdentity(canonical)) !== expectedIdentity
+    )
+      return null;
+    const current = this.current();
+    if (
+      owner !== undefined &&
+      (project.sessionId !== current.sessionId ||
+        this.referencedFile(file, current, owner) !== canonical)
+    )
+      return null;
+    return bytes;
   }
 
-  async metadata(file: unknown, owner?: unknown) {
+  async metadata(
+    file: unknown,
+    owner?: unknown,
+  ): Promise<(AudioFileMetadata & { mediaIdentity?: string }) | null> {
     if (owner !== undefined && owner !== 'score' && owner !== 'clip') return null;
     const project = this.current();
     if (owner !== undefined) {
       const referenced = this.referencedFile(file, project, owner);
-      return referenced ? readAudioFileMetadataHeader(referenced).catch(() => null) : null;
+      if (!referenced) return null;
+      const before = await projectMediaIdentity(referenced);
+      const metadata = await readAudioFileMetadataHeader(referenced).catch(() => null);
+      const after = await projectMediaIdentity(referenced);
+      const latest = this.current();
+      if (
+        !metadata ||
+        !before ||
+        before !== after ||
+        project.sessionId !== latest.sessionId ||
+        this.referencedFile(file, latest, owner) !== referenced
+      )
+        return null;
+      return { ...metadata, mediaIdentity: before };
     }
     const native = resolveAudioPath(file, project.filePath);
     const canonical = regularFile(native);

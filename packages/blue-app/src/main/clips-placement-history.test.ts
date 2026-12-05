@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
-import { PianoRoll, TimeDuration, TimePosition, previewClipPlacement } from '@blue/data';
+import {
+  AudioClip,
+  BlueData,
+  PianoRoll,
+  TimeDuration,
+  TimePosition,
+  previewClipPlacement,
+} from '@blue/data';
 import { getScoreObjectId } from '../shared/project-editor/identity';
 import { MockHistoryContext } from './project-history-test-support';
 import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
@@ -181,4 +188,50 @@ describe('Place in Score commits the exact preview as one edit', () => {
       expect(history.read()).toEqual(historyBefore);
     },
   );
+});
+
+it('places an independent synced prefix and restores it with one history entry', async () => {
+  const { data, group, request, history, selection, revision, undo, redo } = setup();
+  const clip = new AudioClip();
+  clip.setAudioFile('media/once.wav');
+  clip.setAudioDuration(8);
+  clip.editTiming(data.getScore().getTimeContext(), {
+    kind: 'fitBeats',
+    beats: 4,
+    startSeconds: 6,
+    endSeconds: 8,
+  });
+  data.getClips().setCell(selection.sceneId, {
+    kind: 'clip',
+    id: 'fit',
+    item: clip,
+    mode: 'oneShot',
+    groupId: group.getUniqueId(),
+    trackId: group[0]!.getUniqueId(),
+  });
+  history.markClean();
+  const before = data.saveToString();
+  expect(
+    await history.commit(
+      request({
+        type: 'place',
+        ...selection,
+        clipId: 'fit',
+        durationBeats: 2,
+        previewRevision: revision(),
+      }),
+    ),
+  ).toMatchObject({ status: 'committed' });
+  const item = group[0]![0] as AudioClip;
+  expect(item).not.toBe(clip);
+  expect(item.getExcerpt()).toEqual({ mode: 'sync', endSeconds: 7, sourceBpm: 120 });
+  expect(item.getAudioFile()).toBe('media/once.wav');
+  const saved = data.saveToString();
+  expect(BlueData.loadFromString(saved).saveToString()).toBe(saved);
+  expect(history.isDirty()).toBe(true);
+  expect(await undo()).toMatchObject({ status: 'committed' });
+  expect(data.saveToString()).toBe(before);
+  expect(history.isDirty()).toBe(false);
+  expect(await redo()).toMatchObject({ status: 'committed' });
+  expect(data.saveToString()).toBe(saved);
 });

@@ -1,8 +1,10 @@
+import type { ProjectAudioOwner } from '../../../../../../shared/audio-player-formats';
 import { parseAudioFileMetadata } from '@blue/data';
 
 export interface WaveformCacheEntry {
   key: string;
   filePath: string;
+  sourceDurationSeconds?: number;
   pixelSecond: number;
   loading: boolean;
   error?: string;
@@ -299,6 +301,7 @@ export interface AudioWaveformOverview {
   channels: WaveformCacheEntry['channels'];
   sampleRate: number;
   numberOfChannels: number;
+  durationSeconds?: number;
 }
 
 function readWaveformData(
@@ -307,6 +310,8 @@ function readWaveformData(
   isCancelled: () => boolean,
   authorized = false,
   maxBuckets = Infinity,
+  owner: ProjectAudioOwner = 'score',
+  expectedIdentity?: string,
 ): Promise<AudioWaveformOverview | null> {
   // Only the running job owns file bytes/decoded PCM. Queued jobs hold paths and callbacks.
   const result = loadQueue.then(async () => {
@@ -314,7 +319,9 @@ function readWaveformData(
     const bytes = normalizeAudioBytes(
       await (authorized
         ? window.blueAPI.readAuthorizedAudioFileBytes(filePath)
-        : window.blueAPI.readAudioFileBytes(filePath, 'score')),
+        : expectedIdentity === undefined
+          ? window.blueAPI.readAudioFileBytes(filePath, owner)
+          : window.blueAPI.readAudioFileBytes(filePath, owner, expectedIdentity)),
     );
     if (isCancelled()) return null;
     if (!bytes) throw new Error('Unable to read audio file.');
@@ -331,6 +338,7 @@ function readWaveformData(
         channels: aiffChannels,
         sampleRate: metadata.sampleRate,
         numberOfChannels: metadata.channels,
+        durationSeconds: metadata.durationSeconds,
       };
     }
 
@@ -351,6 +359,7 @@ function readWaveformData(
         ),
         sampleRate: metadata?.sampleRate ?? decoded.sampleRate,
         numberOfChannels: decoded.numberOfChannels,
+        durationSeconds: decoded.duration,
       };
     } catch (error) {
       if (context.state === 'closed' && sharedAudioContext === context) {
@@ -384,6 +393,8 @@ export function requestWaveform(
   key: string,
   filePath: string,
   pixelSecond: number,
+  owner?: ProjectAudioOwner,
+  expectedIdentity?: string,
 ): WaveformCacheEntry {
   const cacheKey = buildWaveformCacheKey(key, pixelSecond);
   const existing = getWaveformCacheEntry(cacheKey) ?? pendingWaveformLoads.get(cacheKey);
@@ -400,10 +411,23 @@ export function requestWaveform(
   const isCancelled = () => generation !== cacheGeneration || cancelledLoads.has(entry);
   pendingWaveformLoads.set(cacheKey, entry);
   setWaveformCacheEntry(entry);
-  void readWaveformData(filePath, pixelSecond, isCancelled)
+  void readWaveformData(
+    filePath,
+    pixelSecond,
+    isCancelled,
+    false,
+    owner ? 65536 : Infinity,
+    owner,
+    expectedIdentity,
+  )
     .then((result) => {
       if (result && !isCancelled())
-        setWaveformCacheEntry({ ...entry, loading: false, channels: result.channels });
+        setWaveformCacheEntry({
+          ...entry,
+          loading: false,
+          channels: result.channels,
+          sourceDurationSeconds: result.durationSeconds,
+        });
     })
     .catch((error: unknown) => {
       if (!isCancelled())
@@ -426,6 +450,8 @@ export function buildWaveformSegments(
     height: number;
     pixelsPerBeat: number;
     startOffsetBeats?: number;
+    sourceStartSeconds?: number;
+    sourceSecondsPerPixel?: number;
     looping?: boolean;
     clipStartPx?: number;
     clipEndPx?: number;
@@ -452,7 +478,14 @@ export function buildWaveformSegments(
     if (sampleCount === 0) continue;
     const center = channelMiddle + channelIndex * channelHeight;
     for (let x = startX; x < endX; x += 1) {
-      let sampleIndex = Math.floor(startOffsetPixels + x);
+      let sampleIndex =
+        options.sourceSecondsPerPixel !== undefined && entry.sourceDurationSeconds
+          ? Math.floor(
+              (((options.sourceStartSeconds ?? 0) + x * options.sourceSecondsPerPixel) *
+                sampleCount) /
+                entry.sourceDurationSeconds,
+            )
+          : Math.floor(startOffsetPixels + x);
       if (looping) {
         sampleIndex %= sampleCount;
       } else if (sampleIndex >= sampleCount) {

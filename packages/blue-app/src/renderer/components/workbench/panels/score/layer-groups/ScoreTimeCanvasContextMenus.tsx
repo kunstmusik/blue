@@ -11,6 +11,14 @@ import type { ScorePasteObject } from './score-clipboard-utils';
 
 const DEFAULT_SOBJ_DURATION = 4.0;
 
+export function AudioClipFitMenuItem({ onSelect }: { onSelect: () => void }) {
+  return (
+    <ContextMenu.Item className="editor-context-menu__item" onSelect={onSelect}>
+      Fit to Beats…
+    </ContextMenu.Item>
+  );
+}
+
 export function ObjectContextMenu({
   menuItemClass,
   subMenuClass,

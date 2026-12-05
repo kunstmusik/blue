@@ -14,6 +14,7 @@ import {
   parseExternalOsFileDrop,
   parseFileManagerDragPayload,
   serializeFileManagerDragPayload,
+  type AudioClipImportIntent,
   type FileManagerDragPayload,
 } from '../../../../../../shared/file-manager';
 import { BLUE_LIBRARY_DRAG_MIME } from '../../../../libraries/library-drag-drop';
@@ -131,6 +132,21 @@ export function readAudioDropSource(
     return { kind: 'external-os', path: external.path };
   }
   return null;
+}
+
+/** A bin import accepts the File Manager reference or one actual OS File. */
+export function readClipAudioDropIntent(
+  dataTransfer: DataTransfer,
+): AudioClipImportIntent['source'] | null {
+  if (dataTransfer.types.includes(BLUE_FILE_MANAGER_DRAG_MIME)) {
+    const payload = parseFileManagerDragPayload(dataTransfer.getData(BLUE_FILE_MANAGER_DRAG_MIME));
+    return payload && dataTransfer.files.length === 0
+      ? { kind: 'file-manager', path: payload.path }
+      : null;
+  }
+  return dataTransfer.files.length === 1
+    ? { kind: 'external-os', file: dataTransfer.files[0]! }
+    : null;
 }
 
 /**

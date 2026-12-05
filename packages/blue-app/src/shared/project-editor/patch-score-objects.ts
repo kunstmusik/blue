@@ -313,7 +313,7 @@ function setTrackItemTiming(
         );
   if (item instanceof AudioClip) {
     item.setStartTime(start);
-    if (duration) item.setSubjectiveDuration(duration);
+    if (duration && !item.getExcerpt()) item.setSubjectiveDuration(duration);
   } else if (item instanceof AbstractSoundObject) {
     item.setStartTime(start);
     if (duration) item.setSubjectiveDuration(duration);
@@ -459,12 +459,24 @@ export function applyTrackScorePatch(
       }
     }
     for (const entry of entries) {
-      setTrackItemTiming(
-        entry.target.item,
-        context,
-        entry.resize.targetStartBeats,
-        entry.resize.targetDurationBeats,
-      );
+      const { item } = entry.target;
+      const { targetStartBeats, targetDurationBeats } = entry.resize;
+      if (item instanceof AudioClip && item.getExcerpt()) {
+        const start = item.getStartTime().toBeats(context);
+        const targetEnd = targetStartBeats + targetDurationBeats;
+        if (
+          start !== targetStartBeats &&
+          targetEnd === start + item.getTimelineDurationBeats(context)
+        ) {
+          item.resizeLeft(context, targetStartBeats);
+        } else {
+          setTrackItemTiming(item, context, targetStartBeats);
+          if (targetDurationBeats !== item.getTimelineDurationBeats(context))
+            item.resizeRight(context, targetEnd);
+        }
+      } else {
+        setTrackItemTiming(item, context, targetStartBeats, targetDurationBeats);
+      }
     }
     return entries.length > 0;
   }
@@ -854,6 +866,7 @@ export type ScoreObjectLeafPatch = Extract<
   ScorePatch,
   {
     type:
+      | 'editAudioClipTiming'
       | 'updateSharedProperties'
       | 'updateSoundObjectBehavior'
       | 'replaceNoteProcessorChain'
@@ -865,6 +878,7 @@ export type ScoreObjectLeafPatch = Extract<
 
 export function isScoreObjectLeafPatch(patch: ScorePatch): patch is ScoreObjectLeafPatch {
   return (
+    patch.type === 'editAudioClipTiming' ||
     patch.type === 'updateSharedProperties' ||
     patch.type === 'updateSoundObjectBehavior' ||
     patch.type === 'replaceNoteProcessorChain' ||
@@ -1143,6 +1157,51 @@ export function applyScoreObjectLeafPatch(
   options?: { colorAccepted?: boolean; projectData?: BlueData; liveTarget?: Machine },
 ): boolean {
   switch (patch.type) {
+    case 'editAudioClipTiming': {
+      if (
+        !(sObj instanceof AudioClip) ||
+        (patch.target.ownerKind !== 'clips' && patch.target.ownerKind !== 'timeline')
+      )
+        throw new Error('Audio timing requires an AudioClip on the timeline or in a bin.');
+      const edit = patch.edit;
+      const numbers = {
+        fitBeats: ['startSeconds', 'endSeconds', 'beats'],
+        fitBpm: ['startSeconds', 'endSeconds', 'bpm'],
+        excerpt: ['startSeconds', 'endSeconds'],
+        mode: [],
+        slip: ['startSeconds'],
+        leftEdge: ['beat'],
+        rightEdge: ['beat'],
+      } as const;
+      const validKeys = edit && Object.hasOwn(numbers, edit.kind) ? numbers[edit.kind] : undefined;
+      const values = edit as unknown as Record<string, unknown>;
+      if (
+        validKeys === undefined ||
+        (edit.kind === 'mode' && edit.mode !== 'original' && edit.mode !== 'sync') ||
+        Object.keys(values).some(
+          (key) =>
+            key !== 'kind' &&
+            (edit.kind === 'mode' ? key !== 'mode' : !validKeys.some((field) => field === key)),
+        ) ||
+        validKeys.some((key) => !Number.isFinite(values[key])) ||
+        (patch.target.ownerKind === 'clips' && edit.kind === 'leftEdge')
+      )
+        throw new Error('Invalid AudioClip timing edit.');
+      const oldStart = sObj.getStartTime();
+      const oldSource = sObj.getFileStartTime();
+      const oldExcerpt = sObj.getExcerpt();
+      const oldDuration = sObj.getSubjectiveDuration();
+      sObj.editTiming(context, edit);
+      const excerpt = sObj.getExcerpt();
+      return (
+        !oldStart.equals(sObj.getStartTime()) ||
+        !oldDuration.equals(sObj.getSubjectiveDuration()) ||
+        oldSource !== sObj.getFileStartTime() ||
+        oldExcerpt?.mode !== excerpt?.mode ||
+        oldExcerpt?.endSeconds !== excerpt?.endSeconds ||
+        oldExcerpt?.sourceBpm !== excerpt?.sourceBpm
+      );
+    }
     case 'updateSharedProperties': {
       const p = patch.patch;
       if (p.backgroundColor !== undefined && !(options?.colorAccepted ?? true)) {
@@ -1173,10 +1232,21 @@ export function applyScoreObjectLeafPatch(
       }
       if (p.subjectiveDuration !== undefined) {
         const tb = p.subjectiveDuration.timeBase as TimeBase;
-        const td = beatsToDuration(p.subjectiveDuration.value, tb, context);
-        if (!sObj.getSubjectiveDuration().equals(td)) {
-          sObj.setSubjectiveDuration(td);
+        if (
+          sObj instanceof AudioClip &&
+          p.subjectiveDuration.value !== sObj.getTimelineDurationBeats(context)
+        ) {
+          sObj.resizeRight(
+            context,
+            sObj.getStartTime().toBeats(context) + p.subjectiveDuration.value,
+          );
           changed = true;
+        } else if (!(sObj instanceof AudioClip && sObj.getExcerpt())) {
+          const td = beatsToDuration(p.subjectiveDuration.value, tb, context);
+          if (!sObj.getSubjectiveDuration().equals(td)) {
+            sObj.setSubjectiveDuration(td);
+            changed = true;
+          }
         }
       }
       return changed;
@@ -1686,11 +1756,20 @@ export function applyScoreObjectLeafPatch(
         const clip = sObj as AudioClip;
         const p = patch.patch;
         if (p.audioFile !== undefined) clip.setAudioFile(p.audioFile as string);
-        if (p.fileStartTime !== undefined) clip.setFileStartTime(p.fileStartTime as number);
-        if (p.fadeIn !== undefined) clip.setFadeIn(p.fadeIn as number);
+        if (p.fileStartTime !== undefined) {
+          if (clip.getExcerpt())
+            clip.editTiming(context, { kind: 'slip', startSeconds: p.fileStartTime as number });
+          else clip.setFileStartTime(p.fileStartTime as number);
+        }
+        if (p.fadeIn !== undefined || p.fadeOut !== undefined) {
+          clip.editFades(
+            context,
+            (p.fadeIn ?? clip.getFadeIn()) as number,
+            (p.fadeOut ?? clip.getFadeOut()) as number,
+          );
+        }
         if (p.fadeInType !== undefined)
           clip.setFadeInType(toBlueDataFadeType(p.fadeInType as string));
-        if (p.fadeOut !== undefined) clip.setFadeOut(p.fadeOut as number);
         if (p.fadeOutType !== undefined)
           clip.setFadeOutType(toBlueDataFadeType(p.fadeOutType as string));
         if (p.looping !== undefined) clip.setLooping(context, p.looping as boolean);

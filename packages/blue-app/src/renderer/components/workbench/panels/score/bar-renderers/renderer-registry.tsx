@@ -19,6 +19,8 @@ export interface BarRendererProps {
     fadeInBeats?: number;
     fadeOutBeats?: number;
     fileStartTimeBeats?: number;
+    sourceStartSeconds?: number;
+    sourceEndSeconds?: number;
   };
 }
 

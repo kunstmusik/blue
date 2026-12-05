@@ -672,7 +672,7 @@ function applyAddScoreObjectsPatch(
       // Recompute its envelope in the canonical project context so the outer
       // duration is not tied to the renderer's fallback conversion context.
       sObj.normalizeSoundObjects(context);
-    } else {
+    } else if (!clip?.getExcerpt()) {
       targetObject.setSubjectiveDuration(
         beatsToDuration(
           obj.durationBeats,
@@ -1328,7 +1328,11 @@ export function applyScoreObjectPatch(
   if (!isScoreObjectLeafPatch(patch)) return false;
 
   const resolved = resolveEditorTarget(data, patch.target);
-  if (!resolved) return false;
+  if (!resolved) {
+    if (patch.type === 'editAudioClipTiming')
+      throw new Error('The selected AudioClip has changed.');
+    return false;
+  }
 
   const colorAccepted =
     patch.type === 'updateSharedProperties' && patch.patch.backgroundColor !== undefined

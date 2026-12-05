@@ -25,6 +25,12 @@ import {
   type TrackLayerGroupSnapshot,
 } from '../../shared/project-editor';
 import type { ClipPlaybackStatus } from '../../shared/clip-playback';
+import {
+  BLUE_FILE_MANAGER_DRAG_MIME,
+  serializeFileManagerDragPayload,
+  type AudioClipImportIntent,
+  type AudioClipImportResult,
+} from '../../shared/file-manager';
 import { useWorkbenchStore } from '../stores/workbench-store';
 import ClipsPanel from '../components/workbench/panels/ClipsPanel';
 import ScorePanel from '../components/workbench/panels/ScorePanel';
@@ -1550,6 +1556,47 @@ it('copies from the actual Score and Blue Live menus through the destination pic
   expect(useScoreSelectionStore.getState().clipboard).toBe(clipboard);
 });
 
+it('reports a stale detached picker without replacing the bin or opening an editor', async () => {
+  const { host, press } = keyboardHost('detached', 'clips-stale-picker');
+  const fixture = placementFixture([{ name: 'Lead', beats: 2 }]);
+  const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
+  const submit = mockAudioImport(host.defaultView!, fixture);
+  submit.mockResolvedValueOnce({
+    status: 'stale',
+    message: 'The destination changed. Import again.',
+  });
+  mount(host);
+  const bin = host.querySelector<HTMLButtonElement>(
+    'button[aria-label="Verse, Band / Lead, Clip Lead, One-shot"]',
+  )!;
+  try {
+    act(() => bin.focus());
+    await press('Shift+F10');
+    await vi.waitFor(() =>
+      expect(
+        host.querySelector('[role="menuitem"][aria-label="Replace with audio file…"]'),
+      ).toBeTruthy(),
+    );
+    await press('r');
+    await vi.waitFor(() =>
+      expect(host.activeElement?.getAttribute('aria-label')).toBe('Replace with audio file…'),
+    );
+    await press('Enter');
+    await vi.waitFor(() =>
+      expect(host.querySelector('[role="alert"]')).toHaveTextContent(
+        'The destination changed. Import again.',
+      ),
+    );
+    expect(submit).toHaveBeenCalledWith(
+      expect.objectContaining({ expected: { kind: 'clip', clipId: 'clip-0' } }),
+    );
+    expect(bin.isConnected).toBe(true);
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    open.mockRestore();
+  }
+});
+
 function keyboardHost(hostKind: string, windowName: string) {
   if (hostKind === 'detached') {
     popout = window.open('about:blank', windowName, 'popup,width=850,height=700');
@@ -1574,6 +1621,177 @@ function keyboardHost(hostKind: string, windowName: string) {
   };
   return { host, press, tabTo };
 }
+
+function mockAudioImport(window: Window, fixture: ReturnType<typeof placementFixture>) {
+  const submit = vi.fn<(intent: AudioClipImportIntent) => Promise<AudioClipImportResult>>(
+    async (intent) => {
+      const item = new AudioClip();
+      item.setName('Imported take');
+      item.setAudioFile('recordings/take.wav');
+      item.setAudioDuration(1);
+      item.setSubjectiveDuration(TimeDuration.seconds(1));
+      const clipId = `imported-${intent.track.projectRevision}`;
+      applyClipsPatch(
+        fixture.data,
+        {
+          type: 'pasteClip',
+          sceneId: intent.sceneId,
+          track: intent.track,
+          expected: intent.expected,
+          mode: 'oneShot',
+          clipId,
+          serializedXml: item.saveAsXML().toXml(),
+        },
+        {
+          projectSessionId: intent.track.projectSessionId,
+          projectRevision: intent.track.projectRevision,
+        },
+      );
+      const revision = intent.track.projectRevision + 1;
+      fixture.publish(revision);
+      return { status: 'created', clipId, receipt: { changed: true, revision, sessionId: 23 } };
+    },
+  );
+  window.blueAPI = { ...globalThis.window.blueAPI, importAudioClip: submit };
+  return submit;
+}
+
+it.each(['docked', 'detached'])(
+  'uses the %s window picker from the keyboard and opens the bin-owned AudioClip editor',
+  async (kind) => {
+    const { host, tabTo, press } = keyboardHost(kind, 'clips-native-picker');
+    const fixture = placementFixture([]);
+    const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
+    const submit = mockAudioImport(host.defaultView!, fixture);
+    submit.mockResolvedValueOnce({ status: 'cancelled' });
+    mount(host);
+    const bin = () =>
+      host.querySelector<HTMLButtonElement>('button[aria-label="Verse, Band / Stop, Stop"]')!;
+    async function keyboardImport() {
+      await tabTo(bin());
+      await press('Shift+F10');
+      await vi.waitFor(() =>
+        expect(
+          host.querySelector('[role="menuitem"][aria-label="Import audio file…"]'),
+        ).toBeTruthy(),
+      );
+      if (popout) expect(document.querySelector('[role="menu"]')).toBeNull();
+      await press('i');
+      await vi.waitFor(() =>
+        expect(host.activeElement?.getAttribute('aria-label')).toBe('Import audio file…'),
+      );
+      await press('Enter');
+    }
+    try {
+      await tabTo(host.querySelector<HTMLElement>('button[aria-label="Launch scene Verse"]')!);
+      await press('ArrowRight');
+      expect(host.activeElement).toBe(bin());
+      await keyboardImport();
+      await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+      expect(bin()).toBeTruthy();
+      expect(open).not.toHaveBeenCalled();
+      await keyboardImport();
+      await vi.waitFor(() => expect(open).toHaveBeenCalledWith('ScoreObjectEditorTopComponent'));
+      expect(submit).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          documentId: 'band',
+          sceneId: fixture.scene.id,
+          expected: { kind: 'stop' },
+          source: { kind: 'picker' },
+        }),
+      );
+      const target = useScoreSelectionStore.getState().selectedObjectTarget;
+      expect(target).toMatchObject({
+        ownerKind: 'clips',
+        editorObjectType: 'AudioClip',
+        clips: { sceneId: fixture.scene.id, clipId: 'imported-0' },
+      });
+      expect(
+        useProjectStore
+          .getState()
+          .score.layerGroups.filter((group) => group.groupType === 'track')
+          .flatMap((group) => group.layers.flatMap((layer) => layer.items)),
+      ).toEqual([]);
+      expect(host.querySelector('button[aria-label*="Imported take"]')).toBeTruthy();
+    } finally {
+      open.mockRestore();
+    }
+  },
+);
+
+it.each(['docked', 'detached'])(
+  'converts a File Manager reference and a single OS file in the %s window and rejects multiple files',
+  async (kind) => {
+    const { host } = keyboardHost(kind, 'clips-file-drop');
+    const fixture = placementFixture([]);
+    const view = host.defaultView!;
+    const submit = mockAudioImport(view, fixture);
+    const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
+    mount(host);
+    const marker = host
+      .querySelector('button[aria-label="Verse, Band / Stop, Stop"]')!
+      .closest('td')!;
+    const emit = (type: string, dataTransfer: DataTransfer) =>
+      act(async () =>
+        marker.dispatchEvent(
+          new view.DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }),
+        ),
+      );
+    try {
+      const invalid = new view.DataTransfer();
+      invalid.items.add(new view.File(['wav'], 'one.wav'));
+      invalid.items.add(new view.File(['aif'], 'two.aif'));
+      await emit('dragover', invalid);
+      await emit('drop', invalid);
+      expect(host.querySelector('[role="alert"]')).toHaveTextContent(
+        'Choose one audio file for this bin.',
+      );
+      expect(submit).not.toHaveBeenCalled();
+      const internal = new view.DataTransfer();
+      internal.setData(
+        BLUE_FILE_MANAGER_DRAG_MIME,
+        serializeFileManagerDragPayload({
+          kind: 'file',
+          version: 1,
+          path: '/recordings/take.wav',
+          name: 'take.wav',
+        }),
+      );
+      internal.setData('text/plain', '/recordings/take.wav');
+      await emit('dragover', internal);
+      expect(marker).toHaveAttribute('data-audio-drop', 'true');
+      await emit('drop', internal);
+      await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+      expect(submit).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          expected: { kind: 'stop' },
+          source: { kind: 'file-manager', path: '/recordings/take.wav' },
+        }),
+      );
+      expect(marker).not.toHaveAttribute('data-audio-drop');
+      const external = new view.DataTransfer();
+      const file = new view.File(['wav'], 'replacement.wav');
+      external.items.add(file);
+      await emit('dragover', external);
+      await emit('drop', external);
+      await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+      expect(submit).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          expected: { kind: 'clip', clipId: 'imported-0' },
+          source: { kind: 'external-os', file },
+        }),
+      );
+      expect(
+        useProjectStore
+          .getState()
+          .score.layerGroups.filter((group) => group.groupType === 'track')
+          .flatMap((group) => group.layers.flatMap((layer) => layer.items)),
+      ).toEqual([]);
+    } finally {
+      open.mockRestore();
+    }
+  },
+);
 
 async function openKeyboardCopy(
   { host, press, tabTo }: ReturnType<typeof keyboardHost>,

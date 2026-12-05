@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
-import { GenericScore, PianoRoll } from '@blue/data';
+import { AudioClip, GenericScore, PianoRoll, TimeDuration, TimePosition } from '@blue/data';
 import {
   createProjectEditorSnapshot,
   createScoreObjectEditorDocument,
@@ -118,4 +118,64 @@ describe('Direct clip authoring', () => {
       expect(history.isDirty()).toBe(false);
     }
   });
+
+  it.each(['score', 'clips'] as const)(
+    'fits an existing %s AudioClip in one reversible edit',
+    async (owner) => {
+      const { data, group, track, history, commit, undo, redo } = clipsHistory();
+      const clip = new AudioClip();
+      clip.setAudioFile('offline.wav');
+      clip.setAudioDuration(9);
+      clip.setStartTime(TimePosition.beats(owner === 'clips' ? 0 : 3));
+      clip.setSubjectiveDuration(TimeDuration.seconds(5));
+      if (owner === 'clips') {
+        const scene = data.getClips().addScene();
+        data.getClips().setCell(scene.id, {
+          kind: 'clip',
+          id: 'fit-me',
+          groupId: track().rootGroupId,
+          trackId: track().trackId,
+          mode: 'oneShot',
+          item: clip,
+        });
+      } else {
+        group[0]!.push(clip);
+      }
+      const snapshot = createProjectEditorSnapshot(data, null);
+      const cell = snapshot.clips?.scenes[0]?.cells[0];
+      const target =
+        cell?.kind === 'clip'
+          ? cell.editorTarget
+          : snapshot.score?.layerGroups[0]?.layers[0]?.items[0]?.editorTarget;
+      if (!target) throw new Error('No audio editor target');
+      history.markClean();
+      const original = data.saveToString();
+      const score = {
+        type: 'editAudioClipTiming' as const,
+        target,
+        edit: { kind: 'fitBeats' as const, beats: 4, startSeconds: 6, endSeconds: 8 },
+      };
+      expect(await commit({ score })).toMatchObject({ status: 'committed' });
+      expect(resolveEditorTarget(data, target)?.sObj).toBe(clip);
+      expect(clip.getAudioFile()).toBe('offline.wav');
+      expect(clip.getExcerpt()).toEqual({ mode: 'sync', endSeconds: 8, sourceBpm: 120 });
+      expect(history.isDirty()).toBe(true);
+      const updated = data.saveToString();
+      expect(await undo()).toMatchObject({ status: 'committed' });
+      expect(data.saveToString()).toBe(original);
+      expect(history.isDirty()).toBe(false);
+      expect(await redo()).toMatchObject({ status: 'committed' });
+      expect(data.saveToString()).toBe(updated);
+      expect(clip.getStartTime().toBeats(data.getScore().getTimeContext())).toBe(
+        owner === 'clips' ? 0 : 3,
+      );
+      history.markClean();
+      expect(
+        (await commit({ score: { ...score, target: { ...target, selectionId: 'stale-audio' } } }))
+          .status,
+      ).not.toBe('committed');
+      expect(data.saveToString()).toBe(updated);
+      expect(history.isDirty()).toBe(false);
+    },
+  );
 });

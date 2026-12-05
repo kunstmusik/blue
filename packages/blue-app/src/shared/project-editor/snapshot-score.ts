@@ -178,7 +178,10 @@ function createClipsSnapshot(data: BlueData): ClipsSnapshot {
             supportsNoteProcessorChain: isSoundObject,
           },
           color: '#' + (cell.item.getBackgroundColor() & 0xffffff).toString(16).padStart(6, '0'),
-          durationBeats: cell.item.getSubjectiveDuration().toBeats(context),
+          durationBeats:
+            cell.item instanceof AudioClip
+              ? cell.item.getTimelineDurationBeats(context)
+              : cell.item.getSubjectiveDuration().toBeats(context),
           durationTimeBase: cell.item.getSubjectiveDuration().getTimeBase(),
         };
       }),
@@ -375,19 +378,32 @@ export function createBarRendererForAudioClip(
     }
     return tempoMap.secondsToBeats(seconds);
   };
+  const start = clip.getStartTime().toBeats(context);
+  const end = start + clip.getTimelineDurationBeats(context);
+  const fadeInEnd = context.secondsToBeats(context.beatsToSeconds(start) + clip.getFadeIn());
+  const fadeOutStart = context.secondsToBeats(
+    Math.max(0, context.beatsToSeconds(end) - clip.getFadeOut()),
+  );
   return {
     kind: 'audioClip',
     labelLines,
     audioFilePath: audioFile,
     waveformKey: audioFile ? `aclp:${audioFile}` : null,
+    sourceStartSeconds: clip.getFileStartTime(),
+    sourceDurationSeconds: clip.getAudioDuration(),
+    excerpt: clip.getExcerpt(),
+    edgeOffsets: {
+      left: clip.getResizeLeftLimits(context)[0],
+      right: clip.getResizeRightLimits(context)[1],
+    },
     fileStartTimeBeats: secondsToBeats(clip.getFileStartTime ? clip.getFileStartTime() : 0),
     audioDurationBeats: secondsToBeats(clip.getAudioDuration ? clip.getAudioDuration() : 0),
     looping: clip.isLooping ? clip.isLooping() : false,
-    fadeInBeats: secondsToBeats(clip.getFadeIn ? clip.getFadeIn() : 0),
+    fadeInBeats: Math.min(end - start, Math.max(0, fadeInEnd - start)),
     fadeInType: normalizeAudioFadeType(
       clip.getFadeInType ? String(clip.getFadeInType()) : 'LINEAR',
     ),
-    fadeOutBeats: secondsToBeats(clip.getFadeOut ? clip.getFadeOut() : 0),
+    fadeOutBeats: Math.min(end - start, Math.max(0, end - fadeOutStart)),
     fadeOutType: normalizeAudioFadeType(
       clip.getFadeOutType ? String(clip.getFadeOutType()) : 'LINEAR',
     ),
@@ -640,7 +656,7 @@ function createTrackLayerGroupSnapshot(
           objectType: 'AudioClip',
           name: item.getName(),
           startBeats: item.getStartTime().toBeats(context),
-          durationBeats: item.getSubjectiveDuration().toBeats(context),
+          durationBeats: item.getTimelineDurationBeats(context),
           startTimeBase: String(item.getStartTime().getTimeBase()),
           durationTimeBase: String(item.getSubjectiveDuration().getTimeBase()),
           backgroundColor: item.getBackgroundColor(),

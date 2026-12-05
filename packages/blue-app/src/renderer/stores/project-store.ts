@@ -1386,7 +1386,20 @@ export const useProjectStore = create<ProjectState & ProjectActions>()((set, get
         ? metadata
         : normalizedPatch.mixer !== undefined
           ? { ...metadata, label: mixerPatchActionLabel(normalizedPatch.mixer) }
-          : metadata;
+          : normalizedPatch.score?.type === 'editAudioClipTiming'
+            ? {
+                ...metadata,
+                label:
+                  normalizedPatch.score.edit.kind === 'mode'
+                    ? 'Change Audio Clip Speed Mode'
+                    : normalizedPatch.score.edit.kind === 'fitBeats' ||
+                        normalizedPatch.score.edit.kind === 'fitBpm'
+                      ? 'Fit Audio Clip to Beats'
+                      : normalizedPatch.score.edit.kind === 'slip'
+                        ? 'Slip Audio Clip'
+                        : 'Trim Audio Clip',
+              }
+            : metadata;
       getProjectPatchQueue().enqueue(
         normalizedPatch,
         dirtyBaseline,

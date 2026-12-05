@@ -251,6 +251,7 @@ function scorePatchRequiresCanonicalProjectRefresh(patch: ScorePatch): boolean {
     case 'setLayerGroupDefaultHeight':
       return true;
     case 'addLayerGroup':
+    case 'editAudioClipTiming':
       return true;
     case 'updateSoundObjectBehavior':
     case 'replaceNoteProcessorChain':

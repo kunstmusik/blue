@@ -756,7 +756,7 @@ export function createScoreObjectEditorDocument(
   );
   const duration =
     sObj instanceof AudioClip
-      ? sObj.getSubjectiveDuration().toBeats(context)
+      ? sObj.getTimelineDurationBeats(context)
       : (sObj as SoundObject).getSubjectiveDuration().toBeats(context);
   const durationBase = String(
     sObj instanceof AudioClip
@@ -859,7 +859,8 @@ export function createScoreObjectEditorDocument(
         audioFile: clip.getAudioFile ? clip.getAudioFile() : '',
         numChannels: clip.getNumChannels ? clip.getNumChannels() : 0,
         audioDuration: clip.getAudioDuration ? clip.getAudioDuration() : 0,
-        fileStartTime: clip.getFileStartTime ? clip.getFileStartTime() : 0,
+        fileStartTime: clip.getFileStartTime(),
+        excerpt: clip.getExcerpt(),
         fadeIn: clip.getFadeIn ? clip.getFadeIn() : 0,
         fadeInType: normalizeAudioFadeType(
           clip.getFadeInType ? String(clip.getFadeInType()) : 'LINEAR',

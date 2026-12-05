@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   AddProcessor,
   getProjectParameterCatalog,
+  AudioClip,
   AudioFile,
   BlueData,
   CompileData,
@@ -1074,6 +1075,30 @@ const cases: RoundTripCase[] = [
         },
       },
     ],
+  },
+  {
+    family: 'score',
+    type: 'editAudioClipTiming',
+    patches: (data) => {
+      const clip = new AudioClip();
+      clip.setName('Outline');
+      clip.setAudioFile('media/source.wav');
+      clip.setAudioDuration(4);
+      clip.setSubjectiveDuration(TimeDuration.seconds(2));
+      scoreLayer(data, 1).push(clip);
+      const target = createProjectEditorSnapshot(data, null).score?.layerGroups[0]?.layers[1]
+        ?.items[0]?.editorTarget;
+      if (!target) throw new Error('No AudioClip fixture target');
+      return [
+        {
+          score: {
+            type: 'editAudioClipTiming',
+            target,
+            edit: { kind: 'fitBpm', bpm: 120, startSeconds: 0.5, endSeconds: 2.5 },
+          },
+        },
+      ];
+    },
   },
   {
     family: 'score',

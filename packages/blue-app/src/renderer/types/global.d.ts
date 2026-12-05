@@ -452,6 +452,7 @@ declare global {
       readAudioFileBytes: (
         filePath: string,
         owner?: ProjectAudioOwner,
+        expectedIdentity?: string,
       ) => Promise<ArrayBuffer | null>;
       readAuthorizedAudioFileBytes: (filePath: string) => Promise<ArrayBuffer | null>;
       getScoreObjectEditorDocument: (
@@ -531,6 +532,9 @@ declare global {
       commitAudioFileDrop: (
         request: import('../../shared/file-manager').CommitAudioFileDropRequest,
       ) => Promise<import('../../shared/file-manager').CommitAudioFileDropResult>;
+      importAudioClip: (
+        intent: import('../../shared/file-manager').AudioClipImportIntent,
+      ) => Promise<import('../../shared/file-manager').AudioClipImportResult>;
       getAppMetadata: () => Promise<AppMetadata>;
       closeAboutWindow: () => Promise<boolean>;
       generateCsdToScreen: () => Promise<void>;
@@ -683,7 +687,7 @@ declare global {
       getAudioFileMetadata: (
         filePath: string,
         owner?: ProjectAudioOwner,
-      ) => Promise<AudioFileMetadata | null>;
+      ) => Promise<(AudioFileMetadata & { mediaIdentity?: string }) | null>;
       getAudioFileStat: (filePath: string) => Promise<{ size: number; mtime: number } | null>;
 
       // MIDI Input (SPEC 058)

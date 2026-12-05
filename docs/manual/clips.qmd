@@ -16,6 +16,21 @@ clear it. A blank bin allows the Track to keep playing when the scene
 launches. A Stop marker tells that scene to stop the Track. Editing the marker
 is one undoable action.
 
+
+Drop a single mono or stereo WAV or AIFF from your operating system or Blue's
+File Manager onto a bin. To import by keyboard, open the focused bin's context
+menu and choose **Import Audio…**. You can import into an empty bin or
+replace a Stop marker or an occupied bin. Blue uses the project's reference
+or managed-copy policy and opens the AudioClip editor with a One-shot at
+Original speed. Undo restores the preceding bin. Managed media stays
+available for Redo and for other references.
+
+The editor uses the same source waveform, excerpt and [Fit to Beats](score.qmd#fit-an-audioclip-to-beats)
+controls as the Score. Choose Start, End and a beat count or the original BPM,
+then Fit. The bin's position is always local beat zero. Use the missing-audio
+relink action to find a moved recording. Sync preparation verifies the bounds
+against the relinked file before it plays.
+
 ## Launch a clip or scene
 
 With Score playback stopped, click the triangle to the left of a clip's name.
@@ -48,7 +63,11 @@ from the entry beat onward. Changing Launch Mode affects the next launch
 you request. A queued clip keeps the mode you chose when launching it.
 
 **One-shot** plays from the entry beat to the end. **Loop** continues from
-the beginning after its first pass.
+the beginning after its first pass. A synced audio Loop repeats after its
+own fitted beat length. Blue prepares audio before a launch enters the
+quantization queue. An accepted One-shot keeps the version it launched
+with. A loop keeps the current version until the updated audio is ready
+for a wrap.
 You can drag, add, or delete PianoRoll notes while a loop plays. The current
 pass finishes, then the next pass plays the latest committed edit. Other
 Tracks keep their place. Deleting all the notes leaves a silent loop. Add

@@ -1,3 +1,5 @@
+import { beatsToSeconds as projectBeatsToSeconds } from '../../../../../time/time-unit-logic';
+import { AudioClipFitMenuItem } from './ScoreTimeCanvasContextMenus';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import ShiftObjectsDialog from '../ShiftObjectsDialog';
@@ -10,6 +12,7 @@ import { toast } from 'sonner';
 import { getAllSoundObjectTypeDescriptors, snapValueToBeats, type SnapValueName } from '@blue/data';
 import type {
   AudioFadeType,
+  AudioClipBarRendererSnapshot,
   MeterMapSnapshot,
   ScoreLayerGroupSnapshot,
   ScoreObjectEditorTargetSnapshot,
@@ -132,6 +135,7 @@ interface OriginalTrackItem {
   durationTimeBase: string;
   fadeInBeats: number;
   fadeOutBeats: number;
+  audio?: AudioClipBarRendererSnapshot;
   editorTarget?: ScoreObjectEditorTargetSnapshot;
 }
 
@@ -140,6 +144,7 @@ interface GestureState {
   gestureId: string;
   documentId?: string;
   sessionId?: number;
+  documentRevision?: number;
   startClientX: number;
   startClientY: number;
   startBeats: number;
@@ -152,6 +157,7 @@ interface GestureState {
   activeObjectId?: string;
   startFadeBeats?: number;
   startFileStartBeats?: number;
+  boundedSourceSeconds?: number;
   audioDurationBeats?: number;
   looping?: boolean;
   resizeReferenceStartBeats?: number;
@@ -164,6 +170,8 @@ interface AudioClipPreview {
   fadeInBeats?: number;
   fadeOutBeats?: number;
   fileStartTimeBeats?: number;
+  sourceStartSeconds?: number;
+  sourceEndSeconds?: number;
 }
 
 interface FadeContextMenuState {
@@ -307,7 +315,9 @@ export default function TrackLayerGroupCanvas({
   const pendingFadePatchRef = useRef<Map<string, { fadeInBeats?: number; fadeOutBeats?: number }>>(
     new Map(),
   );
-  const pendingFileStartPatchRef = useRef<Map<string, { fileStartTimeBeats: number }>>(new Map());
+  const pendingFileStartPatchRef = useRef<
+    Map<string, { fileStartTimeBeats: number; sourceStartSeconds?: number }>
+  >(new Map());
 
   const selectedObjectIds = useScoreSelectionStore((state) => state.selectedObjectIds);
   const clipboard = useScoreSelectionStore((state) => state.clipboard);
@@ -421,6 +431,7 @@ export default function TrackLayerGroupCanvas({
                 display.barRenderer.kind === 'audioClip' ? display.barRenderer.fadeInBeats : 0,
               fadeOutBeats:
                 display.barRenderer.kind === 'audioClip' ? display.barRenderer.fadeOutBeats : 0,
+              audio: display.barRenderer.kind === 'audioClip' ? display.barRenderer : undefined,
               editorTarget: candidate.editorTarget,
             });
           }
@@ -444,6 +455,7 @@ export default function TrackLayerGroupCanvas({
     gestureDisposerRef.current?.();
     gestureDisposerRef.current = null;
     if (gestureRef.current) {
+      for (const item of gestureRef.current.originals) clearAudioClipEditorPreview(item.objectId);
       clearGestureProjection(gestureRef.current.gestureId);
     } else {
       clearGestureProjection();
@@ -458,7 +470,18 @@ export default function TrackLayerGroupCanvas({
     gestureRef.current = null;
     setMarquee(null);
     setCursorOverride(null);
-  }, [clearGestureProjection, clearLiveSharedProperties, clearPreview]);
+  }, [
+    clearAudioClipEditorPreview,
+    clearGestureProjection,
+    clearLiveSharedProperties,
+    clearPreview,
+  ]);
+
+  useEffect(() => {
+    const gesture = gestureRef.current;
+    if (!gesture || gesture.mode === 'marquee') return;
+    if (gesture.originals.some((item) => !selectedObjectIds.has(item.objectId))) handleCancel();
+  }, [handleCancel, selectedObjectIds]);
 
   const handleCancelRef = useRef(handleCancel);
   handleCancelRef.current = handleCancel;
@@ -466,6 +489,7 @@ export default function TrackLayerGroupCanvas({
   const beginGesture = useCallback((gesture: GestureState, targetElement?: HTMLElement | null) => {
     gesture.documentId = getProjectDocumentId() ?? '';
     gesture.sessionId = useProjectStore?.getState?.()?.sessionId;
+    gesture.documentRevision = getProjectDocumentRevision();
     gestureRef.current = gesture;
     gestureDisposerRef.current?.();
     const host = targetElement?.ownerDocument ?? containerRef.current?.ownerDocument ?? document;
@@ -1198,6 +1222,7 @@ export default function TrackLayerGroupCanvas({
                 durationTimeBase: hit.item.durationTimeBase,
                 fadeInBeats: displayItem.barRenderer.fadeInBeats,
                 fadeOutBeats: displayItem.barRenderer.fadeOutBeats,
+                audio: displayItem.barRenderer,
                 editorTarget: hit.item.editorTarget,
               },
             ],
@@ -1492,19 +1517,26 @@ export default function TrackLayerGroupCanvas({
             gesture.resizeReferenceDurationBeats ?? gesture.originals[0]!.durationBeats;
           const referenceEnd = referenceStart + referenceDuration;
           const snappedDelta = snapBeat(referenceEnd + rawDelta, 'nearest') - referenceEnd;
+          const maxDelta = Math.min(
+            ...gesture.originals.map((item) => item.audio?.edgeOffsets?.right ?? Infinity),
+          );
           resizes = gesture.originals.map((original) => ({
             objectId: original.objectId,
             targetStartBeats: original.startBeats,
             targetDurationBeats: Math.max(
               MIN_TRACK_ITEM_DURATION,
-              original.durationBeats + snappedDelta,
+              original.durationBeats + Math.min(maxDelta, snappedDelta),
             ),
           }));
         } else {
           const referenceStart =
             gesture.resizeReferenceStartBeats ?? gesture.originals[0]!.startBeats;
           const snappedDelta = snapBeat(referenceStart + rawDelta, 'nearest') - referenceStart;
-          const minDelta = Math.max(...gesture.originals.map((original) => -original.startBeats));
+          const minDelta = Math.max(
+            ...gesture.originals.map(
+              (original) => original.audio?.edgeOffsets?.left ?? -original.startBeats,
+            ),
+          );
           const maxDelta = Math.max(
             0,
             Math.min(
@@ -1544,6 +1576,31 @@ export default function TrackLayerGroupCanvas({
             ]),
           ),
         });
+        setAudioPreviewByObjectId(
+          Object.fromEntries(
+            resizes.flatMap((resize, index) => {
+              const original = gesture.originals[index]!;
+              const audio = original.audio;
+              if (!audio?.excerpt || audio.sourceStartSeconds === undefined) return [];
+              const left = gesture.mode === 'resizeLeft';
+              const from = original.startBeats + (left ? 0 : original.durationBeats);
+              const to = resize.targetStartBeats + (left ? 0 : resize.targetDurationBeats);
+              const seconds =
+                audio.excerpt.mode === 'sync' && audio.excerpt.sourceBpm
+                  ? ((to - from) * 60) / audio.excerpt.sourceBpm
+                  : projectBeatsToSeconds(to, frameSnapContext) -
+                    projectBeatsToSeconds(from, frameSnapContext);
+              return [
+                [
+                  resize.objectId,
+                  left
+                    ? { sourceStartSeconds: Math.max(0, audio.sourceStartSeconds + seconds) }
+                    : { sourceEndSeconds: audio.excerpt.endSeconds + seconds },
+                ],
+              ];
+            }),
+          ),
+        );
         resizes.forEach((resize) =>
           pendingSharedPropertyPatchRef.current.set(resize.objectId, {
             startBeats: resize.targetStartBeats,
@@ -1557,6 +1614,28 @@ export default function TrackLayerGroupCanvas({
       if (!active || !gesture.activeObjectId) return;
       const delta = (event.clientX - gesture.startClientX) / Math.max(pixelsPerBeat, 1);
       if (gesture.mode === 'slideFileStart') {
+        const audio = active.audio;
+        if (audio?.excerpt && audio.sourceStartSeconds !== undefined) {
+          const { sourceStartSeconds, excerpt } = audio;
+          const sourceLength = excerpt.endSeconds - sourceStartSeconds;
+          const offset =
+            excerpt.mode === 'sync' && excerpt.sourceBpm
+              ? (delta * 60) / excerpt.sourceBpm
+              : projectBeatsToSeconds(Math.max(0, active.startBeats + delta), frameSnapContext) -
+                projectBeatsToSeconds(active.startBeats, frameSnapContext);
+          const lastStart = audio.sourceDurationSeconds
+            ? audio.sourceDurationSeconds - sourceLength
+            : Infinity;
+          const next = Math.max(0, Math.min(lastStart, sourceStartSeconds - offset));
+          setAudioPreviewByObjectId({
+            [active.objectId]: { sourceStartSeconds: next, sourceEndSeconds: next + sourceLength },
+          });
+          pendingFileStartPatchRef.current.set(active.objectId, {
+            fileStartTimeBeats: 0,
+            sourceStartSeconds: next,
+          });
+          return;
+        }
         let next = (gesture.startFileStartBeats ?? 0) - delta;
         const audioDuration = gesture.audioDurationBeats ?? 0;
         if (gesture.looping && audioDuration > 0) {
@@ -1617,6 +1696,7 @@ export default function TrackLayerGroupCanvas({
       resizeScoreObjects,
       selectedObjectIds,
       setAudioClipEditorPreview,
+      frameSnapContext,
       snapBeat,
       toLocalXY,
     ],
@@ -1629,6 +1709,10 @@ export default function TrackLayerGroupCanvas({
     gestureDisposerRef.current = null;
     const gesture = gestureRef.current;
     if (!gesture) return;
+    const mode = gesture.mode;
+    if (mode === 'resizeLeft' || mode === 'resizeRight' || mode === 'slideFileStart')
+      setAudioPreviewByObjectId({});
+    for (const item of gesture.originals) clearAudioClipEditorPreview(item.objectId);
     clearGestureProjection(gesture.gestureId);
     clearPreview();
     clearLiveSharedProperties();
@@ -1637,6 +1721,8 @@ export default function TrackLayerGroupCanvas({
     const currentSessionId = useProjectStore?.getState?.()?.sessionId;
     if (
       (gesture.documentId && currentDocId && currentDocId !== gesture.documentId) ||
+      ((mode === 'resizeLeft' || mode === 'resizeRight' || mode === 'slideFileStart') &&
+        getProjectDocumentRevision() !== gesture.documentRevision) ||
       (gesture.sessionId !== undefined &&
         currentSessionId !== undefined &&
         currentSessionId !== gesture.sessionId)
@@ -1707,7 +1793,7 @@ export default function TrackLayerGroupCanvas({
     ) {
       const pending = Array.from(pendingSharedPropertyPatchRef.current.entries());
       const total = pending.length;
-      const label = total > 1 ? `Resize ${total} Audio Clips` : 'Resize Audio Clip';
+      const label = total > 1 ? `Trim ${total} Score Items` : 'Trim Audio Clip';
       void (async () => {
         for (let i = 0; i < total; i++) {
           const [objectId, values] = pending[i]!;
@@ -1717,20 +1803,35 @@ export default function TrackLayerGroupCanvas({
             total === 1 ? 'single' : i === 0 ? 'begin' : i === total - 1 ? 'end' : 'update';
           await applyProjectDocumentPatch(
             {
-              score: {
-                type: 'updateSharedProperties',
-                target: original.editorTarget,
-                patch: {
-                  startTime: {
-                    value: values.startBeats ?? original.startBeats,
-                    timeBase: original.startTimeBase,
-                  },
-                  subjectiveDuration: {
-                    value: values.durationBeats ?? original.durationBeats,
-                    timeBase: original.durationTimeBase,
-                  },
-                },
-              },
+              score:
+                original.objectType === 'AudioClip'
+                  ? {
+                      type: 'editAudioClipTiming',
+                      target: original.editorTarget,
+                      edit:
+                        mode === 'resizeLeft'
+                          ? { kind: 'leftEdge', beat: values.startBeats ?? original.startBeats }
+                          : {
+                              kind: 'rightEdge',
+                              beat:
+                                original.startBeats +
+                                (values.durationBeats ?? original.durationBeats),
+                            },
+                    }
+                  : {
+                      type: 'updateSharedProperties',
+                      target: original.editorTarget,
+                      patch: {
+                        startTime: {
+                          value: values.startBeats ?? original.startBeats,
+                          timeBase: original.startTimeBase,
+                        },
+                        subjectiveDuration: {
+                          value: values.durationBeats ?? original.durationBeats,
+                          timeBase: original.durationTimeBase,
+                        },
+                      },
+                    },
             },
             { label, gestureId: gesture.gestureId, phase },
           );
@@ -1774,7 +1875,7 @@ export default function TrackLayerGroupCanvas({
     } else if (gesture.mode === 'slideFileStart' && pendingFileStartPatchRef.current.size > 0) {
       const pending = Array.from(pendingFileStartPatchRef.current.entries());
       const total = pending.length;
-      const label = 'Edit File Start Time';
+      const label = 'Slip Audio Clip';
       void (async () => {
         for (let i = 0; i < total; i++) {
           const [objectId, values] = pending[i]!;
@@ -1787,9 +1888,13 @@ export default function TrackLayerGroupCanvas({
           await applyProjectDocumentPatch(
             {
               score: {
-                type: 'updateTypeSpecificEditor',
+                type: 'editAudioClipTiming',
                 target,
-                patch: { fileStartTime: beatsToSeconds(values.fileStartTimeBeats) },
+                edit: {
+                  kind: 'slip',
+                  startSeconds:
+                    values.sourceStartSeconds ?? beatsToSeconds(values.fileStartTimeBeats),
+                },
               },
             },
             { label, gestureId: gesture.gestureId, phase },
@@ -1812,6 +1917,7 @@ export default function TrackLayerGroupCanvas({
     allLayerGroups,
     applyProjectDocumentPatch,
     beatsToSeconds,
+    clearAudioClipEditorPreview,
     clearGestureProjection,
     clearLiveSharedProperties,
     clearPreview,
@@ -2353,6 +2459,23 @@ export default function TrackLayerGroupCanvas({
             ))
           ) : contextMenuObjectId && selectedObjectIds.size > 0 ? (
             <>
+              {group.layers.some((layer) =>
+                layer.items.some(
+                  (item) =>
+                    item.objectId === contextMenuObjectId && item.objectType === 'AudioClip',
+                ),
+              ) && (
+                <AudioClipFitMenuItem
+                  onSelect={() => {
+                    const item = group.layers
+                      .flatMap((layer) => layer.items)
+                      .find((item) => item.objectId === contextMenuObjectId);
+                    if (!item) return;
+                    select(item.objectId, false, item.editorTarget);
+                    openPanel('ScoreObjectEditorTopComponent');
+                  }}
+                />
+              )}
               <ContextMenu.Item
                 className="editor-context-menu__item"
                 disabled={clipboard.length !== 1}

@@ -82,6 +82,7 @@ import {
 } from './program-settings-usage';
 import {
   commitAudioFileDrop,
+  importAudioClip,
   getFileManagerRoots,
   validateFileManagerDirectory,
 } from './file-manager-service';
@@ -93,6 +94,7 @@ import { showNativeConfirmation } from './native-confirmation';
 import { BLUE_X7_IMPORT_SYSEX_CHANNEL, selectBlueX7SysexFile } from './blue-x7-sysex-import';
 import {
   COMMIT_AUDIO_FILE_DROP_CHANNEL,
+  IMPORT_AUDIO_CLIP_CHANNEL,
   FILE_MANAGER_GET_ROOTS_CHANNEL,
   FILE_MANAGER_LIST_DIRECTORY_CHANNEL,
   FILE_MANAGER_VALIDATE_DIRECTORY_CHANNEL,
@@ -276,6 +278,7 @@ import {
   hasFloatingWorkbenchWindows,
   initWorkbenchWindowHost,
   registerFloatingWindow,
+  getWorkbenchWindowManager,
   registerMainWindow,
   routeFocusPanel,
   sendToFocusedWorkbenchWindow,
@@ -5948,6 +5951,86 @@ ipcRegistration.handle(
   },
 );
 
+ipcRegistration.handle(IMPORT_AUDIO_CLIP_CHANNEL, (event, request: unknown) => {
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  const frame = event.senderFrame;
+  const isOwnerCurrent = () =>
+    owner !== null &&
+    !owner.isDestroyed() &&
+    !event.sender.isDestroyed() &&
+    frame !== null &&
+    event.sender.mainFrame === frame &&
+    getWorkbenchWindowManager()
+      .getAll()
+      .some((known) => known.browserWindowId === owner.id);
+  return importAudioClip(request, {
+    readProject: () => projectSession.read(),
+    isOwnerCurrent,
+    pickAudioFile: async (defaultPath) => {
+      if (!owner || !isOwnerCurrent()) return null;
+      const picked = await dialog.showOpenDialog(owner, {
+        title: 'Import Audio Clip',
+        defaultPath: defaultPath ?? getConfiguredWorkDirectory(),
+        properties: ['openFile'],
+        filters: [
+          { name: 'WAV and AIFF recordings', extensions: ['wav', 'wave', 'aif', 'aiff', 'aifc'] },
+        ],
+      });
+      return !picked.canceled && picked.filePaths.length === 1 ? picked.filePaths[0]! : null;
+    },
+    authorizeListedFile: async (file) =>
+      (await audioFiles.authorizeListedFile(event.sender, file)) ||
+      Boolean(
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        (await audioFiles.authorizeListedFile(mainWindow.webContents, file)),
+      ),
+    commit: async (patch, label, isCurrent) => {
+      const current = projectSession.read();
+      if (!isCurrent() || !current.documentId || !current.stateId) return null;
+      const result = await projectHistory.commitGuarded(
+        {
+          operationId: randomUUID(),
+          documentId: current.documentId,
+          expectedRevision: current.revision,
+          contextSequence: 0,
+          label,
+          phase: 'single',
+          patches: [patch],
+        },
+        {
+          expectedDocumentId: current.documentId,
+          expectedRevision: current.revision,
+          expectedStateId: current.stateId,
+          authorizeBeforeCommit: () =>
+            isCurrent()
+              ? { ok: true }
+              : { ok: false, code: 'CONFLICT', reason: 'The audio import destination changed.' },
+          rejectOversize: true,
+        },
+      );
+      if (result.status === 'denied' || result.status === 'stale') return null;
+      if (result.status === 'committed' || result.status === 'unchanged') {
+        return (
+          result.receipt ?? {
+            revision: result.revision,
+            sessionId: current.sessionId,
+            changed: result.status === 'committed',
+            documentId: result.documentId,
+          }
+        );
+      }
+      throw new Error(
+        result.status === 'failed'
+          ? result.error
+          : result.status === 'oversize'
+            ? result.explanation
+            : result.reason,
+      );
+    },
+  });
+});
+
 // ─── Window Layout IPC Handlers ───
 
 ipcRegistration.handle('window-layout:get', () => {
@@ -6761,8 +6844,10 @@ ipcRegistration.handle('blue-x7-effective-values', async (_event, request: unkno
 ipcRegistration.handle('get-audio-file-metadata', (_event, file: unknown, owner?: unknown) =>
   audioFiles.metadata(file, owner),
 );
-ipcRegistration.handle('read-audio-file-bytes', (_event, file: unknown, owner?: unknown) =>
-  audioFiles.readScoreBytes(file, owner),
+ipcRegistration.handle(
+  'read-audio-file-bytes',
+  (_event, file: unknown, owner?: unknown, expectedIdentity?: unknown) =>
+    audioFiles.readScoreBytes(file, owner, expectedIdentity),
 );
 ipcRegistration.handle('read-authorized-audio-file-bytes', (_event, file: unknown) =>
   audioFiles.readPlayerBytes(file),

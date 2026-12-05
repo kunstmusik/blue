@@ -13,6 +13,7 @@ import {
   BLUE_INSPECTOR_ROW_CLASS,
 } from '../../shared/compactFieldStyles';
 import { AppSelect } from '../../../../AppSelect';
+import AudioClipExcerptControls from './AudioClipExcerptControls';
 
 const INPUT_CLASS = BLUE_INSPECTOR_INPUT_CLASS;
 const FADE_TYPE_OPTIONS = [
@@ -116,6 +117,7 @@ export default function AudioClipScoreObjectEditor({
     setFadeOutDraft(formatSecondsAsTime(editor.fadeOut));
   }, [editor.fadeOut]);
 
+  const bin = document.target.ownerKind === 'clips';
   const handleStartTimeCommit = useCallback(
     (value: number, timeBase: string) => {
       onPatch({
@@ -129,6 +131,17 @@ export default function AudioClipScoreObjectEditor({
 
   const handleDurationCommit = useCallback(
     (value: number, timeBase: string) => {
+      if (editor.excerpt) {
+        onPatch(
+          {
+            type: 'editAudioClipTiming',
+            target: document.target,
+            edit: { kind: 'rightEdge', beat: document.shared.startTime.value + value },
+          },
+          { label: 'Trim Audio Clip' },
+        );
+        return;
+      }
       const availableDurationBeats = secondsToBeats(
         Math.max(0, editor.audioDuration - editor.fileStartTime),
         document.timeContext,
@@ -145,7 +158,9 @@ export default function AudioClipScoreObjectEditor({
     },
     [
       document.target,
+      document.shared.startTime.value,
       document.timeContext,
+      editor.excerpt,
       editor.audioDuration,
       editor.fileStartTime,
       editor.looping,
@@ -386,15 +401,17 @@ export default function AudioClipScoreObjectEditor({
         />
       </FieldRow>
 
-      <FieldRow label="Start Time">
-        <TimeUnitEditor
-          valueBeats={document.shared.startTime.value}
-          timeBase={document.shared.startTime.timeBase}
-          timeContext={document.timeContext}
-          durationMode={false}
-          onCommit={handleStartTimeCommit}
-        />
-      </FieldRow>
+      {!bin && (
+        <FieldRow label="Start Time">
+          <TimeUnitEditor
+            valueBeats={document.shared.startTime.value}
+            timeBase={document.shared.startTime.timeBase}
+            timeContext={document.timeContext}
+            durationMode={false}
+            onCommit={handleStartTimeCommit}
+          />
+        </FieldRow>
+      )}
 
       <FieldRow label="Duration">
         <TimeUnitEditor
@@ -406,20 +423,33 @@ export default function AudioClipScoreObjectEditor({
         />
       </FieldRow>
 
+      <AudioClipExcerptControls
+        key={JSON.stringify([
+          document.target.selectionId,
+          editor.audioFile,
+          editor.fileStartTime,
+          editor.excerpt,
+        ])}
+        document={document}
+        onPatch={onPatch}
+      />
+
       <div className="mx-3 mt-2 rounded border border-blue-border/60 p-2">
         <div className="mb-1 text-role-headline font-bold text-app-text">File Properties</div>
 
-        <FieldRow label="File Start">
-          <input
-            type="text"
-            className={INPUT_CLASS}
-            value={fileStartDraft}
-            title="File start offset (H:MM:SS.mmm)"
-            onChange={(e) => setFileStartDraft(e.target.value)}
-            onBlur={commitFileStartDraft}
-            onKeyDown={handleFileStartKeyDown}
-          />
-        </FieldRow>
+        {!editor.excerpt && (
+          <FieldRow label="File Start">
+            <input
+              type="text"
+              className={INPUT_CLASS}
+              value={fileStartDraft}
+              title="File start offset (H:MM:SS.mmm)"
+              onChange={(e) => setFileStartDraft(e.target.value)}
+              onBlur={commitFileStartDraft}
+              onKeyDown={handleFileStartKeyDown}
+            />
+          </FieldRow>
+        )}
 
         <FieldRow label="Duration">
           <input
@@ -474,14 +504,16 @@ export default function AudioClipScoreObjectEditor({
           />
         </FieldRow>
 
-        <FieldRow label="Looping">
-          <input
-            type="checkbox"
-            checked={editor.looping}
-            onChange={handleLoopingChange}
-            className="rounded border border-blue-border"
-          />
-        </FieldRow>
+        {!editor.excerpt && (
+          <FieldRow label="Looping">
+            <input
+              type="checkbox"
+              checked={editor.looping}
+              onChange={handleLoopingChange}
+              className="rounded border border-blue-border"
+            />
+          </FieldRow>
+        )}
       </div>
     </div>
   );

@@ -223,7 +223,7 @@ describe('AudioClip bar renderer', () => {
     });
   });
 
-  it('renders a waveform canvas when cached waveform data is available', () => {
+  it('waits for the Score media identity before displaying cached peaks', () => {
     const cacheKey = buildWaveformCacheKey('aclp:clip.wav', 100);
     setWaveformCacheEntry({
       key: cacheKey,
@@ -271,28 +271,14 @@ describe('AudioClip bar renderer', () => {
       />,
     );
 
-    expect(html).toContain('data-waveform-key="aclp:clip.wav"');
+    expect(html).not.toContain('data-waveform-key="aclp:clip.wav"');
     expect(html).toContain(
       'background:linear-gradient(180deg, rgba(145,218,145,0.761) 0%, rgba(102,153,102,0.761) 6px)',
     );
-    expect(html).toContain('<canvas');
+    expect(html).not.toContain('<canvas');
   });
 
-  it('renders selected audio clips with Java-style translucent white fill and waveform', () => {
-    const cacheKey = buildWaveformCacheKey('aclp:selected.wav', 100);
-    setWaveformCacheEntry({
-      key: cacheKey,
-      filePath: 'selected.wav',
-      pixelSecond: 100,
-      loading: false,
-      channels: [
-        {
-          min: [-1, -0.25, -0.5, -0.1],
-          max: [1, 0.25, 0.5, 0.1],
-        },
-      ],
-    });
-
+  it('renders selected audio clips with Java-style translucent white fill', () => {
     const html = renderToStaticMarkup(
       <AudioClipBar
         item={{
@@ -330,7 +316,6 @@ describe('AudioClip bar renderer', () => {
       'background:linear-gradient(180deg, rgba(255,255,255,0.502) 0%, rgba(255,255,255,0.502) 6px)',
     );
     expect(html).toContain('background-color:#000000');
-    expect(html).toContain('data-waveform-key="aclp:selected.wav"');
   });
 
   it('renders fade polygons with Java-style translucency and inner offsets', () => {

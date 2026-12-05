@@ -413,6 +413,63 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
     expect(onPatch).not.toHaveBeenCalled();
   });
 
+  it('edits fitted duration through the same absolute right edge as a pointer trim', () => {
+    const onPatch = vi.fn();
+    const doc = createDoc(
+      {
+        excerpt: { mode: 'sync', sourceBpm: 120, endSeconds: 8 },
+        fileStartTime: 6,
+        audioDuration: 10,
+        fadeIn: 0,
+        fadeOut: 0,
+      },
+      tempo120Context,
+    );
+    doc.shared.startTime.value = 6;
+    act(() => root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={onPatch} />));
+    const duration = Array.from(container!.querySelectorAll('label')).find(
+      (label) => label.textContent === 'Duration',
+    );
+    const input = duration!.parentElement!.querySelector<HTMLInputElement>('input[type="text"]')!;
+    act(() => {
+      setInputValue(input, '2');
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(onPatch).toHaveBeenCalledExactlyOnceWith(
+      { type: 'editAudioClipTiming', target: baseTarget, edit: { kind: 'rightEdge', beat: 8 } },
+      { label: 'Trim Audio Clip' },
+    );
+  });
+
+  it('fits a timeline selection through accessible numeric inputs without opening Clips', () => {
+    const onPatch = vi.fn();
+    act(() =>
+      root!.render(
+        <AudioClipScoreObjectEditor
+          document={createDoc({ fileStartTime: 6, audioDuration: 8, fadeIn: 0, fadeOut: 0 })}
+          onPatch={onPatch}
+        />,
+      ),
+    );
+    const form = container!.querySelector('form')!;
+    const beats = form.querySelector<HTMLInputElement>('input[name="beats"]')!;
+    expect(beats.labels?.[0]?.textContent).toBe('Beats');
+    act(() => setInputValue(beats, '6'));
+    expect(form.querySelector<HTMLInputElement>('input[name="sourceBpm"]')?.value).toBe('180');
+    act(() => beats.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(beats.value).toBe('4');
+    expect(onPatch).not.toHaveBeenCalled();
+    act(() => form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true })));
+    expect(onPatch).toHaveBeenCalledExactlyOnceWith(
+      {
+        target: baseTarget,
+        type: 'editAudioClipTiming',
+        edit: { kind: 'fitBeats', beats: 4, startSeconds: 6, endSeconds: 8 },
+      },
+      { label: 'Fit Audio Clip to Beats' },
+    );
+  });
+
   it('clamps File Start offset to audioDuration on commit', () => {
     const onPatch = vi.fn();
     const doc = createDoc({ audioDuration: 8.0, fileStartTime: 1.0 });

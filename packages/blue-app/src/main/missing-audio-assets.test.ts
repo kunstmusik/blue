@@ -135,7 +135,12 @@ describe('collectMissingAudioFiles — Java Blue parity scope', () => {
         const addClip = (reference: string, id: string) => {
           const item = new AudioClip();
           item.setAudioFile(reference);
-          item.setSubjectiveDuration(TimeDuration.beats(1));
+          item.editTiming(data.getScore().getTimeContext(), {
+            kind: 'fitBpm',
+            bpm: 120,
+            startSeconds: 0,
+            endSeconds: 0.0001,
+          });
           const sceneId = data.getClips().addScene().id;
           data.getClips().setCell(sceneId, {
             kind: 'clip',
@@ -169,6 +174,13 @@ describe('collectMissingAudioFiles — Java Blue parity scope', () => {
           expect(
             cell.kind === 'clip' && cell.item instanceof AudioClip && cell.item.getAudioFile(),
           ).toBe(replacement);
+          if (cell.kind !== 'clip' || !(cell.item instanceof AudioClip))
+            throw new Error('No audio clip');
+          expect(cell.item.getExcerpt()).toEqual({
+            mode: 'sync',
+            endSeconds: 0.0001,
+            sourceBpm: 120,
+          });
         }
         expect(collectMissingAudioFiles(relinked, context)).toEqual([]);
         writeFileSync(intended, buildWavBytes(1, 44100, 16, 8));

@@ -73,6 +73,12 @@ export default function AudioClipBar({
   const left = startBeats * pixelsPerBeat;
   const width = Math.max(durationBeats * pixelsPerBeat, 4);
   const h = barHeight - 4;
+  const sourceStart = audioClipPreview?.sourceStartSeconds ?? br.sourceStartSeconds;
+  const excerptLength =
+    br.excerpt && br.sourceStartSeconds !== undefined
+      ? (audioClipPreview?.sourceEndSeconds ?? br.excerpt.endSeconds) -
+        (sourceStart ?? br.sourceStartSeconds)
+      : undefined;
   const fadeOverlayTop = 2;
   const fadeOverlayLeft = 1;
   const fadeOverlayHeight = Math.max(h, 1);
@@ -118,14 +124,17 @@ export default function AudioClipBar({
         <WaveformBody
           waveformKey={br.waveformKey}
           filePath={br.audioFilePath}
-          pixelSecond={pixelsPerSecond ?? pixelsPerBeat}
+          owner="score"
+          sourceStartSeconds={sourceStart}
+          sourceSecondsPerPixel={excerptLength === undefined ? undefined : excerptLength / width}
+          pixelSecond={br.excerpt ? 128 : (pixelsPerSecond ?? pixelsPerBeat)}
           pixelsPerBeat={pixelsPerBeat}
           timelineLeftPx={left}
           width={Math.max(width - 2, 0)}
           height={Math.max(h, 1)}
           color={waveColor}
           startOffsetBeats={audioClipPreview?.fileStartTimeBeats ?? br.fileStartTimeBeats}
-          looping={br.looping}
+          looping={!br.excerpt && br.looping}
         />
       )}
       {fadeInPoly && (

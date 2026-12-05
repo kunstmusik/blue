@@ -215,11 +215,18 @@ export function clipsPatchActionLabel(patch: ClipsPatch): string {
   }
 }
 
+export function matchesExpectedClipCell(
+  cell: SceneCell | undefined,
+  expected: ClipCellExpected,
+): boolean {
+  return (
+    (cell?.kind ?? 'keep') === expected.kind &&
+    (expected.kind !== 'clip' || (cell?.kind === 'clip' && cell.id === expected.clipId))
+  );
+}
+
 function checkExpected(cell: SceneCell | undefined, expected: ClipCellExpected): void {
-  if (
-    (cell?.kind ?? 'keep') !== expected.kind ||
-    (expected.kind === 'clip' && (cell?.kind !== 'clip' || cell.id !== expected.clipId))
-  ) {
+  if (!matchesExpectedClipCell(cell, expected)) {
     throw new Error('The scene slot has changed. Choose the destination again.');
   }
 }

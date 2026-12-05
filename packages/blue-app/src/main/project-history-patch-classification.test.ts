@@ -216,6 +216,7 @@ describe('Exhaustive project patch preparation classification (T018)', () => {
         { type: 'updatePatternBeatsLength' },
         { type: 'updatePatternCells' },
         { type: 'updateSharedProperties' },
+        { type: 'editAudioClipTiming' },
         { type: 'updateSoundObjectBehavior' },
         { type: 'updateTimeState' },
         { type: 'updateTrackInstrument' },

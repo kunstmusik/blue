@@ -391,6 +391,8 @@ function tryPrepareLeafOwnerTransaction(
       if (scorePatch.target.ownerKind === 'clips') return null;
       const resolved = resolveEditorTarget(data, scorePatch.target);
       if (!resolved) {
+        if (scorePatch.type === 'editAudioClipTiming')
+          throw new Error('The selected AudioClip has changed.');
         patchChanged.push(false);
         continue;
       }

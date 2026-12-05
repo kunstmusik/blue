@@ -6,6 +6,8 @@ import {
   type ClipLaunchQuantization,
   type ClipPlacementPreview,
   type TrackItem,
+  type AudioClipExcerpt,
+  type AudioClipTimingEdit,
   type XmlDiagnostic,
   type TrackLayerMuteSoloMode,
   type PanLawDb,
@@ -121,6 +123,10 @@ export interface AudioClipBarRendererSnapshot {
   audioFilePath: string;
   waveformKey: string | null;
   fileStartTimeBeats: number;
+  sourceStartSeconds?: number;
+  sourceDurationSeconds?: number;
+  excerpt?: AudioClipExcerpt;
+  edgeOffsets?: { left: number; right: number };
   audioDurationBeats: number;
   looping: boolean;
   fadeInBeats: number;
@@ -538,6 +544,7 @@ export type TypeSpecificScoreObjectEditorSnapshot =
       numChannels: number;
       audioDuration: number;
       fileStartTime: number;
+      excerpt?: AudioClipExcerpt;
       fadeIn: number;
       fadeInType: string;
       fadeOut: number;
@@ -810,6 +817,11 @@ export type ScorePatch =
   | TrackScorePatch
   | PatternScorePatch
   | { type: 'updateTimeState'; patch: Partial<ScoreTimeStateSnapshot> }
+  | {
+      type: 'editAudioClipTiming';
+      target: ScoreObjectEditorTargetSnapshot;
+      edit: AudioClipTimingEdit;
+    }
   | {
       type: 'updateSharedProperties';
       target: ScoreObjectEditorTargetSnapshot;
@@ -1950,6 +1962,7 @@ export const SCORE_PATCH_PREPARATION_CLASS: Readonly<
   updateMarker: 'structural',
   updatePatternBeatsLength: 'structural',
   updatePatternCells: 'structural',
+  editAudioClipTiming: 'structural',
   updateSharedProperties: 'structural',
   updateSoundObjectBehavior: 'structural',
   updateTimeState: 'structural',

@@ -5,6 +5,7 @@ import {
   decodeFileUri,
   getFileManagerActionState,
   isCsoundAudioSourcePath,
+  isAudioClipImportRequest,
   normalizeFileManagerFavorites,
   normalizeFileManagerRootLabels,
   parseExternalOsFileDrop,
@@ -13,6 +14,46 @@ import {
 } from './file-manager';
 
 describe('file-manager shared contract', () => {
+  it('checks the bin identity, expected occupant and one serializable file source', () => {
+    const target = {
+      documentId: 'project-doc',
+      sceneId: 'verse',
+      track: {
+        rootGroupId: 'band',
+        trackId: 'lead',
+        projectSessionId: 1,
+        projectRevision: 4,
+      },
+      expected: { kind: 'clip', clipId: 'previous' },
+    };
+    expect(isAudioClipImportRequest({ ...target, source: { kind: 'picker' } })).toBe(true);
+    for (const kind of ['file-manager', 'external-os']) {
+      expect(isAudioClipImportRequest({ ...target, source: { kind, path: '/audio.wav' } })).toBe(
+        true,
+      );
+    }
+    for (const source of [
+      { kind: 'picker', path: '/forged.wav' },
+      { kind: 'file-manager', path: ['/one.wav', '/two.wav'] },
+      { kind: 'external-os', path: '/malformed\0.wav' },
+      { kind: 'external-os', files: [] },
+    ]) {
+      expect(isAudioClipImportRequest({ ...target, source })).toBe(false);
+    }
+    const source = { kind: 'picker' };
+    expect(
+      isAudioClipImportRequest({
+        ...target,
+        track: { ...target.track, projectRevision: -1 },
+        source,
+      }),
+    ).toBe(false);
+    expect(isAudioClipImportRequest({ ...target, expected: { kind: 'clip' }, source })).toBe(false);
+    expect(
+      isAudioClipImportRequest({ ...target, expected: { kind: 'stop', clipId: 'forged' }, source }),
+    ).toBe(false);
+  });
+
   describe('context action eligibility matrix', () => {
     it('regular files expose no File Manager actions', () => {
       expect(getFileManagerActionState({ nodeKind: 'file', rootKind: null })).toEqual({

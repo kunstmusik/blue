@@ -136,7 +136,11 @@ export function collectChangedTargets(patches: readonly ProjectDocumentPatch[]):
       const sp = patch.score;
       if (isScoreObjectLeafPatch(sp) && sp.target.ownerKind === 'clips') {
         targets.add('clips');
-      } else if (sp.type === 'updateSharedProperties' || sp.type === 'updateSoundObjectBehavior') {
+      } else if (
+        sp.type === 'editAudioClipTiming' ||
+        sp.type === 'updateSharedProperties' ||
+        sp.type === 'updateSoundObjectBehavior'
+      ) {
         targets.add(`scoreObject:${sp.target.selectionId}`);
       } else if (sp.type === 'updateLayerState') {
         targets.add(`layer:${sp.groupId}:${sp.layerIndex}`);
