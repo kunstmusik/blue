@@ -26,7 +26,8 @@ const distBinaryPath = path.resolve(
   fileURLToPath(new URL('../dist/blue-cli.cjs', import.meta.url)),
 );
 
-describe('blue-cli binary smoke test', () => {
+const cliTestTimeout = process.platform === 'win32' ? 20_000 : undefined;
+describe('blue-cli binary smoke test', { timeout: cliTestTimeout }, () => {
   it('compiles with a dormant clip library scale and diagnoses it after Score placement', async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-cli-clip-library-'));
     try {

@@ -175,3 +175,7 @@ Deliver T001–T021 first for a usable timeline AudioClip with zero scenes. Add 
 ## Phase 16: Convergence
 
 - [X] T077 Give the affected Windows CLI child-process correctness cases bounded time to finish on the shared build runner. The error-stdout test exceeded the default five seconds on two revisions, and the on-load script state test took 6.6 seconds on the latest run. Preserve checks of the real generated score, the external program's diagnostic and file cleanup. Keep the change local to the affected test paths and rerun the Windows workspace per T041 and the plan's cross-platform validation decision (partial).
+
+## Phase 17: Convergence
+
+- [X] T078 Apply the Windows real-process test deadline consistently to the CLI external-command fixtures. The spaces-in-project-directory case exceeded the same five-second limit in native CI after both T077 regressions passed. Group the fixtures that actually launch subprocesses, retain the original correctness assertions and bounded execution, and rerun the Windows workspace per T041 and T077 (partial).
