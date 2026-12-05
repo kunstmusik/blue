@@ -338,6 +338,31 @@ PCM and the arm64 Csound 7.0 framework (double samples, commit
 `1a2665f95a96996a24049d18a6bc7e8a24914693`). Builds, host type checks and
 workflow validation passed. Workspace lint found 124 warnings and no errors.
 
+### Repeated table reads and executable staging
+
+On macOS arm64, stock Csound 7 rendered both complete traversals of a
+48 kHz recording reversed over a four-second Score gate. The original
+export peaked at 5,793 PCM counts on the first pass and saturated at full
+scale on the second. The shared reader now calculates its interpolation
+weight from the wrapped or clamped frame. The two traversals and a
+separate render beginning 2.375 s into the gate matched the reversed
+source within two int16 counts after the mono panning gain. A half-frame
+probe checked both stereo channels in both playback directions, starting
+past a native period and interpolating between the last and first frames.
+A separate non-looping probe checked positions before and after the
+selected frames. Both probes matched within one int16 count. The dry
+preparation recipe revision changed so older cached output can be replaced.
+
+An independent built CLI export of a Unicode stereo WAV matched all
+384,000 float samples across two reverse traversals from a 12,001-frame
+source offset. Each pass had a maximum absolute PCM error below 0.000001.
+All 11 stock CLI audio integration cases and 30 stock data cases passed.
+
+The native staging regression now checks both file versions and temporary
+file cleanup on every platform. It checks executable permissions on POSIX
+and fresh-inode replacement on macOS. The macOS arm64 run passed. Hosted
+CI exercises the same test under the other supported platforms.
+
 ### Hosted platform verification
 
 Revision `b193f8096` passed all 16 build and test checks on draft PR #817.
