@@ -29,6 +29,7 @@ import {
 import { canonicalAudioFileIdentity, type AudioFileIdentityOptions } from './audio-file-identity';
 import { readAudioFileMetadataBytes, readAudioFileMetadataHeaderSync } from './audio-file-metadata';
 import { resolveAudioPath } from './audio-path';
+import { resolveStockWindowsAudioPaths } from './csound-windows-filename';
 
 export interface PreflightAudioLayoutOptions {
   readonly isDiskRender?: boolean;
@@ -49,6 +50,7 @@ export interface AudioLayoutPreflightDeps {
   readonly readFileBytes?: (filePath: string) => Uint8Array;
   readonly platform?: string;
   readonly realpath?: (filePath: string) => string;
+  readonly resolveWindowsAudioPaths?: typeof resolveStockWindowsAudioPaths;
 }
 
 export interface AudioLayoutPreflightResult {
@@ -327,11 +329,51 @@ export function preflightAudioLayout(
       });
     }
   }
+  const windowsPlaybackPathBytes = new Map<string, readonly number[]>();
+  if (windows && (process.platform === 'win32' || deps?.resolveWindowsAudioPaths)) {
+    const candidates = new Map<string, { nativePath: string; clip: AudioClip }>();
+    for (const [filePath, clip] of byFile) {
+      const playbackPath = playbackPaths.get(filePath);
+      if (
+        playbackPath &&
+        /[^\x00-\x7f]/.test(playbackPath) &&
+        observations.get(filePath)?.status === 'verified'
+      ) {
+        candidates.set(filePath, { nativePath: path.win32.normalize(playbackPath), clip });
+      }
+    }
+    const resolver = deps?.resolveWindowsAudioPaths ?? resolveStockWindowsAudioPaths;
+    if (candidates.size) {
+      let resolved: ReadonlyMap<string, readonly number[] | null> = new Map();
+      let failure: string | undefined;
+      try {
+        resolved = resolver([...candidates.values()].map(({ nativePath }) => nativePath));
+      } catch (error) {
+        failure = error instanceof Error ? error.message : String(error);
+      }
+      for (const [filePath, { nativePath, clip }] of candidates) {
+        const bytes = resolved.get(nativePath);
+        if (bytes) {
+          windowsPlaybackPathBytes.set(filePath, bytes);
+          continue;
+        }
+        diagnostics.unshift({
+          code: 'UNREADABLE_AUDIO_FILE',
+          filePath,
+          message: `AudioClip "${clip.getName() || filePath}": ${failure ?? 'the original path has no lossless spelling for stock Windows Csound. Relink the recording from a path Windows Csound can open.'}`,
+        });
+      }
+    }
+  }
   const manifest = createAudioLayoutManifest(observations);
 
   return {
     success: diagnostics.length === 0,
-    manifest: playbackPaths.size ? { ...manifest, playbackPaths } : manifest,
+    manifest: {
+      ...manifest,
+      ...(playbackPaths.size ? { playbackPaths } : {}),
+      ...(windowsPlaybackPathBytes.size ? { windowsPlaybackPathBytes } : {}),
+    },
     diagnostics,
   };
 }

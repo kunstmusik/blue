@@ -6,6 +6,7 @@ import { Note } from '../../sound-objects/note';
 import { NoteList } from '../../sound-objects/note-list';
 import { TimeContext } from '../../time/time-context';
 import { AudioClip } from '../audio/audio-clip';
+import { stockAudioFilenameExpression } from '../audio/stock-windows-audio-path';
 import { BLUE_FADE_UDO } from '../audio/blue-fade-udo';
 import {
   boundedPlaybackInstrumentOrc,
@@ -314,7 +315,11 @@ function makeBoundedScoreNote(
   const outputSeconds = clock.beatsToSeconds(interval.end) - clock.beatsToSeconds(interval.start);
   const sourceStart = clip.getFileStartTime();
   const sourceEnd = excerpt.endSeconds;
-  const playbackPath = csoundAudioPath(manifest?.playbackPaths?.get(file) ?? file, clip);
+  const playbackPath = stockAudioFilenameExpression(
+    compileData,
+    csoundAudioPath(manifest?.playbackPaths?.get(file) ?? file, clip),
+    manifest?.windowsPlaybackPathBytes?.get(file),
+  );
   if (sync && !tempo)
     throw namedClipCompileError(
       clip,

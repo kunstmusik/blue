@@ -37,14 +37,22 @@ jobs:
           build-workspace: 'false'
           rebuild-native: 'false'
       - uses: ./.github/actions/setup-stock-csound
+      - name: Build TypeScript audio test packages
+        shell: bash
+        run: |
+          pnpm --filter @blue/data build
+          pnpm --filter @blue/engine-client build
+      - name: Render a clean Score export with its Unicode original
+        env:
+          BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
+        shell: bash
+        run: pnpm --filter @blue/app test src/main/csd-unicode-export.integration.test.ts
       - name: Test standalone audio and private clip preparation
         env:
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
           BLUE_PREPARED_CLIP_PCM_ROOT: ${{ runner.temp }}/blue-prepared-clips
         shell: bash
         run: |
-          pnpm --filter @blue/data build
-          pnpm --filter @blue/engine-client build
           pnpm --filter @blue/data test src/score/audio/audio-clip-stretch.integration.test.ts
           pnpm --filter @blue/app test src/main/clip-stretch-preparation.test.ts
       - name: Build and test native Clips audio
