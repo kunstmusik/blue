@@ -631,26 +631,20 @@ e
     },
   );
 
-  it('supports repitch, transpose/detune, gainDb, invertPolarity, reverse, and channelMode in stock Csound 7', () => {
-    const rate = 48000;
-    const tone = fixture('continuous-tone', rate);
-    const drums = fixture('drum-attacks', rate);
-    const stereo = fixture('opposite-stereo', rate);
-
-    const runCustom = (
-      name: string,
-      source: Fixture,
-      body: string,
-      passSeconds: number,
-    ): [Int16Array, Int16Array] => {
-      const csd = join(directory, `${name}.csd`);
-      const wav = join(directory, `${name}.wav`);
-      const mediaPath = join(directory, source.fileName).split(sep).join('/');
-      writeFileSync(
-        csd,
-        `<CsoundSynthesizer>
+  function runCustom(
+    name: string,
+    source: Fixture,
+    body: string,
+    passSeconds: number,
+  ): [Int16Array, Int16Array] {
+    const csd = join(directory, `${name}.csd`);
+    const wav = join(directory, `${name}.wav`);
+    const mediaPath = join(directory, source.fileName).split(sep).join('/');
+    writeFileSync(
+      csd,
+      `<CsoundSynthesizer>
 <CsInstruments>
-sr = ${rate}
+sr = ${source.sampleRate}
 ksmps = 64
 nchnls = 2
 0dbfs = 1
@@ -665,13 +659,100 @@ i1 0 ${passSeconds}
 e
 </CsScore>
 </CsoundSynthesizer>`,
+    );
+    const run = spawnSync('csound', ['-d', '-m0', '-W', '-s', '-o', wav, csd], {
+      encoding: 'utf8',
+    });
+    expect(run.status, run.stdout + run.stderr).toBe(0);
+    return readPcmWav(readFileSync(wav));
+  }
+
+  it('keeps reversed Original Score PCM across repetition and a render starting after one pass', () => {
+    const { data, context, track, clip, rate, renderScore } = twoToneScore();
+    data.getMixer().setPanningEnabled(true);
+    clip.setReverse(true);
+    clip.setLooping(context, true);
+    clip.setSubjectiveDuration(TimeDuration.seconds(4));
+    track.push(clip);
+    const [source] = readPcmWav(readFileSync(clip.getAudioFile()), 1);
+    for (const startSeconds of [0, 2.375]) {
+      data.setRenderStartTime(startSeconds);
+      data.setRenderEndTime(4);
+      const rendered = renderScore('reverse-original-pcm-' + startSeconds);
+      const startFrame = Math.round(startSeconds * rate);
+      const frames = rate * 4 - startFrame;
+      expect(rendered.length).toBeGreaterThanOrEqual(frames);
+      let error = 0;
+      for (let frame = 0; frame < frames; frame++) {
+        const sourceFrame = source.length - 1 - ((startFrame + frame) % source.length);
+        const expected = source[sourceFrame]! * Math.SQRT1_2;
+        error = Math.max(error, Math.abs(rendered[frame]! - expected));
+      }
+      expect(error, `Start at ${startSeconds} s`).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it.each([false, true])(
+    'interpolates wrapped stereo PCM at half-frame positions after a full period (reverse %s)',
+    (reverse) => {
+      const source = { ...fixture('opposite-stereo', 48000), frames: 4 };
+      const seconds = (2 * source.frames) / source.sampleRate;
+      const entryFrames = 4 * source.frames - 1;
+      const pcm = readPcmWav(readFileSync(join(directory, source.fileName)));
+      const rendered = runCustom(
+        `fractional-repeat-${reverse}`,
+        source,
+        `    aL, aR BlueAudioClipRepitchRead giSource, 0, ${source.frames}, ${source.sampleRate}, 2, ${seconds}, ${entryFrames / source.sampleRate}, 0, ${Number(reverse)}, 1
+    outs aL, aR`,
+        64 / source.sampleRate,
       );
-      const run = spawnSync('csound', ['-d', '-m0', '-W', '-s', '-o', wav, csd], {
-        encoding: 'utf8',
-      });
-      expect(run.status, run.stdout + run.stderr).toBe(0);
-      return readPcmWav(readFileSync(wav));
-    };
+      expect(rendered[0]).toHaveLength(64);
+      for (let frame = 0; frame < rendered[0].length; frame++) {
+        const travel = (entryFrames + frame) / 2;
+        const position = reverse ? source.frames - 1 - travel : travel;
+        const bounded = ((position % source.frames) + source.frames) % source.frames;
+        const base = Math.floor(bounded);
+        const next = (base + 1) % source.frames;
+        for (const channel of [0, 1] as const) {
+          const first = pcm[channel][base]!;
+          const expected = first + (pcm[channel][next]! - first) * (bounded - base);
+          expect(Math.abs(rendered[channel][frame]! - expected)).toBeLessThanOrEqual(1);
+        }
+      }
+    },
+  );
+
+  it('clamps samples outside a source selection in the nested frame reader', () => {
+    const source = { ...fixture('opposite-stereo', 48000), frames: 4 };
+    const pcm = readPcmWav(readFileSync(join(directory, source.fileName)));
+    const rendered = runCustom(
+      'clamped-frame-reader',
+      source,
+      `    setksmps 1
+    kFrame init -1.5
+    aFrame upsamp kFrame
+    aL, aR BlueAudioClipFrame aFrame, giSource, ${source.frames}, 2
+    kFrame += 0.5
+    outs aL, aR`,
+      64 / source.sampleRate,
+    );
+    for (let frame = 0; frame < 12; frame++) {
+      const bounded = Math.min(source.frames - 1, Math.max(0, frame / 2 - 1.5));
+      const base = Math.floor(bounded);
+      const next = Math.min(source.frames - 1, base + 1);
+      for (const channel of [0, 1] as const) {
+        const first = pcm[channel][base]!;
+        const expected = first + (pcm[channel][next]! - first) * (bounded - base);
+        expect(Math.abs(rendered[channel][frame]! - expected)).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+
+  it('supports repitch, transpose/detune, gainDb, invertPolarity, reverse, and channelMode in stock Csound 7', () => {
+    const rate = 48000;
+    const tone = fixture('continuous-tone', rate);
+    const drums = fixture('drum-attacks', rate);
+    const stereo = fixture('opposite-stereo', rate);
 
     // 1. Repitch: 2s source stretched to 4s -> 0.5x rate -> 440 Hz becomes ~220 Hz.
     const [repitchL] = runCustom(

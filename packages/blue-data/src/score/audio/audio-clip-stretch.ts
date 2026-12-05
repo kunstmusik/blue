@@ -1,7 +1,7 @@
 import type { AudioClipChannelMode } from './audio-clip';
 
 /** DSP revision for the stock Csound recipe and its source-boundary conditioning. */
-export const AUDIO_CLIP_STRETCH_REVISION = 3;
+export const AUDIO_CLIP_STRETCH_REVISION = 4;
 
 /** Converts an {@link AudioClipChannelMode} enum string to the numeric code used by Csound opcodes. */
 export function audioClipChannelModeToNumber(mode: AudioClipChannelMode): number {
@@ -130,7 +130,7 @@ opcode BlueAudioClipFrame, aa, aiiio
         aNext limit aFloor + 1, 0, iFrames - 1
     endif
     aNext *= iChannels
-    aFraction = aFrame - aFloor
+    aFraction = aBounded - aFloor
     aBase = aFloor * iChannels
     aL table aBase, iTable
     aLNext table aNext, iTable

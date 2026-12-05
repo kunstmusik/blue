@@ -274,7 +274,8 @@ it('exports an unbounded Original table reader against the original Unicode file
   clip.setName('Legacy reversed recording');
   clip.setAudioFile(wavName);
   clip.setAudioDuration(2);
-  clip.setFileStartTime(0.25);
+  const sourceOffsetFrames = rate / 4 + 1;
+  clip.setFileStartTime(sourceOffsetFrames / rate);
   clip.setLooping(data.getScore().getTimeContext(), true);
   clip.setSubjectiveDuration(TimeDuration.beats(6));
   clip.setReverse(true);
@@ -287,8 +288,22 @@ it('exports an unbounded Original table reader against the original Unicode file
   );
   if (process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1') {
     const result = render(files.outputDirectory, 'legacy-reverse.wav');
-    expectTone(result.samples, rate / 2, 0, 440);
-    expectTone(result.samples, (5 * rate) / 2, 1, 660);
+    const source = decodeWavFile(join(files.directory, wavName));
+    expect(result).toMatchObject({ sampleRate: rate, channels: 2, isFloat: true });
+    expect(result.samples.length).toBeGreaterThanOrEqual(4 * frames);
+    const reverseStart = frames - 1 - sourceOffsetFrames;
+    for (let pass = 0; pass < 2; pass++) {
+      let maxError = 0;
+      for (let frame = 0; frame < frames; frame++) {
+        const sourceFrame = (reverseStart + frames - frame) % frames;
+        for (let channel = 0; channel < 2; channel++) {
+          const sample = result.samples[2 * (pass * frames + frame) + channel]!;
+          const expected = source.samples[2 * sourceFrame + channel]! / 32768;
+          maxError = Math.max(maxError, Math.abs(sample - expected));
+        }
+      }
+      expect(maxError, `maximum stereo PCM error on traversal ${pass + 1}`).toBeLessThan(1e-6);
+    }
   }
 
   const second = AudioClip.copyFrom(clip);
