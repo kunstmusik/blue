@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
 import {
   AudioClip,
@@ -24,24 +25,46 @@ export function relocateClipMediaPath(
   to: string | null,
   platform = process.platform,
 ): string {
+  return clipMediaRelocation(from, to, platform)(file);
+}
+
+function clipMediaRelocation(from: string | null, to: string | null, platform = process.platform) {
   const native = platform === 'win32' ? path.win32 : path.posix;
-  const windowsRootRelative = platform === 'win32' && /^[\\/](?![\\/])/.test(file);
-  if (
-    !file.trim() ||
-    /^file:/i.test(file) ||
-    (!windowsRootRelative && (path.win32.isAbsolute(file) || path.posix.isAbsolute(file)))
-  )
-    return file;
   const fromDirectory = from ? native.dirname(from) : native.resolve('.');
   const toDirectory = to ? native.dirname(to) : native.resolve('.');
-  const source = native.resolve(fromDirectory, file);
-  if (windowsRootRelative) {
-    return isSameProjectPathIdentity(source, native.resolve(toDirectory, file), platform)
-      ? file
-      : source;
+  let sameDirectory: boolean | undefined;
+  return (file: string): string => {
+    const windowsRootRelative = platform === 'win32' && /^[\\/](?![\\/])/.test(file);
+    if (
+      !file.trim() ||
+      /^file:/i.test(file) ||
+      (!windowsRootRelative && (path.win32.isAbsolute(file) || path.posix.isAbsolute(file)))
+    )
+      return file;
+    const source = native.resolve(fromDirectory, file);
+    if (windowsRootRelative) {
+      return isSameProjectPathIdentity(source, native.resolve(toDirectory, file), platform)
+        ? file
+        : source;
+    }
+    sameDirectory ??= sameClipMediaDirectory(fromDirectory, toDirectory, native, platform);
+    return sameDirectory ? file : native.relative(toDirectory, source);
+  };
+}
+
+function sameClipMediaDirectory(
+  from: string,
+  to: string,
+  native: typeof path.posix,
+  platform: string,
+): boolean {
+  if (from === to) return true;
+  try {
+    return isSameProjectPathIdentity(realpathSync.native(from), realpathSync.native(to), platform);
+  } catch {
+    // New or missing destinations still use the authored lexical anchors.
+    return native.resolve(from) === native.resolve(to);
   }
-  if (native.resolve(fromDirectory) === native.resolve(toDirectory)) return file;
-  return native.relative(toDirectory, source);
 }
 
 export function forEachOwnedClipMedia(
@@ -84,7 +107,7 @@ export function prepareProjectForSave(
   destination: string,
 ): BlueData {
   let changed = false;
-  const relocate = (file: string) => relocateClipMediaPath(file, base, destination);
+  const relocate = clipMediaRelocation(base, destination);
   forEachOwnedClipMedia(data, (file) => {
     changed ||= relocate(file) !== file;
   });

@@ -12,7 +12,7 @@ import { clipMediaBasePath } from './clip-media-paths';
 import { prepareProjectClips } from './clip-playback';
 import { clipsHistory } from './clips-history-test-support';
 import { createDeferred } from './project-history-test-support';
-import { ProjectSession } from './project-session';
+import { createProjectLifecycle } from './project-lifecycle';
 
 const directories: string[] = [];
 afterEach(() => {
@@ -155,12 +155,16 @@ describe('AudioClip media edits', () => {
     'reopens and plays the $owner relink after moving the project (managed $managed)',
     async ({ owner, managed }) => {
       const f = fixture(owner, managed);
+      const lifecycle = createProjectLifecycle({ session: f.session, history: f.history });
+      const write = (data: BlueData, file: string) => writeFileSync(file, data.saveToString());
       if (managed) {
         const alias = path.join(
           path.dirname(f.directory),
           path.basename(f.directory).toUpperCase(),
         );
-        if (existsSync(alias)) f.session.publishPath(path.join(alias, 'session.blue'));
+        if (existsSync(alias)) {
+          expect(await lifecycle.saveAs(path.join(alias, 'session.blue'), write)).toBe(true);
+        }
       }
       const from = temporaryDirectory();
       const short = recording(from, 'short.wav', 1);
@@ -200,18 +204,23 @@ describe('AudioClip media edits', () => {
       expect(f.saved()).toBe(false);
 
       const current = f.session.read();
-      writeFileSync(current.filePath!, current.data!.saveToString());
+      expect(await lifecycle.save(write)).toBe(true);
+      expect(f.saved()).toBe(true);
       const movedDirectory = path.join(temporaryDirectory(), 'moved project');
       renameSync(f.directory, movedDirectory);
       const movedProject = path.join(movedDirectory, path.basename(current.filePath!));
-      const reopened = BlueData.loadFromString(readFileSync(movedProject, 'utf8'));
+      await lifecycle.open(() => ({
+        data: BlueData.loadFromString(readFileSync(movedProject, 'utf8')),
+        filePath: movedProject,
+      }));
+      const session = f.session.read();
+      const reopened = session.data!;
       const clip = f.reopen(reopened);
       expect(clip.getAudioFile()).toBe(expectedFile);
       expect(clip.getExcerpt()).toEqual(excerpt);
       const expectedPath = managed ? path.join(movedDirectory, expectedFile) : valid;
       expect(readFileSync(expectedPath)).toEqual(readFileSync(valid));
 
-      const session = new ProjectSession().replace(reopened, movedProject);
       if (owner === 'score') {
         const preflight = preflightAudioLayout(reopened, {
           projectDirectory: path.dirname(session.filePath!),
