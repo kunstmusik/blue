@@ -4,6 +4,10 @@ const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const {
+  STOCK_CSOUND_FILENAME_LIMIT,
+  resolveStockWindowsAudioPaths,
+} = require('./windows-audio-path.cjs');
 
 function createTempFile(directory, prefix, suffix, text) {
   for (let attempt = 0; attempt < 16; attempt++) {
@@ -99,6 +103,8 @@ function runExternalScoreCommand(commandLine, text, directory, env = process.env
 }
 
 module.exports = {
+  STOCK_CSOUND_FILENAME_LIMIT,
+  resolveStockWindowsAudioPaths,
   runExternalScoreCommand,
   formatExternalExecutionError,
   prepareCommandLine,

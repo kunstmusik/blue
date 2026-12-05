@@ -16,3 +16,18 @@ export function prepareCommandLine(
   outputName?: string,
 ): string;
 export function shouldUseOutFile(commandLine: string): boolean;
+
+/** Maximum filename bytes accepted by the stock Csound GEN01 loader. */
+export const STOCK_CSOUND_FILENAME_LIMIT: 511;
+
+/**
+ * Resolve verified, absolute native Windows paths to their forward-slash ANSI playback bytes.
+ * The map preserves each input key and gives it `null` if a lossless spelling within `byteLimit`
+ * (default 1023) is unavailable. An existing short spelling can be used after verifying file identity.
+ * Returns an empty map on other platforms.
+ * @throws If the Windows filename lookup could not run or returned an invalid reply.
+ */
+export function resolveStockWindowsAudioPaths(
+  paths: Iterable<string>,
+  byteLimit?: number,
+): ReadonlyMap<string, readonly number[] | null>;
