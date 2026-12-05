@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   AudioClip,
   BlueData,
@@ -626,5 +626,86 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
     expect(result.success).toBe(true);
     if (panning) expect(result.manifest?.observations.get(winPath)?.channels).toBe(1);
     expect(data.toDiskCSD(undefined, result.manifest)).toContain('"C:/Projects/Audio/clip.wav"');
+  });
+
+  it('retains the original Unicode filename and rejects missing lossless Windows representations', () => {
+    const source = 'C:\\Projects\\Töm $1 Room.wav';
+    const data = placeLoop(source, false);
+    const score = data.getScore();
+    const track = score.find((entry) => entry instanceof TrackLayerGroup)![0]!;
+    const clip = track[0] as AudioClip;
+    clip.setName('Original room');
+    clip.editTiming(score.getTimeContext(), {
+      kind: 'fitBeats',
+      startSeconds: 0,
+      endSeconds: 2,
+      beats: 4,
+    });
+    const bytes = [...Buffer.from('C:/Projects/Töm $1 Room.wav', 'latin1')];
+    const resolveWindowsAudioPaths = vi.fn(
+      () => new Map<string, readonly number[] | null>([[source, bytes]]),
+    );
+    const deps: AudioLayoutPreflightDeps = {
+      platform: 'win32',
+      probe: { isFile: (candidate) => candidate === source },
+      readFileBytes: () => buildWavBytes(1, 44100, 16, 44100 * 3),
+      resolveWindowsAudioPaths,
+    };
+    const result = preflightAudioLayout(data, { isDiskRender: true }, deps);
+    expect(result.success).toBe(true);
+    expect(resolveWindowsAudioPaths).toHaveBeenCalledExactlyOnceWith([source], 511);
+    expect(result.manifest?.windowsPlaybackPathBytes?.get(source)).toEqual(bytes);
+    const exported = data.toDiskCSD(undefined, result.manifest);
+    expect(exported).toContain('C:/Projects/Töm \\$1 Room.wav');
+    expect(exported).toContain('SPlatform getcfg 6');
+    expect(exported).toContain(bytes.join(','));
+    resolveWindowsAudioPaths.mockReturnValue(new Map([[source, null]]));
+    expect(preflightAudioLayout(data, { isDiskRender: true }, deps)).toMatchObject({
+      success: false,
+      diagnostics: [
+        expect.objectContaining({
+          code: 'UNREADABLE_AUDIO_FILE',
+          filePath: source,
+          message: expect.stringMatching(/Original room.*lossless.*relink/i),
+        }),
+      ],
+    });
+  });
+
+  it('rejects an intersecting synced Posix path beyond stock GEN01 capacity', () => {
+    const source = path.posix.join(
+      '/media',
+      ...Array.from({ length: 4 }, () => 'é'.repeat(70)),
+      'room.wav',
+    );
+    const data = placeLoop(source, false);
+    const score = data.getScore();
+    const track = score.find((entry) => entry instanceof TrackLayerGroup)![0]!;
+    const clip = track[0] as AudioClip;
+    clip.setName('Long source');
+    clip.editTiming(score.getTimeContext(), {
+      kind: 'fitBeats',
+      startSeconds: 0,
+      endSeconds: 2,
+      beats: 4,
+    });
+    const deps: AudioLayoutPreflightDeps = {
+      platform: 'linux',
+      probe: { isFile: (candidate) => candidate === source },
+      readFileBytes: () => buildWavBytes(1, 44100, 16, 44100 * 3),
+    };
+    const result = preflightAudioLayout(data, { isDiskRender: true }, deps);
+    expect(result).toMatchObject({
+      success: false,
+      diagnostics: [
+        expect.objectContaining({
+          filePath: source,
+          message: expect.stringMatching(/Long source.*GEN01.*shorter/i),
+        }),
+      ],
+    });
+    expect(() => data.toDiskCSD(undefined, result.manifest)).toThrow(/Long source.*shorter/i);
+    clip.editTiming(score.getTimeContext(), { kind: 'mode', mode: 'original' });
+    expect(preflightAudioLayout(data, { isDiskRender: true }, deps).success).toBe(true);
   });
 });

@@ -1,6 +1,9 @@
 import childProcess from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
-import { resolveStockWindowsAudioPaths } from './csound-windows-filename';
+import {
+  resolveStockWindowsAudioPaths,
+  STOCK_CSOUND_FILENAME_LIMIT,
+} from './csound-windows-filename';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -40,10 +43,37 @@ it('batches only the necessary names as data and preserves returned narrow bytes
   expect(runner).toHaveBeenCalledOnce();
   const [executable, args, options] = runner.mock.calls[0]!;
   expect(executable).toMatch(/System32\\WindowsPowerShell\\v1.0\\powershell\.exe$/i);
-  expect(JSON.parse(String(options?.input))).toEqual([latin, needsShort, unrepresentable]);
+  expect(JSON.parse(String(options?.input))).toEqual({
+    paths: [latin, needsShort, unrepresentable],
+    maxFilenameBytes: 1023,
+  });
   const command = Buffer.from((args as readonly string[]).at(-1)!, 'base64').toString('utf16le');
   expect(command).toContain('GetFileInformationByHandleEx');
   expect(command).not.toContain(latin);
+});
+
+it('requests an existing short spelling for a path that only exceeds the GEN01 limit', () => {
+  const segment = 'Recordings'.repeat(20);
+  const longPath = `C:\\${segment}\\${segment}\\${segment}\\take.wav`;
+  const original = Buffer.from(longPath.replaceAll('\\', '/'));
+  const shortPath = Buffer.from('C:/RECORD~1/RECORD~1/RECORD~1/take.wav');
+  const runner = vi.spyOn(childProcess, 'execFileSync');
+  expect(resolveStockWindowsAudioPaths([longPath]).get(longPath)).toEqual([...original]);
+  expect(runner).not.toHaveBeenCalled();
+
+  runner.mockReturnValueOnce(JSON.stringify([shortPath.toString('base64')]));
+  expect(
+    resolveStockWindowsAudioPaths([longPath], STOCK_CSOUND_FILENAME_LIMIT).get(longPath),
+  ).toEqual([...shortPath]);
+  expect(JSON.parse(String(runner.mock.calls[0]?.[2]?.input))).toEqual({
+    paths: [longPath],
+    maxFilenameBytes: STOCK_CSOUND_FILENAME_LIMIT,
+  });
+
+  runner.mockReturnValueOnce(JSON.stringify([original.toString('base64')]));
+  expect(() => resolveStockWindowsAudioPaths([longPath], STOCK_CSOUND_FILENAME_LIMIT)).toThrow(
+    /invalid Csound audio filename response/,
+  );
 });
 
 it.each([

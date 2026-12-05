@@ -29,7 +29,10 @@ import {
 import { canonicalAudioFileIdentity, type AudioFileIdentityOptions } from './audio-file-identity';
 import { readAudioFileMetadataBytes, readAudioFileMetadataHeaderSync } from './audio-file-metadata';
 import { resolveAudioPath } from './audio-path';
-import { resolveStockWindowsAudioPaths } from './csound-windows-filename';
+import {
+  resolveStockWindowsAudioPaths,
+  STOCK_CSOUND_FILENAME_LIMIT,
+} from './csound-windows-filename';
 
 export interface PreflightAudioLayoutOptions {
   readonly isDiskRender?: boolean;
@@ -297,6 +300,11 @@ export function preflightAudioLayout(
           'Relink a verified mono or stereo WAV/AIFF file or select an excerpt within the recording.',
         );
       if (excerpt.mode === 'sync') {
+        const playbackPath = playbackPaths.get(filePath) ?? filePath;
+        if (!windows && Buffer.byteLength(playbackPath, 'utf8') > STOCK_CSOUND_FILENAME_LIMIT)
+          throw new Error(
+            'the original filename is too long for stock Csound GEN01. Relink the recording from a shorter path.',
+          );
         const { sampleCount } = getAudioClipStretchBounds({
           sourceInSeconds: clip.getFileStartTime(),
           sourceOutSeconds: excerpt.endSeconds,
@@ -331,29 +339,43 @@ export function preflightAudioLayout(
   }
   const windowsPlaybackPathBytes = new Map<string, readonly number[]>();
   if (windows && (process.platform === 'win32' || deps?.resolveWindowsAudioPaths)) {
-    const candidates = new Map<string, { nativePath: string; clip: AudioClip }>();
+    const syncFiles = new Set(
+      bounded
+        .filter((clip) => clip.getExcerpt()?.mode === 'sync')
+        .map((clip) => clip.getAudioFile()),
+    );
+    const candidatesByLimit = new Map<
+      number,
+      Map<string, { nativePath: string; clip: AudioClip }>
+    >();
     for (const [filePath, clip] of byFile) {
       const playbackPath = playbackPaths.get(filePath);
+      const limit = syncFiles.has(filePath) ? STOCK_CSOUND_FILENAME_LIMIT : 1023;
       if (
         playbackPath &&
-        /[^\x00-\x7f]/.test(playbackPath) &&
+        (/[^\x20-\x7e]/.test(playbackPath) || Buffer.byteLength(playbackPath, 'utf8') > limit) &&
         observations.get(filePath)?.status === 'verified'
       ) {
+        const candidates = candidatesByLimit.get(limit) ?? new Map();
         candidates.set(filePath, { nativePath: path.win32.normalize(playbackPath), clip });
+        candidatesByLimit.set(limit, candidates);
       }
     }
     const resolver = deps?.resolveWindowsAudioPaths ?? resolveStockWindowsAudioPaths;
-    if (candidates.size) {
+    for (const [limit, candidates] of candidatesByLimit) {
       let resolved: ReadonlyMap<string, readonly number[] | null> = new Map();
       let failure: string | undefined;
       try {
-        resolved = resolver([...candidates.values()].map(({ nativePath }) => nativePath));
+        resolved = resolver(
+          [...candidates.values()].map(({ nativePath }) => nativePath),
+          limit,
+        );
       } catch (error) {
         failure = error instanceof Error ? error.message : String(error);
       }
       for (const [filePath, { nativePath, clip }] of candidates) {
         const bytes = resolved.get(nativePath);
-        if (bytes) {
+        if (bytes && bytes.length <= limit) {
           windowsPlaybackPathBytes.set(filePath, bytes);
           continue;
         }

@@ -315,10 +315,19 @@ function makeBoundedScoreNote(
   const outputSeconds = clock.beatsToSeconds(interval.end) - clock.beatsToSeconds(interval.start);
   const sourceStart = clip.getFileStartTime();
   const sourceEnd = excerpt.endSeconds;
+  const filename = manifest?.playbackPaths?.get(file) ?? file;
+  const windowsBytes = manifest?.windowsPlaybackPathBytes?.get(file);
+  // Stock GEN01 copies the filename into a 512-byte buffer, including its terminator.
+  if (sync && (windowsBytes?.length ?? new TextEncoder().encode(filename).length) > 511)
+    throw namedClipCompileError(
+      clip,
+      'relink the original recording from a shorter path for stock Csound GEN01.',
+      'UNREADABLE_AUDIO_FILE',
+    );
   const playbackPath = stockAudioFilenameExpression(
     compileData,
-    csoundAudioPath(manifest?.playbackPaths?.get(file) ?? file, clip),
-    manifest?.windowsPlaybackPathBytes?.get(file),
+    csoundAudioPath(filename, clip),
+    windowsBytes,
   );
   if (sync && !tempo)
     throw namedClipCompileError(

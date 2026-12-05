@@ -7,6 +7,7 @@ import { AudioClip, BlueData, TrackLayerGroup } from '@blue/data';
 import { decodeWavFile } from '@blue/data/test-support';
 import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
 import { expect, it, vi } from 'vite-plus/test';
+import { preflightAudioLayout } from './audio-layout-preflight';
 import { saveGeneratedCsdToDisk } from './csd-export';
 
 vi.mock('electron', () => ({ dialog: {} }));
@@ -135,6 +136,26 @@ i 1 0 .05
         expect(
           Buffer.compare(
             Buffer.from(decodeWavFile(join(isolated, 'with-sibling.wav')).samples.buffer),
+            Buffer.from(wav.samples.buffer),
+          ),
+        ).toBe(0);
+      } else {
+        const { manifest } = preflightAudioLayout(data, {
+          projectDirectory: directory,
+          isDiskRender: true,
+        });
+        if (!manifest) throw new Error('Expected verified audio layout');
+        // An export made on Windows retains the UTF-8 original on other hosts.
+        const portable = data.toDiskCSD(undefined, {
+          ...manifest,
+          windowsPlaybackPathBytes: new Map([[source, [...Buffer.from('C:/missing.wav')]]]),
+        });
+        await writeFile(join(isolated, 'portable.csd'), portable);
+        const portability = run('portable.csd', 'portable.wav');
+        expect(portability.status, portability.stderr + portability.stdout).toBe(0);
+        expect(
+          Buffer.compare(
+            Buffer.from(decodeWavFile(join(isolated, 'portable.wav')).samples.buffer),
             Buffer.from(wav.samples.buffer),
           ),
         ).toBe(0);

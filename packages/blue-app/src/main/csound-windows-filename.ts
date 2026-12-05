@@ -1,8 +1,9 @@
 import childProcess from 'node:child_process';
 import { win32 } from 'node:path';
 
-// Stock Csound's filesr/filevalid opcodes have a 1024-byte buffer including the terminator.
-const maxFilenameBytes = 1023;
+// Stock Csound's GEN01 has the tightest filename buffer at 512 bytes including the terminator.
+export const STOCK_CSOUND_FILENAME_LIMIT = 511;
+const stockFileOpcodeFilenameLimit = 1023;
 const windowsPowerShell = 'System32\\WindowsPowerShell\\v1.0\\powershell.exe';
 
 // Use Windows PowerShell's .NET Framework to resolve the system ANSI code page.
@@ -10,7 +11,9 @@ const windowsPowerShell = 'System32\\WindowsPowerShell\\v1.0\\powershell.exe';
 const encodeWindowsFilenames = String.raw`
 $ErrorActionPreference = 'Stop'
 $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false, $true))
-$paths = @(ConvertFrom-Json -InputObject ($reader.ReadToEnd()))
+$request = ConvertFrom-Json -InputObject ($reader.ReadToEnd())
+$paths = @($request.paths)
+$maximum = [int]$request.maxFilenameBytes
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -69,11 +72,11 @@ public static class AudioFilename {
         }
     }
 
-    public static string Encode(string original, string spelling) {
+    public static string Encode(string original, string spelling, int maxFilenameBytes) {
         string forward = spelling.Replace('\\', '/');
         try {
             byte[] bytes = NarrowEncoding.GetBytes(forward);
-            if (bytes.Length <= ${maxFilenameBytes} && Array.IndexOf(bytes, (byte)0) < 0 &&
+            if (bytes.Length <= maxFilenameBytes && Array.IndexOf(bytes, (byte)0) < 0 &&
                 Array.IndexOf(bytes, (byte)92) < 0 &&
                 String.Equals(forward, NarrowEncoding.GetString(bytes), StringComparison.Ordinal) &&
                 OpensOriginal(original, bytes)) {
@@ -90,10 +93,10 @@ public static class AudioFilename {
 $results = [object[]]::new($paths.Count)
 for ($i = 0; $i -lt $paths.Count; $i++) {
     $path = $paths[$i]
-    $result = [AudioFilename]::Encode($path, $path)
+    $result = [AudioFilename]::Encode($path, $path, $maximum)
     if ($null -eq $result) {
         $shortPath = [AudioFilename]::ShortPath($path)
-        if ($shortPath -and $shortPath -cne $path) { $result = [AudioFilename]::Encode($path, $shortPath) }
+        if ($shortPath -and $shortPath -cne $path) { $result = [AudioFilename]::Encode($path, $shortPath, $maximum) }
     }
     $results[$i] = $result
 }
@@ -102,11 +105,20 @@ for ($i = 0; $i -lt $paths.Count; $i++) {
 
 /**
  * Encodes resolved absolute Windows audio filenames for stock Csound's narrow readers.
- * A null result means the host could not find a lossless spelling for the original file.
+ * The byte limit excludes the terminator. GEN01 callers must supply the smaller limit.
+ * A null result means there is no verified original spelling that fits the limit.
  */
 export function resolveStockWindowsAudioPaths(
   paths: readonly string[],
+  maxFilenameBytes = stockFileOpcodeFilenameLimit,
 ): ReadonlyMap<string, readonly number[] | null> {
+  if (
+    !Number.isSafeInteger(maxFilenameBytes) ||
+    maxFilenameBytes < 1 ||
+    maxFilenameBytes > stockFileOpcodeFilenameLimit
+  ) {
+    throw new RangeError('The stock Csound filename limit must be between 1 and 1023 bytes.');
+  }
   const resolved = new Map<string, readonly number[] | null>();
   const needsHost: string[] = [];
   for (const path of new Set(paths)) {
@@ -136,7 +148,7 @@ export function resolveStockWindowsAudioPaths(
         Buffer.from(encodeWindowsFilenames, 'utf16le').toString('base64'),
       ],
       {
-        input: Buffer.from(JSON.stringify(needsHost), 'utf8'),
+        input: Buffer.from(JSON.stringify({ paths: needsHost, maxFilenameBytes }), 'utf8'),
         encoding: 'utf8',
         windowsHide: true,
         timeout: 15_000,
