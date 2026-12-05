@@ -1,5 +1,13 @@
 import { describe, expect, it, beforeEach, vi } from 'vite-plus/test';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import * as os from 'os';
 import * as path from 'path';
@@ -343,6 +351,66 @@ describe('normalizeReplacementPath — BlueSystem.getRelativePath parity', () =>
   it('returns the chosen path unchanged when it is outside the project directory', () => {
     expect(normalizeReplacementPath('/elsewhere/y.wav', projectDirectory)).toBe('/elsewhere/y.wav');
   });
+
+  it('uses the same native Windows alias resolution for the project and recording', () => {
+    const win = path.win32;
+    const projectAlias = win.join('c:\\Users', 'RUNNER~1', 'Blue Project');
+    const selected = win.join('C:\\Users', 'RunnerAdmin', 'Blue Project', 'Media', '..Take.WAV');
+    const realpath = vi.fn((nativePath: string) =>
+      nativePath === projectAlias ? win.join('c:\\USERS', 'runneradmin', 'BLUE PROJECT') : selected,
+    );
+    expect(normalizeReplacementPath(selected, projectAlias, { platform: 'win32', realpath })).toBe(
+      win.join('Media', '..Take.WAV'),
+    );
+    expect(realpath).toHaveBeenCalledWith(projectAlias);
+    expect(realpath).toHaveBeenCalledWith(selected);
+  });
+
+  it.each([
+    path.win32.join('D:\\Library', 'Case.WAV'),
+    path.win32.join('C:\\Projects', 'Blue Project Archive', 'Case.WAV'),
+  ])('retains the chosen spelling for a Windows reference outside the project (%s)', (selected) => {
+    const projectDirectory = path.win32.join('c:\\Projects', 'Blue Project');
+    const realpath = (nativePath: string) => nativePath.toLowerCase();
+    expect(
+      normalizeReplacementPath(selected, projectDirectory, { platform: 'win32', realpath }),
+    ).toBe(selected);
+  });
+
+  it('keeps unresolved parent traversal intact', () => {
+    const selected = `/project/link/../Take.wav`;
+    const realpath = vi.fn().mockImplementation(() => {
+      throw new Error('unavailable');
+    });
+    expect(normalizeReplacementPath(selected, '/project', { platform: 'linux', realpath })).toBe(
+      selected,
+    );
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'resolves symlink parent traversal before comparing POSIX paths',
+    () => {
+      const directory = mkdtempSync(path.join(os.tmpdir(), 'blue-relink-native-'));
+      try {
+        const project = path.join(directory, 'project');
+        const outside = path.join(directory, 'outside');
+        mkdirSync(path.join(project, 'nested'), { recursive: true });
+        mkdirSync(path.join(outside, 'nested'), { recursive: true });
+        symlinkSync(path.join(outside, 'nested'), path.join(project, 'link'));
+        symlinkSync(path.join(project, 'nested'), path.join(outside, 'link'));
+        writeFileSync(path.join(project, 'Take.wav'), 'project recording');
+        writeFileSync(path.join(outside, 'Take.wav'), 'external recording');
+        const externalSelection = `${project}/link/../Take.wav`;
+        const projectSelection = `${outside}/link/../Take.wav`;
+        expect(readFileSync(externalSelection, 'utf8')).toBe('external recording');
+        expect(readFileSync(projectSelection, 'utf8')).toBe('project recording');
+        expect(normalizeReplacementPath(externalSelection, project)).toBe(externalSelection);
+        expect(normalizeReplacementPath(projectSelection, project)).toBe('Take.wav');
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe('Score relinking — Java reconcileAudioFiles parity', () => {

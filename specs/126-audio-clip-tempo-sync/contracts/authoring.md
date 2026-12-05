@@ -23,7 +23,10 @@ Waveform requests must carry the checked Score or Clips owner. Resolve `score` a
 Relink keeps the clip identity, source start and end, source BPM, typed duration, fades and Clips
 launch mode. The host reports a replacement that is shorter than the selected passage with the
 candidate filename and requested range. Relinking checks both the chosen recording and the
-file the project will use under its managed-copy or reference policy.
+file the project will use under its managed-copy or reference policy. The host resolves existing
+files and the project directory with the same native filesystem operation before comparing them.
+A file inside the project keeps a relative reference that resolves after moving the project
+directory. An external selection keeps its original path spelling.
 
 Normalize scans the verified source at native sample rate. It includes frames whose sample times
 fall in the half-open source interval `[start, end)`. It measures peak magnitude across both

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AudioClip, BlueData, TrackLayerGroup } from '@blue/data';
@@ -7,8 +7,12 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createProjectEditorSnapshot } from '../shared/project-editor';
 import { AudioClipMediaEdits } from './audio-clip-media-edits';
 import { AudioFileAccess } from './audio-file-access';
+import { preflightAudioLayout } from './audio-layout-preflight';
+import { clipMediaBasePath } from './clip-media-paths';
+import { prepareProjectClips } from './clip-playback';
 import { clipsHistory } from './clips-history-test-support';
 import { createDeferred } from './project-history-test-support';
+import { ProjectSession } from './project-session';
 
 const directories: string[] = [];
 afterEach(() => {
@@ -127,8 +131,7 @@ function fixture(owner: 'score' | 'clip', managed = false, start = 0.5) {
     );
   };
   const saved = () => project.history.read()?.savedStateId === project.history.read()?.stateId;
-  const reopen = () => {
-    const copy = BlueData.loadFromString(readProject().data!.saveToString());
+  const reopen = (copy = BlueData.loadFromString(readProject().data!.saveToString())) => {
     if (clips) {
       const cell = copy.getClips().getCell(clips.sceneId, clips.groupId, clips.trackId);
       if (cell?.kind !== 'clip') throw new Error('Missing restored clip');
@@ -143,10 +146,22 @@ function fixture(owner: 'score' | 'clip', managed = false, start = 0.5) {
 }
 
 describe('AudioClip media edits', () => {
-  it.each(['score', 'clip'] as const)(
-    'preserves the %s excerpt and calibration through rejection, relink, save/reopen and Undo/Redo',
-    async (owner) => {
-      const f = fixture(owner, owner === 'clip');
+  it.each([
+    { owner: 'score', managed: true },
+    { owner: 'clip', managed: true },
+    { owner: 'score', managed: false },
+    { owner: 'clip', managed: false },
+  ] as const)(
+    'reopens and plays the $owner relink after moving the project (managed $managed)',
+    async ({ owner, managed }) => {
+      const f = fixture(owner, managed);
+      if (managed) {
+        const alias = path.join(
+          path.dirname(f.directory),
+          path.basename(f.directory).toUpperCase(),
+        );
+        if (existsSync(alias)) f.session.publishPath(path.join(alias, 'session.blue'));
+      }
       const from = temporaryDirectory();
       const short = recording(from, 'short.wav', 1);
       const valid = recording(from, 'new.wav', 5);
@@ -168,7 +183,7 @@ describe('AudioClip media edits', () => {
         'Replace Audio Clip File',
         expect.anything(),
       );
-      const expectedFile = owner === 'clip' ? path.join('media', 'new.wav') : valid;
+      const expectedFile = managed ? path.join('media', 'new.wav') : valid;
       expect(f.reopen().getAudioFile()).toBe(expectedFile);
       expect(f.reopen().getFileStartTime()).toBe(0.5);
       expect(f.reopen().getExcerpt()).toEqual(excerpt);
@@ -176,12 +191,66 @@ describe('AudioClip media edits', () => {
       expect((await f.undo()).status).toBe('committed');
       expect(f.active()!.getAudioFile()).toBe('original.wav');
       expect(f.saved()).toBe(true);
-      if (owner === 'clip') {
+      if (managed) {
         expect(readFileSync(path.join(f.directory, expectedFile))).toEqual(readFileSync(valid));
       }
       expect((await f.redo()).status).toBe('committed');
       expect(f.active()!.getAudioFile()).toBe(expectedFile);
       expect(f.active()!.getExcerpt()).toEqual(excerpt);
+      expect(f.saved()).toBe(false);
+
+      const current = f.session.read();
+      writeFileSync(current.filePath!, current.data!.saveToString());
+      const movedDirectory = path.join(temporaryDirectory(), 'moved project');
+      renameSync(f.directory, movedDirectory);
+      const movedProject = path.join(movedDirectory, path.basename(current.filePath!));
+      const reopened = BlueData.loadFromString(readFileSync(movedProject, 'utf8'));
+      const clip = f.reopen(reopened);
+      expect(clip.getAudioFile()).toBe(expectedFile);
+      expect(clip.getExcerpt()).toEqual(excerpt);
+      const expectedPath = managed ? path.join(movedDirectory, expectedFile) : valid;
+      expect(readFileSync(expectedPath)).toEqual(readFileSync(valid));
+
+      const session = new ProjectSession().replace(reopened, movedProject);
+      if (owner === 'score') {
+        const preflight = preflightAudioLayout(reopened, {
+          projectDirectory: path.dirname(session.filePath!),
+        });
+        expect(preflight.success, JSON.stringify(preflight.diagnostics)).toBe(true);
+        expect(path.normalize(preflight.manifest!.playbackPaths!.get(expectedFile)!)).toBe(
+          expectedPath,
+        );
+      } else {
+        const prepare = vi.fn().mockResolvedValue({
+          path: path.join(movedDirectory, 'prepared.wav'),
+          sampleRate: 44100,
+          channels: 2,
+          frames: 3 * 44100,
+          release: vi.fn(),
+        });
+        const selection = [
+          { sceneId: reopened.getClips().scenes[0]!.id, clipId: 'audio-clip-test' },
+        ];
+        const playback = await prepareProjectClips(
+          reopened,
+          selection,
+          path.dirname(clipMediaBasePath(session)!),
+          {
+            preparation: { prepare },
+            scope: { signal: new AbortController().signal, retain: vi.fn() },
+          },
+        );
+        if (!playback.eligible) throw new Error(playback.reason);
+        expect(prepare).toHaveBeenCalledWith(
+          expect.objectContaining({
+            sourcePath: expectedPath,
+            sourceInSeconds: 0.5,
+            sourceOutSeconds: 3.5,
+          }),
+          expect.any(AbortSignal),
+        );
+        expect(playback.clips).toHaveLength(1);
+      }
     },
   );
 

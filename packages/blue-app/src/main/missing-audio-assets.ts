@@ -203,44 +203,39 @@ export function collectMissingAudioFiles(
 }
 
 /**
- * Java BlueSystem.getRelativePath parity. Returns "" when the selected path is
- * the project directory, a project-relative path when the selected path is a
- * child of the project directory, and the chosen path otherwise.
+ * Java BlueSystem.getRelativePath parity. Compare both native filesystem paths
+ * before storing the relative suffix, and preserve the chosen spelling outside
+ * the project. Resolve raw paths first so that symlink traversal keeps its meaning.
  */
 export function normalizeReplacementPath(
   selectedPath: string,
   projectDirectory: string | null,
+  {
+    platform = process.platform,
+    realpath = fs.realpathSync.native,
+  }: { platform?: NodeJS.Platform; realpath?: (nativePath: string) => string } = {},
 ): string {
-  if (!projectDirectory) {
-    return selectedPath;
-  }
+  const native = platform === 'win32' ? path.win32 : path.posix;
+  if (!projectDirectory || !native.isAbsolute(selectedPath)) return selectedPath;
 
-  const projectPath = canonicalize(projectDirectory);
-  if (!projectPath) {
-    return selectedPath;
-  }
-
-  if (selectedPath === projectPath) {
-    return '';
-  }
-
-  if (selectedPath.startsWith(projectPath + path.sep)) {
-    return selectedPath.substring(projectPath.length + 1);
-  }
-
-  return selectedPath;
-}
-
-function canonicalize(target: string): string | null {
-  try {
-    return fs.realpathSync(target);
-  } catch {
+  const separator = platform === 'win32' ? /[\\/]/ : '/';
+  function comparisonPath(value: string): string | null {
     try {
-      return path.resolve(target);
+      return realpath(value);
     } catch {
-      return null;
+      // Keep the lexical fallback for unresolved paths with no parent traversal.
+      return value.split(separator).includes('..') ? null : value;
     }
   }
+
+  const projectPath = comparisonPath(projectDirectory);
+  const filePath = comparisonPath(selectedPath);
+  if (!projectPath || !filePath) return selectedPath;
+
+  const relative = native.relative(projectPath, filePath);
+  return native.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + native.sep)
+    ? selectedPath
+    : relative;
 }
 
 /**
