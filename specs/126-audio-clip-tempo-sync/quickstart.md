@@ -184,20 +184,80 @@ audible fade-in after Undo from a first fit. Screenshots of the bounded
 example are in `/private/tmp/blue-126-csound.NeLRhwdg/fade-gui-IlSScC`. The
 legacy Undo screenshot is in `/private/tmp/blue-126-csound.NeLRhwdg/fade-gui-o59V3e`.
 
+### Direct Track outputs
+
+Stock Linux Csound rendered six real direct-routing cases, including mono,
+opposite-polarity stereo, standard Score, disk export and a numeric launcher
+legato entry with the mixer disabled. The legacy stereo source retained a
+left/right correlation of −1.000 in all four mixer and panning combinations.
+Previously the mixer-disabled panned case failed at compile time and the
+unpanned case duplicated the left channel. Fifty focused macOS tests passed.
+
+### Timeline playback clock
+
+With Global Score at 120 BPM and the project tempo map disabled, the built
+Electron app displayed a two-second Original clip from beat 8 through beat
+12. At 100 pixels per beat the bar was 400 px wide, and its 0.25 s fade handle
+was 50 px from its start. A further 50 px drag saved 0.50 output seconds.
+Undo restored 0.25 s and Redo restored 0.50 s. The same project snapshot
+reported a four-beat bin and verified source-aware left and right edge limits.
+The waveform test maps peaks through elapsed time at each Score beat.
+The legacy Score bar also clips the historical fade curve to the real
+output gate and file end. At 90 BPM the two-beat note with a 0.5-second
+fade-out displays no trailing wedge. With a one-second fade-out, the overlay
+shows the first third of the authored curve up to the 1.333-second gate.
+The existing fade handles retain the original editable values.
+A real Score Fit and Undo hid the inaudible fade in both the timeline bar
+and shared editor while keeping its timeline handle reachable. The final
+legacy screenshot is in `/private/tmp/blue-126-csound.NeLRhwdg/fade-gui-V68gVh`.
+
+### Unicode originals on stock Windows Csound
+
+Hosted Windows job 145542006227 rendered a clean Score export of
+`Töm $1 Room.wav` using the unchanged stereo recording. The measured left
+and right tones were 440 and 660 Hz. Adding a silent `TÃ¶m $1 Room.wav`
+beside it left the decoded output samples identical. A separate literal
+UTF-8 GEN01 probe failed on that installation. The export carries the
+original UTF-8 filename and selects the verified Windows spelling only on
+Win32. macOS also rendered an export carrying an unusable Windows spelling
+and produced the same PCM as the ordinary UTF-8 export.
+
+Stock GEN01 accepts up to 511 filename bytes for the original recording.
+Score preflight diagnoses an unrepresentable path before writing an export.
+Private preparation can use a relative temporary spelling and passed with
+an original path longer than the Score limit. Its cache
+revision includes the selected sample bytes, so equal-length edits with
+unchanged filesystem metadata produce a separate preparation. The sparse
+one-GiB fixture verified that a small excerpt needs only 56 bytes of reads,
+including the container headers.
+
 ### Workspace and platform checks
 
-The macOS arm64 convergence pass passed `pnpm test` with the native test
-gate enabled. Vitest reported 7,134 app, 3,555 data, 103 engine-client and 52
-CLI tests passed. The 29 platform or opt-in skips are separate from the
-passing required Csound 7 acoustic runs. CTest passed 18 normal native
-tests, and the explicit stock runtime run passed all eight Csound
+The macOS arm64 convergence pass passed `pnpm test` with the native and
+stock Csound gates enabled. Vitest reported 7,157 app, 3,562 data, 103
+engine-client and 52 CLI tests passed. The 27 platform or opt-in skips are
+separate from the passing required Csound 7 acoustic runs. CTest passed 18
+normal native tests, and the explicit stock runtime run passed all eight Csound
 integration tests.
 Chromium passed 60 focused Clips and waveform tests. The renderer and host
 type checks, renderer/main/preload builds, strict API docs, lint and
 whitespace checks passed. Lint reported 124 warnings and zero errors.
 
+Hosted acoustic run 47477278204 passed on macOS arm64, Linux x86-64 and
+Windows x86-64 with pinned Csound 7.0.0, including prepared stereo playback
+at both sample rates. A subsequent Windows export job passed the independent
+Unicode original check. Its separate legacy routing fixtures exposed a
+Windows separator error in their test manifest. The corrected fixtures retain
+the same stock playback assertions.
+
+Two ordinary Windows PR runs exceeded the five-second test timeout in
+existing malformed URL subprocess cases. The four parameterized cases now
+use a Windows-only subprocess deadline and test timeout. Linux and macOS
+and all other test suites retain their existing timeouts.
+
 ### Remaining acceptance
 
 The acoustic checks use recorded samples and deterministic thresholds.
-The user listening comparison and final hosted Windows/Linux evidence remain
-open. They are tracked separately from the passing local sample checks.
+The listener's disposition and the final hosted platform and PR runs remain
+open. They are tracked separately from the passing local sample checks and
+the completed earlier hosted acoustic run.
