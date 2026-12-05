@@ -536,3 +536,116 @@ it('keeps a synced derivative across a hot edit until its owning reader closes',
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('releases an unsent Track retry as soon as a newer edit cancels the mixed scene', async () => {
+  const { controller, request, verse, prepare, publish, sent, closeReaders } = launcher();
+  const prepareTrack = prepare.getMockImplementation()!;
+  const unsentRelease = vi.fn();
+  const lateRelease = vi.fn();
+  let enterSecond!: () => void;
+  const secondEntered = new Promise<void>((resolve) => {
+    enterSecond = resolve;
+  });
+  let completeSecond!: () => void;
+  const secondFinished = new Promise<void>((resolve) => {
+    completeSecond = resolve;
+  });
+  let latest = false;
+  expect(await controller.command(request(verse.id))).toEqual({ ok: true });
+  prepare.mockImplementation(async (data, selection, compiled, scope) => {
+    if (latest || selection.length === 2) return { eligible: false, reason: 'Missing recording.' };
+    if (selection[0]?.clipId === 'bass') {
+      enterSecond();
+      // Keep the second worker in flight after its signal is cancelled.
+      await secondFinished;
+      expect(scope?.signal.aborted).toBe(true);
+      scope?.retain({
+        path: 'late.wav',
+        sampleRate: 48000,
+        channels: 1,
+        frames: 64,
+        release: lateRelease,
+      });
+      return { eligible: false, reason: 'Superseded.' };
+    }
+    scope?.retain({
+      path: 'unsent.wav',
+      sampleRate: 48000,
+      channels: 1,
+      frames: 64,
+      release: unsentRelease,
+    });
+    const result = await prepareTrack(data, selection, compiled, scope);
+    if (result.eligible) {
+      return { ...result, clips: result.clips.map((entry) => ({ ...entry, durationBeats: 2 })) };
+    }
+    return result;
+  });
+  controller.onProjectEdit(['clips']);
+  await secondEntered;
+  expect(unsentRelease).not.toHaveBeenCalled();
+  latest = true;
+  controller.onProjectEdit(['clips']);
+  try {
+    expect(unsentRelease).toHaveBeenCalledExactlyOnceWith();
+    expect(publish).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(1);
+    expect(controller.readStatus().playingClipIds).toEqual(['drum', 'bass']);
+  } finally {
+    completeSecond();
+  }
+  await vi.waitFor(() => expect(lateRelease).toHaveBeenCalledExactlyOnceWith());
+  controller.reset();
+  closeReaders();
+  expect(unsentRelease).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a possibly delivered loop replacement until the engine readers close', async () => {
+  const { controller, request, verse, prepare, publish, report, closeReaders } = launcher();
+  const prepareTrack = prepare.getMockImplementation()!;
+  const release = vi.fn();
+  expect(await controller.command(request(verse.id, 'drum'))).toEqual({ ok: true });
+  prepare.mockImplementation(async (data, selection, compiled, scope) => {
+    scope?.retain({
+      path: 'possibly-sent.wav',
+      sampleRate: 48000,
+      channels: 1,
+      frames: 64,
+      release,
+    });
+    const result = await prepareTrack(data, selection, compiled, scope);
+    if (result.eligible) {
+      return { ...result, clips: result.clips.map((entry) => ({ ...entry, durationBeats: 2 })) };
+    }
+    return result;
+  });
+  publish.mockRejectedValueOnce(new Error('Publication outcome could not be confirmed.'));
+  controller.onProjectEdit(['clips']);
+  await vi.waitFor(() =>
+    expect(controller.readStatus().error).toMatch(/outcome could not be confirmed/),
+  );
+  expect(publish).toHaveBeenCalledOnce();
+  expect(release).not.toHaveBeenCalled();
+  controller.reset();
+  report(null);
+  expect(release).not.toHaveBeenCalled();
+  closeReaders();
+  expect(release).toHaveBeenCalledExactlyOnceWith();
+});
+
+it('releases a prepared lease when the running loop needs no replacement', async () => {
+  const { controller, request, verse, prepare, publish, closeReaders } = launcher();
+  const prepareTrack = prepare.getMockImplementation()!;
+  const release = vi.fn();
+  expect(await controller.command(request(verse.id, 'drum'))).toEqual({ ok: true });
+  prepare.mockImplementation(async (data, selection, compiled, scope) => {
+    scope?.retain({ path: 'unchanged.wav', sampleRate: 48000, channels: 1, frames: 64, release });
+    return prepareTrack(data, selection, compiled, scope);
+  });
+  controller.onProjectEdit(['clips']);
+  await vi.waitFor(() => expect(release).toHaveBeenCalledExactlyOnceWith());
+  expect(publish).not.toHaveBeenCalled();
+  controller.reset();
+  closeReaders();
+  expect(release).toHaveBeenCalledTimes(1);
+});

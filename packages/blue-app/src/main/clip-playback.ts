@@ -265,6 +265,7 @@ export class ClipPlaybackController {
     selection: readonly ClipPlaybackSelection[],
     compiled: Prepared | undefined,
     purpose: 'launch' | 'edit' = 'launch',
+    releaseEarlierPreparation?: () => void,
   ) {
     const controller = new AbortController();
     this.preparation = {
@@ -276,6 +277,11 @@ export class ClipPlaybackController {
     const release = () => {
       for (const lease of leases.splice(0)) lease.release();
     };
+    const abort = () => {
+      release();
+      releaseEarlierPreparation?.();
+    };
+    controller.signal.addEventListener('abort', abort, { once: true });
     try {
       const prepared = await this.host.prepare(data, selection, compiled, {
         signal: controller.signal,
@@ -299,6 +305,7 @@ export class ClipPlaybackController {
       release();
       throw error;
     } finally {
+      controller.signal.removeEventListener('abort', abort);
       if (this.preparation?.controller === controller) this.preparation = undefined;
     }
   }
@@ -532,9 +539,10 @@ export class ClipPlaybackController {
       !cancelAtBoundary?.size &&
       retained.length === session.applied.sources.length &&
       retained.every((source, i) => source === session.applied.sources[i])
-    )
+    ) {
+      result?.release();
       return;
-    result?.adopt(session);
+    }
     const revision = { id: revisionId, sources: [...retained, ...incoming] };
     const candidate = {
       ...session.base,
@@ -549,6 +557,7 @@ export class ClipPlaybackController {
     const owner = session;
     const isCurrent = () => this.performance === owner && isCurrentRequest();
     try {
+      result?.adopt(owner);
       if (starting && prepared) {
         await this.host.start(
           prepared,
@@ -653,6 +662,10 @@ export class ClipPlaybackController {
     if (!data || current.documentId !== session.documentId) return;
     let compiled = current.revision === session.documentRevision ? session.compiled : undefined;
     const updated = new Map<bigint, Source>();
+    const staged: Awaited<ReturnType<ClipPlaybackController['prepareSources']>>[] = [];
+    const releaseStaged = () => {
+      for (const result of staged.splice(0)) result.release();
+    };
     const loops = session.applied.sources.filter((source) => source.clip.loop);
     if (!loops.length) return;
     const isCurrent = () => this.performance === session && sequence === session.editSequence;
@@ -662,7 +675,7 @@ export class ClipPlaybackController {
         clipId,
         allowEmptyCycle: true,
       }));
-      const result = await this.prepareSources(data, selection, compiled, 'edit');
+      const result = await this.prepareSources(data, selection, compiled, 'edit', releaseStaged);
       const { prepared } = result;
       if (!isCurrent() || !prepared.eligible) {
         result.release();
@@ -674,38 +687,48 @@ export class ClipPlaybackController {
           'The project instruments, mixer or timing changed. Stop playback and launch again.',
         );
       }
-      result.adopt(session);
+      staged.push(result);
       compiled = prepared;
+      let changed = false;
       for (const [index, source] of sources.entries()) {
         const next = prepared.clips[index]!;
-        if (!sameCycle(source.clip, next))
-          updated.set(source.clip.instanceId, {
-            ...source,
-            clip: { ...source.clip, durationBeats: next.durationBeats, events: clipEvents(next) },
-          });
+        if (sameCycle(source.clip, next)) continue;
+        changed = true;
+        updated.set(source.clip.instanceId, {
+          ...source,
+          clip: { ...source.clip, durationBeats: next.durationBeats, events: clipEvents(next) },
+        });
       }
+      if (!changed) staged.pop()!.release();
     };
-    let diagnostic = await prepare(loops);
-    if (diagnostic && loops.length > 1) {
-      // Isolate an invalid source so a playable edit on another Track still reaches its wrap.
-      diagnostic = undefined;
-      for (const source of loops) {
-        if (!isCurrent()) return;
-        const reason = await prepare([source]);
-        diagnostic ??= reason;
+    try {
+      let diagnostic = await prepare(loops);
+      if (diagnostic && loops.length > 1) {
+        // Isolate an invalid source so a playable edit on another Track still reaches its wrap.
+        diagnostic = undefined;
+        for (const source of loops) {
+          if (!isCurrent()) return;
+          const reason = await prepare([source]);
+          diagnostic ??= reason;
+        }
       }
+      if (!isCurrent()) return;
+      if (compiled) {
+        session.compiled = compiled;
+        session.documentRevision = current.revision;
+      }
+      session.editError = diagnostic;
+      if (updated.size) {
+        const sources = session.applied.sources.map(
+          (source) => updated.get(source.clip.instanceId) ?? source,
+        );
+        // From this point the revision can reach Csound, even if its reply is lost.
+        for (const result of staged.splice(0)) result.adopt(session);
+        await this.publishSources(session, sources);
+      }
+      if (this.performance === session) this.showPerformance(session);
+    } finally {
+      releaseStaged();
     }
-    if (!isCurrent()) return;
-    if (compiled) {
-      session.compiled = compiled;
-      session.documentRevision = current.revision;
-    }
-    session.editError = diagnostic;
-    if (updated.size)
-      await this.publishSources(
-        session,
-        session.applied.sources.map((s) => updated.get(s.clip.instanceId) ?? s),
-      );
-    if (this.performance === session) this.showPerformance(session);
   }
 }
