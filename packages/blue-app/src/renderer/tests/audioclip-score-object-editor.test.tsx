@@ -266,6 +266,85 @@ describe('AudioClipScoreObjectEditor — Compact UI, TimeUnits, Processing, and 
     },
   );
 
+  it.each(['timeline', 'clips'] as const)(
+    'settles an AudioClip Name draft once and drops cancelled or superseded edits for %s',
+    async (ownerKind) => {
+      const doc = createDoc();
+      doc.target = {
+        ...baseTarget,
+        ownerKind,
+        ...(ownerKind === 'clips'
+          ? { clips: { groupId: 'g', trackId: 't', sceneId: 's', clipId: 'c' } }
+          : {}),
+      };
+      const onPatch = vi.fn();
+      const render = (snapshot: ScoreObjectEditorDocumentSnapshot) =>
+        act(() =>
+          root!.render(<ScoreObjectPropertiesForm document={snapshot} onPatch={onPatch} />),
+        );
+      render(doc);
+      const name = () => container!.querySelector<HTMLInputElement>('input')!;
+      const type = (text: string) => {
+        act(() => name().focus());
+        act(() => setInputValue(name(), text));
+      };
+
+      type('Save this clip name');
+      await act(async () => settleHistoryEditors());
+      expect(onPatch).toHaveBeenCalledExactlyOnceWith(
+        {
+          type: 'updateSharedProperties',
+          target: doc.target,
+          patch: { name: 'Save this clip name' },
+        },
+        { label: 'Rename Audio Clip', phase: 'single' },
+      );
+
+      act(() => name().blur());
+      expect(onPatch).toHaveBeenCalledTimes(1);
+
+      type('Discard this');
+      act(() => {
+        name().dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        name().blur();
+      });
+      expect(name().value).toBe('Save this clip name');
+      expect(onPatch).toHaveBeenCalledTimes(1);
+
+      type('Discard after target switch');
+      const next = {
+        ...doc,
+        target: {
+          ...doc.target,
+          selectionId: 'new-clip',
+          ...(doc.target.clips ? { clips: { ...doc.target.clips, clipId: 'new-clip' } } : {}),
+        },
+      };
+      render(next);
+      expect(name().value).toBe(doc.shared.name);
+      await act(async () => settleHistoryEditors());
+      expect(onPatch).toHaveBeenCalledTimes(1);
+
+      type('Rename the current clip');
+      act(() => name().blur());
+      expect(onPatch).toHaveBeenLastCalledWith(
+        {
+          type: 'updateSharedProperties',
+          target: next.target,
+          patch: { name: 'Rename the current clip' },
+        },
+        { label: 'Rename Audio Clip', phase: 'single' },
+      );
+      expect(onPatch).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it.each([AudioClipScoreObjectEditor, ScoreObjectPropertiesForm])(
     'reconciles committed Duration after focused Undo and Redo in $name',
     (Editor) => {

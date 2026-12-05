@@ -1,5 +1,5 @@
 import type { ProjectDocumentCommitMetadata } from '../../../../../shared/project-history';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   NoteProcessorChainSnapshot,
   ScoreObjectEditorDocumentSnapshot,
@@ -11,6 +11,7 @@ import {
   BLUE_INSPECTOR_ROW_CLASS,
   BLUE_INSPECTOR_VALUE_TEXT_CLASS,
 } from '../shared/compactFieldStyles';
+import { useProjectInputSettlement } from '../../../../hooks/use-project-input-settlement';
 import TimeUnitEditor from './TimeUnitEditor';
 import NoteProcessorChainEditor from './note-processors/NoteProcessorChainEditor';
 import ColorPickerButton from '../../../ColorPicker';
@@ -48,34 +49,63 @@ const INPUT_CLASS = BLUE_INSPECTOR_INPUT_CLASS;
 function CommitTextInput({
   value,
   onCommit,
+  settleProjectEdit = false,
 }: {
   value: string;
   onCommit: (v: string) => void;
+  settleProjectEdit?: boolean;
 }): React.ReactElement {
-  const [draft, setDraft] = useState(value);
+  const inputRef = useRef<HTMLInputElement>(null);
   const lastCommitted = useRef(value);
+  const latestDraft = useRef(value);
+  const [draft, setDraft] = useState(value);
+  const composing = useRef(false);
+  const updateDraft = useCallback((text: string) => {
+    latestDraft.current = text;
+    setDraft(text);
+  }, []);
 
-  useEffect(() => {
-    setDraft(value);
+  useLayoutEffect(() => {
+    updateDraft(value);
     lastCommitted.current = value;
-  }, [value]);
+  }, [updateDraft, value]);
 
   const commit = useCallback(() => {
-    if (draft !== lastCommitted.current) {
-      lastCommitted.current = draft;
-      onCommit(draft);
-    }
-  }, [draft, onCommit]);
+    const text = latestDraft.current;
+    if (text === lastCommitted.current || (settleProjectEdit && composing.current)) return;
+    lastCommitted.current = text;
+    onCommit(text);
+  }, [onCommit, settleProjectEdit]);
+  useProjectInputSettlement(inputRef, commit, settleProjectEdit);
 
   return (
     <input
+      ref={inputRef}
       type="text"
+      aria-label="Name"
       className={INPUT_CLASS}
       value={draft}
-      onChange={(e) => setDraft(e.target.value)}
+      data-history-scope={settleProjectEdit ? 'project' : undefined}
+      onChange={(e) => updateDraft(e.target.value)}
+      onCompositionStart={() => {
+        composing.current = true;
+      }}
+      onCompositionEnd={(e) => {
+        composing.current = false;
+        if (settleProjectEdit) updateDraft(e.currentTarget.value);
+      }}
       onBlur={commit}
       onKeyDown={(e) => {
-        if (e.key === 'Enter' && !e.nativeEvent.isComposing) commit();
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === 'Enter') {
+          if (settleProjectEdit) e.preventDefault();
+          commit();
+        }
+        if (settleProjectEdit && e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          updateDraft(lastCommitted.current);
+        }
       }}
     />
   );
@@ -83,9 +113,11 @@ function CommitTextInput({
 
 function ColorSwatch({
   color,
+  projectEdit,
   onChange,
 }: {
   color: number;
+  projectEdit: boolean;
   onChange: (v: number) => void;
 }): React.ReactElement {
   const hex = `#${(color >>> 0).toString(16).padStart(8, '0').slice(2)}`;
@@ -93,6 +125,7 @@ function ColorSwatch({
     <div className="flex items-center gap-2">
       <ColorPickerButton
         value={hex}
+        projectEdit={projectEdit}
         ariaLabel="Score object color"
         title="Score object color"
         className="h-6 w-6 rounded border border-blue-border"
@@ -172,18 +205,17 @@ export default function ScoreObjectPropertiesForm({
     };
   }, []);
 
+  const audioClipEditor = document.editor.kind === 'audioClip' ? document.editor : null;
   const handleNameCommit = useCallback(
     (name: string) => {
-      onPatch({
-        type: 'updateSharedProperties',
-        target,
-        patch: { name },
-      });
+      onPatch(
+        { type: 'updateSharedProperties', target, patch: { name } },
+        audioClipEditor ? { label: 'Rename Audio Clip', phase: 'single' } : undefined,
+      );
     },
-    [target, onPatch],
+    [audioClipEditor, target, onPatch],
   );
 
-  const audioClipEditor = document.editor.kind === 'audioClip' ? document.editor : null;
   const handleStartTimeCommit = useCallback(
     (value: number, timeBase: string) => {
       onPatch(
@@ -265,13 +297,16 @@ export default function ScoreObjectPropertiesForm({
 
   const handleColorChange = useCallback(
     (backgroundColor: number) => {
-      onPatch({
-        type: 'updateSharedProperties',
-        target,
-        patch: { backgroundColor },
-      });
+      onPatch(
+        {
+          type: 'updateSharedProperties',
+          target,
+          patch: { backgroundColor },
+        },
+        audioClipEditor ? { label: 'Change Audio Clip Color', phase: 'single' } : undefined,
+      );
     },
-    [target, onPatch],
+    [audioClipEditor, target, onPatch],
   );
 
   const handleTimeBehaviorChange = useCallback(
@@ -393,7 +428,12 @@ export default function ScoreObjectPropertiesForm({
   return (
     <div className="py-2">
       <FieldRow label="Name:">
-        <CommitTextInput value={shared.name} onCommit={handleNameCommit} />
+        <CommitTextInput
+          key={audioClipEditor ? JSON.stringify(target) : undefined}
+          value={shared.name}
+          onCommit={handleNameCommit}
+          settleProjectEdit={Boolean(audioClipEditor)}
+        />
       </FieldRow>
 
       {!target.clips && (
@@ -441,7 +481,11 @@ export default function ScoreObjectPropertiesForm({
       </FieldRow>
 
       <FieldRow label="Color:">
-        <ColorSwatch color={shared.backgroundColor} onChange={handleColorChange} />
+        <ColorSwatch
+          color={shared.backgroundColor}
+          projectEdit={audioClipEditor !== null}
+          onChange={handleColorChange}
+        />
       </FieldRow>
 
       {showSoundObjectFields && (

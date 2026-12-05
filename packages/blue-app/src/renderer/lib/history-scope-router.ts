@@ -3,6 +3,7 @@ import { undo as cmUndo, redo as cmRedo, undoDepth, redoDepth } from '@codemirro
 import { toast } from 'sonner';
 import type {
   FocusedHistoryAvailability,
+  ProjectHistoryBarrierReason,
   ProjectHistoryCommitRequest,
   ProjectHistoryResponse,
   ProjectHistoryStateProjection,
@@ -26,7 +27,9 @@ export type HistoryScopeResolution =
   | { scope: 'project' };
 
 const registeredHostDocuments = new Map<Document, number>();
-const editorSettlements = new Map<Document, Set<() => Promise<void> | void>>();
+type EditorSettlement = (reason?: ProjectHistoryBarrierReason) => Promise<void> | void;
+
+const editorSettlements = new Map<Document, Set<EditorSettlement>>();
 
 /**
  * Registers an active host document (e.g. from a popout window) so focus
@@ -43,14 +46,14 @@ export function registerHostDocument(doc: Document): () => void {
 
 /** Registers pending editor input that must settle before a project command. */
 export function registerHistoryEditorSettlement(
-  docOrSettle: Document | (() => Promise<void> | void),
-  settleOrDoc?: (() => Promise<void> | void) | Document,
+  docOrSettle: Document | EditorSettlement,
+  settleOrDoc?: EditorSettlement | Document,
 ): () => void {
   const doc =
     (typeof docOrSettle === 'function' ? (settleOrDoc as Document) : docOrSettle) ??
     (typeof document !== 'undefined' ? document : (null as unknown as Document));
   const settle =
-    typeof docOrSettle === 'function' ? docOrSettle : (settleOrDoc as () => Promise<void> | void);
+    typeof docOrSettle === 'function' ? docOrSettle : (settleOrDoc as EditorSettlement);
   if (!doc || typeof settle !== 'function') return () => {};
   let settlements = editorSettlements.get(doc);
   if (!settlements) {
@@ -65,7 +68,10 @@ export function registerHistoryEditorSettlement(
 }
 
 /** Waits for registered editors in the selected host document to settle. */
-export async function settleHistoryEditors(preferredDocument?: Document): Promise<void> {
+export async function settleHistoryEditors(
+  preferredDocument?: Document,
+  reason?: ProjectHistoryBarrierReason,
+): Promise<void> {
   const documents = [
     ...new Set([
       ...(preferredDocument ? [preferredDocument] : []),
@@ -75,7 +81,7 @@ export async function settleHistoryEditors(preferredDocument?: Document): Promis
     ]),
   ];
   const settlements = documents.flatMap((doc) => [...(editorSettlements.get(doc) ?? [])]);
-  await Promise.all(settlements.map((settle) => settle()));
+  await Promise.all(settlements.map((settle) => settle(reason)));
 }
 
 /**
@@ -155,7 +161,7 @@ export async function executeProjectUndo(hostDocument?: Document): Promise<void>
   const sessionId = useProjectStore.getState().sessionId;
   if (!documentId || !window.blueAPI?.undoProjectHistory) return;
 
-  await settleHistoryEditors(hostDocument);
+  await settleHistoryEditors(hostDocument, 'undo');
   flushFocusedProjectEditor(hostDocument);
 
   const response = await window.blueAPI.undoProjectHistory({
@@ -184,7 +190,7 @@ export async function executeProjectRedo(hostDocument?: Document): Promise<void>
   const sessionId = useProjectStore.getState().sessionId;
   if (!documentId || !window.blueAPI?.redoProjectHistory) return;
 
-  await settleHistoryEditors(hostDocument);
+  await settleHistoryEditors(hostDocument, 'redo');
   flushFocusedProjectEditor(hostDocument);
 
   const response = await window.blueAPI.redoProjectHistory({

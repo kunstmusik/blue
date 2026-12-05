@@ -186,6 +186,88 @@ describe('Direct clip authoring', () => {
     },
   );
 
+  it.each(
+    (['score', 'clips'] as const).flatMap((owner) =>
+      (['name', 'color'] as const).map((field) => ({ owner, field })),
+    ),
+  )(
+    'edits AudioClip $field in $owner as one save-checkpoint-aware history entry',
+    async ({ owner, field }) => {
+      const { data, group, track, history, context, documentId, revision, undo, redo } =
+        clipsHistory();
+      const clip = new AudioClip();
+      clip.setName('Original name');
+      clip.setBackgroundColor(0xffef4444);
+      clip.setAudioFile('offline.wav');
+      clip.setAudioDuration(4);
+      clip.setSubjectiveDuration(TimeDuration.seconds(4));
+      if (owner === 'clips') {
+        const scene = data.getClips().addScene();
+        const { rootGroupId: groupId, trackId } = track();
+        data.getClips().setCell(scene.id, {
+          kind: 'clip',
+          id: 'renamed',
+          groupId,
+          trackId,
+          mode: 'loop',
+          item: clip,
+        });
+      } else {
+        group[0]!.push(clip);
+      }
+      const snapshot = createProjectEditorSnapshot(data, null);
+      const cell = snapshot.clips?.scenes[0]?.cells[0];
+      const target =
+        cell?.kind === 'clip'
+          ? cell.editorTarget
+          : snapshot.score?.layerGroups[0]?.layers[0]?.items[0]?.editorTarget;
+      if (!target) throw new Error('Missing AudioClip target');
+      history.markClean();
+
+      const { label, patch } =
+        field === 'name'
+          ? { label: 'Rename Audio Clip', patch: { name: 'Edited naïve take' } }
+          : { label: 'Change Audio Clip Color', patch: { backgroundColor: 0xff654321 } };
+      const properties = (project: BlueData) => {
+        const item = resolveEditorTarget(project, target)?.sObj;
+        return { name: item?.getName(), backgroundColor: item?.getBackgroundColor() };
+      };
+      const before = { name: 'Original name', backgroundColor: 0xffef4444 | 0 };
+      const after =
+        field === 'name'
+          ? { ...before, name: 'Edited naïve take' }
+          : { ...before, backgroundColor: 0xff654321 | 0 };
+      expect(properties(data)).toEqual(before);
+      expect(
+        await history.commit(
+          context.nextCommitRequest(documentId, revision(), label, [
+            {
+              score: { type: 'updateSharedProperties', target, patch },
+            },
+          ]),
+        ),
+      ).toMatchObject({ status: 'committed' });
+      expect(history.read()).toMatchObject({ cursor: 1, length: 1, undoLabel: label });
+      expect(history.isDirty()).toBe(true);
+      expect(resolveEditorTarget(data, target)?.sObj).toBe(clip);
+      expect(clip.getAudioFile()).toBe('offline.wav');
+      const saved = BlueData.loadFromString(data.saveToString());
+      history.checkpointSave();
+      expect(properties(saved)).toEqual(after);
+      expect(history.isDirty()).toBe(false);
+
+      expect(await undo()).toMatchObject({ status: 'committed' });
+      expect(history.read()).toMatchObject({ cursor: 0, redoLabel: label });
+      expect(resolveEditorTarget(data, target)?.sObj).toBe(clip);
+      expect(properties(data)).toEqual(before);
+      expect(history.isDirty()).toBe(true);
+      expect(await redo()).toMatchObject({ status: 'committed' });
+      expect(resolveEditorTarget(data, target)?.sObj).toBe(clip);
+      expect(properties(data)).toEqual(after);
+      expect(history.isDirty()).toBe(false);
+    },
+  );
+
   it.each(['score', 'clips'] as const)(
     'round-trips a reversed %s Duration edit and preserves the audible start',
     async (owner) => {

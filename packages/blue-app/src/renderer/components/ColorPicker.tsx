@@ -1,9 +1,11 @@
 import {
   type CSSProperties,
+  type InputHTMLAttributes,
   type ReactElement,
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -11,6 +13,9 @@ import { useHostDocument } from '../hooks/use-host-document';
 import { HostSurfacePortal } from './host-surface/HostSurfacePortal';
 import { useHostSurface } from './host-surface/use-host-surface';
 import { cn } from '../lib/cn';
+import { attachHostGesture } from '../lib/host-gesture';
+import { registerHistoryEditorSettlement } from '../lib/history-scope-router';
+import { getProjectDocumentRevision, useProjectStore } from '../stores/project-store';
 import {
   COLOR_PICKER_MARGIN,
   hexToHsl,
@@ -53,17 +58,46 @@ function PresetPalette({ onChange }: { onChange: (value: string) => void }): Rea
   );
 }
 
+type SliderInteraction = Pick<
+  InputHTMLAttributes<HTMLInputElement>,
+  'onPointerDown' | 'onKeyDown' | 'onKeyUp' | 'onBlur'
+>;
+
+const HEX_COLOR = /^#[0-9a-f]{6}$/;
+const RANGE_KEYS = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+]);
+
+type ProjectColorDraft = {
+  readonly kind: 'pointer' | 'keyboard' | 'hex';
+  readonly input: HTMLInputElement;
+  readonly session: number;
+  readonly revision: number;
+  readonly baseline: string;
+  color?: string;
+  dispose?: () => void;
+};
+
 function ColorSlider({
   label,
   value,
   maximum,
   onChange,
+  interaction,
   last = false,
 }: {
   label: string;
   value: number;
   maximum: number;
   onChange: (value: number) => void;
+  interaction?: SliderInteraction;
   last?: boolean;
 }): ReactElement {
   return (
@@ -78,6 +112,8 @@ function ColorSlider({
         max={maximum}
         value={value}
         className="w-full accent-app-accent"
+        data-history-scope={interaction ? 'project' : undefined}
+        {...interaction}
         onChange={(event) => onChange(Number(event.target.value))}
       />
       <span className="text-right tabular-nums text-app-text-muted">{value}</span>
@@ -98,6 +134,8 @@ interface ColorPickerPopoverProps {
    * timeline must NOT count as inside the picker.
    */
   anchorHitTarget?: HTMLElement | null;
+  /** Keep input gestures local until their final value can enter project history. */
+  projectEdit?: boolean;
   onChange: (value: string) => void;
   onClose: () => void;
 }
@@ -108,12 +146,16 @@ export function ColorPickerPopover({
   anchor,
   anchorElement,
   anchorHitTarget,
+  projectEdit = false,
   onChange,
   onClose,
 }: ColorPickerPopoverProps): ReactElement | null {
   const normalizedValue = normalizeHex(value);
   const [draftHex, setDraftHex] = useState(normalizedValue);
-  const hsl = hexToHsl(normalizedValue);
+  const editRef = useRef<ProjectColorDraft | null>(null);
+  const closedRef = useRef(false);
+  const visibleColor = projectEdit && HEX_COLOR.test(draftHex) ? draftHex : normalizedValue;
+  const hsl = hexToHsl(visibleColor);
   // Floating workbench panels live in a popout document while sharing this
   // renderer context; the popover must render, listen, and dismiss within the
   // document that contains its anchor, not the main window's document. The
@@ -121,6 +163,71 @@ export function ColorPickerPopover({
   // is the fallback. Node/SSR environments have no document: render nothing.
   const contextHostDocument = useHostDocument({ fallbackToGlobal: true });
   const popoverDocument: Document | null = anchorElement?.ownerDocument ?? contextHostDocument;
+
+  const finishEdit = (commit: boolean): void => {
+    const edit = editRef.current;
+    editRef.current = null;
+    edit?.dispose?.();
+    const next =
+      commit &&
+      edit?.color &&
+      edit.input.isConnected &&
+      edit.baseline === normalizedValue &&
+      edit.session === useProjectStore.getState().sessionId &&
+      edit.revision === getProjectDocumentRevision()
+        ? edit.color
+        : normalizedValue;
+    setDraftHex(next);
+    if (next !== normalizedValue) onChange(next);
+  };
+
+  const closePicker = (commit = false): void => {
+    if (closedRef.current) return;
+    closedRef.current = true;
+    finishEdit(commit);
+    onClose();
+  };
+
+  const editActions = useRef({ finishEdit, closePicker });
+  editActions.current = { finishEdit, closePicker };
+
+  useLayoutEffect(() => {
+    if (!projectEdit || !open || !popoverDocument) return;
+    closedRef.current = false;
+    const unregister = registerHistoryEditorSettlement(popoverDocument, (reason) => {
+      if (editRef.current) editActions.current.closePicker(reason === 'save');
+    });
+    const window = popoverDocument.defaultView;
+    const cancelOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !editRef.current) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      editActions.current.closePicker();
+    };
+    window?.addEventListener('keydown', cancelOnEscape, true);
+    return () => {
+      unregister();
+      window?.removeEventListener('keydown', cancelOnEscape, true);
+      editRef.current?.dispose?.();
+      editRef.current = null;
+    };
+  }, [open, popoverDocument, projectEdit]);
+
+  const beginEdit = (kind: ProjectColorDraft['kind'], input: HTMLInputElement) => {
+    if (closedRef.current) return null;
+    const active = editRef.current;
+    if (active?.input === input && active.kind === kind) return active;
+    if (active) finishEdit(false);
+    const edit: ProjectColorDraft = {
+      kind,
+      input,
+      session: useProjectStore.getState().sessionId,
+      revision: getProjectDocumentRevision(),
+      baseline: normalizedValue,
+    };
+    editRef.current = edit;
+    return edit;
+  };
 
   // Canvas callers pass `anchorHitTarget === null`: the whole timeline must
   // NOT count as inside the picker, so a plain rect anchor positions the
@@ -149,16 +256,75 @@ export function ColorPickerPopover({
     gap: COLOR_PICKER_MARGIN,
     align: 'center',
     hostDocument: popoverDocument,
-    onDismiss: () => onClose(),
+    onDismiss: (reason) => {
+      if (projectEdit) closePicker(reason === 'outside-pointer' && editRef.current?.kind === 'hex');
+      else onClose();
+    },
   });
 
-  useEffect(() => setDraftHex(normalizedValue), [normalizedValue]);
+  useEffect(() => {
+    if (!editRef.current) setDraftHex(normalizedValue);
+  }, [normalizedValue]);
 
   if (!open || !anchor || !popoverDocument) return null;
 
   const updateHsl = (next: Partial<typeof hsl>): void => {
-    onChange(hslToHex(next.h ?? hsl.h, next.s ?? hsl.s, next.l ?? hsl.l));
+    const current = projectEdit ? hexToHsl(editRef.current?.baseline ?? normalizedValue) : hsl;
+    const color = hslToHex(next.h ?? current.h, next.s ?? current.s, next.l ?? current.l);
+    if (!projectEdit) {
+      onChange(color);
+    } else if (!closedRef.current) {
+      const edit = editRef.current;
+      if (edit) {
+        edit.color = color;
+        setDraftHex(color);
+      } else if (color !== normalizedValue) {
+        onChange(color);
+      }
+    }
   };
+
+  const interaction: SliderInteraction | undefined = projectEdit
+    ? {
+        onPointerDown: (event) => {
+          if (event.button !== 0 || !event.isPrimary) return;
+          const edit = beginEdit('pointer', event.currentTarget);
+          if (!edit || edit.dispose) return;
+          edit.dispose = attachHostGesture({
+            host: event.currentTarget,
+            kind: 'pointer',
+            pointerId: event.pointerId,
+            capture: true,
+            onTerminal: (reason) => {
+              if (editRef.current !== edit) return;
+              if (reason === 'release') editActions.current.finishEdit(true);
+              else editActions.current.closePicker();
+            },
+          });
+        },
+        onKeyDown: (event) => {
+          if (RANGE_KEYS.has(event.key)) beginEdit('keyboard', event.currentTarget);
+        },
+        onKeyUp: (event) => {
+          const edit = editRef.current;
+          if (
+            RANGE_KEYS.has(event.key) &&
+            edit?.kind === 'keyboard' &&
+            edit.input === event.currentTarget
+          ) {
+            finishEdit(true);
+          }
+        },
+        onBlur: (event) => {
+          if (
+            editRef.current?.kind === 'keyboard' &&
+            editRef.current.input === event.currentTarget
+          ) {
+            finishEdit(true);
+          }
+        },
+      }
+    : undefined;
 
   return (
     <HostSurfacePortal
@@ -169,20 +335,32 @@ export function ColorPickerPopover({
     >
       <div
         className="mb-3 h-9 rounded border border-app-border"
-        style={{ backgroundColor: normalizedValue }}
+        style={{ backgroundColor: visibleColor }}
       />
-      <PresetPalette onChange={onChange} />
-      <ColorSlider label="Hue" value={hsl.h} maximum={359} onChange={(h) => updateHsl({ h })} />
+      <PresetPalette
+        onChange={(next) => {
+          if (!projectEdit || (!closedRef.current && next !== normalizedValue)) onChange(next);
+        }}
+      />
+      <ColorSlider
+        label="Hue"
+        value={hsl.h}
+        maximum={359}
+        interaction={interaction}
+        onChange={(h) => updateHsl({ h })}
+      />
       <ColorSlider
         label="Saturation"
         value={hsl.s}
         maximum={100}
+        interaction={interaction}
         onChange={(s) => updateHsl({ s })}
       />
       <ColorSlider
         label="Lightness"
         value={hsl.l}
         maximum={100}
+        interaction={interaction}
         onChange={(l) => updateHsl({ l })}
         last
       />
@@ -190,16 +368,33 @@ export function ColorPickerPopover({
         <span>Hex</span>
         <input
           aria-label="Hex color"
+          data-history-scope={projectEdit ? 'project' : undefined}
           value={draftHex}
           maxLength={7}
           spellCheck={false}
           className="min-w-0 flex-1 rounded border border-app-border bg-app-input px-2 py-1 font-mono text-app-text outline-none focus:border-app-accent"
           onInput={(event) => {
             const next = event.currentTarget.value.toLowerCase();
+            const valid = HEX_COLOR.test(next);
+            if (projectEdit) {
+              const edit = beginEdit('hex', event.currentTarget);
+              if (!edit) return;
+              edit.color = valid ? next : undefined;
+            } else if (valid) {
+              onChange(next);
+            }
             setDraftHex(next);
-            if (/^#[0-9a-f]{6}$/.test(next)) onChange(next);
           }}
-          onBlur={() => setDraftHex(normalizedValue)}
+          onBlur={() => {
+            if (projectEdit && editRef.current?.kind === 'hex') finishEdit(true);
+            else setDraftHex(normalizedValue);
+          }}
+          onKeyDown={(event) => {
+            if (projectEdit && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              if (editRef.current?.kind === 'hex') finishEdit(true);
+            }
+          }}
         />
       </label>
     </HostSurfacePortal>
@@ -209,6 +404,7 @@ export function ColorPickerPopover({
 interface ColorPickerButtonProps {
   value: string;
   onChange: (value: string) => void;
+  projectEdit?: boolean;
   onGestureComplete?: (context: { initialValue: string; finalValue: string }) => void;
   ariaLabel: string;
   title?: string;
@@ -219,6 +415,7 @@ interface ColorPickerButtonProps {
 export default function ColorPickerButton({
   value,
   onChange,
+  projectEdit,
   onGestureComplete,
   ariaLabel,
   title,
@@ -282,6 +479,7 @@ export default function ColorPickerButton({
         value={value}
         anchor={anchor}
         anchorElement={triggerRef.current}
+        projectEdit={projectEdit}
         onChange={handleChange}
         onClose={close}
       />

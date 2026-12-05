@@ -538,11 +538,11 @@ export function useIPCListeners(): void {
     // captured prefix, and acknowledge zero outstanding work so main-owned
     // undo/redo/save execute at a settled boundary.
     const unsubPrepareBoundary = window.blueAPI.onPrepareHistoryBoundary?.((event) => {
-      void handleProjectHistoryBoundary(event, () => settleHistoryEditors()).catch(
-        (error: unknown) => {
-          console.error('[use-ipc-listeners] Failed to settle editor history boundary:', error);
-        },
-      );
+      void handleProjectHistoryBoundary(event, () =>
+        settleHistoryEditors(undefined, event.reason),
+      ).catch((error: unknown) => {
+        console.error('[use-ipc-listeners] Failed to settle editor history boundary:', error);
+      });
     });
     const unsubReleaseBoundary = window.blueAPI.onReleaseHistoryBoundary?.((event) => {
       handleProjectHistoryRelease(event);

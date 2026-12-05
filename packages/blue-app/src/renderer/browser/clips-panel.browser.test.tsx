@@ -36,6 +36,7 @@ import {
 import { useWorkbenchStore } from '../stores/workbench-store';
 import ClipsPanel from '../components/workbench/panels/ClipsPanel';
 import ScorePanel from '../components/workbench/panels/ScorePanel';
+import ScoreObjectPropertiesPanel from '../components/workbench/panels/ScoreObjectPropertiesPanel';
 import ScoreObjectEditorPanel from '../components/workbench/panels/ScoreObjectEditorPanel';
 import LiveSpaceTab from '../components/workbench/panels/blue-live/LiveSpaceTab';
 import TrackLayerGroupCanvas from '../components/workbench/panels/score/layer-groups/TrackLayerGroupCanvas';
@@ -50,6 +51,7 @@ import {
   useProjectStore,
 } from '../stores/project-store';
 import { settleHistoryEditors } from '../lib/history-scope-router';
+import { setProjectHistoryProjection } from '../hooks/use-project-history';
 import { usePlaybackStore } from '../stores/playback-store';
 import '../styles/index.css';
 
@@ -1685,6 +1687,322 @@ function mockAudioImport(window: Window, fixture: ReturnType<typeof placementFix
   window.blueAPI = { ...globalThis.window.blueAPI, importAudioClip: submit };
   return submit;
 }
+
+it.each(['docked', 'detached'])(
+  'settles focused AudioClip names in the %s Properties host before native saves',
+  async (kind) => {
+    const { host, press } = keyboardHost(kind, 'audio-clip-name-properties');
+    const { data, publish, tracks } = placementFixture([
+      { name: 'First bin', beats: 4, audio: true },
+      { name: 'Second bin', beats: 4, audio: true },
+    ]);
+    const timeline = new AudioClip();
+    timeline.setName('Score recording');
+    timeline.setAudioFile('media/score.wav');
+    timeline.setAudioDuration(4);
+    timeline.setSubjectiveDuration(TimeDuration.seconds(4));
+    tracks[0]!.push(timeline);
+    publish(0);
+    const snapshot = createProjectEditorSnapshot(data, null, 23, 'band');
+    const cells = snapshot.clips?.scenes[0]?.cells;
+    const first = cells?.[0];
+    const second = cells?.[1];
+    if (first?.kind !== 'clip' || second?.kind !== 'clip') throw new Error('Missing bin targets');
+    const target =
+      kind === 'detached'
+        ? first.editorTarget
+        : snapshot.score?.layerGroups.find((group) => group.groupType === 'track')?.layers[0]
+            ?.items[0]?.editorTarget;
+    if (!target) throw new Error('Missing AudioClip properties target');
+    const getScoreObjectEditorDocument = vi.fn<typeof window.blueAPI.getScoreObjectEditorDocument>(
+      async (request) => createScoreObjectEditorDocument(data, request),
+    );
+    const commit = vi.fn<typeof window.blueAPI.commitProjectDocumentPatches>(
+      async (patches, options) => {
+        const revision = options?.expectedRevision ?? getProjectDocumentRevision();
+        expect(
+          applyProjectDocumentPatch(data, patches[0]!, {
+            projectSessionId: 23,
+            projectRevision: revision,
+          }),
+        ).toBe(true);
+        publish(revision + 1);
+        return { documentId: 'band', revision: revision + 1, sessionId: 23, changed: true };
+      },
+    );
+    const view = host.defaultView!;
+    Object.assign(window.blueAPI, {
+      commitProjectDocumentPatches: commit,
+      getScoreObjectEditorDocument,
+    });
+    view.blueAPI = window.blueAPI;
+    useScoreSelectionStore.getState().select(target.selectionId, false, target);
+    await act(async () => mount(host, <ScoreObjectPropertiesPanel />));
+
+    const field = () => host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
+    const type = (name: string) =>
+      act(() => {
+        const input = field();
+        input.focus();
+        Object.getOwnPropertyDescriptor(view.HTMLInputElement.prototype, 'value')!.set!.call(
+          input,
+          name,
+        );
+        input.dispatchEvent(new view.Event('input', { bubbles: true }));
+      });
+    const save = async (barrierId: string) => {
+      await act(async () => {
+        await handleProjectHistoryBoundary({ barrierId, reason: 'save' }, () =>
+          settleHistoryEditors(host),
+        );
+        handleProjectHistoryRelease({ barrierId });
+      });
+      expect(acknowledgeHistoryBoundary).toHaveBeenLastCalledWith(
+        expect.objectContaining({ barrierId, outstandingPrefixCount: 0 }),
+      );
+      return BlueData.loadFromString(data.saveToString());
+    };
+
+    await vi.waitFor(() => expect(field()).toBeTruthy());
+    type('Saved while the field has focus');
+    expect(host.activeElement).toBe(field());
+    expect(resolveEditorTarget(await save('save-name'), target)?.sObj.getName()).toBe(
+      'Saved while the field has focus',
+    );
+    type('Discard this name');
+    await press('Escape');
+    await press('Tab');
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(field().value).toBe('Saved while the field has focus');
+    type('Saved by Save As');
+    expect(resolveEditorTarget(await save('save-as-name'), target)?.sObj.getName()).toBe(
+      'Saved by Save As',
+    );
+
+    // Main can publish the replay while the renderer queue is still paused.
+    const replay = async (reason: 'undo' | 'redo', name: string, revision: number) => {
+      const barrierId = `replay-name-${reason}`;
+      try {
+        await act(async () => {
+          await handleProjectHistoryBoundary({ barrierId, reason }, () =>
+            settleHistoryEditors(host, reason),
+          );
+          resolveEditorTarget(data, target)!.sObj.setName(name);
+          setProjectHistoryProjection({
+            canUndo: reason === 'redo',
+            canRedo: reason === 'undo',
+            undoLabel: reason === 'redo' ? 'Rename Audio Clip' : null,
+            redoLabel: reason === 'undo' ? 'Rename Audio Clip' : null,
+            cursor: reason === 'redo' ? 2 : 1,
+            length: 2,
+            retainedBytes: 1,
+            savedStateId: 'saved',
+            stateId: reason === 'redo' ? 'saved' : 'previous',
+            revision,
+          });
+        });
+        await vi.waitFor(() => expect(field()?.value).toBe(name));
+      } finally {
+        act(() => handleProjectHistoryRelease({ barrierId }));
+      }
+    };
+    try {
+      await replay('undo', 'Saved while the field has focus', 3);
+      await replay('redo', 'Saved by Save As', 4);
+    } finally {
+      act(() => setProjectHistoryProjection(null));
+    }
+
+    type('Discard after target switch');
+    act(() => useScoreSelectionStore.getState().select(second.clipId, false, second.editorTarget));
+    await vi.waitFor(() => expect(field()?.value).toBe('Second bin'));
+    expect(resolveEditorTarget(await save('save-after-selection'), target)?.sObj.getName()).toBe(
+      'Saved by Save As',
+    );
+    expect(commit.mock.calls.map(([, options]) => options?.label)).toEqual([
+      'Rename Audio Clip',
+      'Rename Audio Clip',
+    ]);
+  },
+);
+
+it.each(['docked', 'detached'])(
+  'commits each AudioClip color edit once and cancels superseded drafts in the %s Properties host',
+  async (kind) => {
+    const { host, press } = keyboardHost(kind, 'audio-clip-color-properties');
+    const { data, publish, tracks } = placementFixture([
+      { name: 'Color bin', beats: 4, audio: true },
+    ]);
+    const timeline = new AudioClip();
+    timeline.setName('Color on Score');
+    timeline.setAudioFile('media/color.wav');
+    timeline.setAudioDuration(4);
+    timeline.setSubjectiveDuration(TimeDuration.seconds(4));
+    tracks[0]!.push(timeline);
+    publish(0);
+    const snapshot = createProjectEditorSnapshot(data, null, 23, 'band');
+    const cell = snapshot.clips?.scenes[0]?.cells[0];
+    if (cell?.kind !== 'clip') throw new Error('Missing color bin');
+    const scoreTarget = snapshot.score?.layerGroups.find((group) => group.groupType === 'track')
+      ?.layers[0]?.items[0]?.editorTarget;
+    if (!scoreTarget) throw new Error('Missing Score color target');
+    const target = kind === 'docked' ? scoreTarget : cell.editorTarget;
+    const otherTarget = kind === 'docked' ? cell.editorTarget : scoreTarget;
+    const currentColor = (project = data) =>
+      resolveEditorTarget(project, target)?.sObj.getBackgroundColor();
+    const commit = vi.fn<typeof window.blueAPI.commitProjectDocumentPatches>(
+      async (patches, options) => {
+        const revision = options?.expectedRevision ?? getProjectDocumentRevision();
+        expect(
+          applyProjectDocumentPatch(data, patches[0]!, {
+            projectSessionId: 23,
+            projectRevision: revision,
+          }),
+        ).toBe(true);
+        publish(revision + 1);
+        return { documentId: 'band', revision: revision + 1, sessionId: 23, changed: true };
+      },
+    );
+    Object.assign(window.blueAPI, {
+      commitProjectDocumentPatches: commit,
+      getScoreObjectEditorDocument: async (
+        request: Parameters<typeof window.blueAPI.getScoreObjectEditorDocument>[0],
+      ) => createScoreObjectEditorDocument(data, request),
+    });
+    const view = host.defaultView!;
+    view.blueAPI = window.blueAPI;
+    useScoreSelectionStore.getState().select(target.selectionId, false, target);
+    await act(async () => mount(host, <ScoreObjectPropertiesPanel />));
+
+    const picker = () => host.querySelector('[aria-label="Color picker"]');
+    const open = async () => {
+      const trigger = () =>
+        host.querySelector<HTMLButtonElement>('[aria-label="Score object color"]');
+      await vi.waitFor(() => expect(trigger()).toBeTruthy());
+      act(() => trigger()!.click());
+      await vi.waitFor(() => {
+        expect(picker()).toBeTruthy();
+        expect(picker()!.getAttribute('style')).not.toContain('visibility: hidden');
+      });
+    };
+    const input = (label: string) =>
+      host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    const hex = () => input('Hex color');
+    const hue = () => input('Hue');
+    const update = (field: HTMLInputElement, value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(view.HTMLInputElement.prototype, 'value')!.set!.call(
+          field,
+          value,
+        );
+        field.dispatchEvent(new view.Event('input', { bubbles: true }));
+      });
+    const pointer = (target: EventTarget, type: 'pointerdown' | 'pointerup' | 'pointercancel') =>
+      act(() => {
+        target.dispatchEvent(
+          new view.PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, button: 0 }),
+        );
+      });
+    const flush = () => act(async () => useProjectStore.getState().flushPendingPatches());
+    const settle = async (reason: 'save' | 'undo', barrierId: string) => {
+      await act(async () => {
+        await handleProjectHistoryBoundary({ barrierId, reason }, () =>
+          settleHistoryEditors(host, reason),
+        );
+        handleProjectHistoryRelease({ barrierId });
+      });
+      expect(acknowledgeHistoryBoundary).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          barrierId,
+          outstandingPrefixCount: 0,
+        }),
+      );
+    };
+
+    await open();
+    act(() =>
+      picker()!.querySelector<HTMLButtonElement>('[aria-label="Set color #ef4444"]')!.click(),
+    );
+    await flush();
+    expect(currentColor()).toBe(0xffef4444 | 0);
+
+    pointer(hue(), 'pointerdown');
+    for (const value of ['45', '90', '180']) update(hue(), value);
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(currentColor()).toBe(0xffef4444 | 0);
+    pointer(host.body, 'pointerup');
+    await flush();
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(currentColor()).toBe(0xff43efef | 0);
+
+    act(() => hue().focus());
+    await press('ArrowRight');
+    await flush();
+    expect(commit).toHaveBeenCalledTimes(3);
+    const fromKeyboard = currentColor();
+
+    act(() => hex().focus());
+    update(hex(), '#123456');
+    await press('Escape');
+    await flush();
+    expect(picker()).toBeNull();
+    expect(currentColor()).toBe(fromKeyboard);
+    expect(commit).toHaveBeenCalledTimes(3);
+
+    await open();
+    pointer(hue(), 'pointerdown');
+    update(hue(), '45');
+    const oldSlider = hue();
+    await settle('undo', 'undo-before-color-release');
+    pointer(oldSlider, 'pointerup');
+    await flush();
+    expect(picker()).toBeNull();
+    expect(currentColor()).toBe(fromKeyboard);
+    expect(commit).toHaveBeenCalledTimes(3);
+
+    await open();
+    act(() => hex().focus());
+    expect(host.activeElement).toBe(hex());
+    update(hex(), '#123456');
+    await press('Enter');
+    await flush();
+    expect(currentColor()).toBe(0xff123456 | 0);
+
+    act(() => hex().focus());
+    update(hex(), '#654321');
+    await settle('save', 'native-save-color');
+    expect(currentColor(BlueData.loadFromString(data.saveToString()))).toBe(0xff654321 | 0);
+    expect(commit).toHaveBeenCalledTimes(5);
+
+    await open();
+    act(() => hex().focus());
+    update(hex(), '#765432');
+    await settle('save', 'native-save-as-color');
+    expect(currentColor(BlueData.loadFromString(data.saveToString()))).toBe(0xff765432 | 0);
+
+    await open();
+    pointer(hue(), 'pointerdown');
+    update(hue(), '300');
+    pointer(host.body, 'pointercancel');
+    expect(picker()).toBeNull();
+    expect(currentColor()).toBe(0xff765432 | 0);
+
+    await open();
+    pointer(hue(), 'pointerdown');
+    update(hue(), '300');
+    const unmountedSlider = hue();
+    act(() =>
+      useScoreSelectionStore.getState().select(otherTarget.selectionId, false, otherTarget),
+    );
+    await vi.waitFor(() => expect(picker()).toBeNull());
+    pointer(unmountedSlider, 'pointerup');
+    await settle('save', 'save-after-color-target-switch');
+    expect(currentColor()).toBe(0xff765432 | 0);
+    expect(commit.mock.calls.map(([, options]) => [options?.label, options?.phase])).toEqual(
+      Array.from({ length: 6 }, () => ['Change Audio Clip Color', 'single']),
+    );
+  },
+);
 
 it('settles focused drafts and cancels a superseded relink from a detached AudioClip editor', async () => {
   const { host } = keyboardHost('detached', 'detached-audio-clip-editor');
