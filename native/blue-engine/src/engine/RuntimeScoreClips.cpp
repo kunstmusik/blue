@@ -316,9 +316,11 @@ void RuntimeScoreSession::dispatchClips(const PreparedRevision &active) noexcept
     while (true) {
       const auto &clip = *cursor.playing;
       const auto start = cursor.origin + cursor.cycle * clip.duration;
+      const auto wrap = start + clip.duration;
+      const auto dueThrough = now + phaseTolerance(clip.duration);
       while (cursor.nextEvent < clip.events.size()) {
         const auto &event = clip.events[cursor.nextEvent];
-        if (start + event.startFrame > now + phaseTolerance(clip.duration)) break;
+        if (start + event.startFrame > dueThrough) break;
         // A partial file pass can expire between its grid line and this first control block.
         if (clip.audioReader && entryPhase > 0 && start + event.endFrame <= now) {
           ++cursor.nextEvent;
@@ -334,7 +336,7 @@ void RuntimeScoreSession::dispatchClips(const PreparedRevision &active) noexcept
         due[count++] = {&event, clip.id, cursor.cycle, start + event.endFrame, event.endFrame - eventStart};
         ++cursor.nextEvent;
       }
-      if (now < start + clip.duration) break;
+      if (wrap > dueThrough) break;
       if (!clip.loop) {
         cursor.complete = true;
         break;
@@ -342,7 +344,7 @@ void RuntimeScoreSession::dispatchClips(const PreparedRevision &active) noexcept
       if (cursor.playing != active.clips[index]) {
         outgoing[index] = std::move(cursor.playing);
         cursor.playing = active.clips[index];
-        cursor.origin = start + clip.duration;
+        cursor.origin = wrap;
         cursor.cycle = 0;
       } else {
         ++cursor.cycle;
