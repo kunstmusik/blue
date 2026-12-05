@@ -6,6 +6,16 @@ Selecting a timeline AudioClip exposes **Fit to Beats** through its context menu
 
 Use the existing typed ScoreObject target (timeline item or scene/group/Track/clip ID), document session and expected revision. A timing edit is one discriminated intent for fit by beats, fit by BPM, change mode, trim or slip. Main derives related fields and applies one ProjectHistory transaction. Route canvas edges and numeric duration through the same timing operation. A timeline move preserves the recording bounds. Use one edit preview per gesture. Escape, owner change, lost capture and window close restore canonical state. A fit, trim or mode change commits once on acceptance. [Canonical edits](../data-model.md)
 
+Shared Properties owns drafts for the addressed AudioClip. Name accepts changes on Enter,
+blur, Save and Save As through one **Rename Audio Clip** history entry. Escape restores the
+committed text. Switching the addressed clip or project disposes of that editor and its drafts.
+
+The Properties color picker previews a pointer or keyboard gesture locally and commits its final
+value as one **Change Audio Clip Color** entry. Presets and completed hex edits each commit once.
+Save and Save As settle the current valid preview before writing. Escape, pointer cancellation,
+a superseded target or revision, and competing Undo or Redo discard the preview. Save and replay
+use the same canonical signed ARGB bits regardless of how the picker was opened.
+
 Waveform requests must carry the checked Score or Clips owner. Resolve `score` and `clip` relative media from their respective anchors, including after Save As. Cache source peaks by document, owner and validated media identity/revision. Beat overlays and fades derive from the current mapping. Peak decoding and opening an editor create zero history entries.
 
 ## Relink and Normalize

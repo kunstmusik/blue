@@ -385,6 +385,39 @@ stock CLI suite passed all 65 tests. The new cases use native paths for
 subprocesses and verified path encoding for Csound. The Windows audit
 found no additional platform-specific assumptions in these cases.
 
+### AudioClip Properties and saved color recovery
+
+The current model reopened recordings in Score and Clips saved by the
+prior Properties writer with red ARGB as unsigned decimal `4293870660`.
+Resaving recovered the same color as signed decimal `-1096636`. The
+same class-local rule worked for migrated Java Audio Layers and
+standalone clipboard AudioClips. Tests cover signed and unsigned
+boundaries, independent copies and rejected malformed values.
+[XML compatibility](contracts/project-xml.md#background-color) · [Writer provenance](research.md)
+
+The rebuilt app saved focused Name edits in Score and floating Clips.
+Escape followed by Tab preserved the committed text. The docked and
+detached browser tests verified the native save barrier for Name,
+including Save As and discarding a pending name on a new selection.
+Canonical history tests reopened the saved project and verified one
+**Rename Audio Clip** entry, stable identity and a clean saved checkpoint
+restored by Redo.
+
+A continuous Hue drag in Score and floating Clips made one
+**Change Audio Clip Color** entry. Undo restored the exact red preset,
+Redo restored the selected color, and Escape during a drag left both
+the color and history cursor intact. The browser cases also exercised
+preset, hex and keyboard commits, saving a pending valid color, and
+cancelling before a competing Undo or target change. The Name field
+showed the replayed canonical value while the history barrier was still
+held. The combined Clips and project history browser run passed 66 cases.
+
+In the built app, native Save wrote the focused hex value `#123456` and
+Save As wrote `#654321` in both hosts. Invoking Undo while the pointer
+was still down on Hue discarded that preview and restored `#123456`.
+Releasing the pointer preserved the Redo entry. Redo restored `#654321`
+and the clean Save As checkpoint.
+
 ### Hosted platform verification
 
 Revision `b193f8096` passed all 16 build and test checks on draft PR #817.
