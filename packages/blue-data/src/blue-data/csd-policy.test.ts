@@ -1,4 +1,10 @@
 import { describe, expect, it } from 'vite-plus/test';
+import { AudioClip } from '../score/audio/audio-clip';
+import { TrackLayerGroup } from '../score/track/track-layer-group';
+import { TimePosition } from '../time/time-position';
+import { createAudioLayoutManifest } from '../score/audio/audio-layout';
+import { TempoPoint } from '../time/tempo-point';
+import { CurveType } from '../time/curve-type';
 import { BlueData } from '../blue-data';
 import { Channel } from '../mixer/channel';
 import { GenericInstrument } from '../instruments/generic-instrument';
@@ -189,5 +195,76 @@ describe('CSD meter emission and MeterBindingMap', () => {
       expect(syncCsd).toBe(asyncCsd);
       expect(syncCsd).not.toContain('ga_bluemix_');
     });
+  });
+});
+
+describe('bounded AudioClip effective Score clock', () => {
+  function fittedScore() {
+    const data = new BlueData();
+    data.getMixer().setEnabled(false);
+    const score = data.getScore();
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    score.push(group);
+    const clip = new AudioClip();
+    clip.setName('Four beats');
+    clip.setAudioFile('source.wav');
+    clip.setAudioDuration(10);
+    clip.setStartTime(TimePosition.beats(4));
+    clip.editTiming(score.getTimeContext(), {
+      kind: 'fitBpm',
+      bpm: 120,
+      startSeconds: 6,
+      endSeconds: 8,
+    });
+    track.push(clip);
+    const manifest = createAudioLayoutManifest({
+      'source.wav': {
+        filePath: 'source.wav',
+        status: 'verified',
+        channels: 2,
+        sampleRate: 44100,
+        duration: 10,
+      },
+    });
+    return { data, score, track, clip, manifest };
+  }
+
+  it('accepts a step at the left edge and excludes a step at the right edge', () => {
+    const { data, score, manifest } = fittedScore();
+    const map = score.getTimeContext().getTempoMap();
+    map.setEnabled(true);
+    map.addTempoPoint(new TempoPoint(4, 90, CurveType.CONSTANT));
+    map.addTempoPoint(new TempoPoint(6, 90, CurveType.CONSTANT));
+    map.addTempoPoint(new TempoPoint(8, 150, CurveType.CONSTANT));
+    expect(data.toDiskCSD(undefined, manifest)).toContain('BlueAudioClipRead');
+    data.setRenderStartTime(6);
+    data.setRenderEndTime(-1);
+    const sought = data.toDiskCSD(undefined, manifest);
+    expect(sought).toContain('t 0 90.0');
+  });
+
+  it('rejects an audible ramp even when the points lie outside the clip', () => {
+    const { data, score, track, manifest } = fittedScore();
+    const map = score.getTimeContext().getTempoMap();
+    map.setEnabled(true);
+    map.setTempoPoint(0, 0, 90, CurveType.LINEAR);
+    map.addTempoPoint(new TempoPoint(12, 150, CurveType.CONSTANT));
+    expect(() => data.toDiskCSD(undefined, manifest)).toThrow(/Four beats.*constant tempo/);
+    track.setMuted(true);
+    expect(data.toDiskCSD()).not.toContain('BlueAudioClipRead');
+    track.setMuted(false);
+    data.setRenderStartTime(9);
+    expect(data.toDiskCSD()).not.toContain('BlueAudioClipRead');
+  });
+
+  it('rebases the active Global Score statement on seek with project tempo disabled', () => {
+    const { data, manifest } = fittedScore();
+    data.getGlobalOrcSco().setGlobalSco('t 0 60 4 60 4 90 8 90 8 150');
+    data.setRenderStartTime(6);
+    data.setRenderEndTime(8);
+    const text = data.toDiskCSD(undefined, manifest);
+    expect(text.match(/^t .*$/gm)).toEqual(['t 0 90.0 2.0 90.0']);
+    expect(text).toContain('BlueAudioClipRead');
   });
 });

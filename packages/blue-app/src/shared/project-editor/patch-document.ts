@@ -48,6 +48,7 @@ import {
   scorePatchTouchesMixerAudioChannels,
   isNonEmptyScorePatch,
 } from './patch-score';
+import { applyClipsPatch, isClipsPatch } from './patch-clips';
 import { snapshotToUdo } from './bsb-widgets';
 
 export function applyProjectDocumentPatch(
@@ -63,7 +64,7 @@ export function applyProjectDocumentPatch(
     );
   }
 
-  let changed = false;
+  let changed = patch.clips === undefined ? false : applyClipsPatch(data, patch.clips, context);
 
   if (patch.globalOrc !== undefined) {
     data.getGlobalOrcSco().setGlobalOrc(patch.globalOrc);
@@ -337,6 +338,7 @@ export const KNOWN_PROJECT_DOCUMENT_PATCH_KEYS = [
   'transport',
   'mixer',
   'score',
+  'clips',
   'blueLive',
   'midiInput',
 ] as const;
@@ -354,6 +356,10 @@ export function validateProjectDocumentPatch(patch: ProjectDocumentPatch): {
   );
   if (unexpectedKeys.length > 0) {
     return { valid: false, unexpectedKeys };
+  }
+
+  if (patch.clips !== undefined && !isClipsPatch(patch.clips)) {
+    return { valid: false, reason: 'Invalid Clips command, fields, or target.' };
   }
 
   if (patch.score?.type === 'setSubjectiveDurationToObjective') {
@@ -500,6 +506,7 @@ function isEmptyValidatedProjectDocumentPatch(patch: ProjectDocumentPatch): bool
     !hasTransport &&
     !hasOrchestra &&
     !hasProjectUdo &&
+    patch.clips === undefined &&
     !hasBlueLive &&
     !hasMidiInput &&
     !hasScratchPad &&
@@ -526,6 +533,7 @@ export function isScalarProjectDocumentPatch(patch: ProjectDocumentPatch): boole
 }
 
 function isScalarValidatedProjectDocumentPatch(patch: ProjectDocumentPatch): boolean {
+  if (patch.clips !== undefined) return false;
   if (patch.score !== undefined && SCORE_PATCH_PREPARATION_CLASS[patch.score.type] !== 'scalar') {
     return false;
   }

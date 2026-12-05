@@ -7,7 +7,11 @@ import {
   type ToolbarProjectTransportSnapshot,
 } from '../../shared/project-editor';
 import type { ProgramSettingsSnapshot } from '../../shared/program-settings';
-import { useProjectStore } from './project-store';
+import {
+  isTerminalRuntimeScoreTransport,
+  type RuntimeScorePlaybackStatus,
+} from '../../shared/runtime-score-playback';
+import { getProjectDocumentId, useProjectStore } from './project-store';
 
 function showPlaybackError(message?: string): void {
   toast.error('Playback failed', {
@@ -560,6 +564,8 @@ export function transitionPlaybackLifecycle(
   }
 }
 
+type RuntimeTransportAction = 'pause' | 'resume' | 'stop';
+
 export interface PlaybackState {
   lifecycle: PlaybackLifecycle;
   isPlaying: boolean;
@@ -579,6 +585,9 @@ export interface PlaybackState {
   clock: PlaybackClockState | null;
   display: PlaybackDisplayState;
   transportAnchor: PlaybackTransportAnchor | null;
+  runtimeScoreStatus: RuntimeScorePlaybackStatus | null;
+  runtimeControlPending: { type: RuntimeTransportAction; sessionId: number } | null;
+  runtimeControlError: string | null;
 }
 
 export interface PlaybackActions {
@@ -599,6 +608,12 @@ export interface PlaybackActions {
   }) => void;
   setError: (error: string) => void;
   acceptPlaybackClock: (snapshot: PlaybackClockSnapshot) => void;
+  acceptRuntimeScoreStatus: (status: RuntimeScorePlaybackStatus) => void;
+  controlRuntimeScore: (
+    type: RuntimeTransportAction | 'seek',
+    positionBeat?: number,
+  ) => Promise<void>;
+  seekRuntimeScore: (positionBeat: number) => Promise<void>;
   /** Explicit user toggle (toolbar, native menu, `F`): persists immediately. */
   toggleFollowPlayback: () => void;
   /** Explicit user action: updates active + saved follow and persists it. */
@@ -745,9 +760,21 @@ function restoreFollowFromSaved(
 
 let nextAttemptIdentity = 0;
 let retiredSessionWatermark = 0;
+let lastRuntimeStatusSequence = 0;
+let retiredRuntimeSession = 0;
+let preserveRuntimeStatusOnTerminalSetStatus = false;
 
 export function __testResetPlaybackSessionWatermark(): void {
   retiredSessionWatermark = 0;
+  lastRuntimeStatusSequence = 0;
+  retiredRuntimeSession = 0;
+  preserveRuntimeStatusOnTerminalSetStatus = false;
+}
+
+function retireRuntimeScoreSession(status: RuntimeScorePlaybackStatus | null): void {
+  if (status?.path === 'runtime') {
+    retiredRuntimeSession = Math.max(retiredRuntimeSession, status.sessionId);
+  }
 }
 
 function isAttemptCurrent(lifecycle: PlaybackLifecycle, attemptId: number): boolean {
@@ -763,547 +790,791 @@ const initialLifecycle: PlaybackLifecycleIdle = {
   message: '',
 };
 
-export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, get) => ({
-  lifecycle: initialLifecycle,
-  ...projectPlaybackLifecycle(initialLifecycle),
-  followPlayback: true,
-  savedFollowPlayback: true,
-  followPlaybackOnStart: true,
-  playbackFps: DEFAULT_PLAYBACK_FPS,
-  latencyCorrection: 0,
-  clock: null,
-  display: IDLE_PLAYBACK_DISPLAY,
+export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, get) => {
+  type RuntimeControlOutcome = 'admitted' | 'rejected' | 'unavailable' | 'error' | 'skipped';
 
-  togglePlay: async () => {
-    if (get().status === 'starting' || get().status === 'stopping') {
-      return;
-    }
-
-    if (get().isPlaying) {
-      await get().stop();
-      return;
-    }
-
-    const attemptId = ++nextAttemptIdentity;
-    const projectTransport = useProjectStore.getState().transport;
-    const transportAnchor = clonePlaybackTransportAnchor(projectTransport);
-
-    const startingLifecycle = transitionPlaybackLifecycle(get().lifecycle, {
-      type: 'start-requested',
-      attemptId,
-      mode: 'normal',
-      message: 'Preparing playback...',
-      transportAnchor,
-    });
-
-    set({
-      lifecycle: startingLifecycle,
-      ...projectPlaybackLifecycle(startingLifecycle),
-      clock: null,
-      display: IDLE_PLAYBACK_DISPLAY,
-    });
-
-    try {
-      await useProjectStore.getState().flushPendingPatches();
-
-      if (!hasStartingAuthority(get().lifecycle, attemptId)) {
-        return;
-      }
-
-      const playing = await window.blueAPI.togglePlay();
-
-      const current = get().lifecycle;
-      const transitioned = transitionPlaybackLifecycle(current, {
-        type: 'start-confirmed',
-        attemptId,
-        playing,
-        defaultAnchor: transportAnchor,
-      });
-
-      if (transitioned !== current) {
-        set({
-          lifecycle: transitioned,
-          ...projectPlaybackLifecycle(transitioned),
-          ...(transitioned.phase === 'stopped'
-            ? { clock: null, display: IDLE_PLAYBACK_DISPLAY }
-            : {}),
-        });
-
-        if (
-          transitioned.phase === 'playing' &&
-          ('followApplied' in current ? !current.followApplied : true) &&
-          transitioned.mode === 'normal'
-        ) {
-          applyFollowOnStartRule(get(), set);
-        } else if (transitioned.phase === 'stopped') {
-          restoreFollowFromSaved(get(), set);
-        }
-      }
-    } catch (err: unknown) {
-      const current = get().lifecycle;
-      if (
-        (current.phase === 'starting' || current.phase === 'stopping') &&
-        current.attemptId === attemptId
-      ) {
-        get().setError(err instanceof Error ? err.message : String(err));
-      }
-    }
-  },
-
-  startFresh: async () => {
-    const attemptId = ++nextAttemptIdentity;
-    const projectTransport = useProjectStore.getState().transport;
-    const transportAnchor = clonePlaybackTransportAnchor(projectTransport);
-
-    const startingLifecycle = transitionPlaybackLifecycle(get().lifecycle, {
-      type: 'start-requested',
-      attemptId,
-      mode: 'normal',
-      message: 'Preparing playback...',
-      transportAnchor,
-    });
-
-    set({
-      lifecycle: startingLifecycle,
-      ...projectPlaybackLifecycle(startingLifecycle),
-      clock: null,
-      display: IDLE_PLAYBACK_DISPLAY,
-    });
-
-    try {
-      await useProjectStore.getState().flushPendingPatches();
-
-      if (!hasStartingAuthority(get().lifecycle, attemptId)) {
-        return;
-      }
-
-      const playing = await window.blueAPI.restartPlayback();
-
-      const current = get().lifecycle;
-      const transitioned = transitionPlaybackLifecycle(current, {
-        type: 'start-confirmed',
-        attemptId,
-        playing,
-        defaultAnchor: transportAnchor,
-      });
-
-      if (transitioned !== current) {
-        set({
-          lifecycle: transitioned,
-          ...projectPlaybackLifecycle(transitioned),
-          ...(transitioned.phase === 'stopped'
-            ? { clock: null, display: IDLE_PLAYBACK_DISPLAY }
-            : {}),
-        });
-
-        if (
-          transitioned.phase === 'playing' &&
-          ('followApplied' in current ? !current.followApplied : true) &&
-          transitioned.mode === 'normal'
-        ) {
-          applyFollowOnStartRule(get(), set);
-        } else if (transitioned.phase === 'stopped') {
-          restoreFollowFromSaved(get(), set);
-        }
-      }
-    } catch (err: unknown) {
-      const current = get().lifecycle;
-      if (
-        (current.phase === 'starting' || current.phase === 'stopping') &&
-        current.attemptId === attemptId
-      ) {
-        get().setError(err instanceof Error ? err.message : String(err));
-      }
-    }
-  },
-
-  auditionScoreObjects: async (objectIds, owner) => {
+  const dispatchRuntimeTransportControl = async (
+    type: RuntimeTransportAction,
+  ): Promise<RuntimeControlOutcome> => {
+    const { runtimeScoreStatus: status, runtimeControlPending: pending } = get();
     if (
-      (Array.isArray(objectIds) && objectIds.length === 0) ||
-      get().status === 'starting' ||
-      get().status === 'stopping'
+      status?.path !== 'runtime' ||
+      isTerminalRuntimeScoreTransport(status.transport) ||
+      (pending && (type !== 'stop' || pending.type === 'stop'))
     ) {
-      return;
+      return 'skipped';
     }
 
-    const attemptId = ++nextAttemptIdentity;
+    const controlApi = window.blueAPI?.controlRuntimeScore;
+    if (!controlApi) {
+      set({
+        runtimeControlPending: null,
+        runtimeControlError: 'Runtime Score control is unavailable.',
+      });
+      return 'unavailable';
+    }
 
-    const startingLifecycle = transitionPlaybackLifecycle(get().lifecycle, {
-      type: 'start-requested',
-      attemptId,
-      mode: 'audition',
-      audition: {
-        owner: owner ?? {},
-        librarySessionId: Array.isArray(objectIds) ? null : objectIds.librarySessionId,
-      },
-      message: 'Preparing audition...',
-      transportAnchor: null,
-    });
-
-    set({
-      lifecycle: startingLifecycle,
-      ...projectPlaybackLifecycle(startingLifecycle),
-      clock: null,
-      display: IDLE_PLAYBACK_DISPLAY,
-    });
-
+    const request = { type, sessionId: status.sessionId };
+    set({ runtimeControlPending: request, runtimeControlError: null });
+    let outcome: Exclude<RuntimeControlOutcome, 'admitted' | 'skipped'> = 'error';
+    let message: string;
     try {
-      await useProjectStore.getState().flushPendingPatches();
+      const result = await controlApi(request);
+      if (result.status === 'applied') return 'admitted';
+      outcome = result.status;
+      message = result.reason;
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    if (get().runtimeControlPending === request) {
+      set({ runtimeControlPending: null, runtimeControlError: message });
+    }
+    return outcome;
+  };
 
-      if (!hasStartingAuthority(get().lifecycle, attemptId)) {
+  const dispatchRuntimeSeekControl = async (positionBeat: number): Promise<void> => {
+    if (typeof positionBeat !== 'number' || !Number.isFinite(positionBeat) || positionBeat < 0) {
+      return;
+    }
+    const status = get().runtimeScoreStatus;
+    if (status?.path !== 'runtime' || isTerminalRuntimeScoreTransport(status.transport)) {
+      return;
+    }
+    const controlApi = window.blueAPI?.controlRuntimeScore;
+    if (!controlApi) return;
+
+    const request = {
+      type: 'seek' as const,
+      sessionId: status.sessionId,
+      positionBeat,
+    };
+    if (get().runtimeControlError !== null) {
+      set({ runtimeControlError: null });
+    }
+    let message: string;
+    try {
+      const result = await controlApi(request);
+      if (result.status === 'applied') return;
+      message = result.reason;
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    const latest = get().runtimeScoreStatus;
+    if (
+      latest?.path === 'runtime' &&
+      latest.sessionId === status.sessionId &&
+      !isTerminalRuntimeScoreTransport(latest.transport)
+    ) {
+      set({ runtimeControlError: message });
+    }
+  };
+
+  return {
+    lifecycle: initialLifecycle,
+    ...projectPlaybackLifecycle(initialLifecycle),
+    followPlayback: true,
+    savedFollowPlayback: true,
+    followPlaybackOnStart: true,
+    playbackFps: DEFAULT_PLAYBACK_FPS,
+    latencyCorrection: 0,
+    clock: null,
+    display: IDLE_PLAYBACK_DISPLAY,
+    runtimeScoreStatus: null,
+    runtimeControlPending: null,
+    runtimeControlError: null,
+
+    togglePlay: async () => {
+      if (get().status === 'starting' || get().status === 'stopping') {
         return;
       }
 
-      const playing = await window.blueAPI.auditionScoreObjects(
-        Array.isArray(objectIds) ? [...objectIds] : objectIds,
-      );
+      const runtime = get().runtimeScoreStatus;
+      if (runtime?.path === 'runtime' && runtime.transport === 'draining') {
+        await get().startFresh();
+        return;
+      }
+      if (get().isPlaying) {
+        if (runtime?.path === 'runtime' && runtime.transport === 'paused') {
+          await get().controlRuntimeScore('resume');
+          return;
+        }
+        await get().stop();
+        return;
+      }
 
+      const attemptId = ++nextAttemptIdentity;
+      const projectTransport = useProjectStore.getState().transport;
+      const transportAnchor = clonePlaybackTransportAnchor(projectTransport);
+
+      const startingLifecycle = transitionPlaybackLifecycle(get().lifecycle, {
+        type: 'start-requested',
+        attemptId,
+        mode: 'normal',
+        message: 'Preparing playback...',
+        transportAnchor,
+      });
+
+      set({
+        lifecycle: startingLifecycle,
+        ...projectPlaybackLifecycle(startingLifecycle),
+        runtimeScoreStatus: null,
+        runtimeControlPending: null,
+        runtimeControlError: null,
+        clock: null,
+        display: IDLE_PLAYBACK_DISPLAY,
+      });
+
+      try {
+        await useProjectStore.getState().flushPendingPatches();
+
+        if (!hasStartingAuthority(get().lifecycle, attemptId)) {
+          return;
+        }
+
+        const playing = await window.blueAPI.togglePlay();
+
+        const current = get().lifecycle;
+        const transitioned = transitionPlaybackLifecycle(current, {
+          type: 'start-confirmed',
+          attemptId,
+          playing,
+          defaultAnchor: transportAnchor,
+        });
+
+        if (transitioned !== current) {
+          set({
+            lifecycle: transitioned,
+            ...projectPlaybackLifecycle(transitioned),
+            ...(transitioned.phase === 'stopped'
+              ? { clock: null, display: IDLE_PLAYBACK_DISPLAY }
+              : {}),
+          });
+
+          if (
+            transitioned.phase === 'playing' &&
+            ('followApplied' in current ? !current.followApplied : true) &&
+            transitioned.mode === 'normal'
+          ) {
+            applyFollowOnStartRule(get(), set);
+          } else if (transitioned.phase === 'stopped') {
+            restoreFollowFromSaved(get(), set);
+          }
+        }
+      } catch (err: unknown) {
+        const current = get().lifecycle;
+        if (
+          (current.phase === 'starting' || current.phase === 'stopping') &&
+          current.attemptId === attemptId
+        ) {
+          get().setError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    },
+
+    startFresh: async () => {
+      retireRuntimeScoreSession(get().runtimeScoreStatus);
+      const attemptId = ++nextAttemptIdentity;
+      const projectTransport = useProjectStore.getState().transport;
+      const transportAnchor = clonePlaybackTransportAnchor(projectTransport);
+
+      const startingLifecycle = transitionPlaybackLifecycle(get().lifecycle, {
+        type: 'start-requested',
+        attemptId,
+        mode: 'normal',
+        message: 'Preparing playback...',
+        transportAnchor,
+      });
+
+      set({
+        lifecycle: startingLifecycle,
+        ...projectPlaybackLifecycle(startingLifecycle),
+        runtimeScoreStatus: null,
+        runtimeControlPending: null,
+        runtimeControlError: null,
+        clock: null,
+        display: IDLE_PLAYBACK_DISPLAY,
+      });
+
+      try {
+        await useProjectStore.getState().flushPendingPatches();
+
+        if (!hasStartingAuthority(get().lifecycle, attemptId)) {
+          return;
+        }
+
+        const playing = await window.blueAPI.restartPlayback();
+
+        const current = get().lifecycle;
+        const transitioned = transitionPlaybackLifecycle(current, {
+          type: 'start-confirmed',
+          attemptId,
+          playing,
+          defaultAnchor: transportAnchor,
+        });
+
+        if (transitioned !== current) {
+          set({
+            lifecycle: transitioned,
+            ...projectPlaybackLifecycle(transitioned),
+            ...(transitioned.phase === 'stopped'
+              ? { clock: null, display: IDLE_PLAYBACK_DISPLAY }
+              : {}),
+          });
+
+          if (
+            transitioned.phase === 'playing' &&
+            ('followApplied' in current ? !current.followApplied : true) &&
+            transitioned.mode === 'normal'
+          ) {
+            applyFollowOnStartRule(get(), set);
+          } else if (transitioned.phase === 'stopped') {
+            restoreFollowFromSaved(get(), set);
+          }
+        }
+      } catch (err: unknown) {
+        const current = get().lifecycle;
+        if (
+          (current.phase === 'starting' || current.phase === 'stopping') &&
+          current.attemptId === attemptId
+        ) {
+          get().setError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    },
+
+    auditionScoreObjects: async (objectIds, owner) => {
+      if (
+        (Array.isArray(objectIds) && objectIds.length === 0) ||
+        get().status === 'starting' ||
+        get().status === 'stopping'
+      ) {
+        return;
+      }
+
+      retireRuntimeScoreSession(get().runtimeScoreStatus);
+      const attemptId = ++nextAttemptIdentity;
+
+      const startingLifecycle = transitionPlaybackLifecycle(get().lifecycle, {
+        type: 'start-requested',
+        attemptId,
+        mode: 'audition',
+        audition: {
+          owner: owner ?? {},
+          librarySessionId: Array.isArray(objectIds) ? null : objectIds.librarySessionId,
+        },
+        message: 'Preparing audition...',
+        transportAnchor: null,
+      });
+
+      set({
+        lifecycle: startingLifecycle,
+        ...projectPlaybackLifecycle(startingLifecycle),
+        runtimeScoreStatus: null,
+        runtimeControlPending: null,
+        runtimeControlError: null,
+        clock: null,
+        display: IDLE_PLAYBACK_DISPLAY,
+      });
+
+      try {
+        await useProjectStore.getState().flushPendingPatches();
+
+        if (!hasStartingAuthority(get().lifecycle, attemptId)) {
+          return;
+        }
+
+        const playing = await window.blueAPI.auditionScoreObjects(
+          Array.isArray(objectIds) ? [...objectIds] : objectIds,
+        );
+
+        const current = get().lifecycle;
+        const transitioned = transitionPlaybackLifecycle(current, {
+          type: 'start-confirmed',
+          attemptId,
+          playing,
+          defaultAnchor: null,
+        });
+
+        if (transitioned !== current) {
+          set({
+            lifecycle: transitioned,
+            ...projectPlaybackLifecycle(transitioned),
+            ...(transitioned.phase === 'stopped'
+              ? { clock: null, display: IDLE_PLAYBACK_DISPLAY }
+              : {}),
+          });
+
+          if (transitioned.phase === 'stopped') {
+            restoreFollowFromSaved(get(), set);
+          }
+        }
+      } catch (err: unknown) {
+        const current = get().lifecycle;
+        if (
+          (current.phase === 'starting' || current.phase === 'playing') &&
+          current.attemptId === attemptId
+        ) {
+          get().setError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    },
+
+    stopAuditioning: async (owner) => {
+      if (!get().isAuditioning || (owner && get().auditionOwner !== owner)) return;
+      await get().stop();
+    },
+
+    stop: async () => {
+      const runtime = get().runtimeScoreStatus;
+      if (
+        runtime?.path === 'runtime' &&
+        runtime.transport !== 'starting' &&
+        !isTerminalRuntimeScoreTransport(runtime.transport)
+      ) {
+        const outcome = await dispatchRuntimeTransportControl('stop');
+        const latestRuntime = get().runtimeScoreStatus;
+        const stillActiveRuntime =
+          latestRuntime?.path === 'runtime' &&
+          !isTerminalRuntimeScoreTransport(latestRuntime.transport);
+        if (outcome === 'admitted' || !stillActiveRuntime) {
+          return;
+        }
+      }
       const current = get().lifecycle;
       const transitioned = transitionPlaybackLifecycle(current, {
-        type: 'start-confirmed',
-        attemptId,
-        playing,
-        defaultAnchor: null,
+        type: 'stop-requested',
       });
 
       if (transitioned !== current) {
         set({
           lifecycle: transitioned,
           ...projectPlaybackLifecycle(transitioned),
-          ...(transitioned.phase === 'stopped'
-            ? { clock: null, display: IDLE_PLAYBACK_DISPLAY }
-            : {}),
         });
+      }
 
-        if (transitioned.phase === 'stopped') {
-          restoreFollowFromSaved(get(), set);
+      await window.blueAPI.stopPlayback();
+    },
+
+    setPlaying: (playing) => {
+      const current = get().lifecycle;
+      if (!playing && !isPlaybackLifecycleTerminal(current)) {
+        const currentClock = get().clock;
+        if (currentClock !== null) {
+          retiredSessionWatermark = Math.max(retiredSessionWatermark, currentClock.sessionId);
         }
       }
-    } catch (err: unknown) {
-      const current = get().lifecycle;
-      if (
-        (current.phase === 'starting' || current.phase === 'playing') &&
-        current.attemptId === attemptId
-      ) {
-        get().setError(err instanceof Error ? err.message : String(err));
+
+      const defaultAnchor = clonePlaybackTransportAnchor(useProjectStore.getState().transport);
+      const attemptId = ++nextAttemptIdentity;
+
+      const transitioned = transitionPlaybackLifecycle(current, {
+        type: 'set-playing-requested',
+        playing,
+        attemptId,
+        defaultAnchor,
+      });
+
+      if (transitioned === current) {
+        return;
       }
-    }
-  },
 
-  stopAuditioning: async (owner) => {
-    if (!get().isAuditioning || (owner && get().auditionOwner !== owner)) return;
-    await get().stop();
-  },
-
-  stop: async () => {
-    const current = get().lifecycle;
-    const transitioned = transitionPlaybackLifecycle(current, {
-      type: 'stop-requested',
-    });
-
-    if (transitioned !== current) {
       set({
         lifecycle: transitioned,
         ...projectPlaybackLifecycle(transitioned),
+        ...(!playing ? { clock: null, display: IDLE_PLAYBACK_DISPLAY } : {}),
       });
-    }
 
-    await window.blueAPI.stopPlayback();
-  },
-
-  setPlaying: (playing) => {
-    const current = get().lifecycle;
-    if (!playing && !isPlaybackLifecycleTerminal(current)) {
-      const currentClock = get().clock;
-      if (currentClock !== null) {
-        retiredSessionWatermark = Math.max(retiredSessionWatermark, currentClock.sessionId);
+      if (playing) {
+        if (
+          (current.phase === 'starting' && current.mode === 'normal' && !current.followApplied) ||
+          isPlaybackLifecycleTerminal(current)
+        ) {
+          applyFollowOnStartRule(get(), set);
+        }
+      } else {
+        restoreFollowFromSaved(get(), set);
       }
-    }
+    },
 
-    const defaultAnchor = clonePlaybackTransportAnchor(useProjectStore.getState().transport);
-    const attemptId = ++nextAttemptIdentity;
+    setStatus: ({ status, message, renderStartTime, auditioning }) => {
+      const current = get().lifecycle;
+      const normalizedStatus: PlaybackStatus =
+        status === 'starting' ||
+        status === 'playing' ||
+        status === 'stopping' ||
+        status === 'stopped' ||
+        status === 'error'
+          ? status
+          : 'idle';
 
-    const transitioned = transitionPlaybackLifecycle(current, {
-      type: 'set-playing-requested',
-      playing,
-      attemptId,
-      defaultAnchor,
-    });
-
-    if (transitioned === current) {
-      return;
-    }
-
-    set({
-      lifecycle: transitioned,
-      ...projectPlaybackLifecycle(transitioned),
-      ...(!playing ? { clock: null, display: IDLE_PLAYBACK_DISPLAY } : {}),
-    });
-
-    if (playing) {
       if (
-        (current.phase === 'starting' && current.mode === 'normal' && !current.followApplied) ||
-        isPlaybackLifecycleTerminal(current)
+        normalizedStatus === 'stopped' ||
+        normalizedStatus === 'idle' ||
+        normalizedStatus === 'error'
       ) {
-        applyFollowOnStartRule(get(), set);
+        const currentClock = get().clock;
+        if (currentClock !== null) {
+          retiredSessionWatermark = Math.max(retiredSessionWatermark, currentClock.sessionId);
+        }
       }
-    } else {
-      restoreFollowFromSaved(get(), set);
-    }
-  },
 
-  setStatus: ({ status, message, renderStartTime, auditioning }) => {
-    const current = get().lifecycle;
-    const normalizedStatus: PlaybackStatus =
-      status === 'starting' ||
-      status === 'playing' ||
-      status === 'stopping' ||
-      status === 'stopped' ||
-      status === 'error'
-        ? status
-        : 'idle';
+      const defaultAnchor = clonePlaybackTransportAnchor(useProjectStore.getState().transport);
+      const attemptId = ++nextAttemptIdentity;
 
-    if (
-      normalizedStatus === 'stopped' ||
-      normalizedStatus === 'idle' ||
-      normalizedStatus === 'error'
-    ) {
+      const transitioned = transitionPlaybackLifecycle(current, {
+        type: 'status-reported',
+        status: normalizedStatus,
+        message,
+        renderStartTime,
+        auditioning,
+        attemptId,
+        defaultAnchor,
+      });
+
+      if (normalizedStatus === 'error') showPlaybackError(message);
+
+      const isTerminal = isPlaybackLifecycleTerminal(transitioned);
+      const currentRuntime = get().runtimeScoreStatus;
+      const hasActiveRuntimeStatus =
+        currentRuntime?.path === 'runtime' &&
+        !isTerminalRuntimeScoreTransport(currentRuntime.transport);
+      const shouldRetireRuntime =
+        isTerminal && !preserveRuntimeStatusOnTerminalSetStatus && hasActiveRuntimeStatus;
+      if (shouldRetireRuntime) {
+        retireRuntimeScoreSession(currentRuntime);
+      }
+
+      const isNowPlaying = transitioned.phase === 'playing';
+      const wasAlreadyPlaying =
+        get().isPlaying || (!isPlaybackLifecycleTerminal(current) && current.phase === 'playing');
+      const shouldApplyFollow =
+        isNowPlaying &&
+        transitioned.mode === 'normal' &&
+        !wasAlreadyPlaying &&
+        (!('followApplied' in current) || !current.followApplied);
+
+      set({
+        lifecycle: transitioned,
+        ...projectPlaybackLifecycle(transitioned),
+        ...(isTerminal ? { clock: null, display: IDLE_PLAYBACK_DISPLAY } : {}),
+        ...(shouldRetireRuntime
+          ? {
+              runtimeScoreStatus: null,
+              runtimeControlPending: null,
+              runtimeControlError: null,
+            }
+          : isTerminal && !preserveRuntimeStatusOnTerminalSetStatus
+            ? { runtimeControlPending: null }
+            : {}),
+        ...(normalizedStatus === 'starting' && isPlaybackLifecycleTerminal(current)
+          ? { clock: null, display: IDLE_PLAYBACK_DISPLAY }
+          : {}),
+      });
+
+      if (shouldApplyFollow) {
+        applyFollowOnStartRule(get(), set);
+      } else if (isTerminal) {
+        restoreFollowFromSaved(get(), set);
+      }
+    },
+
+    setError: (error) => {
+      showPlaybackError(error);
+      retireRuntimeScoreSession(get().runtimeScoreStatus);
       const currentClock = get().clock;
       if (currentClock !== null) {
         retiredSessionWatermark = Math.max(retiredSessionWatermark, currentClock.sessionId);
       }
-    }
-
-    const defaultAnchor = clonePlaybackTransportAnchor(useProjectStore.getState().transport);
-    const attemptId = ++nextAttemptIdentity;
-
-    const transitioned = transitionPlaybackLifecycle(current, {
-      type: 'status-reported',
-      status: normalizedStatus,
-      message,
-      renderStartTime,
-      auditioning,
-      attemptId,
-      defaultAnchor,
-    });
-
-    if (normalizedStatus === 'error') showPlaybackError(message);
-
-    const isTerminal = isPlaybackLifecycleTerminal(transitioned);
-    const isNowPlaying = transitioned.phase === 'playing';
-    const wasAlreadyPlaying =
-      get().isPlaying || (!isPlaybackLifecycleTerminal(current) && current.phase === 'playing');
-    const shouldApplyFollow =
-      isNowPlaying &&
-      transitioned.mode === 'normal' &&
-      !wasAlreadyPlaying &&
-      (!('followApplied' in current) || !current.followApplied);
-
-    set({
-      lifecycle: transitioned,
-      ...projectPlaybackLifecycle(transitioned),
-      ...(isTerminal ? { clock: null, display: IDLE_PLAYBACK_DISPLAY } : {}),
-      ...(normalizedStatus === 'starting' && isPlaybackLifecycleTerminal(current)
-        ? { clock: null, display: IDLE_PLAYBACK_DISPLAY }
-        : {}),
-    });
-
-    if (shouldApplyFollow) {
-      applyFollowOnStartRule(get(), set);
-    } else if (isTerminal) {
+      const transitioned = transitionPlaybackLifecycle(get().lifecycle, {
+        type: 'error-occurred',
+        message: error,
+      });
+      set({
+        lifecycle: transitioned,
+        ...projectPlaybackLifecycle(transitioned),
+        runtimeScoreStatus: null,
+        runtimeControlPending: null,
+        runtimeControlError: null,
+        clock: null,
+        display: IDLE_PLAYBACK_DISPLAY,
+      });
       restoreFollowFromSaved(get(), set);
-    }
-  },
+    },
 
-  setError: (error) => {
-    showPlaybackError(error);
-    const currentClock = get().clock;
-    if (currentClock !== null) {
-      retiredSessionWatermark = Math.max(retiredSessionWatermark, currentClock.sessionId);
-    }
-    const transitioned = transitionPlaybackLifecycle(get().lifecycle, {
-      type: 'error-occurred',
-      message: error,
-    });
-    set({
-      lifecycle: transitioned,
-      ...projectPlaybackLifecycle(transitioned),
-      clock: null,
-      display: IDLE_PLAYBACK_DISPLAY,
-    });
-    restoreFollowFromSaved(get(), set);
-  },
+    acceptRuntimeScoreStatus: (status) => {
+      const state = get();
+      const current = state.runtimeScoreStatus;
+      if (
+        status.sequence <= lastRuntimeStatusSequence ||
+        (status.path === 'runtime' && current && status.sessionId < current.sessionId) ||
+        (status.path === 'runtime' && status.sessionId <= retiredRuntimeSession) ||
+        (status.documentId && status.documentId !== getProjectDocumentId())
+      )
+        return;
 
-  acceptPlaybackClock: (snapshot) => {
-    set((state) => {
-      if (isPlaybackLifecycleTerminal(state.lifecycle)) {
-        return state;
+      lastRuntimeStatusSequence = status.sequence;
+      if (status.path === 'static') {
+        retireRuntimeScoreSession(current);
+        set({ runtimeScoreStatus: status, runtimeControlPending: null, runtimeControlError: null });
+        return;
       }
 
-      if (snapshot.sessionId <= retiredSessionWatermark) {
-        return state;
+      const { transport } = status;
+      const terminal = isTerminalRuntimeScoreTransport(transport);
+      const pending = state.runtimeControlPending;
+      const appliedOrObsolete =
+        Boolean(status.controlFailure) ||
+        !pending ||
+        pending.sessionId !== status.sessionId ||
+        terminal ||
+        (pending.type === 'pause' && transport === 'paused') ||
+        (pending.type === 'resume' && transport === 'playing');
+      if (terminal) retireRuntimeScoreSession(status);
+      set({
+        runtimeScoreStatus: status,
+        runtimeControlPending: appliedOrObsolete ? null : pending,
+        runtimeControlError:
+          status.controlFailure ??
+          (current?.path === 'runtime' &&
+          current.sessionId === status.sessionId &&
+          !current.controlFailure
+            ? state.runtimeControlError
+            : null),
+        clock: null,
+      });
+
+      if (!state.isAuditioning) {
+        if (terminal) {
+          preserveRuntimeStatusOnTerminalSetStatus = true;
+          try {
+            state.setStatus({
+              status: 'stopped',
+              message: transport === 'completed' ? 'Runtime Score playback completed.' : undefined,
+            });
+          } finally {
+            preserveRuntimeStatusOnTerminalSetStatus = false;
+          }
+        } else if (transport === 'starting') {
+          if (state.status !== 'starting' && state.status !== 'stopping')
+            state.setStatus({ status: 'starting' });
+        } else if (state.status !== 'playing' && state.status !== 'stopping') {
+          state.setStatus({ status: 'playing' });
+        }
       }
+    },
 
-      const currentClock = state.clock;
+    controlRuntimeScore: async (type, positionBeat) => {
+      if (type === 'seek') {
+        if (positionBeat !== undefined) {
+          await dispatchRuntimeSeekControl(positionBeat);
+        }
+        return;
+      }
+      await dispatchRuntimeTransportControl(type);
+    },
 
-      if (currentClock && currentClock.sessionId === snapshot.sessionId) {
-        if (snapshot.sequence < currentClock.sequence) {
+    seekRuntimeScore: async (positionBeat) => {
+      await dispatchRuntimeSeekControl(positionBeat);
+    },
+
+    acceptPlaybackClock: (snapshot) => {
+      set((state) => {
+        if (
+          isPlaybackLifecycleTerminal(state.lifecycle) ||
+          state.runtimeScoreStatus?.path === 'runtime'
+        ) {
           return state;
         }
-      }
 
-      if (currentClock && snapshot.sessionId < currentClock.sessionId) {
-        return state;
-      }
-
-      if (currentClock && snapshot.sessionId > currentClock.sessionId) {
-        retiredSessionWatermark = Math.max(retiredSessionWatermark, currentClock.sessionId);
-      }
-
-      const isSameSession = currentClock !== null && currentClock.sessionId === snapshot.sessionId;
-      const sampleRate = snapshot.sampleRate ?? (isSameSession ? currentClock.sampleRate : null);
-      const ksmps = snapshot.ksmps ?? (isSameSession ? currentClock.ksmps : null);
-      const receivedAtMs = Date.now();
-      const nextClock: PlaybackClockState = {
-        sessionId: snapshot.sessionId,
-        sampleFrames: snapshot.sampleFrames,
-        sequence: snapshot.sequence,
-        sampleRate,
-        ksmps,
-        receivedAtMs,
-      };
-
-      return {
-        clock: nextClock,
-        display: derivePlaybackDisplayState(nextClock, receivedAtMs),
-      };
-    });
-  },
-
-  toggleFollowPlayback: () => {
-    get().setFollowPlaybackEnabled(!get().followPlayback);
-  },
-
-  setFollowPlaybackEnabled: (enabled) => {
-    const previousSaved = get().savedFollowPlayback;
-    set({ followPlayback: enabled, savedFollowPlayback: enabled });
-    mirrorFollowState(enabled);
-
-    const updatePreferences = window.blueAPI?.updatePlaybackPreferences;
-    if (!updatePreferences) return;
-
-    void updatePreferences({ followPlayback: enabled })
-      .then((result) => {
-        if (!result?.ok && get().savedFollowPlayback === enabled) {
-          set({ savedFollowPlayback: previousSaved });
+        if (snapshot.sessionId <= retiredSessionWatermark) {
+          return state;
         }
-      })
-      .catch(() => {
-        if (get().savedFollowPlayback === enabled) {
-          set({ savedFollowPlayback: previousSaved });
+
+        const currentClock = state.clock;
+
+        if (currentClock && currentClock.sessionId === snapshot.sessionId) {
+          if (snapshot.sequence < currentClock.sequence) {
+            return state;
+          }
         }
+
+        if (currentClock && snapshot.sessionId < currentClock.sessionId) {
+          return state;
+        }
+
+        if (currentClock && snapshot.sessionId > currentClock.sessionId) {
+          retiredSessionWatermark = Math.max(retiredSessionWatermark, currentClock.sessionId);
+        }
+
+        const isSameSession =
+          currentClock !== null && currentClock.sessionId === snapshot.sessionId;
+        const sampleRate = snapshot.sampleRate ?? (isSameSession ? currentClock.sampleRate : null);
+        const ksmps = snapshot.ksmps ?? (isSameSession ? currentClock.ksmps : null);
+        const receivedAtMs = Date.now();
+        const nextClock: PlaybackClockState = {
+          sessionId: snapshot.sessionId,
+          sampleFrames: snapshot.sampleFrames,
+          sequence: snapshot.sequence,
+          sampleRate,
+          ksmps,
+          receivedAtMs,
+        };
+
+        return {
+          clock: nextClock,
+          display: derivePlaybackDisplayState(nextClock, receivedAtMs),
+        };
       });
-  },
+    },
 
-  applyResolvedFollowPlayback: (enabled) => {
-    set({ followPlayback: enabled, savedFollowPlayback: enabled });
-  },
+    toggleFollowPlayback: () => {
+      get().setFollowPlaybackEnabled(!get().followPlayback);
+    },
 
-  suspendFollowForSession: () => {
-    const state = get();
-    if (!state.isPlaying || !state.followPlayback) return;
-    set({ followPlayback: false });
-    mirrorFollowState(false);
-  },
+    setFollowPlaybackEnabled: (enabled) => {
+      const previousSaved = get().savedFollowPlayback;
+      set({ followPlayback: enabled, savedFollowPlayback: enabled });
+      mirrorFollowState(enabled);
 
-  restoreFollowFromSaved: () => {
-    restoreFollowFromSaved(get(), set);
-  },
+      const updatePreferences = window.blueAPI?.updatePlaybackPreferences;
+      if (!updatePreferences) return;
 
-  toggleFollowPlaybackOnStart: () => {
-    const previous = get().followPlaybackOnStart;
-    const next = !previous;
-    set({ followPlaybackOnStart: next });
+      void updatePreferences({ followPlayback: enabled })
+        .then((result) => {
+          if (!result?.ok && get().savedFollowPlayback === enabled) {
+            set({ savedFollowPlayback: previousSaved });
+          }
+        })
+        .catch(() => {
+          if (get().savedFollowPlayback === enabled) {
+            set({ savedFollowPlayback: previousSaved });
+          }
+        });
+    },
 
-    const updatePreferences = window.blueAPI?.updatePlaybackPreferences;
-    if (!updatePreferences) return;
+    applyResolvedFollowPlayback: (enabled) => {
+      set({ followPlayback: enabled, savedFollowPlayback: enabled });
+    },
 
-    void updatePreferences({ followPlaybackOnStart: next })
-      .then((result) => {
-        if (!result?.ok && get().followPlaybackOnStart === next) {
-          set({ followPlaybackOnStart: previous });
-        }
-      })
-      .catch(() => {
-        if (get().followPlaybackOnStart === next) {
-          set({ followPlaybackOnStart: previous });
-        }
+    suspendFollowForSession: () => {
+      const state = get();
+      if (!state.isPlaying || !state.followPlayback) return;
+      set({ followPlayback: false });
+      mirrorFollowState(false);
+    },
+
+    restoreFollowFromSaved: () => {
+      restoreFollowFromSaved(get(), set);
+    },
+
+    toggleFollowPlaybackOnStart: () => {
+      const previous = get().followPlaybackOnStart;
+      const next = !previous;
+      set({ followPlaybackOnStart: next });
+
+      const updatePreferences = window.blueAPI?.updatePlaybackPreferences;
+      if (!updatePreferences) return;
+
+      void updatePreferences({ followPlaybackOnStart: next })
+        .then((result) => {
+          if (!result?.ok && get().followPlaybackOnStart === next) {
+            set({ followPlaybackOnStart: previous });
+          }
+        })
+        .catch(() => {
+          if (get().followPlaybackOnStart === next) {
+            set({ followPlaybackOnStart: previous });
+          }
+        });
+    },
+
+    applyResolvedFollowPlaybackOnStart: (enabled) => {
+      set({ followPlaybackOnStart: enabled });
+    },
+
+    applyResolvedPlaybackFps: (fps) => {
+      const playbackFps = normalizePlaybackFps(fps);
+      if (get().playbackFps !== playbackFps) set({ playbackFps });
+    },
+
+    hydrateFromProgramSettings: (settings) => {
+      const savedFollowPlayback = settings.playback.followPlayback;
+      const playbackFps = normalizePlaybackFps(settings.playback.playbackFps);
+      set({
+        followPlayback: savedFollowPlayback,
+        savedFollowPlayback,
+        followPlaybackOnStart: settings.playback.followPlaybackOnStart,
+        playbackFps,
+        latencyCorrection: settings.playback.playbackLatencyCorrection,
       });
-  },
+    },
 
-  applyResolvedFollowPlaybackOnStart: (enabled) => {
-    set({ followPlaybackOnStart: enabled });
-  },
-
-  applyResolvedPlaybackFps: (fps) => {
-    const playbackFps = normalizePlaybackFps(fps);
-    if (get().playbackFps !== playbackFps) set({ playbackFps });
-  },
-
-  hydrateFromProgramSettings: (settings) => {
-    const savedFollowPlayback = settings.playback.followPlayback;
-    const playbackFps = normalizePlaybackFps(settings.playback.playbackFps);
-    set({
-      followPlayback: savedFollowPlayback,
-      savedFollowPlayback,
-      followPlaybackOnStart: settings.playback.followPlaybackOnStart,
-      playbackFps,
-      latencyCorrection: settings.playback.playbackLatencyCorrection,
-    });
-  },
-
-  tickDisplay: () => {
-    const state = get();
-    const { clock, latencyCorrection } = state;
-    if (!clock) return;
-    const raw = derivePlaybackDisplayState(clock, Date.now());
-    if (latencyCorrection !== 0 && raw.source !== 'idle-anchor') {
-      const sampleRate = clock.sampleRate && clock.sampleRate > 0 ? clock.sampleRate : null;
-      if (sampleRate) {
-        const correctedFrames = Math.max(0, raw.sampleFrames - latencyCorrection * sampleRate);
-        raw.sampleFrames = correctedFrames;
-        raw.elapsedSeconds = correctedFrames / sampleRate;
+    tickDisplay: () => {
+      const state = get();
+      const { clock, latencyCorrection } = state;
+      if (!clock) return;
+      const raw = derivePlaybackDisplayState(clock, Date.now());
+      if (latencyCorrection !== 0 && raw.source !== 'idle-anchor') {
+        const sampleRate = clock.sampleRate && clock.sampleRate > 0 ? clock.sampleRate : null;
+        if (sampleRate) {
+          const correctedFrames = Math.max(0, raw.sampleFrames - latencyCorrection * sampleRate);
+          raw.sampleFrames = correctedFrames;
+          raw.elapsedSeconds = correctedFrames / sampleRate;
+        }
       }
-    }
-    const prev = state.display;
-    if (
-      prev.source === raw.source &&
-      Math.abs(prev.sampleFrames - raw.sampleFrames) < 1 &&
-      Math.abs(prev.elapsedSeconds - raw.elapsedSeconds) < 0.001
-    ) {
-      return;
-    }
-    set({ display: raw });
-  },
+      const prev = state.display;
+      if (
+        prev.source === raw.source &&
+        Math.abs(prev.sampleFrames - raw.sampleFrames) < 1 &&
+        Math.abs(prev.elapsedSeconds - raw.elapsedSeconds) < 0.001
+      ) {
+        return;
+      }
+      set({ display: raw });
+    },
 
-  reset: () => {
-    const { savedFollowPlayback, followPlayback, followPlaybackOnStart, playbackFps } = get();
-    const idleLifecycle = transitionPlaybackLifecycle(get().lifecycle, {
-      type: 'reset-requested',
-    });
-    set({
-      lifecycle: idleLifecycle,
-      ...projectPlaybackLifecycle(idleLifecycle),
-      followPlayback: savedFollowPlayback,
-      savedFollowPlayback,
-      followPlaybackOnStart,
-      playbackFps,
-      latencyCorrection: 0,
-      clock: null,
-      display: IDLE_PLAYBACK_DISPLAY,
-    });
-    if (followPlayback !== savedFollowPlayback) {
-      mirrorFollowState(savedFollowPlayback);
+    reset: () => {
+      const {
+        savedFollowPlayback,
+        followPlayback,
+        followPlaybackOnStart,
+        playbackFps,
+        runtimeScoreStatus,
+      } = get();
+      retireRuntimeScoreSession(runtimeScoreStatus);
+      const idleLifecycle = transitionPlaybackLifecycle(get().lifecycle, {
+        type: 'reset-requested',
+      });
+      set({
+        lifecycle: idleLifecycle,
+        ...projectPlaybackLifecycle(idleLifecycle),
+        followPlayback: savedFollowPlayback,
+        savedFollowPlayback,
+        followPlaybackOnStart,
+        playbackFps,
+        latencyCorrection: 0,
+        runtimeScoreStatus: null,
+        runtimeControlPending: null,
+        runtimeControlError: null,
+        clock: null,
+        display: IDLE_PLAYBACK_DISPLAY,
+      });
+      if (followPlayback !== savedFollowPlayback) {
+        mirrorFollowState(savedFollowPlayback);
+      }
+    },
+  };
+});
+
+(globalThis as unknown as Record<symbol, (positionBeat: number) => (() => void) | undefined>)[
+  Symbol.for('blue.renderer.runtimeScoreSeekHandler')
+] = (positionBeat) => {
+  const status = usePlaybackStore.getState().runtimeScoreStatus;
+  if (status?.path !== 'runtime' || isTerminalRuntimeScoreTransport(status.transport)) return;
+  return () => {
+    const playback = usePlaybackStore.getState();
+    if (playback.runtimeScoreStatus?.sessionId === status.sessionId) {
+      void playback.seekRuntimeScore(positionBeat);
     }
-  },
-}));
+  };
+};

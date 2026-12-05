@@ -1,31 +1,1921 @@
+#include "csound/RuntimeScoreHost.h"
 #include "csound/CsoundLoader.h"
 #include "csound/CsoundRuntimeServices.h"
 #include "engine/CsoundEngine.h"
+#include "engine/RuntimeScoreSession.h"
+#include "ipc/SharedMemory.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
-#include <iostream>
+#include <cmath>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 
 namespace {
 constexpr int kCtestSkipReturnCode = 77;
+using Loader = blue::CsoundLoader;
 
 void require(bool condition, const std::string &message) {
   if (!condition) {
     throw std::runtime_error(message);
   }
 }
+
+void checkLegacyFiniteVoiceRelease() {
+  const std::unique_ptr<blue::csound::CSOUND, blue::csound::csoundDestroy_t>
+      instance(Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
+  auto *csound = instance.get();
+  require(csound != nullptr, "Failed to create legacy overlap fixture");
+  require(Loader::csoundSetOption(csound, "-n") == 0, "Failed to select null audio");
+  require(Loader::csoundSetOption(csound, "-d") == 0, "Failed to disable displays");
+  require(Loader::csoundCompileOrc(csound, R"(
+sr = 48000
+ksmps = 48
+nchnls = 1
+0dbfs = 1
+instr 1
+  Sp1 sprintf "p1-%d", p4
+  Sp2 sprintf "p2-%d", p4
+  Sp3 sprintf "p3-%d", p4
+  Sblocks sprintf "blocks-%d", p4
+  Srelease sprintf "release-%d", p4
+  chnset p1, Sp1
+  chnset p2, Sp2
+  chnset p3, Sp3
+  xtratim 0.025
+  kblocks timeinstk
+  krelease release
+  chnset kblocks, Sblocks
+  chnset krelease, Srelease
+  asig init 0
+  out asig
+endin
+)", 0) == 0, "Failed to compile legacy overlap fixture");
+  require(Loader::csoundStart(csound) == 0, "Failed to start legacy overlap fixture");
+  const auto perform = [csound](int blocks) {
+    for (int block = 0; block < blocks; ++block) {
+      require(Loader::csoundPerformKsmps(csound) == 0,
+              "Legacy overlap performance stopped unexpectedly");
+    }
+  };
+  const auto read = [csound](const char *field, int voice) {
+    const std::string name = std::string(field) + '-' + std::to_string(voice);
+    int error = 0;
+    const double value = Loader::csoundGetControlChannel(csound, name.c_str(), &error);
+    require(error == 0, "Could not read overlap channel " + name);
+    return value;
+  };
+
+  perform(1000);
+  Loader::csoundEventString(csound, "i 1 0 0.4 1\ni 1 0 0.4 2\ni 1 0 0.4 3", 0);
+  perform(1);
+  for (int voice = 1; voice <= 3; ++voice) {
+    require(read("blocks", voice) == 1 && read("p1", voice) == 1 &&
+                read("p2", voice) == 1 && read("p3", voice) == 0.4,
+            "Legacy overlap did not start identically at the requested block");
+  }
+  Loader::csoundEventString(csound, "i -1 0 0", 0);
+  perform(20);
+  for (int voice = 1; voice <= 3; ++voice) {
+    require(read("blocks", voice) == 21 && read("release", voice) == 0,
+            "Negative p1 affected a legacy finite voice");
+  }
+  perform(398);
+  std::array<double, 3> tailBlocks{};
+  for (int voice = 1; voice <= 3; ++voice) {
+    require(read("release", voice) == 1,
+            "Legacy finite voice skipped its natural release tail");
+    tailBlocks[voice - 1] = read("blocks", voice);
+  }
+  perform(28);
+  for (int voice = 1; voice <= 3; ++voice) {
+    const auto finished = read("blocks", voice);
+    require(finished > tailBlocks[voice - 1] && finished == read("blocks", 1) &&
+                finished >= 424 && finished <= 426,
+            "Legacy finite voices did not finish together after their tails");
+  }
+  std::cout << "Legacy overlap fixture: three voices at p2=1, negative p1 did "
+               "not release a finite voice, all finished at voice block "
+            << read("blocks", 1) << '\n';
+}
+constexpr double kRuntimeSampleRate = 48000;
+constexpr uint32_t kRuntimeBlock = 64;
+constexpr blue::RuntimeScoreOwner kFixtureOwner{42, 17};
+using Code = blue::RuntimeScoreResultCode;
+using Command = blue::RuntimeScoreCommandKind;
+using Transport = blue::RuntimeScoreWireTransport;
+
+const char *runtimeOrchestra = R"(
+;@blue-score-host-v1
+sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+gkGain chnexport "runtime-gain", 3
+gkFixed chnexport "runtime-fixed", 3
+gkFixed init 1
+instr 1
+;@blue-score-voice 1
+  xtratim 0.020
+  chnset p1, "runtime-p1"
+  chnset p3, "runtime-p3"
+  krelease release
+  asig = p4 * (1 - krelease / 2)
+  out asig
+  chnmix asig, "runtime-mix"
+;@blue-score-end
+endin
+instr 2
+;@blue-score-voice 2
+  istarts chnget "runtime-note-starts"
+  chnset istarts + 1, "runtime-note-starts"
+  chnset p4, "runtime-last-onset-amplitude"
+  asig = p4
+  out asig
+  chnmix asig, "runtime-mix"
+;@blue-score-end
+endin
+instr 3
+;@blue-score-voice 3
+  kage timeinstk
+  asignal = p4 * kage
+  chnmix asignal, "runtime-track"
+;@blue-score-end
+endin
+instr 99
+  atrack chnget "runtime-track"
+  ktarget chnget "runtime-track-gate"
+  kgate init 1
+  kstep = ksmps / (0.005 * sr)
+  kgate += limit(ktarget - kgate, -kstep, kstep)
+  atrack *= kgate
+  out atrack
+  chnclear "runtime-track"
+  amix chnget "runtime-mix"
+  amix += atrack
+  kmix downsamp amix
+  kgain chnget "runtime-gain"
+  chnset active:k(1), "runtime-original-active"
+  chnset kmix, "runtime-rendered"
+  chnset kgain, "runtime-observed-gain"
+  chnclear "runtime-mix"
+endin
+alwayson 99
+)";
+
+blue::RuntimeScoreEvent event(uint64_t key, double start, double end,
+                              double instrument, double amplitude) {
+  return {key, start, end, {instrument, start, end - start, amplitude}};
+}
+
+blue::RuntimeScoreCandidate score(uint64_t revision, double end,
+                                  std::vector<blue::RuntimeScoreEvent> events) {
+  return {kFixtureOwner, revision, revision - 1, end, 0.04,
+          {{0, 60, false}}, std::move(events), {}};
+}
+
+struct RuntimeBlock {
+  blue::RuntimeScoreStatus status;
+  double samples;
+  double gain;
+};
+
+class RuntimeFixture {
+public:
+  explicit RuntimeFixture(const blue::csound::ScoreVoiceApi &api = *Loader::scoreHostApi(),
+                          bool clips = false, const char *options = "-n -d -m0",
+                          std::string customOrchestra = {}, double sampleRate = kRuntimeSampleRate)
+      : csound(Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy) {
+    require(csound != nullptr, "Failed to create Runtime Score audio fixture");
+    require(Loader::csoundSetOption(csound.get(), options) == 0,
+            "Failed to configure Runtime Score test audio");
+    std::string orchestra = customOrchestra.empty() ? runtimeOrchestra : customOrchestra;
+    if (clips && customOrchestra.empty()) {
+      orchestra.insert(orchestra.find("sr ="), ";@blue-score-clips-v2\n;@blue-clip-targets 1 2 3 4\n");
+      orchestra += R"(
+instr 4
+  blueClipVoice p1
+  setksmps 16
+  ilast pindex 32767
+  chnset ilast, "clip-last-field"
+  chnset pcount(), "clip-field-count"
+endin
+)";
+      for (const auto id : {1, 2, 3}) {
+        const auto mark = ";@blue-score-voice " + std::to_string(id);
+        orchestra.replace(orchestra.find(mark), mark.size(), "blueClipVoice p1");
+      }
+    }
+    require(blue::compileScoreOrchestra(csound.get(), orchestra) == 0,
+            "Failed to compile Runtime Score tap orchestra");
+    require(Loader::csoundStart(csound.get()) == 0, "Failed to start Runtime Score fixture");
+    void *gain = nullptr;
+    require(Loader::csoundGetChannelPtr(csound.get(), &gain, "runtime-gain",
+                                       blue::csound::CSOUND_CONTROL_CHANNEL |
+                                           blue::csound::CSOUND_INPUT_CHANNEL) == 0 &&
+                gain != nullptr,
+            "Failed to bind Runtime Score automation channel");
+    void *fixed = nullptr;
+    require(Loader::csoundGetChannelPtr(csound.get(), &fixed, "runtime-fixed",
+                                       blue::csound::CSOUND_CONTROL_CHANNEL |
+                                           blue::csound::CSOUND_INPUT_CHANNEL) == 0 && fixed,
+            "Failed to bind Runtime Score fixed channel");
+    session = std::make_unique<blue::RuntimeScoreSession>(
+        kFixtureOwner, sampleRate, kRuntimeBlock, csound.get(), api,
+        [gain, fixed](const std::string &name) {
+          if (name == "runtime-gain") return static_cast<double *>(gain);
+          return name == "runtime-fixed" ? static_cast<double *>(fixed) : nullptr;
+        },
+        [] { return uint64_t{1}; }, clips);
+    require(session->prepareHost(), "Selected Csound rejected Runtime Score test profile");
+  }
+
+  ~RuntimeFixture() { blue::discardScoreHost(csound.get()); }
+
+  void publish(blue::RuntimeScoreCandidate candidate) {
+    const bool initial = candidate.expectedAppliedRevision == 0;
+    require(session->publish(std::move(candidate)).code == Code::ADMITTED,
+            "Runtime Score fixture candidate was not admitted");
+    if (initial) {
+      std::string error;
+      require(session->bindInitialChannels(error), error);
+    }
+  }
+
+  Code tryPublish(blue::RuntimeScoreCandidate candidate) {
+    return session->publish(std::move(candidate)).code;
+  }
+
+  void control(Command action, uint64_t revision, double beat = 0) {
+    require(session->control({kFixtureOwner, nextCommand++, revision, action, beat}).code ==
+                Code::ADMITTED,
+            "Runtime Score fixture command was not admitted");
+  }
+
+  void loop(double start, double end) {
+    const auto result = session->control(
+        {kFixtureOwner, nextCommand++, 1, Command::SET_LOOP, 0, true, start, end});
+    require(result.code == Code::ADMITTED, "Runtime Score fixture loop was not admitted");
+  }
+
+  RuntimeBlock step() {
+    const auto boundary = session->boundary();
+    require(boundary != blue::RuntimeScoreSession::Boundary::Failed,
+            "Runtime Score fixture failed at a control boundary");
+    const auto status = session->status({kFixtureOwner, nextCommand - 1});
+    require(status.failedDispatchCount == 0, "Runtime Score fixture lost a due event");
+    if (boundary == blue::RuntimeScoreSession::Boundary::Complete ||
+        boundary == blue::RuntimeScoreSession::Boundary::Stopped) {
+      return {status, 0, 0};
+    }
+    const double samples = renderHostBlock();
+    session->didPerformBlock();
+    return {status, samples, channel("runtime-observed-gain")};
+  }
+
+  blue::RuntimeScoreClipsStatus clipsStatus() { return session->clipsStatus(); }
+
+  double renderHostBlock() {
+    require(Loader::csoundPerformKsmps(csound.get()) == 0,
+            "Csound stopped before the Runtime Score fixture");
+    return channel("runtime-rendered");
+  }
+
+  double channel(const char *name) const {
+    int error = 0;
+    const double value = Loader::csoundGetControlChannel(csound.get(), name, &error);
+    require(error == 0, std::string("Could not read Runtime Score test channel ") + name);
+    return value;
+  }
+
+  void trackGate(double value) {
+    Loader::csoundSetControlChannel(csound.get(), "runtime-track-gate", value);
+  }
+
+  blue::csound::ScoreActivation activation(uint64_t triggerId) const {
+    blue::csound::ScoreTriggerResult result{};
+    require(Loader::scoreHostApi()->trigger(csound.get(), triggerId, &result) == 0 && result.state == 1,
+            "Cannot resolve sounding Track note");
+    return result.activation;
+  }
+
+  void requireSounding(const blue::csound::ScoreActivation &activation) const {
+    uint32_t state = 0;
+    require(Loader::scoreHostApi()->activation(csound.get(), &activation, &state) == 0 && state == 1,
+            "Mute or unmute replaced or released a Track note");
+  }
+
+  void unrelatedLiveInput() {
+    Loader::csoundEventString(csound.get(), "i 1.125 0 3 0.5", 0);
+  }
+
+private:
+  std::unique_ptr<blue::csound::CSOUND, blue::csound::csoundDestroy_t> csound;
+  std::unique_ptr<blue::RuntimeScoreSession> session;
+  uint64_t nextCommand = 1;
+};
+
+void checkRuntimeScoreClipsEngine(const char *options) {
+  for (const int rate : {44100, 48000}) {
+    blue::CsoundEngine engine;
+    engine.setThreadPriorityElevationEnabled(false);
+    require(engine.create() && engine.setOption(options), engine.getLastError());
+    require(engine.compileOrc(runtimeOrchestra), engine.getLastError());
+    require(engine.runtimeScoreClipsStatus({}).readiness != blue::RuntimeScoreReadiness::READY,
+            "ordinary Runtime Score orchestra must refuse a launcher owner");
+    // A fresh performance is needed to switch orchestra modes.
+    engine.destroy();
+    require(engine.create() && engine.setOption(options), engine.getLastError());
+    std::string orchestra = R"(
+;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets 1
+sr = )" + std::to_string(rate) + R"(
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+instr 1
+blueClipVoice p1
+  asig oscili p4, 440
+  outs asig, asig
+endin
+)";
+    require(engine.compileOrc(orchestra) && engine.readScore("f 0 z"), engine.getLastError());
+    const auto ready = engine.runtimeScoreClipsStatus({});
+    require(ready.readiness == blue::RuntimeScoreReadiness::READY && ready.owner.generation != 0,
+            "stock Csound with a stereo DAC and a typical project sample rate is ready for Clips");
+    const blue::RuntimeScoreOwner owner{1, ready.owner.generation};
+    auto candidate = score(1, 0, {});
+    candidate.owner = owner;
+    candidate.tailSeconds = 0;
+    require(engine.publishRuntimeScore(candidate).code == Code::UNAVAILABLE,
+            "launcher orchestra must refuse an ordinary Runtime Score ownership claim");
+    candidate.clips = {{{11, 0.1, true, {event(1, 0, 0.1, 1, 0.001)}}}};
+    require(engine.publishRuntimeScore(std::move(candidate)).code == Code::ADMITTED && engine.start(),
+            engine.getLastError());
+    require(!engine.readScore("i 1 0 0.01 0.001"), "launcher owns all active score input");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (engine.runtimeScoreClipsStatus(owner).frame < 0.15 * rate &&
+           std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const auto status = engine.runtimeScoreClipsStatus(owner);
+    require(status.frame >= 0.15 * rate && status.appliedRevision == 1 && status.activeCount == 1 &&
+                status.activeInstanceIds[0] == 11 && engine.runtimeScoreStatus({}).failedDispatchCount == 0,
+            "stock Csound runs the launcher clock and dispatches a second pass");
+    const blue::RuntimeScoreOwner stale{1, ready.owner.generation + 1};
+    require(engine.runtimeScoreClipsStatus(stale).activeCount == 0,
+            "a stale generation cannot observe current clip activations");
+    engine.stop();
+    require(engine.runtimeScoreClipsStatus(owner).activeCount == 0, "engine stop clears all clip activations");
+    engine.destroy();
+  }
+}
+
+void checkRuntimeScoreClipsAudio(const char *options) {
+  RuntimeFixture fixture(*Loader::scoreHostApi(), true, options);
+  const blue::RuntimeScoreClip loop{1, 0.08, true, {event(1, 0, 0.08, 1.125, 0.25)}};
+  const blue::RuntimeScoreClip shot{2, 0.15, false, {event(1, 0, 0.15, 1.125, 0.5)}};
+  auto candidate = score(1, 0, {});
+  candidate.tailSeconds = 0;
+  candidate.clips = {{loop, shot}};
+  candidate.fixedChannels.emplace_back("runtime-fixed", 0.5);
+  fixture.publish(candidate);
+
+  const auto started = fixture.step();
+  require(started.status.frame == 0 && started.status.appliedRevision == 1 && started.samples == 0.75 &&
+              fixture.clipsStatus().activeCount == 2 && fixture.channel("runtime-fixed") == 0.5,
+          "stock Csound renders both members of the scene at the adoption boundary");
+  require(fixture.channel("runtime-original-active") == 2 && fixture.channel("runtime-p1") == 1.125 &&
+              fixture.channel("runtime-p3") == 0.15,
+          "both activations run on the authored numeric definition with the supplied fractional p1 and duration");
+
+  candidate.revision = 2;
+  candidate.expectedAppliedRevision = 1;
+  candidate.clips = {{loop}};
+  fixture.publish(candidate);
+  auto block = fixture.step();
+  require(block.status.frame == kRuntimeBlock && block.samples == 0.5 &&
+              fixture.clipsStatus().activeCount == 1 && fixture.clipsStatus().activeInstanceIds[0] == 1,
+          "release the one-shot into its Csound tail while the loop stays sounding");
+  while (block.status.frame < 20 * kRuntimeBlock) block = fixture.step();
+  require(block.samples == 0.25, "removed one-shot tail clears independently");
+
+  while (block.status.frame < 3840) block = fixture.step();
+  require(block.status.frame == 3840 && block.samples == 0.375,
+          "unchanged clip retriggers on its own loop boundary with the outgoing tail");
+
+  candidate.revision = 3;
+  candidate.expectedAppliedRevision = 2;
+  candidate.clips->clear();
+  fixture.publish(candidate);
+  block = fixture.step();
+  while (block.status.frame < 3840 + 20 * kRuntimeBlock) block = fixture.step();
+  require(block.samples == 0 && fixture.clipsStatus().activeCount == 0 &&
+              block.status.transport == Transport::PLAYING,
+          "an empty launcher stays ready with no audio after release");
+  fixture.unrelatedLiveInput();
+  fixture.step();
+  require(fixture.channel("runtime-original-active") == 1, "ordinary input plays the same compiled definition");
+  candidate.revision = 4;
+  candidate.expectedAppliedRevision = 3;
+  candidate.clips = {{loop}};
+  fixture.publish(candidate);
+  require(fixture.step().samples == 0.75, "an ordinary and a clip note can sound with identical p1");
+  candidate.revision = 5;
+  candidate.expectedAppliedRevision = 4;
+  candidate.clips->clear();
+  fixture.publish(candidate);
+  for (int i = 0; i < 20; ++i) block = fixture.step();
+  require(block.samples == 0.5 && fixture.channel("runtime-original-active") == 1,
+          "clip stop leaves an ordinary Csound voice on the same instrument sounding");
+  auto wide = event(1, 0, 1, 4, 0.25);
+  wide.pfields.resize(32767);
+  wide.pfields.back() = 123.75;
+  candidate.revision = 6;
+  candidate.expectedAppliedRevision = 5;
+  candidate.clips = {{{3, 1, false, {std::move(wide)}}}};
+  fixture.publish(candidate);
+  fixture.step();
+  require(fixture.channel("clip-field-count") == 32767 && fixture.channel("clip-last-field") == 123.75,
+          "compiled instruments with local ksmps receive the full stock numeric field count");
+  fixture.control(Command::STOP, 6);
+  require(fixture.step().status.transport == Transport::STOPPED,
+          "global stop closes the launcher");
+}
+
+void checkQuantizedClipAudio(const char *options) {
+  RuntimeFixture fixture(*Loader::scoreHostApi(), true, options);
+  blue::RuntimeScoreClip outgoing{1, 8, true, {event(1, 0, 8, 2, 0.25)}};
+  const blue::RuntimeScoreClip incoming{2, 8, true, {event(1, 0, 8, 2, 0.5)}};
+  auto candidate = score(1, 0, {});
+  candidate.tempo.front().bpm = 123;
+  candidate.tailSeconds = 0;
+  candidate.clips = {{outgoing}};
+  fixture.publish(candidate);
+  require(fixture.step().samples == 0.25, "a stopped launcher starts at beat zero");
+
+  candidate.revision = outgoing.stopRevision = 2;
+  candidate.expectedAppliedRevision = 1;
+  candidate.clipLaunchGrid = {{0, 4}};
+  candidate.clips = {{outgoing, incoming}};
+  fixture.publish(candidate);
+  const double downbeat = 4 * 60 * kRuntimeSampleRate / 123;
+  auto block = fixture.step();
+  while (block.status.frame < downbeat) {
+    require(block.samples == 0.25 && fixture.clipsStatus().queuedCount == 1,
+            "only the outgoing clip sounds before the bar line");
+    block = fixture.step();
+  }
+  require(block.status.frame - downbeat < kRuntimeBlock && block.samples == 0.5 &&
+              fixture.clipsStatus().queuedCount == 0 && fixture.clipsStatus().activeInstanceIds[0] == 2,
+          "stock Csound switches the rendered signal on the first block at the shared downbeat");
+}
+
+void checkLegatoClipAudio(const char *options) {
+  constexpr uint64_t framesPerBeat = 6400; // 450 BPM at 48 kHz.
+  for (const auto mode : {blue::ClipLaunchMode::FromStart, blue::ClipLaunchMode::FromClip,
+                          blue::ClipLaunchMode::FromProject}) {
+    RuntimeFixture fixture(*Loader::scoreHostApi(), true, options);
+    auto candidate = score(1, 0, {});
+    candidate.tempo.front().bpm = 450;
+    candidate.tailSeconds = 0;
+    candidate.clips.emplace();
+    fixture.publish(candidate);
+    for (uint64_t frame = 0; frame < 2 * framesPerBeat; frame += kRuntimeBlock) fixture.step();
+
+    blue::RuntimeScoreClip source{1, 4, true, {}, 0, 1};
+    candidate.revision = 2;
+    candidate.expectedAppliedRevision = 1;
+    candidate.clips = {{source}};
+    fixture.publish(candidate);
+    for (uint64_t frame = 2 * framesPerBeat; frame < 5 * framesPerBeat; frame += kRuntimeBlock) fixture.step();
+
+    source.stopRevision = 3;
+    const blue::RuntimeScoreClip phrase{2, 16, true,
+        {event(1, 0, 1, 2, 0.125), event(2, 2, 3, 2, 0.375), event(3, 8, 9, 2, 0.625)}, 0, 1};
+    candidate.revision = 3;
+    candidate.expectedAppliedRevision = 2;
+    candidate.clipLaunchGrid = {{0, 4}};
+    candidate.clipLaunchMode = mode;
+    candidate.clips = {{source, phrase}};
+    fixture.publish(candidate);
+    for (uint64_t frame = 5 * framesPerBeat; frame < 8 * framesPerBeat; frame += kRuntimeBlock)
+      require(fixture.step().samples == 0, "no incoming phrase audio before bar three");
+    const double expected = mode == blue::ClipLaunchMode::FromStart ? 0.125 :
+                            mode == blue::ClipLaunchMode::FromClip ? 0.375 : 0.625;
+    require(fixture.step().samples == expected && fixture.channel("runtime-note-starts") == 1,
+            "stock Csound renders only the attack at the selected entry beat on the downbeat");
+  }
+}
+
+struct AudioClipCaptureDirectory {
+  const std::filesystem::path path = std::filesystem::temp_directory_path() /
+      ("blue-clip-audio-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  AudioClipCaptureDirectory() {
+    require(std::filesystem::create_directory(path), "Could not create the clip audio fixture directory");
+  }
+  ~AudioClipCaptureDirectory() {
+    if (std::getenv("BLUE_KEEP_CLIP_AUDIO_FIXTURES")) {
+      std::cout << "Retained native clip audio fixtures in " << path.u8string() << '\n';
+    } else {
+      std::error_code error;
+      std::filesystem::remove_all(path, error);
+    }
+  }
+};
+
+void writeDryStereoClip(const std::filesystem::path &path, int rate, uint32_t frames, bool differentTrack) {
+  std::ofstream out(path, std::ios::binary);
+  require(out.good(), "Could not write the precomputed clip PCM fixture");
+  const auto littleEndian = [&](uint32_t value, int width) {
+    for (int byte = 0; byte < width; ++byte) out.put(static_cast<char>((value >> (8 * byte)) & 255));
+  };
+  out.write("RIFF", 4);
+  littleEndian(36 + 4 * frames, 4);
+  out.write("WAVEfmt ", 8);
+  littleEndian(16, 4);
+  littleEndian(1, 2);
+  littleEndian(2, 2);
+  littleEndian(rate, 4);
+  littleEndian(4 * rate, 4);
+  littleEndian(4, 2);
+  littleEndian(16, 2);
+  out.write("data", 4);
+  littleEndian(4 * frames, 4);
+  for (uint32_t frame = 0; frame < frames; ++frame) {
+    const double phase = 2 * std::acos(-1.) * frame / rate;
+    // Model the production dry file's in-budget edge guard without requiring Node in native CI.
+    const double ramp = std::clamp((static_cast<double>(frames - frame) - kRuntimeBlock) /
+                                      (0.001 * rate), 0., 1.);
+    const double edge = ramp * ramp * (3 - 2 * ramp);
+    const double left = 0.30 * edge * std::sin(phase * (differentTrack ? 560 : 440));
+    const double right = -0.13 * edge * std::sin(phase * (differentTrack ? 880 : 660));
+    littleEndian(static_cast<uint16_t>(std::lround(left * 32767)), 2);
+    littleEndian(static_cast<uint16_t>(std::lround(right * 32767)), 2);
+  }
+  require(out.good(), "Could not finish the precomputed clip PCM fixture");
+}
+
+std::string clipPathLiteral(const std::filesystem::path &path) {
+  std::string quoted = "\"";
+  for (const auto character : path.generic_u8string()) {
+    if (character == '"' || character == '\\') quoted += '\\';
+    quoted += character;
+  }
+  return quoted + '"';
+}
+
+std::string clipTapOrchestra(int rate, const std::filesystem::path &capture, bool launcher) {
+  std::string orchestra = "sr = " + std::to_string(rate) + R"(
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+gkGain chnexport "runtime-gain", 3
+gkFixed chnexport "runtime-fixed", 3
+)";
+  if (launcher) orchestra += ";@blue-score-host-v1\n;@blue-score-clips-v2\n;@blue-clip-targets 1 2\n";
+  for (const auto track : {1, 2}) {
+    const auto trackText = std::to_string(track);
+    orchestra += "instr " + trackText + "\n";
+    if (launcher) {
+      // The launcher uses the same numeric UTF-8 path packet and remaining p3
+      // contract as the generated Track AudioClip reader.
+      orchestra += R"(blueClipVoice p1
+Sfile init ""
+iField = 13
+while iField < 13 + p4 do
+  iByte pindex iField
+  Sbyte sprintf "%c", iByte
+  Sfile strcat Sfile, Sbyte
+  iField += 1
+od
+iOffset = p5 + max(p6, p7 - p3)
+)";
+    } else {
+      orchestra += "Sfile = p4\niOffset = p5\n";
+    }
+    orchestra += R"(aLeft, aRight diskin2 Sfile, 1, iOffset, 0
+outs aLeft, aRight
+)";
+    orchestra += "iStarts chnget \"starts-" + trackText + "\"\n";
+    orchestra += "chnset iStarts + 1, \"starts-" + trackText + "\"\n";
+    orchestra += "chnset filesr(Sfile), \"source-rate-" + trackText + "\"\n";
+    orchestra += "chnset filenchnls(Sfile), \"source-channels-" + trackText + "\"\n";
+    orchestra += "chnset filelen(Sfile), \"source-seconds-" + trackText + "\"\n";
+    orchestra += "chnmix aLeft, \"left-" + trackText + "\"\n";
+    orchestra += "chnmix aRight, \"right-" + trackText + "\"\nendin\n";
+  }
+  orchestra += R"(instr 99
+aL1 chnget "left-1"
+aR1 chnget "right-1"
+aL2 chnget "left-2"
+aR2 chnget "right-2"
+)";
+  orchestra += "fout " + clipPathLiteral(capture) + R"(, 0, aL1, aR1, aL2, aR2
+chnclear "left-1", "right-1", "left-2", "right-2"
+chnset 0, "runtime-rendered"
+chnset 0, "runtime-observed-gain"
+endin
+alwayson 99
+)";
+  return orchestra;
+}
+
+using ClipTapFrame = std::array<float, 4>;
+
+std::vector<ClipTapFrame> readClipTap(const std::filesystem::path &file) {
+  const auto bytes = std::filesystem::file_size(file);
+  require(bytes > 0 && bytes % sizeof(ClipTapFrame) == 0, "Csound wrote an incomplete clip audio capture");
+  std::vector<ClipTapFrame> frames(bytes / sizeof(ClipTapFrame));
+  std::ifstream input(file, std::ios::binary);
+  require(static_cast<bool>(input.read(reinterpret_cast<char *>(frames.data()), bytes)),
+          "Could not read captured Csound audio");
+  return frames;
+}
+
+std::vector<ClipTapFrame> directClipReference(
+    int rate, const std::filesystem::path &capture,
+    const std::filesystem::path &shortClip, const std::filesystem::path &longClip) {
+  {
+    const std::unique_ptr<blue::csound::CSOUND, blue::csound::csoundDestroy_t>
+        instance(Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
+    auto *csound = instance.get();
+    const auto orchestra = clipTapOrchestra(rate, capture, false);
+    require(csound && Loader::csoundSetOption(csound, "-n -d -m0") == 0 &&
+                Loader::csoundCompileOrc(csound, orchestra.c_str(), 0) == 0 &&
+                Loader::csoundStart(csound) == 0,
+            "Could not start the direct Score audio reference");
+    const auto scoreText = "i 1 0 0.1 " + clipPathLiteral(shortClip) +
+        " 0\ni 2 0 0.15 " + clipPathLiteral(longClip) + " 0";
+    Loader::csoundEventString(csound, scoreText.c_str(), 0);
+    for (int frame = 0; frame < rate / 5; frame += kRuntimeBlock) {
+      require(Loader::csoundPerformKsmps(csound) == 0, "Direct Score reference stopped early");
+    }
+    for (const int track : {1, 2}) {
+      const auto read = [&](const std::string &property) {
+        int error = 0;
+        const auto key = "source-" + property + '-' + std::to_string(track);
+        const auto value = Loader::csoundGetControlChannel(csound, key.c_str(), &error);
+        require(error == 0, "Could not inspect prepared WAV metadata");
+        return value;
+      };
+      require(read("rate") == rate && read("channels") == 2 &&
+                  std::lround(read("seconds") * rate) == (track == 1 ? rate / 10 : 3 * rate / 20),
+              "The prepared audio must be stereo, at the output rate, and exactly one musical cycle");
+    }
+  }
+  return readClipTap(capture);
+}
+
+blue::RuntimeScoreClip preparedAudioClip(
+    uint64_t instance, uint32_t track, double beats, const std::filesystem::path &dryFile) {
+  const auto filename = dryFile.generic_u8string();
+  auto note = event(1, 0, beats, track, static_cast<double>(filename.size()));
+  note.pfields.insert(note.pfields.end(), {0, 0, beats * 0.4, 0, 0, 0, 0, 0});
+  for (const unsigned char byte : filename) note.pfields.push_back(byte);
+  return {instance, beats, true, {std::move(note)}, 0, track, true};
+}
+
+void compareClipTap(const ClipTapFrame &actual, const ClipTapFrame &expected,
+                    size_t actualChannel, size_t expectedChannel) {
+  require(std::abs(actual[actualChannel] - expected[expectedChannel]) < 0.0001 &&
+              std::abs(actual[actualChannel + 1] - expected[expectedChannel + 1]) < 0.0001,
+          "The numerical reader's audible phase, level or stereo order disagreed with direct Score");
+}
+
+void checkPreparedClipPcm(const char *options) {
+  constexpr int wraps = 32;
+  const AudioClipCaptureDirectory workspace;
+  const char *preparedRoot = std::getenv("BLUE_PREPARED_CLIP_PCM_ROOT");
+  for (const int rate : {44100, 48000}) {
+    const std::string suffix = std::to_string(rate);
+    const auto shortFile = (preparedRoot ? std::filesystem::u8path(preparedRoot) : workspace.path) /
+        ("short-" + suffix + ".wav");
+    const auto launcherShortFile = workspace.path / ("dry beat $short-" + suffix + ".wav");
+    const auto longFile = (preparedRoot ? std::filesystem::u8path(preparedRoot) : workspace.path) /
+        ("long-" + suffix + ".wav");
+    const uint64_t shortFrames = rate / 10, longFrames = 3 * rate / 20;
+    if (!preparedRoot) {
+      writeDryStereoClip(shortFile, rate, shortFrames, false);
+      writeDryStereoClip(longFile, rate, longFrames, true);
+    }
+    std::filesystem::copy_file(shortFile, launcherShortFile);
+    const auto oracle = directClipReference(rate, workspace.path / ("score-" + suffix + ".raw"), shortFile, longFile);
+    require(oracle.size() >= longFrames, "The direct Score capture ended prematurely");
+    for (const size_t channel : {0, 1, 2, 3}) {
+      const auto end = oracle.begin() + 256;
+      require(std::any_of(oracle.begin(), end, [channel](const auto &sample) {
+                return std::abs(sample[channel]) > 0.1;
+              }), "The direct Score reference has no stereo audio");
+    }
+
+    const auto capturedFile = workspace.path / ("launcher-" + suffix + ".raw");
+    const auto shortClip = preparedAudioClip(111, 1, 0.25, launcherShortFile);
+    const auto longClip = preparedAudioClip(222, 2, 0.375, longFile);
+    auto candidate = score(1, 0, {});
+    candidate.tempo.front().bpm = 150;
+    candidate.tailSeconds = 0;
+    candidate.clips = {{shortClip, longClip}};
+    std::array<std::vector<uint64_t>, 2> onsets;
+    uint64_t released = 0;
+    {
+      RuntimeFixture fixture(*Loader::scoreHostApi(), true, options,
+                             clipTapOrchestra(rate, capturedFile, true), rate);
+      fixture.publish(candidate);
+      while (onsets[1].size() <= wraps) {
+        const auto block = fixture.step();
+        const auto captureStart = [&](size_t track, const char *channel, uint64_t duration) {
+          const auto starts = fixture.channel(channel);
+          if (starts == onsets[track].size()) return;
+          const auto expected = onsets[track].size() * duration;
+          require(starts == onsets[track].size() + 1 && block.status.frame >= expected &&
+                      block.status.frame - expected < kRuntimeBlock,
+                  "A captured clip onset missed its absolute beat boundary");
+          onsets[track].push_back(block.status.frame);
+        };
+        captureStart(0, "starts-1", shortFrames);
+        captureStart(1, "starts-2", longFrames);
+        require(block.status.frame <= wraps * longFrames + kRuntimeBlock, "A clip skipped its 32nd wrap");
+      }
+      require(fixture.clipsStatus().activeCount == 2, "Mixed-length scene lost a voice");
+      candidate.revision = 2;
+      candidate.expectedAppliedRevision = 1;
+      candidate.clips->clear();
+      fixture.publish(candidate);
+      released = fixture.step().status.frame;
+      for (int block = 0; block < 8; ++block) fixture.step();
+      require(fixture.clipsStatus().activeCount == 0, "Clip release left an active file reader");
+    }
+    const auto pcm = readClipTap(capturedFile);
+    require(pcm.size() >= released + 3 * kRuntimeBlock, "The launcher capture ended prematurely");
+    for (size_t track = 0; track < onsets.size(); ++track) {
+      const auto channel = track * 2;
+      const auto duration = track == 0 ? shortFrames : longFrames;
+      const auto edge = rate / 400; // 2.5 ms on each side of a wrap.
+      uint64_t maxOnsetDelay = 0;
+      for (size_t pass = 0; pass < onsets[track].size(); ++pass) {
+        const auto time = onsets[track][pass];
+        maxOnsetDelay = std::max(maxOnsetDelay, time - pass * duration);
+        if (time + 128 < released) {
+          for (uint64_t sample = 32; sample < 128; ++sample)
+            compareClipTap(pcm[time + sample], oracle[sample], channel, channel);
+        }
+      }
+      double stepRatio = 0, rmsRatio = 1;
+      for (const auto side : {channel, channel + 1}) {
+        double referenceStep = 0, referenceEnergy = 0;
+        for (uint64_t i = kRuntimeBlock; i < duration - 2 * kRuntimeBlock; ++i) {
+          const double sample = oracle[i][side];
+          referenceStep = std::max(referenceStep, std::abs(sample - oracle[i - 1][side]));
+          referenceEnergy += sample * sample;
+        }
+        const double typicalRms = std::sqrt(referenceEnergy / (duration - 3 * kRuntimeBlock));
+        double worstStep = 0, lowestRms = typicalRms;
+        for (size_t pass = 1; pass < onsets[track].size(); ++pass) {
+          const auto time = onsets[track][pass];
+          if (time + edge >= released) continue;
+          double seamEnergy = 0;
+          for (uint64_t sample = time - edge; sample < time + edge; ++sample) {
+            const double value = pcm[sample][side];
+            worstStep = std::max(worstStep, std::abs(value - pcm[sample - 1][side]));
+            seamEnergy += value * value;
+          }
+          lowestRms = std::min(lowestRms, std::sqrt(seamEnergy / (2 * edge)));
+        }
+        stepRatio = std::max(stepRatio, worstStep / referenceStep);
+        rmsRatio = std::min(rmsRatio, lowestRms / typicalRms);
+      }
+      std::cout << "Prepared clips " << rate << " Hz Track " << track + 1
+                << ": " << onsets[track].size() - 1 << " wraps, max onset delay " << maxOnsetDelay
+                << " frames, stereo seam-step ratio " << stepRatio << ", RMS ratio " << rmsRatio << '\n';
+      require(stepRatio <= 2 && rmsRatio >= 0.5,
+              "The prepared clip wrap exceeded the audible seam bound");
+    }
+    require(std::all_of(pcm.begin() + static_cast<ptrdiff_t>(released + 2 * kRuntimeBlock), pcm.end(),
+                        [](const ClipTapFrame &sample) { return sample == ClipTapFrame{}; }),
+            "The stock file reader still sounded after the scene was released");
+
+    for (const auto mode : {blue::ClipLaunchMode::FromStart, blue::ClipLaunchMode::FromClip,
+                            blue::ClipLaunchMode::FromProject}) {
+      const auto file = workspace.path / ("entry-" + suffix + '-' + std::to_string(static_cast<int>(mode)) + ".raw");
+      const uint64_t replacement = ((9 * rate / 50 + kRuntimeBlock - 1) / kRuntimeBlock) * kRuntimeBlock;
+      const auto incoming = preparedAudioClip(333, 1, 0.375, longFile);
+      candidate.revision = 1;
+      candidate.expectedAppliedRevision = 0;
+      candidate.clipLaunchMode = mode;
+      candidate.clips = {{shortClip, longClip}};
+      {
+        RuntimeFixture fixture(*Loader::scoreHostApi(), true, options, clipTapOrchestra(rate, file, true), rate);
+        fixture.publish(candidate);
+        for (uint64_t frame = 0; frame < replacement; frame += kRuntimeBlock) fixture.step();
+        candidate.revision = 2;
+        candidate.expectedAppliedRevision = 1;
+        candidate.clips = {{incoming, longClip}};
+        fixture.publish(candidate);
+        for (int block = 0; block < 5; ++block) fixture.step();
+      }
+      const auto entry = readClipTap(file);
+      require(entry.size() >= replacement + 128, "The legato capture ended prematurely");
+      const uint64_t source = mode == blue::ClipLaunchMode::FromStart ? 0 :
+                              mode == blue::ClipLaunchMode::FromClip ? replacement % shortFrames :
+                                                                      replacement % longFrames;
+      const uint64_t retainedStart = ((longFrames + kRuntimeBlock - 1) / kRuntimeBlock) * kRuntimeBlock;
+      for (uint64_t sample = 32; sample < 128; ++sample) {
+        compareClipTap(entry[replacement + sample], oracle[source + sample], 0, 2);
+        compareClipTap(entry[replacement + sample], oracle[replacement - retainedStart + sample], 2, 2);
+      }
+    }
+  }
+}
+
+void checkRuntimeScoreClock() {
+  RuntimeFixture fixture;
+  constexpr double loopStart = 128 / kRuntimeSampleRate;
+  constexpr double tempoChange = 192 / kRuntimeSampleRate;
+  constexpr double onset = 238.5 / kRuntimeSampleRate;
+  constexpr double loopEnd = 403 / kRuntimeSampleRate;
+  constexpr double loopFrames = 169.5;
+  constexpr double firstOnsetFrame = 87.25;
+  constexpr double noteFrames = 56;
+  constexpr uint64_t passes = 110;
+  auto candidate = score(1, 0.04,
+                         {event(1, onset, onset + (2 * noteFrames) / kRuntimeSampleRate, 2, 0.25),
+                          event(2, loopEnd, loopEnd + 0.004, 2, 0.5)});
+  candidate.tempo.push_back({tempoChange, 120, false});
+  candidate.automations.push_back(
+      {"runtime-gain", blue::AutomationCurve::LINEAR, {{0, 0}, {0.02, 1}}, true, "-1"});
+  fixture.publish(std::move(candidate));
+  fixture.loop(loopStart, loopEnd);
+  fixture.control(Command::PLAY, 1, loopStart);
+
+  uint64_t observedOnsets = 0;
+  double maxOnsetError = 0;
+  uint64_t frame = 0;
+  while (observedOnsets < passes && frame < 20000) {
+    const auto block = fixture.step();
+    require(block.status.transport == Transport::PLAYING && block.status.appliedRevision == 1 &&
+                block.status.frame == frame,
+            "Runtime Score clock did not publish the applied boundary");
+    const auto expectedPass = static_cast<uint64_t>(std::floor(frame / loopFrames));
+    const double phase = 128 + frame - expectedPass * loopFrames;
+    const double expectedBeat = (phase < 192 ? phase : 192 + 2 * (phase - 192)) /
+                                kRuntimeSampleRate;
+    require(block.status.pass == expectedPass &&
+                std::abs(block.status.positionBeat - expectedBeat) < 1e-12 &&
+                std::abs(block.gain - expectedBeat * 50) < 1e-10,
+            "Runtime Score position and automation diverged from the tempo/loop reference");
+    if (block.samples != 0) {
+      const double expected = firstOnsetFrame + observedOnsets * loopFrames;
+      const double error = frame - expected;
+      require(block.samples == 0.25 && error >= 0 && error < kRuntimeBlock,
+              "Runtime Score rendered an early, late, duplicate or half-open endpoint note");
+      maxOnsetError = std::max(maxOnsetError, error);
+      ++observedOnsets;
+    }
+    frame += kRuntimeBlock;
+  }
+  require(observedOnsets == passes, "Runtime Score loop skipped onsets");
+
+  fixture.control(Command::PAUSE, 1);
+  const auto paused = fixture.step();
+  require(paused.status.transport == Transport::PAUSED, "Pause did not apply");
+  for (int block = 0; block < 4; ++block) {
+    const auto frozen = fixture.step();
+    require(frozen.status.transport == Transport::PAUSED &&
+                frozen.status.positionBeat == paused.status.positionBeat &&
+                frozen.gain == paused.gain && frozen.samples == 0,
+            "Paused position, automation or audio advanced");
+  }
+  fixture.control(Command::SEEK, 1, onset);
+  const auto seek = fixture.step();
+  require(seek.status.transport == Transport::PAUSED &&
+              std::abs(seek.status.positionBeat - onset) < 1e-12 && seek.samples == 0,
+          "Paused seek dispatched a voice or missed its requested position");
+  fixture.control(Command::RESUME, 1);
+  const auto resumed = fixture.step();
+  require(resumed.status.transport == Transport::PLAYING && resumed.samples == 0.25,
+          "Resume did not start the onset at the seek boundary");
+  fixture.control(Command::PAUSE, 1);
+  require(fixture.step().status.transport == Transport::PAUSED, "Second pause did not apply");
+  fixture.control(Command::STOP, 1);
+  require(fixture.step().status.transport == Transport::STOPPED,
+          "Stop while paused did not transition to STOPPED after tracked voices drained");
+
+  RuntimeFixture emptyFixture;
+  emptyFixture.publish(score(1, 0.0, {}));
+  emptyFixture.control(Command::PLAY, 1, 0);
+  const auto emptyComplete = emptyFixture.step();
+  require(emptyComplete.status.transport == Transport::COMPLETED && emptyComplete.samples == 0,
+          "Empty Runtime Score range did not complete cleanly");
+
+  RuntimeFixture finiteFixture;
+  finiteFixture.publish(score(1, 0.01, {event(1, 0, 0.005, 2, 0.25)}));
+  finiteFixture.control(Command::PLAY, 1, 0);
+  int finiteSoundingBlocks = 0;
+  RuntimeBlock finiteBlock{};
+  for (int block = 0; block < 20; ++block) {
+    finiteBlock = finiteFixture.step();
+    if (finiteBlock.status.transport == Transport::COMPLETED) {
+      break;
+    }
+    if (finiteBlock.samples == 0.25) {
+      ++finiteSoundingBlocks;
+    }
+  }
+  require(finiteSoundingBlocks >= 3 && finiteBlock.status.transport == Transport::COMPLETED &&
+              finiteFixture.renderHostBlock() == 0,
+          "Finite non-looping Runtime Score did not complete cleanly after its endpoint");
+
+  std::cout << "Runtime Score actual host clock: " << observedOnsets
+            << " loop onsets, maximum error " << maxOnsetError
+            << " frames, automation matched every applied boundary\n";
+}
+
+// Inspect the previous handles immediately before forwarding each real Csound
+// dispatch, including two logically distinct onsets delivered in the wrap block.
+int32_t inspectWrapDispatch(blue::csound::CSOUND *csound, uint64_t id,
+                            const double *fields, uint32_t count, double duration) {
+  const auto *host = Loader::scoreHostApi();
+  const auto stateOf = [&](uint64_t triggerId) {
+    blue::csound::ScoreTriggerResult trigger{};
+    uint32_t state = 0;
+    if (host->trigger(csound, triggerId, &trigger) == 0 && (trigger.state == 1 || trigger.state == 4)) {
+      host->activation(csound, &trigger.activation, &state);
+    }
+    return state;
+  };
+  const bool loopStart = fields[3] == 0.25;
+  if (loopStart != (id % 2 == 1)) return -101;
+  if (!loopStart && stateOf(id - 1) != 1) return -102;
+  if (loopStart && id > 1 && (stateOf(id - 1) != 2 || stateOf(id - 2) != 2)) return -103;
+  return host->dispatch(csound, id, fields, count, duration);
+}
+
+void checkRuntimeScoreWrapRelease() {
+  auto host = *Loader::scoreHostApi();
+  host.dispatch = inspectWrapDispatch;
+  RuntimeFixture fixture(host);
+  constexpr uint64_t loopFrames = 2032;
+  constexpr double loopEnd = loopFrames / kRuntimeSampleRate;
+  fixture.publish(score(1, 1.0, {
+      event(1, 0, 1, 1.125, 0.25),
+      event(2, (loopFrames - 1) / kRuntimeSampleRate, 1, 1.125, 0.0625),
+  }));
+  fixture.loop(0, loopEnd);
+  fixture.control(Command::PLAY, 1);
+  fixture.unrelatedLiveInput();
+  uint64_t previousPass = 0;
+  uint64_t wraps = 0;
+  uint64_t tailsHeard = 0;
+  uint64_t tailBlocksLeft = 0;
+  for (uint64_t frame = 0; frame < 5 * loopFrames; frame += kRuntimeBlock) {
+    const auto block = fixture.step();
+    if (block.status.pass != previousPass) {
+      require(block.status.pass == ++previousPass, "Skipped loop pass");
+      ++wraps;
+      tailBlocksLeft = 15; // 20 ms at 48 kHz / 64 frames.
+    }
+    // Independent untracked input 0.5 and current-pass note 0.25. Across a
+    // wrap both outgoing notes contribute half amplitude until tail completion.
+    const double expected = 0.75 + (tailBlocksLeft > 0 ? 0.15625 : 0.0);
+    require(block.samples == expected, "Loop pass, release tails or independent voice changed");
+    if (tailBlocksLeft > 0) {
+      --tailBlocksLeft;
+      ++tailsHeard;
+    }
+  }
+  require(wraps == 4 && tailsHeard == 60, "Did not observe every wrap and complete tail");
+  std::cout << "Runtime Score actual host wraps: 5 loop starts, 4 outgoing onsets, "
+               "60 tail blocks; independent same-target input stayed audible\n";
+}
+
+void checkForcedLoopWrap() {
+  enum Edit { Control, SetLoop, Revision };
+  auto render = [](Edit edit) {
+    auto host = *Loader::scoreHostApi();
+    host.dispatch = inspectWrapDispatch;
+    RuntimeFixture fixture(host);
+    constexpr double shortEnd = 112 / kRuntimeSampleRate;
+    auto candidate = score(1, 1, {event(1, 0, 1, 1.125, 0.25),
+                                  event(2, 80 / kRuntimeSampleRate, 1, 1.125, 0.0625)});
+    candidate.loop = blue::RuntimeScoreLoop{true, 0, edit == Control ? shortEnd : 256 / kRuntimeSampleRate};
+    fixture.publish(candidate);
+    fixture.control(Command::PLAY, 1);
+    std::vector<double> samples;
+    for (int block = 0; block < 25; ++block) {
+      if (block == 2 && edit == SetLoop) fixture.loop(0, shortEnd);
+      if (block == 2 && edit == Revision) {
+        candidate.revision = 2;
+        candidate.expectedAppliedRevision = 1;
+        candidate.loop->endBeat = shortEnd;
+        fixture.publish(candidate);
+      }
+      const auto rendered = fixture.step();
+      require(rendered.status.appliedRevision == (edit == Revision && block >= 2 ? 2u : 1u) &&
+                  rendered.status.result.code == Code::APPLIED,
+              "shortened loop and its dependent controls must apply");
+      samples.push_back(rendered.samples);
+    }
+    return samples;
+  };
+  const auto control = render(Control);
+  require(control[0] == 0.25 && control[1] == 0.25 && control[2] == 0.40625,
+          "short loop control includes both outgoing release tails and the new head");
+  for (auto edit : {SetLoop, Revision}) {
+    require(render(edit) == control, "forced wrap must preserve real dispatch order and all rendered tails");
+  }
+}
+
+void checkRuntimeScoreLoopEditAfterCrossing() {
+  for (const bool extend : {true, false}) {
+    auto host = *Loader::scoreHostApi();
+    host.dispatch = inspectWrapDispatch;
+    RuntimeFixture fixture(host);
+    constexpr double oldEnd = 96 / kRuntimeSampleRate;
+    auto candidate = score(1, 1, {
+        event(1, 0, 1, 1.125, 0.25),
+        event(2, 80 / kRuntimeSampleRate, 1, 1.125, 0.0625),
+        event(3, oldEnd, 1, 1.125, 0.5),
+    });
+    candidate.loop = blue::RuntimeScoreLoop{true, 0, oldEnd};
+    fixture.publish(candidate);
+    fixture.control(Command::PLAY, 1);
+    require(fixture.step().samples == 0.25 && fixture.step().samples == 0.25,
+            "Expected a single sounding onset before the loop crossing");
+    if (extend) {
+      candidate.revision = 2;
+      candidate.expectedAppliedRevision = 1;
+      candidate.loop->endBeat = 192 / kRuntimeSampleRate;
+      fixture.publish(candidate);
+    } else {
+      fixture.loop(0, oldEnd);
+    }
+    const auto block = fixture.step();
+    require(block.status.frame == 128 && block.status.pass == 1 &&
+                block.status.positionBeat == 32 / kRuntimeSampleRate &&
+                block.status.appliedRevision == (extend ? 2u : 1u) &&
+                block.status.result.code == Code::APPLIED && block.samples == 0.40625,
+            "Edited wrap must sound the two outgoing tails and new loop head at project frame 32");
+  }
+}
+
+void checkRuntimeScoreTrackGate() {
+  RuntimeFixture reference;
+  RuntimeFixture muted;
+  const auto candidate = score(1, 1, {event(1, 0, 1, 3, 1.0 / 256),
+                                       event(2, 0.015625, 1, 3, 1.0 / 128)});
+  for (auto *fixture : {&reference, &muted}) {
+    fixture->publish(candidate);
+    fixture->control(Command::PLAY, 1);
+    fixture->trackGate(1);
+  }
+
+  blue::csound::ScoreActivation first{}, second{};
+  for (int block = 0; block < 40; ++block) {
+    if (block == 3 || block == 32) muted.trackGate(0);
+    if (block == 21) muted.trackGate(1);
+    const auto audible = reference.step();
+    const auto actual = muted.step();
+    // Voice amplitude encodes its age, so frame-for-frame equality also
+    // checks both advancing envelopes after the 5 ms mixer ramp.
+    const double firstSignal = (block + 1) / 256.0;
+    const double secondSignal = std::max(0, block - 11) / 128.0;
+    require(audible.samples == firstSignal + secondSignal, "Unmuted envelope reference diverged");
+    if (block == 0) first = muted.activation(1);
+    muted.requireSounding(first);
+    if (block == 12) {
+      second = muted.activation(2);
+      require(first.slot != second.slot, "Overlapping Track voices shared a handle");
+    }
+    if (block >= 12) muted.requireSounding(second);
+    if ((block >= 6 && block < 21) || block >= 35) {
+      require(actual.samples == 0, "Muted Track leaked audio after gate ramp");
+    } else if (block < 3 || (block >= 24 && block < 32)) {
+      require(actual.samples == audible.samples, "Unmuted Track lost its current envelopes");
+    }
+  }
+  std::cout << "Runtime Score actual Track gate: second activation began at block 12 while muted; "
+               "both original handles stayed sounding; undo matched the unmuted envelopes and redo silenced them\n";
+}
+
+void checkTrackedSlotReuseAndStaleHandle() {
+  const auto *api = Loader::scoreHostApi();
+  require(api != nullptr, "Blue voice host missing for slot reuse check");
+  const std::unique_ptr<blue::csound::CSOUND, blue::csound::csoundDestroy_t>
+      csound(Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
+  require(csound != nullptr, "Failed to create tracked slot reuse fixture");
+  require(Loader::csoundSetOption(csound.get(), "-n -d -m0") == 0,
+          "Failed to configure slot reuse null audio");
+  require(blue::compileScoreOrchestra(csound.get(), runtimeOrchestra) == 0,
+          "Failed to compile slot reuse orchestra");
+  require(Loader::csoundStart(csound.get()) == 0, "Failed to start slot reuse fixture");
+  require(api->prepare(csound.get(), 2) == 0,
+          "Failed to prepare bounded tracked table for slot reuse check");
+
+  const std::array<double, 4> voice1{1.125, 0, 0.5, 0.0625};
+  const std::array<double, 4> voice2{1.125, 0, 0.5, 0.125};
+  const std::array<double, 4> voice3{1.125, 0, 0.5, 0.25};
+  require(api->dispatch(csound.get(), 1, voice1.data(), 4, voice1[2]) == 0,
+          "Failed to dispatch first slot-reuse voice");
+  require(api->dispatch(csound.get(), 2, voice2.data(), 4, voice2[2]) == 0,
+          "Failed to dispatch second slot-reuse voice");
+
+  blue::csound::ScoreTriggerResult first{};
+  blue::csound::ScoreTriggerResult second{};
+  require(api->trigger(csound.get(), 1, &first) == 0 && first.state == 4,
+          "First slot-reuse voice did not activate");
+  require(api->trigger(csound.get(), 2, &second) == 0 && second.state == 4,
+          "Second slot-reuse voice did not activate");
+  require(first.activation.slot != second.activation.slot,
+          "Overlapping tracked activations shared a slot");
+
+  Loader::csoundEventString(csound.get(), "i 1.125 0 3 0.5", 0);
+  const auto renderMix = [&] {
+    require(Loader::csoundPerformKsmps(csound.get()) == 0,
+            "Slot reuse fixture stopped unexpectedly");
+    api->performed(csound.get());
+    int error = 0;
+    const double value = Loader::csoundGetControlChannel(csound.get(), "runtime-rendered", &error);
+    require(error == 0, "Could not read runtime-rendered in slot reuse fixture");
+    return value;
+  };
+  require(renderMix() == 0.6875, "Initial slot-reuse voices and live input sum mismatch");
+
+  uint32_t state = 0;
+  require(api->release(csound.get(), &first.activation, &state) == 0 && state == 2,
+          "First slot-reuse voice did not enter release");
+  for (int block = 0; block < 15; ++block) {
+    require(renderMix() == 0.65625, "First slot-reuse tail did not hold for 20 ms");
+  }
+  require(renderMix() == 0.625, "First slot-reuse voice did not finish before reuse");
+  require(api->activation(csound.get(), &first.activation, &state) == 0 && state == 3,
+          "Finished slot-reuse voice did not report finished");
+  require(api->acknowledge(csound.get(), 1) == 0,
+          "Failed to acknowledge finished slot-reuse trigger");
+
+  require(api->dispatch(csound.get(), 3, voice3.data(), 4, voice3[2]) == 0,
+          "Failed to dispatch replacement into reused tracked slot");
+  blue::csound::ScoreTriggerResult reused{};
+  require(api->trigger(csound.get(), 3, &reused) == 0 && reused.state == 4,
+          "Replacement voice in reused slot did not activate");
+  require(reused.activation.slot == first.activation.slot &&
+              reused.activation.generation == first.activation.generation + 1,
+          "Reused tracked slot did not increment activation generation");
+
+  constexpr int32_t kCsoundTrackedStale = -4;
+  require(api->activation(csound.get(), &first.activation, &state) == kCsoundTrackedStale,
+          "Stale activation handle was not rejected on observation");
+  require(api->release(csound.get(), &first.activation, &state) == kCsoundTrackedStale,
+          "Stale activation handle was not rejected on release");
+
+  require(api->activation(csound.get(), &reused.activation, &state) == 0 && state == 1 &&
+              api->activation(csound.get(), &second.activation, &state) == 0 && state == 1,
+          "Stale handle rejection disturbed active voices");
+  require(renderMix() == 0.875 && renderMix() == 0.875,
+          "Reused slot voice, surviving voice, and live input did not continue cleanly");
+  blue::discardScoreHost(csound.get());
+}
+
+void checkStockVoiceLifecycle() {
+  const auto *api = Loader::scoreHostApi();
+  auto destroy = [](blue::csound::CSOUND *instance) {
+    blue::discardScoreHost(instance);
+    Loader::csoundDestroy(instance);
+  };
+  std::unique_ptr<blue::csound::CSOUND, decltype(destroy)> instance(Loader::csoundCreate(nullptr, nullptr), destroy);
+  auto *cs = instance.get();
+  const std::string orchestra = std::string(runtimeOrchestra) + R"(
+instr 5
+;@blue-score-voice 5
+  chnset p1, "init-p1"
+  chnset p2, "init-p2"
+  chnset p3, "init-p3"
+  chnset pcount(), "field-count"
+  chnset p4, "field-four"
+  chnset p32767, "last-field"
+  kstart = p2
+  kinstr = p1
+  chnset kstart, "perf-p2"
+  chnset kinstr, "perf-p1"
+;@blue-score-end
+endin
+instr 6
+;@blue-score-voice 6
+  ibad pindex 1000
+;@blue-score-end
+endin
+instr 7
+;@blue-score-voice 7
+  turnoff(getinstance())
+;@blue-score-end
+endin
+instr 8
+;@blue-score-voice 8
+  p3 = 0
+;@blue-score-end
+endin
+)";
+  require(cs && Loader::csoundSetOption(cs, "-n -d -m0") == 0, "Stock voice lifecycle setup");
+  const std::string marked = ";@blue-score-host-v1\ninstr 1\n;@blue-score-voice ";
+  require(blue::compileScoreOrchestra(cs, marked + "2147483648\n;@blue-score-end\nendin") != 0 &&
+              blue::compileScoreOrchestra(cs, orchestra + "\ninstr 10\n;@blue-score-voice 1\n;@blue-score-end\nendin") != 0,
+          "Out-of-range and duplicate target declarations must be rejected");
+  require(blue::compileScoreOrchestra(cs, marked + "1\ninvalid_opcode()\n;@blue-score-end\nendin") != 0 &&
+              !blue::hasScoreHost(cs) && api->prepare(cs, 2) != 0,
+          "An unsuccessful compile qualified a voice host");
+  require(blue::compileScoreOrchestra(cs, orchestra) == 0 && Loader::csoundStart(cs) == 0 &&
+              api->prepare(cs, 2) == 0, "Cannot retry the voice host after a failed compile");
+  const auto block = [&] {
+    require(Loader::csoundPerformKsmps(cs) == 0, "Stock voice render stopped");
+    api->performed(cs);
+  };
+  const auto read = [&](const char *name) {
+    int32_t error = 0;
+    auto value = Loader::csoundGetControlChannel(cs, name, &error);
+    require(!error, name);
+    return value;
+  };
+  auto result = [&](uint64_t id) {
+    blue::csound::ScoreTriggerResult out{};
+    require(api->trigger(cs, id, &out) == 0, "Missing trigger outcome");
+    return out;
+  };
+  for (int i = 0; i < 12; ++i) block();
+  std::vector<double> fields(32767);
+  fields[0] = 5.125;
+  fields[1] = 2.75;
+  fields[2] = 0.5;
+  fields[3] = 0.375;
+  const double duration = 0.008;
+  fields.back() = -13.250000000000004;
+  auto tooWide = fields;
+  tooWide.push_back(1);
+  require(api->dispatch(cs, 1, tooWide.data(), tooWide.size(), duration) != 0,
+          "An oversized event consumed the trigger or was truncated");
+  require(api->dispatch(cs, 1, fields.data(), fields.size(), duration) == 0 && result(1).state == 4,
+          "Admission must precede the instrument's actual initialization");
+  block();
+  require(read("init-p1") == fields[0] && read("perf-p1") == fields[0] &&
+              read("init-p2") == fields[1] && read("perf-p2") == fields[1] &&
+              read("init-p3") == duration && read("field-count") == fields.size() &&
+              read("field-four") == fields[3] && read("last-field") == fields.back(),
+          "Authored fields changed at init or performance");
+  const auto voice = result(1).activation;
+  uint32_t state = 0;
+  auto foreign = voice;
+  ++foreign.epoch;
+  require(api->release(cs, &foreign, &state) == -4, "Foreign performance handle was accepted");
+  for (int i = 0; i < 7; ++i) block();
+  require(api->activation(cs, &voice, &state) == 0 && state == 3 &&
+              api->acknowledge(cs, 1) == 0, "Finite deadline must use engine time after a seek");
+  const double missing[]{99, 0, 1};
+  const double invalid[]{6, 0, 1};
+  const double self[]{7, 0, 1};
+  require(api->dispatch(cs, 2, missing, 3, missing[2]) != 0 &&
+              api->dispatch(cs, 2, invalid, 3, invalid[2]) == 0 &&
+              api->dispatch(cs, 3, self, 3, self[2]) == 0 &&
+              api->dispatch(cs, 4, self, 3, self[2]) == -3,
+          "Target validation and the two-record admission limit");
+  block();
+  const auto failure = result(2);
+  const auto stopped = result(3);
+  require(failure.state == 2 && api->acknowledge(cs, 2) == 0, "A failed init retained as an activation");
+  // Stock Csound completes an init-time turnoff at the next boundary.
+  block();
+  require((stopped.state == 3 || (stopped.state == 1 && api->activation(cs, &stopped.activation, &state) == 0 &&
+              state == 3)) && api->acknowledge(cs, 3) == 0,
+          "Successful self-turnoff must finish without reporting a failed init");
+  require(api->dispatch(cs, 4, fields.data(), 3, duration) == 0, "Freed capacity unavailable");
+  block();
+  require(read("field-count") == 3 && read("field-four") == 0 && read("last-field") == 0,
+          "A short note retained the field count or value of the previous wide note");
+
+  // An independent held note can share the exact authored target with a finite Blue voice.
+  Loader::csoundEventString(cs, "i 1.125 0 -1 0.5", 0);
+  block();
+  const double finite[]{1.125, 0.012, 0.5, 0.25};
+  require(api->dispatch(cs, 5, finite, 4, finite[2]) == 0, "Held input prevented independent Score dispatch");
+  block();
+  require(read("runtime-rendered") == 0.75, "Score dispatch tied into the held input");
+  const auto overlapping = result(5).activation;
+  require(api->release(cs, &overlapping, &state) == 0, "Cannot release independent Score voice");
+  for (int i = 0; i < 16; ++i) block();
+  require(read("runtime-rendered") == 0.5, "Releasing the Score voice changed the held input");
+  require(api->acknowledge(cs, 5) == 0, "Release tail did not finish");
+  const double initOnly[]{8, 0, 1};
+  require(api->dispatch(cs, 6, initOnly, 3, initOnly[2]) == 0, "Cannot submit init-only fixture");
+  block();
+  require(result(6).state == 3 && api->acknowledge(cs, 6) == 0,
+          "A successful initialization that suppressed the voice must produce a retained no-voice result");
+}
+
+void checkTempoEditOnsets() {
+  enum Edit { Control, FutureNote, FutureTempo, CurrentTempo };
+  auto render = [](double bpm, double beat, uint64_t editFrame, Edit edit) {
+    RuntimeFixture fixture;
+    const auto changedBpm = bpm == 96 ? 76 : 124;
+    const auto note = event(1, beat, beat + kRuntimeBlock * bpm / (kRuntimeSampleRate * 60), 2, 0.25);
+    auto initial = score(1, 24, {note});
+    initial.tempo[0].bpm = bpm;
+    fixture.publish(initial);
+    fixture.control(Command::PLAY, 1);
+    std::vector<uint64_t> sounding;
+    for (uint64_t frame = 0; frame <= editFrame + 128; frame += kRuntimeBlock) {
+      if (edit != Control && frame == editFrame) {
+        auto next = score(2, 24, {note});
+        next.tempo[0].bpm = edit == CurrentTempo ? changedBpm : bpm;
+        if (edit == FutureNote) next.events.push_back(event(2, 20, 21, 2, 0.5));
+        if (edit == FutureTempo) next.tempo.push_back({20, 120, false});
+        fixture.publish(next);
+      }
+      const auto block = fixture.step();
+      if (frame >= editFrame) {
+        const double beatAtEdit = editFrame * bpm / (kRuntimeSampleRate * 60);
+        const double activeBpm = edit == CurrentTempo ? changedBpm : bpm;
+        const double expected = beatAtEdit + (frame - editFrame) * activeBpm / (kRuntimeSampleRate * 60);
+        require(std::abs(block.status.positionBeat - expected) < 1e-12,
+                "tempo edit moved the musical playhead or advanced at the wrong tempo");
+      }
+      require(block.status.appliedRevision == (edit != Control && frame >= editFrame ? 2u : 1u),
+              "Expected revision was not audible at the selected frame");
+      if (block.samples != 0) {
+        require(block.samples == 0.25, "Onset doubled at a single boundary");
+        sounding.push_back(frame);
+      }
+    }
+    require(fixture.channel("runtime-note-starts") == 1, "Expected exactly one Csound initialization");
+    return sounding;
+  };
+  auto compare = [&](double bpm, double beat, uint64_t frame) {
+    const auto control = render(bpm, beat, frame, Control);
+    require(control.size() == 1, "Control must render the one-block note exactly once");
+    for (auto edit : {FutureNote, FutureTempo, CurrentTempo}) {
+      require(render(bpm, beat, frame, edit) == control,
+              "Score or tempo edit changed the rendered onset");
+    }
+  };
+  compare(96, 28.0 / 3, 280064);
+  compare(75, 25.0 / 24, 40064);
+  // The neighbouring pair collapses to one projected frame at 76 or 124 BPM.
+  // Each note must stay on the side of the old dispatch boundary where it fell.
+  compare(96, std::nextafter(28.0 / 3, 10.0), 280064);
+  compare(75, std::nextafter(25.0 / 24, 1.0), 40064);
+}
+
+void checkAuthoredRangeEdges() {
+  const double earlier = 28.0 / 3;
+  const double edge = std::nextafter(earlier, 10.0);
+  const double span = 100.0 * 76 / (kRuntimeSampleRate * 60);
+  using Loop = blue::RuntimeScoreTransport::Loop;
+  auto render = [&](double begin, double end, std::optional<Loop> loop, bool seek,
+                    int silentBlocks, double expectedAmplitude) {
+    RuntimeFixture fixture;
+    auto initial = score(1, end, {event(1, earlier, earlier + 0.001, 2, 0.25),
+                                  event(2, edge, edge + 0.001, 2, 0.5)});
+    initial.tempo[0].bpm = 76;
+    fixture.publish(initial);
+    if (loop) fixture.loop(loop->startBeat, loop->endBeat);
+    fixture.control(Command::PLAY, 1, begin);
+    if (seek) {
+      require(fixture.step().samples == 0, "Seek control starts from silence");
+      fixture.control(Command::SEEK, 1, edge);
+    }
+    for (int i = 0; i < silentBlocks; ++i) {
+      require(fixture.step().samples == 0, "Both onsets are still ahead");
+    }
+    const auto boundary = fixture.step();
+    require(fixture.channel("runtime-note-starts") == 1, "Exactly one voice starts at the authored edge");
+    require(fixture.channel("runtime-last-onset-amplitude") == expectedAmplitude,
+            "Csound initialized the wrong note at the authored edge");
+    // At a loop end Csound releases the outgoing voice before rendering the block.
+    if (!loop || loop->endBeat != edge) {
+      require(boundary.samples == expectedAmplitude, "Wrong note rendered at the authored edge");
+    }
+    fixture.step();
+    require(fixture.channel("runtime-note-starts") == 1, "The edge dispatch occurs only once");
+  };
+  render(edge, 20, {}, false, 0, 0.5);
+  render(0, 20, {}, true, 0, 0.5);
+  render(edge + span / 2, 20, Loop{edge, edge + span}, false, 1, 0.5);
+  render(edge - span, 20, Loop{edge - span, edge}, false, 2, 0.25);
+  render(edge - span, edge, {}, false, 2, 0.25);
+}
+
+void checkPausedTempoSeek() {
+  RuntimeFixture fixture;
+  const double first = 28.0 / 3;
+  const double second = std::nextafter(first, 10.0);
+  const auto notes = std::vector<blue::RuntimeScoreEvent>{
+      event(1, first, first + 0.0017, 2, 0.25), event(2, second, second + 0.0017, 2, 0.5)};
+  auto initial = score(1, 20, notes);
+  initial.tempo[0].bpm = 96;
+  fixture.publish(initial);
+  fixture.control(Command::PLAY, 1, first);
+  require(fixture.step().samples == 0.25, "Old tempo starts only the first adjacent beat");
+  fixture.control(Command::PAUSE, 1);
+  fixture.control(Command::SEEK, 1, second);
+  require(fixture.step().samples == 0, "Paused Seek leaves its target pending");
+  auto revised = score(2, 20, notes);
+  revised.tempo[0].bpm = 76;
+  fixture.publish(revised);
+  fixture.control(Command::RESUME, 2);
+  const auto resumed = fixture.step();
+  require(resumed.status.appliedRevision == 2 && resumed.samples == 0.5 &&
+              fixture.channel("runtime-note-starts") == 2,
+          "Resume starts exactly the paused target when its new projected frame matches the old note");
+  require(fixture.step().samples == 0 && fixture.channel("runtime-note-starts") == 2,
+          "No later block may replay either onset");
+}
+
+void checkOffGridReleaseEnvelope() {
+  auto render = [](int end, int changedEnd, double changedTempo, bool edit, bool undo) {
+    RuntimeFixture fixture;
+    auto candidate = [](int id, int endFrame, double bpm) {
+      auto revision = score(id, 4, {event(1, 1.0 / kRuntimeSampleRate,
+                                          endFrame / kRuntimeSampleRate, 1, 0.25)});
+      revision.tempo[0].bpm = bpm;
+      return revision;
+    };
+    fixture.publish(candidate(1, end, 60));
+    fixture.control(Command::PLAY, 1);
+    std::vector<double> envelope;
+    for (int frame = 0; frame <= 1600; frame += kRuntimeBlock) {
+      if (edit && frame == 128) {
+        auto next = candidate(2, changedEnd, changedTempo);
+        next.events.push_back(event(2, 2, 3, 2, 0.5));
+        fixture.publish(next);
+      }
+      if (undo && frame == 192) fixture.publish(candidate(3, end, 60));
+      const auto block = fixture.step();
+      const auto expected = undo && frame >= 192 ? 3u : edit && frame >= 128 ? 2u : 1u;
+      require(block.status.appliedRevision == expected, "Release fixture edit failed to apply");
+      envelope.push_back(block.samples);
+    }
+    return envelope;
+  };
+  auto releaseAt = [](const std::vector<double> &envelope, size_t frame) {
+    for (size_t i = 0; i < frame / kRuntimeBlock; ++i)
+      require(envelope[i] == (i == 0 ? 0.0 : 0.25), "Unexpected pre-release envelope");
+    require(envelope[frame / kRuntimeBlock] == 0.125, "Wrong first release block");
+    require(envelope.back() == 0.0, "Release tail must finish");
+  };
+  const auto control = render(192, 192, 60, false, false);
+  releaseAt(control, 256);
+  require(render(192, 192, 60, true, false) == control, "Unrelated edit changed release envelope");
+  releaseAt(render(448, 256, 60, true, false), 256);
+  releaseAt(render(448, 448, 120, true, false), 320);
+  const auto original = render(448, 448, 60, false, false);
+  releaseAt(original, 512);
+  require(render(448, 256, 60, true, true) == original, "Undo failed to restore the original release");
+}
+
+void checkRuntimeScoreEdits() {
+  RuntimeFixture fixture;
+  const auto first = event(1, 0, 0.5, 1.125, 0.0625);
+  const auto middle = event(2, 0, 0.5, 1.125, 0.125);
+  const auto last = event(3, 0, 0.5, 1.125, 0.25);
+  fixture.publish(score(1, 0.6, {first, middle, last}));
+  fixture.control(Command::PLAY, 1);
+  fixture.unrelatedLiveInput();
+  const auto initial = fixture.step();
+  require(initial.status.appliedRevision == 1 && initial.samples == 0.9375,
+          "Initial Score and unrelated same-target input did not sound together");
+
+  fixture.publish(score(2, 0.6, {first, last}));
+  const auto deleted = fixture.step();
+  require(deleted.status.appliedRevision == 2 && deleted.samples == 0.875,
+          "Deleting the middle source released an unrelated voice");
+
+  const auto replacement = event(1, 0, 0.5, 1.125, 0.015625);
+  fixture.publish(score(3, 0.6, {replacement, last}));
+  const auto retriggered = fixture.step();
+  require(retriggered.status.appliedRevision == 3 && retriggered.samples == 0.859375,
+          "Edited voice did not retrigger while old tails continued");
+  for (int block = 0; block < 13; ++block) {
+    require(fixture.step().samples == 0.859375, "A release tail ended prematurely");
+  }
+  require(fixture.step().samples == 0.796875, "Middle voice did not finish first");
+  require(fixture.step().samples == 0.765625,
+          "A late old-voice completion affected the replacement or unrelated input");
+  for (int block = 0; block < 3; ++block) {
+    require(fixture.step().samples == 0.765625,
+            "Replacement voice did not remain sounding after late predecessor completion");
+  }
+  const auto followUp = event(4, 0.032, 0.5, 1.125, 0.03125);
+  fixture.publish(score(4, 0.6, {replacement, last, followUp}));
+  RuntimeBlock scheduledAfterReuse{};
+  for (int block = 0; block < 20; ++block) {
+    scheduledAfterReuse = fixture.step();
+    if (scheduledAfterReuse.samples == 0.796875) {
+      break;
+    }
+  }
+  require(scheduledAfterReuse.status.appliedRevision == 4 &&
+              scheduledAfterReuse.samples == 0.796875,
+          "Follow-up voice did not start cleanly using reclaimed tracked storage");
+
+  fixture.control(Command::STOP, 4);
+  auto stopped = fixture.step();
+  for (int block = 0; block < 20 && stopped.status.transport != Transport::STOPPED; ++block) {
+    require(stopped.samples >= 0.5, "Score Stop affected unrelated live input");
+    stopped = fixture.step();
+  }
+  require(stopped.status.transport == Transport::STOPPED,
+          "Score Stop did not observe its tails through STOPPED");
+  require(fixture.renderHostBlock() == 0.5,
+          "An unrelated live voice did not survive tracked Score completion");
+  std::cout << "Runtime Score actual host edits: exact deletion, retrigger, ordered tails and "
+               "independent same-target live input\n";
+}
+
+void checkMissingAutomationBinding() {
+  RuntimeFixture fixture;
+  fixture.publish(score(1, 4, {event(1, 0, 4, 2, 0.25)}));
+  fixture.control(Command::PLAY, 1);
+  require(fixture.step().samples == 0.25 && fixture.channel("runtime-fixed") == 1,
+          "Missing-target fixture must start with the original note and fixed value");
+
+  auto edited = score(2, 4, {event(1, 0, 4, 2, 0.5)});
+  edited.automations.push_back({"missing-envelope", blue::AutomationCurve::STEP,
+                               {{0, 2}, {1, 3}}, true, "0"});
+  edited.fixedChannels.emplace_back("runtime-fixed", 9);
+  require(fixture.tryPublish(edited) == Code::REJECTED, "Missing envelope target admitted a live edit");
+  const auto retained = fixture.step();
+  require(retained.status.appliedRevision == 1 && retained.samples == 0.25 &&
+              fixture.channel("runtime-fixed") == 1,
+          "Missing envelope changed the audible revision, note, or valid fixed channel");
+
+  edited.revision = 3;
+  edited.automations[0].channelName = "runtime-gain";
+  fixture.publish(edited);
+  const auto corrected = fixture.step();
+  require(corrected.status.appliedRevision == 3 && corrected.samples == 0.5 &&
+              corrected.gain == 2 && fixture.channel("runtime-fixed") == 9,
+          "Corrected revision did not apply note, envelope and fixed value in one block");
+}
+
+void checkQueuedMixerGain() {
+  blue::SharedMemory mirror;
+  const auto name = "be-gain-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+  require(mirror.create(name), "Could not create the mixer audio mirror");
+  blue::CsoundEngine engine;
+  engine.setSharedMemory(&mirror);
+  engine.setThreadPriorityElevationEnabled(false);
+  require(engine.create(), engine.getLastError());
+  require(engine.setOption("-+rtaudio=null -odac -d -m0"), engine.getLastError());
+  const std::string orchestra = std::string(runtimeOrchestra) + R"(
+chn_k "runtime-product", 2
+chn_k "runtime-wrong-products", 2
+chn_k "runtime-filler-at-redo", 2
+instr 4
+;@blue-score-voice 4
+  if p6 == 4 && timeinstk() == 1 then
+    chnset gkGain, "runtime-filler-at-redo"
+  endif
+  asignal = p4 * gkFixed
+  out asignal
+  ksample downsamp asignal
+  chnset ksample, "runtime-product"
+  if p5 > 0 && ksample != p5 then
+    kerrors chnget "runtime-wrong-products"
+    chnset kerrors + 1, "runtime-wrong-products"
+  endif
+;@blue-score-end
+endin
+)";
+  require(engine.compileOrc(orchestra) && engine.readScore("f 0 z"), engine.getLastError());
+  const blue::RuntimeScoreOwner owner{93, engine.runtimeScoreStatus({}).owner.generation};
+  const auto publish = [&](uint64_t revision, double amplitude, double gain, double expected) {
+    auto note = event(1, 0, 8, 4, amplitude);
+    note.pfields.push_back(expected);
+    note.pfields.push_back(static_cast<double>(revision));
+    auto candidate = score(revision, 8, {std::move(note)});
+    candidate.owner = owner;
+    candidate.fixedChannels.emplace_back("runtime-fixed", gain);
+    require(engine.publishRuntimeScore(std::move(candidate)).code == Code::ADMITTED,
+            "Mixer revision was not admitted");
+  };
+  const auto waitUntil = [&](const auto &done) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    while (!done() && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    require(done(), "Timed out waiting for the audible mixer edit");
+  };
+  const auto read = [&](const std::string &name) {
+    double value = 0;
+    require(engine.getChannel(name, value), engine.getLastError());
+    return value;
+  };
+  publish(1, 0.25, 1, 0);
+  require(engine.controlRuntimeScore({owner, 1, 1, Command::PLAY}).code == Code::ADMITTED &&
+              engine.start(), "Could not start mixer audio");
+  waitUntil([&] { return read("runtime-product") == 0.25; });
+  for (size_t i = 0; i < 80; ++i)
+    require(engine.setChannel("runtime-gain", i), engine.getLastError());
+  require(engine.setChannel("runtime-fixed", 0.25), engine.getLastError());
+  const auto receipt = engine.channelWriteReceipt();
+  require(!engine.channelWriteConsumed(receipt), "Expected gain to be queued behind the backlog");
+  publish(2, 0.5, 0.75, 0.375);
+  require(engine.controlRuntimeScore({owner, 2, 2, Command::SET_LOOP}).code == Code::ADMITTED,
+          "Dependent transport command was not admitted");
+  waitUntil([&] { return engine.channelWriteConsumed(receipt) &&
+      engine.runtimeScoreStatus({owner, 0}).appliedRevision == 2; });
+  waitUntil([&] { return read("runtime-product") == 0.375 || read("runtime-wrong-products") > 0; });
+  require(read("runtime-product") == 0.375 && read("runtime-wrong-products") == 0,
+          "An older live gain overwrote the new note after revision adoption");
+  require(engine.runtimeScoreStatus({owner, 2}).result.code == Code::APPLIED,
+          "A control depending on the gain revision did not wait for adoption");
+  publish(3, 0.25, 0.25, 0.0625);
+  waitUntil([&] { return read("runtime-product") == 0.0625; });
+  for (size_t i = 0; i < 80; ++i)
+    require(engine.setChannel("runtime-gain", i), engine.getLastError());
+  require(engine.setChannel("runtime-gain", 1000), engine.getLastError());
+  publish(4, 0.5, 0.75, 0.375);
+  waitUntil([&] { return read("runtime-product") == 0.375; });
+  require(read("runtime-wrong-products") == 0, "Undo or redo rendered a mismatched gain");
+  require(read("runtime-filler-at-redo") != 1000,
+          "Unrelated queued channels delayed the mixer revision");
+  engine.stop();
+  engine.destroy();
+}
+
+void checkRuntimeScoreEngine() {
+  struct ScopedTestProfileEnv {
+    bool restoreUnset = false;
+    std::string previousValue;
+    ScopedTestProfileEnv() {
+      const char *existing = std::getenv("BLUE_RUNTIME_SCORE_TEST_PROFILE");
+      if (existing) {
+        previousValue = existing;
+      } else {
+        restoreUnset = true;
+      }
+#ifdef _WIN32
+      _putenv_s("BLUE_RUNTIME_SCORE_TEST_PROFILE", "1");
+#elif defined(__APPLE__) && defined(__aarch64__)
+      unsetenv("BLUE_RUNTIME_SCORE_TEST_PROFILE");
+#else
+      setenv("BLUE_RUNTIME_SCORE_TEST_PROFILE", "1", 1);
+#endif
+    }
+    ~ScopedTestProfileEnv() {
+#ifdef _WIN32
+      _putenv_s("BLUE_RUNTIME_SCORE_TEST_PROFILE",
+                restoreUnset ? "" : previousValue.c_str());
+#else
+      if (restoreUnset) {
+        unsetenv("BLUE_RUNTIME_SCORE_TEST_PROFILE");
+      } else {
+        setenv("BLUE_RUNTIME_SCORE_TEST_PROFILE", previousValue.c_str(), 1);
+      }
+#endif
+    }
+  } testProfileScope;
+
+  checkQueuedMixerGain();
+
+  blue::CsoundEngine engine;
+  engine.setThreadPriorityElevationEnabled(false);
+#if defined(__APPLE__) && defined(__aarch64__)
+  {
+    require(engine.create(), engine.getLastError());
+    require(engine.setOption("-+rtaudio=null -odac -d -m0"), engine.getLastError());
+    require(engine.compileOrc(runtimeOrchestra), engine.getLastError());
+    require(engine.readScore("f 0 z"), engine.getLastError());
+    setenv("BLUE_RUNTIME_SCORE_TEST_PROFILE", "0", 1);
+    const auto forcedFallback = engine.runtimeScoreStatus({});
+    require(forcedFallback.readiness == blue::RuntimeScoreReadiness::UNQUALIFIED,
+            "BLUE_RUNTIME_SCORE_TEST_PROFILE=0 did not force UNQUALIFIED fallback");
+    unsetenv("BLUE_RUNTIME_SCORE_TEST_PROFILE");
+    engine.destroy();
+  }
+#endif
+  for (const auto *options : {"-+rtaudio=pa -odac -d", "-+rtaudio=null -odac -d"}) {
+    require(engine.create(), engine.getLastError());
+    require(engine.setOption(options), engine.getLastError());
+    std::string orchestra = runtimeOrchestra;
+    if (std::string(options).find("=null") != std::string::npos) {
+      orchestra.replace(orchestra.find("48000"), 5, "44100");
+      orchestra.replace(orchestra.find("ksmps = 64"), 10, "ksmps = 32");
+    }
+    require(engine.compileOrc(orchestra), engine.getLastError());
+    require(engine.runtimeScoreStatus({}).readiness == blue::RuntimeScoreReadiness::UNQUALIFIED,
+            "An unqualified audio backend or orchestra format passed the runtime gate");
+    engine.destroy();
+  }
+  uint64_t previousGeneration = 0;
+  for (uint64_t sessionId = 1; sessionId <= 2; ++sessionId) {
+    require(engine.create(), engine.getLastError());
+    require(engine.setOption("-+rtaudio=null -odac -d -m0"), engine.getLastError());
+    require(engine.compileOrc(runtimeOrchestra), engine.getLastError());
+    require(engine.readScore("f 0 z"), engine.getLastError());
+
+    const auto earlierOrchestra = engine.runtimeScoreStatus({});
+    require(engine.compileOrc("instr 77\nendin"), engine.getLastError());
+    auto obsolete = score(1, 0.03, {});
+    obsolete.owner = {sessionId, earlierOrchestra.owner.generation};
+    require(engine.publishRuntimeScore(std::move(obsolete)).code == Code::STALE_OWNER,
+            "Recompilation admitted a candidate prepared for the old orchestra");
+    require(engine.runtimeScoreStatus({}).readiness != blue::RuntimeScoreReadiness::READY,
+            "An unmarked orchestra edit kept the old target manifest");
+    engine.destroy();
+    require(engine.create() && engine.setOption("-+rtaudio=null -odac -d -m0"), engine.getLastError());
+    require(engine.compileOrc(runtimeOrchestra), engine.getLastError());
+    const auto ready = engine.runtimeScoreStatus({});
+    require(ready.readiness == blue::RuntimeScoreReadiness::READY &&
+                ready.owner.generation != previousGeneration,
+            "Normal engine entry point did not expose a fresh qualification profile");
+    previousGeneration = ready.owner.generation;
+    const blue::RuntimeScoreOwner owner{sessionId, ready.owner.generation};
+
+    const auto unownedLookup = engine.runtimeScoreStatus({owner, 0, 1});
+    require(unownedLookup.result.code == Code::STALE_OWNER && unownedLookup.result.identity == 1,
+            "revision query cannot reserve an owner on an unowned orchestra");
+
+    if (sessionId == 1) {
+      auto mismatch = score(1, 0.03, {event(1, 0, 0.01, 2, 0.25)});
+      mismatch.owner = owner;
+      mismatch.expectedAppliedRevision = 1;
+      require(engine.publishRuntimeScore(std::move(mismatch)).code == Code::DEPENDENCY,
+              "Initial predecessor mismatch must return DEPENDENCY");
+      auto zeroRev = score(0, 0.03, {event(1, 0, 0.01, 2, 0.25)});
+      zeroRev.owner = owner;
+      zeroRev.expectedAppliedRevision = 0;
+      require(engine.publishRuntimeScore(std::move(zeroRev)).code == Code::DEPENDENCY,
+              "Zero initial revision must return DEPENDENCY");
+    }
+
+    auto candidate = score(1, sessionId == 1 ? 0.5 : 0.03, {event(1, 0, 0.01, 2, 0.25)});
+    candidate.owner = owner;
+    if (sessionId == 1) {
+      candidate.automations.push_back(
+          {"runtime-gain", blue::AutomationCurve::LINEAR, {{0, 0}, {0.5, 1}}, true, "0.01"});
+    }
+    require(engine.publishRuntimeScore(std::move(candidate)).code == Code::ADMITTED,
+            "Normal engine entry point did not admit the first candidate");
+    require(!engine.setOption("-+rtaudio=pa"),
+            "An admitted runtime session changed its qualified audio backend");
+    require(engine.controlRuntimeScore({owner, 1, 1, Command::PLAY}).code == Code::ADMITTED,
+            "Normal engine entry point did not admit Play");
+    uint64_t lastCommand = 1;
+    if (sessionId == 1) {
+      require(engine.controlRuntimeScore({owner, 2, 1, Command::PAUSE}).code == Code::ADMITTED,
+              "Normal engine entry point did not admit Pause");
+      lastCommand = 2;
+    }
+    require(engine.start(), engine.getLastError());
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    if (sessionId == 1) {
+      while (engine.isRunning() && engine.runtimeScoreStatus({owner, 2}).appliedRevision != 1 &&
+             std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      require(engine.isRunning(),
+              "Paused Runtime Score session exited before STOP was issued");
+      require(!engine.setChannel("runtime-gain", 0.5) &&
+                  engine.getLastError() ==
+                      "Cannot set automated channel during playback: runtime-gain",
+              "Manual SET_CHANNEL to automated Runtime Score channel must be rejected");
+      require(!engine.setChannels({{"runtime-rendered", 0.0}, {"runtime-gain", 0.5}}) &&
+                  engine.getLastError() ==
+                      "Cannot set automated channel during playback: runtime-gain",
+              "Manual BATCH_SET_CHANNELS to automated Runtime Score channel must be rejected");
+      require(engine.controlRuntimeScore({owner, 3, 1, Command::STOP}).code == Code::ADMITTED,
+              "Normal engine entry point did not admit paused Stop");
+      lastCommand = 3;
+    }
+
+    while (engine.isRunning() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const auto complete = engine.runtimeScoreStatus({owner, lastCommand});
+    const auto expectedTransport =
+        sessionId == 1 ? Transport::STOPPED : Transport::COMPLETED;
+    const auto expectedStopReason = sessionId == 1
+                                        ? blue::EngineStopReason::STOP_REQUESTED
+                                        : blue::EngineStopReason::COMPLETED;
+    require(!engine.isRunning() && complete.transport == expectedTransport &&
+                complete.appliedRevision == 1 && complete.failedDispatchCount == 0 &&
+                complete.result.code == Code::APPLIED &&
+                engine.getStateSnapshot().stopReason == expectedStopReason,
+            "Runtime Score session did not distinguish explicit STOP from natural completion");
+    require(engine.retireRuntimeScore(owner).code == Code::APPLIED,
+            "Runtime Score did not retire its completed session");
+    engine.destroy();
+  }
+
+  {
+    const auto meteredOrchestra = std::string(runtimeOrchestra) + "\nchn_k \"bm_meter_rms_src1_0\", 2\n";
+    require(engine.create(), engine.getLastError());
+    require(engine.setOption("-+rtaudio=null -odac -d -m0"), engine.getLastError());
+    require(engine.compileOrc(meteredOrchestra), engine.getLastError());
+    require(engine.readScore("f 0 z"), engine.getLastError());
+    auto initial = score(1, 1, {event(1, 0, 1, 2, 0.5)});
+    initial.owner = {83, engine.runtimeScoreStatus({}).owner.generation};
+    initial.fixedChannels.emplace_back("runtime-fixed", 9);
+    initial.automations.push_back({"missing-envelope", blue::AutomationCurve::STEP,
+                                  {{0, 2}, {1, 3}}, true, "0"});
+    require(engine.publishRuntimeScore(initial).code == Code::ADMITTED, "Missing-target startup staging failed");
+    require(!engine.start() && engine.getLastError().find("missing-envelope") != std::string::npos &&
+                engine.runtimeScoreStatus({initial.owner, 0}).result.code == Code::STALE_OWNER,
+            "Missing envelope target started playback or failed to identify the fallback reason");
+    require(engine.getChannelBindings()->controlChannels.empty() && !engine.hasMeterChannels(),
+            "Failed startup still exposes bindings from the reset orchestra");
+    require(engine.setOption("-+rtaudio=null -odac -d -m0"), engine.getLastError());
+    require(engine.compileOrc(meteredOrchestra) && engine.readScore("i2 0 1 0.5") && engine.start(),
+            "Failed runtime bindings prevented whole-CSD fallback playback");
+    require(engine.hasMeterChannels(), "Fallback did not restore its meter binding");
+    engine.destroy();
+  }
+
+  // Verify prepareHost() failure cleanup resets runtimeScore_ and Csound.
+  {
+    require(engine.create(), engine.getLastError());
+    require(engine.setOption("-+rtaudio=null -odac -d -m0 --sample-accurate"), engine.getLastError());
+    require(engine.compileOrc(runtimeOrchestra), engine.getLastError());
+    require(engine.readScore("f 0 z"), engine.getLastError());
+    const auto ready = engine.runtimeScoreStatus({});
+    require(ready.readiness == blue::RuntimeScoreReadiness::READY,
+            "Engine ready before --sample-accurate start");
+    const blue::RuntimeScoreOwner owner{99, ready.owner.generation};
+    auto candidate = score(1, 0.03, {event(1, 0, 0.01, 2, 0.25)});
+    candidate.owner = owner;
+    require(engine.publishRuntimeScore(std::move(candidate)).code == Code::ADMITTED,
+            "Candidate admitted before prepareHost() failure");
+    require(!engine.start(), "start() must fail under --sample-accurate");
+    require(engine.runtimeScoreStatus({owner, 0}).result.code == Code::STALE_OWNER,
+            "prepareHost() failure must reset runtimeScore_");
+    require(engine.compileOrc(runtimeOrchestra),
+            "prepareHost() failure must reset runtimeScore_ and Csound so compileOrc succeeds");
+    require(engine.setOption("-+rtaudio=null -odac"), engine.getLastError());
+    const auto freshGeneration = engine.runtimeScoreStatus({}).owner.generation;
+    require(freshGeneration != owner.generation, "Failed preparation reused its orchestra generation");
+    auto fresh = score(1, 0.03, {});
+    fresh.owner = owner;
+    require(engine.publishRuntimeScore(fresh).code == Code::STALE_OWNER, "Old generation accepted after reset");
+    fresh.owner.generation = freshGeneration;
+    require(engine.publishRuntimeScore(std::move(fresh)).code == Code::ADMITTED, "New generation refused after reset");
+    engine.destroy();
+  }
+  std::cout << "Runtime Score engine startup, completion, retirement and fresh replay passed\n";
+}
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
   try {
     if (!blue::CsoundLoader::initialize()) {
       std::cout << "Skipping Csound integration test: "
                 << blue::CsoundLoader::getError() << '\n';
       return kCtestSkipReturnCode;
+    }
+
+    const std::string_view mode = argc == 2 ? argv[1] : "";
+    if (mode == "--runtime-score-clips-only" || mode == "--runtime-score-clips-macos-dac") {
+      if (!Loader::scoreHostApi()) return kCtestSkipReturnCode;
+      if (mode == "--runtime-score-clips-macos-dac") {
+        checkRuntimeScoreClipsEngine("-+rtaudio=auhal -odac -d -m0");
+      } else {
+        checkRuntimeScoreClipsAudio("-+rtaudio=null -odac -d -m0");
+        checkQuantizedClipAudio("-+rtaudio=null -odac -d -m0");
+        checkLegatoClipAudio("-+rtaudio=null -odac -d -m0");
+        checkPreparedClipPcm("-+rtaudio=null -odac -d -m0");
+        checkRuntimeScoreClipsEngine("-+rtaudio=null -odac -d -m0");
+      }
+      return 0;
+    }
+    if (mode == "--runtime-score-only") {
+      if (blue::CsoundLoader::scoreHostApi() == nullptr) {
+        std::cout << "Skipping Runtime Score integration: Blue Engine or the selected Csound library lacks stock voice support\n";
+        return kCtestSkipReturnCode;
+      }
+      checkMissingAutomationBinding();
+      checkRuntimeScoreClock();
+      checkRuntimeScoreWrapRelease();
+      checkForcedLoopWrap();
+      checkRuntimeScoreLoopEditAfterCrossing();
+      checkRuntimeScoreTrackGate();
+      checkRuntimeScoreEdits();
+      checkTempoEditOnsets();
+      checkAuthoredRangeEdges();
+      checkPausedTempoSeek();
+      checkOffGridReleaseEnvelope();
+      checkTrackedSlotReuseAndStaleHandle();
+      checkStockVoiceLifecycle();
+      checkRuntimeScoreEngine();
+      return 0;
+    }
+    if (mode == "--legacy-overlap-only") {
+      checkLegacyFiniteVoiceRelease();
+      return 0;
     }
 
     blue::CsoundEngine engine;

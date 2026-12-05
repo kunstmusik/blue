@@ -1,3 +1,8 @@
+// These test assertions must also execute in Release builds.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
 #include "../../src/automation/AutomationManager.h"
 #include "../../src/automation/AutomationStore.h"
 

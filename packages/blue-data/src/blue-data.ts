@@ -18,6 +18,7 @@ import { GlobalOrcSco } from './global-orc-sco';
 import { Tables } from './tables';
 import { LiveData } from './live-data';
 import { Score } from './score/score';
+import { bindClipsOwner, Clips } from './clips/clips';
 import { ScratchPadData } from './scratch-pad-data';
 import { NoteProcessorChainMap } from './note-processors/note-processor-chain-map';
 import { MarkersList } from './markers-list';
@@ -106,6 +107,7 @@ export class BlueData implements BlueDataObject, DeepCopyable<BlueData>, History
   private globalOrcSco = new GlobalOrcSco();
   private tableSet = new Tables();
   private score = new Score();
+  private clips = bindClipsOwner(new Clips(), this);
   private liveData = new LiveData();
   private scratchData = new ScratchPadData();
   private noteProcessorChainMap = new NoteProcessorChainMap();
@@ -601,6 +603,16 @@ export class BlueData implements BlueDataObject, DeepCopyable<BlueData>, History
     return this.cloneProject(mode, false);
   }
 
+  /** Returns project-owned dormant Clips rows. */
+  getClips(): Clips {
+    return bindClipsOwner(this.clips, this, false);
+  }
+
+  /** Replaces the dormant scene owner, for project loading or history restoration. */
+  setClips(clips: Clips): void {
+    this.clips = bindClipsOwner(clips, this);
+  }
+
   private cloneProject(mode: CopyMode, copyScoreLayers: boolean): BlueData {
     const copy = new BlueData();
     copy.version = this.version;
@@ -623,6 +635,7 @@ export class BlueData implements BlueDataObject, DeepCopyable<BlueData>, History
     copy.globalOrcSco = new GlobalOrcSco(this.globalOrcSco);
     copy.tableSet = new Tables(this.tableSet);
     copy.score = new Score(this.score, mode, copyScoreLayers);
+    if (copyScoreLayers) copy.setClips(this.clips.deepCopy(mode));
 
     // Deep-copy Live Data (was previously aliased by reference).
     copy.liveData = this.liveData.deepCopy(mode) as LiveData;
@@ -652,6 +665,13 @@ export class BlueData implements BlueDataObject, DeepCopyable<BlueData>, History
       }
       if (copyScoreLayers) {
         remapInstanceReferences(copy.score, libraryRemap, seen);
+        for (const scene of copy.clips.scenes) {
+          for (const cell of scene.cells) {
+            if (cell.kind === 'clip' && !(cell.item instanceof AudioClip)) {
+              remapInstanceReferencesInSoundObject(cell.item, libraryRemap, seen);
+            }
+          }
+        }
       }
       remapInstanceReferencesInLiveData(copy.liveData, libraryRemap, seen);
     }

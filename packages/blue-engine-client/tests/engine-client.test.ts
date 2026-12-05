@@ -5,7 +5,7 @@ type RequestLike = {
   receiveTimeout: number;
   linger: number;
   sent: Buffer[];
-  responses: Buffer[];
+  responses: Array<Buffer | Error>;
   connect: ReturnType<typeof vi.fn>;
   close: ReturnType<typeof vi.fn>;
 };
@@ -22,6 +22,7 @@ type SubscriberLike = {
 const mockState = vi.hoisted(() => ({
   requestInstances: [] as RequestLike[],
   subscriberInstances: [] as SubscriberLike[],
+  onRequestCreated: undefined as ((socket: RequestLike, index: number) => void) | undefined,
 }));
 
 vi.mock('zeromq', () => {
@@ -30,12 +31,13 @@ vi.mock('zeromq', () => {
     receiveTimeout = 0;
     linger = -1;
     sent: Buffer[] = [];
-    responses: Buffer[] = [];
+    responses: Array<Buffer | Error> = [];
     connect = vi.fn();
     close = vi.fn();
 
     constructor() {
-      mockState.requestInstances.push(this);
+      const index = mockState.requestInstances.push(this) - 1;
+      mockState.onRequestCreated?.(this, index);
     }
 
     async send(data: Buffer): Promise<void> {
@@ -46,6 +48,9 @@ vi.mock('zeromq', () => {
       const next = this.responses.shift();
       if (!next) {
         throw new Error('No queued response for mock request');
+      }
+      if (next instanceof Error) {
+        throw next;
       }
       return [next];
     }
@@ -120,6 +125,10 @@ import {
   BLUE_ENGINE_PROTOCOL_VERSION,
   AUTOMATION_DECIMAL_FEATURE,
   BATCH_AUTOMATIONS_FEATURE,
+  RUNTIME_SCORE_FEATURE,
+  RUNTIME_SCORE_CLIPS_FEATURE,
+  RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
+  RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
 } from '../src/capabilities';
 import {
   AutomationCurveCode,
@@ -129,8 +138,21 @@ import {
   CMD_DESTROY_ENGINE,
   CMD_GET_CAPABILITIES,
   CMD_GET_ENGINE_STATE,
+  CMD_RUNTIME_SCORE_CONTROL,
+  CMD_RUNTIME_SCORE_CLIPS_STATUS,
+  CMD_RUNTIME_SCORE_PUBLISH,
+  CMD_RUNTIME_SCORE_RETIRE,
+  CMD_RUNTIME_SCORE_STATUS,
   ENGINE_STATE_TOPIC,
 } from '../src/protocol';
+import type {
+  RuntimeScoreCandidate,
+  RuntimeScoreControl,
+  RuntimeScoreOwner,
+  RuntimeScoreReadiness,
+  RuntimeScoreResultCode,
+  RuntimeScoreTransportState,
+} from '../src/runtime-score-protocol';
 
 function encodeOkResponse(payload = ''): Buffer {
   const payloadBuffer = Buffer.from(payload, 'utf-8');
@@ -139,6 +161,117 @@ function encodeOkResponse(payload = ''): Buffer {
   response.writeUInt32LE(payloadBuffer.length, 1);
   payloadBuffer.copy(response, 5);
   return response;
+}
+
+function encodeOkBinaryResponse(payload: Buffer): Buffer {
+  const response = Buffer.alloc(5 + payload.length);
+  response.writeUInt8(0x00, 0);
+  response.writeUInt32LE(payload.length, 1);
+  payload.copy(response, 5);
+  return response;
+}
+
+function encodeErrorResponse(message: string): Buffer {
+  const payloadBuffer = Buffer.from(message, 'utf-8');
+  const response = Buffer.alloc(5 + payloadBuffer.length);
+  response.writeUInt8(0x01, 0);
+  response.writeUInt32LE(payloadBuffer.length, 1);
+  payloadBuffer.copy(response, 5);
+  return response;
+}
+
+const RUNTIME_SCORE_RESULT_CODES: Record<RuntimeScoreResultCode, number> = {
+  none: 0,
+  'not-seen': 1,
+  expired: 2,
+  deferred: 3,
+  admitted: 4,
+  applied: 5,
+  rejected: 6,
+  capacity: 7,
+  'stale-owner': 8,
+  dependency: 9,
+  unavailable: 10,
+};
+
+const RUNTIME_SCORE_READINESS_CODES: Record<RuntimeScoreReadiness, number> = {
+  ready: 0,
+  'no-engine': 1,
+  'no-extension': 2,
+  'incompatible-extension': 3,
+  'unsupported-session': 4,
+  unqualified: 5,
+};
+
+const RUNTIME_SCORE_TRANSPORT_CODES: Record<RuntimeScoreTransportState, number> = {
+  stopped: 0,
+  playing: 1,
+  paused: 2,
+  draining: 3,
+  completed: 4,
+};
+
+function encodeRuntimeScoreResultResponse(
+  identity: bigint,
+  code: RuntimeScoreResultCode,
+  effectiveFrame = 0n,
+): Buffer {
+  const payload = Buffer.alloc(17);
+  payload.writeBigUInt64LE(identity, 0);
+  payload.writeUInt8(RUNTIME_SCORE_RESULT_CODES[code], 8);
+  payload.writeBigUInt64LE(effectiveFrame, 9);
+  return encodeOkBinaryResponse(payload);
+}
+
+function encodeRuntimeScoreStatusResponse(
+  overrides: {
+    readiness?: RuntimeScoreReadiness;
+    owner?: RuntimeScoreOwner;
+    acceptedRevision?: bigint;
+    appliedRevision?: bigint;
+    appliedFrame?: bigint;
+    frame?: bigint;
+    positionBeat?: number;
+    pass?: bigint;
+    transport?: RuntimeScoreTransportState;
+    lastCommandId?: bigint;
+    result?: { identity: bigint; code: RuntimeScoreResultCode; effectiveFrame?: bigint };
+  } = {},
+): Buffer {
+  const payload = Buffer.alloc(167);
+  const owner = overrides.owner ?? { sessionId: 1n, generation: 1n };
+  const result = overrides.result ?? { identity: 0n, code: 'none' as const, effectiveFrame: 0n };
+  const frame = overrides.frame ?? 256n;
+  payload.writeUInt8(RUNTIME_SCORE_READINESS_CODES[overrides.readiness ?? 'ready'], 0);
+  payload.writeBigUInt64LE(owner.sessionId, 1);
+  payload.writeBigUInt64LE(owner.generation, 9);
+  payload.writeBigUInt64LE(overrides.acceptedRevision ?? 0n, 17);
+  payload.writeBigUInt64LE(overrides.appliedRevision ?? 0n, 25);
+  payload.writeBigUInt64LE(overrides.appliedFrame ?? 0n, 33);
+  payload.writeBigUInt64LE(frame, 41);
+  payload.writeDoubleLE(overrides.positionBeat ?? 0, 49);
+  payload.writeBigUInt64LE(overrides.pass ?? 0n, 57);
+  payload.writeUInt8(RUNTIME_SCORE_TRANSPORT_CODES[overrides.transport ?? 'stopped'], 65);
+  payload.writeBigUInt64LE(overrides.lastCommandId ?? 0n, 66);
+  payload.writeBigUInt64LE(result.identity, 74);
+  payload.writeUInt8(RUNTIME_SCORE_RESULT_CODES[result.code], 82);
+  payload.writeBigUInt64LE(result.effectiveFrame ?? 0n, 83);
+  payload.writeDoubleLE(48000, 91);
+  payload.writeUInt32LE(64, 99);
+  payload.writeUInt32LE(4 * 1024 * 1024, 103);
+  payload.writeUInt32LE(8192, 107);
+  payload.writeUInt32LE(16, 111);
+  payload.writeUInt32LE(32, 115);
+  payload.writeUInt32LE(64, 119);
+  payload.writeUInt32LE(1, 123);
+  payload.writeUInt32LE(256, 127);
+  payload.writeUInt32LE(256, 131);
+  payload.writeUInt32LE(2, 135);
+  payload.writeBigUInt64LE(0n, 139);
+  payload.writeBigUInt64LE(0n, 147);
+  payload.writeInt32LE(0, 155);
+  payload.writeDoubleLE(0, 159);
+  return encodeOkBinaryResponse(payload);
 }
 
 function capabilities(
@@ -160,9 +293,179 @@ async function flushAsyncWork(): Promise<void> {
 }
 
 describe('EngineClient', () => {
+  it.each([
+    { feature: RUNTIME_SCORE_FEATURE, ordered: false, available: false },
+    { feature: 'runtime-score-v5', ordered: true, available: false },
+    { feature: RUNTIME_SCORE_FEATURE, ordered: true, available: true },
+  ])(
+    'negotiates $feature with channel ordering $ordered',
+    async ({ feature, ordered, available }) => {
+      const client = new EngineClient();
+      await client.connect();
+      const socket = mockState.requestInstances[0]!;
+      const features = [AUTOMATION_DECIMAL_FEATURE, feature];
+      if (ordered) features.push('runtime-score-channel-order-v1');
+      socket.responses.push(
+        encodeOkResponse(capabilities(BLUE_ENGINE_PROTOCOL_VERSION, features)),
+        encodeOkResponse(),
+      );
+      expect((await client.createEngine()).ok).toBe(true);
+      expect(client.supportsRuntimeScore()).toBe(available);
+      await client.disconnect(false);
+    },
+  );
+
+  it('rejects invalid batch values before sending and accepts a later edit', async () => {
+    const client = new EngineClient();
+    await client.connect();
+    const socket = mockState.requestInstances[0]!;
+    socket.responses.push(
+      encodeOkResponse(
+        capabilities(BLUE_ENGINE_PROTOCOL_VERSION, [
+          AUTOMATION_DECIMAL_FEATURE,
+          'batch-channels-v1',
+        ]),
+      ),
+      encodeOkResponse(),
+    );
+    expect((await client.createEngine()).ok).toBe(true);
+    const sent = socket.sent.length;
+    expect(await client.setChannels([{ name: 'gain', value: NaN }])).toEqual({
+      ok: false,
+      message: 'Batch channel values must be finite',
+    });
+    expect(socket.sent).toHaveLength(sent);
+    socket.responses.push(encodeOkResponse());
+    expect(await client.setChannels([{ name: 'gain', value: 0.75 }])).toMatchObject({ ok: true });
+    await client.disconnect(false);
+  });
+
+  it('distinguishes authoritative batch rejection from dropped and malformed gate write replies', async () => {
+    const client = new EngineClient({ endpoint: 'tcp://localhost:5555' });
+    await client.connect();
+    const socket = mockState.requestInstances[0]!;
+    socket.responses.push(
+      encodeOkResponse(
+        capabilities(BLUE_ENGINE_PROTOCOL_VERSION, [
+          AUTOMATION_DECIMAL_FEATURE,
+          'batch-channels-v1',
+        ]),
+      ),
+      encodeOkResponse(),
+    );
+    expect((await client.createEngine()).ok).toBe(true);
+    const entries = [{ name: 'gk_blue_mixgate_commit', value: 1 }];
+    socket.responses.push(
+      encodeErrorResponse('engine-batch-rejected'),
+      Buffer.from([0]),
+      encodeOkResponse('unexpected data'),
+      new Error('lost reply'),
+    );
+    expect(await client.setChannels(entries, { orderedGateWrite: true })).not.toHaveProperty(
+      'ambiguous',
+    );
+    for (let i = 0; i < 3; ++i)
+      expect(await client.setChannels(entries, { orderedGateWrite: true })).toMatchObject({
+        ok: false,
+        ambiguous: true,
+      });
+    expect(socket.sent.at(-1)?.[0]).toBe(0x14);
+    await client.disconnect(false);
+  });
+
+  it.each([
+    [0, 'accepted'],
+    [1, 'not-applied'],
+    [2, 'not-applied'],
+    [3, 'unknown'],
+  ] as const)(
+    'resolves a lost ordered gate write from its original identity (%s)',
+    async (code, outcome) => {
+      const client = new EngineClient({ endpoint: 'tcp://localhost:5555' });
+      await client.connect();
+      const socket = mockState.requestInstances[0]!;
+      socket.responses.push(
+        encodeOkResponse(
+          capabilities(BLUE_ENGINE_PROTOCOL_VERSION, [
+            AUTOMATION_DECIMAL_FEATURE,
+            'batch-channels-v1',
+            'batch-gate-writes-v1',
+          ]),
+        ),
+        encodeOkResponse(),
+      );
+      expect((await client.createEngine()).ok).toBe(true);
+      socket.responses.push(new Error('lost write reply'));
+      const reply = await client.setChannels([{ name: 'gk_blue_mixgate_commit', value: 1 }], {
+        orderedGateWrite: true,
+      });
+      expect(reply).toMatchObject({ ok: false, ambiguous: true });
+      const write = socket.sent.at(-1)!;
+      expect(write[0]).toBe(0x16);
+      const ownerAndId = write.subarray(5, 29);
+      const recovery = mockState.requestInstances.at(-1)!;
+      const retained = Buffer.concat([
+        ownerAndId,
+        Buffer.from([code]),
+        code === 1 ? Buffer.from('rejected') : Buffer.alloc(0),
+      ]);
+      recovery.responses.push(encodeOkBinaryResponse(retained));
+      await expect(reply.resolve!()).resolves.toBe(outcome);
+      const query = recovery.sent.at(-1)!;
+      expect(query[0]).toBe(0x16);
+      expect(query.subarray(5)).toEqual(ownerAndId);
+      await client.disconnect(false);
+    },
+  );
+
+  it('polls the exact FIFO receipt and prevents a stale resolver from sending into the next performance', async () => {
+    const client = new EngineClient();
+    await client.connect();
+    const socket = mockState.requestInstances[0]!;
+    socket.responses.push(
+      encodeOkResponse(
+        capabilities(BLUE_ENGINE_PROTOCOL_VERSION, [
+          AUTOMATION_DECIMAL_FEATURE,
+          'batch-channels-v1',
+          'batch-gate-writes-v1',
+        ]),
+      ),
+      encodeOkResponse(),
+    );
+    expect((await client.createEngine()).ok).toBe(true);
+    const firstWriter = socket.sent.at(-1)!.subarray(5);
+    expect(firstWriter).toHaveLength(16);
+    const id = Buffer.alloc(8);
+    id.writeBigUInt64LE(1n);
+    const identity = Buffer.concat([firstWriter, id]);
+    const receipt = (code: number) =>
+      encodeOkBinaryResponse(Buffer.concat([identity, Buffer.from([code])]));
+    const entries = [{ name: 'gate', value: 1 }];
+    socket.responses.push(receipt(4), receipt(0));
+    expect(await client.setChannels(entries, { orderedGateWrite: true })).toMatchObject({
+      ok: true,
+    });
+    expect(socket.sent.at(-1)!.subarray(5)).toEqual(identity);
+    // The receipt still names write 1. Its identity cannot acknowledge write 2.
+    socket.responses.push(receipt(0));
+    const pending = await client.setChannels(entries, { orderedGateWrite: true });
+    expect(pending).toMatchObject({ ok: false, ambiguous: true });
+    socket.responses.push(encodeOkResponse());
+    await client.start();
+    expect(socket.sent.at(-1)!.subarray(5)).not.toEqual(firstWriter);
+    const count = socket.sent.length;
+    await expect(pending.resolve!()).resolves.toBe('unknown');
+    expect(socket.sent).toHaveLength(count);
+    socket.responses.push(encodeOkResponse());
+    expect(await client.setChannels(entries)).toMatchObject({ ok: true });
+    expect(socket.sent.at(-1)![0]).toBe(0x14);
+    await client.disconnect(false);
+  });
+
   beforeEach(() => {
     mockState.requestInstances.length = 0;
     mockState.subscriberInstances.length = 0;
+    mockState.onRequestCreated = undefined;
   });
 
   it('configures request and subscriber sockets on connect', async () => {
@@ -559,6 +862,862 @@ describe('EngineClient', () => {
     expect(countMismatch).toEqual({
       ok: false,
       message: 'Batch automation response count mismatch',
+    });
+  });
+
+  describe('Runtime Score recovery and same-identity idempotency', () => {
+    const owner: RuntimeScoreOwner = { sessionId: 7n, generation: 3n };
+
+    function makeCandidate(overrides: Partial<RuntimeScoreCandidate> = {}): RuntimeScoreCandidate {
+      return {
+        owner,
+        revision: 2n,
+        expectedAppliedRevision: 1n,
+        endBeat: 8,
+        tailSeconds: 1,
+        tempo: [{ beat: 0, bpm: 120, linear: false }],
+        events: [{ key: 101n, startBeat: 0, endBeat: 1, pfields: [1, 0, 0.5] }],
+        automations: [],
+        ...overrides,
+      };
+    }
+
+    function makeControl(overrides: Partial<RuntimeScoreControl> = {}): RuntimeScoreControl {
+      return {
+        owner,
+        commandId: 11n,
+        requiredAppliedRevision: 1n,
+        kind: 'play',
+        positionBeat: 2,
+        ...overrides,
+      } as RuntimeScoreControl;
+    }
+
+    async function createRuntimeScoreClient(extraFeatures: string[] = []): Promise<EngineClient> {
+      const client = new EngineClient({ endpoint: 'tcp://localhost:5555', timeout: 250 });
+      await client.connect();
+      const initialSocket = mockState.requestInstances[0];
+      initialSocket.responses.push(
+        encodeOkResponse(
+          capabilities(BLUE_ENGINE_PROTOCOL_VERSION, [
+            AUTOMATION_DECIMAL_FEATURE,
+            RUNTIME_SCORE_FEATURE,
+            ...extraFeatures,
+          ]),
+        ),
+        encodeOkResponse(),
+      );
+      const created = await client.createEngine();
+      expect(created.ok).toBe(true);
+      initialSocket.sent.length = 0;
+      return client;
+    }
+
+    it.each([false, true])('negotiates the launcher sidecar (supported %s)', async (supported) => {
+      const client = await createRuntimeScoreClient(
+        supported ? [RUNTIME_SCORE_CLIPS_FEATURE, RUNTIME_SCORE_CHANNEL_ORDER_FEATURE] : [],
+      );
+      const socket = mockState.requestInstances[0]!;
+      const candidate = makeCandidate({
+        endBeat: 0,
+        tailSeconds: 0,
+        clips: [{ instanceId: 103n, durationBeats: 2, loop: true, events: makeCandidate().events }],
+        events: [],
+      });
+      if (supported) {
+        const status = Buffer.alloc(43);
+        status.writeBigUInt64LE(owner.sessionId, 1);
+        status.writeBigUInt64LE(owner.generation, 9);
+        status.writeBigUInt64LE(candidate.revision, 17);
+        status.writeBigUInt64LE(128n, 25);
+        status.writeUInt16LE(1, 33);
+        status.writeBigUInt64LE(103n, 35);
+        socket.responses.push(
+          encodeOkBinaryResponse(status),
+          encodeRuntimeScoreResultResponse(candidate.revision, 'admitted'),
+        );
+      }
+      expect(client.supportsRuntimeScoreClips()).toBe(supported);
+      const status = await client.getRuntimeScoreClipsStatus(owner);
+      const publication = await client.publishRuntimeScore(candidate);
+      if (supported) {
+        expect(status).toMatchObject({
+          ok: true,
+          status: { activeInstanceIds: [103n], frame: 128n },
+        });
+        expect(publication).toMatchObject({ ok: true, result: { code: 'admitted' } });
+        expect(socket.sent.map((message) => message[0])).toEqual([
+          CMD_RUNTIME_SCORE_CLIPS_STATUS,
+          CMD_RUNTIME_SCORE_PUBLISH,
+        ]);
+      } else {
+        const missing = {
+          ok: false,
+          message: expect.stringContaining(RUNTIME_SCORE_CLIPS_FEATURE),
+        };
+        expect(status).toMatchObject(missing);
+        expect(publication).toMatchObject(missing);
+        expect(socket.sent).toHaveLength(0);
+      }
+    });
+
+    it.each([
+      { count: 64, wide: false, admitted: true },
+      { count: 65, wide: false, admitted: false },
+      { count: 32_767, wide: true, admitted: true },
+    ])(
+      'negotiates a $count-field note with wide fields $wide',
+      async ({ count, wide, admitted }) => {
+        const client = await createRuntimeScoreClient(
+          wide ? [RUNTIME_SCORE_WIDE_PFIELDS_FEATURE] : [],
+        );
+        const socket = mockState.requestInstances[0]!;
+        const candidate = makeCandidate({
+          events: [{ key: 1n, startBeat: 0, endBeat: 1, pfields: Array<number>(count).fill(1) }],
+        });
+        if (admitted)
+          socket.responses.push(encodeRuntimeScoreResultResponse(candidate.revision, 'admitted'));
+        const reply = await client.publishRuntimeScore(candidate);
+        expect(reply.ok).toBe(admitted);
+        expect(socket.sent).toHaveLength(admitted ? 1 : 0);
+        if (!admitted)
+          expect(reply).toMatchObject({
+            message: expect.stringContaining(RUNTIME_SCORE_WIDE_PFIELDS_FEATURE),
+          });
+      },
+    );
+
+    it.each([
+      ['a short envelope', Buffer.alloc(3)],
+      ['a length mismatch', Buffer.from([0, 1, 0, 0, 0])],
+      ['an unknown status', Buffer.from([2, 0, 0, 0, 0])],
+      ['a malformed result', encodeOkBinaryResponse(Buffer.alloc(1))],
+      ['a mismatched identity', encodeRuntimeScoreResultResponse(99n, 'applied')],
+    ] as const)(
+      'recovers a delivered operation when its reply contains %s',
+      async (_reason, badReply) => {
+        const client = await createRuntimeScoreClient();
+        const socket = mockState.requestInstances[0];
+        socket.responses.push(
+          badReply,
+          encodeRuntimeScoreStatusResponse({
+            owner,
+            acceptedRevision: 2n,
+            appliedRevision: 2n,
+            appliedFrame: 64n,
+          }),
+        );
+        await expect(client.publishRuntimeScore(makeCandidate())).resolves.toEqual({
+          ok: true,
+          result: { identity: 2n, code: 'applied', effectiveFrame: 64n },
+        });
+        socket.responses.push(
+          badReply,
+          encodeRuntimeScoreStatusResponse({
+            owner,
+            lastCommandId: 11n,
+            result: { identity: 11n, code: 'applied', effectiveFrame: 128n },
+          }),
+        );
+        await expect(client.controlRuntimeScore(makeControl())).resolves.toEqual({
+          ok: true,
+          result: { identity: 11n, code: 'applied', effectiveFrame: 128n },
+        });
+        expect(socket.sent.map((m) => m[0])).toEqual([
+          CMD_RUNTIME_SCORE_PUBLISH,
+          CMD_RUNTIME_SCORE_STATUS,
+          CMD_RUNTIME_SCORE_CONTROL,
+          CMD_RUNTIME_SCORE_STATUS,
+        ]);
+        expect(socket.sent[3].readBigUInt64LE(5)).toBe(owner.sessionId);
+        expect(socket.sent[3].readBigUInt64LE(13)).toBe(owner.generation);
+        expect(socket.sent[3].readBigUInt64LE(21)).toBe(11n);
+      },
+    );
+
+    it('checks publication eligibility at the head of the request queue before the first socket send', async () => {
+      const client = await createRuntimeScoreClient();
+      const socket = mockState.requestInstances[0];
+      socket.responses.push(
+        encodeRuntimeScoreStatusResponse({ owner }),
+        encodeRuntimeScoreResultResponse(2n, 'applied'),
+      );
+      const poll = client.getRuntimeScoreStatus(owner);
+      let eligible = true;
+      const edit = client.publishRuntimeScore(makeCandidate(), () => eligible);
+      eligible = false;
+      await poll;
+      await expect(edit).resolves.toMatchObject({ ok: false });
+      expect(socket.sent.map((m) => m[0])).toEqual([CMD_RUNTIME_SCORE_STATUS]);
+    });
+
+    it('distinguishes a read-only command lookup from abandonment of the same ID', async () => {
+      const client = await createRuntimeScoreClient();
+      const socket = mockState.requestInstances[0];
+      for (const lastCommandId of [1n, 11n])
+        socket.responses.push(
+          encodeRuntimeScoreStatusResponse({
+            owner,
+            lastCommandId,
+            result: { identity: 11n, code: 'not-seen' },
+          }),
+        );
+      await expect(client.getRuntimeScoreStatus(owner, 11n)).resolves.toMatchObject({
+        ok: true,
+        status: { lastCommandId: 1n },
+      });
+      await expect(client.resolveRuntimeScoreCommand(owner, 11n)).resolves.toMatchObject({
+        ok: true,
+        status: { lastCommandId: 11n },
+      });
+      const [observe, abandon] = socket.sent;
+      expect(observe.length).toBe(5 + 24);
+      expect(abandon.subarray(5, 29)).toEqual(observe.subarray(5));
+      expect(abandon.subarray(29)).toEqual(Buffer.from([1]));
+    });
+
+    it('reuses the original command only when the bad reply is confirmed unseen', async () => {
+      const client = await createRuntimeScoreClient();
+      const socket = mockState.requestInstances[0];
+      socket.responses.push(
+        encodeOkResponse(),
+        encodeRuntimeScoreStatusResponse({
+          owner,
+          result: { identity: 11n, code: 'not-seen' },
+        }),
+        encodeRuntimeScoreResultResponse(11n, 'applied', 64n),
+      );
+      await expect(client.controlRuntimeScore(makeControl())).resolves.toMatchObject({
+        ok: true,
+        result: { code: 'applied' },
+      });
+      expect(socket.sent[2]).toEqual(socket.sent[0]);
+      socket.sent.length = 0;
+      socket.responses.push(
+        encodeRuntimeScoreResultResponse(99n, 'applied'),
+        encodeErrorResponse('lookup unavailable'),
+      );
+      await expect(client.controlRuntimeScore(makeControl())).resolves.toMatchObject({
+        ok: false,
+        ambiguous: true,
+      });
+      expect(socket.sent.map((m) => m[0])).toEqual([
+        CMD_RUNTIME_SCORE_CONTROL,
+        CMD_RUNTIME_SCORE_STATUS,
+      ]);
+    });
+
+    it('recovers an applied retry with a malformed reply without a third mutation', async () => {
+      const client = await createRuntimeScoreClient();
+      const socket = mockState.requestInstances[0];
+      socket.responses.push(
+        encodeOkResponse(),
+        encodeRuntimeScoreStatusResponse({
+          owner,
+          result: { identity: 11n, code: 'not-seen' },
+        }),
+        encodeRuntimeScoreResultResponse(12n, 'applied'),
+        encodeRuntimeScoreStatusResponse({
+          owner,
+          lastCommandId: 11n,
+          result: { identity: 11n, code: 'applied', effectiveFrame: 128n },
+        }),
+      );
+      await expect(client.controlRuntimeScore(makeControl())).resolves.toEqual({
+        ok: true,
+        result: { identity: 11n, code: 'applied', effectiveFrame: 128n },
+      });
+      expect(socket.sent.map((m) => m[0])).toEqual([
+        CMD_RUNTIME_SCORE_CONTROL,
+        CMD_RUNTIME_SCORE_STATUS,
+        CMD_RUNTIME_SCORE_CONTROL,
+        CMD_RUNTIME_SCORE_STATUS,
+      ]);
+      expect(socket.sent[2]).toEqual(socket.sent[0]);
+    });
+
+    it('recovers timeout-after-apply on publishRuntimeScore without sending a duplicate publication', async () => {
+      const client = await createRuntimeScoreClient();
+      const socket0 = mockState.requestInstances[0];
+      socket0.responses.push(new Error('Resource temporarily unavailable'));
+
+      mockState.onRequestCreated = (socket, index) => {
+        if (index === 1) {
+          socket.responses.push(
+            encodeRuntimeScoreStatusResponse({
+              owner,
+              acceptedRevision: 2n,
+              appliedRevision: 2n,
+              appliedFrame: 128n,
+              frame: 192n,
+              lastCommandId: 1n,
+              result: { identity: 0n, code: 'none' },
+            }),
+          );
+        }
+      };
+
+      const reply = await client.publishRuntimeScore(makeCandidate());
+
+      expect(reply).toEqual({
+        ok: true,
+        result: { identity: 2n, code: 'applied', effectiveFrame: 128n },
+      });
+      expect(socket0.close).toHaveBeenCalledOnce();
+      expect(mockState.requestInstances).toHaveLength(2);
+      const socket1 = mockState.requestInstances[1];
+      expect(socket1.connect).toHaveBeenCalledWith('tcp://localhost:5555');
+      expect(socket0.sent.map((m) => m.readUInt8(0))).toEqual([CMD_RUNTIME_SCORE_PUBLISH]);
+      expect(socket1.sent.map((m) => m.readUInt8(0))).toEqual([CMD_RUNTIME_SCORE_STATUS]);
+      // Publication status query checks owner/revisions with commandId = 0n to avoid control ID collision.
+      expect(socket1.sent[0].readBigUInt64LE(21)).toBe(0n);
+    });
+
+    it('recovers timeout-after-admit on publishRuntimeScore as admitted without retrying', async () => {
+      const client = await createRuntimeScoreClient();
+      const socket0 = mockState.requestInstances[0];
+      socket0.responses.push(new Error('ETIMEDOUT'));
+
+      mockState.onRequestCreated = (socket, index) => {
+        if (index === 1) {
+          socket.responses.push(
+            encodeRuntimeScoreStatusResponse({
+              owner,
+              acceptedRevision: 2n,
+              appliedRevision: 1n,
+              appliedFrame: 64n,
+              frame: 128n,
+            }),
+          );
+        }
+      };
+
+      const reply = await client.publishRuntimeScore(makeCandidate());
+
+      expect(reply).toEqual({
+        ok: true,
+        result: { identity: 2n, code: 'admitted', effectiveFrame: 0n },
+      });
+      expect(mockState.requestInstances).toHaveLength(2);
+      expect(mockState.requestInstances[1].sent.map((m) => m.readUInt8(0))).toEqual([
+        CMD_RUNTIME_SCORE_STATUS,
+      ]);
+    });
+
+    it('recovers timeout-after-apply and retained outcomes on controlRuntimeScore without duplicate commands', async () => {
+      for (const retained of [
+        { code: 'applied' as const, effectiveFrame: 192n },
+        { code: 'admitted' as const, effectiveFrame: 0n },
+        { code: 'rejected' as const, effectiveFrame: 0n },
+        { code: 'dependency' as const, effectiveFrame: 0n },
+        { code: 'capacity' as const, effectiveFrame: 0n },
+        { code: 'unavailable' as const, effectiveFrame: 0n },
+      ]) {
+        mockState.requestInstances.length = 0;
+        mockState.subscriberInstances.length = 0;
+        mockState.onRequestCreated = undefined;
+
+        const client = await createRuntimeScoreClient();
+        const socket0 = mockState.requestInstances[0];
+        socket0.responses.push(new Error('Resource temporarily unavailable'));
+
+        mockState.onRequestCreated = (socket, index) => {
+          if (index === 1) {
+            socket.responses.push(
+              encodeRuntimeScoreStatusResponse({
+                owner,
+                acceptedRevision: 1n,
+                appliedRevision: 1n,
+                appliedFrame: 64n,
+                frame: 256n,
+                lastCommandId: 11n,
+                result: {
+                  identity: 11n,
+                  code: retained.code,
+                  effectiveFrame: retained.effectiveFrame,
+                },
+              }),
+            );
+          }
+        };
+
+        const reply = await client.controlRuntimeScore(makeControl());
+
+        expect(reply).toEqual({
+          ok: true,
+          result: {
+            identity: 11n,
+            code: retained.code,
+            effectiveFrame: retained.effectiveFrame,
+          },
+        });
+        expect(mockState.requestInstances).toHaveLength(2);
+        const socket1 = mockState.requestInstances[1];
+        expect(socket0.sent.map((m) => m.readUInt8(0))).toEqual([CMD_RUNTIME_SCORE_CONTROL]);
+        expect(socket1.sent.map((m) => m.readUInt8(0))).toEqual([CMD_RUNTIME_SCORE_STATUS]);
+        expect(socket1.sent[0].readBigUInt64LE(21)).toBe(11n);
+      }
+    });
+
+    it('recovers across a lost status reply by resetting REQ socket and retrying status query', async () => {
+      const client = await createRuntimeScoreClient();
+      const socket0 = mockState.requestInstances[0];
+      socket0.responses.push(new Error('timeout on control'));
+
+      mockState.onRequestCreated = (socket, index) => {
+        if (index === 1) {
+          // First status reply is lost on transport.
+          socket.responses.push(new Error('lost status reply'));
+        } else if (index === 2) {
+          socket.responses.push(
+            encodeRuntimeScoreStatusResponse({
+              owner,
+              acceptedRevision: 1n,
+              appliedRevision: 1n,
+              appliedFrame: 64n,
+              frame: 320n,
+              lastCommandId: 11n,
+              result: { identity: 11n, code: 'applied', effectiveFrame: 320n },
+            }),
+            encodeOkResponse(),
+          );
+        }
+      };
+
+      const reply = await client.controlRuntimeScore(makeControl());
+
+      expect(reply).toEqual({
+        ok: true,
+        result: { identity: 11n, code: 'applied', effectiveFrame: 320n },
+      });
+      expect(mockState.requestInstances).toHaveLength(3);
+      expect(socket0.close).toHaveBeenCalledOnce();
+      expect(mockState.requestInstances[1].close).toHaveBeenCalledOnce();
+      expect(mockState.requestInstances[1].sent.map((m) => m.readUInt8(0))).toEqual([
+        CMD_RUNTIME_SCORE_STATUS,
+      ]);
+      expect(mockState.requestInstances[2].sent.map((m) => m.readUInt8(0))).toEqual([
+        CMD_RUNTIME_SCORE_STATUS,
+      ]);
+      // Subsequent operations use the recovered socket cleanly.
+      await client.disconnect();
+      expect(mockState.requestInstances[2].sent.at(-1)?.readUInt8(0)).toBe(CMD_DESTROY_ENGINE);
+    });
+
+    it('returns ambiguous failure without retrying mutation when bounded status recovery fails', async () => {
+      const client = await createRuntimeScoreClient();
+      const socket0 = mockState.requestInstances[0];
+      socket0.responses.push(new Error('mutation timed out'));
+
+      mockState.onRequestCreated = (socket) => {
+        socket.responses.push(new Error('status timed out'));
+      };
+
+      const reply = await client.controlRuntimeScore(makeControl());
+
+      expect(reply.ok).toBe(false);
+      if (!reply.ok) {
+        expect(reply.ambiguous).toBe(true);
+        expect(reply.message).toContain('status recovery failed');
+      }
+      // 1 initial socket + 3 bounded status attempt sockets (3rd also reset on transport error = 4 total)
+      const allSentCommands = mockState.requestInstances.flatMap((s) =>
+        s.sent.map((m) => m.readUInt8(0)),
+      );
+      expect(allSentCommands).toEqual([
+        CMD_RUNTIME_SCORE_CONTROL,
+        CMD_RUNTIME_SCORE_STATUS,
+        CMD_RUNTIME_SCORE_STATUS,
+        CMD_RUNTIME_SCORE_STATUS,
+      ]);
+    });
+
+    it('returns ambiguous without retrying on generation-change stale-owner and expired outcomes', async () => {
+      // Case 1: controlRuntimeScore generation changed (stale-owner)
+      const client1 = await createRuntimeScoreClient();
+      mockState.requestInstances[0].responses.push(new Error('timeout'));
+      mockState.onRequestCreated = (socket, index) => {
+        if (index === 1) {
+          socket.responses.push(
+            encodeRuntimeScoreStatusResponse({
+              owner: { sessionId: owner.sessionId, generation: 4n },
+              acceptedRevision: 1n,
+              appliedRevision: 1n,
+              result: { identity: 11n, code: 'stale-owner' },
+            }),
+          );
+        }
+      };
+
+      const staleControl = await client1.controlRuntimeScore(makeControl());
+      expect(staleControl.ok).toBe(false);
+      if (!staleControl.ok) {
+        expect(staleControl.ambiguous).toBe(true);
+      }
+      expect(mockState.requestInstances.flatMap((s) => s.sent.map((m) => m.readUInt8(0)))).toEqual([
+        CMD_RUNTIME_SCORE_CONTROL,
+        CMD_RUNTIME_SCORE_STATUS,
+      ]);
+
+      // Case 2: publishRuntimeScore (initial expectedAppliedRevision=0n) generation changed
+      mockState.requestInstances.length = 0;
+      mockState.subscriberInstances.length = 0;
+      mockState.onRequestCreated = undefined;
+      const client2 = await createRuntimeScoreClient();
+      mockState.requestInstances[0].responses.push(new Error('timeout'));
+      mockState.onRequestCreated = (socket, index) => {
+        if (index === 1) {
+          socket.responses.push(
+            encodeRuntimeScoreStatusResponse({
+              owner: { sessionId: 0n, generation: 4n },
+              acceptedRevision: 0n,
+              appliedRevision: 0n,
+              result: { identity: 0n, code: 'stale-owner' },
+            }),
+          );
+        }
+      };
+
+      const stalePublish = await client2.publishRuntimeScore(
+        makeCandidate({ revision: 1n, expectedAppliedRevision: 0n }),
+      );
+      expect(stalePublish.ok).toBe(false);
+      if (!stalePublish.ok) {
+        expect(stalePublish.ambiguous).toBe(true);
+      }
+      expect(mockState.requestInstances.flatMap((s) => s.sent.map((m) => m.readUInt8(0)))).toEqual([
+        CMD_RUNTIME_SCORE_PUBLISH,
+        CMD_RUNTIME_SCORE_STATUS,
+      ]);
+
+      // Case 3: controlRuntimeScore expired outcome
+      mockState.requestInstances.length = 0;
+      mockState.subscriberInstances.length = 0;
+      mockState.onRequestCreated = undefined;
+      const client3 = await createRuntimeScoreClient();
+      mockState.requestInstances[0].responses.push(new Error('timeout'));
+      mockState.onRequestCreated = (socket, index) => {
+        if (index === 1) {
+          socket.responses.push(
+            encodeRuntimeScoreStatusResponse({
+              owner,
+              acceptedRevision: 1n,
+              appliedRevision: 1n,
+              lastCommandId: 60n,
+              result: { identity: 11n, code: 'expired' },
+            }),
+          );
+        }
+      };
+
+      const expiredControl = await client3.controlRuntimeScore(makeControl());
+      expect(expiredControl.ok).toBe(false);
+      if (!expiredControl.ok) {
+        expect(expiredControl.ambiguous).toBe(true);
+        expect(expiredControl.message).toContain('expired');
+      }
+      expect(mockState.requestInstances.flatMap((s) => s.sent.map((m) => m.readUInt8(0)))).toEqual([
+        CMD_RUNTIME_SCORE_CONTROL,
+        CMD_RUNTIME_SCORE_STATUS,
+      ]);
+
+      // Case 4: retireRuntimeScore generation changed
+      mockState.requestInstances.length = 0;
+      mockState.subscriberInstances.length = 0;
+      mockState.onRequestCreated = undefined;
+      const client4 = await createRuntimeScoreClient();
+      mockState.requestInstances[0].responses.push(new Error('timeout'));
+      mockState.onRequestCreated = (socket, index) => {
+        if (index === 1) {
+          socket.responses.push(
+            encodeRuntimeScoreStatusResponse({
+              owner: { sessionId: 0n, generation: 4n },
+              acceptedRevision: 0n,
+              appliedRevision: 0n,
+              result: { identity: 0n, code: 'stale-owner' },
+            }),
+          );
+        }
+      };
+
+      const staleRetire = await client4.retireRuntimeScore(owner);
+      expect(staleRetire.ok).toBe(false);
+      if (!staleRetire.ok) {
+        expect(staleRetire.ambiguous).toBe(true);
+      }
+      expect(mockState.requestInstances.flatMap((s) => s.sent.map((m) => m.readUInt8(0)))).toEqual([
+        CMD_RUNTIME_SCORE_RETIRE,
+        CMD_RUNTIME_SCORE_STATUS,
+      ]);
+    });
+
+    it('performs at most one bounded idempotent retry with exact identity on not-seen for control, publish, and retire', async () => {
+      // Control not-seen -> single retry with identical wire payload
+      const client1 = await createRuntimeScoreClient();
+      mockState.requestInstances[0].responses.push(new Error('timeout'));
+      mockState.onRequestCreated = (socket, index) => {
+        if (index === 1) {
+          socket.responses.push(
+            encodeRuntimeScoreStatusResponse({
+              owner,
+              acceptedRevision: 1n,
+              appliedRevision: 1n,
+              lastCommandId: 10n,
+              result: { identity: 11n, code: 'not-seen' },
+            }),
+            encodeRuntimeScoreResultResponse(11n, 'admitted'),
+          );
+        }
+      };
+
+      const controlReply = await client1.controlRuntimeScore(makeControl());
+      expect(controlReply).toEqual({
+        ok: true,
+        result: { identity: 11n, code: 'admitted', effectiveFrame: 0n },
+      });
+      const firstControlPayload = mockState.requestInstances[0].sent[0];
+      const retryControlPayload = mockState.requestInstances[1].sent[1];
+      expect(retryControlPayload).toEqual(firstControlPayload);
+      expect(mockState.requestInstances[1].sent.map((m) => m.readUInt8(0))).toEqual([
+        CMD_RUNTIME_SCORE_STATUS,
+        CMD_RUNTIME_SCORE_CONTROL,
+      ]);
+
+      // Control not-seen where single retry ALSO times out -> stops at 1 retry and reports ambiguous
+      mockState.requestInstances.length = 0;
+      mockState.subscriberInstances.length = 0;
+      mockState.onRequestCreated = undefined;
+      const client2 = await createRuntimeScoreClient();
+      mockState.requestInstances[0].responses.push(new Error('timeout 1'));
+      mockState.onRequestCreated = (socket, index) => {
+        if (index === 1) {
+          socket.responses.push(
+            encodeRuntimeScoreStatusResponse({
+              owner,
+              acceptedRevision: 1n,
+              appliedRevision: 1n,
+              lastCommandId: 10n,
+              result: { identity: 11n, code: 'not-seen' },
+            }),
+            new Error('timeout 2'),
+          );
+        } else if (index === 2) {
+          socket.responses.push(encodeErrorResponse('lookup unavailable'));
+        }
+      };
+
+      const boundedFail = await client2.controlRuntimeScore(makeControl());
+      expect(boundedFail.ok).toBe(false);
+      if (!boundedFail.ok) {
+        expect(boundedFail.ambiguous).toBe(true);
+      }
+      expect(mockState.requestInstances.flatMap((s) => s.sent.map((m) => m.readUInt8(0)))).toEqual([
+        CMD_RUNTIME_SCORE_CONTROL,
+        CMD_RUNTIME_SCORE_STATUS,
+        CMD_RUNTIME_SCORE_CONTROL,
+        CMD_RUNTIME_SCORE_STATUS,
+      ]);
+
+      // Initial publish not-seen (sessionId=0n, same generation, readiness=ready) -> single retry
+      mockState.requestInstances.length = 0;
+      mockState.subscriberInstances.length = 0;
+      mockState.onRequestCreated = undefined;
+      const client3 = await createRuntimeScoreClient();
+      mockState.requestInstances[0].responses.push(new Error('timeout'));
+      mockState.onRequestCreated = (socket, index) => {
+        if (index === 1) {
+          socket.responses.push(
+            encodeRuntimeScoreStatusResponse({
+              owner: { sessionId: 0n, generation: owner.generation },
+              acceptedRevision: 0n,
+              appliedRevision: 0n,
+              result: { identity: 0n, code: 'stale-owner' },
+            }),
+            encodeRuntimeScoreResultResponse(1n, 'admitted'),
+          );
+        }
+      };
+
+      const initPublish = await client3.publishRuntimeScore(
+        makeCandidate({ revision: 1n, expectedAppliedRevision: 0n }),
+      );
+      expect(initPublish).toEqual({
+        ok: true,
+        result: { identity: 1n, code: 'admitted', effectiveFrame: 0n },
+      });
+      expect(mockState.requestInstances[1].sent[1]).toEqual(mockState.requestInstances[0].sent[0]);
+
+      // Subsequent publish not-seen (acceptedRevision < revision && appliedRevision === expectedAppliedRevision)
+      mockState.requestInstances.length = 0;
+      mockState.subscriberInstances.length = 0;
+      mockState.onRequestCreated = undefined;
+      const client4 = await createRuntimeScoreClient();
+      mockState.requestInstances[0].responses.push(new Error('timeout'));
+      mockState.onRequestCreated = (socket, index) => {
+        if (index === 1) {
+          socket.responses.push(
+            encodeRuntimeScoreStatusResponse({
+              owner,
+              acceptedRevision: 1n,
+              appliedRevision: 1n,
+              appliedFrame: 64n,
+            }),
+            encodeRuntimeScoreResultResponse(2n, 'admitted'),
+          );
+        }
+      };
+
+      // After the first socket send, settlement uses the original identity even if superseded.
+      const canSend = () => mockState.requestInstances[0].sent.length === 0;
+      const editPublish = await client4.publishRuntimeScore(makeCandidate(), canSend);
+      expect(editPublish).toEqual({
+        ok: true,
+        result: { identity: 2n, code: 'admitted', effectiveFrame: 0n },
+      });
+      expect(mockState.requestInstances[1].sent[1]).toEqual(mockState.requestInstances[0].sent[0]);
+
+      // Retire not-seen (owner still active) -> single retry
+      mockState.requestInstances.length = 0;
+      mockState.subscriberInstances.length = 0;
+      mockState.onRequestCreated = undefined;
+      const client5 = await createRuntimeScoreClient();
+      mockState.requestInstances[0].responses.push(new Error('timeout'));
+      mockState.onRequestCreated = (socket, index) => {
+        if (index === 1) {
+          socket.responses.push(
+            encodeRuntimeScoreStatusResponse({ owner, acceptedRevision: 1n, appliedRevision: 1n }),
+            encodeRuntimeScoreResultResponse(0n, 'applied', 256n),
+          );
+        }
+      };
+
+      const retireReply = await client5.retireRuntimeScore(owner);
+      expect(retireReply).toEqual({
+        ok: true,
+        result: { identity: 0n, code: 'applied', effectiveFrame: 256n },
+      });
+      expect(mockState.requestInstances[1].sent[1]).toEqual(mockState.requestInstances[0].sent[0]);
+    });
+
+    it('preserves server error envelopes and capability guards without marking ambiguous or resetting socket', async () => {
+      const client = await createRuntimeScoreClient();
+      const socket0 = mockState.requestInstances[0];
+      socket0.responses.push(encodeErrorResponse('Invalid Runtime Score control'));
+
+      const serverError = await client.controlRuntimeScore(makeControl());
+      expect(serverError).toEqual({ ok: false, message: 'Invalid Runtime Score control' });
+      expect('ambiguous' in serverError).toBe(false);
+      expect(socket0.close).not.toHaveBeenCalled();
+      expect(mockState.requestInstances).toHaveLength(1);
+      expect(socket0.sent.map((m) => m.readUInt8(0))).toEqual([CMD_RUNTIME_SCORE_CONTROL]);
+
+      // Replaying the same command ID returns the server's retained result idempotently.
+      socket0.responses.push(encodeRuntimeScoreResultResponse(11n, 'applied', 128n));
+      const replayed = await client.controlRuntimeScore(makeControl());
+      expect(replayed).toEqual({
+        ok: true,
+        result: { identity: 11n, code: 'applied', effectiveFrame: 128n },
+      });
+    });
+
+    it('treats appliedRevision > mutation.identity on publish timeout recovery as ambiguous', async () => {
+      const client = await createRuntimeScoreClient();
+      const socket0 = mockState.requestInstances[0];
+      socket0.responses.push(new Error('ETIMEDOUT'));
+
+      mockState.onRequestCreated = (socket, index) => {
+        if (index === 1) {
+          socket.responses.push(
+            encodeRuntimeScoreStatusResponse({
+              owner,
+              acceptedRevision: 3n,
+              appliedRevision: 3n,
+              appliedFrame: 256n,
+              frame: 320n,
+            }),
+          );
+        }
+      };
+
+      const reply = await client.publishRuntimeScore(makeCandidate({ revision: 2n }));
+
+      expect(reply.ok).toBe(false);
+      if (!reply.ok) {
+        expect(reply.ambiguous).toBe(true);
+        expect(reply.message).toContain('could not be established');
+      }
+      expect(mockState.requestInstances).toHaveLength(2);
+      expect(socket0.sent.map((m) => m.readUInt8(0))).toEqual([CMD_RUNTIME_SCORE_PUBLISH]);
+      expect(mockState.requestInstances[1].sent.map((m) => m.readUInt8(0))).toEqual([
+        CMD_RUNTIME_SCORE_STATUS,
+      ]);
+    });
+
+    it('guards all Runtime Score methods when capability handshake is incomplete or runtime-score-v6 is absent', async () => {
+      const unverifiedClient = new EngineClient({ endpoint: 'tcp://localhost:5555' });
+      await unverifiedClient.connect();
+      const unverifiedSocket = mockState.requestInstances[0];
+
+      expect(unverifiedClient.supportsRuntimeScore()).toBe(false);
+      expect(await unverifiedClient.getRuntimeScoreStatus()).toEqual({
+        ok: false,
+        message: 'Runtime Score commands require a completed capability handshake',
+      });
+      expect(await unverifiedClient.publishRuntimeScore(makeCandidate())).toEqual({
+        ok: false,
+        message: 'Runtime Score commands require a completed capability handshake',
+      });
+      expect(await unverifiedClient.controlRuntimeScore(makeControl())).toEqual({
+        ok: false,
+        message: 'Runtime Score commands require a completed capability handshake',
+      });
+      expect(await unverifiedClient.resolveRuntimeScoreCommand(owner, 1n)).toMatchObject({
+        ok: false,
+      });
+      expect(await unverifiedClient.retireRuntimeScore(owner)).toEqual({
+        ok: false,
+        message: 'Runtime Score commands require a completed capability handshake',
+      });
+      expect(unverifiedSocket.sent).toHaveLength(0);
+
+      const legacyClient = new EngineClient({ endpoint: 'tcp://localhost:5555' });
+      await legacyClient.connect();
+      const legacySocket = mockState.requestInstances[1];
+      legacySocket.responses.push(
+        encodeOkResponse(
+          capabilities(BLUE_ENGINE_PROTOCOL_VERSION, [
+            AUTOMATION_DECIMAL_FEATURE,
+            'runtime-score-v4',
+          ]),
+        ),
+        encodeOkResponse(),
+      );
+      expect((await legacyClient.createEngine()).ok).toBe(true);
+      legacySocket.sent.length = 0;
+
+      const missingMessage = `Blue Engine is missing required capability: ${RUNTIME_SCORE_FEATURE}`;
+      expect(legacyClient.supportsRuntimeScore()).toBe(false);
+      expect(await legacyClient.getRuntimeScoreStatus(owner, 1n)).toEqual({
+        ok: false,
+        message: missingMessage,
+      });
+      expect(await legacyClient.publishRuntimeScore(makeCandidate())).toEqual({
+        ok: false,
+        message: missingMessage,
+      });
+      expect(await legacyClient.controlRuntimeScore(makeControl())).toEqual({
+        ok: false,
+        message: missingMessage,
+      });
+      expect(await legacyClient.resolveRuntimeScoreCommand(owner, 1n)).toEqual({
+        ok: false,
+        message: missingMessage,
+      });
+      expect(await legacyClient.retireRuntimeScore(owner)).toEqual({
+        ok: false,
+        message: missingMessage,
+      });
+      expect(legacySocket.sent).toHaveLength(0);
     });
   });
 });

@@ -5,6 +5,8 @@ import { TrackLayerGroup } from './track/track-layer-group';
 import { PatternLayer } from './patterns/pattern-layer';
 import { PatternsLayerGroup } from './patterns/patterns-layer-group';
 import { PatternData } from './patterns/pattern-data';
+import { TimeContext } from '../time/time-context';
+import { TimeBase } from '../time/time-base';
 import { AudioClip } from './audio/audio-clip';
 import { SoundLayer } from '../sound-objects/sound-layer';
 import '../sound-objects/sound-object-registry';
@@ -50,6 +52,26 @@ describe('timeline owner acceptance', () => {
     [SoundLayer.loadFromXML, '<soundLayer><future/></soundLayer>'],
   ])('rejects malformed timeline XML %#', (load, xml) => {
     expect(() => load(Element.parse(xml))).toThrow();
+  });
+
+  // Java AudioClip revisions 28c14ae6, 6861d7e5 and 3ca3f405 establish these standalone forms.
+  it('canonicalizes historical AudioClip timing and retains whole-file repetition', () => {
+    const clip = AudioClip.loadFromXML(
+      Element.parse(
+        '<audioClip><audioDuration>10</audioDuration><fileStart>1.25</fileStart><start>3</start><duration>4</duration></audioClip>',
+      ),
+    );
+    const context = new TimeContext();
+    expect(clip.getStartTime().toBeats(context)).toBe(3);
+    expect(clip.getSubjectiveDuration().getTimeBase()).toBe(TimeBase.BEATS);
+    expect(clip.getSubjectiveDuration().toBeats(context)).toBe(4);
+    expect(clip.getFileStartTime()).toBe(1.25);
+    expect(clip.isLooping()).toBe(true);
+    const saved = clip.saveAsXML();
+    expect(saved.getElement('startTime')?.getAttribute('type')).toBe('BEATS');
+    expect(saved.getElement('subjectiveDuration')?.getTextString('csoundBeats')).toBe('4');
+    expect(saved.hasElement('audioTiming')).toBe(false);
+    expect(AudioClip.loadFromXML(saved).saveAsXML().toXml()).toBe(saved.toXml());
   });
 
   it('serializes a compact pattern without changing canonical vector size', () => {

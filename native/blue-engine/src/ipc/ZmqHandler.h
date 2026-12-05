@@ -42,6 +42,21 @@ private:
     void* controlSocket_ = nullptr;
     void* pubSocket_ = nullptr;
     std::atomic<bool> shutdownRequested_{false};
+    enum class GateWriteOutcome : char {
+        Drained = 0,
+        Rejected = 1,
+        Fenced = 2,
+        Unavailable = 3,
+        Queued = 4,
+    };
+
+    // One gate publisher serializes writes for the lifetime of the created engine.
+    std::string gateWriter_;
+    uint64_t gateWriteId_ = 0;
+    uint64_t gateWriteReceipt_ = 0;
+    uint64_t gateWriteGeneration_ = 0;
+    GateWriteOutcome gateWriteOutcome_ = GateWriteOutcome::Drained;
+    std::string gateWriteError_;
     int controlPort_ = 0;
     int pubPort_ = 0;
     std::mutex pendingStateMutex_;

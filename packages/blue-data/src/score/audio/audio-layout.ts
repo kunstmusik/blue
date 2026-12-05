@@ -21,14 +21,20 @@ export interface AudioFileLayoutObservation {
   readonly status: SourceObservationStatus;
   /** Sample rate in hertz when the host could determine it. */
   readonly sampleRate?: number;
+  /** Observed complete length in source frames (samples per channel). */
+  readonly frameCount?: number;
   /** Source duration in seconds when available. */
   readonly duration?: number;
 }
 
-/** Host-supplied observations used to resolve channel layouts without file I/O in Blue Data. */
+/** Host-supplied layout information and playback paths used during score compilation. */
 export interface AudioLayoutManifest {
   /** Host observations indexed by the source path used during layout resolution. */
   readonly observations: ReadonlyMap<string, AudioFileLayoutObservation>;
+  /** Host-resolved Csound filenames with forward-slash separators, keyed by authored reference. */
+  readonly playbackPaths?: ReadonlyMap<string, string>;
+  /** Lossless fallback filenames for stock Windows readers, using native filename bytes. */
+  readonly windowsPlaybackPathBytes?: ReadonlyMap<string, readonly number[]>;
 }
 
 /** Indexes host-provided source metadata by file path for channel layout resolution. */

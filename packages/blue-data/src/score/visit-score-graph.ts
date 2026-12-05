@@ -12,6 +12,14 @@ import { PatternLayer } from './patterns/pattern-layer';
  * roots. Callers should leave the graph structure intact during traversal.
  */
 export function visitScoreGraph(root: BlueData | SoundObject, visit: (node: object) => void): void {
+  walkScoreGraph(root, visit, true);
+}
+
+function walkScoreGraph(
+  root: BlueData | SoundObject,
+  visit: (node: object) => void,
+  includeInventory: boolean,
+): void {
   const seen = new Set<object>();
   const walk = (node: object | null | undefined): void => {
     if (!node || seen.has(node)) return;
@@ -21,11 +29,12 @@ export function visitScoreGraph(root: BlueData | SoundObject, visit: (node: obje
       for (const child of node) walk(child);
     }
     if (node instanceof Instance || node instanceof PatternLayer) walk(node.getSoundObject());
-    if (node instanceof FrozenSoundObject) walk(node.getFrozenSoundObject());
+    if (includeInventory && node instanceof FrozenSoundObject) walk(node.getFrozenSoundObject());
   };
 
   if (root instanceof BlueData) {
     walk(root.getScore());
+    if (!includeInventory) return;
     for (const object of root.getSoundObjectLibrary().getAllObjects()) walk(object);
     const bins = root.getLiveData().getLiveObjectBins();
     for (let column = 0; column < bins.getColumnCount(); column++) {
@@ -38,17 +47,30 @@ export function visitScoreGraph(root: BlueData | SoundObject, visit: (node: obje
   }
 }
 
-/** Collect unique processors that still require a referenced Scala scale to be supplied by the host. */
-export function collectReferencedTuningProcessors(root: BlueData | SoundObject): TuningProcessor[] {
+/**
+ * Collect unique processors that still require a referenced Scala scale from the host.
+ *
+ * @param root Project or individual SoundObject to traverse.
+ * @param scope Inventory includes library, Live and frozen originals. Performance follows
+ * the Score for a project or the supplied SoundObject for an individual performance.
+ */
+export function collectReferencedTuningProcessors(
+  root: BlueData | SoundObject,
+  scope: 'inventory' | 'performance' = 'inventory',
+): TuningProcessor[] {
   const found = new Set<TuningProcessor>();
-  visitScoreGraph(root, (node) => {
-    if (!('getNoteProcessorChain' in node) || typeof node.getNoteProcessorChain !== 'function')
-      return;
-    const chain: NoteProcessorChain = node.getNoteProcessorChain();
-    for (const processor of chain.getProcessors()) {
-      if (processor instanceof TuningProcessor && processor.getScaleReference())
-        found.add(processor);
-    }
-  });
+  walkScoreGraph(
+    root,
+    (node) => {
+      if (!('getNoteProcessorChain' in node) || typeof node.getNoteProcessorChain !== 'function')
+        return;
+      const chain: NoteProcessorChain = node.getNoteProcessorChain();
+      for (const processor of chain.getProcessors()) {
+        if (processor instanceof TuningProcessor && processor.getScaleReference())
+          found.add(processor);
+      }
+    },
+    scope === 'inventory',
+  );
   return [...found];
 }

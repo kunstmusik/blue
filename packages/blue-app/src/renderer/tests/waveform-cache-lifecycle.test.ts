@@ -292,3 +292,31 @@ describe('waveform cache lifecycle', () => {
     expect(close).toHaveBeenCalledOnce();
   });
 });
+
+it('discards an obsolete Score waveform when a bin refers to the same authored filename', async () => {
+  const old = deferred<ArrayBuffer>();
+  mockAudio(async () => old.promise);
+  const read = vi.mocked(window.blueAPI.readAudioFileBytes);
+  const scoreKey = 'score:new-boundary:same.wav';
+  const clipKey = 'clip:old-boundary:same.wav';
+  const obsolete = vi.fn();
+  const release = subscribeWaveformCacheEntry(buildWaveformCacheKey(scoreKey, 4), obsolete);
+  requestWaveform(scoreKey, 'same.wav', 4, 'score', 'a'.repeat(64));
+  await flush();
+  release();
+  read.mockImplementationOnce(async () => new ArrayBuffer(4));
+  const received = vi.fn();
+  const disconnect = subscribeWaveformCacheEntry(buildWaveformCacheKey(clipKey, 4), received);
+  requestWaveform(clipKey, 'same.wav', 4, 'clip', 'b'.repeat(64));
+  old.resolve(new ArrayBuffer(4));
+  await vi.waitFor(() =>
+    expect(received).toHaveBeenCalledWith(expect.objectContaining({ loading: false })),
+  );
+  expect(read.mock.calls).toEqual([
+    ['same.wav', 'score', 'a'.repeat(64)],
+    ['same.wav', 'clip', 'b'.repeat(64)],
+  ]);
+  expect(obsolete).toHaveBeenLastCalledWith(expect.objectContaining({ loading: true }));
+  expect(getWaveformCacheEntry(scoreKey, 4)).toBeUndefined();
+  disconnect();
+});

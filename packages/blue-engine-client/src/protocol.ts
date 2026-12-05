@@ -27,6 +27,7 @@ export const CMD_GET_SHM_NAME = 0x13;
 // Batch channel commands (batch-channels-v1). Allocated from the channel
 // range without changing existing values.
 export const CMD_BATCH_SET_CHANNELS = 0x14;
+export const CMD_ORDERED_GATE_WRITE = 0x16;
 export const CMD_BATCH_GET_CHANNELS = 0x15;
 
 /**
@@ -181,6 +182,13 @@ export const CMD_LIST_AUTOMATION = 0x25;
 export const CMD_CLEAR_AUTOMATION = 0x26;
 export const CMD_BATCH_CREATE_AUTOMATIONS = 0x27;
 export const CMD_BATCH_UPDATE_AUTOMATIONS = 0x28;
+
+// Optional runtime-score-v6 sidecar. These values match Protocol.h.
+export const CMD_RUNTIME_SCORE_STATUS = 0x30;
+export const CMD_RUNTIME_SCORE_PUBLISH = 0x31;
+export const CMD_RUNTIME_SCORE_CONTROL = 0x32;
+export const CMD_RUNTIME_SCORE_RETIRE = 0x33;
+export const CMD_RUNTIME_SCORE_CLIPS_STATUS = 0x34;
 
 export const MAX_BATCH_AUTOMATIONS = 256;
 

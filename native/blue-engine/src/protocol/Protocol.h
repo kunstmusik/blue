@@ -31,6 +31,7 @@ enum class Command : uint8_t {
     // GET payload: count(u16) + per entry: nameLength(u16) + name(utf8)
     // GET success response payload: count(u16) + values in request order
     BATCH_SET_CHANNELS = 0x14,
+    ORDERED_GATE_WRITE = 0x16,
     BATCH_GET_CHANNELS = 0x15,
 
     // Automation commands (protocol version 2: exact decimal resolution)
@@ -47,6 +48,13 @@ enum class Command : uint8_t {
     // CREATE success response payload: count(u16 LE) + count * id(u32 LE) in request order
     BATCH_CREATE_AUTOMATIONS = 0x27,
     BATCH_UPDATE_AUTOMATIONS = 0x28,
+
+    // Optional runtime-score-v6 sidecar. See the Runtime Score wire contract.
+    RUNTIME_SCORE_STATUS  = 0x30,
+    RUNTIME_SCORE_PUBLISH = 0x31,
+    RUNTIME_SCORE_CONTROL = 0x32,
+    RUNTIME_SCORE_RETIRE  = 0x33,
+    RUNTIME_SCORE_CLIPS_STATUS = 0x34,
 };
 
 /*

@@ -26,7 +26,11 @@ import {
   setProjectHistoryProjection,
 } from '../hooks/use-project-history';
 import UndoHistoryPanel from '../components/workbench/panels/UndoHistoryPanel';
-import { getProjectDocumentRevision, useProjectStore } from '../stores/project-store';
+import {
+  acceptProjectDocumentRevision,
+  getProjectDocumentRevision,
+  useProjectStore,
+} from '../stores/project-store';
 import { usePlaybackStore } from '../stores/playback-store';
 import { meterStore } from '../stores/meter-store';
 import { useUIStore } from '../stores/ui-store';
@@ -846,7 +850,7 @@ describe('useIPCListeners', () => {
     expect(useScoreSelectionStore.getState().selectedObjectIds.size).toBe(0);
   });
 
-  it('suppresses replay of acknowledged own operations', async () => {
+  it('preserves optimistic edits while applying authoritative Clips from an own acknowledgment', async () => {
     vi.useFakeTimers();
     try {
       const blueApiWithCommit = window.blueAPI as typeof window.blueAPI & {
@@ -877,6 +881,9 @@ describe('useIPCListeners', () => {
       const commitCall = blueApiWithCommit.commitProjectDocumentPatches.mock.calls[0];
       const metadata = commitCall?.[1] as { operationId?: string } | undefined;
       const operationId = metadata?.operationId;
+      const clips = {
+        scenes: [{ id: 'canonical-scene', name: 'Verse', color: '#123456', cells: [] }],
+      };
       expect(operationId).toMatch(/^op-/);
 
       const projectUpdatedHandler = listeners.get('project-document-updated')!.values().next()
@@ -890,15 +897,37 @@ describe('useIPCListeners', () => {
           sessionId: 7,
           revision: 1,
           acceptedOperationIds: [operationId],
-          snapshot: { sessionId: 7, title: 'Stale canonical echo' },
+          snapshot: { sessionId: 7, title: 'Stale canonical echo', clips },
         });
       });
 
       expect(useProjectStore.getState().title).toBe('Local edit');
+      expect(useProjectStore.getState().clips).toEqual(clips);
       expect(getProjectDocumentRevision()).toBe(1);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('applies the Clips publication after its history receipt has advanced the revision', () => {
+    useProjectStore.setState({ sessionId: 7, documentId: 'doc-1', loaded: true });
+    acceptProjectDocumentRevision(7, 3);
+    act(() => root.render(<Harness />));
+
+    const projectUpdatedHandler = listeners.get('project-document-updated')!.values().next()
+      .value as (...args: unknown[]) => void;
+    const clips = { scenes: [{ id: 'saved-scene', name: 'Verse', color: '#123456', cells: [] }] };
+    act(() => {
+      projectUpdatedHandler({
+        documentId: 'doc-1',
+        sessionId: 7,
+        revision: 3,
+        acceptedOperationIds: [],
+        isDirty: true,
+        snapshot: { sessionId: 7, clips },
+      });
+    });
+    expect(useProjectStore.getState().clips).toEqual(clips);
   });
 
   it('ignores canonical project updates from a stale session', () => {

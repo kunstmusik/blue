@@ -24,6 +24,11 @@ import { useScoreSelectionStore } from '../stores/score-selection-store';
 import { useLayerSelectionStore } from '../stores/layer-selection-store';
 import { useWorkbenchStore } from '../stores/workbench-store';
 
+const showClipDestination = vi.hoisted(() => vi.fn(() => null));
+vi.mock('../components/workbench/panels/clips/ClipDestinationDialog', () => ({
+  default: showClipDestination,
+}));
+
 function makeItem(
   objectId: string,
   startBeats: number,
@@ -302,6 +307,31 @@ afterEach(() => {
 });
 
 describe('Track layer timeline gestures', () => {
+  it('passes the single clicked item and its Track to Copy to Clips without replacing the clipboard', () => {
+    const group = makeTrackGroup([makeItem('snare', 1, 1)]);
+    const { root, surface } = renderTrackCanvas(group);
+    const clipboard = useScoreSelectionStore.getState().clipboard;
+    act(() => mouse(surface, 'contextmenu', 30, 15));
+    clickContextMenuItem('Copy to Clips…');
+    expect(showClipDestination).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: {
+          kind: 'score',
+          item: {
+            objectId: 'snare',
+            track: expect.objectContaining({
+              rootGroupId: group.groupId,
+              trackId: group.layers[0]!.layerId,
+            }),
+          },
+        },
+      }),
+      undefined,
+    );
+    expect(useScoreSelectionStore.getState().clipboard).toBe(clipboard);
+    act(() => root.unmount());
+  });
+
   it('mounts only bars intersecting the visible interval and updates them on scrolling', () => {
     const group = makeTrackGroup(
       Array.from({ length: 1000 }, (_, i) => makeItem(`clip-${i}`, i * 10, 1)),
@@ -886,6 +916,80 @@ describe('Track layer timeline gestures', () => {
     act(() => root.unmount());
   });
 
+  it('settles a fitted left trim or source slip once and discards a trim after selection changes', () => {
+    const item = makeAudioItem('fitted', 2, 4);
+    if (item.barRenderer.kind !== 'audioClip') throw new Error('Expected AudioClip bar');
+    Object.assign(item.barRenderer, {
+      excerpt: { mode: 'sync', endSeconds: 8, sourceBpm: 120 },
+      sourceStartSeconds: 6,
+      sourceDurationSeconds: 10,
+      edgeOffsets: { left: -2, right: 4 },
+    });
+    const group = makeTrackGroup([item]);
+    const { root, surface } = renderTrackCanvas(group);
+    const target = group.layers[0]!.items[0]!.editorTarget;
+    const selectItem = () =>
+      act(() =>
+        useScoreSelectionStore
+          .getState()
+          .setSelection([{ objectId: item.objectId, editorTarget: target }]),
+      );
+    selectItem();
+    const applyPatch = vi.mocked(useProjectStore.getState().applyProjectDocumentPatch);
+    act(() => {
+      mouse(surface, 'mousedown', 51, 20);
+      mouse(window, 'mousemove', 76, 20);
+    });
+    expect(applyPatch).not.toHaveBeenCalled();
+    expect(useScoreSelectionStore.getState().gestureProjection?.objects.fitted).toMatchObject({
+      startBeats: 3,
+      durationBeats: 3,
+    });
+    act(() => useScoreSelectionStore.getState().setSelection([]));
+    act(() => mouse(window, 'mouseup', 76, 20));
+    expect(applyPatch).not.toHaveBeenCalled();
+    expect(useScoreSelectionStore.getState().gestureProjection).toBeNull();
+
+    selectItem();
+    act(() => {
+      mouse(surface, 'mousedown', 51, 20);
+      mouse(window, 'mousemove', 76, 20);
+      mouse(window, 'mouseup', 76, 20);
+    });
+    expect(applyPatch).toHaveBeenCalledExactlyOnceWith(
+      { score: { type: 'editAudioClipTiming', target, edit: { kind: 'leftEdge', beat: 3 } } },
+      expect.objectContaining({ label: 'Trim Audio Clip', phase: 'single' }),
+    );
+
+    applyPatch.mockClear();
+    act(() => {
+      mouse(surface, 'mousedown', 95, 20, { altKey: true });
+      mouse(window, 'mousemove', 120, 20);
+      mouse(window, 'mouseup', 120, 20);
+    });
+    expect(applyPatch).toHaveBeenCalledExactlyOnceWith(
+      { score: { type: 'editAudioClipTiming', target, edit: { kind: 'slip', startSeconds: 5.5 } } },
+      expect.objectContaining({ label: 'Slip Audio Clip', phase: 'single' }),
+    );
+
+    applyPatch.mockClear();
+    act(() => {
+      mouse(surface, 'mousedown', 95, 20);
+      mouse(window, 'mousemove', 120, 20);
+      mouse(window, 'mouseup', 120, 20);
+    });
+    expect(applyPatch).toHaveBeenCalledExactlyOnceWith(
+      {
+        score: {
+          type: 'moveScoreObjects',
+          moves: [expect.objectContaining({ targetStartBeats: 3 })],
+        },
+      },
+      expect.objectContaining({ phase: 'single' }),
+    );
+    act(() => root.unmount());
+  });
+
   it('drags an AudioClip fade handle and commits the fade in seconds', () => {
     const group = makeTrackGroup([makeAudioItem('audio-object', 3, 2)]);
     const { host, root, surface } = renderTrackCanvas(group);
@@ -916,6 +1020,42 @@ describe('Track layer timeline gestures', () => {
         label: 'Edit Audio Fade',
         phase: 'single',
       }),
+    );
+    act(() => root.unmount());
+  });
+
+  it('commits a bounded fade drag at the actual timeline onset under Global Score tempo', () => {
+    const item = makeAudioItem('bounded', 8, 4);
+    if (item.barRenderer.kind !== 'audioClip') throw new Error('Missing AudioClip fixture');
+    item.barRenderer.excerpt = { mode: 'original', endSeconds: 3 };
+    item.barRenderer.sourceStartSeconds = 1;
+    const group = makeTrackGroup([item]);
+    group.audioClipTempoMap = {
+      enabled: true,
+      visible: false,
+      points: [
+        { beat: 0, tempo: 60, curveType: 'constant' },
+        { beat: 4, tempo: 120, curveType: 'constant' },
+      ],
+    };
+    const { host, root, surface } = renderTrackCanvas(group, [group], { tempo: 60 });
+    act(() => mouse(surface, 'mousemove', 212, 15));
+    const fadeIn = host.querySelector('[data-fade-handle="in"]');
+    expect(fadeIn).toBeTruthy();
+    act(() => {
+      mouse(fadeIn!, 'mousedown', 213, 4);
+      mouse(window, 'mousemove', 238, 4);
+      mouse(window, 'mouseup', 238, 4);
+    });
+    expect(useProjectStore.getState().applyProjectDocumentPatch).toHaveBeenCalledWith(
+      {
+        score: {
+          type: 'updateTypeSpecificEditor',
+          target: expect.objectContaining(item.editorTarget!),
+          patch: { fadeIn: 0.75 },
+        },
+      },
+      expect.objectContaining({ label: 'Edit Audio Fade', phase: 'single' }),
     );
     act(() => root.unmount());
   });

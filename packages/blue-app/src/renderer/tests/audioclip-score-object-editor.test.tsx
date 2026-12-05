@@ -185,6 +185,118 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
     expect(textContent).not.toContain('Channels');
   });
 
+  it('clamps a bounded fade in output seconds at the clip placement tempo', () => {
+    const onPatch = vi.fn();
+    const doc = createDoc(
+      { durationBeats: 4, excerpt: { mode: 'sync', sourceBpm: 120, endSeconds: 3.5 } },
+      {
+        ...tempo120Context,
+        initialTempo: 60,
+        tempoPoints: [
+          { beat: 0, tempo: 60, curveType: 'constant' },
+          { beat: 8, tempo: 120, curveType: 'constant' },
+        ],
+      },
+    );
+    doc.shared.startTime = { value: 8, timeBase: 'BEATS', displayText: '8.0000' };
+    act(() => {
+      root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={onPatch} />);
+    });
+
+    const input = container!.querySelector<HTMLInputElement>(
+      'input[title="Fade out time in seconds"]',
+    )!;
+    act(() => setInputValue(input, '2'));
+    act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(onPatch).toHaveBeenCalledWith({
+      type: 'updateTypeSpecificEditor',
+      target: baseTarget,
+      patch: { fadeOut: 1.5 },
+    });
+    expect(input.value).toBe('0:00:01.500');
+  });
+
+  it.each([
+    {
+      offset: 1.5,
+      looping: false,
+      description:
+        'Fade in from 1.500 to 2.000 source seconds. Fade out from 2.750 to 3.500 source seconds.',
+    },
+    {
+      offset: 8.5,
+      looping: false,
+      description:
+        'Fade in from 8.500 to 9.000 source seconds. Fade out from 9.750 to 10.000 source seconds.',
+    },
+    {
+      offset: 8.5,
+      looping: true,
+      description:
+        'Fade in from 8.500 to 9.000 source seconds. Fade out from 9.750 to 10.000 source seconds. Fade out from 0.000 to 0.500 source seconds.',
+    },
+  ])(
+    'shows ordinary Original fades at source offset $offset with looping $looping',
+    ({ offset, looping, description }) => {
+      const doc = createDoc({ fileStartTime: offset, looping, durationBeats: 2 });
+      act(() => {
+        root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={() => {}} />);
+      });
+      const descriptionId = container!
+        .querySelector('[role="img"]')
+        ?.getAttribute('aria-describedby');
+      expect(document.getElementById(descriptionId!)?.textContent).toBe(description);
+    },
+  );
+
+  it('checks prospective Fit from Original with the effective playback tempo', () => {
+    const onPatch = vi.fn();
+    const doc = createDoc({
+      durationBeats: 2,
+      playbackTempoPoints: [{ beat: 0, tempo: 120, curveType: 'constant' }],
+    });
+    act(() => {
+      root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={onPatch} />);
+    });
+    const form = container!.querySelector<HTMLFormElement>(
+      'form[aria-label="AudioClip source timing"]',
+    )!;
+    act(() => form.requestSubmit());
+    expect(onPatch).not.toHaveBeenCalled();
+    expect(form.textContent).toContain('Shorten the fades to fit the selected passage.');
+    const beats = form.querySelector<HTMLInputElement>('input[name="beats"]')!;
+    act(() => setInputValue(beats, '3'));
+    act(() => form.requestSubmit());
+    expect(onPatch).toHaveBeenCalledWith(
+      {
+        type: 'editAudioClipTiming',
+        target: baseTarget,
+        edit: { kind: 'fitBeats', beats: 3, startSeconds: 1.5, endSeconds: 10 },
+      },
+      { label: 'Fit Audio Clip to Beats' },
+    );
+  });
+
+  it('shows only the audible part of the legacy Score envelope under Global Score tempo', () => {
+    const doc = createDoc({
+      durationBeats: 2,
+      fileStartTime: 1.5,
+      fadeIn: 0.25,
+      fadeOut: 0.5,
+      playbackTempoPoints: [{ beat: 0, tempo: 90, curveType: 'constant' }],
+    });
+    act(() => {
+      root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={() => {}} />);
+    });
+    const descriptionId = container!
+      .querySelector('[role="img"]')
+      ?.getAttribute('aria-describedby');
+    expect(document.getElementById(descriptionId!)?.textContent).toBe(
+      'Fade in from 1.500 to 1.750 source seconds.',
+    );
+    expect(container!.querySelector('[data-fade="out"]')).toBeNull();
+  });
+
   it('handles Fade In text commit, parsing timecode and clamping against duration - fadeOut', () => {
     const onPatch = vi.fn();
     const doc = createDoc({ durationBeats: 4, fadeOut: 1.0 }); // max fadeIn = 4 - 1 = 3.0
@@ -411,6 +523,63 @@ describe('AudioClipScoreObjectEditor — Component UI and Parity', () => {
     });
     expect(fadeOutInput.value).toBe('0:00:00.750');
     expect(onPatch).not.toHaveBeenCalled();
+  });
+
+  it('edits fitted duration through the same absolute right edge as a pointer trim', () => {
+    const onPatch = vi.fn();
+    const doc = createDoc(
+      {
+        excerpt: { mode: 'sync', sourceBpm: 120, endSeconds: 8 },
+        fileStartTime: 6,
+        audioDuration: 10,
+        fadeIn: 0,
+        fadeOut: 0,
+      },
+      tempo120Context,
+    );
+    doc.shared.startTime.value = 6;
+    act(() => root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={onPatch} />));
+    const duration = Array.from(container!.querySelectorAll('label')).find(
+      (label) => label.textContent === 'Duration',
+    );
+    const input = duration!.parentElement!.querySelector<HTMLInputElement>('input[type="text"]')!;
+    act(() => {
+      setInputValue(input, '2');
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(onPatch).toHaveBeenCalledExactlyOnceWith(
+      { type: 'editAudioClipTiming', target: baseTarget, edit: { kind: 'rightEdge', beat: 8 } },
+      { label: 'Trim Audio Clip' },
+    );
+  });
+
+  it('fits a timeline selection through accessible numeric inputs without opening Clips', () => {
+    const onPatch = vi.fn();
+    act(() =>
+      root!.render(
+        <AudioClipScoreObjectEditor
+          document={createDoc({ fileStartTime: 6, audioDuration: 8, fadeIn: 0, fadeOut: 0 })}
+          onPatch={onPatch}
+        />,
+      ),
+    );
+    const form = container!.querySelector('form')!;
+    const beats = form.querySelector<HTMLInputElement>('input[name="beats"]')!;
+    expect(beats.labels?.[0]?.textContent).toBe('Beats');
+    act(() => setInputValue(beats, '6'));
+    expect(form.querySelector<HTMLInputElement>('input[name="sourceBpm"]')?.value).toBe('180');
+    act(() => beats.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(beats.value).toBe('4');
+    expect(onPatch).not.toHaveBeenCalled();
+    act(() => form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true })));
+    expect(onPatch).toHaveBeenCalledExactlyOnceWith(
+      {
+        target: baseTarget,
+        type: 'editAudioClipTiming',
+        edit: { kind: 'fitBeats', beats: 4, startSeconds: 6, endSeconds: 8 },
+      },
+      { label: 'Fit Audio Clip to Beats' },
+    );
   });
 
   it('clamps File Start offset to audioDuration on commit', () => {

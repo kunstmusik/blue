@@ -24,6 +24,7 @@ import { OpcodeList } from '../opcodes/opcode-list';
 import { parseUDODeclaration } from '../opcodes/udo-utilities';
 import { TimeContext } from '../time/time-context';
 import { BlueData } from '../blue-data';
+import { readClips, writeClips } from '../clips/clips-xml';
 import { loadXml, requireXmlValue, XmlLoadContext } from '../serialization/xml-load';
 import type { XmlSource, XmlDiagnosticSink, XmlLoadResult } from '../serialization/xml-load';
 import { checkShape, readDouble, readBoolean, readText } from '../utilities/xml';
@@ -38,6 +39,7 @@ const PROJECT_CHILDREN = [
   'opcodeList',
   'liveData',
   'score',
+  'clips',
   'scratchPadData',
   'noteProcessorChainMap',
   'renderStartTime',
@@ -354,6 +356,8 @@ function loadProjectRoot(
     .getTimeContext()
     .setSampleRate(parseInt(state.projectProperties.sampleRate, 10) || 44100);
 
+  const clips = rootElement.getElement('clips');
+  if (clips) blueData.setClips(readClips(blueData, clips, objRefMap, context));
   if (state.renderEndTime !== -1 && state.renderEndTime < state.renderStartTime)
     throw context.at(rootElement.getElement('renderEndTime') ?? rootElement).error({
       code: 'conflict',
@@ -375,7 +379,7 @@ function loadProjectRoot(
  * @param objRefMap Optional object-reference map shared across serialized project sections.
  * @returns Root `<blueData>` XML element tree.
  */
-export function saveAsXML(blueData: BlueData, objRefMap?: ObjRefSaveMap): Element {
+export function saveAsXML(blueData: BlueData, objRefMap = new ObjRefSaveMap()): Element {
   const state = blueData as unknown as BlueDataXmlState;
   const root = new Element('blueData');
   root.setAttribute('version', BLUE_VERSION);
@@ -390,6 +394,13 @@ export function saveAsXML(blueData: BlueData, objRefMap?: ObjRefSaveMap): Elemen
   root.addElement(state.opcodeList.saveAsXML());
   root.addElement(state.liveData.saveAsXML(objRefMap));
   root.addElement(state.score.saveAsXML(objRefMap));
+  const clips = blueData.getClips();
+  if (
+    clips.scenes.length ||
+    clips.launchQuantization !== '1 bar' ||
+    clips.launchMode !== 'triggerFromStart'
+  )
+    root.addElement(writeClips(blueData, objRefMap));
   root.addElement(state.scratchData.saveAsXML());
   root.addElement(state.noteProcessorChainMap.saveAsXML());
   root.addElement('renderStartTime').setText(state.renderStartTime.toString());

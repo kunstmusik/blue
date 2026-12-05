@@ -1,4 +1,6 @@
 import type { BarRendererProps } from './renderer-registry';
+import { useMemo } from 'react';
+import { beatsToSeconds } from '../../../../../time/time-unit-logic';
 import {
   argbToRGB,
   brighten,
@@ -30,6 +32,8 @@ function alphaGradientStyle(rgb: number, alpha: number): string {
 export default function AudioClipBar({
   item,
   audioClipPreview,
+  audioClipClock,
+  audioClipProjectStart = item.startBeats,
   startBeats = item.startBeats,
   selected,
   pixelsPerBeat,
@@ -38,6 +42,27 @@ export default function AudioClipBar({
   durationBeats,
 }: BarRendererProps) {
   const br = item.barRenderer;
+  const originalSourceSeconds = useMemo(() => {
+    if (
+      !audioClipClock ||
+      br.kind !== 'audioClip' ||
+      br.excerpt?.mode === 'sync' ||
+      br.sourceStartSeconds === undefined
+    )
+      return undefined;
+    const firstSecond = beatsToSeconds(audioClipProjectStart, audioClipClock);
+    const source = Math.max(0, audioClipPreview?.sourceStartSeconds ?? br.sourceStartSeconds);
+    return (pixel: number) =>
+      source +
+      beatsToSeconds(audioClipProjectStart + pixel / Math.max(1, pixelsPerBeat), audioClipClock) -
+      firstSecond;
+  }, [
+    audioClipClock,
+    audioClipPreview?.sourceStartSeconds,
+    audioClipProjectStart,
+    br,
+    pixelsPerBeat,
+  ]);
   if (br.kind !== 'audioClip') return null;
 
   const barHeight = rowHeight;
@@ -73,29 +98,49 @@ export default function AudioClipBar({
   const left = startBeats * pixelsPerBeat;
   const width = Math.max(durationBeats * pixelsPerBeat, 4);
   const h = barHeight - 4;
+  const sourceStart = audioClipPreview?.sourceStartSeconds ?? br.sourceStartSeconds;
+  const excerptLength =
+    br.excerpt && br.sourceStartSeconds !== undefined
+      ? (audioClipPreview?.sourceEndSeconds ?? br.excerpt.endSeconds) -
+        (sourceStart ?? br.sourceStartSeconds)
+      : undefined;
   const fadeOverlayTop = 2;
   const fadeOverlayLeft = 1;
   const fadeOverlayHeight = Math.max(h, 1);
 
   const fadeInBeats = audioClipPreview?.fadeInBeats ?? br.fadeInBeats;
   const fadeOutBeats = audioClipPreview?.fadeOutBeats ?? br.fadeOutBeats;
-  const fadeInPoly =
-    fadeInBeats > 0
-      ? buildFadePolygon(fadeInBeats, pixelsPerBeat, barHeight, br.fadeInType, true, 0)
-      : null;
-
+  const legacy = br.legacyFadeOverlay;
+  const legacyGate = legacy ? Math.min(width, legacy.audibleEndBeats * pixelsPerBeat) : undefined;
+  const fadeInPoly = buildFadePolygon(
+    audioClipPreview?.fadeInBeats ?? legacy?.fadeInEndBeats ?? fadeInBeats,
+    pixelsPerBeat,
+    barHeight,
+    br.fadeInType,
+    true,
+    0,
+    audioClipPreview?.fadeInBeats === undefined ? legacyGate : undefined,
+  );
   const fadeOutOffset = width - Math.round(fadeOutBeats * pixelsPerBeat);
   const fadeOutPoly =
-    fadeOutBeats > 0
+    legacy && audioClipPreview?.fadeOutBeats === undefined
       ? buildFadePolygon(
+          legacy.fadeOutEndBeats - legacy.fadeOutStartBeats,
+          pixelsPerBeat,
+          barHeight,
+          br.fadeOutType,
+          false,
+          Math.round(legacy.fadeOutStartBeats * pixelsPerBeat),
+          legacyGate,
+        )
+      : buildFadePolygon(
           fadeOutBeats,
           pixelsPerBeat,
           barHeight,
           br.fadeOutType,
           false,
           Math.max(0, fadeOutOffset),
-        )
-      : null;
+        );
 
   return (
     <div
@@ -118,18 +163,25 @@ export default function AudioClipBar({
         <WaveformBody
           waveformKey={br.waveformKey}
           filePath={br.audioFilePath}
-          pixelSecond={pixelsPerSecond ?? pixelsPerBeat}
+          owner="score"
+          sourceStartSeconds={sourceStart}
+          sourceSecondsAtPixel={originalSourceSeconds}
+          sourceSecondsPerPixel={excerptLength === undefined ? undefined : excerptLength / width}
+          pixelSecond={
+            br.excerpt || originalSourceSeconds ? 128 : (pixelsPerSecond ?? pixelsPerBeat)
+          }
           pixelsPerBeat={pixelsPerBeat}
           timelineLeftPx={left}
           width={Math.max(width - 2, 0)}
           height={Math.max(h, 1)}
           color={waveColor}
           startOffsetBeats={audioClipPreview?.fileStartTimeBeats ?? br.fileStartTimeBeats}
-          looping={br.looping}
+          looping={!br.excerpt && br.looping}
         />
       )}
       {fadeInPoly && (
         <svg
+          data-audio-fade="in"
           style={{
             position: 'absolute',
             top: fadeOverlayTop,
@@ -146,6 +198,7 @@ export default function AudioClipBar({
       )}
       {fadeOutPoly && (
         <svg
+          data-audio-fade="out"
           style={{
             position: 'absolute',
             top: fadeOverlayTop,

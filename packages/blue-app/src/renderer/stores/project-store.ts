@@ -36,6 +36,7 @@ import {
   createBsbRealtimeControlUpdate,
   reconcileMixerSnapshotWithArrangement,
   type BlueLiveProjectSnapshot,
+  type ClipsSnapshot,
   type BlueLivePatch,
   type ClojureProjectSnapshot,
   type BsbRealtimeControlUpdate,
@@ -116,6 +117,7 @@ interface ProjectState {
   projectUdos: UdoDefinitionSnapshot[];
   generatedCsd: { text: string; title: string } | null;
   blueLive: BlueLiveProjectSnapshot | null;
+  clips: ClipsSnapshot;
   midiInput: MidiInputProcessorSnapshot | null;
   score: ScoreDocumentSnapshot;
   scrollToBeatTarget: number | null;
@@ -327,6 +329,10 @@ let projectPatchQueue: ProjectPatchQueue | null = null;
 let storeSet: any;
 
 let blueLiveGridStructureVersion = 0;
+const RUNTIME_SCORE_SEEK_HANDLER_SYMBOL = Symbol.for('blue.renderer.runtimeScoreSeekHandler');
+// Changed render starts follow canonical history, including gesture rollback. Only
+// an intentional same-position click needs a separate command after acceptance.
+const samePositionSeeks = new WeakMap<ProjectDocumentPatch, () => void>();
 
 function normalizeMixerPatchIdentifiers(patch: MixerPatch): MixerPatch {
   switch (patch.type) {
@@ -444,15 +450,18 @@ function getProjectPatchQueue(): ProjectPatchQueue {
           console.error('[project-store] Failed to acknowledge history boundary:', error);
         });
       },
-      commit: (patches, context) => {
+      commit: async (patches, context) => {
         const metadata = context?.metadata;
-        const selectedObjectIds = [...useScoreSelectionStore.getState().selectedObjectIds];
+        const { selectedObjectIds, selectedObjectTargets } = useScoreSelectionStore.getState();
+        const scoreSelectionIds = [...selectedObjectIds].filter(
+          (id) => !selectedObjectTargets[id]?.clips,
+        );
         const selection: ProjectHistorySelectionHint[] | undefined =
           metadata?.origin?.selection ??
           (patches.some((patch) => patch.score !== undefined)
-            ? selectedObjectIds.map((targetId) => ({ targetType: 'scoreObject', targetId }))
+            ? scoreSelectionIds.map((targetId) => ({ targetType: 'scoreObject', targetId }))
             : undefined);
-        return window.blueAPI.commitProjectDocumentPatches([...patches], {
+        const receipt = await window.blueAPI.commitProjectDocumentPatches([...patches], {
           ...metadata,
           origin: {
             ...metadata?.origin,
@@ -465,6 +474,16 @@ function getProjectPatchQueue(): ProjectPatchQueue {
             ? { expectedRevision: context.expectedRevision }
             : {}),
         });
+        if (
+          !receipt.error &&
+          !receipt.oversizeProposal &&
+          receipt.sessionId === useProjectStore.getState().sessionId
+        ) {
+          patches.forEach((patch, index) => {
+            if (receipt.patchAccepted?.[index]) samePositionSeeks.get(patch)?.();
+          });
+        }
+        return receipt;
       },
       fetchCanonicalSnapshot: () => window.blueAPI.getProjectDocument(),
       fetchCanonicalHistoryProjection: async () => {
@@ -537,9 +556,13 @@ export function resolveClojureFieldConflict(
   return getProjectPatchQueue().resolveClojureConflict(...args);
 }
 
-export async function flushProjectDocumentPatches(): Promise<number> {
+export async function flushProjectDocumentPatches({
+  allowDuringSettlement = false,
+}: { allowDuringSettlement?: boolean } = {}): Promise<number> {
   const queue = getProjectPatchQueue();
-  await queue.flush();
+  // Direct history writers already participating in the boundary submit
+  // their own prefix. The queued prefix drains after their settlement.
+  if (!allowDuringSettlement || !queue.isSettlementPaused()) await queue.flush();
   return queue.getRevision();
 }
 
@@ -814,6 +837,7 @@ function applyProjectInfoToState(
       tablesText: info.tablesText ?? state.tablesText,
       projectUdos: info.projectUdos ?? state.projectUdos,
       blueLive: info.blueLive ?? state.blueLive,
+      clips: info.clips ?? (preservesPendingSession ? state.clips : { scenes: [] }),
       midiInput: info.midiInput ?? state.midiInput,
       score: nextScore,
     };
@@ -831,9 +855,26 @@ function applyProjectInfoToState(
   ) {
     selection.clearSelection();
   }
+  if (info.clips) reconcileClipSelection(info.clips);
   if (reconciliation) {
     useMidiRoutingStore.getState().reconcileFocus(reconciliation);
   }
+}
+
+function reconcileClipSelection(clips: ClipsSnapshot): void {
+  const selection = useScoreSelectionStore.getState();
+  const clip = selection.selectedObjectTarget?.clips;
+  if (!clip) return;
+  const scene = clips.scenes.find((row) => row.id === clip.sceneId);
+  if (!scene?.cells.some((cell) => cell.kind === 'clip' && cell.clipId === clip.clipId)) {
+    selection.clearSelection();
+  }
+}
+
+/** Applies the authoritative Clips slice of a local history receipt. */
+export function publishCanonicalClipsSnapshot(clips: ClipsSnapshot): void {
+  useProjectStore.setState({ clips });
+  reconcileClipSelection(clips);
 }
 
 function buildMidiRoutingReconciliation(
@@ -906,6 +947,7 @@ function buildInitialState(): ProjectState {
     projectUdos: snapshot.projectUdos,
     generatedCsd: null,
     blueLive: snapshot.blueLive ?? null,
+    clips: snapshot.clips ?? { scenes: [] },
     midiInput: snapshot.midiInput ?? null,
     score: snapshot.score ?? createEmptyScoreDocumentSnapshot(),
     scrollToBeatTarget: null,
@@ -1151,6 +1193,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()((set, get
       }
 
       const dirtyBaseline = get().isDirty;
+      const previousRenderStartTime = get().transport.renderStartTime;
       const clojureFieldIntent = createClojureFieldIntent(
         normalizedPatch,
         metadata,
@@ -1343,13 +1386,40 @@ export const useProjectStore = create<ProjectState & ProjectActions>()((set, get
         ? metadata
         : normalizedPatch.mixer !== undefined
           ? { ...metadata, label: mixerPatchActionLabel(normalizedPatch.mixer) }
-          : metadata;
+          : normalizedPatch.score?.type === 'editAudioClipTiming'
+            ? {
+                ...metadata,
+                label:
+                  normalizedPatch.score.edit.kind === 'mode'
+                    ? 'Change Audio Clip Speed Mode'
+                    : normalizedPatch.score.edit.kind === 'fitBeats' ||
+                        normalizedPatch.score.edit.kind === 'fitBpm'
+                      ? 'Fit Audio Clip to Beats'
+                      : normalizedPatch.score.edit.kind === 'slip'
+                        ? 'Slip Audio Clip'
+                        : 'Trim Audio Clip',
+              }
+            : metadata;
       getProjectPatchQueue().enqueue(
         normalizedPatch,
         dirtyBaseline,
         effectiveMetadata,
         clojureFieldIntent,
       );
+
+      if (
+        normalizedPatch.transport?.renderStartTime === previousRenderStartTime &&
+        (!metadata?.phase || metadata.phase === 'single')
+      ) {
+        const captureSeek = (
+          globalThis as unknown as Record<
+            symbol,
+            ((positionBeat: number) => (() => void) | undefined) | undefined
+          >
+        )[RUNTIME_SCORE_SEEK_HANDLER_SYMBOL];
+        const seek = captureSeek?.(previousRenderStartTime);
+        if (seek) samePositionSeeks.set(normalizedPatch, seek);
+      }
     },
 
     updateGlobalOrc: async (globalOrc, metadata) => {

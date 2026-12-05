@@ -48,6 +48,7 @@ describe('Exhaustive project patch preparation classification (T018)', () => {
       expect([...KNOWN_PROJECT_DOCUMENT_PATCH_KEYS].sort()).toEqual(
         [
           'blueLive',
+          'clips',
           'clojureProject',
           'globalOrc',
           'globalSco',
@@ -83,6 +84,7 @@ describe('Exhaustive project patch preparation classification (T018)', () => {
             name: 'Layer',
           },
         },
+        clips: { clips: { type: 'createScene' } },
         blueLive: { blueLive: { type: 'renameSet', index: 0, name: 'Set' } },
         midiInput: { midiInput: { type: 'updateKeyMapping', value: 'x' } },
         projectUdo: { projectUdo: { type: 'update', index: 0, patch: { name: 'udo' } } },
@@ -214,6 +216,7 @@ describe('Exhaustive project patch preparation classification (T018)', () => {
         { type: 'updatePatternBeatsLength' },
         { type: 'updatePatternCells' },
         { type: 'updateSharedProperties' },
+        { type: 'editAudioClipTiming' },
         { type: 'updateSoundObjectBehavior' },
         { type: 'updateTimeState' },
         { type: 'updateTrackInstrument' },

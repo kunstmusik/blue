@@ -136,8 +136,13 @@ std::string engineCapabilitiesJson() {
          "\"csound-io-v1\",\"csound-utility-v1\",\"csound-performance-v1\","
          "\"csound-confined-render-v5\","
          "\"" + std::string(BLUE_ENGINE_BATCH_CHANNELS_FEATURE) + "\","
+         "\"" + std::string(BLUE_ENGINE_GATE_WRITE_FEATURE) + "\","
+         "\"" + std::string(BLUE_ENGINE_RUNTIME_CHANNEL_ORDER_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_BATCH_AUTOMATIONS_FEATURE) + "\","
-         "\"" + std::string(BLUE_ENGINE_MIXER_METERING_FEATURE) + "\"]}";
+         "\"" + std::string(BLUE_ENGINE_MIXER_METERING_FEATURE) + "\","
+         "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEATURE) + "\","
+         "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_FEATURE) + "\","
+         "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_WIDE_PFIELDS_FEATURE) + "\"]}";
 }
 
 std::string csoundProbeJson(const CsoundLoadReport &report) {
@@ -156,6 +161,8 @@ std::string csoundProbeJson(const CsoundLoadReport &report) {
   json += ",\"patch\":" + versionNumberOrNull(report.patch, hasVersion);
   json += ",\"supportedMajors\":" + integerArray(report.supportedMajors);
   json += ",\"missingSymbols\":" + stringArray(report.missingSymbols);
+  json += ",\"runtimeScoreHost\":\"" +
+          std::string(CsoundLoader::scoreHostStatusName(report.scoreHostStatus)) + "\"";
   json += ",\"message\":\"" + escapeJson(report.message) + "\"}";
   json += ",\"ready\":";
   json += report.ready() ? "true" : "false";

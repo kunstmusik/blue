@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { Channel } from '../../mixer/channel';
+import { BlueData } from '../../blue-data';
+import { prepareClipPlacement } from '../../clips/scene-placement';
 import { CompileData } from '../../compile-data';
 import { Mixer } from '../../mixer/mixer';
 import { AudioClip } from '../audio/audio-clip';
@@ -7,6 +9,7 @@ import { TimeDuration } from '../../time/time-duration';
 import { TimePosition } from '../../time/time-position';
 import { TimeContext } from '../../time/time-context';
 import { generateTrackAudioPlaybackNotes } from './track-audio-playback';
+import { TrackLayerGroup } from './track-layer-group';
 import { createAudioLayoutManifest, AudioLayoutCompileError } from '../audio/audio-layout';
 
 function makeClip(path = '/fixtures/test.wav'): AudioClip {
@@ -24,6 +27,85 @@ function getInstrumentText(compileData: CompileData, noteInstrumentId: string): 
 }
 
 describe('track-audio-playback with panning context (T013, T017, T020)', () => {
+  it('quotes the file for full and prefix placements and preserves their remaining score fields', () => {
+    const data = new BlueData();
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    data.getScore().push(group);
+    const item = makeClip('media/Kick $Take "Room".wav');
+    item.setSubjectiveDuration(TimeDuration.beats(3));
+    item.setFileStartTime(0.625);
+    const row = data.getClips().addScene();
+    data.getClips().setCell(row.id, {
+      kind: 'clip',
+      id: 'audio',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'loop',
+      item,
+    });
+    const { placements } = prepareClipPlacement(data, {
+      sceneId: row.id,
+      startBeat: 8,
+      durationBeats: 4,
+    });
+    const context = data.getScore().getTimeContext();
+    const notes = generateTrackAudioPlaybackNotes(
+      track.getUniqueId(),
+      placements.map(({ item }) => item as AudioClip),
+      context,
+      new CompileData(),
+      8,
+      12,
+    );
+    expect(notes).toHaveLength(2);
+    const whole = notes.getNote(0);
+    const prefix = notes.getNote(1);
+    expect(prefix.getStartTime()).toBe(3);
+    expect(prefix.getSubjectiveDuration()).toBe(1);
+    const fileField = '"media/Kick \\$Take \\"Room\\".wav"';
+    expect(whole.toScoreText()).toContain(fileField + '\t0.625\t0\t3\t0\t0\t0\t0\t1');
+    expect(prefix.toScoreText()).toContain(fileField + '\t0.625\t0\t1\t0\t0\t0\t0\t1');
+  });
+
+  it('quotes an ordinary Track item and keeps its file and render-window offsets separate', () => {
+    const clip = makeClip('media\\Tom "Room".wav');
+    const compileData = new CompileData();
+    compileData.setAudioLayoutManifest({
+      ...createAudioLayoutManifest(),
+      playbackPaths: new Map([[clip.getAudioFile(), 'media/Tom "Room".wav']]),
+    });
+    clip.setSubjectiveDuration(TimeDuration.beats(3));
+    clip.setFileStartTime(0.625);
+    clip.setLooping(null, false);
+    const notes = generateTrackAudioPlaybackNotes(
+      'track',
+      [clip],
+      new TimeContext(),
+      compileData,
+      1,
+      2,
+    );
+    expect(notes).toHaveLength(1);
+    expect(notes.getNote(0).toScoreText()).toContain(
+      '"media/Tom \\"Room\\".wav"\t0.625\t1\t3\t0\t0\t0\t0\t0',
+    );
+  });
+
+  it('rejects literal backslashes without a host-resolved Windows spelling', () => {
+    const file = 'Kick\\Room.wav';
+    const compileData = new CompileData();
+    expect(() =>
+      generateTrackAudioPlaybackNotes(
+        'track',
+        [makeClip(file)],
+        new TimeContext(),
+        compileData,
+        0,
+        -1,
+      ),
+    ).toThrow(/literal backslash.*relink/i);
+  });
   it('preserves legacy instrument generation when panningEnabled is false', () => {
     const compileData = new CompileData();
     compileData.setPanningEnabled(false);

@@ -170,13 +170,13 @@ describe('migrateAudioLayersToTracks', () => {
                   <name>clip</name>
                   <audioFile>fixture.wav</audioFile>
                   <numChannels>2</numChannels>
-                  <audioDuration>1</audioDuration>
-                  <fileStart>0</fileStart>
+                  <audioDuration>4</audioDuration>
+                  <fileStart>0.25</fileStart>
                   <startTime type="beats">0</startTime>
-                  <subjectiveDuration type="beats">1</subjectiveDuration>
+                  <subjectiveDuration type="SECONDS"><totalSeconds>5</totalSeconds></subjectiveDuration>
                   <fadeIn>0</fadeIn><fadeInType>LINEAR</fadeInType>
                   <fadeOut>0</fadeOut><fadeOutType>LINEAR</fadeOutType>
-                  <looping>false</looping>
+                  <looping>true</looping>
                 </audioClip>
               </audioLayer>
             </audioLayers>
@@ -189,9 +189,20 @@ describe('migrateAudioLayersToTracks', () => {
     expect(saved).toContain('<trackLayerGroup');
     expect(saved).toContain('<track ');
     expect(saved).toContain('<audioClip>');
+    expect(saved).toContain('<fileStart>0.25</fileStart>');
+    expect(saved).toContain('<subjectiveDuration type="SECONDS">');
+    expect(saved).toContain('<totalSeconds>5</totalSeconds>');
+    expect(saved).toContain('<looping>true</looping>');
+    expect(saved).not.toContain('<audioTiming');
     expect(saved).not.toContain('audioLayerGroup');
     expect(saved).not.toContain('<audioLayers>');
     const reopened = BlueData.loadFromString(saved);
     expect(reopened.saveToString()).toBe(saved);
+    data.getMixer().setPanningEnabled(false);
+    reopened.getMixer().setPanningEnabled(false);
+    const csd = data.toDiskCSD();
+    expect(csd).toContain('diskin2');
+    expect(csd).toMatch(/"fixture\.wav"\s+0\.25\s+0\s+5\s+0\s+0\s+0\s+0\s+1/);
+    expect(reopened.toDiskCSD()).toBe(csd);
   });
 });

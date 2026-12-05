@@ -4,6 +4,7 @@ import {
   Score,
   PolyObject,
   TrackLayerGroup,
+  type TempoMap,
   PatternsLayerGroup,
   SoundObject,
   Instance,
@@ -39,6 +40,7 @@ import type {
   ScoreObjectEditorTargetSnapshot,
   TimeConversionMeterEntry,
   TimeConversionContext,
+  TempoPointSnapshot,
   TimeValueSnapshot,
   NoteProcessorChainSnapshot,
   SharedScoreObjectPropertiesSnapshot,
@@ -61,6 +63,7 @@ import {
   wasScoreObjectIdAssignedInData,
 } from './identity';
 import { buildSoundAutomationParameters, parseSoundBSB } from './bsb-widgets';
+import { resolveAudioClipTimeContext } from './audio-clip-playback-clock';
 import {
   buildObjectBuilderBsbInstrumentSnapshot,
   buildSoundBSBInstrumentSnapshot,
@@ -207,7 +210,7 @@ export function createScoreObjectPropertiesTarget(
   if (
     target.selectedObjectType !== 'Instance' ||
     target.displayContext !== 'instance' ||
-    !target.sourceInstanceLocation
+    (!target.sourceInstanceLocation && !target.clips)
   ) {
     return target;
   }
@@ -215,8 +218,8 @@ export function createScoreObjectPropertiesTarget(
   return {
     ...instanceTarget,
     editorObjectType: 'Instance',
-    ownerKind: 'timeline',
-    displayContext: 'timeline',
+    ownerKind: target.clips ? 'clips' : 'timeline',
+    displayContext: target.clips ? 'clips' : 'timeline',
     location: sourceInstanceLocation,
   };
 }
@@ -568,6 +571,30 @@ export function resolveEditorTarget(
   let sObj: SoundObject | AudioClip | null = null;
   let isLibraryOwned = false;
 
+  if (target.clips) {
+    const { sceneId, groupId, trackId, clipId } = target.clips;
+    const cell = data.getClips().getCell(sceneId, groupId, trackId);
+    if (cell?.kind !== 'clip' || cell.id !== clipId || target.selectionId !== clipId) return null;
+    const item = cell.item;
+    if (item.constructor.name !== target.selectedObjectType) return null;
+    if (
+      target.ownerKind === 'library' &&
+      target.displayContext === 'instance' &&
+      item instanceof Instance
+    ) {
+      const definition = item.getSoundObject();
+      return definition && definition.constructor.name === target.editorObjectType
+        ? { sObj: definition, isLibraryOwned: true }
+        : null;
+    }
+    return target.ownerKind === 'clips' &&
+      target.displayContext === 'clips' &&
+      target.editorObjectType === target.selectedObjectType
+      ? { sObj: item, isLibraryOwned: false }
+      : null;
+  }
+  if (target.ownerKind === 'clips') return null;
+
   if (target.patternSource) {
     const source = resolvePatternSourceTarget(score, target.patternSource);
     return source ? { sObj: source, isLibraryOwned: false } : null;
@@ -636,6 +663,14 @@ function createTimeValueSnapshot(value: number, timeBase: string): TimeValueSnap
   };
 }
 
+function snapshotTempoPoints(tempoMap: TempoMap): TempoPointSnapshot[] {
+  return tempoMap.getTempoPoints().map((point) => ({
+    beat: point.beat,
+    tempo: point.tempo,
+    curveType: point.curveType === CurveType.CONSTANT ? 'constant' : 'linear',
+  }));
+}
+
 function createTimeConversionContext(
   context: TimeContext,
   smpteFrameRate: number,
@@ -652,16 +687,12 @@ function createTimeConversionContext(
     });
   }
   const tempoMap = context.getTempoMap();
-  const tempoPoints = tempoMap.getTempoPoints();
+  const tempoPoints = snapshotTempoPoints(tempoMap);
   return {
     meterEntries,
     tempoEnabled: tempoMap.isEnabled(),
     initialTempo: tempoPoints.length > 0 ? tempoPoints[0].tempo : 60,
-    tempoPoints: tempoPoints.map((point) => ({
-      beat: point.beat,
-      tempo: point.tempo,
-      curveType: point.curveType === CurveType.CONSTANT ? 'constant' : 'linear',
-    })),
+    tempoPoints,
     sampleRate: context.getSampleRate(),
     smpteFrameRate,
     smpteDropFrame,
@@ -732,7 +763,7 @@ export function createScoreObjectEditorDocument(
   );
   const duration =
     sObj instanceof AudioClip
-      ? sObj.getSubjectiveDuration().toBeats(context)
+      ? sObj.getTimelineDurationBeats(context)
       : (sObj as SoundObject).getSubjectiveDuration().toBeats(context);
   const durationBase = String(
     sObj instanceof AudioClip
@@ -829,13 +860,23 @@ export function createScoreObjectEditorDocument(
     }
     case 'audioClip': {
       const clip = sObj as AudioClip;
+      const playbackContext = resolveAudioClipTimeContext(data, target.ownerKind);
+      const overrideClock = playbackContext !== context;
       editor = {
         kind: 'audioClip',
         target,
         audioFile: clip.getAudioFile ? clip.getAudioFile() : '',
         numChannels: clip.getNumChannels ? clip.getNumChannels() : 0,
         audioDuration: clip.getAudioDuration ? clip.getAudioDuration() : 0,
-        fileStartTime: clip.getFileStartTime ? clip.getFileStartTime() : 0,
+        fileStartTime: clip.getFileStartTime(),
+        excerpt: clip.getExcerpt(),
+        playbackTempoPoints: overrideClock
+          ? snapshotTempoPoints(playbackContext.getTempoMap())
+          : undefined,
+        playbackDurationBeats:
+          overrideClock && target.ownerKind === 'clips'
+            ? clip.getTimelineDurationBeats(playbackContext)
+            : undefined,
         fadeIn: clip.getFadeIn ? clip.getFadeIn() : 0,
         fadeInType: normalizeAudioFadeType(
           clip.getFadeInType ? String(clip.getFadeInType()) : 'LINEAR',

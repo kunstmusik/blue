@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { BlueData, GenericScore, LiveObject, LiveObjectBins, PythonObject } from '@blue/data';
 import { createModernProject, createRuntimeBackedLiveData } from '@blue/data';
@@ -5,6 +8,10 @@ import {
   BlueLiveTriggerController,
   type BlueLiveTriggerControllerAccessors,
 } from '../../main/blue-live-trigger-controller';
+import {
+  createClipWithLibraryScale,
+  referencedTuningProcessor,
+} from '../../main/tuning-scale-test-support';
 import {
   createDeferredPreparation as createDeferred,
   createBlueLiveTriggerHarness,
@@ -91,6 +98,53 @@ describe('BlueLiveTriggerController (US1 selected/enabled submission)', () => {
     const result = await controller.trigger({ mode: 'selected', liveObjectId: 'lo-00' });
     expect(result.status).toBe('submitted');
     expect(result.targetCount).toBe(1);
+  });
+
+  it('resolves only the selected Live target and rejects a failed batch before submission', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-live-scale-'));
+    const valid = path.join(directory, 'live.scl');
+    const missing = path.join(directory, 'unavailable-live.scl');
+    fs.writeFileSync(valid, 'One degree\n1\n2\n', 'utf8');
+    const { data, item } = createClipWithLibraryScale(valid);
+    const bins = new LiveObjectBins(2, 1);
+    const selected = new LiveObject();
+    selected.setSoundObject(item.deepCopy('history'));
+    selected.setEnabled(true);
+    bins.setLiveObject(0, 0, selected);
+    const unavailable = new LiveObject();
+    const score = new GenericScore();
+    score.setScoreText('i1 0 1 8.0');
+    score.getNoteProcessorChain().addProcessor(referencedTuningProcessor(missing));
+    unavailable.setSoundObject(score);
+    unavailable.setEnabled(true);
+    bins.setLiveObject(1, 0, unavailable);
+    data.getLiveData().setLiveObjectBins(bins);
+    const before = data.saveToString();
+    setup(data);
+    const readFile = vi.spyOn(fs, 'readFileSync');
+    try {
+      const result = await controller.trigger({
+        mode: 'selected',
+        liveObjectId: selected.getUniqueId(),
+      });
+      expect(result.status).toBe('submitted');
+      expect(harness.engine.submissions[0]?.scoreText.trim()).toMatch(/\b440(?:\.0)?$/);
+      expect(readFile).toHaveBeenCalledWith(valid, 'utf8');
+      expect(readFile).not.toHaveBeenCalledWith(missing, 'utf8');
+
+      const batch = await controller.trigger({ mode: 'enabled' });
+      expect(batch).toMatchObject({
+        status: 'failed',
+        code: 'generation-failed',
+        message: expect.stringContaining('Unresolved tuning scale ' + missing),
+      });
+      expect(readFile).toHaveBeenCalledWith(missing, 'utf8');
+      expect(harness.engine.submissions).toHaveLength(1);
+      expect(data.saveToString()).toBe(before);
+    } finally {
+      readFile.mockRestore();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('returns target-not-found for a missing selected id', async () => {

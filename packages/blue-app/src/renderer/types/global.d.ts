@@ -1,4 +1,15 @@
+import type {
+  RuntimeScoreControlRequest,
+  RuntimeScoreControlResult,
+  RuntimeScorePlaybackStatus,
+} from '../../shared/runtime-score-playback';
+import type {
+  ClipPlaybackRequest,
+  ClipPlaybackResult,
+  ClipPlaybackStatus,
+} from '../../shared/clip-playback';
 import type { AudioFileMetadata } from '@blue/data';
+import type { ProjectAudioOwner } from '../../shared/audio-player-formats';
 export {};
 
 import type {
@@ -21,6 +32,8 @@ import type {
   ProjectDocumentCommitReceipt,
   ProjectDocumentPatch,
   ProjectEditorSnapshot,
+  ClipPlacementPreviewRequest,
+  ClipPlacementPreviewResponse,
   ProjectLoadedPayload,
   PlaybackClockSnapshot,
   NoteProcessorChainSnapshot,
@@ -362,6 +375,9 @@ declare global {
       ) => Promise<MidiImportCommitResult>;
       cancelMidiImport: (token: string) => Promise<void>;
       getProjectDocument: () => Promise<ProjectEditorSnapshot | null>;
+      previewClipPlacement: (
+        request: ClipPlacementPreviewRequest,
+      ) => Promise<ClipPlacementPreviewResponse>;
       updateProjectDocument: (patch: ProjectDocumentPatch) => Promise<ProjectEditorSnapshot | null>;
       focusEffectEditor: (request: EffectEditorRequest) => Promise<boolean>;
       openEffectEditor: (request: EffectEditorRequest) => Promise<void>;
@@ -433,7 +449,11 @@ declare global {
       getBlueX7EffectiveValues: (
         request: BlueX7EffectiveValuesRequest,
       ) => Promise<BlueX7EffectiveValuesResult>;
-      readAudioFileBytes: (filePath: string) => Promise<ArrayBuffer | null>;
+      readAudioFileBytes: (
+        filePath: string,
+        owner?: ProjectAudioOwner,
+        expectedIdentity?: string,
+      ) => Promise<ArrayBuffer | null>;
       readAuthorizedAudioFileBytes: (filePath: string) => Promise<ArrayBuffer | null>;
       getScoreObjectEditorDocument: (
         request: ScoreObjectEditorRequest,
@@ -482,6 +502,13 @@ declare global {
       togglePlay: () => Promise<boolean>;
       restartPlayback: () => Promise<boolean>;
       stopPlayback: () => Promise<void>;
+      controlRuntimeScore: (
+        request: RuntimeScoreControlRequest,
+      ) => Promise<RuntimeScoreControlResult>;
+      requestClipPlayback: (request: ClipPlaybackRequest) => Promise<ClipPlaybackResult>;
+      getClipPlaybackStatus: () => Promise<ClipPlaybackStatus>;
+      onClipPlaybackStatus: (callback: (status: ClipPlaybackStatus) => void) => () => void;
+      onRuntimeScoreStatus: (callback: (status: RuntimeScorePlaybackStatus) => void) => () => void;
       syncFollowPlaybackState: (enabled: boolean) => void;
       syncAuditionScoreObjectAvailability: (canAudition: boolean) => void;
       auditionScoreObjects: (
@@ -505,6 +532,9 @@ declare global {
       commitAudioFileDrop: (
         request: import('../../shared/file-manager').CommitAudioFileDropRequest,
       ) => Promise<import('../../shared/file-manager').CommitAudioFileDropResult>;
+      importAudioClip: (
+        intent: import('../../shared/file-manager').AudioClipImportIntent,
+      ) => Promise<import('../../shared/file-manager').AudioClipImportResult>;
       getAppMetadata: () => Promise<AppMetadata>;
       closeAboutWindow: () => Promise<boolean>;
       generateCsdToScreen: () => Promise<void>;
@@ -654,7 +684,10 @@ declare global {
       // Audio File Player
       openAudioFile: () => Promise<string | null>;
       authorizeAudioFile: (filePath: string) => Promise<boolean>;
-      getAudioFileMetadata: (filePath: string) => Promise<AudioFileMetadata | null>;
+      getAudioFileMetadata: (
+        filePath: string,
+        owner?: ProjectAudioOwner,
+      ) => Promise<(AudioFileMetadata & { mediaIdentity?: string }) | null>;
       getAudioFileStat: (filePath: string) => Promise<{ size: number; mtime: number } | null>;
 
       // MIDI Input (SPEC 058)

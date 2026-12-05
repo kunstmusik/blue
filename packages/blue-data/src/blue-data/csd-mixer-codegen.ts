@@ -207,6 +207,8 @@ const GATE_BANK_VAR = 'kMixGateBank';
 export interface BlueMixerGateContext {
   /** `live` emits engine-addressable two-bank gates; `fixed` bakes constants (disk). */
   readonly mode: 'live' | 'fixed';
+  /** Runtime Score can change saved gate values without recompiling the mixer instrument. */
+  readonly initializeFromBank?: boolean;
   readonly state: MixerGateState;
   readonly graph: MixerRouteGraph;
   readonly signature: string;
@@ -228,6 +230,7 @@ export interface BlueMixerGateContext {
 export function buildBlueMixerGateContext(
   mixer: Mixer,
   mode: 'live' | 'fixed',
+  initializeFromBank = false,
 ): BlueMixerGateContext | null {
   if (!mixer.isEnabled()) return null;
   const graph = buildMixerRouteGraph(mixer);
@@ -254,6 +257,7 @@ export function buildBlueMixerGateContext(
 
   return {
     mode,
+    initializeFromBank,
     state,
     graph,
     signature: getMixerRouteSignature(graph),
@@ -347,7 +351,9 @@ function emitGatePreamble(context: BlueMixerGateContext, lines: string[]): void 
   lines.push(`${GATE_BANK_VAR} = (${GATE_COMMIT_VAR} % 2)`);
   for (const edge of context.graph.edges) {
     const stateVar = gateStateVar(edge.gateOrdinal);
-    const initial = context.state.gates[edge.gateOrdinal] ?? 1;
+    const initial = context.initializeFromBank
+      ? `i(${MIXER_GATE_SYMBOL_PREFIX}${edge.gateOrdinal}_0)`
+      : (context.state.gates[edge.gateOrdinal] ?? 1);
     lines.push(`${stateVar} init ${initial}`);
     lines.push(
       `${stateVar} += limit((${GATE_BANK_VAR} == 0 ? ` +

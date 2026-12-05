@@ -1,7 +1,9 @@
 #include "CsoundLoader.h"
+#include "RuntimeScoreHost.h"
 
 #include <algorithm>
 #include <cstdlib>
+#include <type_traits>
 #include <utility>
 
 #ifdef _WIN32
@@ -13,11 +15,21 @@
 
 namespace blue {
 
+decltype(CsoundLoader::csoundErrCnt) CsoundLoader::csoundErrCnt = nullptr;
+decltype(CsoundLoader::csoundGetChannels) CsoundLoader::csoundGetChannels = nullptr;
+decltype(CsoundLoader::csoundGetParams) CsoundLoader::csoundGetParams = nullptr;
+decltype(CsoundLoader::csoundEvent) CsoundLoader::csoundEvent = nullptr;
+decltype(CsoundLoader::csoundGetHostData) CsoundLoader::csoundGetHostData = nullptr;
+decltype(CsoundLoader::csoundSetHostData) CsoundLoader::csoundSetHostData = nullptr;
+decltype(CsoundLoader::csoundAppendOpcode) CsoundLoader::csoundAppendOpcode = nullptr;
+decltype(CsoundLoader::csoundGetInstrNumber) CsoundLoader::csoundGetInstrNumber = nullptr;
 csound::csoundGetVersion_t CsoundLoader::csoundGetVersion = nullptr;
 csound::csoundInitialize_t CsoundLoader::csoundInitialize = nullptr;
 csound::csoundCreate_t CsoundLoader::csoundCreate = nullptr;
 csound::csoundDestroy_t CsoundLoader::csoundDestroy = nullptr;
 csound::csoundReset_t CsoundLoader::csoundReset = nullptr;
+csound::csoundGetOutputName_t CsoundLoader::csoundGetOutputName = nullptr;
+csound::csoundQueryGlobalVariable_t CsoundLoader::csoundQueryGlobalVariable = nullptr;
 csound::csoundSetOption_t CsoundLoader::csoundSetOption = nullptr;
 csound::csoundCompileOrc_t CsoundLoader::csoundCompileOrc = nullptr;
 csound::csoundCompileCSD_t CsoundLoader::csoundCompileCSD = nullptr;
@@ -53,6 +65,7 @@ struct LoaderState {
   bool loadAttempted = false;
   bool initialized = false;
   CsoundLoadReport report;
+  csound::ScoreVoiceApi scoreHostApi;
 };
 
 LoaderState &state() {
@@ -114,12 +127,48 @@ std::string loaderError() {
 
 #endif
 
+RuntimeScoreHostStatus loadScoreHost(void *handle,
+                                      csound::ScoreVoiceApi &destination) {
+  const auto bind = [&](const char *name, auto &pointer) {
+    using Pointer = std::decay_t<decltype(pointer)>;
+    pointer = reinterpret_cast<Pointer>(getSymbol(handle, name));
+    return pointer != nullptr;
+  };
+  int32_t (*sampleBytes)() = nullptr;
+  int32_t (*calculationBytes)() = nullptr;
+  const bool available = bind("csoundGetSizeOfCsFloat", sampleBytes) && bind("csoundGetSizeOfCsDouble", calculationBytes) &&
+      bind("csoundGetChannels", CsoundLoader::csoundGetChannels) &&
+      bind("csoundErrCnt", CsoundLoader::csoundErrCnt) &&
+      bind("csoundEvent", CsoundLoader::csoundEvent) &&
+      bind("csoundGetParams", CsoundLoader::csoundGetParams) &&
+      bind("csoundGetInstrNumber", CsoundLoader::csoundGetInstrNumber) &&
+      bind("csoundAppendOpcode", CsoundLoader::csoundAppendOpcode) &&
+      bind("csoundGetHostData", CsoundLoader::csoundGetHostData) &&
+      bind("csoundSetHostData", CsoundLoader::csoundSetHostData);
+  if (!available) return RuntimeScoreHostStatus::NOT_PRESENT;
+  if (sampleBytes() != sizeof(double) || calculationBytes() != sizeof(double)) return RuntimeScoreHostStatus::INCOMPATIBLE_ABI;
+  if (!runtimeScoreHostBuilt() || state().report.versionRaw != 7000)
+    return RuntimeScoreHostStatus::UNSUPPORTED_MODE;
+  destination = runtimeScoreHostApi();
+  return RuntimeScoreHostStatus::AVAILABLE;
+}
+
 void clearSymbols() {
+  CsoundLoader::csoundErrCnt = nullptr;
+  CsoundLoader::csoundGetChannels = nullptr;
+  CsoundLoader::csoundGetParams = nullptr;
+  CsoundLoader::csoundEvent = nullptr;
+  CsoundLoader::csoundGetInstrNumber = nullptr;
+  CsoundLoader::csoundAppendOpcode = nullptr;
+  CsoundLoader::csoundGetHostData = nullptr;
+  CsoundLoader::csoundSetHostData = nullptr;
   CsoundLoader::csoundGetVersion = nullptr;
   CsoundLoader::csoundInitialize = nullptr;
   CsoundLoader::csoundCreate = nullptr;
   CsoundLoader::csoundDestroy = nullptr;
   CsoundLoader::csoundReset = nullptr;
+  CsoundLoader::csoundGetOutputName = nullptr;
+  CsoundLoader::csoundQueryGlobalVariable = nullptr;
   CsoundLoader::csoundSetOption = nullptr;
   CsoundLoader::csoundCompileOrc = nullptr;
   CsoundLoader::csoundCompileCSD = nullptr;
@@ -170,6 +219,10 @@ bool loadAllSymbols(void *handle, std::vector<std::string> &missingSymbols) {
                      missingSymbols);
   loadRequiredSymbol(handle, "csoundReset", CsoundLoader::csoundReset,
                      missingSymbols);
+  CsoundLoader::csoundGetOutputName = reinterpret_cast<csound::csoundGetOutputName_t>(
+      getSymbol(handle, "csoundGetOutputName"));
+  CsoundLoader::csoundQueryGlobalVariable = reinterpret_cast<csound::csoundQueryGlobalVariable_t>(
+      getSymbol(handle, "csoundQueryGlobalVariable"));
   loadRequiredSymbol(handle, "csoundSetOption", CsoundLoader::csoundSetOption,
                      missingSymbols);
   loadRequiredSymbol(handle, "csoundCompileOrc", CsoundLoader::csoundCompileOrc,
@@ -373,6 +426,7 @@ bool CsoundLoader::load(const std::string &explicitPath) {
     loaderState.report.patch = version % 10;
     loaderState.report.missingSymbols.clear();
     loaderState.report.message = "Csound 7 is ready";
+    loaderState.report.scoreHostStatus = loadScoreHost(handle, loaderState.scoreHostApi);
     return true;
   }
 
@@ -443,6 +497,27 @@ const char *CsoundLoader::statusName(CsoundLoadStatus status) {
 }
 
 bool CsoundLoader::isLoaded() { return state().libraryHandle != nullptr; }
+
+const char *CsoundLoader::scoreHostStatusName(RuntimeScoreHostStatus status) {
+  switch (status) {
+  case RuntimeScoreHostStatus::NOT_PRESENT:
+    return "not-present";
+  case RuntimeScoreHostStatus::INCOMPATIBLE_ABI:
+    return "incompatible-abi";
+  case RuntimeScoreHostStatus::UNSUPPORTED_MODE:
+    return "unsupported-mode";
+  case RuntimeScoreHostStatus::AVAILABLE:
+    return "available";
+  }
+  return "incompatible-abi";
+}
+
+const csound::ScoreVoiceApi *CsoundLoader::scoreHostApi() {
+  const auto &loaderState = state();
+  return loaderState.report.scoreHostStatus == RuntimeScoreHostStatus::AVAILABLE
+             ? &loaderState.scoreHostApi
+             : nullptr;
+}
 
 const std::string &CsoundLoader::getError() { return state().report.message; }
 

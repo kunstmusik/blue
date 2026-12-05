@@ -1,4 +1,10 @@
 import {
+  isRuntimeScoreControlRequest,
+  RUNTIME_SCORE_CONTROL_CHANNEL,
+  type RuntimeScoreControlResult,
+} from '../../shared/runtime-score-playback';
+import { CLIP_PLAYBACK_READ, CLIP_PLAYBACK_REQUEST } from '../../shared/clip-playback';
+import {
   registerIpcTransaction,
   type IpcMainEventListener,
   type IpcMainInvokeHandler,
@@ -9,6 +15,9 @@ export const PLAYBACK_RUNTIME_IPC_CHANNELS = [
   'toggle-play',
   'restart-playback',
   'stop-playback',
+  RUNTIME_SCORE_CONTROL_CHANNEL,
+  CLIP_PLAYBACK_REQUEST,
+  CLIP_PLAYBACK_READ,
   'audition-score-objects',
   'sync-audition-score-object-availability',
   'sync-follow-playback-state',
@@ -60,6 +69,16 @@ export function registerPlaybackRuntimeIpc(options: PlaybackRuntimeIpcOptions): 
         channel === 'sync-follow-playback-state'
       ) {
         scope.on(channel, options.listeners[channel]);
+      } else if (channel === RUNTIME_SCORE_CONTROL_CHANNEL) {
+        scope.handle(channel, (event, request: unknown) => {
+          if (!isRuntimeScoreControlRequest(request)) {
+            return {
+              status: 'rejected',
+              reason: 'The Runtime Score transport request is invalid.',
+            } satisfies RuntimeScoreControlResult;
+          }
+          return options.handlers[channel](event, request);
+        });
       } else {
         scope.handle(channel, options.handlers[channel]);
       }

@@ -24,6 +24,13 @@ import { useWorkbenchStore } from '../stores/workbench-store';
 import { useLibraryStore } from '../stores/library-store';
 import { HostDocumentContext } from '../hooks/use-host-document';
 
+const showClipDestination = vi.hoisted(() =>
+  vi.fn<(props: { onClose: () => void }) => null>(() => null),
+);
+vi.mock('../components/workbench/panels/clips/ClipDestinationDialog', () => ({
+  default: showClipDestination,
+}));
+
 function makeBlueLiveSnapshot(): BlueLiveProjectSnapshot {
   const scoreXml = new GenericScore().saveAsXML().toXml();
   return {
@@ -404,7 +411,7 @@ describe('Blue Live panel tab render tests (T045)', () => {
     expect(container.textContent).not.toContain('−Col');
   });
 
-  it('opens the Java-ordered cell context menu on the right-clicked cell', async () => {
+  it('opens the cell context menu on the right-clicked cell', async () => {
     seedProject(makeBlueLiveSnapshot());
     act(() => {
       root.render(
@@ -415,14 +422,15 @@ describe('Blue Live panel tab render tests (T045)', () => {
     });
     const menu = await openCellMenu(1, 0);
     expect(menu).not.toBeNull();
-    const labels = Array.from(menu.querySelectorAll('[role="menuitem"]')).map((item) =>
-      item.textContent?.trim(),
+    const labels = Array.from(menu.querySelectorAll('[role="menuitem"]')).map(
+      (item) => item.getAttribute('aria-label') ?? item.textContent?.trim(),
     );
     expect(labels).toEqual([
       'Add SoundObject',
       'Remove',
       'Cut',
       'Copy',
+      'Copy to Clips…',
       'Paste',
       'Insert Row Before',
       'Insert Row After',
@@ -440,9 +448,66 @@ describe('Blue Live panel tab render tests (T045)', () => {
     expect(byLabel('Remove')?.hasAttribute('data-disabled')).toBe(true);
     expect(byLabel('Cut')?.hasAttribute('data-disabled')).toBe(true);
     expect(byLabel('Copy')?.hasAttribute('data-disabled')).toBe(true);
+    expect(menu.querySelector('[aria-label="Copy to Clips…"]')?.getAttribute('aria-disabled')).toBe(
+      'true',
+    );
     expect(byLabel('Paste')?.hasAttribute('data-disabled')).toBe(true);
     expect(byLabel('Remove Row')?.hasAttribute('data-disabled')).toBe(false);
     expect(byLabel('Remove Column')?.hasAttribute('data-disabled')).toBe(false);
+  });
+
+  it('copies another Live Space cell without changing Trigger Selected, Sets or the clipboard', async () => {
+    const trigger = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 'submitted',
+      targetCount: 1,
+      noteCount: 1,
+      documentRevision: 0,
+      blueLiveSessionId: 1,
+    });
+    vi.stubGlobal('blueAPI', { triggerBlueLiveObjects: trigger });
+    const { useBlueLiveStore } = await import('../stores/blue-live-store');
+    useBlueLiveStore.setState({ running: true, status: 'running' });
+    const live = makeBlueLiveSnapshot();
+    seedProject(live);
+    const flushPendingPatches = useProjectStore.getState().flushPendingPatches;
+    useProjectStore.setState({ flushPendingPatches: vi.fn().mockResolvedValue(undefined) });
+    try {
+      act(() =>
+        root.render(
+          <HostDocumentContext.Provider value={document}>
+            <LiveSpaceTab />
+          </HostDocumentContext.Provider>,
+        ),
+      );
+      const selected = container.querySelector<HTMLElement>(
+        '[data-blue-live-cell][data-column="0"][data-row="0"]',
+      )!;
+      act(() => selected.click());
+      const clipboard = useScoreSelectionStore.getState().clipboard;
+      await openCellMenu(2, 0);
+      await selectMenuItem('Copy to Clips…');
+      expect(showClipDestination).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: { kind: 'blueLive', liveObjectId: 'obj4' },
+        }),
+        undefined,
+      );
+      const props = showClipDestination.mock.lastCall![0];
+      act(() => props.onClose());
+      expect(useProjectStore.getState().blueLive).toBe(live);
+      expect(useScoreSelectionStore.getState().clipboard).toBe(clipboard);
+      expect(useScoreSelectionStore.getState().selectedObjectIds).toEqual(new Set(['obj1']));
+      const triggerSelected = [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Trigger Selected',
+      )!;
+      await act(async () => triggerSelected.click());
+      expect(trigger).toHaveBeenCalledWith({ mode: 'selected', liveObjectId: 'obj1' });
+    } finally {
+      useProjectStore.setState({ flushPendingPatches });
+      act(() => useBlueLiveStore.getState().reset());
+      vi.unstubAllGlobals();
+    }
   });
 
   it('disables removal of the final row and column', async () => {

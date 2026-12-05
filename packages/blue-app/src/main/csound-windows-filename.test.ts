@@ -1,0 +1,115 @@
+import childProcess from 'node:child_process';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import {
+  resolveStockWindowsAudioPaths,
+  STOCK_CSOUND_FILENAME_LIMIT,
+} from './csound-windows-filename';
+
+const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+beforeEach(() => {
+  Object.defineProperty(process, 'platform', { ...realPlatform, value: 'win32' });
+  vi.stubEnv('SystemRoot', 'C:\\Windows');
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  Object.defineProperty(process, 'platform', realPlatform);
+});
+
+function hostResult(stdout: string): childProcess.SpawnSyncReturns<string> {
+  return { stdout, stderr: '', status: 0, signal: null, pid: 1, output: [null, stdout, ''] };
+}
+
+it('keeps verified ASCII drive and UNC paths without starting a host process', () => {
+  const runner = vi.spyOn(childProcess, 'spawnSync');
+  const drive = 'D:\\Recordings\\Take $1.wav';
+  const share = '\\\\Studio\\Shared\\Take 2.wav';
+  const relative = 'D:Take.wav';
+  const directoryDevice = '\\\\.\\device';
+  const resolved = resolveStockWindowsAudioPaths([drive, share, relative, directoryDevice]);
+
+  expect(resolved.get(drive)).toEqual([...Buffer.from('D:/Recordings/Take $1.wav')]);
+  expect(resolved.get(share)).toEqual([...Buffer.from('//Studio/Shared/Take 2.wav')]);
+  expect(resolved.get(relative)).toBeNull();
+  expect(resolved.get(directoryDevice)).toBeNull();
+  expect(runner).not.toHaveBeenCalled();
+});
+
+it('batches only the necessary names as data and preserves returned narrow bytes and misses', () => {
+  const latin = 'C:\\Recordings\\Töm $1 Room.wav';
+  const needsShort = 'C:\\Recordings\\部屋.wav';
+  const unrepresentable = 'C:\\Recordings\\🌅.wav';
+  const ascii = 'C:\\Recordings\\ordinary.wav';
+  const codePageBytes = Buffer.from('C:/Recordings/Töm $1 Room.wav', 'latin1');
+  const shortBytes = Buffer.from('C:/Recordings/ROOM~1.WAV');
+  const runner = vi
+    .spyOn(childProcess, 'spawnSync')
+    .mockReturnValueOnce(
+      hostResult(
+        [codePageBytes.toString('base64'), shortBytes.toString('base64'), '-'].join('\r\n'),
+      ),
+    );
+
+  const results = resolveStockWindowsAudioPaths([latin, needsShort, ascii, latin, unrepresentable]);
+  expect(results.get(latin)).toEqual([...codePageBytes]);
+  expect(results.get(needsShort)).toEqual([...shortBytes]);
+  expect(results.get(ascii)).toEqual([...Buffer.from('C:/Recordings/ordinary.wav')]);
+  expect(results.get(unrepresentable)).toBeNull();
+  expect(runner).toHaveBeenCalledOnce();
+  const [executable, args, options] = runner.mock.calls[0]!;
+  expect(executable).toMatch(/System32\\WindowsPowerShell\\v1.0\\powershell\.exe$/i);
+  expect(JSON.parse(String(options?.input))).toEqual({
+    paths: [latin, needsShort, unrepresentable],
+    byteLimit: 1023,
+  });
+  const command = Buffer.from((args as readonly string[]).at(-1)!, 'base64').toString('utf16le');
+  expect(command).toContain('GetFileInformationByHandleEx');
+  expect(command).not.toContain(latin);
+});
+
+it('requests an existing short spelling for a path that only exceeds the GEN01 limit', () => {
+  const segment = 'Recordings'.repeat(20);
+  const longPath = `C:\\${segment}\\${segment}\\${segment}\\take.wav`;
+  const original = Buffer.from(longPath.replaceAll('\\', '/'));
+  const shortPath = Buffer.from('C:/RECORD~1/RECORD~1/RECORD~1/take.wav');
+  const runner = vi.spyOn(childProcess, 'spawnSync');
+  expect(resolveStockWindowsAudioPaths([longPath]).get(longPath)).toEqual([...original]);
+  expect(runner).not.toHaveBeenCalled();
+
+  runner.mockReturnValueOnce(hostResult(shortPath.toString('base64')));
+  expect(
+    resolveStockWindowsAudioPaths([longPath], STOCK_CSOUND_FILENAME_LIMIT).get(longPath),
+  ).toEqual([...shortPath]);
+  expect(JSON.parse(String(runner.mock.calls[0]?.[2]?.input))).toEqual({
+    paths: [longPath],
+    byteLimit: STOCK_CSOUND_FILENAME_LIMIT,
+  });
+
+  runner.mockReturnValueOnce(hostResult(original.toString('base64')));
+  expect(() => resolveStockWindowsAudioPaths([longPath], STOCK_CSOUND_FILENAME_LIMIT)).toThrow(
+    /returned.*stock Csound Windows audio path/i,
+  );
+});
+
+it.each([
+  '-\n-',
+  'not a payload',
+  Buffer.alloc(1024, 97).toString('base64'),
+  Buffer.from([67, 58, 47, 129, 92, 46]).toString('base64'),
+])('rejects malformed native filename output %s', (output) => {
+  vi.spyOn(childProcess, 'spawnSync').mockReturnValueOnce(hostResult(output));
+  expect(() => resolveStockWindowsAudioPaths(['C:\\Töm.wav'])).toThrow(
+    /returned.*stock Csound Windows audio path/i,
+  );
+});
+
+it('distinguishes a failed resolver from a path with no safe spelling', () => {
+  vi.spyOn(childProcess, 'spawnSync').mockReturnValueOnce({
+    ...hostResult(''),
+    status: null,
+    error: Object.assign(new Error('not found'), { code: 'ENOENT' }),
+  });
+  expect(() => resolveStockWindowsAudioPaths(['C:\\Töm.wav'])).toThrow(
+    /Could not resolve stock Csound Windows audio paths/,
+  );
+});

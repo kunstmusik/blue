@@ -1,0 +1,92 @@
+name: AudioClip acoustic correctness
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+concurrency:
+  group: audio-clip-correctness-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  acoustic:
+    name: Stock Csound (${{ matrix.target-id }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target-id: darwin-arm64
+            runner: macos-15
+          - target-id: win32-x64
+            runner: windows-2022
+          - target-id: linux-x64
+            runner: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-blue-build
+        with:
+          build-java-runtime: 'false'
+          build-workspace: 'false'
+          rebuild-native: 'false'
+      - uses: ./.github/actions/setup-stock-csound
+      - name: Build TypeScript audio test packages
+        shell: bash
+        run: |
+          pnpm --filter @blue/data build
+          pnpm --filter @blue/engine-client build
+      - name: Render a clean Score export with its Unicode original
+        env:
+          BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
+        shell: bash
+        run: pnpm --filter @blue/app test src/main/csd-unicode-export.integration.test.ts
+      - name: Render built Blue CLI exports with their original recordings
+        env:
+          BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
+        shell: bash
+        run: pnpm --filter blue-cli test src/cli-audioclip.integration.test.ts
+      - name: Test standalone audio and private clip preparation
+        env:
+          BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
+          BLUE_PREPARED_CLIP_PCM_ROOT: ${{ runner.temp }}/blue-prepared-clips
+        shell: bash
+        run: |
+          pnpm --filter @blue/data test src/score/audio/audio-clip-stretch.integration.test.ts
+          pnpm --filter @blue/app test src/main/clip-stretch-preparation.test.ts
+      - name: Build and test native Clips audio
+        env:
+          BLUE_KEEP_CLIP_AUDIO_FIXTURES: '1'
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TARGET_ID: ${{ matrix.target-id }}
+          BLUE_PREPARED_CLIP_PCM_ROOT: ${{ runner.temp }}/blue-prepared-clips
+        shell: bash
+        run: |
+          node native/blue-engine/scripts/build.mjs --no-stage
+          build="native/blue-engine/build-$TARGET_ID-release"
+          cmake --build "$build" --target test_csound_integration --config Release
+
+          fixture="$build/tests/cpp/test_csound_integration"
+          if [[ "$RUNNER_OS" == 'Windows' ]]; then
+            fixture="$build/tests/cpp/Release/test_csound_integration.exe"
+          fi
+          # Direct invocation makes an unavailable runtime or SDK fail the job.
+          "$fixture" --runtime-score-clips-only
+
+      - name: Retain synthetic audio captures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: audio-clips-${{ matrix.target-id }}
+          path: |
+            ${{ runner.temp }}/blue-prepared-clips/
+            ${{ runner.temp }}/blue-clip-audio-*/
+          if-no-files-found: ignore
+          retention-days: 7

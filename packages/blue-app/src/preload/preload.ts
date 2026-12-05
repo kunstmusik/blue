@@ -1,4 +1,20 @@
+import {
+  RUNTIME_SCORE_CONTROL_CHANNEL,
+  RUNTIME_SCORE_STATUS_CHANNEL,
+  type RuntimeScoreControlRequest,
+  type RuntimeScoreControlResult,
+  type RuntimeScorePlaybackStatus,
+} from '../shared/runtime-score-playback';
+import {
+  CLIP_PLAYBACK_READ,
+  CLIP_PLAYBACK_REQUEST,
+  CLIP_PLAYBACK_STATUS,
+  type ClipPlaybackRequest,
+  type ClipPlaybackResult,
+  type ClipPlaybackStatus,
+} from '../shared/clip-playback';
 import type { AudioFileMetadata } from '@blue/data';
+import type { ProjectAudioOwner } from '../shared/audio-player-formats';
 /**
  * Preload script — exposes safe IPC bridges to the renderer process.
  */
@@ -21,6 +37,8 @@ import type {
   ProjectDocumentCommitReceipt,
   ProjectDocumentPatch,
   ProjectEditorSnapshot,
+  ClipPlacementPreviewRequest,
+  ClipPlacementPreviewResponse,
   ProjectLoadedPayload,
   PlaybackClockSnapshot,
   NoteProcessorChainSnapshot,
@@ -96,11 +114,15 @@ import {
 } from '../shared/blueshare';
 import {
   COMMIT_AUDIO_FILE_DROP_CHANNEL,
+  IMPORT_AUDIO_CLIP_CHANNEL,
   FILE_MANAGER_GET_ROOTS_CHANNEL,
   FILE_MANAGER_LIST_DIRECTORY_CHANNEL,
   FILE_MANAGER_VALIDATE_DIRECTORY_CHANNEL,
   type CommitAudioFileDropRequest,
   type CommitAudioFileDropResult,
+  type AudioClipImportIntent,
+  type AudioClipImportResult,
+  isAudioClipImportRequest,
   type FileManagerDirectoryResult,
   type FileManagerRootSnapshot,
   type FileManagerValidateDirectoryResult,
@@ -744,6 +766,8 @@ contextBridge.exposeInMainWorld('blueAPI', {
   // Project document
   getProjectDocument: () =>
     ipcRenderer.invoke('get-project-document') as Promise<ProjectEditorSnapshot | null>,
+  previewClipPlacement: (request: ClipPlacementPreviewRequest) =>
+    ipcRenderer.invoke('preview-clip-placement', request) as Promise<ClipPlacementPreviewResponse>,
   updateProjectDocument: (patch: ProjectDocumentPatch) =>
     ipcRenderer.invoke('update-project-document', patch) as Promise<ProjectEditorSnapshot | null>,
   focusEffectEditor: (request: EffectEditorRequest) =>
@@ -891,10 +915,22 @@ contextBridge.exposeInMainWorld('blueAPI', {
     request: BlueX7EffectiveValuesRequest,
   ): Promise<BlueX7EffectiveValuesResult> =>
     ipcRenderer.invoke('blue-x7-effective-values', request) as Promise<BlueX7EffectiveValuesResult>,
-  getAudioFileMetadata: (filePath: string) =>
-    ipcRenderer.invoke('get-audio-file-metadata', filePath) as Promise<AudioFileMetadata | null>,
-  readAudioFileBytes: (filePath: string) =>
-    ipcRenderer.invoke('read-audio-file-bytes', filePath) as Promise<ArrayBuffer | null>,
+  getAudioFileMetadata: (filePath: string, owner?: ProjectAudioOwner) =>
+    ipcRenderer.invoke(
+      'get-audio-file-metadata',
+      filePath,
+      ...(owner === undefined ? [] : [owner]),
+    ) as Promise<(AudioFileMetadata & { mediaIdentity?: string }) | null>,
+  readAudioFileBytes: (filePath: string, owner?: ProjectAudioOwner, expectedIdentity?: string) =>
+    ipcRenderer.invoke(
+      'read-audio-file-bytes',
+      filePath,
+      ...(expectedIdentity !== undefined
+        ? [owner, expectedIdentity]
+        : owner === undefined
+          ? []
+          : [owner]),
+    ) as Promise<ArrayBuffer | null>,
   readAuthorizedAudioFileBytes: (filePath: string) =>
     ipcRenderer.invoke('read-authorized-audio-file-bytes', filePath) as Promise<ArrayBuffer | null>,
   getScoreObjectEditorDocument: (request: ScoreObjectEditorRequest) =>
@@ -981,6 +1017,11 @@ contextBridge.exposeInMainWorld('blueAPI', {
   togglePlay: () => ipcRenderer.invoke('toggle-play'),
   restartPlayback: () => ipcRenderer.invoke('restart-playback') as Promise<boolean>,
   stopPlayback: () => ipcRenderer.invoke('stop-playback'),
+  controlRuntimeScore: (request: RuntimeScoreControlRequest) =>
+    ipcRenderer.invoke(
+      RUNTIME_SCORE_CONTROL_CHANNEL,
+      request,
+    ) as Promise<RuntimeScoreControlResult>,
   syncFollowPlaybackState: (enabled: boolean) =>
     ipcRenderer.send('sync-follow-playback-state', enabled),
   syncAuditionScoreObjectAvailability: (canAudition: boolean) =>
@@ -1016,6 +1057,24 @@ contextBridge.exposeInMainWorld('blueAPI', {
       COMMIT_AUDIO_FILE_DROP_CHANNEL,
       request,
     ) as Promise<CommitAudioFileDropResult>,
+  importAudioClip: async (intent: AudioClipImportIntent): Promise<AudioClipImportResult> => {
+    try {
+      const source = intent?.source;
+      const request =
+        source?.kind === 'external-os' && Object.keys(source).length === 2
+          ? { ...intent, source: { kind: source.kind, path: webUtils.getPathForFile(source.file) } }
+          : intent;
+      if (isAudioClipImportRequest(request)) {
+        return ipcRenderer.invoke(
+          IMPORT_AUDIO_CLIP_CHANNEL,
+          request,
+        ) as Promise<AudioClipImportResult>;
+      }
+    } catch {
+      // A synthetic File cannot identify an OS file.
+    }
+    return { status: 'rejected', message: 'Choose one audio file and a valid Clips bin.' };
+  },
 
   // About
   getAppMetadata: () => ipcRenderer.invoke(APP_METADATA_GET_CHANNEL) as Promise<AppMetadata>,
@@ -1077,6 +1136,25 @@ contextBridge.exposeInMainWorld('blueAPI', {
     ipcRenderer.on('playback-status', handler);
     return () => {
       ipcRenderer.removeListener('playback-status', handler);
+    };
+  },
+  requestClipPlayback: (request: ClipPlaybackRequest): Promise<ClipPlaybackResult> =>
+    ipcRenderer.invoke(CLIP_PLAYBACK_REQUEST, request),
+  getClipPlaybackStatus: (): Promise<ClipPlaybackStatus> => ipcRenderer.invoke(CLIP_PLAYBACK_READ),
+  onClipPlaybackStatus: (callback: (status: ClipPlaybackStatus) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: ClipPlaybackStatus) =>
+      callback(status);
+    ipcRenderer.on(CLIP_PLAYBACK_STATUS, handler);
+    return () => {
+      ipcRenderer.removeListener(CLIP_PLAYBACK_STATUS, handler);
+    };
+  },
+  onRuntimeScoreStatus: (callback: (status: RuntimeScorePlaybackStatus) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: RuntimeScorePlaybackStatus) =>
+      callback(status);
+    ipcRenderer.on(RUNTIME_SCORE_STATUS_CHANNEL, handler);
+    return () => {
+      ipcRenderer.removeListener(RUNTIME_SCORE_STATUS_CHANNEL, handler);
     };
   },
   onPlaybackClock: (callback: (clock: PlaybackClockSnapshot) => void) => {

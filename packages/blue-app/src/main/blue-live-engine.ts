@@ -8,11 +8,10 @@ import type {
   CompiledPannerBindings,
 } from '@blue/data';
 import { LiveData, mapMidiTrigger } from '@blue/data';
-import type { EngineStateSnapshot } from '@blue/engine-client';
+import type { BatchChannelWriteResult, EngineStateSnapshot } from '@blue/engine-client';
 import { formatRenderCommandLine, writeTempCsdSnapshot } from './render-command';
 import { syncCompiledRuntimeParameterNames } from './runtime-parameter-sync';
 import { preflightAudioLayout } from './audio-layout-preflight';
-import { prepareProjectTuningDependencies } from './tuning-scale-dependencies';
 import type { AudioLayoutDiagnostic } from '../shared/audio-layout';
 import type { BlueLiveStatusSnapshot } from '../shared/blue-live-status';
 export type { BlueLiveStatusSnapshot } from '../shared/blue-live-status';
@@ -369,6 +368,7 @@ export class BlueLiveEngineSession {
 
     try {
       const preflightResult = preflightAudioLayout(data, {
+        includeScoreExcerpts: false,
         projectDirectory: this.projectDirectory,
       });
       if (!preflightResult.success) {
@@ -380,8 +380,7 @@ export class BlueLiveEngineSession {
       }
 
       const liveData = data.getLiveData();
-      const compileData = prepareProjectTuningDependencies(data);
-      const csd = await compileData.toBlueLiveCSDAsync(
+      const csd = await data.toBlueLiveCSDAsync(
         session,
         runtimeClient,
         false,
@@ -700,11 +699,12 @@ export class BlueLiveEngineSession {
 
   async setChannels(
     entries: readonly { name: string; value: number }[],
-  ): Promise<{ ok: boolean; message: string }> {
+    options?: { orderedGateWrite?: boolean },
+  ): Promise<BatchChannelWriteResult> {
     if (this.status !== 'running' || !this.bridge) {
       return { ok: false, message: 'no-active-blue-live-session' };
     }
-    return this.bridge.setChannels(entries);
+    return this.bridge.setChannels(entries, options);
   }
 
   async getChannels(
@@ -823,7 +823,7 @@ export class BlueLiveEngineSession {
     const client = this.bridge?.getClient();
     if (!client) return null;
     return {
-      setChannels: (entries) => client.setChannels(entries),
+      setChannels: (entries) => client.setChannels(entries, { orderedGateWrite: true }),
       getChannels: (names) => client.getChannels(names),
     };
   }

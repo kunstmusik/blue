@@ -54,11 +54,16 @@ export default function ScoreObjectEditorPanel(): React.ReactElement {
     // Timeline replacements (freeze/unfreeze) keep the stable objectId/location
     // while changing the concrete object type. Prefer the refreshed row target
     // over the selection store's pre-replacement target.
-    if (selectedRow?.editorTarget) return selectedRow.editorTarget;
+    if (!selectedObjectTarget?.clips && selectedRow?.editorTarget) return selectedRow.editorTarget;
     return selectedObjectTarget;
   }, [selectedObjectTarget, selectedRow]);
   const editorTargetKey = editorTarget ? JSON.stringify(editorTarget) : null;
-  const jmaskRevision = editorTarget?.editorObjectType === 'JMask' ? historyRevision : null;
+  const editorRevision =
+    editorTarget?.clips ||
+    editorTarget?.editorObjectType === 'JMask' ||
+    editorTarget?.editorObjectType === 'AudioClip'
+      ? historyRevision
+      : null;
   const libraryEditorSession = useLibraryEditorStore((state) => {
     const libraryId = editorTarget?.library?.libraryId;
     if (!libraryId) return undefined;
@@ -91,13 +96,13 @@ export default function ScoreObjectEditorPanel(): React.ReactElement {
       try {
         // Undo and redo can publish while the patch queue is still paused.
         const doc = await window.blueAPI.getScoreObjectEditorDocument({ target: editorTarget });
-        if (!cancelled && (jmaskRevision === null || localPatchVersion.current === patchVersion)) {
+        if (!cancelled && (editorRevision === null || localPatchVersion.current === patchVersion)) {
           setDocument(doc);
         }
       } catch {
         if (!cancelled) {
           setDocument((current) =>
-            jmaskRevision !== null && current && JSON.stringify(current.target) === editorTargetKey
+            editorRevision !== null && current && JSON.stringify(current.target) === editorTargetKey
               ? current
               : null,
           );
@@ -109,7 +114,7 @@ export default function ScoreObjectEditorPanel(): React.ReactElement {
     return () => {
       cancelled = true;
     };
-  }, [loaded, selectedObjectId, editorTargetKey, jmaskRevision]);
+  }, [loaded, selectedObjectId, editorTargetKey, editorRevision]);
 
   useEffect(() => {
     if (document?.editor.kind !== 'polyObject') return;
@@ -166,24 +171,6 @@ export default function ScoreObjectEditorPanel(): React.ReactElement {
     };
   }, [editorTargetKey, flushPendingPatches, libraryEditorSession?.dirty]);
 
-  useEffect(() => {
-    if (!audioClipEditorPreview) {
-      return;
-    }
-
-    setDocument((current) => {
-      if (!current || current.editor.kind !== 'audioClip') {
-        return current;
-      }
-
-      return applyPatchToDocument(current, {
-        type: 'updateTypeSpecificEditor',
-        target: current.target,
-        patch: { ...audioClipEditorPreview },
-      });
-    });
-  }, [audioClipEditorPreview]);
-
   const handlePatch = useCallback(
     (patch: ScorePatch, metadata?: ProjectDocumentCommitMetadata): void => {
       localPatchVersion.current += 1;
@@ -207,6 +194,12 @@ export default function ScoreObjectEditorPanel(): React.ReactElement {
 
   if (
     (loading && !document) ||
+    (document &&
+      (document.editor.kind === 'audioClip' || editorTarget?.editorObjectType === 'AudioClip') &&
+      document.target.selectionId !== editorTarget?.selectionId) ||
+    (editorTarget?.clips &&
+      document &&
+      JSON.stringify(document.target.clips) !== JSON.stringify(editorTarget.clips)) ||
     (document?.editor.kind === 'structured' &&
       document.editor.editorFamily === 'JMask' &&
       JSON.stringify(document.target) !== editorTargetKey)
@@ -218,12 +211,20 @@ export default function ScoreObjectEditorPanel(): React.ReactElement {
     return <EmptyState message="No editor available" />;
   }
 
-  const EditorComponent = resolveEditorComponent(document.editor);
+  const displayed =
+    document.editor.kind === 'audioClip' && audioClipEditorPreview
+      ? applyPatchToDocument(document, {
+          type: 'updateTypeSpecificEditor',
+          target: document.target,
+          patch: { ...audioClipEditorPreview },
+        })
+      : document;
+  const EditorComponent = resolveEditorComponent(displayed.editor);
 
   return (
     <div className="flex flex-col h-full bg-blue-bg">
       <div className="flex-1 overflow-hidden">
-        <EditorComponent document={document} projectUdos={projectUdos} onPatch={handlePatch} />
+        <EditorComponent document={displayed} projectUdos={projectUdos} onPatch={handlePatch} />
       </div>
     </div>
   );

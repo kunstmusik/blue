@@ -1,7 +1,9 @@
+import { clipboardLibraryRefs, readClipboardItem } from './sound-object-clipboard';
 import {
   BlueData,
+  assertClipItem,
+  describeInvalidXmlCharacter,
   CompileData,
-  Element,
   Score,
   type Layer,
   PolyObject,
@@ -18,13 +20,11 @@ import {
   AbstractSoundObject,
   NoteProcessorChain,
   AudioClip,
-  ObjRefLoadMap,
   GenericScore,
   PythonObject,
   External,
   Machine,
   createSoundObject,
-  loadSoundObjectFromXML,
   beatsToTimePosition,
   beatsToDuration,
   getNotes as parseScoreNotes,
@@ -207,8 +207,8 @@ function collectManagedLayerGroupLocations(score: Score): ManagedLayerGroupLocat
   return locations;
 }
 
-function findRootLayerGroupIndexByGroupId(score: Score, groupId: string): number {
-  for (let i = 0; i < score.length; i++) {
+function findRootLayerGroupIndexByGroupId(score: Score, groupId: string, from = 0): number {
+  for (let i = from; i < score.length; i++) {
     const lg = score[i];
     if (isManagedLayerGroup(lg) && getManagedLayerGroupId(lg) === groupId) {
       return i;
@@ -261,14 +261,18 @@ function applyRemoveLayerRangesPatch(
   const score = data.getScore();
   const ranges = patch.ranges;
   const locations = collectManagedLayerGroupLocations(score);
-  const locationByGroupId = new Map<string, ManagedLayerGroupLocation>();
+  const locationByGroupId = new Map<string, ManagedLayerGroupLocation | null>();
   for (const location of locations) {
     const groupId = getManagedLayerGroupId(location.group);
-    if (!locationByGroupId.has(groupId)) {
-      locationByGroupId.set(groupId, location);
-    }
+    locationByGroupId.set(groupId, locationByGroupId.has(groupId) ? null : location);
   }
-  if (!areLayerRangesValid(ranges, (groupId) => locationByGroupId.get(groupId)?.group.length)) {
+  if (
+    !areLayerRangesValid(ranges, (groupId) => {
+      const location = locationByGroupId.get(groupId);
+      if (location === null) throw new Error(`Ambiguous Score layer group ID '${groupId}'.`);
+      return location?.group.length;
+    })
+  ) {
     return false;
   }
 
@@ -287,6 +291,12 @@ function applyRemoveLayerRangesPatch(
     if (!group) continue;
     groupRanges.sort((a, b) => b.startIndex - a.startIndex);
     for (const r of groupRanges) {
+      if (group instanceof TrackLayerGroup) {
+        const ids = new Set(
+          group.slice(r.startIndex, r.endIndex + 1).map((track) => track.getUniqueId()),
+        );
+        data.getClips().removeTrackCells(group.getUniqueId(), ids);
+      }
       group.removeLayers(r.startIndex, r.endIndex);
     }
   }
@@ -582,10 +592,7 @@ function applyAddScoreObjectsPatch(
   if (!targetGroup || targetGroup instanceof PatternsLayerGroup) return false;
 
   const context = score.getTimeContext();
-  const soundObjectRefMap = new ObjRefLoadMap();
-  for (const entry of data.getSoundObjectLibrary().getEntries()) {
-    soundObjectRefMap.register(entry.libraryId, entry.object);
-  }
+  const soundObjectRefMap = clipboardLibraryRefs(data.getSoundObjectLibrary());
   // Validate every serialized candidate before the first timeline mutation.
   const loaded = new Map<number, SoundObject | AudioClip>();
   const linkedSources = new Map<number, Instance>();
@@ -605,12 +612,7 @@ function applyAddScoreObjectsPatch(
         linkedSources.set(index, resolved.sObj);
       }
       if (object.serializedXml === undefined) continue;
-      const root = Element.parse(object.serializedXml);
-      const candidate =
-        root.getName() === 'audioClip'
-          ? AudioClip.loadFromXML(root)
-          : loadSoundObjectFromXML(root, soundObjectRefMap);
-      if (!candidate) return false;
+      const candidate = readClipboardItem(object.serializedXml, soundObjectRefMap);
       loaded.set(index, candidate);
     }
   } catch {
@@ -670,7 +672,7 @@ function applyAddScoreObjectsPatch(
       // Recompute its envelope in the canonical project context so the outer
       // duration is not tied to the renderer's fallback conversion context.
       sObj.normalizeSoundObjects(context);
-    } else {
+    } else if (!clip?.getExcerpt()) {
       targetObject.setSubjectiveDuration(
         beatsToDuration(
           obj.durationBeats,
@@ -989,6 +991,10 @@ function applyRemoveLayerGroupPatch(
   const score = data.getScore();
   const idx = findRootLayerGroupIndexByGroupId(score, patch.groupId);
   if (idx === -1) return false;
+  if (findRootLayerGroupIndexByGroupId(score, patch.groupId, idx + 1) !== -1)
+    throw new Error(`Ambiguous Score layer group ID '${patch.groupId}'.`);
+  const group = score[idx];
+  if (group instanceof TrackLayerGroup) data.getClips().removeTrackCells(group.getUniqueId());
   score.splice(idx, 1);
   return true;
 }
@@ -1187,6 +1193,14 @@ export function applyScoreObjectPatch(
     const targetGroup = findLayerGroupByGroupId(score, patch.groupId);
     if (!targetGroup) return false;
     if (patch.layerIndex >= 0 && patch.layerIndex < targetGroup.length) {
+      if (targetGroup instanceof TrackLayerGroup) {
+        data
+          .getClips()
+          .removeTrackCells(
+            targetGroup.getUniqueId(),
+            new Set([targetGroup[patch.layerIndex].getUniqueId()]),
+          );
+      }
       targetGroup.removeLayers(patch.layerIndex, patch.layerIndex);
     }
     return true;
@@ -1314,14 +1328,33 @@ export function applyScoreObjectPatch(
   if (!isScoreObjectLeafPatch(patch)) return false;
 
   const resolved = resolveEditorTarget(data, patch.target);
-  if (!resolved) return false;
+  if (!resolved) {
+    if (patch.type === 'editAudioClipTiming')
+      throw new Error('The selected AudioClip has changed.');
+    return false;
+  }
 
   const colorAccepted =
     patch.type === 'updateSharedProperties' && patch.patch.backgroundColor !== undefined
       ? isScoreColorPatchAccepted(data, patch)
       : true;
-  return applyScoreObjectLeafPatch(resolved.sObj, patch, data.getScore().getTimeContext(), {
-    colorAccepted,
-    projectData: data,
-  });
+  const clipOwned = patch.target.ownerKind === 'clips';
+  if (clipOwned && patch.type === 'updateSharedProperties') {
+    if (patch.patch.startTime) throw new Error('A clip starts at beat zero.');
+    if (patch.patch.name !== undefined) {
+      const reason = describeInvalidXmlCharacter(patch.patch.name);
+      if (reason) throw new Error('Invalid clip name. ' + reason);
+    }
+  }
+  const changed = applyScoreObjectLeafPatch(
+    resolved.sObj,
+    patch,
+    data.getScore().getTimeContext(),
+    {
+      colorAccepted,
+      projectData: data,
+    },
+  );
+  if (changed && clipOwned) assertClipItem(data, resolved.sObj);
+  return changed;
 }

@@ -96,6 +96,7 @@ function sameTarget(
   if (!a || !b) return false;
   if (a.ownerKind !== b.ownerKind) return false;
   if (a.displayContext !== b.displayContext) return false;
+  if (a.clips || b.clips) return a.clips?.clipId === b.clips?.clipId;
   if (a.blueLive || b.blueLive) {
     return a.blueLive?.liveObjectId === b.blueLive?.liveObjectId;
   }
@@ -114,6 +115,7 @@ export default function ScoreObjectPropertiesPanel(): React.ReactElement {
   const loaded = useProjectStore((s) => s.loaded);
   const score = useProjectStore((s) => s.score);
   const meterMap = useProjectStore((s) => s.transport?.meterMap);
+  const clips = useProjectStore((s) => s.clips);
   const lastScorePatch = useProjectStore((s) => s.lastScorePatch);
   const applyProjectDocumentPatch = useProjectStore((s) => s.applyProjectDocumentPatch);
   const flushPendingPatches = useProjectStore((s) => s.flushPendingPatches);
@@ -151,6 +153,7 @@ export default function ScoreObjectPropertiesPanel(): React.ReactElement {
   );
   const propertiesTargetKey = propertiesTarget ? JSON.stringify(propertiesTarget) : null;
 
+  const clipPublication = propertiesTarget?.clips ? clips : null;
   const primaryTimeDisplay = score.timeState.primaryTimeDisplay;
   const selectedLiveShared = selectedObjectId ? liveSharedProperties[selectedObjectId] : undefined;
 
@@ -192,6 +195,7 @@ export default function ScoreObjectPropertiesPanel(): React.ReactElement {
     loaded,
     selectedObjectId,
     propertiesTargetKey,
+    clipPublication,
     primaryTimeDisplay,
     meterMap,
     flushPendingPatches,

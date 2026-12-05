@@ -1,0 +1,691 @@
+import type { BlueData } from '../blue-data';
+import { parseJavaDecimal } from '../automation/java-decimal';
+import type { Parameter } from '../automation/parameter';
+import { getNchnls } from '../blue-data/csd-parameter-score';
+import { buildRuntimeScoreCSD, type RenderCsdResult } from '../blue-data/csd-policy';
+import { GenericInstrument } from '../instruments/generic-instrument';
+import type { Instrument } from '../instruments/instrument';
+import { buildMixerRouteGraph } from '../mixer/mute-solo-policy';
+import { AddProcessor } from '../note-processors/add-processor';
+import { MultiplyProcessor } from '../note-processors/multiply-processor';
+import type { NoteProcessorChain } from '../note-processors/note-processor-chain';
+import { PianoRoll } from '../sound-objects/piano-roll';
+import { PolyObject } from '../sound-objects/poly-object';
+import { TimeBehavior } from '../sound-objects/time-behavior';
+import { CurveType } from '../time/curve-type';
+import type { TimeContext } from '../time/time-context';
+import type { AudioLayoutManifest } from './audio/audio-layout';
+import {
+  getRuntimeScoreEventKey,
+  MAX_RUNTIME_SCORE_EVENTS,
+  MAX_RUNTIME_SCORE_PFIELDS,
+  MAX_RUNTIME_SCORE_TOTAL_PFIELDS,
+  RUNTIME_SCORE_NUMBER,
+  type RuntimePianoRollSource,
+  setRuntimeScoreSources,
+} from './runtime-score-provenance';
+import type { Score } from './score';
+import { TrackLayerGroup } from './track/track-layer-group';
+
+/** A tempo point in project beat coordinates, with the segment curve to the next point. */
+export interface RuntimeScoreTempoPoint {
+  /** Zero-based beat position. */
+  readonly beat: number;
+  /** Finite positive beats per minute. */
+  readonly bpm: number;
+  /** Enables interpolation of seconds per beat to the next point when true. */
+  readonly linear: boolean;
+}
+
+/** One finite generated Score event suitable for tracked dispatch. */
+export interface RuntimeScoreEvent {
+  /** Stable session key for the authoring placement, note, and generation derivation. */
+  readonly key: string;
+  /** Zero-based onset in project beats. */
+  readonly startBeat: number;
+  /** End in project beats, strictly greater than the onset. */
+  readonly endBeat: number;
+  /** Finite numeric p-fields in order, including p1–p3, up to the Csound 7 event limit of 32,767. */
+  readonly pfields: readonly number[];
+}
+
+/** Detached startup output and complete scheduled Score, or the reason to use established playback. */
+export type RuntimeScorePreparation =
+  | {
+      /** The portable project content qualifies for runtime scheduling. */
+      readonly eligible: true;
+      /** Realtime CSD and bindings containing orchestra and generated startup infrastructure only. */
+      readonly startup: RenderCsdResult;
+      /** Structural startup dependencies, including mixer routes and excluding mutable control values. */
+      readonly startupDependencySignature: string;
+      /** Selected playback start in project beats. */
+      readonly startBeat: number;
+      /** Explicit render end or effective Score extent in project beats. */
+      readonly endBeat: number;
+      /** Finite duration after dispatch ends, measured on the engine clock in seconds. */
+      readonly tailSeconds: number;
+      /** Effective playback tempo in increasing project beat order. */
+      readonly tempo: readonly RuntimeScoreTempoPoint[];
+      /** Scheduled events in onset order, including voices behind muted mixer routes. Equal onsets keep generation order. */
+      readonly events: readonly RuntimeScoreEvent[];
+    }
+  | {
+      /** The project must use established playback or retain its current runtime revision. */
+      readonly eligible: false;
+      /** Actionable reason the candidate is ineligible. */
+      readonly reason: string;
+    };
+
+/** Options for portable runtime Score preparation. */
+export interface RuntimeScoreOptions {
+  /** Emit realtime mixer metering bindings when enabled. Defaults to false. */
+  readonly emitMetering?: boolean;
+  /** Render-time host audio layout when applicable. */
+  readonly layoutManifest?: AudioLayoutManifest | null;
+  /**
+   * Supplies unique session IDs for canonical placements and notes before they are copied.
+   * Omit it for object identity within one graph or supply the host's history identity across graphs.
+   */
+  readonly getSourceIdentity?: (node: object) => string;
+}
+
+const PORTABLE_SOURCE_IDS = new WeakMap<object, string>();
+let nextPortableSourceId = 1;
+
+function getPortableSourceId(node: object): string {
+  let id = PORTABLE_SOURCE_IDS.get(node);
+  if (id === undefined) {
+    id = String(nextPortableSourceId++);
+    PORTABLE_SOURCE_IDS.set(node, id);
+  }
+  return id;
+}
+
+function readGlobalTempo(globalScore: string): RuntimeScoreTempoPoint[] {
+  const directives = globalScore
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!directives.length) return [];
+  const [opcode, ...fields] = directives[0]!.split(/\s+/);
+  if (
+    directives.length !== 1 ||
+    opcode !== 't' ||
+    !fields.length ||
+    fields.length % 2 !== 0 ||
+    fields.some((field) => !RUNTIME_SCORE_NUMBER.test(field) || !Number.isFinite(Number(field)))
+  ) {
+    throw new Error('Runtime Score supports a single numeric global tempo statement.');
+  }
+
+  // The general TempoMap loader sorts its points. Csound reads the authored order.
+  const points: RuntimeScoreTempoPoint[] = [];
+  for (let index = 0; index < fields.length; index += 2) {
+    const beat = Number(fields[index]);
+    const bpm = Number(fields[index + 1]);
+    if (bpm <= 0 || (index === 0 ? beat !== 0 : beat <= points[points.length - 1]!.beat)) {
+      throw new Error(
+        'Global tempo requires positive BPM and ordered beats starting at zero for Runtime Score.',
+      );
+    }
+    points.push({ beat, bpm, linear: true });
+  }
+  return points;
+}
+
+export function readRuntimeScoreTempo(data: BlueData, clips = false): RuntimeScoreTempoPoint[] {
+  const authoredScore = data.getGlobalOrcSco().getGlobalSco();
+  const global = readGlobalTempo(
+    clips
+      ? authoredScore
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .split(/\r?\n/)
+          .map((line) => line.split(/;|\/\//, 1)[0]!.trim())
+          .filter((line) => /^t(?:\s|[+\-0-9.]|$)/.test(line))
+          .join('\n')
+      : authoredScore,
+  );
+  const projectTempo = data.getScore().getTimeContext().getTempoMap();
+  const project = projectTempo.isEnabled()
+    ? projectTempo.getTempoPoints().map((point) => ({
+        beat: point.beat,
+        bpm: point.tempo,
+        linear: point.curveType === CurveType.LINEAR,
+      }))
+    : null;
+  if (global.length) {
+    // Whole-CSD playback rebases note times, but emits the global statement verbatim.
+    if (
+      !clips &&
+      data.getRenderStartTime() !== 0 &&
+      global.some((point) => point.bpm !== global[0]!.bpm)
+    ) {
+      throw new Error(
+        'Global tempo changes at a nonzero playback start require whole-CSD playback.',
+      );
+    }
+    // Both statements reach Csound when the project tempo is enabled.
+    if (
+      project &&
+      (project.length !== global.length ||
+        project.some((point, index) => {
+          const next = project[index + 1];
+          const authored = global[index]!;
+          return (
+            point.beat !== authored.beat ||
+            point.bpm !== authored.bpm ||
+            (!point.linear && next !== undefined && point.bpm !== next.bpm)
+          );
+        }))
+    ) {
+      throw new Error('Global and project tempo statements must agree for Runtime Score playback.');
+    }
+  }
+  const tempo = project ?? (global.length ? global : [{ beat: 0, bpm: 60, linear: false }]);
+
+  if (
+    tempo.length > 1024 ||
+    tempo[0]?.beat !== 0 ||
+    tempo.some(
+      ({ beat, bpm }, index) =>
+        !Number.isFinite(beat) ||
+        !Number.isFinite(bpm) ||
+        bpm <= 0 ||
+        (index > 0 && beat <= tempo[index - 1]!.beat),
+    )
+  ) {
+    throw new Error(
+      'Runtime Score requires finite positive tempo and unique ordered beats starting at zero.',
+    );
+  }
+  if (!clips && project && global.length === 0) {
+    const start = data.getRenderStartTime();
+    const end = data.getRenderEndTime();
+    // getTempoScore emits only the initial BPM for the legacy open range [0, 0].
+    if (start === 0 && end === 0) return [{ beat: 0, bpm: project[0]!.bpm, linear: false }];
+
+    for (let i = 1; i < project.length; i++) {
+      const left = project[i - 1]!;
+      const right = project[i]!;
+      if (!left.linear || left.bpm === right.bpm) continue;
+      // Whole-CSD samples BPM at a clipped marker. The full Score clock
+      // interpolates seconds per beat, so its elapsed time would differ.
+      if ((left.beat < start && start < right.beat) || (left.beat < end && end < right.beat)) {
+        throw new Error(
+          'The playback range cuts a linear project tempo ramp. Move the boundary to a tempo point or use whole-CSD playback.',
+        );
+      }
+    }
+  }
+  return tempo;
+}
+
+function getRuntimeVoiceBody(instrument: Instrument): string | undefined {
+  if (
+    !(instrument instanceof GenericInstrument) ||
+    Object.getPrototypeOf(instrument) !== GenericInstrument.prototype ||
+    instrument.getGlobalOrc().trim() ||
+    instrument.getGlobalSco().trim() ||
+    instrument.getOpcodeList().getOpcodes().length > 0 ||
+    /[\r\n]/.test(instrument.getName())
+  ) {
+    return undefined;
+  }
+  return instrument.getText().trim().replace(/\r\n/g, '\n');
+}
+
+function qualifyInstrument(instrument: Instrument): void {
+  const body = getRuntimeVoiceBody(instrument);
+  const oscillator =
+    body &&
+    /^aout oscili p([1-9]\d{0,4}), p([1-9]\d{0,4})\n(?:outs|blueMixerOut) aout, aout$/.exec(body);
+  if (
+    !oscillator ||
+    !oscillator
+      .slice(1)
+      .every((value) => Number(value) >= 4 && Number(value) <= MAX_RUNTIME_SCORE_PFIELDS)
+  ) {
+    throw new Error(`Runtime Score does not qualify the instrument "${instrument.getName()}".`);
+  }
+}
+
+const MAX_RUNTIME_SCORE_AUTOMATION_CHANNELS = 256;
+const MAX_RUNTIME_SCORE_AUTOMATION_POINTS = 65_536;
+const MAX_RUNTIME_SCORE_CHANNEL_NAME_BYTES = 63;
+const MAX_RUNTIME_SCORE_RESOLUTION_BYTES = 256;
+const RUNTIME_SCORE_TEXT_ENCODER = new TextEncoder();
+const RUNTIME_SCORE_TEXT_DECODER = new TextDecoder('utf-8', { fatal: false });
+
+function isPositiveSafeIntegerText(value: string): boolean {
+  if (!RUNTIME_SCORE_NUMBER.test(value)) return false;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0;
+}
+
+function isPositiveFiniteNumberText(value: string): boolean {
+  if (!RUNTIME_SCORE_NUMBER.test(value)) return false;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0;
+}
+
+function isAsciiPrintable(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
+function qualifyRuntimeScoreProject(data: BlueData): void {
+  if (
+    data.getGlobalOrcSco().getGlobalOrc().trim() ||
+    data.getTableSet().getTables().trim() ||
+    data.getOpcodeList().getOpcodes().length > 0
+  ) {
+    throw new Error(
+      'Runtime Score does not qualify project orchestra text, tables, or user-defined opcodes.',
+    );
+  }
+  const properties = data.getProjectProperties();
+  if (
+    getNchnls(data) !== 2 ||
+    !isPositiveSafeIntegerText(properties.sampleRate) ||
+    !isPositiveSafeIntegerText(properties.ksmps) ||
+    (properties.useZeroDbFS && !isPositiveFiniteNumberText(properties.zeroDbFS))
+  ) {
+    throw new Error('Runtime Score requires stereo playback with a valid realtime audio format.');
+  }
+
+  for (const assignment of data.getArrangement().getArrangement()) {
+    if (!assignment.enabled) continue;
+    if (
+      !/^[1-9]\d*$/.test(assignment.arrangementId) ||
+      !Number.isSafeInteger(Number(assignment.arrangementId))
+    ) {
+      throw new Error('Runtime Score requires positive integer instrument targets.');
+    }
+    if (assignment.instr == null) {
+      throw new Error(
+        `Runtime Score requires an instrument for arrangement target "${assignment.arrangementId}".`,
+      );
+    }
+    qualifyInstrument(assignment.instr);
+  }
+
+  const mixer = data.getMixer();
+  if (mixer.isEnabled()) {
+    const channels = [
+      ...mixer.getAllSourceChannels(),
+      ...mixer.getSubChannels(),
+      mixer.getMaster(),
+    ];
+    const graph = buildMixerRouteGraph(mixer);
+    if (
+      !graph.acyclic ||
+      graph.hasUnresolvedRoutes ||
+      channels.some(
+        (channel) =>
+          channel.getPreEffects().length > 0 ||
+          channel.getPostEffects().length > 0 ||
+          channel.getEffectsChain().length > 0,
+      )
+    ) {
+      throw new Error(
+        'Runtime Score requires resolved acyclic mixer routing with no effects or sends.',
+      );
+    }
+  }
+}
+
+export function qualifyRuntimeScoreProcessors(chain: NoteProcessorChain): void {
+  for (const processor of chain.getProcessors()) {
+    const isArithmetic =
+      (processor instanceof AddProcessor &&
+        Object.getPrototypeOf(processor) === AddProcessor.prototype) ||
+      (processor instanceof MultiplyProcessor &&
+        Object.getPrototypeOf(processor) === MultiplyProcessor.prototype);
+    if (
+      !isArithmetic ||
+      !['4', '5'].includes(processor.getPfield()) ||
+      !Number.isFinite(Number(processor.getVal()))
+    ) {
+      throw new Error('Runtime Score qualifies finite Add and Multiply processors for p4 and p5.');
+    }
+  }
+}
+
+function qualifyPlacement(object: PianoRoll | PolyObject, context: TimeContext): void {
+  const start = object.getStartTime().toBeats(context);
+  const duration = object.getSubjectiveDuration().toBeats(context);
+  const repeat = object.getRepeatPoint()?.toBeats(context) ?? 0;
+  if (
+    !Number.isFinite(start) ||
+    start < 0 ||
+    !Number.isFinite(duration) ||
+    duration < 0 ||
+    !Number.isFinite(repeat)
+  ) {
+    throw new Error(
+      'Runtime Score requires finite nonnegative placements and finite repeat points.',
+    );
+  }
+  qualifyRuntimeScoreProcessors(object.getNoteProcessorChain());
+}
+
+function qualifyScore(score: Score): PianoRoll[] {
+  const rolls: PianoRoll[] = [];
+  const context = score.getTimeContext();
+  qualifyRuntimeScoreProcessors(score.getNoteProcessorChain());
+
+  function addItem(item: unknown): void {
+    if (!(item instanceof PianoRoll) || Object.getPrototypeOf(item) !== PianoRoll.prototype) {
+      throw new Error('Runtime Score currently qualifies PianoRoll objects.');
+    }
+    qualifyPlacement(item, context);
+    rolls.push(item);
+  }
+
+  for (const group of score) {
+    if (group instanceof PolyObject) {
+      if (
+        Object.getPrototypeOf(group) !== PolyObject.prototype ||
+        group.getTimeBehavior() !== TimeBehavior.NONE
+      ) {
+        throw new Error('Runtime Score qualifies untransformed Sound Object layer groups.');
+      }
+      qualifyPlacement(group, context);
+      for (const layer of group) {
+        qualifyRuntimeScoreProcessors(layer.getNoteProcessorChain());
+        for (const item of layer) addItem(item);
+      }
+    } else if (
+      group instanceof TrackLayerGroup &&
+      Object.getPrototypeOf(group) === TrackLayerGroup.prototype
+    ) {
+      for (const track of group) {
+        qualifyRuntimeScoreProcessors(track.getNoteProcessorChain());
+        const instrument = track.getInstrument();
+        if (instrument?.isEnabled()) qualifyInstrument(instrument);
+        for (const item of track) addItem(item);
+      }
+    } else {
+      throw new Error('Runtime Score does not qualify this layer group.');
+    }
+  }
+  return rolls;
+}
+
+function qualifyTemplate(roll: PianoRoll, noteTemplate: string, fields: ReadonlySet<string>): void {
+  const template = /^i\s*(\S+)\s+<START>\s+<DUR>\s+(\S+(?:\s+\S+)*)$/.exec(noteTemplate.trim());
+  const target = template?.[1];
+  const authoredTarget = target === '<INSTR_ID>' ? roll.getInstrumentId().trim() : target;
+  const values = template?.[2]?.split(/\s+/) ?? [];
+  if (values.length + 3 > MAX_RUNTIME_SCORE_PFIELDS) {
+    throw new Error('Runtime Score supports at most 32,767 numeric p-fields per note.');
+  }
+  if (
+    !authoredTarget ||
+    !/^[1-9]\d*$/.test(authoredTarget) ||
+    values.length < 2 ||
+    /[\r\n]/.test(noteTemplate.trim()) ||
+    values.some(
+      (value) =>
+        !RUNTIME_SCORE_NUMBER.test(value) &&
+        value !== '<FREQ>' &&
+        !(value.startsWith('<') && value.endsWith('>') && fields.has(value.slice(1, -1))),
+    )
+  ) {
+    throw new Error('Runtime Score requires a finite numeric PianoRoll instrument and template.');
+  }
+}
+
+export function qualifyRuntimeScoreRollNotes(
+  rolls: readonly PianoRoll[],
+  context: TimeContext,
+): void {
+  let upperEventCount = 0;
+  for (const roll of rolls) {
+    const rollFieldNames = new Set(
+      roll.getFieldDefinitions().map((fieldDef) => fieldDef.getFieldName()),
+    );
+    qualifyTemplate(roll, roll.getNoteTemplate(), rollFieldNames);
+    let rawEnd = 0;
+    for (const note of roll.getNotes()) {
+      const fields = new Set(note.getFields().map((field) => field.getFieldDef().getFieldName()));
+      qualifyTemplate(roll, note.getNoteTemplate() || roll.getNoteTemplate(), fields);
+      if (
+        !Number.isFinite(note.start) ||
+        note.start < 0 ||
+        !Number.isFinite(note.duration) ||
+        note.duration <= 0
+      ) {
+        throw new Error('Runtime Score requires finite PianoRoll starts and positive durations.');
+      }
+      rawEnd = Math.max(rawEnd, note.start + note.duration);
+    }
+    let occurrences = 1;
+    if (
+      rawEnd > 0 &&
+      (roll.getTimeBehavior() === TimeBehavior.REPEAT ||
+        roll.getTimeBehavior() === TimeBehavior.REPEAT_CLASSIC)
+    ) {
+      const repeat = roll.getRepeatPoint()?.toBeats(context) ?? -1;
+      occurrences = Math.ceil(
+        roll.getSubjectiveDuration().toBeats(context) / (repeat > 0 ? repeat : rawEnd),
+      );
+    }
+    upperEventCount += Math.max(1, occurrences) * roll.getNoteCount();
+    if (upperEventCount > MAX_RUNTIME_SCORE_EVENTS) {
+      throw new Error('Runtime Score exceeds the available event capacity.');
+    }
+  }
+}
+
+export function copyRuntimeScoreSourceKeys(
+  rolls: readonly PianoRoll[],
+  copiedRolls: readonly PianoRoll[],
+  getIdentity: (node: object) => string,
+): ReadonlyMap<PianoRoll, RuntimePianoRollSource> {
+  const sources = new Map<PianoRoll, RuntimePianoRollSource>();
+  const budget = { remainingFields: MAX_RUNTIME_SCORE_TOTAL_PFIELDS };
+  copiedRolls.forEach((roll, index) => {
+    const source = rolls[index]!;
+    const originalNotes = source.getNotes();
+    const noteKeys = new Map(
+      roll.getNotes().map((note, noteIndex) => [note, getIdentity(originalNotes[noteIndex]!)]),
+    );
+    sources.set(roll, { placementKey: getIdentity(source), noteKeys, budget });
+  });
+  return sources;
+}
+
+function validateRuntimeAutomationChannels(parameters: readonly Parameter[]): void {
+  let activeChannels = 0;
+  let totalPoints = 0;
+  const seenNames = new Set<string>();
+
+  for (const parameter of parameters) {
+    if (!parameter.isAutomationEnabled() || parameter.getPointCount() < 2) {
+      continue;
+    }
+
+    activeChannels += 1;
+    if (activeChannels > MAX_RUNTIME_SCORE_AUTOMATION_CHANNELS) {
+      throw new Error(
+        `Runtime Score supports at most ${MAX_RUNTIME_SCORE_AUTOMATION_CHANNELS} active automation channels.`,
+      );
+    }
+
+    const name = parameter.getCompilationVarName() ?? '';
+    const nameBytes = RUNTIME_SCORE_TEXT_ENCODER.encode(name);
+    if (
+      name.length === 0 ||
+      name.includes('\0') ||
+      nameBytes.length > MAX_RUNTIME_SCORE_CHANNEL_NAME_BYTES ||
+      RUNTIME_SCORE_TEXT_DECODER.decode(nameBytes) !== name
+    ) {
+      throw new Error(
+        'Runtime Score requires valid 1–63 byte UTF-8 automation channel names without NUL.',
+      );
+    }
+    if (seenNames.has(name)) {
+      throw new Error(`Runtime Score requires unique automation channel names ("${name}").`);
+    }
+    seenNames.add(name);
+
+    const resolutionText = parameter.getResolutionText();
+    const parsedResolution = parseJavaDecimal(resolutionText);
+    if (
+      resolutionText.length === 0 ||
+      resolutionText.length > MAX_RUNTIME_SCORE_RESOLUTION_BYTES ||
+      !isAsciiPrintable(resolutionText) ||
+      !parsedResolution.ok ||
+      parsedResolution.value.canonicalText !== resolutionText
+    ) {
+      throw new Error(
+        `Runtime Score requires canonical ASCII automation resolution up to ${MAX_RUNTIME_SCORE_RESOLUTION_BYTES} bytes.`,
+      );
+    }
+
+    const points = parameter.getPoints();
+    totalPoints += points.length;
+    if (totalPoints > MAX_RUNTIME_SCORE_AUTOMATION_POINTS) {
+      throw new Error(
+        `Runtime Score supports at most ${MAX_RUNTIME_SCORE_AUTOMATION_POINTS} total automation points.`,
+      );
+    }
+
+    let previousBeat = -1;
+    for (const point of points) {
+      if (
+        !Number.isFinite(point.time) ||
+        point.time < 0 ||
+        point.time <= previousBeat ||
+        !Number.isFinite(point.value)
+      ) {
+        throw new Error(
+          'Runtime Score requires finite automation values and strictly increasing nonnegative beat times.',
+        );
+      }
+      previousBeat = point.time;
+    }
+  }
+}
+
+/**
+ * Checks the first-release playback allowlist, then prepares a detached complete Score and startup CSD.
+ *
+ * Generation uses the existing project timing context from zero. The returned start/end window
+ * and effective playback tempo are independent of the generated notes and stay in project beats.
+ * A global tempo statement must have ordered beats and match any enabled project tempo map.
+ * A varying global tempo is supported when playback starts at beat zero. With project tempo alone,
+ * a selected range boundary inside a changing linear ramp requires whole-CSD playback.
+ * The canonical project, its XML, and its whole-CSD generation are unchanged.
+ *
+ * @param data - Canonical composition to snapshot.
+ * @param options - Optional host layout, metering and session identity resolution.
+ * @returns The prepared playback inputs or the reason to use the existing playback path.
+ */
+export function prepareRuntimeScore(
+  data: BlueData,
+  options: RuntimeScoreOptions = {},
+): RuntimeScorePreparation {
+  try {
+    qualifyRuntimeScoreProject(data);
+    const score = data.getScore();
+    const tempo = readRuntimeScoreTempo(data);
+    const rolls = qualifyScore(score);
+    qualifyRuntimeScoreRollNotes(rolls, score.getTimeContext());
+
+    const snapshot = data.deepCopy('history');
+    const snapshotScore = snapshot.getScore();
+    snapshotScore.getTimeContext().setSampleRate(score.getTimeContext().getSampleRate());
+    const copiedRolls = qualifyScore(snapshotScore);
+    const sources = copyRuntimeScoreSourceKeys(
+      rolls,
+      copiedRolls,
+      options.getSourceIdentity ?? getPortableSourceId,
+    );
+    const compiled = buildRuntimeScoreCSD(
+      snapshot,
+      (compileData) => {
+        setRuntimeScoreSources(compileData, sources);
+      },
+      options.emitMetering,
+      options.layoutManifest,
+    );
+
+    const startBeat = snapshot.getRenderStartTime();
+    const renderEnd = snapshot.getRenderEndTime();
+    const openEndedRenderRange = renderEnd < 0 || (startBeat === 0 && renderEnd === 0);
+    const mixer = snapshot.getMixer();
+    const tailSeconds = mixer.isEnabled() ? mixer.getExtraRenderTime() : 0;
+    if (
+      !Number.isFinite(startBeat) ||
+      startBeat < 0 ||
+      !Number.isFinite(renderEnd) ||
+      (!openEndedRenderRange && renderEnd < startBeat) ||
+      !Number.isFinite(tailSeconds) ||
+      tailSeconds < 0 ||
+      tailSeconds > 60
+    ) {
+      throw new Error(
+        'Runtime Score requires a finite render range and a mixer tail between 0 and 60 seconds.',
+      );
+    }
+
+    validateRuntimeAutomationChannels(compiled.startup.parameters ?? []);
+
+    if (compiled.events.length > MAX_RUNTIME_SCORE_EVENTS) {
+      throw new Error('Runtime Score exceeds the available event capacity.');
+    }
+    const events: RuntimeScoreEvent[] = [];
+    const keys = new Set<string>();
+    let extent = startBeat;
+    for (const note of compiled.events) {
+      const key = getRuntimeScoreEventKey(note);
+      if (key === undefined || keys.has(key)) {
+        throw new Error('Runtime Score requires unique provenance for each generated event.');
+      }
+      keys.add(key);
+      const onset = note.getStartTime();
+      const duration = note.getSubjectiveDuration();
+      const end = onset + duration;
+      const pfields = Array.from({ length: note.getPCount() }, (_, index) =>
+        Number(note.getPField(index + 1)),
+      );
+      pfields[1] = onset;
+      pfields[2] = duration;
+      const target = pfields[0]!;
+      if (
+        note.isTiedNote() ||
+        onset < 0 ||
+        !(end > onset) ||
+        !Number.isFinite(end) ||
+        pfields.some((value) => !Number.isFinite(value)) ||
+        !Number.isSafeInteger(target) ||
+        target <= 0 ||
+        !compiled.enabledTargets.has(target)
+      ) {
+        throw new Error(
+          'Runtime Score requires finite numeric events, positive durations, and enabled instrument targets.',
+        );
+      }
+      extent = Math.max(extent, end);
+      events.push({ key, startBeat: onset, endBeat: end, pfields });
+    }
+    events.sort((first, second) => first.startBeat - second.startBeat);
+    return {
+      eligible: true,
+      startup: compiled.startup,
+      startupDependencySignature: compiled.startupDependencySignature,
+      startBeat,
+      endBeat: openEndedRenderRange ? extent : renderEnd,
+      tailSeconds,
+      tempo,
+      events,
+    };
+  } catch (error) {
+    return { eligible: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+}

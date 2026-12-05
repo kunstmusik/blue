@@ -24,6 +24,7 @@ export interface ScoreObjectClipboardEntry {
   itemId?: string;
   editorTarget?: ScoreObjectEditorTargetSnapshot;
   serializedXml?: string;
+  clipMode?: 'oneShot' | 'loop';
   barRenderer?: ScoreRowObjectSnapshot['barRenderer'];
 }
 
@@ -480,7 +481,9 @@ export function reconcileSelectionWithCanonicalScore(
     }
   }
 
-  const surviving = [...state.selectedObjectIds].filter((objectId) => existing.has(objectId));
+  const surviving = [...state.selectedObjectIds].filter(
+    (objectId) => existing.has(objectId) || state.selectedObjectTargets[objectId]?.clips,
+  );
   if (surviving.length === state.selectedObjectIds.size) return;
 
   state.setSelection(

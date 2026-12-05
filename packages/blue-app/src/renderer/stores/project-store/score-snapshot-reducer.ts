@@ -439,7 +439,7 @@ function isScoreItemMatchingTarget(
   item: ScoreLayerSnapshot['items'][number],
   target: ScoreObjectEditorTargetSnapshot,
 ): boolean {
-  if (target.ownerKind === 'blueLive') return false;
+  if (target.ownerKind === 'blueLive' || target.clips) return false;
   const selectionId = target.selectionId.trim();
   if (selectionId) return item.objectId === selectionId;
   const itemTarget = item.editorTarget;
@@ -484,7 +484,8 @@ function findScoreColorSnapshotTarget(
   score: ScoreDocumentSnapshot,
   target: ScoreObjectEditorTargetSnapshot,
 ): ScoreColorSnapshotTarget | null {
-  if (target.ownerKind === 'blueLive' || target.ownerKind === 'library') return null;
+  if (target.ownerKind === 'blueLive' || target.ownerKind === 'library' || target.clips)
+    return null;
 
   const canMatchPatternSource =
     Boolean(target.patternSource) || (!target.location && !target.sourceInstanceLocation);

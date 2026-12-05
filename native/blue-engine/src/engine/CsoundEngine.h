@@ -1,6 +1,7 @@
 #pragma once
 
 #include "csound/CsoundTypes.h"
+#include "protocol/RuntimeScoreProtocol.h"
 #include "EditorOpenGapDiagnostics.h"
 #include "RealtimeChannelMailbox.h"
 #include <array>
@@ -17,6 +18,7 @@
 namespace blue {
 
 class SharedMemory;
+class RuntimeScoreSession;
 struct ChannelEntry;
 class AutomationStore;
 class AutomationManager;
@@ -159,9 +161,19 @@ public:
   bool createChannel(const std::string &name, double initialValue);
   bool setChannel(const std::string &name, double value);
   bool setChannels(const std::vector<std::pair<std::string, double>> &entries);
+  // On the single control producer, capture the FIFO position following a successful gate
+  // write. A later Score revision may install its bank outside this FIFO.
+  uint64_t channelWriteReceipt() const { return channelMailbox_->lastEnqueued(); }
+  bool channelWriteConsumed(uint64_t receipt) const { return channelMailbox_->consumed(receipt); }
   bool getChannel(const std::string &name, double &value);
   bool getChannels(const std::vector<std::string> &names,
                    std::vector<double> &values);
+
+  RuntimeScoreStatus runtimeScoreStatus(const RuntimeScoreStatusQuery &query);
+  RuntimeScoreClipsStatus runtimeScoreClipsStatus(const RuntimeScoreOwner &owner);
+  RuntimeScoreResult publishRuntimeScore(RuntimeScoreCandidate candidate);
+  RuntimeScoreResult controlRuntimeScore(const RuntimeScoreControl &request);
+  RuntimeScoreResult retireRuntimeScore(const RuntimeScoreOwner &owner);
 
   bool start();
   void stop();
@@ -200,6 +212,7 @@ public:
 private:
   std::atomic<uint64_t> captureHotPathAllocationCount_{0};
   void performThread();
+  RuntimeScoreReadiness runtimeScoreReadinessLocked(bool clips = false) const;
   bool rebuildControlChannelCache();
   void clearControlChannelCache();
   void applyPendingChannelValues();
@@ -237,6 +250,13 @@ private:
   std::atomic<int64_t> sampleNumber_{0};
   bool threadPriorityElevationEnabled_ = true;
 
+  // Control-side ownership is serialized by lifecycleMutex_. The performance
+  // thread uses the captured session until join, never creating or freeing it.
+  uint64_t runtimeScoreGeneration_ = 0;
+  bool runtimeScoreStartupAvailable_ = false;
+  std::unique_ptr<RuntimeScoreSession> runtimeScore_;
+
+
   // Automation system
   std::shared_ptr<AutomationStore> automationStore_;
   std::unique_ptr<AutomationManager> automationManager_;
@@ -271,6 +291,8 @@ private:
   int64_t lastMeterCaptureSampleFrames_ = -1;
   uint64_t lastMeterLayoutGeneration_ = 0;
   std::unordered_map<std::string, double> pendingChannelValues_;
+  // Control-thread receipt of the most recent live write to each compiled channel.
+  std::unordered_map<std::string, uint64_t> runtimeChannelReceipts_;
   std::unique_ptr<RealtimeChannelMailbox> channelMailbox_;
   mutable std::mutex stateMutex_;
   EngineLifecycleState state_ = EngineLifecycleState::EMPTY;

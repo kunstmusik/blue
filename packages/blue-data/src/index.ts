@@ -54,6 +54,25 @@ export type {
   MixerRouteNode,
 } from './mixer/mute-solo-policy';
 export { buildStandardCSD, buildStandardCSDAsync } from './blue-data/csd-policy';
+export { prepareRuntimeScore } from './score/runtime-score';
+export {
+  getClipPlaybackProfile,
+  getClipPlaybackTempo,
+  prepareClipPlayback,
+  prepareClipPlaybackAsync,
+  type ClipPlaybackOptions,
+} from './clips/clip-playback';
+export type {
+  ClipPlaybackPreparation,
+  ClipPlaybackSelection,
+  PreparedPlaybackClip,
+} from './clips/clip-playback';
+export type {
+  RuntimeScoreEvent,
+  RuntimeScoreOptions,
+  RuntimeScorePreparation,
+  RuntimeScoreTempoPoint,
+} from './score/runtime-score';
 export { getJavaRuntimeClient, setJavaRuntimeClient } from './java-runtime';
 export type {
   ClojureEvalRequest,
@@ -294,12 +313,48 @@ export {
 } from './score/layers/layer-color';
 
 // ─── Audio Score Layers ───
+export {
+  Clips,
+  createClipId,
+  CLIP_LAUNCH_MODES,
+  isClipLaunchMode,
+  CLIP_LAUNCH_QUANTIZATIONS,
+  isClipLaunchQuantization,
+} from './clips/clips';
+export type {
+  ClipLaunchMode,
+  ClipLaunchQuantization,
+  ClipMode,
+  ClipScene,
+  SceneCell,
+  ClipTrackAddress,
+} from './clips/clips';
+export type { ClipLibraryReplacement } from './clips/clip-copy';
+export { assertClipItem, copyClipItem } from './clips/clip-copy';
 export { AudioClip } from './score/audio/audio-clip';
+export {
+  AUDIO_CLIP_STRETCH_ORC,
+  AUDIO_CLIP_STRETCH_REVISION,
+  getAudioClipStretchBounds,
+} from './score/audio/audio-clip-stretch';
+export type {
+  AudioClipExcerpt,
+  AudioClipSpeedMode,
+  AudioClipTimingEdit,
+} from './score/audio/audio-clip-timing';
 // The tracker sound object already owns the public `Track` name. Keep that
 // API stable while exposing the score-layer model under an unambiguous alias.
 export { Track as TrackLayer } from './score/track/track';
 export { Track as ScoreTrack } from './score/track/track';
 export type { TrackItem } from './score/track/track';
+export { prepareClipPlacement, previewClipPlacement } from './clips/scene-placement';
+export type {
+  ClipPlacementInterval,
+  ClipPlacementPreview,
+  ClipPlacementSelection,
+  ClipPlacementTrack,
+  PreparedClipPlacement,
+} from './clips/scene-placement';
 export { TrackLayerGroup } from './score/track/track-layer-group';
 export { createAuditionProjectCopy } from './score/audition-project';
 export {
@@ -567,7 +622,7 @@ export type {
 } from './opcodes/udo-type-utils';
 
 // ─── Serialization ───
-export { Element, Elements } from './serialization/xml-reader';
+export { describeInvalidXmlCharacter, Element, Elements } from './serialization/xml-reader';
 export { ObjRefSaveMap, ObjRefLoadMap } from './serialization/obj-ref-map';
 export * from './libraries';
 export {
@@ -688,3 +743,6 @@ export { readResourceXml } from './resource-xml-policy';
 export type { XmlResourceKind, XmlResource } from './resource-xml-policy';
 
 export { parseScalaScale } from './utilities/scala-scale';
+
+export { collectAudibleScoreAudioExcerpts } from './blue-data/csd-audio-clip-score';
+export { readAudioClipScoreTempo } from './utilities/csd-render';

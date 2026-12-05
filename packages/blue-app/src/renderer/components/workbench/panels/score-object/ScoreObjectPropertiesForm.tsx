@@ -1,3 +1,4 @@
+import type { ProjectDocumentCommitMetadata } from '../../../../../shared/project-history';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   NoteProcessorChainSnapshot,
@@ -18,7 +19,7 @@ import { formatForBase } from '../../../../time/time-unit-logic';
 
 interface ScoreObjectPropertiesFormProps {
   document: ScoreObjectEditorDocumentSnapshot;
-  onPatch: (patch: ScorePatch) => void;
+  onPatch: (patch: ScorePatch, metadata?: ProjectDocumentCommitMetadata) => void;
 }
 
 function FieldRow({
@@ -189,13 +190,24 @@ export default function ScoreObjectPropertiesForm({
 
   const handleDurationCommit = useCallback(
     (value: number, timeBase: string) => {
-      onPatch({
-        type: 'updateSharedProperties',
-        target,
-        patch: { subjectiveDuration: { value, timeBase } },
-      });
+      if (target.editorObjectType === 'AudioClip') {
+        onPatch(
+          {
+            type: 'editAudioClipTiming',
+            target,
+            edit: { kind: 'rightEdge', beat: shared.startTime.value + value },
+          },
+          { label: 'Trim Audio Clip' },
+        );
+      } else {
+        onPatch({
+          type: 'updateSharedProperties',
+          target,
+          patch: { subjectiveDuration: { value, timeBase } },
+        });
+      }
     },
-    [target, onPatch],
+    [target, shared.startTime.value, onPatch],
   );
 
   const handleColorChange = useCallback(
@@ -296,15 +308,17 @@ export default function ScoreObjectPropertiesForm({
         <CommitTextInput value={shared.name} onCommit={handleNameCommit} />
       </FieldRow>
 
-      <FieldRow label="Start Time:">
-        <TimeUnitEditor
-          valueBeats={shared.startTime.value}
-          timeBase={shared.startTime.timeBase}
-          timeContext={timeCtx}
-          durationMode={false}
-          onCommit={handleStartTimeCommit}
-        />
-      </FieldRow>
+      {!target.clips && (
+        <FieldRow label="Start Time:">
+          <TimeUnitEditor
+            valueBeats={shared.startTime.value}
+            timeBase={shared.startTime.timeBase}
+            timeContext={timeCtx}
+            durationMode={false}
+            onCommit={handleStartTimeCommit}
+          />
+        </FieldRow>
+      )}
 
       <FieldRow label="Subjective Duration:">
         <TimeUnitEditor

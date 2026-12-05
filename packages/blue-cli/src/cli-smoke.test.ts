@@ -8,12 +8,17 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vite-plus/test';
 import {
   BlueData,
+  Element,
+  GenericScore,
+  Instance,
   Machine,
   ObjectBuilder,
   PythonInstrument,
   PythonProcessor,
   SoundLayer,
   TimeDuration,
+  TrackLayerGroup,
+  TuningProcessor,
 } from '@blue/data';
 
 const execFileAsync = promisify(execFile);
@@ -22,6 +27,54 @@ const distBinaryPath = path.resolve(
 );
 
 describe('blue-cli binary smoke test', () => {
+  it('compiles with a dormant clip library scale and diagnoses it after Score placement', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-cli-clip-library-'));
+    try {
+      const filename = path.join(tempDir, 'missing-clip-scale.scl');
+      const projectPath = path.join(tempDir, 'project.blue');
+      const outputPath = path.join(tempDir, 'project.csd');
+      const data = new BlueData();
+      const group = new TrackLayerGroup();
+      const track = group.newLayerAt(0);
+      data.getScore().push(group);
+      const source = new GenericScore();
+      source.setScoreText('i1 0 1 8.0');
+      const xml = new Element('noteProcessor');
+      xml.setAttribute('type', 'TuningProcessor');
+      xml.addElement('scale').setText(filename);
+      source.getNoteProcessorChain().addProcessor(TuningProcessor.loadFromXML(xml));
+      const instance = new Instance();
+      instance.setLibraryId(data.getSoundObjectLibrary().addObject(source));
+      instance.setSoundObject(source);
+      instance.setSubjectiveDuration(TimeDuration.beats(1));
+      data.getClips().setCell(data.getClips().addScene().id, {
+        kind: 'clip',
+        groupId: group.getUniqueId(),
+        trackId: track.getUniqueId(),
+        id: 'library-scale-clip',
+        mode: 'oneShot',
+        item: instance,
+      });
+      const args = [distBinaryPath, 'compile', '-p', projectPath, '-o', outputPath];
+      fs.writeFileSync(projectPath, data.saveToString(), 'utf8');
+      await execFileAsync('node', args);
+      const diskOutput = fs.readFileSync(outputPath, 'utf8');
+      expect(diskOutput).toContain('<CsoundSynthesizer>');
+
+      track.push(instance.deepCopy());
+      fs.writeFileSync(projectPath, data.saveToString(), 'utf8');
+      await expect(execFileAsync('node', args)).rejects.toMatchObject({
+        code: 1,
+        stderr: expect.stringContaining('Cannot resolve tuning scale ' + filename),
+      });
+      expect(fs.readFileSync(outputPath, 'utf8')).toBe(diskOutput);
+      await execFileAsync('node', [...args, '--bluelive']);
+      expect(fs.readFileSync(outputPath, 'utf8')).toContain('<CsoundSynthesizer>');
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it('compiles Audio with inactive Python and preserves output when Score needs Java', async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-machine-cli-'));
     try {

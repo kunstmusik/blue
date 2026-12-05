@@ -1,3 +1,5 @@
+import { clipboardSaveRefs } from './sound-object-clipboard';
+import { resolveAudioClipTimeContext } from './audio-clip-playback-clock';
 import {
   BlueData,
   PolyObject,
@@ -7,17 +9,20 @@ import {
   SoundObject,
   AbstractSoundObject,
   AudioClip,
+  CurveType,
   TimeContext,
   GenericScore,
   Comment,
   AudioFile,
   FrozenSoundObject,
+  Instance,
   PatternObject,
   PianoRoll,
   ScratchPadData,
   getProjectParameterCatalog,
 } from '@blue/data';
 import type {
+  ObjRefSaveMap,
   Parameter as BlueDataParameter,
   Arrangement as BlueDataArrangement,
   Mixer as BlueDataMixer,
@@ -44,6 +49,7 @@ import type {
   ScoreObjectEditorTargetSnapshot,
   ProjectPropertiesSnapshot,
   ClojureProjectSnapshot,
+  ClipsSnapshot,
   ProjectEditorSnapshot,
   ProjectEditorSnapshotOptions,
   ScratchPadSnapshot,
@@ -134,6 +140,58 @@ export function createEmptyScratchPadSnapshot(): ScratchPadSnapshot {
   };
 }
 
+function createClipsSnapshot(data: BlueData): ClipsSnapshot {
+  const context = data.getScore().getTimeContext();
+  const playback = resolveAudioClipTimeContext(data, 'clips');
+  return {
+    launchQuantization: data.getClips().launchQuantization,
+    launchMode: data.getClips().launchMode,
+    scenes: data.getClips().scenes.map(({ id, name, color, cells }) => ({
+      id,
+      name,
+      color,
+      cells: cells.map((cell) => {
+        if (cell.kind === 'stop') return { ...cell };
+        const itemType = cell.item.constructor.name;
+        const isSoundObject = cell.item instanceof AbstractSoundObject;
+        const definition = cell.item instanceof Instance ? cell.item.getSoundObject() : null;
+        const libraryId = cell.item instanceof Instance ? cell.item.getLibraryId() : null;
+        return {
+          kind: 'clip',
+          groupId: cell.groupId,
+          trackId: cell.trackId,
+          clipId: cell.id,
+          mode: cell.mode,
+          name: cell.item.getName(),
+          itemType,
+          editorTarget: {
+            selectionId: cell.id,
+            selectedObjectType: itemType,
+            editorObjectType: definition?.constructor.name ?? itemType,
+            ownerKind: definition ? 'library' : 'clips',
+            displayContext: definition ? 'instance' : 'clips',
+            clips: { sceneId: id, groupId: cell.groupId, trackId: cell.trackId, clipId: cell.id },
+            ...(definition && libraryId
+              ? {
+                  library: { libraryId, libraryIndex: -1, objectType: definition.constructor.name },
+                }
+              : {}),
+            supportsTimeBehavior: isSoundObject,
+            supportsRepeatPoint: isSoundObject,
+            supportsNoteProcessorChain: isSoundObject,
+          },
+          color: '#' + (cell.item.getBackgroundColor() & 0xffffff).toString(16).padStart(6, '0'),
+          durationBeats:
+            cell.item instanceof AudioClip
+              ? cell.item.getTimelineDurationBeats(playback)
+              : cell.item.getSubjectiveDuration().toBeats(context),
+          durationTimeBase: cell.item.getSubjectiveDuration().getTimeBase(),
+        };
+      }),
+    })),
+  };
+}
+
 export function createEmptyProjectEditorSnapshot(): ProjectEditorSnapshot {
   return {
     filePath: null,
@@ -150,6 +208,7 @@ export function createEmptyProjectEditorSnapshot(): ProjectEditorSnapshot {
     scratchPad: createEmptyScratchPadSnapshot(),
     projectUdos: [],
     loaded: false,
+    clips: { scenes: [] },
     score: createEmptyScoreDocumentSnapshot(),
     namedChains: { names: [] },
   };
@@ -312,6 +371,7 @@ export function createBarRendererForSoundObject(
 export function createBarRendererForAudioClip(
   clip: AudioClip,
   context: TimeContext,
+  clock = context.getTempoMap(),
 ): AudioClipBarRendererSnapshot {
   const labelLines = splitLabelLines(clip.getName());
   const audioFile = clip.getAudioFile ? clip.getAudioFile() : '';
@@ -322,22 +382,58 @@ export function createBarRendererForAudioClip(
     }
     return tempoMap.secondsToBeats(seconds);
   };
+  const start = clip.getStartTime().toBeats(context);
+  const excerpt = clip.getExcerpt();
+  const end = start + clip.getTimelineDurationBeats(context, clock);
+  const startSeconds = clock.beatsToSeconds(start);
+  const fadeInEnd = clock.secondsToBeats(startSeconds + clip.getFadeIn());
+  const fadeOutStart = clock.secondsToBeats(
+    Math.max(0, clock.beatsToSeconds(end) - clip.getFadeOut()),
+  );
+  const legacyGate =
+    !clip.isLooping() && clip.getAudioDuration() > 0
+      ? Math.min(
+          end,
+          clock.secondsToBeats(
+            startSeconds + Math.max(0, clip.getAudioDuration() - clip.getFileStartTime()),
+          ),
+        )
+      : end;
   return {
     kind: 'audioClip',
     labelLines,
     audioFilePath: audioFile,
     waveformKey: audioFile ? `aclp:${audioFile}` : null,
+    sourceStartSeconds: clip.getFileStartTime(),
+    sourceDurationSeconds: clip.getAudioDuration(),
+    excerpt,
+    edgeOffsets: {
+      left: clip.getResizeLeftLimits(context, clock)[0],
+      right: clip.getResizeRightLimits(context, clock)[1],
+    },
     fileStartTimeBeats: secondsToBeats(clip.getFileStartTime ? clip.getFileStartTime() : 0),
     audioDurationBeats: secondsToBeats(clip.getAudioDuration ? clip.getAudioDuration() : 0),
     looping: clip.isLooping ? clip.isLooping() : false,
-    fadeInBeats: secondsToBeats(clip.getFadeIn ? clip.getFadeIn() : 0),
+    fadeInBeats: Math.min(end - start, Math.max(0, fadeInEnd - start)),
     fadeInType: normalizeAudioFadeType(
       clip.getFadeInType ? String(clip.getFadeInType()) : 'LINEAR',
     ),
-    fadeOutBeats: secondsToBeats(clip.getFadeOut ? clip.getFadeOut() : 0),
+    fadeOutBeats: Math.min(end - start, Math.max(0, end - fadeOutStart)),
     fadeOutType: normalizeAudioFadeType(
       clip.getFadeOutType ? String(clip.getFadeOutType()) : 'LINEAR',
     ),
+    ...(!excerpt
+      ? {
+          legacyFadeOverlay: {
+            fadeInEndBeats: Math.max(0, fadeInEnd - start),
+            fadeOutStartBeats:
+              clock.secondsToBeats(startSeconds + Math.max(0, end - start - clip.getFadeOut())) -
+              start,
+            fadeOutEndBeats: clock.secondsToBeats(startSeconds + end - start) - start,
+            audibleEndBeats: Math.max(0, legacyGate - start),
+          },
+        }
+      : {}),
   };
 }
 
@@ -390,7 +486,9 @@ function createScoreLayerGroupSnapshots(
 ): ScoreLayerGroupSnapshot[] {
   const score = data.getScore();
   const context = score.getTimeContext();
+  const audioClipContext = resolveAudioClipTimeContext(data, 'timeline');
   const result: ScoreLayerGroupSnapshot[] = [];
+  const refs = includeSerializedXml ? clipboardSaveRefs(data.getSoundObjectLibrary()) : undefined;
 
   const arrangement = data.getArrangement();
   const mixer = data.getMixer();
@@ -419,7 +517,7 @@ function createScoreLayerGroupSnapshots(
           assignedLayerMap,
           projectParameterCatalog,
           sharedAutomationData,
-          includeSerializedXml,
+          refs,
         ),
       );
     } else if (lg instanceof TrackLayerGroup) {
@@ -427,6 +525,7 @@ function createScoreLayerGroupSnapshots(
         createTrackLayerGroupSnapshot(
           lg,
           context,
+          audioClipContext,
           i,
           allParameters,
           arrangement,
@@ -434,11 +533,11 @@ function createScoreLayerGroupSnapshots(
           assignedLayerMap,
           projectParameterCatalog,
           sharedAutomationData,
-          includeSerializedXml,
+          refs,
         ),
       );
     } else if (lg instanceof PatternsLayerGroup) {
-      result.push(createPatternsLayerGroupSnapshot(lg, context, includeSerializedXml));
+      result.push(createPatternsLayerGroupSnapshot(lg, context, refs));
     }
   }
 
@@ -458,7 +557,7 @@ function createPolyObjectGroupSnapshot(
     paramMap: Map<string, BlueDataParameter>;
     metadataMap: Map<string, ParameterMetadata>;
   },
-  includeSerializedXml = true,
+  refs?: ObjRefSaveMap,
 ): PolyObjectLayerGroupSnapshot {
   const groupId = assignLayerGroupId(lg);
   const layers: ScoreLayerSnapshot[] = [];
@@ -487,7 +586,7 @@ function createPolyObjectGroupSnapshot(
         backgroundColor: sObj.getBackgroundColor(),
         isContainer: sObj instanceof PolyObject,
         editorTarget: buildEditorTargetSnapshot(sObj, objectId, location),
-        ...(includeSerializedXml ? { serializedXml: sObj.saveAsXML().toXml() } : {}),
+        ...(refs ? { serializedXml: sObj.saveAsXML(refs).toXml() } : {}),
         barRenderer:
           sObj instanceof AbstractSoundObject
             ? createBarRendererForSoundObject(sObj, context)
@@ -548,6 +647,7 @@ function createPolyObjectGroupSnapshot(
 function createTrackLayerGroupSnapshot(
   lg: TrackLayerGroup,
   context: TimeContext,
+  audioClipContext: TimeContext,
   rootGroupIndex: number,
   allParameters: BlueDataParameter[],
   arrangement: BlueDataArrangement,
@@ -558,9 +658,10 @@ function createTrackLayerGroupSnapshot(
     paramMap: Map<string, BlueDataParameter>;
     metadataMap: Map<string, ParameterMetadata>;
   },
-  includeSerializedXml = true,
+  refs?: ObjRefSaveMap,
 ): TrackLayerGroupSnapshot {
   const groupId = lg.getUniqueId();
+  const audioClipClock = audioClipContext.getTempoMap();
   const layers: TrackSnapshot[] = [];
 
   for (let i = 0; i < lg.length; i++) {
@@ -586,7 +687,7 @@ function createTrackLayerGroupSnapshot(
           objectType: 'AudioClip',
           name: item.getName(),
           startBeats: item.getStartTime().toBeats(context),
-          durationBeats: item.getSubjectiveDuration().toBeats(context),
+          durationBeats: item.getTimelineDurationBeats(context, audioClipClock),
           startTimeBase: String(item.getStartTime().getTimeBase()),
           durationTimeBase: String(item.getSubjectiveDuration().getTimeBase()),
           backgroundColor: item.getBackgroundColor(),
@@ -602,8 +703,8 @@ function createTrackLayerGroupSnapshot(
             supportsRepeatPoint: false,
             supportsNoteProcessorChain: false,
           },
-          ...(includeSerializedXml ? { serializedXml: item.saveAsXML().toXml() } : {}),
-          barRenderer: createBarRendererForAudioClip(item, context),
+          ...(refs ? { serializedXml: item.saveAsXML(refs).toXml() } : {}),
+          barRenderer: createBarRendererForAudioClip(item, context, audioClipClock),
         });
         continue;
       }
@@ -619,7 +720,7 @@ function createTrackLayerGroupSnapshot(
         backgroundColor: item.getBackgroundColor(),
         isContainer: item instanceof PolyObject,
         editorTarget: buildEditorTargetSnapshot(item, objectId, location),
-        ...(includeSerializedXml ? { serializedXml: item.saveAsXML().toXml() } : {}),
+        ...(refs ? { serializedXml: item.saveAsXML(refs).toXml() } : {}),
         barRenderer:
           item instanceof AbstractSoundObject
             ? createBarRendererForSoundObject(item, context)
@@ -692,6 +793,19 @@ function createTrackLayerGroupSnapshot(
     layerCount: lg.length,
     isOpenableContainer: false,
     layers,
+    ...(audioClipContext !== context
+      ? {
+          audioClipTempoMap: {
+            enabled: true,
+            visible: false,
+            points: audioClipClock.getTempoPoints().map((point) => ({
+              beat: point.beat,
+              tempo: point.tempo,
+              curveType: point.curveType === CurveType.CONSTANT ? 'constant' : 'linear',
+            })),
+          },
+        }
+      : {}),
   };
 }
 
@@ -711,7 +825,7 @@ function collectActivePatternCellIndices(layer: PatternLayer): number[] {
 function createPatternsLayerGroupSnapshot(
   lg: PatternsLayerGroup,
   context: TimeContext,
-  includeSerializedXml = true,
+  refs?: ObjRefSaveMap,
 ): PatternsLayerGroupSnapshot {
   const groupId = assignLayerGroupId(lg);
   const rawBeatsLength = lg.getPatternBeatsLength();
@@ -753,7 +867,7 @@ function createPatternsLayerGroupSnapshot(
         name: source.getName(),
         backgroundColor: source.getBackgroundColor(),
         editorTarget,
-        ...(includeSerializedXml ? { serializedXml: source.saveAsXML().toXml() } : {}),
+        ...(refs ? { serializedXml: source.saveAsXML(refs).toXml() } : {}),
         barRenderer:
           source instanceof AbstractSoundObject
             ? createBarRendererForSoundObject(source, context)
@@ -917,6 +1031,7 @@ export type ProjectEditorSnapshotSection =
   | 'tablesText'
   | 'scratchPad'
   | 'projectUdos'
+  | 'clips'
   | 'blueLive'
   | 'midiInput'
   | 'score'
@@ -951,12 +1066,15 @@ export function resolveSnapshotSectionsForChangedTargets(
       sections.add('transport');
     } else if (target === 'transport:timeContext') {
       sections.add('transport');
+      sections.add('clips');
       sections.add('score');
       sections.add('blueLive');
     } else if (target === 'udo') {
       sections.add('projectUdos');
     } else if (target === 'midiInput') {
       sections.add('midiInput');
+    } else if (target === 'clips') {
+      sections.add('clips');
     } else if (target === 'blueLive') {
       sections.add('blueLive');
     } else if (target.startsWith('mixerChannel:')) {
@@ -1085,6 +1203,7 @@ export function createScopedProjectEditorSnapshot(
       { includeSerializedXml },
     );
   }
+  if (sections.has('clips')) result.clips = createClipsSnapshot(data);
   if (sections.has('midiInput')) {
     result.midiInput = createMidiInputProcessorSnapshot(data.getMidiInputProcessor());
   }
@@ -1131,6 +1250,7 @@ export function createProjectEditorSnapshot(
     blueLive: createBlueLiveProjectSnapshot(data.getLiveData(), data.getScore().getTimeContext(), {
       includeSerializedXml,
     }),
+    clips: createClipsSnapshot(data),
     midiInput: createMidiInputProcessorSnapshot(data.getMidiInputProcessor()),
     score: createScoreDocumentSnapshot(data, { includeSerializedXml }),
     namedChains: { names: data.getNoteProcessorChainMap().getChainNames() },

@@ -94,13 +94,40 @@ endif()
 file(COPY "${BLUE_ENGINE_PARITY_FIXTURES_SOURCE_DIR}/" DESTINATION
     "${BLUE_ENGINE_PARITY_FIXTURES_DIR}")
 
+# Only the Blue voice opcode needs the stock plugin SDK. Static Score and Blue
+# Live still build on machines without headers. Csound itself is runtime-loaded.
+add_library(blue-score-host OBJECT src/csound/RuntimeScoreHost.cpp)
+find_path(BLUE_CSOUND_INCLUDE_DIR csdl.h
+    HINTS /Library/Frameworks/CsoundLib64.framework/Headers
+    PATH_SUFFIXES csound csound64)
+if(BLUE_CSOUND_INCLUDE_DIR AND EXISTS "${BLUE_CSOUND_INCLUDE_DIR}/version.h")
+    file(STRINGS "${BLUE_CSOUND_INCLUDE_DIR}/version.h" blue_csound_major
+         REGEX "^#define CS_VERSION +\\(7\\)")
+    file(STRINGS "${BLUE_CSOUND_INCLUDE_DIR}/version.h" blue_csound_minor
+         REGEX "^#define CS_SUBVER +\\(0\\)")
+    if(blue_csound_major AND blue_csound_minor)
+        target_compile_definitions(blue-score-host PRIVATE BLUE_CSOUND_OPCODE_SDK=1)
+        target_include_directories(blue-score-host PRIVATE "${BLUE_CSOUND_INCLUDE_DIR}")
+    endif()
+endif()
+
+set(BLUE_RUNTIME_SCORE_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreTransport.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreSession.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreReconciliation.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreClips.cpp
+)
+
 # Main executable
 add_executable(blue-engine
     src/main.cpp
     src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     src/ipc/ZmqHandler.cpp
+    src/protocol/RuntimeScoreProtocol.cpp
     src/ipc/SharedMemory.cpp
     src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     src/csound/CsoundRuntimeServices.cpp
     src/csound/ConfinedRender.cpp
     src/automation/AutomationStore.cpp
@@ -142,7 +169,9 @@ endif()
 add_executable(benchmark_engine
     src/benchmark_main.cpp
     src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     src/ipc/SharedMemory.cpp
     src/automation/AutomationStore.cpp
     src/automation/AutomationManager.cpp

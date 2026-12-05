@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vite-plus/test';
 import { BlueData } from './blue-data';
 import { Arrangement } from './arrangement';
 import { BlueSynthBuilder } from './instruments/blue-synth-builder';
+import { GenericInstrument } from './instruments/generic-instrument';
+import { prepareRuntimeScore } from './score/runtime-score';
+import { GenericScore } from './sound-objects/generic-score';
+import { PianoRoll } from './sound-objects/piano-roll';
+import { PianoNote } from './sound-objects/piano-roll/piano-note';
+import { PolyObject } from './sound-objects/poly-object';
+import { TimeBehavior } from './sound-objects/time-behavior';
 import { Track } from './score/track/track';
 import { TrackLayerGroup } from './score/track/track-layer-group';
 import { AudioClip } from './score/audio/audio-clip';
@@ -95,6 +102,8 @@ describe('BlueData scheduling parity', () => {
 
     expect(scoreEvents.some((line) => line.startsWith('i11\t0'))).toBe(true);
     expect(scoreEvents.some((line) => line.startsWith('i"PadBus_alwaysOn"\t0'))).toBe(true);
+    expect(prepareRuntimeScore(data)).toMatchObject({ eligible: false });
+    expect(data.toCSD()).toBe(csd);
   });
 
   it('replaces audio-layer placeholder ids with compile-time instrument ids', () => {
@@ -119,10 +128,104 @@ describe('BlueData scheduling parity', () => {
     data.getMixer().getChannels().push(channel);
 
     const csd = data.toCSD();
+    const diskCsd = data.toDiskCSD();
+    const xml = data.saveToString();
     const scoreEvents = extractScoreEvents(csd);
 
     expect(csd).toContain('blue_fade');
     expect(csd).not.toContain('INSTR_ID');
     expect(scoreEvents.some((line) => /^i\d+/.test(line))).toBe(true);
+    expect(prepareRuntimeScore(data)).toMatchObject({ eligible: false });
+    expect(data.saveToString()).toBe(xml);
+    expect(data.toCSD()).toBe(csd);
+    expect(data.toDiskCSD()).toBe(diskCsd);
+  });
+
+  it('rejects held/tied notes and named/string instruments without altering XML, history, or static CSD', () => {
+    const data = new BlueData();
+    const instrument = new GenericInstrument();
+    instrument.setText('aout oscili p5, p4\nouts aout, aout');
+    data.getArrangement().addInstrument(instrument, 'Lead');
+
+    const heldScore = new GenericScore();
+    heldScore.setScoreText('i "Lead" 0 -1 440 0.2\ni "Lead" 0 1 440 0.2');
+    (data.getScore()[0] as PolyObject)[0]!.push(heldScore);
+
+    const xml = data.saveToString();
+    const historyXml = data.historyCopy().saveToString();
+    const csd = data.toCSD();
+    const diskCsd = data.toDiskCSD();
+
+    expect(prepareRuntimeScore(data)).toMatchObject({ eligible: false });
+    expect(data.saveToString()).toBe(xml);
+    expect(data.historyCopy().saveToString()).toBe(historyXml);
+    expect(data.toCSD()).toBe(csd);
+    expect(data.toDiskCSD()).toBe(diskCsd);
+    for (const marker of ['runtimeScore', 'preparedRevision', 'trigger', 'runtimeStatus']) {
+      expect(data.saveToString()).not.toContain(marker);
+      expect(data.historyCopy().saveToString()).not.toContain(marker);
+    }
+  });
+  it('keeps startup infrastructure, static Score rendering and project XML independently reproducible', () => {
+    const data = new BlueData();
+    const track = new Track();
+    const instrument = new GenericInstrument();
+    instrument.setText('aout oscili p5, p4\nblueMixerOut aout, aout');
+    track.setInstrument(instrument);
+    const roll = new PianoRoll();
+    roll.setTimeBehavior(TimeBehavior.NONE);
+    const pianoNote = new PianoNote();
+    pianoNote.initFields(roll.getFieldDefinitions());
+    roll.addNote(pianoNote);
+    track.push(roll);
+
+    const group = new TrackLayerGroup();
+    group.push(track);
+    data.getScore().push(group);
+    const channel = new Channel();
+    channel.setName('Piano');
+    channel.setAssociation(track.getUniqueId());
+    data.getMixer().getChannels().push(channel);
+
+    data.setRenderEndTime(2);
+    data.getMixer().setExtraRenderTime(1.5);
+    const realtime = data.toCSD();
+    const offline = data.toDiskCSD();
+    const before = data.saveToString();
+    const runtime = prepareRuntimeScore(data);
+
+    if (!runtime.eligible) throw new Error(runtime.reason);
+    expect(runtime.events).toHaveLength(1);
+    expect(runtime).toMatchObject({ endBeat: 2, tailSeconds: 1.5 });
+    expect(extractScoreEvents(runtime.startup.csdText)).toEqual(['i"BlueMixer"\t0.0\t-1']);
+    expect(runtime.startup.csdText).toContain('f 0 z');
+    expect(runtime.startup.csdText).toContain(';@blue-score-host-v1');
+    expect(runtime.startup.csdText).toMatch(/;@blue-score-voice \d+\n[\s\S]*?;@blue-score-end/);
+    for (const text of [realtime, offline, before]) expect(text).not.toContain(';@blue-score-');
+    expect(runtime.startup.mixerGateBindings?.gates[0]?.initial).toBe(1);
+    expect(extractScoreEvents(realtime)).toContainEqual(expect.stringMatching(/^i1\s/));
+    expect(extractScoreEvents(offline)).toContainEqual(expect.stringMatching(/^i1\s/));
+
+    channel.setMuted(true);
+    const muted = prepareRuntimeScore(data);
+    if (!muted.eligible) throw new Error(muted.reason);
+    expect(muted.events).toEqual(runtime.events);
+    expect(muted.startup.mixerGateBindings?.gates[0]?.initial).toBe(0);
+    expect(muted.startup.csdText).not.toBe(runtime.startup.csdText);
+    expect(muted.startupDependencySignature).toBe(runtime.startupDependencySignature);
+    channel.setMuted(false);
+    expect(data.saveToString()).toBe(before);
+    expect(data.toCSD()).toBe(realtime);
+    expect(data.toDiskCSD()).toBe(offline);
+
+    const reloaded = BlueData.loadFromString(before);
+    expect(reloaded.saveToString()).toBe(before);
+    expect(reloaded.toCSD()).toBe(realtime);
+    expect(reloaded.toDiskCSD()).toBe(offline);
+    const restored = prepareRuntimeScore(reloaded);
+    if (!restored.eligible) throw new Error(restored.reason);
+    expect(restored.events.map((event) => event.pfields)).toEqual(
+      runtime.events.map((event) => event.pfields),
+    );
   });
 });

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isScoreObjectLeafPatch } from '../shared/project-editor/patch-score-objects';
 import {
   BSBCheckBox,
   BSBGroup,
@@ -66,6 +67,13 @@ export function collectChangedTargets(patches: readonly ProjectDocumentPatch[]):
     }
     if (patch.projectUdo !== undefined) targets.add('udo');
     if (patch.midiInput !== undefined) targets.add('midiInput');
+    if (patch.clips !== undefined) targets.add(patch.clips.type === 'place' ? 'score' : 'clips');
+    if (
+      patch.score?.type === 'removeLayer' ||
+      patch.score?.type === 'removeLayerGroup' ||
+      patch.score?.type === 'removeLayerRanges'
+    )
+      targets.add('clips');
     if (patch.blueLive !== undefined) targets.add('blueLive');
     if (patch.mixer !== undefined) {
       const m = patch.mixer;
@@ -126,7 +134,13 @@ export function collectChangedTargets(patches: readonly ProjectDocumentPatch[]):
     }
     if (patch.score !== undefined) {
       const sp = patch.score;
-      if (sp.type === 'updateSharedProperties' || sp.type === 'updateSoundObjectBehavior') {
+      if (isScoreObjectLeafPatch(sp) && sp.target.ownerKind === 'clips') {
+        targets.add('clips');
+      } else if (
+        sp.type === 'editAudioClipTiming' ||
+        sp.type === 'updateSharedProperties' ||
+        sp.type === 'updateSoundObjectBehavior'
+      ) {
         targets.add(`scoreObject:${sp.target.selectionId}`);
       } else if (sp.type === 'updateLayerState') {
         targets.add(`layer:${sp.groupId}:${sp.layerIndex}`);

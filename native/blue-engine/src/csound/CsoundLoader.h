@@ -21,6 +21,13 @@ enum class CsoundLoadStatus {
   INTERNAL_ERROR,
 };
 
+enum class RuntimeScoreHostStatus {
+  NOT_PRESENT,
+  INCOMPATIBLE_ABI,
+  UNSUPPORTED_MODE,
+  AVAILABLE,
+};
+
 struct CsoundLoadReport {
   CsoundLoadStatus status = CsoundLoadStatus::NOT_FOUND;
   std::string requestedPath;
@@ -32,6 +39,7 @@ struct CsoundLoadReport {
   std::vector<int> supportedMajors{7};
   std::vector<std::string> missingSymbols;
   std::string message;
+  RuntimeScoreHostStatus scoreHostStatus = RuntimeScoreHostStatus::NOT_PRESENT;
 
   bool ready() const { return status == CsoundLoadStatus::READY; }
 };
@@ -53,6 +61,8 @@ public:
                          const std::string &programFilesDirectory = "");
   static bool isSupportedVersion(int versionRaw);
   static const char *statusName(CsoundLoadStatus status);
+  static const char *scoreHostStatusName(RuntimeScoreHostStatus status);
+  static const csound::ScoreVoiceApi *scoreHostApi();
 
   // Check if library is loaded
   static bool isLoaded();
@@ -72,6 +82,16 @@ public:
   // ========================================================================
 
   // Core lifecycle
+  static int32_t (*csoundErrCnt)(csound::CSOUND *);
+  static uint32_t (*csoundGetChannels)(csound::CSOUND *, int32_t);
+  static const void *(*csoundGetParams)(csound::CSOUND *);
+  static void (*csoundEvent)(csound::CSOUND *, int32_t, const double *, int32_t, int32_t);
+  static void *(*csoundGetHostData)(csound::CSOUND *);
+  static void (*csoundSetHostData)(csound::CSOUND *, void *);
+  static int32_t (*csoundGetInstrNumber)(csound::CSOUND *, const char *);
+  using OpcodeCallback = int32_t (*)(csound::CSOUND *, void *);
+  static int32_t (*csoundAppendOpcode)(csound::CSOUND *, const char *, size_t, int32_t,
+      const char *, const char *, OpcodeCallback, OpcodeCallback, OpcodeCallback);
   static csound::csoundGetVersion_t csoundGetVersion;
   static csound::csoundInitialize_t csoundInitialize;
   static csound::csoundCreate_t csoundCreate;
@@ -79,6 +99,8 @@ public:
   static csound::csoundReset_t csoundReset;
 
   // Configuration
+  static csound::csoundGetOutputName_t csoundGetOutputName;
+  static csound::csoundQueryGlobalVariable_t csoundQueryGlobalVariable;
   static csound::csoundSetOption_t csoundSetOption;
 
   // Compilation and performance
