@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,14 +36,37 @@ export function sourceRevision() {
   return dirty ? `dirty:${revision}` : revision;
 }
 
+/**
+ * Copy an executable into place via a sibling temp file + rename so macOS gets
+ * a fresh inode and invalidates any cached kernel csblob/code-signature entry.
+ */
+export async function copyExecutableAtomically(
+  sourcePath,
+  destinationPath,
+  platform = process.platform,
+) {
+  const dir = dirname(destinationPath);
+  const tempPath = join(
+    dir,
+    `.blue-engine-stage-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+  );
+  try {
+    await copyFile(sourcePath, tempPath);
+    if (platform !== 'win32') {
+      await chmod(tempPath, 0o755);
+    }
+    await rename(tempPath, destinationPath);
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 export async function stageArtifact({ target, builtExecutable, buildType = 'Release' }) {
   const outputDir = join(packageRoot, 'dist', target.key);
   const executablePath = join(outputDir, target.executableName);
   await mkdir(outputDir, { recursive: true });
-  await copyFile(builtExecutable, executablePath);
-  if (target.platform !== 'win32') {
-    await chmod(executablePath, 0o755);
-  }
+  await copyExecutableAtomically(builtExecutable, executablePath, target.platform);
 
   const manifest = {
     schemaVersion: 1,
