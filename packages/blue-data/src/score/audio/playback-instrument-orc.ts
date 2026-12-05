@@ -193,6 +193,7 @@ export function boundedPlaybackInstrumentOrc(options: {
 }): string {
   const { reader, channels, nchnls, panning, outputs, processing } = options;
   const sourceMono = channels === 1;
+  const routeRight = nchnls !== 1 && (!sourceMono || panning);
   const width = sourceMono && panning && nchnls !== 1 ? ' / sqrt(2)' : '';
   const channelMode = processing?.channelMode ?? 'stereo';
   let leftRaw = `aBlueClipLeft${width}`;
@@ -230,16 +231,14 @@ export function boundedPlaybackInstrumentOrc(options: {
     'aBlueClipFade, aBlueClipInverse blue_fade p6, p7, p9, p8, p11, p10',
     `aBlueClipOutL = ${left} * ${envExpr}`,
   ];
-  if (nchnls !== 1) lines.push(`aBlueClipOutR = ${right} * ${envExpr}`);
+  if (routeRight) lines.push(`aBlueClipOutR = ${right} * ${envExpr}`);
   if (outputs) {
     lines.push(`${outputs[0]} += aBlueClipOutL`);
-    if (nchnls !== 1 && (!sourceMono || panning)) lines.push(`${outputs[1]} += aBlueClipOutR`);
+    if (routeRight) lines.push(`${outputs[1]} += aBlueClipOutR`);
   } else if (nchnls === 1) {
     lines.push('outc aBlueClipOutL');
   } else {
-    lines.push(
-      sourceMono && !panning ? 'outc aBlueClipOutL, 0' : 'outc aBlueClipOutL, aBlueClipOutR',
-    );
+    lines.push(routeRight ? 'outc aBlueClipOutL, aBlueClipOutR' : 'outch 1, aBlueClipOutL');
   }
   return lines.join('\n') + '\n';
 }

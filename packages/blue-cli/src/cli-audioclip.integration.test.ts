@@ -219,6 +219,60 @@ it.runIf(process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1').each([
   35_000,
 );
 
+it.runIf(process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1').each([false, true])(
+  'renders left-only mono with mixer and panning off (realtime=%s)',
+  async (realtime) => {
+    const files = await fixture(false);
+    const name = 'Mono recording.wav';
+    const pcm = Buffer.from(buildWavBytes(1, rate, 16, frames));
+    for (let frame = 0; frame < frames; frame++) {
+      const pitch = frame < rate ? 440 : 660;
+      pcm.writeInt16LE(
+        Math.round(10000 * Math.sin((2 * Math.PI * pitch * frame) / rate)),
+        44 + 2 * frame,
+      );
+    }
+    await writeFile(join(files.directory, name), pcm);
+
+    const data = BlueData.loadFromString(await readFile(files.project, 'utf8'));
+    const score = data.getScore();
+    const track = score.find((entry) => entry instanceof TrackLayerGroup)![0]!;
+    track.splice(0, track.length);
+    const variants = ['native', 'sync', 'repitch', 'reverse'] as const;
+    for (const [index, mode] of variants.entries()) {
+      const clip = new AudioClip();
+      clip.setName(mode);
+      clip.setAudioFile(name);
+      clip.setAudioDuration(2);
+      clip.setStartTime(TimePosition.beats(6 * index));
+      clip.setSubjectiveDuration(TimeDuration.seconds(2));
+      if (mode === 'sync' || mode === 'repitch') {
+        clip.editTiming(score.getTimeContext(), {
+          kind: 'fitBpm',
+          bpm: 120,
+          mode,
+          startSeconds: 0,
+          endSeconds: 2,
+        });
+      }
+      if (mode === 'reverse') clip.setReverse(true);
+      track.push(clip);
+    }
+    await writeFile(files.project, data.saveToString());
+
+    const compiled = compile(files.project, files.output, realtime);
+    expect(compiled.status, compiled.error?.message ?? compiled.stderr + compiled.stdout).toBe(0);
+    const result = render(files.outputDirectory, 'mono-direct.wav');
+    expect(result).toMatchObject({ sampleRate: rate, channels: 2, isFloat: true });
+    expect(result.samples.length).toBeGreaterThanOrEqual(28 * rate);
+    for (const [index, pitch] of [440, 440, 330, 660].entries()) {
+      expectTone(result.samples, (4 * index + 0.25) * rate, 0, pitch);
+    }
+    expect(result.samples.every((sample, index) => index % 2 === 0 || sample === 0)).toBe(true);
+  },
+  35_000,
+);
+
 it.each([
   { name: wavName, realtime: true, panning: true, damage: 'truncated' },
   { name: aiffName, realtime: false, panning: false, damage: 'invalid' },

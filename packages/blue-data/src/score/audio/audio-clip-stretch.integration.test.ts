@@ -206,11 +206,12 @@ e
     return readPcmWav(readFileSync(wav));
   }
 
-  function renderOriginal(
+  function renderDirectTrack(
     fixtureName: string,
     profile: 'standard' | 'disk' | 'launcher',
     panning: boolean,
     channels: 1 | 2,
+    playback: 'native' | 'excerpt' | 'sync' | 'repitch' | 'reverse' | 'gain' = 'native',
   ): [Int16Array, Int16Array] {
     const rate = 48000;
     const source = fixture(fixtureName, rate);
@@ -245,6 +246,17 @@ e
     clip.setSubjectiveDuration(TimeDuration.seconds(2));
     clip.setFadeIn(0.025);
     clip.setFadeOut(0.05);
+    const context = data.getScore().getTimeContext();
+    const range = { startSeconds: 0, endSeconds: duration };
+    if (playback === 'sync' || playback === 'repitch') {
+      clip.editTiming(context, { ...range, kind: 'fitBpm', bpm: 120, mode: playback });
+    } else if (playback === 'excerpt') {
+      clip.editTiming(context, { ...range, kind: 'excerpt' });
+    } else if (playback === 'reverse') {
+      clip.setReverse(true);
+    } else if (playback === 'gain') {
+      clip.setGainDb(6);
+    }
 
     const layout = {
       ...createAudioLayoutManifest({
@@ -259,7 +271,10 @@ e
       }),
       playbackPaths: new Map([[sourcePath, sourcePath.split(sep).join('/')]]),
     };
-    const file = join(directory, `original-${fixtureName}-${profile}-${panning}-${channels}`);
+    const file = join(
+      directory,
+      `direct-${fixtureName}-${profile}-${panning}-${channels}-${playback}`,
+    );
     const csd = `${file}.csd`;
     const wav = `${file}.wav`;
     let text: string;
@@ -290,7 +305,7 @@ e
       text =
         profile === 'standard' ? data.toCSD(undefined, layout) : data.toDiskCSD(undefined, layout);
     }
-    expect(text).toContain('diskin2');
+    if (playback === 'native') expect(text).toContain('diskin2');
     writeFileSync(csd, text);
     const run = spawnSync('csound', ['-d', '-m0', '-W', '-s', '-o', wav, csd], {
       encoding: 'utf8',
@@ -309,8 +324,8 @@ e
     (profile, panning) => {
       const from = 4800;
       const to = 19200;
-      const [monoLeft, monoRight] = renderOriginal('continuous-tone', profile, panning, 2);
-      const [monoOutput] = renderOriginal('continuous-tone', profile, panning, 1);
+      const [monoLeft, monoRight] = renderDirectTrack('continuous-tone', profile, panning, 2);
+      const [monoOutput] = renderDirectTrack('continuous-tone', profile, panning, 1);
       expect(rms(monoOutput, from, to)).toBeCloseTo((0.35 * 32767) / Math.SQRT2, 0);
       expect(rms(monoLeft, from, to) / rms(monoOutput, from, to)).toBeCloseTo(
         panning ? 1 / Math.SQRT2 : 1,
@@ -318,7 +333,12 @@ e
       );
       expect(rms(monoRight, from, to)).toBe(panning ? rms(monoLeft, from, to) : 0);
 
-      const [oppositeLeft, oppositeRight] = renderOriginal('opposite-stereo', profile, panning, 2);
+      const [oppositeLeft, oppositeRight] = renderDirectTrack(
+        'opposite-stereo',
+        profile,
+        panning,
+        2,
+      );
       expect(rms(oppositeLeft, from, to)).toBeGreaterThan(7000);
       let polarityError = 0;
       for (let frame = from; frame < to; frame++) {
@@ -329,8 +349,8 @@ e
       }
       expect(polarityError).toBeLessThanOrEqual(2);
 
-      const [left, right] = renderOriginal('offset-stereo', profile, panning, 2);
-      const [downmix] = renderOriginal('offset-stereo', profile, panning, 1);
+      const [left, right] = renderDirectTrack('offset-stereo', profile, panning, 2);
+      const [downmix] = renderDirectTrack('offset-stereo', profile, panning, 1);
       expect(measurePitch(left, 48000, 0.1, 0.4)).toBeCloseTo(220, 1);
       expect(measurePitch(right, 48000, 0.1, 0.4)).toBeCloseTo(330, 1);
       expect(rms(left, from, to) / rms(right, from, to)).toBeCloseTo(2, 3);
@@ -345,17 +365,36 @@ e
     },
   );
 
+  it.each(
+    (['native', 'excerpt', 'sync', 'repitch', 'reverse', 'gain'] as const).flatMap((playback) =>
+      (['standard', 'disk'] as const).map((profile) => ({ playback, profile })),
+    ),
+  )(
+    'routes $playback mono left-only in a $profile CSD with no mixer or panning',
+    ({ playback, profile }) => {
+      const rate = 48000;
+      const [left, right] = renderDirectTrack('continuous-tone', profile, false, 2, playback);
+      expect(measurePitch(left, rate, 0.25, 0.75)).toBeCloseTo(
+        playback === 'repitch' ? 330 : 440,
+        0,
+      );
+      const leftPeak = peak(left, rate / 4, (3 * rate) / 4);
+      expect(leftPeak).toBeGreaterThan(playback === 'gain' ? 20000 : 6000);
+      expect(peak(right, 0, right.length)).toBe(0);
+    },
+  );
+
   it.each([false, true])(
     'renders the numeric launcher reader without the mixer (panning=%s)',
     (panning) => {
       const from = 4800;
       const to = 19200;
-      const [left, right] = renderOriginal('continuous-tone', 'launcher', panning, 2);
+      const [left, right] = renderDirectTrack('continuous-tone', 'launcher', panning, 2);
       const amplitude = (0.35 * 32767) / Math.SQRT2;
       expect(rms(left, from, to)).toBeCloseTo(panning ? amplitude / Math.SQRT2 : amplitude, 0);
       expect(rms(right, from, to)).toBe(panning ? rms(left, from, to) : 0);
 
-      const [asymmetricLeft, asymmetricRight] = renderOriginal(
+      const [asymmetricLeft, asymmetricRight] = renderDirectTrack(
         'offset-stereo',
         'launcher',
         panning,
