@@ -104,7 +104,12 @@ once and then supplied an actual WAV. The public import replaced Stop, the
 keyboard Fit switched it to Sync, and undo/redo restored Stop and the same
 original file. The saved project contained one One-shot and zero timeline
 items. Its profile was kept under
-`/private/tmp/blue-126-csound.NeLRhwdg/picker-F0QJ3o`. A Save As test used two recordings of the same relative name.
+`/private/tmp/blue-126-csound.NeLRhwdg/picker-F0QJ3o`. The built app also passed
+this flow after floating the Clips panel in a separate OS window, with the
+native picker bound to that window. The saved project and detached screenshot
+are in `/private/tmp/blue-126-csound.NeLRhwdg/picker-gt7T1F`.
+
+A Save As test used two recordings of the same relative name.
 The Score received the mono 44.1 kHz recording and Clips received the stereo
 48 kHz recording, with distinct owner-bound media identities. The obsolete
 waveform response was discarded. WAV and AIFF fixtures with a 72 KiB metadata chunk before
@@ -151,6 +156,45 @@ tested two-beat prefix changes the exclusive source end from 8 s to 7 s while
 keeping source start at 6 s and calibration at 120 BPM. The history test
 covers an independent copy, save/reopen, Undo and Redo. A partial that would
 change a fade is blocked before insertion.
+
+A two-second Original-speed clip placed at beat 8 after a 60 to 120 BPM
+step ends at beat 12. The preview and canonical history commit both rejected
+the full scene when another item began at beat 11. The adjoining placement
+committed, undid and redid as one edit. Across the tempo change, generated
+Score events agreed with repeat intervals 3–6, 6–10 and the 10–12 prefix.
+Their output lengths were 2 s, 2 s and 1 s respectively. A separate placement
+used the Global Score tempo statement when the project tempo map was disabled.
+
+The two-Track fallback regression cancelled a superseded edit after one
+Track finished preparing and while the other Track was still in flight. No
+replacement was sent. The completed unpublished file was released at once.
+A separate test rejected a publish after its revision could have reached
+the sidecar. That file stayed leased until the owning readers closed.
+
+The shared source waveform marks both fade extents. In the built macOS app
+with a 90 BPM Global Score and the project tempo map disabled, a 120 BPM fit
+of source seconds 0.25–1.75 displayed ranges 0.25–0.3625 and 1.5625–1.75 s.
+Switching the same clip to Original speed moved the ranges to 0.25–0.4 and
+1.5–1.75 s. The numeric lengths remained 0.15 and 0.25 output seconds.
+History tests cover Score and bin Fit and fade edits using the same effective
+clock, including a rejected overlap, an exact valid envelope and Undo/Redo.
+For a legacy 2-beat Score event at the same tempo, the audio ends at 1.333 s
+while the historical fade-out starts at 1.500 s. The waveform shows only the
+audible fade-in after Undo from a first fit. Screenshots of the bounded
+example are in `/private/tmp/blue-126-csound.NeLRhwdg/fade-gui-IlSScC`. The
+legacy Undo screenshot is in `/private/tmp/blue-126-csound.NeLRhwdg/fade-gui-o59V3e`.
+
+### Workspace and platform checks
+
+The macOS arm64 convergence pass passed `pnpm test` with the native test
+gate enabled. Vitest reported 7,134 app, 3,555 data, 103 engine-client and 52
+CLI tests passed. The 29 platform or opt-in skips are separate from the
+passing required Csound 7 acoustic runs. CTest passed 18 normal native
+tests, and the explicit stock runtime run passed all eight Csound
+integration tests.
+Chromium passed 60 focused Clips and waveform tests. The renderer and host
+type checks, renderer/main/preload builds, strict API docs, lint and
+whitespace checks passed. Lint reported 124 warnings and zero errors.
 
 ### Remaining acceptance
 
