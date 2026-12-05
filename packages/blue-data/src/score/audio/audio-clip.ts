@@ -34,6 +34,9 @@ import {
 import { ObjRefSaveMap } from '../../serialization/obj-ref-map';
 import { readInt, readDouble, writeInt, writeDouble, writeBoolean } from '../../utilities/xml';
 
+const MIN_PACKED_COLOR = -0x80000000;
+const MAX_PACKED_COLOR = 0xffffffff;
+
 /** Channel interpretation for mono or stereo {@link AudioClip} playback. */
 export type AudioClipChannelMode = 'stereo' | 'mono' | 'left' | 'right' | 'swap';
 
@@ -175,11 +178,21 @@ export class AudioClip implements ScoreObject {
     this._durationUnit = value;
   }
 
+  /** Returns the packed color as a signed 32-bit ARGB integer. */
   getBackgroundColor(): number {
     return this._color;
   }
+
+  /**
+   * Sets the packed color, preserving the same bits for signed and unsigned inputs.
+   * @param color - A signed or unsigned 32-bit ARGB integer.
+   * @throws {RangeError} If the color is not an integer in either 32-bit range.
+   */
   setBackgroundColor(color: number): void {
-    this._color = color;
+    if (!Number.isInteger(color) || color < MIN_PACKED_COLOR || color > MAX_PACKED_COLOR) {
+      throw new RangeError('AudioClip color must be a signed or unsigned 32-bit integer.');
+    }
+    this._color = color | 0;
   }
 
   /** Returns the permitted offsets of the left edge, in project beats. */
@@ -716,7 +729,7 @@ export class AudioClip implements ScoreObject {
           clip._fadeOut = nonnegative(node);
           break;
         case 'backgroundColor':
-          clip._color = readInt(node, context, -2147483648, 2147483647);
+          clip.setBackgroundColor(readInt(node, context, MIN_PACKED_COLOR, MAX_PACKED_COLOR));
           break;
         case 'looping':
           clip._looping = readBoolean(node, context);

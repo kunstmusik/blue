@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vite-plus/test';
 import { readProjectXml } from '../blue-data/xml-policy';
 import { BlueData } from '../blue-data';
 import { AudioClip } from '../score/audio/audio-clip';
+import { TrackLayerGroup } from '../score/track/track-layer-group';
 import { GenericScore } from '../sound-objects/generic-score';
 import { PolyObject } from '../sound-objects/poly-object';
 import { TimePosition } from '../time/time-position';
@@ -176,6 +177,40 @@ describe('project Clips version 1', () => {
     const normal = BlueData.loadFromString(projectWithPayload(sound)).saveToString();
     expect(normal).toContain('  i1 0 1\n  ; hello  ');
     expect(BlueData.loadFromString(normal).saveToString()).toBe(normal);
+  });
+
+  it('reopens legacy unsigned AudioClip colors from Score and Clips together', () => {
+    const { data, audio, group } = clipFixture();
+    audio.setBackgroundColor(-1096636);
+    group[0]!.push(audio);
+    const scene = data.getClips().addScene();
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: 'color-clip',
+      groupId: 'g1',
+      trackId: 't-g1',
+      mode: 'oneShot',
+      item: AudioClip.copyFrom(audio),
+    });
+    const canonical = data.saveToString();
+    const unsigned = canonical.replaceAll(
+      '<backgroundColor>-1096636</backgroundColor>',
+      '<backgroundColor>4293870660</backgroundColor>',
+    );
+    expect(unsigned.match(/<backgroundColor>4293870660<\/backgroundColor>/g)).toHaveLength(2);
+    const reopened = BlueData.loadFromString(unsigned);
+    const tracks = reopened
+      .getScore()
+      .find((group) => group instanceof TrackLayerGroup && group.getUniqueId() === 'g1') as
+      | TrackLayerGroup
+      | undefined;
+    const scoreItem = tracks?.[0]?.[0];
+    expect(scoreItem).toBeInstanceOf(AudioClip);
+    const cell = reopened.getClips().getCell(scene.id, 'g1', 't-g1');
+    expect(scoreItem?.getBackgroundColor()).toBe(-1096636);
+    expect(cell).toMatchObject({ kind: 'clip', id: 'color-clip', mode: 'oneShot' });
+    expect(cell?.kind === 'clip' && cell.item.getBackgroundColor()).toBe(-1096636);
+    expect(reopened.saveToString()).toBe(canonical);
   });
 
   it('preserves referenced carriage returns in clip audio paths and display names', () => {

@@ -17,3 +17,16 @@ it('loads standalone AudioClip XML with independent excerpt values', () => {
   ).toThrow(/aliases disagree/);
   expect(() => readClipboardItem('<audioTiming version="1"/>', clipboardLibraryRefs())).toThrow();
 });
+
+it('canonicalizes legacy unsigned AudioClip colors in a clipboard payload', () => {
+  const xml = '<audioClip><backgroundColor>4293870660</backgroundColor></audioClip>';
+  const original = readClipboardItem(xml, clipboardLibraryRefs()) as AudioClip;
+  const copy = readClipboardItem(original.saveAsXML().toXml(), clipboardLibraryRefs()) as AudioClip;
+  expect(copy.getBackgroundColor()).toBe(-1096636);
+  copy.setBackgroundColor(0xff112233);
+  expect(copy.getBackgroundColor()).toBe(-15654349);
+  expect(original.getBackgroundColor()).toBe(-1096636);
+  expect(() =>
+    readClipboardItem(xml.replace('4293870660', '4294967296'), clipboardLibraryRefs()),
+  ).toThrow(/audioClip.*backgroundColor/);
+});

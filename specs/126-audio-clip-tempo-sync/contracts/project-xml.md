@@ -16,6 +16,24 @@ A bounded excerpt uses the optional `audioTiming` child. This example selects se
 - Emit the optional child only for an explicitly bounded item. Use the same codec for Track XML, Clips XML and standalone clipboard XML. Independent copies receive independent value data. File paths stay in their existing field. Temporary audio, measured waveforms and document/engine identifiers have no XML representation.
 - The historical project migrator runs on raw XML and calls the usual Track/AudioClip reader afterwards. Standalone `<audioClip>` needs neither a project nor synthetic migration. Library Instruments, Effects, BlueShare resources, Java AudioFile and Blue Live keep their existing entry-point rules. Older writers without the 3.1 extension cannot reliably preserve opted-in settings. [Legacy fixtures](../../../packages/blue-data/src/migration/fixtures/track-layer/) · [AudioClip codec](../../../packages/blue-data/src/score/audio/audio-clip.ts)
 
+## Background color
+
+An AudioClip owns its optional `backgroundColor` element. The default packed
+color remains `4210752` (`#404040`). The canonical form is a signed 32-bit
+decimal ARGB integer from `-2147483648` through `2147483647`. The reader also
+accepts the previous Blue writer's unsigned decimal spellings from
+`2147483648` through `4294967295` and preserves the same 32 bits as the
+corresponding signed integer. For example, `4293870660` becomes `-1096636`
+for `#ef4444`. Previously accepted positive RGB integers keep their values.
+
+The class-local reader validates one complete decimal integer before
+normalizing it. Malformed or out-of-range values reject the enclosing
+resource with a `backgroundColor` diagnostic. The same normalization applies
+to Score Tracks, migrated Audio Layers, Clips bins and standalone clipboard
+items. It needs no project version. Model edits accept both valid integer
+ranges and immediately store the signed value. Copies and canonical saves
+retain the packed bits. [Historical color evidence](../research.md#background-color-compatibility)
+
 ## Audio processing
 
 The optional `audioProcessing` child accepts one instance in the same `audioClip` root. Its only required attribute is `version="1"`. It has no nested elements or significant text.

@@ -91,6 +91,52 @@ describe('timeline owner acceptance', () => {
     expect(AudioClip.loadFromXML(saved).saveAsXML().toXml()).toBe(saved.toXml());
   });
 
+  it.each([
+    ['-2147483648', -2147483648],
+    ['2147483647', 2147483647],
+    ['2147483648', -2147483648],
+    ['4294967295', -1],
+    ['4293870660', -1096636],
+    ['-1096636', -1096636],
+    ['4210752', 4210752],
+  ])('preserves standalone AudioClip color bits for %s', (value, canonical) => {
+    const clip = AudioClip.loadFromXML(
+      Element.parse(`<audioClip><backgroundColor>${value}</backgroundColor></audioClip>`),
+    );
+    expect(clip.getBackgroundColor()).toBe(canonical);
+    const saved = clip.saveAsXML();
+    expect(saved.getTextString('backgroundColor')).toBe(String(canonical));
+    expect(AudioClip.loadFromXML(saved).getBackgroundColor()).toBe(canonical);
+  });
+
+  it.each(['', '0xFFEF4444', '-1096636junk', '1.5', '1e2', '-2147483649', '4294967296'])(
+    'diagnoses invalid standalone AudioClip color %j',
+    (value) => {
+      expect(() =>
+        AudioClip.loadFromXML(
+          Element.parse(`<audioClip><backgroundColor>${value}</backgroundColor></audioClip>`),
+        ),
+      ).toThrow(/audioClip.*backgroundColor/);
+    },
+  );
+
+  it('normalizes AudioClip edits before writing and keeps copies independent', () => {
+    const original = new AudioClip();
+    original.setBackgroundColor(4293870660);
+    expect(original.getBackgroundColor()).toBe(-1096636);
+    expect(original.saveAsXML().getTextString('backgroundColor')).toBe('-1096636');
+
+    const copy = AudioClip.copyFrom(original);
+    copy.setBackgroundColor(0x80ff00ff);
+    expect(copy.getBackgroundColor()).toBe(-2130771713);
+    expect(original.getBackgroundColor()).toBe(-1096636);
+
+    for (const invalid of [NaN, Infinity, 1.5, -2147483649, 4294967296]) {
+      expect(() => copy.setBackgroundColor(invalid)).toThrow(RangeError);
+    }
+    expect(copy.getBackgroundColor()).toBe(-2130771713);
+  });
+
   it('serializes a compact pattern without changing canonical vector size', () => {
     const data = new PatternData();
     data.setPattern(32, true);

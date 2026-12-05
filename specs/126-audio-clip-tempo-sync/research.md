@@ -18,6 +18,43 @@ Research on 2026-12-04 used the clip-launcher branch at `946594abc`, Java Blue a
 
 **Alternatives considered.** A project-wide migration or a second copy of the file path in a tempo map would introduce extra owners and miss clipboard entry points.
 
+### Background color compatibility
+
+At Java revision `3ca3f40579c48a023299a68130d8ab6b9e950974`, AudioClip's
+writer converts `Color.getRGB()` to a signed decimal using `Integer.toString`.
+The reader passes `Integer.parseInt` to the RGB `Color` constructor. The signed
+writer is present since `17956d2d87213ef1b44303191ea32147d7b0aef3`, and the
+current constructor call dates to `2075ca1193bb0b0ba1d88cb9a5229061f144d88c`.
+[Java writer](https://github.com/kunstmusik/blue/blob/3ca3f40579c48a023299a68130d8ab6b9e950974/blue-score-layers-audio-core/src/main/java/blue/score/layers/audio/core/AudioClip.java#L395-L396) ·
+[Java reader](https://github.com/kunstmusik/blue/blob/3ca3f40579c48a023299a68130d8ab6b9e950974/blue-score-layers-audio-core/src/main/java/blue/score/layers/audio/core/AudioClip.java#L458-L462)
+
+Blue's Properties picker at `62c2fc7e0d856666b061c2515384e3aad4b1ca47` packed
+opaque RGB with unsigned `>>> 0` and sent the number in a shared-properties
+patch. The AudioClip model stored it directly and wrote the decimal with
+`toString()`. That model writer dates to `1adfa1fd85e2b38859d769fd6ab7d767535e7035`.
+For the Red preset the emitted XML was
+`<backgroundColor>4293870660</backgroundColor>`.
+The explicit XML policy at `df32bed85ae0e3b56587a1b559a54b0c90a905f4`
+restricted the AudioClip reader to signed values. The common reader used
+by GenericScore at that same revision already accepts both representations
+and normalizes the packed bits to signed. [Properties picker](https://github.com/kunstmusik/blue/blob/62c2fc7e0d856666b061c2515384e3aad4b1ca47/packages/blue-app/src/renderer/components/workbench/panels/score-object/ScoreObjectPropertiesForm.tsx#L61-L74) ·
+[Project patch](https://github.com/kunstmusik/blue/blob/62c2fc7e0d856666b061c2515384e3aad4b1ca47/packages/blue-app/src/shared/project-editor.ts#L3852-L3860) ·
+[Blue writer](https://github.com/kunstmusik/blue/blob/62c2fc7e0d856666b061c2515384e3aad4b1ca47/packages/blue-data/src/score/audio/audio-clip.ts#L207-L208) ·
+[Common reader](../../packages/blue-data/src/sound-objects/sound-object-utilities.ts#L156-L157)
+
+The project upgrader still migrates the owner graph from Audio Layers to
+Tracks. The AudioClip reader alone normalizes the color after graph migration
+or when reading an existing Track, a Clips payload, or standalone clipboard
+XML. Library and BlueShare resource readers do not own this Track item codec.
+The canonical write for the reproduced preset is
+`<backgroundColor>-1096636</backgroundColor>`, with no project version or
+second stored value. Fixtures cover the previous unsigned spelling across
+those entry points and validate the original Blue integer range. The new
+model logic is original Blue code in its existing MIT scope. Java provides
+behavioral evidence. [Track loader](../../packages/blue-data/src/score/track/track.ts) ·
+[Clips loader](../../packages/blue-data/src/clips/clips-xml.ts) ·
+[Clipboard reader](../../packages/blue-app/src/shared/project-editor/sound-object-clipboard.ts)
+
 ## 3. Use one stock-Csound stretch recipe
 
 **Decision.** Implement an original CSD generator for a bounded, unnormalized GEN01 table and stock `mincer`. Load only the selected source frames, using the source sample rate and the verified channel count. Keep stereo interleaved and use a shared time cursor and unity pitch. Generate the same source-to-output progression for portable Score CSD and for preparing launcher audio. Allocate Score tables at initialization, before audible playback. Establish deterministic analysis warm-up, source-boundary treatment and loop smoothing in the first audio tests. Keep the native-speed path for untouched clips.
