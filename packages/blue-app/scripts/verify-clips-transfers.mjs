@@ -87,11 +87,46 @@ async function fileDrops() {
     () => nativeDrag(app, wav, cell('Chorus', 'Band', 'Drums')),
     (doc) => slot(doc, 'Chorus', 'Band', 'Drums')?.itemType.endsWith('AudioClip'),
   );
-  await edit(
-    'OS file drop to detached bin',
-    () => nativeDrag(app, null, cell('Bridge', 'Band', 'Drums'), { file: audioFile }),
-    (doc) => slot(doc, 'Bridge', 'Band', 'Drums')?.itemType.endsWith('AudioClip'),
-  );
+  const external = await electron.launch({
+    args: [
+      fileURLToPath(new URL('./clips-transfers/external-file-app.cjs', import.meta.url)),
+      '--user-data-dir=' + path.join(profile, 'external-file-source'),
+    ],
+    env: {
+      ...env,
+      BLUE_CLIPS_EXTERNAL_FILE: audioFile,
+      BLUE_CLIPS_EXTERNAL_ICON: path.join(pkg, 'assets', 'blueIcon_32x32.png'),
+    },
+    timeout: 60000,
+  });
+  try {
+    const source = await external.firstWindow();
+    await arrangeWindows(app, [source, grid], new Map([[source, external]]));
+    await edit(
+      'OS file drop to detached bin',
+      async () => {
+        await nativeDrag(
+          app,
+          source.getByRole('button', { name: 'Drag WAV file' }),
+          cell('Bridge', 'Band', 'Drums'),
+          { sourceApp: external },
+        );
+        const types = await grid.evaluate(
+          () =>
+            window.nativeTransferTrace.findLast((event) => event.type === 'drop' && event.trusted)
+              ?.types,
+        );
+        assert(types?.includes('Files'), 'The native drop must carry an OS file');
+        assert(
+          !types.includes('application/x-blue-file-manager-file'),
+          'The external source must use its OS file path',
+        );
+      },
+      (doc) => slot(doc, 'Bridge', 'Band', 'Drums')?.itemType.endsWith('AudioClip'),
+    );
+  } finally {
+    await external.close();
+  }
 }
 
 async function libraryTransfers() {
@@ -498,13 +533,18 @@ try {
             url: location.href,
             text: document.body.innerText.slice(-500),
             aim: window.nativeTransferAim,
-            pointer: window.nativeTransferPointer,
+            pointer: Object.fromEntries(
+              Object.entries(window.nativeTransferPointer ?? {}).map(([type, at]) => [
+                type,
+                at && [at.x, at.y, at.name, at.types],
+              ]),
+            ),
             trace: window.nativeTransferTrace?.slice(-6),
             status: [...document.querySelectorAll('[role="status"], [role="alert"]')]
               .map((e) => e.textContent)
               .filter(Boolean),
           }))
-          .catch(() => null),
+          .catch((error) => ({ window: page.url(), error: String(error) })),
       ),
     );
   }

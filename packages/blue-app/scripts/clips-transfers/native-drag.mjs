@@ -28,11 +28,11 @@ export async function until(description, read, test) {
   throw new Error(description + ': ' + JSON.stringify(detail).slice(0, 4500));
 }
 
-export async function arrangeWindows(app, pages) {
+export async function arrangeWindows(app, pages, owners = new Map()) {
   const area = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea);
   const half = Math.floor(area.width / 2);
   for (const [i, page] of pages.entries()) {
-    const win = await app.browserWindow(page);
+    const win = await (owners.get(page) ?? app).browserWindow(page);
     await win.evaluate(
       (win, { area, half, i }) => {
         win.unmaximize();
@@ -144,9 +144,7 @@ async function screenPoint(locator, offset) {
 export async function nativeDrag(app, source, target, options = {}) {
   const page = target.page();
   const end = await screenPoint(target, options.offset);
-  const start = options.file
-    ? { x: end.x < 200 ? end.x + 160 : end.x - 150, y: end.y + 70 }
-    : await screenPoint(source);
+  const start = await screenPoint(source);
   await page.evaluate(
     (aim) => {
       window.nativeTransferAim = aim;
@@ -166,7 +164,6 @@ export async function nativeDrag(app, source, target, options = {}) {
       String(end.x),
       String(end.y),
       options.copy ? 'copy' : 'move',
-      ...(options.file ? [options.file] : []),
     ],
     { stdio: ['pipe', 'pipe', 'inherit'] },
   );
@@ -185,23 +182,21 @@ export async function nativeDrag(app, source, target, options = {}) {
     ]).finally(() => clearTimeout(timer));
   try {
     assert.equal(await nextSignal(), 'ready');
-    if (source) {
-      await app.evaluate(({ app }) => app.focus({ steal: true }));
-      const win = await app.browserWindow(source.page());
-      await win.evaluate((w) => w.focus());
-      await win.dispose();
-      await source.page().bringToFront();
-      await source.page().evaluate(() => {
-        window.nativeTransferPointer.mousemove = null;
-      });
-    }
+    const sourceApp = options.sourceApp ?? app;
+    await sourceApp.evaluate(({ app }) => app.focus({ steal: true }));
+    const win = await sourceApp.browserWindow(source.page());
+    await win.evaluate((w) => w.focus());
+    await win.dispose();
+    await source.page().bringToFront();
+    await source.page().evaluate(() => {
+      window.nativeTransferPointer.mousemove = null;
+    });
     child.stdin.write('s\n');
     async function reach(phase, locator, eventType, point, offset) {
       let x = point.x,
         y = point.y;
       for (let attempt = 0; attempt < 3; attempt++) {
         assert.equal(await nextSignal(), phase);
-        if (!locator) return; // The native OS file source is outside the browser.
         const host = locator.page();
         const observed = await until(
           'native ' + eventType + ' in the ' + phase + ' window',
@@ -249,6 +244,18 @@ export async function nativeDrag(app, source, target, options = {}) {
     await reach('source', source, 'mousemove', start);
     child.stdin.write('d\n');
     await reach('hover', target, 'dragover', end, options.offset);
+    await page.evaluate(() => {
+      const at = window.nativeTransferPointer.dragover;
+      window.nativeTransferAim.beforeRelease = {
+        x: at?.x,
+        y: at?.y,
+        target: at?.name,
+        types: at?.types,
+        status: [...document.querySelectorAll('[role="status"]')]
+          .map((el) => el.textContent)
+          .filter(Boolean),
+      };
+    });
     if (options.onHover) await options.onHover();
     child.stdin.end(options.cancel ? 'c\n' : 'd\n');
     const [status] = await exited;

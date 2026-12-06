@@ -1,62 +1,12 @@
-import java.awt.BorderLayout;
-import java.awt.Color;
 import java.awt.Point;
 import java.awt.Robot;
-import java.awt.datatransfer.DataFlavor;
-import java.awt.datatransfer.Transferable;
-import java.awt.datatransfer.UnsupportedFlavorException;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
-import java.awt.event.MouseEvent;
 import java.io.BufferedReader;
-import java.io.File;
 import java.io.InputStreamReader;
-import java.util.List;
-import javax.swing.JFrame;
-import javax.swing.JLabel;
-import javax.swing.SwingConstants;
-import javax.swing.SwingUtilities;
-import javax.swing.TransferHandler;
-import javax.swing.event.MouseInputAdapter;
 
 /** Native desktop input for the Clips acceptance test. Coordinates use desktop logical pixels. */
 public class ClipDrag {
-    private static JFrame fileWindow;
-
-    private static void showFile(Point start, File file) {
-        JLabel label = new JLabel(file.getName(), SwingConstants.CENTER);
-        label.setOpaque(true);
-        label.setBackground(Color.WHITE);
-        label.setTransferHandler(new TransferHandler() {
-            @Override public int getSourceActions(javax.swing.JComponent c) { return COPY; }
-            @Override protected Transferable createTransferable(javax.swing.JComponent c) {
-                return new Transferable() {
-                    public DataFlavor[] getTransferDataFlavors() {
-                        return new DataFlavor[] {DataFlavor.javaFileListFlavor};
-                    }
-                    public boolean isDataFlavorSupported(DataFlavor flavor) {
-                        return DataFlavor.javaFileListFlavor.equals(flavor);
-                    }
-                    public Object getTransferData(DataFlavor flavor) throws UnsupportedFlavorException {
-                        if (!isDataFlavorSupported(flavor)) throw new UnsupportedFlavorException(flavor);
-                        return List.of(file);
-                    }
-                };
-            }
-        });
-        label.addMouseMotionListener(new MouseInputAdapter() {
-            @Override public void mouseDragged(MouseEvent e) {
-                label.getTransferHandler().exportAsDrag(label, e, TransferHandler.COPY);
-            }
-        });
-        fileWindow = new JFrame("Clips acceptance file");
-        fileWindow.setUndecorated(true);
-        fileWindow.getContentPane().add(label, BorderLayout.CENTER);
-        fileWindow.setBounds(start.x - 60, start.y - 18, 120, 36);
-        fileWindow.setAlwaysOnTop(true);
-        fileWindow.setVisible(true);
-    }
-
     /** Keep the pointer in its current button state while the desktop reports its position. */
     private static boolean aim(Robot pointer, BufferedReader input, String phase, Point point) throws Exception {
         while (true) {
@@ -68,7 +18,15 @@ public class ClipDrag {
             if ("d".equals(command)) return true;
             if (command == null || "c".equals(command)) return false;
             String[] coordinates = command.split(" ");
+            Point previous = new Point(point);
             point.setLocation(Integer.parseInt(coordinates[0]), Integer.parseInt(coordinates[1]));
+            // Moving through the target gives the native drag session time to accept the handoff.
+            int steps = Math.max(3, (int) Math.ceil(previous.distance(point) / 4));
+            for (int n = 1; n <= steps; n++) {
+                pointer.mouseMove(previous.x + (point.x - previous.x) * n / steps,
+                                  previous.y + (point.y - previous.y) * n / steps);
+                pointer.delay(24);
+            }
         }
     }
 
@@ -77,11 +35,6 @@ public class ClipDrag {
         Point end = new Point(Integer.parseInt(args[2]), Integer.parseInt(args[3]));
         boolean copy = args[4].equals("copy");
         int modifier = System.getProperty("os.name").startsWith("Mac") ? KeyEvent.VK_ALT : KeyEvent.VK_CONTROL;
-        if (args.length == 6) {
-            File file = new File(args[5]);
-            if (!file.isFile()) throw new IllegalArgumentException("Missing acceptance audio file");
-            SwingUtilities.invokeAndWait(() -> showFile(start, file));
-        }
         Robot pointer = new Robot();
         BufferedReader input = new BufferedReader(new InputStreamReader(System.in));
         try {
@@ -117,7 +70,6 @@ public class ClipDrag {
                 pointer.delay(220);
                 pointer.keyRelease(modifier);
             }
-            if (fileWindow != null) SwingUtilities.invokeAndWait(() -> fileWindow.dispose());
         }
     }
 }
