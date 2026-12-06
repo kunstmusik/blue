@@ -496,13 +496,8 @@ export function LibraryTree({
                 }
                 activeUserDragDescriptor.current = null;
                 if (reported) return;
-                setDragMessage(
-                  dropEffect === 'none'
-                    ? 'Drag cancelled'
-                    : dropEffect === 'move'
-                      ? `${node.displayName} moved`
-                      : `${node.displayName} copied`,
-                );
+                // A native drop effect is not a receipt from the destination.
+                setDragMessage(dropEffect === 'none' ? 'Drag cancelled' : 'Drag ended');
               }}
             >
               <button

@@ -100,3 +100,7 @@ Tasks track implementation and verification. Paths are relative to the worktree 
 ## Phase 9 — Score transfer design revision
 
 - [X] T042 Apply the 2026-12-06 decision for US3 across the specification, plan, contracts, manual and implementation. Score items enter Clips through the shared Copy/Paste clipboard or the existing **Copy to Clips…** menu command. Remove the Score transfer handle and outbound Score native-drag path. Verify both commands with a linked Instance and a synced AudioClip, preserve normal Score editing and verify native clip/scene drops onto Score still preview the pointed beat. Update desktop acceptance to exercise the revised workflows.
+
+## Phase 10: Convergence
+
+- [X] T043 Correct Library drag-end feedback when a Clips bin was hovered but the operating system reports a copy or move without a destination drop. Report completed project changes from their acknowledged result. Cover an unclaimed end, a confirmed link or independent copy, and zero history entries for the unclaimed end, per FR-013 and T040 (partial).

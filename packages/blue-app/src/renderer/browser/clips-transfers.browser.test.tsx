@@ -435,8 +435,29 @@ it('uses both detached Library Copy menus and reports the actual outcome of each
       ),
     );
   }
-  const source = trees[0]!.querySelector<HTMLElement>('[role="treeitem"][draggable=true]')!;
   const target = f.bin(document, f.verse, f.drumAddress);
+  const projectSource = query(host, '[data-library-node-id="project-source"]');
+  for (const dropEffect of ['move', 'copy'] as const) {
+    const unclaimed = new DataTransfer();
+    prepare(projectSource);
+    drag(projectSource, 'dragstart', unclaimed);
+    drag(target, 'dragover', unclaimed);
+    expect(target.dataset.clipTransferTarget).toBe('true');
+    expect(document.querySelector('[role="status"]')?.textContent).toContain(
+      'Link Project SoundObject',
+    );
+    // Chromium only exposes the OS drop effect on a real native drag end.
+    Object.defineProperty(unclaimed, 'dropEffect', { value: dropEffect });
+    drag(projectSource, 'dragend', unclaimed);
+    expect(feedback(trees[1]!)).toBe('Drag ended');
+    expect(target.dataset.clipTransferTarget).toBeUndefined();
+    expect(f.libraryPreview).toHaveBeenCalledTimes(4);
+    expect(f.libraryApply).toHaveBeenCalledTimes(4);
+    expect(f.commit).not.toHaveBeenCalled();
+    expect(useSoundObjectClipboardIntent.getState().latest).toBe(previousClipboard);
+  }
+
+  const source = trees[0]!.querySelector<HTMLElement>('[role="treeitem"][draggable=true]')!;
   const invalid = new DataTransfer();
   prepare(source);
   drag(source, 'dragstart', invalid);
