@@ -1,6 +1,7 @@
 export { EngineClient } from './engine-client';
 export type {
   RuntimeScoreMutationReply,
+  RuntimeScoreClipsFeedbackReply,
   RuntimeScoreClipsStatusReply,
   RuntimeScoreStatusReply,
   EngineClientOptions,

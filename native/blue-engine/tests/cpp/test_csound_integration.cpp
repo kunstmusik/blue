@@ -283,6 +283,7 @@ endin
   }
 
   blue::RuntimeScoreClipsStatus clipsStatus() { return session->clipsStatus(); }
+  blue::RuntimeScoreClipsFeedback clipsFeedback() { return session->clipsFeedback(); }
 
   double renderHostBlock() {
     require(Loader::csoundPerformKsmps(csound.get()) == 0,
@@ -370,9 +371,23 @@ endin
     require(status.frame >= 0.15 * rate && status.appliedRevision == 1 && status.activeCount == 1 &&
                 status.activeInstanceIds[0] == 11 && engine.runtimeScoreStatus({}).failedDispatchCount == 0,
             "stock Csound runs the launcher clock and dispatches a second pass");
+    const auto feedback = engine.runtimeScoreClipsFeedback(owner);
+    require(feedback.readiness == blue::RuntimeScoreReadiness::READY && feedback.owner == owner &&
+                feedback.appliedRevision == 1 && feedback.count == 1 &&
+                feedback.rows[0].instanceId == 11 &&
+                feedback.rows[0].state == blue::RuntimeScoreClipFeedbackState::ACTIVE &&
+                feedback.rows[0].audibleRevision == 1 &&
+                feedback.rows[0].cycleFrames > 0 &&
+                feedback.rows[0].phaseFrames < feedback.rows[0].cycleFrames &&
+                feedback.rows[0].stopRevision == 0 && feedback.rows[0].stopFrame == 0,
+            "stock Csound clipsFeedback reports active row timing and owner");
     const blue::RuntimeScoreOwner stale{1, ready.owner.generation + 1};
     require(engine.runtimeScoreClipsStatus(stale).activeCount == 0,
             "a stale generation cannot observe current clip activations");
+    const auto staleFeedback = engine.runtimeScoreClipsFeedback(stale);
+    require(staleFeedback.readiness == blue::RuntimeScoreReadiness::UNSUPPORTED_SESSION &&
+                staleFeedback.count == 0,
+            "a stale generation cannot observe clips feedback");
     engine.stop();
     require(engine.runtimeScoreClipsStatus(owner).activeCount == 0, "engine stop clears all clip activations");
     engine.destroy();
@@ -513,6 +528,395 @@ void checkLegatoClipAudio(const char *options) {
                             mode == blue::ClipLaunchMode::FromClip ? 0.375 : 0.625;
     require(fixture.step().samples == expected && fixture.channel("runtime-note-starts") == 1,
             "stock Csound renders only the attack at the selected entry beat on the downbeat");
+  }
+}
+
+void checkTwoTrackSharedInstrumentStopAndRelaunch(const char *options) {
+  const std::string sharedOrchestra = R"(
+;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets 1
+sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+gkGain chnexport "runtime-gain", 3
+gkFixed chnexport "runtime-fixed", 3
+gkFixed init 1
+
+instr 1
+  blueClipVoice p1
+  xtratim 0.020
+  krel release
+  kage timeinstk
+  asig = p4 * (1 - krel * 0.5)
+  aosc oscili asig, p5
+  outs aosc, aosc
+  if p5 > 220 then
+    iStarts1 chnget "track1-starts"
+    chnset iStarts1 + 1, "track1-starts"
+  else
+    iStarts2 chnget "track2-starts"
+    chnset iStarts2 + 1, "track2-starts"
+  endif
+  if p5 > 220 then
+    chnmix asig, "track1-mix"
+  else
+    chnmix asig, "track2-mix"
+    chnset kage, "track2-age"
+  endif
+  chnmix asig, "runtime-mix"
+endin
+
+instr 99
+  amix chnget "runtime-mix"
+  at1 chnget "track1-mix"
+  at2 chnget "track2-mix"
+  kmix downsamp amix
+  kt1 downsamp at1
+  kt2 downsamp at2
+  kgain chnget "runtime-gain"
+  chnset active:k(1), "active-voices"
+  chnset kmix, "runtime-rendered"
+  chnset kt1, "track1-rendered"
+  chnset kt2, "track2-rendered"
+  chnset kgain, "runtime-observed-gain"
+  chnclear "runtime-mix", "track1-mix", "track2-mix"
+endin
+alwayson 99
+)";
+  RuntimeFixture fixture(*Loader::scoreHostApi(), true, options, sharedOrchestra, kRuntimeSampleRate);
+  const auto clipEvent = [](uint64_t key, double start, double end, double amplitude, double pitchHz) {
+    auto ev = event(key, start, end, 1, amplitude);
+    ev.pfields.push_back(pitchHz);
+    return ev;
+  };
+  // 1500 BPM at 48 kHz: 1 beat = 1920 frames (30 blocks), 1 bar (4 beats) = 7680 frames (120 blocks).
+  constexpr uint64_t kBarFrames = 7680;
+  blue::RuntimeScoreClip track1{1, 4, true, {clipEvent(1, 0, 4, 0.25, 440)}, 0, 1};
+  blue::RuntimeScoreClip track2{2, 16, true, {clipEvent(1, 0, 16, 0.5, 110)}, 0, 2};
+  auto candidate = score(1, 0, {});
+  candidate.tempo.front().bpm = 1500;
+  candidate.tailSeconds = 0;
+  candidate.clips = {{track1, track2}};
+  fixture.publish(candidate);
+
+  auto block = fixture.step();
+  require(block.status.frame == 0 && block.samples == 0.75 &&
+              fixture.channel("track1-rendered") == 0.25 &&
+              fixture.channel("track2-rendered") == 0.5 &&
+              fixture.channel("track1-starts") == 1 &&
+              fixture.channel("track2-starts") == 1 &&
+              fixture.channel("track2-age") == 1 &&
+              fixture.channel("active-voices") == 2,
+          "both Tracks start simultaneously on shared instrument 1 with distinct pitches");
+
+  while (block.status.frame + kRuntimeBlock < 3840) {
+    block = fixture.step();
+    require(fixture.channel("track2-age") == static_cast<double>(block.status.frame / kRuntimeBlock + 1),
+            "Track 2 phase advances continuously before Track 1 stop");
+  }
+
+  track1.stopRevision = 2;
+  candidate.revision = 2;
+  candidate.expectedAppliedRevision = 1;
+  candidate.clipLaunchGrid = {{0, 4}};
+  candidate.clips = {{track1, track2}};
+  fixture.publish(candidate);
+
+  while (block.status.frame + kRuntimeBlock < kBarFrames) {
+    block = fixture.step();
+    require(fixture.channel("track1-rendered") == 0.25 &&
+                fixture.channel("track2-rendered") == 0.5 &&
+                fixture.clipsStatus().activeCount == 2,
+            "Track 1 keeps sounding until the bar-1 stop boundary");
+  }
+
+  block = fixture.step(); // frame == kBarFrames (7680)
+  require(block.status.frame == kBarFrames &&
+              fixture.channel("track1-rendered") == 0.125 &&
+              fixture.channel("track2-rendered") == 0.5 &&
+              fixture.clipsStatus().activeCount == 1 &&
+              fixture.clipsStatus().activeInstanceIds[0] == 2,
+          "scoped Track 1 stop releases only Track 1 at bar 1 while Track 2 keeps sounding");
+
+  for (int i = 0; i < 20; ++i) {
+    block = fixture.step();
+    require(fixture.channel("track2-rendered") == 0.5 &&
+                fixture.channel("track2-starts") == 1 &&
+                fixture.channel("track2-age") == static_cast<double>(block.status.frame / kRuntimeBlock + 1),
+            "Track 2 phase remains uninterrupted while Track 1 tail finishes");
+  }
+  require(fixture.channel("track1-rendered") == 0.0 && fixture.channel("active-voices") == 1,
+          "Track 1 tail clears completely while Track 2 remains active on shared instrument 1");
+
+  while (block.status.frame + kRuntimeBlock < 4 * kBarFrames) {
+    block = fixture.step();
+    require(fixture.channel("track1-rendered") == 0.0 &&
+                fixture.channel("track2-rendered") == 0.5 &&
+                fixture.channel("track2-starts") == 1 &&
+                fixture.channel("track2-age") == static_cast<double>(block.status.frame / kRuntimeBlock + 1),
+            "4-bar Track 2 bass maintains continuous phase without restart across bars 2-4");
+  }
+
+  block = fixture.step(); // frame == 4 * kBarFrames (30720), Track 2 wraps to pass 2
+  require(block.status.frame == 4 * kBarFrames &&
+              fixture.channel("track2-starts") == 2 &&
+              fixture.channel("track2-rendered") == 0.75,
+          "Track 2 wraps at its 4-bar boundary with outgoing release tail");
+
+  for (int i = 0; i < 20; ++i) block = fixture.step();
+  require(fixture.channel("track2-rendered") == 0.5 && fixture.channel("active-voices") == 1,
+          "Track 2 wrap release tail clears cleanly leaving only pass 2 active");
+
+  while (block.status.frame + kRuntimeBlock < 4 * kBarFrames + 1920) block = fixture.step();
+
+  track2.stopRevision = 3;
+  candidate.revision = 3;
+  candidate.expectedAppliedRevision = 2;
+  candidate.clipLaunchGrid = {{0, 4}};
+  candidate.clips = {{track2}};
+  fixture.publish(candidate);
+
+  while (block.status.frame + kRuntimeBlock < 5 * kBarFrames) {
+    block = fixture.step();
+    require(fixture.channel("track2-rendered") == 0.5 && fixture.clipsStatus().activeCount == 1,
+            "Stop All waits for the bar-5 boundary");
+  }
+  block = fixture.step(); // frame == 5 * kBarFrames (38400)
+  require(block.status.frame == 5 * kBarFrames &&
+              fixture.channel("track2-rendered") == 0.25 &&
+              fixture.clipsStatus().activeCount == 0,
+          "Stop All releases Track 2 at bar 5");
+
+  // Wait two full silent bars (bars 5 and 6 -> up to 7 * kBarFrames).
+  while (block.status.frame + kRuntimeBlock < 7 * kBarFrames) {
+    block = fixture.step();
+    if (block.status.frame >= 5 * kBarFrames + 20 * kRuntimeBlock) {
+      require(block.samples == 0.0 &&
+                  fixture.channel("track1-rendered") == 0.0 &&
+                  fixture.channel("track2-rendered") == 0.0 &&
+                  fixture.channel("active-voices") == 0 &&
+                  fixture.clipsStatus().activeCount == 0 &&
+                  fixture.clipsStatus().queuedCount == 0,
+              "two silent bars after Stop All produce zero audio and keep the running clock");
+    }
+  }
+
+  while (block.status.frame + kRuntimeBlock < 7 * kBarFrames + 1920) block = fixture.step();
+  const blue::RuntimeScoreClip relaunch{3, 4, true, {clipEvent(1, 0, 4, 0.25, 440)}, 0, 1};
+  candidate.revision = 4;
+  candidate.expectedAppliedRevision = 3;
+  candidate.clipLaunchGrid = {{0, 4}};
+  candidate.clips = {{relaunch}};
+  fixture.publish(candidate);
+
+  while (block.status.frame + kRuntimeBlock < 8 * kBarFrames) {
+    block = fixture.step();
+    require(fixture.clipsStatus().queuedCount == 1 &&
+                fixture.clipsStatus().activeCount == 0 &&
+                block.samples == 0.0 &&
+                fixture.channel("track1-starts") == 1,
+            "relaunch queues until the next bar boundary on the running clock");
+  }
+  block = fixture.step(); // frame == 8 * kBarFrames (61440)
+  require(block.status.frame == 8 * kBarFrames &&
+              fixture.clipsStatus().queuedCount == 0 &&
+              fixture.clipsStatus().activeCount == 1 &&
+              fixture.clipsStatus().activeInstanceIds[0] == 3 &&
+              fixture.channel("track1-rendered") == 0.25 &&
+              fixture.channel("track1-starts") == 2 &&
+              fixture.channel("active-voices") == 1,
+          "next quantized attack aligns to bar 8 of the running clock");
+}
+
+void checkClipsFeedbackAcousticAgreement(const char *options) {
+  const auto markerOrchestra = [](int rate) {
+    return std::string("sr = ") + std::to_string(rate) + R"(
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets 1 2
+gkGain chnexport "runtime-gain", 3
+gkFixed chnexport "runtime-fixed", 3
+gkFixed init 1
+
+instr 1
+  blueClipVoice p1
+  kage timeinstk
+  asig = kage == 1 ? p4 : 0
+  chnmix asig, "track1-marker"
+  chnmix asig, "runtime-mix"
+  outs asig, asig
+endin
+
+instr 2
+  blueClipVoice p1
+  kage timeinstk
+  asig = kage == 1 ? p4 : 0
+  chnmix asig, "track2-marker"
+  chnmix asig, "runtime-mix"
+  outs asig, asig
+endin
+
+instr 99
+  amix chnget "runtime-mix"
+  at1 chnget "track1-marker"
+  at2 chnget "track2-marker"
+  kmix downsamp amix
+  kt1 downsamp at1
+  kt2 downsamp at2
+  kgain chnget "runtime-gain"
+  chnset kmix, "runtime-rendered"
+  chnset kt1, "track1-marker-out"
+  chnset kt2, "track2-marker-out"
+  chnset kgain, "runtime-observed-gain"
+  chnclear "runtime-mix", "track1-marker", "track2-marker"
+endin
+alwayson 99
+)";
+  };
+
+  for (const int rate : {44100, 48000}) {
+    // 600 BPM -> 1 beat = rate / 10 frames (4410 at 44.1 kHz, 4800 at 48 kHz).
+    const double framesPerBeat = rate / 10.0;
+    const auto withinOneBlock = [](uint64_t actual, uint64_t expected) {
+      return actual >= expected ? actual - expected <= kRuntimeBlock : expected - actual <= kRuntimeBlock;
+    };
+
+    // 1. Mid-loop edit + unequal 1-bar & 4-bar loops: verify audibleRevision, cycleFrames, and phaseFrames
+    //    agree with rendered marker impulses within 1 control block (64 frames).
+    {
+      RuntimeFixture fixture(*Loader::scoreHostApi(), true, options, markerOrchestra(rate), rate);
+      auto makeMarkers = [](double instrument, int beats, double baseMarker) {
+        std::vector<blue::RuntimeScoreEvent> evs;
+        for (int b = 0; b < beats; ++b) {
+          evs.push_back(event(static_cast<uint64_t>(b + 1), b, b + 0.25, instrument, baseMarker + b));
+        }
+        return evs;
+      };
+      blue::RuntimeScoreClip oneBar{1, 4, true, makeMarkers(1, 4, 100), 0, 1};
+      blue::RuntimeScoreClip fourBar{2, 16, true, makeMarkers(2, 16, 200), 0, 2};
+      auto candidate = score(1, 0, {});
+      candidate.tempo.front().bpm = 600;
+      candidate.tailSeconds = 0;
+      candidate.clips = {{oneBar, fourBar}};
+      fixture.publish(candidate);
+
+      const uint64_t firstBarFrames = static_cast<uint64_t>(std::llround(4 * framesPerBeat));
+      const uint64_t fourBarFrames = static_cast<uint64_t>(std::llround(16 * framesPerBeat));
+      int t1Markers = 0;
+      int t2Markers = 0;
+      bool edited = false;
+      bool sawWrappedEdit = false;
+      uint64_t wrapBaseFrame = 0;
+      for (int blockIdx = 0; blockIdx < 400; ++blockIdx) {
+        const auto block = fixture.step();
+        const auto fb = fixture.clipsFeedback();
+        require(fb.frame == block.status.frame && fb.count == 2,
+                "clipsFeedback observation frame matches rendered block");
+        if (!edited && block.status.frame >= static_cast<uint64_t>(std::llround(1.5 * framesPerBeat))) {
+          edited = true;
+          oneBar.events = makeMarkers(1, 4, 300);
+          candidate.revision = 2;
+          candidate.expectedAppliedRevision = 1;
+          candidate.clips = {{oneBar, fourBar}};
+          fixture.publish(candidate);
+        }
+        const double m1 = fixture.channel("track1-marker-out");
+        if (m1 > 0) {
+          const int rev = m1 >= 300 ? 2 : 1;
+          const int beatInCycle = static_cast<int>(std::llround(m1)) - (rev == 2 ? 300 : 100);
+          const uint64_t expectedPhase = static_cast<uint64_t>(std::llround(beatInCycle * framesPerBeat));
+          require(fb.rows[0].audibleRevision == static_cast<uint64_t>(rev) &&
+                      fb.rows[0].cycleFrames == firstBarFrames &&
+                      withinOneBlock(fb.rows[0].phaseFrames, expectedPhase),
+                  "Track 1 feedback matches rendered audible marker and revision within 64 frames");
+          if (rev == 2 && beatInCycle == 0) {
+            sawWrappedEdit = true;
+            wrapBaseFrame = fb.frame;
+            require(fb.rows[0].phaseFrames <= kRuntimeBlock,
+                    "wrapped edit restarts phase within one block of zero");
+          }
+          ++t1Markers;
+        }
+        const double m2 = fixture.channel("track2-marker-out");
+        if (m2 > 0) {
+          const int beatInCycle = static_cast<int>(std::llround(m2)) - 200;
+          const uint64_t expectedPhase = static_cast<uint64_t>(std::llround(beatInCycle * framesPerBeat));
+          require(fb.rows[1].audibleRevision == 1 &&
+                      fb.rows[1].cycleFrames == fourBarFrames &&
+                      withinOneBlock(fb.rows[1].phaseFrames, expectedPhase),
+                  "Track 2 4-bar feedback matches rendered audible marker within 64 frames");
+          ++t2Markers;
+        }
+      }
+      require(t1Markers >= 5 && t2Markers >= 5 && sawWrappedEdit && wrapBaseFrame >= firstBarFrames,
+              "observed pre-edit, wrapped post-edit, and 4-bar markers at sample rate");
+    }
+
+    // 2. All 3 launch modes (FromStart, FromClip, FromProject): quantized handoff to a 4-bar clip
+    //    alongside a 1-bar running source; verify entry marker & reported phase agree within 64 frames.
+    for (const auto mode : {blue::ClipLaunchMode::FromStart, blue::ClipLaunchMode::FromClip,
+                            blue::ClipLaunchMode::FromProject}) {
+      RuntimeFixture fixture(*Loader::scoreHostApi(), true, options, markerOrchestra(rate), rate);
+      auto candidate = score(1, 0, {});
+      candidate.tempo.front().bpm = 600;
+      candidate.tailSeconds = 0;
+      candidate.clips.emplace();
+      fixture.publish(candidate);
+
+      // Advance 2 beats before starting Track 1's 4-beat source, so project=6 beats != clip=4 beats at bar 2.
+      const uint64_t twoBeats = static_cast<uint64_t>(std::llround(2 * framesPerBeat));
+      while (fixture.clipsFeedback().frame + kRuntimeBlock < twoBeats) fixture.step();
+      blue::RuntimeScoreClip source{1, 4, true, {}, 0, 1};
+      candidate.revision = 2;
+      candidate.expectedAppliedRevision = 1;
+      candidate.clips = {{source}};
+      fixture.publish(candidate);
+
+      const uint64_t fiveBeats = static_cast<uint64_t>(std::llround(5 * framesPerBeat));
+      while (fixture.clipsFeedback().frame + kRuntimeBlock < fiveBeats) fixture.step();
+
+      // Queue 16-beat incoming clip with markers at beat 0, 2, and 8 on the 8-beat (2-bar) boundary.
+      source.stopRevision = 3;
+      const blue::RuntimeScoreClip incoming{2, 16, true,
+          {event(1, 0, 0.25, 1, 100), event(2, 2, 2.25, 1, 102), event(3, 8, 8.25, 1, 108)}, 0, 1};
+      candidate.revision = 3;
+      candidate.expectedAppliedRevision = 2;
+      candidate.clipLaunchGrid = {{0, 4}};
+      candidate.clipLaunchMode = mode;
+      candidate.clips = {{source, incoming}};
+      fixture.publish(candidate);
+
+      const uint64_t eightBeats = static_cast<uint64_t>(std::llround(8 * framesPerBeat));
+      while (fixture.clipsFeedback().frame + kRuntimeBlock < eightBeats) {
+        const auto block = fixture.step();
+        const auto fb = fixture.clipsFeedback();
+        require(block.samples == 0 && fb.count == 2 &&
+                    fb.rows[1].instanceId == 2 &&
+                    fb.rows[1].state == blue::RuntimeScoreClipFeedbackState::QUEUED,
+                "incoming clip remains queued before bar 2");
+      }
+
+      const auto handoff = fixture.step();
+      const auto fb = fixture.clipsFeedback();
+      const double expectedMarker = mode == blue::ClipLaunchMode::FromStart ? 100.0 :
+                                    mode == blue::ClipLaunchMode::FromClip ? 102.0 : 108.0;
+      const double expectedEntryBeat = mode == blue::ClipLaunchMode::FromStart ? 0.0 :
+                                       mode == blue::ClipLaunchMode::FromClip ? 2.0 : 8.0;
+      const uint64_t expectedPhase = static_cast<uint64_t>(std::llround(expectedEntryBeat * framesPerBeat));
+      const uint64_t expectedCycle = static_cast<uint64_t>(std::llround(16 * framesPerBeat));
+      require(handoff.samples == expectedMarker && fb.count == 1 &&
+                  fb.rows[0].instanceId == 2 &&
+                  fb.rows[0].state == blue::RuntimeScoreClipFeedbackState::ACTIVE &&
+                  fb.rows[0].audibleRevision == 3 &&
+                  fb.rows[0].cycleFrames == expectedCycle &&
+                  withinOneBlock(fb.rows[0].phaseFrames, expectedPhase),
+              "handoff audible marker and clipsFeedback phase agree within 64 frames across all launch modes");
+    }
   }
 }
 
@@ -1887,6 +2291,8 @@ int main(int argc, char **argv) {
         checkRuntimeScoreClipsAudio("-+rtaudio=null -odac -d -m0");
         checkQuantizedClipAudio("-+rtaudio=null -odac -d -m0");
         checkLegatoClipAudio("-+rtaudio=null -odac -d -m0");
+        checkTwoTrackSharedInstrumentStopAndRelaunch("-+rtaudio=null -odac -d -m0");
+        checkClipsFeedbackAcousticAgreement("-+rtaudio=null -odac -d -m0");
         checkPreparedClipPcm("-+rtaudio=null -odac -d -m0");
         checkRuntimeScoreClipsEngine("-+rtaudio=null -odac -d -m0");
       }

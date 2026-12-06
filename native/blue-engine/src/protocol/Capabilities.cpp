@@ -141,6 +141,7 @@ std::string engineCapabilitiesJson() {
          "\"" + std::string(BLUE_ENGINE_BATCH_AUTOMATIONS_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_MIXER_METERING_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEATURE) + "\","
+         "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_WIDE_PFIELDS_FEATURE) + "\"]}";
 }

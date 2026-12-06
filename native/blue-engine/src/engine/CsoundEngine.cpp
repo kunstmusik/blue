@@ -721,6 +721,19 @@ RuntimeScoreClipsStatus CsoundEngine::runtimeScoreClipsStatus(const RuntimeScore
   return result;
 }
 
+RuntimeScoreClipsFeedback CsoundEngine::runtimeScoreClipsFeedback(const RuntimeScoreOwner &owner) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  if (runtimeScore_ && runtimeScore_->isClips() &&
+      (owner.sessionId == 0 || owner == runtimeScore_->owner())) {
+    return runtimeScore_->clipsFeedback();
+  }
+  RuntimeScoreClipsFeedback result;
+  result.readiness = owner.sessionId == 0
+      ? runtimeScoreReadinessLocked(true) : RuntimeScoreReadiness::UNSUPPORTED_SESSION;
+  result.owner.generation = runtimeScoreGeneration_;
+  return result;
+}
+
 RuntimeScoreResult CsoundEngine::publishRuntimeScore(RuntimeScoreCandidate candidate) {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
   if (candidate.owner.generation != runtimeScoreGeneration_ || candidate.owner.sessionId == 0) {

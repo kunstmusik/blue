@@ -59,8 +59,10 @@ bool decodeRequest(const std::string& name, const std::string& bytes) {
         return false;
     }
     switch (request.command) {
-    case Command::RUNTIME_SCORE_CLIPS_STATUS: {
-        if (request.payload.empty()) return name == "clips-current";
+    case Command::RUNTIME_SCORE_CLIPS_STATUS:
+    case Command::RUNTIME_SCORE_CLIPS_FEEDBACK: {
+        const bool isFeedback = request.command == Command::RUNTIME_SCORE_CLIPS_FEEDBACK;
+        if (request.payload.empty()) return name == (isFeedback ? "clips-feedback-current" : "clips-current");
         RuntimeScoreOwner queried;
         if (!parseRuntimeScoreRetire(request.payload, queried)) return false;
         assert(queried == owner);
@@ -222,6 +224,25 @@ int main() {
             }
             assert(bytes == serializeRuntimeScoreClipsStatus(status));
             ++responses;
+        } else if (kind == "clips-feedback" && valid == "1") {
+            RuntimeScoreClipsFeedback feedback{RuntimeScoreReadiness::READY, owner, revision, boundary};
+            if (name == "clips-feedback-non-ready") {
+                feedback = {RuntimeScoreReadiness::UNSUPPORTED_SESSION, {0, owner.generation}, 0, 0, 0, {}};
+            } else if (name == "clips-feedback-queued") {
+                feedback.count = 1;
+                feedback.rows[0] = {0x8000000000000001ull, RuntimeScoreClipFeedbackState::QUEUED, 0, 0, 0, 0, 0};
+            } else if (name == "clips-feedback-active") {
+                feedback.count = 2;
+                feedback.rows[0] = {0x8000000000000001ull, RuntimeScoreClipFeedbackState::ACTIVE,
+                                    revision - 1, 128, 1024, 0, 0};
+                feedback.rows[1] = {0x8000000000000002ull, RuntimeScoreClipFeedbackState::QUEUED, 0, 0, 0, 0, 0};
+            } else if (name == "clips-feedback-stopping") {
+                feedback.count = 1;
+                feedback.rows[0] = {0x8000000000000001ull, RuntimeScoreClipFeedbackState::ACTIVE,
+                                    revision - 1, 128, 1024, revision, boundary + 1024};
+            }
+            assert(bytes == serializeRuntimeScoreClipsFeedback(feedback));
+            ++responses;
         } else if (valid == "1") {
             auto result = RuntimeScoreResult{command, RuntimeScoreResultCode::APPLIED, boundary};
             if (name == "rejected-result") result = {command, RuntimeScoreResultCode::REJECTED, 0};
@@ -244,5 +265,8 @@ int main() {
             ++responses;
         }
     }
-    assert(requests >= 18 && responses == 10);
+    assert(requests >= 20 && responses == 15);
+    // Non-ready or unowned feedback serializes zero rows (35 bytes).
+    RuntimeScoreClipsFeedback nonReady{RuntimeScoreReadiness::NO_ENGINE, {0, owner.generation}, 0, 0, 1};
+    assert(serializeRuntimeScoreClipsFeedback(nonReady).size() == 35);
 }

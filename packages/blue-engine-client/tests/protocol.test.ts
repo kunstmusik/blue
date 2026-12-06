@@ -23,6 +23,7 @@ import {
   CMD_BATCH_GET_CHANNELS,
   CMD_SET_CHANNEL,
   CMD_GET_CHANNEL,
+  CMD_RUNTIME_SCORE_CLIPS_FEEDBACK,
   encodeBatchCreateAutomations,
   encodeBatchUpdateAutomations,
   decodeBatchAutomationIds,
@@ -33,7 +34,10 @@ import {
   encodeGetChannel,
 } from '../src/protocol';
 import {
+  MAX_RUNTIME_SCORE_CLIPS,
   encodeRuntimeScoreStatus,
+  encodeRuntimeScoreClipsFeedback,
+  decodeRuntimeScoreClipsFeedback,
   encodeRuntimeScoreClipsStatus,
   decodeRuntimeScoreClipsStatus,
   encodeRuntimeScorePublish,
@@ -153,6 +157,353 @@ describe('Runtime Score wire format', () => {
     }
   });
 
+  it('encodes and strictly validates 0x35 clips-feedback requests and payloads', () => {
+    const currentReq = encodeRuntimeScoreClipsFeedback();
+    expect(currentReq).toEqual(Buffer.from([CMD_RUNTIME_SCORE_CLIPS_FEEDBACK, 0, 0, 0, 0]));
+    const ownerReq = encodeRuntimeScoreClipsFeedback(owner);
+    expect(ownerReq.length).toBe(21);
+    expect(ownerReq.readUInt8(0)).toBe(CMD_RUNTIME_SCORE_CLIPS_FEEDBACK);
+    expect(ownerReq.readUInt32LE(1)).toBe(16);
+    expect(ownerReq.readBigUInt64LE(5)).toBe(owner.sessionId);
+    expect(ownerReq.readBigUInt64LE(13)).toBe(owner.generation);
+    expect(() => encodeRuntimeScoreClipsFeedback({ sessionId: 0n, generation: 1n })).toThrow(
+      RangeError,
+    );
+    expect(() => encodeRuntimeScoreClipsFeedback({ sessionId: 1n, generation: 0n })).toThrow(
+      RangeError,
+    );
+
+    type RowInput = {
+      instanceId: bigint;
+      state: number;
+      audibleRevision: bigint;
+      phaseFrames: bigint;
+      cycleFrames: bigint;
+      stopRevision: bigint;
+      stopFrame: bigint;
+    };
+
+    const buildFeedback = (
+      opts: {
+        readiness?: number;
+        sessionId?: bigint;
+        generation?: bigint;
+        appliedRevision?: bigint;
+        frame?: bigint;
+        rowCountHeader?: number;
+        rows?: RowInput[];
+      } = {},
+    ): Buffer => {
+      const rows = opts.rows ?? [];
+      const buf = Buffer.alloc(35 + rows.length * 49);
+      buf.writeUInt8(opts.readiness ?? 0, 0);
+      buf.writeBigUInt64LE(opts.sessionId ?? owner.sessionId, 1);
+      buf.writeBigUInt64LE(opts.generation ?? owner.generation, 9);
+      buf.writeBigUInt64LE(opts.appliedRevision ?? revision, 17);
+      buf.writeBigUInt64LE(opts.frame ?? effectiveFrame, 25);
+      buf.writeUInt16LE(opts.rowCountHeader ?? rows.length, 33);
+      for (const [index, row] of rows.entries()) {
+        const offset = 35 + index * 49;
+        buf.writeBigUInt64LE(row.instanceId, offset);
+        buf.writeUInt8(row.state, offset + 8);
+        buf.writeBigUInt64LE(row.audibleRevision, offset + 9);
+        buf.writeBigUInt64LE(row.phaseFrames, offset + 17);
+        buf.writeBigUInt64LE(row.cycleFrames, offset + 25);
+        buf.writeBigUInt64LE(row.stopRevision, offset + 33);
+        buf.writeBigUInt64LE(row.stopFrame, offset + 41);
+      }
+      return buf;
+    };
+
+    // Valid: idle / non-ready empty reply
+    expect(
+      decodeRuntimeScoreClipsFeedback(
+        buildFeedback({
+          readiness: 1,
+          sessionId: 0n,
+          generation: 0n,
+          appliedRevision: 0n,
+          frame: 0n,
+          rows: [],
+        }),
+      ),
+    ).toEqual({
+      readiness: 'no-engine',
+      owner: { sessionId: 0n, generation: 0n },
+      appliedRevision: 0n,
+      frame: 0n,
+      rows: [],
+    });
+
+    // Valid: queued + active + stopping rows
+    expect(
+      decodeRuntimeScoreClipsFeedback(
+        buildFeedback({
+          rows: [
+            {
+              instanceId: 1n,
+              state: 1,
+              audibleRevision: 0n,
+              phaseFrames: 0n,
+              cycleFrames: 0n,
+              stopRevision: 0n,
+              stopFrame: 0n,
+            },
+            {
+              instanceId: 2n,
+              state: 2,
+              audibleRevision: revision - 1n,
+              phaseFrames: 128n,
+              cycleFrames: 44100n,
+              stopRevision: 0n,
+              stopFrame: 0n,
+            },
+            {
+              instanceId: 3n,
+              state: 2,
+              audibleRevision: revision,
+              phaseFrames: 44099n,
+              cycleFrames: 44100n,
+              stopRevision: revision,
+              stopFrame: effectiveFrame + 44100n,
+            },
+          ],
+        }),
+      ),
+    ).toEqual({
+      readiness: 'ready',
+      owner,
+      appliedRevision: revision,
+      frame: effectiveFrame,
+      rows: [
+        {
+          instanceId: 1n,
+          state: 'queued',
+          audibleRevision: 0n,
+          phaseFrames: 0n,
+          cycleFrames: 0n,
+          stopRevision: 0n,
+          stopFrame: 0n,
+        },
+        {
+          instanceId: 2n,
+          state: 'active',
+          audibleRevision: revision - 1n,
+          phaseFrames: 128n,
+          cycleFrames: 44100n,
+          stopRevision: 0n,
+          stopFrame: 0n,
+        },
+        {
+          instanceId: 3n,
+          state: 'active',
+          audibleRevision: revision,
+          phaseFrames: 44099n,
+          cycleFrames: 44100n,
+          stopRevision: revision,
+          stopFrame: effectiveFrame + 44100n,
+        },
+      ],
+    });
+
+    // Valid: max 128 rows
+    const maxRows: RowInput[] = Array.from({ length: MAX_RUNTIME_SCORE_CLIPS }, (_, i) => ({
+      instanceId: BigInt(i + 1),
+      state: 2,
+      audibleRevision: revision,
+      phaseFrames: BigInt(i),
+      cycleFrames: 1000n,
+      stopRevision: 0n,
+      stopFrame: 0n,
+    }));
+    expect(decodeRuntimeScoreClipsFeedback(buildFeedback({ rows: maxRows })).rows).toHaveLength(
+      MAX_RUNTIME_SCORE_CLIPS,
+    );
+
+    const validActive: RowInput = {
+      instanceId: 10n,
+      state: 2,
+      audibleRevision: revision,
+      phaseFrames: 0n,
+      cycleFrames: 1000n,
+      stopRevision: 0n,
+      stopFrame: 0n,
+    };
+
+    const validQueued: RowInput = {
+      instanceId: 11n,
+      state: 1,
+      audibleRevision: 0n,
+      phaseFrames: 0n,
+      cycleFrames: 0n,
+      stopRevision: 0n,
+      stopFrame: 0n,
+    };
+
+    // Malformed payloads
+    const invalidPayloads: Array<[string, Buffer]> = [
+      ['short header', Buffer.alloc(34)],
+      ['trailing byte', Buffer.concat([buildFeedback({ rows: [] }), Buffer.from([0])])],
+      ['truncated row', buildFeedback({ rows: [validActive] }).subarray(0, 35 + 48)],
+      ['rowCount header mismatch', buildFeedback({ rowCountHeader: 2, rows: [validActive] })],
+      ['unknown readiness', buildFeedback({ readiness: 6 })],
+      [
+        'over 128 rows',
+        buildFeedback({
+          rows: [...maxRows, { ...validActive, instanceId: BigInt(MAX_RUNTIME_SCORE_CLIPS + 1) }],
+        }),
+      ],
+      [
+        'zero generation with ready',
+        buildFeedback({ readiness: 0, sessionId: 0n, generation: 0n }),
+      ],
+      ['zero generation with nonzero session', buildFeedback({ readiness: 1, generation: 0n })],
+      ['non-ready with rows', buildFeedback({ readiness: 1, rows: [validActive] })],
+      ['non-ready with appliedRevision', buildFeedback({ readiness: 1, frame: 0n })],
+      ['non-ready with frame', buildFeedback({ readiness: 1, appliedRevision: 0n })],
+      [
+        'rows with zero appliedRevision',
+        buildFeedback({ appliedRevision: 0n, rows: [validQueued] }),
+      ],
+      ['zero instanceId', buildFeedback({ rows: [{ ...validActive, instanceId: 0n }] })],
+      ['duplicate instanceId', buildFeedback({ rows: [validActive, validQueued, validActive] })],
+      ['unknown state 0', buildFeedback({ rows: [{ ...validQueued, state: 0 }] })],
+      ['unknown state 3', buildFeedback({ rows: [{ ...validQueued, state: 3 }] })],
+      [
+        'queued nonzero audibleRevision',
+        buildFeedback({ rows: [{ ...validQueued, audibleRevision: 1n }] }),
+      ],
+      [
+        'queued nonzero phaseFrames',
+        buildFeedback({ rows: [{ ...validQueued, phaseFrames: 1n }] }),
+      ],
+      [
+        'queued nonzero cycleFrames',
+        buildFeedback({ rows: [{ ...validQueued, cycleFrames: 1n }] }),
+      ],
+      [
+        'queued nonzero stopRevision',
+        buildFeedback({ rows: [{ ...validQueued, stopRevision: 1n }] }),
+      ],
+      ['queued nonzero stopFrame', buildFeedback({ rows: [{ ...validQueued, stopFrame: 1n }] })],
+      [
+        'active zero audibleRevision',
+        buildFeedback({ rows: [{ ...validActive, audibleRevision: 0n }] }),
+      ],
+      [
+        'active audibleRevision > appliedRevision',
+        buildFeedback({ rows: [{ ...validActive, audibleRevision: revision + 1n }] }),
+      ],
+      ['active zero cycleFrames', buildFeedback({ rows: [{ ...validActive, cycleFrames: 0n }] })],
+      ['active phase === cycle', buildFeedback({ rows: [{ ...validActive, phaseFrames: 1000n }] })],
+      ['active phase > cycle', buildFeedback({ rows: [{ ...validActive, phaseFrames: 1001n }] })],
+      [
+        'active stopRevision without stopFrame',
+        buildFeedback({ rows: [{ ...validActive, stopRevision: revision, stopFrame: 0n }] }),
+      ],
+      [
+        'active stopFrame without stopRevision',
+        buildFeedback({ rows: [{ ...validActive, stopRevision: 0n, stopFrame: 500n }] }),
+      ],
+      [
+        'active stopRevision > appliedRevision',
+        buildFeedback({
+          rows: [{ ...validActive, stopRevision: revision + 1n, stopFrame: 500n }],
+        }),
+      ],
+    ];
+    for (const [label, payload] of invalidPayloads) {
+      expect(() => decodeRuntimeScoreClipsFeedback(payload), label).toThrow(RangeError);
+    }
+
+    const expectedGoldens: Record<string, ReturnType<typeof decodeRuntimeScoreClipsFeedback>> = {
+      'clips-feedback-empty': {
+        readiness: 'ready',
+        owner,
+        appliedRevision: revision,
+        frame: effectiveFrame,
+        rows: [],
+      },
+      'clips-feedback-non-ready': {
+        readiness: 'unsupported-session',
+        owner: { sessionId: 0n, generation: owner.generation },
+        appliedRevision: 0n,
+        frame: 0n,
+        rows: [],
+      },
+      'clips-feedback-queued': {
+        readiness: 'ready',
+        owner,
+        appliedRevision: revision,
+        frame: effectiveFrame,
+        rows: [
+          {
+            instanceId: 0x8000_0000_0000_0001n,
+            state: 'queued',
+            audibleRevision: 0n,
+            phaseFrames: 0n,
+            cycleFrames: 0n,
+            stopRevision: 0n,
+            stopFrame: 0n,
+          },
+        ],
+      },
+      'clips-feedback-active': {
+        readiness: 'ready',
+        owner,
+        appliedRevision: revision,
+        frame: effectiveFrame,
+        rows: [
+          {
+            instanceId: 0x8000_0000_0000_0001n,
+            state: 'active',
+            audibleRevision: revision - 1n,
+            phaseFrames: 128n,
+            cycleFrames: 1024n,
+            stopRevision: 0n,
+            stopFrame: 0n,
+          },
+          {
+            instanceId: 0x8000_0000_0000_0002n,
+            state: 'queued',
+            audibleRevision: 0n,
+            phaseFrames: 0n,
+            cycleFrames: 0n,
+            stopRevision: 0n,
+            stopFrame: 0n,
+          },
+        ],
+      },
+      'clips-feedback-stopping': {
+        readiness: 'ready',
+        owner,
+        appliedRevision: revision,
+        frame: effectiveFrame,
+        rows: [
+          {
+            instanceId: 0x8000_0000_0000_0001n,
+            state: 'active',
+            audibleRevision: revision - 1n,
+            phaseFrames: 128n,
+            cycleFrames: 1024n,
+            stopRevision: revision,
+            stopFrame: effectiveFrame + 1024n,
+          },
+        ],
+      },
+    };
+    const feedbackFixtures = fixtures.filter(({ kind }) => kind === 'clips-feedback');
+    expect(feedbackFixtures.length).toBeGreaterThanOrEqual(16);
+    for (const { name, valid, bytes } of feedbackFixtures) {
+      if (valid) {
+        expect(expectedGoldens[name], name).toBeDefined();
+        expect(decodeRuntimeScoreClipsFeedback(bytes), name).toEqual(expectedGoldens[name]);
+      } else {
+        expect(() => decodeRuntimeScoreClipsFeedback(bytes), name).toThrow(RangeError);
+      }
+    }
+  });
+
   it('encodes the native request goldens without rounding identities', () => {
     const legato = (clipLaunchMode: 'legatoFromClip' | 'legatoFromProject') =>
       encodeRuntimeScorePublish({
@@ -184,6 +535,8 @@ describe('Runtime Score wire format', () => {
       'current-status': encodeRuntimeScoreStatus(),
       'clips-current': encodeRuntimeScoreClipsStatus(),
       'clips-owner': encodeRuntimeScoreClipsStatus(owner),
+      'clips-feedback-current': encodeRuntimeScoreClipsFeedback(),
+      'clips-feedback-owner': encodeRuntimeScoreClipsFeedback(owner),
       'publish-clips': encodeRuntimeScorePublish(clipsCandidate),
       'publish-clips-quantized': encodeRuntimeScorePublish({
         ...clipsCandidate,

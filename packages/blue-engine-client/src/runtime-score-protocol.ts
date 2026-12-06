@@ -1,4 +1,5 @@
 import {
+  CMD_RUNTIME_SCORE_CLIPS_FEEDBACK,
   CMD_RUNTIME_SCORE_CLIPS_STATUS,
   CMD_RUNTIME_SCORE_CONTROL,
   CMD_RUNTIME_SCORE_PUBLISH,
@@ -177,6 +178,26 @@ export interface RuntimeScoreClipsStatus {
   queuedInstanceIds?: readonly bigint[];
 }
 
+export type RuntimeScoreClipFeedbackState = 'queued' | 'active';
+
+export interface RuntimeScoreClipFeedbackRow {
+  instanceId: bigint;
+  state: RuntimeScoreClipFeedbackState;
+  audibleRevision: bigint;
+  phaseFrames: bigint;
+  cycleFrames: bigint;
+  stopRevision: bigint;
+  stopFrame: bigint;
+}
+
+export interface RuntimeScoreClipsFeedback {
+  readiness: RuntimeScoreReadiness;
+  owner: RuntimeScoreOwner;
+  appliedRevision: bigint;
+  frame: bigint;
+  rows: readonly RuntimeScoreClipFeedbackRow[];
+}
+
 function checkU64(value: bigint, allowZero = false): void {
   if (typeof value !== 'bigint' || value < (allowZero ? 0n : 1n) || value > MAX_U64) {
     throw new RangeError('Invalid Runtime Score identity');
@@ -234,6 +255,12 @@ export function encodeRuntimeScoreClipsStatus(owner?: RuntimeScoreOwner): Buffer
   return buffer;
 }
 
+export function encodeRuntimeScoreClipsFeedback(owner?: RuntimeScoreOwner): Buffer {
+  const buffer = request(CMD_RUNTIME_SCORE_CLIPS_FEEDBACK, owner ? 16 : 0);
+  if (owner) writeOwner(buffer, owner);
+  return buffer;
+}
+
 export function decodeRuntimeScoreClipsStatus(payload: Buffer): RuntimeScoreClipsStatus {
   const headerBytes = 35;
   if (payload.length < headerBytes)
@@ -274,6 +301,84 @@ export function decodeRuntimeScoreClipsStatus(payload: Buffer): RuntimeScoreClip
     frame,
     activeInstanceIds: [...activeInstanceIds],
     ...(queued && { queuedInstanceIds: [...queuedInstanceIds] }),
+  };
+}
+
+const clipFeedbackStates = [undefined, 'queued', 'active'] as const;
+
+export function decodeRuntimeScoreClipsFeedback(payload: Buffer): RuntimeScoreClipsFeedback {
+  const headerBytes = 35;
+  const rowBytes = 49;
+  if (!Buffer.isBuffer(payload) || payload.length < headerBytes) {
+    throw new RangeError('Invalid Runtime Score Clips feedback length');
+  }
+  const readiness = readinessCodes[payload.readUInt8(0)];
+  const owner = { sessionId: payload.readBigUInt64LE(1), generation: payload.readBigUInt64LE(9) };
+  const appliedRevision = payload.readBigUInt64LE(17);
+  const frame = payload.readBigUInt64LE(25);
+  const rowCount = payload.readUInt16LE(33);
+  if (
+    !readiness ||
+    rowCount > MAX_RUNTIME_SCORE_CLIPS ||
+    payload.length !== headerBytes + rowCount * rowBytes ||
+    (owner.generation === 0n && (owner.sessionId !== 0n || readiness === 'ready')) ||
+    ((owner.sessionId === 0n || readiness !== 'ready') &&
+      (rowCount > 0 || appliedRevision !== 0n || frame !== 0n)) ||
+    (rowCount > 0 && appliedRevision === 0n)
+  ) {
+    throw new RangeError('Invalid Runtime Score Clips feedback');
+  }
+  const seenIds = new Set<bigint>();
+  const rows: RuntimeScoreClipFeedbackRow[] = [];
+  for (let index = 0; index < rowCount; index++) {
+    const offset = headerBytes + index * rowBytes;
+    const instanceId = payload.readBigUInt64LE(offset);
+    const state = clipFeedbackStates[payload.readUInt8(offset + 8)];
+    const audibleRevision = payload.readBigUInt64LE(offset + 9);
+    const phaseFrames = payload.readBigUInt64LE(offset + 17);
+    const cycleFrames = payload.readBigUInt64LE(offset + 25);
+    const stopRevision = payload.readBigUInt64LE(offset + 33);
+    const stopFrame = payload.readBigUInt64LE(offset + 41);
+    if (instanceId === 0n || seenIds.has(instanceId) || !state) {
+      throw new RangeError('Invalid Runtime Score clip feedback row');
+    }
+    if (state === 'queued') {
+      if (
+        audibleRevision !== 0n ||
+        phaseFrames !== 0n ||
+        cycleFrames !== 0n ||
+        stopRevision !== 0n ||
+        stopFrame !== 0n
+      ) {
+        throw new RangeError('Invalid queued Runtime Score clip feedback row');
+      }
+    } else if (
+      audibleRevision === 0n ||
+      audibleRevision > appliedRevision ||
+      cycleFrames === 0n ||
+      phaseFrames >= cycleFrames ||
+      (stopRevision === 0n) !== (stopFrame === 0n) ||
+      (stopRevision > 0n && stopRevision > appliedRevision)
+    ) {
+      throw new RangeError('Invalid active Runtime Score clip feedback row');
+    }
+    seenIds.add(instanceId);
+    rows.push({
+      instanceId,
+      state,
+      audibleRevision,
+      phaseFrames,
+      cycleFrames,
+      stopRevision,
+      stopFrame,
+    });
+  }
+  return {
+    readiness,
+    owner,
+    appliedRevision,
+    frame,
+    rows,
   };
 }
 

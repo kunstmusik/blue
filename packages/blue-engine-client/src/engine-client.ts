@@ -16,6 +16,7 @@ import {
   MIXER_METERING_FEATURE,
   RUNTIME_SCORE_FEATURE,
   RUNTIME_SCORE_CLIPS_FEATURE,
+  RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
   RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
   RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
   decodeEngineCapabilitiesJson,
@@ -53,6 +54,7 @@ import {
   CMD_GET_CAPABILITIES,
   CMD_RUNTIME_SCORE_STATUS,
   CMD_RUNTIME_SCORE_CLIPS_STATUS,
+  CMD_RUNTIME_SCORE_CLIPS_FEEDBACK,
   CMD_RUNTIME_SCORE_PUBLISH,
   CMD_RUNTIME_SCORE_CONTROL,
   CMD_RUNTIME_SCORE_RETIRE,
@@ -79,7 +81,9 @@ import {
 } from './protocol';
 import {
   decodeRuntimeScoreResult,
+  decodeRuntimeScoreClipsFeedback,
   decodeRuntimeScoreClipsStatus,
+  encodeRuntimeScoreClipsFeedback,
   encodeRuntimeScoreClipsStatus,
   decodeRuntimeScoreStatus,
   encodeRuntimeScoreControl,
@@ -91,6 +95,7 @@ import {
   type RuntimeScoreOwner,
   type RuntimeScoreResult,
   type RuntimeScoreStatus,
+  type RuntimeScoreClipsFeedback,
   type RuntimeScoreClipsStatus,
 } from './runtime-score-protocol';
 
@@ -150,6 +155,10 @@ export type RuntimeScoreStatusReply =
 
 export type RuntimeScoreClipsStatusReply =
   | { ok: true; status: RuntimeScoreClipsStatus }
+  | { ok: false; message: string };
+
+export type RuntimeScoreClipsFeedbackReply =
+  | { ok: true; feedback: RuntimeScoreClipsFeedback }
   | { ok: false; message: string };
 
 const EMPTY_PAYLOAD = Buffer.alloc(0);
@@ -591,6 +600,10 @@ export class EngineClient {
     return this.runtimeScoreClipsGuard().ok;
   }
 
+  supportsRuntimeScoreClipsFeedback(): boolean {
+    return this.runtimeScoreClipsFeedbackGuard().ok;
+  }
+
   private runtimeScoreClipsGuard(): ReturnType<EngineClient['featureGuard']> {
     for (const feature of [
       RUNTIME_SCORE_CLIPS_FEATURE,
@@ -601,6 +614,12 @@ export class EngineClient {
       if (!guard.ok) return guard;
     }
     return { ok: true };
+  }
+
+  private runtimeScoreClipsFeedbackGuard(): ReturnType<EngineClient['featureGuard']> {
+    const clipsGuard = this.runtimeScoreClipsGuard();
+    if (!clipsGuard.ok) return clipsGuard;
+    return this.featureGuard(RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE, 'Runtime Score Clips feedback');
   }
 
   async getRuntimeScoreClipsStatus(
@@ -615,6 +634,23 @@ export class EngineClient {
       );
       if (!response.ok) return { ok: false, message: response.message };
       return { ok: true, status: decodeRuntimeScoreClipsStatus(response.payload) };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async getRuntimeScoreClipsFeedback(
+    owner?: RuntimeScoreOwner,
+  ): Promise<RuntimeScoreClipsFeedbackReply> {
+    const guard = this.runtimeScoreClipsFeedbackGuard();
+    if (!guard.ok) return guard;
+    try {
+      const { response } = await this.sendRawWithTransport(
+        CMD_RUNTIME_SCORE_CLIPS_FEEDBACK,
+        encodeRuntimeScoreClipsFeedback(owner),
+      );
+      if (!response.ok) return { ok: false, message: response.message };
+      return { ok: true, feedback: decodeRuntimeScoreClipsFeedback(response.payload) };
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }

@@ -35,6 +35,7 @@ public:
   RuntimeScoreResult control(const RuntimeScoreControl &request);
   RuntimeScoreStatus status(const RuntimeScoreStatusQuery &query);
   RuntimeScoreClipsStatus clipsStatus() noexcept;
+  RuntimeScoreClipsFeedback clipsFeedback() noexcept;
 
   Boundary boundary(uint64_t consumedChannelWrites = 0) noexcept;
   void didPerformBlock() noexcept;
@@ -68,6 +69,7 @@ private:
     size_t peakVoices = 0;
     size_t startsPerBlock = 0, firstBlockStarts = 0, lastBlockStarts = 0;
     size_t voicesAtWrap = 0;
+    uint64_t contentRevision = 0;
 
     size_t peakStarts(uint32_t quantum) const noexcept;
     size_t peakVoiceRecords(uint32_t quantum) const;
@@ -81,6 +83,7 @@ private:
     bool complete = false;
     bool started = false;
     std::optional<long double> stopFrame;
+    uint64_t stopRevision = 0;
     // Before activation, origin is the launch boundary. entryReference is a
     // project/clip position in frames; phaseSource resolves a still-playing Track at that boundary.
     long double entryReference = 0;
@@ -160,6 +163,8 @@ private:
     std::array<uint64_t, RUNTIME_SCORE_MAX_CLIPS> activeClipIds{};
     uint16_t queuedClipCount = 0;
     std::array<uint64_t, RUNTIME_SCORE_MAX_CLIPS> queuedClipIds{};
+    uint16_t clipFeedbackCount = 0;
+    std::array<RuntimeScoreClipFeedbackRow, RUNTIME_SCORE_MAX_CLIPS> clipFeedback{};
   };
 
   const std::string *bindChannels(PreparedRevision &revision);
@@ -171,7 +176,7 @@ private:
   uint64_t processControls(uint64_t waitingRevision) noexcept;
   RuntimeScoreResultCode apply(const RuntimeScoreControl &request) noexcept;
   void captureTransport() noexcept;
-  TransportStatus readTransport() noexcept;
+  const TransportStatus &readTransport() noexcept;
   bool reserveStarts(const PreparedRevision &next, const PreparedRevision *previous,
                      RuntimeScoreTransport staged) noexcept;
   bool prepareClips(std::vector<RuntimeScoreClip> clips, long double framesPerBeat, PreparedRevision &revision,

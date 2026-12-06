@@ -32,6 +32,10 @@ int main() {
   assert(json.find("\"csound-performance-v1\"") != std::string::npos);
   assert(json.find("\"csound-confined-render-v5\"") != std::string::npos);
   assert(json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_FEATURE) != std::string::npos);
+  assert(json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEATURE) != std::string::npos);
+  assert(json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE) != std::string::npos);
+  static_assert(static_cast<uint8_t>(blue::Command::RUNTIME_SCORE_CLIPS_STATUS) == 0x34);
+  static_assert(static_cast<uint8_t>(blue::Command::RUNTIME_SCORE_CLIPS_FEEDBACK) == 0x35);
   assert(json.find("\"runtime-score-wide-pfields-v1\"") != std::string::npos);
   assert(json.find("runtimeScoreHost") == std::string::npos);
 

@@ -584,6 +584,32 @@ std::string serializeRuntimeScoreClipsStatus(const RuntimeScoreClipsStatus& stat
     return output;
 }
 
+std::string serializeRuntimeScoreClipsFeedback(const RuntimeScoreClipsFeedback& feedback) {
+    const uint16_t count = feedback.readiness == RuntimeScoreReadiness::READY && feedback.owner.sessionId != 0
+        ? (feedback.count > RUNTIME_SCORE_MAX_CLIPS ? RUNTIME_SCORE_MAX_CLIPS : feedback.count)
+        : 0;
+    std::string output;
+    output.reserve(35 + 49 * count);
+    output.push_back(static_cast<char>(feedback.readiness));
+    appendU64(output, feedback.owner.sessionId);
+    appendU64(output, feedback.owner.generation);
+    appendU64(output, feedback.appliedRevision);
+    appendU64(output, feedback.frame);
+    output.push_back(static_cast<char>(count));
+    output.push_back(static_cast<char>(count >> 8));
+    for (uint16_t index = 0; index < count; ++index) {
+        const auto& row = feedback.rows[index];
+        appendU64(output, row.instanceId);
+        output.push_back(static_cast<char>(row.state));
+        appendU64(output, row.audibleRevision);
+        appendU64(output, row.phaseFrames);
+        appendU64(output, row.cycleFrames);
+        appendU64(output, row.stopRevision);
+        appendU64(output, row.stopFrame);
+    }
+    return output;
+}
+
 std::string serializeRuntimeScoreStatus(const RuntimeScoreStatus& status) {
     std::string output;
     output.reserve(kStatusBytes);

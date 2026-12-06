@@ -127,6 +127,7 @@ import {
   BATCH_AUTOMATIONS_FEATURE,
   RUNTIME_SCORE_FEATURE,
   RUNTIME_SCORE_CLIPS_FEATURE,
+  RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
   RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
   RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
 } from '../src/capabilities';
@@ -140,6 +141,7 @@ import {
   CMD_GET_ENGINE_STATE,
   CMD_RUNTIME_SCORE_CONTROL,
   CMD_RUNTIME_SCORE_CLIPS_STATUS,
+  CMD_RUNTIME_SCORE_CLIPS_FEEDBACK,
   CMD_RUNTIME_SCORE_PUBLISH,
   CMD_RUNTIME_SCORE_RETIRE,
   CMD_RUNTIME_SCORE_STATUS,
@@ -959,6 +961,192 @@ describe('EngineClient', () => {
         expect(publication).toMatchObject(missing);
         expect(socket.sent).toHaveLength(0);
       }
+    });
+
+    it('negotiates runtime-score-clips-feedback-v1 for enhanced and v5-only engines', async () => {
+      // Unverified client fails closed before handshake
+      const unverified = new EngineClient({ endpoint: 'tcp://localhost:5555' });
+      await unverified.connect();
+      expect(unverified.supportsRuntimeScoreClipsFeedback()).toBe(false);
+      expect(await unverified.getRuntimeScoreClipsFeedback(owner)).toEqual({
+        ok: false,
+        message: 'Runtime Score Clips require a completed capability handshake',
+      });
+      expect(mockState.requestInstances[0]!.sent).toHaveLength(0);
+      await unverified.disconnect(false);
+
+      // Engine advertising feedback feature WITHOUT clips-v5 still fails closed
+      mockState.requestInstances.length = 0;
+      mockState.subscriberInstances.length = 0;
+      const missingClipsClient = await createRuntimeScoreClient([
+        RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
+        RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
+      ]);
+      const missingClipsSocket = mockState.requestInstances[0]!;
+      expect(missingClipsClient.supportsRuntimeScoreClipsFeedback()).toBe(false);
+      expect(await missingClipsClient.getRuntimeScoreClipsFeedback(owner)).toEqual({
+        ok: false,
+        message: `Blue Engine is missing required capability: ${RUNTIME_SCORE_CLIPS_FEATURE}`,
+      });
+      expect(missingClipsSocket.sent).toHaveLength(0);
+      await missingClipsClient.disconnect(false);
+
+      // Clips v5-only engine supports clips status (0x34) but not feedback (0x35)
+      mockState.requestInstances.length = 0;
+      mockState.subscriberInstances.length = 0;
+      const v5Client = await createRuntimeScoreClient([
+        RUNTIME_SCORE_CLIPS_FEATURE,
+        RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
+      ]);
+      const v5Socket = mockState.requestInstances[0]!;
+      expect(v5Client.supportsRuntimeScoreClips()).toBe(true);
+      expect(v5Client.supportsRuntimeScoreClipsFeedback()).toBe(false);
+      expect(await v5Client.getRuntimeScoreClipsFeedback(owner)).toEqual({
+        ok: false,
+        message: `Blue Engine is missing required capability: ${RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE}`,
+      });
+      expect(v5Socket.sent).toHaveLength(0);
+      await v5Client.disconnect(false);
+
+      // Enhanced engine supports both and queries 0x35 with optional owner scoping
+      mockState.requestInstances.length = 0;
+      mockState.subscriberInstances.length = 0;
+      const enhancedClient = await createRuntimeScoreClient([
+        RUNTIME_SCORE_CLIPS_FEATURE,
+        RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
+        RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
+      ]);
+      const enhancedSocket = mockState.requestInstances[0]!;
+      expect(enhancedClient.supportsRuntimeScoreClips()).toBe(true);
+      expect(enhancedClient.supportsRuntimeScoreClipsFeedback()).toBe(true);
+
+      const feedbackPayload = Buffer.alloc(35 + 2 * 49);
+      feedbackPayload.writeUInt8(0, 0);
+      feedbackPayload.writeBigUInt64LE(owner.sessionId, 1);
+      feedbackPayload.writeBigUInt64LE(owner.generation, 9);
+      feedbackPayload.writeBigUInt64LE(4n, 17);
+      feedbackPayload.writeBigUInt64LE(1024n, 25);
+      feedbackPayload.writeUInt16LE(2, 33);
+      // Row 0: queued
+      feedbackPayload.writeBigUInt64LE(101n, 35);
+      feedbackPayload.writeUInt8(1, 35 + 8);
+      // Row 1: active with pending stop
+      const row1 = 35 + 49;
+      feedbackPayload.writeBigUInt64LE(102n, row1);
+      feedbackPayload.writeUInt8(2, row1 + 8);
+      feedbackPayload.writeBigUInt64LE(3n, row1 + 9);
+      feedbackPayload.writeBigUInt64LE(512n, row1 + 17);
+      feedbackPayload.writeBigUInt64LE(48000n, row1 + 25);
+      feedbackPayload.writeBigUInt64LE(4n, row1 + 33);
+      feedbackPayload.writeBigUInt64LE(48000n, row1 + 41);
+
+      enhancedSocket.responses.push(
+        encodeOkBinaryResponse(feedbackPayload),
+        encodeOkBinaryResponse(feedbackPayload),
+      );
+
+      const currentReply = await enhancedClient.getRuntimeScoreClipsFeedback();
+      const ownerReply = await enhancedClient.getRuntimeScoreClipsFeedback(owner);
+      expect(currentReply).toEqual({
+        ok: true,
+        feedback: {
+          readiness: 'ready',
+          owner,
+          appliedRevision: 4n,
+          frame: 1024n,
+          rows: [
+            {
+              instanceId: 101n,
+              state: 'queued',
+              audibleRevision: 0n,
+              phaseFrames: 0n,
+              cycleFrames: 0n,
+              stopRevision: 0n,
+              stopFrame: 0n,
+            },
+            {
+              instanceId: 102n,
+              state: 'active',
+              audibleRevision: 3n,
+              phaseFrames: 512n,
+              cycleFrames: 48000n,
+              stopRevision: 4n,
+              stopFrame: 48000n,
+            },
+          ],
+        },
+      });
+      expect(ownerReply).toEqual(currentReply);
+      expect(enhancedSocket.sent.map((m) => [m.readUInt8(0), m.readUInt32LE(1)])).toEqual([
+        [CMD_RUNTIME_SCORE_CLIPS_FEEDBACK, 0],
+        [CMD_RUNTIME_SCORE_CLIPS_FEEDBACK, 16],
+      ]);
+      await enhancedClient.disconnect(false);
+    });
+
+    it('rejects malformed clips feedback replies and invalid owners without breaking subsequent queries', async () => {
+      const client = await createRuntimeScoreClient([
+        RUNTIME_SCORE_CLIPS_FEATURE,
+        RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
+        RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
+      ]);
+      const socket = mockState.requestInstances[0]!;
+
+      // Invalid owner fails before sending
+      const badOwner = await client.getRuntimeScoreClipsFeedback({ sessionId: 0n, generation: 1n });
+      expect(badOwner).toEqual({ ok: false, message: 'Invalid Runtime Score identity' });
+      expect(socket.sent).toHaveLength(0);
+
+      // Server error reply
+      socket.responses.push(encodeErrorResponse('Feedback query failed'));
+      expect(await client.getRuntimeScoreClipsFeedback(owner)).toEqual({
+        ok: false,
+        message: 'Feedback query failed',
+      });
+
+      // Malformed feedback payload (active row with phaseFrames >= cycleFrames)
+      const malformed = Buffer.alloc(35 + 49);
+      malformed.writeUInt8(0, 0);
+      malformed.writeBigUInt64LE(owner.sessionId, 1);
+      malformed.writeBigUInt64LE(owner.generation, 9);
+      malformed.writeBigUInt64LE(2n, 17);
+      malformed.writeBigUInt64LE(512n, 25);
+      malformed.writeUInt16LE(1, 33);
+      malformed.writeBigUInt64LE(101n, 35);
+      malformed.writeUInt8(2, 35 + 8);
+      malformed.writeBigUInt64LE(2n, 35 + 9);
+      malformed.writeBigUInt64LE(1000n, 35 + 17);
+      malformed.writeBigUInt64LE(1000n, 35 + 25);
+
+      const validEmpty = Buffer.alloc(35);
+      validEmpty.writeUInt8(0, 0);
+      validEmpty.writeBigUInt64LE(owner.sessionId, 1);
+      validEmpty.writeBigUInt64LE(owner.generation, 9);
+      validEmpty.writeBigUInt64LE(2n, 17);
+      validEmpty.writeBigUInt64LE(576n, 25);
+      validEmpty.writeUInt16LE(0, 33);
+
+      socket.responses.push(encodeOkBinaryResponse(malformed), encodeOkBinaryResponse(validEmpty));
+
+      const malformedReply = await client.getRuntimeScoreClipsFeedback(owner);
+      expect(malformedReply.ok).toBe(false);
+      if (!malformedReply.ok) {
+        expect(malformedReply.message).toContain('Invalid active Runtime Score clip feedback row');
+      }
+      expect(socket.close).not.toHaveBeenCalled();
+
+      // Subsequent query succeeds on the same socket
+      expect(await client.getRuntimeScoreClipsFeedback(owner)).toEqual({
+        ok: true,
+        feedback: {
+          readiness: 'ready',
+          owner,
+          appliedRevision: 2n,
+          frame: 576n,
+          rows: [],
+        },
+      });
+      await client.disconnect(false);
     });
 
     it.each([

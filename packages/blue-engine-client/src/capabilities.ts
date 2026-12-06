@@ -26,6 +26,7 @@ export const MIXER_METERING_FEATURE = 'mixer-metering-v1';
 export const RUNTIME_SCORE_CHANNEL_ORDER_FEATURE = 'runtime-score-channel-order-v1';
 export const RUNTIME_SCORE_FEATURE = 'runtime-score-v6';
 export const RUNTIME_SCORE_CLIPS_FEATURE = 'runtime-score-clips-v5';
+export const RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE = 'runtime-score-clips-feedback-v1';
 export const RUNTIME_SCORE_WIDE_PFIELDS_FEATURE = 'runtime-score-wide-pfields-v1';
 
 export interface EngineCapabilities {

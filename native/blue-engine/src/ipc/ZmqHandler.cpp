@@ -498,6 +498,14 @@ bool ZmqHandler::processOne() {
                 break;
             }
 
+            case Command::RUNTIME_SCORE_CLIPS_FEEDBACK: {
+                RuntimeScoreOwner owner;
+                resp = req.payload.empty() || parseRuntimeScoreRetire(req.payload, owner)
+                    ? Response::ok(serializeRuntimeScoreClipsFeedback(engine_.runtimeScoreClipsFeedback(owner)))
+                    : Response::error("Invalid Runtime Score Clips feedback query");
+                break;
+            }
+
             case Command::RUNTIME_SCORE_PUBLISH: {
                 RuntimeScoreCandidate candidate;
                 resp = parseRuntimeScoreCandidate(req.payload, candidate)

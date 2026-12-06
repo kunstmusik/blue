@@ -171,6 +171,7 @@ public:
 
   RuntimeScoreStatus runtimeScoreStatus(const RuntimeScoreStatusQuery &query);
   RuntimeScoreClipsStatus runtimeScoreClipsStatus(const RuntimeScoreOwner &owner);
+  RuntimeScoreClipsFeedback runtimeScoreClipsFeedback(const RuntimeScoreOwner &owner);
   RuntimeScoreResult publishRuntimeScore(RuntimeScoreCandidate candidate);
   RuntimeScoreResult controlRuntimeScore(const RuntimeScoreControl &request);
   RuntimeScoreResult retireRuntimeScore(const RuntimeScoreOwner &owner);

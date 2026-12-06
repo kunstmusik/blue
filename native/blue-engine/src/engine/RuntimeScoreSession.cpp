@@ -30,6 +30,11 @@ bool validFrame(long double frame) noexcept {
   return frame >= 0 && frame <= 0x1p52;
 }
 
+uint64_t roundFrames(long double value) noexcept {
+  if (!(value > 0)) return 0;
+  return static_cast<uint64_t>(std::llround(value));
+}
+
 } // namespace
 
 RuntimeScoreSession::RuntimeScoreSession(
@@ -441,20 +446,44 @@ void RuntimeScoreSession::captureTransport() noexcept {
   slot.lastDispatchError = lastDispatchError_;
   slot.activeClipCount = 0;
   slot.queuedClipCount = 0;
+  slot.clipFeedbackCount = 0;
   if (clips_ && active && !clipsStopped_) {
+    const long double now = slot.frame;
     for (size_t index = 0; index < active->clips.size(); ++index) {
       const auto &cursor = clipCursors_[index];
       if (cursor.complete) continue;
       const auto id = active->clips[index]->id;
-      if (cursor.started) slot.activeClipIds[slot.activeClipCount++] = id;
-      else slot.queuedClipIds[slot.queuedClipCount++] = id;
+      auto &row = slot.clipFeedback[slot.clipFeedbackCount++];
+      if (cursor.started) {
+        slot.activeClipIds[slot.activeClipCount++] = id;
+        const auto &playing = *cursor.playing;
+        const uint64_t cycleFrames = std::max<uint64_t>(1, roundFrames(playing.duration));
+        const long double cycleStart = cursor.origin + cursor.cycle * playing.duration;
+        const long double elapsed = std::max(0.0L, now - cycleStart);
+        const uint64_t phaseFrames = std::min(cycleFrames - 1, roundFrames(elapsed));
+        row.instanceId = id;
+        row.state = RuntimeScoreClipFeedbackState::ACTIVE;
+        row.audibleRevision = playing.contentRevision;
+        row.phaseFrames = phaseFrames;
+        row.cycleFrames = cycleFrames;
+        if (cursor.stopFrame.has_value()) {
+          row.stopRevision = cursor.stopRevision;
+          row.stopFrame = std::max<uint64_t>(1, roundFrames(*cursor.stopFrame));
+        } else {
+          row.stopRevision = 0;
+          row.stopFrame = 0;
+        }
+      } else {
+        slot.queuedClipIds[slot.queuedClipCount++] = id;
+        row = {id, RuntimeScoreClipFeedbackState::QUEUED, 0, 0, 0, 0, 0};
+      }
     }
   }
   statusWrite_ = statusMiddle_.exchange(statusWrite_ | kReadyBit, std::memory_order_acq_rel) &
                  ~kReadyBit;
 }
 
-RuntimeScoreSession::TransportStatus RuntimeScoreSession::readTransport() noexcept {
+const RuntimeScoreSession::TransportStatus &RuntimeScoreSession::readTransport() noexcept {
   if (statusMiddle_.load(std::memory_order_acquire) & kReadyBit) {
     statusRead_ = statusMiddle_.exchange(statusRead_, std::memory_order_acq_rel) & ~kReadyBit;
   }
@@ -524,9 +553,16 @@ RuntimeScoreStatus RuntimeScoreSession::status(const RuntimeScoreStatusQuery &qu
 
 RuntimeScoreClipsStatus RuntimeScoreSession::clipsStatus() noexcept {
   reclaim();
-  const auto transport = readTransport();
+  const auto &transport = readTransport();
   return {RuntimeScoreReadiness::READY, owner_, transport.revision, transport.frame,
           transport.activeClipCount, transport.activeClipIds, transport.queuedClipCount, transport.queuedClipIds};
+}
+
+RuntimeScoreClipsFeedback RuntimeScoreSession::clipsFeedback() noexcept {
+  reclaim();
+  const auto &transport = readTransport();
+  return {RuntimeScoreReadiness::READY, owner_, transport.revision, transport.frame,
+          transport.clipFeedbackCount, transport.clipFeedback};
 }
 
 bool RuntimeScoreSession::isChannelAutomated(const std::string &name) const noexcept {

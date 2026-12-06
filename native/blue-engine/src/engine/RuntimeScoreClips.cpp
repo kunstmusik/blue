@@ -153,6 +153,7 @@ bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long
       }
     }
     if (!cycle) {
+      prepared.contentRevision = revision.revision;
       prepared.peakVoices = prepared.peakVoiceRecords(quantum_);
       prepared.startsPerBlock = prepared.peakStarts(quantum_);
       for (const auto &event : prepared.events) {
@@ -216,14 +217,22 @@ RuntimeScoreRejectionKind RuntimeScoreSession::adoptClips(const PreparedRevision
       }
     }
     const auto stopRevision = next.clipStops[index];
-    if (!stopRevision) cursor.stopFrame.reset();
-    else if (!retained || (stopRevision != next.revision && previous->clipStops[before] != stopRevision))
+    if (!stopRevision) {
+      cursor.stopFrame.reset();
+      cursor.stopRevision = 0;
+    } else if (!retained || (stopRevision != next.revision && previous->clipStops[before] != stopRevision))
       return Rejection::INVALID_SCORE;
     else if (stopRevision == next.revision) {
       // Without a grid this is a conditional queue cancellation. A late
       // request cannot cut off a clip whose first block has already sounded.
-      if (!cursor.started) cursor.complete = true;
-      if (!next.clipGrid.empty()) cursor.stopFrame = launchFrame;
+      if (!cursor.started) {
+        cursor.complete = true;
+        cursor.stopFrame.reset();
+        cursor.stopRevision = 0;
+      } else if (!cursor.complete && !next.clipGrid.empty()) {
+        cursor.stopFrame = launchFrame;
+        cursor.stopRevision = stopRevision;
+      }
     }
     if (!cursor.started) cursor.playing = next.clips[index];
     if (staged[index].complete) continue;
@@ -287,6 +296,7 @@ void RuntimeScoreSession::dispatchClips(const PreparedRevision &active) noexcept
     if (cursor.stopFrame && *cursor.stopFrame <= now) {
       cursor.complete = true;
       cursor.stopFrame.reset();
+      cursor.stopRevision = 0;
       stopped[stopCount++] = active.clips[index]->id;
     }
   }
@@ -339,6 +349,8 @@ void RuntimeScoreSession::dispatchClips(const PreparedRevision &active) noexcept
       if (wrap > dueThrough) break;
       if (!clip.loop) {
         cursor.complete = true;
+        cursor.stopFrame.reset();
+        cursor.stopRevision = 0;
         break;
       }
       if (cursor.playing != active.clips[index]) {

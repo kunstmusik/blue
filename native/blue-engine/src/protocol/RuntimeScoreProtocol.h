@@ -182,11 +182,33 @@ struct RuntimeScoreClipsStatus {
     std::array<uint64_t, RUNTIME_SCORE_MAX_CLIPS> queuedInstanceIds{};
 };
 
+enum class RuntimeScoreClipFeedbackState : uint8_t { QUEUED = 1, ACTIVE = 2 };
+
+struct RuntimeScoreClipFeedbackRow {
+    uint64_t instanceId = 0;
+    RuntimeScoreClipFeedbackState state = RuntimeScoreClipFeedbackState::QUEUED;
+    uint64_t audibleRevision = 0;
+    uint64_t phaseFrames = 0;
+    uint64_t cycleFrames = 0;
+    uint64_t stopRevision = 0;
+    uint64_t stopFrame = 0;
+};
+
+struct RuntimeScoreClipsFeedback {
+    RuntimeScoreReadiness readiness = RuntimeScoreReadiness::NO_ENGINE;
+    RuntimeScoreOwner owner;
+    uint64_t appliedRevision = 0;
+    uint64_t frame = 0;
+    uint16_t count = 0;
+    std::array<RuntimeScoreClipFeedbackRow, RUNTIME_SCORE_MAX_CLIPS> rows{};
+};
+
 bool parseRuntimeScoreStatusQuery(const std::string& payload, RuntimeScoreStatusQuery& output);
 bool parseRuntimeScoreCandidate(const std::string& payload, RuntimeScoreCandidate& output);
 bool parseRuntimeScoreControl(const std::string& payload, RuntimeScoreControl& output);
 bool parseRuntimeScoreRetire(const std::string& payload, RuntimeScoreOwner& output);
 std::string serializeRuntimeScoreClipsStatus(const RuntimeScoreClipsStatus& status);
+std::string serializeRuntimeScoreClipsFeedback(const RuntimeScoreClipsFeedback& feedback);
 std::string serializeRuntimeScoreStatus(const RuntimeScoreStatus& status);
 std::string serializeRuntimeScoreResult(const RuntimeScoreResult& result);
 
