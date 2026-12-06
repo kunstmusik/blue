@@ -252,7 +252,10 @@ async function scoreTransfers() {
   const old = count(await read());
   await edit(
     'scene places all six Score items at bar five',
-    () => proposal.getByRole('button', { name: 'Place in Score', exact: true }).press('Enter'),
+    () =>
+      proposal
+        .getByRole('button', { name: 'Place in Score', exact: true, disabled: false })
+        .press('Enter'),
     (doc) => count(doc) === old + 6,
   );
   const placements = (doc) =>
@@ -291,7 +294,10 @@ async function scoreTransfers() {
   await keyboard.getByRole('button', { name: 'Refresh Preview' }).press('Enter');
   await edit(
     'keyboard and pointer place the same six items',
-    () => keyboard.getByRole('button', { name: 'Place in Score', exact: true }).press('Enter'),
+    () =>
+      keyboard
+        .getByRole('button', { name: 'Place in Score', exact: true, disabled: false })
+        .press('Enter'),
     (doc) => count(doc) === old + 6,
   );
   assert.deepEqual(placements(await read()), pointerItems);
