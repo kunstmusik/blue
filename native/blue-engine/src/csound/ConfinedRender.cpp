@@ -61,8 +61,8 @@ bool isManagedOutputOption(const std::string &option) {
 }
 
 #ifdef BLUE_CSOUND_CONFINED_RENDER_SDK
-// Csound 7.0 rejects the stdout CLI option on Windows. Its named-output path
-// probes the null device before calling the encoder, which uses the inherited WAV.
+// Csound 7.0 rejects the stdout CLI option on Windows. Keep its named-output
+// probe on the global null device and open the inherited WAV in the encoder.
 constexpr char kWinOutputDevice[] = R"(\\?\GLOBALROOT\Device\Null)";
 
 void *openWinConfinedWav(CSOUND *csound, const char *name, int32_t mode,
@@ -75,7 +75,8 @@ void *openWinConfinedWav(CSOUND *csound, const char *name, int32_t mode,
 bool setWinSoundfileCallback(csound::CSOUND *instance) {
   // The loader qualifies the public 7.0 plugin table's version and precision.
   if (CsoundLoader::getReport().scoreHostStatus != RuntimeScoreHostStatus::AVAILABLE ||
-      !CsoundLoader::csoundGetOutputName || !CsoundLoader::csoundSetSndfileCallbacks) {
+      !CsoundLoader::csoundGetOutputName || !CsoundLoader::csoundSetSndfileCallbacks ||
+      !CsoundLoader::csoundSetMessageStringCallback) {
     return false;
   }
   auto *csound = reinterpret_cast<CSOUND *>(instance);
@@ -161,6 +162,15 @@ int runStagedCsound(const std::string &csdText,
   }
   CsoundLoader::csoundReset(csound);
   CsoundLoader::csoundDestroyMessageBuffer(csound);
+#ifdef _WIN32
+  if (CsoundLoader::csoundSetMessageStringCallback) {
+    // The Windows default callback writes some teardown messages to stdout.
+    CsoundLoader::csoundSetMessageStringCallback(
+        csound, [](csound::CSOUND *, int32_t, const char *message) {
+          std::fputs(message, stderr);
+        });
+  }
+#endif
   CsoundLoader::csoundDestroy(csound);
   CsoundLoader::unload();
   return result;

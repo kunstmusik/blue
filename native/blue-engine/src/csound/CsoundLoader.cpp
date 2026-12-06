@@ -51,6 +51,7 @@ csound::csoundGetFirstMessage_t CsoundLoader::csoundGetFirstMessage = nullptr;
 csound::csoundPopFirstMessage_t CsoundLoader::csoundPopFirstMessage = nullptr;
 csound::csoundGetMessageCnt_t CsoundLoader::csoundGetMessageCnt = nullptr;
 csound::csoundDestroyMessageBuffer_t CsoundLoader::csoundDestroyMessageBuffer = nullptr;
+decltype(CsoundLoader::csoundSetMessageStringCallback) CsoundLoader::csoundSetMessageStringCallback = nullptr;
 csound::csoundGetSr_t CsoundLoader::csoundGetSr = nullptr;
 csound::csoundGetKsmps_t CsoundLoader::csoundGetKsmps = nullptr;
 csound::csoundGetChannelPtr_t CsoundLoader::csoundGetChannelPtr = nullptr;
@@ -191,6 +192,7 @@ void clearSymbols() {
   CsoundLoader::csoundPopFirstMessage = nullptr;
   CsoundLoader::csoundGetMessageCnt = nullptr;
   CsoundLoader::csoundDestroyMessageBuffer = nullptr;
+  CsoundLoader::csoundSetMessageStringCallback = nullptr;
   CsoundLoader::csoundGetSr = nullptr;
   CsoundLoader::csoundGetKsmps = nullptr;
   CsoundLoader::csoundGetChannelPtr = nullptr;
@@ -268,6 +270,9 @@ bool loadAllSymbols(void *handle, std::vector<std::string> &missingSymbols) {
                      CsoundLoader::csoundGetMessageCnt, missingSymbols);
   loadRequiredSymbol(handle, "csoundDestroyMessageBuffer",
                      CsoundLoader::csoundDestroyMessageBuffer, missingSymbols);
+  CsoundLoader::csoundSetMessageStringCallback =
+      reinterpret_cast<decltype(CsoundLoader::csoundSetMessageStringCallback)>(
+          getSymbol(handle, "csoundSetMessageStringCallback"));
   loadRequiredSymbol(handle, "csoundGetSr", CsoundLoader::csoundGetSr,
                      missingSymbols);
   loadRequiredSymbol(handle, "csoundGetKsmps", CsoundLoader::csoundGetKsmps,

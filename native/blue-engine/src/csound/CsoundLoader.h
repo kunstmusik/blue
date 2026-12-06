@@ -128,6 +128,8 @@ public:
   static csound::csoundPopFirstMessage_t csoundPopFirstMessage;
   static csound::csoundGetMessageCnt_t csoundGetMessageCnt;
   static csound::csoundDestroyMessageBuffer_t csoundDestroyMessageBuffer;
+  static void (*csoundSetMessageStringCallback)(
+      csound::CSOUND *, void (*)(csound::CSOUND *, int32_t, const char *));
 
   // Audio parameters
   static csound::csoundGetSr_t csoundGetSr;

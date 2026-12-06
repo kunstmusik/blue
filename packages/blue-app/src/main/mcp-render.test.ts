@@ -1504,6 +1504,7 @@ describe('executeConfinedMcpRender', () => {
     const wavBytes = fs.readFileSync(path.join(canonicalOutDir, 'real-sine.wav'));
     expect(wavBytes.subarray(0, 4).toString('ascii')).toBe('RIFF');
     expect(wavBytes.subarray(8, 12).toString('ascii')).toBe('WAVE');
+    expect(wavBytes.readUInt32LE(4) + 8).toBe(wavBytes.length);
     const wav = decodeWavBuffer(wavBytes);
     expect(wav).toMatchObject({
       channels: 2,
