@@ -18,6 +18,7 @@ import { UnifiedLibraryProjectAdapter } from './project-adapter';
 import { UnifiedLibraryRepositoryClient } from './repository-client';
 import { ProjectHistory, type ProjectHistoryDependencies } from '../project-history';
 import { dormantClipsHint } from '../project-history-runtime-patches';
+import { ProjectRuntimeReconciliation } from '../project-runtime-reconciliation';
 import { ProjectSession } from '../project-session';
 import { MockHistoryContext } from '../project-history-test-support';
 import type { LibraryClipBinAddress, LibraryInsertionMode } from '../../shared/unified-library';
@@ -135,10 +136,11 @@ describe('project library item editing', () => {
     data.getClips().setCell(sceneId, { kind: 'stop', groupId, trackId });
 
     const captureSnapshot = vi.fn(() => null);
-    const reconcileCommit = vi.fn(async () => []);
+    const reconciliation = new ProjectRuntimeReconciliation();
+    const reconcileCommit = vi.spyOn(reconciliation, 'reconcileCommit');
     const { session, history, context, documentId, live, adapter } = startLibraryHistory(data, {
       captureSnapshot,
-      reconciliation: { drainPreviews: async () => {}, reconcileCommit },
+      reconciliation,
     });
     const key = adapter
       .list('soundObject')
