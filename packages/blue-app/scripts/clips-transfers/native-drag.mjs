@@ -31,7 +31,8 @@ export async function arrangeWindows(app, pages) {
         win.setMinimumSize(340, 360);
         win.setMenuBarVisibility(false);
         win.setBounds({ x: area.x + i * half, y: area.y, width: half, height: area.height });
-        win.webContents.setZoomFactor(0.8);
+        // Keep all four fixture tracks visible when a hosted desktop is only 1024px wide.
+        win.webContents.setZoomFactor(Math.min(0.8, half / 930));
         win.show();
       },
       { area, half, i },
@@ -60,7 +61,7 @@ export async function arrangeWindows(app, pages) {
   }
 }
 
-async function screenPoint(app, locator, offset) {
+async function screenPoint(locator, offset) {
   await locator.waitFor({ state: 'visible' });
   // Wide Score rows can extend well beyond the viewport. Scroll the actual
   // insertion point into view horizontally without changing the requested beat.
@@ -96,24 +97,31 @@ async function screenPoint(app, locator, offset) {
       );
     return { x, y };
   }, offset);
-  const win = await app.browserWindow(locator.page());
-  try {
-    return await win.evaluate((w, p) => {
-      const bounds = w.getContentBounds();
-      const zoom = w.webContents.getZoomFactor();
-      return { x: Math.round(bounds.x + p.x * zoom), y: Math.round(bounds.y + p.y * zoom) };
-    }, pos);
-  } finally {
-    await win.dispose();
-  }
+  // Chromium knows the viewport's screen origin, including the Linux title bar and per-window zoom.
+  // Observe a hover to convert coordinates. The press, drag, modifier and release all use native input.
+  const page = locator.page();
+  await page.evaluate(() => {
+    window.transferScreenPoint = null;
+    document.addEventListener(
+      'mousemove',
+      (e) => {
+        window.transferScreenPoint = { x: e.screenX, y: e.screenY };
+      },
+      { capture: true, once: true },
+    );
+  });
+  await page.mouse.move(pos.x, pos.y);
+  const point = await page.evaluate(() => window.transferScreenPoint);
+  assert(point, 'Chromium must report the screen position of the target');
+  return point;
 }
 
 export async function nativeDrag(app, source, target, options = {}) {
   const page = target.page();
-  const end = await screenPoint(app, target, options.offset);
+  const end = await screenPoint(target, options.offset);
   const start = options.file
     ? { x: end.x < 200 ? end.x + 160 : end.x - 150, y: end.y + 70 }
-    : await screenPoint(app, source);
+    : await screenPoint(source);
   const before = await page.evaluate(
     () => window.nativeTransferTrace.filter((e) => e.type === 'drop').length,
   );

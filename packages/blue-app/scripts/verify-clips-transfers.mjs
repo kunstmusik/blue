@@ -7,7 +7,7 @@ import { _electron as electron } from 'playwright';
 import { createProject, seedUserLibrary } from './clips-transfers/fixture.mjs';
 import { arrangeWindows, nativeDrag, until } from './clips-transfers/native-drag.mjs';
 
-const pkg = fileURLToPath(new URL('../', import.meta.url));
+const pkg = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const profile = mkdtempSync(path.join(os.tmpdir(), 'blue-clips-transfers-'));
 const { file, audioFile, media } = createProject(profile);
 const env = { ...process.env, BLUE_VERIFY_USER_DATA_PATH: profile };
@@ -16,7 +16,7 @@ const app = await electron.launch({
   cwd: pkg,
   args: [pkg, '--user-data-dir=' + profile],
   env,
-  timeout: 30000,
+  timeout: 60000,
 });
 const main = await app.firstWindow();
 let grid;
@@ -70,6 +70,10 @@ async function choose(dialog, field, label) {
 function sceneGrip(name) {
   return grid.getByTitle('Drag scene ' + name, { exact: true });
 }
+
+// The fixture snaps down to whole beats at 12.5 CSS pixels per beat. Point just
+// inside bar five so rounding to a physical screen pixel stays inside beat 16.
+const barFiveOffset = 16.25 * 12.5;
 
 async function fileDrops() {
   await openPanel('BlueFileManagerTopComponent');
@@ -231,17 +235,15 @@ async function scoreTransfers() {
       (doc) => placed(doc, 'Bridge'),
     );
   }
-  // The fixture uses 12.5 CSS pixels per beat. Score's snap grid is one beat.
-  const src = cell('Verse', 'Band', 'Drums'),
-    offset = 16 * 12.5;
+  const src = cell('Verse', 'Band', 'Drums');
   const before = await history();
-  await nativeDrag(app, src, row, { offset });
+  await nativeDrag(app, src, row, { offset: barFiveOffset });
   const preview = main.getByRole('dialog', { name: 'Place Clip in Score', exact: true });
   await preview.waitFor();
   assert.equal(Number(await preview.getByLabel('Insertion beat').inputValue()), 16);
   await preview.getByRole('button', { name: 'Cancel' }).press('Enter');
   assert.equal((await history()).revision, before.revision);
-  await nativeDrag(app, sceneGrip('Verse'), row, { offset });
+  await nativeDrag(app, sceneGrip('Verse'), row, { offset: barFiveOffset });
   const proposal = main.getByRole('dialog', { name: 'Place Scene in Score', exact: true });
   await proposal.waitFor();
   assert.equal(Number(await proposal.getByLabel('Insertion beat').inputValue()), 16);
@@ -360,11 +362,15 @@ async function interruptedTransfers() {
   const closeRevision = (await history()).revision;
   const feedback = main.getByRole('status').filter({ hasText: 'Place scene at beat 16' });
   await nativeDrag(app, sceneGrip('Verse'), row, {
-    offset: 16 * 12.5,
+    offset: barFiveOffset,
     expectRejection: true,
     onHover: async () => {
       await feedback.waitFor();
-      await grid.close();
+      const closed = grid.waitForEvent('close');
+      const win = await app.browserWindow(grid);
+      await win.evaluate((w) => w.close());
+      await closed;
+      await win.dispose();
     },
   });
   assert.equal((await history()).revision, closeRevision);
@@ -380,6 +386,13 @@ async function floatPanel(page, title) {
   return detached;
 }
 
+async function dockPanel(page, title) {
+  await page.getByText(title, { exact: true }).first().click({ button: 'right' });
+  const closed = page.waitForEvent('close');
+  await page.getByRole('menuitem', { name: 'Dock', exact: true }).click();
+  await closed;
+}
+
 async function detachedLibrary() {
   await openPanel('SoundObjectLibraryTopComponent');
   const library = await floatPanel(main, 'Project SoundObjects');
@@ -389,23 +402,45 @@ async function detachedLibrary() {
   const motif = tree.getByRole('treeitem').filter({ hasText: 'Transfer motif' });
   await edit(
     'detached project definition links into a docked bin',
-    () => nativeDrag(app, motif, cell('Verse', 'Other', 'Bass')),
-    (doc) => slot(doc, 'Verse', 'Other', 'Bass')?.itemType.endsWith('Instance'),
+    () => nativeDrag(app, motif, cell('Bridge', 'Band', 'Drums')),
+    (doc) => slot(doc, 'Bridge', 'Band', 'Drums')?.itemType.endsWith('Instance'),
   );
   await tree.focus();
   await tree.press('Shift+F10');
   await library.getByRole('menuitem', { name: 'Copy', exact: true }).press('Enter');
-  const paste = cell('Bridge', 'Band', 'Hit');
+  const paste = cell('Chorus', 'Other', 'Bass');
   await edit(
     'keyboard copy from a detached Library pastes into a docked bin',
     () => paste.press(process.platform === 'darwin' ? 'Meta+v' : 'Control+v'),
-    (doc) => slot(doc, 'Bridge', 'Band', 'Hit')?.itemType.endsWith('Instance'),
+    (doc) => slot(doc, 'Chorus', 'Other', 'Bass')?.itemType.endsWith('Instance'),
   );
-  await library
-    .getByText('Project SoundObjects', { exact: true })
-    .first()
-    .click({ button: 'right' });
-  await library.getByRole('menuitem', { name: 'Dock', exact: true }).click();
+  await dockPanel(library, 'Project SoundObjects');
+}
+
+async function detachedScore() {
+  await openPanel('ScoreTopComponent');
+  const score = await floatPanel(main, 'Score');
+  await openPanel('ClipsTopComponent');
+  await arrangeWindows(app, [main, score]);
+  const item = score.getByRole('button', { name: 'Score instance, Track item actions' });
+  const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+  await item.click();
+  await item.press(modifier + '+c');
+  await edit(
+    'detached Score clipboard pastes on a different Track in docked Clips',
+    () => cell('Bridge', 'Other', 'Bass').press(modifier + '+v'),
+    (doc) => slot(doc, 'Bridge', 'Other', 'Bass')?.name === 'Score instance',
+  );
+  await menuItem(item, 'Copy to Clips…');
+  const dialog = score.getByRole('dialog', { name: 'Copy to Clips', exact: true });
+  await choose(dialog, 'Scene', 'Bridge');
+  assert(await dialog.getByRole('combobox', { name: 'Track' }).isDisabled());
+  await edit(
+    'detached Score menu copies to the owning Track with the same name',
+    () => dialog.getByRole('button', { name: 'Copy', exact: true }).press('Enter'),
+    (doc) => slot(doc, 'Bridge', 'Band', 'Bass')?.name === 'Score instance',
+  );
+  await dockPanel(score, 'Score');
 }
 
 try {
@@ -425,8 +460,9 @@ try {
   };
   const requested = process.argv.slice(2);
   if (!requested.length || requested.includes('reverse')) await detachedLibrary();
+  if (!requested.length || requested.includes('detached-score')) await detachedScore();
   const cases = requested.length
-    ? requested.filter((name) => name !== 'reverse')
+    ? requested.filter((name) => name !== 'reverse' && name !== 'detached-score')
     : Object.keys(scenarios);
   if (cases.length) {
     await openPanel('ClipsTopComponent');
