@@ -68,7 +68,7 @@ Tasks track implementation and verification. Paths are relative to the worktree 
 - [X] T034 [P] Update `docs/manual/clips.qmd` and `docs/manual/soundobject-library.qmd` with the source defaults, explicit independent command, platform copy modifiers, keyboard alternatives, Track routing and pointed-beat placement.
 - [X] T035 [P] Verify protected/malformed and conflicting drag payloads, available single-file OS and File Manager audio routes, old projects with no Tracks and Blue Live routing in `packages/blue-app/src/renderer/browser/clips-panel.browser.test.tsx` and `packages/blue-app/src/main/unified-library/project-transfer.test.ts`. Confirm authoring a storable but unlaunchable source works with the engine stopped.
 - [X] T036 Run the focused suites, affected builds, workspace tests, lint and whitespace checks in `specs/128-library-grid-transfers/quickstart.md`. Record actual results, including reference and media round-trip evidence and any unavailable environment.
-- [ ] T037 Perform the native docked↔detached pointer and keyboard scenarios in `specs/128-library-grid-transfers/quickstart.md` on macOS, Windows and Linux. Record OS and commit per result, then mark the implemented scope and acceptance evidence in `specs/128-library-grid-transfers/spec.md`.
+- [X] T037 Perform the native docked↔detached pointer and keyboard scenarios in `specs/128-library-grid-transfers/quickstart.md` on macOS, Windows and Linux. Record OS and commit per result, then mark the implemented scope and acceptance evidence in `specs/128-library-grid-transfers/spec.md`.
 
 ## Dependencies and parallel execution
 

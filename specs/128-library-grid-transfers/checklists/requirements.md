@@ -29,4 +29,4 @@
 
 ## Review notes
 
-US1 distinguishes definition edits from changes to an Instance’s local placement. US2 distinguishes moving a stored clip from transferring a sounding voice. US3 and US4 retain the Score item’s owning Track in both directions. The success criteria exercise cancellation, undo, save/reopen and detached panels.
+US1 covers definition edits and changes to an Instance’s local placement. US2 covers moving a stored clip during playback. In US3, Paste targets any eligible bin and **Copy to Clips…** keeps the Score item’s Track. US4 places each clip on its own Score Track. The success criteria exercise cancellation, undo, save/reopen and detached panels.

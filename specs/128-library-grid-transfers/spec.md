@@ -1,8 +1,10 @@
 # Library and grid transfers
 
-**Spec 128** · **Branch** `codex/clip-launcher` · **Created** 2026-12-06 · **Status** Planned and tasked
+**Spec 128** · **Branch** `codex/clip-launcher` · **Created** 2026-12-06 · **Status** Implemented and verified
 
 A composer can bring a reusable phrase into Clips, arrange variations across scenes and Tracks, and place a passage in Score. The source of a Library SoundObject determines what the musician gets. **User Libraries** supplies independent material. **Project SoundObjects** supplies a linked **Instance** of a definition in the open project.
+
+Score supports **Copy** and bin **Paste** across eligible Tracks and **Copy to Clips…** on the item's own Track. Dragging a clip or scene from Clips to Score previews placement at the selected beat. These workflows passed native desktop checks on macOS, Windows and Linux. [Acceptance results](quickstart.md#native-desktop-acceptance)
 
 ## User Scenarios & Testing
 

@@ -57,8 +57,7 @@ These results predate the US3 workflow revision. Local checks ran on macOS 27.0.
 - `BLUE_REQUIRE_CSOUND_AUDIO_TESTS=1 pnpm test` passed with POSIX shared memory available. The workspace included 7,349 passing app cases with 22 skipped, 3,636 passing data cases with five skipped, 107 engine-client cases, 65 CLI cases, 18 CTest cases, and 163 repository script cases with one skipped. The initial sandboxed run hit a POSIX `shm_open` permission error. The same suite passed after running with shared-memory access.
 - The data build and app main, preload, and renderer builds passed. The Quarto HTML manual build passed. The renderer typecheck, workspace lint, and `git diff --check` passed.
 - Library history coverage checked two independent uses, two linked uses, and a separate variation through save/reopen, exact canonical reference identity during undo and redo, and the linked use count after removing and restoring the last use. Clips history checked score-to-bin Instance and synced AudioClip transfer through Save As and reopen, retained media excerpt/stretch, and path relocation with a synthetic Windows path. Runtime cases checked affected queued and sounding origins against unchanged neighboring Tracks.
-- The three browser suites passed all 89 cases in Chrome. The transfer fixture uses real secondary documents to verify copy/link handoff, keyboard bin commands, Score Track routing, and equivalent pointer and keyboard placement previews. T037 tracks native pointer and keyboard acceptance.
-
+- The three browser suites passed all 89 cases in Chrome. The transfer fixture uses real secondary documents to verify copy/link handoff, keyboard bin commands, Score Track routing, and equivalent pointer and keyboard placement previews.
 
 ## Verification after the Score transfer revision
 
@@ -68,3 +67,17 @@ These results predate the US3 workflow revision. Local checks ran on macOS 27.0.
 - The transfer, Clips panel and host-gesture browser suites passed all 90 cases in Chrome. This included a linked Instance and a synced AudioClip through both Score copy workflows, real secondary documents for the two Library keyboard Copy menus, validated drag descriptors, source copy/link/cancel/failure feedback, the six-item pointed-beat preview, and source-window cancellation before an unclaimed drop. A receiving preview already claimed before the source closed stayed open. Seven Chromium Library tree coexistence tests passed independently.
 
 - The T043 convergence check passed 14 browser cases and 74 focused app cases. In a secondary document, unclaimed `move` and `copy` drag-end hints cleared the hovered bin and left the clipboard, project history and Library apply count unchanged. Confirmed Clips placements still announced their resulting copy or link.
+
+## Native desktop acceptance
+
+On 2026-12-06, all three PR runners passed the 24 desktop checks for branch commit `5e5cb8853`. GitHub tested its merge with `develop` at `c7463a009`.
+
+| Desktop | Result |
+| --- | --- |
+| macOS 15, arm64 | [Passed native transfers](https://github.com/kunstmusik/blue/actions/runs/47687693668/job/146202984117#step:5:1) |
+| Windows Server 2022, x64 | [Passed native transfers](https://github.com/kunstmusik/blue/actions/runs/47687693668/job/146202984328#step:5:1) |
+| Ubuntu 22.04, x64, Xvfb | [Passed native transfers](https://github.com/kunstmusik/blue/actions/runs/47687693668/job/146202984325#step:5:1) |
+
+With Score detached, clipboard Paste placed a linked item on the other Track named **Bass**, and **Copy to Clips…** placed it on its original **Bass** Track. The runs also exercised linked and independent Library transfers, the platform copy modifier, and WAV drops from both File Manager and a separate desktop application. Dragging a scene onto bar five and entering the same beat from the keyboard produced the same six Score items. One Undo removed all six. Replacing a target or closing the source window during a drag preserved the project edit history.
+
+The same 24 checks passed locally on macOS 27.0.1 arm64 and Debian 12 x64 under Xvfb at `5e5cb8853`. The full workspace suite passed with stock Csound, including 7,353 app tests, 3,636 data tests and 18 native CTest cases. Workspace lint and the whitespace check passed.
