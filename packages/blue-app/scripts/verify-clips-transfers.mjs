@@ -490,7 +490,7 @@ try {
     process.env.GITHUB_SHA ?? '',
   );
 } catch (error) {
-  for (const page of [main, grid].filter(Boolean)) {
+  for (const page of app.windows()) {
     console.error(
       JSON.stringify(
         await page
@@ -498,6 +498,7 @@ try {
             url: location.href,
             text: document.body.innerText.slice(-500),
             aim: window.nativeTransferAim,
+            pointer: window.nativeTransferPointer,
             trace: window.nativeTransferTrace?.slice(-6),
             status: [...document.querySelectorAll('[role="status"], [role="alert"]')]
               .map((e) => e.textContent)

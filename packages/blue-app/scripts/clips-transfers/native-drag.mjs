@@ -63,7 +63,16 @@ export async function arrangeWindows(app, pages) {
         document.addEventListener(
           type,
           (e) => {
-            if (e.isTrusted) window.nativeTransferPointer[type] = { x: e.clientX, y: e.clientY };
+            if (e.isTrusted)
+              window.nativeTransferPointer[type] = {
+                x: e.clientX,
+                y: e.clientY,
+                element: e.target,
+                name:
+                  e.target.closest('[aria-label]')?.getAttribute('aria-label') ??
+                  e.target.textContent?.slice(0, 65),
+                types: Array.from(e.dataTransfer?.types ?? []),
+              };
           },
           true,
         );
@@ -187,24 +196,47 @@ export async function nativeDrag(app, source, target, options = {}) {
       });
     }
     child.stdin.write('s\n');
-    async function reach(phase, host, eventType, point) {
+    async function reach(phase, locator, eventType, point, offset) {
       let x = point.x,
         y = point.y;
       for (let attempt = 0; attempt < 3; attempt++) {
         assert.equal(await nextSignal(), phase);
-        if (!host) return; // The native OS file source is outside the browser.
+        if (!locator) return; // The native OS file source is outside the browser.
+        const host = locator.page();
         const observed = await until(
           'native ' + eventType + ' in the ' + phase + ' window',
-          () => host.evaluate((type) => window.nativeTransferPointer[type], eventType),
+          () =>
+            locator.evaluate(
+              (el, { eventType, offset }) => {
+                const at = window.nativeTransferPointer[eventType];
+                if (!at) return null;
+                const rect = el.getBoundingClientRect();
+                const wantedX =
+                  offset === undefined
+                    ? (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2
+                    : rect.left + offset;
+                const wantedY = (Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2;
+                return {
+                  hit: el.contains(at.element),
+                  name: at.name,
+                  types: at.types,
+                  dx: wantedX - at.x,
+                  dy: wantedY - at.y,
+                  wantedX,
+                  wantedY,
+                };
+              },
+              { eventType, offset },
+            ),
           Boolean,
         );
         // On Windows and X11 Chrome can report different origins for ordinary
         // motion and native drag motion. Aim each phase using its own OS event.
         const { zoom } = viewports.get(host);
-        const dx = Math.round((point.client.x - observed.x) * zoom);
-        const dy = Math.round((point.client.y - observed.y) * zoom);
-        if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) return;
-        if (attempt === 2)
+        const dx = Math.round(observed.dx * zoom);
+        const dy = Math.round(observed.dy * zoom);
+        if (observed.hit && (offset === undefined || Math.abs(dx) <= 1)) return;
+        if (attempt === 2 || (!dx && !dy))
           throw new Error('Native pointer missed ' + JSON.stringify({ phase, point, observed }));
         x += dx;
         y += dy;
@@ -214,9 +246,9 @@ export async function nativeDrag(app, source, target, options = {}) {
         child.stdin.write(x + ' ' + y + '\n');
       }
     }
-    await reach('source', source?.page(), 'mousemove', start);
+    await reach('source', source, 'mousemove', start);
     child.stdin.write('d\n');
-    await reach('hover', page, 'dragover', end);
+    await reach('hover', target, 'dragover', end, options.offset);
     if (options.onHover) await options.onHover();
     child.stdin.end(options.cancel ? 'c\n' : 'd\n');
     const [status] = await exited;
