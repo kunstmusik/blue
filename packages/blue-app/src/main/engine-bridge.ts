@@ -1519,7 +1519,10 @@ export class EngineBridge {
   /**
    * Start a fresh blue-engine process and connect via ZMQ.
    */
-  async startEngine(isCurrent: () => boolean = () => true): Promise<EngineOperationResult> {
+  async startEngine(
+    isCurrent: () => boolean = () => true,
+    requiresClipsVoiceHost = false,
+  ): Promise<EngineOperationResult> {
     // Ensure no leftover process
     this.lastDiagnosticReport = null;
     if (!(await this.killEngine())) {
@@ -1538,6 +1541,14 @@ export class EngineBridge {
           ok: false,
           failureCategory: classifyEngineProbeFailure(probeResult.errorCode),
           errorMessage: probeResult.message,
+        };
+      }
+      const voiceHost = probeResult.report?.csound.runtimeScoreHost;
+      if (requiresClipsVoiceHost && voiceHost !== undefined && voiceHost !== 'available') {
+        return {
+          ok: false,
+          runtimeFallbackReason:
+            'Clips requires a Blue Engine built with the stock Csound 7 plugin SDK. Update Blue or select a compatible Blue Engine and Csound 7 library in Realtime Render Settings.',
         };
       }
       enginePath = probeResult.selection.executablePath;
@@ -1954,6 +1965,7 @@ export class EngineBridge {
           this.playbackLock === playbackLock &&
           (!runtime || runtime.isCurrent()) &&
           (fence?.check().ok ?? true),
+        Boolean(runtime?.onClipsStatus),
       );
       const postStartFenced = await abortIfFenced();
       if (postStartFenced) return postStartFenced;

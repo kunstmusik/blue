@@ -1,5 +1,5 @@
-name: Setup stock Csound 7 audio test runtime
-description: Install the pinned Csound 7.0.0 CLI, library, and plugin SDK for acoustic tests.
+name: Setup stock Csound 7
+description: Install the pinned Csound 7.0.0 CLI, library, and plugin SDK for builds and acoustic tests.
 runs:
   using: composite
   steps:

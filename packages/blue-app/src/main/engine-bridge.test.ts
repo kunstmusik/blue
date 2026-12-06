@@ -1557,8 +1557,8 @@ i1 0 1
   function createRuntimeBridge(
     clientOverrides: Record<string, unknown> = {},
     kind: 'realtime' | 'blue-live' = 'realtime',
+    engineRuntime?: EngineRuntimeService,
   ) {
-    const bridge = new EngineBridge(windowStub(), 'blue-engine', undefined, undefined, kind);
     const child = new FakeChildProcess();
     const fakeClient = new FakeEngineClient();
     Object.assign(fakeClient, {
@@ -1596,6 +1596,21 @@ i1 0 1
         removeManifest: async () => {},
       },
     );
+    const bridge = new EngineBridge(
+      windowStub(),
+      'blue-engine',
+      undefined,
+      undefined,
+      kind,
+      engineRuntime,
+      {
+        createSession: () => session,
+        allocateEndpoints: async () => ({
+          controlPort: 5555,
+          pubPort: 5556,
+        }),
+      },
+    );
     return { bridge, child, fakeClient, session };
   }
 
@@ -1615,6 +1630,83 @@ i1 0 1
     documentId: 'runtime-test',
     isCurrent: () => true,
   };
+
+  it.each([
+    { host: 'unsupported-mode', mode: 'clips', succeeds: false },
+    { host: 'incompatible-abi', mode: 'clips', succeeds: false },
+    { host: 'not-present', mode: 'clips', succeeds: false },
+    { host: 'available', mode: 'clips', succeeds: true },
+    { host: undefined, mode: 'clips', succeeds: true },
+    { host: 'unsupported-mode', mode: 'runtime-score', succeeds: true },
+    { host: 'unsupported-mode', mode: 'ordinary-score', succeeds: true },
+    { host: 'unsupported-mode', mode: 'blue-live', succeeds: true },
+  ])('uses the probed voice host for $mode (status $host)', async ({ host, mode, succeeds }) => {
+    const engineRuntime = {
+      probe: vi.fn(async () => ({
+        ok: true,
+        selection: { executablePath: 'blue-engine' },
+        report: {
+          engine: { features: ['runtime-score-clips-v5'] },
+          csound: host ? { runtimeScoreHost: host } : {},
+        },
+      })),
+    } as unknown as EngineRuntimeService;
+    const { bridge, fakeClient } = createRuntimeBridge(
+      {
+        supportsRuntimeScoreClips: () => true,
+        getRuntimeScoreClipsStatus: async (owner?: RuntimeScoreOwner) => ({
+          ok: true,
+          status: {
+            readiness: 'ready',
+            owner: owner ?? { sessionId: 0n, generation: 21n },
+            appliedRevision: 1n,
+            frame: 10n,
+            activeInstanceIds: [],
+            queuedInstanceIds: [],
+          },
+        }),
+      },
+      mode === 'blue-live' ? 'blue-live' : 'realtime',
+      engineRuntime,
+    );
+    const onClipsReadersClosed = vi.fn();
+    const startup =
+      mode === 'clips'
+        ? {
+            ...runtimeStartup,
+            candidate: { ...runtimeStartup.candidate, clips: [] },
+            onClipsStatus: vi.fn(),
+            onClipsReadersClosed,
+          }
+        : mode === 'runtime-score'
+          ? runtimeStartup
+          : undefined;
+    try {
+      if (mode === 'blue-live') {
+        await expect(bridge.startEngine()).resolves.toMatchObject({ ok: true });
+        expect(fakeClient.createEngineCallCount).toBe(1);
+        return;
+      }
+      const result = await bridge.playCSD(
+        runtimeCsd, undefined, undefined, undefined, [], undefined, undefined, startup,
+      );
+      if (succeeds) {
+        expect(result).toEqual({ ok: true });
+        expect(fakeClient.compiledOrcs).toHaveLength(1);
+      } else {
+        expect(result).toMatchObject({
+          ok: false,
+          runtimeFallbackReason: expect.stringMatching(/Clips.*Csound 7.*Settings/),
+        });
+        expect(fakeClient.createEngineCallCount).toBe(0);
+        expect(fakeClient.compiledOrcs).toEqual([]);
+        expect(onClipsReadersClosed).toHaveBeenCalledOnce();
+      }
+    } finally {
+      await bridge.dispose();
+    }
+  });
+
   async function wireRuntimeTest(clientOverrides: Record<string, unknown>) {
     const fixture = createRuntimeBridge(clientOverrides);
     await fixture.session.spawn();

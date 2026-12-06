@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,4 +46,37 @@ test('does not stage an artifact that fails verification', async () => {
     }),
     /BLUE_ENGINE_HASH_MISMATCH/,
   );
+});
+
+test('requires an available Csound voice host from the executable copied into the package stage', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'blue-engine-stage-csound-'));
+  const source = join(root, 'source-engine');
+  const manifestPath = join(root, 'artifact.json');
+  const destination = join(root, 'stage');
+  const executableName = process.platform === 'win32' ? 'blue-engine.exe' : 'blue-engine';
+  await writeFile(source, 'engine');
+  await writeFile(manifestPath, '{}');
+
+  for (const runtimeScoreHost of ['unsupported-mode', undefined, 'available']) {
+    const staging = stageBlueEngine({
+      destination,
+      verify: async () => ({ executablePath: source, manifestPath, manifest: { executableName } }),
+      requireRuntimeScoreHost: true,
+      probeRuntimeScoreHost(executable, args) {
+        assert.equal(executable, join(destination, executableName));
+        assert.deepEqual(args, ['--probe-csound', '--json']);
+        assert.equal(readFileSync(executable, 'utf8'), 'engine');
+        return JSON.stringify({
+          ready: true,
+          engine: { features: ['runtime-score-clips-v5'] },
+          csound: { runtimeScoreHost },
+        });
+      },
+    });
+    if (runtimeScoreHost === 'available') {
+      assert.equal((await staging).executablePath, join(destination, executableName));
+    } else {
+      await assert.rejects(staging, /BLUE_ENGINE_RUNTIME_SCORE_HOST_UNAVAILABLE/);
+    }
+  }
 });

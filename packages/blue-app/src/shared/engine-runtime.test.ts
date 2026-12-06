@@ -34,6 +34,20 @@ describe('engine runtime shared contract', () => {
     expect(decodeEngineCompatibilityReport(report)).toEqual(report);
   });
 
+  it.each(['available', 'unsupported-mode', 'incompatible-abi', 'not-present'])(
+    'preserves the optional Runtime Score host status %s',
+    (runtimeScoreHost) => {
+      const probe = { ...report, csound: { ...report.csound, runtimeScoreHost } };
+      expect(decodeEngineCompatibilityReport(probe)).toEqual(probe);
+    },
+  );
+
+  it.each([7, null, '', '  '])('rejects a malformed Runtime Score host status %s', (runtimeScoreHost) => {
+    expect(() =>
+      decodeEngineCompatibilityReport({ ...report, csound: { ...report.csound, runtimeScoreHost } }),
+    ).toThrow('runtimeScoreHost');
+  });
+
   it('rejects inconsistent readiness and malformed arrays', () => {
     expect(() =>
       decodeEngineCompatibilityReport({
