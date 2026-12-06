@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+struct sndfileCallbacks;
+
 // ============================================================================
 // Csound Dynamic Loader
 // Loads Csound library at runtime using dlopen/LoadLibrary.
@@ -102,6 +104,7 @@ public:
   static csound::csoundGetOutputName_t csoundGetOutputName;
   static csound::csoundQueryGlobalVariable_t csoundQueryGlobalVariable;
   static csound::csoundSetOption_t csoundSetOption;
+  static void (*csoundSetSndfileCallbacks)(csound::CSOUND *, sndfileCallbacks *);
 
   // Compilation and performance
   static csound::csoundCompileOrc_t csoundCompileOrc;

@@ -108,3 +108,7 @@ Paths below are relative to the repository root. A parallel marker applies only 
 ## Phase 11: Convergence
 
 - [ ] T049 Preserve ordinary Score timing when qualifying Runtime Score with the installed stock Csound 7 runtime. Reproduce the whole-CSD onsets for conflicting and matching project/global tempo statements, retain the audible one-control-block comparison for every admitted case, and preserve standalone Clips and historical CSD behavior. Verify the affected acoustic tests and distribution workspace checks per T035, T043, T044 and plan release validation (partial).
+
+## Phase 12: Convergence
+
+- [ ] T050 Restore the normal authorized sine-wave WAV render in the Windows distribution suite using stock Csound 7.0.0 and the verified staging handle. Preserve the output format, cancellation and publication checks. Verify real samples and packaged engine behavior on the Windows runner per T035, T043, T044 and plan release validation (partial).

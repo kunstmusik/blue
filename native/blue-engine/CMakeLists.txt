@@ -94,8 +94,8 @@ endif()
 file(COPY "${BLUE_ENGINE_PARITY_FIXTURES_SOURCE_DIR}/" DESTINATION
     "${BLUE_ENGINE_PARITY_FIXTURES_DIR}")
 
-# Only the Blue voice opcode needs the stock plugin SDK. Static Score and Blue
-# Live still build on machines without headers. Csound itself is runtime-loaded.
+# The Blue voice opcode and the Windows confined WAV callback use the stock
+# plugin SDK. Static Score and Blue Live build without the headers.
 add_library(blue-score-host OBJECT src/csound/RuntimeScoreHost.cpp)
 find_path(BLUE_CSOUND_INCLUDE_DIR csdl.h
     HINTS /Library/Frameworks/CsoundLib64.framework/Headers
@@ -159,6 +159,10 @@ target_include_directories(blue-engine PRIVATE
 target_link_libraries(blue-engine PRIVATE libzmq-static Boost::boost)
 if(WIN32)
     target_link_libraries(blue-engine PRIVATE advapi32)
+    if(blue_csound_major AND blue_csound_minor)
+        target_compile_definitions(blue-engine PRIVATE BLUE_CSOUND_CONFINED_RENDER_SDK=1)
+        target_include_directories(blue-engine PRIVATE "${BLUE_CSOUND_INCLUDE_DIR}")
+    endif()
 endif()
 if(MSVC)
     # Keep UTF-8 command-line paths lossless when opening native directory handles.

@@ -11,6 +11,10 @@
 #include <string>
 #include <vector>
 
+#ifdef BLUE_CSOUND_CONFINED_RENDER_SDK
+#include <csdl.h>
+#endif
+
 #ifdef _WIN32
 #include <windows.h>
 #include <sddl.h>
@@ -56,6 +60,37 @@ bool isManagedOutputOption(const std::string &option) {
          option == "--output" || option.rfind("--output=", 0) == 0;
 }
 
+#ifdef BLUE_CSOUND_CONFINED_RENDER_SDK
+// Csound 7.0 rejects the stdout CLI option on Windows. Its named-output path
+// probes the null device before calling the encoder, which uses the inherited WAV.
+constexpr char kWinOutputDevice[] = R"(\\?\GLOBALROOT\Device\Null)";
+
+void *openWinConfinedWav(CSOUND *csound, const char *name, int32_t mode,
+                        SFLIB_INFO *info) {
+  constexpr int32_t kSndfileWrite = 0x20; // libsndfile's SFM_WRITE.
+  if (mode != kSndfileWrite || !name || std::strcmp(name, kWinOutputDevice) != 0) return nullptr;
+  return csound->SndfileOpenFd(csound, 1, mode, info, 0);
+}
+
+bool setWinSoundfileCallback(csound::CSOUND *instance) {
+  // The loader qualifies the public 7.0 plugin table's version and precision.
+  if (CsoundLoader::getReport().scoreHostStatus != RuntimeScoreHostStatus::AVAILABLE ||
+      !CsoundLoader::csoundGetOutputName || !CsoundLoader::csoundSetSndfileCallbacks) {
+    return false;
+  }
+  auto *csound = reinterpret_cast<CSOUND *>(instance);
+  if (!csound->SndfileOpenFd) return false;
+  SNDFILE_CALLBACKS callbacks {
+      openWinConfinedWav, csound->SndfileOpenFd, csound->SndfileClose,
+      csound->SndfileWrite, csound->SndfileRead, csound->SndfileWriteSamples,
+      csound->SndfileReadSamples, csound->SndfileSeek, csound->SndfileSetString,
+      csound->SndfileStrError, csound->SndfileCommand,
+  };
+  CsoundLoader::csoundSetSndfileCallbacks(instance, &callbacks);
+  return true;
+}
+#endif
+
 int runStagedCsound(const std::string &csdText,
                     const std::string &csoundLibraryPath,
                     const std::vector<std::string> &csoundArguments) {
@@ -92,13 +127,35 @@ int runStagedCsound(const std::string &csdText,
       result = CsoundLoader::csoundSetOption(csound, option.c_str());
       if (result != 0) break;
     }
+    const char *outputName = "stdout";
+#ifdef BLUE_CSOUND_CONFINED_RENDER_SDK
+    if (result == 0 && setWinSoundfileCallback(csound)) outputName = kWinOutputDevice;
+#endif
     if (result == 0) {
-      result = CsoundLoader::csoundSetOption(csound, "-o stdout");
+      const std::string outputOption = std::string("-o ") + outputName;
+      result = CsoundLoader::csoundSetOption(csound, outputOption.c_str());
+#ifdef _WIN32
+      if (result != 0 && std::strcmp(outputName, "stdout") == 0) {
+        std::fprintf(stderr,
+                     "Could not bind the confined WAV handle. Use a Blue Engine built with "
+                     "the Csound 7.0 SDK and the stock Windows runtime.\n");
+      }
+#endif
     }
     if (result == 0) {
       result = CsoundLoader::csoundCompileCSD(csound, csdText.c_str(), 1, 0);
+#ifdef BLUE_CSOUND_CONFINED_RENDER_SDK
+      if (result == 0 && outputName == kWinOutputDevice) {
+        const char *actualName = CsoundLoader::csoundGetOutputName(csound);
+        if (!actualName || std::strcmp(actualName, outputName) != 0) {
+          std::fprintf(stderr, "CONFINED_INVALID_ARGUMENT: CSD changed the managed output\n");
+          result = csound::CSOUND_ERROR;
+        }
+      }
+#endif
       result = CsoundRuntimeServices::performCompiled(csound, result, onMessage);
     }
+    if (result != 0) CsoundRuntimeServices::drainMessages(csound, onMessage);
   } else {
     std::fprintf(stderr, "Confined render requires an in-memory CSD and csoundCompileCSD\n");
   }

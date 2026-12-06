@@ -28,6 +28,7 @@ import {
   TrackLayerGroup,
   TuningProcessor,
 } from '@blue/data';
+import { decodeWavBuffer } from '@blue/data/test-support';
 import type { DiskRenderSettingsSnapshot } from '../shared/program-settings';
 import { planVettedMcpDiskCommand } from './disk-render-command';
 import { developmentEnginePath, EngineRuntimeService } from './engine-runtime';
@@ -73,6 +74,9 @@ function createDefaultDiskRender(): DiskRenderSettingsSnapshot {
 function createSineProject(options: { mixerEnabled?: boolean } = {}): BlueData {
   const data = new BlueData();
   data.getMixer().setEnabled(options.mixerEnabled ?? false);
+  const props = data.getProjectProperties();
+  props.diskUseZeroDbFS = true;
+  props.diskZeroDbFS = '1';
   const instr = new GenericInstrument();
   instr.setName('Sine');
   instr.setText('a1 oscili 0.3, 440\nouts a1, a1');
@@ -1500,6 +1504,15 @@ describe('executeConfinedMcpRender', () => {
     const wavBytes = fs.readFileSync(path.join(canonicalOutDir, 'real-sine.wav'));
     expect(wavBytes.subarray(0, 4).toString('ascii')).toBe('RIFF');
     expect(wavBytes.subarray(8, 12).toString('ascii')).toBe('WAVE');
+    const wav = decodeWavBuffer(wavBytes);
+    expect(wav).toMatchObject({
+      channels: 2,
+      sampleRate: 44_100,
+      bitsPerSample: 16,
+      isFloat: false,
+    });
+    const peak = wav.samples.reduce((max, sample) => Math.max(max, Math.abs(sample)), 0) / 32_768;
+    expect(peak).toBeCloseTo(0.3, 3);
     expect(fs.readdirSync(canonicalOutDir)).toEqual(['real-sine.wav']);
 
     // Re-render to same filename refuses before Csound dispatch without overwriting.
