@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { BlueData } from '../blue-data';
+import { assessClipPlaybackEligibility } from '../clips/clip-playback';
 import { Element } from '../serialization/xml-reader';
 import { UpgradeManager } from './upgrade-manager';
 import { readProjectXml } from '../blue-data/xml-policy';
+import { createModernLiveData, createOldFormatLiveData } from '../live/blue-live-trigger-fixtures';
+import { authoredClipsFixture } from '../clips/clips-test-fixtures';
+import { GenericInstrument } from '../instruments/generic-instrument';
 
 describe('project XML migration composition', () => {
   it.each(['2.7.4_dev', '2.7.0_dev'])('accepts corpus development version %s', (version) => {
@@ -319,4 +323,65 @@ it('preserves significant legacy UDO code and rejects orphan or incomplete text'
     'opcode original, a, 0\nendop\nmeaningful trailing text',
   ])
     expect(readProjectXml('<blueData><udo>' + text + '</udo></blueData>').ok).toBe(false);
+});
+
+describe('Blue Live, Clips, and legacy project compatibility without schema changes', () => {
+  it('loads legacy and modern Blue Live projects without adding a Clips section on save', () => {
+    for (const [label, liveData] of [
+      ['modern-live.blue', createModernLiveData()],
+      ['old-live.blue', createOldFormatLiveData()],
+    ] as const) {
+      const legacy = new BlueData();
+      legacy.setLiveData(liveData);
+      const xml = legacy.saveToString();
+      expect(xml).toContain('<liveData');
+      expect(xml).not.toContain('<clips');
+
+      const reopened = readProjectXml(xml, { kind: 'project', label });
+      expect(reopened.ok).toBe(true);
+      if (!reopened.ok) throw new Error(JSON.stringify(reopened.diagnostics));
+      expect(reopened.value.saveToString()).toBe(xml);
+      expect(reopened.value.getLiveData().getLiveObjectSets().length).toBe(
+        legacy.getLiveData().getLiveObjectSets().length,
+      );
+    }
+  });
+
+  it('round-trips Blue Live + Clips v1 canonically and keeps XML unchanged during eligibility checks', () => {
+    const { data, group } = authoredClipsFixture();
+    const instr = new GenericInstrument();
+    instr.setText('aout oscili p5, p4\nouts aout, aout');
+    group[0]!.setInstrument(instr);
+    data.setLiveData(createModernLiveData());
+    data.getClips().launchQuantization = '1/2';
+    data.getClips().launchMode = 'legatoFromProject';
+
+    const canonical = data.saveToString();
+    expect(canonical).toContain('<liveData');
+    expect(canonical).toContain(
+      '<clips version="1" launchQuantization="1/2" launchMode="legatoFromProject">',
+    );
+
+    const reopened = readProjectXml(canonical, { kind: 'project', label: 'live-and-clips.blue' });
+    expect(reopened.ok).toBe(true);
+    if (!reopened.ok) throw new Error(JSON.stringify(reopened.diagnostics));
+    expect(reopened.value.saveToString()).toBe(canonical);
+
+    const assessment = assessClipPlaybackEligibility(reopened.value, { sceneId: 'verse' });
+    expect(assessment.status).toBe('passed');
+    expect(reopened.value.saveToString()).toBe(canonical);
+  });
+
+  it('rejects transient launcher state attributes or elements inside Clips XML', () => {
+    const { data } = authoredClipsFixture();
+    const xml = data.saveToString();
+    for (const mutated of [
+      xml.replace('<clips version="1">', '<clips version="1" performanceId="perf-1">'),
+      xml.replace('<scene id="verse"', '<scene id="verse" playing="true"'),
+      xml.replace('mode="loop">', 'mode="loop" eligibility="passed" phaseFrames="64">'),
+    ]) {
+      const result = readProjectXml(mutated, { kind: 'project', label: 'transient-clips.blue' });
+      expect(result.ok).toBe(false);
+    }
+  });
 });

@@ -1,18 +1,33 @@
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
+import { Arrangement } from '../arrangement';
 import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
 import { BSBKnob } from '../instruments/blue-synth-builder/bsb-knob';
 import { OpcodeDefinition } from '../opcodes/opcode-definition';
 import { GenericInstrument } from '../instruments/generic-instrument';
+import { Instrument } from '../instruments/instrument';
+import { JavaScriptInstrument } from '../instruments/javascript-instrument';
+import { PythonInstrument } from '../instruments/python-instrument';
 import { AudioClip } from '../score/audio/audio-clip';
 import { Channel } from '../mixer/channel';
 import { AddProcessor } from '../note-processors/add-processor';
+import { MultiplyProcessor } from '../note-processors/multiply-processor';
+import { RandomAddProcessor } from '../note-processors/random-add-processor';
+import { Track } from '../score/track/track';
+import { TrackLayerGroup } from '../score/track/track-layer-group';
+import { GenericScore } from '../sound-objects/generic-score';
+import { Instance } from '../sound-objects/instance';
+import { PatternObject } from '../sound-objects/pattern-object';
 import { PythonObject } from '../sound-objects/python-object';
 import { TimeBehavior } from '../sound-objects/time-behavior';
 import { TempoPoint } from '../time/tempo-point';
 import { TimeDuration } from '../time/time-duration';
 import { TimePosition } from '../time/time-position';
 import { copyClipItem } from './clip-copy';
-import { prepareClipPlayback, type ClipPlaybackSelection } from './clip-playback';
+import {
+  assessClipPlaybackEligibility,
+  prepareClipPlayback,
+  type ClipPlaybackSelection,
+} from './clip-playback';
 import { clipFixture } from './clips-test-fixtures';
 
 function fixture() {
@@ -426,4 +441,922 @@ it('keeps multibyte filenames and processing distinct at the launcher path limit
     expect(new TextDecoder().decode(Uint8Array.from(fields.slice(12, -2)))).toBe(path);
     expect(fields.slice(-2)).toEqual([channelMode, 1]);
   }
+});
+
+describe('pre-launch Clips eligibility assessment', () => {
+  it('passes playable PianoRoll, numeric GenericScore, linked Instance chains, and verified AudioClips without mutating project XML', () => {
+    const { data, track, instrument, scene, rollSelection, audioSelection, instanceSelection } =
+      fixture();
+    const extraTrack = new Track();
+    extraTrack.setUniqueId('t-extra');
+    const secondGroup = data.getScore()[1] as TrackLayerGroup;
+    secondGroup.push(extraTrack);
+
+    const chainedScore = new GenericScore();
+    chainedScore.setScoreText('i2.25 0 1 440 0.25\n; comment\n');
+    chainedScore.setSubjectiveDuration(TimeDuration.beats(2));
+    chainedScore.setTimeBehavior(TimeBehavior.NONE);
+    data.getSoundObjectLibrary().addObject(chainedScore);
+
+    const middle = new Instance();
+    middle.setSoundObject(chainedScore);
+    middle.setSubjectiveDuration(TimeDuration.beats(2));
+    data.getSoundObjectLibrary().addObject(middle);
+
+    const outer = new Instance();
+    outer.setSoundObject(middle);
+    outer.setSubjectiveDuration(TimeDuration.beats(2));
+
+    data.getArrangement().addInstrument(instrument.deepCopy(), '1, 2');
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: 'chained-instance',
+      groupId: secondGroup.getUniqueId(),
+      trackId: extraTrack.getUniqueId(),
+      mode: 'loop',
+      item: outer,
+    });
+    // Add an empty stop cell to verify empty/stop cells are ignored by scene assessment.
+    const stopTrack = new Track();
+    stopTrack.setUniqueId('t-stop');
+    secondGroup.push(stopTrack);
+    data.getClips().setCell(scene.id, {
+      kind: 'stop',
+      groupId: secondGroup.getUniqueId(),
+      trackId: stopTrack.getUniqueId(),
+    });
+
+    const add = new AddProcessor();
+    add.setPfield('4');
+    add.setVal('7');
+    track.getNoteProcessorChain().addProcessor(add);
+    const mult = new MultiplyProcessor();
+    mult.setPfield('5');
+    mult.setVal('0.5');
+    data.getScore().getNoteProcessorChain().addProcessor(mult);
+
+    const before = data.saveAsXML().toString();
+
+    const rollResult = assessClipPlaybackEligibility(data, rollSelection);
+    expect(rollResult.status).toBe('passed');
+    expect(rollResult.reasons).toEqual([]);
+    expect(rollResult.deferredChecks.length).toBeGreaterThan(0);
+
+    const instanceResult = assessClipPlaybackEligibility(data, instanceSelection);
+    expect(instanceResult.status).toBe('passed');
+    expect(instanceResult.reasons).toEqual([]);
+
+    const chainedResult = assessClipPlaybackEligibility(data, {
+      sceneId: scene.id,
+      clipId: 'chained-instance',
+    });
+    expect(chainedResult.status).toBe('passed');
+    expect(chainedResult.reasons).toEqual([]);
+
+    const sceneResult = assessClipPlaybackEligibility(data, { sceneId: scene.id });
+    expect(sceneResult.status).toBe('passed');
+    expect(sceneResult.reasons).toEqual([]);
+
+    // Remove Score/Track processors before testing verified AudioClip.
+    track.getNoteProcessorChain().clear();
+    data.getScore().getNoteProcessorChain().clear();
+    const audioResult = assessClipPlaybackEligibility(data, audioSelection, {
+      layoutManifest: manifest,
+    });
+    expect(audioResult.status).toBe('passed');
+    expect(audioResult.reasons).toEqual([]);
+
+    expect(data.saveAsXML().toString()).toBe(before);
+  });
+
+  it('reports project profile violations (non-stereo, unsupported SR/ksmps, invalid 0dBFS, non-constant tempo, duplicate Track IDs)', () => {
+    const { data, rollSelection } = fixture();
+    const props = data.getProjectProperties();
+    props.channels = '4';
+    props.sampleRate = '96000';
+    props.ksmps = '128';
+    props.useZeroDbFS = true;
+    props.zeroDbFS = '0';
+
+    const tempo = data.getScore().getTimeContext().getTempoMap();
+    tempo.addTempoPoint(new TempoPoint(TimePosition.beats(4), 120));
+    tempo.setEnabled(true);
+
+    const dupGroup = new TrackLayerGroup();
+    dupGroup.setUniqueId('g-dup');
+    const dupTrack = new Track();
+    dupTrack.setUniqueId('t-g1');
+    dupGroup.push(dupTrack);
+    data.getScore().push(dupGroup);
+
+    const result = assessClipPlaybackEligibility(data, rollSelection);
+    expect(result.status).toBe('blocked');
+    expect(result.reasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'project',
+          status: 'blocked',
+          code: 'non-stereo-output',
+          remedy: expect.any(String),
+        }),
+        expect.objectContaining({
+          kind: 'project',
+          status: 'blocked',
+          code: 'unsupported-sample-rate',
+          remedy: expect.any(String),
+        }),
+        expect.objectContaining({
+          kind: 'project',
+          status: 'blocked',
+          code: 'unsupported-ksmps',
+          remedy: expect.any(String),
+        }),
+        expect.objectContaining({
+          kind: 'project',
+          status: 'blocked',
+          code: 'invalid-zero-dbfs',
+          remedy: expect.any(String),
+        }),
+        expect.objectContaining({
+          kind: 'project',
+          status: 'blocked',
+          code: 'non-constant-tempo',
+          remedy: expect.any(String),
+        }),
+        expect.objectContaining({
+          kind: 'project',
+          status: 'blocked',
+          code: 'duplicate-track-id',
+          trackId: 't-g1',
+          remedy: expect.any(String),
+        }),
+      ]),
+    );
+  });
+
+  it('enforces Score, Track, Instance, and source processor restrictions and empty chains for AudioClip', () => {
+    const { data, group, track, scene, rollSelection, audioSelection } = fixture();
+
+    // Disallowed processor class on Score.
+    const randomProc = new RandomAddProcessor();
+    data.getScore().getNoteProcessorChain().addProcessor(randomProc);
+    expect(assessClipPlaybackEligibility(data, rollSelection)).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'project',
+          status: 'blocked',
+          code: 'unsupported-score-processors',
+        }),
+      ]),
+    });
+    data.getScore().getNoteProcessorChain().clear();
+
+    // Disallowed pfield (p6) on Track processor.
+    const badField = new AddProcessor();
+    badField.setPfield('6');
+    badField.setVal('1');
+    track.getNoteProcessorChain().addProcessor(badField);
+    expect(assessClipPlaybackEligibility(data, rollSelection)).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'track',
+          status: 'blocked',
+          code: 'unsupported-track-processors',
+          trackId: track.getUniqueId(),
+          groupId: group.getUniqueId(),
+        }),
+      ]),
+    });
+    track.getNoteProcessorChain().clear();
+
+    // Valid p4 AddProcessor on Track still blocks AudioClip.
+    const p4Add = new AddProcessor();
+    p4Add.setPfield('4');
+    p4Add.setVal('2');
+    track.getNoteProcessorChain().addProcessor(p4Add);
+    expect(
+      assessClipPlaybackEligibility(data, audioSelection, { layoutManifest: manifest }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'audio-clip-processors-disallowed',
+          sceneId: audioSelection.sceneId,
+          clipId: audioSelection.clipId,
+        }),
+      ]),
+    });
+    track.getNoteProcessorChain().clear();
+
+    // Valid p4 AddProcessor on Score also blocks AudioClip.
+    data.getScore().getNoteProcessorChain().addProcessor(p4Add);
+    expect(
+      assessClipPlaybackEligibility(data, audioSelection, { layoutManifest: manifest }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'audio-clip-processors-disallowed',
+          clipId: audioSelection.clipId,
+        }),
+      ]),
+    });
+    data.getScore().getNoteProcessorChain().clear();
+
+    // Disallowed processor on Instance and inner source SoundObject.
+    const source = new GenericScore();
+    source.setScoreText('i1 0 1 440 0.25');
+    source.getNoteProcessorChain().addProcessor(new RandomAddProcessor());
+    data.getSoundObjectLibrary().addObject(source);
+    const badInst = new Instance();
+    badInst.setSoundObject(source);
+    const multBadPfield = new MultiplyProcessor();
+    multBadPfield.setPfield('3');
+    multBadPfield.setVal('2');
+    badInst.getNoteProcessorChain().addProcessor(multBadPfield);
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: 'bad-inst-procs',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'loop',
+      item: badInst,
+    });
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'bad-inst-procs' }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'unsupported-instance-processors',
+          clipId: 'bad-inst-procs',
+        }),
+      ]),
+    });
+
+    badInst.getNoteProcessorChain().clear();
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'bad-inst-procs' }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'unsupported-source-processors',
+          clipId: 'bad-inst-procs',
+        }),
+      ]),
+    });
+  });
+
+  it('blocks unresolved and cyclic Instance chains', () => {
+    const { data, group, track, scene } = fixture();
+    const removable = new GenericScore();
+    removable.setScoreText('i1 0 1 440 0.25');
+    const removableId = data.getSoundObjectLibrary().addObject(removable);
+    const unlinked = new Instance();
+    unlinked.setSoundObject(removable);
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: 'unlinked-inst',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'oneShot',
+      item: unlinked,
+    });
+    // Simulate library removal or unresolved reference after placement.
+    data.getSoundObjectLibrary().removeObjectById(removableId);
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'unlinked-inst' }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'unresolved-instance-reference',
+          clipId: 'unlinked-inst',
+        }),
+      ]),
+    });
+
+    const cycleA = new Instance();
+    const cycleB = new Instance();
+    data.getSoundObjectLibrary().addObject(cycleA);
+    data.getSoundObjectLibrary().addObject(cycleB);
+    const outer = new Instance();
+    outer.setSoundObject(cycleA);
+    scene.cells.push({
+      kind: 'clip',
+      id: 'cyclic-inst',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'oneShot',
+      item: outer,
+    });
+    cycleA.setSoundObject(cycleB);
+    cycleB.setSoundObject(cycleA);
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'cyclic-inst' }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'cyclic-instance-reference',
+          clipId: 'cyclic-inst',
+        }),
+      ]),
+    });
+  });
+
+  it('blocks malformed numeric GenericScores, nonlocal/tied notes, empty cycles, and unsupported generators', () => {
+    const { data, group, track, scene, instrument } = fixture();
+    data.getArrangement().addInstrument(instrument.deepCopy(), '1');
+
+    const malformed = new GenericScore();
+    malformed.setScoreText('f 1 0 1024 10 1\ni1 0 1 "non-numeric"');
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: 'malformed-score',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'loop',
+      item: malformed,
+    });
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'malformed-score' }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'malformed-numeric-score',
+          clipId: 'malformed-score',
+        }),
+      ]),
+    });
+
+    const tiedOrOutOfBounds = new GenericScore();
+    tiedOrOutOfBounds.setTimeBehavior(TimeBehavior.NONE);
+    tiedOrOutOfBounds.setSubjectiveDuration(TimeDuration.beats(2));
+    tiedOrOutOfBounds.setScoreText('i1 3 1 440 0.25');
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: 'oob-score',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'loop',
+      item: tiedOrOutOfBounds,
+    });
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'oob-score' }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'note-out-of-bounds',
+          clipId: 'oob-score',
+        }),
+      ]),
+    });
+
+    const emptyScore = new GenericScore();
+    emptyScore.setScoreText('; just comments\n');
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: 'empty-score',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'loop',
+      item: emptyScore,
+    });
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'empty-score' }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'empty-clip-cycle',
+          clipId: 'empty-score',
+        }),
+      ]),
+    });
+    expect(
+      assessClipPlaybackEligibility(data, {
+        sceneId: scene.id,
+        clipId: 'empty-score',
+        allowEmptyCycle: true,
+      }).status,
+    ).toBe('passed');
+
+    const unsupported = new PatternObject();
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: 'unsupported-pattern',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'loop',
+      item: unsupported,
+    });
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'unsupported-pattern' }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'unsupported-sound-object',
+          clipId: 'unsupported-pattern',
+        }),
+      ]),
+    });
+  });
+
+  it('follows enabled Track instrument override vs enabled Arrangement numeric fallback (comma-separated positive integers and fractional p1) and disabled/missing targets', () => {
+    const { data, group, track, instrument, scene, instanceSelection } = fixture();
+    const otherGroup = data.getScore()[1] as TrackLayerGroup;
+    const otherTrack = otherGroup[0]!;
+
+    // Track 1 has enabled GenericInstrument: fractional p1 (99.75) overrides to Track instrument even without Arrangement 99.
+    const fractionalOnTrack = new GenericScore();
+    fractionalOnTrack.setTimeBehavior(TimeBehavior.NONE);
+    fractionalOnTrack.setSubjectiveDuration(TimeDuration.beats(2));
+    fractionalOnTrack.setScoreText('i99.75 0 1 440 0.25');
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: 'track-fractional',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'loop',
+      item: fractionalOnTrack,
+    });
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'track-fractional' }).status,
+    ).toBe('passed');
+
+    // Disabling Track 1's instrument disables the override and exposes missing Arrangement target 99.
+    track.getInstrument()!.setEnabled(false);
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'track-fractional' }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'missing-instrument-target',
+          clipId: 'track-fractional',
+        }),
+      ]),
+    });
+
+    // Arrangement fallback with comma-separated positive integers `/^[1-9]\d*$/` and fractional p1.
+    const fractionalOnArrangement = new GenericScore();
+    fractionalOnArrangement.setTimeBehavior(TimeBehavior.NONE);
+    fractionalOnArrangement.setSubjectiveDuration(TimeDuration.beats(2));
+    fractionalOnArrangement.setScoreText('i2.5 0 1 440 0.25');
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: 'arr-fractional',
+      groupId: otherGroup.getUniqueId(),
+      trackId: otherTrack.getUniqueId(),
+      mode: 'loop',
+      item: fractionalOnArrangement,
+    });
+
+    // Non-positive / non-integer arrangement IDs ('0', '1.5', 'Lead') do not satisfy numeric p1 fallback.
+    data.getArrangement().addInstrument(instrument.deepCopy(), '0, 1.5, Lead');
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'arr-fractional' }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'missing-instrument-target',
+          clipId: 'arr-fractional',
+        }),
+      ]),
+    });
+
+    // Disabled matching Arrangement target reports disabled-instrument-target.
+    data.getArrangement().addInstrument(instrument.deepCopy(), '1, 2');
+    const twoAssignment = data
+      .getArrangement()
+      .getArrangement()
+      .find((entry) => entry.arrangementId === '1, 2')!;
+    twoAssignment.enabled = false;
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'arr-fractional' }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'disabled-instrument-target',
+          clipId: 'arr-fractional',
+        }),
+      ]),
+    });
+
+    // Enabling '1, 2' satisfies both p1=1 (instanceSelection) and p1=2.5 (arr-fractional).
+    twoAssignment.enabled = true;
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'arr-fractional' }).status,
+    ).toBe('passed');
+    expect(assessClipPlaybackEligibility(data, instanceSelection).status).toBe('passed');
+  });
+
+  it('reports compiler/script-only checks (JavaScriptInstrument, PythonInstrument, unverified media, empty instrument) as outstanding without ever executing scripts or orchestra generation', () => {
+    const { data, track, scene, rollSelection, audioSelection, instanceSelection } = fixture();
+    const otherGroup = data.getScore()[1] as TrackLayerGroup;
+    const otherTrack = otherGroup[0]!;
+
+    const jsSpy = vi.spyOn(JavaScriptInstrument.prototype, 'generateInstrument');
+    const jsAsyncSpy = vi.spyOn(JavaScriptInstrument.prototype, 'generateInstrumentAsync');
+    const pySpy = vi.spyOn(PythonInstrument.prototype, 'generateInstrument');
+    const pyAsyncSpy = vi.spyOn(PythonInstrument.prototype, 'generateInstrumentAsync');
+    const orchSpy = vi.spyOn(Arrangement.prototype, 'generateOrchestra');
+    const orchAsyncSpy = vi.spyOn(Arrangement.prototype, 'generateOrchestraAsync');
+
+    try {
+      // Unused scripted instruments in Arrangement must not affect unrelated passed clips or be executed.
+      const unusedJs = new JavaScriptInstrument();
+      unusedJs.setText('throw new Error("never execute")');
+      data.getArrangement().addInstrument(unusedJs, '99');
+
+      expect(assessClipPlaybackEligibility(data, rollSelection).status).toBe('passed');
+
+      // Track JavaScriptInstrument -> outstanding, never executed.
+      const trackJs = new JavaScriptInstrument();
+      trackJs.setText('throw new Error("never execute track js")');
+      track.setInstrument(trackJs);
+      const jsResult = assessClipPlaybackEligibility(data, rollSelection);
+      expect(jsResult.status).toBe('outstanding');
+      expect(jsResult.reasons).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'track',
+            status: 'outstanding',
+            code: 'script-instrument-outstanding',
+            trackId: track.getUniqueId(),
+          }),
+        ]),
+      );
+
+      // Arrangement PythonInstrument targeted by instanceSelection -> outstanding, never executed.
+      const pyInstr = new PythonInstrument();
+      pyInstr.setText('raise RuntimeError("never execute python")');
+      data.getArrangement().addInstrument(pyInstr, '1');
+      const pyResult = assessClipPlaybackEligibility(data, instanceSelection);
+      expect(pyResult.status).toBe('outstanding');
+      expect(pyResult.reasons).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'bin',
+            status: 'outstanding',
+            code: 'script-instrument-outstanding',
+            clipId: instanceSelection.clipId,
+          }),
+        ]),
+      );
+
+      // Scene containing outstanding bins only -> overall outstanding.
+      expect(assessClipPlaybackEligibility(data, { sceneId: scene.id }).status).toBe('outstanding');
+
+      // Scene containing both outstanding and blocked -> blocked takes precedence and preserves both diagnostics.
+      const badTrack = new Track();
+      badTrack.setUniqueId('t-bad');
+      otherGroup.push(badTrack);
+      data.getClips().setCell(scene.id, {
+        kind: 'clip',
+        id: 'bad-obj',
+        groupId: otherGroup.getUniqueId(),
+        trackId: badTrack.getUniqueId(),
+        mode: 'loop',
+        item: new PythonObject(),
+      });
+      const mixedScene = assessClipPlaybackEligibility(data, { sceneId: scene.id });
+      expect(mixedScene.status).toBe('blocked');
+      expect(mixedScene.reasons).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            status: 'outstanding',
+            code: 'script-instrument-outstanding',
+          }),
+          expect.objectContaining({
+            status: 'blocked',
+            code: 'unsupported-sound-object',
+            clipId: 'bad-obj',
+          }),
+        ]),
+      );
+
+      // AudioClip without host layoutManifest -> outstanding (media observation pending).
+      expect(assessClipPlaybackEligibility(data, audioSelection)).toMatchObject({
+        status: 'outstanding',
+        reasons: expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'bin',
+            status: 'outstanding',
+            code: 'media-observation-outstanding',
+            clipId: audioSelection.clipId,
+          }),
+        ]),
+      });
+
+      // AudioClip with missing observation in supplied layoutManifest -> blocked.
+      expect(
+        assessClipPlaybackEligibility(data, audioSelection, {
+          layoutManifest: { observations: new Map(), playbackPaths: new Map() },
+        }),
+      ).toMatchObject({
+        status: 'blocked',
+        reasons: expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'bin',
+            status: 'blocked',
+            code: 'missing-audio-file',
+            clipId: audioSelection.clipId,
+          }),
+        ]),
+      });
+
+      // Custom/unknown Instrument subclass -> outstanding (compiler-only check).
+      class CustomRuntimeInstrument extends Instrument {
+        generateInstrument(): string {
+          throw new Error('must not run');
+        }
+        saveAsXML() {
+          throw new Error('unused');
+        }
+        deepCopy() {
+          return new CustomRuntimeInstrument();
+        }
+      }
+      otherTrack.setInstrument(new CustomRuntimeInstrument());
+      const customScore = new GenericScore();
+      customScore.setScoreText('i1 0 1 440 0.25');
+      customScore.setTimeBehavior(TimeBehavior.NONE);
+      customScore.setSubjectiveDuration(TimeDuration.beats(2));
+      const customScene = data.getClips().addScene();
+      data.getClips().setCell(customScene.id, {
+        kind: 'clip',
+        id: 'custom-instr-clip',
+        groupId: otherGroup.getUniqueId(),
+        trackId: otherTrack.getUniqueId(),
+        mode: 'loop',
+        item: customScore,
+      });
+      expect(
+        assessClipPlaybackEligibility(data, {
+          sceneId: customScene.id,
+          clipId: 'custom-instr-clip',
+        }).status,
+      ).toBe('outstanding');
+
+      expect(jsSpy).not.toHaveBeenCalled();
+      expect(jsAsyncSpy).not.toHaveBeenCalled();
+      expect(pySpy).not.toHaveBeenCalled();
+      expect(pyAsyncSpy).not.toHaveBeenCalled();
+      expect(orchSpy).not.toHaveBeenCalled();
+      expect(orchAsyncSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('validates PianoRoll templates/bounds, AudioClip fades/media, empty/missing targets, and static vs empty instruments', () => {
+    const { data, group, track, scene, rollSelection, audioSelection } = fixture();
+
+    // Missing scene and missing clip.
+    expect(assessClipPlaybackEligibility(data, { sceneId: 'missing-scene' })).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({ kind: 'bin', status: 'blocked', code: 'missing-scene' }),
+      ]),
+    });
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'missing-clip' }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'missing-clip',
+          sceneId: scene.id,
+          clipId: 'missing-clip',
+        }),
+      ]),
+    });
+
+    // Empty scene passes.
+    const emptyScene = data.getClips().addScene();
+    expect(assessClipPlaybackEligibility(data, { sceneId: emptyScene.id })).toMatchObject({
+      status: 'passed',
+      reasons: [],
+    });
+
+    // PianoRoll out-of-bounds note and invalid template.
+    const rollCell = data.getClips().getCell(scene.id, group.getUniqueId(), track.getUniqueId());
+    if (rollCell?.kind !== 'clip' || !('getNotes' in rollCell.item))
+      throw new Error('Expected PianoRoll');
+    rollCell.item.getNotes()[0]!.start = 5;
+    expect(assessClipPlaybackEligibility(data, rollSelection)).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({ kind: 'bin', status: 'blocked', code: 'note-out-of-bounds' }),
+      ]),
+    });
+    rollCell.item.getNotes()[0]!.start = 0.25;
+    rollCell.item.setNoteTemplate('i "Named" <START> <DUR> <FREQ> <AMP>');
+    expect(assessClipPlaybackEligibility(data, rollSelection)).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'invalid-piano-roll-template',
+        }),
+      ]),
+    });
+    rollCell.item.setNoteTemplate('i <INSTR_ID> <START> <DUR> <FREQ> <AMP>');
+
+    // AudioClip fades exceeding duration and unreadable/unsupported media manifest entries.
+    const audioCell = data
+      .getClips()
+      .getCell(audioSelection.sceneId, group.getUniqueId(), track.getUniqueId());
+    if (audioCell?.kind !== 'clip' || !(audioCell.item instanceof AudioClip))
+      throw new Error('Expected AudioClip');
+    audioCell.item.setFadeIn(3);
+    expect(
+      assessClipPlaybackEligibility(data, audioSelection, { layoutManifest: manifest }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'audio-fades-exceed-duration',
+        }),
+      ]),
+    });
+    audioCell.item.setFadeIn(0.125);
+
+    expect(
+      assessClipPlaybackEligibility(data, audioSelection, {
+        layoutManifest: {
+          observations: new Map([
+            ['samples/pulse.wav', { filePath: playbackPath, status: 'unreadable' }],
+          ]),
+          playbackPaths: new Map(),
+        },
+      }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({ kind: 'bin', status: 'blocked', code: 'unreadable-audio-file' }),
+      ]),
+    });
+
+    expect(
+      assessClipPlaybackEligibility(data, audioSelection, {
+        layoutManifest: {
+          observations: new Map([
+            [
+              'samples/pulse.wav',
+              { filePath: playbackPath, status: 'verified', channels: 'unsupported', duration: 8 },
+            ],
+          ]),
+          playbackPaths: new Map([['samples/pulse.wav', playbackPath]]),
+        },
+      }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'unsupported-audio-channels',
+        }),
+      ]),
+    });
+
+    // Empty GenericInstrument text leaves emitted definition unverified until launch compilation.
+    const emptyInstr = new GenericInstrument();
+    track.setInstrument(emptyInstr);
+    expect(assessClipPlaybackEligibility(data, rollSelection)).toMatchObject({
+      status: 'outstanding',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'track',
+          status: 'outstanding',
+          code: 'instrument-definition-unverified',
+        }),
+      ]),
+    });
+
+    // Non-empty BlueSynthBuilder passes without execution.
+    const bsb = new BlueSynthBuilder();
+    bsb.setInstrumentText('aout oscili p5, p4\nouts aout, aout');
+    track.setInstrument(bsb);
+    expect(assessClipPlaybackEligibility(data, rollSelection).status).toBe('passed');
+
+    // Oversized GenericScore repeat budget is blocked cleanly without allocating unbounded notes.
+    const repeatingScore = new GenericScore();
+    repeatingScore.setScoreText('i1 0 1 440 0.25');
+    repeatingScore.setTimeBehavior(TimeBehavior.REPEAT);
+    repeatingScore.setRepeatPoint(TimeDuration.beats(1 / 1024));
+    repeatingScore.setSubjectiveDuration(TimeDuration.beats(100));
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: 'oversized-repeat-score',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'loop',
+      item: repeatingScore,
+    });
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'oversized-repeat-score' }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'clip-event-limit-exceeded',
+          clipId: 'oversized-repeat-score',
+        }),
+      ]),
+    });
+
+    // Scientific-notation p1 (1e0) is not rewritten by Track override and fails when Arrangement 1 is absent.
+    const sciScore = new GenericScore();
+    sciScore.setScoreText('i1e0 0 1 440 0.25');
+    sciScore.setTimeBehavior(TimeBehavior.NONE);
+    sciScore.setSubjectiveDuration(TimeDuration.beats(2));
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: 'scientific-p1',
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'loop',
+      item: sciScore,
+    });
+    expect(
+      assessClipPlaybackEligibility(data, { sceneId: scene.id, clipId: 'scientific-p1' }),
+    ).toMatchObject({
+      status: 'blocked',
+      reasons: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'missing-instrument-target',
+          clipId: 'scientific-p1',
+        }),
+      ]),
+    });
+
+    // Synced AudioClip excerpt missing sourceBpm is blocked with invalid-audio-excerpt.
+    const excerptSpy = vi
+      .spyOn(audioCell.item, 'getExcerpt')
+      .mockReturnValue({ mode: 'sync', endSeconds: 4 });
+    try {
+      expect(
+        assessClipPlaybackEligibility(data, audioSelection, { layoutManifest: manifest }),
+      ).toMatchObject({
+        status: 'blocked',
+        reasons: expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'bin',
+            status: 'blocked',
+            code: 'invalid-audio-excerpt',
+            clipId: audioSelection.clipId,
+          }),
+        ]),
+      });
+    } finally {
+      excerptSpy.mockRestore();
+    }
+  });
 });

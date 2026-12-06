@@ -4,15 +4,24 @@ import {
   buildRuntimeScoreCSD,
   type RenderCsdResult,
 } from '../blue-data/csd-policy';
-import type { CompileData } from '../compile-data';
+import { CompileData } from '../compile-data';
 import type { JavaScriptSession } from '../javascript-runtime';
 import type { JavaRuntimeClientContract } from '../java-runtime';
 import type { ScoreGenerationOptions } from '../score/score-generation-options';
+import { replaceTrackInstrumentP1 } from '../score/score-generation-options';
 import { createRenderSnapshot, getNchnls } from '../blue-data/csd-parameter-score';
 import { getEffectiveTrackLayerMuteSoloMode } from '../blue-data/csd-disk-pruning';
 import { usesScoreAudioClipTable } from '../blue-data/csd-audio-clip-score';
+import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
+import { BlueX7 } from '../instruments/blue-x7';
+import { GenericInstrument } from '../instruments/generic-instrument';
+import type { Instrument } from '../instruments/instrument';
+import { JavaScriptInstrument } from '../instruments/javascript-instrument';
+import { PythonInstrument } from '../instruments/python-instrument';
 import { NoteProcessorChain } from '../note-processors/note-processor-chain';
 import { AudioClip } from '../score/audio/audio-clip';
+import { isSyncedAudioClipMode } from '../score/audio/audio-clip-timing';
+import type { AudioLayoutManifest } from '../score/audio/audio-layout';
 import {
   copyRuntimeScoreSourceKeys,
   qualifyRuntimeScoreProcessors,
@@ -37,12 +46,16 @@ import {
   registerPreparedClipAudio,
 } from '../score/track/track-audio-playback';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
+import { FrozenSoundObject } from '../sound-objects/frozen-sound-object';
 import { GenericScore } from '../sound-objects/generic-score';
 import { Instance } from '../sound-objects/instance';
+import type { Note } from '../sound-objects/note';
 import type { NoteList } from '../sound-objects/note-list';
 import { PianoRoll } from '../sound-objects/piano-roll';
+import { PolyObject } from '../sound-objects/poly-object';
+import type { SoundObject } from '../sound-objects/sound-object';
 import { TempoMap } from '../time/tempo-map';
-import type { TimeContext } from '../time/time-context';
+import { TimeContext } from '../time/time-context';
 import { cloneTrackItem } from './clip-copy';
 import { assertOwnedClip, type SceneCell } from './clips';
 
@@ -99,13 +112,316 @@ export type ClipPlaybackPreparation =
 
 type OccupiedCell = Extract<SceneCell, { kind: 'clip' }>;
 
+const MAX_CLIP_PLAYBACK_PATH_BYTES = 4096;
+const POSITIVE_INTEGER_ID = /^[1-9]\d*$/;
+const CLIP_FILENAME_ENCODER = new TextEncoder();
+const CLIP_FILENAME_DECODER = new TextDecoder();
+
+/** Overall status of a non-executing pre-launch Clips eligibility assessment. */
+export type ClipPlaybackEligibilityStatus = 'passed' | 'blocked' | 'outstanding';
+
+/** Scope that owns an eligibility diagnostic reason. */
+export type ClipPlaybackEligibilityReasonKind = 'project' | 'track' | 'bin';
+
+/** Structured reason describing a known launch blocker or an outstanding non-executing check. */
+export interface ClipPlaybackEligibilityReason {
+  /** Whether the issue belongs to the project profile, owning Track, or specific bin. */
+  readonly kind: ClipPlaybackEligibilityReasonKind;
+  /** Whether this finding blocks launch or requires runtime/host verification on launch. */
+  readonly status: 'blocked' | 'outstanding';
+  /** Stable machine-readable diagnostic code. */
+  readonly code: string;
+  /** Human-readable explanation of the check result. */
+  readonly message: string;
+  /** Actionable remediation when {@link status} is `'blocked'`. */
+  readonly remedy?: string;
+  /** Stable scene ID when scoped to a scene or bin. */
+  readonly sceneId?: string;
+  /** Stable root Track group ID when scoped to a Track or bin. */
+  readonly groupId?: string;
+  /** Stable Track ID when scoped to a Track or bin. */
+  readonly trackId?: string;
+  /** Stable clip/bin ID when scoped to a bin. */
+  readonly clipId?: string;
+}
+
+/** Identifies one scene or one occupied bin for non-executing pre-launch assessment. */
+export interface ClipPlaybackEligibilityTarget {
+  /** Persistent scene ID. */
+  readonly sceneId: string;
+  /** Persistent clip ID when inspecting one bin; omit to inspect all occupied bins in the scene. */
+  readonly clipId?: string;
+  /** Permits an empty note cycle when re-assessing a playing loop edited down to silence. */
+  readonly allowEmptyCycle?: boolean;
+}
+
+/** Host-supplied context for non-executing pre-launch Clips eligibility assessment. */
+export interface ClipPlaybackEligibilityOptions {
+  /** Verified audio file observations and playback paths already probed by the host. */
+  readonly layoutManifest?: AudioLayoutManifest | null;
+}
+
+/** Result of a non-executing pre-launch Clips eligibility assessment. */
+export interface ClipPlaybackEligibilityResult {
+  /** Overall outcome: `'blocked'` takes precedence over `'outstanding'`, otherwise `'passed'`. */
+  readonly status: ClipPlaybackEligibilityStatus;
+  /** Echoed target scope passed to {@link assessClipPlaybackEligibility}. */
+  readonly target: ClipPlaybackEligibilityTarget;
+  /** All project, Track, and bin blockers and outstanding checks found for the target. */
+  readonly reasons: readonly ClipPlaybackEligibilityReason[];
+  /** Runtime-only compile, script, media, and launch-admission checks deferred until Play. */
+  readonly deferredChecks: readonly string[];
+}
+
+interface ProfileDiagnostic {
+  readonly code: string;
+  readonly message: string;
+  readonly remedy: string;
+}
+
+interface ScoreTrackRegistry {
+  readonly tracks: Map<string, { groupId: string; track: Track }>;
+  readonly tracksByAddress: Map<string, Track>;
+  readonly duplicates: Array<{ groupId: string; trackId: string }>;
+}
+
+interface ArrangementTargetRegistry {
+  readonly enabled: Map<number, Instrument[]>;
+  readonly disabled: Set<number>;
+}
+
+function trackAddressKey(groupId: string, trackId: string): string {
+  return `${groupId}\0${trackId}`;
+}
+
+function collectProjectProfileDiagnostics(data: BlueData): {
+  diagnostics: ProfileDiagnostic[];
+  bpm?: number;
+  sampleRate?: number;
+} {
+  const properties = data.getProjectProperties();
+  const diagnostics: ProfileDiagnostic[] = [];
+  if (getNchnls(data) !== 2) {
+    diagnostics.push({
+      code: 'non-stereo-output',
+      message: 'Clips playback requires stereo (2-channel) realtime output.',
+      remedy: 'Set realtime Channels to 2 in Project Properties.',
+    });
+  }
+  const sampleRate = Number(properties.sampleRate);
+  if (![44100, 48000].includes(sampleRate)) {
+    diagnostics.push({
+      code: 'unsupported-sample-rate',
+      message: 'Clips playback requires a 44,100 or 48,000 Hz realtime sample rate.',
+      remedy: 'Set realtime Sample Rate to 44100 or 48000 in Project Properties.',
+    });
+  }
+  if (Number(properties.ksmps) !== 64) {
+    diagnostics.push({
+      code: 'unsupported-ksmps',
+      message: 'Clips playback requires a realtime ksmps of 64 frames.',
+      remedy: 'Set realtime ksmps to 64 in Project Properties.',
+    });
+  }
+  if (
+    properties.useZeroDbFS &&
+    !(Number(properties.zeroDbFS) > 0 && Number.isFinite(Number(properties.zeroDbFS)))
+  ) {
+    diagnostics.push({
+      code: 'invalid-zero-dbfs',
+      message: 'Clips playback requires a finite positive 0dBFS level when enabled.',
+      remedy: 'Set a positive finite 0dBFS value or disable 0dBFS in Project Properties.',
+    });
+  }
+
+  let bpm: number | undefined;
+  try {
+    bpm = getClipPlaybackTempo(data);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    diagnostics.push({
+      code: message.includes('constant project tempo') ? 'non-constant-tempo' : 'invalid-tempo',
+      message,
+      remedy: 'Use a single constant positive tempo across the project for Clips playback.',
+    });
+  }
+  return {
+    diagnostics,
+    bpm,
+    sampleRate: [44100, 48000].includes(sampleRate) ? sampleRate : undefined,
+  };
+}
+
+function createClipPlaybackContext(data: BlueData, bpm: number): TimeContext {
+  const sourceContext = data.getScore().getTimeContext();
+  const context = new TimeContext(sourceContext);
+  const clock = new TempoMap();
+  clock.setTempo(bpm);
+  clock.setEnabled(true);
+  context.setTempoMap(clock);
+  return context;
+}
+
+function collectScoreTrackRegistry(data: BlueData): ScoreTrackRegistry {
+  const tracks = new Map<string, { groupId: string; track: Track }>();
+  const tracksByAddress = new Map<string, Track>();
+  const duplicates: Array<{ groupId: string; trackId: string }> = [];
+  for (const group of data.getScore()) {
+    if (!(group instanceof TrackLayerGroup)) continue;
+    const groupId = group.getUniqueId();
+    for (const track of group) {
+      const id = track.getUniqueId();
+      if (tracks.has(id)) {
+        duplicates.push({ groupId, trackId: id });
+      } else {
+        tracks.set(id, { groupId, track });
+      }
+      if (!tracksByAddress.has(trackAddressKey(groupId, id))) {
+        tracksByAddress.set(trackAddressKey(groupId, id), track);
+      }
+    }
+  }
+  return { tracks, tracksByAddress, duplicates };
+}
+
+function collectArrangementTargets(data: BlueData): ArrangementTargetRegistry {
+  const enabled = new Map<number, Instrument[]>();
+  const disabled = new Set<number>();
+  for (const assignment of data.getArrangement().getArrangement()) {
+    const isEnabled = assignment.enabled && assignment.instr != null;
+    for (const rawLabel of assignment.arrangementId.split(',')) {
+      const label = rawLabel.trim();
+      if (!POSITIVE_INTEGER_ID.test(label)) continue;
+      const numericId = Number(label);
+      if (!Number.isSafeInteger(numericId)) continue;
+      if (isEnabled) {
+        let list = enabled.get(numericId);
+        if (!list) {
+          list = [];
+          enabled.set(numericId, list);
+        }
+        list.push(assignment.instr);
+      } else {
+        disabled.add(numericId);
+      }
+    }
+  }
+  return { enabled, disabled };
+}
+
+function validateClipProcessorChain(chain: NoteProcessorChain): string | null {
+  try {
+    qualifyRuntimeScoreProcessors(chain);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+function inspectSoundObjectReferences(
+  data: BlueData,
+  root: SoundObject,
+):
+  | { ok: true; instanceChain: Instance[]; source: SoundObject }
+  | {
+      ok: false;
+      code: 'unresolved-instance-reference' | 'cyclic-instance-reference';
+      message: string;
+      remedy: string;
+    } {
+  const library = data.getSoundObjectLibrary();
+  const visiting = new Set<SoundObject>();
+  const visited = new Set<SoundObject>();
+  let failure:
+    | {
+        code: 'unresolved-instance-reference' | 'cyclic-instance-reference';
+        message: string;
+        remedy: string;
+      }
+    | undefined;
+
+  const visit = (object: SoundObject): void => {
+    if (failure || visited.has(object)) return;
+    if (visiting.has(object)) {
+      failure = {
+        code: 'cyclic-instance-reference',
+        message: 'A clip cannot use a cyclic library or object reference.',
+        remedy: 'Break the cyclic reference in the SoundObject library.',
+      };
+      return;
+    }
+    visiting.add(object);
+    if (object instanceof Instance) {
+      const reference = object.getSoundObject();
+      if (!reference || !library.containsObject(reference)) {
+        failure = {
+          code: 'unresolved-instance-reference',
+          message: 'A clip Instance must resolve to a definition in this project library.',
+          remedy: 'Relink this Instance to an existing SoundObject in the project library.',
+        };
+        return;
+      }
+      visit(reference);
+    } else if (object instanceof FrozenSoundObject) {
+      const nested = object.getFrozenSoundObject();
+      if (nested) visit(nested);
+    } else if (object instanceof PolyObject) {
+      for (const layer of object) {
+        for (const child of layer) {
+          visit(child);
+          if (failure) return;
+        }
+      }
+    }
+    visiting.delete(object);
+    visited.add(object);
+  };
+
+  visit(root);
+  if (failure) return { ok: false, ...failure };
+
+  const instanceChain: Instance[] = [];
+  let source: SoundObject = root;
+  while (source instanceof Instance && Object.getPrototypeOf(source) === Instance.prototype) {
+    instanceChain.push(source);
+    source = source.getSoundObject()!;
+  }
+  return { ok: true, instanceChain, source };
+}
+
+function validateNumericGenericScoreText(scoreText: string): void {
+  let count = 0;
+  let fieldCount = 0;
+  for (const line of scoreText.split(/\r?\n/)) {
+    const statement = line.split(/;|\/\//, 1)[0]!.trim();
+    if (!statement) continue;
+    const fields = statement.slice(1).trim().split(/\s+/);
+    if (
+      !statement.startsWith('i') ||
+      fields.length < 3 ||
+      fields.length > MAX_RUNTIME_SCORE_PFIELDS ||
+      !fields.every((value) => RUNTIME_SCORE_NUMBER.test(value) && Number.isFinite(Number(value)))
+    ) {
+      throw new Error('Use explicit numeric i-statements in a GenericScore clip.');
+    }
+    fieldCount += fields.length;
+    if (++count > MAX_RUNTIME_SCORE_EVENTS || fieldCount > MAX_RUNTIME_SCORE_TOTAL_PFIELDS) {
+      throw new Error('Reduce the number of events or p-fields in this clip.');
+    }
+  }
+}
+
+function validateAudioClipFades(item: AudioClip): void {
+  if (
+    ![item.getFadeIn(), item.getFadeOut()].every((value) => Number.isFinite(value) && value >= 0)
+  ) {
+    throw new Error('Use finite, nonnegative audio fades.');
+  }
+}
+
 function qualifyClipSource(item: TrackItem, context: TimeContext): PianoRoll | null {
   if (item instanceof AudioClip) {
-    if (
-      ![item.getFadeIn(), item.getFadeOut()].every((value) => Number.isFinite(value) && value >= 0)
-    ) {
-      throw new Error('Use finite, nonnegative audio fades.');
-    }
+    validateAudioClipFades(item);
     return null;
   }
 
@@ -120,30 +436,52 @@ function qualifyClipSource(item: TrackItem, context: TimeContext): PianoRoll | n
     return source;
   }
   if (source instanceof GenericScore && Object.getPrototypeOf(source) === GenericScore.prototype) {
-    let count = 0;
-    let fieldCount = 0;
-    for (const line of source.getScoreText().split(/\r?\n/)) {
-      const statement = line.split(/;|\/\//, 1)[0]!.trim();
-      if (!statement) continue;
-      const fields = statement.slice(1).trim().split(/\s+/);
-      if (
-        !statement.startsWith('i') ||
-        fields.length < 3 ||
-        fields.length > MAX_RUNTIME_SCORE_PFIELDS ||
-        !fields.every((value) => RUNTIME_SCORE_NUMBER.test(value) && Number.isFinite(Number(value)))
-      ) {
-        throw new Error('Use explicit numeric i-statements in a GenericScore clip.');
-      }
-      fieldCount += fields.length;
-      if (++count > MAX_RUNTIME_SCORE_EVENTS || fieldCount > MAX_RUNTIME_SCORE_TOTAL_PFIELDS) {
-        throw new Error('Reduce the number of events or p-fields in this clip.');
-      }
-    }
+    validateNumericGenericScoreText(source.getScoreText());
     return null;
   }
   throw new Error(
     'Use a PianoRoll, a numeric GenericScore, a compatible library Instance, or a file-backed AudioClip.',
   );
+}
+
+function validateNoteBoundsAndPFields(
+  note: Note,
+  durationBeats: number,
+):
+  | { ok: true; startBeat: number; endBeat: number; pfields: number[] }
+  | { ok: false; code: 'note-out-of-bounds' | 'invalid-note-pfields'; message: string } {
+  const startBeat = note.getStartTime();
+  const duration = note.getSubjectiveDuration();
+  const end = startBeat + duration;
+  const endBeat = Math.min(end, durationBeats);
+  if (
+    note.isTiedNote() ||
+    !Number.isFinite(end) ||
+    startBeat < 0 ||
+    !(endBeat > startBeat) ||
+    end - durationBeats > Number.EPSILON * Math.max(end, durationBeats) * 8
+  ) {
+    return {
+      ok: false,
+      code: 'note-out-of-bounds',
+      message: 'Use finite untied notes that end within the clip, or increase the clip duration.',
+    };
+  }
+
+  const pfields = Array.from({ length: note.getPCount() }, (_, index) => {
+    const value = note.getPField(index + 1);
+    return value !== undefined && RUNTIME_SCORE_NUMBER.test(value) ? Number(value) : NaN;
+  });
+  pfields[1] = startBeat;
+  pfields[2] = endBeat < end ? endBeat - startBeat : duration;
+  if (pfields.length > MAX_RUNTIME_SCORE_PFIELDS || !pfields.every(Number.isFinite)) {
+    return {
+      ok: false,
+      code: 'invalid-note-pfields',
+      message: 'Use finite numeric p-fields within the engine event limit.',
+    };
+  }
+  return { ok: true, startBeat, endBeat, pfields };
 }
 
 function prepareLocalEvents(
@@ -160,31 +498,9 @@ function prepareLocalEvents(
     throw new Error('Reduce the number of events in this clip.');
   const events: RuntimeScoreEvent[] = [];
   for (const note of notes) {
-    const startBeat = note.getStartTime();
-    const duration = note.getSubjectiveDuration();
-    const end = startBeat + duration;
-    const endBeat = Math.min(end, durationBeats);
-    if (
-      note.isTiedNote() ||
-      !Number.isFinite(end) ||
-      startBeat < 0 ||
-      !(endBeat > startBeat) ||
-      end - durationBeats > Number.EPSILON * Math.max(end, durationBeats) * 8
-    ) {
-      throw new Error(
-        'Use finite untied notes that end within the clip, or increase the clip duration.',
-      );
-    }
-
-    const pfields = Array.from({ length: note.getPCount() }, (_, index) => {
-      const value = note.getPField(index + 1);
-      return value !== undefined && RUNTIME_SCORE_NUMBER.test(value) ? Number(value) : NaN;
-    });
-    pfields[1] = startBeat;
-    pfields[2] = endBeat < end ? endBeat - startBeat : duration;
-    if (pfields.length > MAX_RUNTIME_SCORE_PFIELDS || !pfields.every(Number.isFinite)) {
-      throw new Error('Use finite numeric p-fields within the engine event limit.');
-    }
+    const checked = validateNoteBoundsAndPFields(note, durationBeats);
+    if (!checked.ok) throw new Error(checked.message);
+    const { startBeat, endBeat, pfields } = checked;
     if (!(cell.item instanceof AudioClip)) {
       const target = pfields[0]!;
       const number = Math.trunc(target);
@@ -217,6 +533,8 @@ export interface ClipPlaybackProfile {
 
 /**
  * Resolves the constant tempo of Clips playback in quarter-note beats per minute.
+ * @param data - Canonical project whose global score and tempo map define the clock.
+ * @returns Positive finite constant tempo in quarter-note beats per minute.
  * @throws If the project cannot provide a single effective playback tempo.
  */
 export function getClipPlaybackTempo(data: BlueData): number {
@@ -234,6 +552,8 @@ export function getClipPlaybackTempo(data: BlueData): number {
 
 /**
  * Resolves the fixed realtime clock and output rate for a native Clips performance.
+ * @param data - Canonical project whose realtime properties and tempo are inspected.
+ * @returns Effective constant BPM and supported realtime sample rate (`44100` or `48000`).
  * @throws If the project tempo or realtime audio layout cannot support Clips.
  */
 export function getClipPlaybackProfile(data: BlueData): ClipPlaybackProfile {
@@ -252,7 +572,11 @@ export function getClipPlaybackProfile(data: BlueData): ClipPlaybackProfile {
   return { bpm: getClipPlaybackTempo(data), sampleRate: Number(properties.sampleRate) };
 }
 
-/** Reports whether Sync, Re-Pitch, reverse, or a non-unity pitch requires host-prepared audio. */
+/**
+ * Reports whether Sync, Re-Pitch, reverse, or a non-unity pitch requires host-prepared audio.
+ * @param clip - Authored audio clip to inspect.
+ * @returns `true` when the clip needs a host-prepared derivative file rather than direct streaming.
+ */
 export function needsPreparedClipAudio(clip: AudioClip): boolean {
   return usesScoreAudioClipTable(clip);
 }
@@ -261,6 +585,906 @@ export function needsPreparedClipAudio(clip: AudioClip): boolean {
 export interface ClipPlaybackOptions extends RuntimeScoreOptions {
   /** Verified private playback filenames, keyed by occupied bin ID. */
   readonly preparedAudioByClipId?: ReadonlyMap<string, string>;
+}
+
+function classifyInstrumentVerification(
+  instrument: Instrument,
+): { status: 'passed' } | { status: 'outstanding'; code: string; message: string } {
+  const name = instrument.getName() || 'untitled';
+  if (instrument instanceof JavaScriptInstrument || instrument instanceof PythonInstrument) {
+    return {
+      status: 'outstanding',
+      code: 'script-instrument-outstanding',
+      message: `Instrument "${name}" uses script evaluation that only runs during launch compilation.`,
+    };
+  }
+  if (instrument instanceof GenericInstrument) {
+    if (!instrument.getText().trim()) {
+      return {
+        status: 'outstanding',
+        code: 'instrument-definition-unverified',
+        message: `Instrument "${name}" has empty orchestra text; launch compilation must verify whether a playable definition is emitted.`,
+      };
+    }
+    return { status: 'passed' };
+  }
+  if (instrument instanceof BlueSynthBuilder) {
+    if (!instrument.getInstrumentText().trim()) {
+      return {
+        status: 'outstanding',
+        code: 'instrument-definition-unverified',
+        message: `Instrument "${name}" has empty orchestra text; launch compilation must verify whether a playable definition is emitted.`,
+      };
+    }
+    return { status: 'passed' };
+  }
+  if (instrument instanceof BlueX7) {
+    return { status: 'passed' };
+  }
+  return {
+    status: 'outstanding',
+    code: 'custom-instrument-outstanding',
+    message: `Instrument "${name}" requires launch-time compilation to verify its emitted definition.`,
+  };
+}
+
+function assessAudioClipManifest(
+  clip: AudioClip,
+  manifest: AudioLayoutManifest,
+  sceneId: string,
+  groupId: string,
+  trackId: string,
+  clipId: string,
+): ClipPlaybackEligibilityReason[] {
+  const reasons: ClipPlaybackEligibilityReason[] = [];
+  const authoredPath = clip.getAudioFile();
+  const media = manifest.observations.get(authoredPath);
+  const addBinBlocker = (code: string, message: string, remedy: string) => {
+    reasons.push({
+      kind: 'bin',
+      status: 'blocked',
+      code,
+      message,
+      remedy,
+      sceneId,
+      groupId,
+      trackId,
+      clipId,
+    });
+  };
+
+  if (media?.status === 'unreadable') {
+    addBinBlocker(
+      'unreadable-audio-file',
+      `Audio file "${authoredPath}" could not be read.`,
+      'Check file permissions or relink to a readable WAV or AIFF recording.',
+    );
+    return reasons;
+  }
+  if (
+    media?.status === 'unsupported' ||
+    (media?.status === 'verified' && media.channels !== 1 && media.channels !== 2)
+  ) {
+    addBinBlocker(
+      'unsupported-audio-channels',
+      `Clips playback requires a mono or stereo recording ("${authoredPath}").`,
+      'Replace or convert the audio file to 1 or 2 channels.',
+    );
+    return reasons;
+  }
+  if (!media || media.status !== 'verified') {
+    addBinBlocker(
+      'missing-audio-file',
+      `Resolve or relink the audio file "${authoredPath}" before launching this clip.`,
+      'Relink the AudioClip to an existing mono or stereo audio file.',
+    );
+    return reasons;
+  }
+
+  const fileStartTime = clip.getFileStartTime();
+  if (
+    !Number.isFinite(fileStartTime) ||
+    fileStartTime < 0 ||
+    (!clip.isLooping() && media.duration !== undefined && fileStartTime >= media.duration)
+  ) {
+    addBinBlocker(
+      'audio-offset-out-of-bounds',
+      `Set a source offset within the audio file "${authoredPath}".`,
+      'Adjust the AudioClip start offset to lie within the verified recording duration.',
+    );
+  }
+
+  const excerpt = clip.getExcerpt();
+  const needsPrepared = needsPreparedClipAudio(clip);
+  if (excerpt || needsPrepared) {
+    const sampleRate = media.sampleRate;
+    const frameCount =
+      media.frameCount ??
+      (media.duration !== undefined && sampleRate
+        ? Math.round(media.duration * sampleRate)
+        : undefined);
+    const sourceInSeconds = excerpt ? fileStartTime : 0;
+    const sourceOutSeconds =
+      excerpt?.endSeconds ?? (frameCount && sampleRate ? frameCount / sampleRate : undefined);
+    if (
+      !sampleRate ||
+      !frameCount ||
+      sourceOutSeconds === undefined ||
+      !Number.isFinite(sourceOutSeconds) ||
+      Math.round(sourceOutSeconds * sampleRate) > frameCount ||
+      Math.round(sourceOutSeconds * sampleRate) <= Math.round(sourceInSeconds * sampleRate)
+    ) {
+      addBinBlocker(
+        'audio-excerpt-out-of-bounds',
+        `AudioClip "${clip.getName() || authoredPath}": verify the source excerpt or relink the recording.`,
+        'Trim the excerpt within the verified recording duration or relink the file.',
+      );
+    }
+  }
+
+  if (!needsPrepared) {
+    const path = manifest.playbackPaths?.get(authoredPath);
+    if (!path) {
+      addBinBlocker(
+        'missing-audio-file',
+        `Resolve or relink the audio file "${authoredPath}" before launching this clip.`,
+        'Relink the AudioClip to a playable local audio file.',
+      );
+    } else {
+      const bytes = CLIP_FILENAME_ENCODER.encode(path);
+      if (
+        bytes.length === 0 ||
+        bytes.length > MAX_CLIP_PLAYBACK_PATH_BYTES ||
+        path.includes('\0') ||
+        CLIP_FILENAME_DECODER.decode(bytes) !== path
+      ) {
+        addBinBlocker(
+          'invalid-audio-path',
+          `Relink "${authoredPath}" to an audio file with a supported UTF-8 path.`,
+          'Move or relink the audio file to a valid UTF-8 path under 4,096 bytes.',
+        );
+      }
+    }
+  }
+
+  return reasons;
+}
+
+function assessAudioClipCell(
+  cell: OccupiedCell,
+  audio: AudioClip,
+  sceneId: string,
+  track: Track | undefined,
+  score: ReturnType<BlueData['getScore']>,
+  context: TimeContext,
+  secondsPerBeat: number | undefined,
+  options: ClipPlaybackEligibilityOptions,
+  addReason: (reason: ClipPlaybackEligibilityReason) => void,
+  deferredChecks: Set<string>,
+): void {
+  if (!audio.getAudioFile().trim()) {
+    addReason({
+      kind: 'bin',
+      status: 'blocked',
+      code: 'blank-audio-file',
+      message: 'An audio clip needs a nonblank file path.',
+      remedy: 'Choose or relink a WAV or AIFF file for this AudioClip.',
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+  }
+  if (
+    (track && track.getNoteProcessorChain().getProcessors().length > 0) ||
+    score.getNoteProcessorChain().getProcessors().length > 0
+  ) {
+    addReason({
+      kind: 'bin',
+      status: 'blocked',
+      code: 'audio-clip-processors-disallowed',
+      message: 'Remove the Track and Score note processors before launching an AudioClip.',
+      remedy: 'Clear note processors on the owning Track and Score for AudioClip playback.',
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+  }
+  if (![audio.getFadeIn(), audio.getFadeOut()].every((v) => Number.isFinite(v) && v >= 0)) {
+    addReason({
+      kind: 'bin',
+      status: 'blocked',
+      code: 'invalid-audio-fades',
+      message: 'Use finite, nonnegative audio fades.',
+      remedy: 'Set finite nonnegative fade-in and fade-out durations.',
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+  }
+  const durationBeats = audio.getTimelineDurationBeats(context);
+  if (!Number.isFinite(durationBeats) || durationBeats <= 0) {
+    addReason({
+      kind: 'bin',
+      status: 'blocked',
+      code: 'invalid-clip-duration',
+      message: 'Set a finite positive clip duration.',
+      remedy: 'Set a positive duration or valid excerpt for this AudioClip.',
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+  } else if (
+    secondsPerBeat !== undefined &&
+    audio.getFadeIn() + audio.getFadeOut() > durationBeats * secondsPerBeat
+  ) {
+    addReason({
+      kind: 'bin',
+      status: 'blocked',
+      code: 'audio-fades-exceed-duration',
+      message: 'Shorten the audio fades to fit within the clip duration.',
+      remedy: 'Reduce fade-in or fade-out so their sum fits within the clip duration.',
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+  }
+
+  const fileStartTime = audio.getFileStartTime();
+  if (!Number.isFinite(fileStartTime) || fileStartTime < 0) {
+    addReason({
+      kind: 'bin',
+      status: 'blocked',
+      code: 'invalid-audio-offset',
+      message: 'Set a finite nonnegative audio file offset.',
+      remedy: 'Set a nonnegative source offset in seconds.',
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+  }
+  const excerpt = audio.getExcerpt();
+  if (
+    excerpt &&
+    (!Number.isFinite(excerpt.endSeconds) ||
+      excerpt.endSeconds <= fileStartTime ||
+      (isSyncedAudioClipMode(excerpt.mode) &&
+        !(
+          typeof excerpt.sourceBpm === 'number' &&
+          Number.isFinite(excerpt.sourceBpm) &&
+          excerpt.sourceBpm > 0
+        )))
+  ) {
+    addReason({
+      kind: 'bin',
+      status: 'blocked',
+      code: 'invalid-audio-excerpt',
+      message: 'AudioClip excerpt bounds or source BPM are invalid.',
+      remedy: 'Set valid excerpt bounds and a positive source BPM.',
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+  }
+  if (needsPreparedClipAudio(audio)) {
+    deferredChecks.add('Time-stretched or reversed audio derivative rendering runs at launch.');
+  }
+
+  if (!audio.getAudioFile().trim()) return;
+  if (options.layoutManifest == null) {
+    deferredChecks.add(
+      'Host audio file existence, channel layout, and excerpt bounds are verified by the host or at launch.',
+    );
+    addReason({
+      kind: 'bin',
+      status: 'outstanding',
+      code: 'media-observation-outstanding',
+      message: `Audio file "${audio.getAudioFile()}" requires host media verification before launch.`,
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+    return;
+  }
+  for (const mediaReason of assessAudioClipManifest(
+    audio,
+    options.layoutManifest,
+    sceneId,
+    cell.groupId,
+    cell.trackId,
+    cell.id,
+  )) {
+    addReason(mediaReason);
+  }
+}
+
+function assessSoundObjectCell(
+  data: BlueData,
+  cell: OccupiedCell,
+  item: SoundObject,
+  sceneId: string,
+  track: Track | undefined,
+  score: ReturnType<BlueData['getScore']>,
+  context: TimeContext,
+  trackProcessorsValid: boolean,
+  scoreProcessorsValid: boolean,
+  arrangementTargets: ArrangementTargetRegistry,
+  allowEmptyCycle: boolean,
+  addReason: (reason: ClipPlaybackEligibilityReason) => void,
+  deferredChecks: Set<string>,
+): { events: number; fields: number } {
+  const durationBeats = item.getSubjectiveDuration().toBeats(context);
+  if (!Number.isFinite(durationBeats) || durationBeats <= 0) {
+    addReason({
+      kind: 'bin',
+      status: 'blocked',
+      code: 'invalid-clip-duration',
+      message: 'Set a finite positive clip duration.',
+      remedy: 'Set a positive subjective duration on the clip.',
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+  }
+
+  const refResult = inspectSoundObjectReferences(data, item);
+  if (!refResult.ok) {
+    addReason({
+      kind: 'bin',
+      status: 'blocked',
+      code: refResult.code,
+      message: refResult.message,
+      remedy: refResult.remedy,
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+    return { events: 0, fields: 0 };
+  }
+
+  let instanceProcessorsValid = true;
+  for (const instance of refResult.instanceChain) {
+    const instProcErr = validateClipProcessorChain(instance.getNoteProcessorChain());
+    if (instProcErr !== null) {
+      instanceProcessorsValid = false;
+      addReason({
+        kind: 'bin',
+        status: 'blocked',
+        code: 'unsupported-instance-processors',
+        message: instProcErr,
+        remedy: 'Use only finite Add or Multiply note processors on p4 or p5 on the Instance.',
+        sceneId,
+        groupId: cell.groupId,
+        trackId: cell.trackId,
+        clipId: cell.id,
+      });
+      break;
+    }
+  }
+
+  const source = refResult.source;
+  const sourceProcErr = validateClipProcessorChain(source.getNoteProcessorChain());
+  const sourceProcessorsValid = sourceProcErr === null;
+  if (!sourceProcessorsValid) {
+    addReason({
+      kind: 'bin',
+      status: 'blocked',
+      code: 'unsupported-source-processors',
+      message: sourceProcErr,
+      remedy: 'Use only finite Add or Multiply note processors on p4 or p5 on the clip source.',
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+  }
+
+  const isPianoRoll =
+    source instanceof PianoRoll && Object.getPrototypeOf(source) === PianoRoll.prototype;
+  const isGenericScore =
+    source instanceof GenericScore && Object.getPrototypeOf(source) === GenericScore.prototype;
+
+  if (!isPianoRoll && !isGenericScore) {
+    addReason({
+      kind: 'bin',
+      status: 'blocked',
+      code: 'unsupported-sound-object',
+      message:
+        'Use a PianoRoll, a numeric GenericScore, a compatible library Instance, or a file-backed AudioClip.',
+      remedy:
+        'Convert or replace this clip with a PianoRoll, numeric GenericScore, compatible Instance, or AudioClip.',
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+    return { events: 0, fields: 0 };
+  }
+
+  let sourceQualifies = true;
+  if (source instanceof PianoRoll && Object.getPrototypeOf(source) === PianoRoll.prototype) {
+    try {
+      qualifyRuntimeScoreRollNotes([source], context);
+    } catch (error) {
+      sourceQualifies = false;
+      const message = error instanceof Error ? error.message : String(error);
+      addReason({
+        kind: 'bin',
+        status: 'blocked',
+        code: message.includes('capacity')
+          ? 'clip-event-limit-exceeded'
+          : 'invalid-piano-roll-template',
+        message,
+        remedy: message.includes('capacity')
+          ? 'Reduce the number of notes or increase the repeat point.'
+          : 'Use a positive integer PianoRoll instrument and valid numeric/field note templates.',
+        sceneId,
+        groupId: cell.groupId,
+        trackId: cell.trackId,
+        clipId: cell.id,
+      });
+    }
+  } else if (
+    source instanceof GenericScore &&
+    Object.getPrototypeOf(source) === GenericScore.prototype
+  ) {
+    try {
+      validateNumericGenericScoreText(source.getScoreText());
+    } catch (error) {
+      sourceQualifies = false;
+      const message = error instanceof Error ? error.message : String(error);
+      addReason({
+        kind: 'bin',
+        status: 'blocked',
+        code: message.includes('Reduce the number of events')
+          ? 'clip-event-limit-exceeded'
+          : 'malformed-numeric-score',
+        message,
+        remedy: message.includes('Reduce the number of events')
+          ? 'Reduce the number of events or p-fields in this GenericScore.'
+          : 'Use explicit numeric i-statements with at least 3 numeric p-fields per line.',
+        sceneId,
+        groupId: cell.groupId,
+        trackId: cell.trackId,
+        clipId: cell.id,
+      });
+    }
+  }
+
+  if (
+    !sourceQualifies ||
+    !instanceProcessorsValid ||
+    !sourceProcessorsValid ||
+    !trackProcessorsValid ||
+    !scoreProcessorsValid ||
+    !Number.isFinite(durationBeats) ||
+    durationBeats <= 0
+  ) {
+    return { events: 0, fields: 0 };
+  }
+
+  // Generate pure numeric events without touching scripts, orchestra compilation, or project state.
+  let generatedNotes: NoteList;
+  try {
+    const emptyCompileData = CompileData.createEmptyCompileData();
+    let sourceId = 0;
+    setRuntimeScoreSources(
+      emptyCompileData,
+      source instanceof PianoRoll && Object.getPrototypeOf(source) === PianoRoll.prototype
+        ? copyRuntimeScoreSourceKeys([source], [source], () => String(sourceId++))
+        : new Map(),
+    );
+    beginRuntimeClipScore(emptyCompileData);
+    generatedNotes = item.generateForCSD(context, emptyCompileData, 0, -1);
+    if (track) generatedNotes = track.getNoteProcessorChain().apply(generatedNotes);
+    generatedNotes = score.getNoteProcessorChain().apply(generatedNotes);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    addReason({
+      kind: 'bin',
+      status: 'blocked',
+      code: message.includes('capacity') ? 'clip-event-limit-exceeded' : 'note-generation-failed',
+      message,
+      remedy: 'Check the clip duration, repeat point, and note processor p-field values.',
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+    return { events: 0, fields: 0 };
+  }
+
+  if (!generatedNotes.length && !allowEmptyCycle) {
+    addReason({
+      kind: 'bin',
+      status: 'blocked',
+      code: 'empty-clip-cycle',
+      message: 'Add at least one playable event to this clip.',
+      remedy: 'Add at least one note inside the clip duration.',
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+    return { events: 0, fields: 0 };
+  }
+  if (generatedNotes.length > MAX_RUNTIME_SCORE_EVENTS) {
+    addReason({
+      kind: 'bin',
+      status: 'blocked',
+      code: 'clip-event-limit-exceeded',
+      message: 'Reduce the number of events in this clip.',
+      remedy: 'Keep generated clip events within the 8,192-event limit.',
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+    return { events: 0, fields: 0 };
+  }
+
+  const trackInstrument = track?.getInstrument() ?? null;
+  const hasEnabledTrackInstrument = Boolean(trackInstrument && trackInstrument.isEnabled());
+  const usedArrangementTargets = new Set<number>();
+  let usedTrackOverride = false;
+  let events = 0;
+  let fields = 0;
+
+  for (const note of generatedNotes) {
+    const checked = validateNoteBoundsAndPFields(note, durationBeats);
+    if (!checked.ok) {
+      addReason({
+        kind: 'bin',
+        status: 'blocked',
+        code: checked.code,
+        message: checked.message,
+        remedy:
+          checked.code === 'note-out-of-bounds'
+            ? 'Adjust note timings or increase the clip duration so every note fits inside.'
+            : 'Ensure all note p-fields are finite numbers within the p-field limit.',
+        sceneId,
+        groupId: cell.groupId,
+        trackId: cell.trackId,
+        clipId: cell.id,
+      });
+      continue;
+    }
+
+    events += 1;
+    fields += checked.pfields.length;
+
+    const authoredP1 = checked.pfields[0]!;
+    const rawNumber = Math.trunc(authoredP1);
+    const sentinel = rawNumber === 1 ? 2 : 1;
+    const overriddenP1 = hasEnabledTrackInstrument
+      ? Number(replaceTrackInstrumentP1(note.getPField(1), sentinel))
+      : authoredP1;
+    const overriddenNumber = Math.trunc(overriddenP1);
+
+    if (hasEnabledTrackInstrument && overriddenNumber === sentinel) {
+      usedTrackOverride = true;
+    } else if (authoredP1 >= 1 && arrangementTargets.enabled.has(rawNumber)) {
+      usedArrangementTargets.add(rawNumber);
+    } else if (authoredP1 >= 1 && arrangementTargets.disabled.has(rawNumber)) {
+      addReason({
+        kind: 'bin',
+        status: 'blocked',
+        code: 'disabled-instrument-target',
+        message: `Arrangement instrument ${rawNumber} is disabled for p1 (currently ${authoredP1}).`,
+        remedy: `Enable Arrangement instrument ${rawNumber} or assign an enabled instrument to the Track.`,
+        sceneId,
+        groupId: cell.groupId,
+        trackId: cell.trackId,
+        clipId: cell.id,
+      });
+    } else {
+      addReason({
+        kind: 'bin',
+        status: 'blocked',
+        code: 'missing-instrument-target',
+        message: `Assign an instrument to the Track or choose an enabled Arrangement instrument for p1 (currently ${authoredP1}).`,
+        remedy:
+          'Assign an enabled instrument to this Track or add an enabled numeric Arrangement instrument matching p1.',
+        sceneId,
+        groupId: cell.groupId,
+        trackId: cell.trackId,
+        clipId: cell.id,
+      });
+    }
+  }
+
+  if (usedTrackOverride && trackInstrument) {
+    const verification = classifyInstrumentVerification(trackInstrument);
+    if (verification.status === 'outstanding') {
+      if (verification.code === 'script-instrument-outstanding') {
+        deferredChecks.add('Scripted instrument evaluation runs at launch.');
+      }
+      addReason({
+        kind: 'track',
+        status: 'outstanding',
+        code: verification.code,
+        message: verification.message,
+        sceneId,
+        groupId: cell.groupId,
+        trackId: cell.trackId,
+        clipId: cell.id,
+      });
+    }
+  }
+
+  for (const targetNumber of usedArrangementTargets) {
+    for (const instr of arrangementTargets.enabled.get(targetNumber) ?? []) {
+      const verification = classifyInstrumentVerification(instr);
+      if (verification.status === 'outstanding') {
+        if (verification.code === 'script-instrument-outstanding') {
+          deferredChecks.add('Scripted instrument evaluation runs at launch.');
+        }
+        addReason({
+          kind: 'bin',
+          status: 'outstanding',
+          code: verification.code,
+          message: verification.message,
+          sceneId,
+          groupId: cell.groupId,
+          trackId: cell.trackId,
+          clipId: cell.id,
+        });
+      }
+    }
+  }
+
+  return { events, fields };
+}
+
+/**
+ * Evaluates pre-launch Clips eligibility for one occupied bin or one scene without executing project scripts or compiling Csound orchestras.
+ *
+ * Shares the project profile, Track ownership, `NoteProcessorChain`, `Instance` chain, `AudioClip`,
+ * `PianoRoll`, `GenericScore`, and Track/Arrangement instrument resolution rules with launch preparation.
+ * Never calls `buildRuntimeScoreCSD`, `buildRuntimeClipCSDAsync`, `Arrangement.generateOrchestraAsync`,
+ * or any JS/Python/Clojure runtime.
+ *
+ * @param data - Canonical project containing the target scene or bin.
+ * @param target - Scene or specific bin selection to inspect.
+ * @param options - Optional host-observed audio layout manifest.
+ * @returns Structured eligibility status (`'passed'`, `'blocked'`, or `'outstanding'`), typed reasons, and deferred launch checks.
+ */
+export function assessClipPlaybackEligibility(
+  data: BlueData,
+  target: ClipPlaybackEligibilityTarget,
+  options: ClipPlaybackEligibilityOptions = {},
+): ClipPlaybackEligibilityResult {
+  const reasons: ClipPlaybackEligibilityReason[] = [];
+  const deferredChecks = new Set<string>([
+    'Csound orchestra, UDO, mixer routing, and opcode compilation run at launch.',
+  ]);
+  const seenReasonKeys = new Set<string>();
+  const addReason = (reason: ClipPlaybackEligibilityReason) => {
+    const dedupKey = [
+      reason.kind,
+      reason.status,
+      reason.code,
+      reason.sceneId ?? '',
+      reason.groupId ?? '',
+      reason.trackId ?? '',
+      reason.clipId ?? '',
+    ].join('\0');
+    if (seenReasonKeys.has(dedupKey)) return;
+    seenReasonKeys.add(dedupKey);
+    reasons.push(reason);
+  };
+
+  // 1. Project profile, tempo, Score processors, and unique Track IDs.
+  const profile = collectProjectProfileDiagnostics(data);
+  for (const diag of profile.diagnostics) {
+    addReason({
+      kind: 'project',
+      status: 'blocked',
+      code: diag.code,
+      message: diag.message,
+      remedy: diag.remedy,
+    });
+  }
+
+  const score = data.getScore();
+  const scoreProcessorError = validateClipProcessorChain(score.getNoteProcessorChain());
+  const scoreProcessorsValid = scoreProcessorError === null;
+  if (!scoreProcessorsValid) {
+    addReason({
+      kind: 'project',
+      status: 'blocked',
+      code: 'unsupported-score-processors',
+      message: scoreProcessorError,
+      remedy: 'Use only finite Add or Multiply note processors on p4 or p5 in the Score chain.',
+    });
+  }
+
+  const trackRegistry = collectScoreTrackRegistry(data);
+  for (const dup of trackRegistry.duplicates) {
+    addReason({
+      kind: 'project',
+      status: 'blocked',
+      code: 'duplicate-track-id',
+      message: 'Clips playback requires unique Track IDs.',
+      remedy: 'Assign distinct Track IDs across all Track Layer Groups.',
+      groupId: dup.groupId,
+      trackId: dup.trackId,
+    });
+  }
+
+  // 2. Resolve target scene and occupied bin(s).
+  const scene = data.getClips().getScene(target.sceneId);
+  if (!scene) {
+    addReason({
+      kind: 'bin',
+      status: 'blocked',
+      code: 'missing-scene',
+      message: 'The requested scene no longer exists.',
+      remedy: 'Select an existing scene in the Clips grid.',
+      sceneId: target.sceneId,
+      ...(target.clipId !== undefined ? { clipId: target.clipId } : {}),
+    });
+  } else {
+    const cellsToCheck: OccupiedCell[] = [];
+    if (target.clipId !== undefined) {
+      const cell = scene.cells.find(
+        (entry): entry is OccupiedCell => entry.kind === 'clip' && entry.id === target.clipId,
+      );
+      if (!cell) {
+        addReason({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'missing-clip',
+          message: 'The requested clip no longer exists in its scene.',
+          remedy: 'Select an occupied clip bin or place a clip in this cell.',
+          sceneId: scene.id,
+          clipId: target.clipId,
+        });
+      } else {
+        cellsToCheck.push(cell);
+      }
+    } else {
+      for (const entry of scene.cells) {
+        if (entry.kind === 'clip') cellsToCheck.push(entry);
+      }
+    }
+
+    const context =
+      profile.bpm !== undefined
+        ? createClipPlaybackContext(data, profile.bpm)
+        : score.getTimeContext();
+    const secondsPerBeat = profile.bpm !== undefined ? 60 / profile.bpm : undefined;
+    const arrangementTargets = collectArrangementTargets(data);
+    const allowEmptyCycle = target.allowEmptyCycle ?? false;
+    let totalSceneEvents = 0;
+    let totalSceneFields = 0;
+
+    for (const cell of cellsToCheck) {
+      const track = trackRegistry.tracksByAddress.get(trackAddressKey(cell.groupId, cell.trackId));
+      if (!track) {
+        addReason({
+          kind: 'track',
+          status: 'blocked',
+          code: 'missing-track',
+          message: 'Choose an existing Track.',
+          remedy: 'Move or reassign this clip to an existing Track in the Score.',
+          sceneId: scene.id,
+          groupId: cell.groupId,
+          trackId: cell.trackId,
+          clipId: cell.id,
+        });
+      }
+
+      const trackProcessorError = track
+        ? validateClipProcessorChain(track.getNoteProcessorChain())
+        : null;
+      const trackProcessorsValid = trackProcessorError === null;
+      if (track && !trackProcessorsValid) {
+        addReason({
+          kind: 'track',
+          status: 'blocked',
+          code: 'unsupported-track-processors',
+          message: trackProcessorError,
+          remedy: 'Use only finite Add or Multiply note processors on p4 or p5 in the Track chain.',
+          sceneId: scene.id,
+          groupId: cell.groupId,
+          trackId: cell.trackId,
+          clipId: cell.id,
+        });
+      }
+
+      if (cell.item.getStartTime().toBeats(context) !== 0) {
+        addReason({
+          kind: 'bin',
+          status: 'blocked',
+          code: 'nonzero-clip-start',
+          message: 'The outer clip start must be zero.',
+          remedy: 'Reset the clip start time to beat 0.',
+          sceneId: scene.id,
+          groupId: cell.groupId,
+          trackId: cell.trackId,
+          clipId: cell.id,
+        });
+      }
+
+      if (cell.item instanceof AudioClip) {
+        assessAudioClipCell(
+          cell,
+          cell.item,
+          scene.id,
+          track,
+          score,
+          context,
+          secondsPerBeat,
+          options,
+          addReason,
+          deferredChecks,
+        );
+      } else {
+        const counts = assessSoundObjectCell(
+          data,
+          cell,
+          cell.item,
+          scene.id,
+          track,
+          score,
+          context,
+          trackProcessorsValid,
+          scoreProcessorsValid,
+          arrangementTargets,
+          allowEmptyCycle,
+          addReason,
+          deferredChecks,
+        );
+        totalSceneEvents += counts.events;
+        totalSceneFields += counts.fields;
+      }
+    }
+
+    if (
+      totalSceneEvents > MAX_RUNTIME_SCORE_EVENTS ||
+      totalSceneFields > MAX_RUNTIME_SCORE_TOTAL_PFIELDS
+    ) {
+      addReason({
+        kind: 'project',
+        status: 'blocked',
+        code: 'scene-event-limit-exceeded',
+        message: 'Launch fewer clips or reduce the number of events and p-fields.',
+        remedy: 'Reduce the total event or p-field count across the scene.',
+        sceneId: scene.id,
+      });
+    }
+  }
+
+  if (target.clipId !== undefined) {
+    deferredChecks.add(
+      'Final scene-wide event capacity and engine admission are verified on launch.',
+    );
+  }
+
+  const hasBlocker = reasons.some((reason) => reason.status === 'blocked');
+  const hasOutstanding = reasons.some((reason) => reason.status === 'outstanding');
+  const status: ClipPlaybackEligibilityStatus = hasBlocker
+    ? 'blocked'
+    : hasOutstanding
+      ? 'outstanding'
+      : 'passed';
+
+  return {
+    status,
+    target,
+    reasons,
+    deferredChecks: [...deferredChecks],
+  };
 }
 
 function clipPlan(
@@ -275,12 +1499,8 @@ function clipPlan(
   snapshot.setRenderStartTime(0);
   snapshot.setRenderEndTime(-1);
   const score = snapshot.getScore();
-  const context = score.getTimeContext();
-  context.setSampleRate(sources.getTimeContext().getSampleRate());
-  const clock = new TempoMap();
-  clock.setTempo(bpm);
-  clock.setEnabled(true);
-  context.setTempoMap(clock);
+  const context = createClipPlaybackContext(data, bpm);
+  score.setTimeContext(context);
   qualifyRuntimeScoreProcessors(score.getNoteProcessorChain());
   score.splice(0);
 

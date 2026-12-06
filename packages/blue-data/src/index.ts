@@ -56,11 +56,18 @@ export type {
 export { buildStandardCSD, buildStandardCSDAsync } from './blue-data/csd-policy';
 export { prepareRuntimeScore } from './score/runtime-score';
 export {
+  assessClipPlaybackEligibility,
   getClipPlaybackProfile,
   getClipPlaybackTempo,
   needsPreparedClipAudio,
   prepareClipPlayback,
   prepareClipPlaybackAsync,
+  type ClipPlaybackEligibilityOptions,
+  type ClipPlaybackEligibilityReason,
+  type ClipPlaybackEligibilityReasonKind,
+  type ClipPlaybackEligibilityResult,
+  type ClipPlaybackEligibilityStatus,
+  type ClipPlaybackEligibilityTarget,
   type ClipPlaybackOptions,
 } from './clips/clip-playback';
 export type {
