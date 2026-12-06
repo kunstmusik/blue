@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { BrowserWindow } from 'electron';
 import {
   AudioClip,
   BlueData,
@@ -570,7 +571,7 @@ describe('real Clips runtime feedback acoustic sync (T017)', () => {
   }
 
   function detectMarkerFrames(
-    samples: Float32Array,
+    samples: Float64Array,
     channels: number,
     sampleRate: number,
     minGapSeconds = 0.08,
@@ -605,7 +606,14 @@ describe('real Clips runtime feedback acoustic sync (T017)', () => {
         const preparation = new ClipStretchPreparation({
           executeCsound: (request, hooks) => service.executeCsound(request, hooks),
         });
-        const bridge = new EngineBridge(null, engine, undefined, service, 'realtime');
+        const bridge = new EngineBridge(
+          new BrowserWindow(),
+          engine,
+          undefined,
+          undefined,
+          'realtime',
+          service,
+        );
         try {
           const sourceName = 'markers.wav';
           const sourceMarkers = {
@@ -811,12 +819,14 @@ describe('real Clips runtime feedback acoustic sync (T017)', () => {
             },
             { timeout: 6000 },
           );
-          const direct1EditedSnap = snapshots.findLast(
-            (s) =>
-              s.timing?.mode === 'precise' &&
-              s.instances?.[0]?.clipId === 'direct-1bar' &&
-              s.instances[0].audibleRevision !== direct1Rev,
-          )!;
+          const direct1EditedSnap = snapshots
+            .filter(
+              (s) =>
+                s.timing?.mode === 'precise' &&
+                s.instances?.[0]?.clipId === 'direct-1bar' &&
+                s.instances[0].audibleRevision !== direct1Rev,
+            )
+            .at(-1)!;
           const direct1EditFrame = direct1EditedSnap.timing!.observationFrame;
           await vi.waitFor(
             () =>
@@ -841,9 +851,12 @@ describe('real Clips runtime feedback acoustic sync (T017)', () => {
           ).toEqual({ ok: true });
           await vi.waitFor(
             () => {
-              const prepSnap = snapshots.findLast(
-                (s) => s.timing?.mode === 'precise' && s.instances?.[0]?.clipId === 'prepared-1bar',
-              );
+              const prepSnap = snapshots
+                .filter(
+                  (s) =>
+                    s.timing?.mode === 'precise' && s.instances?.[0]?.clipId === 'prepared-1bar',
+                )
+                .at(-1);
               expect(prepSnap?.instances?.[0]?.audioSource?.readerMode).toBe('prepared-excerpt');
               expect(prepSnap?.timing?.observationFrame).toBeGreaterThan(
                 direct1EditFrame + Math.round(outputRate * 0.9),
@@ -868,9 +881,11 @@ describe('real Clips runtime feedback acoustic sync (T017)', () => {
           ).toEqual({ ok: true });
           await vi.waitFor(
             () => {
-              const snap4 = snapshots.findLast(
-                (s) => s.timing?.mode === 'precise' && s.instances?.[0]?.clipId === 'direct-4bar',
-              );
+              const snap4 = snapshots
+                .filter(
+                  (s) => s.timing?.mode === 'precise' && s.instances?.[0]?.clipId === 'direct-4bar',
+                )
+                .at(-1);
               expect(snap4?.timing?.observationFrame).toBeGreaterThan(
                 before4BarFrame + Math.round(outputRate * 1.75),
               );
@@ -903,9 +918,9 @@ describe('real Clips runtime feedback acoustic sync (T017)', () => {
             const expectedMarkerPhase = Math.round(expectedRatio * cycle);
 
             // Locate the most recent rendered marker peak within [obsFrame - cycle, obsFrame].
-            const matchingPeak = peaks.findLast(
-              (p) => p <= obsFrame && p >= Math.max(0, obsFrame - cycle),
-            );
+            const matchingPeak = peaks
+              .filter((p) => p <= obsFrame && p >= Math.max(0, obsFrame - cycle))
+              .at(-1);
             expect(
               matchingPeak,
               `Expected acoustic marker for ${label} within [${Math.max(0, obsFrame - cycle)}, ${obsFrame}]; peaks=${JSON.stringify(peaks)}`,

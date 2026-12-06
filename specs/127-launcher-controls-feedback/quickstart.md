@@ -30,9 +30,8 @@ pnpm --filter @blue/app test src/main/clip-playback.test.ts src/main/engine-brid
 pnpm --filter @blue/app run test:browser src/renderer/browser/clips-panel.browser.test.tsx
 pnpm --filter @blue/engine-native test
 ctest --test-dir native/blue-engine/build-darwin-arm64-release -C Release -R 'RuntimeScore(Reconciliation|Protocol|ClipsCsoundIntegration)Tests|EngineCapabilitiesTests' --output-on-failure
-pnpm --filter @blue/app build:main
-pnpm --filter @blue/app build:preload
-pnpm --filter @blue/app build:renderer
+pnpm --filter @blue/app exec tsc -p tsconfig.host-tests.json
+pnpm build
 pnpm test
 pnpm lint
 git diff --check

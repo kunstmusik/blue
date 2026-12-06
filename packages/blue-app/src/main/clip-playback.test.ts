@@ -31,6 +31,7 @@ import { readAudioFileMetadataHeader } from './audio-file-metadata';
 import { clipsHistory } from './clips-history-test-support';
 import { buildMeterBindingMapPayload } from './meter-binding';
 import type { RuntimeScoreRevision } from './engine-bridge';
+import { createDeferred } from './project-history-test-support';
 
 function launcher(grid: ClipLaunchQuantization = 'None') {
   const fixture = clipsHistory();
@@ -90,7 +91,10 @@ function launcher(grid: ClipLaunchQuantization = 'None') {
     stop,
     notify,
   });
-  const request = (sceneId: string, clipId?: string): ClipPlaybackRequest => ({
+  const request = (
+    sceneId: string,
+    clipId?: string,
+  ): Extract<ClipPlaybackRequest, { sceneId: string }> => ({
     documentId,
     sessionId: session.read().sessionId,
     revision: fixture.revision(),
@@ -1137,34 +1141,33 @@ describe('Clips launcher ownership', () => {
           clipId: 'drum',
           performanceId,
         });
-      let resume!: () => void;
-      let preparation: AbortSignal | undefined;
-      const block = () =>
+      const block = () => {
+        const entered = createDeferred<AbortSignal | undefined>();
+        const resume = createDeferred<void>();
         prepare.mockImplementationOnce(async (project, selection, compiled, scope) => {
-          preparation = scope?.signal;
-          await new Promise<void>((resolve) => {
-            resume = resolve;
-          });
+          entered.resolve(scope?.signal);
+          await resume.promise;
           return prepareProjectClips(project, selection, null, { compiled, scope });
         });
+        return { entered: entered.promise, resume: resume.resolve };
+      };
 
-      block();
+      const fillPreparation = block();
       const pendingFill = controller.command({ ...request(fill.id, 'fill'), performanceId });
-      await vi.waitFor(() => expect(preparation).toBeDefined());
+      const fillSignal = await fillPreparation.entered;
       const lateCancel = cancelDrum();
-      expect(preparation?.aborted).toBe(false);
-      resume();
+      expect(fillSignal?.aborted).toBe(false);
+      fillPreparation.resume();
       expect(await pendingFill).toEqual({ ok: true });
       expect(await lateCancel).toEqual({ ok: true });
       expect(controller.readStatus().playingClipIds).toEqual(['fill']);
 
-      preparation = undefined;
-      block();
+      const scenePreparation = block();
       const pendingScene = controller.command({ ...request(verse.id), performanceId });
-      await vi.waitFor(() => expect(preparation).toBeDefined());
+      const sceneSignal = await scenePreparation.entered;
       const cancelScene = cancelDrum();
-      expect(preparation?.aborted).toBe(true);
-      resume();
+      expect(sceneSignal?.aborted).toBe(true);
+      scenePreparation.resume();
       expect(await pendingScene).toMatchObject({ ok: false });
       expect(await cancelScene).toEqual({ ok: true });
       expect(controller.readStatus().playingClipIds).toEqual(['fill']);
@@ -1665,8 +1668,8 @@ describe('Clips pre-launch eligibility reads', () => {
         .getClips()
         .setCell(scene.id, { ...addr(0), kind: 'clip', id: 'drums', item: audio, mode: 'loop' });
 
-      const enteredHeader = Promise.withResolvers<void>();
-      const resumeHeader = Promise.withResolvers<void>();
+      const enteredHeader = createDeferred<void>();
+      const resumeHeader = createDeferred<void>();
       const inspectAudio = vi.fn(readAudioFileMetadataHeader);
       const controller = new ClipPlaybackController(
         { read: () => session.read(), prepare, start, publish, stop, notify },
@@ -2109,7 +2112,7 @@ it('tracks verified audioSource across mid-loop edit, commit->undo->redo at wrap
       return {
         path: join(dir, `prepared-${idx}.wav`),
         sampleRate: 48000,
-        channels: 1,
+        channels: 1 as const,
         frames: Math.round((req.sourceOutSeconds - req.sourceInSeconds) * 48000) + idx * 100,
         release,
       };
@@ -2655,7 +2658,7 @@ it('matches AudioFileAccess mediaIdentity across sfDir and mediaFolder in all fo
           const lease = {
             path: join(dir, `prep-${leases.length}.wav`),
             sampleRate: 48000,
-            channels: 2,
+            channels: 2 as const,
             frames: 48000,
             release: vi.fn(),
           };

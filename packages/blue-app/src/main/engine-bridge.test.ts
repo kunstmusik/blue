@@ -1608,6 +1608,8 @@ i1 0 1
         allocateEndpoints: async () => ({
           controlPort: 5555,
           pubPort: 5556,
+          controlEndpoint: 'tcp://127.0.0.1:5555',
+          pubEndpoint: 'tcp://127.0.0.1:5556',
         }),
       },
     );

@@ -43,6 +43,7 @@ import {
 import { EngineBridge } from '../engine-bridge';
 import { EngineSession } from '../engine-session';
 import { FakeChildProcess, FakeEngineClient } from '../engine-session.test-support';
+import { createDeferred } from '../project-history-test-support';
 import * as workbenchWindowHost from '../workbench-window-host';
 
 vi.mock('electron', () => ({
@@ -73,8 +74,8 @@ describe('playback/runtime IPC registrar', () => {
       reasons: [],
       deferredChecks: [],
     } satisfies ClipEligibilityResult;
-    const docked = Promise.withResolvers<ClipEligibilityResult>();
-    const floated = Promise.withResolvers<ClipEligibilityResult>();
+    const docked = createDeferred<ClipEligibilityResult>();
+    const floated = createDeferred<ClipEligibilityResult>();
     const assess = vi
       .fn<
         (request: ClipEligibilityRequest, signal: AbortSignal) => Promise<ClipEligibilityResult>

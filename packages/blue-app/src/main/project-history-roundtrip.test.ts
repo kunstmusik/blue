@@ -4390,12 +4390,15 @@ it('keeps history, dirty state, and canonical XML unchanged across transient lau
 
   // Authored clip edit preserves commit -> undo -> redo and stable scene/Track/bin identities.
   const clipIdentity = () => {
-    const clipsModel = live().getClips();
+    const data = live();
+    const clipsModel = data.getClips();
     const cell = clipsModel.getCell(scene1.id, gId, t0Id);
+    const group = data.getScore()[0];
+    if (!(group instanceof TrackLayerGroup)) throw new Error('Expected the restored Track group');
     return {
       sceneId: clipsModel.getScene(scene1.id)?.id,
-      groupId: live().getScore()[0]?.getUniqueId(),
-      trackId: (live().getScore()[0] as TrackLayerGroup)[0]?.getUniqueId(),
+      groupId: group.getUniqueId(),
+      trackId: group[0]?.getUniqueId(),
       clipId: cell?.kind === 'clip' ? cell.id : null,
       clipName: cell?.kind === 'clip' ? cell.item.getName() : null,
     };
