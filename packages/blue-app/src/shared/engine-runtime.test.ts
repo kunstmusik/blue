@@ -42,11 +42,17 @@ describe('engine runtime shared contract', () => {
     },
   );
 
-  it.each([7, null, '', '  '])('rejects a malformed Runtime Score host status %s', (runtimeScoreHost) => {
-    expect(() =>
-      decodeEngineCompatibilityReport({ ...report, csound: { ...report.csound, runtimeScoreHost } }),
-    ).toThrow('runtimeScoreHost');
-  });
+  it.each([7, null, '', '  '])(
+    'rejects a malformed Runtime Score host status %s',
+    (runtimeScoreHost) => {
+      expect(() =>
+        decodeEngineCompatibilityReport({
+          ...report,
+          csound: { ...report.csound, runtimeScoreHost },
+        }),
+      ).toThrow('runtimeScoreHost');
+    },
+  );
 
   it('rejects inconsistent readiness and malformed arrays', () => {
     expect(() =>

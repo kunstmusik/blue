@@ -1688,7 +1688,14 @@ i1 0 1
         return;
       }
       const result = await bridge.playCSD(
-        runtimeCsd, undefined, undefined, undefined, [], undefined, undefined, startup,
+        runtimeCsd,
+        undefined,
+        undefined,
+        undefined,
+        [],
+        undefined,
+        undefined,
+        startup,
       );
       if (succeeds) {
         expect(result).toEqual({ ok: true });
