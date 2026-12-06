@@ -25,16 +25,29 @@ const engine =
   join(root, 'native', 'blue-engine', 'dist', `${platform}-${process.arch}`, name);
 const retainedDirectory = process.env.BLUE_PREPARED_CLIP_PCM_ROOT;
 const required = Boolean(retainedDirectory || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1');
-const hasCsound = spawnSync('csound', ['--version'], { encoding: 'utf8' }).status === 0;
+const stockVersion = spawnSync('csound', ['--version'], { encoding: 'utf8' });
+const hasCsound =
+  stockVersion.status === 0 &&
+  /Csound version 7\./i.test(stockVersion.stdout + stockVersion.stderr);
 const runCsound = promisify(execFile);
-const canRender = existsSync(engine) && hasCsound;
+const csoundLibraryPath = process.env.CSOUND_LIBRARY_PATH;
 const service = new EngineRuntimeService({
   isPackaged: false,
   resourcesPath: root,
   repoRoot: root,
   getSettingsEnginePath: () => engine,
-  getCsoundLibraryPath: () => process.env.CSOUND_LIBRARY_PATH ?? '',
+  getCsoundLibraryPath: () => csoundLibraryPath ?? '',
 });
+
+const nativeProbe =
+  hasCsound && (required || existsSync(engine))
+    ? await service.probe({ csoundLibraryPath })
+    : undefined;
+
+function requireAcousticRuntime() {
+  expect(hasCsound, 'Stock Csound 7 CLI is unavailable.').toBe(true);
+  expect(nativeProbe?.ok, nativeProbe?.message).toBe(true);
+}
 
 async function renderWithBlueEngine(
   directory: string,
@@ -117,9 +130,10 @@ function fixtureWave(sampleRate: number, seconds: number, hz: readonly [number, 
   return wav;
 }
 
-it.skipIf(!required && !canRender)(
+it.skipIf(!required && !nativeProbe?.ok)(
   'streams a four-minute processed Original excerpt with Score-equivalent loop and legato audio',
   async () => {
+    requireAcousticRuntime();
     const directory = await mkdtemp(join(tmpdir(), 'blue-test-clip-stream-'));
     const sourceRate = 44100;
     const seconds = 240;
@@ -268,7 +282,7 @@ endin
   20_000,
 );
 
-describe.skipIf(!required && !canRender)(
+describe.skipIf(!required && !nativeProbe?.ok)(
   'real AudioClip dry preparation and Score playback',
   () => {
     it.each([
@@ -279,6 +293,7 @@ describe.skipIf(!required && !canRender)(
     ] as const)(
       'prepares verified %i Hz %s dry PCM with the real engine worker',
       async (rate, label, period, hz) => {
+        requireAcousticRuntime();
         const directory = await mkdtemp(join(tmpdir(), 'blue-test-clip-pcm-'));
         const preparation = new ClipStretchPreparation({
           executeCsound: (request, hooks) => service.executeCsound(request, hooks),

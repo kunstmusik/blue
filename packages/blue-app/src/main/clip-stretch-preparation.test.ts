@@ -405,18 +405,22 @@ const engine =
   );
 const nativePcmRoot = process.env.BLUE_PREPARED_CLIP_PCM_ROOT;
 const requiresAudio = Boolean(nativePcmRoot || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1');
-const hasEngine = existsSync(engine);
+const csoundLibraryPath = process.env.CSOUND_LIBRARY_PATH;
 const runtime = new EngineRuntimeService({
   isPackaged: false,
   resourcesPath: repoRoot,
   repoRoot,
   getSettingsEnginePath: () => engine,
-  getCsoundLibraryPath: () => process.env.CSOUND_LIBRARY_PATH ?? '',
+  getCsoundLibraryPath: () => csoundLibraryPath ?? '',
 });
 
-it.skipIf(!requiresAudio && !hasEngine)(
+const nativeProbe =
+  requiresAudio || existsSync(engine) ? await runtime.probe({ csoundLibraryPath }) : undefined;
+
+it.skipIf(!requiresAudio && !nativeProbe?.ok)(
   'prepares audible float audio with Blue Engine from and into Unicode paths',
   async () => {
+    expect(nativeProbe?.ok, nativeProbe?.message).toBe(true);
     const privateRoot = join(directory, 'Private 部屋');
     await mkdir(privateRoot);
     const coordinator = setup((operation, hooks) => runtime.executeCsound(operation, hooks));
@@ -445,9 +449,10 @@ it.skipIf(!requiresAudio && !hasEngine)(
   },
 );
 
-it.skipIf(!requiresAudio && !hasEngine)(
+it.skipIf(!requiresAudio && !nativeProbe?.ok)(
   'prepares a long original through a bounded-lifetime relative filename',
   async () => {
+    expect(nativeProbe?.ok, nativeProbe?.message).toBe(true);
     const sourcePath = await copyToLongSource();
     const original = await readFile(request.sourcePath);
     const coordinator = setup((operation, hooks) => runtime.executeCsound(operation, hooks));
@@ -462,6 +467,7 @@ it.skipIf(!requiresAudio && !hasEngine)(
 it.runIf(Boolean(nativePcmRoot))(
   'exports the four verified private-worker files for native playback',
   async () => {
+    expect(nativeProbe?.ok, nativeProbe?.message).toBe(true);
     await mkdir(nativePcmRoot!, { recursive: true });
     const coordinator = setup((operation, hooks) => runtime.executeCsound(operation, hooks));
     for (const sampleRate of [44100, 48000]) {
