@@ -198,6 +198,54 @@ describe('CSD meter emission and MeterBindingMap', () => {
   });
 });
 
+describe('ordinary Score playback with a standalone Global Score tempo', () => {
+  it.each([
+    ['t 0 120', 60, 't 0 60.0'],
+    ['t 0 60 4 120', 60, 't 0 60.0 2.5 97.5'],
+  ])(
+    'preserves %s as the only playback directive and leaves both directives in exports',
+    async (authored, bpm, generated) => {
+      const data = createProjectWithMixer();
+      const tempo = data.getScore().getTimeContext().getTempoMap();
+      tempo.setTempoPoint(0, 0, bpm, CurveType.LINEAR);
+      if (authored === 't 0 60 4 120') tempo.setTempoPoint(1, 4, 120, CurveType.CONSTANT);
+      tempo.setEnabled(true);
+      data.setRenderEndTime(2.5);
+      data.getProjectProperties().diskAlwaysRenderEntireProject = false;
+      data.getGlobalOrcSco().setGlobalSco(authored);
+      const xml = data.saveToString();
+      const tempoLines = (csd: string) => csd.match(/^t .+$/gm);
+      const playback = data.toRealtimePlaybackCSD().csdText;
+
+      expect(tempoLines(playback)).toEqual([authored]);
+      expect((await data.toRealtimePlaybackCSDAsync()).csdText).toBe(playback);
+      expect(tempoLines(data.toCSD())).toEqual([authored, generated]);
+      expect(tempoLines(await data.toCSDAsync())).toEqual([authored, generated]);
+      expect(tempoLines(data.toDiskCSD())).toEqual([authored, generated]);
+      expect(data.saveToString()).toBe(xml);
+    },
+  );
+
+  it.each([
+    ['t 0 120\nf 1 0 4096 10 1', ''],
+    ['t 0 120 $TEMPO_END', ''],
+    ['t 0 60 4 90 2 120', ''],
+    ['t 0 120', 't 0 90'],
+  ])(
+    'preserves mixed or unqualified tempo text in playback (%s, %s)',
+    (authored, instrumentScore) => {
+      const data = createProjectWithMixer();
+      data.getScore().getTimeContext().getTempoMap().setEnabled(true);
+      data.getGlobalOrcSco().setGlobalSco(authored);
+      const instrument = data.getArrangement().getInstrument(0);
+      if (!(instrument instanceof GenericInstrument))
+        throw new Error('Expected a GenericInstrument');
+      instrument.setGlobalSco(instrumentScore);
+      expect(data.toRealtimePlaybackCSD().csdText).toBe(data.toCSD());
+    },
+  );
+});
+
 describe('bounded AudioClip effective Score clock', () => {
   function fittedScore() {
     const data = new BlueData();

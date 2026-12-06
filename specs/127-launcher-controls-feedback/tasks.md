@@ -104,3 +104,7 @@ Paths below are relative to the repository root. A parallel marker applies only 
 ## Phase 10: Convergence
 
 - [ ] T048 Qualify the existing BlueX7 reference render with the stock Csound 7 binaries now installed in distribution CI. Compare the unchanged orchestra and score against accepted PCM on Linux and Windows, retain meaningful numerical and exact-render regression coverage, and record the observed differences. Verify that the normal package checks pass with Csound installed per T035, T044 and plan release validation (partial).
+
+## Phase 11: Convergence
+
+- [ ] T049 Preserve ordinary Score timing when qualifying Runtime Score with the installed stock Csound 7 runtime. Reproduce the whole-CSD onsets for conflicting and matching project/global tempo statements, retain the audible one-control-block comparison for every admitted case, and preserve standalone Clips and historical CSD behavior. Verify the affected acoustic tests and distribution workspace checks per T035, T043, T044 and plan release validation (partial).

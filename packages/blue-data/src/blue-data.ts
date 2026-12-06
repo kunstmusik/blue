@@ -452,6 +452,8 @@ export class BlueData implements BlueDataObject, DeepCopyable<BlueData>, History
    * containing `csdText`, automation `parameters`, `stringChannels`, `blueX7Bindings`, optional
    * `meterBindingMap` (when `emitMetering` is `true` and the mixer is enabled), `mixerGateBindings`,
    * and `pannerBindings`.
+   * A standalone numeric Global Score tempo remains authoritative for playback when the project
+   * also supplies a tempo map. The project map still provides the note generation context.
    *
    * Requires prior `initializeJavaScriptRuntime()` (or an initialized `session`) for `JavaScriptObject`
    * scripts. Use {@link toRealtimePlaybackCSDAsync} with a host-injected {@link JavaRuntimeClientContract}
@@ -467,7 +469,7 @@ export class BlueData implements BlueDataObject, DeepCopyable<BlueData>, History
     emitMetering = false,
     layoutManifest?: AudioLayoutManifest | null,
   ): RenderCsdResult {
-    return buildStandardCSD(this, 'realtime', session, emitMetering, layoutManifest);
+    return buildStandardCSD(this, 'realtime-playback', session, emitMetering, layoutManifest);
   }
 
   /**
@@ -491,7 +493,7 @@ export class BlueData implements BlueDataObject, DeepCopyable<BlueData>, History
   ): Promise<RenderCsdResult> {
     return buildStandardCSDAsync(
       this,
-      'realtime',
+      'realtime-playback',
       session,
       runtimeClient,
       emitMetering,

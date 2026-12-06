@@ -529,6 +529,15 @@ describe.skipIf(!isTrackedRuntimeScoreReady)(
         eligible: true,
       },
       {
+        name: 'matching constant maps',
+        global: 't 0 120',
+        project: 120,
+        start: 0,
+        note: 2,
+        seconds: 1,
+        eligible: true,
+      },
+      {
         name: 'ordered global ramp',
         global: 't 0 60 4 120',
         start: 0,
@@ -633,7 +642,7 @@ describe.skipIf(!isTrackedRuntimeScoreReady)(
         try {
           const baseline = await renderNoteOnset(
             path.join(directory, 'whole.wav'),
-            project.toCSD(),
+            project.toRealtimePlaybackCSD().csdText,
           );
           expect(Math.abs(baseline - fixture.seconds * 48000)).toBeLessThanOrEqual(64);
           const prepared = prepareRuntimeScore(project);

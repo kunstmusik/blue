@@ -22,8 +22,8 @@ import {
 import { getNotes } from '../utilities/score';
 import { formatBlueNumber } from '../utilities/number-format';
 
-/** Selects the realtime or disk settings used by standard CSD generation. */
-export type CsdRenderProfile = 'realtime' | 'disk';
+/** Selects archival realtime export, ordinary realtime playback, or disk rendering. */
+export type CsdRenderProfile = 'realtime' | 'realtime-playback' | 'disk';
 
 export function buildOrchestraHeader(
   blueData: BlueData,

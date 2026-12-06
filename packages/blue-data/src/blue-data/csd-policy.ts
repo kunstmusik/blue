@@ -34,6 +34,7 @@ import {
   preprocessSco,
   getTempoScore,
   getTempoMapFromScoreText,
+  readAudioClipScoreTempo,
 } from '../utilities/csd-render';
 import { TempoMap } from '../time/tempo-map';
 import {
@@ -215,7 +216,7 @@ function createStandardCSDState(
     clonedTables,
     clonedMixer,
     compileData,
-    actualEmitMetering: profile === 'realtime' && emitMetering,
+    actualEmitMetering: profile !== 'disk' && emitMetering,
     channelIdAssignments: new Map(),
     gateContext: null,
     gateBindings: undefined,
@@ -421,21 +422,31 @@ function prepareStandardCSDOrchestraInputs(
   const parameterMap = buildParameterMap(blueData, clonedArrangement);
 
   const scoreTempoMap = getBlueDataState(blueData).score.getTimeContext().getTempoMap();
+  const arrangementGlobalSco = clonedArrangement.generateGlobalSco(compileData);
   let tempoMap: TempoMap | null = null;
   // Clips and Blue Live share project startup material, including long-running effects in Global Score.
   let scoreGlobalPrefix = runtimeScore && !state.runtimeClips ? '' : baseGlobalSco;
 
   if (!runtimeScore && scoreTempoMap.isEnabled()) {
     tempoMap = scoreTempoMap;
-    const tempoStatement = getTempoScore(scoreTempoMap, startTime, endTime);
-    scoreGlobalPrefix = [baseGlobalSco, tempoStatement]
-      .filter((section) => section.length > 0)
-      .join('\n');
+    const authoredTempo = baseGlobalSco.trim();
+    // Stock Csound rejects a second tempo statement in the same section.
+    // Keep the authored table heard in historical playback of this simple score form.
+    const useAuthoredTempo =
+      profile === 'realtime-playback' &&
+      !arrangementGlobalSco.trim() &&
+      /^t[ \t]+[+\d.eE \t-]+$/.test(authoredTempo) &&
+      readAudioClipScoreTempo(authoredTempo) !== null;
+    if (!useAuthoredTempo) {
+      const tempoStatement = getTempoScore(scoreTempoMap, startTime, endTime);
+      scoreGlobalPrefix = [baseGlobalSco, tempoStatement]
+        .filter((section) => section.length > 0)
+        .join('\n');
+    }
   } else if (!runtimeScore) {
     tempoMap = getTempoMapFromScoreText(baseGlobalSco);
   }
 
-  const arrangementGlobalSco = clonedArrangement.generateGlobalSco(compileData);
   scoreGlobalPrefix =
     getBoundedScoreGlobalScore(compileData, arrangementGlobalSco, startTime, endTime) ??
     scoreGlobalPrefix;
