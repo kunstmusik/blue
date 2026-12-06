@@ -8,7 +8,9 @@ import java.awt.datatransfer.UnsupportedFlavorException;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
 import java.util.List;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -55,17 +57,22 @@ public class ClipDrag {
         fileWindow.setVisible(true);
     }
 
-    public static void main(String[] args) throws Exception {
-        if (args[0].equals("point")) {
-            Robot pointer = new Robot();
-            int x = Integer.parseInt(args[1]);
-            int y = Integer.parseInt(args[2]);
-            pointer.mouseMove(x + 3, y + 3);
-            pointer.delay(100);
-            pointer.mouseMove(x, y);
-            pointer.delay(160);
-            return;
+    /** Keep the pointer in its current button state while the desktop reports its position. */
+    private static boolean aim(Robot pointer, BufferedReader input, String phase, Point point) throws Exception {
+        while (true) {
+            pointer.mouseMove(point.x, point.y);
+            pointer.delay(180);
+            System.out.println(phase);
+            System.out.flush();
+            String command = input.readLine();
+            if ("d".equals(command)) return true;
+            if (command == null || "c".equals(command)) return false;
+            String[] coordinates = command.split(" ");
+            point.setLocation(Integer.parseInt(coordinates[0]), Integer.parseInt(coordinates[1]));
         }
+    }
+
+    public static void main(String[] args) throws Exception {
         Point start = new Point(Integer.parseInt(args[0]), Integer.parseInt(args[1]));
         Point end = new Point(Integer.parseInt(args[2]), Integer.parseInt(args[3]));
         boolean copy = args[4].equals("copy");
@@ -76,12 +83,14 @@ public class ClipDrag {
             SwingUtilities.invokeAndWait(() -> showFile(start, file));
         }
         Robot pointer = new Robot();
+        BufferedReader input = new BufferedReader(new InputStreamReader(System.in));
         try {
             System.out.println("ready");
             System.out.flush();
-            if (System.in.read() != 's') return;
-            pointer.mouseMove(start.x, start.y);
-            pointer.delay(350);
+            if (!"s".equals(input.readLine())) return;
+            pointer.mouseMove(start.x + 2, start.y + 2);
+            pointer.delay(100);
+            if (!aim(pointer, input, "source", start)) return;
             if (copy) {
                 pointer.keyPress(modifier);
                 pointer.delay(100);
@@ -97,12 +106,8 @@ public class ClipDrag {
                                   start.y + (end.y - start.y) * n / steps);
                 pointer.delay(12);
             }
-            pointer.delay(120);
-            System.out.println("hover");
-            System.out.flush();
             // A closed pipe is cancellation, including when the JS assertion failed.
-            int finish = System.in.read();
-            if (finish != 'd') {
+            if (!aim(pointer, input, "hover", end)) {
                 pointer.keyPress(KeyEvent.VK_ESCAPE);
                 pointer.keyRelease(KeyEvent.VK_ESCAPE);
             }

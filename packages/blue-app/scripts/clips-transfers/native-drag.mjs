@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
 
 const driver = fileURLToPath(new URL('./ClipDrag.java', import.meta.url));
 const java = process.env.JAVA_HOME
@@ -15,38 +14,7 @@ const driverArgs = [
   ...(process.platform === 'darwin' ? ['-Dapple.awt.UIElement=true'] : []),
   driver,
 ];
-const run = promisify(execFile);
 const viewports = new WeakMap();
-
-async function measureViewport(win, page) {
-  // Electron's content bounds and synthetic mouse coordinates omit different
-  // window decorations on some desktops. Measure with the same pointer that drags.
-  const { x, y, zoom } = await win.evaluate((w) => {
-    const bounds = w.getBounds();
-    return {
-      x: Math.round(bounds.x + bounds.width / 2),
-      y: Math.round(bounds.y + bounds.height / 2),
-      zoom: w.webContents.getZoomFactor(),
-    };
-  });
-  await page.evaluate(() => {
-    window.transferProbe = null;
-    window.measurePointer = (e) => {
-      window.transferProbe = { x: e.clientX, y: e.clientY };
-    };
-    document.addEventListener('mousemove', window.measurePointer, true);
-  });
-  try {
-    await run(java, [...driverArgs, 'point', String(x), String(y)], { timeout: 20000 });
-    const at = await page.evaluate(() => window.transferProbe);
-    assert(at, 'the native pointer must reach the viewport');
-    viewports.set(page, { x: x - at.x * zoom, y: y - at.y * zoom, zoom });
-  } finally {
-    await page.evaluate(() =>
-      document.removeEventListener('mousemove', window.measurePointer, true),
-    );
-  }
-}
 
 export async function until(description, read, test) {
   const deadline = Date.now() + 12000;
@@ -79,11 +47,27 @@ export async function arrangeWindows(app, pages) {
     );
     await win.evaluate((w) => w.focus());
     await page.bringToFront();
-    await measureViewport(win, page);
+    viewports.set(
+      page,
+      await win.evaluate((w) => ({
+        ...w.getContentBounds(),
+        zoom: w.webContents.getZoomFactor(),
+      })),
+    );
     await win.dispose();
     await page.evaluate(() => {
       if (window.nativeTransferTrace) return;
       window.nativeTransferTrace = [];
+      window.nativeTransferPointer = {};
+      for (const type of ['mousemove', 'dragover']) {
+        document.addEventListener(
+          type,
+          (e) => {
+            if (e.isTrusted) window.nativeTransferPointer[type] = { x: e.clientX, y: e.clientY };
+          },
+          true,
+        );
+      }
       for (const type of ['mousedown', 'mouseup', 'dragstart', 'drop', 'dragend']) {
         document.addEventListener(
           type,
@@ -157,6 +141,7 @@ export async function nativeDrag(app, source, target, options = {}) {
   await page.evaluate(
     (aim) => {
       window.nativeTransferAim = aim;
+      window.nativeTransferPointer.dragover = null;
     },
     { start, end },
   );
@@ -197,17 +182,48 @@ export async function nativeDrag(app, source, target, options = {}) {
       await win.evaluate((w) => w.focus());
       await win.dispose();
       await source.page().bringToFront();
+      await source.page().evaluate(() => {
+        window.nativeTransferPointer.mousemove = null;
+      });
     }
-    child.stdin.write('s');
-    const poised = await nextSignal();
-    assert.equal(poised, 'hover');
+    child.stdin.write('s\n');
+    async function reach(phase, host, eventType, point) {
+      let x = point.x,
+        y = point.y;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        assert.equal(await nextSignal(), phase);
+        if (!host) return; // The native OS file source is outside the browser.
+        const observed = await until(
+          'native ' + eventType + ' in the ' + phase + ' window',
+          () => host.evaluate((type) => window.nativeTransferPointer[type], eventType),
+          Boolean,
+        );
+        // On Windows and X11 Chrome can report different origins for ordinary
+        // motion and native drag motion. Aim each phase using its own OS event.
+        const { zoom } = viewports.get(host);
+        const dx = Math.round((point.client.x - observed.x) * zoom);
+        const dy = Math.round((point.client.y - observed.y) * zoom);
+        if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) return;
+        if (attempt === 2)
+          throw new Error('Native pointer missed ' + JSON.stringify({ phase, point, observed }));
+        x += dx;
+        y += dy;
+        await host.evaluate((type) => {
+          window.nativeTransferPointer[type] = null;
+        }, eventType);
+        child.stdin.write(x + ' ' + y + '\n');
+      }
+    }
+    await reach('source', source?.page(), 'mousemove', start);
+    child.stdin.write('d\n');
+    await reach('hover', page, 'dragover', end);
     if (options.onHover) await options.onHover();
-    child.stdin.end(options.cancel ? 'c' : 'd');
+    child.stdin.end(options.cancel ? 'c\n' : 'd\n');
     const [status] = await exited;
     assert.equal(status, 0, 'native input exit code');
   } finally {
     clearTimeout(timer);
-    if (!child.stdin.writableEnded) child.stdin.end('c');
+    if (!child.stdin.writableEnded) child.stdin.end('c\n');
     output.close();
   }
   if (!options.cancel && !options.expectRejection) {
