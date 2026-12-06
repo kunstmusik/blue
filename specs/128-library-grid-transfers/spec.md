@@ -30,13 +30,13 @@ A composer can move a drum loop from Verse to Chorus or copy it to a different T
 
 ### User Story 3 — Copy a Score item into a scene (P2)
 
-A composer can turn one Track item into a scene variation while the original arrangement stays in place. The existing **Copy to Clips** command provides the keyboard path.
+A composer can turn one Score item into a scene variation while the original arrangement stays in place. Use the shared **Copy** and **Paste** commands to choose any eligible bin, or **Copy to Clips…** on a root Track item to choose a scene on its own Track.
 
-**Independent test.** Drag a linked Score Instance and then a tempo-synced AudioClip into bins on their respective Tracks. Inspect the source, trim and reference after undo and redo.
+**Independent test.** Copy and paste a linked Score Instance and a tempo-synced AudioClip into bins on another Track. Repeat with **Copy to Clips…** and choose a scene on each item’s own Track. Inspect both originals, bin contents and references after undo, redo and reopening.
 
-1. Drag one item on a root Score Track to a bin on that same Track. It becomes an independent One-shot at local beat zero with the source’s duration and contents. An Instance retains its project definition. An AudioClip retains its media, excerpt and stretch settings. The Score item and clipboard keep their prior state.
-2. A drop on a different Track, or from a selection that cannot identify exactly one eligible Track item, explains the restriction. Choose a bin on the owning Track, then use a grid move or copy to change routing deliberately.
-3. Moving, trimming or slipping an item within Score still performs its usual edit. Cancelling a transfer or releasing it outside a valid destination leaves the original item in place.
+1. Copy one eligible Score item, then paste into the bin of your choice. The copy becomes a One-shot at local beat zero with the source’s duration and editable contents. An Instance retains its project definition. An AudioClip retains its media, excerpt and stretch settings. The source stays in Score, and Paste keeps the copied item available for another paste.
+2. **Copy to Clips…** requires exactly one eligible item on a root Score Track. The scene picker identifies the owning Track, including when another Track has the same name. The command preserves the clipboard and writes to the chosen scene on the owning Track.
+3. An unavailable or incompatible copied item, or a multi-item clipboard, gives a reason before the destination changes. Cancelling the scene picker leaves the project untouched. Moving, trimming, fading and slipping items within Score keep their usual behavior.
 
 ### User Story 4 — Place a clip or scene at a pointed Score beat (P3)
 
@@ -67,11 +67,11 @@ A composer can drag a clip or an entire scene to a beat on the arrangement and i
 - **FR-006** Every transfer into a bin MUST show the action and destination, identify a displaced clip or Stop before commitment, and replace exactly the observed target. A same-bin move or copy and a reorder to the same position MUST leave history and content untouched.
 - **FR-007** Users MUST be able to reorder a complete scene by drag or existing reorder commands while preserving each scene’s identity, contents and current sounding origins.
 - **FR-008** A moved or displaced active or queued source MUST retire at its former address under existing Clips rules. Other sounding Tracks continue. Copy, reorder, Undo and Redo MUST never launch the destination.
-- **FR-009** Drag from Score and **Copy to Clips** MUST copy one supported item on a root Track to a bin on that Track with its source timing converted to bin-local start. The original arrangement, intentional references, AudioClip excerpt/stretch settings and clipboard MUST be preserved.
+- **FR-009** Score **Copy** followed by bin **Paste** MUST accept one supported item and allow any eligible bin. **Copy to Clips…** MUST accept one supported item on a root Score Track and offer scenes on its owning Track. Both paths MUST create a One-shot at local beat zero and preserve the original arrangement, intentional references, and AudioClip media, excerpt and stretch settings. Paste and **Copy to Clips…** MUST leave the clipboard available for reuse.
 - **FR-010** Dropping a bin or scene onto Score MUST preview its finite placement at the pointer’s Score beat using the current Score snap setting. The keyboard command MUST offer the same beat and span choices. Each source MUST map to its owning root Track.
 - **FR-011** Score placement MUST keep existing independent clip lengths, repetition, faithful trim, media resolution and collision rules. Preview and cancel are transient. Confirm MUST commit the entire displayed proposal once against the same project revision, or request a refreshed preview.
 - **FR-012** Each completed transfer or reorder MUST be one named Undo step. Undo and Redo MUST restore exact contents, order, identities, links and saved/dirty state. Invalid, stale, duplicate and cancelled requests MUST cause no partial edit.
-- **FR-013** Docked and detached windows MUST support pointer and keyboard results, accessible action/destination or rejection feedback, and predictable focus. A transfer MUST coexist with editing, selection, launch/stop controls, scene navigation and existing file drops.
+- **FR-013** Docked and detached windows MUST support the specified gestures and keyboard commands, accessible action and destination or rejection feedback, and predictable focus. A transfer MUST coexist with editing, selection, launch/stop controls, scene navigation and existing file drops.
 - **FR-014** Saved projects MUST reopen with the same copied material, linked definitions, AudioClip settings and media identity. Existing Score clipboard, Blue Live workflows, projects with no Tracks and library definition usage/deletion rules MUST retain their established behavior.
 
 ### Existing behavior & data compatibility
@@ -90,10 +90,10 @@ The project owns scenes, clips, Score items and project definitions. Transfer ge
 
 - **SC-001** In a project saved and reopened with two reusable copies, two linked uses and one independent variation of a plain project motif, a musical edit to the motif reaches exactly the two linked uses. Editing either reusable copy changes only that copy.
 - **SC-002** For moves and copies across scenes, Tracks and groups, undoing once restores both original cells, including a displaced Stop or clip. Redo restores the same accepted identities. Reordering a sounding scene preserves every sounding origin.
-- **SC-003** Transferring a linked Instance and a tempo-synced AudioClip from Score preserves both Score originals, the shared definition and the same audio excerpt through save/reopen. A wrong-Track drop changes zero items.
+- **SC-003** Copying a linked Instance and a tempo-synced AudioClip through both Score workflows preserves both originals, the shared definition and the same audio excerpt through save and reopen. Paste can choose another eligible Track. **Copy to Clips…** writes to the item’s own root Track even when Track names repeat. An obsolete direct command or an unavailable, incompatible or multi-item clipboard writes zero items.
 - **SC-004** The four-bar acceptance scene in US4 yields four one-bar drum placements, one four-bar phrase and one One-shot. Pointer and keyboard placement yield the same items at the same beat. A single collision blocks all six.
 - **SC-005** Each story can be completed using only the keyboard and with the panels in separate workbench windows. Across cancelled, stale and repeated inputs there are zero unexpected history entries, transport actions or clipboard substitutions.
 
 ## Assumptions and scope
 
-Plain grid drag moves. Option-drag on macOS or Ctrl-drag on Windows/Linux copies. The target shows the action before release. A Library drag always uses its source default. Stop and Keep Playing retain their existing cell controls and can be replaced by incoming material. The transfer sources in this increment are one Library SoundObject, one populated bin, one root Track item, or one scene header. Multi-file or multi-item distribution, simultaneous Score/Clips transport, performance capture and recording belong to later work.
+Plain grid drag moves. Option-drag on macOS or Ctrl-drag on Windows/Linux copies. The target shows the action before release. A Library drag always uses its source default. Stop and Keep Playing retain their existing cell controls and can be replaced by incoming material. Native authoring drags originate from one Library SoundObject, one populated bin or one scene header. Score items enter Clips through **Copy** and **Paste** or **Copy to Clips…**. Multi-file or multi-item distribution, simultaneous Score/Clips transport, performance capture and recording belong to later work.
