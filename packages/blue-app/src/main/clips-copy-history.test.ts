@@ -642,9 +642,14 @@ describe('atomic clip transfers', () => {
   });
 });
 
-it.each(['relative', 'Windows'] as const)(
-  'copies the exact synced Score item with a %s media path into the original Clips base',
-  async (pathKind) => {
+it.each([
+  ['relative', 'copyScore'],
+  ['relative', 'pasteClip'],
+  ['Windows', 'copyScore'],
+  ['Windows', 'pasteClip'],
+] as const)(
+  'preserves a synced Score item with a %s media path through %s and history',
+  async (pathKind, method) => {
     const directory = mkdtempSync(join(tmpdir(), 'blue-score-to-clips-'));
     try {
       const base = join(directory, 'original', 'project.blue');
@@ -676,26 +681,39 @@ it.each(['relative', 'Windows'] as const)(
       source.setStartTime(TimePosition.beats(4));
       group[0].push(unrelated, source);
       const id = assignScoreObjectId(source, 'aclp');
-      const patch = () => ({
+      const routedCopy = () => ({
         type: 'copyScore' as const,
         sceneId: otherScene.id,
         track: track(),
         expected: { kind: 'stop' as const },
         source: { track: track(), objectId: id, objectIndex: 1 },
       });
+      const destination = () => (method === 'copyScore' ? track() : track(0, otherGroup));
+      const patch = () =>
+        method === 'copyScore'
+          ? routedCopy()
+          : {
+              type: 'pasteClip' as const,
+              sceneId: otherScene.id,
+              track: destination(),
+              expected: { kind: 'clip' as const, clipId: 'audio-source' },
+              clipId: 'clipboard-audio',
+              mode: 'oneShot' as const,
+              serializedXml: source.saveAsXML().toXml(),
+            };
       const clean = data.saveToString();
       expect(
         await apply({
-          ...patch(),
+          ...routedCopy(),
           track: track(0, otherGroup),
           expected: { kind: 'clip', clipId: 'audio-source' },
         }),
       ).toMatchObject({ status: 'invalid', reason: expect.stringMatching(/source Track/) });
       expect(
-        await apply({ ...patch(), source: { ...patch().source, objectId: 'deleted' } }),
+        await apply({ ...routedCopy(), source: { ...routedCopy().source, objectId: 'deleted' } }),
       ).toMatchObject({ status: 'invalid' });
       expect(
-        await apply({ ...patch(), source: { ...patch().source, objectIndex: 0 } }),
+        await apply({ ...routedCopy(), source: { ...routedCopy().source, objectIndex: 0 } }),
       ).toMatchObject({ status: 'invalid' });
       expect(data.saveToString()).toBe(clean);
       expect(history.isDirty()).toBe(false);
@@ -704,7 +722,7 @@ it.each(['relative', 'Windows'] as const)(
         changedTargets: ['clips'],
       });
       const read = () => {
-        const { rootGroupId, trackId } = track();
+        const { rootGroupId, trackId } = destination();
         return data.getClips().getCell(otherScene.id, rootGroupId, trackId);
       };
       const check = () => {
@@ -728,7 +746,9 @@ it.each(['relative', 'Windows'] as const)(
       const clipId = check();
       expect(history.isDirty()).toBe(true);
       expect(await undo()).toMatchObject({ status: 'committed' });
-      expect(read()).toMatchObject({ kind: 'stop' });
+      expect(read()).toMatchObject(
+        method === 'copyScore' ? { kind: 'stop' } : { kind: 'clip', id: 'audio-source' },
+      );
       expect(history.isDirty()).toBe(false);
       expect(await redo()).toMatchObject({ status: 'committed' });
       expect(check()).toBe(clipId);

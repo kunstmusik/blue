@@ -115,8 +115,7 @@ async function libraryTransfers() {
     () => nativeDrag(app, fromProject, cell('Bridge', 'Band', 'Bass')),
     (doc) => slot(doc, 'Bridge', 'Band', 'Bass')?.itemType.endsWith('Instance'),
   );
-  await fromProject.getByRole('button', { name: 'Transfer motif', exact: true }).focus();
-  await main.keyboard.press('Shift+F10');
+  await projectTree.press('Shift+F10');
   await main.getByRole('menuitem', { name: 'Copy', exact: true }).press('Enter');
   const pasteTarget = cell('Chorus', 'Band', 'Hit');
   await pasteTarget.focus();

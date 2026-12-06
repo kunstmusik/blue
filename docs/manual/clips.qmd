@@ -232,16 +232,17 @@ the rows. From the focused scene's context menu, choose **Move up** or
 
 ## Copy directly from Score or Blue Live
 
-Select one item on a root Score Track. Drag its **Transfer selected item to
-Clips** control to a bin on the same Track, or choose **Copy to Clips…**
-from the item's context menu and select a scene. With the item focused,
-press **Shift+F10** to open the menu.
+To choose any compatible bin, **Copy** one Score item and **Paste** into the
+bin. To keep a root Score Track item on its own Track, choose **Copy to
+Clips…** from the item's context menu and select a scene. With the item
+focused, press **Shift+F10** to open the menu. This command leaves the
+clipboard available for your next paste.
 
 You can also copy one cell from [Blue Live's Live Space](blue-live.qmd) and
-choose its Track and scene. The new One-shot owns an editable item.
-A linked [Instance](instance.qmd) keeps its library reference. An AudioClip
-keeps its recording, excerpt and playback settings. The original item
-and ordinary clipboard stay intact.
+choose its Track and scene. Each new One-shot owns an editable item, and the
+original stays where it was. A linked [Instance](instance.qmd) keeps its
+library reference. An AudioClip keeps its recording, excerpt and playback
+settings.
 
 ## Place material in Score
 

@@ -1,10 +1,12 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
-import { page } from 'vite-plus/test/browser';
+import { commands, page } from 'vite-plus/test/browser';
 import {
+  AudioClip,
   BlueData,
   GenericScore,
+  Instance,
   TimeDuration,
   TimePosition,
   TrackLayerGroup,
@@ -13,6 +15,7 @@ import {
 import {
   createProjectEditorSnapshot,
   type ClipPlacementPreviewRequest,
+  type ScoreObjectEditorTargetSnapshot,
 } from '../../shared/project-editor';
 import { applyClipsPatch } from '../../shared/project-editor/patch-clips';
 import type {
@@ -22,7 +25,8 @@ import type {
 import type { ProjectHistoryCommitRequest } from '../../shared/project-history';
 import { BLUE_FILE_MANAGER_DRAG_MIME, type AudioClipImportIntent } from '../../shared/file-manager';
 import { LibraryTree } from '../components/libraries/LibraryTree';
-import { ProjectLibraryDragSource } from '../components/libraries/ProjectLibraryDragSource';
+import { BLUE_LIBRARY_DRAG_MIME } from '../components/libraries/library-drag-drop';
+import SoundObjectLibraryPanel from '../components/workbench/panels/SoundObjectLibraryPanel';
 import ClipsPanel from '../components/workbench/panels/ClipsPanel';
 import ScorePanel from '../components/workbench/panels/ScorePanel';
 import { clipTransferGesture } from '../components/workbench/panels/clips/clip-transfers';
@@ -211,6 +215,7 @@ function setup() {
       value: {
         previewToken: String(libraryPreview.mock.calls.length),
         requestedMode,
+        item: { displayName: 'Library phrase' },
         canApply: true,
       },
     };
@@ -240,6 +245,22 @@ function setup() {
     applyLibraryTransfer: libraryApply,
     importAudioClip: audio,
     setLibraryClipboard: vi.fn(async () => true),
+    captureScoreSoundObjectClipboard: vi.fn(async () => ({
+      ok: true,
+      value: {
+        operation: 'copy',
+        source: { kind: 'buffer', clipboardId: 'score-export', libraryType: 'soundObject' },
+        capturedAt: 0,
+      },
+    })),
+    readScoreObjectXml: vi.fn(
+      async (target: ScoreObjectEditorTargetSnapshot) =>
+        createProjectEditorSnapshot(data, null, sessionId, documentId, {
+          includeSerializedXml: true,
+        })
+          .score!.layerGroups.flatMap((group) => group.layers.flatMap((layer) => layer.items))
+          .find((item) => item.objectId === target.selectionId)?.serializedXml ?? null,
+    ),
     beginLibraryDrag: vi.fn(
       async (request: { dragSessionId: string; key: LibraryBrowseNode['key'] }) => {
         dragSessions.set(request.dragSessionId, request.key);
@@ -280,6 +301,7 @@ function setup() {
     libraryApply,
     audio,
     libraryId,
+    definition,
     edit: () => {
       revision++;
       publish();
@@ -299,12 +321,17 @@ afterEach(() => {
   useProjectStore.getState().clearProject();
   usePlaybackStore.getState().reset();
   document.body.replaceChildren();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-it('accepts each Library drag from a detached document while keeping explicit paste provenance', async () => {
+it('uses both detached Library Copy menus and reports the actual outcome of each drag', async () => {
   const f = setup();
   const host = detachedDocument();
+  const selectUser = vi.fn();
+  const openProjectItem = vi
+    .spyOn(useLibraryStore.getState(), 'openEditor')
+    .mockResolvedValue(undefined);
   const user: LibraryBrowseNode = {
     nodeId: 'user-source',
     parentId: null,
@@ -337,22 +364,61 @@ it('accepts each Library drag from a detached document while keeping explicit pa
       },
     },
   };
+  Object.assign(f.api, {
+    browseLibraries: vi.fn(async () => ({
+      ok: true,
+      value: { children: [project], contentRevision: 1 },
+    })),
+    onLibraryChanged: vi.fn(() => () => {}),
+  });
   mount(
     host,
     <>
-      <LibraryTree label="Libraries" nodes={[user]} onSelect={() => {}} />
-      <ProjectLibraryDragSource node={project}>
-        <button>Project motif</button>
-      </ProjectLibraryDragSource>
+      <LibraryTree
+        label="Libraries"
+        nodes={[user]}
+        onSelect={selectUser}
+        onCopy={(node) => {
+          void useLibraryStore.getState().captureClipboard(node, 'copy');
+        }}
+      />
+      <SoundObjectLibraryPanel />
     </>,
   );
   mount(document, <ClipsPanel />);
-  await useLibraryStore.getState().captureClipboard(project, 'copy');
+  const trees = ['Libraries', 'Project SoundObjects'].map((label) =>
+    query(host, `[role="tree"][aria-label="${label}"]`),
+  );
+  await vi.waitFor(() =>
+    expect(host.querySelectorAll('[role="treeitem"][draggable=true]')).toHaveLength(2),
+  );
+  const bin = f.body(document, f.chorus, f.drumAddress);
+  for (const [index, tree] of trees.entries()) {
+    press(tree, 'ArrowDown');
+    expect(tree.getAttribute('aria-activedescendant')).toBeTruthy();
+    press(tree, 'F10', { shiftKey: true });
+    await vi.waitFor(() => expect(host.querySelector('[role="menu"]')).not.toBeNull());
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    const copy = Array.from(host.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+      (item) => item.textContent === 'Copy',
+    )!;
+    act(() => copy.focus());
+    await commands.pressPopoutKey('clip-transfers-test', 'ArrowDown');
+    act(() => copy.focus());
+    await commands.pressPopoutKey('clip-transfers-test', 'Enter');
+    expect(selectUser).not.toHaveBeenCalled();
+    expect(openProjectItem).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(f.api.setLibraryClipboard).toHaveBeenCalledTimes(index + 1));
+    press(bin, 'v', { ctrlKey: true });
+    await vi.waitFor(() => expect(f.libraryApply).toHaveBeenCalledTimes(index + 1));
+    const request = f.libraryPreview.mock.calls[index]![0];
+    expect(request.source.kind).toBe('clipboard');
+    expect(request).not.toHaveProperty('mode');
+  }
   const previousClipboard = useSoundObjectClipboardIntent.getState().latest;
-  for (const [index, source] of [
-    query(host, '[role="treeitem"][draggable]'),
-    query(host, 'button[draggable]'),
-  ].entries()) {
+  const feedback = (tree: HTMLElement) => tree.querySelector('[role="status"]')?.textContent ?? '';
+  for (const [index, tree] of trees.entries()) {
+    const source = tree.querySelector<HTMLElement>('[role="treeitem"][draggable=true]')!;
     const target = f.bin(document, f.chorus, index ? f.bassAddress : f.hitAddress);
     const transfer = new DataTransfer();
     prepare(source);
@@ -362,18 +428,70 @@ it('accepts each Library drag from a detached document while keeping explicit pa
     drag(target, 'drop', transfer);
     drag(source, 'dragend', transfer);
     drag(target, 'drop', transfer);
-    await vi.waitFor(() => expect(f.libraryApply).toHaveBeenCalledTimes(index + 1));
-    expect(f.libraryPreview.mock.calls[index]![0]).not.toHaveProperty('mode');
+    await vi.waitFor(() => expect(f.libraryApply).toHaveBeenCalledTimes(index + 3));
+    await vi.waitFor(() =>
+      expect(feedback(tree)).toBe(
+        index ? 'Linked Library phrase in Clips.' : 'Copied Library phrase to Clips.',
+      ),
+    );
   }
+  const source = trees[0]!.querySelector<HTMLElement>('[role="treeitem"][draggable=true]')!;
+  const target = f.bin(document, f.verse, f.drumAddress);
+  const invalid = new DataTransfer();
+  prepare(source);
+  drag(source, 'dragstart', invalid);
+  invalid.setData(
+    BLUE_LIBRARY_DRAG_MIME,
+    invalid.getData(BLUE_LIBRARY_DRAG_MIME).replace('soundObject', 'instrument'),
+  );
+  drag(target, 'dragover', invalid);
+  drag(target, 'drop', invalid);
+  drag(source, 'dragend', invalid);
+  expect(feedback(trees[0]!)).toContain('The dragged item is unavailable.');
+  expect(feedback(trees[1]!)).toBe('');
+  expect(f.libraryPreview).toHaveBeenCalledTimes(4);
+  expect(f.libraryApply).toHaveBeenCalledTimes(4);
+
+  const refused = new DataTransfer();
+  f.libraryPreview.mockResolvedValueOnce({
+    ok: true,
+    value: {
+      previewToken: 'blocked',
+      requestedMode: 'independent',
+      canApply: false,
+      item: { displayName: 'Library phrase' },
+      blockingReasons: ['The Library recording is unavailable.'],
+    },
+  } as Awaited<ReturnType<typeof f.libraryPreview>>);
+  prepare(source);
+  drag(source, 'dragstart', refused);
+  drag(target, 'dragover', refused);
+  drag(target, 'drop', refused);
+  drag(source, 'dragend', refused);
+  await vi.waitFor(() => expect(feedback(trees[0]!)).toBe('The Library recording is unavailable.'));
+  expect(document.querySelector('[role="status"]')?.textContent).toBe(
+    'The Library recording is unavailable.',
+  );
+  expect(f.libraryApply).toHaveBeenCalledTimes(4);
+  act(() => bin.focus());
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="status"]')?.textContent ?? '').toBe(''),
+  );
+  expect(feedback(trees[0]!)).toBe('');
+
+  const cancelled = new DataTransfer();
+  prepare(source);
+  drag(source, 'dragstart', cancelled);
+  drag(target, 'dragover', cancelled);
+  press(bin, 'Escape');
+  drag(source, 'dragend', cancelled);
+  expect(feedback(trees[0]!)).toContain('Drag cancelled');
+  expect(f.libraryApply).toHaveBeenCalledTimes(4);
   expect(useSoundObjectClipboardIntent.getState().latest).toBe(previousClipboard);
-  const bin = f.body(document, f.chorus, f.drumAddress);
-  press(bin, 'v', { ctrlKey: true });
-  await vi.waitFor(() => expect(f.libraryApply).toHaveBeenCalledTimes(3));
-  expect(f.libraryPreview.mock.calls[2]![0].source.kind).toBe('clipboard');
   press(bin, 'F10', { shiftKey: true });
   await menuCommand(document, 'Paste Independent Copy');
-  await vi.waitFor(() => expect(f.libraryApply).toHaveBeenCalledTimes(4));
-  expect(f.libraryPreview.mock.calls[3]![0].mode).toBe('independent');
+  await vi.waitFor(() => expect(f.libraryApply).toHaveBeenCalledTimes(5));
+  expect(f.libraryPreview.mock.calls.at(-1)![0].mode).toBe('independent');
   expect(document.activeElement).toBe(bin);
   expect(f.playback).not.toHaveBeenCalled();
 });
@@ -421,39 +539,131 @@ it('moves, copies, reorders and cancels with one winning drop across window docu
   expect(f.playback).not.toHaveBeenCalled();
 });
 
-it('copies the selected detached Score item only to its owning Track and rejects stale targets', async () => {
+it('uses the named Move to bin and Copy to bin commands and focuses the completed destination', async () => {
+  const f = setup();
+  mount(document, <ClipsPanel />);
+  const source = f.body(document, f.verse);
+  press(source, 'F10', { shiftKey: true });
+  await menuCommand(document, 'Move to bin');
+  await page.getByRole('combobox', { name: 'Scene' }).click();
+  await page.getByRole('option', { name: 'Chorus', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Track' }).click();
+  await page.getByRole('option', { name: 'Overdubs / Bass', exact: true }).click();
+  await expect
+    .element(page.getByText('Move to Chorus / Overdubs / Bass, replacing Stop.'))
+    .toBeVisible();
+  await page.getByRole('button', { name: 'Move', exact: true }).click();
+  const destination = f.body(document, f.chorus, f.hitAddress);
+  await vi.waitFor(() => expect(document.activeElement).toBe(destination));
+  press(destination, 'F10', { shiftKey: true });
+  await menuCommand(document, 'Copy to bin');
+  await page.getByRole('combobox', { name: 'Scene' }).click();
+  await page.getByRole('option', { name: 'Verse', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Track' }).click();
+  await page.getByRole('option', { name: 'Band / Bass', exact: true }).click();
+  await page.getByRole('button', { name: 'Copy', exact: true }).click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(source));
+  expect(f.commit.mock.calls.map(([request]) => request.label)).toEqual(['Move clip', 'Copy clip']);
+  expect(f.clips.getCell(f.verse.id, f.bassAddress.groupId, f.bassAddress.trackId)).toMatchObject({
+    kind: 'clip',
+    item: expect.anything(),
+  });
+  expect(f.playback).not.toHaveBeenCalled();
+});
+
+it('copies linked and synced material from detached Score by clipboard and by the same-Track command', async () => {
   const f = setup();
   const host = detachedDocument();
+  const time = f.data.getScore().getTimeContext();
+  const link = new Instance();
+  link.setSoundObject(f.definition);
+  link.setLibraryId(f.libraryId);
+  link.setName('Score motif');
+  link.setStartTime(TimePosition.beats(1));
+  link.setSubjectiveDuration(TimeDuration.beats(3));
+  const audio = new AudioClip();
+  audio.setName('Score excerpt');
+  audio.setAudioFile('recordings/take.wav');
+  audio.setAudioDuration(12);
+  audio.setReverse(true);
+  audio.editTiming(time, { kind: 'fitBpm', bpm: 120, startSeconds: 2, endSeconds: 5 });
+  audio.setStartTime(TimePosition.beats(2));
+  act(() => {
+    f.definition.setScoreText('i1 0 1 440 0.1');
+    f.band[1]!.push(link);
+    f.band[0]!.push(audio);
+    f.edit();
+  });
   mount(document, <ClipsPanel />);
   mount(host, <ScorePanel />);
-  const scoreItem = query(host, '[aria-label="Score fill, Track item actions"]');
-  const objectId = scoreItem.dataset.trackItemActions!;
-  act(() => useScoreSelectionStore.getState().select(objectId, false));
-  const handle = query(host, '[aria-label="Transfer selected item to Clips"]');
-  const source = new DataTransfer();
-  drag(handle, 'dragstart', source);
-  const wrong = f.bin(document, f.chorus, f.hitAddress);
-  drag(wrong, 'dragover', source);
-  expect(document.querySelector('[role="status"]')?.textContent).toContain('Band / Bass');
-  drag(wrong, 'drop', source);
-  expect(f.commit).not.toHaveBeenCalled();
-  const right = f.bin(document, f.chorus);
-  drag(right, 'dragover', source);
-  drag(right, 'drop', source);
-  drag(handle, 'dragend', source);
-  await vi.waitFor(() => expect(f.commit).toHaveBeenCalledOnce());
-  expect(f.commit.mock.calls[0]![0].patches[0]!.clips).toMatchObject({
-    type: 'copyScore',
-    source: { objectId },
-  });
-  expect(useScoreSelectionStore.getState().selectedObjectIds.has(objectId)).toBe(true);
-  const stale = new DataTransfer();
-  drag(handle, 'dragstart', stale);
-  drag(right, 'dragover', stale);
-  act(() => f.edit());
-  drag(right, 'drop', stale);
-  drag(handle, 'dragend', stale);
-  expect(f.commit).toHaveBeenCalledOnce();
+
+  async function copyToClipsFromMenu(source: HTMLElement, track: string) {
+    press(source, 'F10', { shiftKey: true });
+    await menuCommand(host, 'Copy to Clips…');
+    const targetTrack = query<HTMLButtonElement>(host, 'dialog [aria-label="Track"]');
+    expect(targetTrack.disabled).toBe(true);
+    expect(targetTrack.textContent).toBe(track);
+    press(query(host, 'dialog [aria-label="Scene"]'), 'Enter');
+    await vi.waitFor(() => {
+      const option = Array.from(host.querySelectorAll<HTMLElement>('[role="option"]')).find(
+        (entry) => entry.textContent === 'Chorus',
+      );
+      expect(option).toBeDefined();
+      act(() => option!.click());
+    });
+    act(() => query<HTMLButtonElement>(host, 'dialog button[type="submit"]').click());
+  }
+
+  for (const [index, { item, track, clipboardTarget, menuTarget }] of [
+    { item: link, track: 'Band / Bass', clipboardTarget: f.hitAddress, menuTarget: f.bassAddress },
+    {
+      item: audio,
+      track: 'Band / Drums',
+      clipboardTarget: f.bassAddress,
+      menuTarget: f.drumAddress,
+    },
+  ].entries()) {
+    const source = query(host, `[aria-label="${item.getName()}, Track item actions"]`);
+    const objectId = source.dataset.trackItemActions!;
+    act(() => useScoreSelectionStore.getState().select(objectId, false));
+    press(source, 'c', { ctrlKey: true });
+    press(f.body(document, f.verse, clipboardTarget), 'v', { ctrlKey: true });
+    await vi.waitFor(() => expect(f.commit).toHaveBeenCalledTimes(index * 2 + 1));
+    expect(f.commit.mock.calls[index * 2]![0].patches[0]!.clips).toMatchObject({
+      type: 'pasteClip',
+    });
+    const priorClipboard = useScoreSelectionStore.getState().clipboard;
+    await copyToClipsFromMenu(source, track);
+    await vi.waitFor(() => expect(f.commit).toHaveBeenCalledTimes(index * 2 + 2));
+    expect(f.commit.mock.calls[index * 2 + 1]![0].patches[0]!.clips).toMatchObject({
+      type: 'copyScore',
+      source: { objectId },
+    });
+    expect(useScoreSelectionStore.getState().clipboard).toBe(priorClipboard);
+    for (const [scene, address] of [
+      [f.verse, clipboardTarget],
+      [f.chorus, menuTarget],
+    ] as const) {
+      const slot = f.clips.getCell(scene.id, address.groupId, address.trackId);
+      expect(slot).toMatchObject({ kind: 'clip', mode: 'oneShot' });
+      if (slot?.kind !== 'clip') throw new Error('Missing copied material');
+      expect(slot.item).not.toBe(item);
+      expect(slot.item.getStartTime().toBeats(time)).toBe(0);
+      expect(slot.item.getSubjectiveDuration()).toEqual(item.getSubjectiveDuration());
+      if (slot.item instanceof Instance) {
+        expect(slot.item.getSoundObject()).toBe(f.definition);
+        expect(slot.item.getName()).toBe('Score motif');
+      } else if (slot.item instanceof AudioClip) {
+        expect(slot.item.getAudioFile()).toBe(audio.getAudioFile());
+        expect(slot.item.getExcerpt()).toEqual(audio.getExcerpt());
+        expect(slot.item.isReverse()).toBe(true);
+      } else throw new Error('Copied material has the wrong type');
+    }
+  }
+  expect(f.band[1]).toContain(link);
+  expect(f.band[0]).toContain(audio);
+  expect(link.getStartTime().toBeats(time)).toBe(1);
+  expect(audio.getStartTime().toBeats(time)).toBe(2);
   expect(f.playback).not.toHaveBeenCalled();
 });
 
@@ -496,21 +706,40 @@ it('previews six scene placements at the captured beat and preserves focus when 
   act(() => refreshed.click());
   await vi.waitFor(() => expect(f.placement).toHaveBeenCalledTimes(2));
   expect(f.placement.mock.calls[1]![0].startBeat).toBe(0);
-  await vi.waitFor(() => {
-    const submit = query<HTMLButtonElement>(host, 'dialog button[type="submit"]');
-    expect(submit.disabled).toBe(false);
-    act(() => {
-      submit.click();
-      submit.click();
-    });
-  });
+  const pointerPlan = (await f.placement.mock.results[1]!.value).preview;
+  act(() => query<HTMLButtonElement>(host, 'dialog [data-cancel]').click());
   await vi.waitFor(() => expect(host.querySelector('dialog[open]')).toBeNull());
+  expect(host.activeElement).toBe(score);
+  expect(f.commit).not.toHaveBeenCalled();
+
+  act(() =>
+    useProjectStore.setState((state) => ({
+      transport: { ...state.transport, renderStartTime: 96 },
+    })),
+  );
+  const sceneActions = query(document, '[aria-label="Verse, scene actions"]');
+  press(sceneActions, 'F10', { shiftKey: true });
+  await menuCommand(document, 'Place in Score');
+  const beat = page.getByRole('spinbutton', { name: 'Insertion beat' });
+  await expect.element(beat).toHaveValue(96);
+  await beat.fill('0');
+  await page.getByRole('button', { name: 'Refresh Preview' }).click();
+  const confirmation = page.getByRole('button', { name: 'Place in Score', exact: true });
+  await expect.element(confirmation).toBeEnabled();
+  const keyboardPlan = (await f.placement.mock.results.at(-1)!.value).preview;
+  expect(keyboardPlan).toEqual(pointerPlan);
+  const submit = confirmation.element() as HTMLButtonElement;
+  act(() => {
+    submit.click();
+    submit.click();
+  });
+  await vi.waitFor(() => expect(document.querySelector('dialog[open]')).toBeNull());
   expect(f.commit).toHaveBeenCalledOnce();
   expect(f.placement.mock.calls[1]![0]).toMatchObject({ startBeat: 0 });
   expect(f.band[0]).toHaveLength(4);
   expect(f.band[1]).toHaveLength(2);
   expect(f.overdubs[0]).toHaveLength(1);
-  expect(host.activeElement).toBe(score);
+  expect(document.activeElement).toBe(sceneActions);
   expect(f.playback).not.toHaveBeenCalled();
 });
 

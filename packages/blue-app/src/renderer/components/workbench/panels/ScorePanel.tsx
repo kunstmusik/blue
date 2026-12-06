@@ -934,19 +934,13 @@ export default function ScorePanel() {
                       // menus must be exempted here explicitly.
                       if (
                         isEventInsidePortalPopup(e.target) ||
-                        (e.target as HTMLElement)?.closest?.(
-                          '[data-layer-resize-handle], [data-score-transfer-handle]',
-                        )
+                        (e.target as HTMLElement)?.closest?.('[data-layer-resize-handle]')
                       )
                         return;
                       void stopAuditioning();
                     }}
                     onMouseDown={(e) => {
-                      if (
-                        (e.target as HTMLElement)?.closest?.(
-                          '[data-layer-resize-handle], [data-score-transfer-handle]',
-                        )
-                      )
+                      if ((e.target as HTMLElement)?.closest?.('[data-layer-resize-handle]'))
                         return;
                       handleTimelineBackgroundMouseDown(e);
                     }}

@@ -334,38 +334,6 @@ function dragEvent(target: HTMLElement, type: string, data: DataTransfer, x = 0,
 }
 
 describe('Track layer timeline gestures', () => {
-  it('keeps the selected transfer grip out of the Score edit gesture and hides it on multi-selection', () => {
-    const group = makeTrackGroup([makeItem('one', 1, 2), makeAudioItem('two', 6, 2)]);
-    const { host, root, render } = renderTrackCanvas(group);
-    const { documentId, sessionId } = useProjectStore.getState();
-    useProjectStore.setState({ documentId: 'transfer-test', sessionId: 1 });
-    try {
-      act(() => useScoreSelectionStore.getState().select('one', false));
-      const grip = host.querySelector<HTMLElement>('[data-score-transfer-handle]')!;
-      expect(grip.draggable).toBe(true);
-      const data = transferData();
-      act(() => {
-        mouse(grip, 'mousedown', 50, 33);
-        dragEvent(grip, 'dragstart', data);
-        mouse(window, 'mousemove', 100, 33);
-        dragEvent(grip, 'dragend', data);
-        mouse(window, 'mouseup', 100, 33);
-      });
-      expect(data.types).toEqual([BLUE_CLIPS_DRAG_MIME]);
-      expect(clipTransferGesture.inspect(data, captureClipsContext()!)).toBeNull();
-      expect(useProjectStore.getState().applyProjectDocumentPatch).not.toHaveBeenCalled();
-      expect(useScoreSelectionStore.getState().selectedObjectIds).toEqual(new Set(['one']));
-      act(() => useScoreSelectionStore.getState().select('two', true));
-      expect(host.querySelector('[data-score-transfer-handle]')).toBeNull();
-      act(() => useScoreSelectionStore.getState().select('one', false));
-      render({ scoreContainerPath: [{ layerIndex: 0, objectIndex: 0 }] });
-      expect(host.querySelector('[data-score-transfer-handle]')).toBeNull();
-    } finally {
-      act(() => root.unmount());
-      useProjectStore.setState({ documentId, sessionId });
-    }
-  });
-
   it.each([false, true])(
     'uses the visible Track and scrolled Score beat when snap is %s',
     (snapEnabled) => {

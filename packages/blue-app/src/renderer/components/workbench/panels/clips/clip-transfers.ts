@@ -1,4 +1,4 @@
-import type { TrackItemRef, TrackRef } from '../../../../../shared/project-editor';
+import type { TrackRef } from '../../../../../shared/project-editor';
 import type { LibraryDragDescriptor } from '../../../../../shared/unified-library';
 import { BLUE_FILE_MANAGER_DRAG_MIME } from '../../../../../shared/file-manager';
 import {
@@ -12,7 +12,6 @@ export const BLUE_CLIPS_DRAG_MIME = 'application/x-blue-clips-transfer';
 export type ClipTransferSource =
   | { kind: 'bin'; sceneId: string; track: TrackRef; clipId: string }
   | { kind: 'scene'; sceneId: string }
-  | { kind: 'score'; item: TrackItemRef }
   | { kind: 'library'; descriptor: LibraryDragDescriptor };
 
 interface DragRecord {
@@ -20,6 +19,13 @@ interface DragRecord {
   source: ClipTransferSource;
   context: ClipsContext;
   host: Window;
+}
+
+interface LibraryDragFeedback {
+  id: string;
+  context: ClipsContext;
+  announce: (message: string) => void;
+  reported: boolean;
 }
 
 export function clipTransferFamily(data: Pick<DataTransfer, 'types'>) {
@@ -46,17 +52,26 @@ export class ClipTransferGesture {
   private record: DragRecord | null = null;
   private readonly hosts = new Map<Window, () => void>();
   private readonly feedback = new Set<() => void>();
+  private libraryFeedback: LibraryDragFeedback | null = null;
   private lastClaimedLibraryDragId: string | null = null;
   private readonly claimedData = new WeakSet<DataTransfer>();
 
-  start(data: DataTransfer, source: ClipTransferSource, context: ClipsContext, host: Window) {
+  start(
+    data: DataTransfer,
+    source: ClipTransferSource,
+    context: ClipsContext,
+    host: Window,
+    announce?: LibraryDragFeedback['announce'],
+  ) {
     this.cancel();
+    if (this.libraryFeedback) this.clearLibraryResult(this.libraryFeedback.id);
     const id = source.kind === 'library' ? source.descriptor.dragSessionId : crypto.randomUUID();
     this.record = { id, source, context, host };
     this.attach(host);
-    if (source.kind !== 'library') {
-      data.effectAllowed =
-        source.kind === 'bin' ? 'copyMove' : source.kind === 'scene' ? 'copyMove' : 'copy';
+    if (source.kind === 'library') {
+      if (announce) this.libraryFeedback = { id, context, announce, reported: false };
+    } else {
+      data.effectAllowed = 'copyMove';
       data.setData(BLUE_CLIPS_DRAG_MIME, JSON.stringify({ version: 1, kind: source.kind, id }));
     }
     return id;
@@ -69,8 +84,14 @@ export class ClipTransferGesture {
     if (family !== (record.source.kind === 'library' ? 'library' : 'authoring')) return null;
     const raw = data.getData(family === 'library' ? BLUE_LIBRARY_DRAG_MIME : BLUE_CLIPS_DRAG_MIME);
     if (protectedData && !raw) return record;
-    if (family === 'library')
-      return readLibraryDragDescriptor(data)?.dragSessionId === record.id ? record : null;
+    if (record.source.kind === 'library') {
+      const descriptor = readLibraryDragDescriptor(data);
+      return descriptor?.dragSessionId === record.id &&
+        descriptor.libraryType === record.source.descriptor.libraryType &&
+        descriptor.sourceScope === record.source.descriptor.sourceScope
+        ? record
+        : null;
+    }
     return raw === JSON.stringify({ version: 1, kind: record.source.kind, id: record.id })
       ? record
       : null;
@@ -81,7 +102,7 @@ export class ClipTransferGesture {
     if (record) {
       this.claimedData.add(data);
       if (record.source.kind === 'library') this.lastClaimedLibraryDragId = record.id;
-      this.cancel();
+      this.clearGesture();
     }
     return record;
   }
@@ -95,6 +116,40 @@ export class ClipTransferGesture {
 
   wasLibraryDragClaimed(id: string) {
     return this.lastClaimedLibraryDragId === id;
+  }
+
+  /** The receiving Clips panel reports the eventual result to the initiating surface. */
+  reportLibraryResult(id: string, message: string) {
+    const status = this.libraryFeedback;
+    if (status?.id !== id || status.reported) return;
+    status.reported = true;
+    status.announce(message);
+  }
+
+  rejectLibraryDrop(data: DataTransfer, message: string) {
+    const record = this.record;
+    if (record?.source.kind !== 'library' || !data.types.includes(BLUE_LIBRARY_DRAG_MIME)) return;
+    this.claimedData.add(data);
+    this.reportLibraryResult(record.id, message);
+    this.clearGesture();
+  }
+
+  clearLibraryResult(id: string) {
+    const status = this.libraryFeedback;
+    if (status?.id !== id) return;
+    this.libraryFeedback = null;
+    status.announce('');
+  }
+
+  finishLibraryDrag(id: string, cancelled: boolean) {
+    if (this.record?.id === id) {
+      if (cancelled) this.cancel();
+      else this.clearGesture();
+    }
+    return (
+      this.wasLibraryDragClaimed(id) ||
+      (this.libraryFeedback?.id === id && this.libraryFeedback.reported)
+    );
   }
 
   wasClaimed(data: DataTransfer) {
@@ -117,15 +172,29 @@ export class ClipTransferGesture {
 
   invalidate(context: ClipsContext | null) {
     if (!context || (this.record && !sameContext(this.record.context, context))) this.cancel();
+    const status = this.libraryFeedback;
+    if (
+      status &&
+      (!context ||
+        status.context.documentId !== context.documentId ||
+        status.context.sessionId !== context.sessionId)
+    )
+      this.clearLibraryResult(status.id);
   }
 
   cancel = () => {
+    if (this.record?.source.kind === 'library')
+      this.reportLibraryResult(this.record.id, 'Drag cancelled');
+    this.clearGesture();
+  };
+
+  private clearGesture() {
     this.record = null;
     for (const release of this.hosts.values()) release();
     this.hosts.clear();
     for (const clear of this.feedback) clear();
     this.feedback.clear();
-  };
+  }
 
   private attach(host: Window) {
     if (this.hosts.has(host)) return;

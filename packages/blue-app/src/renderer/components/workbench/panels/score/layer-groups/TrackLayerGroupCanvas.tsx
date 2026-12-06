@@ -15,7 +15,7 @@ import ClipDestinationDialog, {
   type ClipDestinationSource,
 } from '../../clips/ClipDestinationDialog';
 import { ClipsMenuItem } from '../../clips/ClipsMenuItem';
-import { ChevronRight, GripVertical } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   getAllSoundObjectTypeDescriptors,
@@ -320,12 +320,10 @@ export default function TrackLayerGroupCanvas({
     anchor: { context: ClipsContext; beat: number };
   } | null>(null);
   const [placementFeedback, setPlacementFeedback] = useState('');
-  const scoreDragId = useRef<string | null>(null);
   const clearPlacementFeedback = useCallback(() => setPlacementFeedback(''), []);
   useEffect(
     () => () => {
       clipTransferGesture.unwatch(clearPlacementFeedback);
-      if (scoreDragId.current) clipTransferGesture.end(scoreDragId.current);
     },
     [clearPlacementFeedback],
   );
@@ -1160,8 +1158,7 @@ export default function TrackLayerGroupCanvas({
 
   const handleMouseDown = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
-      if (event.button !== 0 || (event.target as Element).closest?.('[data-score-transfer-handle]'))
-        return;
+      if (event.button !== 0) return;
       const { x, y } = toLocalXY(event.clientX, event.clientY);
       const xBeats = x / pixelsPerBeat;
       const hit = findTimelineHit(group.layers, xBeats, y, pixelsPerBeat, DEFAULT_ROW_HEIGHT);
@@ -2459,84 +2456,6 @@ export default function TrackLayerGroupCanvas({
                           durationBeats={timing.durationBeats}
                         />
                       </div>
-                      {scoreContainerPath.length === 0 &&
-                        selectedObjectIds.size === 1 &&
-                        selectedObjectIds.has(item.objectId) && (
-                          <span
-                            role="button"
-                            data-score-transfer-handle
-                            draggable
-                            tabIndex={0}
-                            aria-label="Transfer selected item to Clips"
-                            title="Drag selected item to Clips"
-                            className="absolute z-10 grid cursor-grab place-items-center rounded bg-app-surface text-app-text focus-visible:outline-2 focus-visible:outline-app-focus active:cursor-grabbing [-webkit-user-drag:element]"
-                            style={{
-                              left: left + Math.max(0, width / 2 - 13),
-                              bottom: 2,
-                              width: 26,
-                              height: 18,
-                            }}
-                            onKeyDown={(event) => {
-                              if (event.key !== 'Enter' && event.key !== ' ') return;
-                              event.preventDefault();
-                              event.stopPropagation();
-                              copySourceFocus.current = event.currentTarget;
-                              setClipDestination({
-                                kind: 'score',
-                                item: {
-                                  track: trackRef(
-                                    group,
-                                    layer.layerId,
-                                    projectSessionId,
-                                    getEffectiveProjectDocumentRevision(
-                                      projectSessionId,
-                                      projectRevision,
-                                    ),
-                                  ),
-                                  objectId: item.objectId,
-                                },
-                              });
-                            }}
-                            onMouseUp={(event) => event.stopPropagation()}
-                            onDoubleClick={(event) => event.stopPropagation()}
-                            onDragStart={(event) => {
-                              event.stopPropagation();
-                              const context = captureClipsContext();
-                              const host = event.currentTarget.ownerDocument.defaultView;
-                              if (!context || !host || gestureRef.current) {
-                                event.preventDefault();
-                                return;
-                              }
-                              scoreDragId.current = clipTransferGesture.start(
-                                event.dataTransfer,
-                                {
-                                  kind: 'score',
-                                  item: {
-                                    track: trackRef(
-                                      group,
-                                      layer.layerId,
-                                      context.sessionId,
-                                      context.revision,
-                                    ),
-                                    objectId: item.objectId,
-                                  },
-                                },
-                                context,
-                                host,
-                              );
-                            }}
-                            onDragEnd={() => {
-                              if (scoreDragId.current) clipTransferGesture.end(scoreDragId.current);
-                              scoreDragId.current = null;
-                            }}
-                          >
-                            <GripVertical
-                              size={12}
-                              aria-hidden="true"
-                              className="pointer-events-none"
-                            />
-                          </span>
-                        )}
                       {showFadeHandles && audioBar && (
                         <>
                           <div

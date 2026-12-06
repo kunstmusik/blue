@@ -114,8 +114,18 @@ export function LibraryTree({
   const dragDescriptors = useRef<Record<string, LibraryDragDescriptor>>({});
   const draggedUserNodes = useRef<Record<string, LibraryBrowseNode>>({});
   const activeUserDragDescriptor = useRef<LibraryDragDescriptor | null>(null);
+  const feedbackDragId = useRef<string | null>(null);
   const [dragMessage, setDragMessage] = useState('');
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  useEffect(
+    () => () => {
+      const id = feedbackDragId.current;
+      if (!id) return;
+      clipTransferGesture.finishLibraryDrag(id, true);
+      clipTransferGesture.clearLibraryResult(id);
+    },
+    [],
+  );
   useEffect(() => {
     setExpanded((current) => {
       if (defaultExpandedNodeIds.every((nodeId) => current.has(nodeId))) return current;
@@ -244,10 +254,12 @@ export function LibraryTree({
         if (readOnly) return;
         if (!event.dataTransfer.types.includes(BLUE_LIBRARY_DRAG_MIME)) return;
         const transferredDescriptor = readLibraryDragDescriptor(event.dataTransfer);
-        const descriptor =
-          transferredDescriptor?.sourceScope === 'user'
-            ? transferredDescriptor
-            : (activeUserDragDescriptor.current ?? transferredDescriptor);
+        const protectedData = !event.dataTransfer.getData(BLUE_LIBRARY_DRAG_MIME);
+        if (!transferredDescriptor && !protectedData) {
+          setDropTargetId(null);
+          return;
+        }
+        const descriptor = transferredDescriptor ?? activeUserDragDescriptor.current;
         const row = (event.target as HTMLElement).closest<HTMLElement>('[data-library-node-id]');
         const destination =
           visible.find(({ node }) => node.nodeId === row?.dataset.libraryNodeId)?.node ?? dropRoot;
@@ -285,11 +297,7 @@ export function LibraryTree({
       }}
       onDrop={(event) => {
         if (readOnly) return;
-        const transferredDescriptor = readLibraryDragDescriptor(event.dataTransfer);
-        const descriptor =
-          transferredDescriptor?.sourceScope === 'user'
-            ? transferredDescriptor
-            : (activeUserDragDescriptor.current ?? transferredDescriptor);
+        const descriptor = readLibraryDragDescriptor(event.dataTransfer);
         const row = (event.target as HTMLElement).closest<HTMLElement>('[data-library-node-id]');
         const destination =
           visible.find(({ node }) => node.nodeId === row?.dataset.libraryNodeId)?.node ?? dropRoot;
@@ -303,6 +311,7 @@ export function LibraryTree({
             !destination ||
             destination.scope !== 'user' ||
             destination.nodeKind === 'item' ||
+            source.libraryType !== descriptor.libraryType ||
             source.libraryType !== destination.libraryType ||
             (source.nodeKind === 'folder' && isDescendantDestination(source, destination))
           )
@@ -325,6 +334,9 @@ export function LibraryTree({
         onTransferToUser(descriptor, destination);
       }}
       onKeyDown={(event) => {
+        // With aria-activedescendant the tree itself owns navigation. Portaled menus
+        // and other nested controls own keyboard events from their own focus.
+        if (event.target !== event.currentTarget) return;
         if (event.key === 'Enter' && event.nativeEvent.isComposing) return;
         if (event.key === 'ArrowDown') {
           event.preventDefault();
@@ -351,21 +363,25 @@ export function LibraryTree({
           if (readOnly) return;
           const node = visible[resolvedActiveIndex]?.node;
           if (node) {
-            const row = document.getElementById(`${rowPrefix}-${node.nodeId}`);
-            const rect = row?.getBoundingClientRect();
-            row?.dispatchEvent(
-              new MouseEvent('contextmenu', {
+            const row = Array.from(
+              event.currentTarget.querySelectorAll<HTMLElement>('[data-library-node-id]'),
+            ).find((candidate) => candidate.dataset.libraryNodeId === node.nodeId);
+            const host = row?.ownerDocument.defaultView;
+            if (!row || !host) return;
+            const rect = row.getBoundingClientRect();
+            row.dispatchEvent(
+              new host.MouseEvent('contextmenu', {
                 bubbles: true,
                 cancelable: true,
-                clientX: rect?.left ?? 12,
-                clientY: rect?.bottom ?? 12,
+                clientX: rect.left,
+                clientY: rect.bottom,
               }),
             );
           }
         }
       }}
     >
-      <span className="sr-only" aria-live="polite">
+      <span className="sr-only" role="status">
         {dragMessage}
       </span>
       {nodes.length === 0 && (
@@ -443,11 +459,12 @@ export function LibraryTree({
                 const context = captureClipsContext();
                 const host = event.currentTarget.ownerDocument.defaultView;
                 if (context && host) {
-                  clipTransferGesture.start(
+                  feedbackDragId.current = clipTransferGesture.start(
                     event.dataTransfer,
                     { kind: 'library', descriptor },
                     context,
                     host,
+                    setDragMessage,
                   );
                 }
                 if (node.scope === 'user') activeUserDragDescriptor.current = descriptor;
@@ -455,26 +472,36 @@ export function LibraryTree({
               }}
               onDragEnd={(event) => {
                 const descriptor = dragDescriptors.current[node.nodeId] ?? null;
+                const dropEffect = event.dataTransfer.dropEffect;
+                const reported =
+                  descriptor &&
+                  clipTransferGesture.finishLibraryDrag(
+                    descriptor.dragSessionId,
+                    dropEffect === 'none',
+                  );
                 if (
-                  event.dataTransfer.dropEffect === 'none' &&
+                  dropEffect === 'none' &&
                   node.nodeKind === 'item' &&
                   (!descriptor ||
                     !clipTransferGesture.wasLibraryDragClaimed(descriptor.dragSessionId))
                 ) {
-                  window.setTimeout(() => void cancelLibraryNodeDrag(descriptor), 5_000);
+                  event.currentTarget.ownerDocument.defaultView?.setTimeout(
+                    () => void cancelLibraryNodeDrag(descriptor),
+                    5_000,
+                  );
                 }
                 delete dragDescriptors.current[node.nodeId];
                 if (descriptor) {
-                  clipTransferGesture.end(descriptor.dragSessionId);
                   delete draggedUserNodes.current[descriptor.dragSessionId];
                 }
                 activeUserDragDescriptor.current = null;
+                if (reported) return;
                 setDragMessage(
-                  event.dataTransfer.dropEffect === 'none'
+                  dropEffect === 'none'
                     ? 'Drag cancelled'
-                    : node.scope === 'user'
+                    : dropEffect === 'move'
                       ? `${node.displayName} moved`
-                      : `${node.displayName} added`,
+                      : `${node.displayName} copied`,
                 );
               }}
             >

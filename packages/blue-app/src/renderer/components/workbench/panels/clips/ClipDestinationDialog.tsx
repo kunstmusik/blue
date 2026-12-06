@@ -48,6 +48,7 @@ export default function ClipDestinationDialog({
   const [error, setError] = useState('');
   const fixedTrackReasonId = useId();
   const active = useRef(true);
+  const submitting = useRef(false);
   const host = useHostDocument();
   useEffect(() => {
     active.current = true;
@@ -129,7 +130,8 @@ export default function ClipDestinationDialog({
   }, [context, documentId, sessionId, onClose]);
 
   async function accept() {
-    if (busy || reason || !scene || !column || !context) return;
+    if (submitting.current || reason || !scene || !column || !context) return;
+    submitting.current = true;
     setBusy(true);
     const slot = clipBinTransferTarget(context, scene.id, column, cell);
     try {
@@ -173,6 +175,7 @@ export default function ClipDestinationDialog({
     } catch (cause) {
       if (active.current) {
         setError(cause instanceof Error ? cause.message : String(cause));
+        submitting.current = false;
         setBusy(false);
       }
     }
