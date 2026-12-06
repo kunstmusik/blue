@@ -1166,6 +1166,10 @@ it.each(['main', 'detached'])(
     // Keyboard-focus Stop All Clips in the toolbar.
     const stopAll = host.querySelector<HTMLButtonElement>('button[aria-label="Stop All Clips"]')!;
     expect(stopAll).toBeTruthy();
+    for (const button of [stopDrums, stopAll]) {
+      const square = button.querySelector('svg[aria-hidden="true"] rect')!;
+      expect(getComputedStyle(square).fill).toBe(getComputedStyle(button).color);
+    }
     await tabTo(stopAll);
     await press('Space');
     expect(requestClipPlayback).toHaveBeenLastCalledWith({
@@ -1333,25 +1337,23 @@ it.each(['main', 'detached'])(
       });
     };
 
+    const expectQuietAssessment = async (clipId: string, revision = 0) => {
+      await vi.waitFor(() => {
+        expect(readClipEligibility.mock.lastCall?.[0]).toMatchObject({ clipId, revision });
+        expect(statusRegion()).toBeNull();
+      });
+      expect(host.querySelector('button[aria-label="Recheck eligibility"]')).toBeNull();
+    };
     selectBin('Piano', 'PianoRollClip');
-    await vi.waitFor(() =>
-      expect(statusRegion()?.textContent).toContain('Passed available checks'),
-    );
-    expect(statusRegion()?.textContent).toContain('Final orchestra compilation runs at launch.');
+    await expectQuietAssessment(pianoCell.id);
 
     // Example 2: numeric GenericScore
     selectBin('Score', 'NumericScoreClip');
-    await vi.waitFor(() =>
-      expect(statusRegion()?.textContent).toContain(
-        'Target instrument output is verified at launch.',
-      ),
-    );
+    await expectQuietAssessment(scoreCell.id);
 
     // Example 3: linked Instance
     selectBin('Link', 'LinkedInstanceClip');
-    await vi.waitFor(() =>
-      expect(statusRegion()?.textContent).toContain('Passed available checks'),
-    );
+    await expectQuietAssessment(instanceCell.id);
 
     // Example 4: unsupported generator
     selectBin('Gen', 'GeneratorClip');
@@ -1375,9 +1377,7 @@ it.each(['main', 'detached'])(
     // Example 6: repaired/relinked AudioClip refreshes when revision updates.
     repaired = true;
     act(() => fixture.publish(1));
-    await vi.waitFor(() =>
-      expect(statusRegion()?.textContent).toContain('Passed available checks'),
-    );
+    await expectQuietAssessment(audioCell.id, 1);
 
     // Empty / Stop cell clears inspection without triggering an unnecessary read.
     const callsBeforeStopCell = readClipEligibility.mock.calls.length;
@@ -1396,7 +1396,7 @@ it.each(['main', 'detached'])(
   },
 );
 
-it('shows Checking immediately and drops late eligibility responses on selection, revision, Save As, and project changes', async () => {
+it('checks in the background and drops late eligibility responses on selection, Save As, and project changes', async () => {
   const fixture = placementFixture([
     { name: 'Piano', clipName: 'PianoClip', beats: 4 },
     { name: 'Audio', clipName: 'AudioClip', beats: 4, audio: true },
@@ -1421,6 +1421,7 @@ it('shows Checking immediately and drops late eligibility responses on selection
   // Initial check starts in Checking…
   await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(1));
   expect(statusRegion()?.textContent).toContain('Checking');
+  expect(document.querySelector('[data-clips-eligibility-strip]')).toBeNull();
 
   // Switch to Piano bin before initial scene check resolves -> late scene response is dropped.
   const pianoBtn = document.querySelector<HTMLButtonElement>(
@@ -1525,7 +1526,7 @@ it('shows Checking immediately and drops late eligibility responses on selection
   expect(statusRegion()?.textContent).toContain('Checking');
   expect(statusRegion()?.textContent).not.toContain('Old Save As anchor blocker.');
 
-  // Resolve response #3 (post Save As) -> Passed available checks.
+  // The new location has a real issue that can be rechecked.
   await act(async () => {
     pendingResolvers[3]?.({
       documentId: 'band',
@@ -1534,20 +1535,33 @@ it('shows Checking immediately and drops late eligibility responses on selection
       mediaAnchor: 'new-anchor',
       sceneId,
       clipId: audioCell.id,
-      status: 'passed',
-      reasons: [],
+      status: 'blocked',
+      reasons: [
+        {
+          kind: 'bin',
+          status: 'blocked',
+          code: 'missing-audio-file',
+          message: 'Audio file is missing at the new location.',
+          remedy: 'Relink the recording.',
+        },
+      ],
       deferredChecks: [],
     });
   });
-  expect(statusRegion()?.textContent).toContain('Passed available checks');
+  expect(statusRegion()?.textContent).toContain('Audio file is missing at the new location.');
 
   // Manual Recheck triggers a fresh read.
   const recheckBtn = document.querySelector<HTMLButtonElement>(
     'button[aria-label="Recheck eligibility"]',
   )!;
   expect(recheckBtn).toBeTruthy();
-  act(() => recheckBtn.click());
+  act(() => {
+    recheckBtn.focus();
+    recheckBtn.click();
+  });
   await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(5));
+  expect(document.activeElement).toBe(audioBtn);
+  expect(document.querySelector('[data-clips-eligibility-strip]')).toBeNull();
 
   // Project switch drops in-flight response #4.
   act(() => {
@@ -1641,17 +1655,17 @@ it('cancels only the navigating or closing view’s eligibility read when docked
     selectLead(document);
     await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(3));
     expect(cancelClipEligibility.mock.calls).toEqual([[dockedId]]);
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Checking');
     await complete(1);
-    expect(host.querySelector('[role="status"]')?.textContent).toContain('Passed available checks');
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('Checking');
     selectLead(host);
     await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(4));
     const detachedBin = readClipEligibility.mock.calls[3]![1];
     act(() => popout!.dispatchEvent(new Event('pagehide')));
     expect(cancelClipEligibility.mock.calls).toEqual([[dockedId], [detachedBin]]);
     await complete(2);
-    expect(document.querySelector('[role="status"]')?.textContent).toContain(
-      'Passed available checks',
-    );
+    expect(document.querySelector('[role="status"]')).toBeNull();
   } finally {
     act(() => detached.unmount());
   }
@@ -1823,9 +1837,8 @@ it('syncs docked and detached views for same-bin retrigger, mixed/single/silent 
 
     expect(document.querySelectorAll('[data-scene-state="playing"]')).toHaveLength(0);
     expect(document.querySelectorAll('[data-scene-state="mixed"]')).toHaveLength(0);
-    expect(document.querySelector('[data-clips-feedback-banner]')?.textContent).toContain(
-      'Clock running (silent)',
-    );
+    expect(document.querySelector('[data-clips-feedback-banner]')).toBeNull();
+    expect(popout!.document.querySelector('[data-clips-feedback-banner]')).toBeNull();
 
     // 4. v5-fallback: exposes diagnostic without fabricating a progress bar
     act(() =>

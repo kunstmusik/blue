@@ -106,10 +106,9 @@ diagnostic. Clip and scene launches leave the project and undo history intact.
 
 ## Stop Tracks and keep the clock
 
-Each Track header provides a **Stop** button (`Stop <track name>`), and the
-toolbar provides **Stop All Clips**. Both work from docked and detached Clips
-windows by pointer or keyboard independently of which grid cell is focused or
-selected.
+Each Track header has a **Stop** button (`Stop <track name>`). The toolbar has
+**Stop All Clips**. Both use a filled square and work by pointer or keyboard
+in docked and detached windows, independently of the selected grid cell.
 
 - **Track Stop** cancels any queued replacement on that Track and schedules its
   sounding clip to stop at the active **Launch Quantization** boundary (using
@@ -163,16 +162,10 @@ is both sounding and queued).
 
 ## Check launch eligibility before playing
 
-Selecting an occupied bin or a scene row displays a non-executing status strip
-above the grid (using **Recheck** to refresh manually):
+Selecting a clip checks its source and Track in the background. Selecting a
+scene checks its occupied bins. A message appears above the grid only when
+Blue finds a problem or needs more information. Use **Recheck** to try again.
 
-- **Checking…** runs read-only project, Track, source, and bounded media-header
-  checks for only the selected bin or the selected scene's occupied bins (empty
-  and Stop cells require no source check).
-- **Passed available checks** confirms that project settings, Track/Arrangement
-  instrument targets, processor restrictions, numeric score syntax, and
-  verified audio bounds passed; Csound compilation and final scene validation
-  still run when you press play.
 - **Known blocker** identifies the affected project setting, Track, or bin with
   a reason and suggested remedy (for example, non-stereo output, unsupported
   sample rate or `ksmps`, non-constant tempo, disallowed note processors,
@@ -187,6 +180,7 @@ Inspecting eligibility never starts playback, evaluates project scripts,
 modifies the document, or adds undo history, and unsupported material remains
 editable and available for Score placement. Rechecks run automatically after
 relevant edits, instrument assignment changes, relinking, and **Save As**.
+Csound compiles the orchestra and Blue validates the full scene when you launch.
 
 ## Cut, copy, and paste
 

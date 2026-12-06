@@ -25,7 +25,7 @@ The performer wants to see an incoming bass still waiting, the outgoing bass sti
 
 1. An incoming bin shows queued until its audible start. A playing bin keeps its progress while its stop is pending. Cancelling, one-shot completion and a confirmed stop remove the corresponding indication.
 2. Each clip shows its own phase. A legato entry can begin in the middle. A queued edit to a loop changes its displayed length or source when the new pass actually sounds.
-3. When all sounding bins belong to one scene, the grid identifies that row. If drums and bass come from different scenes, it shows a mixed performance and identifies both contributing rows. Silence clears the playing-scene indication.
+3. When all sounding bins belong to one scene, the grid identifies that row. If drums and bass come from different scenes, it shows a mixed performance and identifies both contributing rows. Silence clears the playing-scene indication. A running clock alone displays no banner.
 4. The bin editor shows the playing source position for Original, Sync, Re-Pitch and reverse, including an excerpt that begins partway through a recording. The editing cursor stays where the composer placed it. Opening another bin or losing playback clears its old playback indication.
 
 ### User Story 3 — Know what can launch (P2)
@@ -34,7 +34,7 @@ A composer can store and arrange more kinds of material than the standalone laun
 
 **Independent test.** Inspect a playable PianoRoll, a numeric GenericScore, a linked Instance, an unsupported generator, a missing AudioClip and a repaired AudioClip. Inspect a scene containing both playable and unavailable content while another scene is sounding.
 
-1. Before launch, a selected bin exposes the result of the available checks and the specific reason and remedy for known blockers. An unresolved or still-checking source has a distinct status. A bin that passes the available checks still undergoes normal validation when launched.
+1. Selecting a bin runs the available checks in the background. The grid shows the reason and remedy for a known blocker, or the reason a check is outstanding. A successful check clears any previous notice. Launch still performs final validation.
 2. Relinking a file or fixing an instrument assignment refreshes the assessment. A result from the previous selection or project cannot label the current bin.
 3. A scene with a known blocker identifies the affected Track and bin. Failure during final validation leaves the existing performance intact. Inspecting a bin, reading the diagnostic or navigating away preserves the project and undo history.
 
@@ -53,7 +53,7 @@ A composer can store and arrange more kinds of material than the standalone laun
 
 ### Functional requirements
 
-- **FR-001** Offer Track Stop in the Track header and Stop All Clips in the grid. Expose both by keyboard and accessible name in docked and detached panels. Their targets are independent of current cell selection.
+- **FR-001** Offer Track Stop in the Track header and Stop All Clips in the grid. Both buttons use a filled square beside their label. Expose both by keyboard and accessible name in docked and detached panels. Their targets are independent of current cell selection.
 - **FR-002** Use the launch grid in effect when a scoped stop is requested. A bar boundary respects the project meter. None means the earliest available audio boundary. Existing direct clip Stop, queued-start cancellation and scene Stop/Keep Playing retain their behavior.
 - **FR-003** Stop the active or waiting material on exactly the targeted Tracks. Cancel their pending starts or superseded preparations. A multi-Track scene preparation that cannot complete as requested is cancelled as a unit. Other already-running Tracks and unrelated accepted commands retain their state.
 - **FR-004** Offer cancellation of an individual Track’s pending stop. Before application it keeps the outgoing clip at its phase. After application it leaves the Track stopped. A new launch can supersede that Track’s pending stop. Repeated stops coalesce, and cancelled incoming clips stay cancelled.
@@ -62,7 +62,7 @@ A composer can store and arrange more kinds of material than the standalone laun
 - **FR-007** Show progress against the sounding clip’s own cycle and actual entry phase for all three launch modes. Reflect one-shot end, repeated wraps and loop replacements at their applied boundaries. Mark or clear stale progress until fresh timing arrives.
 - **FR-008** Derive the playing scene from sounding source membership. Mark one originating row, multiple contributing rows and a mixed state, or silence. Waiting starts and Stop/Keep Playing cells alone do not identify a sounding scene.
 - **FR-009** In the editor for a sounding bin AudioClip, map the playback head to that audible revision’s source time and direction. Preserve the independent edit cursor, selection and zoom. Hide the head when the displayed media cannot represent that audible revision.
-- **FR-010** Before Play, expose known live eligibility and a reason with the affected bin, Track or project setting. Distinguish supported content, confirmed blockers and checks outstanding. Refresh after relevant edits, assignment changes and relinking. Opening a view must not start playback or execute project scripts.
+- **FR-010** Before Play, display an eligibility notice only for confirmed blockers and outstanding checks. Identify the affected bin, Track or project setting and give the reason. Refresh after relevant edits, assignment changes and relinking. Opening a view must not start playback or execute project scripts.
 - **FR-011** Keep existing live source eligibility and scene admission. A failed final check or command must leave existing sounds and accepted unrelated commands intact. All storable material remains available for editing, copying and Score placement under existing rules.
 - **FR-012** Scope controls, asynchronous preparation, diagnostics and feedback to the active project and performance. Ignore stale results, restore current state on attach and clear it on teardown. When enhanced feedback is unavailable, expose the reason and retain supported standalone actions.
 - **FR-013** Keep commands, state, timing anchors and eligibility assessments transient. Launch, Stop, cancellation and viewing feedback produce zero document edits and history entries. Existing authored edits continue to use their existing undo and redo paths.

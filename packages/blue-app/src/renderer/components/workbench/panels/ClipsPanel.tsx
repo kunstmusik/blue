@@ -242,7 +242,6 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     timingMode,
     sceneFeedback,
     performanceId,
-    clockRunning,
     preparing,
     error: playbackError,
   } = useClipPlayback();
@@ -390,7 +389,9 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         ) {
           return;
         }
-        setEligibilityState({ kind: 'ready', targetLabel, result });
+        setEligibilityState(
+          result.status === 'passed' ? null : { kind: 'ready', targetLabel, result },
+        );
       } catch (cause) {
         const current = captureClipsContext();
         if (
@@ -1033,7 +1034,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
           aria-label="Stop All Clips"
           onClick={() => void runPlayback({ type: 'stop-all' })}
         >
-          <Square size={12} aria-hidden="true" />
+          <Square size={12} fill="currentColor" aria-hidden="true" />
           Stop All Clips
         </button>
         {!columns.length && (
@@ -1076,9 +1077,8 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       {performanceId !== null &&
         (timingMode === 'v5-fallback' ||
           timingMode === 'stale' ||
-          timingMode === 'unavailable' ||
-          sceneFeedback?.mode === 'mixed' ||
-          (clockRunning && sceneFeedback?.mode === 'silent')) && (
+          (timingMode === 'unavailable' && timing?.reason) ||
+          sceneFeedback?.mode === 'mixed') && (
           <div
             role="status"
             aria-live="polite"
@@ -1093,9 +1093,6 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                   .join(', ')}
               </span>
             )}
-            {clockRunning && sceneFeedback?.mode === 'silent' && (
-              <span>Clock running (silent)</span>
-            )}
             {timingMode === 'v5-fallback' && (
               <span>
                 {timing?.reason ??
@@ -1108,7 +1105,12 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
             {timingMode === 'unavailable' && timing?.reason && <span>{timing.reason}</span>}
           </div>
         )}
-      {eligibilityState && (
+      {eligibilityState?.kind === 'checking' && (
+        <span role="status" className="sr-only">
+          Checking {eligibilityState.targetLabel}…
+        </span>
+      )}
+      {eligibilityState && eligibilityState.kind !== 'checking' && (
         <div
           role="status"
           aria-live="polite"
@@ -1116,9 +1118,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
           className="flex flex-wrap items-start justify-between gap-2 border-b border-app-border bg-app-surface px-3 py-1.5 text-role-body"
         >
           <div className="min-w-0 flex-1 space-y-0.5">
-            {eligibilityState.kind === 'checking' ? (
-              <p className="text-app-text-muted">Checking {eligibilityState.targetLabel}…</p>
-            ) : eligibilityState.kind === 'error' ? (
+            {eligibilityState.kind === 'error' ? (
               <p className="text-app-text">
                 <span className="font-semibold">Checks outstanding</span> ·{' '}
                 {eligibilityState.targetLabel}: {eligibilityState.message}
@@ -1127,11 +1127,9 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
               <>
                 <p className="text-app-text">
                   <span className="font-semibold">
-                    {eligibilityState.result.status === 'passed'
-                      ? 'Passed available checks'
-                      : eligibilityState.result.status === 'blocked'
-                        ? 'Known blocker'
-                        : 'Checks outstanding'}
+                    {eligibilityState.result.status === 'blocked'
+                      ? 'Known blocker'
+                      : 'Checks outstanding'}
                   </span>{' '}
                   · <span className="text-app-text-muted">{eligibilityState.targetLabel}</span>
                 </p>
@@ -1171,7 +1169,10 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
             type="button"
             aria-label="Recheck eligibility"
             className="shrink-0 rounded border border-app-border bg-app-surface-strong px-2 py-0.5 text-role-callout text-app-text hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
-            onClick={() => setEligibilityNonce((n) => n + 1)}
+            onClick={() => {
+              focusTarget(chosen);
+              setEligibilityNonce((n) => n + 1);
+            }}
           >
             Recheck
           </button>
@@ -1239,7 +1240,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                           })
                         }
                       >
-                        <Square size={10} aria-hidden="true" />
+                        <Square size={10} fill="currentColor" aria-hidden="true" />
                         <span>Stop</span>
                       </button>
                     </div>
