@@ -50,7 +50,10 @@ import ClipMetadataDialog from './clips/ClipMetadataDialog';
 import ScenePlacementDialog from './clips/ScenePlacementDialog';
 import { ClipsDialog, clipButton } from './clips/ClipsDialog';
 import { ClipsMenuItem } from './clips/ClipsMenuItem';
-import { readClipAudioDropIntent } from './tools/file-manager/file-manager-drag-drop';
+import {
+  clearActiveFileManagerDragPayload,
+  readClipAudioDropIntent,
+} from './tools/file-manager/file-manager-drag-drop';
 import { containsNode } from '../../../utils/cross-realm-dom';
 import {
   captureClipsContext,
@@ -899,7 +902,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                             return;
                           event.preventDefault();
                           const valid = types.includes(BLUE_FILE_MANAGER_DRAG_MIME)
-                            ? files.length === 0
+                            ? files.length === 0 && !types.includes('Files')
                             : files.length <= 1 &&
                               Array.from(items).filter((item) => item.kind === 'file').length <= 1;
                           event.dataTransfer.dropEffect = valid ? 'copy' : 'none';
@@ -920,6 +923,8 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                           event.stopPropagation();
                           setAudioDropTarget(null);
                           const source = readClipAudioDropIntent(event.dataTransfer);
+                          // The bin owns this drop, so it never reaches the window's cleanup listener.
+                          clearActiveFileManagerDragPayload();
                           const context = captureClipsContext();
                           if (source && context) void importAudio(context, s.id, c, cell, source);
                           else {

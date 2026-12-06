@@ -40,6 +40,10 @@ import ScoreObjectPropertiesPanel from '../components/workbench/panels/ScoreObje
 import ScoreObjectEditorPanel from '../components/workbench/panels/ScoreObjectEditorPanel';
 import LiveSpaceTab from '../components/workbench/panels/blue-live/LiveSpaceTab';
 import TrackLayerGroupCanvas from '../components/workbench/panels/score/layer-groups/TrackLayerGroupCanvas';
+import {
+  clearActiveFileManagerDragPayload,
+  writeFileManagerDragPayload,
+} from '../components/workbench/panels/tools/file-manager/file-manager-drag-drop';
 import { applyClipsPatch } from '../../shared/project-editor/patch-clips';
 import { useScoreSelectionStore } from '../stores/score-selection-store';
 import { HostDocumentContext } from '../hooks/use-host-document';
@@ -2179,7 +2183,7 @@ it.each(['docked', 'detached'])(
 );
 
 it.each(['docked', 'detached'])(
-  'converts a File Manager reference and a single OS file in the %s window and rejects multiple files',
+  'imports a protected File Manager drop and one OS file in the %s window',
   async (kind) => {
     const { host } = keyboardHost(kind, 'clips-file-drop');
     const fixture = placementFixture([]);
@@ -2200,6 +2204,26 @@ it.each(['docked', 'detached'])(
           new view.DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }),
         ),
       );
+    const fileManagerPayload = {
+      kind: 'file',
+      version: 1,
+      path: '/recordings/take.wav',
+      name: 'take.wav',
+    } as const;
+    const startProtectedDrag = () => {
+      const transfer = new view.DataTransfer();
+      writeFileManagerDragPayload(transfer, fileManagerPayload);
+      transfer.setData(BLUE_FILE_MANAGER_DRAG_MIME, '');
+      return transfer;
+    };
+    const rejectDrop = async (transfer: DataTransfer) => {
+      const callsBeforeDrop = submit.mock.calls.length;
+      await emit('drop', transfer);
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+        'Choose one audio file for this bin.',
+      );
+      expect(submit).toHaveBeenCalledTimes(callsBeforeDrop);
+    };
     try {
       const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
       try {
@@ -2207,11 +2231,8 @@ it.each(['docked', 'detached'])(
         invalid.items.add(new view.File(['wav'], 'one.wav'));
         invalid.items.add(new view.File(['aif'], 'two.aif'));
         await emit('dragover', invalid);
-        await emit('drop', invalid);
+        await rejectDrop(invalid);
         expect(toastError).not.toHaveBeenCalled();
-        expect(host.querySelector('[role="alert"]')?.textContent).toBe(
-          'Choose one audio file for this bin.',
-        );
       } finally {
         toastError.mockRestore();
       }
@@ -2219,12 +2240,7 @@ it.each(['docked', 'detached'])(
       const internal = new view.DataTransfer();
       internal.setData(
         BLUE_FILE_MANAGER_DRAG_MIME,
-        serializeFileManagerDragPayload({
-          kind: 'file',
-          version: 1,
-          path: '/recordings/take.wav',
-          name: 'take.wav',
-        }),
+        serializeFileManagerDragPayload(fileManagerPayload),
       );
       internal.setData('text/plain', '/recordings/take.wav');
       await emit('dragover', internal);
@@ -2237,8 +2253,27 @@ it.each(['docked', 'detached'])(
       );
       expect(marker.querySelector('button[aria-label$="Stop"]')).toBeTruthy();
       expect(open).not.toHaveBeenCalled();
-      await emit('dragover', internal);
-      await emit('drop', internal);
+
+      const malformed = startProtectedDrag();
+      malformed.setData(BLUE_FILE_MANAGER_DRAG_MIME, '{');
+      await rejectDrop(malformed);
+
+      const mixed = startProtectedDrag();
+      mixed.items.add(new view.File(['wav'], 'mixed.wav'));
+      await emit('dragover', mixed);
+      expect(mixed.dropEffect).toBe('none');
+      await rejectDrop(mixed);
+
+      const cancelled = startProtectedDrag();
+      window.dispatchEvent(new DragEvent('dragend', { dataTransfer: cancelled }));
+      await rejectDrop(cancelled);
+
+      const protectedDrag = startProtectedDrag();
+      expect(protectedDrag.types).toContain(BLUE_FILE_MANAGER_DRAG_MIME);
+      expect(protectedDrag.getData(BLUE_FILE_MANAGER_DRAG_MIME)).toBe('');
+      await emit('dragover', protectedDrag);
+      expect(marker).toHaveAttribute('data-audio-drop', 'true');
+      await emit('drop', protectedDrag);
       await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
       expect(submit).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -2247,6 +2282,8 @@ it.each(['docked', 'detached'])(
         }),
       );
       expect(marker).not.toHaveAttribute('data-audio-drop');
+      await rejectDrop(protectedDrag);
+
       const external = new view.DataTransfer();
       const file = new view.File(['wav'], 'replacement.wav');
       external.items.add(file);
@@ -2266,6 +2303,7 @@ it.each(['docked', 'detached'])(
           .flatMap((group) => group.layers.flatMap((layer) => layer.items)),
       ).toEqual([]);
     } finally {
+      clearActiveFileManagerDragPayload();
       open.mockRestore();
     }
   },

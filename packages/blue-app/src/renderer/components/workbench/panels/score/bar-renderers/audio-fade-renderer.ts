@@ -64,39 +64,43 @@ export function buildFadePolygon(
     audibleEndPixel === undefined ? len : Math.min(len, Math.floor(audibleEndPixel - xOffset));
   if (!(drawn >= 2)) return null;
 
-  const h = barHeight - 4;
-  if (h <= 0) return null;
+  return buildVisibleFadePolygon(
+    fadeType,
+    fadeIn,
+    barHeight - 4,
+    xOffset,
+    xOffset + len,
+    xOffset,
+    xOffset + drawn,
+  );
+}
 
-  const dlen = len;
-  const points: Array<{ x: number; y: number }> = [];
+/** Samples the visible pixels using the full fade's phase, which can run right to left. */
+export function buildVisibleFadePolygon(
+  fadeType: AudioFadeType,
+  fadeIn: boolean,
+  height: number,
+  phaseStart: number,
+  phaseEnd: number,
+  from: number,
+  to: number,
+): string | null {
+  if (!(to > from && height > 0) || phaseStart === phaseEnd) return null;
 
-  for (let i = 0; i < drawn; i++) {
-    const xNorm = i / dlen;
-    const fadeY = getAudioFadeValue(xNorm, fadeType, fadeIn);
-    points.push({
-      x: i + xOffset,
-      y: Math.trunc((1.0 - fadeY) * h),
-    });
+  const yAt = (x: number) => {
+    if (x === phaseEnd) return fadeIn ? 0 : height;
+    const phase = (x - phaseStart) / (phaseEnd - phaseStart);
+    return Math.trunc((1 - getAudioFadeValue(phase, fadeType, fadeIn)) * height);
+  };
+  const points = [`${from},${yAt(from)}`];
+  for (let x = Math.floor(from) + 1; x < to; x++) {
+    points.push(`${x},${yAt(x)}`);
   }
 
-  const lastX = xOffset + drawn;
-  const lastY =
-    drawn === len
-      ? fadeIn
-        ? 0
-        : h
-      : Math.trunc((1 - getAudioFadeValue(drawn / dlen, fadeType, fadeIn)) * h);
-
-  if (fadeIn) {
-    points.push({ x: lastX, y: lastY });
-    if (lastY) points.push({ x: lastX, y: 0 });
-    points.push({ x: xOffset, y: 0 });
-    points.push({ x: xOffset, y: h });
-  } else {
-    points.push({ x: lastX, y: lastY });
-    points.push({ x: lastX, y: 0 });
-    points.push({ x: xOffset, y: 0 });
-  }
-
-  return points.map((p, i) => `${i === 0 ? '' : ','}${p.x},${p.y}`).join('');
+  const lastY = fadeIn && to === phaseStart ? height : yAt(to);
+  points.push(`${to},${lastY}`);
+  if (lastY || !fadeIn) points.push(`${to},0`);
+  points.push(`${from},0`);
+  if (fadeIn && from === phaseStart) points.push(`${from},${height}`);
+  return points.join(',');
 }

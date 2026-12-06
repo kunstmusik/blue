@@ -5078,7 +5078,12 @@ async function resolveMissingAudioAssets(
     return { ok: true, changed: false };
   }
 
-  const mutation = prepareMissingAudioRelink(current, session.missingFiles, request.replacements);
+  const mutation = prepareMissingAudioRelink(
+    current,
+    session.missingFiles,
+    request.replacements,
+    session.sessionId,
+  );
 
   if (!mutation) {
     clearMissingAudioSession(session.sessionId);

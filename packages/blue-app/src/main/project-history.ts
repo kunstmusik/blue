@@ -2256,6 +2256,7 @@ export class ProjectHistory {
     expectedRevision?: number;
     proposalToken?: string;
     origin?: ProjectHistoryOrigin;
+    validateBeforeCommit?: (current: ProjectSessionSnapshot) => string | undefined;
   }): Promise<ProjectDocumentCommitReceipt> {
     return this.enqueueOrderedMutation(() => this.commitScopedMutationInternal(options));
   }
@@ -2269,10 +2270,10 @@ export class ProjectHistory {
       expectedRevision?: number;
       proposalToken?: string;
       origin?: ProjectHistoryOrigin;
+      validateBeforeCommit?: (current: ProjectSessionSnapshot) => string | undefined;
     } & (
       | {
           candidate: BlueData;
-          validateBeforeCommit?: (current: ProjectSessionSnapshot) => string | undefined;
           onCommitted?: () => void;
         }
       | { mutator: (candidate: BlueData) => boolean }
@@ -2294,10 +2295,8 @@ export class ProjectHistory {
     if (!current.data || !current.documentId) {
       throw new Error('No active project session');
     }
-    if ('candidate' in options) {
-      const error = options.validateBeforeCommit?.(current);
-      if (error) return this.createDirectReceipt(current, false, current.stateId ?? '', { error });
-    }
+    const error = options.validateBeforeCommit?.(current);
+    if (error) return this.createDirectReceipt(current, false, current.stateId ?? '', { error });
 
     const beforeStateId = current.stateId ?? `state-${randomUUID()}`;
     const nextStateId = `state-${randomUUID()}`;

@@ -90,6 +90,30 @@ export function getAudioClipStretchBounds(source: AudioClipStretchSource): Audio
   return { sourceInFrame, sourceOutFrame, sampleCount };
 }
 
+/** Channel selection and signed gain shared by private preparation and live streaming. */
+export const AUDIO_CLIP_CONDITION_ORC = `opcode BlueAudioClipCondition, aa, aaiiii
+    aInL, aInR, iChannels, iChannelMode, iGainLinear, iInvert xin
+    aL = aInL
+    aR = iChannels == 1 ? aInL : aInR
+    if iChannels != 1 then
+        if iChannelMode == 1 then
+            aMono = (aL + aR) * 0.5
+            aL = aMono
+            aR = aMono
+        elseif iChannelMode == 2 then
+            aR = aL
+        elseif iChannelMode == 3 then
+            aL = aR
+        elseif iChannelMode == 4 then
+            aSwap = aL
+            aL = aR
+            aR = aSwap
+        endif
+    endif
+    iScale = iInvert == 1 ? -iGainLinear : iGainLinear
+    xout aL * iScale, aR * iScale
+endop`;
+
 /**
  * Dry Csound opcodes shared by standalone Score and private clip preparation.
  * BlueAudioClipTable can load verified source frames at global initialization.
@@ -139,28 +163,7 @@ opcode BlueAudioClipFrame, aa, aiiio
     xout aL + (aLNext - aL) * aFraction, aR + (aRNext - aR) * aFraction
 endop
 
-opcode BlueAudioClipCondition, aa, aaiiii
-    aInL, aInR, iChannels, iChannelMode, iGainLinear, iInvert xin
-    aL = aInL
-    aR = iChannels == 1 ? aInL : aInR
-    if iChannels != 1 then
-        if iChannelMode == 1 then
-            aMono = (aL + aR) * 0.5
-            aL = aMono
-            aR = aMono
-        elseif iChannelMode == 2 then
-            aR = aL
-        elseif iChannelMode == 3 then
-            aL = aR
-        elseif iChannelMode == 4 then
-            aSwap = aL
-            aL = aR
-            aR = aSwap
-        endif
-    endif
-    iScale = iInvert == 1 ? -iGainLinear : iGainLinear
-    xout aL * iScale, aR * iScale
-endop
+${AUDIO_CLIP_CONDITION_ORC}
 
 opcode BlueAudioClipRepitchRead, aa, iiiiiiiooo
     iTable, iSourceIn, iSourceOut, iSourceRate, iChannels, iFullSeconds, iEntrySeconds, iEndBlockSeconds, iReverse, iLoop xin

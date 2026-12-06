@@ -39,6 +39,8 @@ keeps the clip's source range and fit. Use **Relink…** to
 locate a moved recording. Blue verifies that the recording contains the
 authored passage before replacing the reference.
 
+At **Original** speed, a forward clip at its recorded pitch can play long files with gain, Normalize, polarity and channel edits. **Sync**, **Re-Pitch**, reverse and independent pitch shifts use a prepared excerpt.
+
 ## Launch a clip or scene
 
 With Score playback stopped, click the triangle to the left of a clip's name.

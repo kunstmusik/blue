@@ -9,7 +9,7 @@ import { ProjectSession } from './project-session';
 import { ProjectHistory } from './project-history';
 import { resolveProjectSaveDecision } from './project-replacement-flow';
 import { getWindowTitle } from '../shared/window-title';
-import { MockHistoryContext } from './project-history-test-support';
+import { createDeferred, MockHistoryContext } from './project-history-test-support';
 import { createProjectLifecycle } from './project-lifecycle';
 import { writeProjectXml } from './project-file-writer';
 import { relocateClipMediaPath } from './clip-media-paths';
@@ -25,7 +25,7 @@ import { collectMissingAudioFiles, prepareMissingAudioRelink } from './missing-a
  * save-before-redo-tip cases.
  */
 describe('project save-state consumers stay consistent (spec 109 US3)', () => {
-  it('relinks the original clip reference when Save As moves the project before repair', async () => {
+  it('retries queued Score and Clips repairs from their respective bases after Save As', async () => {
     const { session, history } = setup();
     const directory = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'blue-relink-save-as-')),
@@ -33,7 +33,8 @@ describe('project save-state consumers stay consistent (spec 109 US3)', () => {
     try {
       const source = path.join(directory, 'source.blue');
       const destination = path.join(directory, 'moved', 'copy.blue');
-      const replacement = path.join(path.dirname(destination), 'new recording.wav');
+      const managedReference = path.join('media', 'new recording.wav');
+      const replacement = path.join(path.dirname(destination), managedReference);
       const authored = path.join('offline', 'audio.wav');
       const bytes = buildWavBytes(2, 48000, 16, 8);
       const data = new BlueData();
@@ -43,6 +44,7 @@ describe('project save-state consumers stay consistent (spec 109 US3)', () => {
       const item = new AudioClip();
       item.setAudioFile(authored);
       item.setSubjectiveDuration(TimeDuration.beats(1));
+      track.push(AudioClip.copyFrom(item));
       const scene = data.getClips().addScene();
       data.getClips().setCell(scene.id, {
         kind: 'clip',
@@ -63,20 +65,60 @@ describe('project save-state consumers stay consistent (spec 109 US3)', () => {
         projectDirectory: directory,
         sfDir: null,
       });
-      expect(missing).toEqual([{ originalPath: authored, owners: new Set(['clips']) }]);
-
-      fs.mkdirSync(path.dirname(destination));
-      fs.writeFileSync(replacement, bytes);
-      await lifecycle.saveAs(destination, write);
-      const current = session.read();
-      const mutation = prepareMissingAudioRelink(current, missing, [
-        { originalPath: authored, replacementPath: replacement },
+      expect(missing).toEqual([
+        { originalPath: authored, owners: new Set(['scoreAudioClip', 'clips']) },
       ]);
+
+      fs.mkdirSync(path.dirname(replacement), { recursive: true });
+      fs.writeFileSync(replacement, bytes);
+      const otherRecording = path.join(directory, managedReference);
+      fs.mkdirSync(path.dirname(otherRecording));
+      fs.writeFileSync(otherRecording, buildWavBytes(1, 44100, 16, 8));
+      const replacements = [{ originalPath: authored, replacementPath: replacement }];
+      const saveStarted = createDeferred<void>();
+      const finishSave = createDeferred<void>();
+      const saving = history.runSettlementBarrier('save', () =>
+        lifecycle.saveAs(destination, async (project, file) => {
+          saveStarted.resolve();
+          await finishSave.promise;
+          write(project, file);
+        }),
+      );
+      await saveStarted.promise;
+      const beforeSave = session.read();
+      const queued = prepareMissingAudioRelink(beforeSave, missing, replacements);
+      if (!queued) throw new Error('Expected a queued missing-audio relink mutation');
+      const relinking = history.commitScopedMutation({
+        ...queued,
+        label: 'Relink Missing Audio',
+        expectedDocumentId: beforeSave.documentId!,
+        expectedSessionId: beforeSave.sessionId,
+        expectedRevision: beforeSave.revision,
+      });
+      finishSave.resolve();
+      expect(await saving).toBe(true);
+      expect(await relinking).toMatchObject({
+        changed: false,
+        error: 'The project location changed. Apply the replacements again.',
+      });
+      expect(session.read().revision).toBe(beforeSave.revision);
+      expect(history.isDirty()).toBe(false);
+      const current = session.read();
+      const mutation = prepareMissingAudioRelink(current, missing, replacements);
       if (!mutation) throw new Error('Expected a missing-audio relink mutation');
-      expect(mutation.rootFields).toEqual(['clips']);
+      expect(mutation.rootFields).toEqual(['score', 'clips']);
       expect(
         await history.commitScopedMutation({ ...mutation, label: 'Relink Missing Audio' }),
       ).toMatchObject({ changed: true });
+      const scorePath = () => {
+        const group = session
+          .read()
+          .data!.getScore()
+          .find((group) => group instanceof TrackLayerGroup);
+        const item = group?.[0]?.[0];
+        if (!(item instanceof AudioClip)) throw new Error('Expected Score audio clip');
+        return item.getAudioFile();
+      };
       const clipPath = () => {
         const slot = session.read().data!.getClips().scenes[0]?.cells[0];
         if (slot?.kind !== 'clip' || !(slot.item instanceof AudioClip))
@@ -84,7 +126,9 @@ describe('project save-state consumers stay consistent (spec 109 US3)', () => {
         return slot.item.getAudioFile();
       };
       const access = new AudioFileAccess(() => session.read());
+      expect(scorePath()).toBe(managedReference);
       expect(clipPath()).toBe(path.relative(directory, replacement));
+      expect(new Uint8Array((await access.readScoreBytes(scorePath(), 'score'))!)).toEqual(bytes);
       expect(new Uint8Array((await access.readScoreBytes(clipPath(), 'clip'))!)).toEqual(bytes);
 
       await lifecycle.save(write);
@@ -92,7 +136,9 @@ describe('project save-state consumers stay consistent (spec 109 US3)', () => {
         data: BlueData.loadFromString(fs.readFileSync(destination, 'utf8')),
         filePath: destination,
       }));
-      expect(clipPath()).toBe(path.basename(replacement));
+      expect(scorePath()).toBe(managedReference);
+      expect(clipPath()).toBe(managedReference);
+      expect(new Uint8Array((await access.readScoreBytes(scorePath(), 'score'))!)).toEqual(bytes);
       expect(new Uint8Array((await access.readScoreBytes(clipPath(), 'clip'))!)).toEqual(bytes);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });

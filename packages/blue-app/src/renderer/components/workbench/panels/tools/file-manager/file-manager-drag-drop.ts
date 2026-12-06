@@ -139,10 +139,11 @@ export function readClipAudioDropIntent(
   dataTransfer: DataTransfer,
 ): AudioClipImportIntent['source'] | null {
   if (dataTransfer.types.includes(BLUE_FILE_MANAGER_DRAG_MIME)) {
-    const payload = parseFileManagerDragPayload(dataTransfer.getData(BLUE_FILE_MANAGER_DRAG_MIME));
-    return payload && dataTransfer.files.length === 0
-      ? { kind: 'file-manager', path: payload.path }
-      : null;
+    if (dataTransfer.types.includes('Files') || dataTransfer.files.length !== 0) return null;
+    const raw = dataTransfer.getData(BLUE_FILE_MANAGER_DRAG_MIME);
+    const payload =
+      raw === '' ? getActiveFileManagerDragPayload() : parseFileManagerDragPayload(raw);
+    return payload ? { kind: 'file-manager', path: payload.path } : null;
   }
   return dataTransfer.files.length === 1
     ? { kind: 'external-os', file: dataTransfer.files[0]! }

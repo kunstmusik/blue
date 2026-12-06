@@ -21,6 +21,7 @@ import {
   applyJMaskPatchToPayload,
   createJMaskPayloadSummary,
 } from '../../../../../shared/project-editor';
+import { normalizeAudioFadeType } from '../../../../../shared/project-editor/snapshot-score-editor';
 import { applyPianoRollPatchToPayload, type PianoRollPayload } from './editors/pianoroll/types';
 import { beatsToSeconds, secondsToBeats } from '../../../../time/time-unit-logic';
 
@@ -1314,9 +1315,11 @@ export function applyPatchToDocument(
       }),
       ...(patch.patch.fadeIn !== undefined && { fadeIn: patch.patch.fadeIn as number }),
       ...(patch.patch.fadeOut !== undefined && { fadeOut: patch.patch.fadeOut as number }),
-      ...(patch.patch.fadeInType !== undefined && { fadeInType: patch.patch.fadeInType as string }),
+      ...(patch.patch.fadeInType !== undefined && {
+        fadeInType: normalizeAudioFadeType(String(patch.patch.fadeInType)),
+      }),
       ...(patch.patch.fadeOutType !== undefined && {
-        fadeOutType: patch.patch.fadeOutType as string,
+        fadeOutType: normalizeAudioFadeType(String(patch.patch.fadeOutType)),
       }),
       ...(patch.patch.looping !== undefined && { looping: patch.patch.looping as boolean }),
       ...(patch.patch.gainDb !== undefined && { gainDb: patch.patch.gainDb as number }),

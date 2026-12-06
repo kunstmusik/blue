@@ -561,9 +561,9 @@ export type TypeSpecificScoreObjectEditorSnapshot =
       /** Bin duration when its playback clock converts the authored time unit differently. */
       playbackDurationBeats?: number;
       fadeIn: number;
-      fadeInType: string;
+      fadeInType: AudioFadeType;
       fadeOut: number;
-      fadeOutType: string;
+      fadeOutType: AudioFadeType;
       looping: boolean;
       gainDb: number;
       transposeSemitones: number;

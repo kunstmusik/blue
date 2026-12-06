@@ -548,6 +548,110 @@ describe('AudioClipScoreObjectEditor — Compact UI, TimeUnits, Processing, and 
     );
   });
 
+  it('draws the selected fade curves, mirrors their phase in reverse, and clips without rescaling', () => {
+    const previous = window.ResizeObserver;
+    window.ResizeObserver = class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.callback(
+          [{ target, contentRect: { width: 400, height: 160 } } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        );
+      }
+      disconnect() {}
+    } as typeof ResizeObserver;
+    const render = (overrides: AudioClipEditorOverrides) =>
+      act(() =>
+        root!.render(
+          <AudioClipScoreObjectEditor
+            document={createDoc({
+              fileStartTime: 2,
+              excerpt: { mode: 'original', endSeconds: 8 },
+              fadeIn: 2,
+              fadeOut: 2,
+              ...overrides,
+            })}
+            onPatch={() => {}}
+          />,
+        ),
+      );
+    const points = (side: 'in' | 'out', segment = 0) => {
+      const polygons = container!.querySelectorAll(`[data-fade="${side}"] polygon`);
+      return polygons[segment]!.getAttribute('points')!.split(',').map(Number);
+    };
+    const yAt = (side: 'in' | 'out', pixel: number, segment?: number) => {
+      const coordinates = points(side, segment);
+      const index = coordinates.findIndex((value, i) => i % 2 === 0 && value === pixel);
+      return index === -1 ? undefined : coordinates[index + 1];
+    };
+    try {
+      render({ fadeInType: 'LINEAR', fadeOutType: 'LINEAR' });
+      expect([yAt('in', 80), yAt('in', 120), yAt('in', 160)]).toEqual([16, 8, 0]);
+      expect([yAt('out', 240), yAt('out', 280), yAt('out', 320)]).toEqual([0, 8, 16]);
+
+      const nonlinear = { fadeInType: 'SLOW', fadeOutType: 'CONSTANT_POWER' } as const;
+      render(nonlinear);
+      expect([yAt('in', 120), yAt('out', 280)]).toEqual([14, 4]);
+      render({ ...nonlinear, reverse: true });
+      expect([yAt('in', 240), yAt('in', 280), yAt('in', 320)]).toEqual([0, 14, 16]);
+      expect([yAt('out', 80), yAt('out', 120), yAt('out', 160)]).toEqual([16, 4, 0]);
+
+      const viewport = container!.querySelector('[role="img"]')!;
+      const zoomInAt = (clientX: number) =>
+        act(() =>
+          viewport.dispatchEvent(
+            new WheelEvent('wheel', { bubbles: true, ctrlKey: true, deltaY: -1, clientX }),
+          ),
+        );
+      const resetZoom = () =>
+        act(() =>
+          container!
+            .querySelector<HTMLButtonElement>('[aria-label="Reset waveform zoom"]')!
+            .click(),
+        );
+      render(nonlinear);
+      zoomInAt(400);
+      zoomInAt(400);
+      expect(points('in')[0]).toBe(0);
+      expect(yAt('in', 0)).toBeLessThan(16);
+      expect(yAt('in', 0)).toBeGreaterThan(0);
+
+      render({ fadeInType: 'LINEAR', fadeOutType: 'LINEAR' });
+      resetZoom();
+      zoomInAt(0);
+      zoomInAt(0);
+      expect(yAt('out', 400)).toBe(3);
+
+      const legacy: AudioClipEditorOverrides = {
+        fileStartTime: 8.5,
+        durationBeats: 2,
+        excerpt: undefined,
+        looping: false,
+        fadeIn: 0.5,
+        fadeOut: 0.75,
+        fadeOutType: 'LINEAR',
+      };
+      resetZoom();
+      render(legacy);
+      expect(yAt('out', 400)).toBe(5);
+      zoomInAt(400);
+      expect(yAt('out', 400)).toBe(5);
+      resetZoom();
+      render({ ...legacy, reverse: true });
+      expect(yAt('out', 0)).toBe(5);
+      zoomInAt(0);
+      expect(yAt('out', 0)).toBe(5);
+
+      resetZoom();
+      render({ ...legacy, looping: true });
+      expect(yAt('out', 400)).toBe(5);
+      expect(yAt('out', 0, 1)).toBe(5);
+      expect(yAt('out', 20, 1)).toBe(16);
+    } finally {
+      window.ResizeObserver = previous;
+    }
+  });
+
   it('checks prospective Fit from Original with the effective playback tempo and commits immediately', () => {
     const onPatch = vi.fn();
     const doc = createDoc({

@@ -140,8 +140,11 @@ describe('portable Clips playback', () => {
     const reader = audio.clips[0]!.events[0]!;
     expect(reader).toMatchObject({ startBeat: 0, endBeat: 4 });
     expect(reader.pfields.slice(4, 12)).toEqual([0.125, 0, 2, 0, 0.125, 0, 0.25, 0]);
-    expect(reader.pfields[3]).toBe(reader.pfields.slice(12).length);
-    expect(new TextDecoder().decode(new Uint8Array(reader.pfields.slice(12)))).toBe(playbackPath);
+    expect(reader.pfields[3]).toBe(reader.pfields.slice(12, -2).length);
+    expect(new TextDecoder().decode(new Uint8Array(reader.pfields.slice(12, -2)))).toBe(
+      playbackPath,
+    );
+    expect(reader.pfields.slice(-2)).toEqual([0, 1]);
     expect(music.clips[1]!.events[0]!.pfields).toEqual([1, 0, 2, 440, 0.25]);
   });
 
@@ -343,7 +346,7 @@ it('dispatches a detached synced derivative from output zero and keeps compilati
     });
   expect(prepareClipPlayback(data, [audioSelection], { layoutManifest: manifest })).toMatchObject({
     eligible: false,
-    reason: expect.stringContaining('Prepare the synced original recording'),
+    reason: expect.stringContaining('Prepare the original recording'),
   });
   const first = prepare('/private/one.wav');
   const second = prepare('/private/two.wav');
@@ -352,11 +355,12 @@ it('dispatches a detached synced derivative from output zero and keeps compilati
   expect(first.startup.csdText).toBe(second.startup.csdText);
   const fields = first.clips[0]!.events[0]!.pfields;
   expect(fields.slice(4, 12)).toEqual([0, 0, 2, 0, 0.125, 0, 0.25, 0]);
-  expect(new TextDecoder().decode(Uint8Array.from(fields.slice(12)))).toBe('/private/one.wav');
+  expect(new TextDecoder().decode(Uint8Array.from(fields.slice(12, -2)))).toBe('/private/one.wav');
+  expect(fields.slice(-2)).toEqual([0, 1]);
   expect(data.saveToString()).toBe(original);
 });
 
-it('requires host preparation for repitch and non-default audio processing Clips', () => {
+it('streams legacy playback controls and applies them once when the same clip needs a derivative', () => {
   const { data, track, group, audioSelection } = fixture();
   const cell = data
     .getClips()
@@ -364,12 +368,21 @@ it('requires host preparation for repitch and non-default audio processing Clips
   if (cell?.kind !== 'clip' || !(cell.item instanceof AudioClip))
     throw new Error('Expected AudioClip');
   cell.item.setGainDb(-3);
+  cell.item.setInvertPolarity(true);
+  cell.item.setChannelMode('right');
   cell.item.setFileStartTime(0.5);
   cell.item.setLooping(data.getScore().getTimeContext(), true);
   data.getGlobalOrcSco().setGlobalSco('t 0 120');
+  const streamed = prepared(data, [audioSelection]);
+  const streamedFields = streamed.clips[0]!.events[0]!.pfields;
+  expect(streamedFields[4]).toBe(0.5);
+  expect(streamedFields[11]).toBe(1);
+  expect(streamedFields.slice(-2)).toEqual([3, expect.closeTo(-(10 ** (-3 / 20)), 10)]);
+
+  cell.item.setReverse(true);
   expect(prepareClipPlayback(data, [audioSelection], { layoutManifest: manifest })).toMatchObject({
     eligible: false,
-    reason: expect.stringContaining('Prepare the synced original recording'),
+    reason: expect.stringContaining('Prepare the original recording'),
   });
   const ok = prepareClipPlayback(data, [audioSelection], {
     layoutManifest: manifest,
@@ -380,4 +393,37 @@ it('requires host preparation for repitch and non-default audio processing Clips
   const fields = ok.clips[0]!.events[0]!.pfields;
   expect(fields[4]).toBe(0.5);
   expect(fields[11]).toBe(1);
+  expect(fields.slice(-2)).toEqual([0, 1]);
+  expect(ok.startup.csdText).toBe(streamed.startup.csdText);
+});
+
+it('keeps multibyte filenames and processing distinct at the launcher path limit', () => {
+  const { data, track, group, audioSelection } = fixture();
+  const cell = data
+    .getClips()
+    .getCell(audioSelection.sceneId, group.getUniqueId(), track.getUniqueId());
+  if (cell?.kind !== 'clip' || !(cell.item instanceof AudioClip))
+    throw new Error('Expected AudioClip');
+  const path = '/' + 'é'.repeat(2047) + 'a';
+  const layoutManifest = { ...manifest, playbackPaths: new Map([['samples/pulse.wav', path]]) };
+  cell.item.setChannelMode('swap');
+  cell.item.setTransposeSemitones(1);
+  cell.item.setDetuneCents(-100);
+  const streamed = prepareClipPlayback(data, [audioSelection], { layoutManifest });
+  cell.item.setDetuneCents(-99);
+  const derived = prepareClipPlayback(data, [audioSelection], {
+    layoutManifest,
+    preparedAudioByClipId: new Map([[audioSelection.clipId, path]]),
+  });
+  for (const [result, channelMode] of [
+    [streamed, 4],
+    [derived, 0],
+  ] as const) {
+    if (!result.eligible) throw new Error(result.reason);
+    const fields = result.clips[0]!.events[0]!.pfields;
+    expect(fields[3]).toBe(4096);
+    expect(fields.length).toBe(4110);
+    expect(new TextDecoder().decode(Uint8Array.from(fields.slice(12, -2)))).toBe(path);
+    expect(fields.slice(-2)).toEqual([channelMode, 1]);
+  }
 });

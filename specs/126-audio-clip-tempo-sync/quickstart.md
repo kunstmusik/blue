@@ -492,3 +492,11 @@ in the listening comparison sample for sample with stock Linux Csound
 The PCM SHA-256 prefixes for both exports were `7a759befea0888d2`
 (drums), `7141c09d18f0cc92` (pitched phrase) and `2ce5c41e7e6a70da`
 (stereo excerpt).
+
+### Blue 3.1 release fixes
+
+The project-open relink regression exercises Track AudioClips, bin media and legacy Score AudioFiles with the same spelling. It verifies owner-specific resolution, one history action, Undo and Redo, and a retry after a queued Save As changes the project directory.
+
+A four-minute stereo recording at 44.1 kHz streamed from its original file with gain, polarity and channel swap. The automated test compares the launcher reader at loop restart and legato entry with Score output, including mixer routing and clip fades, at project rates of 44.1 and 48 kHz. It checks the result against the source signal and verifies that the launcher acquires zero private-media leases. A separate native integration test exercises Csound voice scheduling with the prepared-audio fixtures.
+
+The macOS Electron regression listed a WAV only in a detached File Manager, started its real row drag, and supplied a protected payload with an empty custom data value on drop. The baseline rejected the file. The fixed build imported it into a docked bin and a second floating window. Focused browser and editor tests also cover malformed and expired drags and the visible portion of nonlinear fades at normal zoom, after zooming, on reverse playback and at a truncated source boundary. The workspace test and lint commands passed locally.

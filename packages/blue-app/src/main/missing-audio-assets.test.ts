@@ -18,7 +18,6 @@ import {
   GenericScore,
   PolyObject,
   SoundLayer,
-  TimeDuration,
   TrackLayerGroup,
 } from '@blue/data';
 import type { SoundObject } from '@blue/data';
@@ -107,7 +106,7 @@ function applyScoreReplacements(data: BlueData, mappings: Map<string, string>) {
   );
 }
 
-describe('collectMissingAudioFiles — Java Blue parity scope', () => {
+describe('collectMissingAudioFiles', () => {
   it('returns no rows when all AudioFile references resolve via project directory', () => {
     const existing = new Set([path.join('/proj', 'clip.wav')]);
     const data = makeDataWithRootObjects([makeAudioFile('clip.wav')]);
@@ -199,6 +198,40 @@ describe('collectMissingAudioFiles — Java Blue parity scope', () => {
     },
   );
 
+  it('finds missing Track AudioClips with no legacy audio or Clips scenes', () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'blue-missing-track-audio-'));
+    try {
+      const authored = path.join('media', 'take.wav');
+      const audioPath = path.join(directory, authored);
+      // A directory at the authored location is still a missing recording.
+      mkdirSync(audioPath, { recursive: true });
+      const data = new BlueData();
+      const group = new TrackLayerGroup();
+      const track = group.newLayerAt(0);
+      data.getScore().push(group);
+      for (const source of ['', authored, authored]) {
+        const clip = new AudioClip();
+        clip.setAudioFile(source);
+        track.push(clip);
+      }
+      const reopened = BlueData.loadFromString(data.saveToString());
+      const missing = collectMissingAudioFiles(reopened, ctx(directory));
+      expect(missing).toEqual([{ originalPath: authored, owners: new Set(['scoreAudioClip']) }]);
+      const selected = path.join(directory, 'new take.wav');
+      writeFileSync(selected, buildWavBytes(1, 44100, 16, 8));
+      const mutation = prepareMissingAudioRelink(
+        { data: reopened, filePath: path.join(directory, 'track-only.blue') },
+        missing,
+        [{ originalPath: authored, replacementPath: selected }],
+      );
+      expect(mutation?.rootFields).toEqual(['score']);
+      expect(mutation?.mutator(reopened)).toBe(true);
+      expect(collectMissingAudioFiles(reopened, ctx(directory))).toEqual([]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('returns no rows when a separator-less name resolves via SFDIR', () => {
     const existing = new Set([path.join('/sfx', 'kick.wav')]);
     const data = makeDataWithRootObjects([makeAudioFile('kick.wav')]);
@@ -213,8 +246,8 @@ describe('collectMissingAudioFiles — Java Blue parity scope', () => {
     ]);
     const rows = collectMissingAudioFiles(data, ctx('/proj'), makeProbe(new Set()));
     expect(rows).toEqual([
-      { originalPath: 'missing.wav', owners: new Set(['score']) },
-      { originalPath: 'other-missing.wav', owners: new Set(['score']) },
+      { originalPath: 'missing.wav', owners: new Set(['scoreAudioFile']) },
+      { originalPath: 'other-missing.wav', owners: new Set(['scoreAudioFile']) },
     ]);
   });
 
@@ -225,27 +258,29 @@ describe('collectMissingAudioFiles — Java Blue parity scope', () => {
       makeAudioFile('missing.wav'),
     ]);
     const rows = collectMissingAudioFiles(data, ctx('/proj'), makeProbe(new Set()));
-    expect(rows).toEqual([{ originalPath: 'missing.wav', owners: new Set(['score']) }]);
+    expect(rows).toEqual([{ originalPath: 'missing.wav', owners: new Set(['scoreAudioFile']) }]);
   });
 
   it('walks nested PolyObject score contents for AudioFile references', () => {
     const data = makeDataWithNested([makeAudioFile('nested-missing.wav')]);
     const rows = collectMissingAudioFiles(data, ctx('/proj'), makeProbe(new Set()));
-    expect(rows).toEqual([{ originalPath: 'nested-missing.wav', owners: new Set(['score']) }]);
+    expect(rows).toEqual([
+      { originalPath: 'nested-missing.wav', owners: new Set(['scoreAudioFile']) },
+    ]);
   });
 
-  it('does not collect non-AudioFile file references (out-of-scope assets)', () => {
+  it('does not collect references from unrelated assets', () => {
     const gs = new GenericScore();
     gs.setScoreText('i1 0 1');
     const data = makeDataWithRootObjects([gs, makeAudioFile('only-this.wav')]);
     const rows = collectMissingAudioFiles(data, ctx('/proj'), makeProbe(new Set()));
-    expect(rows).toEqual([{ originalPath: 'only-this.wav', owners: new Set(['score']) }]);
+    expect(rows).toEqual([{ originalPath: 'only-this.wav', owners: new Set(['scoreAudioFile']) }]);
   });
 
   it('treats a separator-less name as missing when SFDIR is unavailable', () => {
     const data = makeDataWithRootObjects([makeAudioFile('lonely.wav')]);
     const rows = collectMissingAudioFiles(data, ctx('/proj', null), makeProbe(new Set()));
-    expect(rows).toEqual([{ originalPath: 'lonely.wav', owners: new Set(['score']) }]);
+    expect(rows).toEqual([{ originalPath: 'lonely.wav', owners: new Set(['scoreAudioFile']) }]);
   });
 });
 
@@ -444,9 +479,13 @@ describe('Score relinking — Java reconcileAudioFiles parity', () => {
   });
 });
 
-it.each([false, true])(
-  'relinks a Clips recording and only touches Score when it was also missing (shared: %s)',
-  async (shared) => {
+it.each([
+  { legacyMissing: false, hasTrackClip: false },
+  { legacyMissing: false, hasTrackClip: true },
+  { legacyMissing: true, hasTrackClip: true },
+])(
+  'relinks shared missing media (legacy file missing: $legacyMissing, Track clip present: $hasTrackClip)',
+  async ({ legacyMissing, hasTrackClip }) => {
     const directory = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'blue-clip-relink-')));
     try {
       const projectDirectory = path.join(directory, 'project');
@@ -464,7 +503,13 @@ it.each([false, true])(
       data.getScore().push(group);
       const clip = new AudioClip();
       clip.setAudioFile(original);
-      clip.setSubjectiveDuration(TimeDuration.beats(1));
+      clip.editTiming(data.getScore().getTimeContext(), {
+        kind: 'fitBpm',
+        bpm: 120,
+        startSeconds: 0,
+        endSeconds: 0.0001,
+      });
+      if (hasTrackClip) track.push(AudioClip.copyFrom(clip));
       const scene = data.getClips().addScene();
       data.getClips().setCell(scene.id, {
         kind: 'clip',
@@ -475,7 +520,7 @@ it.each([false, true])(
         item: clip,
       });
       mkdirSync(path.dirname(shadow), { recursive: true });
-      if (!shared) writeFileSync(shadow, scoreBytes);
+      if (!legacyMissing) writeFileSync(shadow, scoreBytes);
       writeFileSync(selected, clipBytes);
       writeFileSync(projectFile, data.saveToString());
 
@@ -508,7 +553,11 @@ it.each([false, true])(
           filePath: projectFile,
         }));
       await reopen();
-      const expectedOwners = shared ? ['score', 'clips'] : ['clips'];
+      const expectedOwners = [
+        ...(legacyMissing ? ['scoreAudioFile'] : []),
+        ...(hasTrackClip ? ['scoreAudioClip'] : []),
+        'clips',
+      ];
       expect(missing).toEqual([{ originalPath: original, owners: new Set(expectedOwners) }]);
 
       const currentScoreFile = () =>
@@ -522,14 +571,25 @@ it.each([false, true])(
           throw new Error('Expected relinked AudioClip');
         return { id: cell.id, reference: cell.item.getAudioFile() };
       };
+      const currentTrackClip = () => {
+        const currentGroup = session.read().data!.getScore()[1] as TrackLayerGroup;
+        const item = currentGroup[0]?.[0];
+        return item instanceof AudioClip ? item : undefined;
+      };
       const scoreObjectId = assignScoreObjectId(currentScoreFile());
+      const trackClip = currentTrackClip();
+      const trackClipId = trackClip ? assignScoreObjectId(trackClip, 'aclp') : undefined;
       const assertReferences = (expectedClip: string, expectedScore: string) => {
         expect(currentClip()).toEqual({ id: 'missing-clip', reference: expectedClip });
         expect(currentScoreFile().getSoundFileName()).toBe(expectedScore);
+        if (hasTrackClip) {
+          expect(currentTrackClip()?.getAudioFile()).toBe(expectedClip);
+          expect(currentTrackClip()?.getExcerpt()).toEqual(clip.getExcerpt());
+        }
         const foundScore = findAudioFile(expectedScore, resolution);
-        if (!shared || expectedScore === replacement) {
+        if (!legacyMissing || expectedScore === replacement) {
           expect(new Uint8Array(readFileSync(foundScore!))).toEqual(
-            shared ? clipBytes : scoreBytes,
+            legacyMissing ? clipBytes : scoreBytes,
           );
         } else {
           expect(foundScore).toBeNull();
@@ -541,29 +601,35 @@ it.each([false, true])(
         { originalPath: original, replacementPath: selected },
       ]);
       if (!mutation) throw new Error('Expected a missing-audio relink mutation');
-      expect(mutation.rootFields).toEqual(expectedOwners);
-      expect(
-        await history.commitScopedMutation({
+      expect(mutation.rootFields).toEqual(hasTrackClip ? ['score', 'clips'] : ['clips']);
+      const commit = () =>
+        history.commitScopedMutation({
           ...mutation,
           label: 'Relink Missing Audio',
           expectedDocumentId: start.documentId!,
           expectedSessionId: start.sessionId,
           expectedRevision: start.revision,
-        }),
-      ).toMatchObject({ changed: true });
-      const expectedScore = shared ? replacement : original;
+        });
+      expect(await commit()).toMatchObject({ changed: true });
+      const expectedScore = legacyMissing ? replacement : original;
       assertReferences(replacement, expectedScore);
       expect(history.read().undoLabel).toBe('Relink Missing Audio');
       expect(history.isDirty()).toBe(true);
       expect(getScoreObjectId(currentScoreFile())).toBe(scoreObjectId);
+      if (hasTrackClip) expect(getScoreObjectId(currentTrackClip()!)).toBe(trackClipId);
 
       const undo = await history.undo(
         requests.nextUndoRequest(start.documentId!, session.read().revision),
       );
       expect(undo.status).toBe('committed');
+      expect(await commit()).toMatchObject({
+        changed: false,
+        error: 'Prepared structural mutation is stale and was discarded',
+      });
       assertReferences(original, original);
       expect(history.isDirty()).toBe(false);
       expect(getScoreObjectId(currentScoreFile())).toBe(scoreObjectId);
+      if (hasTrackClip) expect(getScoreObjectId(currentTrackClip()!)).toBe(trackClipId);
 
       const redo = await history.redo(
         requests.nextRedoRequest(start.documentId!, session.read().revision),
@@ -572,7 +638,8 @@ it.each([false, true])(
       assertReferences(replacement, expectedScore);
       expect(history.isDirty()).toBe(true);
       expect(getScoreObjectId(currentScoreFile())).toBe(scoreObjectId);
-      expect(publishScore).toHaveBeenCalledTimes(shared ? 3 : 0);
+      if (hasTrackClip) expect(getScoreObjectId(currentTrackClip()!)).toBe(trackClipId);
+      expect(publishScore).toHaveBeenCalledTimes(hasTrackClip ? 3 : 0);
 
       expect(
         await lifecycle.save((project, filePath) =>
@@ -580,6 +647,10 @@ it.each([false, true])(
         ),
       ).toBe(true);
       await reopen();
+      expect(await commit()).toMatchObject({
+        changed: false,
+        error: 'Prepared structural mutation is stale and was discarded',
+      });
       expect(missing).toEqual([]);
       assertReferences(replacement, expectedScore);
       expect(history.isDirty()).toBe(false);
@@ -603,7 +674,7 @@ describe('session lifecycle and stale detection', () => {
       sessionId: createMissingAudioSessionId(),
       projectSessionId: 1,
       projectFilePath: '/p/blue.blue',
-      missingFiles: [{ originalPath: 'a.wav', owners: new Set(['score']) }],
+      missingFiles: [{ originalPath: 'a.wav', owners: new Set(['scoreAudioFile']) }],
     };
     expect(isSessionStale(session, 2)).toBe(true);
     expect(isSessionStale(session, 1)).toBe(false);
@@ -621,6 +692,36 @@ describe('session lifecycle and stale detection', () => {
     expect(getActiveMissingAudioSession()).toBe(session);
     clearMissingAudioSession('s1');
     expect(getActiveMissingAudioSession()).toBeNull();
+  });
+
+  it('discards a prepared relink after the missing-audio session is dismissed', async () => {
+    const item = makeAudioFile('missing.wav');
+    const data = makeDataWithRootObjects([item]);
+    const project = new ProjectSession();
+    const snapshot = project.replace(data);
+    const history = new ProjectHistory({ session: project });
+    history.checkpointSave();
+    const sessionId = createMissingAudioSessionId();
+    const missingFiles = collectMissingAudioFiles(data, ctx(null), makeProbe(new Set()));
+    setActiveMissingAudioSession({
+      sessionId,
+      projectSessionId: snapshot.sessionId,
+      projectFilePath: null,
+      missingFiles,
+    });
+    const mutation = prepareMissingAudioRelink(
+      snapshot,
+      missingFiles,
+      [{ originalPath: 'missing.wav', replacementPath: 'replacement.wav' }],
+      sessionId,
+    );
+    if (!mutation) throw new Error('Expected a missing-audio relink mutation');
+    clearMissingAudioSession(sessionId);
+    expect(
+      await history.commitScopedMutation({ ...mutation, label: 'Relink Missing Audio' }),
+    ).toMatchObject({ changed: false, error: 'The missing-audio repair is no longer active.' });
+    expect(item.getSoundFileName()).toBe('missing.wav');
+    expect(history.isDirty()).toBe(false);
   });
 
   it('creates unique session ids', () => {

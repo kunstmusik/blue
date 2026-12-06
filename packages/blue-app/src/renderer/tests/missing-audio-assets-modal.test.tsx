@@ -173,6 +173,42 @@ describe('MissingAudioAssetsModal', () => {
     expect(mockProjectState.setMissingAudioSession).toHaveBeenCalledWith(null);
   });
 
+  it('retries the selected replacement after the project location changes', async () => {
+    mockProjectState.missingAudioSession = makeSession([{ originalPath: 'a.wav' }]);
+    const selected = '/moved/media/new.wav';
+    const error = 'The project location changed. Apply the replacements again.';
+    blueAPI.chooseMissingAudioReplacement.mockResolvedValue(selected);
+    blueAPI.resolveMissingAudioAssets
+      .mockResolvedValueOnce({ ok: false, changed: false, error })
+      .mockResolvedValueOnce({ ok: true, changed: true, project: { sessionId: 1 } });
+    renderModal();
+
+    const click = (label: string) =>
+      act(async () => {
+        [...container.querySelectorAll('button')]
+          .find((button) => button.textContent === label)!
+          .click();
+      });
+    await click('Browse');
+    await click('OK');
+    expect(container.textContent).toContain(error);
+    expect(container.querySelector('[data-testid="replacement-a.wav"]')?.textContent).toContain(
+      selected,
+    );
+    expect(mockProjectState.setMissingAudioSession).not.toHaveBeenCalled();
+    expect(mockProjectState.applyMissingAudioResolvedSnapshot).not.toHaveBeenCalled();
+
+    await click('OK');
+    expect(blueAPI.resolveMissingAudioAssets).toHaveBeenCalledTimes(2);
+    expect(blueAPI.resolveMissingAudioAssets.mock.calls[1]).toEqual(
+      blueAPI.resolveMissingAudioAssets.mock.calls[0],
+    );
+    expect(mockProjectState.applyMissingAudioResolvedSnapshot).toHaveBeenCalledWith({
+      sessionId: 1,
+    });
+    expect(mockProjectState.setMissingAudioSession).toHaveBeenCalledWith(null);
+  });
+
   it('Cancel dismisses the session without resolving and leaves the project unchanged', async () => {
     mockProjectState.missingAudioSession = makeSession([{ originalPath: 'a.wav' }]);
     renderModal();

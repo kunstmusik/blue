@@ -4,7 +4,7 @@
 
 ## Summary
 
-Ship a usable timeline-only increment first. An existing Score AudioClip gains a waveform-based Fit to Beats command, a uniform clock with Sync and Re-Pitch modes and portable Score rendering with zero launcher scenes. Direct bin import can then use the existing media service and history, and Clips can perform and place the same recording with correct phase. One AudioClip owns the source calibration. Score exports describe original media in stock Csound. Clips reads a privately prepared dry excerpt through its existing Track reader.
+Ship a usable timeline-only increment first. An existing Score AudioClip gains a waveform-based Fit to Beats command, a uniform clock with Sync and Re-Pitch modes and portable Score rendering with zero launcher scenes. Direct bin import can then use the existing media service and history, and Clips can perform and place the same recording with correct phase. One AudioClip owns the source calibration. Score exports describe original media in stock Csound. Clips streams forward Original audio with native pitch through the Track reader, including gain, polarity and channel selection. Sync, Re-Pitch, reverse and non-unity pitch use a privately prepared dry excerpt.
 
 ## Technical Context
 

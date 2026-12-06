@@ -10,9 +10,9 @@ import type { JavaRuntimeClientContract } from '../java-runtime';
 import type { ScoreGenerationOptions } from '../score/score-generation-options';
 import { createRenderSnapshot, getNchnls } from '../blue-data/csd-parameter-score';
 import { getEffectiveTrackLayerMuteSoloMode } from '../blue-data/csd-disk-pruning';
+import { usesScoreAudioClipTable } from '../blue-data/csd-audio-clip-score';
 import { NoteProcessorChain } from '../note-processors/note-processor-chain';
 import { AudioClip } from '../score/audio/audio-clip';
-import { isSyncedAudioClipMode } from '../score/audio/audio-clip-timing';
 import {
   copyRuntimeScoreSourceKeys,
   qualifyRuntimeScoreProcessors,
@@ -252,12 +252,12 @@ export function getClipPlaybackProfile(data: BlueData): ClipPlaybackProfile {
   return { bpm: getClipPlaybackTempo(data), sampleRate: Number(properties.sampleRate) };
 }
 
-/** Reports whether launching this AudioClip requires host-prepared dry audio. */
+/** Reports whether Sync, Re-Pitch, reverse, or a non-unity pitch requires host-prepared audio. */
 export function needsPreparedClipAudio(clip: AudioClip): boolean {
-  return isSyncedAudioClipMode(clip.getExcerpt()?.mode) || clip.hasNonDefaultProcessing();
+  return usesScoreAudioClipTable(clip);
 }
 
-/** Disposable audio prepared by the host for selected synced Clips. */
+/** Disposable audio prepared by the host for selected Clips that cannot stream in place. */
 export interface ClipPlaybackOptions extends RuntimeScoreOptions {
   /** Verified private playback filenames, keyed by occupied bin ID. */
   readonly preparedAudioByClipId?: ReadonlyMap<string, string>;
@@ -359,7 +359,7 @@ function clipPlan(
       if (item instanceof AudioClip && needsPreparedClipAudio(item)) {
         const prepared = options.preparedAudioByClipId?.get(cell.id);
         if (!prepared)
-          throw new Error('Prepare the synced original recording before launching this clip.');
+          throw new Error('Prepare the original recording before launching this clip.');
         registerPreparedClipAudio(compileData, item, prepared);
       }
       if (!Number.isFinite(durationBeats) || durationBeats <= 0)

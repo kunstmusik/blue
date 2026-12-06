@@ -69,7 +69,7 @@ to open the AudioClip editor. With the recording focused, you can use the
 Menu key or Shift+F10. The waveform shows elapsed seconds from the beginning
 of the file. Edit **Source Start** and **Source End** to select a passage,
 or move the waveform cursor and choose **Set Downbeat**. The markers above
-the waveform show where the fades occur. **Fade In** and **Fade Out** set
+the waveform show each fade’s position and selected curve. **Fade In** and **Fade Out** set
 their lengths in playback seconds.
 
 For a two-second, four-beat recording, type **4** into **Beats** or **120**
@@ -96,7 +96,7 @@ A fitted clip needs a verified mono or stereo WAV or AIFF and a constant
 effective tempo while it is audible. If a tempo change or note processor makes
 that interval ambiguous, Blue identifies the clip. Shorten or move the clip,
 adjust the tempo, or use Original speed. Disk renders and exported CSDs use
-the original recording. Use **Relink…** to locate missing media before rendering.
+the original recording. When you reopen a project, the missing-audio dialog can repair a moved file used by timeline AudioClips and Clips bins in one undoable edit. Use **Relink…** to locate a recording for an individual clip.
 
 Patterns layers use cells to place repeated triggers. Open the source
 SoundObject from the layer header to change the material those cells play.

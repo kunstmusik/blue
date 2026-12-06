@@ -1,17 +1,16 @@
 /**
  * Missing Audio Asset service (Electron main process).
  *
- * Mirrors Java Blue's AudioFile dependency check on project open:
+ * Extends Java Blue's project-open AudioFile dependency check to Track clips
+ * and Clips media. Legacy behavior follows:
  *   - OpenProjectAction.checkDependencies / checkAudioFiles / reconcileAudioFiles
  *   - BlueSystem.findFile / BlueSystem.getRelativePath
  *
- * Filesystem probing and AudioFile mutation live here so that @blue/data stays
- * free of Node built-ins. All functions are pure with respect to injected
- * dependencies (project directory, SFDIR) to keep them unit-testable.
+ * Electron main probes the filesystem and prepares mutations for project history.
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { AudioFile, PolyObject, type BlueData } from '@blue/data';
+import { AudioClip, AudioFile, PolyObject, TrackLayerGroup, type BlueData } from '@blue/data';
 import { joinPosixAudioPath, resolveAudioPath } from './audio-path';
 import {
   clipMediaBasePath,
@@ -26,10 +25,12 @@ import type {
 } from '../shared/missing-audio-assets';
 
 type AudioRelinkRoot = 'score' | 'clips';
+// Legacy AudioFiles and Track AudioClips resolve paths differently within the same Score root.
+type AudioRelinkOwner = 'scoreAudioFile' | 'scoreAudioClip' | 'clips';
 
 interface MissingAudioReference {
   originalPath: string;
-  owners: Set<AudioRelinkRoot>;
+  owners: Set<AudioRelinkOwner>;
 }
 
 export interface ActiveMissingAudioSession extends Omit<MissingAudioAssetsSession, 'missingFiles'> {
@@ -178,8 +179,8 @@ function* iterateSoundObjects(polyObject: PolyObject): Generator<SoundObject> {
 
 /**
  * Collect unique unresolved paths in first-seen order and record which project
- * owners could not resolve each path. Score and Clips can resolve the same
- * authored string to different files.
+ * owners could not resolve each path. The project-open scan uses the initial
+ * project directory for both Score and Clips.
  */
 export function collectMissingAudioFiles(
   data: BlueData,
@@ -187,17 +188,14 @@ export function collectMissingAudioFiles(
   probe: MissingAudioFileProbe = defaultFileProbe,
 ): MissingAudioReference[] {
   const missing = new Map<string, MissingAudioReference>();
-  const addMissing = (originalPath: string, owner: AudioRelinkRoot, find: typeof findAudioFile) => {
+  forEachRelinkableFile(data, (owner, originalPath) => {
     const row = missing.get(originalPath);
     if (!originalPath.trim() || row?.owners.has(owner)) return;
+    const find = owner === 'scoreAudioFile' ? findAudioFile : findClipAudioFile;
     if (find(originalPath, context, probe) !== null) return;
     if (row) row.owners.add(owner);
     else missing.set(originalPath, { originalPath, owners: new Set([owner]) });
-  };
-  forEachAudioFile(data.getScore(), (item) =>
-    addMissing(item.getSoundFileName(), 'score', findAudioFile),
-  );
-  forEachOwnedClipMedia(data, (file) => addMissing(file, 'clips', findClipAudioFile));
+  });
 
   return Array.from(missing.values());
 }
@@ -276,6 +274,7 @@ export function prepareMissingAudioRelink(
   project: Pick<ProjectSessionSnapshot, 'data' | 'filePath' | 'clipMediaBasePath'>,
   missingFiles: readonly MissingAudioReference[],
   replacements: MissingAudioAssetReplacement[],
+  activeSessionId?: string,
 ) {
   if (!project.data) return null;
   const ownersByPath = new Map(missingFiles.map((row) => [row.originalPath, row.owners]));
@@ -289,7 +288,7 @@ export function prepareMissingAudioRelink(
   // Match the authored path from open. Save As keeps canonical clip paths at
   // their original base, so rebase only a new clip replacement.
   const clipBase = clipMediaBasePath(project);
-  const getReplacement = (owner: AudioRelinkRoot, current: string) => {
+  const getReplacement = (owner: AudioRelinkOwner, current: string) => {
     if (!ownersByPath.get(current)?.has(owner)) return;
     const replacement = mappings.get(current);
     if (replacement === undefined) return;
@@ -302,10 +301,20 @@ export function prepareMissingAudioRelink(
 
   const rootFields = new Set<AudioRelinkRoot>();
   forEachRelinkableFile(project.data, (owner, current) => {
-    if (getReplacement(owner, current) !== undefined) rootFields.add(owner);
+    if (getReplacement(owner, current) !== undefined) {
+      rootFields.add(owner === 'clips' ? 'clips' : 'score');
+    }
   });
   return {
     rootFields: Array.from(rootFields),
+    validateBeforeCommit: (current: ProjectSessionSnapshot) => {
+      if (activeSessionId && getActiveMissingAudioSession()?.sessionId !== activeSessionId) {
+        return 'The missing-audio repair is no longer active.';
+      }
+      if (current.filePath !== project.filePath) {
+        return 'The project location changed. Apply the replacements again.';
+      }
+    },
     mutator: (candidate: Pick<BlueData, 'getScore' | 'getClips'>) => {
       let changed = false;
       forEachRelinkableFile(candidate, (owner, current, setPath) => {
@@ -321,11 +330,22 @@ export function prepareMissingAudioRelink(
 
 function forEachRelinkableFile(
   data: Pick<BlueData, 'getScore' | 'getClips'>,
-  visit: (owner: AudioRelinkRoot, file: string, setPath: (path: string) => void) => void,
+  visit: (owner: AudioRelinkOwner, file: string, setPath: (path: string) => void) => void,
 ): void {
-  forEachAudioFile(data.getScore(), (item) =>
-    visit('score', item.getSoundFileName(), (file) => item.setSoundFileName(file)),
+  const score = data.getScore();
+  forEachAudioFile(score, (item) =>
+    visit('scoreAudioFile', item.getSoundFileName(), (file) => item.setSoundFileName(file)),
   );
+  for (const group of score) {
+    if (!(group instanceof TrackLayerGroup)) continue;
+    for (const track of group) {
+      for (const item of track) {
+        if (item instanceof AudioClip) {
+          visit('scoreAudioClip', item.getAudioFile(), (file) => item.setAudioFile(file));
+        }
+      }
+    }
+  }
   forEachOwnedClipMedia(data, (file, setPath) => visit('clips', file, setPath));
 }
 

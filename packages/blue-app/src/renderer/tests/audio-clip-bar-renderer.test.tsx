@@ -404,7 +404,7 @@ describe('AudioClip bar renderer', () => {
             looping: false,
             fadeInBeats: 1,
             fadeInType: 'SLOW',
-            fadeOutBeats: 0,
+            fadeOutBeats: 0.5,
             fadeOutType: 'LINEAR',
           },
         }}
@@ -419,6 +419,11 @@ describe('AudioClip bar renderer', () => {
     expect(html).toContain('top:2px');
     expect(html).toContain('left:1px');
     expect(html).toContain('height:40px');
+    const [fadeIn, fadeOut] = Array.from(html.matchAll(/<polygon points="([^"]+)"/g), (match) =>
+      match[1]!.split(',').map(Number),
+    );
+    expect(fadeIn!.slice(100, 102)).toEqual([50, 36]);
+    expect(fadeOut!.slice(50, 52)).toEqual([175, 20]);
   });
 
   it('renders AudioFile labels across multiple lines', () => {

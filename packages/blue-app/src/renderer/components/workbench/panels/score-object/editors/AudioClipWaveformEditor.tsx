@@ -24,9 +24,11 @@ import {
   portalEventIsolationProps,
 } from '../../../../../hooks/host-portals';
 import WaveformBody from '../../score/bar-renderers/WaveformBody';
+import { buildVisibleFadePolygon } from '../../score/bar-renderers/audio-fade-renderer';
 import type { ScoreObjectEditorComponentProps } from '../editor-registry';
 
-type SourceRange = { from: number; to: number };
+type SourceRange = { from: number; to: number; offset: number };
+const FADE_OVERLAY_HEIGHT = 16;
 
 const FADE_TYPE_OPTIONS = [
   { value: 'LINEAR', label: 'Linear' },
@@ -50,16 +52,15 @@ function rangesOnRecording(
   wraps: boolean,
 ): SourceRange[] {
   if (to <= from) return [];
-  if (!wraps) return from < fileLength ? [{ from, to: Math.min(to, fileLength) }] : [];
-  const length = to - from;
-  if (length >= fileLength) return [{ from: 0, to: fileLength }];
-  from %= fileLength;
-  to = from + length;
-  return to <= fileLength
-    ? [{ from, to }]
+  if (!wraps) return from < fileLength ? [{ from, to: Math.min(to, fileLength), offset: 0 }] : [];
+  const start = from % fileLength;
+  const end = start + Math.min(to - from, fileLength);
+  const offset = from - start;
+  return end <= fileLength
+    ? [{ from: start, to: end, offset }]
     : [
-        { from, to: fileLength },
-        { from: 0, to: to - fileLength },
+        { from: start, to: fileLength, offset },
+        { from: 0, to: end - fileLength, offset: offset + fileLength },
       ];
 }
 
@@ -501,34 +502,48 @@ function AudioClipWaveformEditorContent({
     ],
   );
 
-  const fades: Array<SourceRange & { direction: 'in' | 'out' }> = [];
+  const fades: Array<{
+    direction: 'in' | 'out';
+    from: number;
+    to: number;
+    phaseStart: number;
+    phaseEnd: number;
+  }> = [];
   if (editor.audioFile && canonicalStart >= 0 && sourceLength > 0 && canonicalEnd <= sourceLength) {
     const soundingEnd = editor.excerpt ? activeEnd : activeStart + timelineEnd - timelineStart;
     const envelopeEnd =
       !editor.excerpt && document.target.ownerKind === 'timeline'
         ? activeStart + projectDuration
         : soundingEnd;
-    let fadeInEnd = Math.min(soundingEnd, activeStart + activeFadeIn);
-    let fadeOutStart = Math.max(activeStart, envelopeEnd - activeFadeOut);
+    let fadeInEnd = activeStart + activeFadeIn;
+    let fadeOutStart = envelopeEnd - activeFadeOut;
     if (isSyncedAudioClipMode(mode) && authoredBpm !== undefined) {
       const toSource = (seconds: number) =>
         activeStart + (secondsToBeats(seconds, playbackClock) - projectStart) * (60 / authoredBpm);
-      if (activeFadeIn > 0)
-        fadeInEnd = Math.min(soundingEnd, toSource(timelineStart + activeFadeIn));
-      if (activeFadeOut > 0)
-        fadeOutStart = Math.max(activeStart, toSource(timelineEnd - activeFadeOut));
+      if (activeFadeIn > 0) fadeInEnd = toSource(timelineStart + activeFadeIn);
+      if (activeFadeOut > 0) fadeOutStart = toSource(timelineEnd - activeFadeOut);
     }
     const wraps = editor.looping && !editor.excerpt;
-    for (const [direction, from, to] of [
+    for (const [direction, phaseStart, phaseEnd] of [
       ['in', activeStart, fadeInEnd],
-      ['out', fadeOutStart, Math.min(envelopeEnd, soundingEnd)],
+      ['out', fadeOutStart, envelopeEnd],
     ] as const) {
+      const from = Math.max(activeStart, phaseStart);
+      const to = Math.min(soundingEnd, phaseEnd);
       for (const range of rangesOnRecording(from, to, sourceLength, wraps)) {
         const mirror = editor.excerpt ? activeStart + activeEnd : sourceLength;
+        const start = phaseStart - range.offset;
+        const end = phaseEnd - range.offset;
         fades.push(
           editor.reverse
-            ? { direction, from: mirror - range.to, to: mirror - range.from }
-            : { direction, ...range },
+            ? {
+                direction,
+                from: mirror - range.to,
+                to: mirror - range.from,
+                phaseStart: mirror - start,
+                phaseEnd: mirror - end,
+              }
+            : { direction, from: range.from, to: range.to, phaseStart: start, phaseEnd: end },
         );
       }
     }
@@ -749,27 +764,32 @@ function AudioClipWaveformEditorContent({
             )}
 
             {/* Audible fade polygons */}
-            {fades.map(({ direction, from, to }) => {
-              const visFrom = Math.max(clampedViewStart, from);
-              const visTo = Math.min(viewEndSeconds, to);
-              if (visTo <= visFrom || visibleSpan <= 0) return null;
-              return (
-                <div
-                  key={`${direction}-${from}`}
-                  aria-hidden="true"
-                  data-fade={direction}
-                  className="pointer-events-none absolute top-1 h-4 bg-app-text/80"
-                  style={{
-                    left: `${((visFrom - clampedViewStart) / visibleSpan) * 100}%`,
-                    width: `${((visTo - visFrom) / visibleSpan) * 100}%`,
-                    clipPath:
-                      (direction === 'in') !== editor.reverse
-                        ? 'polygon(0 100%, 100% 0, 100% 100%)'
-                        : 'polygon(0 0, 100% 100%, 0 100%)',
-                  }}
-                />
-              );
-            })}
+            {canDraw &&
+              fades.map(({ direction, from, to, phaseStart, phaseEnd }) => {
+                const fadeIn = direction === 'in';
+                const points = buildVisibleFadePolygon(
+                  fadeIn ? editor.fadeInType : editor.fadeOutType,
+                  fadeIn,
+                  FADE_OVERLAY_HEIGHT,
+                  secondsToPx(phaseStart),
+                  secondsToPx(phaseEnd),
+                  Math.max(0, secondsToPx(from)),
+                  Math.min(size.width, secondsToPx(to)),
+                );
+                if (!points) return null;
+                return (
+                  <svg
+                    key={`${direction}-${from}`}
+                    aria-hidden="true"
+                    data-fade={direction}
+                    className="pointer-events-none absolute top-1 left-0 fill-app-text/80"
+                    width={size.width}
+                    height={FADE_OVERLAY_HEIGHT}
+                  >
+                    <polygon points={points} />
+                  </svg>
+                );
+              })}
 
             {/* Source cursor */}
             {canDraw && cursorPx >= 0 && cursorPx <= size.width && (

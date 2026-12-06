@@ -21,6 +21,7 @@ import {
   usesScoreAudioClipTable,
 } from '../../blue-data/csd-audio-clip-score';
 import {
+  AUDIO_CLIP_CONDITION_ORC,
   AUDIO_CLIP_STRETCH_ORC,
   audioClipChannelModeToNumber,
   dbToLinearGain,
@@ -55,9 +56,8 @@ const filenameEncoder = new TextEncoder();
 const filenameDecoder = new TextDecoder();
 const MAX_CLIP_PLAYBACK_PATH_BYTES = 4096;
 
-// Runtime voice dispatch accepts only numeric p-fields. p4 replaces the usual
-// string with its byte count, and p13 onward carries the host-verified path.
-// This runs at initialization and leaves the normal file reader and fades intact.
+// Runtime voice dispatch accepts only numeric p-fields. p4 is the byte count,
+// followed by the host-verified path at p13 and then the channel mode and signed gain.
 const CLIP_PLAYBACK_FILENAME_ORC = `iPathLength = p4
 Saudio_file init ""
 iField = 13
@@ -66,7 +66,9 @@ while iField < 13 + iPathLength do
     Sbyte sprintf "%c", iByte
     Saudio_file strcat Saudio_file, Sbyte
     iField += 1
-od`;
+od
+iClipChannelMode pindex iField
+iClipGain pindex iField + 1`;
 
 export function prepareClipAudioReaders(
   compileData: CompileData,
@@ -75,6 +77,7 @@ export function prepareClipAudioReaders(
   secondsPerBeat: number,
 ): void {
   clipPlaybackClocks.set(compileData, secondsPerBeat);
+  compileData.appendGlobalOrc(AUDIO_CLIP_CONDITION_ORC);
   for (const id of trackIds) ensureTrackAudioPlaybackInstrument(id, context, compileData);
 }
 
@@ -200,7 +203,8 @@ export function generateTrackAudioPlaybackNotes(
   const adjustedEndTime = endTime - startTime;
 
   for (const clip of clips) {
-    if (secondsPerBeat === undefined && (clip.getExcerpt() || usesScoreAudioClipTable(clip))) {
+    const excerpt = clip.getExcerpt();
+    if (secondsPerBeat === undefined && (excerpt || usesScoreAudioClipTable(clip))) {
       const event = plan?.events.get(clip);
       const interval = plan
         ? event?.interval
@@ -224,7 +228,13 @@ export function generateTrackAudioPlaybackNotes(
     }
     const clipStart = clip.getStartTime().toBeats(context);
     const prepared = preparedClips.get(compileData)?.has(clip) ?? false;
-    const clipFileStart = prepared && clip.getExcerpt() ? 0 : clip.getFileStartTime();
+    const sourceSampleRate = manifest?.observations.get(clip.getAudioFile())?.sampleRate;
+    let clipFileStart = clip.getFileStartTime();
+    if (excerpt) {
+      if (prepared) clipFileStart = 0;
+      else if (sourceSampleRate)
+        clipFileStart = Math.round(clipFileStart * sourceSampleRate) / sourceSampleRate;
+    }
     const clipDur = clip.getTimelineDurationBeats(context);
     const clipEnd = clipStart + clipDur;
     if (clipEnd <= startTime || (usesEndTime && clipStart >= endTime)) continue;
@@ -237,7 +247,7 @@ export function generateTrackAudioPlaybackNotes(
 
     const filename =
       secondsPerBeat === undefined ? undefined : readClipPlaybackFilename(clip, compileData);
-    const note = Note.createNote(12 + (filename?.length ?? 0));
+    const note = Note.createNote(filename ? 14 + filename.length : 12);
     const legacyProcessing =
       !prepared &&
       secondsPerBeat === undefined &&
@@ -274,6 +284,13 @@ export function generateTrackAudioPlaybackNotes(
     if (filename) {
       note.setPField(String(filename.length), 4);
       filename.forEach((byte, index) => note.setPField(String(byte), 13 + index));
+      // Private derivatives already include these controls.
+      const channelMode = prepared ? 0 : audioClipChannelModeToNumber(clip.getChannelMode());
+      const gain = prepared
+        ? 1
+        : (clip.isInvertPolarity() ? -1 : 1) * dbToLinearGain(clip.getGainDb());
+      note.setPField(String(channelMode), 13 + filename.length);
+      note.setPField(String(gain), 14 + filename.length);
     } else {
       const scoreFile = playbackPath
         .replaceAll('"', '\\"')
@@ -289,7 +306,7 @@ export function generateTrackAudioPlaybackNotes(
     note.setPField(String(clip.getFadeIn()), 9);
     note.setPField(fadeTypeToCsound(clip.getFadeOutType()).toString(), 10);
     note.setPField(String(clip.getFadeOut()), 11);
-    note.setPField(!clip.getExcerpt() && clip.isLooping() ? '1' : '0', 12);
+    note.setPField(!excerpt && clip.isLooping() ? '1' : '0', 12);
     note.setTrackInstrumentTarget('preserve');
     notes.add(note);
   }
@@ -438,7 +455,8 @@ iBlueEntrySeconds = round(p14 * sr) / sr
 iBlueEndBlock = ${authoredExcerpt ? 'ksmps / sr' : '0'}
 aBlueClipLeft, aBlueClipRight ${read}`;
     } else {
-      const operands = `${playbackPath}, 1, p5 + p6, 0, 0, 1`;
+      // Default interpolation preserves the recording's speed at a different project sample rate.
+      const operands = `${playbackPath}, 1, p5 + p6, 0`;
       reader =
         channels === 1
           ? `aBlueClipLeft diskin2 ${operands}`
@@ -623,7 +641,15 @@ export function ensureTrackAudioPlaybackInstrument(
     // A legato entry dispatches this full-cycle reader with only the remaining seconds in p3.
     body = body
       .replace('Saudio_file = p4', CLIP_PLAYBACK_FILENAME_ORC)
-      .replace('ioffset = p6', 'ioffset = max(p6, p7 - p3)');
+      .replace('ioffset = p6', 'ioffset = max(p6, p7 - p3)')
+      .replace(
+        'a0  diskin2 Saudio_file, 1, ifileStart, iwrap',
+        'a0  diskin2 Saudio_file, 1, ifileStart, iwrap\n    a0 *= iClipGain',
+      )
+      .replace(
+        'a0, a1  diskin2 Saudio_file, 1, ifileStart, iwrap',
+        'a0, a1  diskin2 Saudio_file, 1, ifileStart, iwrap\n    a0, a1 BlueAudioClipCondition a0, a1, ichannels, iClipChannelMode, iClipGain, 0',
+      );
   }
   instrument.setText(body);
   instrument.setName(launcher ? 'Track Audio Playback' : `Track Audio Playback (${trackId})`);
