@@ -491,6 +491,7 @@ try {
           .evaluate(() => ({
             url: location.href,
             text: document.body.innerText.slice(-500),
+            aim: window.nativeTransferAim,
             trace: window.nativeTransferTrace?.slice(-6),
             status: [...document.querySelectorAll('[role="status"], [role="alert"]')]
               .map((e) => e.textContent)

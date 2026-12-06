@@ -1,12 +1,52 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 
 const driver = fileURLToPath(new URL('./ClipDrag.java', import.meta.url));
+const java = process.env.JAVA_HOME
+  ? path.join(process.env.JAVA_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java')
+  : 'java';
+const driverArgs = [
+  ...(process.platform === 'darwin' ? ['-Dapple.awt.UIElement=true'] : []),
+  driver,
+];
+const run = promisify(execFile);
+const viewports = new WeakMap();
+
+async function measureViewport(win, page) {
+  // Electron's content bounds and synthetic mouse coordinates omit different
+  // window decorations on some desktops. Measure with the same pointer that drags.
+  const { x, y, zoom } = await win.evaluate((w) => {
+    const bounds = w.getBounds();
+    return {
+      x: Math.round(bounds.x + bounds.width / 2),
+      y: Math.round(bounds.y + bounds.height / 2),
+      zoom: w.webContents.getZoomFactor(),
+    };
+  });
+  await page.evaluate(() => {
+    window.transferProbe = null;
+    window.measurePointer = (e) => {
+      window.transferProbe = { x: e.clientX, y: e.clientY };
+    };
+    document.addEventListener('mousemove', window.measurePointer, true);
+  });
+  try {
+    await run(java, [...driverArgs, 'point', String(x), String(y)], { timeout: 20000 });
+    const at = await page.evaluate(() => window.transferProbe);
+    assert(at, 'the native pointer must reach the viewport');
+    viewports.set(page, { x: x - at.x * zoom, y: y - at.y * zoom, zoom });
+  } finally {
+    await page.evaluate(() =>
+      document.removeEventListener('mousemove', window.measurePointer, true),
+    );
+  }
+}
 
 export async function until(description, read, test) {
   const deadline = Date.now() + 12000;
@@ -37,6 +77,9 @@ export async function arrangeWindows(app, pages) {
       },
       { area, half, i },
     );
+    await win.evaluate((w) => w.focus());
+    await page.bringToFront();
+    await measureViewport(win, page);
     await win.dispose();
     await page.evaluate(() => {
       if (window.nativeTransferTrace) return;
@@ -97,23 +140,12 @@ async function screenPoint(locator, offset) {
       );
     return { x, y };
   }, offset);
-  // Chromium knows the viewport's screen origin, including the Linux title bar and per-window zoom.
-  // Observe a hover to convert coordinates. The press, drag, modifier and release all use native input.
-  const page = locator.page();
-  await page.evaluate(() => {
-    window.transferScreenPoint = null;
-    document.addEventListener(
-      'mousemove',
-      (e) => {
-        window.transferScreenPoint = { x: e.screenX, y: e.screenY };
-      },
-      { capture: true, once: true },
-    );
-  });
-  await page.mouse.move(pos.x, pos.y);
-  const point = await page.evaluate(() => window.transferScreenPoint);
-  assert(point, 'Chromium must report the screen position of the target');
-  return point;
+  const viewport = viewports.get(locator.page());
+  return {
+    x: Math.round(viewport.x + pos.x * viewport.zoom),
+    y: Math.round(viewport.y + pos.y * viewport.zoom),
+    client: pos,
+  };
 }
 
 export async function nativeDrag(app, source, target, options = {}) {
@@ -122,17 +154,19 @@ export async function nativeDrag(app, source, target, options = {}) {
   const start = options.file
     ? { x: end.x < 200 ? end.x + 160 : end.x - 150, y: end.y + 70 }
     : await screenPoint(source);
+  await page.evaluate(
+    (aim) => {
+      window.nativeTransferAim = aim;
+    },
+    { start, end },
+  );
   const before = await page.evaluate(
     () => window.nativeTransferTrace.filter((e) => e.type === 'drop').length,
   );
-  const java = process.env.JAVA_HOME
-    ? path.join(process.env.JAVA_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java')
-    : 'java';
   const child = spawn(
     java,
     [
-      ...(process.platform === 'darwin' ? ['-Dapple.awt.UIElement=true'] : []),
-      driver,
+      ...driverArgs,
       String(start.x),
       String(start.y),
       String(end.x),

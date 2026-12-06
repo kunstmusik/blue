@@ -56,6 +56,16 @@ public class ClipDrag {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args[0].equals("point")) {
+            Robot pointer = new Robot();
+            int x = Integer.parseInt(args[1]);
+            int y = Integer.parseInt(args[2]);
+            pointer.mouseMove(x + 3, y + 3);
+            pointer.delay(100);
+            pointer.mouseMove(x, y);
+            pointer.delay(160);
+            return;
+        }
         Point start = new Point(Integer.parseInt(args[0]), Integer.parseInt(args[1]));
         Point end = new Point(Integer.parseInt(args[2]), Integer.parseInt(args[3]));
         boolean copy = args[4].equals("copy");
