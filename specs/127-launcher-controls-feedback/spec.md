@@ -1,6 +1,6 @@
 # Standalone launcher controls and playback feedback
 
-**Feature 127** · **Branch** `codex/clip-launcher` · **Created** 2026-12-05 · **Status** Planned, implementation pending
+**Feature 127** · **Branch** `codex/clip-launcher` · **Created** 2026-12-05 · **Status** Implemented and verified 2026-12-06 · [Qualification results](quickstart.md#distribution-qualification)
 
 **Request.** Give a performer control over individual Tracks and the whole Clips grid, show what is actually playing, and explain why a clip cannot launch before the performer needs it on stage.
 
