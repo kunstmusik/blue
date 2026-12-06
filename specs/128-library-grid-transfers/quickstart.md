@@ -47,7 +47,7 @@ pnpm lint
 git diff --check
 ```
 
-Record OS, commit and pass/fail for the native drag checks. Browser fixtures cover event ordering and detached host documents. Each OS run verifies the actual cross-window handoff and keyboard modifier on that host.
+After building the app, run `node packages/blue-app/scripts/verify-clips-transfers.mjs` on a desktop with a JDK. On headless Linux, run it under `xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24"`. The test opens an isolated fixture and uses the OS pointer to transfer material between two Electron windows. It also exercises keyboard Copy/Paste and **Copy to Clips…** with Score docked and detached. Record the OS, commit and result for each native run.
 
 ## Initial implementation verification
 
