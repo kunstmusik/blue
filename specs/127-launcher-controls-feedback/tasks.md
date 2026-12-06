@@ -100,3 +100,7 @@ Paths below are relative to the repository root. A parallel marker applies only 
 ## Phase 9: Convergence
 
 - [X] T047 Compile the new launcher host tests as part of the normal workspace build on the repository’s ES2022 target. Correct unsupported array/promise calls, PCM channel types, command union narrowing, Track lookup and incomplete host fixtures while retaining the regression and acoustic assertions. Verify `tsconfig.host-tests.json` and the full workspace build per T035, T043 and plan release validation (partial).
+
+## Phase 10: Convergence
+
+- [ ] T048 Qualify the existing BlueX7 reference render with the stock Csound 7 binaries now installed in distribution CI. Compare the unchanged orchestra and score against accepted PCM on Linux and Windows, retain meaningful numerical and exact-render regression coverage, and record the observed differences. Verify that the normal package checks pass with Csound installed per T035, T044 and plan release validation (partial).

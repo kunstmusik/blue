@@ -516,19 +516,18 @@ endin`;
     expect(peak).toBeLessThanOrEqual(0.9);
   }, 120_000);
 
-  it('locks the accepted modern reference render hash', () => {
+  it('matches the accepted modern reference waveform', () => {
     const { text, mask, voice: transportVoice } = buildTransportText();
     const dir = scratch();
-    const { dataBytes } = renderCsound(
+    const { samples, dataBytes } = renderCsound(
       hostWrapperOrc(transportVoice, mask),
       `${text}\ni1 0 2 8.09 127`,
       dir,
       2.5,
     );
-    const hash = createHash('sha256').update(dataBytes).digest('hex');
+    const rawHash = createHash('sha256').update(dataBytes).digest('hex');
     // Accepted reference: default voice, algorithm 19, A4=440, sr=44100,
-    // ksmps=64, 0dbfs=1, csound 7 double samples. A changed hash requires
-    // explicit review of the calibration or module change.
+    // ksmps=64, 0dbfs=1, csound 7 double samples.
     // Re-locked 2026-08-29 after matching msfa's gain[0]/gain[1] behavior:
     // every operator gain now ramps across its 64-sample block, and carrier
     // parking retains the final transition block before reaching zero.
@@ -542,11 +541,30 @@ endin`;
     // All calibration, release, routing, and envelope timing checks still pass.
     // Reviewed 2026-10-27 against f968c748: identical orchestra and score,
     // four of 751872 samples differ, maximum 1.39e-16 (RMS 1.75e-19).
-    expect([
+    const exactReferences = [
       '82012869f2451e4968a0646b5a9d4329cc0c89cbcac277f7c2fe8238453882c6',
       '0a385a4cbc4ff7da579f534429d25426738e0243859827e1ff91d767467e7854',
       'f968c748ffb9e21e04eb2d2064c29531ef75b85d39650bec72f3e8860bb257c1',
       'be96402d97ffbc6b40578026b2dbc2c7bf250b142f03a6fc8ccc07f7eacf76fe',
-    ]).toContain(hash);
+    ];
+    expect(samples.length, `PCM SHA-256 ${rawHash}`).toBe(751872);
+    if (exactReferences.includes(rawHash)) return;
+
+    // Hash every sample on the same signed, little-endian grid. Matching the
+    // quantized reference bounds each sample difference to one step (2^-29 FS).
+    const scale = 2 ** 29;
+    const quantized = Buffer.alloc(samples.length * 4);
+    for (let i = 0; i < samples.length; i++) {
+      const sample = samples[i]!;
+      if (!Number.isFinite(sample)) {
+        throw new Error(`BlueX7 sample ${i} is not finite (PCM SHA-256 ${rawHash})`);
+      }
+      quantized.writeInt32LE(Math.round(sample * scale), i * 4);
+    }
+    const waveformHash = createHash('sha256').update(quantized).digest('hex');
+    expect(waveformHash, `PCM SHA-256 ${rawHash}`).toBe(
+      '817daa0b4c995b1659b1ed6e52576755c481078a31117b182b123959d297a441',
+    );
+    console.info(`BlueX7 waveform reference matched. Exact PCM SHA-256 ${rawHash}`);
   }, 60_000);
 });
