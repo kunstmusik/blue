@@ -18,6 +18,7 @@ import { decodeWavFile } from '@blue/data/test-support';
 import {
   audioLayoutDiagnosticFromError,
   preflightAudioLayout,
+  preflightBlueEngineScoreAudioLayout,
   type AudioLayoutPreflightDeps,
 } from './audio-layout-preflight';
 
@@ -667,7 +668,7 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
   });
 
   it('retains the original Unicode filename and rejects missing lossless Windows representations', () => {
-    const source = 'C:\\Projects\\Töm $1 Room.wav';
+    const source = path.win32.join('C:\\Projects', 'Töm $1 Room.wav');
     const data = placeLoop(source, false);
     const score = data.getScore();
     const track = score.find((entry) => entry instanceof TrackLayerGroup)![0]!;
@@ -708,6 +709,75 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
         }),
       ],
     });
+
+    resolveWindowsAudioPaths.mockClear();
+    const realtime = preflightBlueEngineScoreAudioLayout(data, undefined, deps);
+    const diskRender = preflightBlueEngineScoreAudioLayout(data, { isDiskRender: true }, deps);
+    expect(realtime.success).toBe(true);
+    expect(diskRender).toEqual(realtime);
+    expect(resolveWindowsAudioPaths).not.toHaveBeenCalled();
+    expect(diskRender.manifest?.playbackPaths?.get(source)).toBe('C:/Projects/Töm $1 Room.wav');
+    expect(diskRender.manifest?.windowsPlaybackPathBytes).toBeUndefined();
+    for (const csd of [
+      data.toRealtimePlaybackCSD(undefined, false, realtime.manifest).csdText,
+      data.toDiskCSD(undefined, diskRender.manifest),
+    ]) {
+      expect(csd).toContain('C:/Projects/Töm \\$1 Room.wav');
+      expect(csd).not.toContain('BlueAudioClipSourcePath');
+    }
+  });
+
+  it.each([
+    ['sync', 'GEN01', 4],
+    ['original', 'diskin2', 8],
+  ] as const)('checks the Blue Engine UTF-8 filename limit for %s', (mode, reader, directories) => {
+    const source = path.win32.join(
+      'C:\\Projects',
+      ...Array.from({ length: directories }, () => 'é'.repeat(70)),
+      'room.wav',
+    );
+    const data = placeLoop(source, false);
+    const score = data.getScore();
+    const track = score.find((entry) => entry instanceof TrackLayerGroup)![0]!;
+    const clip = track[0] as AudioClip;
+    clip.editTiming(score.getTimeContext(), {
+      kind: 'fitBeats',
+      startSeconds: 0,
+      endSeconds: 2,
+      beats: 4,
+    });
+    clip.editTiming(score.getTimeContext(), { kind: 'mode', mode });
+    const limit = mode === 'sync' ? 511 : 1023;
+    const aliasBytes = [...Buffer.from('C:/Projects/ROOM~1.WAV')];
+    const resolveWindowsAudioPaths = vi.fn();
+    const resolveWindowsUtf8AudioPaths = vi.fn(() => new Map([[source, aliasBytes]]));
+    const deps = {
+      platform: 'win32',
+      probe: { isFile: (candidate: string) => candidate === source },
+      readFileBytes: () => buildWavBytes(1, 44100, 16, 44100 * 3),
+      resolveWindowsAudioPaths,
+      resolveWindowsUtf8AudioPaths,
+    } satisfies AudioLayoutPreflightDeps;
+    const result = preflightBlueEngineScoreAudioLayout(data, undefined, deps);
+    expect(result.success).toBe(true);
+    expect(result.manifest?.windowsPlaybackPathBytes?.get(source)).toEqual(aliasBytes);
+    expect(result.manifest?.playbackPaths?.get(source)).toBe(source.replaceAll('\\', '/'));
+    expect(data.toRealtimePlaybackCSD(undefined, false, result.manifest).csdText).toContain(
+      aliasBytes.join(','),
+    );
+    expect(resolveWindowsUtf8AudioPaths).toHaveBeenCalledExactlyOnceWith([source], limit);
+
+    resolveWindowsUtf8AudioPaths.mockReturnValue(new Map());
+    expect(preflightBlueEngineScoreAudioLayout(data, undefined, deps)).toMatchObject({
+      success: false,
+      diagnostics: [
+        expect.objectContaining({
+          filePath: source,
+          message: expect.stringContaining(`too long for Csound ${reader} (${limit} bytes)`),
+        }),
+      ],
+    });
+    expect(resolveWindowsAudioPaths).not.toHaveBeenCalled();
   });
 
   it('does not probe an unbounded processed file outside the Score window with panning enabled', () => {

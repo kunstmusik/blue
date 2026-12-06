@@ -3,7 +3,7 @@
  *
  * Generates a disk-profile CSD from the canonical project, combines
  * Program Disk Render settings with project-owned ProjectProperties,
- * executes the configured Csound command, and verifies the output.
+ * executes Csound in Blue Engine, and verifies the output.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -29,7 +29,10 @@ import type { AudioLayoutDiagnostic } from '../shared/audio-layout';
 import { planDiskCommand } from './disk-render-command';
 import { writeTempCsdSnapshot, cleanupTempCsdSnapshots } from './render-command';
 import { canonicalAudioFileIdentity } from './audio-file-identity';
-import { audioLayoutDiagnosticFromError, preflightAudioLayout } from './audio-layout-preflight';
+import {
+  audioLayoutDiagnosticFromError,
+  preflightBlueEngineScoreAudioLayout,
+} from './audio-layout-preflight';
 import { prepareProjectTuningDependencies } from './tuning-scale-dependencies';
 
 // ─── Types ───
@@ -90,7 +93,7 @@ export interface RenderExecutionSeam {
  * Steps:
  *   1. Generate disk CSD from the canonical project
  *   2. Plan the command from three-layer settings
- *   3. Spawn Csound subprocess
+ *   3. Run Csound in the Blue Engine subprocess
  *   4. Verify output file exists
  *   5. Return verified output path
  *
@@ -177,7 +180,7 @@ export async function executeRenderToDisk(
 
   if (isCancelled?.()) return reportCancelled();
 
-  const preflightResult = preflightAudioLayout(data, {
+  const preflightResult = preflightBlueEngineScoreAudioLayout(data, {
     isDiskRender: true,
     projectDirectory,
   });

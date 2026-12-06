@@ -1,5 +1,4 @@
-import { spawnSync } from 'node:child_process';
-import type { BigIntStats } from 'node:fs';
+import { existsSync, type BigIntStats } from 'node:fs';
 import {
   copyFile,
   mkdir,
@@ -12,31 +11,28 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import type {
   CsoundExecutionResult,
   CsoundPerformanceExecutionRequest,
 } from '../shared/csound-runtime';
 import { readAudioFileMetadataHeader } from './audio-file-metadata';
-import { resolveStockWindowsAudioPaths } from './csound-windows-filename';
 import {
   ClipStretchPreparation,
   type ClipStretchPreparationRequest,
 } from './clip-stretch-preparation';
+import { EngineRuntimeService } from './engine-runtime';
 
 const blockedRemovals = vi.hoisted(() => new Set<string>());
-const windows = vi.hoisted(() => ({ staging: false, crossVolume: false }));
+const staging = vi.hoisted(() => ({ crossVolume: false }));
 const unchangedStats = vi.hoisted(() => new Map<string, BigIntStats>());
-vi.mock('node:os', async (load) => {
-  const actual = await load<typeof import('node:os')>();
-  return { ...actual, platform: () => (windows.staging ? 'win32' : actual.platform()) };
-});
 vi.mock('node:fs/promises', async (load) => {
   const actual = await load<typeof import('node:fs/promises')>();
   return {
     ...actual,
     link: async (...args: Parameters<typeof actual.link>) => {
-      if (windows.crossVolume)
+      if (staging.crossVolume)
         throw Object.assign(new Error('Different volume'), { code: 'EXDEV' });
       return actual.link(...args);
     },
@@ -53,10 +49,6 @@ vi.mock('node:fs/promises', async (load) => {
       return actual.rm(...args);
     },
   };
-});
-vi.mock('./csound-windows-filename', async (load) => {
-  const actual = await load<typeof import('./csound-windows-filename')>();
-  return { ...actual, resolveStockWindowsAudioPaths: vi.fn(actual.resolveStockWindowsAudioPaths) };
 });
 
 const rate = 48000;
@@ -128,6 +120,14 @@ function setup(
   return coordinator;
 }
 
+async function copyToLongSource(): Promise<string> {
+  const deep = join(directory, ...Array.from({ length: 5 }, () => 'recording'.repeat(16)));
+  await mkdir(deep, { recursive: true });
+  const sourcePath = join(deep, 'excerpt.wav');
+  await copyFile(request.sourcePath, sourcePath);
+  return sourcePath;
+}
+
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'blue-audio-clip-preparation-test-'));
   const fileName = process.platform === 'win32' ? 'Töm $1 Room.wav' : 'Töm "$1" Room.wav';
@@ -147,8 +147,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  windows.staging = false;
-  windows.crossVolume = false;
+  staging.crossVolume = false;
   unchangedStats.clear();
   blockedRemovals.clear();
   for (const lease of held.splice(0)) lease.release();
@@ -215,10 +214,8 @@ it('stages changed audio with identical file metadata while an earlier lease rem
 it.each([false, true])(
   'uses and removes a private ASCII input when cross-volume is %s',
   async (crossVolume) => {
-    windows.staging = true;
-    windows.crossVolume = crossVolume;
-    const sourcePath = await realpath(request.sourcePath);
-    vi.mocked(resolveStockWindowsAudioPaths).mockReturnValueOnce(new Map([[sourcePath, null]]));
+    staging.crossVolume = crossVolume;
+    const sourcePath = await copyToLongSource();
     const original = await readFile(sourcePath);
     const worker = vi.fn(async (operation: CsoundPerformanceExecutionRequest) => {
       expect(operation.args.slice(-2)).toEqual(['./preparing.wav', './prepare.csd']);
@@ -233,7 +230,7 @@ it.each([false, true])(
       await writeFile(output(operation), wave(frames));
       return completed(operation);
     });
-    const recording = await setup(worker).prepare(request);
+    const recording = await setup(worker).prepare({ ...request, sourcePath });
     held.push(recording);
     await expect(stat(join(dirname(recording.path), 'source.wav'))).rejects.toMatchObject({
       code: 'ENOENT',
@@ -242,15 +239,14 @@ it.each([false, true])(
   },
 );
 
-it('uses the verified Windows spelling without staging another source file', async () => {
-  windows.staging = true;
+it('writes UTF-8 source bytes for the Blue Engine worker without staging another file', async () => {
   const sourcePath = await realpath(request.sourcePath);
-  const narrow = [...Buffer.from('D:/Recordings/Töm $1 Room.wav', 'latin1')];
-  vi.mocked(resolveStockWindowsAudioPaths).mockReturnValueOnce(new Map([[sourcePath, narrow]]));
   const worker = vi.fn(async (operation: CsoundPerformanceExecutionRequest) => {
     await expect(stat(join(operation.cwd, 'source.wav'))).rejects.toMatchObject({ code: 'ENOENT' });
     const csd = await readFile(join(operation.cwd, 'prepare.csd'), 'utf8');
-    expect(csd).toContain(`fillarray ${narrow.join(',')}`);
+    expect(csd).toContain(
+      `fillarray ${[...Buffer.from(sourcePath.replaceAll('\\', '/'))].join(',')}`,
+    );
     await writeFile(output(operation), wave(frames));
     return completed(operation);
   });
@@ -395,28 +391,43 @@ it('aborts unfinished workers on app disposal while keeping an existing lease al
   await expect(stat(worker.mock.calls[1]![0].cwd)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
-const version = spawnSync('csound', ['--version'], { encoding: 'utf8' });
-const hasCsound7 =
-  version.status === 0 && /Csound version 7\.0/.test(version.stdout + version.stderr);
-it.runIf(process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
-  'has the required stock Csound 7 CLI',
-  () => {
-    expect(hasCsound7, version.stdout + version.stderr).toBe(true);
-  },
-);
+const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
+const engineName = process.platform === 'win32' ? 'blue-engine.exe' : 'blue-engine';
+const engine =
+  process.env.BLUE_ENGINE_PATH ||
+  join(
+    repoRoot,
+    'native',
+    'blue-engine',
+    'dist',
+    `${process.platform}-${process.arch}`,
+    engineName,
+  );
+const nativePcmRoot = process.env.BLUE_PREPARED_CLIP_PCM_ROOT;
+const requiresAudio = Boolean(nativePcmRoot || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1');
+const hasEngine = existsSync(engine);
+const runtime = new EngineRuntimeService({
+  isPackaged: false,
+  resourcesPath: repoRoot,
+  repoRoot,
+  getSettingsEnginePath: () => engine,
+  getCsoundLibraryPath: () => process.env.CSOUND_LIBRARY_PATH ?? '',
+});
 
-function runStockCsound(operation: CsoundPerformanceExecutionRequest) {
-  const run = spawnSync('csound', operation.args, { cwd: operation.cwd, encoding: 'utf8' });
-  expect(run.status, run.stdout + run.stderr).toBe(0);
-  return completed(operation);
-}
-
-it.skipIf(!hasCsound7)(
-  'prepares an exact, audible float file from a source path containing spaces, Unicode and a dollar sign',
+it.skipIf(!requiresAudio && !hasEngine)(
+  'prepares audible float audio with Blue Engine from and into Unicode paths',
   async () => {
-    const coordinator = setup(async (operation) => runStockCsound(operation));
-    const lease = await coordinator.prepare({ ...request, targetBpm: 92 });
+    const privateRoot = join(directory, 'Private 部屋');
+    await mkdir(privateRoot);
+    const coordinator = setup((operation, hooks) => runtime.executeCsound(operation, hooks));
+    vi.stubEnv('TMPDIR', privateRoot);
+    vi.stubEnv('TEMP', privateRoot);
+    vi.stubEnv('TMP', privateRoot);
+    const lease = await coordinator
+      .prepare({ ...request, targetBpm: 92 })
+      .finally(() => vi.unstubAllEnvs());
     held.push(lease);
+    expect(dirname(dirname(lease.path))).toBe(privateRoot);
     const metadata = await readAudioFileMetadataHeader(lease.path, true);
     expect(metadata).toMatchObject({
       encodingType: 'IEEE_FLOAT',
@@ -434,15 +445,12 @@ it.skipIf(!hasCsound7)(
   },
 );
 
-it.skipIf(!hasCsound7 || process.platform === 'win32')(
+it.skipIf(!requiresAudio && !hasEngine)(
   'prepares a long original through a bounded-lifetime relative filename',
   async () => {
-    const deep = join(directory, ...Array.from({ length: 4 }, () => 'recording'.repeat(16)));
-    const sourcePath = join(deep, 'excerpt.wav');
-    await mkdir(deep, { recursive: true });
+    const sourcePath = await copyToLongSource();
     const original = await readFile(request.sourcePath);
-    await writeFile(sourcePath, original);
-    const coordinator = setup(async (operation) => runStockCsound(operation));
+    const coordinator = setup((operation, hooks) => runtime.executeCsound(operation, hooks));
     const lease = await coordinator.prepare({ ...request, sourcePath });
     held.push(lease);
     expect(lease).toMatchObject({ frames, channels: 1, sampleRate: rate });
@@ -451,13 +459,11 @@ it.skipIf(!hasCsound7 || process.platform === 'win32')(
   },
 );
 
-const nativePcmRoot = process.env.BLUE_PREPARED_CLIP_PCM_ROOT;
 it.runIf(Boolean(nativePcmRoot))(
   'exports the four verified private-worker files for native playback',
   async () => {
-    expect(hasCsound7, version.stdout + version.stderr).toBe(true);
     await mkdir(nativePcmRoot!, { recursive: true });
-    const coordinator = setup(async (operation) => runStockCsound(operation));
+    const coordinator = setup((operation, hooks) => runtime.executeCsound(operation, hooks));
     for (const sampleRate of [44100, 48000]) {
       for (const [label, sourceSeconds, tones] of [
         ['short', 0.12, [440, 660]],

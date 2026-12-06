@@ -32,8 +32,11 @@ import { readAudioFileMetadataBytes, readAudioFileMetadataHeaderSync } from './a
 import { resolveAudioPath } from './audio-path';
 import {
   resolveStockWindowsAudioPaths,
+  resolveWindowsUtf8AudioPaths,
   STOCK_CSOUND_FILENAME_LIMIT,
 } from './csound-windows-filename';
+
+const DISKIN2_FILENAME_LIMIT = 1023;
 
 export interface PreflightAudioLayoutOptions {
   readonly isDiskRender?: boolean;
@@ -56,6 +59,7 @@ export interface AudioLayoutPreflightDeps {
   readonly realpath?: (filePath: string) => string;
   readonly availableMemory?: number;
   readonly resolveWindowsAudioPaths?: typeof resolveStockWindowsAudioPaths;
+  readonly resolveWindowsUtf8AudioPaths?: typeof resolveWindowsUtf8AudioPaths;
 }
 
 export interface AudioLayoutPreflightResult {
@@ -103,6 +107,24 @@ export function preflightAudioLayout(
   options?: PreflightAudioLayoutOptions,
   deps?: AudioLayoutPreflightDeps,
 ): AudioLayoutPreflightResult {
+  return preflight(project, options, deps, 'stock-csound');
+}
+
+/** The Blue Engine executable declares UTF-8 as its active Windows code page. */
+export function preflightBlueEngineScoreAudioLayout(
+  project: BlueData,
+  options?: PreflightAudioLayoutOptions,
+  deps?: AudioLayoutPreflightDeps,
+): AudioLayoutPreflightResult {
+  return preflight(project, options, deps, 'blue-engine');
+}
+
+function preflight(
+  project: BlueData,
+  options: PreflightAudioLayoutOptions | undefined,
+  deps: AudioLayoutPreflightDeps | undefined,
+  consumer: 'stock-csound' | 'blue-engine',
+): AudioLayoutPreflightResult {
   const bounded =
     options?.clipAudioFiles === undefined && options?.includeScoreExcerpts !== false
       ? collectAudibleScoreAudioReaderUses(project, options?.isDiskRender)
@@ -113,6 +135,7 @@ export function preflightAudioLayout(
     (options?.inspectHeaders !== false && project.getMixer().isPanningEnabled());
   const inspectHeaders = options?.inspectHeaders !== false && (inspectLegacy || byFile.size > 0);
   const windows = (deps?.platform ?? process.platform) === 'win32';
+  const stockWindowsPaths = windows && consumer === 'stock-csound';
   const nativePathApi = windows ? path.win32 : path.posix;
   const playbackFilename = (nativePath: string) =>
     windows ? nativePath.replaceAll('\\', '/') : nativePath;
@@ -332,17 +355,21 @@ export function preflightAudioLayout(
     }
   }
   const windowsPlaybackPathBytes = new Map<string, readonly number[]>();
-  if (windows && (process.platform === 'win32' || deps?.resolveWindowsAudioPaths)) {
+  const windowsResolver = stockWindowsPaths
+    ? deps?.resolveWindowsAudioPaths
+    : deps?.resolveWindowsUtf8AudioPaths;
+  if (windows && (!stockWindowsPaths || process.platform === 'win32' || windowsResolver)) {
     const candidatesByLimit = new Map<
       number,
       Map<string, { nativePath: string; clip: AudioClip }>
     >();
     for (const [filePath, clip] of byFile) {
       const playbackPath = playbackPaths.get(filePath);
-      const limit = tableFiles.has(filePath) ? STOCK_CSOUND_FILENAME_LIMIT : 1023;
+      const limit = tableFiles.has(filePath) ? STOCK_CSOUND_FILENAME_LIMIT : DISKIN2_FILENAME_LIMIT;
       if (
         playbackPath &&
-        (/[^\x20-\x7e]/.test(playbackPath) || Buffer.byteLength(playbackPath, 'utf8') > limit) &&
+        (Buffer.byteLength(playbackPath, 'utf8') > limit ||
+          (stockWindowsPaths && /[^\x20-\x7e]/.test(playbackPath))) &&
         observations.get(filePath)?.status === 'verified'
       ) {
         const candidates = candidatesByLimit.get(limit) ?? new Map();
@@ -350,7 +377,9 @@ export function preflightAudioLayout(
         candidatesByLimit.set(limit, candidates);
       }
     }
-    const resolver = deps?.resolveWindowsAudioPaths ?? resolveStockWindowsAudioPaths;
+    const resolver =
+      windowsResolver ??
+      (stockWindowsPaths ? resolveStockWindowsAudioPaths : resolveWindowsUtf8AudioPaths);
     for (const [limit, candidates] of candidatesByLimit) {
       let resolved: ReadonlyMap<string, readonly number[] | null> = new Map();
       let failure: string | undefined;
@@ -368,10 +397,14 @@ export function preflightAudioLayout(
           windowsPlaybackPathBytes.set(filePath, bytes);
           continue;
         }
+        const reader = limit === STOCK_CSOUND_FILENAME_LIMIT ? 'GEN01' : 'diskin2';
+        const reason = stockWindowsPaths
+          ? 'the original path has no lossless spelling for stock Windows Csound. Relink the recording from a path Windows Csound can open.'
+          : `the UTF-8 filename is too long for Csound ${reader} (${limit} bytes) and has no verified shorter spelling. Relink the recording from a shorter path.`;
         diagnostics.unshift({
           code: 'UNREADABLE_AUDIO_FILE',
           filePath,
-          message: `AudioClip "${clip.getName() || filePath}": ${failure ?? 'the original path has no lossless spelling for stock Windows Csound. Relink the recording from a path Windows Csound can open.'}`,
+          message: `AudioClip "${clip.getName() || filePath}": ${failure ?? reason}`,
         });
       }
     }

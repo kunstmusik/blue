@@ -12,7 +12,7 @@ import {
   statfs,
   writeFile,
 } from 'node:fs/promises';
-import { freemem, platform, tmpdir } from 'node:os';
+import { freemem, tmpdir } from 'node:os';
 import { isAbsolute, join, sep } from 'node:path';
 import {
   AUDIO_CLIP_STRETCH_ORC,
@@ -29,10 +29,7 @@ import type {
   CsoundPerformanceExecutionRequest,
 } from '../shared/csound-runtime';
 import { fingerprintAudioFileExcerpt, readAudioFileMetadataHeader } from './audio-file-metadata';
-import {
-  resolveStockWindowsAudioPaths,
-  STOCK_CSOUND_FILENAME_LIMIT,
-} from './csound-windows-filename';
+import { STOCK_CSOUND_FILENAME_LIMIT } from './csound-windows-filename';
 
 const prefix = 'blue-audio-clip-stretch-';
 const maxPrivateBytes = 512 * 1024 * 1024;
@@ -161,10 +158,8 @@ async function verify(
     revision.metadata.frameCount !== request.sourceFrames
   )
     throw new Error(sourceChanged);
+  // The Blue Engine worker uses UTF-8 as its active code page on Windows.
   const bytes = new TextEncoder().encode(embeddedPath);
-  const needsShortSpelling =
-    bytes.length > STOCK_CSOUND_FILENAME_LIMIT ||
-    (platform() === 'win32' && /[^\x20-\x7e]/.test(embeddedPath));
   if (
     embeddedPath.includes('\\') ||
     embeddedPath.includes('\0') ||
@@ -175,7 +170,7 @@ async function verify(
   return {
     ...revision,
     path,
-    bytes: needsShortSpelling ? null : bytes,
+    bytes: bytes.length > STOCK_CSOUND_FILENAME_LIMIT ? null : bytes,
     input,
     outputFrames,
     outputBytes,
@@ -185,7 +180,7 @@ async function verify(
 function workerCsd(
   request: ClipStretchPreparationRequest,
   source: VerifiedRequest,
-  bytes: readonly number[] | Uint8Array,
+  bytes: Uint8Array,
 ): string {
   const seconds = request.fullFile
     ? (source.input.sourceOutFrame - source.input.sourceInFrame) / request.sourceSampleRate
@@ -427,17 +422,7 @@ export class ClipStretchPreparation {
     const partial = join(entry.directory, 'preparing.wav');
     const ready = join(entry.directory, 'ready.wav');
     const aliasPath = join(entry.directory, localSource);
-    let bytes: readonly number[] | Uint8Array | null = source.bytes;
-    if (!bytes && platform() === 'win32') {
-      try {
-        bytes =
-          resolveStockWindowsAudioPaths([source.path], STOCK_CSOUND_FILENAME_LIMIT).get(
-            source.path,
-          ) ?? null;
-      } catch {
-        // The private worker can use the original through a staged ASCII filename.
-      }
-    }
+    let bytes = source.bytes;
     const staged = bytes === null;
     let copiedBytes = 0;
     if (!bytes) {

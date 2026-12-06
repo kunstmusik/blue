@@ -7,6 +7,7 @@ const path = require('node:path');
 const {
   STOCK_CSOUND_FILENAME_LIMIT,
   resolveStockWindowsAudioPaths,
+  resolveWindowsUtf8AudioPaths,
 } = require('./windows-audio-path.cjs');
 
 function createTempFile(directory, prefix, suffix, text) {
@@ -105,6 +106,7 @@ function runExternalScoreCommand(commandLine, text, directory, env = process.env
 module.exports = {
   STOCK_CSOUND_FILENAME_LIMIT,
   resolveStockWindowsAudioPaths,
+  resolveWindowsUtf8AudioPaths,
   runExternalScoreCommand,
   formatExternalExecutionError,
   prepareCommandLine,

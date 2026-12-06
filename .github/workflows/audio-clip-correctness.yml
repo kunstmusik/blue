@@ -52,14 +52,11 @@ jobs:
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
         shell: bash
         run: pnpm --filter blue-cli test src/cli-audioclip.integration.test.ts
-      - name: Test standalone audio and private clip preparation
+      - name: Test standalone audio readers
         env:
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
-          BLUE_PREPARED_CLIP_PCM_ROOT: ${{ runner.temp }}/blue-prepared-clips
         shell: bash
-        run: |
-          pnpm --filter @blue/data test src/score/audio/audio-clip-stretch.integration.test.ts
-          pnpm --filter @blue/app test src/main/clip-stretch-preparation.test.ts
+        run: pnpm --filter @blue/data test src/score/audio/audio-clip-stretch.integration.test.ts
       - name: Build and test native Clips audio
         env:
           BLUE_KEEP_CLIP_AUDIO_FIXTURES: '1'
@@ -72,6 +69,7 @@ jobs:
           node native/blue-engine/scripts/build.mjs
           build="native/blue-engine/build-$TARGET_ID-release"
           cmake --build "$build" --target test_csound_integration --config Release
+          BLUE_REQUIRE_CSOUND_AUDIO_TESTS=1 pnpm --filter @blue/app test src/main/clip-stretch-preparation.test.ts
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS=1 pnpm --filter @blue/app test src/main/clip-playback-sync.integration.test.ts
 
           fixture="$build/tests/cpp/test_csound_integration"

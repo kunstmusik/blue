@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+const { isUtf8 } = require('node:buffer');
 const childProcess = require('node:child_process');
 const { win32 } = require('node:path');
 
@@ -102,7 +103,11 @@ public static class BlueAudioPath {
 '@
 $inputReader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
 $request = ConvertFrom-Json -InputObject ($inputReader.ReadToEnd())
-$encoding = [BlueAudioPath]::GetAnsiEncoding()
+$encoding = if ($request.utf8) {
+    [Text.UTF8Encoding]::new($false, $true)
+} else {
+    [BlueAudioPath]::GetAnsiEncoding()
+}
 foreach ($path in $request.paths) {
     [Console]::WriteLine([BlueAudioPath]::Resolve($path, $request.byteLimit, $encoding))
 }
@@ -110,6 +115,15 @@ foreach ($path in $request.paths) {
 
 /** Resolve host-verified absolute playback paths for stock Windows Csound's narrow reader. */
 function resolveStockWindowsAudioPaths(paths, byteLimit = 1023) {
+  return resolveWindowsAudioPaths(paths, byteLimit, false);
+}
+
+/** Resolve host-verified absolute playback paths for a UTF-8 Windows consumer. */
+function resolveWindowsUtf8AudioPaths(paths, byteLimit = 1023) {
+  return resolveWindowsAudioPaths(paths, byteLimit, true);
+}
+
+function resolveWindowsAudioPaths(paths, byteLimit, utf8) {
   const result = new Map();
   if (process.platform !== 'win32') return result;
 
@@ -123,8 +137,9 @@ function resolveStockWindowsAudioPaths(paths, byteLimit = 1023) {
     if (!root || root === '/' || normalized.startsWith('//?/') || normalized.startsWith('//./'))
       continue;
     if (!win32.isAbsolute(normalized)) continue;
-    if (normalized.length <= byteLimit && Buffer.byteLength(normalized) === normalized.length) {
-      result.set(path, Array.from(Buffer.from(normalized, 'ascii')));
+    const byteLength = Buffer.byteLength(normalized, 'utf8');
+    if (byteLength <= byteLimit && (utf8 || byteLength === normalized.length)) {
+      result.set(path, Array.from(Buffer.from(normalized, 'utf8')));
     } else {
       unresolved.push(path);
     }
@@ -140,24 +155,24 @@ function resolveStockWindowsAudioPaths(paths, byteLimit = 1023) {
     powershell,
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encodedCommand],
     {
-      input: JSON.stringify({ paths: unresolved, byteLimit }),
+      input: JSON.stringify({ paths: unresolved, byteLimit, ...(utf8 && { utf8 }) }),
       encoding: 'utf8',
       timeout: 30_000,
       windowsHide: true,
     },
   );
-  if (error)
-    throw new Error('Could not resolve stock Csound Windows audio paths.', { cause: error });
+  const filename = utf8 ? 'UTF-8 Csound Windows audio path' : 'stock Csound Windows audio path';
+  if (error) throw new Error(`Could not resolve ${filename}s.`, { cause: error });
   if (status !== 0) {
     const detail = stderr?.trim();
     throw new Error(
-      'PowerShell failed to resolve stock Csound Windows audio paths' +
+      `PowerShell failed to resolve ${filename}s` +
         (detail ? `.\n${detail}` : ` (exit status ${status}).`),
     );
   }
   const rows = stdout?.trim().split(/\r?\n/) ?? [];
   if (rows.length !== unresolved.length) {
-    throw new Error('PowerShell returned the wrong number of stock Csound Windows audio paths.');
+    throw new Error(`PowerShell returned the wrong number of ${filename}s.`);
   }
   for (const [index, row] of rows.entries()) {
     if (row === '-') continue;
@@ -167,13 +182,18 @@ function resolveStockWindowsAudioPaths(paths, byteLimit = 1023) {
       bytes.length > byteLimit ||
       bytes.includes(0) ||
       bytes.includes(0x5c) ||
+      (utf8 && !isUtf8(bytes)) ||
       bytes.toString('base64') !== row
     ) {
-      throw new Error('PowerShell returned an invalid stock Csound Windows audio path.');
+      throw new Error(`PowerShell returned an invalid ${filename}.`);
     }
     result.set(unresolved[index], Array.from(bytes));
   }
   return result;
 }
 
-module.exports = { STOCK_CSOUND_FILENAME_LIMIT, resolveStockWindowsAudioPaths };
+module.exports = {
+  STOCK_CSOUND_FILENAME_LIMIT,
+  resolveStockWindowsAudioPaths,
+  resolveWindowsUtf8AudioPaths,
+};

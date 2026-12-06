@@ -1,7 +1,9 @@
 import childProcess from 'node:child_process';
+import { win32 } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import {
   resolveStockWindowsAudioPaths,
+  resolveWindowsUtf8AudioPaths,
   STOCK_CSOUND_FILENAME_LIMIT,
 } from './csound-windows-filename';
 
@@ -89,6 +91,45 @@ it('requests an existing short spelling for a path that only exceeds the GEN01 l
   expect(() => resolveStockWindowsAudioPaths([longPath], STOCK_CSOUND_FILENAME_LIMIT)).toThrow(
     /returned.*stock Csound Windows audio path/i,
   );
+});
+
+it('uses UTF-8 directly or requests an identity-verified short spelling within the UTF-8 limit', () => {
+  const original = win32.join('C:\\Recordings', 'Töm.wav');
+  const longPath = win32.join(
+    'C:\\Recordings',
+    ...Array.from({ length: 4 }, () => 'ö'.repeat(70)),
+    'Töm.wav',
+  );
+  const alias = 'C:/Recordings/ROOM~1/Töm.wav';
+  const utf8Alias = Buffer.from(alias, 'utf8');
+  const runner = vi.spyOn(childProcess, 'spawnSync');
+  expect(resolveWindowsUtf8AudioPaths([original]).get(original)).toEqual([
+    ...Buffer.from(original.replaceAll('\\', '/'), 'utf8'),
+  ]);
+  expect(runner).not.toHaveBeenCalled();
+
+  runner.mockReturnValueOnce(hostResult(utf8Alias.toString('base64')));
+  expect(
+    resolveWindowsUtf8AudioPaths([longPath], STOCK_CSOUND_FILENAME_LIMIT).get(longPath),
+  ).toEqual([...utf8Alias]);
+  const [, args, options] = runner.mock.calls[0]!;
+  expect(JSON.parse(String(options?.input))).toEqual({
+    paths: [longPath],
+    byteLimit: STOCK_CSOUND_FILENAME_LIMIT,
+    utf8: true,
+  });
+  const command = Buffer.from((args as readonly string[]).at(-1)!, 'base64').toString('utf16le');
+  expect(command).toContain('[Text.UTF8Encoding]::new($false, $true)');
+  expect(command).toContain('encodedAlias != null && SameFile(path, alias)');
+
+  runner.mockReturnValueOnce(hostResult(Buffer.from(alias, 'latin1').toString('base64')));
+  expect(() => resolveWindowsUtf8AudioPaths([longPath], STOCK_CSOUND_FILENAME_LIMIT)).toThrow(
+    /returned.*invalid UTF-8 Csound Windows audio path/i,
+  );
+  runner.mockReturnValueOnce(hostResult('-'));
+  expect(
+    resolveWindowsUtf8AudioPaths([longPath], STOCK_CSOUND_FILENAME_LIMIT).get(longPath),
+  ).toBeNull();
 });
 
 it.each([

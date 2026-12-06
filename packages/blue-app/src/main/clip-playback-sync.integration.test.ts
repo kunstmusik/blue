@@ -2,14 +2,17 @@ import { execFile, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { AudioClip, BlueData, Channel, TimePosition, TrackLayerGroup } from '@blue/data';
 import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
 import { decodeWavFile } from '@blue/data/test-support';
 import { describe, expect, it, vi } from 'vite-plus/test';
-import { preflightAudioLayout } from './audio-layout-preflight';
+import {
+  preflightAudioLayout,
+  preflightBlueEngineScoreAudioLayout,
+} from './audio-layout-preflight';
 import { prepareProjectClips } from './clip-playback';
 import { ClipStretchPreparation, type ClipStretchLease } from './clip-stretch-preparation';
 import { EngineRuntimeService } from './engine-runtime';
@@ -24,6 +27,69 @@ const retainedDirectory = process.env.BLUE_PREPARED_CLIP_PCM_ROOT;
 const required = Boolean(retainedDirectory || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1');
 const hasCsound = spawnSync('csound', ['--version'], { encoding: 'utf8' }).status === 0;
 const runCsound = promisify(execFile);
+const canRender = existsSync(engine) && hasCsound;
+const service = new EngineRuntimeService({
+  isPackaged: false,
+  resourcesPath: root,
+  repoRoot: root,
+  getSettingsEnginePath: () => engine,
+  getCsoundLibraryPath: () => process.env.CSOUND_LIBRARY_PATH ?? '',
+});
+
+async function renderWithBlueEngine(
+  directory: string,
+  label: string,
+  csd: string,
+  output?: string,
+) {
+  const file = `${label}.csd`;
+  await writeFile(join(directory, file), csd);
+  const result = await service.executeCsound({
+    kind: 'performance',
+    operationId: label,
+    args: ['-d', '-m0', ...(output ? ['-W', '-f', '-o', output] : ['-n']), file],
+    cwd: directory,
+  });
+  expect(result, result.stderr || result.message).toMatchObject({
+    state: 'completed',
+    exitCode: 0,
+  });
+}
+
+async function renderScore(data: BlueData, directory: string, label: string) {
+  const options = { isDiskRender: true, projectDirectory: directory };
+  const stock = preflightAudioLayout(data, options);
+  const native = preflightBlueEngineScoreAudioLayout(data, options);
+  for (const layout of [stock, native])
+    expect(layout.success, JSON.stringify(layout.diagnostics)).toBe(true);
+
+  const stockFile = `${label}.csd`;
+  const stockWave = `${label}.wav`;
+  const nativeWave = `${label}-native.wav`;
+  await writeFile(join(directory, stockFile), data.toDiskCSD(undefined, stock.manifest));
+  await Promise.all([
+    runCsound('csound', ['-d', '-m0', '-W', '-f', '-o', stockWave, stockFile], { cwd: directory }),
+    renderWithBlueEngine(
+      directory,
+      `${label}-native`,
+      data.toDiskCSD(undefined, native.manifest),
+      nativeWave,
+    ),
+  ]);
+  return [stockWave, nativeWave].map((file) => decodeWavFile(join(directory, file)));
+}
+
+async function writeRecording(directory: string, source: string, wav: Uint8Array, rate: number) {
+  const path = join(directory, source);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, wav);
+  if (platform === 'win32') {
+    // Opening UTF-8 bytes through the stock ANSI executable can select this existing file.
+    const sibling = join(directory, Buffer.from(source).toString('latin1'));
+    await mkdir(dirname(sibling), { recursive: true });
+    await writeFile(sibling, buildWavBytes(2, rate, 16, rate));
+  }
+}
 
 function fixtureWave(sampleRate: number, seconds: number, hz: readonly [number, number]) {
   const wav = buildWavBytes(2, sampleRate, 16, Math.round(sampleRate * (1 + seconds + 0.05)));
@@ -51,27 +117,21 @@ function fixtureWave(sampleRate: number, seconds: number, hz: readonly [number, 
   return wav;
 }
 
-it.skipIf(!required && !hasCsound)(
+it.skipIf(!required && !canRender)(
   'streams a four-minute processed Original excerpt with Score-equivalent loop and legato audio',
   async () => {
     const directory = await mkdtemp(join(tmpdir(), 'blue-test-clip-stream-'));
     const sourceRate = 44100;
     const seconds = 240;
-    const source = 'Série $ four minutes.wav';
+    const source = join('Média', 'Série $ four minutes.wav');
     const frequencies = [440, 660] as const;
-    const render = async (label: string, csd: string, output: string) => {
-      const file = `${label}.csd`;
-      await writeFile(join(directory, file), csd);
-      await runCsound(
-        'csound',
-        ['-d', '-m0', ...(output ? ['-W', '-f', '-o', output] : ['-n']), file],
-        {
-          cwd: directory,
-        },
-      );
-    };
     try {
-      await writeFile(join(directory, source), fixtureWave(sourceRate, seconds, frequencies));
+      await writeRecording(
+        directory,
+        source,
+        fixtureWave(sourceRate, seconds, frequencies),
+        sourceRate,
+      );
       for (const outputRate of [44100, 48000]) {
         const data = new BlueData();
         const props = data.getProjectProperties();
@@ -135,6 +195,9 @@ it.skipIf(!required && !hasCsound)(
         const fields = cycle!.events[0]!.pfields;
         expect(fields.slice(4, 7)).toEqual([1, 0, seconds]);
         expect(fields.slice(-2)).toEqual([4, expect.closeTo(-(10 ** (-6 / 20)), 12)]);
+        expect(new TextDecoder().decode(Uint8Array.from(fields.slice(12, -2)))).toBe(
+          join(directory, source).replaceAll('\\', '/'),
+        );
 
         const captureFrames = 64 * 90;
         const captureSeconds = captureFrames / outputRate;
@@ -163,30 +226,26 @@ endin
               ),
             ].join('\n'),
           );
-        await render(`launcher-${outputRate}`, launcherCsd, '');
+        await renderWithBlueEngine(directory, `launcher-${outputRate}`, launcherCsd);
 
         for (const [index, entry] of entries.entries()) {
           data.setRenderStartTime(entry * 2);
           data.setRenderEndTime((entry + captureSeconds) * 2);
-          const layout = preflightAudioLayout(data, {
-            isDiskRender: true,
-            projectDirectory: directory,
-          });
-          expect(layout.success, JSON.stringify(layout.diagnostics)).toBe(true);
           const label = `score-${outputRate}-${index}`;
-          await render(label, data.toDiskCSD(undefined, layout.manifest), `${label}.wav`);
-          const scoreWave = decodeWavFile(join(directory, `${label}.wav`));
+          const scoreWaves = await renderScore(data, directory, label);
           const launcherWave = decodeWavFile(join(directory, launcherFiles[index]!));
           expect(launcherWave.samples).toHaveLength(captureFrames * 2);
-          let energy = 0;
-          let residual = 0;
-          for (const [sample, actual] of launcherWave.samples.entries()) {
-            const expected = scoreWave.samples[sample]!;
-            energy += expected ** 2;
-            residual += (expected - actual) ** 2;
+          for (const scoreWave of scoreWaves) {
+            let energy = 0;
+            let residual = 0;
+            for (const [sample, actual] of launcherWave.samples.entries()) {
+              const expected = scoreWave.samples[sample]!;
+              energy += expected ** 2;
+              residual += (expected - actual) ** 2;
+            }
+            expect(energy).toBeGreaterThan(1);
+            expect(Math.sqrt(residual / energy)).toBeLessThan(0.005);
           }
-          expect(energy).toBeGreaterThan(1);
-          expect(Math.sqrt(residual / energy)).toBeLessThan(0.005);
           if (entry === 0) {
             const frame = Math.round(outputRate * 0.0819);
             const time = frame / outputRate;
@@ -209,7 +268,7 @@ endin
   20_000,
 );
 
-describe.skipIf(!required && !existsSync(engine))(
+describe.skipIf(!required && !canRender)(
   'real AudioClip dry preparation and Score playback',
   () => {
     it.each([
@@ -221,32 +280,19 @@ describe.skipIf(!required && !existsSync(engine))(
       'prepares verified %i Hz %s dry PCM with the real engine worker',
       async (rate, label, period, hz) => {
         const directory = await mkdtemp(join(tmpdir(), 'blue-test-clip-pcm-'));
-        const service = new EngineRuntimeService({
-          isPackaged: false,
-          resourcesPath: root,
-          repoRoot: root,
-          getSettingsEnginePath: () => engine,
-          getCsoundLibraryPath: () => process.env.CSOUND_LIBRARY_PATH ?? '',
-        });
-        const probe = await service.probe();
-        if (!probe.ok) {
-          await rm(directory, { recursive: true, force: true });
-          if (required) throw new Error(probe.message);
-          return;
-        }
         const preparation = new ClipStretchPreparation({
           executeCsound: (request, hooks) => service.executeCsound(request, hooks),
         });
         const leases: ClipStretchLease[] = [];
         try {
-          const source = join(
-            directory,
-            `Série "${label}" $ excerpt.wav`.replaceAll(
-              process.platform === 'win32' ? '"' : '\0',
-              '',
-            ),
+          const sourceName = join(
+            'Média',
+            platform === 'win32'
+              ? `Série ${label} $ excerpt.wav`
+              : `Série "${label}" $ excerpt.wav`,
           );
-          await writeFile(source, fixtureWave(rate, period * 2, hz));
+          const source = join(directory, sourceName);
+          await writeRecording(directory, sourceName, fixtureWave(rate, period * 2, hz), rate);
           const data = new BlueData();
           const props = data.getProjectProperties();
           props.sampleRate = props.diskSampleRate = String(rate);
@@ -280,32 +326,28 @@ describe.skipIf(!required && !existsSync(engine))(
             mode: 'loop',
           });
           track.push(clip);
-          const { manifest } = preflightAudioLayout(data, {
-            isDiskRender: true,
-            projectDirectory: directory,
-          });
-          const csd = data.toDiskCSD(undefined, manifest);
-          const scoreFile = join(directory, `${label}-${rate}.csd`);
-          const rendered = join(directory, `${label}-${rate}.wav`);
-          await writeFile(scoreFile, csd);
-          const [clips, performance] = await Promise.all([
-            prepareProjectClips(data, [{ sceneId: scene.id, clipId: label }], directory, {
+          const scoreLabel = `${label}-${rate}`;
+          const privateRoot = join(directory, 'Private 部屋');
+          await mkdir(privateRoot);
+          vi.stubEnv('TMPDIR', privateRoot);
+          vi.stubEnv('TEMP', privateRoot);
+          vi.stubEnv('TMP', privateRoot);
+          const clips = await prepareProjectClips(
+            data,
+            [{ sceneId: scene.id, clipId: label }],
+            directory,
+            {
               preparation,
               scope: {
                 signal: new AbortController().signal,
                 retain: (lease) => leases.push(lease),
               },
-            }),
-            service.executeCsound({
-              kind: 'performance',
-              operationId: `score-${label}-${rate}`,
-              args: ['-d', '-m0', '-W', '-f', '-o', rendered, scoreFile],
-              cwd: directory,
-            }),
-          ]);
+            },
+          ).finally(() => vi.unstubAllEnvs());
           if (!clips.eligible) throw new Error(clips.reason);
           expect(leases).toHaveLength(1);
           const [lease] = leases as [ClipStretchLease];
+          expect(dirname(dirname(lease.path))).toBe(privateRoot);
           expect(lease).toMatchObject({
             sampleRate: rate,
             frames: Math.round(rate * period),
@@ -320,29 +362,39 @@ describe.skipIf(!required && !existsSync(engine))(
           expect(dry.samples.length).toBe(Math.round(rate * period) * 2);
           expect(dry.isFloat).toBe(true);
 
-          expect(performance, performance.stderr).toMatchObject({
-            state: 'completed',
-            exitCode: 0,
-          });
-          const disk = decodeWavFile(rendered);
+          const launcherLabel = `launcher-${label}-${rate}`;
+          const launcherFile = `${launcherLabel}.wav`;
+          const launcherCsd = clips.startup.csdText
+            .replace(/^blueClipVoice p1\r?\n/gm, '')
+            .replace('f 0 z', `i ${[encoded[0], 0, period, ...encoded.slice(3)].join(' ')}`);
+          const [scoreWaves] = await Promise.all([
+            renderScore(data, directory, scoreLabel),
+            renderWithBlueEngine(directory, launcherLabel, launcherCsd, launcherFile),
+          ]);
+
           const first = Math.round(rate * 0.02);
           const last = Math.round(rate * (period - 0.02));
-          for (let channel = 0; channel < 2; channel++) {
-            let referenceEnergy = 0;
-            let differenceEnergy = 0;
-            for (let frame = first; frame < last; frame++) {
-              const index = frame * 2 + channel;
-              referenceEnergy += dry.samples[index]! ** 2;
-              differenceEnergy += (disk.samples[index]! - dry.samples[index]!) ** 2;
+          for (const disk of [...scoreWaves, decodeWavFile(join(directory, launcherFile))]) {
+            for (let channel = 0; channel < 2; channel++) {
+              let referenceEnergy = 0;
+              let differenceEnergy = 0;
+              for (let frame = first; frame < last; frame++) {
+                const index = frame * 2 + channel;
+                referenceEnergy += dry.samples[index]! ** 2;
+                differenceEnergy += (disk.samples[index]! - dry.samples[index]!) ** 2;
+              }
+              expect(referenceEnergy).toBeGreaterThan(1);
+              expect(Math.sqrt(differenceEnergy / referenceEnergy)).toBeLessThan(0.02);
             }
-            expect(referenceEnergy).toBeGreaterThan(1);
-            expect(Math.sqrt(differenceEnergy / referenceEnergy)).toBeLessThan(0.02);
           }
           if (retainedDirectory) {
             await mkdir(retainedDirectory, { recursive: true });
             await copyFile(source, join(retainedDirectory, `source-${label}-${rate}.wav`));
             await copyFile(lease.path, join(retainedDirectory, `${label}-${rate}.wav`));
-            await copyFile(rendered, join(retainedDirectory, `score-${label}-${rate}.wav`));
+            await copyFile(
+              join(directory, `${scoreLabel}.wav`),
+              join(retainedDirectory, `score-${label}-${rate}.wav`),
+            );
           }
         } finally {
           for (const lease of leases) lease.release();

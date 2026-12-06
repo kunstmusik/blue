@@ -425,6 +425,7 @@ import { generateDiskCsdForScreen, generateRealtimeCsdForScreen } from './csd-ge
 import {
   audioLayoutDiagnosticFromError,
   preflightAudioLayout,
+  preflightBlueEngineScoreAudioLayout,
   type PreflightAudioLayoutOptions,
 } from './audio-layout-preflight';
 import { type AudioLayoutDiagnostic, type AudioLayoutErrorPayload } from '../shared/audio-layout';
@@ -4028,7 +4029,7 @@ function startRuntimeScorePublication(
       if (!current || !isOwner()) {
         return { ok: false, reason: 'The Runtime Score session has ended' };
       }
-      const preflight = preflightAudioLayout(current, {
+      const preflight = preflightBlueEngineScoreAudioLayout(current, {
         projectDirectory: getCurrentProjectDirectory(),
       });
       if (!preflight.success) {
@@ -4163,7 +4164,7 @@ async function startPlayback(
   };
 
   try {
-    const preflight = preflightAudioLayout(data, {
+    const preflight = preflightBlueEngineScoreAudioLayout(data, {
       projectDirectory: getCurrentProjectDirectory(),
     });
     let emitMetering = false;

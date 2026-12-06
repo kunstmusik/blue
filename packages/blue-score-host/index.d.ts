@@ -31,3 +31,9 @@ export function resolveStockWindowsAudioPaths(
   paths: Iterable<string>,
   byteLimit?: number,
 ): ReadonlyMap<string, readonly number[] | null>;
+
+/** Same verified Windows filename lookup for a UTF-8 consumer. */
+export function resolveWindowsUtf8AudioPaths(
+  paths: Iterable<string>,
+  byteLimit?: number,
+): ReadonlyMap<string, readonly number[] | null>;
