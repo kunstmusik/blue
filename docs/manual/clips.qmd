@@ -184,40 +184,78 @@ Csound compiles the orchestra and Blue validates the full scene when you launch.
 
 ## Cut, copy, and paste
 
-Clips and the Score timeline share a SoundObject clipboard. Right-click a
-clip or timeline object and choose **Cut** or **Copy**. Right-click the
-destination bin or timeline position and choose **Paste**. A focused clip
-bin also accepts **⌘X**, **⌘C**, and **⌘V** on macOS, or **Ctrl+X**,
-**Ctrl+C**, and **Ctrl+V** on Windows and Linux.
+Right-click a clip or Score object and choose **Cut** or **Copy**. Right-click
+the destination and choose **Paste**. With a bin focused, use **Shift+F10** to
+open its context menu. The bin also accepts **⌘X**, **⌘C**, and **⌘V** on
+macOS, or **Ctrl+X**, **Ctrl+C**, and **Ctrl+V** on Windows and Linux.
 
-Each bin holds one Track-compatible SoundObject. Paste starts a fresh copy
-at the beginning of the bin. Pasting over a clip or Stop marker replaces it
-immediately. One **Undo** brings the previous bin back.
-Timeline objects arrive as One-shots. Copies between bins keep their Loop
-or One-shot setting. Cut and Paste each have their own Undo step.
+A bin holds one Track-compatible item. Pasting over a clip or Stop marker
+replaces it immediately. **Undo** restores the previous bin. A pasted Score
+item starts at the beginning of the bin as a One-shot. Pasting a clip keeps
+its Loop or One-shot setting. Cut and Paste each have their own Undo step.
 
-## Copy directly to a scene
+### Bring in a Library SoundObject
 
-Open a single Track item's context menu and choose **Copy to Clips** to copy
-it to a scene on that Track. You can also copy one cell from
-[Blue Live's Live Space](blue-live.qmd) and explicitly choose its Track and
-scene. A clip owns an independent editable item. Linked SoundObject
-[Instances](instance.qmd) keep their library reference, and an audio clip
-keeps its file reference. The source and ordinary clipboard stay intact.
-With a Track item or populated Live Space cell focused, press **Shift+F10**
-to open its context menu.
+Drag an entry from **User Libraries → SoundObjects** or **Project
+SoundObjects** to a bin. You can also copy the entry and choose **Paste**
+from the bin menu or press the Paste shortcut. Both sources create a
+One-shot at the beginning of the bin.
 
-In a clip's menu, edit its name, color, or placement mode. **One-shot** places
-it once. **Loop** repeats its authored length within the placement span.
-Duplicate to another scene on the same Track. Choosing **Duplicate** or **Copy**
-in the destination picker replaces the selected bin in one undoable step.
+A User Libraries entry creates an independent editable copy. A Project
+SoundObjects entry creates a linked [Instance](instance.qmd) of the exact
+definition in this project. Choose **Paste Independent Copy** from the bin
+menu to make a variation with its own source material. See [SoundObject
+Library](soundobject-library.qmd) for details on shared definitions.
+
+Paste uses your latest Copy or Cut from Score, Clips, or the Library. If
+that selection is unavailable or incompatible, pick a valid source and
+copy again.
+
+## Move or copy bins and scenes
+
+Drag a populated bin by its name to another scene or Track. A move leaves
+the old bin blank, where the Track will Keep Playing at the next launch.
+Hold **Option** on macOS or **Ctrl** on Windows and Linux when dropping to
+keep a copy in both bins. The drop preview identifies the destination and
+any clip or Stop marker it will replace. Either action takes one Undo step.
+Moving or replacing a clip retires any launch at its former bin. Launch the
+new bin when you want it to play.
+
+For keyboard editing, focus a populated bin and open its context menu with
+**Shift+F10**. Choose **Move to bin** or **Copy to bin**, then choose the
+destination scene and Track. The same menu lets you edit the clip's name,
+color, and placement mode or duplicate it within its Track.
+
+Drag a scene header above another scene or below the last scene to reorder
+the rows. From the focused scene's context menu, choose **Move up** or
+**Move down**.
+
+## Copy directly from Score or Blue Live
+
+Select one item on a root Score Track. Drag its **Transfer selected item to
+Clips** control to a bin on the same Track, or choose **Copy to Clips…**
+from the item's context menu and select a scene. With the item focused,
+press **Shift+F10** to open the menu.
+
+You can also copy one cell from [Blue Live's Live Space](blue-live.qmd) and
+choose its Track and scene. The new One-shot owns an editable item.
+A linked [Instance](instance.qmd) keeps its library reference. An AudioClip
+keeps its recording, excerpt and playback settings. The original item
+and ordinary clipboard stay intact.
 
 ## Place material in Score
 
-Move the Score playhead to the insertion point, then choose **Place in Score**
-from the scene or clip menu. The preview captures that beat and displays the
-span and occupied intervals. Adjust the duration in beats and refresh the
-preview. Confirm to insert editable copies as one undoable operation. Existing
+Drag a populated bin onto its own root Score Track. For a whole scene, drag
+its header to any root Score Track. The pointer selects the insertion beat
+using Score's snap setting. Each populated bin in the scene goes to its own
+Track. The initial span is the full length of the selected clip or the
+longest clip in the selected scene.
+
+To use the keyboard, focus a bin or scene header, press **Shift+F10**, and
+choose **Place in Score**. The preview starts at the current Score playhead.
+You can enter a different **Insertion beat** or **Duration in beats**.
+Choose **Refresh Preview** after changing either value, then select
+**Place in Score** to insert editable copies in one Undo step. Existing
 Score material can touch either end of a placement. Any overlap blocks the
 whole insertion.
 

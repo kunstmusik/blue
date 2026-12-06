@@ -1,3 +1,5 @@
+import { clipTransferGesture } from '../workbench/panels/clips/clip-transfers';
+import { captureClipsContext } from '../workbench/panels/clips/clip-commands';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { cn } from '../../lib/cn';
@@ -438,16 +440,34 @@ export function LibraryTree({
                   return;
                 }
                 writeLibraryDragDescriptor(event.dataTransfer, descriptor);
+                const context = captureClipsContext();
+                const host = event.currentTarget.ownerDocument.defaultView;
+                if (context && host) {
+                  clipTransferGesture.start(
+                    event.dataTransfer,
+                    { kind: 'library', descriptor },
+                    context,
+                    host,
+                  );
+                }
                 if (node.scope === 'user') activeUserDragDescriptor.current = descriptor;
                 setDragMessage(`Dragging ${node.displayName}`);
               }}
               onDragEnd={(event) => {
                 const descriptor = dragDescriptors.current[node.nodeId] ?? null;
-                if (event.dataTransfer.dropEffect === 'none' && node.nodeKind === 'item') {
+                if (
+                  event.dataTransfer.dropEffect === 'none' &&
+                  node.nodeKind === 'item' &&
+                  (!descriptor ||
+                    !clipTransferGesture.wasLibraryDragClaimed(descriptor.dragSessionId))
+                ) {
                   window.setTimeout(() => void cancelLibraryNodeDrag(descriptor), 5_000);
                 }
                 delete dragDescriptors.current[node.nodeId];
-                if (descriptor) delete draggedUserNodes.current[descriptor.dragSessionId];
+                if (descriptor) {
+                  clipTransferGesture.end(descriptor.dragSessionId);
+                  delete draggedUserNodes.current[descriptor.dragSessionId];
+                }
                 activeUserDragDescriptor.current = null;
                 setDragMessage(
                   event.dataTransfer.dropEffect === 'none'

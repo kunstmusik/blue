@@ -23,8 +23,17 @@ import { useMidiRoutingStore } from '../stores/midi-routing-store';
 import { useScoreSelectionStore } from '../stores/score-selection-store';
 import { useLayerSelectionStore } from '../stores/layer-selection-store';
 import { useWorkbenchStore } from '../stores/workbench-store';
+import {
+  BLUE_CLIPS_DRAG_MIME,
+  clipTransferGesture,
+} from '../components/workbench/panels/clips/clip-transfers';
+import { captureClipsContext } from '../components/workbench/panels/clips/clip-commands';
 
 const showClipDestination = vi.hoisted(() => vi.fn(() => null));
+const showScenePlacement = vi.hoisted(() => vi.fn(() => null));
+vi.mock('../components/workbench/panels/clips/ScenePlacementDialog', () => ({
+  default: showScenePlacement,
+}));
 vi.mock('../components/workbench/panels/clips/ClipDestinationDialog', () => ({
   default: showClipDestination,
 }));
@@ -196,6 +205,7 @@ function renderTrackCanvas(
   render();
   const surface = host.querySelector('[data-track-layer-group="true"]') as HTMLDivElement;
   Object.defineProperty(surface, 'getBoundingClientRect', {
+    configurable: true,
     value: () => ({
       left: 0,
       top: 0,
@@ -306,7 +316,108 @@ afterEach(() => {
   }
 });
 
+function transferData() {
+  const values = new Map<string, string>();
+  return {
+    get types() {
+      return [...values.keys()];
+    },
+    getData: (type: string) => values.get(type) ?? '',
+    setData: (type: string, data: string) => values.set(type, data),
+  } as DataTransfer;
+}
+
+function dragEvent(target: HTMLElement, type: string, data: DataTransfer, x = 0, y = 0) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
+  Object.defineProperty(event, 'dataTransfer', { value: data });
+  target.dispatchEvent(event);
+}
+
 describe('Track layer timeline gestures', () => {
+  it('keeps the selected transfer grip out of the Score edit gesture and hides it on multi-selection', () => {
+    const group = makeTrackGroup([makeItem('one', 1, 2), makeAudioItem('two', 6, 2)]);
+    const { host, root, render } = renderTrackCanvas(group);
+    const { documentId, sessionId } = useProjectStore.getState();
+    useProjectStore.setState({ documentId: 'transfer-test', sessionId: 1 });
+    try {
+      act(() => useScoreSelectionStore.getState().select('one', false));
+      const grip = host.querySelector<HTMLElement>('[data-score-transfer-handle]')!;
+      expect(grip.draggable).toBe(true);
+      const data = transferData();
+      act(() => {
+        mouse(grip, 'mousedown', 50, 33);
+        dragEvent(grip, 'dragstart', data);
+        mouse(window, 'mousemove', 100, 33);
+        dragEvent(grip, 'dragend', data);
+        mouse(window, 'mouseup', 100, 33);
+      });
+      expect(data.types).toEqual([BLUE_CLIPS_DRAG_MIME]);
+      expect(clipTransferGesture.inspect(data, captureClipsContext()!)).toBeNull();
+      expect(useProjectStore.getState().applyProjectDocumentPatch).not.toHaveBeenCalled();
+      expect(useScoreSelectionStore.getState().selectedObjectIds).toEqual(new Set(['one']));
+      act(() => useScoreSelectionStore.getState().select('two', true));
+      expect(host.querySelector('[data-score-transfer-handle]')).toBeNull();
+      act(() => useScoreSelectionStore.getState().select('one', false));
+      render({ scoreContainerPath: [{ layerIndex: 0, objectIndex: 0 }] });
+      expect(host.querySelector('[data-score-transfer-handle]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      useProjectStore.setState({ documentId, sessionId });
+    }
+  });
+
+  it.each([false, true])(
+    'uses the visible Track and scrolled Score beat when snap is %s',
+    (snapEnabled) => {
+      const group = makeTrackGroup([]);
+      group.layers.push({ ...group.layers[0]!, layerId: 'other-row', name: 'Track Row' });
+      const { root, surface } = renderTrackCanvas(group, [group], {
+        snapEnabled,
+        pixelsPerBeat: 40,
+      });
+      const { documentId, sessionId } = useProjectStore.getState();
+      useProjectStore.setState({ documentId: 'placement-test', sessionId: 1 });
+      const context = captureClipsContext()!;
+      showScenePlacement.mockClear();
+      const rect = surface.getBoundingClientRect();
+      vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue({ ...rect, left: -40, x: -40 });
+      try {
+        const bin = transferData();
+        clipTransferGesture.start(
+          bin,
+          {
+            kind: 'bin',
+            sceneId: 'scene',
+            clipId: 'clip',
+            track: {
+              rootGroupId: 'track-group',
+              trackId: 'track-row',
+              projectSessionId: context.sessionId,
+              projectRevision: context.revision,
+            },
+          },
+          context,
+          window,
+        );
+        act(() => dragEvent(surface, 'dragover', bin, 106, 54));
+        expect(surface.querySelector('[role="status"]')?.textContent).toContain('owning Track');
+        act(() => dragEvent(surface, 'drop', bin, 106, 54));
+        expect(showScenePlacement).not.toHaveBeenCalled();
+        act(() => dragEvent(surface, 'drop', bin, 106, 10));
+        expect(showScenePlacement).toHaveBeenCalledWith(
+          expect.objectContaining({
+            clipId: 'clip',
+            anchor: { context, beat: snapEnabled ? 3 : 3.65 },
+          }),
+          undefined,
+        );
+      } finally {
+        clipTransferGesture.cancel();
+        act(() => root.unmount());
+        useProjectStore.setState({ documentId, sessionId });
+      }
+    },
+  );
   it('passes the single clicked item and its Track to Copy to Clips without replacing the clipboard', () => {
     const group = makeTrackGroup([makeItem('snare', 1, 1)]);
     const { root, surface } = renderTrackCanvas(group);

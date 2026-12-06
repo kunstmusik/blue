@@ -1,63 +1,102 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { DraftNumberInput } from '../../../CommitNumberInput';
-import type { ClipPlacementPreviewResponse } from '../../../../../shared/project-editor';
+import type { ClipPlacementPreviewResponse, TrackRef } from '../../../../../shared/project-editor';
 import {
   flushProjectDocumentPatches,
   getProjectDocumentRevision,
   useProjectStore,
 } from '../../../../stores/project-store';
 import { getAddMarkerTargetBeat } from '../../../../stores/workbench-store';
-import { captureClipsContext, commitClipsPatch } from './clip-commands';
+import { captureClipsContext, commitClipsPatch, type ClipsContext } from './clip-commands';
+import { useHostDocument } from '../../../../hooks/use-host-document';
 import { clipButton, clipField, ClipsDialog } from './ClipsDialog';
 
 interface Props {
   sceneId: string;
   clipId?: string;
+  sourceTrack?: Pick<TrackRef, 'rootGroupId' | 'trackId'>;
+  anchor?: { context: ClipsContext; beat: number };
+  returnFocus?: HTMLElement | null;
   onClose: () => void;
 }
 
-export default function ScenePlacementDialog({ sceneId, clipId, onClose }: Props) {
-  const [openingContext] = useState(captureClipsContext);
-  const [startBeat] = useState(getAddMarkerTargetBeat);
+export default function ScenePlacementDialog({
+  sceneId,
+  clipId,
+  sourceTrack,
+  anchor,
+  returnFocus,
+  onClose,
+}: Props) {
+  const [openingContext] = useState(() => anchor?.context ?? captureClipsContext());
+  const [beat, setBeat] = useState(() => String(anchor?.beat ?? getAddMarkerTargetBeat()));
+  const [requestedBeat, setRequestedBeat] = useState(() => Number(beat));
   const [duration, setDuration] = useState('');
   const [requestNumber, setRequestNumber] = useState(0);
   const [result, setResult] = useState<{
     response: Extract<ClipPlacementPreviewResponse, { ok: true }>;
     operationId: string;
   } | null>(null);
-  const [previewStatus, setPreviewStatus] = useState<'loading' | 'durationChanged' | 'settled'>(
-    'loading',
-  );
+  const [previewStatus, setPreviewStatus] = useState<
+    'loading' | 'durationChanged' | 'beatChanged' | 'settled'
+  >('loading');
   const [committing, setCommitting] = useState(false);
   const [error, setError] = useState('');
   const active = useRef(false);
+  const accepting = useRef(false);
+  const host = useHostDocument();
+  const beatId = useId();
+  const beatInput = useRef<HTMLInputElement>(null);
   const activeRequest = useRef<symbol | null>(null);
   const durationId = useId();
   const statusId = useId();
   const documentId = useProjectStore((state) => state.documentId);
   const sessionId = useProjectStore((state) => state.sessionId);
   const revision = useProjectStore(getProjectDocumentRevision);
+  const sourceExists = useProjectStore((state) => {
+    const scene = state.clips.scenes.find((entry) => entry.id === sceneId);
+    if (!clipId) return !!scene;
+    return !!scene?.cells.some(
+      (cell) =>
+        cell.kind === 'clip' &&
+        cell.clipId === clipId &&
+        (!sourceTrack ||
+          (cell.groupId === sourceTrack.rootGroupId && cell.trackId === sourceTrack.trackId)),
+    );
+  });
   const wrongProject =
     !openingContext ||
     documentId !== openingContext.documentId ||
     sessionId !== openingContext.sessionId;
   const stale = result !== null && result.response.revision !== revision;
+  const initialDropRevision = anchor?.context.revision;
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     active.current = true;
-    return () => {
+    const close = () => {
       active.current = false;
       activeRequest.current = null;
     };
-  }, []);
+    const onPageHide = () => {
+      close();
+      onCloseRef.current();
+    };
+    host?.defaultView?.addEventListener('pagehide', onPageHide);
+    return () => {
+      close();
+      host?.defaultView?.removeEventListener('pagehide', onPageHide);
+    };
+  }, [host]);
   useEffect(() => {
     if (wrongProject) onClose();
   }, [wrongProject, onClose]);
 
-  // Editing duration invalidates the proposal. Explicit refresh uses the original captured anchor.
+  // Only Refresh submits edited timing. The accepted proposal owns its beat and span.
   const [requestedDuration, setRequestedDuration] = useState('');
   useEffect(() => {
-    if (wrongProject) return;
+    if (wrongProject || !sourceExists) return;
     const token = Symbol();
     activeRequest.current = token;
     const durationBeats = requestedDuration.trim() ? Number(requestedDuration) : undefined;
@@ -73,11 +112,19 @@ export default function ScenePlacementDialog({ sceneId, clipId, onClose }: Props
           current.sessionId !== openingContext.sessionId
         )
           return;
+        if (
+          requestNumber === 0 &&
+          initialDropRevision !== undefined &&
+          current.revision !== initialDropRevision
+        ) {
+          setError('The project changed. Refresh the preview.');
+          return;
+        }
         const response = await window.blueAPI.previewClipPlacement({
           ...current,
           sceneId,
           clipId,
-          startBeat,
+          startBeat: requestedBeat,
           durationBeats,
         });
         if (!isPending()) return;
@@ -108,20 +155,51 @@ export default function ScenePlacementDialog({ sceneId, clipId, onClose }: Props
     return () => {
       if (activeRequest.current === token) activeRequest.current = null;
     };
-  }, [clipId, openingContext, requestNumber, requestedDuration, sceneId, startBeat, wrongProject]);
+  }, [
+    clipId,
+    host,
+    initialDropRevision,
+    openingContext,
+    requestNumber,
+    requestedBeat,
+    requestedDuration,
+    sceneId,
+    sourceExists,
+    wrongProject,
+  ]);
 
   const proposal = result?.response.preview;
   const loading = previewStatus === 'loading';
   const durationChanged = previewStatus === 'durationChanged';
+  const beatChanged = previewStatus === 'beatChanged';
   const refresh = () => {
+    const nextBeat = Number(beat);
+    if (!beat.trim() || !Number.isFinite(nextBeat) || nextBeat < 0) {
+      setError('Enter a finite insertion beat at or after zero.');
+      beatInput.current?.focus();
+      return;
+    }
     setResult(null);
     setError('');
+    if (!sourceExists) {
+      setPreviewStatus('settled');
+      return;
+    }
     setPreviewStatus('loading');
+    setRequestedBeat(nextBeat);
     setRequestedDuration(duration);
-    setRequestNumber(requestNumber + 1);
+    setRequestNumber((number) => number + 1);
   };
   const place = async () => {
-    if (!result || stale || result.response.preview.blockers.length || committing) return;
+    if (
+      !result ||
+      !sourceExists ||
+      stale ||
+      result.response.preview.blockers.length ||
+      accepting.current
+    )
+      return;
+    accepting.current = true;
     const { documentId, sessionId, revision, preview } = result.response;
     setError('');
     setCommitting(true);
@@ -132,7 +210,7 @@ export default function ScenePlacementDialog({ sceneId, clipId, onClose }: Props
           type: 'place',
           sceneId,
           clipId,
-          startBeat,
+          startBeat: preview.startBeat,
           durationBeats: preview.durationBeats,
           previewRevision: revision,
         },
@@ -144,6 +222,7 @@ export default function ScenePlacementDialog({ sceneId, clipId, onClose }: Props
     } catch (cause) {
       if (active.current) {
         setError(cause instanceof Error ? cause.message : String(cause));
+        accepting.current = false;
         setCommitting(false);
       }
     }
@@ -154,14 +233,35 @@ export default function ScenePlacementDialog({ sceneId, clipId, onClose }: Props
     <ClipsDialog
       title={clipId ? 'Place Clip in Score' : 'Place Scene in Score'}
       onClose={onClose}
+      returnFocus={returnFocus}
       action="Place in Score"
       onAccept={() => {
         void place();
       }}
-      disabled={loading || committing || stale || !proposal || proposal.blockers.length > 0}
+      disabled={
+        loading || committing || stale || !sourceExists || !proposal || proposal.blockers.length > 0
+      }
       error={stale ? 'The project changed. Refresh the preview.' : error}
     >
-      <p>Insertion beat {startBeat}</p>
+      <label htmlFor={beatId} className="block">
+        Insertion beat
+      </label>
+      <DraftNumberInput
+        ref={beatInput}
+        className={clipField}
+        id={beatId}
+        step="any"
+        min={0}
+        value={beat}
+        disabled={committing}
+        onChange={(value) => {
+          activeRequest.current = null;
+          setBeat(value);
+          setResult(null);
+          setError('');
+          setPreviewStatus('beatChanged');
+        }}
+      />
       <label htmlFor={durationId} className="block">
         Duration in beats
       </label>
@@ -187,14 +287,19 @@ export default function ScenePlacementDialog({ sceneId, clipId, onClose }: Props
             type="button"
             className={clipButton + ' shrink-0'}
             onClick={refresh}
-            disabled={loading || committing}
-            aria-describedby={durationChanged ? statusId : undefined}
+            disabled={(loading && sourceExists) || committing}
+            aria-describedby={durationChanged || beatChanged ? statusId : undefined}
           >
             Refresh Preview
           </button>
         </div>
         <div id={statusId} role="status">
-          {loading ? <p className="mt-3">Calculating placement…</p> : null}
+          {loading && sourceExists ? <p className="mt-3">Calculating placement…</p> : null}
+          {beatChanged ? (
+            <p className="mt-3">
+              Insertion beat changed. Refresh the preview before placing in Score.
+            </p>
+          ) : null}
           {durationChanged ? (
             <p className="mt-3">Duration changed. Refresh the preview before placing in Score.</p>
           ) : null}
@@ -226,9 +331,12 @@ export default function ScenePlacementDialog({ sceneId, clipId, onClose }: Props
           </ul>
         </>
       )}
-      {!!proposal?.blockers.length && (
+      {(!sourceExists || !!proposal?.blockers.length) && (
         <ul aria-label="Placement blockers" className="space-y-1 text-app-error">
-          {proposal.blockers.map((blocker, index) => (
+          {(!sourceExists
+            ? [`The selected ${clipId ? 'clip' : 'scene'} is no longer available.`]
+            : proposal!.blockers
+          ).map((blocker, index) => (
             <li key={index}>{blocker}</li>
           ))}
         </ul>

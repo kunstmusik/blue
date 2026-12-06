@@ -117,3 +117,22 @@ export function expectedClipCell(cell?: ClipCellSnapshot): ClipCellExpected {
 export function clipCellName(cell?: ClipCellSnapshot): string {
   return cell?.kind === 'clip' ? cell.name || cell.itemType : cell ? 'Stop' : 'Keep Playing';
 }
+
+export function clipBinTransferTarget(
+  context: ClipsContext,
+  sceneId: string,
+  column: ClipColumn,
+  cell?: ClipCellSnapshot,
+) {
+  return { sceneId, track: clipTrackRef(column, context), expected: expectedClipCell(cell) };
+}
+
+export function describeClipBinTransfer(
+  verb: string,
+  scene: ClipSceneSnapshot,
+  column: ClipColumn,
+  cell?: ClipCellSnapshot,
+) {
+  const address = [scene.name, column.groupName, column.trackName].filter(Boolean).join(' / ');
+  return `${verb} to ${address}${cell ? `, replacing ${clipCellName(cell)}` : ''}.`;
+}

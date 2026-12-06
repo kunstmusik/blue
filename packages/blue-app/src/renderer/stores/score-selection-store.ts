@@ -1,3 +1,8 @@
+import {
+  beginSoundObjectClipboardAction,
+  finishScoreClipboardAction,
+  useSoundObjectClipboardIntent,
+} from './sound-object-clipboard-intent';
 import { create } from 'zustand';
 import { getProjectDocumentId, useProjectStore } from './project-store';
 import type {
@@ -75,6 +80,7 @@ interface ScoreSelectionState {
   liveSharedProperties: Readonly<Record<string, { startBeats?: number; durationBeats?: number }>>;
   gestureProjection: ScoreGestureProjection | null;
   clipboard: ScoreObjectClipboardEntry[];
+  clipboardGeneration: number;
   patternClipboard: PatternClipboardShape | null;
   audioDropGuideBeat: number | null;
   select: (
@@ -92,7 +98,8 @@ interface ScoreSelectionState {
   clearLiveSharedProperties: (objectIds?: string[]) => void;
   setGestureProjection: (projection: ScoreGestureProjection | null) => void;
   clearGestureProjection: (gestureId?: string) => void;
-  copySelected: (entries: ScoreObjectClipboardEntry[]) => void;
+  beginClipboardAction: () => number;
+  copySelected: (entries: ScoreObjectClipboardEntry[], generation?: number) => number;
   clearClipboard: () => void;
   copyPatternShape: (shape: PatternClipboardShape) => void;
   clearPatternClipboard: () => void;
@@ -124,13 +131,14 @@ function normalizeSelectionEntries(
   return entries as ScoreSelectionEntry[];
 }
 
-export const useScoreSelectionStore = create<ScoreSelectionState>((set) => ({
+export const useScoreSelectionStore = create<ScoreSelectionState>((set, get) => ({
   selectedObjectIds: new Set<string>(),
   selectedObjectTarget: null,
   selectedObjectTargets: {},
   liveSharedProperties: {},
   gestureProjection: null,
   clipboard: [],
+  clipboardGeneration: 0,
   patternClipboard: null,
   audioDropGuideBeat: null,
 
@@ -367,12 +375,25 @@ export const useScoreSelectionStore = create<ScoreSelectionState>((set) => ({
     });
   },
 
-  copySelected(entries) {
-    set({ clipboard: entries });
+  beginClipboardAction() {
+    const generation = beginSoundObjectClipboardAction('score');
+    set({ clipboardGeneration: generation });
+    return generation;
+  },
+
+  copySelected(entries, generation = get().beginClipboardAction()) {
+    if (get().clipboardGeneration === generation) {
+      set({ clipboard: entries });
+      finishScoreClipboardAction(generation);
+    }
+    return generation;
   },
 
   clearClipboard() {
-    set({ clipboard: [] });
+    set({ clipboard: [], clipboardGeneration: 0 });
+    if (useSoundObjectClipboardIntent.getState().latest?.kind === 'score') {
+      useSoundObjectClipboardIntent.setState({ latest: null });
+    }
   },
 
   copyPatternShape(shape) {

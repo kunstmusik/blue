@@ -1,3 +1,5 @@
+import { clipTransferGesture } from '../workbench/panels/clips/clip-transfers';
+import { captureClipsContext } from '../workbench/panels/clips/clip-commands';
 import { cloneElement, forwardRef, useCallback, useRef, type ReactElement } from 'react';
 
 import type { LibraryBrowseNode, LibraryDragDescriptor } from '../../../shared/unified-library';
@@ -59,11 +61,26 @@ export const ProjectLibraryDragSource = forwardRef<HTMLElement, ProjectLibraryDr
           return;
         }
         writeLibraryDragDescriptor(event.dataTransfer, descriptor);
+        const context = captureClipsContext();
+        const host = event.currentTarget.ownerDocument.defaultView;
+        if (context && host) {
+          clipTransferGesture.start(
+            event.dataTransfer,
+            { kind: 'library', descriptor },
+            context,
+            host,
+          );
+        }
       },
       onDragEnd: (event: React.DragEvent<HTMLElement>) => {
         children.props.onDragEnd?.(event);
         forwardedDragEnd?.(event);
         const descriptor = descriptorRef.current;
+        if (descriptor) clipTransferGesture.end(descriptor.dragSessionId);
+        if (descriptor && clipTransferGesture.wasLibraryDragClaimed(descriptor.dragSessionId)) {
+          descriptorRef.current = null;
+          return;
+        }
         if (event.dataTransfer.dropEffect === 'move') {
           void cancelLibraryNodeDrag(descriptor);
         } else if (event.dataTransfer.dropEffect === 'none') {

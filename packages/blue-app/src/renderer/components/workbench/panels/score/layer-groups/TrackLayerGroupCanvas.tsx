@@ -1,13 +1,21 @@
+import ScenePlacementDialog from '../../clips/ScenePlacementDialog';
+import {
+  captureClipsContext,
+  clipTrackColumns,
+  type ClipsContext,
+} from '../../clips/clip-commands';
+import { clipTransferFamily, clipTransferGesture } from '../../clips/clip-transfers';
+import { containsNode } from '../../../../../utils/cross-realm-dom';
 import { beatsToSeconds as projectBeatsToSeconds } from '../../../../../time/time-unit-logic';
 import { AudioClipFitMenuItem } from './ScoreTimeCanvasContextMenus';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import ShiftObjectsDialog from '../ShiftObjectsDialog';
 import ClipDestinationDialog, {
   type ClipDestinationSource,
 } from '../../clips/ClipDestinationDialog';
 import { ClipsMenuItem } from '../../clips/ClipsMenuItem';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, GripVertical } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   getAllSoundObjectTypeDescriptors,
@@ -24,6 +32,7 @@ import type {
   TempoMapSnapshot,
   TrackLayerGroupSnapshot,
   TrackItemTransfer,
+  TrackRef,
 } from '../../../../../../shared/project-editor';
 import type { ScoreObjectClipboardEntry } from '../../../../../stores/score-selection-store';
 import { useScoreSelectionStore } from '../../../../../stores/score-selection-store';
@@ -304,6 +313,22 @@ export default function TrackLayerGroupCanvas({
   const [showShiftDialog, setShowShiftDialog] = useState(false);
   const [contextMenuObjectId, setContextMenuObjectId] = useState<string | null>(null);
   const [clipDestination, setClipDestination] = useState<ClipDestinationSource | null>(null);
+  const [clipPlacement, setClipPlacement] = useState<{
+    sceneId: string;
+    clipId?: string;
+    sourceTrack?: TrackRef;
+    anchor: { context: ClipsContext; beat: number };
+  } | null>(null);
+  const [placementFeedback, setPlacementFeedback] = useState('');
+  const scoreDragId = useRef<string | null>(null);
+  const clearPlacementFeedback = useCallback(() => setPlacementFeedback(''), []);
+  useEffect(
+    () => () => {
+      clipTransferGesture.unwatch(clearPlacementFeedback);
+      if (scoreDragId.current) clipTransferGesture.end(scoreDragId.current);
+    },
+    [clearPlacementFeedback],
+  );
   const [previewByObjectId, setPreviewByObjectId] = useState<Record<string, TrackPreview>>({});
   const [audioPreviewByObjectId, setAudioPreviewByObjectId] = useState<
     Record<string, AudioClipPreview>
@@ -629,16 +654,12 @@ export default function TrackLayerGroupCanvas({
       ? (target?.location ?? target?.sourceInstanceLocation)
       : undefined;
     const selectionId = canCaptureSingle ? target?.selectionId : undefined;
-    copySelected(entries);
+    const generation = copySelected(entries);
     if (canHydrateClipboardEntries(entries)) {
       void hydrateClipboardEntriesXml(entries).then((hydrated) => {
         if (useProjectStore?.getState?.()?.sessionId !== copySessionId) return;
-        const current = useScoreSelectionStore.getState().clipboard;
-        if (
-          current.length === entries.length &&
-          current.every((item, idx) => item.objectId === entries[idx]?.objectId)
-        ) {
-          copySelected(hydrated);
+        if (useScoreSelectionStore.getState().clipboardGeneration === generation) {
+          copySelected(hydrated, generation);
           if (location && !clipboardNeedsXmlHydration(hydrated)) {
             void captureScoreSoundObject({
               projectSessionId,
@@ -670,6 +691,7 @@ export default function TrackLayerGroupCanvas({
     const entries = getSelectedEntries();
     if (entries.length === 0) return;
     const cutSessionId = useProjectStore?.getState?.()?.sessionId;
+    const generation = useScoreSelectionStore.getState().beginClipboardAction();
     const getEffectiveRevision = (): number =>
       getEffectiveProjectDocumentRevision(projectSessionId, projectRevision);
     const targets = entries
@@ -687,7 +709,7 @@ export default function TrackLayerGroupCanvas({
     const singleLocation = singleTarget?.location ?? singleTarget?.sourceInstanceLocation;
     const selectionId = singleTarget?.selectionId;
     if (!needsXml && !singleLocation) {
-      copySelected(entries);
+      copySelected(entries, generation);
       removeTargets();
       return;
     }
@@ -708,7 +730,7 @@ export default function TrackLayerGroupCanvas({
         : true;
       if (useProjectStore?.getState?.()?.sessionId !== cutSessionId) return;
       if (!captured) return;
-      copySelected(hydrated);
+      copySelected(hydrated, generation);
       removeTargets();
     })();
   }, [
@@ -1138,7 +1160,8 @@ export default function TrackLayerGroupCanvas({
 
   const handleMouseDown = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || (event.target as Element).closest?.('[data-score-transfer-handle]'))
+        return;
       const { x, y } = toLocalXY(event.clientX, event.clientY);
       const xBeats = x / pixelsPerBeat;
       const hit = findTimelineHit(group.layers, xBeats, y, pixelsPerBeat, DEFAULT_ROW_HEIGHT);
@@ -2088,6 +2111,57 @@ export default function TrackLayerGroupCanvas({
     [clampBeat, group, pixelsPerBeat, projectRevision, projectSessionId, snapBeat, totalBeats],
   );
 
+  function handleClipPlacementDrag(event: DragEvent<HTMLDivElement>, dropping: boolean) {
+    const family = clipTransferFamily(event.dataTransfer);
+    if (family !== 'authoring' && family !== 'mixed') return false;
+    const context = captureClipsContext();
+    if (!context || (dropping && clipTransferGesture.wasClaimed(event.dataTransfer))) return true;
+    const source = clipTransferGesture.inspect(event.dataTransfer, context, !dropping)?.source;
+    const { x, y } = toLocalXY(event.clientX, event.clientY);
+    const hit = findTimelineLayerAtY(group.layers, y, DEFAULT_ROW_HEIGHT);
+    const beat = clampBeat(snapBeat(x / pixelsPerBeat, 'floor'), totalBeats);
+    let reason = '';
+    if (family === 'mixed') reason = 'Choose one transfer source.';
+    else if (source?.kind !== 'bin' && source?.kind !== 'scene')
+      reason = 'Drag a clip or scene to Score.';
+    else if (scoreContainerPath.length !== 0 || !hit) reason = 'Choose a root Score Track.';
+    else if (
+      source.kind === 'bin' &&
+      (source.track.rootGroupId !== group.groupId || source.track.trackId !== hit.layer.layerId)
+    ) {
+      const owner = clipTrackColumns(allLayerGroups).find(
+        (column) =>
+          column.groupId === source.track.rootGroupId && column.trackId === source.track.trackId,
+      );
+      reason = `Place this clip on its owning Track${owner ? `, ${owner.groupName} / ${owner.trackName}` : ''}.`;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = reason ? 'none' : 'copy';
+    if (!dropping) {
+      const host = event.currentTarget.ownerDocument.defaultView;
+      if (host) clipTransferGesture.watch(host, clearPlacementFeedback);
+      setPlacementFeedback(
+        reason ||
+          `Place ${source?.kind === 'bin' ? 'clip' : 'scene'} at beat ${beat} on ${group.name} / ${hit?.layer.name}.`,
+      );
+      return true;
+    }
+    clearPlacementFeedback();
+    if (reason || (source?.kind !== 'bin' && source?.kind !== 'scene')) {
+      if (reason) toast.error(reason);
+      return true;
+    }
+    if (!clipTransferGesture.claim(event.dataTransfer, context)) return true;
+    event.currentTarget.focus();
+    setClipPlacement({
+      sceneId: source.sceneId,
+      ...(source.kind === 'bin' ? { clipId: source.clipId, sourceTrack: source.track } : {}),
+      anchor: { context, beat },
+    });
+    return true;
+  }
+
   const rows = useMemo(
     () =>
       group.layers.map((layer) => ({
@@ -2139,10 +2213,12 @@ export default function TrackLayerGroupCanvas({
           onDoubleClick={handleDoubleClick}
           onKeyDown={handleKeyDown}
           onDragEnter={(event) => {
+            if (clipTransferFamily(event.dataTransfer) === 'authoring') return;
             if (!dataTransferMayCarryAudioDrop(event.dataTransfer)) return;
             event.preventDefault();
           }}
           onDragOver={(event) => {
+            if (handleClipPlacementDrag(event, false)) return;
             if (!dataTransferMayCarryAudioDrop(event.dataTransfer)) {
               setAudioDropGhost(null);
               setAudioDropGuideBeat(null);
@@ -2194,7 +2270,9 @@ export default function TrackLayerGroupCanvas({
             setAudioDropGuideBeat(startBeats);
           }}
           onDragLeave={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            if (!containsNode(event.currentTarget, event.relatedTarget)) {
+              clipTransferGesture.unwatch(clearPlacementFeedback);
+              clearPlacementFeedback();
               setAudioDropGhost(null);
               setAudioDropGuideBeat(null);
               lastAudioDropSourceRef.current = null;
@@ -2204,6 +2282,7 @@ export default function TrackLayerGroupCanvas({
             setAudioDropGhost(null);
             setAudioDropGuideBeat(null);
             lastAudioDropSourceRef.current = null;
+            if (handleClipPlacementDrag(event, true)) return;
             if (!dataTransferMayCarryAudioDrop(event.dataTransfer)) return;
             event.preventDefault();
             event.dataTransfer.dropEffect = 'copy';
@@ -2275,6 +2354,12 @@ export default function TrackLayerGroupCanvas({
             }
           }}
         >
+          <div
+            role="status"
+            className="pointer-events-none absolute left-1 top-1 z-20 rounded bg-app-overlay px-2 text-app-text empty:hidden"
+          >
+            {placementFeedback}
+          </div>
           <ScoreObjectColorPicker ref={colorPickerRef} onSelect={handleColorSelected} />
           {rows.map(({ layer, height }, layerIndex) => {
             const layerSelectionId = getLayerSelectionId(layer);
@@ -2374,6 +2459,84 @@ export default function TrackLayerGroupCanvas({
                           durationBeats={timing.durationBeats}
                         />
                       </div>
+                      {scoreContainerPath.length === 0 &&
+                        selectedObjectIds.size === 1 &&
+                        selectedObjectIds.has(item.objectId) && (
+                          <span
+                            role="button"
+                            data-score-transfer-handle
+                            draggable
+                            tabIndex={0}
+                            aria-label="Transfer selected item to Clips"
+                            title="Drag selected item to Clips"
+                            className="absolute z-10 grid cursor-grab place-items-center rounded bg-app-surface text-app-text focus-visible:outline-2 focus-visible:outline-app-focus active:cursor-grabbing [-webkit-user-drag:element]"
+                            style={{
+                              left: left + Math.max(0, width / 2 - 13),
+                              bottom: 2,
+                              width: 26,
+                              height: 18,
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key !== 'Enter' && event.key !== ' ') return;
+                              event.preventDefault();
+                              event.stopPropagation();
+                              copySourceFocus.current = event.currentTarget;
+                              setClipDestination({
+                                kind: 'score',
+                                item: {
+                                  track: trackRef(
+                                    group,
+                                    layer.layerId,
+                                    projectSessionId,
+                                    getEffectiveProjectDocumentRevision(
+                                      projectSessionId,
+                                      projectRevision,
+                                    ),
+                                  ),
+                                  objectId: item.objectId,
+                                },
+                              });
+                            }}
+                            onMouseUp={(event) => event.stopPropagation()}
+                            onDoubleClick={(event) => event.stopPropagation()}
+                            onDragStart={(event) => {
+                              event.stopPropagation();
+                              const context = captureClipsContext();
+                              const host = event.currentTarget.ownerDocument.defaultView;
+                              if (!context || !host || gestureRef.current) {
+                                event.preventDefault();
+                                return;
+                              }
+                              scoreDragId.current = clipTransferGesture.start(
+                                event.dataTransfer,
+                                {
+                                  kind: 'score',
+                                  item: {
+                                    track: trackRef(
+                                      group,
+                                      layer.layerId,
+                                      context.sessionId,
+                                      context.revision,
+                                    ),
+                                    objectId: item.objectId,
+                                  },
+                                },
+                                context,
+                                host,
+                              );
+                            }}
+                            onDragEnd={() => {
+                              if (scoreDragId.current) clipTransferGesture.end(scoreDragId.current);
+                              scoreDragId.current = null;
+                            }}
+                          >
+                            <GripVertical
+                              size={12}
+                              aria-hidden="true"
+                              className="pointer-events-none"
+                            />
+                          </span>
+                        )}
                       {showFadeHandles && audioBar && (
                         <>
                           <div
@@ -2720,6 +2883,13 @@ export default function TrackLayerGroupCanvas({
           onConfirm={handleConfirmShift}
           onClose={() => setShowShiftDialog(false)}
           minStartBeats={minStartBeats}
+        />
+      )}
+      {clipPlacement && (
+        <ScenePlacementDialog
+          {...clipPlacement}
+          returnFocus={containerRef.current}
+          onClose={() => setClipPlacement(null)}
         />
       )}
       {clipDestination && (

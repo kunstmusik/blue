@@ -145,6 +145,7 @@ export default function LiveSpaceTab(): React.ReactElement {
     async (cell: LiveObjectCellSnapshot | null): Promise<boolean> => {
       if (!cell || !cell.hasSoundObject) return false;
       const copySessionId = useProjectStore.getState().sessionId;
+      const generation = useScoreSelectionStore.getState().beginClipboardAction();
       let serializedXml = cell.serializedXml;
       if (serializedXml === undefined && window.blueAPI?.readScoreObjectXml) {
         serializedXml =
@@ -175,7 +176,7 @@ export default function LiveSpaceTab(): React.ReactElement {
         liveObjectId: cell.uniqueId,
       });
       if (!captured || useProjectStore.getState().sessionId !== copySessionId) return false;
-      copyScoreObjects([entry]);
+      copyScoreObjects([entry], generation);
       return true;
     },
     [captureBlueLiveSoundObject, copyScoreObjects, projectSessionId],

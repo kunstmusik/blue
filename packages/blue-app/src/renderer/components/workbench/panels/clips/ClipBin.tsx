@@ -1,4 +1,11 @@
-import { Fragment, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  Fragment,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type DragEvent,
+} from 'react';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import { Clock, Play, Square } from 'lucide-react';
 import type {
@@ -25,6 +32,7 @@ export type ClipGridAction = {
   run: (context: ClipsContext) => void;
   shortcut?: 'x' | 'c' | 'v';
   disabledReason?: string;
+  onDisabled?: (reason: string) => void;
 };
 
 // Mouse clicks in the body wait through the double-click window. A press that
@@ -48,6 +56,8 @@ export default function ClipBin({
   onEdit,
   onToggleStop,
   onTransport,
+  onDragStart,
+  onDragEnd,
   navigate,
 }: {
   label: string;
@@ -66,6 +76,8 @@ export default function ClipBin({
   onEdit: (context: ClipsContext) => void;
   onToggleStop: (context: ClipsContext) => Promise<void>;
   onTransport: () => void;
+  onDragStart?: (event: DragEvent<HTMLButtonElement>) => void;
+  onDragEnd?: (event: DragEvent<HTMLButtonElement>) => void;
   navigate: (event: KeyboardEvent<HTMLButtonElement>) => void;
 }) {
   const hostDocument = useHostDocument();
@@ -90,6 +102,7 @@ export default function ClipBin({
   const pending = useRef<{ cancel: () => void; settle: () => Promise<void> } | null>(null);
   const [previewStop, setPreviewStop] = useState<boolean | null>(null);
   const secondPress = useRef(false);
+  const suppressDragClick = useRef(false);
   const [menuContext, setMenuContext] = useState<ClipsContext | null>(null);
   const kind = cell?.kind ?? 'keep';
   const markedStop = previewStop ?? kind === 'stop';
@@ -152,7 +165,8 @@ export default function ClipBin({
         event.stopPropagation();
         pending.current?.cancel();
         const context = captureClipsContext();
-        if (context && !action.disabledReason) action.run(context);
+        if (action.disabledReason) action.onDisabled?.(action.disabledReason);
+        else if (context) action.run(context);
         return;
       }
     }
@@ -244,6 +258,15 @@ export default function ClipBin({
           <button
             ref={body}
             data-grid-focus
+            draggable={onDragStart !== undefined}
+            onDragStart={(event) => {
+              if (!onDragStart) return;
+              pending.current?.cancel();
+              secondPress.current = false;
+              suppressDragClick.current = true;
+              onDragStart(event);
+            }}
+            onDragEnd={onDragEnd}
             type="button"
             aria-label={bodyLabel}
             aria-keyshortcuts={
@@ -253,7 +276,7 @@ export default function ClipBin({
             }
             title={
               cell?.kind === 'clip'
-                ? 'Double-click to open the SoundObject'
+                ? 'Drag to transfer. Double-click to open the SoundObject'
                 : 'Double-click to create a PianoRoll. Right-click for other SoundObjects.'
             }
             tabIndex={selected ? 0 : -1}
@@ -267,12 +290,14 @@ export default function ClipBin({
               }
             }}
             onMouseDown={(event) => {
+              if (event.detail === 1) suppressDragClick.current = false;
               if (event.button === 0 && event.detail > 1) {
                 secondPress.current = pending.current !== null;
                 pending.current?.cancel();
               }
             }}
             onClick={(event) => {
+              if (suppressDragClick.current && event.detail > 0) return;
               if (menuContext || (event.ctrlKey && event.detail > 0)) return;
               if (cell?.kind === 'clip') {
                 onSelect();
@@ -291,6 +316,7 @@ export default function ClipBin({
               }
             }}
             onDoubleClick={(event) => {
+              if (suppressDragClick.current) return;
               if (event.ctrlKey || event.button !== 0) return;
               const canCreate = secondPress.current || pending.current !== null;
               secondPress.current = false;

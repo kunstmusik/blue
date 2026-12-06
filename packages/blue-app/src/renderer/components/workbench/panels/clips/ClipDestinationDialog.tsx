@@ -1,3 +1,4 @@
+import { createClipId } from '@blue/data';
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   clipsPatchActionLabel,
@@ -6,31 +7,34 @@ import {
 } from '../../../../../shared/project-editor';
 import { useProjectStore, getProjectDocumentRevision } from '../../../../stores/project-store';
 import { AppSelect } from '../../../AppSelect';
+import { useHostDocument } from '../../../../hooks/use-host-document';
 import { ClipsDialog } from './ClipsDialog';
 import {
   captureClipsContext,
+  clipBinTransferTarget,
   clipCellAt,
   clipTrackColumns,
-  clipTrackRef,
   commitClipsPatch,
-  expectedClipCell,
+  describeClipBinTransfer,
 } from './clip-commands';
 
 export type ClipDestinationSource =
   | { kind: 'score'; item: TrackItemRef }
   | { kind: 'blueLive'; liveObjectId: string }
-  | { kind: 'duplicate'; sceneId: string; clipId: string; track: TrackRef };
+  | { kind: 'duplicate' | 'move' | 'copy'; sceneId: string; clipId: string; track: TrackRef };
 
 export default function ClipDestinationDialog({
   source,
   onClose,
   returnFocus,
   getFallbackFocus,
+  onCommitted,
 }: {
   source: ClipDestinationSource;
   onClose: () => void;
   returnFocus?: HTMLElement | null;
   getFallbackFocus?: () => HTMLElement | null;
+  onCommitted?: (target: { sceneId: string; groupId: string; trackId: string }) => void;
 }) {
   const [context] = useState(captureClipsContext);
   const documentId = useProjectStore((s) => s.documentId);
@@ -44,12 +48,18 @@ export default function ClipDestinationDialog({
   const [error, setError] = useState('');
   const fixedTrackReasonId = useId();
   const active = useRef(true);
+  const host = useHostDocument();
   useEffect(() => {
     active.current = true;
-    return () => {
+    const close = () => {
       active.current = false;
     };
-  }, []);
+    host?.defaultView?.addEventListener('pagehide', close);
+    return () => {
+      close();
+      host?.defaultView?.removeEventListener('pagehide', close);
+    };
+  }, [host]);
   const fixed =
     source.kind === 'score'
       ? source.item.track
@@ -70,6 +80,21 @@ export default function ClipDestinationDialog({
   const eligibleScenes = scenes.filter(
     (s) => source.kind !== 'duplicate' || s.id !== source.sceneId,
   );
+  const sameBin =
+    (source.kind === 'move' || source.kind === 'copy') &&
+    sceneId === source.sceneId &&
+    column?.groupId === source.track.rootGroupId &&
+    column.trackId === source.track.trackId;
+  const action =
+    source.kind === 'move' ? 'Move' : source.kind === 'duplicate' ? 'Duplicate' : 'Copy';
+  const title =
+    source.kind === 'move'
+      ? 'Move to bin'
+      : source.kind === 'copy'
+        ? 'Copy to bin'
+        : source.kind === 'duplicate'
+          ? 'Duplicate clip'
+          : 'Copy to Clips';
   const sourceExists =
     source.kind === 'score'
       ? column?.items.some((i) => i.objectId === source.item.objectId)
@@ -106,11 +131,7 @@ export default function ClipDestinationDialog({
   async function accept() {
     if (busy || reason || !scene || !column || !context) return;
     setBusy(true);
-    const slot = {
-      sceneId: scene.id,
-      track: clipTrackRef(column, context),
-      expected: expectedClipCell(cell),
-    };
+    const slot = clipBinTransferTarget(context, scene.id, column, cell);
     try {
       const command =
         source.kind === 'duplicate'
@@ -123,7 +144,20 @@ export default function ClipDestinationDialog({
             }
           : source.kind === 'score'
             ? { ...slot, type: 'copyScore' as const, source: source.item }
-            : { ...slot, type: 'copyLive' as const, liveObjectId: source.liveObjectId };
+            : source.kind === 'blueLive'
+              ? { ...slot, type: 'copyLive' as const, liveObjectId: source.liveObjectId }
+              : {
+                  ...slot,
+                  type: 'transferClip' as const,
+                  source: { sceneId: source.sceneId, track: source.track, clipId: source.clipId },
+                  ...(source.kind === 'move'
+                    ? { intent: 'move' as const }
+                    : { intent: 'copy' as const, newClipId: createClipId() }),
+                };
+      if (sameBin) {
+        onClose();
+        return;
+      }
       await commitClipsPatch(
         context,
         command,
@@ -131,7 +165,11 @@ export default function ClipDestinationDialog({
         undefined,
         () => active.current,
       );
-      if (active.current) onClose();
+      if (active.current) {
+        if (onCommitted)
+          onCommitted({ sceneId: scene.id, groupId: column.groupId, trackId: column.trackId });
+        else onClose();
+      }
     } catch (cause) {
       if (active.current) {
         setError(cause instanceof Error ? cause.message : String(cause));
@@ -141,13 +179,13 @@ export default function ClipDestinationDialog({
   }
   return (
     <ClipsDialog
-      title={source.kind === 'duplicate' ? 'Duplicate clip' : 'Copy to Clips'}
+      title={title}
       onClose={onClose}
       returnFocus={returnFocus}
       getFallbackFocus={getFallbackFocus}
       onAccept={() => void accept()}
       disabled={busy || !!reason || !column || !scene}
-      action={source.kind === 'duplicate' ? 'Duplicate' : 'Copy'}
+      action={action}
       error={reason || error}
     >
       <label className="block">
@@ -190,6 +228,13 @@ export default function ClipDestinationDialog({
           </span>
         )}
       </label>
+      <p role="status">
+        {scene &&
+          column &&
+          (sameBin
+            ? 'This is the source bin.'
+            : describeClipBinTransfer(action, scene, column, cell))}
+      </p>
     </ClipsDialog>
   );
 }

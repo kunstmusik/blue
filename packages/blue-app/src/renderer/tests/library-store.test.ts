@@ -1,15 +1,24 @@
 // @vitest-environment jsdom
 
+import { GenericScore, Instance, SoundObjectLibrary } from '@blue/data';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type {
   BrowseLibraryRequest,
   CapturableLibraryTransferSource,
   LibraryBrowseNode,
   LibraryChangedEvent,
+  LibraryInteractionClipboard,
   LibraryServiceSnapshot,
   SearchLibrariesRequest,
 } from '../../shared/unified-library';
 import { getLibraryTransferSourceType } from '../../shared/unified-library';
+import { clipboardSaveRefs } from '../../shared/project-editor/sound-object-clipboard';
+import {
+  clipLibraryPasteDisabled,
+  clipboardLinksProjectDefinition,
+} from '../components/workbench/panels/clips/clip-clipboard';
+import { useScoreSelectionStore } from '../stores/score-selection-store';
+import { useSoundObjectClipboardIntent } from '../stores/sound-object-clipboard-intent';
 import { useLibraryStore } from '../stores/library-store';
 import { useLibraryEditorStore } from '../stores/library-editor-store';
 import { useBsbClipboardStore } from '../stores/bsb-clipboard-store';
@@ -255,6 +264,8 @@ beforeEach(() => {
     }),
   };
   useLibraryStore.getState().reset();
+  useScoreSelectionStore.getState().clearClipboard();
+  useSoundObjectClipboardIntent.setState({ latest: null });
   useLibraryEditorStore.getState().reset();
   useBsbClipboardStore.getState().receiveClipboard(null);
 });
@@ -1571,4 +1582,182 @@ describe('library store', () => {
       expect(useLibraryStore.getState().transferBlueLiveGridVersion).toBeNull();
     },
   );
+});
+
+describe('Library clipboard provenance for Clips paste', () => {
+  function sharedNode(libraryId: string): LibraryBrowseNode {
+    return {
+      ...item,
+      key: {
+        scope: 'projectShared',
+        libraryType: 'soundObject',
+        projectSessionId: 7,
+        locator: {
+          kind: 'soundObject',
+          libraryId,
+          persistedFingerprint: {
+            canonicalHash: libraryId,
+            displayName: 'Shared phrase',
+            objectType: 'GenericScore',
+          },
+        },
+      },
+      scope: 'projectShared',
+      libraryType: 'soundObject',
+      nodeId: libraryId,
+      revision: libraryId,
+      displayName: 'Shared phrase',
+      breadcrumb: ['Project SoundObjects', 'Shared phrase'],
+      objectType: 'GenericScore',
+    };
+  }
+
+  const latest = () => useSoundObjectClipboardIntent.getState().latest;
+
+  it('keeps explicit Library and Score copies in order when the Score Instance export finishes late', async () => {
+    const library = new SoundObjectLibrary();
+    const definition = new GenericScore();
+    const wrapper = new Instance();
+    wrapper.setSoundObject(definition);
+    wrapper.setLibraryId(library.addObject(definition));
+    wrapper.setName('Editable Score wrapper');
+    const entry = {
+      objectId: 'score-instance',
+      objectType: 'Instance',
+      name: wrapper.getName(),
+      startBeats: 1,
+      durationBeats: 4,
+      backgroundColor: wrapper.getBackgroundColor(),
+      layerIndex: 0,
+      groupId: 'track-group',
+      isContainer: false,
+      serializedXml: wrapper.saveAsXML(clipboardSaveRefs(library)).toXml(),
+    };
+    const exportToLibrary = Promise.withResolvers<{
+      ok: true;
+      value: LibraryInteractionClipboard;
+    }>();
+    window.blueAPI.captureScoreSoundObjectClipboard = vi.fn(() => exportToLibrary.promise);
+    const request = {
+      projectSessionId: 7,
+      projectRevision: 2,
+      selectionId: entry.objectId,
+      location: { rootGroupIndex: 0, containerPath: [], layerIndex: 0, objectIndex: 0 },
+    };
+    const exportedClipboard: LibraryInteractionClipboard = {
+      operation: 'copy',
+      source: { kind: 'buffer', clipboardId: 'score-export', libraryType: 'soundObject' },
+      capturedAt: 100,
+    };
+
+    const score = useScoreSelectionStore.getState();
+    const store = useLibraryStore.getState();
+    const older = score.copySelected([entry]);
+    expect(latest()).toEqual({ kind: 'score', generation: older, pending: false });
+    const capturing = store.captureScoreSoundObject(request);
+
+    const first = sharedNode('first-definition');
+    expect(await store.captureClipboard(first, 'copy')).toBe(true);
+    const firstLibraryCopy = latest();
+    expect(firstLibraryCopy).toMatchObject({
+      kind: 'library',
+      clipboard: { source: { kind: 'library', key: first.key, revision: first.revision } },
+    });
+
+    exportToLibrary.resolve({ ok: true, value: exportedClipboard });
+    expect(await capturing).toBe(true);
+    expect(useLibraryStore.getState().clipboard).toEqual(exportedClipboard);
+    expect(latest()).toBe(firstLibraryCopy);
+
+    const newer = score.copySelected([entry]);
+    expect(await store.captureScoreSoundObject(request)).toBe(true);
+    expect(latest()).toEqual({ kind: 'score', generation: newer, pending: false });
+    expect(useScoreSelectionStore.getState().clipboard).toEqual([entry]);
+
+    const second = sharedNode('second-definition');
+    expect(await store.captureClipboard(second, 'copy')).toBe(true);
+    expect(latest()).toMatchObject({
+      kind: 'library',
+      clipboard: { source: { kind: 'library', key: second.key, revision: second.revision } },
+    });
+  });
+
+  it('keeps an incompatible latest copy or detached cut buffer as the latest intent', async () => {
+    const store = useLibraryStore.getState();
+    const node = sharedNode('definition');
+    expect(await store.captureClipboard(node, 'copy')).toBe(true);
+    const first = latest();
+    expect(first?.kind === 'library' && clipboardLinksProjectDefinition(first.clipboard)).toBe(
+      true,
+    );
+
+    expect(await store.captureClipboard(item, 'copy')).toBe(true);
+    const incompatible = latest();
+    if (incompatible?.kind !== 'library') throw new Error('Missing Library copy intent');
+    expect(clipLibraryPasteDisabled(incompatible.clipboard)).toMatch(/copy a SoundObject/i);
+    expect(incompatible.clipboard?.source).toMatchObject({ libraryType: 'instrument' });
+
+    expect(await store.captureClipboard(node, 'cut')).toBe(true);
+    const detached = latest();
+    if (detached?.kind !== 'library') throw new Error('Missing Library cut intent');
+    expect(detached.clipboard).toMatchObject({
+      operation: 'cut',
+      source: { kind: 'buffer', libraryType: 'soundObject' },
+    });
+    expect(clipLibraryPasteDisabled(detached.clipboard)).toMatch(/still present in the Library/i);
+  });
+
+  it('retains the exact removed definition so main rejects it without substituting another clipboard', async () => {
+    const store = useLibraryStore.getState();
+    await store.initialize();
+    const removed = sharedNode('removed-definition');
+    expect(await store.captureClipboard(removed, 'copy')).toBe(true);
+    const captured = latest();
+    if (captured?.kind !== 'library' || !captured.clipboard)
+      throw new Error('Missing copy of the removed definition');
+    const fallback: LibraryInteractionClipboard = {
+      operation: 'copy',
+      source: { kind: 'userNode', libraryType: 'soundObject', nodeId: 'other-phrase', revision: 1 },
+      capturedAt: 1,
+    };
+    snapshotListener?.({ ...snapshot, contentRevision: 4, clipboard: fallback });
+    expect(useLibraryStore.getState().clipboard).toEqual(fallback);
+    expect(latest()).toBe(captured);
+
+    const rejectedPreview = vi.fn().mockResolvedValue({
+      ok: false,
+      error: { code: 'not-found', message: 'The copied definition was removed.', retryable: false },
+    });
+    window.blueAPI.previewLibraryTransfer = rejectedPreview;
+    const target = {
+      kind: 'clipsBin',
+      projectSessionId: 7,
+      projectRevision: 2,
+      sceneId: 'verse',
+      track: {
+        rootGroupId: 'track-group',
+        trackId: 'track',
+        projectSessionId: 7,
+        projectRevision: 2,
+      },
+      expected: { kind: 'keep' },
+    } as const;
+    expect(
+      await store.transferToProject(
+        { kind: 'clipboard', source: captured.clipboard.source },
+        target,
+      ),
+    ).toBe(false);
+    expect(rejectedPreview).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        source: {
+          kind: 'clipboard',
+          source: { kind: 'library', key: removed.key, revision: removed.revision },
+        },
+        target,
+      }),
+    );
+    expect(applyLibraryTransfer).not.toHaveBeenCalled();
+    expect(latest()).toBe(captured);
+  });
 });

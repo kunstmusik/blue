@@ -4,11 +4,12 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type DragEvent,
   type KeyboardEvent,
   type RefObject,
 } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { Ellipsis, Play, Plus, Square } from 'lucide-react';
+import { Ellipsis, GripVertical, Play, Plus, Square } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   CLIP_LAUNCH_QUANTIZATIONS,
@@ -17,10 +18,12 @@ import {
   isClipLaunchQuantization,
 } from '@blue/data';
 import { AppSelect } from '../../AppSelect';
-import {
-  BLUE_FILE_MANAGER_DRAG_MIME,
-  type AudioClipImportIntent,
-} from '../../../../shared/file-manager';
+import type { AudioClipImportIntent } from '../../../../shared/file-manager';
+import type {
+  LibraryInsertionMode,
+  LibraryTransferSourceReference,
+} from '../../../../shared/unified-library';
+import { formatLibraryError } from '../../../../shared/xml-diagnostics';
 import type {
   ClipEligibilityReason,
   ClipEligibilityResult,
@@ -51,7 +54,19 @@ import {
   useClipPlayback,
   type ClipPlaybackAction,
 } from './clips/use-clip-playback';
-import { clipClipboardEntry, clipPasteDisabled } from './clips/clip-clipboard';
+import {
+  clipClipboardEntry,
+  clipboardLinksProjectDefinition,
+  clipLibraryPasteDisabled,
+  clipPasteDisabled,
+} from './clips/clip-clipboard';
+import { useSoundObjectClipboardIntent } from '../../../stores/sound-object-clipboard-intent';
+import {
+  clipTransferFamily,
+  clipTransferGesture,
+  isClipCopyGesture,
+  type ClipTransferSource,
+} from './clips/clip-transfers';
 import { readScoreEntryXml } from './score/layer-groups/score-clipboard-utils';
 import ClipBin, { type ClipGridAction } from './clips/ClipBin';
 import { useHostDocument } from '../../../hooks/use-host-document';
@@ -68,11 +83,13 @@ import {
 import { containsNode } from '../../../utils/cross-realm-dom';
 import {
   captureClipsContext,
+  clipBinTransferTarget,
   clipCellAt,
   clipCellName,
   clipTrackColumns,
   clipTrackRef,
   commitClipsPatch,
+  describeClipBinTransfer,
   expectedClipCell,
   type ClipsContext,
   type ClipColumn,
@@ -81,7 +98,7 @@ import {
 type GridTarget = { sceneId: string; groupId?: string; trackId?: string };
 type Dialog =
   | {
-      kind: 'edit' | 'duplicate' | 'place';
+      kind: 'edit' | 'duplicate' | 'place' | 'move' | 'copy';
       target: GridTarget;
       context: ClipsContext;
       clipId?: string;
@@ -182,6 +199,7 @@ export default function ClipsPanel() {
   const sessionId = useProjectStore((s) => s.sessionId);
   const documentId = useProjectStore((s) => s.documentId);
   const replacedFocus = useRef<Element | null>(null);
+  useLayoutEffect(() => clipTransferGesture.invalidate(captureClipsContext()), [documentId, sessionId]);
   return <ClipsGrid key={JSON.stringify([sessionId, documentId])} replacedFocus={replacedFocus} />;
 }
 
@@ -247,9 +265,26 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   } = useClipPlayback();
   const openPanel = useWorkbenchStore((s) => s.openPanel);
   const clipboard = useScoreSelectionStore((s) => s.clipboard);
-  const clipboardSequence = useRef(0);
+  const clipboardIntent = useSoundObjectClipboardIntent((s) => s.latest);
+  const dragByElement = useRef(new WeakMap<HTMLElement, string>());
+  const ownedDragId = useRef<string | null>(null);
   const slotCommands = useRef(Promise.resolve());
   const host = useHostDocument();
+  const receivingHost = useRef<{ window: Window; closed: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const window = host?.defaultView;
+    if (!window) return;
+    const owner = { window, closed: false };
+    receivingHost.current = owner;
+    const close = () => {
+      owner.closed = true;
+    };
+    window.addEventListener('pagehide', close);
+    return () => {
+      close();
+      window.removeEventListener('pagehide', close);
+    };
+  }, [host]);
   useLayoutEffect(() => {
     if (host) return registerHistoryEditorSettlement(host, () => slotCommands.current);
   }, [host]);
@@ -265,7 +300,27 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     select(target);
   }
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const [audioDropTarget, setAudioDropTarget] = useState<string | null>(null);
+  const [dropFeedback, setDropFeedback] = useState<{
+    key: string;
+    message: string;
+    valid: boolean;
+  } | null>(null);
+  const [transferStatus, setTransferStatus] = useState('');
+  const binObservation = useRef<{
+    key: string;
+    family: ReturnType<typeof clipTransferFamily>;
+    context: ClipsContext;
+    cell?: ClipCellSnapshot;
+  } | null>(null);
+  const clearDropFeedback = useCallback(() => {
+    binObservation.current = null;
+    setDropFeedback(null);
+  }, []);
+
+  function leaveDropTarget() {
+    clipTransferGesture.unwatch(clearDropFeedback);
+    clearDropFeedback();
+  }
   const [importError, setImportError] = useState('');
   const importAttempt = useRef(0);
   const [busy, setBusy] = useState(false);
@@ -284,6 +339,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   const [beforeCreation, setBeforeCreation] = useState<Set<string> | null>(null);
   const priorScenes = useRef(scenes);
   const restoreFocus = useRef(false);
+  const pendingDestinationFocus = useRef<GridTarget | null>(null);
   const focusTarget = useCallback((target: GridTarget | null) => {
     const host = section.current;
     const button =
@@ -435,11 +491,13 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     active.current = true;
     return () => {
       active.current = false;
+      clipTransferGesture.unwatch(clearDropFeedback);
+      if (ownedDragId.current) clipTransferGesture.end(ownedDragId.current);
       const focused = lastFocused.current;
       const host = focused?.ownerDocument;
       if (host?.hasFocus() && host.activeElement === focused) replacedFocus.current = focused;
     };
-  }, [replacedFocus]);
+  }, [clearDropFeedback, replacedFocus]);
   useLayoutEffect(() => {
     const previous = replacedFocus.current;
     replacedFocus.current = null;
@@ -500,7 +558,11 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     setDialog(null);
   }
   useLayoutEffect(() => {
-    if (!dialog && restoreFocus.current) {
+    if (!dialog && pendingDestinationFocus.current) {
+      const destination = pendingDestinationFocus.current;
+      pendingDestinationFocus.current = null;
+      focusTarget(destination);
+    } else if (!dialog && restoreFocus.current) {
       restoreFocus.current = false;
       focusTarget(chosen);
     }
@@ -510,15 +572,18 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     command: ClipsPatch,
     label = clipsPatchActionLabel(command),
   ) {
+    const owner = receivingHost.current;
+    const stillOpen = () => active.current && (!owner || (!owner.closed && !owner.window.closed));
+    if (!stillOpen()) return false;
     setDialog(null);
     setBusy(true);
     const creating = command.type === 'createScene' || command.type === 'duplicateScene';
     try {
-      await commitClipsPatch(context, command, label, undefined, () => active.current);
-      if (creating && active.current) setBeforeCreation(new Set(scenes.map((s) => s.id)));
-      return true;
+      await commitClipsPatch(context, command, label, undefined, stillOpen);
+      if (creating && stillOpen()) setBeforeCreation(new Set(scenes.map((s) => s.id)));
+      return stillOpen();
     } catch (cause) {
-      if (active.current) {
+      if (stillOpen()) {
         reportClipError(cause instanceof Error ? cause.message : String(cause));
       }
       return false;
@@ -764,6 +829,274 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     if (created?.kind === 'clip' && created.clipId === clipId) selectClip(created, true);
   }
 
+  function focusDestination(target: GridTarget) {
+    if (!active.current) return;
+    selectTarget(target);
+    focusTarget(target);
+  }
+
+  function clearMovedEditor(clipId: string) {
+    const selection = useScoreSelectionStore.getState();
+    const editor = selection.selectedObjectTarget;
+    if (editor?.ownerKind === 'clips' && editor.selectionId === clipId) selection.clearSelection();
+  }
+
+  async function pasteLibrary(
+    context: ClipsContext,
+    scene: ClipSceneSnapshot,
+    column: ClipColumn,
+    cell: ClipCellSnapshot | undefined,
+    source: LibraryTransferSourceReference,
+    mode?: LibraryInsertionMode,
+    ownsClipboard = () => true,
+  ) {
+    const owner = receivingHost.current;
+    if (!owner) return;
+    const inWindow = () => active.current && !owner.closed && !owner.window.closed;
+    await flushProjectDocumentPatches();
+    if (!inWindow() || !ownsClipboard()) return;
+    if (!isCurrent(context))
+      throw new Error('The destination bin changed. Try the transfer again.');
+    const preview = await window.blueAPI.previewLibraryTransfer({
+      source,
+      target: {
+        kind: 'clipsBin',
+        projectSessionId: context.sessionId,
+        projectRevision: context.revision,
+        ...clipBinTransferTarget(context, scene.id, column, cell),
+      },
+      ...(mode && { mode }),
+    });
+    if (!inWindow() || !ownsClipboard()) return;
+    if (!isCurrent(context))
+      throw new Error('The destination bin changed. Try the transfer again.');
+    if (!preview.ok) throw new Error(formatLibraryError(preview.error));
+    if (!preview.value.canApply) throw new Error(preview.value.blockingReasons.join(' '));
+    const result = await window.blueAPI.applyLibraryTransfer(preview.value.previewToken);
+    if (!inWindow()) return;
+    if (!result.ok) throw new Error(formatLibraryError(result.error));
+    const current = captureClipsContext();
+    if (current?.documentId === context.documentId && current.sessionId === context.sessionId) {
+      focusDestination({ sceneId: scene.id, groupId: column.groupId, trackId: column.trackId });
+    }
+  }
+
+  function startDrag(
+    event: DragEvent<HTMLElement>,
+    source: (context: ClipsContext) => ClipTransferSource,
+  ) {
+    const context = captureClipsContext();
+    const origin = event.currentTarget.ownerDocument.defaultView;
+    if (!context || !origin) {
+      event.preventDefault();
+      return;
+    }
+    event.stopPropagation();
+    const id = clipTransferGesture.start(event.dataTransfer, source(context), context, origin);
+    ownedDragId.current = id;
+    dragByElement.current.set(event.currentTarget, id);
+  }
+
+  function endDrag(event: DragEvent<HTMLElement>) {
+    const id = dragByElement.current.get(event.currentTarget);
+    if (id) clipTransferGesture.end(id);
+    if (ownedDragId.current === id) ownedDragId.current = null;
+    dragByElement.current.delete(event.currentTarget);
+  }
+
+  function showDropFeedback(
+    hostWindow: Window | null,
+    key: string,
+    message: string,
+    valid: boolean,
+  ) {
+    if (hostWindow) clipTransferGesture.watch(hostWindow, clearDropFeedback);
+    setDropFeedback((previous) =>
+      previous?.key === key && previous.message === message && previous.valid === valid
+        ? previous
+        : { key, message, valid },
+    );
+  }
+
+  function handleBinDrag(
+    event: DragEvent<HTMLTableCellElement>,
+    scene: ClipSceneSnapshot,
+    column: ClipColumn,
+    targetKey: string,
+    cell: ClipCellSnapshot | undefined,
+    dropping: boolean,
+  ) {
+    const data = event.dataTransfer;
+    const family = clipTransferFamily(data);
+    if (!family || (dropping && clipTransferGesture.wasClaimed(data))) return;
+    const current = captureClipsContext();
+    if (!current) return;
+    const previous = binObservation.current;
+    const observed: NonNullable<typeof previous> =
+      previous?.key === targetKey && previous.family === family
+        ? previous
+        : { key: targetKey, family, context: current, cell };
+    binObservation.current = observed;
+    const { context, cell: observedCell } = observed;
+    const window = event.currentTarget.ownerDocument.defaultView;
+    const internal = family === 'authoring' || family === 'library';
+    const source = internal ? clipTransferGesture.inspect(data, current, !dropping)?.source : null;
+    if (source?.kind === 'scene') return;
+    event.preventDefault();
+    event.stopPropagation();
+    const copy =
+      source?.kind === 'bin' && isClipCopyGesture(event, window?.navigator.platform ?? '');
+    let verb = 'Import audio';
+    let reason = '';
+    if (family === 'mixed') reason = 'Choose one transfer source.';
+    else if (!isCurrent(context)) reason = 'The destination bin changed. Try the transfer again.';
+    else if (internal && !source) reason = 'The dragged item is unavailable. Start a new drag.';
+    else if (source?.kind === 'library') {
+      verb =
+        source.descriptor.sourceScope === 'projectShared'
+          ? 'Link Project SoundObject'
+          : 'Copy Library SoundObject';
+      if (source.descriptor.libraryType !== 'soundObject')
+        reason = 'Drag a Library SoundObject to this bin.';
+    } else if (source?.kind === 'score') {
+      verb = 'Copy Score item';
+      const owning = columns.find(
+        (entry) =>
+          entry.groupId === source.item.track.rootGroupId &&
+          entry.trackId === source.item.track.trackId,
+      );
+      if (
+        source.item.track.rootGroupId !== column.groupId ||
+        source.item.track.trackId !== column.trackId
+      ) {
+        reason = `Copy the Score item to its owning Track${owning ? `, ${owning.groupName} / ${owning.trackName}` : ''}.`;
+      }
+    } else if (source?.kind === 'bin') {
+      verb = copy ? 'Copy clip' : 'Move clip';
+      if (
+        source.sceneId === scene.id &&
+        source.track.rootGroupId === column.groupId &&
+        source.track.trackId === column.trackId
+      ) {
+        reason = 'This is the source bin.';
+      }
+    } else if (
+      family === 'native-audio' &&
+      (data.files.length > 1 ||
+        Array.from(data.items).filter((item) => item.kind === 'file').length > 1)
+    ) {
+      reason = 'Choose one audio file for this bin.';
+    }
+    const message = reason || describeClipBinTransfer(verb, scene, column, observedCell);
+    data.dropEffect = reason ? 'none' : source?.kind === 'bin' && !copy ? 'move' : 'copy';
+    if (!dropping) {
+      showDropFeedback(window, targetKey, message, !reason);
+      return;
+    }
+    clearDropFeedback();
+    if (reason) {
+      if (
+        family === 'file-manager' ||
+        family === 'native-audio' ||
+        (family === 'mixed' && data.types.includes('Files'))
+      ) {
+        ++importAttempt.current;
+        clearActiveFileManagerDragPayload();
+        setImportError(
+          reason === 'Choose one transfer source.' ? 'Choose one audio file for this bin.' : reason,
+        );
+      }
+      if (reason !== 'This is the source bin.') setTransferStatus(reason);
+      return;
+    }
+    if (
+      internal
+        ? !clipTransferGesture.claim(data, current)
+        : !clipTransferGesture.claimExternal(data)
+    )
+      return;
+    setTransferStatus(message);
+    const slot = clipBinTransferTarget(context, scene.id, column, observedCell);
+    const target = { sceneId: scene.id, groupId: column.groupId, trackId: column.trackId };
+    if (source?.kind === 'library') {
+      void runAction(() =>
+        pasteLibrary(context, scene, column, observedCell, {
+          kind: 'drag',
+          dragSessionId: source.descriptor.dragSessionId,
+        }),
+      );
+    } else if (source?.kind === 'bin') {
+      const command: ClipsPatch = {
+        type: 'transferClip',
+        ...slot,
+        source: { sceneId: source.sceneId, track: source.track, clipId: source.clipId },
+        ...(copy ? { intent: 'copy', newClipId: createClipId() } : { intent: 'move' }),
+      };
+      void runAction(async () => {
+        if (!(await submit(context, command))) return;
+        if (!copy) clearMovedEditor(source.clipId);
+        focusDestination(target);
+      });
+    } else if (source?.kind === 'score') {
+      void runAction(async () => {
+        if (await submit(context, { type: 'copyScore', ...slot, source: source.item }))
+          focusDestination(target);
+      });
+    } else {
+      const audio = readClipAudioDropIntent(data);
+      clearActiveFileManagerDragPayload();
+      if (audio) void importAudio(context, scene.id, column, observedCell, audio);
+      else {
+        ++importAttempt.current;
+        setImportError('Choose one audio file for this bin.');
+      }
+    }
+  }
+
+  function handleSceneDrag(
+    event: DragEvent<HTMLElement>,
+    beforeSceneId: string | null,
+    dropping: boolean,
+  ) {
+    if (clipTransferFamily(event.dataTransfer) !== 'authoring') return;
+    const context = captureClipsContext();
+    if (!context) return;
+    const record = clipTransferGesture.inspect(event.dataTransfer, context, !dropping);
+    if (record?.source.kind !== 'scene') return;
+    event.preventDefault();
+    event.stopPropagation();
+    const { sceneId } = record.source;
+    const sourceIndex = scenes.findIndex((scene) => scene.id === sceneId);
+    const targetIndex = beforeSceneId
+      ? scenes.findIndex((scene) => scene.id === beforeSceneId)
+      : scenes.length;
+    const changesOrder =
+      sourceIndex >= 0 &&
+      targetIndex >= 0 &&
+      targetIndex !== sourceIndex &&
+      targetIndex !== sourceIndex + 1;
+    const message = changesOrder
+      ? `Move ${scenes[sourceIndex]!.name} ${beforeSceneId ? `before ${scenes[targetIndex]!.name}` : 'to the end'}.`
+      : 'The scene is already in this position.';
+    event.dataTransfer.dropEffect = changesOrder ? 'move' : 'none';
+    if (!dropping) {
+      showDropFeedback(
+        event.currentTarget.ownerDocument.defaultView,
+        'scene:' + (beforeSceneId ?? ''),
+        message,
+        changesOrder,
+      );
+      return;
+    }
+    clearDropFeedback();
+    if (!clipTransferGesture.claim(event.dataTransfer, context) || !changesOrder) return;
+    setTransferStatus(message);
+    void runAction(async () => {
+      if (await submit(context, { type: 'moveScene', sceneId, beforeSceneId }))
+        focusDestination({ sceneId });
+    });
+  }
+
   function navigate(e: KeyboardEvent<HTMLButtonElement>, row: number, column: number) {
     let nextRow = row,
       nextColumn = column;
@@ -801,7 +1134,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     cell?: ClipCellSnapshot,
   ): ClipGridAction[] {
     const target = { sceneId: scene.id, groupId: column?.groupId, trackId: column?.trackId };
-    const open = (kind: 'edit' | 'duplicate' | 'place', context: ClipsContext) =>
+    const open = (kind: 'edit' | 'duplicate' | 'place' | 'move' | 'copy', context: ClipsContext) =>
       setDialog({ kind, context, target, clipId: cell?.kind === 'clip' ? cell.clipId : undefined });
     const confirm = (
       context: ClipsContext,
@@ -853,31 +1186,79 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
             ),
         },
       ];
-    const slot = (c: ClipsContext) => ({
-      sceneId: scene.id,
-      track: clipTrackRef(column, c),
-      expected: expectedClipCell(cell),
-    });
-    const paste: ClipGridAction = {
-      label: 'Paste',
-      shortcut: 'v',
-      disabledReason: clipPasteDisabled(clipboard),
-      run: (context) =>
-        void runAction(async () => {
-          const entry = clipboard[0];
-          if (!entry) return;
-          const serializedXml = await readScoreEntryXml(entry);
-          if (!serializedXml) throw new Error('Could not read the copied SoundObject.');
-          if (!active.current || !isCurrent(context)) return;
+    const slot = (c: ClipsContext) => clipBinTransferTarget(c, scene.id, column, cell);
+    const library = clipboardIntent?.kind === 'library' ? clipboardIntent.clipboard : null;
+    const pasteReason =
+      clipboardIntent?.kind === 'library'
+        ? clipLibraryPasteDisabled(library)
+        : clipboardIntent?.pending
+          ? 'The most recent copied SoundObject is unavailable.'
+          : clipPasteDisabled(clipboard);
+    const pasteEntry = (context: ClipsContext, independent = false) => {
+      const verb =
+        clipboardLinksProjectDefinition(library) && !independent
+          ? 'Link Project SoundObject'
+          : 'Paste copy';
+      setTransferStatus(describeClipBinTransfer(verb, scene, column, cell));
+      void runAction(async () => {
+        if (
+          useSoundObjectClipboardIntent.getState().latest?.generation !==
+          clipboardIntent?.generation
+        )
+          return;
+        if (library) {
+          await pasteLibrary(
+            context,
+            scene,
+            column,
+            cell,
+            { kind: 'clipboard', source: library.source },
+            independent ? 'independent' : undefined,
+            () =>
+              useSoundObjectClipboardIntent.getState().latest?.generation ===
+              clipboardIntent?.generation,
+          );
+          return;
+        }
+        const entry = clipboard[0];
+        if (!entry) return;
+        const serializedXml = await readScoreEntryXml(entry);
+        if (!serializedXml) throw new Error('Could not read the copied SoundObject.');
+        if (
+          !active.current ||
+          !isCurrent(context) ||
+          useSoundObjectClipboardIntent.getState().latest?.generation !==
+            clipboardIntent?.generation
+        )
+          return;
+        if (
           await submit(context, {
             type: 'pasteClip',
             ...slot(context),
             clipId: createClipId(),
             serializedXml,
             mode: entry.clipMode ?? 'oneShot',
-          });
-        }),
+          })
+        )
+          focusDestination(target);
+      });
     };
+    const paste: ClipGridAction[] = [
+      {
+        label: 'Paste',
+        shortcut: 'v',
+        disabledReason: pasteReason,
+        onDisabled: (reason) => setTransferStatus(reason),
+        run: (context) => pasteEntry(context),
+      },
+    ];
+    if (clipboardLinksProjectDefinition(library)) {
+      paste.push({
+        label: 'Paste Independent Copy',
+        disabledReason: pasteReason,
+        run: (context) => pasteEntry(context, true),
+      });
+    }
     const audioImport: ClipGridAction = {
       label: cell?.kind === 'clip' ? 'Replace with audio file…' : 'Import audio file…',
       run: (context) => void importAudio(context, scene.id, column, cell, { kind: 'picker' }),
@@ -885,32 +1266,31 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     if (cell?.kind !== 'clip') {
       return [
         audioImport,
-        paste,
+        ...paste,
         ...CLIP_SOUND_OBJECT_TYPES.map((type) => ({
           label: type,
           run: (context: ClipsContext) => void createClip(context, scene.id, column, cell, type),
         })),
       ];
     }
-    const toClipboard = (context: ClipsContext, cut: boolean) =>
+    const toClipboard = (context: ClipsContext, cut: boolean) => {
+      const generation = useScoreSelectionStore.getState().beginClipboardAction();
       void runAction(async () => {
-        const sequence = ++clipboardSequence.current;
-        const previous = useScoreSelectionStore.getState().clipboard;
         const serializedXml = await window.blueAPI.readScoreObjectXml(cell.editorTarget);
         if (!serializedXml) throw new Error('Could not read this SoundObject.');
-        const stillCopying = () =>
-          sequence === clipboardSequence.current &&
-          previous === useScoreSelectionStore.getState().clipboard;
-        if (!active.current || !isCurrent(context) || !stillCopying()) return;
+        if (!active.current || !isCurrent(context)) return;
         const entry = clipClipboardEntry(cell, serializedXml);
         if (cut && !(await submit(context, { type: 'clearCell', ...slot(context) }, 'Cut clip')))
           return;
-        if (stillCopying()) useScoreSelectionStore.getState().copySelected([entry]);
+        useScoreSelectionStore.getState().copySelected([entry], generation);
       });
+    };
     return [
       { label: 'Open SoundObject', run: () => selectClip(cell, true) },
       { label: 'Edit clip', run: (c) => open('edit', c) },
       { label: 'Duplicate clip', run: (c) => open('duplicate', c) },
+      { label: 'Move to bin', run: (c) => open('move', c) },
+      { label: 'Copy to bin', run: (c) => open('copy', c) },
       { label: 'Place in Score', run: (c) => open('place', c) },
       {
         label: 'Clear slot',
@@ -925,7 +1305,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       { label: 'Cut', shortcut: 'x', run: (context) => toClipboard(context, true) },
       { label: 'Copy', shortcut: 'c', run: (context) => toClipboard(context, false) },
       audioImport,
-      paste,
+      ...paste,
     ];
   }
 
@@ -972,8 +1352,15 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       onBlurCapture={(event) => {
         if (event.relatedTarget && lastFocused.current === event.target) lastFocused.current = null;
       }}
-      className="flex h-full min-h-0 flex-col bg-app-bg text-app-text"
+      className="relative flex h-full min-h-0 flex-col bg-app-bg text-app-text"
     >
+      <div
+        role={dropFeedback?.message || transferStatus ? 'status' : undefined}
+        aria-live="polite"
+        className="pointer-events-none absolute bottom-2 left-2 z-20 max-w-[calc(100%-1rem)] rounded border border-app-border bg-app-overlay px-3 py-1 text-role-callout empty:hidden"
+      >
+        {dropFeedback?.message ?? transferStatus}
+      </div>
       <div role="alert">
         {importError && <p className="px-3 py-2 text-role-body text-app-danger">{importError}</p>}
       </div>
@@ -1287,7 +1674,17 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                 <tr key={s.id}>
                   <th
                     scope="row"
-                    className="sticky left-0 bg-app-bg"
+                    data-scene-drop-before={s.id}
+                    data-clip-transfer-target={
+                      (dropFeedback?.key === 'scene:' + s.id && dropFeedback.valid) || undefined
+                    }
+                    className="sticky left-0 bg-app-bg data-[clip-transfer-target=true]:shadow-[inset_0_2px_var(--color-app-focus)]"
+                    onDragOver={(event) => handleSceneDrag(event, s.id, false)}
+                    onDrop={(event) => handleSceneDrag(event, s.id, true)}
+                    onDragLeave={(event) => {
+                      if (!containsNode(event.currentTarget, event.relatedTarget))
+                        clearDropFeedback();
+                    }}
                     data-grid-target={targetKey(rowTarget)}
                     data-scene-state={sceneState}
                   >
@@ -1319,6 +1716,20 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                           </span>
                         )}
                       </button>
+                      <span
+                        draggable
+                        data-scene-drag-handle
+                        aria-hidden="true"
+                        title={`Drag scene ${s.name}`}
+                        className="grid w-5 shrink-0 cursor-grab place-items-center text-app-text-muted active:cursor-grabbing"
+                        onDragStart={(event) =>
+                          startDrag(event, () => ({ kind: 'scene', sceneId: s.id }))
+                        }
+                        onDragEnd={endDrag}
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <GripVertical size={12} />
+                      </span>
                       <GridActions
                         label={s.name + ', scene actions'}
                         actions={actions(s, row)}
@@ -1342,46 +1753,27 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                       <td
                         key={targetKey(target)}
                         data-grid-target={targetKey(target)}
-                        data-audio-drop={audioDropTarget === targetKey(target) || undefined}
-                        className="data-[audio-drop=true]:outline-2 data-[audio-drop=true]:-outline-offset-2 data-[audio-drop=true]:outline-app-focus"
-                        onDragOver={(event) => {
-                          const { types, files, items } = event.dataTransfer;
-                          if (
-                            !types.includes('Files') &&
-                            !types.includes(BLUE_FILE_MANAGER_DRAG_MIME)
-                          )
-                            return;
-                          event.preventDefault();
-                          const valid = types.includes(BLUE_FILE_MANAGER_DRAG_MIME)
-                            ? files.length === 0 && !types.includes('Files')
-                            : files.length <= 1 &&
-                              Array.from(items).filter((item) => item.kind === 'file').length <= 1;
-                          event.dataTransfer.dropEffect = valid ? 'copy' : 'none';
-                          setAudioDropTarget(valid ? targetKey(target) : null);
-                        }}
+                        data-audio-drop={
+                          (dropFeedback?.key === targetKey(target) &&
+                            dropFeedback.valid &&
+                            (binObservation.current?.family === 'native-audio' ||
+                              binObservation.current?.family === 'file-manager')) ||
+                          undefined
+                        }
+                        data-clip-transfer-target={
+                          (dropFeedback?.key === targetKey(target) && dropFeedback.valid) ||
+                          undefined
+                        }
+                        className="data-[clip-transfer-target=true]:outline-2 data-[clip-transfer-target=true]:-outline-offset-2 data-[clip-transfer-target=true]:outline-app-focus"
+                        onDragOver={(event) =>
+                          handleBinDrag(event, s, c, targetKey(target), cell, false)
+                        }
+                        onDrop={(event) =>
+                          handleBinDrag(event, s, c, targetKey(target), cell, true)
+                        }
                         onDragLeave={(event) => {
                           if (!containsNode(event.currentTarget, event.relatedTarget))
-                            setAudioDropTarget(null);
-                        }}
-                        onDrop={(event) => {
-                          const { types } = event.dataTransfer;
-                          if (
-                            !types.includes('Files') &&
-                            !types.includes(BLUE_FILE_MANAGER_DRAG_MIME)
-                          )
-                            return;
-                          event.preventDefault();
-                          event.stopPropagation();
-                          setAudioDropTarget(null);
-                          const source = readClipAudioDropIntent(event.dataTransfer);
-                          // The bin owns this drop, so it never reaches the window's cleanup listener.
-                          clearActiveFileManagerDragPayload();
-                          const context = captureClipsContext();
-                          if (source && context) void importAudio(context, s.id, c, cell, source);
-                          else {
-                            ++importAttempt.current;
-                            setImportError('Choose one audio file for this bin.');
-                          }
+                            leaveDropTarget();
                         }}
                       >
                         <ClipBin
@@ -1431,6 +1823,18 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                             else void createClip(context, s.id, c, cell, 'PianoRoll');
                           }}
                           onToggleStop={(context) => toggleStop(context, s.id, c, cell)}
+                          onDragStart={
+                            cell?.kind === 'clip'
+                              ? (event) =>
+                                  startDrag(event, (context) => ({
+                                    kind: 'bin',
+                                    sceneId: s.id,
+                                    track: clipTrackRef(c, context),
+                                    clipId: cell.clipId,
+                                  }))
+                              : undefined
+                          }
+                          onDragEnd={endDrag}
                           onTransport={() => {
                             if (cell?.kind !== 'clip') return;
                             const transport = queuedClipIds.has(cell.clipId)
@@ -1452,12 +1856,27 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
             })}
           </tbody>
         </table>
+        {scenes.length > 0 && (
+          <div
+            data-scene-drop-end
+            className="h-4 data-[clip-transfer-target=true]:shadow-[inset_0_2px_var(--color-app-focus)]"
+            data-clip-transfer-target={
+              (dropFeedback?.key === 'scene:' && dropFeedback.valid) || undefined
+            }
+            onDragOver={(event) => handleSceneDrag(event, null, false)}
+            onDrop={(event) => handleSceneDrag(event, null, true)}
+            onDragLeave={(event) => {
+              if (!containsNode(event.currentTarget, event.relatedTarget)) leaveDropTarget();
+            }}
+          />
+        )}
       </div>
       {dialog?.kind === 'place' && (
         <ScenePlacementDialog
           key={targetKey(dialog.target)}
           sceneId={dialog.target.sceneId}
           clipId={dialog.clipId}
+          sourceTrack={dialogColumn && clipTrackRef(dialogColumn, dialog.context)}
           onClose={dismiss}
         />
       )}
@@ -1489,15 +1908,24 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
               void submit(dialog.context, cmd);
             }}
           />
-        ) : dialog.kind === 'duplicate' && dialogColumn && dialog.clipId ? (
+        ) : (dialog.kind === 'duplicate' || dialog.kind === 'move' || dialog.kind === 'copy') &&
+          dialogColumn &&
+          dialog.clipId ? (
           <ClipDestinationDialog
             source={{
-              kind: 'duplicate',
+              kind: dialog.kind,
               sceneId: dialogScene.id,
               clipId: dialog.clipId,
               track: clipTrackRef(dialogColumn, dialog.context),
             }}
             onClose={dismiss}
+            onCommitted={(destination) => {
+              if (dialog.kind === 'move' && dialog.clipId) clearMovedEditor(dialog.clipId);
+              restoreFocus.current = false;
+              setDialog(null);
+              selectTarget(destination);
+              pendingDestinationFocus.current = destination;
+            }}
           />
         ) : null)}
     </section>

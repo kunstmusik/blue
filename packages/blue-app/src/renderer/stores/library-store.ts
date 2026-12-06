@@ -1,3 +1,8 @@
+import {
+  beginSoundObjectClipboardAction,
+  finishLibraryClipboardAction,
+  useSoundObjectClipboardIntent,
+} from './sound-object-clipboard-intent';
 import { formatLibraryError, formatXmlDiagnostics } from '../../shared/xml-diagnostics';
 import { create } from 'zustand';
 import {
@@ -472,6 +477,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   captureClipboard: async (node, operation) => {
+    const generation = beginSoundObjectClipboardAction('library');
     if (node.revision === undefined || node.nodeKind === 'root') return false;
     if (node.scope === 'user' && typeof node.revision !== 'number') return false;
     if (node.scope !== 'user' && (node.nodeKind !== 'item' || !node.key)) return false;
@@ -496,6 +502,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         objectType: node.objectType,
       };
       const previousClipboard = get().clipboard;
+      finishLibraryClipboardAction(generation, clipboard);
       set({
         clipboard,
         error: null,
@@ -504,10 +511,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       if (typeof publishClipboard === 'function') {
         try {
           if (!(await publishClipboard(clipboard))) {
+            finishLibraryClipboardAction(generation, null);
             if (get().clipboard === clipboard) set({ clipboard: previousClipboard });
             return false;
           }
         } catch {
+          finishLibraryClipboardAction(generation, null);
           if (get().clipboard === clipboard) set({ clipboard: previousClipboard });
           return false;
         }
@@ -608,6 +617,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       });
       useWorkbenchStore.getState().closePanel(libraryEditorPanelId(sessionId));
     }
+    finishLibraryClipboardAction(generation, result.value.clipboard);
     set({
       clipboard: result.value.clipboard,
       selectedKey:
@@ -677,6 +687,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   cancelClipboard: () => {
+    if (useSoundObjectClipboardIntent.getState().latest?.kind === 'library') {
+      useSoundObjectClipboardIntent.setState({ latest: null });
+    }
     set({ clipboard: null });
     void window.blueAPI.setLibraryClipboard(null);
   },

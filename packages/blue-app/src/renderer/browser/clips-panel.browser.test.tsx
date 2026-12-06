@@ -3678,7 +3678,9 @@ it.each(['docked', 'detached'])(
         }),
       );
       expect(marker).not.toHaveAttribute('data-audio-drop');
-      await rejectDrop(protectedDrag);
+      const transfersBeforeDuplicate = submit.mock.calls.length;
+      await emit('drop', protectedDrag);
+      expect(submit).toHaveBeenCalledTimes(transfersBeforeDuplicate);
 
       const external = new view.DataTransfer();
       const file = new view.File(['wav'], 'replacement.wav');

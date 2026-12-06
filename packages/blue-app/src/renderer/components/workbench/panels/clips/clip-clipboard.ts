@@ -1,3 +1,7 @@
+import {
+  getLibraryTransferSourceType,
+  type LibraryInteractionClipboard,
+} from '../../../../../shared/unified-library';
 import { getTrackPlacementForSoundObjectType } from '@blue/data';
 import type { ClipCellSnapshot } from '../../../../../shared/project-editor';
 import type { ScoreObjectClipboardEntry } from '../../../../stores/score-selection-store';
@@ -35,4 +39,22 @@ export function clipPasteDisabled(
       return placement.reason ?? 'This SoundObject cannot be placed on a Track.';
   }
   if (!entry.serializedXml && !entry.editorTarget) return 'The copied SoundObject is unavailable.';
+}
+
+export function clipLibraryPasteDisabled(clipboard: LibraryInteractionClipboard | null) {
+  if (!clipboard)
+    return 'The most recent Library selection is unavailable. Copy the SoundObject again.';
+  if (getLibraryTransferSourceType(clipboard.source) !== 'soundObject') {
+    return 'Copy a SoundObject from the Library to paste in Clips.';
+  }
+  if (clipboard.source.kind === 'buffer') return 'Copy an entry still present in the Library.';
+  if (clipboard.objectType) {
+    const placement = getTrackPlacementForSoundObjectType(clipboard.objectType);
+    if (!placement.compatible)
+      return placement.reason ?? 'This SoundObject cannot be placed on a Track.';
+  }
+}
+
+export function clipboardLinksProjectDefinition(clipboard: LibraryInteractionClipboard | null) {
+  return clipboard?.source.kind === 'library' && clipboard.source.key.scope === 'projectShared';
 }
