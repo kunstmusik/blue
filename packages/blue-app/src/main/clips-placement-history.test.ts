@@ -19,7 +19,8 @@ import { getScoreObjectId } from '../shared/project-editor/identity';
 import { createProjectEditorSnapshot } from '../shared/project-editor';
 import { MockHistoryContext } from './project-history-test-support';
 import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
-import { clipsHistory } from './clips-history-test-support';
+import { clipsHistory, clipsTransferHistory } from './clips-history-test-support';
+import { getClipPlacementPreview } from './ipc/project-document-ipc';
 
 function setup(reconciliation?: ProjectRuntimeReconciliation) {
   const harness = clipsHistory(reconciliation);
@@ -92,6 +93,59 @@ describe('Place in Score commits the exact preview as one edit', () => {
     expect(ids()).toEqual(first.receipt?.placementIds);
     expect(publish).toHaveBeenCalledTimes(3);
   });
+  it('uses the explicit preview beat and routes a clip to its own exact root Track', async () => {
+    const { data, scene, group, otherGroup, track, session, revision, apply, history, undo, redo } =
+      clipsTransferHistory();
+    const project = session.read();
+    const startBeat = 13.25;
+    const input = {
+      sceneId: scene.id,
+      clipId: 'linked-source',
+      startBeat,
+      sessionId: project.sessionId,
+      documentId: project.documentId,
+      revision: project.revision,
+    };
+    const before = data.saveToString();
+    expect(getClipPlacementPreview(project, { ...input, track: track(0, otherGroup) })).toEqual({
+      ok: false,
+      reason: 'Invalid placement preview request.',
+    });
+    const preview = getClipPlacementPreview(project, input);
+    expect(preview).toMatchObject({
+      ok: true,
+      preview: {
+        startBeat,
+        blockers: [],
+        tracks: [{ groupId: group.getUniqueId(), trackId: track().trackId }],
+      },
+    });
+    const patch = {
+      type: 'place' as const,
+      sceneId: input.sceneId,
+      clipId: input.clipId,
+      startBeat,
+      previewRevision: revision(),
+    };
+    expect(data.saveToString()).toBe(before);
+    expect(await apply(patch)).toMatchObject({ status: 'committed', changedTargets: ['score'] });
+    const after = data.saveToString();
+    expect(await apply(patch)).toMatchObject({
+      status: 'invalid',
+      reason: expect.stringMatching(/stale/),
+    });
+    expect(data.saveToString()).toBe(after);
+    expect(group[0]).toHaveLength(1);
+    expect(otherGroup[0]).toHaveLength(0);
+    expect(group[0][0]!.getStartTime().toBeats(data.getScore().getTimeContext())).toBe(startBeat);
+    expect(history.read().undoLabel).toBe('Place clip in Score');
+    expect(await undo()).toMatchObject({ status: 'committed' });
+    expect(history.isDirty()).toBe(false);
+    expect(data.saveToString()).toBe(before);
+    expect(await redo()).toMatchObject({ status: 'committed' });
+    expect(data.saveToString()).toBe(after);
+  });
+
   it.each(['scene', 'track'] as const)(
     'refuses an abandoned preview after its %s is removed',
     async (kind) => {

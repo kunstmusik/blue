@@ -14,7 +14,12 @@ import {
   type SceneCell,
   type LiveObject,
 } from '@blue/data';
-import type { ClipCellExpected, ClipsPatch, ProjectDocumentPatchContext } from './contract';
+import type {
+  ClipCellExpected,
+  ClipsPatch,
+  ProjectDocumentPatchContext,
+  TrackRef,
+} from './contract';
 import { assignScoreObjectId, getScoreObjectId, recordScoreObjectIdForData } from './identity';
 import { resolveTrackRef } from './patch-score-objects';
 
@@ -47,7 +52,7 @@ function id(value: unknown): value is string {
 function revision(value: unknown): boolean {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
-function trackRef(value: unknown): boolean {
+function trackRef(value: unknown): value is TrackRef {
   return (
     record(value) &&
     keys(value, 'rootGroupId', 'trackId', 'projectSessionId', 'projectRevision') &&
@@ -149,6 +154,25 @@ export function isClipsPatch(value: unknown): value is ClipsPatch {
         id(value.destinationSceneId) &&
         expected(value.expected)
       );
+    case 'transferClip': {
+      const source = value.source;
+      const fields = [...slot, 'source', 'expected', 'intent'];
+      return (
+        (value.intent === 'move'
+          ? keys(value, ...fields)
+          : value.intent === 'copy' &&
+            keys(value, ...fields, 'newClipId') &&
+            id(value.newClipId)) &&
+        expected(value.expected) &&
+        record(source) &&
+        keys(source, 'sceneId', 'track', 'clipId') &&
+        id(source.sceneId) &&
+        id(source.clipId) &&
+        trackRef(source.track) &&
+        source.track.projectSessionId === value.track.projectSessionId &&
+        source.track.projectRevision === value.track.projectRevision
+      );
+    }
     case 'copyLive':
       return (
         keys(value, ...slot, 'liveObjectId', 'expected') &&
@@ -202,6 +226,8 @@ export function clipsPatchActionLabel(patch: ClipsPatch): string {
       return 'Copy Blue Live object to Clips';
     case 'duplicateClip':
       return 'Duplicate clip';
+    case 'transferClip':
+      return patch.intent === 'move' ? 'Move clip' : 'Copy clip';
     case 'updateClip':
       return patch.mode !== undefined
         ? patch.mode === 'loop'
@@ -326,6 +352,29 @@ export function applyClipsPatch(
   }
   checkExpected(cell, patch.expected);
   switch (patch.type) {
+    case 'transferClip': {
+      const { sceneId: sourceSceneId, track: sourceTrack, clipId } = patch.source;
+      if (!resolveTrackRef(data.getScore(), sourceTrack, context))
+        throw new Error('The source Track has changed. Choose it again.');
+      const { rootGroupId: sourceGroupId, trackId: sourceTrackId } = sourceTrack;
+      const source = clips.getCell(sourceSceneId, sourceGroupId, sourceTrackId);
+      if (source?.kind !== 'clip' || source.id !== clipId)
+        throw new Error('The source clip has changed. Choose it again.');
+      if (source === cell) return false;
+      if (patch.intent === 'copy') {
+        if (cell?.kind === 'clip' && cell.id === patch.newClipId)
+          throw new Error('A copied clip needs a new identity.');
+        return clips.setCell(patch.sceneId, {
+          ...source,
+          groupId,
+          trackId,
+          id: patch.newClipId,
+          item: copyClipItem(data, source.item),
+        });
+      }
+      clips.clearCell(sourceSceneId, sourceGroupId, sourceTrackId);
+      return clips.setCell(patch.sceneId, { ...source, groupId, trackId });
+    }
     case 'pasteClip': {
       if (cell?.kind === 'clip' && cell.id === patch.clipId)
         throw new Error('A pasted clip needs a new identity.');

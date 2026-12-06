@@ -2028,6 +2028,8 @@ export class ProjectHistory {
     expectedRevision: number;
     proposalToken?: string;
     origin?: ProjectHistoryOrigin;
+    /** The graph may include reference owners that this mutation leaves untouched. */
+    clipsOnly?: boolean;
     validateBeforeCommit?: (current: ProjectSessionSnapshot) => string | undefined;
     onCommitted?: () => void;
   }): Promise<ProjectDocumentCommitReceipt> {
@@ -2270,6 +2272,7 @@ export class ProjectHistory {
       expectedRevision?: number;
       proposalToken?: string;
       origin?: ProjectHistoryOrigin;
+      clipsOnly?: boolean;
       validateBeforeCommit?: (current: ProjectSessionSnapshot) => string | undefined;
     } & (
       | {
@@ -2371,10 +2374,11 @@ export class ProjectHistory {
       this.entries.splice(this.cursor);
     }
 
-    const runtimePatches: ProjectDocumentPatch[] =
-      scope.size === 1 && scope.has('clips')
-        ? [dormantClipsHint]
-        : [{ orchestra: { type: 'structuralChange' } as never }];
+    const clipsOnly = options.clipsOnly || (scope.size === 1 && scope.has('clips'));
+    const changedTargets = clipsOnly ? ['clips'] : undefined;
+    const runtimePatches: ProjectDocumentPatch[] = clipsOnly
+      ? [dormantClipsHint]
+      : [{ orchestra: { type: 'structuralChange' } as never }];
 
     const entry: HistoryEntry = {
       entryId: `entry-${randomUUID()}`,
@@ -2388,6 +2392,7 @@ export class ProjectHistory {
       timestamp: Date.now(),
       retainedBytes: estimatedBytes,
       record: historyRecord,
+      changedTargets,
       forwardPatches: runtimePatches,
       inversePatches: runtimePatches,
     };
@@ -2410,6 +2415,7 @@ export class ProjectHistory {
     const publishedSnapshot = this.capturePublishedSnapshot({
       reason: 'direct-structure',
       originContextId: options.origin?.contextId,
+      changedTargets,
     });
 
     const reconciliationPromise = this.reconciliation

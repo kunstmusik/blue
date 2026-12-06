@@ -752,6 +752,11 @@ export type ClipsPatch =
       expected: ClipCellExpected;
     })
   | (ClipSlot & {
+      type: 'transferClip';
+      source: ClipSlot & { clipId: string };
+      expected: ClipCellExpected;
+    } & ({ intent: 'move' } | { intent: 'copy'; newClipId: string }))
+  | (ClipSlot & {
       type: 'pasteClip';
       clipId: string;
       serializedXml: string;

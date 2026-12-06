@@ -7491,11 +7491,20 @@ async function startUnifiedLibraryStage(): Promise<void> {
           };
         }
         const candidate = forkProjectGraph(data, new Set(options.rootFields));
+        const project = projectSession.read();
         return {
           data: candidate,
           sessionId: initialSessionId,
           revision: initialRevision,
-          commit: async (label?: string) => {
+          relocateClipMedia: options.rootFields.includes('clips')
+            ? (item) =>
+                visitClipItemMedia(item, (file, setPath) =>
+                  setPath(
+                    relocateClipMediaPath(file, project.filePath, clipMediaBasePath(project)),
+                  ),
+                )
+            : undefined,
+          commit: async (label, clipsOnly) => {
             if (
               getCurrentProjectSessionDocumentId() !== initialDocId ||
               getCurrentProjectSessionId() !== initialSessionId ||
@@ -7512,6 +7521,7 @@ async function startUnifiedLibraryStage(): Promise<void> {
               expectedDocumentId: initialDocId,
               expectedSessionId: initialSessionId,
               expectedRevision: initialRevision,
+              clipsOnly,
             });
             const error = receipt.oversizeProposal?.explanation ?? receipt.error;
             if (error) throw new Error(error);
@@ -7522,6 +7532,7 @@ async function startUnifiedLibraryStage(): Promise<void> {
       {
         legacyConfigurationDirectory: path.join(app.getPath('home'), '.blue'),
         migrationStatePath: path.join(app.getPath('userData'), 'blue-libraries-state.json'),
+        settleProjectEdits: () => projectHistory.settleBoundary('save'),
       },
     );
     unregisterUnifiedLibraryIpc = registerUnifiedLibraryIpc({

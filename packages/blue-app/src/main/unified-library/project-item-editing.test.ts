@@ -7,16 +7,20 @@ import {
   LiveObject,
   PolyObject,
   ScoreTrack,
+  TimeDuration,
+  TimePosition,
   TrackLayerGroup,
 } from '@blue/data';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import { UnifiedLibraryProjectAdapter } from './project-adapter';
 import { UnifiedLibraryRepositoryClient } from './repository-client';
-import { ProjectHistory } from '../project-history';
+import { ProjectHistory, type ProjectHistoryDependencies } from '../project-history';
+import { dormantClipsHint } from '../project-history-runtime-patches';
 import { ProjectSession } from '../project-session';
 import { MockHistoryContext } from '../project-history-test-support';
+import type { LibraryClipBinAddress, LibraryInsertionMode } from '../../shared/unified-library';
 import {
   assignExplicitScoreObjectId,
   getScoreObjectId,
@@ -70,10 +74,13 @@ function projectWithSharedUsage() {
   };
 }
 
-function startLibraryHistory(data: BlueData) {
+function startLibraryHistory(
+  data: BlueData,
+  options: Omit<ProjectHistoryDependencies, 'session'> = {},
+) {
   const session = new ProjectSession();
   session.replace(data, join(tmpdir(), 'library-history.blue'));
-  const history = new ProjectHistory({ session });
+  const history = new ProjectHistory({ session, ...options });
   const context = new MockHistoryContext('ctx-library-history');
   const documentId = session.read().documentId!;
   const live = () => session.read().data!;
@@ -85,7 +92,7 @@ function startLibraryHistory(data: BlueData) {
       data: candidate,
       sessionId: current.sessionId,
       revision: current.revision,
-      commit: async (label?: string) => {
+      commit: async (label, clipsOnly) => {
         const receipt = await history.commitPreparedStructuralMutation({
           label: label ?? 'Library Transfer',
           candidate,
@@ -93,6 +100,7 @@ function startLibraryHistory(data: BlueData) {
           expectedDocumentId: documentId,
           expectedSessionId: current.sessionId,
           expectedRevision: current.revision,
+          clipsOnly,
         });
         const error = receipt.oversizeProposal?.explanation ?? receipt.error;
         if (error) throw new Error(error);
@@ -104,6 +112,145 @@ function startLibraryHistory(data: BlueData) {
 }
 
 describe('project library item editing', () => {
+  it('keeps the first and last linked bin attached to the exact definition throughout history and reopen', async () => {
+    const data = new BlueData();
+    const library = data.getSoundObjectLibrary();
+    const decoy = new GenericScore();
+    decoy.setName('Shared');
+    const decoyId = library.addObject(decoy);
+    const selected = new GenericScore();
+    selected.setName('Shared');
+    selected.setStartTime(TimePosition.beats(12));
+    selected.setSubjectiveDuration(TimeDuration.beats(3));
+    selected.setBackgroundColor(0xff334455);
+    const libraryId = library.addObject(selected);
+    expect(decoyId).not.toBe(libraryId);
+    const group = new TrackLayerGroup();
+    const track = new ScoreTrack();
+    group.push(track);
+    data.getScore().push(group);
+    const groupId = group.getUniqueId();
+    const trackId = track.getUniqueId();
+    const sceneId = data.getClips().addScene().id;
+    data.getClips().setCell(sceneId, { kind: 'stop', groupId, trackId });
+
+    const captureSnapshot = vi.fn(() => null);
+    const reconcileCommit = vi.fn(async () => []);
+    const { session, history, context, documentId, live, adapter } = startLibraryHistory(data, {
+      captureSnapshot,
+      reconciliation: { drainPreviews: async () => {}, reconcileCommit },
+    });
+    const key = adapter
+      .list('soundObject')
+      .find(
+        ({ key }) =>
+          key.scope === 'projectShared' &&
+          key.locator.kind === 'soundObject' &&
+          key.locator.libraryId === libraryId,
+      )!.key;
+    const definition = (project = live()) =>
+      project.getSoundObjectLibrary().getObjectById(libraryId);
+    const cell = (project = live()) => project.getClips().getCell(sceneId, groupId, trackId);
+    const place = (mode: LibraryInsertionMode, expected: LibraryClipBinAddress['expected']) => {
+      const { sessionId, revision } = session.read();
+      return adapter.applyInsertion({
+        key,
+        mode,
+        target: {
+          libraryType: 'soundObject',
+          projectSessionId: sessionId,
+          label: 'Clips',
+          valid: true,
+          targetRevision: String(revision),
+          destinationKind: 'clipsBin',
+          clipsBin: {
+            sceneId,
+            track: {
+              rootGroupId: groupId,
+              trackId,
+              projectSessionId: sessionId,
+              projectRevision: revision,
+            },
+            expected,
+          },
+        },
+      });
+    };
+    const undo = () => history.undo(context.nextUndoRequest(documentId, session.read().revision));
+    const redo = () => history.redo(context.nextRedoRequest(documentId, session.read().revision));
+    history.markClean();
+    expect(adapter.getUsage(key).linkedInstanceCount).toBe(0);
+    const linked = await place('sharedInstance', { kind: 'stop' });
+    const expectLinked = (project = live()) => {
+      const current = cell(project);
+      expect(current).toMatchObject({ kind: 'clip', id: linked.insertedIdentity, mode: 'oneShot' });
+      if (current?.kind !== 'clip' || !(current.item instanceof Instance))
+        throw new Error('Expected a linked bin');
+      expect(current.item.getSoundObject()).toBe(definition(project));
+      expect(current.item.getSoundObject()).not.toBe(
+        project.getSoundObjectLibrary().getObjectById(decoyId),
+      );
+      expect(current.item.getName()).toBe('Shared');
+      expect(current.item.getStartTime()).toEqual(TimePosition.beats(0));
+      expect(current.item.getSubjectiveDuration()).toEqual(TimeDuration.beats(3));
+      expect(current.item.getBackgroundColor() & 0xffffff).toBe(0x334455);
+    };
+    expectLinked();
+    expect(adapter.getUsage(key).linkedInstanceCount).toBe(1);
+    expect(history.read().undoLabel).toBe('Link Project SoundObject to Clips');
+    expect(history.isDirty()).toBe(true);
+    expect((await undo()).status).toBe('committed');
+    expect(cell()).toMatchObject({ kind: 'stop' });
+    expect(definition()).toBe(selected);
+    expect(history.isDirty()).toBe(false);
+    expect((await redo()).status).toBe('committed');
+    expectLinked();
+    expectLinked(await BlueData.loadFromString(live().saveToString()));
+    expect(captureSnapshot.mock.calls).toEqual([
+      [expect.objectContaining({ reason: 'direct-structure', changedTargets: ['clips'] })],
+      [expect.objectContaining({ reason: 'undo', changedTargets: ['clips'] })],
+      [expect.objectContaining({ reason: 'redo', changedTargets: ['clips'] })],
+    ]);
+    expect(reconcileCommit.mock.calls).toEqual(
+      Array.from({ length: 3 }, () => [expect.objectContaining({ patches: [dormantClipsHint] })]),
+    );
+
+    const copy = await place('independent', { kind: 'clip', clipId: linked.insertedIdentity! });
+    expect(copy.insertedIdentity).not.toBe(linked.insertedIdentity);
+    expect(cell()).toMatchObject({
+      kind: 'clip',
+      id: copy.insertedIdentity,
+      item: expect.any(GenericScore),
+    });
+    const copied = cell();
+    if (copied?.kind !== 'clip') throw new Error('Expected an independent bin');
+    expect(copied.item).not.toBe(selected);
+    expect(adapter.getUsage(key).linkedInstanceCount).toBe(0);
+    expect(library.size()).toBe(2);
+    expect(history.read().undoLabel).toBe('Copy Library SoundObject to Clips');
+    expect((await undo()).status).toBe('committed');
+    expectLinked();
+    expect((await redo()).status).toBe('committed');
+    expect(cell()).toMatchObject({ kind: 'clip', id: copy.insertedIdentity });
+    expect(adapter.getUsage(key).linkedInstanceCount).toBe(0);
+    expect((await undo()).status).toBe('committed');
+
+    const edit = new GenericScore();
+    edit.setName('Updated definition');
+    const source = adapter.getEditorSource(key)!;
+    await adapter.saveEditorSource(key, source.revision, edit.saveAsXML().toXml());
+    expect(definition()?.getName()).toBe('Updated definition');
+    expectLinked();
+
+    const deletion = adapter.previewDelete(key);
+    expect(deletion.linkedInstanceCount).toBe(1);
+    await adapter.deleteProjectItem(key, deletion.confirmationToken);
+    expect(cell()).toBeUndefined();
+    expect(definition()).toBeUndefined();
+    expect((await undo()).status).toBe('committed');
+    expectLinked();
+  });
+
   it('accepts a save matching the live instrument without a new history entry', async () => {
     const data = new BlueData();
     const instrument = new GenericInstrument();

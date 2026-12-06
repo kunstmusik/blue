@@ -66,19 +66,32 @@ function fixture() {
 }
 
 describe('finite scene placement', () => {
-  it('defaults to the longest clip and places repeated and one-shot parts on their own Tracks', () => {
-    const { preview, put, setAudio } = fixture();
+  it('places beat and second durations on their own Tracks from the explicit scene beat', () => {
+    const { data, preview, put, setAudio } = fixture();
     put(0, 4, 'loop');
     put(1, 16, 'oneShot');
-    setAudio(2, audio(TimeDuration.beats(1)), 'oneShot');
-    const plan = preview();
-    expect(plan).toMatchObject({ startBeat: 16, durationBeats: 16, endBeat: 32, blockers: [] });
+    const seconds = TimeDuration.seconds(1);
+    setAudio(2, audio(seconds), 'oneShot');
+    const plan = preview(undefined, 16.25);
+    expect(plan).toMatchObject({
+      startBeat: 16.25,
+      durationBeats: 16,
+      endBeat: 32.25,
+      blockers: [],
+    });
     expect(
       plan.tracks.map((track) => [track.trackName, track.intervals.map((row) => row.startBeat)]),
     ).toEqual([
-      ['Drums', [16, 20, 24, 28]],
-      ['Bass', [16]],
-      ['Cymbal', [16]],
+      ['Drums', [16.25, 20.25, 24.25, 28.25]],
+      ['Bass', [16.25]],
+      ['Cymbal', [16.25]],
+    ]);
+    expect(plan.tracks[2]?.intervals).toEqual([
+      {
+        startBeat: 16.25,
+        endBeat: 16.25 + seconds.toBeats(data.getScore().getTimeContext()),
+        partial: false,
+      },
     ]);
     expect(preview(undefined, 16, 'clip-2').tracks.map((track) => track.trackName)).toEqual([
       'Cymbal',

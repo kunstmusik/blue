@@ -1,6 +1,6 @@
 import { LiveMachinePlacementError } from '../../shared/project-editor/machine-live-eligibility';
 import type { ProjectMutationRoot } from '../project-history-graph';
-import { resolveTuningDependencies } from '../tuning-scale-dependencies';
+import { assertTuningDependencies } from '../tuning-scale-dependencies';
 import { randomUUID } from 'node:crypto';
 import type {
   BlueData,
@@ -9,6 +9,7 @@ import type {
   Mixer,
   OpcodeList,
   SoundObject,
+  TrackItem,
   XmlDiagnostic,
 } from '@blue/data';
 import {
@@ -34,10 +35,12 @@ import {
   TimePosition,
   UDOStyle,
   copyEffectForProject,
+  copyClipItem,
   copyInstrumentForProject,
   copySoundObjectForProject,
   copyUdoForProject,
   createSharedSoundObjectInstance,
+  createClipId,
   isLiveSoundObjectEligible,
 } from '@blue/data';
 import {
@@ -47,12 +50,15 @@ import {
   resolveScoreInsertionLocation,
   resolveTimelineTargetWithSelectionId,
 } from '../../shared/project-editor';
+import { matchesExpectedClipCell } from '../../shared/project-editor/patch-clips';
+import { resolveTrackRef } from '../../shared/project-editor/patch-score-objects';
 import { getAvailableNumericArrangementId } from '../../shared/unified-library';
 import { assertLiveSoundObjectReplacement } from '../../shared/project-editor/machine-live-eligibility';
 import { UnifiedLibraryRepositoryClient } from './repository-client';
 import type { RepositoryNode } from './repository';
 import type {
   InsertionTargetSnapshot,
+  LibraryClipBinAddress,
   LibraryExactTransferTarget,
   LibraryInsertionMode,
   LibraryItemKey,
@@ -95,7 +101,8 @@ export interface ActiveLibraryProject {
   readonly sessionId: number;
   /** Monotonic revision of the committed project, when provided by the session. */
   readonly revision?: number;
-  readonly commit?: (label?: string) => number | Promise<number>;
+  readonly commit?: (label?: string, clipsOnly?: boolean) => number | Promise<number>;
+  readonly relocateClipMedia?: (item: TrackItem) => void;
 }
 
 export type ActiveLibraryProjectProvider = (options?: {
@@ -133,6 +140,8 @@ function insertionMutationRoots(target: InsertionTargetSnapshot): readonly Proje
       return ['score', 'sObjLib', 'mixer'];
     case 'blueLive':
       return ['liveData', 'sObjLib'];
+    case 'clipsBin':
+      return ['clips', 'sObjLib'];
     case 'projectSoundObjectLibrary':
       return ['sObjLib'];
   }
@@ -146,6 +155,22 @@ function insertionMutationRoots(target: InsertionTargetSnapshot): readonly Proje
     case 'soundObject':
       return ['score', 'sObjLib', 'mixer'];
   }
+}
+
+function clipsBinTargetError(project: ActiveLibraryProject, address: LibraryClipBinAddress) {
+  const { sceneId, track, expected } = address;
+  const clips = project.data.getClips();
+  if (!clips.getScene(sceneId)) return 'The destination scene no longer exists.';
+  if (
+    !resolveTrackRef(project.data.getScore(), track, {
+      projectSessionId: project.sessionId,
+      projectRevision: project.revision ?? 0,
+    })
+  )
+    return 'The destination Track is missing, ambiguous or has changed.';
+  if (!matchesExpectedClipCell(clips.getCell(sceneId, track.rootGroupId, track.trackId), expected))
+    return 'The destination bin changed. Choose it again.';
+  return null;
 }
 
 function findSharedInstanceUses(data: BlueData, libraryId: string) {
@@ -358,8 +383,11 @@ function withProjectRevision<T>(
   label: string,
   fallbackRevision: number,
   createReceipt: (projectRevision: number) => T,
+  clipsOnly?: boolean,
 ): T | Promise<T> {
-  const committedRevision = project.commit?.(label);
+  const committedRevision = clipsOnly
+    ? project.commit?.(label, clipsOnly)
+    : project.commit?.(label);
   if (
     typeof committedRevision === 'object' &&
     committedRevision !== null &&
@@ -571,6 +599,7 @@ export class UnifiedLibraryProjectAdapter {
       const currentId = bins.getLiveObject(column, row)?.getUniqueId() ?? null;
       return currentId === expectedLiveObjectId ? null : 'The Blue Live cell changed.';
     }
+    if (target.kind === 'clipsBin') return clipsBinTargetError(project, target);
     if (target.kind === 'projectUdo') {
       const opcodeList = getOpcodeListForOwner(project.data, target);
       if (!opcodeList) return 'The Instrument UDO destination changed.';
@@ -1100,9 +1129,15 @@ export class UnifiedLibraryProjectAdapter {
     const project = this.requireCurrentTarget(input.target, input.key.libraryType);
     const source = this.resolveInsertionSource(project, input);
     const insertedIdentity = this.insertResolvedSource(project, input, source);
+    const clipsOnly = input.target.destinationKind === 'clipsBin';
+    const label = !clipsOnly
+      ? 'Insert Library Item'
+      : input.mode === 'sharedInstance'
+        ? 'Link Project SoundObject to Clips'
+        : 'Copy Library SoundObject to Clips';
     return withProjectRevision(
       project,
-      'Insert Library Item',
+      label,
       (project.revision ?? 0) + 1,
       (projectRevision) => ({
         projectSessionId: project.sessionId,
@@ -1112,7 +1147,23 @@ export class UnifiedLibraryProjectAdapter {
         diagnostics: source.diagnostics,
         message: `${source.displayName} was inserted into ${input.target.label}.`,
       }),
+      clipsOnly,
     ) as ProjectMutationReceipt;
+  }
+
+  /** Validate the current source without writing a cell or creating history. */
+  validateClipsBinSource(input: ProjectInsertionInput): void {
+    const project = this.getActiveProject();
+    if (!project || project.sessionId !== input.target.projectSessionId)
+      throw new Error('The destination project changed.');
+    if (String(project.revision ?? 0) !== input.target.targetRevision)
+      throw new Error('The destination changed. Choose it again.');
+    const address = input.target.clipsBin;
+    if (!address) throw new Error('The Clips bin destination is incomplete.');
+    const targetError = clipsBinTargetError(project, address);
+    if (targetError) throw new Error(targetError);
+    const source = this.resolveInsertionSource(project, input);
+    this.prepareClipsBinItem(project, input, source);
   }
 
   getUsage(key: LibraryItemKey): { linkedInstanceCount: number; locations: readonly string[] } {
@@ -1267,6 +1318,8 @@ export class UnifiedLibraryProjectAdapter {
     target: InsertionTargetSnapshot,
     libraryType: LibraryType,
   ): ActiveLibraryProject {
+    if (target.destinationKind === 'clipsBin' && libraryType !== 'soundObject')
+      throw new Error('Clips accepts SoundObject Library items only.');
     const project = this.getActiveProject({
       mutable: true,
       rootFields: insertionMutationRoots(target),
@@ -1341,7 +1394,7 @@ export class UnifiedLibraryProjectAdapter {
       const value = report.value as Instrument | OpcodeDefinition | Effect | SoundObject;
       if (input.key.libraryType === 'soundObject') {
         try {
-          resolveTuningDependencies((value as SoundObject).deepCopy('history'));
+          assertTuningDependencies(value as SoundObject);
         } catch (error) {
           throw new XmlLoadError([
             {
@@ -1385,11 +1438,35 @@ export class UnifiedLibraryProjectAdapter {
       };
     }
     const library = project.data.getSoundObjectLibrary();
+    const member = library.getObjectById(locator.libraryId);
     const value =
-      library.getObjectById(locator.libraryId) ??
-      library.findUniqueByFingerprint(locator.persistedFingerprint);
+      input.target.destinationKind === 'clipsBin'
+        ? member
+        : (member ?? library.findUniqueByFingerprint(locator.persistedFingerprint));
     if (!value) throw new Error('Project shared SoundObject not found');
     return { displayName: value.getName(), value, libraryId: locator.libraryId };
+  }
+
+  private prepareClipsBinItem(
+    project: ActiveLibraryProject,
+    input: ProjectInsertionInput,
+    source: { value: Instrument | OpcodeDefinition | Effect | SoundObject; libraryId?: string },
+  ) {
+    if (input.key.libraryType !== 'soundObject')
+      throw new Error('Clips accepts SoundObject Library items only.');
+    const definition = source.value as SoundObject;
+    if (input.mode === 'sharedInstance') {
+      if (input.key.scope !== 'projectShared' || !source.libraryId)
+        throw new Error('A linked clip requires a current Project SoundObjects definition.');
+      const instance = createSharedSoundObjectInstance(definition, source.libraryId);
+      instance.setStartTime(TimePosition.beats(0));
+      assertClipItem(project.data, instance);
+      assertTuningDependencies(instance);
+      return instance;
+    }
+    const item = copyClipItem(project.data, definition);
+    if (input.key.scope !== 'user') assertTuningDependencies(definition);
+    return item;
   }
 
   private insertResolvedSource(
@@ -1518,6 +1595,24 @@ export class UnifiedLibraryProjectAdapter {
         return entryId;
       }
       case 'soundObject': {
+        if (input.target.destinationKind === 'clipsBin') {
+          const address = input.target.clipsBin;
+          if (!address) throw new Error('The Clips bin destination is incomplete.');
+          const targetError = clipsBinTargetError(project, address);
+          if (targetError) throw new Error(targetError);
+          const item = this.prepareClipsBinItem(project, input, source);
+          project.relocateClipMedia?.(item);
+          const id = createClipId();
+          project.data.getClips().setCell(address.sceneId, {
+            kind: 'clip',
+            groupId: address.track.rootGroupId,
+            trackId: address.track.trackId,
+            mode: 'oneShot',
+            id,
+            item,
+          });
+          return id;
+        }
         if (input.target.destinationKind === 'blueLive') {
           const target = input.target.liveCell;
           if (!target) throw new Error('Blue Live target is incomplete');

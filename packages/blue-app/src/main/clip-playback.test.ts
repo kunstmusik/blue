@@ -33,8 +33,23 @@ import { buildMeterBindingMapPayload } from './meter-binding';
 import type { RuntimeScoreRevision } from './engine-bridge';
 import { createDeferred } from './project-history-test-support';
 
-function launcher(grid: ClipLaunchQuantization = 'None') {
-  const fixture = clipsHistory();
+function launcher(grid: ClipLaunchQuantization = 'None', followHistory = false) {
+  let controller: ClipPlaybackController;
+  let changedTargets: readonly string[] | undefined;
+  const fixture = clipsHistory(
+    undefined,
+    followHistory
+      ? {
+          captureSnapshot: (context) => {
+            changedTargets = context.changedTargets;
+            return null;
+          },
+          publishUpdated: (event) => {
+            if (event.publicationKind !== 'checkpoint') controller.onProjectEdit(changedTargets);
+          },
+        }
+      : undefined,
+  );
   const { data, group, documentId, session } = fixture;
   const instrument = new GenericInstrument();
   instrument.setText('aout oscili p5, p4\nouts aout, aout');
@@ -83,7 +98,7 @@ function launcher(grid: ClipLaunchQuantization = 'None') {
   const prepare = vi.fn<Host['prepare']>((project, selection, compiled) =>
     prepareProjectClips(project, selection, null, { compiled }),
   );
-  const controller = new ClipPlaybackController({
+  controller = new ClipPlaybackController({
     read: () => session.read(),
     prepare,
     start,
@@ -113,6 +128,7 @@ function launcher(grid: ClipLaunchQuantization = 'None') {
     notify,
     ack,
     addr,
+    add,
     report: (state: Parameters<typeof observe>[0], error?: string) => {
       if (state && state.frame >= frame) frame = state.frame + 1n;
       observe(state, error);
@@ -439,6 +455,159 @@ describe('Clips launcher ownership', () => {
     expect(history.isDirty()).toBe(false);
     expect(controller.readStatus().playingClipIds).toEqual(['bass']);
     expect(publish).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a sounding copy source and a reordered scene in place, then retires both old move addresses', async () => {
+    const {
+      controller,
+      request,
+      verse,
+      fill,
+      group,
+      add,
+      apply,
+      track,
+      undo,
+      redo,
+      sent,
+      publish,
+    } = launcher('None', true);
+    group.newLayerAt(2);
+    add(verse.id, 2, 'unrelated');
+    expect(await controller.command(request(verse.id))).toEqual({ ok: true });
+    const unrelated = sent[0]!.clips![2];
+
+    const drain = async () => {
+      // This command waits behind edit reconciliation without changing the sounding voices.
+      expect(
+        await controller.command({
+          ...request(verse.id, 'unrelated'),
+          type: 'cancel-launch',
+          clipId: 'unrelated',
+        }),
+      ).toEqual({ ok: true });
+    };
+    expect(
+      await apply({
+        type: 'transferClip',
+        intent: 'copy',
+        sceneId: fill.id,
+        track: track(1),
+        expected: { kind: 'keep' },
+        newClipId: 'copied-drum',
+        source: { sceneId: verse.id, track: track(), clipId: 'drum' },
+      }),
+    ).toMatchObject({ status: 'committed', changedTargets: ['clips'] });
+    await drain();
+    expect(controller.readStatus().playingClipIds).toEqual(['drum', 'bass', 'unrelated']);
+    expect(publish).not.toHaveBeenCalled();
+
+    expect(
+      await apply({ type: 'moveScene', sceneId: verse.id, beforeSceneId: null }),
+    ).toMatchObject({ status: 'committed', changedTargets: ['clips'] });
+    await drain();
+    expect(controller.readStatus().sceneFeedback).toEqual({
+      mode: 'single',
+      contributingSceneIds: [verse.id],
+    });
+    expect(controller.readStatus().playingClipIds).toEqual(['drum', 'bass', 'unrelated']);
+    expect(publish).not.toHaveBeenCalled();
+
+    expect(
+      await apply({
+        type: 'transferClip',
+        intent: 'move',
+        sceneId: verse.id,
+        track: track(1),
+        expected: { kind: 'clip', clipId: 'bass' },
+        source: { sceneId: verse.id, track: track(), clipId: 'drum' },
+      }),
+    ).toMatchObject({ status: 'committed', changedTargets: ['clips'] });
+    await drain();
+    expect(controller.readStatus().playingClipIds).toEqual(['unrelated']);
+    expect(sent[1]!.clips).toEqual([unrelated]);
+    expect(sent[1]!.clips![0]).toBe(unrelated);
+
+    for (const replay of [undo, redo]) {
+      expect(await replay()).toMatchObject({ status: 'committed' });
+      await drain();
+      expect(controller.readStatus().playingClipIds).toEqual(['unrelated']);
+      expect(controller.readStatus().queuedClipIds ?? []).toEqual([]);
+      expect(publish).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('retires a moved queued clip and cancels its replacement of the sounding Track voice', async () => {
+    const {
+      controller,
+      request,
+      verse,
+      fill,
+      rest,
+      apply,
+      track,
+      undo,
+      redo,
+      sent,
+      report,
+      publish,
+    } = launcher('1/4', true);
+    expect(await controller.command(request(verse.id))).toEqual({ ok: true });
+    const [drum, bass] = sent[0]!.clips!;
+    let queuedInstance: bigint | undefined;
+    publish.mockImplementationOnce(async (candidate) => {
+      const queued = candidate.clips!.find((clip) => clip.instanceId > bass!.instanceId)!;
+      queuedInstance = queued.instanceId;
+      expect(queued.trackKey).toBe(drum!.trackKey);
+      expect(candidate.clips).toContainEqual({ ...drum, stopRevision: candidate.revision });
+      report({
+        appliedRevision: candidate.revision,
+        frame: 128n,
+        activeInstanceIds: [drum!.instanceId, bass!.instanceId],
+        queuedInstanceIds: [queued.instanceId],
+      });
+    });
+    expect(await controller.command(request(fill.id, 'fill'))).toEqual({ ok: true });
+    expect(queuedInstance).toBeDefined();
+    expect(controller.readStatus()).toMatchObject({
+      playingClipIds: ['drum', 'bass'],
+      queuedClipIds: ['fill'],
+    });
+    expect(
+      await apply({
+        type: 'transferClip',
+        intent: 'move',
+        sceneId: rest.id,
+        track: track(1),
+        expected: { kind: 'stop' },
+        source: { sceneId: fill.id, track: track(), clipId: 'fill' },
+      }),
+    ).toMatchObject({ status: 'committed' });
+
+    const check = async () => {
+      expect(
+        await controller.command({
+          ...request(verse.id, 'bass'),
+          type: 'cancel-launch',
+          clipId: 'bass',
+        }),
+      ).toEqual({ ok: true });
+      expect(controller.readStatus().playingClipIds).toEqual(['drum', 'bass']);
+      expect(controller.readStatus().queuedClipIds ?? []).toEqual([]);
+      expect(publish).toHaveBeenCalledTimes(2);
+      const retained = sent[1]!.clips!;
+      expect(retained.map((clip) => clip.instanceId)).not.toContain(queuedInstance);
+      expect(retained.find((clip) => clip.instanceId === drum!.instanceId)).toMatchObject({
+        trackKey: drum!.trackKey,
+        stopRevision: undefined,
+      });
+      expect(retained.find((clip) => clip.instanceId === bass!.instanceId)).toBe(bass);
+    };
+    await check();
+    expect(await undo()).toMatchObject({ status: 'committed' });
+    await check();
+    expect(await redo()).toMatchObject({ status: 'committed' });
+    await check();
   });
 
   it('discards a slow instrument generation after transport Stop and starts fresh on retry', async () => {

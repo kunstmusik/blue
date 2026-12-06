@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve, win32 } from 'node:path';
 import { clipboardSaveRefs } from '../shared/project-editor/sound-object-clipboard';
 import {
   AudioClip,
@@ -13,7 +16,9 @@ import {
 } from '@blue/data';
 import { describe, expect, it } from 'vite-plus/test';
 import { assignScoreObjectId, createProjectEditorSnapshot } from '../shared/project-editor';
-import { clipsHistory } from './clips-history-test-support';
+import type { ClipCellExpected } from '../shared/project-editor/contract';
+import { isClipsPatch } from '../shared/project-editor/patch-clips';
+import { clipsHistory, clipsTransferHistory } from './clips-history-test-support';
 
 describe('Clips copying through project history', () => {
   it('restores a replaced Stop or clip in one Undo and reuses the pasted identity on Redo', async () => {
@@ -401,3 +406,335 @@ describe('Clips copying through project history', () => {
     expect(live.saveAsXML().toString()).toBe(xml);
   });
 });
+
+describe('atomic clip transfers', () => {
+  it.each(['other scene', 'other Track', 'other group'] as const)(
+    'moves a linked clip to the %s and restores both cells in one history step',
+    async (target) => {
+      const {
+        data,
+        scene,
+        otherScene,
+        track,
+        otherGroup,
+        linked,
+        definition,
+        commit,
+        request,
+        history,
+        undo,
+        redo,
+      } = clipsTransferHistory();
+      const sceneId = target === 'other Track' ? scene.id : otherScene.id;
+      const destination = () =>
+        track(target === 'other Track' ? 1 : 0, target === 'other group' ? otherGroup : undefined);
+      const expected: Record<typeof target, ClipCellExpected> = {
+        'other scene': { kind: 'stop' },
+        'other Track': { kind: 'keep' },
+        'other group': { kind: 'clip', clipId: 'audio-source' },
+      };
+      const read = (row: string, ref: ReturnType<typeof track>) =>
+        data.getClips().getCell(row, ref.rootGroupId, ref.trackId);
+      const source = read(scene.id, track());
+      const occupant = read(sceneId, destination());
+      const editorCell = createProjectEditorSnapshot(data, null).clips?.scenes[0]?.cells[0];
+      if (editorCell?.kind !== 'clip') throw new Error('Missing original editor target');
+      const original = data.saveToString();
+      const move = {
+        type: 'transferClip',
+        intent: 'move',
+        sceneId,
+        track: destination(),
+        expected: expected[target],
+        source: { sceneId: scene.id, track: track(), clipId: 'linked-source' },
+      } as const;
+      const operation = request(move);
+      const result = await history.commit(operation);
+      expect(result).toMatchObject({ status: 'committed', changedTargets: ['clips'] });
+      expect(await history.commit(operation)).toEqual(result);
+      expect(history.read().undoLabel).toBe('Move clip');
+      const moved = () => {
+        expect(read(scene.id, track())).toBeUndefined();
+        const cell = read(sceneId, destination());
+        expect(cell).toMatchObject({ kind: 'clip', id: 'linked-source', mode: 'loop' });
+        expect(cell?.kind === 'clip' && cell.item).toBe(linked);
+        expect(linked.getSoundObject()).toBe(definition);
+        expect(history.isDirty()).toBe(true);
+      };
+      moved();
+      expect(await undo()).toMatchObject({ status: 'committed' });
+      expect(read(scene.id, track())).toEqual(source);
+      expect(read(sceneId, destination())).toEqual(occupant);
+      expect(data.saveToString()).toBe(original);
+      expect(history.isDirty()).toBe(false);
+      expect(history.read().canUndo).toBe(false);
+      expect(await redo()).toMatchObject({ status: 'committed' });
+      moved();
+      const after = data.saveToString();
+      expect(
+        await commit({
+          score: {
+            type: 'updateSharedProperties',
+            target: editorCell.editorTarget,
+            patch: { name: 'Obsolete editor' },
+          },
+        }),
+      ).toMatchObject({ status: 'unchanged' });
+      expect(data.saveToString()).toBe(after);
+    },
+  );
+
+  it('copies a linked wrapper and a synced excerpt with fresh IDs and independent settings', async () => {
+    const {
+      data,
+      scene,
+      otherScene,
+      track,
+      otherGroup,
+      linked,
+      audio,
+      definition,
+      request,
+      history,
+      undo,
+      redo,
+    } = clipsTransferHistory();
+    const read = (row: string, ref: ReturnType<typeof track>) =>
+      data.getClips().getCell(row, ref.rootGroupId, ref.trackId);
+    const changes = [
+      {
+        source: { sceneId: scene.id, track: () => track(), clipId: 'linked-source' },
+        destination: { sceneId: otherScene.id, track: () => track() },
+        expected: { kind: 'stop' },
+        newClipId: 'linked-copy',
+        item: linked,
+        mode: 'loop',
+      },
+      {
+        source: {
+          sceneId: otherScene.id,
+          track: () => track(0, otherGroup),
+          clipId: 'audio-source',
+        },
+        destination: { sceneId: scene.id, track: () => track() },
+        expected: { kind: 'clip', clipId: 'linked-source' },
+        newClipId: 'audio-copy',
+        item: audio,
+        mode: 'oneShot',
+      },
+    ] as const;
+    for (const { source, destination, expected, newClipId, item, mode } of changes) {
+      const before = data.saveToString();
+      const priorDestination = read(destination.sceneId, destination.track());
+      history.markClean();
+      const operation = request({
+        type: 'transferClip',
+        intent: 'copy',
+        sceneId: destination.sceneId,
+        track: destination.track(),
+        source: { ...source, track: source.track() },
+        expected,
+        newClipId,
+      });
+      const result = await history.commit(operation);
+      expect(result).toMatchObject({ status: 'committed', changedTargets: ['clips'] });
+      expect(await history.commit(operation)).toEqual(result);
+      expect(history.read().undoLabel).toBe('Copy clip');
+      const after = data.saveToString();
+      const check = () => {
+        const copy = read(destination.sceneId, destination.track());
+        const original = read(source.sceneId, source.track());
+        expect(original?.kind === 'clip' && original.item).toBe(item);
+        expect(copy).toMatchObject({ id: newClipId, mode, kind: 'clip' });
+        if (copy?.kind !== 'clip') throw new Error('Missing copied item');
+        expect(copy.item).not.toBe(item);
+        expect(copy.item.getName()).toBe(item.getName());
+        expect(copy.item.getBackgroundColor()).toBe(item.getBackgroundColor());
+        if (item instanceof Instance) {
+          expect(copy.item).toBeInstanceOf(Instance);
+          expect((copy.item as Instance).getSoundObject()).toBe(definition);
+        } else {
+          expect(copy.item).toBeInstanceOf(AudioClip);
+          const excerpt = copy.item as AudioClip;
+          expect(excerpt.getAudioFile()).toBe(item.getAudioFile());
+          expect(excerpt.getExcerpt()).toEqual(item.getExcerpt());
+          expect(excerpt.getFileStartTime()).toBe(item.getFileStartTime());
+          expect(excerpt.isReverse()).toBe(true);
+        }
+        expect(history.isDirty()).toBe(true);
+      };
+      check();
+      expect(await undo()).toMatchObject({ status: 'committed' });
+      expect(read(destination.sceneId, destination.track())).toEqual(priorDestination);
+      expect(data.saveToString()).toBe(before);
+      expect(history.isDirty()).toBe(false);
+      expect(await redo()).toMatchObject({ status: 'committed' });
+      expect(data.saveToString()).toBe(after);
+      check();
+    }
+  });
+
+  it('rejects malformed, obsolete, or ambiguous intents and keeps same-bin drops unchanged', async () => {
+    const { data, scene, otherScene, otherGroup, track, apply, history, revision } =
+      clipsTransferHistory();
+    const move = {
+      type: 'transferClip',
+      intent: 'move',
+      sceneId: otherScene.id,
+      track: track(),
+      source: { sceneId: scene.id, track: track(), clipId: 'linked-source' },
+      expected: { kind: 'stop' },
+    } as const;
+    const copy = { ...move, intent: 'copy', newClipId: 'fresh' } as const;
+    expect(isClipsPatch(move)).toBe(true);
+    expect(isClipsPatch(copy)).toBe(true);
+    for (const invalid of [
+      { ...move, intent: 'duplicate' },
+      { ...move, newClipId: undefined },
+      { ...move, intent: 'copy' },
+      { ...copy, newClipId: '' },
+      { ...move, unknown: true },
+      { ...move, expected: { ...move.expected, clipId: 'unwanted' } },
+      { ...move, source: { ...move.source, unknown: true } },
+      { ...move, source: { ...move.source, track: { ...move.track, unknown: true } } },
+      { ...move, source: { ...move.source, track: { ...move.track, projectRevision: 1 } } },
+      { ...move, source: { ...move.source, track: { ...move.track, projectSessionId: 99 } } },
+    ]) {
+      expect(isClipsPatch(invalid)).toBe(false);
+    }
+    const before = data.saveToString();
+    for (const stale of [
+      { ...move, sceneId: 'missing' },
+      { ...move, source: { ...move.source, sceneId: 'missing' } },
+      { ...move, source: { ...move.source, clipId: 'obsolete' } },
+      { ...move, expected: { kind: 'keep' } },
+      { ...move, track: { ...move.track, trackId: 'missing' } },
+      { ...move, source: { ...move.source, track: { ...move.track, trackId: 'missing' } } },
+      {
+        ...move,
+        track: { ...move.track, projectRevision: 1 },
+        source: { ...move.source, track: { ...move.track, projectRevision: 1 } },
+      },
+      { ...copy, newClipId: 'linked-source' },
+      { ...copy, newClipId: 'audio-source' },
+      {
+        ...copy,
+        track: track(0, otherGroup),
+        newClipId: 'audio-source',
+        expected: { kind: 'clip', clipId: 'audio-source' },
+      },
+    ] as const) {
+      expect(await apply(stale)).toMatchObject({ status: 'invalid' });
+    }
+    for (const transfer of [move, copy]) {
+      expect(
+        await apply({
+          ...transfer,
+          sceneId: scene.id,
+          expected: { kind: 'clip', clipId: 'linked-source' },
+        }),
+      ).toMatchObject({ status: 'unchanged' });
+    }
+    expect(revision()).toBe(0);
+    expect(history.read().canUndo).toBe(false);
+    expect(history.isDirty()).toBe(false);
+    expect(data.saveToString()).toBe(before);
+  });
+});
+
+it.each(['relative', 'Windows'] as const)(
+  'copies the exact synced Score item with a %s media path into the original Clips base',
+  async (pathKind) => {
+    const directory = mkdtempSync(join(tmpdir(), 'blue-score-to-clips-'));
+    try {
+      const base = join(directory, 'original', 'project.blue');
+      const current = join(directory, 'moved', 'project.blue');
+      mkdirSync(dirname(base));
+      mkdirSync(dirname(current));
+      const {
+        data,
+        group,
+        otherGroup,
+        otherScene,
+        session,
+        history,
+        track,
+        apply,
+        undo,
+        redo,
+        audio,
+      } = clipsTransferHistory({ filePath: base });
+      session.publishPath(current);
+      const originalPath =
+        pathKind === 'relative'
+          ? join('samples', 'kick.wav')
+          : win32.join('W:/', 'recordings', 'kick.wav');
+      const unrelated = new AudioClip();
+      unrelated.setName(audio.getName());
+      const source = AudioClip.copyFrom(audio);
+      source.setAudioFile(originalPath);
+      source.setStartTime(TimePosition.beats(4));
+      group[0].push(unrelated, source);
+      const id = assignScoreObjectId(source, 'aclp');
+      const patch = () => ({
+        type: 'copyScore' as const,
+        sceneId: otherScene.id,
+        track: track(),
+        expected: { kind: 'stop' as const },
+        source: { track: track(), objectId: id, objectIndex: 1 },
+      });
+      const clean = data.saveToString();
+      expect(
+        await apply({
+          ...patch(),
+          track: track(0, otherGroup),
+          expected: { kind: 'clip', clipId: 'audio-source' },
+        }),
+      ).toMatchObject({ status: 'invalid', reason: expect.stringMatching(/source Track/) });
+      expect(
+        await apply({ ...patch(), source: { ...patch().source, objectId: 'deleted' } }),
+      ).toMatchObject({ status: 'invalid' });
+      expect(
+        await apply({ ...patch(), source: { ...patch().source, objectIndex: 0 } }),
+      ).toMatchObject({ status: 'invalid' });
+      expect(data.saveToString()).toBe(clean);
+      expect(history.isDirty()).toBe(false);
+      expect(await apply(patch())).toMatchObject({
+        status: 'committed',
+        changedTargets: ['clips'],
+      });
+      const read = () => {
+        const { rootGroupId, trackId } = track();
+        return data.getClips().getCell(otherScene.id, rootGroupId, trackId);
+      };
+      const check = () => {
+        const cell = read();
+        expect(cell).toMatchObject({ kind: 'clip', mode: 'oneShot' });
+        if (cell?.kind !== 'clip' || !(cell.item instanceof AudioClip))
+          throw new Error('Missing copied AudioClip');
+        expect(cell.item).not.toBe(source);
+        expect(cell.item.getExcerpt()).toEqual(source.getExcerpt());
+        expect(cell.item.getFileStartTime()).toBe(source.getFileStartTime());
+        expect(cell.item.isReverse()).toBe(true);
+        expect(cell.item.getStartTime().toBeats(data.getScore().getTimeContext())).toBe(0);
+        expect(source.getStartTime().toBeats(data.getScore().getTimeContext())).toBe(4);
+        if (pathKind === 'relative') {
+          expect(resolve(dirname(base), cell.item.getAudioFile())).toBe(
+            resolve(dirname(current), originalPath),
+          );
+        } else expect(cell.item.getAudioFile()).toBe(originalPath);
+        return cell.id;
+      };
+      const clipId = check();
+      expect(history.isDirty()).toBe(true);
+      expect(await undo()).toMatchObject({ status: 'committed' });
+      expect(read()).toMatchObject({ kind: 'stop' });
+      expect(history.isDirty()).toBe(false);
+      expect(await redo()).toMatchObject({ status: 'committed' });
+      expect(check()).toBe(clipId);
+      expect(history.isDirty()).toBe(true);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
