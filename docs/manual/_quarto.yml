@@ -42,6 +42,9 @@ project:
   resources:
     - COPYING.GFDL
     - images/score-timeline.png
+    - images/clips-grid.png
+    - images/clips-new-soundobject.png
+    - images/clips-place-in-score.png
     - images/orchestra.png
     - images/mixer.png
     - images/piano-roll.png

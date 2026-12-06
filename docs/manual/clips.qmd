@@ -1,27 +1,40 @@
 # Clips and scenes
 
-Open **Window → Editors → Clips**. Each column is a Track from the root
-[Score](score.qmd). If the project has no Tracks, choose **Add Track Layer**.
-Choose **Create Scene** to add a row. Find the column for the Track you want.
-Scene commands let you name, color, duplicate, reorder, and delete rows.
+Open **Window → Editors → Clips**. Each row is a **scene** and each column
+is a Track from the root [Score](score.qmd). A **bin** is where a scene and a
+Track meet. The triangle on a clip plays that clip. The triangle beside a
+scene name launches the row.
+
+![Verse launches three clips. Chorus switches the Bass to its fill, lets the drum loop carry on, and stops Cymbal.](images/clips-grid.png){fig-alt="Clips grid with Drums, Bass, and Cymbal Tracks. The Verse row has three clips. Chorus has a blank Drums bin, a Bass fill, and an outlined square Stop marker in Cymbal."}
 
 ## Create and edit a clip
 
-Double-click the empty body of a bin to create a **PianoRoll** and open its
-editor. To choose a different SoundObject, right-click the bin and pick its
-type. Double-click an existing clip's name to reopen its editor.
+1. If you have no Track columns, click **Add Track Layer**. To play notes,
+   assign an instrument using the musical-note button on the Track header
+   in Score.
+2. In Clips, click **Create Scene**, then double-click the empty body of a bin
+   in that row. Blue creates a **PianoRoll** and opens its editor.
+3. In the **Notes** tab, hold **Shift** and drag in the grid to draw a note.
+   Add a few notes, then click the triangle to the left of the clip name.
+   Double-click the name whenever you want to reopen the editor.
+
+To choose a different [SoundObject](soundobjects.qmd), right-click an empty
+bin and select a type. The scene's **…** menu lets you rename, color,
+duplicate, reorder, or delete the row.
+
+![The empty-bin context menu lists available SoundObjects. You can also import an audio file from this menu.](images/clips-new-soundobject.png){width="65%" fig-alt="Context menu opened from the empty Drums bin in the Break scene, with PianoRoll highlighted under New SoundObject."}
 
 A single click in an empty bin adds a square Stop marker. Click again to
 clear it. A blank bin allows the Track to keep playing when the scene
 launches. A Stop marker tells that scene to stop the Track. Editing the marker
 is one undoable action.
 
-
 Drop a single mono or stereo WAV or AIFF from your operating system or Blue's
-File Manager onto a bin. To import by keyboard, open the focused bin's context
-menu and choose **Import Audio…**. You can import into an empty bin or
-replace a Stop marker or an occupied bin. Blue uses the project's reference
-or managed-copy policy and opens the AudioClip editor with a One-shot at
+File Manager onto a bin. In the bin's context menu, choose **Import audio
+file…** or **Replace with audio file…**. Open that menu from the keyboard
+with **Shift+F10**. You can import into an empty bin or replace a Stop marker
+or an occupied bin. Blue uses the project's reference or managed-copy policy
+and opens the AudioClip editor with a One-shot at
 Original speed. Undo restores the preceding bin. Managed media stays
 available for Redo and for other references.
 
@@ -261,9 +274,12 @@ Score material can touch either end of a placement. Any overlap blocks the
 whole insertion.
 
 For a four-bar scene in 4/4, set a one-bar drum clip to **Loop**. Leave
-four-bar bass and a short cymbal in **One-shot**. At beat 16, a 16-beat span
-places drums at 16, 20, 24, and 28, with bass and cymbal each starting at 16.
+four-bar bass and a short cymbal in **One-shot**. Use insertion beat 16
+(bar five) and a 16-beat span to place drums at 16, 20, 24, and 28, with
+bass and cymbal each starting at 16.
 **Stop** and **Keep Playing** contribute no items.
+
+![The Verse scene preview shows four drum repeats and one item each for Bass and Cymbal. Place in Score inserts all six together.](images/clips-place-in-score.png){width="70%" fig-alt="Place Scene in Score dialog at insertion beat 16, listing four Drums intervals, one Bass interval, and one Cymbal interval before confirmation."}
 
 A bounded AudioClip at Original speed keeps its length in seconds. Across
 tempo changes, successive copies can occupy different numbers of Score beats.
