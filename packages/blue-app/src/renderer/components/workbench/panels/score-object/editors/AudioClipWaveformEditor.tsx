@@ -9,12 +9,19 @@ import React, {
 } from 'react';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import { isSyncedAudioClipMode, type AudioClipTimingEdit } from '@blue/data';
+import type {
+  ClipInstanceFeedbackStatus,
+  ClipPlaybackTimingMode,
+  ClipPlaybackTimingStatus,
+} from '../../../../../../shared/clip-playback';
+import { mapClipOutputPhaseToSourceSeconds } from '../../../../../../shared/project-editor/audio-clip-playback-clock';
 import type { ProjectDocumentCommitMetadata } from '../../../../../../shared/project-history';
 import {
   beatsToSeconds,
   secondsToBeats,
   type TimeConversionContext,
 } from '../../../../../time/time-unit-logic';
+import { useHostDocument } from '../../../../../hooks/use-host-document';
 import { useProjectHistory } from '../../../../../hooks/use-project-history';
 import { registerHistoryEditorSettlement } from '../../../../../lib/history-scope-router';
 import { getProjectDocumentRevision, useProjectStore } from '../../../../../stores/project-store';
@@ -23,6 +30,7 @@ import {
   PopoutContextMenuPortal,
   portalEventIsolationProps,
 } from '../../../../../hooks/host-portals';
+import { useClipInstancePhase } from '../../clips/use-clip-playback';
 import WaveformBody from '../../score/bar-renderers/WaveformBody';
 import { buildVisibleFadePolygon } from '../../score/bar-renderers/audio-fade-renderer';
 import type { ScoreObjectEditorComponentProps } from '../editor-registry';
@@ -100,6 +108,10 @@ export interface AudioClipWaveformEditorProps {
   onSetDownbeatAtCursor: (seconds: number) => void;
   onError: (message: string) => void;
   calibrationBpm?: number;
+  activeInstance?: ClipInstanceFeedbackStatus | null;
+  playbackTiming?: ClipPlaybackTimingStatus;
+  playbackTimingMode?: ClipPlaybackTimingMode;
+  displayedMediaIdentity?: string | null;
 }
 
 type AudioClipEditorSnapshot = Extract<
@@ -130,6 +142,10 @@ function AudioClipWaveformEditorContent({
   onSetDownbeatAtCursor,
   onError,
   calibrationBpm,
+  activeInstance,
+  playbackTiming,
+  playbackTimingMode,
+  displayedMediaIdentity,
 }: AudioClipWaveformEditorProps & {
   editor: AudioClipEditorSnapshot;
 }): React.ReactElement {
@@ -553,6 +569,55 @@ function AudioClipWaveformEditorContent({
   const startPx = secondsToPx(activeStart);
   const endPx = secondsToPx(activeEnd);
   const cursorPx = secondsToPx(sourceCursor);
+
+  const hostDocument = useHostDocument();
+  const effectiveHostDoc = viewportRef.current?.ownerDocument ?? hostDocument;
+  const mediaMatches =
+    Boolean(displayedMediaIdentity) &&
+    Boolean(activeInstance?.audioSource?.mediaIdentity) &&
+    displayedMediaIdentity === activeInstance?.audioSource?.mediaIdentity;
+  const projectedPhaseFrames = useClipInstancePhase(
+    mediaMatches ? activeInstance : null,
+    playbackTiming,
+    playbackTimingMode,
+    effectiveHostDoc,
+  );
+  const playheadSourceSeconds = useMemo(() => {
+    if (
+      !mediaMatches ||
+      projectedPhaseFrames === null ||
+      !activeInstance?.audioSource ||
+      !playbackTiming ||
+      playbackTiming.mode !== 'precise' ||
+      playbackTimingMode !== 'precise'
+    ) {
+      return null;
+    }
+    const src = activeInstance.audioSource;
+    return mapClipOutputPhaseToSourceSeconds({
+      phaseFrames: projectedPhaseFrames,
+      cycleFrames: activeInstance.cycleFrames,
+      preparedOutputFrames: src.preparedOutputFrames,
+      outputSampleRate: playbackTiming.sampleRate,
+      sourceSampleRate: src.sourceSampleRate,
+      sourceFrames: src.sourceFrames,
+      fileStartTime: src.excerptStartSeconds ?? src.fileStartTime,
+      excerpt:
+        src.excerptStartSeconds !== undefined && src.excerptEndSeconds !== undefined
+          ? {
+              mode: src.readerMode === 'prepared-excerpt' ? 'sync' : 'original',
+              endSeconds: src.excerptEndSeconds,
+            }
+          : undefined,
+      looping: src.looping,
+      reverse: src.reverse,
+      prepared: src.readerMode === 'prepared-excerpt' || src.readerMode === 'prepared-legacy',
+    });
+  }, [activeInstance, mediaMatches, playbackTiming, playbackTimingMode, projectedPhaseFrames]);
+  const playheadPx =
+    playheadSourceSeconds !== null && Number.isFinite(playheadSourceSeconds)
+      ? secondsToPx(playheadSourceSeconds)
+      : null;
   const dpr = viewportRef.current?.ownerDocument.defaultView?.devicePixelRatio || 1;
   const desiredPixelSecond =
     visibleSpan > 0 && size.width > 0 ? (size.width * dpr) / visibleSpan : 256;
@@ -800,6 +865,20 @@ function AudioClipWaveformEditorContent({
                 style={{ left: cursorPx }}
               />
             )}
+
+            {/* Transient playback head */}
+            {canDraw &&
+              playheadPx !== null &&
+              Number.isFinite(playheadPx) &&
+              playheadPx >= 0 &&
+              playheadPx <= size.width && (
+                <div
+                  aria-hidden="true"
+                  data-playback-head="true"
+                  className="pointer-events-none absolute inset-y-0 z-10 border-l-2 border-emerald-400"
+                  style={{ left: playheadPx }}
+                />
+              )}
 
             {/* Draggable excerpt start handle */}
             {canDraw && startPx >= -8 && startPx <= size.width + 8 && (

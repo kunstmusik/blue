@@ -9,7 +9,9 @@ import type {
 } from '../../../../shared/project-editor';
 import type { ProjectDocumentCommitMetadata } from '../../../../shared/project-history';
 import { resolveEditorComponent } from './score-object/editor-registry';
+import AudioClipScoreObjectEditor from './score-object/editors/AudioClipScoreObjectEditor';
 import { applyPatchToDocument } from './score-object/score-object-document-reducer';
+import { useClipPlayback } from './clips/use-clip-playback';
 export { applyPatchToDocument };
 
 function EmptyState({ message }: { message: string }): React.ReactElement {
@@ -79,6 +81,23 @@ export default function ScoreObjectEditorPanel(): React.ReactElement {
   const audioClipEditorPreview = useProjectStore((s) =>
     selectedObjectId ? (s.audioClipEditorPreviewByObjectId[selectedObjectId] ?? null) : null,
   );
+  const { instances, timing, timingMode } = useClipPlayback();
+  const clipPlayback = useMemo(() => {
+    if (!document || document.editor.kind !== 'audioClip' || !document.target.clips) {
+      return undefined;
+    }
+    const { sceneId, groupId, trackId, clipId } = document.target.clips;
+    const activeInstance =
+      instances.find(
+        (inst) =>
+          inst.state === 'active' &&
+          inst.sceneId === sceneId &&
+          inst.groupId === groupId &&
+          inst.trackId === trackId &&
+          inst.clipId === clipId,
+      ) ?? null;
+    return { activeInstance, timing, timingMode };
+  }, [document, instances, timing, timingMode]);
 
   useEffect(() => {
     if (!loaded || !selectedObjectId) {
@@ -240,7 +259,16 @@ export default function ScoreObjectEditorPanel(): React.ReactElement {
   return (
     <div className="flex flex-col h-full bg-blue-bg">
       <div className="flex-1 overflow-hidden">
-        <EditorComponent document={displayed} projectUdos={projectUdos} onPatch={handlePatch} />
+        {displayed.editor.kind === 'audioClip' ? (
+          <AudioClipScoreObjectEditor
+            document={displayed}
+            projectUdos={projectUdos}
+            onPatch={handlePatch}
+            clipPlayback={clipPlayback}
+          />
+        ) : (
+          <EditorComponent document={displayed} projectUdos={projectUdos} onPatch={handlePatch} />
+        )}
       </div>
     </div>
   );

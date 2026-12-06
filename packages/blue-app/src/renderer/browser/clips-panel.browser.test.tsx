@@ -26,7 +26,11 @@ import {
   type ClipPlacementPreviewRequest,
   type TrackLayerGroupSnapshot,
 } from '../../shared/project-editor';
-import type { ClipPlaybackStatus } from '../../shared/clip-playback';
+import type {
+  ClipEligibilityRequest,
+  ClipEligibilityResult,
+  ClipPlaybackStatus,
+} from '../../shared/clip-playback';
 import {
   BLUE_FILE_MANAGER_DRAG_MIME,
   serializeFileManagerDragPayload,
@@ -63,8 +67,11 @@ let root: Root | undefined;
 let popout: Window | null = null;
 const commitProjectHistory = vi.fn();
 const requestClipPlayback = vi.fn();
+const getClipPlaybackStatus = vi.fn<() => Promise<ClipPlaybackStatus>>();
 const acknowledgeHistoryBoundary = vi.fn(async () => {});
 let onPlaybackStatus: ((status: ClipPlaybackStatus) => void) | undefined;
+let playbackStatusSubscribeCount = 0;
+let playbackStatusUnsubscribeCount = 0;
 
 const preview =
   vi.fn<
@@ -136,16 +143,27 @@ beforeEach(() => {
   commitProjectHistory.mockResolvedValue({ status: 'committed' });
   acknowledgeHistoryBoundary.mockClear();
   requestClipPlayback.mockReset().mockResolvedValue({ ok: true });
+  getClipPlaybackStatus.mockReset().mockImplementation(async () => ({
+    documentId: null,
+    sessionId: useProjectStore.getState().sessionId,
+    performanceId: null,
+    sequence: 0,
+    playingClipIds: [],
+  }));
+  playbackStatusSubscribeCount = 0;
+  playbackStatusUnsubscribeCount = 0;
   vi.stubGlobal('blueAPI', {
     commitProjectHistory,
     previewClipPlacement: preview,
     requestClipPlayback,
     acknowledgeHistoryBoundary,
-    getClipPlaybackStatus: async () => ({ documentId: null, sequence: 0, playingClipIds: [] }),
+    getClipPlaybackStatus,
     onClipPlaybackStatus: (listener: (status: ClipPlaybackStatus) => void) => {
+      playbackStatusSubscribeCount++;
       onPlaybackStatus = listener;
       return () => {
-        onPlaybackStatus = undefined;
+        playbackStatusUnsubscribeCount++;
+        if (onPlaybackStatus === listener) onPlaybackStatus = undefined;
       };
     },
   });
@@ -690,6 +708,7 @@ it('selects an occupied body and launches or stops only through the runtime tran
       documentId: 'band',
       revision: 0,
       sessionId: 23,
+      performanceId: null,
       type: 'launch-clip',
       sceneId: useProjectStore.getState().clips.scenes[0].id,
       clipId: 'clip-0',
@@ -698,21 +717,33 @@ it('selects an occupied body and launches or stops only through the runtime tran
     act(() =>
       onPlaybackStatus?.({
         documentId: 'different-project',
+        sessionId: 23,
+        performanceId: 'perf-other',
         sequence: 1,
         playingClipIds: ['clip-0'],
       }),
     );
     await expect.element(launch).toBeVisible();
-    act(() => onPlaybackStatus?.({ documentId: 'band', sequence: 2, playingClipIds: ['clip-0'] }));
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'band',
+        sessionId: 23,
+        performanceId: 'perf-1',
+        sequence: 2,
+        playingClipIds: ['clip-0'],
+      }),
+    );
     const stop = page.getByRole('button', { name: 'Stop Lead in Verse on Lead' });
     await stop.click();
     expect(requestClipPlayback).toHaveBeenLastCalledWith(
-      expect.objectContaining({ type: 'stop-clip', clipId: 'clip-0' }),
+      expect.objectContaining({ type: 'stop-clip', clipId: 'clip-0', performanceId: 'perf-1' }),
     );
     await expect.element(stop).toBeVisible();
     act(() =>
       onPlaybackStatus?.({
         documentId: 'band',
+        sessionId: 23,
+        performanceId: 'perf-1',
         sequence: 3,
         playingClipIds: ['clip-0'],
         queuedClipIds: ['clip-0'],
@@ -723,16 +754,30 @@ it('selects an occupied body and launches or stops only through the runtime tran
     });
     await queued.click();
     expect(requestClipPlayback).toHaveBeenLastCalledWith(
-      expect.objectContaining({ type: 'cancel-launch', clipId: 'clip-0' }),
+      expect.objectContaining({
+        type: 'cancel-launch',
+        clipId: 'clip-0',
+        performanceId: 'perf-1',
+      }),
     );
-    act(() => onPlaybackStatus?.({ documentId: 'band', sequence: 4, playingClipIds: [] }));
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'band',
+        sessionId: 23,
+        performanceId: 'perf-1',
+        sequence: 4,
+        playingClipIds: [],
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
     await expect.element(launch).toBeVisible();
     const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
     try {
       requestClipPlayback.mockResolvedValueOnce({ ok: false, reason: 'Runtime Score is busy.' });
       await page.getByRole('button', { name: 'Launch scene Verse' }).click();
       expect(requestClipPlayback).toHaveBeenLastCalledWith(
-        expect.objectContaining({ type: 'launch-scene' }),
+        expect.objectContaining({ type: 'launch-scene', performanceId: 'perf-1' }),
       );
       await vi.waitFor(() =>
         expect(toastError).toHaveBeenCalledWith(
@@ -752,6 +797,1344 @@ it('selects an occupied body and launches or stops only through the runtime tran
     expect(commitProjectHistory).not.toHaveBeenCalled();
   } finally {
     open.mockRestore();
+  }
+});
+
+it.each(['docked', 'detached'])(
+  'drops obsolete deferred transport gestures and results from the %s grid',
+  async (kind) => {
+    const { host } = keyboardHost(kind, 'clips-deferred-transport');
+    placementFixture([
+      { name: 'Lead', beats: 4 },
+      { name: 'Bass', beats: 4 },
+    ]);
+    mount(host);
+    const changePerformance = (sequence: number, performanceId: string) => {
+      act(() =>
+        onPlaybackStatus?.({
+          documentId: 'band',
+          sessionId: 23,
+          performanceId,
+          sequence,
+          playingClipIds: ['clip-0'],
+          queuedClipIds: ['clip-1'],
+        }),
+      );
+    };
+    const click = (label: string) => {
+      const button = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      expect(button).toBeTruthy();
+      act(() => button!.click());
+    };
+    changePerformance(1, 'first');
+
+    let commit!: (result: unknown) => void;
+    commitProjectHistory.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          commit = resolve;
+        }),
+    );
+    click('Add stop marker in Verse on Keep');
+    await vi.waitFor(() => expect(commitProjectHistory).toHaveBeenCalledTimes(1));
+    click('Launch scene Verse');
+    click('Stop Lead in Verse on Lead');
+    click('Cancel queued launch of Bass in Verse on Bass');
+    click('Stop All Clips');
+    changePerformance(2, 'replacement');
+    await act(async () => {
+      commit({ status: 'committed' });
+    });
+    expect(requestClipPlayback).not.toHaveBeenCalled();
+
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    try {
+      let finish!: (result: unknown) => void;
+      requestClipPlayback.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      click('Stop All Clips');
+      await vi.waitFor(() =>
+        expect(requestClipPlayback).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'stop-all', performanceId: 'replacement' }),
+        ),
+      );
+      if (popout) popout.dispatchEvent(new Event('pagehide'));
+      else changePerformance(3, 'third');
+      await act(async () => {
+        finish({ ok: false, reason: 'Obsolete playback error' });
+      });
+      expect(toastError).not.toHaveBeenCalled();
+    } finally {
+      toastError.mockRestore();
+    }
+  },
+);
+
+it('shares one status subscription across docked and detached panels and fences late reads on close/reattach', async () => {
+  placementFixture([{ name: 'Lead', beats: 2 }]);
+  let resolveInitialRead: ((status: ClipPlaybackStatus) => void) | undefined;
+  getClipPlaybackStatus.mockImplementationOnce(
+    () =>
+      new Promise<ClipPlaybackStatus>((resolve) => {
+        resolveInitialRead = resolve;
+      }),
+  );
+
+  // Mount docked panel (registers one push listener and one initial read).
+  mount();
+  expect(playbackStatusSubscribeCount).toBe(1);
+  expect(getClipPlaybackStatus).toHaveBeenCalledTimes(1);
+
+  // Mount detached panel concurrently — reuses the shared store without extra reads/subscriptions.
+  popout = window.open('about:blank', 'clips-shared-sub-popout', 'popup,width=850,height=700');
+  expect(popout).toBeTruthy();
+  const popoutNode = popout!.document.createElement('div');
+  popout!.document.body.appendChild(popoutNode);
+  const popoutRoot = createRoot(popoutNode);
+  try {
+    act(() =>
+      popoutRoot.render(
+        <HostDocumentContext.Provider value={popout!.document}>
+          <ClipsPanel />
+        </HostDocumentContext.Provider>,
+      ),
+    );
+    expect(playbackStatusSubscribeCount).toBe(1);
+    expect(getClipPlaybackStatus).toHaveBeenCalledTimes(1);
+
+    // A newer push arrives before the initial read resolves.
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'band',
+        sessionId: 23,
+        performanceId: 'perf-1',
+        sequence: 2,
+        playingClipIds: ['clip-0'],
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
+    await expect
+      .element(page.getByRole('button', { name: 'Stop Lead in Verse on Lead' }))
+      .toBeVisible();
+    expect(
+      popout!.document.querySelector('button[aria-label="Stop Lead in Verse on Lead"]'),
+    ).toBeTruthy();
+
+    // Late initial read with older sequence (0) must not overwrite sequence 2.
+    await act(async () => {
+      resolveInitialRead?.({
+        documentId: null,
+        sessionId: 23,
+        performanceId: null,
+        sequence: 0,
+        playingClipIds: [],
+      });
+    });
+    await expect
+      .element(page.getByRole('button', { name: 'Stop Lead in Verse on Lead' }))
+      .toBeVisible();
+
+    // Unmount docked panel while detached stays open: subscription stays alive.
+    act(() => root?.unmount());
+    root = undefined;
+    expect(playbackStatusUnsubscribeCount).toBe(0);
+
+    // Reopen docked panel: immediately reflects active state without extra subscription.
+    mount();
+    expect(playbackStatusSubscribeCount).toBe(1);
+    await expect
+      .element(page.getByRole('button', { name: 'Stop Lead in Verse on Lead' }))
+      .toBeVisible();
+
+    // Close BOTH panels -> drops subscription cleanly.
+    act(() => popoutRoot.unmount());
+    act(() => root?.unmount());
+    root = undefined;
+    expect(playbackStatusUnsubscribeCount).toBe(1);
+
+    // Reopen after full close: re-subscribes and reads current owner state.
+    let resolveReopenRead: ((status: ClipPlaybackStatus) => void) | undefined;
+    getClipPlaybackStatus.mockImplementationOnce(
+      () =>
+        new Promise<ClipPlaybackStatus>((resolve) => {
+          resolveReopenRead = resolve;
+        }),
+    );
+    mount();
+    expect(playbackStatusSubscribeCount).toBe(2);
+    expect(getClipPlaybackStatus).toHaveBeenCalledTimes(2);
+
+    // A reset push arrives (sequence 4) before the reopen read finishes with stale sequence 3.
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: null,
+        sessionId: 23,
+        performanceId: null,
+        sequence: 4,
+        playingClipIds: [],
+      }),
+    );
+    await act(async () => {
+      resolveReopenRead?.({
+        documentId: 'band',
+        sessionId: 23,
+        performanceId: 'perf-1',
+        sequence: 3,
+        playingClipIds: ['clip-0'],
+      });
+    });
+    await expect
+      .element(page.getByRole('button', { name: 'Launch Lead in Verse on Lead' }))
+      .toBeVisible();
+
+    // A push for sequence 5 starts playback, and changing sessionId clears it immediately.
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'band',
+        sessionId: 23,
+        performanceId: 'perf-2',
+        sequence: 5,
+        playingClipIds: ['clip-0'],
+      }),
+    );
+    await expect
+      .element(page.getByRole('button', { name: 'Stop Lead in Verse on Lead' }))
+      .toBeVisible();
+
+    act(() => {
+      useProjectStore.getState().setProjectInfo({
+        ...createEmptyProjectEditorSnapshot(),
+        sessionId: 24,
+        documentId: 'band',
+        loaded: true,
+        score: useProjectStore.getState().score,
+        clips: useProjectStore.getState().clips,
+      });
+    });
+    await expect
+      .element(page.getByRole('button', { name: 'Launch Lead in Verse on Lead' }))
+      .toBeVisible();
+  } finally {
+    act(() => popoutRoot.unmount());
+  }
+});
+
+it.each(['main', 'detached'])(
+  'executes Track Stop, Stop All Clips, and Cancel queued stop by keyboard independent of cell selection in the %s window',
+  async (hostKind) => {
+    const { host, tabTo, press } = keyboardHost(hostKind, 'clips-scoped-stop-keys');
+    const fixture = placementFixture([
+      { name: 'Drums', beats: 4, loop: true },
+      { name: 'Bass', beats: 16, loop: true },
+    ]);
+    const groupId = fixture.data.getClips().getScene(useProjectStore.getState().clips.scenes[0].id)!
+      .cells[0]!.groupId;
+    const drumsTrackId = fixture.data
+      .getClips()
+      .getScene(useProjectStore.getState().clips.scenes[0].id)!.cells[0]!.trackId;
+    const sceneId = useProjectStore.getState().clips.scenes[0].id;
+    mount(host);
+
+    const grid = host.querySelector<HTMLElement>('[role="grid"][aria-label="Clips"]')!;
+    expect(grid).toBeTruthy();
+    expect(grid.querySelectorAll('[scope="col"]')).toHaveLength(5);
+    const drumsHeader = host.querySelector<HTMLElement>('th[scope="col"][aria-label="Drums"]')!;
+    expect(drumsHeader).toBeTruthy();
+
+    // Select Bass bin and confirm roving focus works independently of header/toolbar stops.
+    const bassBody = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Verse, Band / Bass, Clip Bass, Loop"]',
+    )!;
+    expect(bassBody).toBeTruthy();
+    act(() => {
+      bassBody.focus();
+      bassBody.click();
+    });
+    expect(useScoreSelectionStore.getState().selectedObjectTarget?.clips?.clipId).toBe('clip-1');
+    await press('ArrowLeft');
+    expect(host.activeElement?.getAttribute('aria-label')).toBe(
+      'Verse, Band / Drums, Clip Drums, Loop',
+    );
+    await press('ArrowRight');
+    expect(host.activeElement).toBe(bassBody);
+
+    // Sounding performance with both Drums and Bass active.
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'band',
+        sessionId: 23,
+        performanceId: 'perf-1',
+        sequence: 1,
+        playingClipIds: ['clip-0', 'clip-1'],
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
+
+    // Keyboard-focus Track Stop for Drums without changing selected Bass cell.
+    const stopDrums = host.querySelector<HTMLButtonElement>('button[aria-label="Stop Drums"]')!;
+    expect(stopDrums).toBeTruthy();
+    await tabTo(stopDrums);
+    await press('Enter');
+    expect(requestClipPlayback).toHaveBeenLastCalledWith({
+      documentId: 'band',
+      sessionId: 23,
+      revision: 0,
+      performanceId: 'perf-1',
+      type: 'stop-track',
+      groupId,
+      trackId: drumsTrackId,
+    });
+    expect(useScoreSelectionStore.getState().selectedObjectTarget?.clips?.clipId).toBe('clip-1');
+    expect(host.querySelector('[role="alert"]:not(:empty)')).toBeNull();
+
+    // Pending stop arrives: accessible text is present without relying on color/animation.
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'band',
+        sessionId: 23,
+        performanceId: 'perf-1',
+        sequence: 2,
+        playingClipIds: ['clip-0', 'clip-1'],
+        pendingStops: [
+          {
+            groupId,
+            trackId: drumsTrackId,
+            clipId: 'clip-0',
+            instanceId: '1',
+            stopRevision: '2',
+            quantizationLabel: '1 bar',
+          },
+        ],
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
+
+    const drumsBin = host
+      .querySelector('button[aria-label^="Stop Drums in Verse on Drums"]')
+      ?.closest('[data-playing]') as HTMLElement | null;
+    expect(drumsBin?.dataset.playing).toBe('true');
+    expect(drumsBin?.dataset.stopping).toBe('true');
+    expect(drumsHeader.textContent).toContain('Stopping (1 bar)');
+    expect(drumsBin?.textContent).toContain('Stopping');
+    expect(host.querySelector('[data-clips-playback-status]')?.textContent).toContain('1 bar');
+    expect(host.querySelector('[role="alert"]:not(:empty)')).toBeNull();
+
+    // Keyboard-focus Cancel queued stop on Drums.
+    const cancelDrums = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Cancel queued stop on Drums"]',
+    )!;
+    expect(cancelDrums).toBeTruthy();
+    await tabTo(cancelDrums);
+    await press('Enter');
+    expect(requestClipPlayback).toHaveBeenLastCalledWith({
+      documentId: 'band',
+      sessionId: 23,
+      revision: 0,
+      performanceId: 'perf-1',
+      type: 'cancel-track-stop',
+      groupId,
+      trackId: drumsTrackId,
+      instanceId: '1',
+      stopRevision: '2',
+    });
+
+    // Direct bin Stop remains immediate.
+    const directStopBass = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Stop Bass in Verse on Bass"]',
+    )!;
+    expect(directStopBass).toBeTruthy();
+    act(() => directStopBass.click());
+    await vi.waitFor(() =>
+      expect(requestClipPlayback).toHaveBeenLastCalledWith({
+        documentId: 'band',
+        sessionId: 23,
+        revision: 0,
+        performanceId: 'perf-1',
+        type: 'stop-clip',
+        sceneId,
+        clipId: 'clip-1',
+      }),
+    );
+
+    // Keyboard-focus Stop All Clips in the toolbar.
+    const stopAll = host.querySelector<HTMLButtonElement>('button[aria-label="Stop All Clips"]')!;
+    expect(stopAll).toBeTruthy();
+    await tabTo(stopAll);
+    await press('Space');
+    expect(requestClipPlayback).toHaveBeenLastCalledWith({
+      documentId: 'band',
+      sessionId: 23,
+      revision: 0,
+      performanceId: 'perf-1',
+      type: 'stop-all',
+    });
+  },
+);
+
+it.each(['main', 'detached'])(
+  'inspects all six eligibility examples and mixed scenes before launch in the %s window',
+  async (hostKind) => {
+    const { host } = keyboardHost(hostKind, 'clips-eligibility-examples');
+    const fixture = placementFixture([
+      { name: 'Piano', clipName: 'PianoRollClip', beats: 4 },
+      { name: 'Score', clipName: 'NumericScoreClip', beats: 4 },
+      { name: 'Link', clipName: 'LinkedInstanceClip', beats: 4 },
+      { name: 'Gen', clipName: 'GeneratorClip', beats: 4 },
+      { name: 'Audio', clipName: 'MissingAudioClip', beats: 4, audio: true },
+    ]);
+    const sceneId = useProjectStore.getState().clips.scenes[0].id;
+    const cells = fixture.data.getClips().getScene(sceneId)!.cells;
+    const [pianoCell, scoreCell, instanceCell, generatorCell, audioCell] = cells as Array<
+      Extract<(typeof cells)[number], { kind: 'clip' }>
+    >;
+
+    let repaired = false;
+    const readClipEligibility = vi.fn(
+      async (req: ClipEligibilityRequest): Promise<ClipEligibilityResult> => {
+        const base = {
+          documentId: req.documentId,
+          sessionId: req.sessionId,
+          revision: req.revision,
+          mediaAnchor: 'anchor-1',
+          sceneId: req.sceneId,
+          ...(req.clipId !== undefined ? { clipId: req.clipId } : {}),
+        };
+        if (req.clipId === pianoCell.id) {
+          return {
+            ...base,
+            status: 'passed',
+            reasons: [],
+            deferredChecks: ['Final orchestra compilation runs at launch.'],
+          };
+        }
+        if (req.clipId === scoreCell.id) {
+          return {
+            ...base,
+            status: 'passed',
+            reasons: [],
+            deferredChecks: ['Target instrument output is verified at launch.'],
+          };
+        }
+        if (req.clipId === instanceCell.id) {
+          return {
+            ...base,
+            status: 'passed',
+            reasons: [],
+            deferredChecks: [],
+          };
+        }
+        if (req.clipId === generatorCell.id) {
+          return {
+            ...base,
+            status: 'blocked',
+            reasons: [
+              {
+                kind: 'bin',
+                status: 'blocked',
+                code: 'unsupported-clip-source',
+                message: 'Unsupported generator SoundObject for live Clips playback.',
+                remedy: 'Use a PianoRoll, numeric GenericScore, compatible Instance, or AudioClip.',
+                sceneId: req.sceneId,
+                groupId: generatorCell.groupId,
+                trackId: generatorCell.trackId,
+                clipId: generatorCell.id,
+              },
+            ],
+            deferredChecks: [],
+          };
+        }
+        if (req.clipId === audioCell.id) {
+          if (!repaired) {
+            return {
+              ...base,
+              status: 'blocked',
+              reasons: [
+                {
+                  kind: 'bin',
+                  status: 'blocked',
+                  code: 'missing-audio-file',
+                  message: 'Missing audio file for AudioClip.',
+                  remedy: 'Relink the recording to an existing WAV/AIFF file.',
+                  sceneId: req.sceneId,
+                  groupId: audioCell.groupId,
+                  trackId: audioCell.trackId,
+                  clipId: audioCell.id,
+                },
+              ],
+              deferredChecks: [],
+            };
+          }
+          return {
+            ...base,
+            status: 'passed',
+            reasons: [],
+            deferredChecks: [],
+          };
+        }
+        // Mixed scene inspection: identifies affected Track & bin blockers while preserving checks.
+        return {
+          ...base,
+          status: 'blocked',
+          reasons: [
+            {
+              kind: 'bin',
+              status: 'blocked',
+              code: 'unsupported-clip-source',
+              message: 'Unsupported generator SoundObject.',
+              remedy: 'Replace or edit this bin before launching the scene.',
+              sceneId: req.sceneId,
+              groupId: generatorCell.groupId,
+              trackId: generatorCell.trackId,
+              clipId: generatorCell.id,
+            },
+            {
+              kind: 'bin',
+              status: 'blocked',
+              code: 'missing-audio-file',
+              message: 'Missing audio file.',
+              remedy: 'Relink the audio file.',
+              sceneId: req.sceneId,
+              groupId: audioCell.groupId,
+              trackId: audioCell.trackId,
+              clipId: audioCell.id,
+            },
+          ],
+          deferredChecks: [],
+        };
+      },
+    );
+    window.blueAPI = { ...globalThis.window.blueAPI, readClipEligibility };
+
+    mount(host);
+    const statusRegion = () => host.querySelector<HTMLElement>('[role="status"]');
+
+    // Initial selection defaults to scene row 0 -> mixed scene inspection.
+    await vi.waitFor(() => expect(statusRegion()?.textContent).toContain('Known blocker'));
+    expect(statusRegion()?.textContent).toContain('Gen');
+    expect(statusRegion()?.textContent).toContain('Audio');
+    expect(statusRegion()?.textContent).toContain('Relink the audio file.');
+
+    // Example 1: playable PianoRoll
+    const selectBin = (trackName: string, clipName: string) => {
+      const btn = host.querySelector<HTMLButtonElement>(
+        `button[aria-label="Verse, Band / ${trackName}, Clip ${clipName}, One-shot"]`,
+      )!;
+      expect(btn).toBeTruthy();
+      act(() => {
+        btn.focus();
+        btn.click();
+      });
+    };
+
+    selectBin('Piano', 'PianoRollClip');
+    await vi.waitFor(() =>
+      expect(statusRegion()?.textContent).toContain('Passed available checks'),
+    );
+    expect(statusRegion()?.textContent).toContain('Final orchestra compilation runs at launch.');
+
+    // Example 2: numeric GenericScore
+    selectBin('Score', 'NumericScoreClip');
+    await vi.waitFor(() =>
+      expect(statusRegion()?.textContent).toContain(
+        'Target instrument output is verified at launch.',
+      ),
+    );
+
+    // Example 3: linked Instance
+    selectBin('Link', 'LinkedInstanceClip');
+    await vi.waitFor(() =>
+      expect(statusRegion()?.textContent).toContain('Passed available checks'),
+    );
+
+    // Example 4: unsupported generator
+    selectBin('Gen', 'GeneratorClip');
+    await vi.waitFor(() => expect(statusRegion()?.textContent).toContain('Known blocker'));
+    expect(statusRegion()?.textContent).toContain(
+      'Unsupported generator SoundObject for live Clips playback.',
+    );
+    expect(statusRegion()?.textContent).toContain(
+      'Use a PianoRoll, numeric GenericScore, compatible Instance, or AudioClip.',
+    );
+
+    // Example 5: missing AudioClip
+    selectBin('Audio', 'MissingAudioClip');
+    await vi.waitFor(() =>
+      expect(statusRegion()?.textContent).toContain('Missing audio file for AudioClip.'),
+    );
+    expect(statusRegion()?.textContent).toContain(
+      'Relink the recording to an existing WAV/AIFF file.',
+    );
+
+    // Example 6: repaired/relinked AudioClip refreshes when revision updates.
+    repaired = true;
+    act(() => fixture.publish(1));
+    await vi.waitFor(() =>
+      expect(statusRegion()?.textContent).toContain('Passed available checks'),
+    );
+
+    // Empty / Stop cell clears inspection without triggering an unnecessary read.
+    const callsBeforeStopCell = readClipEligibility.mock.calls.length;
+    const stopCell = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Verse, Band / Stop, Stop"]',
+    )!;
+    act(() => {
+      stopCell.focus();
+      stopCell.click();
+    });
+    expect(statusRegion()).toBeNull();
+    expect(readClipEligibility).toHaveBeenCalledTimes(callsBeforeStopCell);
+
+    expect(host.querySelector('[role="alert"]:not(:empty)')).toBeNull();
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+  },
+);
+
+it('shows Checking immediately and drops late eligibility responses on selection, revision, Save As, and project changes', async () => {
+  const fixture = placementFixture([
+    { name: 'Piano', clipName: 'PianoClip', beats: 4 },
+    { name: 'Audio', clipName: 'AudioClip', beats: 4, audio: true },
+  ]);
+  const sceneId = useProjectStore.getState().clips.scenes[0].id;
+  const cells = fixture.data.getClips().getScene(sceneId)!.cells;
+  const [pianoCell, audioCell] = cells as Array<Extract<(typeof cells)[number], { kind: 'clip' }>>;
+
+  const pendingResolvers: Array<(res: ClipEligibilityResult) => void> = [];
+  const readClipEligibility = vi.fn(
+    (_request: ClipEligibilityRequest, _requestId: string) =>
+      new Promise<ClipEligibilityResult>((resolve) => {
+        pendingResolvers.push(resolve);
+      }),
+  );
+  const cancelClipEligibility = vi.fn(async (_id: string) => {});
+  window.blueAPI = { ...globalThis.window.blueAPI, readClipEligibility, cancelClipEligibility };
+
+  mount();
+  const statusRegion = () => document.querySelector<HTMLElement>('[role="status"]');
+
+  // Initial check starts in Checking…
+  await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(1));
+  expect(statusRegion()?.textContent).toContain('Checking');
+
+  // Switch to Piano bin before initial scene check resolves -> late scene response is dropped.
+  const pianoBtn = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Verse, Band / Piano, Clip PianoClip, One-shot"]',
+  )!;
+  act(() => {
+    pianoBtn.focus();
+    pianoBtn.click();
+  });
+  await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(2));
+  expect(cancelClipEligibility).toHaveBeenCalledWith(readClipEligibility.mock.calls[0]![1]);
+
+  await act(async () => {
+    pendingResolvers[0]?.({
+      documentId: 'band',
+      sessionId: 23,
+      revision: 0,
+      mediaAnchor: 'a1',
+      sceneId,
+      status: 'blocked',
+      reasons: [
+        {
+          kind: 'bin',
+          status: 'blocked',
+          code: 'stale-scene-blocker',
+          message: 'Stale scene blocker should not appear.',
+          remedy: 'Ignore.',
+        },
+      ],
+      deferredChecks: [],
+    });
+  });
+  expect(statusRegion()?.textContent).toContain('Checking');
+  expect(statusRegion()?.textContent).not.toContain('Stale scene blocker');
+
+  // Resolve Piano check -> shows Checks outstanding.
+  await act(async () => {
+    pendingResolvers[1]?.({
+      documentId: 'band',
+      sessionId: 23,
+      revision: 0,
+      mediaAnchor: 'a1',
+      sceneId,
+      clipId: pianoCell.id,
+      status: 'outstanding',
+      reasons: [
+        {
+          kind: 'track',
+          status: 'outstanding',
+          code: 'scripted-instrument',
+          message: 'Scripted Track instrument requires launch compilation.',
+          groupId: pianoCell.groupId,
+          trackId: pianoCell.trackId,
+        },
+      ],
+      deferredChecks: ['Compile Track instrument at launch.'],
+    });
+  });
+  expect(statusRegion()?.textContent).toContain('Checks outstanding');
+  expect(statusRegion()?.textContent).toContain(
+    'Scripted Track instrument requires launch compilation.',
+  );
+
+  // Save As (filePath changes without revision increment): starts fresh check & drops late answer.
+  const audioBtn = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Verse, Band / Audio, Clip AudioClip, One-shot"]',
+  )!;
+  act(() => {
+    audioBtn.focus();
+    audioBtn.click();
+  });
+  await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(3));
+
+  act(() => {
+    useProjectStore.setState({ filePath: '/tmp/saved-elsewhere/band.blue' });
+  });
+  await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(4));
+  expect(cancelClipEligibility).toHaveBeenCalledWith(readClipEligibility.mock.calls[2]![1]);
+
+  // Late response #2 (before Save As) must be dropped.
+  await act(async () => {
+    pendingResolvers[2]?.({
+      documentId: 'band',
+      sessionId: 23,
+      revision: 0,
+      mediaAnchor: 'old-anchor',
+      sceneId,
+      clipId: audioCell.id,
+      status: 'blocked',
+      reasons: [
+        {
+          kind: 'bin',
+          status: 'blocked',
+          code: 'stale-save-as',
+          message: 'Old Save As anchor blocker.',
+          remedy: 'Ignore.',
+        },
+      ],
+      deferredChecks: [],
+    });
+  });
+  expect(statusRegion()?.textContent).toContain('Checking');
+  expect(statusRegion()?.textContent).not.toContain('Old Save As anchor blocker.');
+
+  // Resolve response #3 (post Save As) -> Passed available checks.
+  await act(async () => {
+    pendingResolvers[3]?.({
+      documentId: 'band',
+      sessionId: 23,
+      revision: 0,
+      mediaAnchor: 'new-anchor',
+      sceneId,
+      clipId: audioCell.id,
+      status: 'passed',
+      reasons: [],
+      deferredChecks: [],
+    });
+  });
+  expect(statusRegion()?.textContent).toContain('Passed available checks');
+
+  // Manual Recheck triggers a fresh read.
+  const recheckBtn = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Recheck eligibility"]',
+  )!;
+  expect(recheckBtn).toBeTruthy();
+  act(() => recheckBtn.click());
+  await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(5));
+
+  // Project switch drops in-flight response #4.
+  act(() => {
+    useProjectStore.getState().setProjectInfo({
+      ...createEmptyProjectEditorSnapshot(),
+      sessionId: 99,
+      documentId: 'other-project',
+      loaded: true,
+    });
+  });
+  expect(cancelClipEligibility).toHaveBeenCalledWith(readClipEligibility.mock.calls[4]![1]);
+  await act(async () => {
+    pendingResolvers[4]?.({
+      documentId: 'band',
+      sessionId: 23,
+      revision: 0,
+      mediaAnchor: 'new-anchor',
+      sceneId,
+      clipId: audioCell.id,
+      status: 'blocked',
+      reasons: [
+        {
+          kind: 'bin',
+          status: 'blocked',
+          code: 'stale-project',
+          message: 'Old project blocker.',
+        },
+      ],
+      deferredChecks: [],
+    });
+  });
+  expect(statusRegion()).toBeNull();
+  expect(commitProjectHistory).not.toHaveBeenCalled();
+});
+
+it('cancels only the navigating or closing view’s eligibility read when docked and detached grids share an API', async () => {
+  placementFixture([{ name: 'Lead', beats: 4 }]);
+  const reads = new Map<string, ReturnType<typeof Promise.withResolvers<ClipEligibilityResult>>>();
+  const readClipEligibility = vi.fn((_request: ClipEligibilityRequest, id: string) => {
+    const read = Promise.withResolvers<ClipEligibilityResult>();
+    reads.set(id, read);
+    return read.promise;
+  });
+  const cancelClipEligibility = vi.fn(async (_id: string) => {});
+  window.blueAPI = { ...window.blueAPI, readClipEligibility, cancelClipEligibility };
+  mount();
+  popout = window.open(
+    'about:blank',
+    'clips-eligibility-independent',
+    'popup,width=850,height=700',
+  );
+  expect(popout).toBeTruthy();
+  const host = popout!.document;
+  const node = host.createElement('div');
+  host.body.append(node);
+  const detached = createRoot(node);
+  const selectLead = (host: Document) => {
+    const button = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Verse, Band / Lead, Clip Lead, One-shot"]',
+    );
+    expect(button).toBeTruthy();
+    act(() => {
+      button!.focus();
+      button!.click();
+    });
+  };
+  const complete = async (index: number) => {
+    const [request, id] = readClipEligibility.mock.calls[index]!;
+    await act(async () =>
+      reads.get(id)!.resolve({
+        ...request,
+        mediaAnchor: null,
+        status: 'passed',
+        reasons: [],
+        deferredChecks: [],
+      }),
+    );
+  };
+  try {
+    act(() =>
+      detached.render(
+        <HostDocumentContext.Provider value={host}>
+          <ClipsPanel />
+        </HostDocumentContext.Provider>,
+      ),
+    );
+    await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(2));
+    const dockedId = readClipEligibility.mock.calls[0]![1];
+    const detachedId = readClipEligibility.mock.calls[1]![1];
+    expect(dockedId).not.toBe(detachedId);
+    selectLead(document);
+    await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(3));
+    expect(cancelClipEligibility.mock.calls).toEqual([[dockedId]]);
+    await complete(1);
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Passed available checks');
+    selectLead(host);
+    await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(4));
+    const detachedBin = readClipEligibility.mock.calls[3]![1];
+    act(() => popout!.dispatchEvent(new Event('pagehide')));
+    expect(cancelClipEligibility.mock.calls).toEqual([[dockedId], [detachedBin]]);
+    await complete(2);
+    expect(document.querySelector('[role="status"]')?.textContent).toContain(
+      'Passed available checks',
+    );
+  } finally {
+    act(() => detached.unmount());
+  }
+});
+
+it('syncs docked and detached views for same-bin retrigger, mixed/single/silent scenes, and v5-fallback without fabricating phase', async () => {
+  const fixture = placementFixture([
+    { name: 'Drums', beats: 4, loop: true },
+    { name: 'Bass', beats: 16, loop: true },
+  ]);
+  const chorus = fixture.data.getClips().addScene();
+  fixture.data.getClips().renameScene(chorus.id, 'Chorus');
+  fixture.publish(0);
+  const scenes = useProjectStore.getState().clips.scenes;
+  const verseId = scenes[0]!.id;
+  const chorusId = scenes[1]!.id;
+  const verseCells = fixture.data.getClips().getScene(verseId)!.cells;
+  const drumsCell = verseCells[0] as Extract<(typeof verseCells)[number], { kind: 'clip' }>;
+  const bassCell = verseCells[1] as Extract<(typeof verseCells)[number], { kind: 'clip' }>;
+
+  mount();
+  popout = window.open('about:blank', 'clips-feedback-sync-popout', 'popup,width=850,height=700');
+  expect(popout).toBeTruthy();
+  const popoutNode = popout!.document.createElement('div');
+  popout!.document.body.appendChild(popoutNode);
+  const popoutRoot = createRoot(popoutNode);
+  try {
+    act(() =>
+      popoutRoot.render(
+        <HostDocumentContext.Provider value={popout!.document}>
+          <ClipsPanel />
+        </HostDocumentContext.Provider>,
+      ),
+    );
+    expect(playbackStatusSubscribeCount).toBe(1);
+
+    // 1. Single scene + same-bin retrigger (simultaneous active + queued)
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'band',
+        sessionId: 23,
+        performanceId: 'perf-1',
+        sequence: 1,
+        playingClipIds: [drumsCell.id],
+        queuedClipIds: [drumsCell.id],
+        timing: {
+          mode: 'precise',
+          sampleRate: 48000,
+          observationFrame: 4800,
+          observedAtMonotonicMs: performance.timeOrigin + performance.now(),
+        },
+        instances: [
+          {
+            instanceId: '1',
+            sceneId: verseId,
+            groupId: drumsCell.groupId,
+            trackId: drumsCell.trackId,
+            clipId: drumsCell.id,
+            state: 'active',
+            audibleRevision: '1',
+            phaseFrames: 24000,
+            cycleFrames: 48000,
+          },
+          {
+            instanceId: '2',
+            sceneId: verseId,
+            groupId: drumsCell.groupId,
+            trackId: drumsCell.trackId,
+            clipId: drumsCell.id,
+            state: 'queued',
+          },
+        ],
+        sceneFeedback: { mode: 'single', contributingSceneIds: [verseId] },
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
+
+    const drumsBin = document
+      .querySelector('button[aria-label="Cancel queued launch of Drums in Verse on Drums"]')
+      ?.closest('[data-playing]') as HTMLElement | null;
+    expect(drumsBin?.dataset.playing).toBe('true');
+    expect(drumsBin?.dataset.queued).toBe('true');
+    expect(drumsBin?.textContent).toContain('Playing · Queued');
+    const transportBtn = drumsBin?.querySelector('button[aria-label^="Cancel queued launch"]');
+    expect(transportBtn?.className).toContain('text-app-accent-foreground');
+    expect(transportBtn?.className).not.toContain('text-app-accent ');
+    expect(drumsBin?.querySelector('[data-clip-progress="active"]')).toBeTruthy();
+
+    expect(document.querySelector(`[data-scene-state="playing"]`)?.textContent).toContain(
+      'Playing',
+    );
+    expect(popout!.document.querySelector(`[data-scene-state="playing"]`)?.textContent).toContain(
+      'Playing',
+    );
+
+    // 2. Mixed performance across two scenes
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'band',
+        sessionId: 23,
+        performanceId: 'perf-1',
+        sequence: 2,
+        playingClipIds: [drumsCell.id, bassCell.id],
+        timing: {
+          mode: 'precise',
+          sampleRate: 48000,
+          observationFrame: 9600,
+          observedAtMonotonicMs: performance.timeOrigin + performance.now(),
+        },
+        instances: [
+          {
+            instanceId: '1',
+            sceneId: verseId,
+            groupId: drumsCell.groupId,
+            trackId: drumsCell.trackId,
+            clipId: drumsCell.id,
+            state: 'active',
+            audibleRevision: '1',
+            phaseFrames: 28800,
+            cycleFrames: 48000,
+          },
+          {
+            instanceId: '3',
+            sceneId: chorusId,
+            groupId: bassCell.groupId,
+            trackId: bassCell.trackId,
+            clipId: bassCell.id,
+            state: 'active',
+            audibleRevision: '2',
+            phaseFrames: 48000,
+            cycleFrames: 192000,
+          },
+        ],
+        sceneFeedback: { mode: 'mixed', contributingSceneIds: [verseId, chorusId] },
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
+
+    expect(document.querySelectorAll('[data-scene-state="mixed"]')).toHaveLength(2);
+    expect(document.querySelector('[data-clips-feedback-banner]')?.textContent).toContain(
+      'Mixed performance',
+    );
+    expect(popout!.document.querySelector('[data-clips-feedback-banner]')?.textContent).toContain(
+      'Mixed performance',
+    );
+
+    // 3. Silent clock: clears playing-scene markers
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'band',
+        sessionId: 23,
+        performanceId: 'perf-1',
+        sequence: 3,
+        playingClipIds: [],
+        timing: {
+          mode: 'precise',
+          sampleRate: 48000,
+          observationFrame: 14400,
+          observedAtMonotonicMs: performance.timeOrigin + performance.now(),
+        },
+        instances: [],
+        sceneFeedback: { mode: 'silent', contributingSceneIds: [] },
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
+
+    expect(document.querySelectorAll('[data-scene-state="playing"]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-scene-state="mixed"]')).toHaveLength(0);
+    expect(document.querySelector('[data-clips-feedback-banner]')?.textContent).toContain(
+      'Clock running (silent)',
+    );
+
+    // 4. v5-fallback: exposes diagnostic without fabricating a progress bar
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'band',
+        sessionId: 23,
+        performanceId: 'perf-1',
+        sequence: 4,
+        playingClipIds: [drumsCell.id],
+        timing: {
+          mode: 'v5-fallback',
+          sampleRate: 48000,
+          observationFrame: 0,
+          observedAtMonotonicMs: performance.timeOrigin + performance.now(),
+          reason: 'Blue Engine does not advertise runtime-score-clips-feedback-v1.',
+        },
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
+
+    expect(document.querySelector('[data-clip-progress]')).toBeNull();
+    expect(document.querySelector('[data-clips-feedback-banner]')?.textContent).toContain(
+      'runtime-score-clips-feedback-v1',
+    );
+    expect(document.querySelector('[role="alert"]:not(:empty)')).toBeNull();
+  } finally {
+    act(() => popoutRoot.unmount());
+  }
+});
+
+it('runs at most one rAF loop per visible window, clamps at stopFrame, rejects reordered frames, and marks stale after 500 ms', async () => {
+  vi.useFakeTimers();
+  const fixture = placementFixture([
+    { name: 'Drums', beats: 4, loop: true },
+    { name: 'Bass', beats: 16, loop: true },
+  ]);
+  const verseId = useProjectStore.getState().clips.scenes[0]!.id;
+  const verseCells = fixture.data.getClips().getScene(verseId)!.cells;
+  const drumsCell = verseCells[0] as Extract<(typeof verseCells)[number], { kind: 'clip' }>;
+  const bassCell = verseCells[1] as Extract<(typeof verseCells)[number], { kind: 'clip' }>;
+
+  const mainRafSpy = vi.spyOn(window, 'requestAnimationFrame');
+  const mainCancelSpy = vi.spyOn(window, 'cancelAnimationFrame');
+
+  try {
+    mount();
+    const initialRafCount = mainRafSpy.mock.calls.length;
+    expect(initialRafCount).toBe(0);
+
+    // Two active clips in one window still share ONE rAF loop.
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'band',
+        sessionId: 23,
+        performanceId: 'perf-1',
+        sequence: 2,
+        playingClipIds: [drumsCell.id, bassCell.id],
+        timing: {
+          mode: 'precise',
+          sampleRate: 48000,
+          observationFrame: 45000,
+          observedAtMonotonicMs: performance.timeOrigin + 0,
+        },
+        instances: [
+          {
+            instanceId: '1',
+            sceneId: verseId,
+            groupId: drumsCell.groupId,
+            trackId: drumsCell.trackId,
+            clipId: drumsCell.id,
+            state: 'active',
+            audibleRevision: '1',
+            phaseFrames: 45000,
+            cycleFrames: 48000,
+            stopRevision: '2',
+            stopFrame: 46000,
+          },
+          {
+            instanceId: '2',
+            sceneId: verseId,
+            groupId: bassCell.groupId,
+            trackId: bassCell.trackId,
+            clipId: bassCell.id,
+            state: 'active',
+            audibleRevision: '1',
+            phaseFrames: 45000,
+            cycleFrames: 192000,
+          },
+        ],
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
+
+    // Only 1 pending rAF registered immediately for the whole window despite 2 active bins.
+    expect(mainRafSpy).toHaveBeenCalledTimes(1);
+
+    // Advance 100 ms (~4800 output frames): Drums clamps at stopFrame (46000 / 48000 = 95.83%), Bass advances!
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+    });
+    const progressBars = [...document.querySelectorAll<HTMLElement>('[data-clip-progress]')];
+    expect(progressBars).toHaveLength(2);
+    expect(Number.parseFloat(progressBars[0]!.style.width)).toBeCloseTo((46000 / 48000) * 100, 1);
+    expect(Number.parseFloat(progressBars[1]!.style.width)).toBeGreaterThan((45000 / 192000) * 100);
+
+    // Reordered frame (observationFrame 44000 < 45000 on same perf-1) must be ignored.
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'band',
+        sessionId: 23,
+        performanceId: 'perf-1',
+        sequence: 3,
+        playingClipIds: [drumsCell.id, bassCell.id],
+        timing: {
+          mode: 'precise',
+          sampleRate: 48000,
+          observationFrame: 44000,
+          observedAtMonotonicMs: performance.timeOrigin + 110,
+        },
+        instances: [
+          {
+            instanceId: '1',
+            sceneId: verseId,
+            groupId: drumsCell.groupId,
+            trackId: drumsCell.trackId,
+            clipId: drumsCell.id,
+            state: 'active',
+            audibleRevision: '1',
+            phaseFrames: 1000,
+            cycleFrames: 48000,
+          },
+        ],
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
+    expect(document.querySelectorAll('[data-clip-progress]')).toHaveLength(2);
+
+    // Advance past 500 ms total without a fresh observation -> marks stale and stops rAF loop.
+    await act(async () => {
+      vi.advanceTimersByTime(450);
+    });
+    expect(document.querySelector('[data-clip-progress="stale"]')).toBeTruthy();
+    expect(document.querySelector('[data-clips-feedback-banner]')?.textContent).toContain(
+      'Timing stale',
+    );
+    const rafCountAtStale = mainRafSpy.mock.calls.length;
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+    });
+    expect(mainRafSpy).toHaveBeenCalledTimes(rafCountAtStale);
+
+    // Fresh observation clears stale and resumes rAF.
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'band',
+        sessionId: 23,
+        performanceId: 'perf-1',
+        sequence: 4,
+        playingClipIds: [drumsCell.id],
+        timing: {
+          mode: 'precise',
+          sampleRate: 48000,
+          observationFrame: 72000,
+          observedAtMonotonicMs: performance.timeOrigin + 650,
+        },
+        instances: [
+          {
+            instanceId: '1',
+            sceneId: verseId,
+            groupId: drumsCell.groupId,
+            trackId: drumsCell.trackId,
+            clipId: drumsCell.id,
+            state: 'active',
+            audibleRevision: '1',
+            phaseFrames: 24000,
+            cycleFrames: 48000,
+          },
+        ],
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
+    expect(document.querySelector('[data-clip-progress="active"]')).toBeTruthy();
+    const rafAfterResume = mainRafSpy.mock.calls.length;
+    expect(rafAfterResume).toBeGreaterThan(rafCountAtStale);
+
+    // Hidden window cancels rAF; becoming visible waits for a fresh anchor before animating.
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(mainCancelSpy).toHaveBeenCalled();
+    const rafWhenHidden = mainRafSpy.mock.calls.length;
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(50);
+    });
+    expect(mainRafSpy).toHaveBeenCalledTimes(rafWhenHidden);
+
+    // Unmount drops subscription cleanly.
+    act(() => root?.unmount());
+    root = undefined;
+    expect(playbackStatusUnsubscribeCount).toBe(1);
+  } finally {
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    mainRafSpy.mockRestore();
+    mainCancelSpy.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('keeps the native timing age and phase across a delayed initial read and a later detached grid', async () => {
+  vi.useFakeTimers();
+  const { scene, data } = placementFixture([{ name: 'Lead', beats: 4, loop: true }]);
+  const cell = data.getClips().getScene(scene.id)!.cells[0]!;
+  if (cell.kind !== 'clip') throw new Error('Expected a clip');
+  let now = performance.timeOrigin + 1000;
+  const mainNow = vi
+    .spyOn(performance, 'now')
+    .mockImplementation(() => now - performance.timeOrigin);
+  let dockedFrame: FrameRequestCallback | undefined;
+  const dockedRaf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+    dockedFrame = callback;
+    return 1;
+  });
+  const initial = Promise.withResolvers<ClipPlaybackStatus>();
+  getClipPlaybackStatus.mockReturnValueOnce(initial.promise);
+  const status = (
+    sequence: number,
+    observationFrame: number,
+    observedAtMonotonicMs: number,
+  ): ClipPlaybackStatus => ({
+    documentId: 'band',
+    sessionId: 23,
+    performanceId: 'perf-1',
+    sequence,
+    playingClipIds: [cell.id],
+    timing: { mode: 'precise', sampleRate: 48000, observationFrame, observedAtMonotonicMs },
+    instances: [
+      {
+        sceneId: scene.id,
+        groupId: cell.groupId,
+        trackId: cell.trackId,
+        clipId: cell.id,
+        instanceId: '1',
+        state: 'active',
+        audibleRevision: '1',
+        phaseFrames: 10000,
+        cycleFrames: 96000,
+      },
+    ],
+  });
+  const progress = (host: Document, state = 'active') =>
+    host.querySelector<HTMLElement>(`[data-clip-progress="${state}"]`);
+  let detached: Root | undefined;
+  try {
+    mount();
+    await act(async () => {
+      initial.resolve(status(1, 10000, now - 510));
+    });
+    expect(progress(document, 'stale')).toBeTruthy();
+    expect(dockedRaf).not.toHaveBeenCalled();
+
+    act(() => onPlaybackStatus?.(status(2, 12000, now)));
+    now += 200;
+    act(() => dockedFrame?.(0));
+    popout = window.open('about:blank', 'clips-timing-late-popout', 'popup,width=850,height=700');
+    expect(popout).toBeTruthy();
+    const detachedWindow = popout!;
+    const detachedNow = vi
+      .spyOn(detachedWindow.performance, 'now')
+      .mockImplementation(() => now - detachedWindow.performance.timeOrigin);
+    const container = detachedWindow.document.createElement('div');
+    detachedWindow.document.body.append(container);
+    detached = createRoot(container);
+    act(() =>
+      detached!.render(
+        <HostDocumentContext.Provider value={detachedWindow.document}>
+          <ClipsPanel />
+        </HostDocumentContext.Provider>,
+      ),
+    );
+    expect(progress(document)?.style.width).toBe('20.42%');
+    expect(progress(detachedWindow.document)?.style.width).toBe(progress(document)?.style.width);
+    expect(playbackStatusSubscribeCount).toBe(1);
+
+    now += 310;
+    act(() => {
+      vi.advanceTimersByTime(510);
+    });
+    expect(progress(document, 'stale')).toBeTruthy();
+    const initialRafs = dockedRaf.mock.calls.length;
+    act(() => onPlaybackStatus?.({ ...status(3, 12000, now), clockRunning: true }));
+    expect(progress(document, 'stale')).toBeTruthy();
+    expect(progress(detachedWindow.document, 'stale')).toBeTruthy();
+    expect(dockedRaf).toHaveBeenCalledTimes(initialRafs);
+    detachedNow.mockRestore();
+  } finally {
+    act(() => detached?.unmount());
+    mainNow.mockRestore();
+    dockedRaf.mockRestore();
+    vi.useRealTimers();
   }
 });
 

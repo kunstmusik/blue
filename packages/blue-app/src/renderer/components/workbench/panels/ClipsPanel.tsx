@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { Ellipsis, Play, Plus } from 'lucide-react';
+import { Ellipsis, Play, Plus, Square } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   CLIP_LAUNCH_QUANTIZATIONS,
@@ -21,6 +21,10 @@ import {
   BLUE_FILE_MANAGER_DRAG_MIME,
   type AudioClipImportIntent,
 } from '../../../../shared/file-manager';
+import type {
+  ClipEligibilityReason,
+  ClipEligibilityResult,
+} from '../../../../shared/clip-playback';
 import type {
   ClipCellSnapshot,
   ClipSceneSnapshot,
@@ -37,9 +41,16 @@ import {
   navigatePopoutMenu,
   portalEventIsolationProps,
 } from '../../../hooks/host-portals';
+import { useProjectHistory } from '../../../hooks/use-project-history';
+import { cn } from '../../../lib/cn';
 import { useScoreSelectionStore } from '../../../stores/score-selection-store';
 import { useWorkbenchStore } from '../../../stores/workbench-store';
-import { useClipPlayback } from './clips/use-clip-playback';
+import {
+  observedClipPerformanceId,
+  requestClipPlayback,
+  useClipPlayback,
+  type ClipPlaybackAction,
+} from './clips/use-clip-playback';
 import { clipClipboardEntry, clipPasteDisabled } from './clips/clip-clipboard';
 import { readScoreEntryXml } from './score/layer-groups/score-clipboard-utils';
 import ClipBin, { type ClipGridAction } from './clips/ClipBin';
@@ -186,20 +197,54 @@ function reportClipError(message: string): void {
   toast.error(message);
 }
 
+type EligibilityState =
+  | { kind: 'checking'; targetLabel: string }
+  | { kind: 'ready'; targetLabel: string; result: ClipEligibilityResult }
+  | { kind: 'error'; targetLabel: string; message: string }
+  | null;
+
+function formatEligibilityReasonTarget(
+  reason: ClipEligibilityReason,
+  columns: readonly ClipColumn[],
+  scene: ClipSceneSnapshot | undefined,
+): string | null {
+  const column =
+    reason.groupId && reason.trackId
+      ? columns.find((col) => col.groupId === reason.groupId && col.trackId === reason.trackId)
+      : undefined;
+  const cell =
+    reason.clipId && scene
+      ? scene.cells.find((entry) => entry.kind === 'clip' && entry.clipId === reason.clipId)
+      : undefined;
+  const parts = [column?.trackName, cell ? clipCellName(cell) : undefined].filter(Boolean);
+  return parts.length > 0 ? parts.join(' / ') : null;
+}
+
 function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null> }) {
   const scenes = useProjectStore((s) => s.clips.scenes);
   const launchMode = useProjectStore((s) => s.clips.launchMode ?? 'triggerFromStart');
   const launchQuantization = useProjectStore((s) => s.clips.launchQuantization ?? '1 bar');
   const groups = useProjectStore((s) => s.score.layerGroups);
   const loaded = useProjectStore((s) => s.loaded);
+  const documentId = useProjectStore((s) => s.documentId);
+  const sessionId = useProjectStore((s) => s.sessionId);
+  const filePath = useProjectStore((s) => s.filePath);
+  const lastScorePatch = useProjectStore((s) => s.lastScorePatch);
+  const projectProperties = useProjectStore((s) => s.projectProperties);
+  const documentRevision = useProjectStore(getProjectDocumentRevision);
+  const { revision: historyRevision } = useProjectHistory();
   const {
     playingClipIds,
     queuedClipIds,
+    pendingStops,
+    instances,
+    timing,
+    timingMode,
+    sceneFeedback,
+    performanceId,
+    clockRunning,
+    preparing,
     error: playbackError,
-    launchScene,
-    launchClip,
-    stopClip,
-    cancelLaunch,
   } = useClipPlayback();
   const openPanel = useWorkbenchStore((s) => s.openPanel);
   const clipboard = useScoreSelectionStore((s) => s.clipboard);
@@ -254,9 +299,136 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   const chosenColumn = columns.find(
     (c) => c.groupId === selection?.groupId && c.trackId === selection?.trackId,
   );
+  const chosenCell =
+    chosenScene && chosenColumn ? clipCellAt(chosenScene, chosenColumn) : undefined;
   const chosen = chosenScene
     ? { sceneId: chosenScene.id, groupId: chosenColumn?.groupId, trackId: chosenColumn?.trackId }
     : null;
+
+  const eligibilityTarget =
+    !loaded || !documentId || !chosenScene
+      ? null
+      : chosenColumn
+        ? chosenCell?.kind === 'clip'
+          ? {
+              sceneId: chosenScene.id,
+              clipId: chosenCell.clipId,
+              label: `${chosenScene.name} / ${chosenColumn.trackName} · ${clipCellName(chosenCell)}`,
+            }
+          : null
+        : {
+            sceneId: chosenScene.id,
+            clipId: undefined,
+            label: `Scene ${chosenScene.name}`,
+          };
+
+  const [eligibilityNonce, setEligibilityNonce] = useState(0);
+  const [eligibilityState, setEligibilityState] = useState<EligibilityState>(null);
+
+  useLayoutEffect(() => {
+    const hostWindow = section.current?.ownerDocument.defaultView;
+    const api =
+      typeof window.blueAPI?.readClipEligibility === 'function'
+        ? window.blueAPI
+        : hostWindow?.blueAPI;
+    if (!eligibilityTarget || !hostWindow || typeof api?.readClipEligibility !== 'function') {
+      setEligibilityState(null);
+      return;
+    }
+
+    const requestId = crypto.randomUUID();
+    const controller = new AbortController();
+    let pending = false;
+    const cancel = () => {
+      if (controller.signal.aborted) return;
+      controller.abort();
+      if (pending) void api.cancelClipEligibility?.(requestId).catch(() => {});
+    };
+    hostWindow.addEventListener('pagehide', cancel, { once: true });
+    const expectedDocumentId = documentId;
+    const expectedSessionId = sessionId;
+    const expectedFilePath = filePath;
+    const targetSceneId = eligibilityTarget.sceneId;
+    const targetClipId = eligibilityTarget.clipId;
+    const targetLabel = eligibilityTarget.label;
+    const isCurrent = (context: ClipsContext | null) =>
+      !controller.signal.aborted &&
+      active.current &&
+      !hostWindow.closed &&
+      section.current?.ownerDocument.defaultView === hostWindow &&
+      context?.documentId === expectedDocumentId &&
+      context.sessionId === expectedSessionId &&
+      useProjectStore.getState().filePath === expectedFilePath;
+
+    setEligibilityState({ kind: 'checking', targetLabel });
+
+    void (async () => {
+      let startedAtRevision: number | undefined;
+      try {
+        await flushProjectDocumentPatches();
+        const context = captureClipsContext();
+        if (!context || !isCurrent(context)) return;
+        startedAtRevision = context.revision;
+        pending = true;
+        const result = await api.readClipEligibility(
+          {
+            ...context,
+            sceneId: targetSceneId,
+            ...(targetClipId !== undefined ? { clipId: targetClipId } : {}),
+          },
+          requestId,
+        );
+        const latestContext = captureClipsContext();
+        if (
+          !isCurrent(latestContext) ||
+          latestContext?.revision !== startedAtRevision ||
+          result.documentId !== context.documentId ||
+          result.sessionId !== context.sessionId ||
+          result.revision !== context.revision ||
+          result.sceneId !== targetSceneId ||
+          (result.clipId ?? undefined) !== targetClipId
+        ) {
+          return;
+        }
+        setEligibilityState({ kind: 'ready', targetLabel, result });
+      } catch (cause) {
+        const current = captureClipsContext();
+        if (
+          !isCurrent(current) ||
+          (startedAtRevision !== undefined && current?.revision !== startedAtRevision)
+        )
+          return;
+        setEligibilityState({
+          kind: 'error',
+          targetLabel,
+          message: cause instanceof Error ? cause.message : String(cause),
+        });
+      } finally {
+        pending = false;
+      }
+    })();
+
+    return () => {
+      hostWindow.removeEventListener('pagehide', cancel);
+      cancel();
+    };
+  }, [
+    documentId,
+    documentRevision,
+    eligibilityNonce,
+    eligibilityTarget?.clipId,
+    eligibilityTarget?.label,
+    eligibilityTarget?.sceneId,
+    filePath,
+    groups,
+    historyRevision,
+    host,
+    lastScorePatch,
+    loaded,
+    projectProperties,
+    scenes,
+    sessionId,
+  ]);
 
   useLayoutEffect(() => {
     active.current = true;
@@ -353,15 +525,71 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       if (active.current) setBusy(false);
     }
   }
-  async function runAction(
-    command: () => Promise<void>,
-    onError: (message: string) => void = reportClipError,
-  ) {
+  async function runAction(command: () => Promise<void>) {
     try {
       await slotCommands.current;
       if (active.current) await command();
     } catch (cause) {
-      if (active.current) onError(cause instanceof Error ? cause.message : String(cause));
+      if (active.current) reportClipError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  async function runPlayback(action: ClipPlaybackAction, column?: ClipColumn) {
+    const captured = captureClipsContext();
+    const initiatingWindow = section.current?.ownerDocument.defaultView;
+    if (!captured || !initiatingWindow) return;
+    const observedPerformance = performanceId;
+    let windowClosed = false;
+    const onPageHide = () => {
+      windowClosed = true;
+    };
+    const currentContext = () => {
+      const current = captureClipsContext();
+      if (
+        !active.current ||
+        windowClosed ||
+        initiatingWindow.closed ||
+        section.current?.ownerDocument.defaultView !== initiatingWindow ||
+        current?.documentId !== captured.documentId ||
+        current.sessionId !== captured.sessionId ||
+        (observedClipPerformanceId(current) ?? null) !== observedPerformance
+      )
+        return null;
+
+      const state = useProjectStore.getState();
+      if ('sceneId' in action) {
+        const scene = state.clips.scenes.find((entry) => entry.id === action.sceneId);
+        if (!scene) return null;
+        if ('clipId' in action && column) {
+          const cell = clipCellAt(scene, column);
+          if (cell?.kind !== 'clip' || cell.clipId !== action.clipId) return null;
+        }
+      } else if (
+        'trackId' in action &&
+        !clipTrackColumns(state.score.layerGroups).some(
+          (track) => track.groupId === action.groupId && track.trackId === action.trackId,
+        )
+      ) {
+        return null;
+      }
+      return current;
+    };
+    initiatingWindow.addEventListener('pagehide', onPageHide, { once: true });
+    let sentRevision: number | undefined;
+    try {
+      await slotCommands.current;
+      const current = currentContext();
+      if (current) {
+        sentRevision = current.revision;
+        await requestClipPlayback(action, current, observedPerformance);
+      }
+    } catch (cause) {
+      const current = currentContext();
+      if (current && (sentRevision === undefined || current.revision === sentRevision)) {
+        reportPlaybackError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      initiatingWindow.removeEventListener('pagehide', onPageHide);
     }
   }
 
@@ -750,7 +978,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       </div>
       <div className="flex flex-wrap items-center gap-2 border-b border-app-border bg-app-surface-strong px-3 py-2">
         <button
-          className={clipButton + ' inline-flex items-center gap-1 aria-disabled:opacity-50'}
+          className={cn(clipButton, 'inline-flex items-center gap-1 aria-disabled:opacity-50')}
           ref={createButton}
           disabled={!loaded}
           aria-disabled={busy || undefined}
@@ -798,12 +1026,157 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
             }}
           />
         </label>
+        <button
+          type="button"
+          className={cn(clipButton, 'inline-flex items-center gap-1 disabled:opacity-40')}
+          disabled={!loaded}
+          aria-label="Stop All Clips"
+          onClick={() => void runPlayback({ type: 'stop-all' })}
+        >
+          <Square size={12} aria-hidden="true" />
+          Stop All Clips
+        </button>
         {!columns.length && (
           <button className={clipButton} disabled={!loaded} onClick={addTrack}>
             Add Track Layer
           </button>
         )}
       </div>
+      <div aria-live="polite" data-clips-playback-status="true" className="sr-only">
+        {[
+          pendingStops.length > 0
+            ? pendingStops
+                .map((stop) => {
+                  const column = columns.find(
+                    (col) => col.groupId === stop.groupId && col.trackId === stop.trackId,
+                  );
+                  const trackName = column?.trackName ?? stop.trackId;
+                  return `${trackName} stopping at ${stop.quantizationLabel}`;
+                })
+                .join('; ')
+            : '',
+          sceneFeedback?.mode === 'mixed'
+            ? `Mixed performance (${sceneFeedback.contributingSceneIds
+                .map((id) => scenes.find((s) => s.id === id)?.name ?? id)
+                .join(', ')})`
+            : sceneFeedback?.mode === 'single'
+              ? `Playing ${scenes.find((s) => s.id === sceneFeedback.contributingSceneIds[0])?.name ?? sceneFeedback.contributingSceneIds[0]}`
+              : '',
+          performanceId !== null && timingMode === 'v5-fallback'
+            ? (timing?.reason ??
+              'Enhanced clip phase and waveform playhead require an updated Blue Engine.')
+            : performanceId !== null && timingMode === 'stale'
+              ? 'Playback timing stale.'
+              : '',
+          preparing ? 'Preparing clips' : '',
+        ]
+          .filter(Boolean)
+          .join('. ')}
+      </div>
+      {performanceId !== null &&
+        (timingMode === 'v5-fallback' ||
+          timingMode === 'stale' ||
+          timingMode === 'unavailable' ||
+          sceneFeedback?.mode === 'mixed' ||
+          (clockRunning && sceneFeedback?.mode === 'silent')) && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-clips-feedback-banner="true"
+            className="flex flex-wrap items-center gap-2 border-b border-app-border bg-app-surface px-3 py-1 text-role-callout text-app-text-muted"
+          >
+            {sceneFeedback?.mode === 'mixed' && (
+              <span className="font-semibold text-app-text">
+                Mixed performance:{' '}
+                {sceneFeedback.contributingSceneIds
+                  .map((id) => scenes.find((s) => s.id === id)?.name ?? id)
+                  .join(', ')}
+              </span>
+            )}
+            {clockRunning && sceneFeedback?.mode === 'silent' && (
+              <span>Clock running (silent)</span>
+            )}
+            {timingMode === 'v5-fallback' && (
+              <span>
+                {timing?.reason ??
+                  'Enhanced clip phase and waveform playhead require an updated Blue Engine; basic Clips playback remains active.'}
+              </span>
+            )}
+            {timingMode === 'stale' && (
+              <span>Timing stale — waiting for fresh engine observation.</span>
+            )}
+            {timingMode === 'unavailable' && timing?.reason && <span>{timing.reason}</span>}
+          </div>
+        )}
+      {eligibilityState && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-clips-eligibility-strip="true"
+          className="flex flex-wrap items-start justify-between gap-2 border-b border-app-border bg-app-surface px-3 py-1.5 text-role-body"
+        >
+          <div className="min-w-0 flex-1 space-y-0.5">
+            {eligibilityState.kind === 'checking' ? (
+              <p className="text-app-text-muted">Checking {eligibilityState.targetLabel}…</p>
+            ) : eligibilityState.kind === 'error' ? (
+              <p className="text-app-text">
+                <span className="font-semibold">Checks outstanding</span> ·{' '}
+                {eligibilityState.targetLabel}: {eligibilityState.message}
+              </p>
+            ) : (
+              <>
+                <p className="text-app-text">
+                  <span className="font-semibold">
+                    {eligibilityState.result.status === 'passed'
+                      ? 'Passed available checks'
+                      : eligibilityState.result.status === 'blocked'
+                        ? 'Known blocker'
+                        : 'Checks outstanding'}
+                  </span>{' '}
+                  · <span className="text-app-text-muted">{eligibilityState.targetLabel}</span>
+                </p>
+                {eligibilityState.result.reasons.length > 0 && (
+                  <ul className="space-y-0.5 text-role-callout text-app-text-muted">
+                    {eligibilityState.result.reasons.map((reason, index) => {
+                      const targetPrefix = formatEligibilityReasonTarget(
+                        reason,
+                        columns,
+                        chosenScene,
+                      );
+                      return (
+                        <li
+                          key={`${reason.code}-${reason.trackId ?? ''}-${reason.clipId ?? ''}-${index}`}
+                        >
+                          {targetPrefix && (
+                            <span className="font-semibold text-app-text">{targetPrefix}: </span>
+                          )}
+                          <span>{reason.message}</span>
+                          {reason.remedy && (
+                            <span className="text-app-text"> Remedy: {reason.remedy}</span>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                {eligibilityState.result.deferredChecks.length > 0 && (
+                  <p className="text-role-callout text-app-text-muted">
+                    {eligibilityState.result.deferredChecks.join(' ')}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-label="Recheck eligibility"
+            className="shrink-0 rounded border border-app-border bg-app-surface-strong px-2 py-0.5 text-role-callout text-app-text hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
+            onClick={() => setEligibilityNonce((n) => n + 1)}
+          >
+            Recheck
+          </button>
+        </div>
+      )}
       {!columns.length && (
         <p className="px-3 pt-2 text-role-body text-app-text-muted">
           Add a Track Layer to give scenes a clip destination.
@@ -826,47 +1199,124 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
               <th scope="col" className="sticky left-0 min-w-32 bg-app-bg px-2 text-role-body">
                 Scene
               </th>
-              {columns.map((c) => (
-                <th
-                  scope="col"
-                  key={JSON.stringify([c.groupId, c.trackId])}
-                  className="min-w-36 px-2 pb-1"
-                >
-                  <span className="block text-role-headline font-bold">{c.trackName}</span>
-                  {showGroupName && c.groupName && c.groupName !== c.trackName && (
-                    <span className="block text-role-callout text-app-text-muted">
-                      {c.groupName}
-                    </span>
-                  )}
-                </th>
-              ))}
+              {columns.map((c) => {
+                const trackLabel =
+                  showGroupName && c.groupName && c.groupName !== c.trackName
+                    ? `${c.groupName} / ${c.trackName}`
+                    : c.trackName;
+                const trackPendingStop = pendingStops.find(
+                  (stop) => stop.groupId === c.groupId && stop.trackId === c.trackId,
+                );
+                return (
+                  <th
+                    scope="col"
+                    aria-label={c.trackName}
+                    key={JSON.stringify([c.groupId, c.trackId])}
+                    className="min-w-36 px-2 pb-1 align-top"
+                  >
+                    <div className="flex items-start justify-between gap-1.5">
+                      <div className="min-w-0">
+                        <span className="block truncate text-role-headline font-bold">
+                          {c.trackName}
+                        </span>
+                        {showGroupName && c.groupName && c.groupName !== c.trackName && (
+                          <span className="block truncate text-role-callout text-app-text-muted">
+                            {c.groupName}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!loaded}
+                        aria-label={`Stop ${trackLabel}`}
+                        title={`Stop ${trackLabel}`}
+                        className="inline-flex shrink-0 items-center gap-1 rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-role-callout text-app-text hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus disabled:opacity-40"
+                        onClick={() =>
+                          void runPlayback({
+                            type: 'stop-track',
+                            groupId: c.groupId,
+                            trackId: c.trackId,
+                          })
+                        }
+                      >
+                        <Square size={10} aria-hidden="true" />
+                        <span>Stop</span>
+                      </button>
+                    </div>
+                    {trackPendingStop && (
+                      <div className="mt-1 flex items-center justify-between gap-1 text-role-callout text-app-text">
+                        <span data-track-pending-stop="true" className="truncate">
+                          Stopping ({trackPendingStop.quantizationLabel})
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Cancel queued stop on ${trackLabel}`}
+                          title={`Cancel queued stop on ${trackLabel}`}
+                          className="shrink-0 rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-role-callout hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
+                          onClick={() =>
+                            void runPlayback({
+                              type: 'cancel-track-stop',
+                              groupId: trackPendingStop.groupId,
+                              trackId: trackPendingStop.trackId,
+                              instanceId: trackPendingStop.instanceId,
+                              stopRevision: trackPendingStop.stopRevision,
+                            })
+                          }
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>
             {scenes.map((s, row) => {
               const rowTarget = { sceneId: s.id };
+              const isContributingScene =
+                sceneFeedback?.contributingSceneIds.includes(s.id) ?? false;
+              const sceneState = !isContributingScene
+                ? 'idle'
+                : sceneFeedback?.mode === 'mixed'
+                  ? 'mixed'
+                  : 'playing';
               return (
                 <tr key={s.id}>
                   <th
                     scope="row"
                     className="sticky left-0 bg-app-bg"
                     data-grid-target={targetKey(rowTarget)}
+                    data-scene-state={sceneState}
                   >
                     <div
-                      className="flex min-h-10 rounded border border-app-border bg-app-surface"
+                      className={cn(
+                        'flex min-h-10 rounded border border-app-border bg-app-surface',
+                        sceneState !== 'idle' && 'border-app-accent',
+                      )}
                       style={{ borderLeft: '3px solid ' + s.color }}
                     >
                       <button
                         type="button"
                         tabIndex={chosen?.sceneId === s.id && !chosenColumn ? 0 : -1}
                         className="flex min-w-0 flex-1 items-center gap-2 px-2 text-left text-role-body hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
-                        aria-label={'Launch scene ' + s.name}
-                        onClick={() => void runAction(() => launchScene(s.id), reportPlaybackError)}
+                        aria-label={
+                          sceneState === 'idle'
+                            ? 'Launch scene ' + s.name
+                            : `Launch scene ${s.name}, ${sceneState === 'mixed' ? 'Mixed' : 'Playing'}`
+                        }
+                        onClick={() => void runPlayback({ type: 'launch-scene', sceneId: s.id })}
                         onFocus={() => selectTarget(rowTarget)}
                         onKeyDown={(event) => navigate(event, row, -1)}
                       >
                         <Play size={13} className="shrink-0" aria-hidden="true" />
                         <span className="truncate">{s.name}</span>
+                        {sceneState !== 'idle' && (
+                          <span className="shrink-0 text-role-callout text-app-accent">
+                            {sceneState === 'mixed' ? 'Mixed' : 'Playing'}
+                          </span>
+                        )}
                       </button>
                       <GridActions
                         label={s.name + ', scene actions'}
@@ -946,6 +1396,30 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                           cell={cell}
                           playing={cell?.kind === 'clip' && playingClipIds.has(cell.clipId)}
                           queued={cell?.kind === 'clip' && queuedClipIds.has(cell.clipId)}
+                          activeInstance={
+                            cell?.kind === 'clip'
+                              ? (instances.find(
+                                  (inst) =>
+                                    inst.state === 'active' &&
+                                    inst.sceneId === s.id &&
+                                    inst.groupId === c.groupId &&
+                                    inst.trackId === c.trackId &&
+                                    inst.clipId === cell.clipId,
+                                ) ?? null)
+                              : null
+                          }
+                          timing={timing}
+                          timingMode={timingMode}
+                          pendingStop={
+                            cell?.kind === 'clip'
+                              ? pendingStops.find(
+                                  (stop) =>
+                                    stop.groupId === c.groupId &&
+                                    stop.trackId === c.trackId &&
+                                    stop.clipId === cell.clipId,
+                                )
+                              : undefined
+                          }
                           actions={actions(s, row, c, cell)}
                           selected={chosen != null && targetKey(chosen) === targetKey(target)}
                           onFocus={() => selectTarget(target)}
@@ -959,11 +1433,14 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                           onTransport={() => {
                             if (cell?.kind !== 'clip') return;
                             const transport = queuedClipIds.has(cell.clipId)
-                              ? cancelLaunch
+                              ? 'cancel-launch'
                               : playingClipIds.has(cell.clipId)
-                                ? stopClip
-                                : launchClip;
-                            void runAction(() => transport(s.id, cell.clipId), reportPlaybackError);
+                                ? 'stop-clip'
+                                : 'launch-clip';
+                            void runPlayback(
+                              { type: transport, sceneId: s.id, clipId: cell.clipId },
+                              c,
+                            );
                           }}
                         />
                       </td>

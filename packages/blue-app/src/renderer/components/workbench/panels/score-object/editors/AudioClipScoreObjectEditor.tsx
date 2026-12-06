@@ -19,6 +19,11 @@ import {
   type AudioClipSpeedMode,
   type AudioClipTimingEdit,
 } from '@blue/data';
+import type {
+  ClipInstanceFeedbackStatus,
+  ClipPlaybackTimingMode,
+  ClipPlaybackTimingStatus,
+} from '../../../../../../shared/clip-playback';
 import type { ScoreObjectEditorComponentProps } from '../editor-registry';
 import TimeUnitEditor from '../TimeUnitEditor';
 import {
@@ -43,6 +48,7 @@ import {
 import { usePlaybackStore } from '../../../../../stores/playback-store';
 import { useProjectInputSettlement } from '../../../../../hooks/use-project-input-settlement';
 import { useHostDocument } from '../../../../../hooks/use-host-document';
+import { useProjectHistory } from '../../../../../hooks/use-project-history';
 import { captureClipsContext, commitClipsPatch } from '../../clips/clip-commands';
 import { useClipPlayback } from '../../clips/use-clip-playback';
 import AudioClipWaveformEditor from './AudioClipWaveformEditor';
@@ -91,8 +97,14 @@ type AudioClipEditorSnapshot = Extract<
   { kind: 'audioClip' }
 >;
 
+export interface AudioClipPlaybackProps {
+  activeInstance: ClipInstanceFeedbackStatus | null;
+  timing: ClipPlaybackTimingStatus | undefined;
+  timingMode: ClipPlaybackTimingMode | undefined;
+}
+
 export default function AudioClipScoreObjectEditor(
-  props: ScoreObjectEditorComponentProps,
+  props: ScoreObjectEditorComponentProps & { clipPlayback?: AudioClipPlaybackProps },
 ): React.ReactElement {
   if (props.document.editor.kind !== 'audioClip') return <></>;
   return <AudioClipScoreObjectEditorContent {...props} editor={props.document.editor} />;
@@ -102,8 +114,10 @@ function AudioClipScoreObjectEditorContent({
   document,
   editor,
   onPatch,
+  clipPlayback,
 }: ScoreObjectEditorComponentProps & {
   editor: AudioClipEditorSnapshot;
+  clipPlayback?: AudioClipPlaybackProps;
 }): React.ReactElement {
   const fieldId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -255,7 +269,54 @@ function AudioClipScoreObjectEditorContent({
   const isAuditioning = usePlaybackStore((s) => s.isAuditioning);
   const auditionScoreObjects = usePlaybackStore((s) => s.auditionScoreObjects);
   const stopAuditioning = usePlaybackStore((s) => s.stopAuditioning);
-  const { playingClipIds, launchClip, stopClip } = useClipPlayback();
+  const { playingClipIds, instances, timing, timingMode, launchClip, stopClip } = useClipPlayback();
+  const resolvedClipPlayback = useMemo<AudioClipPlaybackProps | undefined>(() => {
+    if (clipPlayback) return clipPlayback;
+    if (!bin || !document.target.clips) return undefined;
+    const { sceneId, groupId, trackId, clipId } = document.target.clips;
+    const activeInstance =
+      instances.find(
+        (inst) =>
+          inst.state === 'active' &&
+          inst.sceneId === sceneId &&
+          inst.groupId === groupId &&
+          inst.trackId === trackId &&
+          inst.clipId === clipId,
+      ) ?? null;
+    return { activeInstance, timing, timingMode };
+  }, [bin, clipPlayback, document.target.clips, instances, timing, timingMode]);
+
+  const host = useHostDocument();
+  const sessionId = useProjectStore((state) => state.sessionId);
+  const filePath = useProjectStore((state) => state.filePath);
+  const { revision: historyRevision } = useProjectHistory();
+  const [displayedMediaIdentity, setDisplayedMediaIdentity] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!bin || !editor.audioFile) {
+      setDisplayedMediaIdentity(null);
+      return;
+    }
+    const getMetadata =
+      rootRef.current?.ownerDocument.defaultView?.blueAPI?.getAudioFileMetadata ??
+      window.blueAPI?.getAudioFileMetadata;
+    if (typeof getMetadata !== 'function') {
+      setDisplayedMediaIdentity(null);
+      return;
+    }
+    let cancelled = false;
+    setDisplayedMediaIdentity(null);
+    void getMetadata(editor.audioFile, 'clip')
+      .then((metadata) => {
+        if (!cancelled) setDisplayedMediaIdentity(metadata?.mediaIdentity ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setDisplayedMediaIdentity(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bin, editor.audioFile, filePath, historyRevision, host, sessionId]);
 
   const isPreviewing =
     bin && document.target.clips ? playingClipIds.has(document.target.clips.clipId) : isAuditioning;
@@ -287,10 +348,9 @@ function AudioClipScoreObjectEditorContent({
     stopClip,
   ]);
 
-  const host = useHostDocument();
-  const sessionId = useProjectStore((state) => state.sessionId);
+  const sessionIdForMedia = sessionId;
   const mediaTargetKey = JSON.stringify([
-    sessionId,
+    sessionIdForMedia,
     document.target.selectionId,
     document.target.clips,
   ]);
@@ -1505,6 +1565,10 @@ function AudioClipScoreObjectEditorContent({
           onSetDownbeatAtCursor={handleSetDownbeatAtCursor}
           onError={setError}
           calibrationBpm={activeCalibrationBpm}
+          activeInstance={resolvedClipPlayback?.activeInstance ?? null}
+          playbackTiming={resolvedClipPlayback?.timing}
+          playbackTimingMode={resolvedClipPlayback?.timingMode}
+          displayedMediaIdentity={displayedMediaIdentity}
         />
       </div>
     </div>

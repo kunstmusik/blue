@@ -14,10 +14,13 @@ import {
 } from '@blue/data';
 import {
   applyProjectDocumentPatch,
+  createEmptyProjectEditorSnapshot,
   type TimeConversionContext,
   type ScoreObjectEditorDocumentSnapshot,
 } from '../../shared/project-editor';
+import type { ClipPlaybackStatus } from '../../shared/clip-playback';
 import AudioClipScoreObjectEditor from '../components/workbench/panels/score-object/editors/AudioClipScoreObjectEditor';
+import ScoreObjectEditorPanel from '../components/workbench/panels/ScoreObjectEditorPanel';
 import ScoreObjectPropertiesForm from '../components/workbench/panels/score-object/ScoreObjectPropertiesForm';
 import { applyPatchToDocument } from '../components/workbench/panels/score-object/score-object-document-reducer';
 import { clearWaveformCache } from '../components/workbench/panels/score/bar-renderers/waveform-cache';
@@ -142,6 +145,9 @@ describe('AudioClipScoreObjectEditor — Compact UI, TimeUnits, Processing, and 
       container.parentNode.removeChild(container);
     }
     clearWaveformCache();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    useProjectStore.getState().clearProject();
     container = null;
     root = null;
   });
@@ -1796,5 +1802,546 @@ describe('AudioClip Patch Application with TimeContext parity', () => {
 
     expect(clip.getSubjectiveDuration().getTimeBase()).toBe(TimeBase.SECONDS);
     expect(clip.getSubjectiveDuration().toSeconds(context)).toBe(4.0);
+  });
+});
+
+describe('AudioClipScoreObjectEditor — Transient playback head & audible revision mapping', () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+  let prevResizeObserver: typeof window.ResizeObserver;
+  let onPlaybackStatus: ((status: ClipPlaybackStatus) => void) | undefined;
+
+  const clipsTarget = {
+    selectionId: 'clip-0',
+    selectedObjectType: 'AudioClip',
+    editorObjectType: 'AudioClip',
+    ownerKind: 'clips' as const,
+    displayContext: 'clips' as const,
+    clips: {
+      sceneId: 'scene-1',
+      groupId: 'group-1',
+      trackId: 'track-1',
+      clipId: 'clip-0',
+    },
+    supportsTimeBehavior: false,
+    supportsRepeatPoint: false,
+    supportsNoteProcessorChain: false,
+  };
+
+  const makeClipsDoc = (
+    overrides: Record<string, unknown> = {},
+  ): ScoreObjectEditorDocumentSnapshot => ({
+    target: clipsTarget,
+    shared: {
+      target: clipsTarget,
+      name: 'Bin Loop',
+      startTime: { value: 0, timeBase: 'BEATS', displayText: '0.0000' },
+      subjectiveDuration: { value: 2, timeBase: 'BEATS', displayText: '2.0000' },
+    },
+    editor: {
+      kind: 'audioClip',
+      target: clipsTarget,
+      audioFile: 'samples/loop.wav',
+      numChannels: 2,
+      audioDuration: 4,
+      fileStartTime: 0.5,
+      excerpt: { mode: 'original', endSeconds: 2.5 },
+      fadeIn: 0,
+      fadeInType: 'LINEAR',
+      fadeOut: 0,
+      fadeOutType: 'LINEAR',
+      looping: true,
+      gainDb: 0,
+      transposeSemitones: 0,
+      detuneCents: 0,
+      reverse: false,
+      invertPolarity: false,
+      channelMode: 'stereo',
+      ...overrides,
+    },
+    timeContext: {
+      meterEntries: [{ measure: 1, numBeats: 4, beatLength: 4 }],
+      tempoEnabled: false,
+      initialTempo: 60,
+      sampleRate: 48000,
+    },
+  });
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    prevResizeObserver = window.ResizeObserver;
+    window.ResizeObserver = class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.callback(
+          [{ target, contentRect: { width: 400, height: 160 } } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        );
+      }
+      disconnect() {}
+    } as typeof ResizeObserver;
+    useProjectStore.getState().setProjectInfo({
+      ...createEmptyProjectEditorSnapshot(),
+      documentId: 'doc-1',
+      sessionId: 7,
+      filePath: '/tmp/project.blue',
+      loaded: true,
+    });
+  });
+
+  afterEach(() => {
+    if (root && container) {
+      act(() => {
+        root!.unmount();
+      });
+    }
+    if (container && container.parentNode) {
+      container.parentNode.removeChild(container);
+    }
+    window.ResizeObserver = prevResizeObserver;
+    clearWaveformCache();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    useProjectStore.getState().clearProject();
+    onPlaybackStatus = undefined;
+    container = null;
+    root = null;
+  });
+
+  it('tracks audible revision across loop wrap while preserving edit cursor and zoom, and hides on relink/stale/v5/EOF/offscreen/teardown', async () => {
+    vi.useFakeTimers();
+    let mediaIdentity = 'media-a';
+    const getAudioFileMetadata = vi.fn(async () => ({
+      sampleRate: 48000,
+      channels: 2,
+      durationSeconds: 4,
+      mediaIdentity,
+    }));
+    vi.stubGlobal('blueAPI', {
+      getAudioFileMetadata,
+      requestClipPlayback: vi.fn(async () => ({ ok: true })),
+      getClipPlaybackStatus: async () => ({
+        documentId: null,
+        sessionId: 7,
+        performanceId: null,
+        sequence: 0,
+        playingClipIds: [],
+      }),
+      onClipPlaybackStatus: (listener: (status: ClipPlaybackStatus) => void) => {
+        onPlaybackStatus = listener;
+        return () => {
+          onPlaybackStatus = undefined;
+        };
+      },
+    });
+    // Ensure jsdom window.blueAPI mirrors global stub.
+    window.blueAPI = globalThis.window.blueAPI;
+
+    const onPatch = vi.fn();
+    await act(async () => {
+      root!.render(<AudioClipScoreObjectEditor document={makeClipsDoc()} onPatch={onPatch} />);
+    });
+    await act(async () => {});
+    expect(getAudioFileMetadata).toHaveBeenCalled();
+
+    // Push Sync forward pass (audibleRevision 1, [0.5, 2.5), phase = 0.5 -> 1.5 s -> 150px on 400px/4s)
+    const playbackNow = () => window.performance.timeOrigin + window.performance.now();
+    const firstPass: ClipPlaybackStatus = {
+      documentId: 'doc-1',
+      sessionId: 7,
+      performanceId: 'perf-1',
+      sequence: 1,
+      playingClipIds: ['clip-0'],
+      timing: {
+        mode: 'precise',
+        sampleRate: 48000,
+        observationFrame: 48000,
+        observedAtMonotonicMs: playbackNow(),
+      },
+      instances: [
+        {
+          instanceId: '1',
+          sceneId: 'scene-1',
+          groupId: 'group-1',
+          trackId: 'track-1',
+          clipId: 'clip-0',
+          state: 'active',
+          audibleRevision: '1',
+          phaseFrames: 48000,
+          cycleFrames: 96000,
+          audioSource: {
+            mediaIdentity: 'media-a',
+            sourceSampleRate: 48000,
+            sourceFrames: 192000,
+            readerMode: 'prepared-excerpt',
+            excerptStartSeconds: 0.5,
+            excerptEndSeconds: 2.5,
+            fileStartTime: 0.5,
+            looping: true,
+            reverse: false,
+            preparedOutputFrames: 96000,
+          },
+        },
+      ],
+      clockRunning: true,
+      preparing: false,
+    };
+    act(() => onPlaybackStatus?.(firstPass));
+
+    const editCursor = () => container!.querySelector<HTMLElement>('[data-waveform-cursor="true"]');
+    const playhead = () => container!.querySelector<HTMLElement>('[data-playback-head="true"]');
+    expect(editCursor()?.style.left).toBe('50px'); // 0.5 s / 4 s * 400px
+    expect(Number.parseFloat(playhead()!.style.left)).toBeCloseTo(150, 1);
+
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    try {
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+      expect(playhead()).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+      visibility.mockReturnValue('visible');
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+      expect(playhead()).toBeNull();
+      act(() => onPlaybackStatus?.({ ...firstPass, sequence: 2, preparing: false }));
+      expect(playhead()).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      act(() =>
+        onPlaybackStatus?.({
+          ...firstPass,
+          sequence: 3,
+          timing: {
+            ...firstPass.timing!,
+            observationFrame: 48064,
+            observedAtMonotonicMs: playbackNow(),
+          },
+        }),
+      );
+      expect(Number.parseFloat(playhead()!.style.left)).toBeCloseTo(150, 1);
+    } finally {
+      visibility.mockRestore();
+    }
+
+    // Zoom in to 1.5x while keeping playhead visible (0..2.667 s -> 1.5 s = 225px) and verify edit cursor + zoom remain intact.
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button[aria-label="Zoom in waveform"]')?.click();
+    });
+    expect(Number.parseFloat(editCursor()!.style.left)).toBeCloseTo(75, 1); // 0.5 / (4 / 1.5) * 400
+    expect(Number.parseFloat(playhead()!.style.left)).toBeCloseTo(225, 1);
+
+    // Trim edited document to [0.5, 3.5) BEFORE wrap while audibleRevision 1 [0.5, 2.5) is still sounding.
+    await act(async () => {
+      root!.render(
+        <AudioClipScoreObjectEditor
+          document={makeClipsDoc({ excerpt: { mode: 'sync', sourceBpm: 120, endSeconds: 3.5 } })}
+          onPatch={onPatch}
+        />,
+      );
+    });
+    // Still follows old audibleRevision 1 at 1.5 s (225px) until wrap!
+    expect(Number.parseFloat(playhead()!.style.left)).toBeCloseTo(225, 1);
+
+    // Wrap adopts audibleRevision 2 ([0.5, 3.5), reverse, phase 0 -> last frame (168000 - 1)/48000 = 3.499979 s -> offscreen > 2.667 s!).
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'doc-1',
+        sessionId: 7,
+        performanceId: 'perf-1',
+        sequence: 4,
+        playingClipIds: ['clip-0'],
+        timing: {
+          mode: 'precise',
+          sampleRate: 48000,
+          observationFrame: 96000,
+          observedAtMonotonicMs: playbackNow(),
+        },
+        instances: [
+          {
+            instanceId: '1',
+            sceneId: 'scene-1',
+            groupId: 'group-1',
+            trackId: 'track-1',
+            clipId: 'clip-0',
+            state: 'active',
+            audibleRevision: '2',
+            phaseFrames: 0,
+            cycleFrames: 144000,
+            audioSource: {
+              mediaIdentity: 'media-a',
+              sourceSampleRate: 48000,
+              sourceFrames: 192000,
+              readerMode: 'prepared-excerpt',
+              excerptStartSeconds: 0.5,
+              excerptEndSeconds: 3.5,
+              fileStartTime: 0.5,
+              looping: true,
+              reverse: true,
+              preparedOutputFrames: 144000,
+            },
+          },
+        ],
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
+    // Offscreen at 1.5x zoom (3.5 s > 2.667 s visible span) -> hidden!
+    expect(playhead()).toBeNull();
+
+    // Reset zoom back to 1x -> visible at ~350px (last frame of [0.5, 3.5)).
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>('button[aria-label="Reset waveform zoom"]')
+        ?.click();
+    });
+    expect(Number.parseFloat(playhead()!.style.left)).toBeCloseTo(((168000 - 1) / 192000) * 400, 1);
+
+    // Starting legacy reverse keeps the first output frame inside the original waveform.
+    const reverseLegacy: ClipPlaybackStatus = {
+      documentId: 'doc-1',
+      sessionId: 7,
+      performanceId: 'perf-1',
+      sequence: 5,
+      playingClipIds: ['clip-0'],
+      timing: {
+        mode: 'precise',
+        sampleRate: 48000,
+        observationFrame: 120000,
+        observedAtMonotonicMs: playbackNow(),
+      },
+      instances: [
+        {
+          instanceId: '1',
+          sceneId: 'scene-1',
+          groupId: 'group-1',
+          trackId: 'track-1',
+          clipId: 'clip-0',
+          state: 'active',
+          audibleRevision: '3',
+          phaseFrames: 0,
+          cycleFrames: 192000,
+          audioSource: {
+            mediaIdentity: 'media-a',
+            sourceSampleRate: 48000,
+            sourceFrames: 192000,
+            readerMode: 'prepared-legacy',
+            fileStartTime: 0,
+            looping: false,
+            reverse: true,
+            preparedOutputFrames: 192000,
+          },
+        },
+      ],
+      clockRunning: true,
+      preparing: false,
+    };
+    act(() => onPlaybackStatus?.(reverseLegacy));
+    expect(Number.parseFloat(playhead()!.style.left)).toBeLessThan(400);
+    expect(Number.parseFloat(playhead()!.style.left)).toBeCloseTo((191999 / 192000) * 400, 3);
+
+    // A start offset makes the derivative reach silent EOF before the cycle ends.
+    const [audible] = reverseLegacy.instances!;
+    act(() =>
+      onPlaybackStatus?.({
+        ...reverseLegacy,
+        sequence: 6,
+        timing: { ...reverseLegacy.timing!, observationFrame: 120064 },
+        instances: [
+          {
+            ...audible!,
+            phaseFrames: 120000,
+            audioSource: { ...audible!.audioSource!, fileStartTime: 1.5 },
+          },
+        ],
+      }),
+    );
+    expect(playhead()).toBeNull();
+
+    // Relink changes mediaIdentity to 'media-b' while audioSource still reports 'media-a' -> hidden!
+    mediaIdentity = 'media-b';
+    await act(async () => {
+      root!.render(
+        <AudioClipScoreObjectEditor
+          document={makeClipsDoc({ audioFile: 'samples/relinked.wav' })}
+          onPatch={onPatch}
+        />,
+      );
+    });
+    await act(async () => {});
+    expect(getAudioFileMetadata).toHaveBeenCalledWith('samples/relinked.wav', 'clip');
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'doc-1',
+        sessionId: 7,
+        performanceId: 'perf-1',
+        sequence: 7,
+        playingClipIds: ['clip-0'],
+        timing: {
+          mode: 'precise',
+          sampleRate: 48000,
+          observationFrame: 125000,
+          observedAtMonotonicMs: playbackNow(),
+        },
+        instances: [
+          {
+            instanceId: '1',
+            sceneId: 'scene-1',
+            groupId: 'group-1',
+            trackId: 'track-1',
+            clipId: 'clip-0',
+            state: 'active',
+            audibleRevision: '4',
+            phaseFrames: 24000,
+            cycleFrames: 96000,
+            audioSource: {
+              mediaIdentity: 'media-a',
+              sourceSampleRate: 48000,
+              sourceFrames: 192000,
+              readerMode: 'direct-excerpt',
+              excerptStartSeconds: 0.5,
+              excerptEndSeconds: 2.5,
+              fileStartTime: 0.5,
+              looping: true,
+              reverse: false,
+            },
+          },
+        ],
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
+    expect(playhead()).toBeNull();
+
+    // Matching 'media-b' shows head, then v5-fallback / stale / bin switch hide it!
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'doc-1',
+        sessionId: 7,
+        performanceId: 'perf-1',
+        sequence: 8,
+        playingClipIds: ['clip-0'],
+        timing: {
+          mode: 'precise',
+          sampleRate: 48000,
+          observationFrame: 130000,
+          observedAtMonotonicMs: playbackNow(),
+        },
+        instances: [
+          {
+            instanceId: '1',
+            sceneId: 'scene-1',
+            groupId: 'group-1',
+            trackId: 'track-1',
+            clipId: 'clip-0',
+            state: 'active',
+            audibleRevision: '5',
+            phaseFrames: 24000, // 0.5 + 0.5 = 1.0 s -> 100px
+            cycleFrames: 96000,
+            audioSource: {
+              mediaIdentity: 'media-b',
+              sourceSampleRate: 48000,
+              sourceFrames: 192000,
+              readerMode: 'direct-excerpt',
+              excerptStartSeconds: 0.5,
+              excerptEndSeconds: 2.5,
+              fileStartTime: 0.5,
+              looping: true,
+              reverse: false,
+            },
+          },
+        ],
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
+    expect(Number.parseFloat(playhead()!.style.left)).toBeCloseTo(100, 1);
+
+    // v5-fallback hides head
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'doc-1',
+        sessionId: 7,
+        performanceId: 'perf-1',
+        sequence: 9,
+        playingClipIds: ['clip-0'],
+        timing: {
+          mode: 'v5-fallback',
+          sampleRate: 48000,
+          observationFrame: 0,
+          observedAtMonotonicMs: playbackNow(),
+          reason: 'Fallback',
+        },
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
+    expect(playhead()).toBeNull();
+
+    // Opening another bin clears head
+    act(() =>
+      onPlaybackStatus?.({
+        documentId: 'doc-1',
+        sessionId: 7,
+        performanceId: 'perf-1',
+        sequence: 10,
+        playingClipIds: ['clip-0'],
+        timing: {
+          mode: 'precise',
+          sampleRate: 48000,
+          observationFrame: 140000,
+          observedAtMonotonicMs: playbackNow(),
+        },
+        instances: [
+          {
+            instanceId: '1',
+            sceneId: 'scene-1',
+            groupId: 'group-1',
+            trackId: 'track-1',
+            clipId: 'clip-0',
+            state: 'active',
+            audibleRevision: '6',
+            phaseFrames: 24000,
+            cycleFrames: 96000,
+            audioSource: {
+              mediaIdentity: 'media-b',
+              sourceSampleRate: 48000,
+              sourceFrames: 192000,
+              readerMode: 'direct-excerpt',
+              excerptStartSeconds: 0.5,
+              excerptEndSeconds: 2.5,
+              fileStartTime: 0.5,
+              looping: true,
+              reverse: false,
+            },
+          },
+        ],
+        clockRunning: true,
+        preparing: false,
+      }),
+    );
+    expect(playhead()).toBeTruthy();
+
+    await act(async () => {
+      root!.render(
+        <AudioClipScoreObjectEditor
+          document={{
+            ...makeClipsDoc({ audioFile: 'samples/relinked.wav' }),
+            target: {
+              ...clipsTarget,
+              selectionId: 'clip-other',
+              clips: { ...clipsTarget.clips, clipId: 'clip-other' },
+            },
+          }}
+          onPatch={onPatch}
+        />,
+      );
+    });
+    expect(playhead()).toBeNull();
+
+    // ScoreObjectEditorPanel export check
+    expect(ScoreObjectEditorPanel).toBeTypeOf('function');
   });
 });

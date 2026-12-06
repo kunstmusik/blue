@@ -104,6 +104,90 @@ readable mono or stereo file.
 If Csound reports an orchestra error, open **Output** for the full compiler
 diagnostic. Clip and scene launches leave the project and undo history intact.
 
+## Stop Tracks and keep the clock
+
+Each Track header provides a **Stop** button (`Stop <track name>`), and the
+toolbar provides **Stop All Clips**. Both work from docked and detached Clips
+windows by pointer or keyboard independently of which grid cell is focused or
+selected.
+
+- **Track Stop** cancels any queued replacement on that Track and schedules its
+  sounding clip to stop at the active **Launch Quantization** boundary (using
+  the project meter for **1 Bar**, or the earliest available audio boundary when
+  set to **None**). Other Tracks stay in phase.
+- **Cancel queued stop** appears next to the Track's **Stopping** indicator
+  while a quantized stop is still waiting. Activating **Cancel** before the
+  boundary arrives keeps the outgoing clip playing at its current phase;
+  launching a new clip on that Track also supersedes its pending stop. Once the
+  stop boundary is reached, the Track remains stopped.
+- **Stop All Clips** cancels queued starts and schedules every sounding Track
+  to stop at the current grid boundary. If you change **Launch Quantization**
+  after an individual Track Stop and then choose **Stop All Clips**, all
+  still-sounding Tracks adopt the new common boundary.
+- **Direct bin Stop** on a sounding bin retains its immediate stop behavior on
+  every grid. Invoking **Track Stop** or **Stop All Clips** while the transport
+  is idle performs no project, transport, or history action.
+
+After **Stop All Clips** silences the grid, the Clips performance and musical
+clock continue advancing silently so a subsequent quantized launch locks to the
+running bar and beat. Use the main **Transport Stop** button to end the
+performance and release the clock, restoring immediate start behavior on the
+next first launch.
+
+## Playback feedback and source playhead
+
+Every open Clips window shares the engine's confirmed performance state and
+distinguishes queued starts, sounding clips, pending stops, and idle bins with
+accessible labels as well as visual indicators (including when a retriggered bin
+is both sounding and queued).
+
+- **Per-clip cycle phase** tracks each sounding clip's own cycle length and
+  actual entry phase across **Trigger from Start**, **Legato from Clip**, and
+  **Legato from Project**. One-shots clear on completion, and loop edits take
+  effect visually at the wrap where the new pass becomes audible.
+- **Playing-scene indication** reflects which scenes actually have sounding
+  clips: silence when nothing is sounding, one row when all sounding clips
+  originated there, or a mixed indicator identifying every contributing row
+  when Tracks carry over via **Keep Playing**. Waiting starts and empty or
+  Stop cells alone do not mark a playing scene.
+- **AudioClip source playhead** appears in the bin's AudioClip waveform editor
+  as a separate transient indicator over the verified recording for
+  **Original**, **Sync**, **Re-Pitch**, and reverse playback—tracking the
+  sounding revision across loop trims until wrap—while leaving your edit cursor,
+  selection, and zoom unchanged. The playhead hides when the clip is silent
+  past end-of-file, media identity changes, or timing data becomes stale.
+- **Older Clips v5 engines** continue to support quantized **Track Stop**,
+  **Stop All Clips**, **Cancel queued stop**, and queued/active bin states,
+  while reporting that per-clip phase, exact stop-frame boundaries, and the
+  AudioClip source playhead require an updated engine.
+
+## Check launch eligibility before playing
+
+Selecting an occupied bin or a scene row displays a non-executing status strip
+above the grid (using **Recheck** to refresh manually):
+
+- **Checking…** runs read-only project, Track, source, and bounded media-header
+  checks for only the selected bin or the selected scene's occupied bins (empty
+  and Stop cells require no source check).
+- **Passed available checks** confirms that project settings, Track/Arrangement
+  instrument targets, processor restrictions, numeric score syntax, and
+  verified audio bounds passed; Csound compilation and final scene validation
+  still run when you press play.
+- **Known blocker** identifies the affected project setting, Track, or bin with
+  a reason and suggested remedy (for example, non-stereo output, unsupported
+  sample rate or `ksmps`, non-constant tempo, disallowed note processors,
+  unresolved or cyclic library Instances, malformed numeric scores, missing
+  instruments, or missing/unreadable audio files). In a mixed scene, a known
+  blocker takes precedence while still preserving individual bin diagnostics.
+- **Checks outstanding** flags checks that cannot finish without launching or
+  probing (such as `JavaScriptInstrument` or `PythonInstrument` scripts, or
+  unverified media).
+
+Inspecting eligibility never starts playback, evaluates project scripts,
+modifies the document, or adds undo history, and unsupported material remains
+editable and available for Score placement. Rechecks run automatically after
+relevant edits, instrument assignment changes, relinking, and **Save As**.
+
 ## Cut, copy, and paste
 
 Clips and the Score timeline share a SoundObject clipboard. Right-click a

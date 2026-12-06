@@ -1,17 +1,24 @@
 import { Fragment, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import { Clock, Play, Square } from 'lucide-react';
+import type {
+  ClipInstanceFeedbackStatus,
+  ClipPlaybackTimingMode,
+  ClipPlaybackTimingStatus,
+} from '../../../../../shared/clip-playback';
 import type { ClipCellSnapshot } from '../../../../../shared/project-editor';
 import {
   navigatePopoutMenu,
   PopoutContextMenuPortal,
   portalEventIsolationProps,
 } from '../../../../hooks/host-portals';
+import { useHostDocument } from '../../../../hooks/use-host-document';
 import { cn } from '../../../../lib/cn';
 import { registerHistoryEditorSettlement } from '../../../../lib/history-scope-router';
 import { containsNode } from '../../../../utils/cross-realm-dom';
 import { captureClipsContext, clipCellName, type ClipsContext } from './clip-commands';
 import { ClipsMenuItem } from './ClipsMenuItem';
+import { useClipInstancePhase } from './use-clip-playback';
 
 export type ClipGridAction = {
   label: string;
@@ -30,6 +37,10 @@ export default function ClipBin({
   cell,
   playing,
   queued,
+  pendingStop,
+  activeInstance,
+  timing,
+  timingMode,
   selected,
   actions,
   onFocus,
@@ -44,6 +55,10 @@ export default function ClipBin({
   cell?: ClipCellSnapshot;
   playing: boolean;
   queued: boolean;
+  pendingStop?: { quantizationLabel: string };
+  activeInstance?: ClipInstanceFeedbackStatus | null;
+  timing?: ClipPlaybackTimingStatus;
+  timingMode?: ClipPlaybackTimingMode;
   selected: boolean;
   actions: ClipGridAction[];
   onFocus: () => void;
@@ -53,6 +68,23 @@ export default function ClipBin({
   onTransport: () => void;
   navigate: (event: KeyboardEvent<HTMLButtonElement>) => void;
 }) {
+  const hostDocument = useHostDocument();
+  const projectedPhaseFrames = useClipInstancePhase(
+    playing ? activeInstance : null,
+    timing,
+    timingMode,
+    hostDocument,
+    true,
+  );
+  const staleTiming = playing && timingMode === 'stale';
+  const progressRatio =
+    playing &&
+    activeInstance?.cycleFrames &&
+    projectedPhaseFrames !== null &&
+    timingMode !== 'v5-fallback' &&
+    timingMode !== 'unavailable'
+      ? Math.max(0, Math.min(1, projectedPhaseFrames / activeInstance.cycleFrames))
+      : null;
   const body = useRef<HTMLButtonElement>(null);
   const bin = useRef<HTMLDivElement>(null);
   const pending = useRef<{ cancel: () => void; settle: () => Promise<void> } | null>(null);
@@ -143,6 +175,16 @@ export default function ClipBin({
     );
   }
 
+  const bodyLabel = [
+    label,
+    playing && 'Playing',
+    queued && 'Queued',
+    pendingStop && `Stopping at ${pendingStop.quantizationLabel}`,
+    staleTiming && 'Timing stale',
+  ]
+    .filter(Boolean)
+    .join(', ');
+
   return (
     <ContextMenu.Root
       modal={false}
@@ -162,6 +204,7 @@ export default function ClipBin({
           )}
           data-playing={playing || undefined}
           data-queued={queued || undefined}
+          data-stopping={Boolean(pendingStop) || undefined}
           data-stop-preview={previewStop ?? undefined}
           onContextMenu={() => body.current?.focus()}
         >
@@ -173,7 +216,7 @@ export default function ClipBin({
             className={cn(
               'grid place-items-center rounded-l border-r border-app-border text-app-text-muted hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus',
               playing && 'bg-app-accent text-app-accent-foreground hover:bg-app-accent-hover',
-              queued && 'text-app-accent',
+              queued && !playing && 'text-app-accent',
             )}
             onFocus={onFocus}
             onKeyDown={handleKey}
@@ -202,7 +245,7 @@ export default function ClipBin({
             ref={body}
             data-grid-focus
             type="button"
-            aria-label={label}
+            aria-label={bodyLabel}
             aria-keyshortcuts={
               cell?.kind === 'clip'
                 ? 'Shift+F10 Control+C Meta+C Control+X Meta+X Control+V Meta+V'
@@ -263,6 +306,35 @@ export default function ClipBin({
                 <small className="block truncate text-role-callout text-app-text-muted">
                   {mode} · {cell.durationBeats} {cell.durationBeats === 1 ? 'beat' : 'beats'}
                 </small>
+                {playing && queued && (
+                  <small className="block truncate text-role-callout text-app-text">
+                    Playing · Queued
+                  </small>
+                )}
+                {!playing && queued && (
+                  <small className="block truncate text-role-callout text-app-text">Queued</small>
+                )}
+                {pendingStop && (
+                  <small className="block truncate text-role-callout text-app-text">
+                    Stopping · {pendingStop.quantizationLabel}
+                  </small>
+                )}
+                {staleTiming && (
+                  <small className="block truncate text-role-callout text-app-text-muted">
+                    Timing stale
+                  </small>
+                )}
+                {progressRatio !== null && (
+                  <div
+                    aria-hidden="true"
+                    data-clip-progress={staleTiming ? 'stale' : 'active'}
+                    className={cn(
+                      'pointer-events-none mt-0.5 h-0.5 rounded-full',
+                      staleTiming ? 'bg-app-text-muted/50' : 'bg-app-accent',
+                    )}
+                    style={{ width: `${(progressRatio * 100).toFixed(2)}%` }}
+                  />
+                )}
               </>
             )}
           </button>
