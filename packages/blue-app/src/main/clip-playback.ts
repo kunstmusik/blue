@@ -381,6 +381,10 @@ function samePendingStops(
   });
 }
 
+function clipRequiresVerifiedAudioSamples(clip: AudioClip): boolean {
+  return clip.getExcerpt() !== undefined || needsPreparedClipAudio(clip);
+}
+
 export async function prepareProjectClips(
   data: BlueData,
   selection: readonly ClipPlaybackSelection[],
@@ -413,7 +417,7 @@ export async function prepareProjectClips(
     clipAudioFiles: files,
     boundedClipAudioFiles: new Set(
       [...selectedAudio.values()]
-        .filter((clip) => clip.getExcerpt() !== undefined || needsPreparedClipAudio(clip))
+        .filter(clipRequiresVerifiedAudioSamples)
         .map((clip) => clip.getAudioFile()),
     ),
   });
@@ -1959,9 +1963,12 @@ export class ClipPlaybackController {
     }
 
     const rawPaths = new Set<string>();
+    const boundedClipAudioFiles = new Set<string>();
     for (const clip of targetAudioClips) {
       const file = clip.getAudioFile();
-      if (file.trim().length > 0) rawPaths.add(file);
+      if (file.trim().length === 0) continue;
+      rawPaths.add(file);
+      if (clipRequiresVerifiedAudioSamples(clip)) boundedClipAudioFiles.add(file);
     }
 
     let layoutManifest = createAudioLayoutManifest();
@@ -2045,7 +2052,8 @@ export class ClipPlaybackController {
         }
 
         try {
-          const metadata = await inspectAudio(resolvedPath, true);
+          const verifySamples = aliases.some((alias) => boundedClipAudioFiles.has(alias));
+          const metadata = await inspectAudio(resolvedPath, verifySamples);
           if (signal?.aborted) return cancelledResult();
           if (!stillCurrent()) return staleResult();
 

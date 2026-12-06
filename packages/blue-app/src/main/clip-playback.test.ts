@@ -1,6 +1,6 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, normalize } from 'node:path';
 import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
 import { createProjectEditorSnapshot, getMixerChannelSnapshotId } from '../shared/project-editor';
 import {
@@ -1454,7 +1454,7 @@ describe('Clips pre-launch eligibility reads', () => {
       expect(sceneResult.deferredChecks.length).toBeGreaterThan(0);
       // Both 'shared.wav' and './shared.wav' coalesce to 1 probe; 'other-scene.wav' is untouched.
       expect(inspectAudio).toHaveBeenCalledTimes(1);
-      expect(inspectAudio).toHaveBeenCalledWith(sharedPath, true);
+      expect(inspectAudio).toHaveBeenCalledWith(sharedPath, false);
       expect(prepare).not.toHaveBeenCalled();
       expect(start).not.toHaveBeenCalled();
       expect(publish).not.toHaveBeenCalled();
@@ -1482,6 +1482,79 @@ describe('Clips pre-launch eligibility reads', () => {
     }
   });
 
+  it('matches launch checks for streaming and bounded/prepared readers of an extensible PCM WAV', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'blue-clips-extensible-'));
+    try {
+      const { data, group, session, prepare, start, publish, stop, notify, addr } = launcher();
+      const sourcePath = join(directory, 'extensible.wav');
+      const pcm = Buffer.from(buildWavBytes(2, 48000, 16, 48000));
+      const extension = Buffer.alloc(24);
+      extension.writeUInt16LE(22, 0); // cbSize
+      extension.writeUInt16LE(16, 2); // wValidBitsPerSample
+      extension.writeUInt32LE(3, 4); // SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT
+      Buffer.from('0100000000001000800000aa00389b71', 'hex').copy(extension, 8); // PCM subtype
+      const extensible = Buffer.concat([pcm.subarray(0, 36), extension, pcm.subarray(36)]);
+      extensible.writeUInt32LE(extensible.length - 8, 4);
+      extensible.writeUInt32LE(40, 16);
+      extensible.writeUInt16LE(0xfffe, 20); // WAVE_FORMAT_EXTENSIBLE
+      await writeFile(sourcePath, extensible);
+
+      const snap = session.replace(data, join(directory, 'project.blue'));
+      const clips = data.getClips();
+      const scene = clips.addScene();
+      group.newLayerAt(2);
+      const paths = ['extensible.wav', './extensible.wav', sourcePath];
+      for (const [index, id] of ['stream', 'bounded', 'prepared'].entries()) {
+        const item = new AudioClip();
+        item.setAudioFile(paths[index]!);
+        item.setAudioDuration(1);
+        item.setSubjectiveDuration(TimeDuration.beats(1));
+        if (id === 'bounded') {
+          item.editTiming(data.getScore().getTimeContext(), {
+            kind: 'excerpt',
+            startSeconds: 0,
+            endSeconds: 0.5,
+          });
+        }
+        if (id === 'prepared') item.setReverse(true);
+        clips.setCell(scene.id, { ...addr(index), kind: 'clip', id, item, mode: 'loop' });
+      }
+
+      const inspectAudio = vi.fn(readAudioFileMetadataHeader);
+      const controller = new ClipPlaybackController(
+        { read: () => session.read(), prepare, start, publish, stop, notify },
+        { inspectAudio },
+      );
+      const request = {
+        documentId: snap.documentId!,
+        sessionId: snap.sessionId,
+        revision: snap.revision,
+        sceneId: scene.id,
+      };
+      for (const [clipId, verifySamples] of [
+        ['stream', false],
+        ['bounded', true],
+        ['prepared', true],
+      ] as const) {
+        inspectAudio.mockClear();
+        const assessment = await controller.assessEligibility({ ...request, clipId });
+        const launch = await prepareProjectClips(data, [{ sceneId: scene.id, clipId }], directory);
+        expect(assessment.status).toBe(verifySamples ? 'blocked' : 'passed');
+        expect(launch.eligible).toBe(!verifySamples);
+        expect(inspectAudio).toHaveBeenCalledOnce();
+        const [inspectedPath, verifiedSamples] = inspectAudio.mock.calls[0]!;
+        expect(normalize(inspectedPath)).toBe(sourcePath);
+        expect(verifiedSamples).toBe(verifySamples);
+      }
+
+      inspectAudio.mockClear();
+      expect(await controller.assessEligibility(request)).toMatchObject({ status: 'blocked' });
+      expect(inspectAudio).toHaveBeenCalledExactlyOnceWith(sourcePath, true);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('distinguishes missing vs unreadable media without leaking host paths and enforces blocker precedence', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'blue-clips-media-diag-'));
     try {
@@ -1491,11 +1564,11 @@ describe('Clips pre-launch eligibility reads', () => {
       const snap = session.replace(data, join(directory, 'project.blue'));
 
       const missingClip = new AudioClip();
-      missingClip.setAudioFile('missing.wav');
+      missingClip.setAudioFile(join(directory, 'missing.wav'));
       missingClip.setAudioDuration(1);
       missingClip.setSubjectiveDuration(TimeDuration.beats(1));
       const corruptClip = new AudioClip();
-      corruptClip.setAudioFile('corrupt.wav');
+      corruptClip.setAudioFile(corruptPath);
       corruptClip.setAudioDuration(1);
       corruptClip.setSubjectiveDuration(TimeDuration.beats(1));
 

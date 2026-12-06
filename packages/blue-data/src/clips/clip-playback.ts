@@ -656,7 +656,7 @@ function assessAudioClipManifest(
   if (media?.status === 'unreadable') {
     addBinBlocker(
       'unreadable-audio-file',
-      `Audio file "${authoredPath}" could not be read.`,
+      'Blue could not read this recording.',
       'Check file permissions or relink to a readable WAV or AIFF recording.',
     );
     return reasons;
@@ -667,7 +667,7 @@ function assessAudioClipManifest(
   ) {
     addBinBlocker(
       'unsupported-audio-channels',
-      `Clips playback requires a mono or stereo recording ("${authoredPath}").`,
+      'Clips playback requires a mono or stereo recording.',
       'Replace or convert the audio file to 1 or 2 channels.',
     );
     return reasons;
@@ -675,7 +675,7 @@ function assessAudioClipManifest(
   if (!media || media.status !== 'verified') {
     addBinBlocker(
       'missing-audio-file',
-      `Resolve or relink the audio file "${authoredPath}" before launching this clip.`,
+      'This clip’s recording could not be found.',
       'Relink the AudioClip to an existing mono or stereo audio file.',
     );
     return reasons;
@@ -689,7 +689,7 @@ function assessAudioClipManifest(
   ) {
     addBinBlocker(
       'audio-offset-out-of-bounds',
-      `Set a source offset within the audio file "${authoredPath}".`,
+      'The source offset falls outside this recording.',
       'Adjust the AudioClip start offset to lie within the verified recording duration.',
     );
   }
@@ -716,7 +716,7 @@ function assessAudioClipManifest(
     ) {
       addBinBlocker(
         'audio-excerpt-out-of-bounds',
-        `AudioClip "${clip.getName() || authoredPath}": verify the source excerpt or relink the recording.`,
+        'The excerpt bounds could not be verified against this recording.',
         'Trim the excerpt within the verified recording duration or relink the file.',
       );
     }
@@ -727,7 +727,7 @@ function assessAudioClipManifest(
     if (!path) {
       addBinBlocker(
         'missing-audio-file',
-        `Resolve or relink the audio file "${authoredPath}" before launching this clip.`,
+        'The recording could not be resolved to a playable local file.',
         'Relink the AudioClip to a playable local audio file.',
       );
     } else {
@@ -740,7 +740,7 @@ function assessAudioClipManifest(
       ) {
         addBinBlocker(
           'invalid-audio-path',
-          `Relink "${authoredPath}" to an audio file with a supported UTF-8 path.`,
+          'The recording path is invalid or too long for playback.',
           'Move or relink the audio file to a valid UTF-8 path under 4,096 bytes.',
         );
       }
@@ -885,7 +885,7 @@ function assessAudioClipCell(
       kind: 'bin',
       status: 'outstanding',
       code: 'media-observation-outstanding',
-      message: `Audio file "${audio.getAudioFile()}" requires host media verification before launch.`,
+      message: 'This recording requires host media verification before launch.',
       sceneId,
       groupId: cell.groupId,
       trackId: cell.trackId,

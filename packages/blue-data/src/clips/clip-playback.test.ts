@@ -1,3 +1,4 @@
+import { posix, win32 } from 'node:path';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { Arrangement } from '../arrangement';
 import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
@@ -1143,6 +1144,81 @@ describe('pre-launch Clips eligibility assessment', () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  it.each([
+    posix.join('/', 'private-recordings', 'Take A.wav'),
+    win32.join('C:\\', 'private-recordings', 'Take A.wav'),
+    win32.join('\\\\studio\\recordings', 'private-recordings', 'Take A.wav'),
+    new URL('file:///private-recordings/Take%20A.wav').href,
+  ])('describes recording eligibility by bin without echoing the media location (%s)', (authoredPath) => {
+    const { data, group, track, audioSelection } = fixture();
+    const audioCell = data
+      .getClips()
+      .getCell(audioSelection.sceneId, group.getUniqueId(), track.getUniqueId());
+    if (audioCell?.kind !== 'clip' || !(audioCell.item instanceof AudioClip))
+      throw new Error('Expected AudioClip');
+    const clip = audioCell.item;
+    clip.setAudioFile(authoredPath);
+    const privatePlaybackPath = posix.join('/', 'blue-prepared-audio', 'private-derivative.wav');
+    clip.setName(privatePlaybackPath);
+
+    const check = (code: string, options?: Parameters<typeof assessClipPlaybackEligibility>[2]) => {
+      const result = assessClipPlaybackEligibility(data, audioSelection, options);
+      const reason = result.reasons.find((entry) => entry.code === code);
+      expect(reason).toMatchObject({
+        sceneId: audioSelection.sceneId,
+        clipId: audioSelection.clipId,
+        groupId: group.getUniqueId(),
+        trackId: track.getUniqueId(),
+        message: expect.any(String),
+      });
+      for (const text of [reason?.message, reason?.remedy, ...result.deferredChecks]) {
+        expect(text ?? '').not.toContain('private-recordings');
+        expect(text ?? '').not.toContain('private-derivative');
+      }
+    };
+
+    check('media-observation-outstanding');
+    for (const [status, code] of [
+      ['missing', 'missing-audio-file'],
+      ['unreadable', 'unreadable-audio-file'],
+      ['unsupported', 'unsupported-audio-channels'],
+    ] as const) {
+      check(code, {
+        layoutManifest: {
+          observations: new Map([[authoredPath, { filePath: privatePlaybackPath, status }]]),
+        },
+      });
+    }
+
+    const observations = new Map([
+      [
+        authoredPath,
+        {
+          filePath: privatePlaybackPath,
+          status: 'verified',
+          channels: 2,
+          duration: 1,
+          frameCount: 48000,
+          sampleRate: 48000,
+        } as const,
+      ],
+    ]);
+    check('missing-audio-file', { layoutManifest: { observations } });
+    check('invalid-audio-path', {
+      layoutManifest: {
+        observations,
+        playbackPaths: new Map([[authoredPath, `${privatePlaybackPath}\0`]]),
+      },
+    });
+
+    const playbackPaths = new Map([[authoredPath, privatePlaybackPath]]);
+    clip.setFileStartTime(1.5);
+    clip.setLooping(null, false);
+    check('audio-offset-out-of-bounds', { layoutManifest: { observations, playbackPaths } });
+    vi.spyOn(clip, 'getExcerpt').mockReturnValue({ mode: 'original', endSeconds: 2 });
+    check('audio-excerpt-out-of-bounds', { layoutManifest: { observations, playbackPaths } });
   });
 
   it('validates PianoRoll templates/bounds, AudioClip fades/media, empty/missing targets, and static vs empty instruments', () => {
