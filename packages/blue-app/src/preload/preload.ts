@@ -6,9 +6,15 @@ import {
   type RuntimeScorePlaybackStatus,
 } from '../shared/runtime-score-playback';
 import {
+  CLIP_ELIGIBILITY_CANCEL,
+  CLIP_ELIGIBILITY_READ,
   CLIP_PLAYBACK_READ,
   CLIP_PLAYBACK_REQUEST,
   CLIP_PLAYBACK_STATUS,
+  isClipEligibilityResult,
+  isClipPlaybackStatus,
+  type ClipEligibilityRequest,
+  type ClipEligibilityResult,
   type ClipPlaybackRequest,
   type ClipPlaybackResult,
   type ClipPlaybackStatus,
@@ -1146,10 +1152,29 @@ contextBridge.exposeInMainWorld('blueAPI', {
   },
   requestClipPlayback: (request: ClipPlaybackRequest): Promise<ClipPlaybackResult> =>
     ipcRenderer.invoke(CLIP_PLAYBACK_REQUEST, request),
-  getClipPlaybackStatus: (): Promise<ClipPlaybackStatus> => ipcRenderer.invoke(CLIP_PLAYBACK_READ),
+  getClipPlaybackStatus: async (): Promise<ClipPlaybackStatus> => {
+    const status: unknown = await ipcRenderer.invoke(CLIP_PLAYBACK_READ);
+    if (!isClipPlaybackStatus(status)) {
+      throw new Error('Invalid clip playback status payload');
+    }
+    return status;
+  },
+  readClipEligibility: async (
+    request: ClipEligibilityRequest,
+    requestId: string,
+  ): Promise<ClipEligibilityResult> => {
+    const result: unknown = await ipcRenderer.invoke(CLIP_ELIGIBILITY_READ, request, requestId);
+    if (!isClipEligibilityResult(result, request)) {
+      throw new Error('Invalid clip eligibility result payload');
+    }
+    return result;
+  },
+  cancelClipEligibility: (requestId: string): Promise<void> =>
+    ipcRenderer.invoke(CLIP_ELIGIBILITY_CANCEL, requestId),
   onClipPlaybackStatus: (callback: (status: ClipPlaybackStatus) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, status: ClipPlaybackStatus) =>
-      callback(status);
+    const handler = (_event: Electron.IpcRendererEvent, status: unknown) => {
+      if (isClipPlaybackStatus(status)) callback(status);
+    };
     ipcRenderer.on(CLIP_PLAYBACK_STATUS, handler);
     return () => {
       ipcRenderer.removeListener(CLIP_PLAYBACK_STATUS, handler);

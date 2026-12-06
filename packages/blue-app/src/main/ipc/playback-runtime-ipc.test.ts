@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
+import { EventEmitter } from 'node:events';
+import type { IpcMainInvokeEvent } from 'electron';
 import {
   AudioClip,
   BlueData,
@@ -20,9 +22,11 @@ import type {
 } from '@blue/engine-client';
 import {
   PLAYBACK_RUNTIME_IPC_CHANNELS,
+  createClipEligibilityHandlers,
   registerPlaybackRuntimeIpc,
   type PlaybackRuntimeListenerChannel,
 } from './playback-runtime-ipc';
+import type { ClipEligibilityRequest, ClipEligibilityResult } from '../../shared/clip-playback';
 import {
   RUNTIME_SCORE_CONTROL_CHANNEL,
   RUNTIME_SCORE_STATUS_CHANNEL,
@@ -57,6 +61,57 @@ const HANDLER_CHANNELS = PLAYBACK_RUNTIME_IPC_CHANNELS.filter(
 );
 
 describe('playback/runtime IPC registrar', () => {
+  it('owns each eligibility read by sender and request ID until settlement', async () => {
+    const sender = new EventEmitter();
+    const other = new EventEmitter();
+    const eventFor = (sender: EventEmitter) => ({ sender }) as unknown as IpcMainInvokeEvent;
+    const request = { documentId: 'doc', sessionId: 7, revision: 8, sceneId: 'scene' };
+    const passed = {
+      ...request,
+      mediaAnchor: null,
+      status: 'passed',
+      reasons: [],
+      deferredChecks: [],
+    } satisfies ClipEligibilityResult;
+    const docked = Promise.withResolvers<ClipEligibilityResult>();
+    const floated = Promise.withResolvers<ClipEligibilityResult>();
+    const assess = vi
+      .fn<
+        (request: ClipEligibilityRequest, signal: AbortSignal) => Promise<ClipEligibilityResult>
+      >()
+      .mockReturnValueOnce(docked.promise)
+      .mockReturnValueOnce(floated.promise);
+    const handlers = createClipEligibilityHandlers(assess);
+
+    const first = handlers.read(eventFor(sender), request, 'docked');
+    const second = handlers.read(eventFor(sender), request, 'floated');
+    expect(sender.listenerCount('destroyed')).toBe(1);
+    await expect(handlers.read(eventFor(sender), request, '')).rejects.toThrow('invalid');
+    await expect(
+      handlers.read(eventFor(sender), { ...request, sceneId: '' }, 'invalid'),
+    ).rejects.toThrow('invalid');
+    await expect(handlers.read(eventFor(sender), request, 'docked')).rejects.toThrow(
+      'already running',
+    );
+    const [firstSignal, secondSignal] = assess.mock.calls.map(([, signal]) => signal);
+    handlers.cancel(eventFor(other), 'docked');
+    expect(firstSignal?.aborted).toBe(false);
+    handlers.cancel(eventFor(sender), 'docked');
+    expect(firstSignal?.aborted).toBe(true);
+    expect(secondSignal?.aborted).toBe(false);
+
+    docked.resolve(passed);
+    expect(await first).toEqual(passed);
+    expect(sender.listenerCount('destroyed')).toBe(1);
+    handlers.cancel(eventFor(sender), 'docked');
+    expect(secondSignal?.aborted).toBe(false);
+    sender.emit('destroyed');
+    expect(secondSignal?.aborted).toBe(true);
+    floated.resolve(passed);
+    expect(await second).toEqual(passed);
+    expect(sender.listenerCount('destroyed')).toBe(0);
+  });
+
   it('registers the exact invoke/listener sequence and exact teardown', () => {
     const ipcMain = new FakeRegistrarIpcMain();
     const listeners = Object.fromEntries(

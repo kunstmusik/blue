@@ -124,6 +124,8 @@ import { EngineBridge } from './engine-bridge';
 import { ClipStretchPreparation } from './clip-stretch-preparation';
 import { ClipPlaybackController, prepareProjectClips } from './clip-playback';
 import {
+  CLIP_ELIGIBILITY_CANCEL,
+  CLIP_ELIGIBILITY_READ,
   CLIP_PLAYBACK_READ,
   CLIP_PLAYBACK_REQUEST,
   CLIP_PLAYBACK_STATUS,
@@ -454,6 +456,7 @@ import { RememberedSessionStore } from './blueshare/remembered-session';
 import { DEFAULT_BLUESHARE_ORIGIN } from './blueshare/transport';
 import { registerBlueShareIpc } from './blueshare/ipc';
 import { registerMainProcessDomainIpc } from './ipc/main-process-domain-ipc';
+import { createClipEligibilityHandlers } from './ipc/playback-runtime-ipc';
 import { getClipPlacementPreview } from './ipc/project-document-ipc';
 import type {
   IpcMainEventListener,
@@ -2736,7 +2739,8 @@ const projectLifecycle = createProjectLifecycle({
   publishProjectChanged: () => {
     unifiedLibraryService?.publishProjectChanged();
   },
-  publishProjectLoaded: () => {
+  publishProjectLoaded: (snapshot) => {
+    clipPlayback.reset(snapshot.sessionId);
     historyAvailabilityBySender.clear();
     lastApplicationMenuStateKey = null;
     lastWindowTitle = null;
@@ -2744,7 +2748,8 @@ const projectLifecycle = createProjectLifecycle({
     rebuildApplicationMenuIfChanged();
     updateWindowTitleIfChanged();
   },
-  publishProjectClosed: () => {
+  publishProjectClosed: (snapshot) => {
+    clipPlayback.reset(snapshot.sessionId);
     historyAvailabilityBySender.clear();
     lastApplicationMenuStateKey = null;
     lastWindowTitle = null;
@@ -5285,6 +5290,11 @@ ipcRegistration.handle(
   },
 );
 ipcRegistration.handle(CLIP_PLAYBACK_READ, () => clipPlayback.readStatus());
+const clipEligibility = createClipEligibilityHandlers((request, signal) =>
+  clipPlayback.assessEligibility(request, signal),
+);
+ipcRegistration.handle(CLIP_ELIGIBILITY_READ, clipEligibility.read);
+ipcRegistration.handle(CLIP_ELIGIBILITY_CANCEL, clipEligibility.cancel);
 
 ipcRegistration.handle(
   RUNTIME_SCORE_CONTROL_CHANNEL,

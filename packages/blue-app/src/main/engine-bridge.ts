@@ -16,7 +16,7 @@ import {
   type BatchChannelWriteResult,
   type EngineStateSnapshot,
   type RuntimeScoreCandidate,
-  type RuntimeScoreClipsStatus,
+  type RuntimeScoreClipsFeedback,
   type RuntimeScoreControl,
   type RuntimeScoreOwner,
   type RuntimeScoreReadiness,
@@ -230,15 +230,145 @@ export type RuntimeScoreRevision = Omit<
   editLabel?: string;
 };
 
+export type RuntimeScoreClipsFeedbackCapability = 'feedback-v1' | 'v5-fallback';
+
+export interface RuntimeScoreClipObservationRow {
+  instanceId: bigint;
+  state: 'queued' | 'active';
+  audibleRevision: bigint;
+  phaseFrames: bigint;
+  cycleFrames: bigint;
+  stopRevision: bigint;
+  stopFrame: bigint;
+}
+
+export interface RuntimeScoreClipsObservation {
+  capability: RuntimeScoreClipsFeedbackCapability;
+  owner: RuntimeScoreOwner;
+  appliedRevision: bigint;
+  frame: bigint;
+  sampleRate: number;
+  observedAtMs: number;
+  activeInstanceIds: readonly bigint[];
+  queuedInstanceIds?: readonly bigint[];
+  rows?: readonly RuntimeScoreClipObservationRow[];
+  stale?: boolean;
+  unavailableReason?: string;
+}
+
 export interface RuntimeScoreStartup {
   candidate: RuntimeScoreRevision;
   startBeat: number;
   loop: { startBeat: number; endBeat: number } | null;
   documentId: string;
+  sampleRate?: number;
   isCurrent: () => boolean;
-  onClipsStatus?: (status: RuntimeScoreClipsStatus | null, error?: string) => void;
+  onClipsStatus?: (status: RuntimeScoreClipsObservation | null, error?: string) => void;
   /** Releases the starting performance's files after the engine process closes its readers. */
   onClipsReadersClosed?: () => void;
+}
+
+const MAX_RUNTIME_SCORE_CLIP_FEEDBACK_ROWS = 128;
+
+function monotonicNowMs(): number {
+  return performance.now();
+}
+
+function parseSampleRateValue(raw: string | undefined): number {
+  if (!raw) return 0;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function resolveInitialClipsSampleRate(
+  options: readonly string[],
+  orchestra: string | undefined,
+  explicitSampleRate: number | undefined,
+): number {
+  if (explicitSampleRate && Number.isFinite(explicitSampleRate) && explicitSampleRate > 0) {
+    return explicitSampleRate;
+  }
+  for (let i = 0; i < options.length; i += 1) {
+    const opt = options[i]!;
+    if (opt.startsWith('--sample-rate=')) {
+      const value = parseSampleRateValue(opt.slice('--sample-rate='.length));
+      if (value > 0) return value;
+    } else if (opt === '--sample-rate' || opt === '-r') {
+      const value = parseSampleRateValue(options[i + 1]);
+      if (value > 0) return value;
+    } else if (opt.startsWith('-r') && opt.length > 2) {
+      const value = parseSampleRateValue(opt.slice(2));
+      if (value > 0) return value;
+    }
+  }
+  if (orchestra) {
+    const match = /^\s*sr\s*=\s*([0-9]+(?:\.[0-9]+)?)/im.exec(orchestra);
+    if (match) {
+      const value = parseSampleRateValue(match[1]);
+      if (value > 0) return value;
+    }
+  }
+  return 0;
+}
+
+function validateClipsFeedbackPayload(
+  feedback: RuntimeScoreClipsFeedback,
+  lastObservation: RuntimeScoreClipsObservation | undefined,
+): string | null {
+  if (
+    typeof feedback.appliedRevision !== 'bigint' ||
+    feedback.appliedRevision < 0n ||
+    typeof feedback.frame !== 'bigint' ||
+    feedback.frame < 0n ||
+    !Array.isArray(feedback.rows) ||
+    feedback.rows.length > MAX_RUNTIME_SCORE_CLIP_FEEDBACK_ROWS
+  ) {
+    return 'Blue Engine returned malformed Clips feedback headers.';
+  }
+  if (lastObservation && feedback.frame < lastObservation.frame) {
+    return 'Blue Engine reported a non-monotonic Clips feedback frame.';
+  }
+  const seen = new Set<bigint>();
+  for (const row of feedback.rows) {
+    if (
+      !row ||
+      typeof row.instanceId !== 'bigint' ||
+      row.instanceId <= 0n ||
+      seen.has(row.instanceId) ||
+      (row.state !== 'queued' && row.state !== 'active') ||
+      typeof row.audibleRevision !== 'bigint' ||
+      row.audibleRevision < 0n ||
+      typeof row.phaseFrames !== 'bigint' ||
+      row.phaseFrames < 0n ||
+      typeof row.cycleFrames !== 'bigint' ||
+      row.cycleFrames < 0n ||
+      typeof row.stopRevision !== 'bigint' ||
+      row.stopRevision < 0n ||
+      typeof row.stopFrame !== 'bigint' ||
+      row.stopFrame < 0n
+    ) {
+      return 'Blue Engine returned malformed Clips feedback rows.';
+    }
+    seen.add(row.instanceId);
+    if (row.state === 'queued') {
+      if (
+        row.audibleRevision !== 0n ||
+        row.phaseFrames !== 0n ||
+        row.cycleFrames !== 0n ||
+        row.stopRevision !== 0n ||
+        row.stopFrame !== 0n
+      ) {
+        return 'Blue Engine returned non-zero timing fields for a queued clip.';
+      }
+    } else if (
+      row.cycleFrames === 0n ||
+      row.phaseFrames >= row.cycleFrames ||
+      (row.stopFrame > 0n && row.stopRevision === 0n)
+    ) {
+      return 'Blue Engine returned invalid phase or stop fields for an active clip.';
+    }
+  }
+  return null;
 }
 
 type RuntimeScoreDiagnostic = Extract<
@@ -250,9 +380,12 @@ interface RuntimeScoreSession {
   client: EngineClient;
   owner: RuntimeScoreOwner;
   documentId: string;
+  sampleRate: number;
   requestedRevision: bigint;
   nextCommandId: bigint;
   onClipsStatus?: RuntimeScoreStartup['onClipsStatus'];
+  lastClipObservation?: RuntimeScoreClipsObservation;
+  lastClipPollAttemptMs?: number;
   status: RuntimeScoreStatus | null;
   diagnostic?: RuntimeScoreDiagnostic;
   controlFailure?: string;
@@ -480,12 +613,26 @@ export class EngineBridge {
   private async pollEngineState(sessionId: number): Promise<void> {
     const session = this.activeSession;
     const client = session?.getClient();
-    if (
-      sessionId !== this.playbackSessionId ||
-      !client ||
-      !this.awaitingPlaybackTerminalState ||
-      this.statePollInFlight !== null
-    ) {
+    if (sessionId !== this.playbackSessionId || !client || !this.awaitingPlaybackTerminalState) {
+      return;
+    }
+    if (this.statePollInFlight !== null) {
+      const runtime = this.runtimeScoreSession;
+      if (runtime?.onClipsStatus) {
+        const nowMs = monotonicNowMs();
+        const referenceMs =
+          runtime.lastClipObservation?.observedAtMs ?? runtime.lastClipPollAttemptMs;
+        if (
+          referenceMs !== undefined &&
+          nowMs - referenceMs >= 500 &&
+          !runtime.lastClipObservation?.stale
+        ) {
+          this.emitStaleClipObservation(
+            runtime,
+            'Clips timing feedback missed two poll intervals while a previous poll remained in flight.',
+          );
+        }
+      }
       return;
     }
 
@@ -501,7 +648,10 @@ export class EngineBridge {
       const runtime = this.runtimeScoreSession;
       if (runtime) {
         await this.refreshRuntimeScoreStatus(runtime);
-        if (isCurrent() && runtime.onClipsStatus) await this.readClipStatus(runtime);
+        if (isCurrent() && runtime.onClipsStatus) {
+          runtime.lastClipPollAttemptMs = monotonicNowMs();
+          await this.readClipStatus(runtime);
+        }
       }
       if (!isCurrent()) return;
       const resp = await client.getEngineState();
@@ -749,23 +899,162 @@ export class EngineBridge {
     return 'unknown';
   }
 
-  private async readClipStatus(
-    runtime: RuntimeScoreSession,
-  ): Promise<RuntimeScoreClipsStatus | null> {
-    const reply = await runtime.client.getRuntimeScoreClipsStatus(runtime.owner);
-    if (
-      runtime !== this.runtimeScoreSession ||
-      !reply.ok ||
-      reply.status.owner.sessionId !== runtime.owner.sessionId ||
-      reply.status.owner.generation !== runtime.owner.generation
-    )
-      return null;
+  private emitStaleClipObservation(runtime: RuntimeScoreSession, reason: string): void {
+    if (runtime !== this.runtimeScoreSession || !runtime.onClipsStatus) return;
+    const capability: RuntimeScoreClipsFeedbackCapability =
+      runtime.client.supportsRuntimeScoreClipsFeedback?.() === true ? 'feedback-v1' : 'v5-fallback';
+    const prior = runtime.lastClipObservation;
+    const staleObservation: RuntimeScoreClipsObservation = prior
+      ? {
+          ...prior,
+          stale: true,
+          unavailableReason: reason,
+        }
+      : {
+          capability,
+          owner: runtime.owner,
+          appliedRevision: 0n,
+          frame: 0n,
+          sampleRate: runtime.sampleRate,
+          observedAtMs: monotonicNowMs(),
+          activeInstanceIds: [],
+          ...(capability === 'feedback-v1' ? { queuedInstanceIds: [], rows: [] } : {}),
+          stale: true,
+          unavailableReason: reason,
+        };
+    runtime.lastClipObservation = staleObservation;
     const failed = runtime.status?.lastDispatchError;
-    runtime.onClipsStatus?.(
-      reply.status,
+    runtime.onClipsStatus(
+      staleObservation,
       failed ? `Blue Engine could not play a clip event (error ${failed}).` : undefined,
     );
-    return reply.status;
+  }
+
+  private async readClipStatus(
+    runtime: RuntimeScoreSession,
+  ): Promise<Pick<RuntimeScoreClipsObservation, 'appliedRevision'> | null> {
+    const supportsFeedback = runtime.client.supportsRuntimeScoreClipsFeedback?.() === true;
+    if (supportsFeedback) {
+      let reply: Awaited<ReturnType<EngineClient['getRuntimeScoreClipsFeedback']>>;
+      try {
+        reply = await runtime.client.getRuntimeScoreClipsFeedback(runtime.owner);
+      } catch (error: unknown) {
+        if (runtime !== this.runtimeScoreSession) return null;
+        this.emitStaleClipObservation(
+          runtime,
+          error instanceof Error ? error.message : String(error),
+        );
+        return null;
+      }
+      if (runtime !== this.runtimeScoreSession) return null;
+      if (!reply.ok) {
+        this.emitStaleClipObservation(
+          runtime,
+          reply.message || 'Blue Engine Clips feedback query failed.',
+        );
+        return null;
+      }
+      const fb = reply.feedback;
+      if (
+        fb.owner.sessionId !== runtime.owner.sessionId ||
+        fb.owner.generation !== runtime.owner.generation
+      ) {
+        return null;
+      }
+      if (fb.readiness !== 'ready') {
+        this.emitStaleClipObservation(
+          runtime,
+          RUNTIME_SCORE_READINESS_MESSAGES[fb.readiness] ??
+            'Blue Engine Clips feedback is unavailable.',
+        );
+        return null;
+      }
+      const validationError = validateClipsFeedbackPayload(fb, runtime.lastClipObservation);
+      if (validationError) {
+        this.emitStaleClipObservation(runtime, validationError);
+        return null;
+      }
+      const activeInstanceIds: bigint[] = [];
+      const queuedInstanceIds: bigint[] = [];
+      for (const row of fb.rows) {
+        if (row.state === 'active') activeInstanceIds.push(row.instanceId);
+        else queuedInstanceIds.push(row.instanceId);
+      }
+      const prior = runtime.lastClipObservation;
+      const repeatedFrame = prior?.frame === fb.frame && prior.appliedRevision > 0n;
+      const observation: RuntimeScoreClipsObservation = {
+        capability: 'feedback-v1',
+        owner: fb.owner,
+        appliedRevision: fb.appliedRevision,
+        frame: fb.frame,
+        sampleRate: runtime.sampleRate,
+        observedAtMs: repeatedFrame ? prior.observedAtMs : monotonicNowMs(),
+        activeInstanceIds,
+        queuedInstanceIds,
+        rows: fb.rows,
+        ...(repeatedFrame && prior.stale
+          ? { stale: true, unavailableReason: prior.unavailableReason }
+          : {}),
+      };
+      runtime.lastClipObservation = observation;
+      const failed = runtime.status?.lastDispatchError;
+      runtime.onClipsStatus?.(
+        observation,
+        failed ? `Blue Engine could not play a clip event (error ${failed}).` : undefined,
+      );
+      return observation;
+    }
+
+    let reply: Awaited<ReturnType<EngineClient['getRuntimeScoreClipsStatus']>>;
+    try {
+      reply = await runtime.client.getRuntimeScoreClipsStatus(runtime.owner);
+    } catch (error: unknown) {
+      if (runtime !== this.runtimeScoreSession) return null;
+      this.emitStaleClipObservation(
+        runtime,
+        error instanceof Error ? error.message : String(error),
+      );
+      return null;
+    }
+    if (runtime !== this.runtimeScoreSession) return null;
+    if (!reply.ok) {
+      this.emitStaleClipObservation(
+        runtime,
+        reply.message || 'Blue Engine Clips status query failed.',
+      );
+      return null;
+    }
+    if (
+      reply.status.owner.sessionId !== runtime.owner.sessionId ||
+      reply.status.owner.generation !== runtime.owner.generation
+    ) {
+      return null;
+    }
+    if (reply.status.readiness !== 'ready') {
+      this.emitStaleClipObservation(
+        runtime,
+        RUNTIME_SCORE_READINESS_MESSAGES[reply.status.readiness] ??
+          'Blue Engine Clips status is unavailable.',
+      );
+      return null;
+    }
+    const observation: RuntimeScoreClipsObservation = {
+      capability: 'v5-fallback',
+      owner: reply.status.owner,
+      appliedRevision: reply.status.appliedRevision,
+      frame: reply.status.frame,
+      sampleRate: runtime.sampleRate,
+      observedAtMs: monotonicNowMs(),
+      activeInstanceIds: reply.status.activeInstanceIds,
+      queuedInstanceIds: reply.status.queuedInstanceIds,
+    };
+    runtime.lastClipObservation = observation;
+    const failed = runtime.status?.lastDispatchError;
+    runtime.onClipsStatus?.(
+      observation,
+      failed ? `Blue Engine could not play a clip event (error ${failed}).` : undefined,
+    );
+    return observation;
   }
 
   private async confirmClipRevision(
@@ -1014,6 +1303,14 @@ export class EngineBridge {
         sampleRate: snapshot.sampleRate,
         ksmps: snapshot.ksmps,
       });
+    }
+    if (
+      this.runtimeScoreSession &&
+      typeof snapshot.sampleRate === 'number' &&
+      Number.isFinite(snapshot.sampleRate) &&
+      snapshot.sampleRate > 0
+    ) {
+      this.runtimeScoreSession.sampleRate = snapshot.sampleRate;
     }
 
     if (snapshot.sequence < this.lastEngineStateSequence) {
@@ -1799,7 +2096,11 @@ export class EngineBridge {
           return await runtimeFallback('Blue Engine does not support the Runtime Score protocol.');
         }
         const readiness = runtime.onClipsStatus
-          ? await client.getRuntimeScoreClipsStatus()
+          ? client.supportsRuntimeScoreClipsFeedback?.() === true
+            ? await client
+                .getRuntimeScoreClipsFeedback()
+                .then((reply) => (reply.ok ? { ok: true as const, status: reply.feedback } : reply))
+            : await client.getRuntimeScoreClipsStatus()
           : await client.getRuntimeScoreStatus();
         const readinessFenced = await abortIfFenced();
         if (readinessFenced) return readinessFenced;
@@ -1853,6 +2154,11 @@ export class EngineBridge {
           client,
           owner,
           documentId: runtime.documentId,
+          sampleRate: resolveInitialClipsSampleRate(
+            options,
+            orchestra,
+            runtime.sampleRate ?? automationTiming?.sampleRate,
+          ),
           requestedRevision: revision,
           nextCommandId: 2n,
           starting: pendingStartupCommand !== undefined,

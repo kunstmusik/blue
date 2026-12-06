@@ -42,6 +42,8 @@ import { ProjectHistory } from './project-history';
 import { prepareTransaction } from './project-history-memento';
 import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
 import { FakePublicationRecorder, MockHistoryContext } from './project-history-test-support';
+import { ClipPlaybackController, prepareProjectClips } from './clip-playback';
+import type { RuntimeScoreRevision } from './engine-bridge';
 import { testScoreObject } from './score-object-test';
 import {
   assignExplicitScoreObjectId,
@@ -4175,4 +4177,287 @@ it('restores SMPTE format, clean state, published snapshots and stable content t
     ).status,
   ).toBe('unchanged');
   expect(history.read().length).toBe(length);
+});
+
+it('keeps history, dirty state, and canonical XML unchanged across transient launcher controls and eligibility inspections while preserving clip edit undo/redo identities (T033)', async () => {
+  const data = buildProject();
+  const clipInstr = new GenericInstrument();
+  clipInstr.setName('ClipSynth');
+  clipInstr.setText('aout oscili p5, p4\nouts aout, aout');
+  data.getArrangement().addInstrument(clipInstr, '3');
+  const group = scoreGroup(data);
+  const gId = group.getUniqueId();
+  const t0Id = scoreLayer(data, 0).getUniqueId();
+  const t1Id = scoreLayer(data, 1).getUniqueId();
+
+  const clips = data.getClips();
+  clips.launchQuantization = '1 bar';
+  const scene1 = clips.addScene();
+  const scene2 = clips.addScene();
+  const makeClipScore = (freq: number) => {
+    const gs = new GenericScore();
+    gs.setScoreText(`i3 0 0.25 ${freq} 0.05`);
+    gs.setTimeBehavior(TimeBehavior.NONE);
+    gs.setSubjectiveDuration(TimeDuration.beats(1));
+    return gs;
+  };
+  clips.setCell(scene1.id, {
+    groupId: gId,
+    trackId: t0Id,
+    kind: 'clip',
+    id: 'clip-1',
+    item: makeClipScore(440),
+    mode: 'loop',
+  });
+  clips.setCell(scene1.id, {
+    groupId: gId,
+    trackId: t1Id,
+    kind: 'clip',
+    id: 'clip-2',
+    item: makeClipScore(550),
+    mode: 'loop',
+  });
+  clips.setCell(scene2.id, {
+    groupId: gId,
+    trackId: t0Id,
+    kind: 'clip',
+    id: 'clip-3',
+    item: makeClipScore(660),
+    mode: 'loop',
+  });
+
+  const session = new ProjectSession();
+  session.replace(data, '/tmp/clips-t033-roundtrip.blue');
+  const recorder = new FakePublicationRecorder();
+  const history = new ProjectHistory({
+    session,
+    captureSnapshot: () =>
+      createProjectEditorSnapshot(session.read().data!, '/tmp/clips-t033-roundtrip.blue'),
+    publishUpdated: (event) => recorder.record(event),
+  });
+  createProjectEditorSnapshot(session.read().data!, '/tmp/clips-t033-roundtrip.blue');
+  history.markClean();
+  const context = new MockHistoryContext('clips-t033');
+  const documentId = session.read().documentId!;
+  const live = () => session.read().data!;
+  const baselineXml = live().saveToString();
+  const baselineRevision = session.read().revision;
+
+  type Host = ConstructorParameters<typeof ClipPlaybackController>[0];
+  let observe!: Parameters<Host['start']>[4];
+  let frame = 100n;
+  const emitFeedback = (candidate: RuntimeScoreRevision) => {
+    const rows = (candidate.clips ?? []).map((clip) => ({
+      instanceId: clip.instanceId,
+      state: 'active' as const,
+      audibleRevision: candidate.revision,
+      phaseFrames: 128n,
+      cycleFrames: 48000n,
+      stopRevision: clip.stopRevision ?? 0n,
+      stopFrame: clip.stopRevision ? 48000n : 0n,
+    }));
+    observe({
+      capability: 'feedback-v1',
+      sampleRate: 48000,
+      observedAtMs: Number(frame),
+      appliedRevision: candidate.revision,
+      frame: frame++,
+      activeInstanceIds: rows.map((r) => r.instanceId),
+      queuedInstanceIds: [],
+      rows,
+    });
+  };
+  const controller = new ClipPlaybackController({
+    read: () => session.read(),
+    prepare: (project, selection, compiled) =>
+      prepareProjectClips(project, selection, null, { compiled }),
+    start: async (_prep, candidate, _doc, _fence, listener) => {
+      observe = listener;
+      emitFeedback(candidate);
+    },
+    publish: async (candidate) => {
+      emitFeedback(candidate);
+    },
+    stop: async () => {},
+    notify: () => {},
+  });
+
+  // Launch scene, observe advancing status ticks, run Track Stop / Cancel Track Stop / Stop All / eligibility checks.
+  expect(
+    await controller.command({
+      documentId,
+      sessionId: session.read().sessionId,
+      revision: baselineRevision,
+      type: 'launch-scene',
+      sceneId: scene1.id,
+    }),
+  ).toEqual({ ok: true });
+  const performanceId = controller.readStatus().performanceId!;
+  expect(performanceId).toBeTruthy();
+
+  observe({
+    capability: 'feedback-v1',
+    sampleRate: 48000,
+    observedAtMs: 250,
+    appliedRevision: 1n,
+    frame: frame++,
+    activeInstanceIds: [1n, 2n],
+    queuedInstanceIds: [],
+    rows: [
+      {
+        instanceId: 1n,
+        state: 'active',
+        audibleRevision: 1n,
+        phaseFrames: 12000n,
+        cycleFrames: 48000n,
+        stopRevision: 0n,
+        stopFrame: 0n,
+      },
+      {
+        instanceId: 2n,
+        state: 'active',
+        audibleRevision: 1n,
+        phaseFrames: 12000n,
+        cycleFrames: 48000n,
+        stopRevision: 0n,
+        stopFrame: 0n,
+      },
+    ],
+  });
+
+  expect(
+    await controller.command({
+      documentId,
+      sessionId: session.read().sessionId,
+      revision: baselineRevision,
+      type: 'stop-track',
+      performanceId,
+      groupId: gId,
+      trackId: t0Id,
+    }),
+  ).toEqual({ ok: true });
+  const pendingStop = controller.readStatus().pendingStops![0]!;
+  expect(pendingStop.stopFrame).toBe(48000);
+
+  expect(
+    await controller.command({
+      documentId,
+      sessionId: session.read().sessionId,
+      revision: baselineRevision,
+      type: 'cancel-track-stop',
+      performanceId,
+      groupId: gId,
+      trackId: t0Id,
+      instanceId: pendingStop.instanceId,
+      stopRevision: pendingStop.stopRevision,
+    }),
+  ).toEqual({ ok: true });
+
+  expect(
+    await controller.command({
+      documentId,
+      sessionId: session.read().sessionId,
+      revision: baselineRevision,
+      type: 'stop-all',
+      performanceId,
+    }),
+  ).toEqual({ ok: true });
+
+  expect(
+    await controller.assessEligibility({
+      documentId,
+      sessionId: session.read().sessionId,
+      revision: baselineRevision,
+      sceneId: scene2.id,
+    }),
+  ).toMatchObject({ status: 'passed' });
+  expect(
+    await controller.assessEligibility({
+      documentId,
+      sessionId: session.read().sessionId,
+      revision: baselineRevision,
+      sceneId: scene1.id,
+      clipId: 'clip-1',
+    }),
+  ).toMatchObject({ status: 'passed' });
+
+  // Zero history entries, zero dirty-state changes, zero revision bump, identical XML.
+  expect(history.read().length).toBe(0);
+  expect(history.isDirty()).toBe(false);
+  expect(history.getSaveState()).toBe('saved');
+  expect(session.read().revision).toBe(baselineRevision);
+  expect(live().saveToString()).toBe(baselineXml);
+
+  // Authored clip edit preserves commit -> undo -> redo and stable scene/Track/bin identities.
+  const clipIdentity = () => {
+    const clipsModel = live().getClips();
+    const cell = clipsModel.getCell(scene1.id, gId, t0Id);
+    return {
+      sceneId: clipsModel.getScene(scene1.id)?.id,
+      groupId: live().getScore()[0]?.getUniqueId(),
+      trackId: (live().getScore()[0] as TrackLayerGroup)[0]?.getUniqueId(),
+      clipId: cell?.kind === 'clip' ? cell.id : null,
+      clipName: cell?.kind === 'clip' ? cell.item.getName() : null,
+    };
+  };
+  expect(clipIdentity()).toMatchObject({
+    sceneId: scene1.id,
+    groupId: gId,
+    trackId: t0Id,
+    clipId: 'clip-1',
+  });
+
+  const editRes = await history.commit(
+    context.nextCommitRequest(documentId, session.read().revision, 'Rename Clip', [
+      {
+        clips: {
+          type: 'updateClip',
+          sceneId: scene1.id,
+          track: trackRef(data, session),
+          clipId: 'clip-1',
+          name: 'Renamed Kick',
+        },
+      },
+    ]),
+  );
+  expect(editRes.status).toBe('committed');
+  controller.onProjectEdit(['clips']);
+  expect(history.read().length).toBe(1);
+  expect(history.isDirty()).toBe(true);
+  const modifiedXml = live().saveToString();
+  expect(modifiedXml).not.toBe(baselineXml);
+  expect(clipIdentity()).toEqual({
+    sceneId: scene1.id,
+    groupId: gId,
+    trackId: t0Id,
+    clipId: 'clip-1',
+    clipName: 'Renamed Kick',
+  });
+
+  const undoRes = await history.undo(context.nextUndoRequest(documentId, session.read().revision));
+  expect(undoRes.status).toBe('committed');
+  expect(history.isDirty()).toBe(false);
+  expect(history.getSaveState()).toBe('saved');
+  expect(live().saveToString()).toBe(baselineXml);
+  expect(clipIdentity()).toMatchObject({
+    sceneId: scene1.id,
+    groupId: gId,
+    trackId: t0Id,
+    clipId: 'clip-1',
+  });
+
+  const redoRes = await history.redo(context.nextRedoRequest(documentId, session.read().revision));
+  expect(redoRes.status).toBe('committed');
+  expect(history.isDirty()).toBe(true);
+  expect(live().saveToString()).toBe(modifiedXml);
+  expect(clipIdentity()).toEqual({
+    sceneId: scene1.id,
+    groupId: gId,
+    trackId: t0Id,
+    clipId: 'clip-1',
+    clipName: 'Renamed Kick',
+  });
+
+  controller.reset();
+  expect(live().saveToString()).toBe(modifiedXml);
 });

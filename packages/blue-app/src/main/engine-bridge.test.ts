@@ -24,7 +24,7 @@ import {
   TrackLayerGroup,
   prepareRuntimeScore,
 } from '@blue/data';
-import { EngineBridge } from './engine-bridge';
+import { EngineBridge, type RuntimeScoreClipsObservation } from './engine-bridge';
 import { RuntimeScoreFixedChannels } from './runtime-score-candidate';
 import { RuntimeScorePublisher } from './runtime-score-publication';
 import * as renderCommand from './render-command';
@@ -3233,6 +3233,366 @@ i1 0 1
       await bridge.dispose();
     } finally {
       broadcastSpy.mockRestore();
+    }
+  });
+
+  it('negotiates 0x35 vs 0x34 Clips polling and emits identical-membership frame updates cleanly (T015, T021)', async () => {
+    vi.useFakeTimers();
+    const getFeedback = vi.fn(async (owner?: RuntimeScoreOwner) => ({
+      ok: true as const,
+      feedback: {
+        readiness: 'ready' as const,
+        owner: owner ?? { sessionId: 0n, generation: 21n },
+        appliedRevision: 1n,
+        frame:
+          getFeedback.mock.calls.length <= 2
+            ? 0n
+            : getFeedback.mock.calls.length <= 4
+              ? 12000n
+              : 24000n,
+        rows: [
+          {
+            instanceId: 7n,
+            state: 'active' as const,
+            audibleRevision: 1n,
+            phaseFrames: BigInt(((getFeedback.mock.calls.length - 1) * 12000) % 48000),
+            cycleFrames: 48000n,
+            stopRevision: 0n,
+            stopFrame: 0n,
+          },
+        ],
+      },
+    }));
+    const getLegacyStatus = vi.fn(async (owner?: RuntimeScoreOwner) => ({
+      ok: true as const,
+      status: {
+        readiness: 'ready' as const,
+        owner: owner ?? { sessionId: 0n, generation: 21n },
+        appliedRevision: 1n,
+        frame: 0n,
+        activeInstanceIds: [7n],
+        queuedInstanceIds: [],
+      },
+    }));
+    let engineStopped = false;
+    const v6 = createRuntimeBridge({
+      supportsRuntimeScoreClips: vi.fn(() => true),
+      supportsRuntimeScoreClipsFeedback: vi.fn(() => true),
+      getRuntimeScoreClipsFeedback: getFeedback,
+      getRuntimeScoreClipsStatus: getLegacyStatus,
+      stop: vi.fn(async () => {
+        engineStopped = true;
+        return { ok: true as const, message: '' };
+      }),
+      getEngineState: vi.fn(async () => ({
+        ok: true as const,
+        state: {
+          state: (engineStopped ? 'stopped' : 'playing') as 'stopped' | 'playing',
+          running: !engineStopped,
+          sampleRate: 48000,
+          ksmps: 64,
+          sampleFrames: 0,
+          sequence: 1,
+        },
+      })),
+    });
+    await v6.session.spawn();
+    await v6.session.awaitReady();
+    const v6Internals = v6.bridge as unknown as {
+      startEngine: () => Promise<{ ok: boolean }>;
+      activeSession: EngineSession;
+    };
+    v6Internals.startEngine = vi.fn(async () => ({ ok: true }));
+    v6Internals.activeSession = v6.session;
+
+    const observedV6: Array<{ status: RuntimeScoreClipsObservation | null; error?: string }> = [];
+    try {
+      await expect(
+        v6.bridge.playCSD(runtimeCsd, undefined, undefined, undefined, [], undefined, undefined, {
+          candidate: { ...runtimeStartup.candidate, clips: [] },
+          startBeat: 0,
+          loop: null,
+          documentId: 'doc-clips-v6',
+          isCurrent: () => true,
+          onClipsStatus: (status, error) => observedV6.push({ status, error }),
+        }),
+      ).resolves.toEqual({ ok: true });
+
+      expect(getLegacyStatus).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.advanceTimersByTimeAsync(250);
+
+      expect(getLegacyStatus).not.toHaveBeenCalled();
+      expect(observedV6.length).toBeGreaterThanOrEqual(3);
+      expect(observedV6[1]?.status).toMatchObject({
+        capability: 'feedback-v1',
+        sampleRate: 48000,
+        frame: 12000n,
+        activeInstanceIds: [7n],
+      });
+      expect(observedV6[2]?.status).toMatchObject({
+        capability: 'feedback-v1',
+        frame: 12000n,
+        observedAtMs: observedV6[1]?.status?.observedAtMs,
+      });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(observedV6[3]?.status).toMatchObject({
+        capability: 'feedback-v1',
+        sampleRate: 48000,
+        frame: 24000n,
+        activeInstanceIds: [7n],
+      });
+
+      vi.useRealTimers();
+      await v6.bridge.stopEngine();
+      expect(observedV6.at(-1)).toEqual({ status: null, error: undefined });
+    } finally {
+      await v6.bridge.dispose();
+      vi.useRealTimers();
+    }
+
+    const v5 = createRuntimeBridge({
+      supportsRuntimeScoreClips: vi.fn(() => true),
+      supportsRuntimeScoreClipsFeedback: vi.fn(() => false),
+      getRuntimeScoreClipsStatus: getLegacyStatus,
+    });
+    await v5.session.spawn();
+    await v5.session.awaitReady();
+    const v5Internals = v5.bridge as unknown as {
+      startEngine: () => Promise<{ ok: boolean }>;
+      activeSession: EngineSession;
+    };
+    v5Internals.startEngine = vi.fn(async () => ({ ok: true }));
+    v5Internals.activeSession = v5.session;
+    const observedV5: Array<RuntimeScoreClipsObservation | null> = [];
+    try {
+      await expect(
+        v5.bridge.playCSD(runtimeCsd, undefined, undefined, undefined, [], undefined, undefined, {
+          candidate: { ...runtimeStartup.candidate, clips: [] },
+          startBeat: 0,
+          loop: null,
+          documentId: 'doc-clips-v5',
+          isCurrent: () => true,
+          onClipsStatus: (status) => observedV5.push(status),
+        }),
+      ).resolves.toEqual({ ok: true });
+
+      expect(getLegacyStatus).toHaveBeenCalled();
+      expect(observedV5[0]).toMatchObject({
+        capability: 'v5-fallback',
+        sampleRate: 48000,
+        activeInstanceIds: [7n],
+      });
+      expect(observedV5[0]?.rows).toBeUndefined();
+    } finally {
+      await v5.bridge.dispose();
+    }
+  });
+
+  it('prevents overlapping polls and marks feedback stale after two missed 250 ms samples (T015, T021)', async () => {
+    vi.useFakeTimers();
+    let releaseHungPoll: (() => void) | undefined;
+    let pollStep = 0;
+    const getFeedback = vi.fn(async (owner?: RuntimeScoreOwner) => {
+      pollStep += 1;
+      if (pollStep === 4) {
+        await new Promise<void>((resolve) => {
+          releaseHungPoll = resolve;
+        });
+      }
+      return {
+        ok: true as const,
+        feedback: {
+          readiness: 'ready' as const,
+          owner: owner ?? { sessionId: 0n, generation: 21n },
+          appliedRevision: 1n,
+          frame: BigInt(pollStep * 12000),
+          rows: [
+            {
+              instanceId: 3n,
+              state: 'active' as const,
+              audibleRevision: 1n,
+              phaseFrames: 0n,
+              cycleFrames: 48000n,
+              stopRevision: 0n,
+              stopFrame: 0n,
+            },
+          ],
+        },
+      };
+    });
+    const { bridge, session } = createRuntimeBridge({
+      supportsRuntimeScoreClips: vi.fn(() => true),
+      supportsRuntimeScoreClipsFeedback: vi.fn(() => true),
+      getRuntimeScoreClipsFeedback: getFeedback,
+    });
+    await session.spawn();
+    await session.awaitReady();
+    const internals = bridge as unknown as {
+      startEngine: () => Promise<{ ok: boolean }>;
+      activeSession: EngineSession;
+    };
+    internals.startEngine = vi.fn(async () => ({ ok: true }));
+    internals.activeSession = session;
+
+    const observed: Array<RuntimeScoreClipsObservation | null> = [];
+    try {
+      await expect(
+        bridge.playCSD(runtimeCsd, undefined, undefined, undefined, [], undefined, undefined, {
+          candidate: { ...runtimeStartup.candidate, clips: [] },
+          startBeat: 0,
+          loop: null,
+          documentId: 'doc-clips-overlap',
+          isCurrent: () => true,
+          onClipsStatus: (status) => observed.push(status),
+        }),
+      ).resolves.toEqual({ ok: true });
+
+      // Poll #1 (250ms): succeeds cleanly (call 3, frame 36000n).
+      await vi.advanceTimersByTimeAsync(250);
+      expect(observed.at(-1)?.stale).toBeUndefined();
+      const countBeforeHang = getFeedback.mock.calls.length;
+
+      // Poll #2 (500ms): starts call 4 and hangs; single-flight skips Poll #3 (750ms) and marks stale (>= 500ms elapsed since Poll #1).
+      await vi.advanceTimersByTimeAsync(250);
+      expect(getFeedback.mock.calls.length).toBe(countBeforeHang + 1);
+      expect(observed.at(-1)?.stale).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(getFeedback.mock.calls.length).toBe(countBeforeHang + 1);
+      expect(observed.at(-1)).toMatchObject({
+        stale: true,
+        frame: 36000n,
+        unavailableReason: expect.stringContaining('missed two poll intervals'),
+      });
+
+      // Recovery once hung poll finishes and next tick succeeds.
+      releaseHungPoll?.();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(observed.at(-1)?.stale).toBeUndefined();
+      expect(observed.at(-1)?.frame).toBe(60000n);
+    } finally {
+      releaseHungPoll?.();
+      await bridge.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects stale feedback owners and surfaces malformed or failed 0x35 polls as stale without fabricating transitions (T015, T021)', async () => {
+    vi.useFakeTimers();
+    let mode: 'ok' | 'stale-owner' | 'malformed' | 'rpc-fail' = 'ok';
+    const getFeedback = vi.fn(async (owner?: RuntimeScoreOwner) => {
+      if (mode === 'rpc-fail') {
+        return { ok: false as const, message: 'ZMQ timeout' };
+      }
+      if (mode === 'stale-owner') {
+        return {
+          ok: true as const,
+          feedback: {
+            readiness: 'ready' as const,
+            owner: { sessionId: 999n, generation: 21n },
+            appliedRevision: 9n,
+            frame: 999999n,
+            rows: [],
+          },
+        };
+      }
+      if (mode === 'malformed') {
+        return {
+          ok: true as const,
+          feedback: {
+            readiness: 'ready' as const,
+            owner: owner ?? { sessionId: 0n, generation: 21n },
+            appliedRevision: 1n,
+            frame: 24000n,
+            rows: [
+              {
+                instanceId: 5n,
+                state: 'active' as const,
+                audibleRevision: 1n,
+                phaseFrames: 48000n,
+                cycleFrames: 48000n,
+                stopRevision: 0n,
+                stopFrame: 0n,
+              },
+            ],
+          },
+        };
+      }
+      return {
+        ok: true as const,
+        feedback: {
+          readiness: 'ready' as const,
+          owner: owner ?? { sessionId: 0n, generation: 21n },
+          appliedRevision: 1n,
+          frame: 12000n,
+          rows: [
+            {
+              instanceId: 5n,
+              state: 'active' as const,
+              audibleRevision: 1n,
+              phaseFrames: 12000n,
+              cycleFrames: 48000n,
+              stopRevision: 0n,
+              stopFrame: 0n,
+            },
+          ],
+        },
+      };
+    });
+    const { bridge, session } = createRuntimeBridge({
+      supportsRuntimeScoreClips: vi.fn(() => true),
+      supportsRuntimeScoreClipsFeedback: vi.fn(() => true),
+      getRuntimeScoreClipsFeedback: getFeedback,
+    });
+    await session.spawn();
+    await session.awaitReady();
+    const internals = bridge as unknown as {
+      startEngine: () => Promise<{ ok: boolean }>;
+      activeSession: EngineSession;
+    };
+    internals.startEngine = vi.fn(async () => ({ ok: true }));
+    internals.activeSession = session;
+
+    const observed: Array<RuntimeScoreClipsObservation | null> = [];
+    try {
+      await expect(
+        bridge.playCSD(runtimeCsd, undefined, undefined, undefined, [], undefined, undefined, {
+          candidate: { ...runtimeStartup.candidate, clips: [] },
+          startBeat: 0,
+          loop: null,
+          documentId: 'doc-clips-stale',
+          isCurrent: () => true,
+          onClipsStatus: (status) => observed.push(status),
+        }),
+      ).resolves.toEqual({ ok: true });
+
+      const countAfterOk = observed.length;
+      mode = 'stale-owner';
+      await vi.advanceTimersByTimeAsync(250);
+      expect(observed.length).toBe(countAfterOk);
+
+      mode = 'malformed';
+      await vi.advanceTimersByTimeAsync(250);
+      expect(observed.at(-1)).toMatchObject({
+        stale: true,
+        frame: 12000n,
+        activeInstanceIds: [5n],
+        unavailableReason: expect.stringContaining('invalid phase'),
+      });
+
+      mode = 'rpc-fail';
+      await vi.advanceTimersByTimeAsync(250);
+      expect(observed.at(-1)).toMatchObject({
+        stale: true,
+        frame: 12000n,
+        activeInstanceIds: [5n],
+        unavailableReason: 'ZMQ timeout',
+      });
+    } finally {
+      await bridge.dispose();
+      vi.useRealTimers();
     }
   });
 });

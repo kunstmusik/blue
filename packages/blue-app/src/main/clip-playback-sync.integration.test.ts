@@ -5,24 +5,44 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { AudioClip, BlueData, Channel, TimePosition, TrackLayerGroup } from '@blue/data';
+import {
+  AudioClip,
+  BlueData,
+  Channel,
+  TimeDuration,
+  TimePosition,
+  TrackLayerGroup,
+} from '@blue/data';
 import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
 import { decodeWavFile } from '@blue/data/test-support';
 import { describe, expect, it, vi } from 'vite-plus/test';
+import type { ClipPlaybackStatus } from '../shared/clip-playback';
+import { mapClipOutputPhaseToSourcePosition } from '../shared/project-editor/audio-clip-playback-clock';
 import {
   preflightAudioLayout,
   preflightBlueEngineScoreAudioLayout,
 } from './audio-layout-preflight';
-import { prepareProjectClips } from './clip-playback';
+import { ClipPlaybackController, prepareProjectClips } from './clip-playback';
 import { ClipStretchPreparation, type ClipStretchLease } from './clip-stretch-preparation';
+import { EngineBridge } from './engine-bridge';
 import { EngineRuntimeService } from './engine-runtime';
+import { ProjectSession } from './project-session';
+
+vi.mock('electron', () => ({
+  BrowserWindow: class {},
+}));
+
+vi.mock('./workbench-window-host', () => ({
+  broadcastToWorkbenchWindows: () => {},
+}));
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const platform = process.platform;
 const name = process.platform === 'win32' ? 'blue-engine.exe' : 'blue-engine';
+const stagedEngine = join(root, 'packages', 'blue-app', '.engine-stage', name);
+const distEngine = join(root, 'native', 'blue-engine', 'dist', `${platform}-${process.arch}`, name);
 const engine =
-  process.env.BLUE_ENGINE_PATH ||
-  join(root, 'native', 'blue-engine', 'dist', `${platform}-${process.arch}`, name);
+  process.env.BLUE_ENGINE_PATH || (existsSync(stagedEngine) ? stagedEngine : distEngine);
 const retainedDirectory = process.env.BLUE_PREPARED_CLIP_PCM_ROOT;
 const required = Boolean(retainedDirectory || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1');
 const stockVersion = spawnSync('csound', ['--version'], { encoding: 'utf8' });
@@ -420,3 +440,547 @@ describe.skipIf(!required && !nativeProbe?.ok)(
     );
   },
 );
+
+it.skipIf(!required && !nativeProbe?.ok)(
+  'matches the prepared legacy reader offset, wrap, and silent EOF to bounded source frames',
+  async () => {
+    requireAcousticRuntime();
+    const directory = await mkdtemp(join(tmpdir(), 'blue-prepared-legacy-feedback-'));
+    const preparation = new ClipStretchPreparation({
+      executeCsound: (request, hooks) => service.executeCsound(request, hooks),
+    });
+    const leases: ClipStretchLease[] = [];
+    try {
+      const sourceSampleRate = 44100;
+      const outputSampleRate = 48000;
+      const sourceFrames = 44101;
+      const source = buildWavBytes(2, sourceSampleRate, 16, sourceFrames);
+      const samples = new DataView(source.buffer, source.byteOffset, source.byteLength);
+      const amplitudeAt = (frame: number) => (5000 + frame / 4) / 32768;
+      for (let frame = 0; frame < sourceFrames; frame++) {
+        const sample = Math.round(amplitudeAt(frame) * 32768);
+        samples.setInt16(44 + frame * 4, sample, true);
+        samples.setInt16(46 + frame * 4, -sample, true);
+      }
+      await writeFile(join(directory, 'legacy.wav'), source);
+
+      const data = new BlueData();
+      const props = data.getProjectProperties();
+      props.sampleRate = String(outputSampleRate);
+      props.ksmps = '64';
+      props.useZeroDbFS = true;
+      data.getMixer().setEnabled(false);
+      const score = data.getScore();
+      const context = score.getTimeContext();
+      const group = new TrackLayerGroup();
+      const track = group.newLayerAt(0);
+      score.push(group);
+      const scene = data.getClips().addScene();
+      for (const looping of [false, true]) {
+        const clip = new AudioClip();
+        clip.setAudioFile('legacy.wav');
+        clip.setAudioDuration(sourceFrames / sourceSampleRate);
+        clip.setStartTime(TimePosition.beats(0));
+        clip.setFileStartTime(0.25);
+        clip.setReverse(true);
+        clip.setLooping(context, looping);
+        clip.setSubjectiveDuration(TimeDuration.seconds(1.25));
+        const clipId = looping ? 'looped' : 'one-shot';
+        data.getClips().setCell(scene.id, {
+          kind: 'clip',
+          id: clipId,
+          groupId: group.getUniqueId(),
+          trackId: track.getUniqueId(),
+          item: clip,
+          mode: 'oneShot',
+        });
+        const prepared = await prepareProjectClips(
+          data,
+          [{ sceneId: scene.id, clipId }],
+          directory,
+          {
+            preparation,
+            scope: { signal: new AbortController().signal, retain: (lease) => leases.push(lease) },
+          },
+        );
+        if (!prepared.eligible) throw new Error(prepared.reason);
+        const derivative = leases.at(-1)!;
+        expect(derivative.frames).toBe(48001);
+        const fields = prepared.clips[0]!.events[0]!.pfields;
+        const csd = prepared.startup.csdText
+          .replace(/^blueClipVoice p1\r?\n/gm, '')
+          .replace('f 0 z', `i ${[fields[0], 0, 1.25, ...fields.slice(3)].join(' ')}`);
+        await renderWithBlueEngine(directory, clipId, csd, `${clipId}.wav`);
+        const output = decodeWavFile(join(directory, `${clipId}.wav`));
+        const dry = decodeWavFile(derivative.path);
+        expect(dry.samples[0]).toBeCloseTo(amplitudeAt(sourceFrames - 1), 4);
+        const sourceAt = (phaseFrames: number) =>
+          mapClipOutputPhaseToSourcePosition({
+            phaseFrames,
+            outputSampleRate,
+            sourceSampleRate,
+            sourceFrames,
+            preparedOutputFrames: derivative.frames,
+            fileStartTime: 0.25,
+            looping,
+            reverse: true,
+            prepared: true,
+          });
+        expect(output.samples[128 * 2]).toBeCloseTo(amplitudeAt(sourceAt(128)!.frame), 4);
+        const eof = derivative.frames - 12000;
+        if (looping) {
+          expect(sourceAt(eof)?.frame).toBe(sourceFrames - 1);
+          expect(output.samples[(eof + 128) * 2]).toBeCloseTo(
+            amplitudeAt(sourceAt(eof + 128)!.frame),
+            4,
+          );
+        } else {
+          expect(sourceAt(eof)).toBeNull();
+          expect(output.samples[(eof + 128) * 2]).toBe(0);
+        }
+      }
+    } finally {
+      for (const lease of leases) lease.release();
+      await preparation.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+describe('real Clips runtime feedback acoustic sync (T017)', () => {
+  function markerFixtureWave(
+    sampleRate: number,
+    totalSeconds: number,
+    markersSec: readonly number[],
+  ) {
+    const totalFrames = Math.round(sampleRate * totalSeconds);
+    const wav = buildWavBytes(2, sampleRate, 16, totalFrames);
+    const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+    for (const markerSec of markersSec) {
+      const center = Math.round(markerSec * sampleRate);
+      for (let offset = 0; offset < 4; offset += 1) {
+        const frame = center + offset;
+        if (frame < 0 || frame >= totalFrames) continue;
+        const val = Math.round(32767 * 0.9);
+        view.setInt16(44 + frame * 4, val, true);
+        view.setInt16(46 + frame * 4, val, true);
+      }
+    }
+    return wav;
+  }
+
+  function detectMarkerFrames(
+    samples: Float32Array,
+    channels: number,
+    sampleRate: number,
+    minGapSeconds = 0.08,
+  ): number[] {
+    const peaks: number[] = [];
+    const minGap = Math.round(sampleRate * minGapSeconds);
+    const frameCount = Math.floor(samples.length / channels);
+    for (let frame = 0; frame < frameCount; frame += 1) {
+      const amp = Math.abs(samples[frame * channels] ?? 0);
+      if (amp >= 0.3) {
+        if (peaks.length === 0 || frame - peaks.at(-1)! >= minGap) {
+          peaks.push(frame);
+        }
+      }
+    }
+    return peaks;
+  }
+
+  function circularPhaseDistance(a: number, b: number, cycle: number): number {
+    const diff = Math.abs((((a - b) % cycle) + cycle) % cycle);
+    return Math.min(diff, cycle - diff);
+  }
+
+  it.skipIf(!required && !nativeProbe?.ok)(
+    'aligns reported 0x35 phases and AudioClip source positions with acoustic markers within 64 frames at 44,100 and 48,000 Hz across launch modes, loop lengths, edits, and prepared excerpts (T017)',
+    async () => {
+      requireAcousticRuntime();
+
+      for (const outputRate of [44100, 48000] as const) {
+        const sourceRate = outputRate === 48000 ? 44100 : 48000;
+        const directory = await mkdtemp(join(tmpdir(), `blue-clip-feedback-sync-${outputRate}-`));
+        const preparation = new ClipStretchPreparation({
+          executeCsound: (request, hooks) => service.executeCsound(request, hooks),
+        });
+        const bridge = new EngineBridge(null, engine, undefined, service, 'realtime');
+        try {
+          const sourceName = 'markers.wav';
+          const sourceMarkers = {
+            direct1BarInitial: 0.7, // inside [0.5, 0.9] -> +0.2s (midpoint of 0.4s cycle)
+            direct1BarEdited: 1.1, // inside [1.0, 1.4] -> +0.1s (quarter of 0.4s cycle)
+            prepared1Bar: 1.7, // inside [1.5, 2.3] (0.8s @ 300 BPM -> 0.4s @ 600 BPM) -> +0.2s in source = 1/4 of cycle
+            direct4Bar: 2.8, // inside [2.4, 4.0] (1.6s @ 600 BPM) -> +0.4s in 1.6s cycle (1/4 of cycle)
+          };
+          await writeFile(
+            join(directory, sourceName),
+            markerFixtureWave(sourceRate, 4.5, Object.values(sourceMarkers)),
+          );
+          const renderedWav = join(directory, `rendered-${outputRate}.wav`).replaceAll('\\', '/');
+
+          const data = new BlueData();
+          const props = data.getProjectProperties();
+          props.sampleRate = props.diskSampleRate = String(outputRate);
+          props.ksmps = props.diskKsmps = '64';
+          props.useZeroDbFS = props.diskUseZeroDbFS = true;
+          const score = data.getScore();
+          const tempoMap = score.getTimeContext().getTempoMap();
+          tempoMap.setTempo(600); // 1 beat = 0.1s -> 1 bar (4 beats) = 0.4s, 4 bars (16 beats) = 1.6s
+          tempoMap.setEnabled(true);
+          const group = new TrackLayerGroup();
+          const track = group.newLayerAt(0);
+          score.push(group);
+
+          const clips = data.getClips();
+          clips.launchQuantization = 'None';
+          clips.launchMode = 'triggerFromStart';
+          const sceneDirect1 = clips.addScene();
+          const scenePrepared = clips.addScene();
+          const sceneDirect4 = clips.addScene();
+          const addr = { groupId: group.getUniqueId(), trackId: track.getUniqueId() };
+
+          const clip1 = new AudioClip();
+          clip1.setName('Direct1Bar');
+          clip1.setAudioFile(sourceName);
+          clip1.setAudioDuration(4.5);
+          clip1.editTiming(score.getTimeContext(), {
+            kind: 'excerpt',
+            startSeconds: 0.5,
+            endSeconds: 0.9,
+          });
+          clips.setCell(sceneDirect1.id, {
+            ...addr,
+            kind: 'clip',
+            id: 'direct-1bar',
+            mode: 'loop',
+            item: clip1,
+          });
+
+          const clipPrepared = new AudioClip();
+          clipPrepared.setName('PreparedRepitch1Bar');
+          clipPrepared.setAudioFile(sourceName);
+          clipPrepared.setAudioDuration(4.5);
+          clipPrepared.editTiming(score.getTimeContext(), {
+            kind: 'fitBpm',
+            mode: 'repitch',
+            bpm: 300,
+            startSeconds: 1.5,
+            endSeconds: 2.3,
+          });
+          clips.setCell(scenePrepared.id, {
+            ...addr,
+            kind: 'clip',
+            id: 'prepared-1bar',
+            mode: 'loop',
+            item: clipPrepared,
+          });
+
+          const clip4 = new AudioClip();
+          clip4.setName('Direct4Bar');
+          clip4.setAudioFile(sourceName);
+          clip4.setAudioDuration(4.5);
+          clip4.editTiming(score.getTimeContext(), {
+            kind: 'excerpt',
+            startSeconds: 2.4,
+            endSeconds: 4.0,
+          });
+          clips.setCell(sceneDirect4.id, {
+            ...addr,
+            kind: 'clip',
+            id: 'direct-4bar',
+            mode: 'loop',
+            item: clip4,
+          });
+
+          const session = new ProjectSession();
+          const initialSnap = session.replace(data, join(directory, 'sync.blue'));
+          const documentId = initialSnap.documentId!;
+          const snapshots: ClipPlaybackStatus[] = [];
+
+          const controller = new ClipPlaybackController({
+            read: () => session.read(),
+            prepare: async (project, selection, compiled, scope) => {
+              const result = await prepareProjectClips(project, selection, directory, {
+                compiled,
+                preparation,
+                scope,
+              });
+              if (!result.eligible) return result;
+              if (!compiled) {
+                const recorder = `\ninstr 99\n  aL, aR monitor\n  fout "${renderedWav}", 14, aL, aR\nendin\nalwayson 99\n`;
+                return {
+                  ...result,
+                  startup: {
+                    ...result.startup,
+                    csdText: result.startup.csdText.replace(
+                      '</CsInstruments>',
+                      `${recorder}</CsInstruments>`,
+                    ),
+                  },
+                };
+              }
+              return result;
+            },
+            start: async (
+              prepared,
+              candidate,
+              docId,
+              isCurrent,
+              onClipsStatus,
+              onClipsReadersClosed,
+            ) => {
+              const res = await bridge.playCSD(
+                prepared.startup.csdText,
+                prepared.startup.parameters,
+                undefined,
+                directory,
+                ['-+rtaudio=null', '-odac', '-d', '-m0'],
+                undefined,
+                undefined,
+                {
+                  candidate,
+                  startBeat: 0,
+                  loop: null,
+                  documentId: docId,
+                  sampleRate: outputRate,
+                  isCurrent,
+                  onClipsStatus,
+                  onClipsReadersClosed,
+                },
+              );
+              if (!res.ok) {
+                throw new Error(res.runtimeFallbackReason ?? res.errorMessage ?? 'playCSD failed');
+              }
+            },
+            publish: async (candidate, isCurrent) => {
+              const res = await bridge.publishClipRevision(candidate, isCurrent);
+              if (!res.ok) throw new Error(res.message);
+            },
+            stop: async () => {
+              await bridge.stopEngine();
+            },
+            notify: (status) => {
+              snapshots.push(structuredClone(status));
+            },
+          });
+
+          // 1) Launch direct 1-bar loop (triggerFromStart) and observe at least one full cycle.
+          expect(
+            await controller.command({
+              documentId,
+              sessionId: session.read().sessionId,
+              revision: session.read().revision,
+              type: 'launch-clip',
+              sceneId: sceneDirect1.id,
+              clipId: 'direct-1bar',
+            }),
+          ).toEqual({ ok: true });
+
+          await vi.waitFor(
+            () => {
+              const latest = snapshots.at(-1);
+              expect(latest?.timing?.mode).toBe('precise');
+              expect(latest?.timing?.observationFrame).toBeGreaterThan(
+                Math.round(outputRate * 0.45),
+              );
+            },
+            { timeout: 6000 },
+          );
+          const direct1Rev = snapshots.at(-1)!.instances![0]!.audibleRevision!;
+
+          // 2) Mid-loop edit on 1-bar direct excerpt -> observe audibleRevision transition at wrap.
+          clip1.editTiming(score.getTimeContext(), {
+            kind: 'excerpt',
+            startSeconds: 1.0,
+            endSeconds: 1.4,
+          });
+          session.recordMutation({ changed: true });
+          controller.onProjectEdit(['clips']);
+          await vi.waitFor(
+            () => {
+              const postEdit = snapshots.find(
+                (s) =>
+                  s.timing?.mode === 'precise' &&
+                  s.instances?.[0]?.clipId === 'direct-1bar' &&
+                  s.instances[0].audibleRevision !== direct1Rev &&
+                  s.instances[0].audioSource?.excerptStartSeconds === 1.0,
+              );
+              expect(postEdit).toBeDefined();
+            },
+            { timeout: 6000 },
+          );
+          const direct1EditedSnap = snapshots.findLast(
+            (s) =>
+              s.timing?.mode === 'precise' &&
+              s.instances?.[0]?.clipId === 'direct-1bar' &&
+              s.instances[0].audibleRevision !== direct1Rev,
+          )!;
+          const direct1EditFrame = direct1EditedSnap.timing!.observationFrame;
+          await vi.waitFor(
+            () =>
+              expect(snapshots.at(-1)?.timing?.observationFrame).toBeGreaterThan(
+                direct1EditFrame + Math.round(outputRate * 0.45),
+              ),
+            { timeout: 6000 },
+          );
+
+          // 3) Switch launchMode to legatoFromClip and launch prepared repitch excerpt (rate-converted).
+          clips.launchMode = 'legatoFromClip';
+          const prepLaunchRev = session.recordMutation({ changed: true });
+          expect(
+            await controller.command({
+              documentId,
+              sessionId: prepLaunchRev.sessionId,
+              revision: prepLaunchRev.revision,
+              type: 'launch-clip',
+              sceneId: scenePrepared.id,
+              clipId: 'prepared-1bar',
+            }),
+          ).toEqual({ ok: true });
+          await vi.waitFor(
+            () => {
+              const prepSnap = snapshots.findLast(
+                (s) => s.timing?.mode === 'precise' && s.instances?.[0]?.clipId === 'prepared-1bar',
+              );
+              expect(prepSnap?.instances?.[0]?.audioSource?.readerMode).toBe('prepared-excerpt');
+              expect(prepSnap?.timing?.observationFrame).toBeGreaterThan(
+                direct1EditFrame + Math.round(outputRate * 0.9),
+              );
+            },
+            { timeout: 6000 },
+          );
+
+          // 4) Switch launchMode to legatoFromProject and launch 4-bar direct loop.
+          clips.launchMode = 'legatoFromProject';
+          const fourBarLaunchRev = session.recordMutation({ changed: true });
+          const before4BarFrame = snapshots.at(-1)!.timing!.observationFrame;
+          expect(
+            await controller.command({
+              documentId,
+              sessionId: fourBarLaunchRev.sessionId,
+              revision: fourBarLaunchRev.revision,
+              type: 'launch-clip',
+              sceneId: sceneDirect4.id,
+              clipId: 'direct-4bar',
+            }),
+          ).toEqual({ ok: true });
+          await vi.waitFor(
+            () => {
+              const snap4 = snapshots.findLast(
+                (s) => s.timing?.mode === 'precise' && s.instances?.[0]?.clipId === 'direct-4bar',
+              );
+              expect(snap4?.timing?.observationFrame).toBeGreaterThan(
+                before4BarFrame + Math.round(outputRate * 1.75),
+              );
+            },
+            { timeout: 6000 },
+          );
+
+          await bridge.stopEngine();
+          controller.reset();
+
+          const rendered = decodeWavFile(join(directory, `rendered-${outputRate}.wav`));
+          const peaks = detectMarkerFrames(rendered.samples, rendered.channels, outputRate);
+          expect(peaks.length).toBeGreaterThanOrEqual(4);
+
+          const checkPhaseAgreement = (
+            label: string,
+            predicate: (s: ClipPlaybackStatus) => boolean,
+            expectedSourceSec: number,
+          ) => {
+            const matches = snapshots.filter(predicate);
+            expect(matches.length, `Missing precise feedback for ${label}`).toBeGreaterThan(0);
+            const snap = matches.at(-1)!;
+            const inst = snap.instances![0]!;
+            const obsFrame = snap.timing!.observationFrame;
+            const cycle = inst.cycleFrames!;
+            const audio = inst.audioSource!;
+            const expectedRatio =
+              (expectedSourceSec - audio.fileStartTime) /
+              (audio.excerptEndSeconds! - audio.fileStartTime);
+            const expectedMarkerPhase = Math.round(expectedRatio * cycle);
+
+            // Locate the most recent rendered marker peak within [obsFrame - cycle, obsFrame].
+            const matchingPeak = peaks.findLast(
+              (p) => p <= obsFrame && p >= Math.max(0, obsFrame - cycle),
+            );
+            expect(
+              matchingPeak,
+              `Expected acoustic marker for ${label} within [${Math.max(0, obsFrame - cycle)}, ${obsFrame}]; peaks=${JSON.stringify(peaks)}`,
+            ).toBeDefined();
+
+            const delta = obsFrame - matchingPeak!;
+            const reportedPhaseAtPeak = (((inst.phaseFrames! - delta) % cycle) + cycle) % cycle;
+            expect(
+              circularPhaseDistance(reportedPhaseAtPeak, expectedMarkerPhase, cycle),
+              `${label} phase distance at ${outputRate}Hz`,
+            ).toBeLessThanOrEqual(64);
+
+            const mapped = mapClipOutputPhaseToSourcePosition({
+              phaseFrames: expectedMarkerPhase,
+              cycleFrames: cycle,
+              preparedOutputFrames: audio.preparedOutputFrames,
+              outputSampleRate: outputRate,
+              sourceSampleRate: audio.sourceSampleRate,
+              sourceFrames: audio.sourceFrames,
+              fileStartTime: audio.fileStartTime,
+              excerpt: {
+                mode: audio.readerMode === 'prepared-excerpt' ? 'repitch' : 'original',
+                endSeconds: audio.excerptEndSeconds!,
+              },
+              reverse: audio.reverse,
+              prepared: audio.readerMode === 'prepared-excerpt',
+            });
+            expect(mapped).not.toBeNull();
+            expect(
+              Math.abs(mapped!.seconds - expectedSourceSec) * sourceRate,
+              `${label} source-position mapping at ${outputRate}Hz`,
+            ).toBeLessThanOrEqual(64);
+          };
+
+          checkPhaseAgreement(
+            'direct-1bar-initial',
+            (s) =>
+              s.timing?.mode === 'precise' &&
+              s.instances?.[0]?.clipId === 'direct-1bar' &&
+              s.instances[0].audibleRevision === direct1Rev &&
+              s.timing.observationFrame >= Math.round(outputRate * 0.4),
+            sourceMarkers.direct1BarInitial,
+          );
+          checkPhaseAgreement(
+            'direct-1bar-edited',
+            (s) =>
+              s.timing?.mode === 'precise' &&
+              s.instances?.[0]?.clipId === 'direct-1bar' &&
+              s.instances[0].audibleRevision !== direct1Rev &&
+              s.timing.observationFrame >= direct1EditFrame + Math.round(outputRate * 0.4),
+            sourceMarkers.direct1BarEdited,
+          );
+          checkPhaseAgreement(
+            'prepared-1bar-repitch',
+            (s) =>
+              s.timing?.mode === 'precise' &&
+              s.instances?.[0]?.clipId === 'prepared-1bar' &&
+              s.timing.observationFrame >= direct1EditFrame + Math.round(outputRate * 0.85),
+            sourceMarkers.prepared1Bar,
+          );
+          checkPhaseAgreement(
+            'direct-4bar-legato',
+            (s) =>
+              s.timing?.mode === 'precise' &&
+              s.instances?.[0]?.clipId === 'direct-4bar' &&
+              s.timing.observationFrame >= before4BarFrame + Math.round(outputRate * 1.75),
+            sourceMarkers.direct4Bar,
+          );
+        } finally {
+          await bridge.dispose();
+          await preparation.dispose();
+          await rm(directory, { recursive: true, force: true });
+        }
+      }
+    },
+    30000,
+  );
+});

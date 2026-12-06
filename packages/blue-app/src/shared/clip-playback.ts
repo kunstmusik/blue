@@ -1,45 +1,595 @@
 export const CLIP_PLAYBACK_REQUEST = 'clips:playback';
 export const CLIP_PLAYBACK_READ = 'clips:read-playback';
 export const CLIP_PLAYBACK_STATUS = 'clips:playback-status';
+export const CLIP_ELIGIBILITY_READ = 'clips:read-eligibility';
+export const CLIP_ELIGIBILITY_CANCEL = 'clips:cancel-eligibility';
 
 export type ClipPlaybackRequest = {
   documentId: string;
   sessionId: number;
   revision: number;
-  sceneId: string;
 } & (
-  | { type: 'launch-scene' }
-  | { type: 'launch-clip' | 'stop-clip' | 'cancel-launch'; clipId: string }
+  | { type: 'launch-scene'; sceneId: string; performanceId?: string | null }
+  | {
+      type: 'launch-clip' | 'stop-clip' | 'cancel-launch';
+      sceneId: string;
+      clipId: string;
+      performanceId?: string | null;
+    }
+  | {
+      type: 'stop-track';
+      performanceId: string | null;
+      groupId: string;
+      trackId: string;
+    }
+  | {
+      type: 'stop-all';
+      performanceId: string | null;
+    }
+  | {
+      type: 'cancel-track-stop';
+      performanceId: string;
+      groupId: string;
+      trackId: string;
+      instanceId: string;
+      stopRevision: string;
+    }
 );
 
 export type ClipPlaybackResult = { ok: true } | { ok: false; reason: string };
 
+export interface ClipPendingStopStatus {
+  groupId: string;
+  trackId: string;
+  clipId: string;
+  instanceId: string;
+  stopRevision: string;
+  stopFrame?: number;
+  quantizationLabel: string;
+}
+
+export type ClipPlaybackTimingMode = 'precise' | 'v5-fallback' | 'stale' | 'unavailable';
+
+export interface ClipPlaybackTimingStatus {
+  readonly mode: ClipPlaybackTimingMode;
+  readonly sampleRate: number;
+  readonly observationFrame: number;
+  /** The original native-read timestamp as performance.timeOrigin + performance.now(). */
+  readonly observedAtMonotonicMs: number;
+  readonly reason?: string;
+}
+
+export type ClipPlaybackReaderMode =
+  | 'direct-excerpt'
+  | 'direct-legacy'
+  | 'prepared-excerpt'
+  | 'prepared-legacy';
+
+export interface ClipAudioSourceFeedback {
+  readonly mediaIdentity: string;
+  readonly sourceSampleRate: number;
+  readonly sourceFrames: number;
+  readonly readerMode: ClipPlaybackReaderMode;
+  readonly excerptStartSeconds?: number;
+  readonly excerptEndSeconds?: number;
+  readonly fileStartTime: number;
+  readonly looping: boolean;
+  readonly reverse: boolean;
+  readonly preparedOutputFrames?: number;
+}
+
+export interface ClipInstanceFeedbackStatus {
+  readonly instanceId: string;
+  readonly sceneId: string;
+  readonly groupId: string;
+  readonly trackId: string;
+  readonly clipId: string;
+  readonly state: 'queued' | 'active';
+  readonly audibleRevision?: string;
+  readonly phaseFrames?: number;
+  readonly cycleFrames?: number;
+  readonly stopRevision?: string;
+  readonly stopFrame?: number;
+  readonly audioSource?: ClipAudioSourceFeedback;
+}
+
+export type ClipSceneFeedbackMode = 'silent' | 'single' | 'mixed';
+
+export interface ClipSceneFeedbackStatus {
+  readonly mode: ClipSceneFeedbackMode;
+  readonly contributingSceneIds: readonly string[];
+}
+
 export interface ClipPlaybackStatus {
   documentId: string | null;
+  sessionId: number;
+  performanceId: string | null;
   sequence: number;
   playingClipIds: readonly string[];
   queuedClipIds?: readonly string[];
+  pendingStops?: readonly ClipPendingStopStatus[];
+  timing?: ClipPlaybackTimingStatus;
+  instances?: readonly ClipInstanceFeedbackStatus[];
+  sceneFeedback?: ClipSceneFeedbackStatus;
+  clockRunning?: boolean;
+  preparing?: boolean;
   error?: string;
 }
 
-export function isClipPlaybackRequest(input: unknown): input is ClipPlaybackRequest {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
-  const record = input as Record<string, unknown>;
-  const id = (value: unknown) => typeof value === 'string' && value.trim().length > 0;
-  const index = (value: unknown) =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+export type ClipEligibilityStatus = 'passed' | 'blocked' | 'outstanding';
+export type ClipEligibilityReasonKind = 'project' | 'track' | 'bin';
+
+export interface ClipEligibilityReason {
+  readonly kind: ClipEligibilityReasonKind;
+  readonly status: 'blocked' | 'outstanding';
+  readonly code: string;
+  readonly message: string;
+  readonly remedy?: string;
+  readonly sceneId?: string;
+  readonly groupId?: string;
+  readonly trackId?: string;
+  readonly clipId?: string;
+}
+
+export interface ClipEligibilityRequest {
+  documentId: string;
+  sessionId: number;
+  revision: number;
+  sceneId: string;
+  clipId?: string;
+}
+
+export interface ClipEligibilityResult {
+  documentId: string;
+  sessionId: number;
+  revision: number;
+  mediaAnchor: string | null;
+  sceneId: string;
+  clipId?: string;
+  status: ClipEligibilityStatus;
+  reasons: readonly ClipEligibilityReason[];
+  deferredChecks: readonly string[];
+}
+
+const MAX_U64 = 18446744073709551615n;
+const POSITIVE_DECIMAL_RE = /^[1-9]\d*$/;
+
+function isRecord(input: unknown): input is Record<string, unknown> {
+  return Boolean(input) && typeof input === 'object' && !Array.isArray(input);
+}
+
+function isNonEmptyId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPositiveU64Decimal(value: unknown): value is string {
+  return typeof value === 'string' && POSITIVE_DECIMAL_RE.test(value) && BigInt(value) <= MAX_U64;
+}
+
+function isNonNegativeFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function isPositiveFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+function isIdList(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every(isNonEmptyId);
+}
+
+const TIMING_MODES = new Set<ClipPlaybackTimingMode>([
+  'precise',
+  'v5-fallback',
+  'stale',
+  'unavailable',
+]);
+const READER_MODES = new Set<ClipPlaybackReaderMode>([
+  'direct-excerpt',
+  'direct-legacy',
+  'prepared-excerpt',
+  'prepared-legacy',
+]);
+const SCENE_FEEDBACK_MODES = new Set<ClipSceneFeedbackMode>(['silent', 'single', 'mixed']);
+
+export function isClipPlaybackTimingStatus(input: unknown): input is ClipPlaybackTimingStatus {
+  if (!isRecord(input)) return false;
+  const { mode, sampleRate, observationFrame, observedAtMonotonicMs, reason } = input;
   if (
-    !id(record.documentId) ||
-    !id(record.sceneId) ||
-    !index(record.sessionId) ||
-    !index(record.revision)
+    typeof mode !== 'string' ||
+    !TIMING_MODES.has(mode as ClipPlaybackTimingMode) ||
+    !isNonNegativeFinite(sampleRate) ||
+    !isNonNegativeSafeInteger(observationFrame) ||
+    !isNonNegativeFinite(observedAtMonotonicMs)
   )
     return false;
-  return record.type === 'launch-scene'
-    ? Object.keys(record).length === 5
-    : (record.type === 'launch-clip' ||
-        record.type === 'stop-clip' ||
-        record.type === 'cancel-launch') &&
-        id(record.clipId) &&
-        Object.keys(record).length === 6;
+  if (mode === 'precise' && sampleRate <= 0) return false;
+  const hasReason = Object.hasOwn(input, 'reason');
+  if (
+    hasReason &&
+    reason !== undefined &&
+    (typeof reason !== 'string' || reason.trim().length === 0)
+  )
+    return false;
+  return Object.keys(input).length === 4 + (hasReason ? 1 : 0);
+}
+
+export function isClipAudioSourceFeedback(input: unknown): input is ClipAudioSourceFeedback {
+  if (!isRecord(input)) return false;
+  const {
+    mediaIdentity,
+    sourceSampleRate,
+    sourceFrames,
+    readerMode,
+    excerptStartSeconds,
+    excerptEndSeconds,
+    fileStartTime,
+    looping,
+    reverse,
+    preparedOutputFrames,
+  } = input;
+  if (
+    !isNonEmptyId(mediaIdentity) ||
+    !isPositiveFinite(sourceSampleRate) ||
+    !isNonNegativeSafeInteger(sourceFrames) ||
+    sourceFrames <= 0 ||
+    typeof readerMode !== 'string' ||
+    !READER_MODES.has(readerMode as ClipPlaybackReaderMode) ||
+    !isNonNegativeFinite(fileStartTime) ||
+    typeof looping !== 'boolean' ||
+    typeof reverse !== 'boolean'
+  )
+    return false;
+
+  const optionalKeys = [
+    'excerptStartSeconds',
+    'excerptEndSeconds',
+    'preparedOutputFrames',
+  ] as const;
+  let optionalCount = 0;
+  for (const key of optionalKeys) {
+    if (Object.hasOwn(input, key)) optionalCount++;
+  }
+  if (Object.keys(input).length !== 7 + optionalCount) return false;
+
+  if (excerptStartSeconds !== undefined && !isNonNegativeFinite(excerptStartSeconds)) return false;
+  if (excerptEndSeconds !== undefined && !isNonNegativeFinite(excerptEndSeconds)) return false;
+  if (
+    (excerptStartSeconds === undefined) !== (excerptEndSeconds === undefined) ||
+    (excerptStartSeconds !== undefined &&
+      excerptEndSeconds !== undefined &&
+      excerptEndSeconds <= excerptStartSeconds)
+  )
+    return false;
+  if (
+    preparedOutputFrames !== undefined &&
+    (!isNonNegativeSafeInteger(preparedOutputFrames) || preparedOutputFrames <= 0)
+  )
+    return false;
+  return true;
+}
+
+export function isClipInstanceFeedbackStatus(input: unknown): input is ClipInstanceFeedbackStatus {
+  if (!isRecord(input)) return false;
+  const {
+    instanceId,
+    sceneId,
+    groupId,
+    trackId,
+    clipId,
+    state,
+    audibleRevision,
+    phaseFrames,
+    cycleFrames,
+    stopRevision,
+    stopFrame,
+    audioSource,
+  } = input;
+  if (
+    !isPositiveU64Decimal(instanceId) ||
+    !isNonEmptyId(sceneId) ||
+    !isNonEmptyId(groupId) ||
+    !isNonEmptyId(trackId) ||
+    !isNonEmptyId(clipId) ||
+    (state !== 'queued' && state !== 'active')
+  )
+    return false;
+
+  const optionalKeys = [
+    'audibleRevision',
+    'phaseFrames',
+    'cycleFrames',
+    'stopRevision',
+    'stopFrame',
+    'audioSource',
+  ] as const;
+  let optionalCount = 0;
+  for (const key of optionalKeys) {
+    if (Object.hasOwn(input, key)) optionalCount++;
+  }
+  if (Object.keys(input).length !== 6 + optionalCount) return false;
+
+  if (audibleRevision !== undefined && !isPositiveU64Decimal(audibleRevision)) return false;
+  if (phaseFrames !== undefined && !isNonNegativeSafeInteger(phaseFrames)) return false;
+  if (cycleFrames !== undefined && (!isNonNegativeSafeInteger(cycleFrames) || cycleFrames <= 0))
+    return false;
+  if (stopRevision !== undefined && !isPositiveU64Decimal(stopRevision)) return false;
+  if (stopFrame !== undefined && (!isNonNegativeSafeInteger(stopFrame) || stopFrame <= 0))
+    return false;
+  if (audioSource !== undefined && !isClipAudioSourceFeedback(audioSource)) return false;
+
+  if (state === 'queued') {
+    if (
+      audibleRevision !== undefined ||
+      phaseFrames !== undefined ||
+      cycleFrames !== undefined ||
+      stopRevision !== undefined ||
+      stopFrame !== undefined
+    )
+      return false;
+  } else {
+    if (cycleFrames !== undefined && phaseFrames !== undefined && phaseFrames >= cycleFrames)
+      return false;
+    if (stopFrame !== undefined && stopRevision === undefined) return false;
+  }
+  return true;
+}
+
+export function isClipSceneFeedbackStatus(input: unknown): input is ClipSceneFeedbackStatus {
+  if (!isRecord(input)) return false;
+  const { mode, contributingSceneIds } = input;
+  if (
+    typeof mode !== 'string' ||
+    !SCENE_FEEDBACK_MODES.has(mode as ClipSceneFeedbackMode) ||
+    !isIdList(contributingSceneIds) ||
+    new Set(contributingSceneIds).size !== contributingSceneIds.length ||
+    Object.keys(input).length !== 2
+  )
+    return false;
+  if (mode === 'silent') return contributingSceneIds.length === 0;
+  if (mode === 'single') return contributingSceneIds.length === 1;
+  return contributingSceneIds.length >= 2;
+}
+
+export function isClipPendingStopStatus(input: unknown): input is ClipPendingStopStatus {
+  if (!isRecord(input)) return false;
+  const { groupId, trackId, clipId, instanceId, stopRevision, quantizationLabel, stopFrame } =
+    input;
+  if (
+    !isNonEmptyId(groupId) ||
+    !isNonEmptyId(trackId) ||
+    !isNonEmptyId(clipId) ||
+    !isPositiveU64Decimal(instanceId) ||
+    !isPositiveU64Decimal(stopRevision) ||
+    !isNonEmptyId(quantizationLabel)
+  )
+    return false;
+  const hasStopFrame = Object.hasOwn(input, 'stopFrame');
+  if (hasStopFrame && stopFrame !== undefined && !isNonNegativeSafeInteger(stopFrame)) return false;
+  return Object.keys(input).length === 6 + (hasStopFrame ? 1 : 0);
+}
+
+export function isClipPlaybackRequest(input: unknown): input is ClipPlaybackRequest {
+  if (!isRecord(input)) return false;
+  if (
+    !isNonEmptyId(input.documentId) ||
+    !isNonNegativeSafeInteger(input.sessionId) ||
+    !isNonNegativeSafeInteger(input.revision)
+  )
+    return false;
+
+  const hasPerformanceId = Object.hasOwn(input, 'performanceId');
+  const performanceId = input.performanceId;
+
+  switch (input.type) {
+    case 'launch-scene': {
+      if (!isNonEmptyId(input.sceneId)) return false;
+      if (
+        hasPerformanceId &&
+        performanceId !== undefined &&
+        performanceId !== null &&
+        !isNonEmptyId(performanceId)
+      )
+        return false;
+      return Object.keys(input).length === 5 + (hasPerformanceId ? 1 : 0);
+    }
+    case 'launch-clip':
+    case 'stop-clip':
+    case 'cancel-launch': {
+      if (!isNonEmptyId(input.sceneId) || !isNonEmptyId(input.clipId)) return false;
+      if (
+        hasPerformanceId &&
+        performanceId !== undefined &&
+        performanceId !== null &&
+        !isNonEmptyId(performanceId)
+      )
+        return false;
+      return Object.keys(input).length === 6 + (hasPerformanceId ? 1 : 0);
+    }
+    case 'stop-track': {
+      return (
+        hasPerformanceId &&
+        (performanceId === null || isNonEmptyId(performanceId)) &&
+        isNonEmptyId(input.groupId) &&
+        isNonEmptyId(input.trackId) &&
+        Object.keys(input).length === 7
+      );
+    }
+    case 'stop-all': {
+      return (
+        hasPerformanceId &&
+        (performanceId === null || isNonEmptyId(performanceId)) &&
+        Object.keys(input).length === 5
+      );
+    }
+    case 'cancel-track-stop': {
+      return (
+        hasPerformanceId &&
+        isNonEmptyId(performanceId) &&
+        isNonEmptyId(input.groupId) &&
+        isNonEmptyId(input.trackId) &&
+        isPositiveU64Decimal(input.instanceId) &&
+        isPositiveU64Decimal(input.stopRevision) &&
+        Object.keys(input).length === 9
+      );
+    }
+    default:
+      return false;
+  }
+}
+
+const STATUS_OPTIONAL_KEYS = [
+  'queuedClipIds',
+  'pendingStops',
+  'timing',
+  'instances',
+  'sceneFeedback',
+  'clockRunning',
+  'preparing',
+  'error',
+] as const;
+
+export function isClipPlaybackStatus(input: unknown): input is ClipPlaybackStatus {
+  if (!isRecord(input)) return false;
+  const { documentId, sessionId, performanceId, sequence, playingClipIds } = input;
+  if (
+    (documentId !== null && !isNonEmptyId(documentId)) ||
+    !isNonNegativeSafeInteger(sessionId) ||
+    (performanceId !== null && !isNonEmptyId(performanceId)) ||
+    !isNonNegativeSafeInteger(sequence) ||
+    !isIdList(playingClipIds)
+  )
+    return false;
+
+  let optionalCount = 0;
+  for (const key of STATUS_OPTIONAL_KEYS) {
+    if (Object.hasOwn(input, key)) optionalCount++;
+  }
+  if (Object.keys(input).length !== 5 + optionalCount) return false;
+
+  const {
+    queuedClipIds,
+    pendingStops,
+    timing,
+    instances,
+    sceneFeedback,
+    clockRunning,
+    preparing,
+    error,
+  } = input;
+  if (queuedClipIds !== undefined && !isIdList(queuedClipIds)) return false;
+  if (
+    pendingStops !== undefined &&
+    (!Array.isArray(pendingStops) || !pendingStops.every(isClipPendingStopStatus))
+  )
+    return false;
+  if (timing !== undefined && !isClipPlaybackTimingStatus(timing)) return false;
+  if (
+    instances !== undefined &&
+    (!Array.isArray(instances) || !instances.every(isClipInstanceFeedbackStatus))
+  )
+    return false;
+  if (sceneFeedback !== undefined && !isClipSceneFeedbackStatus(sceneFeedback)) return false;
+  if (clockRunning !== undefined && typeof clockRunning !== 'boolean') return false;
+  if (preparing !== undefined && typeof preparing !== 'boolean') return false;
+  if (error !== undefined && (typeof error !== 'string' || error.trim().length === 0)) return false;
+
+  if (documentId === null && performanceId !== null) return false;
+  if (
+    performanceId === null &&
+    (playingClipIds.length > 0 ||
+      (queuedClipIds?.length ?? 0) > 0 ||
+      (pendingStops?.length ?? 0) > 0 ||
+      (instances?.length ?? 0) > 0 ||
+      (sceneFeedback !== undefined && sceneFeedback.mode !== 'silent') ||
+      preparing === true ||
+      clockRunning === true)
+  )
+    return false;
+  if (preparing === true && clockRunning === true) return false;
+
+  return true;
+}
+
+export function isClipEligibilityRequest(input: unknown): input is ClipEligibilityRequest {
+  if (!isRecord(input)) return false;
+  if (
+    !isNonEmptyId(input.documentId) ||
+    !isNonNegativeSafeInteger(input.sessionId) ||
+    !isNonNegativeSafeInteger(input.revision) ||
+    !isNonEmptyId(input.sceneId)
+  )
+    return false;
+  const hasClipId = Object.hasOwn(input, 'clipId');
+  if (hasClipId && input.clipId !== undefined && !isNonEmptyId(input.clipId)) return false;
+  return Object.keys(input).length === 4 + (hasClipId ? 1 : 0);
+}
+
+const ELIGIBILITY_REASON_KEYS = new Set([
+  'kind',
+  'status',
+  'code',
+  'message',
+  'remedy',
+  'sceneId',
+  'groupId',
+  'trackId',
+  'clipId',
+]);
+
+function isClipEligibilityReason(input: unknown): input is ClipEligibilityReason {
+  if (!isRecord(input) || Object.keys(input).some((key) => !ELIGIBILITY_REASON_KEYS.has(key)))
+    return false;
+  const { kind, status, code, message, remedy, sceneId, groupId, trackId, clipId } = input;
+  return (
+    (kind === 'project' || kind === 'track' || kind === 'bin') &&
+    (status === 'blocked' || status === 'outstanding') &&
+    isNonEmptyId(code) &&
+    isNonEmptyId(message) &&
+    (remedy === undefined || isNonEmptyId(remedy)) &&
+    (sceneId === undefined ? kind === 'project' : isNonEmptyId(sceneId)) &&
+    (groupId === undefined
+      ? trackId === undefined && kind !== 'track'
+      : isNonEmptyId(groupId) && isNonEmptyId(trackId)) &&
+    (clipId === undefined || isNonEmptyId(clipId))
+  );
+}
+
+export function isClipEligibilityResult(
+  input: unknown,
+  request: ClipEligibilityRequest,
+): input is ClipEligibilityResult {
+  if (!isRecord(input)) return false;
+  const { mediaAnchor, status, reasons, deferredChecks, ...target } = input;
+  if (
+    !isClipEligibilityRequest(target) ||
+    target.documentId !== request.documentId ||
+    target.sessionId !== request.sessionId ||
+    target.revision !== request.revision ||
+    target.sceneId !== request.sceneId ||
+    target.clipId !== request.clipId ||
+    (mediaAnchor !== null && !isNonEmptyId(mediaAnchor)) ||
+    !isIdList(deferredChecks) ||
+    !Array.isArray(reasons) ||
+    !reasons.every(
+      (reason) =>
+        isClipEligibilityReason(reason) &&
+        (reason.sceneId === undefined || reason.sceneId === target.sceneId) &&
+        (target.clipId === undefined ||
+          reason.clipId === undefined ||
+          reason.clipId === target.clipId),
+    )
+  ) {
+    return false;
+  }
+  const expectedStatus = reasons.some((reason) => reason.status === 'blocked')
+    ? 'blocked'
+    : reasons.length > 0
+      ? 'outstanding'
+      : 'passed';
+  return status === expectedStatus;
 }

@@ -4,6 +4,8 @@ import type {
   RuntimeScorePlaybackStatus,
 } from '../../shared/runtime-score-playback';
 import type {
+  ClipEligibilityRequest,
+  ClipEligibilityResult,
   ClipPlaybackRequest,
   ClipPlaybackResult,
   ClipPlaybackStatus,
@@ -510,6 +512,11 @@ declare global {
       ) => Promise<RuntimeScoreControlResult>;
       requestClipPlayback: (request: ClipPlaybackRequest) => Promise<ClipPlaybackResult>;
       getClipPlaybackStatus: () => Promise<ClipPlaybackStatus>;
+      readClipEligibility: (
+        request: ClipEligibilityRequest,
+        requestId: string,
+      ) => Promise<ClipEligibilityResult>;
+      cancelClipEligibility: (requestId: string) => Promise<void>;
       onClipPlaybackStatus: (callback: (status: ClipPlaybackStatus) => void) => () => void;
       onRuntimeScoreStatus: (callback: (status: RuntimeScorePlaybackStatus) => void) => () => void;
       syncFollowPlaybackState: (enabled: boolean) => void;
