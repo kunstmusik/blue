@@ -329,11 +329,11 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     if (revision != null && revision !== documentRevision) clearTransferNotice();
   }, [clearTransferNotice, documentRevision]);
 
-  function announceTransfer(key: string, message: string, libraryDragId?: string) {
+  function announceTransfer(key: string, message: string, libraryDragId?: string, pending = false) {
     clearTransferNotice();
     const notice = {
       key,
-      revision: libraryDragId ? null : getProjectDocumentRevision(),
+      revision: pending ? null : getProjectDocumentRevision(),
       libraryDragId,
     };
     transferNotice.current = notice;
@@ -928,7 +928,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     targetKey: string,
     message: string,
   ) {
-    const notice = announceTransfer(targetKey, message, dragSessionId);
+    const notice = announceTransfer(targetKey, message, dragSessionId, true);
     let outcome: string;
     try {
       await slotCommands.current;
@@ -1065,9 +1065,11 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
           reason === 'Choose one transfer source.' ? 'Choose one audio file for this bin.' : reason,
         );
       }
-      if (data.types.includes(BLUE_LIBRARY_DRAG_MIME))
-        clipTransferGesture.rejectLibraryDrop(data, reason);
-      if (reason !== 'This is the source bin.') announceTransfer(targetKey, reason);
+      const rejectedLibraryId = data.types.includes(BLUE_LIBRARY_DRAG_MIME)
+        ? clipTransferGesture.rejectLibraryDrop(data, reason)
+        : undefined;
+      if (reason !== 'This is the source bin.')
+        announceTransfer(targetKey, reason, rejectedLibraryId);
       return;
     }
     if (

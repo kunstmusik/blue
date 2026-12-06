@@ -381,7 +381,7 @@ export function LibraryTree({
         }
       }}
     >
-      <span className="sr-only" role="status">
+      <span className="sr-only" role={dragMessage ? 'status' : undefined} aria-live="polite">
         {dragMessage}
       </span>
       {nodes.length === 0 && (

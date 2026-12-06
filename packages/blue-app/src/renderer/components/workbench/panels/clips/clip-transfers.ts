@@ -132,6 +132,7 @@ export class ClipTransferGesture {
     this.claimedData.add(data);
     this.reportLibraryResult(record.id, message);
     this.clearGesture();
+    return record.id;
   }
 
   clearLibraryResult(id: string) {
@@ -204,9 +205,11 @@ export class ClipTransferGesture {
       event.stopImmediatePropagation();
       this.cancel();
     };
+    host.addEventListener('beforeunload', this.cancel);
     host.addEventListener('pagehide', this.cancel);
     host.addEventListener('keydown', escape, true);
     this.hosts.set(host, () => {
+      host.removeEventListener('beforeunload', this.cancel);
       host.removeEventListener('pagehide', this.cancel);
       host.removeEventListener('keydown', escape, true);
     });

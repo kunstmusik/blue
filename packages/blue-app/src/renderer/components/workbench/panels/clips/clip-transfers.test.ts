@@ -137,6 +137,8 @@ describe('workbench transfer gestures', () => {
     const source = host(),
       receiver = host();
     for (const abort of [
+      () => source.dispatchEvent(new Event('beforeunload')),
+      () => receiver.dispatchEvent(new Event('beforeunload')),
       () => source.dispatchEvent(new Event('pagehide')),
       () => receiver.dispatchEvent(new Event('pagehide')),
       () =>

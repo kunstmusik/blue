@@ -23,7 +23,7 @@ import type {
   LibraryTransferPreviewRequest,
 } from '../../shared/unified-library';
 import type { ProjectHistoryCommitRequest } from '../../shared/project-history';
-import { BLUE_FILE_MANAGER_DRAG_MIME, type AudioClipImportIntent } from '../../shared/file-manager';
+import { BLUE_FILE_MANAGER_DRAG_MIME } from '../../shared/file-manager';
 import { LibraryTree } from '../components/libraries/LibraryTree';
 import { BLUE_LIBRARY_DRAG_MIME } from '../components/libraries/library-drag-drop';
 import SoundObjectLibraryPanel from '../components/workbench/panels/SoundObjectLibraryPanel';
@@ -236,7 +236,7 @@ function setup() {
     publish();
     return { ok: true, value: {} };
   });
-  const audio = vi.fn(async (_: AudioClipImportIntent) => ({ status: 'cancelled' }));
+  const audio = vi.fn(async () => ({ status: 'cancelled' }));
   const api = {
     commitProjectHistory: commit,
     previewClipPlacement: placement,
@@ -452,6 +452,8 @@ it('uses both detached Library Copy menus and reports the actual outcome of each
   expect(f.libraryPreview).toHaveBeenCalledTimes(4);
   expect(f.libraryApply).toHaveBeenCalledTimes(4);
 
+  act(() => f.body(document, f.verse, f.hitAddress).focus());
+  expect(feedback(trees[0]!)).toBe('');
   const refused = new DataTransfer();
   f.libraryPreview.mockResolvedValueOnce({
     ok: true,
@@ -665,6 +667,42 @@ it('copies linked and synced material from detached Score by clipboard and by th
   expect(link.getStartTime().toBeats(time)).toBe(1);
   expect(audio.getStartTime().toBeats(time)).toBe(2);
   expect(f.playback).not.toHaveBeenCalled();
+});
+
+it('abandons a hovered scene on source beforeunload and retains a separately claimed preview', async () => {
+  const f = setup();
+  const host = detachedDocument();
+  mount(host, <ClipsPanel />);
+  mount(document, <ScorePanel />);
+  const scene = query(host, '[title="Drag scene Chorus"]');
+  const score = query(
+    document,
+    `[data-track-layer-group][data-group-id="${f.drumAddress.groupId}"]`,
+  );
+  const rect = score.getBoundingClientRect();
+  const point = { clientX: rect.x, clientY: rect.y + 5 };
+
+  const cancelled = new DataTransfer();
+  drag(scene, 'dragstart', cancelled);
+  drag(score, 'dragover', cancelled, point);
+  expect(score.querySelector('[role="status"]')?.textContent).toContain('Place scene at beat');
+  act(() => host.defaultView!.dispatchEvent(new host.defaultView!.Event('beforeunload')));
+  drag(score, 'drop', cancelled, point);
+  expect(document.querySelector('dialog[open]')).toBeNull();
+  expect(f.placement).not.toHaveBeenCalled();
+
+  const claimed = new DataTransfer();
+  drag(scene, 'dragstart', claimed);
+  drag(score, 'dragover', claimed, point);
+  await act(async () => {
+    drag(score, 'drop', claimed, point);
+    host.defaultView!.dispatchEvent(new host.defaultView!.Event('beforeunload'));
+  });
+  await vi.waitFor(() => {
+    expect(document.querySelector('dialog[open]')).not.toBeNull();
+    expect(f.placement).toHaveBeenCalledOnce();
+  });
+  expect(f.commit).not.toHaveBeenCalled();
 });
 
 it('previews six scene placements at the captured beat and preserves focus when the preview closes', async () => {
