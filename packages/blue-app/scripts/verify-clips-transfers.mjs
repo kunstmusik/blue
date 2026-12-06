@@ -20,13 +20,14 @@ const app = await electron.launch({
 });
 const main = await app.firstWindow();
 let grid;
-const openPanel = (id) =>
-  app.evaluate(({ BrowserWindow }, id) => {
+const menuCommand = (command) =>
+  app.evaluate(({ BrowserWindow }, command) => {
     const shell = BrowserWindow.getAllWindows().find(
       (w) => !w.getParentWindow() && !w.webContents.getURL().includes('popout.html'),
     );
-    shell.webContents.send('native-menu-command', { type: 'focus-panel', panelId: id });
-  }, id);
+    shell.webContents.send('native-menu-command', command);
+  }, command);
+const openPanel = (id) => menuCommand({ type: 'focus-panel', panelId: id });
 const history = () => main.evaluate(() => window.blueAPI.readProjectHistoryEntries());
 const read = () => main.evaluate(() => window.blueAPI.getProjectDocument());
 const cell = (scene, group, track) =>
@@ -195,25 +196,42 @@ async function scoreTransfers() {
     .first()
     .locator('[data-timeline-layer-row]')
     .first();
-  const item = main.getByRole('button', {
-    name: 'Score instance, Track item actions',
-    exact: true,
-  });
-  await item.click();
-  const handle = main.getByRole('button', { name: 'Transfer selected item to Clips' });
-  await edit(
-    'Score Instance crosses into a bin on its owning Track',
-    () => nativeDrag(app, handle, cell('Chorus', 'Band', 'Bass')),
-    (doc) => slot(doc, 'Chorus', 'Band', 'Bass')?.itemType.endsWith('Instance'),
-  );
-  await main.getByRole('button', { name: 'Score audio, Track item actions', exact: true }).click();
-  await edit(
-    'Score audio crosses with its authored duration',
-    () => nativeDrag(app, handle, cell('Chorus', 'Band', 'Drums')),
-    (doc) =>
-      slot(doc, 'Chorus', 'Band', 'Drums')?.name === 'Score audio' &&
-      slot(doc, 'Chorus', 'Band', 'Drums')?.durationBeats === 4,
-  );
+  const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+  for (const [name, track, type] of [
+    ['Score instance', 'Bass', 'Instance'],
+    ['Score audio', 'Drums', 'AudioClip'],
+  ]) {
+    const item = main.getByRole('button', { name: name + ', Track item actions', exact: true });
+    const placed = (doc, scene) => {
+      const bin = slot(doc, scene, 'Band', track);
+      return (
+        bin?.name === name &&
+        bin.itemType === type &&
+        bin.durationBeats === 4 &&
+        bin.mode === 'oneShot'
+      );
+    };
+    await item.click();
+    assert.equal(
+      await main.getByRole('button', { name: 'Transfer selected item to Clips' }).count(),
+      0,
+    );
+    await item.press(modifier + '+c');
+    await edit(
+      'Score clipboard pastes ' + name + ' into a bin',
+      () => cell('Chorus', 'Band', track).press(modifier + '+v'),
+      (doc) => placed(doc, 'Chorus'),
+    );
+    await menuItem(item, 'Copy to Clips…');
+    const dialog = main.getByRole('dialog', { name: 'Copy to Clips', exact: true });
+    await choose(dialog, 'Scene', 'Bridge');
+    assert(await dialog.getByRole('combobox', { name: 'Track' }).isDisabled());
+    await edit(
+      'Copy to Clips places ' + name + ' on its owning Track',
+      () => dialog.getByRole('button', { name: 'Copy', exact: true }).press('Enter'),
+      (doc) => placed(doc, 'Bridge'),
+    );
+  }
   // The fixture uses 12.5 CSS pixels per beat. Score's snap grid is one beat.
   const src = cell('Verse', 'Band', 'Drums'),
     offset = 16 * 12.5;
@@ -258,18 +276,7 @@ async function scoreTransfers() {
   );
   await edit(
     'one Undo removes all six items',
-    () =>
-      main.evaluate(async () => {
-        const { documentId, revision } = await window.blueAPI.readProjectHistoryEntries();
-        const result = await window.blueAPI.undoProjectHistory({
-          documentId,
-          expectedRevision: revision,
-          operationId: crypto.randomUUID(),
-          contextSequence: 1,
-          origin: { contextId: 'transfer-acceptance-undo', viewId: 'ScoreTopComponent' },
-        });
-        if (result.status !== 'committed') throw new Error(JSON.stringify(result));
-      }),
+    () => menuCommand({ type: 'undo' }),
     (doc) => count(doc) === old,
   );
   const actions = grid.getByRole('button', { name: 'Verse, scene actions', exact: true });
@@ -304,12 +311,19 @@ async function interruptedTransfers() {
         const { documentId, sessionId, score, clips } = await window.blueAPI.getProjectDocument();
         const { revision } = await window.blueAPI.readProjectHistoryEntries();
         const group = score.layerGroups.find((g) => g.name === 'Band');
+        const contextId = crypto.randomUUID();
+        const participant = await window.blueAPI.registerHistoryParticipant({
+          contextId,
+          documentId,
+          acceptedRevision: revision,
+        });
+        if (!participant.ok) throw new Error(participant.reason);
         const result = await window.blueAPI.commitProjectHistory({
           documentId,
           expectedRevision: revision,
           operationId: crypto.randomUUID(),
           contextSequence: 1,
-          origin: { contextId: 'transfer-acceptance-editor', viewId: 'ClipsTopComponent' },
+          origin: { contextId, viewId: 'ClipsTopComponent' },
           label: 'Set Stop',
           patches: [
             {
@@ -327,6 +341,7 @@ async function interruptedTransfers() {
             },
           ],
         });
+        await window.blueAPI.unregisterHistoryParticipant({ contextId });
         if (result.status !== 'committed') throw new Error(JSON.stringify(result));
       });
       await until(
@@ -344,17 +359,54 @@ async function interruptedTransfers() {
   await openPanel('ScoreTopComponent');
   const row = main.locator('[data-timeline-layer-row]').first();
   const closeRevision = (await history()).revision;
+  const feedback = main.getByRole('status').filter({ hasText: 'Place scene at beat 16' });
   await nativeDrag(app, sceneGrip('Verse'), row, {
     offset: 16 * 12.5,
     expectRejection: true,
     onHover: async () => {
+      await feedback.waitFor();
       await grid.close();
     },
   });
   assert.equal((await history()).revision, closeRevision);
   assert.equal(await main.getByRole('dialog', { name: 'Place Scene in Score' }).count(), 0);
-  assert.equal(await main.locator('[data-clip-transfer-target="true"]').count(), 0);
+  await feedback.waitFor({ state: 'hidden' });
   console.log('PASS closing the source window cancels a cross-window drag');
+}
+
+async function floatPanel(page, title) {
+  await page.getByText(title, { exact: true }).first().click({ button: 'right' });
+  const detached = app.waitForEvent('window');
+  await page.getByRole('menuitem', { name: 'Float', exact: true }).click();
+  return detached;
+}
+
+async function detachedLibrary() {
+  await openPanel('SoundObjectLibraryTopComponent');
+  const library = await floatPanel(main, 'Project SoundObjects');
+  const tree = library.getByRole('tree', { name: 'Project SoundObjects' });
+  await tree.waitFor();
+  await arrangeWindows(app, [main, library]);
+  const motif = tree.getByRole('treeitem').filter({ hasText: 'Transfer motif' });
+  await edit(
+    'detached project definition links into a docked bin',
+    () => nativeDrag(app, motif, cell('Verse', 'Other', 'Bass')),
+    (doc) => slot(doc, 'Verse', 'Other', 'Bass')?.itemType.endsWith('Instance'),
+  );
+  await tree.focus();
+  await tree.press('Shift+F10');
+  await library.getByRole('menuitem', { name: 'Copy', exact: true }).press('Enter');
+  const paste = cell('Bridge', 'Band', 'Hit');
+  await edit(
+    'keyboard copy from a detached Library pastes into a docked bin',
+    () => paste.press(process.platform === 'darwin' ? 'Meta+v' : 'Control+v'),
+    (doc) => slot(doc, 'Bridge', 'Band', 'Hit')?.itemType.endsWith('Instance'),
+  );
+  await library
+    .getByText('Project SoundObjects', { exact: true })
+    .first()
+    .click({ button: 'right' });
+  await library.getByRole('menuitem', { name: 'Dock', exact: true }).click();
 }
 
 try {
@@ -364,14 +416,7 @@ try {
   await seedUserLibrary(main);
   await openPanel('ClipsTopComponent');
   await main.getByRole('grid', { name: 'Clips' }).waitFor();
-  const tab = main.getByText('Clips', { exact: true }).first();
-  await tab.click({ button: 'right' });
-  const detached = app.waitForEvent('window');
-  await main.getByRole('menuitem', { name: 'Float', exact: true }).click();
-  grid = await detached;
-  grid.setDefaultTimeout(8000);
-  await grid.getByRole('grid', { name: 'Clips' }).waitFor();
-  await arrangeWindows(app, [main, grid]);
+  grid = main;
   const scenarios = {
     files: fileDrops,
     libraries: libraryTransfers,
@@ -380,9 +425,20 @@ try {
     interrupted: interruptedTransfers,
   };
   const requested = process.argv.slice(2);
-  for (const name of requested.length ? requested : Object.keys(scenarios)) {
-    assert(Object.hasOwn(scenarios, name), 'unknown acceptance scenario ' + name);
-    await scenarios[name]();
+  if (!requested.length || requested.includes('reverse')) await detachedLibrary();
+  const cases = requested.length
+    ? requested.filter((name) => name !== 'reverse')
+    : Object.keys(scenarios);
+  if (cases.length) {
+    await openPanel('ClipsTopComponent');
+    grid = await floatPanel(main, 'Clips');
+    grid.setDefaultTimeout(8000);
+    await grid.getByRole('grid', { name: 'Clips' }).waitFor();
+    await arrangeWindows(app, [main, grid]);
+    for (const name of cases) {
+      assert(Object.hasOwn(scenarios, name), 'unknown acceptance scenario ' + name);
+      await scenarios[name]();
+    }
   }
   const status = await main.evaluate(() => window.blueAPI.getClipPlaybackStatus());
   assert.equal(status.performanceId, null, 'authoring gestures cannot launch the transport');

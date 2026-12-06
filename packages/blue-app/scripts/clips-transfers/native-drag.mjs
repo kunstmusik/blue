@@ -38,6 +38,7 @@ export async function arrangeWindows(app, pages) {
     );
     await win.dispose();
     await page.evaluate(() => {
+      if (window.nativeTransferTrace) return;
       window.nativeTransferTrace = [];
       for (const type of ['mousedown', 'mouseup', 'dragstart', 'drop', 'dragend']) {
         document.addEventListener(
