@@ -2,6 +2,7 @@ import {
   AudioClip,
   BlueData,
   CurveType,
+  FadeType,
   TempoPoint,
   TimePosition,
   TrackLayerGroup,
@@ -132,7 +133,10 @@ it.each(['timeline', 'clips'] as const)(
   'displays bounded Original and Sync fades in source seconds for the %s editor',
   async (ownerKind) => {
     const host = document.createElement('div');
-    document.body.append(host);
+    const themeFill = document.createElement('span');
+    themeFill.hidden = true;
+    themeFill.style.color = 'color-mix(in oklab, var(--color-app-text) 80%, transparent)';
+    document.body.append(host, themeFill);
     const root = createRoot(host);
     const data = new BlueData();
     const score = data.getScore();
@@ -211,6 +215,10 @@ it.each(['timeline', 'clips'] as const)(
           ['original', 2.4, 5.2],
         ] as const) {
           audio.editTiming(context, { kind: 'mode', mode });
+          const fadeInType = mode === 'sync' ? FadeType.SLOW : FadeType.LINEAR;
+          const fadeOutType = mode === 'sync' ? FadeType.CONSTANT_POWER : FadeType.LINEAR;
+          audio.setFadeInType(fadeInType);
+          audio.setFadeOutType(fadeOutType);
           const editorDocument = createScoreObjectEditorDocument(data, {
             target: {
               selectionId: ownerKind === 'timeline' ? assignScoreObjectId(audio, 'aclp') : 'audio',
@@ -253,11 +261,18 @@ it.each(['timeline', 'clips'] as const)(
           await expect
             .element(page.getByRole('textbox', { name: 'Fade Out (s)' }))
             .toHaveValue('0:00:00.800');
+          await expect
+            .element(page.getByRole('combobox', { name: 'Fade In Type' }))
+            .toHaveTextContent(fadeInType);
+          await expect
+            .element(page.getByRole('combobox', { name: 'Fade Out Type' }))
+            .toHaveTextContent(fadeOutType);
           const element = waveform.element();
           await act(async () => {
             await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
           });
-          const origin = element.getBoundingClientRect().left + element.clientLeft;
+          const viewport = element.getBoundingClientRect();
+          const origin = viewport.left + element.clientLeft;
           await expect
             .poll(() => element.querySelector('canvas')?.getContext('2d')?.strokeStyle)
             .toBe('#dbe2ef');
@@ -265,14 +280,28 @@ it.each(['timeline', 'clips'] as const)(
             ['in', 2, fadeInEnd],
             ['out', fadeOutStart, 6],
           ] as const) {
-            const overlay = element.querySelector(`[data-fade="${direction}"]`)!;
-            const bounds = overlay.getBoundingClientRect();
-            const style = getComputedStyle(overlay);
-            expect(style.clipPath).toContain('polygon');
-            expect(style.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
-            expect(bounds.height).toBeGreaterThan(0);
+            const polygon = element.querySelector<SVGPolygonElement>(
+              `[data-fade="${direction}"] polygon`,
+            )!;
+            expect(polygon).toBeInstanceOf(SVGPolygonElement);
+            const bounds = polygon.getBoundingClientRect();
+            const style = getComputedStyle(polygon);
+            expect(style.fill).toBe(getComputedStyle(themeFill).color);
+            expect(style.visibility).toBe('visible');
+            expect(bounds.height).toBeCloseTo(16, 1);
+            expect(bounds.top - viewport.top - element.clientTop).toBeCloseTo(4, 1);
             expect(bounds.left - origin).toBeCloseTo((element.clientWidth * start) / 10, 1);
             expect(bounds.right - origin).toBeCloseTo((element.clientWidth * end) / 10, 1);
+
+            const shape = polygon.getBBox();
+            const filled = (phase: number, y: number) =>
+              polygon.isPointInFill(new DOMPoint(shape.x + shape.width * phase, y));
+            // At half phase Slow attenuates more, while Constant Power attenuates less.
+            const midpoint = mode === 'original' ? 8 : direction === 'in' ? 14 : 4;
+            expect(filled(0.5, midpoint - 1.5)).toBe(true);
+            expect(filled(0.5, midpoint + 1.5)).toBe(false);
+            expect(filled(0.15, 10)).toBe(direction === 'in');
+            expect(filled(0.85, 10)).toBe(direction === 'out');
           }
         }
       }
@@ -282,6 +311,7 @@ it.each(['timeline', 'clips'] as const)(
       window.blueAPI = original;
       clearWaveformCache();
       host.remove();
+      themeFill.remove();
     }
   },
 );
