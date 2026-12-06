@@ -63,8 +63,19 @@ async function menuItem(control, name) {
 }
 
 async function choose(dialog, field, label) {
-  await dialog.getByRole('combobox', { name: field, exact: true }).press('Space');
+  const trigger = dialog.getByRole('combobox', { name: field, exact: true });
+  await trigger.press('Space');
   await dialog.page().getByRole('option', { name: label, exact: true }).press('Enter');
+  await until(
+    'the picker restores focus after choosing ' + label,
+    () =>
+      trigger.evaluate((el) => ({
+        closed: el.getAttribute('aria-expanded') === 'false',
+        focused: el.ownerDocument.activeElement === el,
+        label: el.textContent.trim(),
+      })),
+    (state) => state.closed && state.focused && state.label === label,
+  );
 }
 
 function sceneGrip(name) {

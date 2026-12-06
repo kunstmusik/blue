@@ -15,7 +15,16 @@ public class ClipDrag {
             System.out.println(phase);
             System.out.flush();
             String command = input.readLine();
-            if ("d".equals(command)) return true;
+            if ("d".equals(command)) {
+                if (phase.equals("hover")) {
+                    // X11 negotiates the final drop action on motion inside the target.
+                    pointer.mouseMove(point.x + 1, point.y);
+                    pointer.delay(65);
+                    pointer.mouseMove(point.x, point.y);
+                    pointer.delay(150);
+                }
+                return true;
+            }
             if (command == null || "c".equals(command)) return false;
             String[] coordinates = command.split(" ");
             Point previous = new Point(point);

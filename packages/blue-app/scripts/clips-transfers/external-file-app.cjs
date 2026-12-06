@@ -9,6 +9,9 @@ assert(icon && path.isAbsolute(icon), 'The drag fixture needs an absolute icon p
 app.whenReady().then(async () => {
   const source = new BrowserWindow({
     title: 'External file source',
+    // The file source shares its half of the desktop with Blue's main window.
+    // Keep it exposed when the separate Clips window takes foreground focus.
+    alwaysOnTop: true,
     webPreferences: { preload: path.join(__dirname, 'external-file-preload.cjs') },
   });
   ipcMain.on('clips-fixture:start-file-drag', ({ sender, senderFrame }) => {
