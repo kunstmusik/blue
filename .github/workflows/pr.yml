@@ -58,6 +58,16 @@ jobs:
           APP_VERSION=$(node -e "console.log(require('./packages/blue-app/package.json').version)")
           echo "app-version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
 
+      - name: Verify native Clips transfers
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" node packages/blue-app/scripts/verify-clips-transfers.mjs
+          else
+            node packages/blue-app/scripts/verify-clips-transfers.mjs
+          fi
+
       - name: Verify native workspace and artifact
         shell: bash
         run: |

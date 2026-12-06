@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const driver = fileURLToPath(new URL('./ClipDrag.java', import.meta.url));
+
+export async function until(description, read, test) {
+  const deadline = Date.now() + 12000;
+  let value;
+  do {
+    value = await read();
+    if (test(value)) return value;
+    await delay(60);
+  } while (Date.now() < deadline);
+  const detail = value?.clips?.scenes ?? value;
+  throw new Error(description + ': ' + JSON.stringify(detail).slice(0, 4500));
+}
+
+export async function arrangeWindows(app, pages) {
+  const area = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea);
+  const half = Math.floor(area.width / 2);
+  for (const [i, page] of pages.entries()) {
+    const win = await app.browserWindow(page);
+    await win.evaluate(
+      (win, { area, half, i }) => {
+        win.unmaximize();
+        win.setMinimumSize(340, 360);
+        win.setMenuBarVisibility(false);
+        win.setBounds({ x: area.x + i * half, y: area.y, width: half, height: area.height });
+        win.webContents.setZoomFactor(0.8);
+        win.show();
+      },
+      { area, half, i },
+    );
+    await win.dispose();
+    await page.evaluate(() => {
+      window.nativeTransferTrace = [];
+      for (const type of ['mousedown', 'mouseup', 'dragstart', 'drop', 'dragend']) {
+        document.addEventListener(
+          type,
+          (event) =>
+            window.nativeTransferTrace.push({
+              type,
+              trusted: event.isTrusted,
+              types: Array.from(event.dataTransfer?.types ?? []),
+              point: [event.screenX, event.screenY, event.clientX, event.clientY],
+              alt: event.altKey,
+              ctrl: event.ctrlKey,
+              target: event.target.closest('[aria-label]')?.getAttribute('aria-label'),
+            }),
+          true,
+        );
+      }
+    });
+  }
+}
+
+async function screenPoint(app, locator, offset) {
+  await locator.waitFor({ state: 'visible' });
+  // Wide Score rows can extend well beyond the viewport. Scroll the actual
+  // insertion point into view horizontally without changing the requested beat.
+  const pos = await locator.evaluate((el, offset) => {
+    if (offset !== undefined) {
+      const frame = el.getBoundingClientRect();
+      for (let p = el.parentElement; p; p = p.parentElement) {
+        if (
+          p.clientWidth < p.scrollWidth &&
+          ['auto', 'scroll'].includes(getComputedStyle(p).overflowX)
+        ) {
+          const bounds = p.getBoundingClientRect();
+          p.scrollLeft += frame.left + offset - (bounds.left + p.clientWidth / 2);
+          break;
+        }
+      }
+    } else {
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+    const b = el.getBoundingClientRect();
+    const x =
+      offset === undefined
+        ? (Math.max(0, b.left) + Math.min(innerWidth, b.right)) / 2
+        : b.left + offset;
+    const y = (Math.max(0, b.top) + Math.min(innerHeight, b.bottom)) / 2;
+    const hit = document.elementFromPoint(x, y);
+    if (!el.contains(hit))
+      throw new Error(
+        'Covered transfer target: ' +
+          el.outerHTML.slice(0, 180) +
+          ' hit ' +
+          hit?.outerHTML.slice(0, 180),
+      );
+    return { x, y };
+  }, offset);
+  const win = await app.browserWindow(locator.page());
+  try {
+    return await win.evaluate((w, p) => {
+      const bounds = w.getContentBounds();
+      const zoom = w.webContents.getZoomFactor();
+      return { x: Math.round(bounds.x + p.x * zoom), y: Math.round(bounds.y + p.y * zoom) };
+    }, pos);
+  } finally {
+    await win.dispose();
+  }
+}
+
+export async function nativeDrag(app, source, target, options = {}) {
+  const page = target.page();
+  const end = await screenPoint(app, target, options.offset);
+  const start = options.file
+    ? { x: end.x < 200 ? end.x + 160 : end.x - 150, y: end.y + 70 }
+    : await screenPoint(app, source);
+  const before = await page.evaluate(
+    () => window.nativeTransferTrace.filter((e) => e.type === 'drop').length,
+  );
+  const java = process.env.JAVA_HOME
+    ? path.join(process.env.JAVA_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java')
+    : 'java';
+  const child = spawn(
+    java,
+    [
+      ...(process.platform === 'darwin' ? ['-Dapple.awt.UIElement=true'] : []),
+      driver,
+      String(start.x),
+      String(start.y),
+      String(end.x),
+      String(end.y),
+      options.copy ? 'copy' : 'move',
+      ...(options.file ? [options.file] : []),
+    ],
+    { stdio: ['pipe', 'pipe', 'inherit'] },
+  );
+  const exited = once(child, 'close');
+  const output = createInterface({ input: child.stdout });
+  let timer;
+  const nextSignal = () =>
+    Promise.race([
+      once(output, 'line').then(([line]) => line),
+      exited.then(([status]) => {
+        throw new Error('Native input closed early, status ' + status);
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Native input did not reach the target')), 15000);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  try {
+    assert.equal(await nextSignal(), 'ready');
+    if (source) {
+      await app.evaluate(({ app }) => app.focus({ steal: true }));
+      const win = await app.browserWindow(source.page());
+      await win.evaluate((w) => w.focus());
+      await win.dispose();
+      await source.page().bringToFront();
+    }
+    child.stdin.write('s');
+    const poised = await nextSignal();
+    assert.equal(poised, 'hover');
+    if (options.onHover) await options.onHover();
+    child.stdin.end(options.cancel ? 'c' : 'd');
+    const [status] = await exited;
+    assert.equal(status, 0, 'native input exit code');
+  } finally {
+    clearTimeout(timer);
+    if (!child.stdin.writableEnded) child.stdin.end('c');
+    output.close();
+  }
+  if (!options.cancel && !options.expectRejection) {
+    await until(
+      'the target must receive a trusted native drop',
+      () => page.evaluate(() => window.nativeTransferTrace),
+      (events) => events.filter((e) => e.type === 'drop' && e.trusted).length === before + 1,
+    );
+  }
+}
