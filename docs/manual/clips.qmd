@@ -292,7 +292,8 @@ previewing again.
 
 ## Save and reopen
 
-Blue stores scenes and both launch settings together. Use Clips-aware
-Blue to edit a project saved with scenes or a custom launch setting. Blue 3.0
-may reject those files, and older Java Blue can discard the Clips data on save. Opening Clips in a project with zero scenes
-leaves the file clean.
+Blue stores scenes and both launch settings together. Use a Clips-aware version
+of Blue to edit a project saved with scenes or a custom launch setting. Blue
+3.0 prerelease builds from before Clips was introduced can reject those files.
+Older Java versions can discard the Clips data on save. Opening Clips in a
+project with zero scenes leaves the file clean.
