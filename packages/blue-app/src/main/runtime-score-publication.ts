@@ -563,3 +563,104 @@ export function runtimeScoreProfileReason(
   }
   return undefined;
 }
+
+interface SharedPlaybackFormat {
+  sampleRate: number;
+  ksmps: number;
+  channels: number;
+  zeroDbFS: number;
+}
+
+type SharedPlaybackUnavailable = {
+  eligible: false;
+  code: 'protocol' | 'engine' | 'runtime' | 'program' | 'device' | 'profile' | 'qualification';
+  reason: string;
+  matchingProfile?: SharedPlaybackFormat;
+};
+
+const sharedReadinessFailure = {
+  'no-engine': {
+    code: 'engine',
+    reason: 'Prepare the shared orchestra before enabling project audio.',
+  },
+  'incompatible-runtime': {
+    code: 'runtime',
+    reason: 'Use a qualified double-precision Csound 7 runtime.',
+  },
+  'unsupported-program': {
+    code: 'program',
+    reason:
+      'This orchestra cannot preserve its timing in shared playback. Use the established Score or Clips controls.',
+  },
+  'unavailable-device': { code: 'device', reason: 'Select an available stereo output device.' },
+  'profile-mismatch': {
+    code: 'profile',
+    reason: 'The compiled audio format does not match the requested settings.',
+  },
+  'stale-owner': {
+    code: 'engine',
+    reason: 'The project audio session changed. Start the current project again.',
+  },
+} as const;
+
+/** Checks the negotiated engine, compiled format and release qualification before taking project output. */
+export function preflightSharedPlayback(options: {
+  handshake: boolean;
+  engine?: {
+    readiness: keyof typeof sharedReadinessFailure | 'ready';
+    backend: 'null' | 'hardware';
+    format: SharedPlaybackFormat;
+  };
+  realtime: SharedPlaybackFormat;
+  disk: SharedPlaybackFormat;
+  testing: boolean;
+  packaged: boolean;
+  deviceHarness?: boolean;
+  useMatchingRunProfile?: boolean;
+}): SharedPlaybackUnavailable | { eligible: true } {
+  if (!options.handshake)
+    return {
+      eligible: false,
+      code: 'protocol',
+      reason: 'This Blue Engine does not support shared Score and Clips playback.',
+    };
+  const { engine, realtime, disk } = options;
+  if (!engine) return { eligible: false, ...sharedReadinessFailure['no-engine'] };
+  if (engine.readiness !== 'ready')
+    return { eligible: false, ...sharedReadinessFailure[engine.readiness] };
+
+  const sameFormat = (left: SharedPlaybackFormat, right: SharedPlaybackFormat) =>
+    left.sampleRate === right.sampleRate &&
+    left.channels === right.channels &&
+    left.ksmps === right.ksmps &&
+    left.zeroDbFS === right.zeroDbFS;
+  if (
+    (realtime.sampleRate !== 44_100 && realtime.sampleRate !== 48_000) ||
+    realtime.channels !== 2 ||
+    realtime.ksmps !== 64 ||
+    !Number.isFinite(realtime.zeroDbFS) ||
+    realtime.zeroDbFS <= 0 ||
+    !sameFormat(engine.format, realtime)
+  )
+    return {
+      eligible: false,
+      code: 'profile',
+      reason:
+        'Shared playback requires an actual stereo 44.1 or 48 kHz output with 64-frame control blocks.',
+    };
+  if (!sameFormat(realtime, disk) && !options.useMatchingRunProfile)
+    return {
+      eligible: false,
+      code: 'profile',
+      reason:
+        'Realtime and Disk synthesis settings differ. Use the realtime format for this run or continue established playback.',
+      matchingProfile: { ...realtime },
+    };
+  if (engine.backend === 'hardware' ? !options.deviceHarness : options.packaged || !options.testing)
+    return {
+      eligible: false,
+      code: 'qualification',
+      reason: 'Shared playback requires packaged audio-device qualification for this profile.',
+    };
+  return { eligible: true };
+}

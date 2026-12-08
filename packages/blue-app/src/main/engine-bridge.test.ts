@@ -26,7 +26,7 @@ import {
 } from '@blue/data';
 import { EngineBridge, type RuntimeScoreClipsObservation } from './engine-bridge';
 import { RuntimeScoreFixedChannels } from './runtime-score-candidate';
-import { RuntimeScorePublisher } from './runtime-score-publication';
+import { preflightSharedPlayback, RuntimeScorePublisher } from './runtime-score-publication';
 import * as renderCommand from './render-command';
 import { applyRuntimeChannelValuesBatch } from './project-runtime-reconciliation';
 import type { EngineRuntimeService } from './engine-runtime';
@@ -49,6 +49,58 @@ vi.mock('electron', () => ({
 function windowStub() {
   return { webContents: { send: vi.fn() } } as never;
 }
+
+describe('shared playback preflight', () => {
+  const format = { sampleRate: 48_000, ksmps: 64, channels: 2, zeroDbFS: 1 };
+  const options = {
+    handshake: true,
+    engine: { readiness: 'ready' as const, backend: 'null' as const, format },
+    realtime: format,
+    disk: format,
+    testing: true,
+    packaged: false,
+  };
+
+  it('reports old sidecars, missing hardware, and unqualified release builds distinctly', () => {
+    expect(preflightSharedPlayback({ ...options, handshake: false })).toMatchObject({
+      code: 'protocol',
+    });
+    expect(
+      preflightSharedPlayback({
+        ...options,
+        engine: { ...options.engine, readiness: 'unavailable-device' },
+      }),
+    ).toMatchObject({ code: 'device' });
+    expect(preflightSharedPlayback({ ...options, packaged: true })).toMatchObject({
+      code: 'qualification',
+    });
+    expect(preflightSharedPlayback(options)).toEqual({ eligible: true });
+  });
+
+  it('offers the realtime synthesis format explicitly when Disk settings differ', () => {
+    const disk = { ...format, sampleRate: 44_100 };
+    expect(preflightSharedPlayback({ ...options, disk })).toMatchObject({
+      code: 'profile',
+      matchingProfile: format,
+    });
+    expect(disk.sampleRate).toBe(44_100);
+  });
+
+  it('preserves ordinary playback on an unsupported compiled program or ABI', () => {
+    expect(
+      preflightSharedPlayback({
+        ...options,
+        engine: { ...options.engine, readiness: 'incompatible-runtime' },
+      }),
+    ).toMatchObject({ code: 'runtime' });
+    expect(
+      preflightSharedPlayback({
+        ...options,
+        engine: { ...options.engine, readiness: 'unsupported-program' },
+      }),
+    ).toMatchObject({ code: 'program' });
+  });
+});
 
 describe('EngineBridge runtime selection and lifecycle', () => {
   beforeEach(() => showErrorBox.mockClear());

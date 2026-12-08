@@ -7,9 +7,15 @@ import type {
   ClipPlaybackTimingMode,
   ClipPlaybackTimingStatus,
   ClipSceneFeedbackStatus,
+  SharedPlaybackStatus,
 } from '../../../../../shared/clip-playback';
 import { useProjectStore } from '../../../../stores/project-store';
 import { captureClipsContext, type ClipsContext } from './clip-commands';
+import {
+  getSharedPlaybackStatusSnapshot,
+  requestSharedPlayback,
+  useSharedPlaybackStatus,
+} from '../../../../hooks/use-shared-playback';
 
 const EMPTY_PENDING_STOPS: readonly ClipPendingStopStatus[] = [];
 const EMPTY_INSTANCES: readonly ClipInstanceFeedbackStatus[] = [];
@@ -368,16 +374,70 @@ export async function requestClipPlayback(
   if (!result.ok) throw new Error(result.reason);
 }
 
-async function request(action: ClipPlaybackAction) {
+async function requestBinPlayback(
+  action: { type: 'launch-clip' | 'stop-clip'; sceneId: string; clipId: string },
+  trackId: string,
+  observedShared: SharedPlaybackStatus | null,
+) {
   const context = captureClipsContext();
   if (!context) throw new Error('Open a project to launch clips.');
-  await requestClipPlayback(action, context, observedClipPerformanceId(context));
+  const standalone = observedClipPerformanceId(context);
+  const shared =
+    observedShared ?? (action.type === 'launch-clip' ? getSharedPlaybackStatusSnapshot() : null);
+  const fence = shared?.fence;
+  if (
+    observedShared?.fence &&
+    (fence?.documentId !== context.documentId || fence.sessionId !== context.sessionId)
+  ) {
+    throw new Error('The project changed. Use the current playback controls.');
+  }
+  if (
+    shared?.available &&
+    shared.readiness !== 'failed' &&
+    fence?.documentId === context.documentId &&
+    fence.sessionId === context.sessionId &&
+    (!standalone || shared.readiness === 'ready')
+  ) {
+    if (fence.documentRevision !== context.revision) {
+      throw new Error('The project changed. Use the current playback controls.');
+    }
+    if (action.type === 'launch-clip') {
+      return requestSharedPlayback(fence, {
+        type: 'launch',
+        sceneId: action.sceneId,
+        clipId: action.clipId,
+      });
+    }
+    const active = shared.tracks.find(
+      (track) =>
+        track.trackId === trackId &&
+        track.source === 'clip' &&
+        track.sceneId === action.sceneId &&
+        track.clipId === action.clipId,
+    );
+    if (!active?.instanceId) throw new Error('That Clip instance is no longer playing.');
+    return requestSharedPlayback(fence, {
+      type: 'stop-clip',
+      trackId,
+      clipId: action.clipId,
+      instanceId: active.instanceId,
+    });
+  }
+  await requestClipPlayback(action, context, standalone);
 }
 
-const launchClip = (sceneId: string, clipId: string) =>
-  request({ type: 'launch-clip', sceneId, clipId });
-const stopClip = (sceneId: string, clipId: string) =>
-  request({ type: 'stop-clip', sceneId, clipId });
+const launchClip = (
+  sceneId: string,
+  clipId: string,
+  trackId: string,
+  shared: SharedPlaybackStatus | null,
+) => requestBinPlayback({ type: 'launch-clip', sceneId, clipId }, trackId, shared);
+const stopClip = (
+  sceneId: string,
+  clipId: string,
+  trackId: string,
+  shared: SharedPlaybackStatus | null,
+) => requestBinPlayback({ type: 'stop-clip', sceneId, clipId }, trackId, shared);
 
 /** Project an active clip instance's output phase clamped at stopFrame, wrap, or one-shot end. */
 export function projectClipInstancePhase(
@@ -494,10 +554,32 @@ export function useClipPlayback() {
   );
   const documentId = useProjectStore((s) => s.documentId);
   const sessionId = useProjectStore((s) => s.sessionId);
+  const sharedStatus = useSharedPlaybackStatus();
+  const shared =
+    sharedStatus?.available &&
+    sharedStatus.fence?.documentId === documentId &&
+    sharedStatus.fence.sessionId === sessionId
+      ? sharedStatus
+      : null;
   const current =
     status && status.sessionId === sessionId && status.documentId === documentId ? status : null;
-  const playingClipIds = useMemo(() => new Set(current?.playingClipIds), [current?.playingClipIds]);
-  const queuedClipIds = useMemo(() => new Set(current?.queuedClipIds), [current?.queuedClipIds]);
+  const liveShared = shared?.readiness === 'ready' ? shared : null;
+  const playingClipIds = useMemo(
+    () =>
+      new Set(
+        liveShared?.tracks.flatMap(({ clipId }) => (clipId ? [clipId] : [])) ??
+          current?.playingClipIds,
+      ),
+    [current?.playingClipIds, liveShared?.tracks],
+  );
+  const queuedClipIds = useMemo(
+    () =>
+      new Set(
+        liveShared?.tracks.flatMap(({ pending }) => (pending?.clipId ? [pending.clipId] : [])) ??
+          current?.queuedClipIds,
+      ),
+    [current?.queuedClipIds, liveShared?.tracks],
+  );
   const pendingStops = useMemo(
     () => current?.pendingStops ?? EMPTY_PENDING_STOPS,
     [current?.pendingStops],
@@ -521,7 +603,19 @@ export function useClipPlayback() {
         : undefined,
     [current?.timing, timingMode],
   );
-  const sceneFeedback: ClipSceneFeedbackStatus | undefined = current?.sceneFeedback;
+  const sceneFeedback = useMemo<ClipSceneFeedbackStatus | undefined>(() => {
+    if (!liveShared) return current?.sceneFeedback;
+    const contributingSceneIds = [
+      ...new Set(liveShared.tracks.flatMap(({ sceneId }) => (sceneId ? [sceneId] : []))),
+    ];
+    const mode =
+      contributingSceneIds.length === 0
+        ? 'silent'
+        : contributingSceneIds.length === 1
+          ? 'single'
+          : 'mixed';
+    return { mode, contributingSceneIds };
+  }, [current?.sceneFeedback, liveShared?.tracks]);
 
   return {
     playingClipIds,
@@ -531,11 +625,14 @@ export function useClipPlayback() {
     timing,
     timingMode,
     sceneFeedback,
+    shared,
     performanceId:
       status && isStatusForProject(status, documentId, sessionId) ? status.performanceId : null,
-    clockRunning: current?.clockRunning ?? false,
-    preparing: current?.preparing ?? false,
-    error: current?.error,
+    clockRunning: liveShared
+      ? liveShared.transport === 'playing'
+      : (current?.clockRunning ?? false),
+    preparing: shared?.readiness === 'preparing' || (current?.preparing ?? false),
+    error: liveShared?.reason ?? current?.error,
     launchClip,
     stopClip,
   };

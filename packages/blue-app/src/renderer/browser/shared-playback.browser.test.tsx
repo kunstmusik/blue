@@ -1,0 +1,371 @@
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { toast } from 'sonner';
+import { expect, it, vi } from 'vite-plus/test';
+import { commands, page, userEvent } from 'vite-plus/test/browser';
+import type { SharedPlaybackStatus } from '../../shared/clip-playback';
+import {
+  createEmptyProjectEditorSnapshot,
+  type ProjectLoadedPayload,
+} from '../../shared/project-editor';
+import ClipsPanel from '../components/workbench/panels/ClipsPanel';
+import { HostDocumentContext } from '../hooks/use-host-document';
+import { useProjectStore } from '../stores/project-store';
+import '../styles/index.css';
+
+it('uses the same confirmed and pending Track source in docked and detached Clips', async () => {
+  const previousApi = window.blueAPI;
+  const base = createEmptyProjectEditorSnapshot();
+  const project: ProjectLoadedPayload = {
+    ...base,
+    sessionId: 5,
+    documentId: 'shared-project',
+    loaded: true,
+    clips: {
+      ...base.clips,
+      launchQuantization: 'None',
+      scenes: [
+        {
+          id: 'fill-scene',
+          name: 'Fill',
+          color: '#536e91',
+          cells: [
+            {
+              kind: 'clip',
+              groupId: 'band',
+              trackId: 'bass',
+              clipId: 'fill',
+              name: 'Bass Fill',
+              color: '#536e91',
+              durationBeats: 4,
+              itemType: 'PianoRoll',
+              mode: 'oneShot',
+              editorTarget: {
+                selectionId: 'fill',
+                selectedObjectType: 'PianoRoll',
+                editorObjectType: 'PianoRoll',
+                ownerKind: 'clips',
+                displayContext: 'clips',
+                clips: { sceneId: 'fill-scene', groupId: 'band', trackId: 'bass', clipId: 'fill' },
+                supportsTimeBehavior: true,
+                supportsRepeatPoint: true,
+                supportsNoteProcessorChain: true,
+              },
+            },
+          ],
+        },
+      ],
+    },
+    score: {
+      ...base.score,
+      layerGroups: [
+        {
+          groupType: 'track',
+          groupId: 'band',
+          name: 'Band',
+          defaultHeightIndex: 0,
+          isOpenableContainer: false,
+          layerCount: 2,
+          layers: [
+            {
+              layerId: 'bass',
+              name: 'Bass',
+              layerKind: 'track',
+              height: 48,
+              items: [],
+              backgroundColor: 0,
+              instrument: null,
+            },
+            {
+              layerId: 'drums',
+              name: 'Drums',
+              layerKind: 'track',
+              height: 48,
+              items: [],
+              backgroundColor: 0,
+              instrument: null,
+            },
+          ],
+        },
+      ],
+    },
+  };
+  useProjectStore.getState().setProjectInfo(project);
+  const fence = {
+    documentId: 'shared-project',
+    sessionId: 5,
+    documentRevision: 0,
+    generation: '9223372036854775819',
+    runToken: '17',
+    appliedRevision: '22',
+  };
+  const status: SharedPlaybackStatus = {
+    fence,
+    sequence: '1',
+    available: true,
+    saved: true,
+    override: null,
+    desired: 'alwaysOn',
+    effective: 'alwaysOn',
+    readiness: 'ready',
+    transport: 'playing',
+    scoreParticipating: true,
+    tracks: [
+      { trackId: 'bass', source: 'clip', clipId: 'fill', sceneId: 'fill-scene' },
+      { trackId: 'drums', source: 'score' },
+    ],
+  };
+  const request = vi.fn(async () => ({ ok: true as const }));
+  const cleanup = vi.fn();
+  let publish: ((value: SharedPlaybackStatus) => void) | undefined;
+  let resolveRead: ((value: SharedPlaybackStatus) => void) | undefined;
+  window.blueAPI = {
+    ...previousApi,
+    requestSharedPlayback: request,
+    getSharedPlaybackStatus: () =>
+      new Promise((resolve) => {
+        resolveRead = resolve;
+      }),
+    onSharedPlaybackStatus: (listener) => {
+      publish = listener;
+      return cleanup;
+    },
+  };
+  const host = window.open('about:blank', 'shared-playback-pending', 'popup,width=850,height=700');
+  expect(host).toBeTruthy();
+  const mainNode = document.createElement('div');
+  const detachedNode = host!.document.createElement('div');
+  document.body.append(mainNode);
+  host!.document.body.append(detachedNode);
+  const docked = createRoot(mainNode);
+  const detached = createRoot(detachedNode);
+  const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
+  try {
+    act(() => {
+      docked.render(
+        <HostDocumentContext.Provider value={document}>
+          <ClipsPanel />
+        </HostDocumentContext.Provider>,
+      );
+      detached.render(
+        <HostDocumentContext.Provider value={host!.document}>
+          <ClipsPanel />
+        </HostDocumentContext.Provider>,
+      );
+    });
+    act(() => publish?.(status));
+    expect(mainNode.querySelector('[data-scene-state="playing"]')?.textContent).toContain('Fill');
+    expect(detachedNode.querySelector('[data-scene-state="playing"]')?.textContent).toContain(
+      'Fill',
+    );
+    expect(detachedNode.querySelector('[aria-label="Launch Quantization"]')?.textContent).toBe(
+      'None',
+    );
+    expect(
+      detachedNode.querySelector('[aria-label="Fill, Band / Drums, Keep Playing"]'),
+    ).toBeTruthy();
+    await expect
+      .element(page.getByRole('button', { name: 'Return Bass to Score', exact: true }))
+      .toBeVisible();
+    await page.getByRole('button', { name: 'Return Bass to Score', exact: true }).element().focus();
+    await userEvent.keyboard('{Enter}');
+    expect(request).toHaveBeenCalledWith({ ...fence, type: 'return-track', trackId: 'bass' });
+
+    act(() =>
+      publish?.({
+        ...status,
+        sequence: '2',
+        tracks: [
+          {
+            ...status.tracks[0]!,
+            pending: {
+              commandId: '18',
+              source: 'score',
+              beat: 24,
+              pass: '1',
+              frame: '18446744073709551614',
+            },
+          },
+          status.tracks[1]!,
+        ],
+      }),
+    );
+    await act(async () => {
+      resolveRead?.(status);
+    });
+    expect(mainNode.textContent).toContain('Return queued');
+    expect(detachedNode.textContent).toContain('Return queued');
+    expect(mainNode.textContent).toContain('Beat 24 · pass 2');
+    expect(detachedNode.textContent).toContain('Beat 24 · pass 2');
+
+    const cancel = host!.document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Cancel queued change on Bass"]',
+    );
+    expect(cancel).toBeTruthy();
+    cancel!.focus();
+    await commands.pressPopoutKey('shared-playback-pending', 'Enter');
+    expect(request).toHaveBeenCalledWith({
+      ...fence,
+      type: 'cancel-track',
+      trackId: 'bass',
+      commandId: '18',
+    });
+    act(() => publish?.({ ...status, sequence: '3' }));
+    expect(detachedNode.textContent).not.toContain('Return queued');
+
+    await page.getByRole('button', { name: 'Return Bass to Score now' }).click();
+    expect(request).toHaveBeenCalledWith({ ...fence, type: 'return-now', trackId: 'bass' });
+    act(() =>
+      publish?.({
+        ...status,
+        sequence: '4',
+        tracks: [{ trackId: 'bass', source: 'score' }, status.tracks[1]!],
+      }),
+    );
+    expect(mainNode.textContent).toContain('Follow Score');
+    expect(detachedNode.textContent).toContain('Follow Score');
+    expect(mainNode.querySelector('[data-scene-state="playing"]')).toBeNull();
+    await page.getByRole('button', { name: 'Launch scene Fill', exact: true }).click();
+    expect(request).toHaveBeenCalledWith({ ...fence, type: 'launch', sceneId: 'fill-scene' });
+    act(() =>
+      publish?.({
+        ...status,
+        sequence: '5',
+        tracks: [
+          {
+            trackId: 'bass',
+            source: 'score',
+            pending: {
+              commandId: '19',
+              source: 'clip',
+              clipId: 'fill',
+              sceneId: 'fill-scene',
+              beat: 28,
+              pass: '0',
+            },
+          },
+          status.tracks[1]!,
+        ],
+      }),
+    );
+    expect(mainNode.textContent).toContain('Beat 28 · Bass Fill');
+    expect(detachedNode.textContent).toContain('Beat 28 · Bass Fill');
+    request.mockRejectedValueOnce(new Error('The prepared scene missed its crossing.'));
+    await page.getByRole('button', { name: 'Launch scene Fill', exact: true }).click();
+    expect(toastError).toHaveBeenCalledWith(
+      'Playback failed',
+      expect.objectContaining({ description: 'The prepared scene missed its crossing.' }),
+    );
+    expect(detachedNode.textContent).toContain('Follow Score');
+    act(() =>
+      publish?.({
+        ...status,
+        sequence: '6',
+        tracks: [
+          {
+            trackId: 'bass',
+            source: 'score',
+            issue: {
+              commandId: '19',
+              reason:
+                'The original Bass Fill recording is missing. Relink the asset and launch again.',
+            },
+          },
+          status.tracks[1]!,
+        ],
+      }),
+    );
+    expect(mainNode.textContent).toContain('Relink the asset and launch again.');
+    expect(detachedNode.textContent).toContain('Relink the asset and launch again.');
+    await page.getByRole('button', { name: 'Return All to Score', exact: true }).click();
+    expect(request).toHaveBeenCalledWith({ ...fence, type: 'return-all' });
+
+    act(() => publish?.({ ...status, sequence: '7', scoreParticipating: false }));
+    await page.getByRole('button', { name: 'Join Score', exact: true }).click();
+    expect(request).toHaveBeenCalledWith({ ...fence, type: 'join-score' });
+    await page.getByRole('button', { name: 'Stop Bass', exact: true }).click();
+    expect(request).toHaveBeenCalledWith({ ...fence, type: 'stop-track', trackId: 'bass' });
+    await page.getByRole('button', { name: 'Stop All Clips', exact: true }).click();
+    expect(request).toHaveBeenCalledWith({ ...fence, type: 'stop-all-clips' });
+    act(() =>
+      publish?.({
+        ...status,
+        sequence: '8',
+        tracks: [{ trackId: 'bass', source: 'stopped' }, status.tracks[1]!],
+      }),
+    );
+    expect(mainNode.querySelector('[data-scene-state="playing"]')).toBeNull();
+    expect(detachedNode.querySelector('[data-scene-state="playing"]')).toBeNull();
+
+    act(() =>
+      publish?.({
+        ...status,
+        sequence: '9',
+        transport: 'stopped',
+        scoreParticipating: false,
+        tracks: [{ trackId: 'bass', source: 'score' }, status.tracks[1]!],
+      }),
+    );
+    toastError.mockClear();
+    await page.getByRole('button', { name: 'Stop Bass', exact: true }).click();
+    expect(request).toHaveBeenLastCalledWith({ ...fence, type: 'stop-track', trackId: 'bass' });
+    const detachedStop = host!.document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Stop Bass"]',
+    );
+    expect(detachedStop).toBeTruthy();
+    detachedStop!.focus();
+    const requestsBeforeDetachedStop = request.mock.calls.length;
+    await act(() => commands.pressPopoutKey('shared-playback-pending', 'Enter'));
+    expect(request).toHaveBeenCalledTimes(requestsBeforeDetachedStop + 1);
+    expect(request).toHaveBeenLastCalledWith({ ...fence, type: 'stop-track', trackId: 'bass' });
+    expect(toastError).not.toHaveBeenCalled();
+    expect(mainNode.textContent).toContain('Follow Score');
+    expect(detachedNode.textContent).toContain('Follow Score');
+
+    act(() =>
+      publish?.({
+        ...status,
+        sequence: '10',
+        tracks: [{ trackId: 'bass', source: 'stopped' }, status.tracks[1]!],
+      }),
+    );
+    let rejectDetachedLaunch: (reason: Error) => void = () => {};
+    request.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (rejectDetachedLaunch = reject)),
+    );
+    const detachedLaunch = host!.document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Launch scene Fill"]',
+    );
+    expect(detachedLaunch).toBeTruthy();
+    detachedLaunch!.focus();
+    await commands.pressPopoutKey('shared-playback-pending', 'Enter');
+    expect(request).toHaveBeenLastCalledWith({ ...fence, type: 'launch', sceneId: 'fill-scene' });
+    toastError.mockClear();
+    await act(async () => {
+      useProjectStore
+        .getState()
+        .setProjectInfo({ ...project, documentId: 'replacement', sessionId: 6 });
+      publish?.({
+        ...status,
+        sequence: '11',
+        fence: { ...fence, documentId: 'replacement', sessionId: 6 },
+        tracks: [{ trackId: 'bass', source: 'score' }, status.tracks[1]!],
+      });
+      rejectDetachedLaunch(new Error('The detached launch belongs to the previous project.'));
+    });
+    expect(mainNode.textContent).not.toContain('Playing Clip');
+    expect(detachedNode.textContent).not.toContain('Playing Clip');
+    expect(toastError).not.toHaveBeenCalled();
+  } finally {
+    act(() => {
+      docked.unmount();
+      detached.unmount();
+    });
+    host!.close();
+    mainNode.remove();
+    toastError.mockRestore();
+    window.blueAPI = previousApi;
+    useProjectStore.getState().clearProject();
+  }
+  expect(cleanup).toHaveBeenCalledOnce();
+});

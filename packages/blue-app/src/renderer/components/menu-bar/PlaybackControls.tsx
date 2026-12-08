@@ -4,6 +4,7 @@ import { cn } from '../../lib/cn';
 import { usePlaybackStore } from '../../stores/playback-store';
 import { useProjectStore } from '../../stores/project-store';
 import { isTerminalRuntimeScoreTransport } from '../../../shared/runtime-score-playback';
+import { requestSharedPlayback } from '../../hooks/use-shared-playback';
 
 function ToolbarIconButton({
   active,
@@ -156,6 +157,7 @@ export default function PlaybackControls(): React.ReactElement {
   );
   const pendingRuntimeControl = usePlaybackStore((s) => s.runtimeControlPending?.type ?? null);
   const controlRuntimeScore = usePlaybackStore((s) => s.controlRuntimeScore);
+  const shared = usePlaybackStore((s) => s.sharedPlaybackStatus);
 
   const navigateToNextMarker = useProjectStore((s) => s.navigateToNextMarker);
   const navigateToPreviousMarker = useProjectStore((s) => s.navigateToPreviousMarker);
@@ -168,8 +170,10 @@ export default function PlaybackControls(): React.ReactElement {
     status === 'starting' ||
     status === 'stopping' ||
     (runtimeTransport !== null && !isTerminalRuntimeScoreTransport(runtimeTransport));
-  const canPauseResume = runtimeTransport === 'playing' || runtimeTransport === 'paused';
-  const paused = runtimeTransport === 'paused';
+  const activeTransport = shared?.readiness === 'ready' ? shared.transport : runtimeTransport;
+  const canPauseResume = activeTransport === 'playing' || activeTransport === 'paused';
+  const paused = activeTransport === 'paused';
+  const canJoin = shared?.transport === 'playing' && !shared.scoreParticipating;
 
   const handlePlay = async () => {
     await flushPatches();
@@ -199,6 +203,16 @@ export default function PlaybackControls(): React.ReactElement {
           <Play className="h-4 w-4" aria-hidden="true" />
         </ToolbarIconButton>
       )}
+      {canJoin && shared.fence && (
+        <ToolbarIconButton
+          title="Join Score"
+          onClick={() =>
+            requestSharedPlayback(shared.fence!, { type: 'join-score' }).catch(() => {})
+          }
+        >
+          <Play className="h-4 w-4" aria-hidden="true" />
+        </ToolbarIconButton>
+      )}
       {showStop && (
         <ToolbarIconButton
           title={
@@ -218,7 +232,13 @@ export default function PlaybackControls(): React.ReactElement {
           title={paused ? 'Resume playback' : 'Pause playback'}
           disabled={!canControl || isBusy}
           pending={pendingRuntimeControl !== null}
-          onClick={() => controlRuntimeScore(paused ? 'resume' : 'pause')}
+          onClick={() =>
+            shared?.readiness === 'ready' && shared.fence
+              ? requestSharedPlayback(shared.fence, { type: paused ? 'resume' : 'pause' }).catch(
+                  () => {},
+                )
+              : controlRuntimeScore(paused ? 'resume' : 'pause')
+          }
         >
           {paused ? (
             <Play className="h-4 w-4" aria-hidden="true" />

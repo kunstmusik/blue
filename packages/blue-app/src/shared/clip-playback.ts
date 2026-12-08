@@ -1,8 +1,161 @@
+import { isProjectAudioLifetime, type ProjectAudioLifetime } from './program-settings';
+
 export const CLIP_PLAYBACK_REQUEST = 'clips:playback';
 export const CLIP_PLAYBACK_READ = 'clips:read-playback';
 export const CLIP_PLAYBACK_STATUS = 'clips:playback-status';
 export const CLIP_ELIGIBILITY_READ = 'clips:read-eligibility';
 export const CLIP_ELIGIBILITY_CANCEL = 'clips:cancel-eligibility';
+export const SHARED_PLAYBACK_READ = 'project-audio:read';
+export const SHARED_PLAYBACK_INTENT = 'project-audio:intent';
+export const SHARED_PLAYBACK_STATUS = 'project-audio:status';
+
+export interface SharedPlaybackFence {
+  readonly documentId: string;
+  readonly sessionId: number;
+  readonly documentRevision: number;
+  readonly generation: string;
+  readonly runToken: string;
+  readonly appliedRevision: string;
+  readonly trackIntents?: Readonly<Record<string, string>>;
+}
+
+export type SharedPlaybackIntent = SharedPlaybackFence &
+  (
+    | {
+        type:
+          | 'audio-on'
+          | 'audio-off'
+          | 'use-realtime-profile'
+          | 'join-score'
+          | 'return-all'
+          | 'stop-all-clips'
+          | 'pause'
+          | 'resume';
+      }
+    | { type: 'return-track' | 'return-now'; trackId: string }
+    | { type: 'cancel-track'; trackId: string; commandId: string }
+    | { type: 'set-lifetime'; lifetime: ProjectAudioLifetime | null }
+    | { type: 'launch'; sceneId: string; clipId?: string }
+    | { type: 'stop-track'; trackId: string }
+    | { type: 'stop-clip'; trackId: string; clipId: string; instanceId: string }
+    | { type: 'seek'; positionBeat: number }
+  );
+
+export interface SharedPlaybackTrackStatus {
+  readonly trackId: string;
+  readonly source: 'score' | 'clip' | 'stopped';
+  readonly clipId?: string;
+  readonly sceneId?: string;
+  readonly instanceId?: string;
+  readonly pending?: {
+    readonly commandId: string;
+    readonly source: 'score' | 'clip' | 'stopped';
+    readonly clipId?: string;
+    readonly sceneId?: string;
+    readonly beat?: number;
+    readonly pass?: string;
+    readonly frame?: string;
+  };
+  readonly issue?: {
+    readonly commandId: string;
+    readonly reason: string;
+    readonly clipId?: string;
+  };
+}
+
+export interface SharedPlaybackStatus {
+  readonly sequence: string;
+  readonly available: boolean;
+  readonly fence: SharedPlaybackFence | null;
+  readonly saved: boolean;
+  readonly override: ProjectAudioLifetime | null;
+  readonly desired: ProjectAudioLifetime;
+  readonly effective: ProjectAudioLifetime;
+  readonly readiness: 'off' | 'preparing' | 'ready' | 'failed';
+  readonly transport: 'stopped' | 'playing' | 'paused' | 'draining' | 'completed';
+  readonly scoreParticipating: boolean;
+  readonly positionBeat?: number;
+  readonly bpm?: number;
+  readonly sampleRate?: number;
+  readonly tracks: readonly SharedPlaybackTrackStatus[];
+  readonly reason?: string;
+  readonly matchingProfile?: boolean;
+}
+
+function isWireCounter(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^(?:0|[1-9]\d{0,19})$/.test(value) &&
+    (value.length < 20 || value <= '18446744073709551615')
+  );
+}
+
+export function isSharedPlaybackIntent(value: unknown): value is SharedPlaybackIntent {
+  if (!value || typeof value !== 'object') return false;
+  const request = value as Partial<SharedPlaybackFence> & Record<string, unknown>;
+  const nonempty = (id: unknown): id is string =>
+    typeof id === 'string' && id.length > 0 && id.length <= 1024;
+  const trackIntents = request.trackIntents;
+  if (
+    !nonempty(request.documentId) ||
+    !Number.isSafeInteger(request.sessionId) ||
+    request.sessionId! <= 0 ||
+    !Number.isSafeInteger(request.documentRevision) ||
+    request.documentRevision! < 0 ||
+    !isWireCounter(request.generation) ||
+    !isWireCounter(request.runToken) ||
+    !isWireCounter(request.appliedRevision) ||
+    (trackIntents !== undefined &&
+      (!trackIntents ||
+        typeof trackIntents !== 'object' ||
+        Array.isArray(trackIntents) ||
+        Object.entries(trackIntents).length > 4096 ||
+        Object.entries(trackIntents).some(
+          ([trackId, identity]) => !nonempty(trackId) || !isWireCounter(identity),
+        )))
+  )
+    return false;
+  switch (request.type) {
+    case 'audio-on':
+    case 'audio-off':
+    case 'use-realtime-profile':
+    case 'join-score':
+    case 'return-all':
+    case 'stop-all-clips':
+    case 'pause':
+    case 'resume':
+      return true;
+    case 'seek':
+      return (
+        typeof request.positionBeat === 'number' &&
+        Number.isFinite(request.positionBeat) &&
+        request.positionBeat >= 0
+      );
+    case 'return-track':
+    case 'return-now':
+    case 'stop-track':
+      return nonempty(request.trackId);
+    case 'cancel-track':
+      return (
+        nonempty(request.trackId) && isWireCounter(request.commandId) && request.commandId !== '0'
+      );
+    case 'stop-clip':
+      return (
+        nonempty(request.trackId) &&
+        nonempty(request.clipId) &&
+        isWireCounter(request.instanceId) &&
+        request.instanceId !== '0'
+      );
+    case 'set-lifetime':
+      return request.lifetime === null || isProjectAudioLifetime(request.lifetime);
+    case 'launch':
+      return (
+        nonempty(request.sceneId) && (request.clipId === undefined || nonempty(request.clipId))
+      );
+    default:
+      return false;
+  }
+}
 
 export type ClipPlaybackRequest = {
   documentId: string;

@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { RealtimeRenderSettingsSnapshot } from '../../../shared/program-settings';
+import {
+  isProjectAudioLifetime,
+  type RealtimeRenderSettingsSnapshot,
+} from '../../../shared/program-settings';
 import type { EngineProbeResult } from '../../../shared/engine-runtime';
 import {
   formatCsoundRuntimeModuleOption,
@@ -16,6 +19,7 @@ import SettingsField, {
 } from './SettingsField';
 import RuntimeDeviceField from './RuntimeDeviceField';
 import { cn } from '../../lib/cn';
+import { requestSharedPlayback, useSharedPlaybackStatus } from '../../hooks/use-shared-playback';
 
 interface RealtimeRenderSettingsProps {
   settings: RealtimeRenderSettingsSnapshot;
@@ -35,6 +39,8 @@ export default function RealtimeRenderSettings({
   onCsoundLibraryPathChange,
 }: RealtimeRenderSettingsProps): React.ReactElement {
   const effectiveCsoundLibraryPath = csoundLibraryPath ?? '';
+  const projectAudio = useSharedPlaybackStatus();
+  const [lifetimeError, setLifetimeError] = useState('');
   const [probeResult, setProbeResult] = useState<EngineProbeResult | null>(null);
   const [probing, setProbing] = useState(false);
   const [ioResult, setIoResult] = useState<CsoundIoQueryResult | null>(null);
@@ -282,6 +288,48 @@ export default function RealtimeRenderSettings({
       />
 
       <SettingsSubsectionTitle>Audio</SettingsSubsectionTitle>
+
+      <SettingsSelectField
+        label="Default Project Audio"
+        value={settings.projectAudioLifetime}
+        onChange={(value) => {
+          if (isProjectAudioLifetime(value)) set('projectAudioLifetime', value);
+        }}
+      >
+        <option value="renderOnPlay">Render on Play</option>
+        <option value="alwaysOn">Always On</option>
+      </SettingsSelectField>
+      {projectAudio?.fence && (
+        <>
+          <SettingsSelectField
+            label="This Project’s Audio"
+            value={projectAudio.override ?? 'default'}
+            disabled={!projectAudio.saved}
+            onChange={(value) => {
+              if (value !== 'default' && !isProjectAudioLifetime(value)) return;
+              setLifetimeError('');
+              void requestSharedPlayback(projectAudio.fence!, {
+                type: 'set-lifetime',
+                lifetime: value === 'default' ? null : value,
+              }).catch((error: unknown) =>
+                setLifetimeError(error instanceof Error ? error.message : String(error)),
+              );
+            }}
+          >
+            <option value="default">Use App Default</option>
+            <option value="renderOnPlay">Render on Play</option>
+            <option value="alwaysOn">Always On</option>
+          </SettingsSelectField>
+          <p role="status" className="mb-4 text-role-callout text-app-text-muted">
+            {lifetimeError ||
+              (!projectAudio.saved
+                ? 'Save the project to set an override.'
+                : projectAudio.desired !== projectAudio.effective
+                  ? 'The new project audio setting takes effect after Transport Stop.'
+                  : `Effective audio setting: ${projectAudio.effective === 'alwaysOn' ? 'Always On' : 'Render on Play'}.`)}
+          </p>
+        </>
+      )}
 
       <SettingsCheckboxField
         label="Audio Driver Enabled"

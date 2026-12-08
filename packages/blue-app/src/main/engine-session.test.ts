@@ -14,6 +14,33 @@ import {
 } from './engine-session.test-support';
 
 describe('EngineSession lifecycle and ordering', () => {
+  it('starts the realtime child with the verified library in its private environment', async () => {
+    const registry = new FakeProcessRegistry();
+    const child = new FakeChildProcess(200);
+    const library = '/configured/stock/csound';
+    const spawn = vi.fn(() => child as never);
+    const session = new EngineSession(
+      { kind: 'realtime', enginePath: 'blue-engine', csoundLibraryPath: library },
+      {
+        spawn,
+        registerManifest: (record) => registry.registerEngineProcess(record),
+        removeManifest: (file) => registry.removeEngineProcessRecord(file),
+      },
+    );
+    const initial = process.env.LIBCSOUND_PATH;
+    await session.spawn();
+    expect(spawn).toHaveBeenCalledWith(
+      'blue-engine',
+      expect.not.arrayContaining(['--csound-library']),
+      expect.objectContaining({
+        env: expect.objectContaining({ LIBCSOUND_PATH: library, PATH: process.env.PATH }),
+      }),
+    );
+    expect(process.env.LIBCSOUND_PATH).toBe(initial);
+    child.emitExit(0, null);
+    await session.shutdown('test-complete');
+  });
+
   it('passes the local client endpoints explicitly to the TCP listener', () => {
     const session = new EngineSession({
       kind: 'realtime',

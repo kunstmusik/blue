@@ -661,13 +661,19 @@ export class EngineRuntimeService {
 
   async probe(
     rawRequest?: EngineProbeRequest,
-    options: { retry?: boolean | 'if-failed' } = {},
+    options: { retry?: boolean | 'if-failed'; useConfiguredLibrary?: boolean } = {},
   ): Promise<EngineProbeResult> {
     const startedAt = Date.now();
     let request: EngineProbeRequest;
     let selection: EngineSelection | null = null;
     try {
       request = normalizeEngineProbeRequest(rawRequest);
+      if (options.useConfiguredLibrary && !request.csoundLibraryPath) {
+        request = {
+          ...request,
+          csoundLibraryPath: this.options.getCsoundLibraryPath?.().trim() || null,
+        };
+      }
       if (request.csoundLibraryPath && !path.isAbsolute(request.csoundLibraryPath)) {
         throw new EngineRuntimeError(
           'ENGINE_PROBE_FAILED',

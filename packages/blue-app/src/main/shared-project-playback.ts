@@ -1,0 +1,1848 @@
+import { createHash } from 'node:crypto';
+import { stat, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import {
+  AudioClip,
+  TrackLayerGroup,
+  getClipPlaybackProfile,
+  isSyncedAudioClipMode,
+  needsPreparedClipAudio,
+  prepareSharedScore,
+  resolveMixerGateIntent,
+  type AudioLayoutManifest,
+  type BlueData,
+} from '@blue/data';
+import type {
+  RuntimeScoreClip,
+  RuntimeScoreSharedChange,
+  RuntimeScoreSharedCandidate,
+  RuntimeScoreSharedControl,
+  RuntimeScoreSharedCrossing,
+  RuntimeScoreSharedGrid,
+  RuntimeScoreSharedReaderEntry,
+  RuntimeScoreSharedResult,
+  RuntimeScoreSharedSnapshot,
+} from '@blue/engine-client';
+import type {
+  ClipPlaybackResult,
+  SharedPlaybackIntent,
+  SharedPlaybackStatus,
+  SharedPlaybackTrackStatus,
+} from '../shared/clip-playback';
+import { preflightBlueEngineScoreAudioLayout } from './audio-layout-preflight';
+import { fingerprintAudioFileExcerpt } from './audio-file-metadata';
+import { launchGrid, prepareProjectClips } from './clip-playback';
+import { clipMediaBasePath } from './clip-media-paths';
+import type { ClipStretchPreparation } from './clip-stretch-preparation';
+import type { EngineBridge, SharedPlaybackEngineHandle } from './engine-bridge';
+import { ProjectAudioCoordinator, type ProjectAudioFence } from './project-audio-coordinator';
+import type { ProjectSessionSnapshot } from './project-session';
+import {
+  getProjectAudioLifetimePreference,
+  updateProjectAudioLifetimeOverride,
+} from './program-settings-store';
+import {
+  describeSharedReaderRejection,
+  makeSharedPlaybackCandidate,
+  qualifySharedPlaybackOrchestra,
+  type PreparedSharedScore,
+  type SharedPlaybackKeys,
+  type SharedScoreMedia,
+} from './runtime-score-candidate';
+import { preflightSharedPlayback } from './runtime-score-publication';
+import { buildMeterBindingMapPayload } from './meter-binding';
+import { MixerGatePublisher } from './mixer-mute-solo-runtime';
+import { findClipAudioFile } from './missing-audio-assets';
+import { getRuntimeScoreSourceIdentity } from '../shared/project-editor/identity';
+
+type Eligible = PreparedSharedScore;
+type Lease = Awaited<ReturnType<ClipStretchPreparation['prepare']>>;
+interface SharedClip {
+  id: string;
+  sceneId: string;
+  wire: RuntimeScoreClip;
+  publication?: bigint;
+  lease?: Lease;
+  reader?: {
+    signature: string;
+    entry: Omit<RuntimeScoreSharedReaderEntry, 'clipInstanceId' | 'mediaId'>;
+  };
+}
+
+interface Graph {
+  handle: SharedPlaybackEngineHandle;
+  prepared: Eligible;
+  keys: SharedPlaybackKeys;
+  clips: Map<bigint, SharedClip>;
+  preparingClips: Map<bigint, { id: string; sceneId: string }>;
+  clipLeases: Map<Lease, Map<string, { instanceId: bigint; publication: bigint }>>;
+  capturedClips: Map<bigint, { id: string; sceneId: string }>;
+  captureOverflow: boolean;
+  scoreLeases: Map<string, Lease>;
+  scoreSubmissions: Map<bigint, Eligible>;
+  revision: bigint;
+  documentRevision: number;
+  scoreDocumentRevision: number;
+  scoreFault?: { revision: number; reason: string };
+  nextCommand: bigint;
+  nextInstance: bigint;
+  commandIntents: Map<bigint, TrackIntent>;
+  emitMetering: boolean;
+  loopEnabled: boolean;
+  gates?: { publisher: MixerGatePublisher; values: readonly number[] };
+  signal: AbortSignal;
+}
+
+type ControlBody<T = RuntimeScoreSharedControl> = T extends RuntimeScoreSharedControl
+  ? Omit<T, 'owner' | 'commandId' | 'requiredAppliedRevision' | 'runToken'>
+  : never;
+
+interface SharedProjectPlaybackDeps {
+  enabled(): boolean;
+  deviceHarness?(): boolean;
+  packaged?(): boolean;
+  readProject(): Readonly<ProjectSessionSnapshot>;
+  bridge(): EngineBridge | null;
+  projectDirectory(): string | null;
+  sampleDirectory?(data: BlueData, directory: string | null): string | null;
+  engineOptions(data: BlueData, dir: string | null): string[];
+  prepareMedia: ClipStretchPreparation;
+  notify(status: SharedPlaybackStatus): void;
+}
+
+const failed = (reason: string): ClipPlaybackResult => ({ ok: false, reason });
+const succeeded = { ok: true } as const;
+const admitted = (result: RuntimeScoreSharedResult) =>
+  ['reserved', 'ready', 'applied', 'cancelled'].includes(result.code);
+const resultReason = (result: RuntimeScoreSharedResult) =>
+  result.code === 'missed'
+    ? 'The reserved playback boundary passed before the source was ready.'
+    : `Shared playback ${result.code}${result.reason === 'none' ? '' : ` (${result.reason})`}.`;
+const grids = {
+  None: 'immediate',
+  '1 bar': 'bar',
+  '1/2': 'half',
+  '1/4': 'beat',
+  '1/8': 'eighth',
+  '1/16': 'sixteenth',
+} as const;
+
+interface TrackIntent {
+  readonly id: string;
+  readonly targets: readonly string[];
+  readonly clipId?: string;
+  current(trackId?: string): boolean;
+}
+
+function neededClips(graph: Graph, snapshot: RuntimeScoreSharedSnapshot): SharedClip[] {
+  const active = new Set<bigint>();
+  for (const { source, pending } of snapshot.tracks) {
+    if (source.kind === 'clip') active.add(source.instanceId);
+    if (pending?.source.kind === 'clip') active.add(pending.source.instanceId);
+  }
+  return [...active].flatMap((id) => {
+    const clip = graph.clips.get(id);
+    return clip ? [clip] : [];
+  });
+}
+
+function clipReaderEntries(clips: readonly SharedClip[]): RuntimeScoreSharedReaderEntry[] {
+  return clips.flatMap(({ wire, reader }) =>
+    reader ? [{ ...reader.entry, clipInstanceId: wire.instanceId, mediaId: wire.instanceId }] : [],
+  );
+}
+
+function clipLeaseKey(instanceId: bigint, mediaRevision: bigint): string {
+  return `${instanceId}:${mediaRevision}`;
+}
+
+function scoreMediaKey(media: Pick<SharedScoreMedia, 'mediaId' | 'mediaRevision'>): string {
+  return `${media.mediaId}:${media.mediaRevision}`;
+}
+
+function embeddedScorePath(path: string): string {
+  return process.platform === 'win32' ? path.replaceAll('\\', '/') : path;
+}
+
+function publicationRejection(
+  result: RuntimeScoreSharedResult,
+  candidate: RuntimeScoreSharedCandidate,
+  prepared: Eligible,
+  keys: SharedPlaybackKeys,
+  data: BlueData,
+  clips: readonly SharedClip[] = [],
+): string | undefined {
+  const diagnostic = result.readerDiagnostic;
+  if (!diagnostic) return undefined;
+  const [trackId] = [...keys.tracks].find(([, key]) => key === diagnostic.trackKey) ?? [];
+  const track = Array.from(data.getScore())
+    .flatMap((group) => (group instanceof TrackLayerGroup ? [...group] : []))
+    .find((track) => track.getUniqueId() === trackId)
+    ?.getName();
+  if (diagnostic.clipInstanceId) {
+    const binding = clips.find(({ wire }) => wire.instanceId === diagnostic.clipInstanceId);
+    const slot =
+      binding &&
+      data
+        .getClips()
+        .getScene(binding.sceneId)
+        ?.cells.find((cell) => cell.kind === 'clip' && cell.id === binding.id);
+    const title = slot?.kind === 'clip' ? slot.item?.getName() : undefined;
+    return describeSharedReaderRejection(result, { clip: title || binding?.id, track });
+  }
+  const index = candidate.events.findIndex(({ key }) => key === diagnostic.eventKey);
+  const row = prepared.events[index];
+  const score = row ? prepared.scoreMedia.get(row.key)?.name : undefined;
+  return describeSharedReaderRejection(result, { score, track });
+}
+
+/** Binds accepted document revisions and authored Clip IDs to one native host. */
+export class SharedProjectPlayback {
+  private readonly coordinator: ProjectAudioCoordinator;
+  private graph: Graph | null = null;
+  private observation: NodeJS.Timeout | undefined;
+  private reason: string | undefined;
+  private sequence = 0n;
+  private projected: string | undefined;
+  private matchingProfile: { documentId: string; revision: number; approved: boolean } | undefined;
+  private editQueue = Promise.resolve();
+  private nextTrackIntent = 0n;
+  private readonly trackIntents = new Map<string, string>();
+  private readonly trackIssues = new Map<string, NonNullable<SharedPlaybackTrackStatus['issue']>>();
+  private exclusive:
+    | { owner: 'audition' | 'blueLive'; parked: ProjectAudioFence | null; rearm: boolean }
+    | undefined;
+
+  constructor(private readonly deps: SharedProjectPlaybackDeps) {
+    this.coordinator = new ProjectAudioCoordinator({
+      start: (activation) => this.start(activation),
+    });
+    this.coordinator.subscribe((state) => {
+      const graph = this.graph;
+      if (graph && state.native) {
+        this.retireClips(graph, state.native);
+        this.retireScoreReaders(graph, state.native);
+        for (const result of state.native.results) {
+          const intent = graph.commandIntents.get(result.identity);
+          if (intent && ['missed', 'rejected', 'stale'].includes(result.code)) {
+            for (const trackId of intent.targets.filter((target) => intent.current(target))) {
+              this.trackIssues.set(trackId, {
+                commandId: intent.id,
+                reason: resultReason(result),
+                clipId: intent.clipId,
+              });
+            }
+            graph.commandIntents.delete(result.identity);
+          }
+        }
+      }
+      this.publishStatus();
+      if (!state.native && this.observation) {
+        clearInterval(this.observation);
+        this.observation = undefined;
+      } else if (state.native && !this.observation) {
+        this.observation = setInterval(() => {
+          const fence = this.audioFence();
+          if (fence && this.coordinator.snapshot().native) void this.coordinator.refresh(fence);
+        }, 80);
+        this.observation.unref();
+      }
+    });
+  }
+
+  syncProject(): void {
+    const project = this.deps.readProject();
+    const { desiredLifetime } = getProjectAudioLifetimePreference(project.filePath);
+    if (this.deps.enabled()) {
+      if (this.coordinator.snapshot().documentId !== project.documentId) {
+        this.reason = undefined;
+        this.trackIntents.clear();
+        this.trackIssues.clear();
+      }
+      this.coordinator.setProject(project.documentId, desiredLifetime);
+    }
+    this.publishStatus();
+  }
+
+  async outputChanged(): Promise<void> {
+    this.syncProject();
+    const fence = this.audioFence();
+    if (!fence || !this.deps.enabled()) return;
+    this.matchingProfile = undefined;
+    this.trackIssues.clear();
+    this.reason = undefined;
+    await this.coordinator.replaceOutput(fence);
+  }
+
+  onProjectEdit(): void {
+    this.syncProject();
+    const graph = this.graph;
+    const before = this.deps.readProject();
+    const currentTracks = new Set(
+      Array.from(before.data?.getScore() ?? []).flatMap((group) =>
+        group instanceof TrackLayerGroup ? group.map((track) => track.getUniqueId()) : [],
+      ),
+    );
+    for (const trackId of this.trackIntents.keys()) {
+      if (!currentTracks.has(trackId)) {
+        this.trackIntents.delete(trackId);
+        this.trackIssues.delete(trackId);
+      }
+    }
+    const fence = this.audioFence();
+    if (!graph || !before.data || !fence || graph.documentRevision === before.revision) return;
+    const { data, revision } = before;
+    const current = () =>
+      this.graph === graph &&
+      this.deps.readProject().revision === revision &&
+      !graph.signal.aborted;
+    const update = async () => {
+      if (!current()) return;
+      const leases: Lease[] = [];
+      const clipLeases: Lease[] = [];
+      const heldReturns: bigint[] = [];
+      try {
+        const observed = await graph.handle.read();
+        const returns = new Map<
+          bigint,
+          { crossing: RuntimeScoreSharedCrossing; changes: RuntimeScoreSharedChange[] }
+        >();
+        for (const { pending, trackKey } of observed.tracks) {
+          if (pending?.source.kind !== 'score' || !pending.crossing) continue;
+          const group = returns.get(pending.commandId) ?? {
+            crossing: pending.crossing,
+            changes: [],
+          };
+          group.changes.push({ trackKey, source: pending.source, entry: 'triggerFromStart' });
+          returns.set(pending.commandId, group);
+        }
+        for (const { crossing, changes } of returns.values()) {
+          if (!current()) return;
+          const held = await this.musical(fence, observed, {
+            kind: 'reserve',
+            grid: 'immediate',
+            crossing,
+            changes,
+          });
+          if (!admitted(held)) throw new Error(resultReason(held));
+          const confirmed = await this.awaitControl(graph, held.identity);
+          if (confirmed.code !== 'reserved') throw new Error(resultReason(confirmed));
+          if (confirmed.crossing?.frame !== crossing.frame)
+            throw new Error('The original Return boundary changed while preparing the edit.');
+          heldReturns.push(held.identity);
+        }
+        const requested = await this.prepareScore(
+          data,
+          this.deps.projectDirectory(),
+          graph.signal,
+          leases,
+          graph.emitMetering,
+        );
+        if (!current()) return;
+        const needsReopen =
+          requested.startupDependencySignature !== graph.prepared.startupDependencySignature;
+        const keptTracks = new Set(requested.trackIds);
+        const removedTracks = graph.prepared.trackIds.filter((id) => !keptTracks.has(id));
+        if (needsReopen && removedTracks.length === 0) {
+          throw new Error(
+            'The edit changes the compiled orchestra. Reopen project audio to use the new graph.',
+          );
+        }
+        // A removed source must stop even when the new mixer or instrument
+        // layout cannot be installed in this graph. Keep the existing
+        // orchestra and bindings for the surviving sources.
+        const prepared = needsReopen
+          ? {
+              ...graph.prepared,
+              trackIds: graph.prepared.trackIds.filter((id) => keptTracks.has(id)),
+              events: graph.prepared.events.filter(
+                ({ trackId }) => trackId === null || keptTracks.has(trackId),
+              ),
+            }
+          : requested;
+        const snapshot = await graph.handle.read();
+        if (!current()) return;
+        const keptTrackKeys = new Set(prepared.trackIds.map((id) => graph.keys.tracks.get(id)));
+        const retained = neededClips(graph, snapshot).filter(
+          ({ id, sceneId, wire }) =>
+            keptTrackKeys.has(wire.trackKey) &&
+            data
+              .getClips()
+              .getScene(sceneId)
+              ?.cells.some((cell) => cell.kind === 'clip' && cell.id === id),
+        );
+        if (needsReopen) for (const lease of leases.splice(0)) lease.release();
+        const distinct = new Map(retained.map((clip) => [clip.id, clip]));
+        const refreshed = needsReopen
+          ? retained
+          : distinct.size
+            ? await this.prepareClipBindings(
+                data,
+                prepared,
+                graph,
+                [...distinct.values()].map(({ sceneId, id }) => ({ sceneId, clipId: id })),
+                new Map([...distinct.values()].map(({ id, wire }) => [id, wire.instanceId])),
+                clipLeases,
+              )
+            : [];
+        const bindings = new Map(refreshed.map((clip) => [clip.id, clip]));
+        const clips = retained.flatMap(({ id, wire }) => {
+          const binding = bindings.get(id);
+          return binding
+            ? [{ ...binding, wire: { ...binding.wire, instanceId: wire.instanceId } }]
+            : [];
+        });
+        if (!current()) return;
+        const latest = await graph.handle.read();
+        if (!current()) return;
+        const candidate = makeSharedPlaybackCandidate(
+          prepared,
+          {
+            owner: latest.owner,
+            revision: ++graph.revision,
+            expectedAppliedRevision: latest.appliedRevision,
+          },
+          graph.keys,
+          snapshot.limits,
+          clips.map(({ wire }) => wire),
+          launchGrid(data),
+          clipReaderEntries(clips),
+        );
+        let admittedRevision = false;
+        const submit = async (next: RuntimeScoreSharedCandidate) => {
+          if (!current()) throw new Error('The edit was superseded before audio publication.');
+          const result = await this.publishScoreCandidate(graph, prepared, next, leases);
+          if (!admitted(result))
+            throw new Error(
+              publicationRejection(result, next, prepared, graph.keys, data, clips) ??
+                resultReason(result),
+            );
+          admittedRevision = true;
+          this.retainClips(graph, clips, next.revision, snapshot.limits.appliedRecords, clipLeases);
+          await this.awaitRevision(graph, next.revision, latest.runToken);
+        };
+        const gateIntent = needsReopen ? null : resolveMixerGateIntent(data.getMixer());
+        if (
+          gateIntent &&
+          graph.gates &&
+          gateIntent.values.some((value, index) => value !== graph.gates!.values[index])
+        ) {
+          const selection = await graph.gates.publisher.publish(
+            'timeline',
+            gateIntent.signature,
+            gateIntent.values,
+            undefined,
+            {
+              adoptWithScore: async (entries) => {
+                try {
+                  await submit({
+                    ...candidate,
+                    fixedChannels: [...(candidate.fixedChannels ?? []), ...entries],
+                  });
+                  return { ok: true };
+                } catch (error) {
+                  return {
+                    ok: false,
+                    message: error instanceof Error ? error.message : String(error),
+                    ...(admittedRevision ? { ambiguous: true as const } : {}),
+                  };
+                }
+              },
+              recoverScore: async () => {
+                if (!current()) return 'unknown';
+                const state = await graph.handle.read();
+                if (state.appliedRevision === candidate.revision) return 'applied';
+                if (state.acceptedRevision < candidate.revision) return 'not-applied';
+                return 'unknown';
+              },
+            },
+          );
+          if (!selection.ok) throw new Error(selection.message ?? 'The mixer gate update failed.');
+          graph.gates.values = gateIntent.values;
+        } else {
+          await submit(candidate);
+        }
+        if (!current()) return;
+        const changeLoop =
+          graph.loopEnabled !== data.isLoopRendering() ||
+          (graph.loopEnabled &&
+            (graph.prepared.startBeat !== prepared.startBeat ||
+              graph.prepared.endBeat !== prepared.endBeat));
+        graph.prepared = prepared;
+        graph.documentRevision = revision;
+        if (needsReopen) {
+          throw new Error(
+            'The removed sources stopped. Reopen project audio to apply the new orchestra layout.',
+          );
+        }
+        graph.scoreDocumentRevision = revision;
+        graph.scoreFault = undefined;
+        graph.loopEnabled = data.isLoopRendering();
+        if (changeLoop && (latest.transport === 'playing' || latest.transport === 'paused')) {
+          await this.musical(fence, await graph.handle.read(), {
+            kind: 'set-loop',
+            loop: data.isLoopRendering()
+              ? { startBeat: prepared.startBeat, endBeat: prepared.endBeat }
+              : null,
+          });
+        }
+        if (heldReturns.length) {
+          const updated = await graph.handle.read();
+          for (const targetCommandId of heldReturns) {
+            if (!current()) return;
+            const ready = await this.musical(fence, updated, { kind: 'ready', targetCommandId });
+            if (!admitted(ready)) throw new Error(resultReason(ready));
+            const confirmed = await this.awaitControl(graph, ready.identity);
+            if (!admitted(confirmed)) throw new Error(resultReason(confirmed));
+          }
+        }
+        this.reason = undefined;
+      } catch (error) {
+        if (!current()) return;
+        this.reason = error instanceof Error ? error.message : String(error);
+        if (graph.scoreDocumentRevision !== revision)
+          graph.scoreFault = { revision, reason: this.reason };
+        const snapshot = await graph.handle.read().catch(() => null);
+        const groups = new Set(
+          snapshot?.tracks.flatMap(({ pending }) =>
+            pending?.source.kind === 'score' ? [pending.commandId] : [],
+          ),
+        );
+        for (const targetCommandId of groups) {
+          if (!current() || !snapshot) break;
+          await this.musical(fence, snapshot, { kind: 'cancel', targetCommandId }).catch(() => {});
+        }
+      } finally {
+        for (const lease of leases) lease.release();
+        for (const lease of clipLeases) lease.release();
+        if (current()) this.publishStatus();
+      }
+    };
+    this.editQueue = this.editQueue.then(update, update);
+  }
+
+  async dispose(): Promise<void> {
+    const fence = this.audioFence();
+    const stopped = fence ? this.coordinator.audioOff(fence) : undefined;
+    this.exclusive = undefined;
+    this.matchingProfile = undefined;
+    this.coordinator.setProject(null, 'renderOnPlay');
+    await stopped;
+  }
+
+  standaloneClipsConflict(): string | undefined {
+    const { readiness } = this.coordinator.snapshot();
+    if (this.graph || readiness === 'ready' || readiness === 'preparing') {
+      return 'Shared project audio is active. Use its Clip launch and stop controls, or turn project audio off first.';
+    }
+  }
+
+  async yieldForExclusive(owner: 'audition' | 'blueLive'): Promise<boolean> {
+    if (!this.deps.enabled()) return true;
+    if (this.exclusive) return false;
+    const fence = this.audioFence();
+    const exclusive = {
+      owner,
+      parked: null as ProjectAudioFence | null,
+      rearm: this.coordinator.snapshot().enabled,
+    };
+    this.exclusive = exclusive;
+    const native = fence && (await this.coordinator.refresh(fence))?.native;
+    if (this.exclusive !== exclusive) return false;
+    if (
+      native &&
+      ((native.transport !== 'stopped' && native.transport !== 'completed') ||
+        native.tracks.some(({ pending }) => pending !== undefined))
+    ) {
+      this.exclusive = undefined;
+      return false;
+    }
+    if (fence && !(await this.coordinator.audioOff(fence))) {
+      this.exclusive = undefined;
+      return false;
+    }
+    if (this.exclusive !== exclusive) return false;
+    exclusive.parked = this.audioFence();
+    return true;
+  }
+
+  exclusiveEnded(owner: 'audition' | 'blueLive'): void {
+    const exclusive = this.exclusive;
+    if (exclusive?.owner !== owner) return;
+    this.exclusive = undefined;
+    if (exclusive.rearm && exclusive.parked) void this.coordinator.audioOn(exclusive.parked);
+  }
+
+  /** Returns the native applied record for the active verification scope. */
+  observe(): Promise<RuntimeScoreSharedSnapshot> | undefined {
+    return this.graph?.handle.read();
+  }
+
+  joinRunningScore(): Promise<boolean> | null {
+    const status = this.status();
+    if (status.transport !== 'playing' || status.scoreParticipating || !status.fence) return null;
+    return this.command({ ...status.fence, type: 'join-score' }).then(({ ok }) => ok);
+  }
+
+  status(): SharedPlaybackStatus {
+    const project = this.deps.readProject();
+    const audio = this.coordinator.snapshot();
+    const native = audio.native;
+    const preference = getProjectAudioLifetimePreference(project.filePath);
+    const ids = new Map([...(this.graph?.keys.tracks ?? [])].map(([id, key]) => [key, id]));
+    const clip = (id?: bigint) =>
+      id === undefined
+        ? undefined
+        : (this.graph?.clips.get(id) ?? this.graph?.preparingClips.get(id));
+    return {
+      sequence: this.sequence.toString(),
+      available: this.deps.enabled(),
+      fence: project.documentId
+        ? {
+            documentId: project.documentId,
+            sessionId: project.sessionId,
+            documentRevision: project.revision,
+            generation: audio.generation.toString(),
+            runToken: (native?.runToken ?? 0n).toString(),
+            appliedRevision: (native?.appliedRevision ?? 0n).toString(),
+            trackIntents: Object.fromEntries(this.trackIntents),
+          }
+        : null,
+      saved: project.filePath !== null,
+      override: preference.override,
+      desired: preference.desiredLifetime,
+      effective: this.deps.enabled() ? audio.effectiveLifetime : preference.desiredLifetime,
+      readiness: audio.readiness === 'idle' ? 'off' : audio.readiness,
+      transport: native?.transport ?? 'stopped',
+      scoreParticipating: native?.scoreParticipating ?? false,
+      positionBeat: native?.beat,
+      bpm: this.graph?.prepared.tempo[0]?.bpm,
+      sampleRate: native?.sampleRate,
+      reason:
+        audio.diagnostic ??
+        (this.graph?.scoreFault?.revision === project.revision
+          ? this.graph.scoreFault.reason
+          : this.reason),
+      matchingProfile:
+        this.matchingProfile?.documentId === project.documentId &&
+        this.matchingProfile.revision === project.revision &&
+        !this.matchingProfile.approved,
+      tracks:
+        native?.tracks.flatMap((track) => {
+          const trackId = ids.get(track.trackKey);
+          if (!trackId) return [];
+          return [
+            {
+              trackId,
+              source: track.source.kind,
+              clipId: clip(track.source.instanceId)?.id,
+              instanceId: track.source.instanceId?.toString(),
+              sceneId: clip(track.source.instanceId)?.sceneId,
+              pending: track.pending && {
+                commandId: track.pending.commandId.toString(),
+                source: track.pending.source.kind,
+                clipId: clip(track.pending.source.instanceId)?.id,
+                sceneId: clip(track.pending.source.instanceId)?.sceneId,
+                beat: track.pending.crossing?.beat,
+                pass: track.pending.crossing?.pass.toString(),
+                frame: track.pending.crossing?.frame.toString(),
+              },
+              issue: this.trackIssues.get(trackId),
+            },
+          ];
+        }) ?? [],
+    };
+  }
+
+  private publishStatus(): void {
+    const status = this.status();
+    const projected = JSON.stringify({ ...status, sequence: '' });
+    if (projected === this.projected) return;
+    this.projected = projected;
+    this.deps.notify({ ...status, sequence: (++this.sequence).toString() });
+  }
+
+  private audioFence(): ProjectAudioFence | null {
+    const { documentId, generation } = this.coordinator.snapshot();
+    return documentId ? { documentId, generation } : null;
+  }
+
+  async play(canStart: () => boolean = () => true): Promise<boolean | null> {
+    if (!canStart()) return false;
+    this.syncProject();
+    const fence = this.audioFence();
+    if (!fence || !this.deps.enabled()) return null;
+    if (this.exclusive) return false;
+    const state = await this.coordinator.acquire(fence);
+    if (!state) return false;
+    if (!canStart()) {
+      await this.coordinator.stop(fence);
+      return false;
+    }
+    await this.editQueue;
+    const graph = this.graph;
+    if (state.readiness !== 'ready' || !state.native || !graph) return null;
+    const native = await graph.handle.read();
+    const current = () =>
+      canStart() &&
+      this.graph === graph &&
+      !graph.signal.aborted &&
+      this.deps.readProject().revision === graph.scoreDocumentRevision;
+    if (!current()) return false;
+    if (native.transport === 'playing' && native.scoreParticipating) return true;
+    const { prepared } = graph;
+    if (native.transport === 'stopped' && this.deps.readProject().data?.isLoopRendering()) {
+      const loop = await this.musical(fence, native, {
+        kind: 'set-loop',
+        loop: { startBeat: prepared.startBeat, endBeat: prepared.endBeat },
+      });
+      if (!admitted(loop)) return false;
+    }
+    if (!current()) return false;
+    const result = await this.musical(
+      fence,
+      native,
+      native.transport === 'playing'
+        ? { kind: 'join-score' }
+        : {
+            kind: 'play',
+            positionBeat: prepared.startBeat,
+            boundedEndBeat: prepared.bounded ? prepared.endBeat : undefined,
+          },
+    );
+    if (!admitted(result)) return false;
+    return (await this.awaitControl(graph, result.identity)).code === 'applied';
+  }
+
+  async stop(): Promise<boolean> {
+    const fence = this.audioFence();
+    const state = this.coordinator.snapshot();
+    if (!fence || (state.readiness !== 'preparing' && state.readiness !== 'ready')) return false;
+    const command =
+      state.native && this.graph ? this.intent(state.native, { kind: 'stop' }) : undefined;
+    await this.coordinator.stop(
+      fence,
+      command as (RuntimeScoreSharedControl & { kind: 'stop' }) | undefined,
+    );
+    if (command && state.native?.transport !== 'stopped') {
+      const deadline = Date.now() + 1500;
+      do {
+        const current = await this.coordinator.refresh(fence);
+        if (!current?.native || current.native.transport === 'stopped') break;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      } while (Date.now() < deadline);
+    }
+    return true;
+  }
+
+  async command(
+    request: SharedPlaybackIntent,
+    requireObservedIntent = false,
+  ): Promise<ClipPlaybackResult> {
+    const status = this.status();
+    if (
+      status.fence === null ||
+      Object.entries(status.fence).some(
+        ([key, value]) =>
+          key !== 'trackIntents' && request[key as keyof typeof status.fence] !== value,
+      )
+    ) {
+      return failed(
+        'The document, musical run, or shared revision changed. Use the current playback controls.',
+      );
+    }
+    const targets = this.intentTargets(request, status);
+    if ('trackId' in request && !targets.length)
+      return failed('That Track is no longer part of the project.');
+    const observed = request.trackIntents;
+    if (
+      targets.length &&
+      ((requireObservedIntent && !observed) ||
+        (observed &&
+          targets.some(
+            (id) =>
+              (Object.hasOwn(observed, id) ? observed[id] : '0') !==
+              (this.trackIntents.get(id) ?? '0'),
+          )))
+    ) {
+      return failed(
+        'A newer playback request already changed this Track. Use its current controls.',
+      );
+    }
+    const id = (++this.nextTrackIntent).toString();
+    for (const target of targets) {
+      this.trackIntents.set(target, id);
+      this.trackIssues.delete(target);
+    }
+    if (targets.length) this.publishStatus();
+    const intent: TrackIntent = {
+      id,
+      targets,
+      clipId: 'clipId' in request ? request.clipId : undefined,
+      current: (trackId) => {
+        const project = this.deps.readProject();
+        const audio = this.coordinator.snapshot();
+        if (
+          project.documentId !== request.documentId ||
+          project.revision !== request.documentRevision ||
+          audio.generation.toString() !== request.generation ||
+          (audio.native?.runToken ?? 0n).toString() !== request.runToken
+        )
+          return false;
+        return trackId
+          ? this.trackIntents.get(trackId) === id
+          : targets.every((target) => this.trackIntents.get(target) === id);
+      },
+    };
+    const result = await this.performCommand(request, intent);
+    if (!result.ok) {
+      for (const trackId of targets.filter((target) => intent.current(target))) {
+        this.trackIssues.set(trackId, {
+          commandId: id,
+          reason: result.reason,
+          clipId: intent.clipId,
+        });
+      }
+      this.publishStatus();
+      if (request.type === 'launch' && intent.current()) {
+        await this.releaseFailedColdLaunch(intent.id, result.reason);
+      }
+    }
+    return result;
+  }
+
+  private async releaseFailedColdLaunch(intentId: string, reason: string): Promise<void> {
+    const fence = this.audioFence();
+    const audio = this.coordinator.snapshot();
+    if (
+      !fence ||
+      audio.effectiveLifetime !== 'renderOnPlay' ||
+      audio.native?.transport !== 'stopped'
+    )
+      return;
+    const current = await this.coordinator.refresh(fence);
+    if (
+      this.nextTrackIntent.toString() !== intentId ||
+      this.graph?.preparingClips.size ||
+      current?.native?.transport !== 'stopped' ||
+      current.native.tracks.some(({ pending }) => pending)
+    )
+      return;
+    this.reason = reason;
+    await this.coordinator.stop(fence);
+  }
+
+  private intentTargets(request: SharedPlaybackIntent, status: SharedPlaybackStatus): string[] {
+    const data = this.deps.readProject().data;
+    const trackIds = () =>
+      Array.from(data?.getScore() ?? []).flatMap((group) =>
+        group instanceof TrackLayerGroup ? group.map((track) => track.getUniqueId()) : [],
+      );
+    if ('trackId' in request) return trackIds().includes(request.trackId) ? [request.trackId] : [];
+    if (request.type === 'launch') {
+      const scene = data?.getClips().getScene(request.sceneId);
+      return (scene?.cells ?? [])
+        .filter((cell) => !request.clipId || (cell.kind === 'clip' && cell.id === request.clipId))
+        .map(({ trackId }) => trackId);
+    }
+    if (request.type === 'return-all') {
+      return status.tracks
+        .filter(({ source, pending }) => source !== 'score' || pending)
+        .map(({ trackId }) => trackId);
+    }
+    if (request.type === 'stop-all-clips') {
+      return trackIds();
+    }
+    return [];
+  }
+
+  private async performCommand(
+    request: SharedPlaybackIntent,
+    intent: TrackIntent,
+  ): Promise<ClipPlaybackResult> {
+    const status = this.status();
+    if (request.type === 'set-lifetime') {
+      const saved = updateProjectAudioLifetimeOverride(
+        this.deps.readProject().filePath,
+        request.lifetime,
+      );
+      if (!saved.ok)
+        return failed(
+          saved.validationIssues?.[0]?.message ??
+            'The project audio preference could not be saved.',
+        );
+      this.syncProject();
+      this.publishStatus();
+      return succeeded;
+    }
+    if (
+      request.type === 'stop-track' &&
+      (status.transport === 'stopped' || status.transport === 'completed') &&
+      !status.tracks.some(({ trackId, pending }) => trackId === request.trackId && pending)
+    ) {
+      return succeeded;
+    }
+    const fence = this.audioFence();
+    if (!fence || !status.available)
+      return failed('Shared playback requires a qualified project audio profile.');
+    try {
+      this.reason = undefined;
+      if (request.type === 'audio-off') {
+        if (this.exclusive) this.exclusive.rearm = false;
+        return (await this.coordinator.audioOff(fence))
+          ? succeeded
+          : failed('Project audio could not be closed.');
+      }
+      if (this.exclusive)
+        return failed('Stop the exclusive audio performance before enabling project audio.');
+      if (request.type === 'use-realtime-profile') {
+        const choice = this.matchingProfile;
+        if (!status.matchingProfile || !choice)
+          return failed('There is no matching realtime profile to select.');
+        choice.approved = true;
+        this.publishStatus();
+        const state = await this.coordinator.audioOn(fence);
+        return state && state.readiness !== 'failed'
+          ? succeeded
+          : failed(state?.diagnostic ?? 'Project audio was replaced.');
+      }
+      if (request.type === 'audio-on') {
+        const selected = await this.coordinator.audioOn(fence);
+        return selected && selected.readiness !== 'failed'
+          ? succeeded
+          : failed(selected?.diagnostic ?? 'Project audio was replaced.');
+      }
+      const state =
+        request.type === 'launch'
+          ? await this.coordinator.acquire(fence)
+          : this.coordinator.snapshot();
+      const native = state?.native;
+      const graph = this.graph;
+      const data = this.deps.readProject().data;
+      if (!native || !graph || !data)
+        return failed(state?.diagnostic ?? 'Project audio is unavailable.');
+      if (intent.targets.length && !intent.targets.some((trackId) => intent.current(trackId)))
+        return failed('A newer playback request replaced this action.');
+      if (
+        ['return-track', 'return-now', 'return-all', 'join-score'].includes(request.type) &&
+        graph.scoreDocumentRevision !== request.documentRevision
+      ) {
+        const fault =
+          graph.scoreFault?.revision === request.documentRevision
+            ? graph.scoreFault.reason
+            : undefined;
+        return failed(
+          fault
+            ? `The current Score revision could not be installed. ${fault}`
+            : 'The current Score revision is still preparing. Try again when project audio is ready.',
+        );
+      }
+      if (request.type === 'join-score') {
+        const result = await this.musical(fence, native, { kind: 'join-score' });
+        return admitted(result) ? succeeded : failed(resultReason(result));
+      }
+      if (request.type === 'pause' || request.type === 'resume' || request.type === 'seek') {
+        const result = await this.musical(
+          fence,
+          native,
+          request.type === 'seek'
+            ? { kind: 'seek', positionBeat: request.positionBeat }
+            : { kind: request.type },
+        );
+        return admitted(result) ? succeeded : failed(resultReason(result));
+      }
+      if (request.type === 'launch')
+        return await this.launch(fence, native, graph, data, request, intent);
+      const parkedTrackStop =
+        request.type === 'stop-track' &&
+        (native.transport === 'stopped' || native.transport === 'completed');
+      if (request.type === 'cancel-track' || parkedTrackStop) {
+        const key = graph.keys.tracks.get(request.trackId);
+        const pending = native.tracks.find((track) => track.trackKey === key)?.pending;
+        if (!pending || key === undefined) {
+          return parkedTrackStop
+            ? succeeded
+            : failed('The queued change was already applied, cancelled or replaced.');
+        }
+        if (request.type === 'cancel-track' && pending.commandId.toString() !== request.commandId)
+          return failed('The queued change was already applied, cancelled or replaced.');
+        const result = await this.musical(
+          fence,
+          native,
+          {
+            kind: 'cancel',
+            targetCommandId: pending.commandId,
+            trackKeys: [key],
+          },
+          intent,
+        );
+        if (!admitted(result)) return failed(resultReason(result));
+        const deadline = Date.now() + 1000;
+        do {
+          const observed = await this.coordinator.refresh(fence);
+          if (!observed?.native || observed.native.runToken !== native.runToken)
+            return failed('The musical run changed before cancellation completed.');
+          const settled = observed.native.results.find(
+            ({ identity }) => identity === result.identity,
+          );
+          if (settled)
+            return settled.code === 'cancelled' ? succeeded : failed(resultReason(settled));
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        } while (Date.now() < deadline);
+        return failed('The engine has not confirmed cancellation.');
+      }
+      if (request.type === 'stop-clip') {
+        const track = native.tracks.find(
+          ({ trackKey }) => trackKey === graph.keys.tracks.get(request.trackId),
+        );
+        if (
+          track?.source.kind !== 'clip' ||
+          track.source.instanceId.toString() !== request.instanceId ||
+          graph.clips.get(track.source.instanceId)?.id !== request.clipId
+        )
+          return failed('That Clip instance is no longer playing.');
+        const result = await this.musical(
+          fence,
+          native,
+          {
+            kind: 'stop-clip',
+            trackKey: track.trackKey,
+            instanceId: track.source.instanceId,
+          },
+          intent,
+        );
+        if (!admitted(result)) return failed(resultReason(result));
+        const confirmed = await this.awaitControl(graph, result.identity);
+        return confirmed.code === 'applied' ? succeeded : failed(resultReason(confirmed));
+      }
+      if (request.type === 'stop-all-clips') {
+        const result = await this.musical(
+          fence,
+          native,
+          {
+            kind: 'stop-all-clips',
+            grid: grids[data.getClips().launchQuantization],
+          },
+          intent,
+        );
+        return admitted(result) ? succeeded : failed(resultReason(result));
+      }
+      const stop = request.type === 'stop-track';
+      const selected =
+        'trackId' in request
+          ? [graph.keys.tracks.get(request.trackId)]
+          : native.tracks
+              .filter((track) => track.source.kind !== 'score' || track.pending !== undefined)
+              .map((track) => track.trackKey);
+      const changes: RuntimeScoreSharedChange[] = selected.flatMap((trackKey) =>
+        trackKey === undefined
+          ? []
+          : [
+              {
+                trackKey,
+                source: { kind: stop ? 'stopped' : 'score' },
+                entry: 'triggerFromStart',
+              },
+            ],
+      );
+      if (!changes.length) return succeeded;
+      const grid =
+        request.type === 'return-now' ? 'immediate' : grids[data.getClips().launchQuantization];
+      const reserved = await this.musical(
+        fence,
+        native,
+        {
+          kind: 'reserve',
+          grid,
+          changes,
+          prepared: true,
+        },
+        intent,
+      );
+      return admitted(reserved) ? succeeded : failed(resultReason(reserved));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (!intent.targets.length && intent.current()) this.reason = reason;
+      this.publishStatus();
+      return failed(reason);
+    }
+  }
+
+  private intent(native: RuntimeScoreSharedSnapshot, body: ControlBody): RuntimeScoreSharedControl {
+    const graph = this.graph;
+    if (!graph) throw new Error('Project audio has stopped.');
+    if (graph.nextCommand <= native.lastCommandId) graph.nextCommand = native.lastCommandId + 1n;
+    return {
+      ...body,
+      owner: native.owner,
+      commandId: graph.nextCommand++,
+      requiredAppliedRevision: native.appliedRevision,
+      runToken: native.runToken,
+    };
+  }
+
+  private async musical(
+    fence: ProjectAudioFence,
+    native: RuntimeScoreSharedSnapshot,
+    body: ControlBody,
+    intent?: TrackIntent,
+  ) {
+    const command = this.intent(native, body);
+    const graph = this.graph;
+    if (intent && graph) {
+      graph.commandIntents.set(command.commandId, intent);
+      if (graph.commandIntents.size > native.limits.appliedRecords)
+        graph.commandIntents.delete(graph.commandIntents.keys().next().value!);
+    }
+    const outcome = await this.coordinator.control(fence, command);
+    if (outcome.status !== 'processed') throw new Error(outcome.reason);
+    return outcome.result;
+  }
+
+  private async start(
+    activation: ProjectAudioFence & { signal: AbortSignal },
+  ): Promise<SharedPlaybackEngineHandle> {
+    // The active project can be edited or undone while probing, preparing media,
+    // or opening the parked host. Only the current authored revision can adopt.
+    for (;;) {
+      activation.signal.throwIfAborted();
+      const project = this.deps.readProject();
+      try {
+        return await this.startRevision(activation, project);
+      } catch (error) {
+        const current = this.deps.readProject();
+        if (
+          activation.signal.aborted ||
+          current.documentId !== activation.documentId ||
+          current.revision === project.revision
+        )
+          throw error;
+      }
+    }
+  }
+
+  private async startRevision(
+    { documentId, generation, signal }: ProjectAudioFence & { signal: AbortSignal },
+    project: Readonly<ProjectSessionSnapshot>,
+  ): Promise<SharedPlaybackEngineHandle> {
+    const { data } = project;
+    const bridge = this.deps.bridge();
+    if (!data || !bridge || project.documentId !== documentId)
+      throw new Error('The project audio owner changed.');
+    let startupAdmitted = false;
+    const isCurrent = () =>
+      !signal.aborted &&
+      this.deps.readProject().documentId === documentId &&
+      (startupAdmitted || this.deps.readProject().revision === project.revision) &&
+      this.deps.bridge() === bridge;
+    const dir = this.deps.projectDirectory();
+    const deviceHarness = this.deps.deviceHarness?.() ?? false;
+    const leases: Lease[] = [];
+    try {
+      const emitMetering = await bridge.probeMixerMeteringSupport();
+      if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
+      const prepared = await this.prepareScore(data, dir, signal, leases, emitMetering);
+      if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
+      qualifySharedPlaybackOrchestra(prepared.startup.csdText);
+      const properties = data.getProjectProperties();
+      const realtime = {
+        sampleRate: Number(properties.sampleRate),
+        channels: Number(properties.channels),
+        ksmps: Number(properties.ksmps),
+        zeroDbFS: properties.useZeroDbFS ? Number(properties.zeroDbFS) : 32768,
+      };
+      const disk = {
+        sampleRate: Number(properties.diskSampleRate),
+        channels: Number(properties.diskChannels),
+        ksmps: Number(properties.diskKsmps),
+        zeroDbFS: properties.diskUseZeroDbFS ? Number(properties.diskZeroDbFS) : 32768,
+      };
+      const keys: SharedPlaybackKeys = { tracks: new Map(), events: new Map() };
+      const revision = BigInt(project.revision) + 1n;
+      const handle = await bridge.startSharedPlayback({
+        startup: {
+          sessionId: generation,
+          isCurrent,
+          describePublicationRejection: (candidate, result) =>
+            publicationRejection(result, candidate, prepared, keys, data),
+          prepare: (initial, owner) => {
+            if (initial.readiness === 'host-fault') {
+              throw new Error(
+                `Shared project audio failed at frame ${initial.frame}. Correct the playback error, then choose Audio On or Play to retry.`,
+              );
+            }
+            if (!initial.retainedClips || initial.retirementThroughCommandId === undefined) {
+              throw new Error('Shared playback needs a Blue Engine that reports Clip retirement.');
+            }
+            const qualified = preflightSharedPlayback({
+              handshake: true,
+              testing: !deviceHarness,
+              packaged: this.deps.packaged?.() ?? false,
+              deviceHarness,
+              useMatchingRunProfile:
+                this.matchingProfile?.documentId === documentId &&
+                this.matchingProfile.revision === project.revision &&
+                this.matchingProfile.approved,
+              realtime,
+              disk,
+              engine: {
+                readiness: initial.readiness,
+                backend: deviceHarness ? 'hardware' : 'null',
+                format: { ...realtime, sampleRate: initial.sampleRate, ksmps: initial.ksmps },
+              },
+            });
+            if (!qualified.eligible) {
+              if (qualified.matchingProfile && isCurrent())
+                this.matchingProfile = { documentId, revision: project.revision, approved: false };
+              throw new Error(qualified.reason);
+            }
+            return makeSharedPlaybackCandidate(
+              prepared,
+              { owner, revision, expectedAppliedRevision: 0n },
+              keys,
+              initial.limits,
+              [],
+              launchGrid(data),
+            );
+          },
+        },
+        csd: prepared.startup.csdText,
+        parameters: prepared.startup.parameters,
+        workingDirectory: dir,
+        engineOptions: this.deps.engineOptions(data, dir),
+        meterBindingMap:
+          prepared.startup.meterBindingMap &&
+          buildMeterBindingMapPayload(data, prepared.startup.meterBindingMap),
+      });
+      if (!isCurrent()) {
+        await handle.dispose();
+        throw new Error('Project audio preparation was cancelled.');
+      }
+      startupAdmitted = true;
+      const graph: Graph = {
+        handle,
+        keys,
+        prepared,
+        clips: new Map(),
+        preparingClips: new Map(),
+        clipLeases: new Map(),
+        capturedClips: new Map(),
+        captureOverflow: false,
+        scoreLeases: new Map(),
+        scoreSubmissions: new Map(),
+        revision,
+        documentRevision: project.revision,
+        scoreDocumentRevision: project.revision,
+        nextCommand: 1n,
+        nextInstance: 1n,
+        commandIntents: new Map(),
+        emitMetering,
+        loopEnabled: data.isLoopRendering(),
+        signal,
+      };
+      this.retainScoreReaders(graph, prepared, leases);
+      for (const lease of leases.splice(0)) lease.release();
+      const client = bridge.getClient();
+      const gateIntent = resolveMixerGateIntent(data.getMixer());
+      if (client && gateIntent && prepared.startup.mixerGateBindings) {
+        const publisher = new MixerGatePublisher({
+          setChannels: (entries) => client.setChannels(entries, { orderedGateWrite: true }),
+          getChannels: (names) => client.getChannels(names),
+        });
+        publisher.setBindings('timeline', prepared.startup.mixerGateBindings);
+        graph.gates = { publisher, values: gateIntent.values };
+      }
+      this.graph = graph;
+      const capturePath = process.env.BLUE_SHARED_PLAYBACK_CAPTURE_PATH;
+      let captured: RuntimeScoreSharedSnapshot | undefined;
+      return {
+        ...handle,
+        read: async () => {
+          const snapshot = await handle.read();
+          if (capturePath) captured = snapshot;
+          return snapshot;
+        },
+        dispose: async () => {
+          if (this.graph === graph) this.graph = null;
+          graph.gates?.publisher.reset('timeline');
+          try {
+            await handle.dispose();
+            if (capturePath && captured)
+              await this.writeCaptureActions(capturePath, captured, graph, documentId);
+          } finally {
+            for (const lease of graph.scoreLeases.values()) lease.release();
+            for (const lease of graph.clipLeases.keys()) lease.release();
+          }
+        },
+      };
+    } catch (error) {
+      for (const lease of leases) lease.release();
+      throw error;
+    }
+  }
+
+  private async writeCaptureActions(
+    path: string,
+    observed: RuntimeScoreSharedSnapshot,
+    graph: Graph,
+    documentId: string,
+  ): Promise<void> {
+    const applied = observed.records
+      .map(({ result }) => result)
+      .filter(({ code }) => code === 'applied');
+    const plays = applied.filter(({ kind }) => kind === 'play');
+    const master = await stat(path).catch(() => null);
+    const complete = Boolean(
+      master?.isFile() &&
+      master.size > 16 &&
+      this.deps.readProject().documentId === documentId &&
+      graph.prepared.bounded &&
+      observed.transport === 'stopped' &&
+      plays.length === 1 &&
+      plays[0]!.runToken !== observed.runToken &&
+      !applied.some(({ kind }) => kind === 'stop') &&
+      !observed.overflow &&
+      !graph.captureOverflow,
+    );
+    await writeFile(
+      `${path}.actions.json`,
+      JSON.stringify(
+        {
+          version: 1,
+          complete,
+          overflow: observed.overflow || graph.captureOverflow,
+          trackKeys: Object.fromEntries(graph.keys.tracks),
+          clips: [...graph.capturedClips].map(([instanceId, { id: clipId, sceneId }]) => ({
+            instanceId,
+            clipId,
+            sceneId,
+          })),
+          records: observed.records,
+        },
+        (_key, value: unknown) => (typeof value === 'bigint' ? value.toString() : value),
+      ),
+    );
+  }
+
+  private retainScoreReaders(graph: Graph, prepared: Eligible, leases: Lease[]): void {
+    for (const media of prepared.scoreMedia.values()) {
+      const key = scoreMediaKey(media);
+      if (graph.scoreLeases.has(key)) continue;
+      const index = leases.findIndex(({ path }) => embeddedScorePath(path) === media.path);
+      if (index >= 0) graph.scoreLeases.set(key, leases.splice(index, 1)[0]!);
+    }
+  }
+
+  private retireScoreReaders(graph: Graph, native: RuntimeScoreSharedSnapshot): void {
+    if (!native.retainedScoreReaders || !graph.scoreLeases.size) return;
+    const retained = new Set(native.retainedScoreReaders.map(scoreMediaKey));
+    // Active app bindings can seed a Clip publication. Queued submissions keep
+    // their paths until admission, after which native tracks PCM ownership.
+    for (const prepared of [graph.prepared, ...graph.scoreSubmissions.values()]) {
+      for (const event of prepared.events) {
+        const media = prepared.scoreMedia.get(event.key);
+        if (media) retained.add(scoreMediaKey(media));
+      }
+    }
+    for (const [key, lease] of graph.scoreLeases) {
+      if (!retained.has(key)) {
+        graph.scoreLeases.delete(key);
+        lease.release();
+      }
+    }
+  }
+
+  private async publishScoreCandidate(
+    graph: Graph,
+    prepared: Eligible,
+    candidate: RuntimeScoreSharedCandidate,
+    leases: Lease[] = [],
+  ): Promise<RuntimeScoreSharedResult> {
+    graph.scoreSubmissions.set(candidate.revision, prepared);
+    let mayOwnReaders = true;
+    try {
+      const result = await graph.handle.publish(candidate);
+      mayOwnReaders = admitted(result);
+      return result;
+    } finally {
+      // A lost response can follow admission. Let the authoritative snapshot
+      // retire those leases and let the attempt release explicit rejections.
+      if (mayOwnReaders && this.graph === graph && !graph.signal.aborted)
+        this.retainScoreReaders(graph, prepared, leases);
+      graph.scoreSubmissions.delete(candidate.revision);
+    }
+  }
+
+  private retainClips(
+    graph: Graph,
+    clips: readonly SharedClip[],
+    publication: bigint,
+    evidenceLimit: number,
+    leases: Lease[],
+  ): void {
+    for (const clip of clips) {
+      const { instanceId } = clip.wire;
+      graph.clips.set(instanceId, { ...clip, publication });
+      if (process.env.BLUE_SHARED_PLAYBACK_CAPTURE_PATH && !graph.capturedClips.has(instanceId)) {
+        if (graph.capturedClips.size < evidenceLimit)
+          graph.capturedClips.set(instanceId, { id: clip.id, sceneId: clip.sceneId });
+        else graph.captureOverflow = true;
+      }
+      if (!clip.lease || !clip.reader) continue;
+      const key = clipLeaseKey(instanceId, clip.reader.entry.mediaRevision);
+      if ([...graph.clipLeases.values()].some((held) => held.has(key))) continue;
+      let held = graph.clipLeases.get(clip.lease);
+      if (!held) {
+        held = new Map();
+        graph.clipLeases.set(clip.lease, held);
+        const staged = leases.indexOf(clip.lease);
+        if (staged >= 0) leases.splice(staged, 1);
+      }
+      held.set(key, { instanceId, publication });
+    }
+  }
+
+  private retireClips(graph: Graph, native: RuntimeScoreSharedSnapshot): void {
+    if (
+      !native.retainedClips ||
+      native.retirementThroughCommandId === undefined ||
+      native.retirementThroughCommandId < native.lastCommandId
+    )
+      return;
+    const retainedInstances = new Set(native.retainedClips.map(({ instanceId }) => instanceId));
+    const canRetire = (instanceId: bigint, publication: bigint) =>
+      publication <= native.appliedRevision && !graph.preparingClips.has(instanceId);
+    for (const [instanceId, clip] of graph.clips) {
+      if (!retainedInstances.has(instanceId) && canRetire(instanceId, clip.publication ?? 0n))
+        graph.clips.delete(instanceId);
+    }
+    const retainedMedia = new Set(
+      native.retainedClips.map(({ instanceId, mediaRevision }) =>
+        clipLeaseKey(instanceId, mediaRevision),
+      ),
+    );
+    for (const [lease, held] of graph.clipLeases) {
+      for (const [key, { instanceId, publication }] of held) {
+        if (!retainedMedia.has(key) && canRetire(instanceId, publication)) held.delete(key);
+      }
+      if (!held.size) {
+        graph.clipLeases.delete(lease);
+        lease.release();
+      }
+    }
+  }
+
+  private async prepareScore(
+    data: BlueData,
+    dir: string | null,
+    signal: AbortSignal,
+    leases: Lease[],
+    emitMetering: boolean,
+  ): Promise<Eligible> {
+    const sfDir = this.deps.sampleDirectory?.(data, dir) ?? process.env.SFDIR ?? null;
+    const readers = Array.from(data.getScore()).flatMap((group) =>
+      group instanceof TrackLayerGroup
+        ? group.flatMap((track) =>
+            track.filter((item): item is AudioClip => item instanceof AudioClip),
+          )
+        : [],
+    );
+    const settings = getClipPlaybackProfile(data);
+    const bounded = new Set(
+      readers
+        .filter((clip) => clip.getExcerpt() || needsPreparedClipAudio(clip))
+        .map((clip) => clip.getAudioFile()),
+    );
+    const layout = preflightBlueEngineScoreAudioLayout(data, {
+      projectDirectory: dir,
+      sfDir,
+      clipAudioFiles: new Set(readers.map((clip) => clip.getAudioFile())),
+      boundedClipAudioFiles: bounded,
+    });
+    if (!layout.success)
+      throw new Error(
+        layout.diagnostics[0]?.message ?? 'The original Score audio media is unavailable.',
+      );
+    const paths = new Map<string, string>();
+    const bySource = new Map<string, AudioClip>();
+    for (const clip of readers) {
+      const key = getRuntimeScoreSourceIdentity(clip);
+      bySource.set(key, clip);
+      if (!needsPreparedClipAudio(clip)) continue;
+      signal.throwIfAborted();
+      const lease = await this.prepareScoreReader(
+        clip,
+        settings,
+        dir,
+        sfDir,
+        layout.manifest,
+        signal,
+      );
+      leases.push(lease);
+      paths.set(key, embeddedScorePath(lease.path));
+    }
+    const prepared = prepareSharedScore(data, {
+      layoutManifest: layout.manifest,
+      emitMetering,
+      getSourceIdentity: getRuntimeScoreSourceIdentity,
+      preparedAudioBySourceKey: paths,
+    });
+    if (!prepared.eligible) throw new Error(prepared.reason);
+    const scoreMedia = new Map<string, SharedScoreMedia>();
+    const byPath = new Map<string, Omit<SharedScoreMedia, 'name'>>();
+    for (const event of prepared.events) {
+      if (!event.readerEntry) continue;
+      const clip = bySource.get(event.key)!;
+      const file = clip.getAudioFile();
+      const name = clip.getName() || file;
+      const workerPath = paths.get(event.key);
+      const path = workerPath ?? layout.manifest?.playbackPaths?.get(file);
+      if (!path) throw new Error(`Relink the original Score recording “${name}”.`);
+      let binding = byPath.get(path);
+      if (!binding) {
+        // Prepared worker files have private paths and are immutable while
+        // leased. Raw media can be replaced at the same path and must be read
+        // on project preparation, never on an unrelated launch publication.
+        let mediaRevision = 1n;
+        if (!workerPath) {
+          const frames = layout.manifest?.observations.get(file)?.frameCount;
+          const verified = frames && (await fingerprintAudioFileExcerpt(path, 0, frames, signal));
+          if (!verified) throw new Error(`Verify the original Score recording “${name}”.`);
+          mediaRevision = BigInt(`0x${verified.digest.slice(0, 16)}`) || 1n;
+        }
+        binding = {
+          path,
+          mediaId: createHash('sha256').update(path).digest().readBigUInt64LE() | (1n << 63n),
+          mediaRevision,
+        };
+        byPath.set(path, binding);
+      }
+      scoreMedia.set(event.key, { ...binding, name });
+    }
+    return { ...prepared, scoreMedia };
+  }
+
+  private async prepareScoreReader(
+    clip: AudioClip,
+    settings: ReturnType<typeof getClipPlaybackProfile>,
+    dir: string | null,
+    sfDir: string | null,
+    manifest: AudioLayoutManifest | null,
+    signal: AbortSignal,
+  ): Promise<Lease> {
+    const name = clip.getAudioFile();
+    const source = manifest?.observations.get(name);
+    const sourcePath = findClipAudioFile(name, {
+      projectDirectory: dir,
+      sfDir,
+    });
+    if (
+      !sourcePath ||
+      source?.status !== 'verified' ||
+      !source.sampleRate ||
+      !source.frameCount ||
+      source.channels === 'unsupported'
+    ) {
+      throw new Error(`Verify the original Score recording ${clip.getName() || name}.`);
+    }
+    const excerpt = clip.getExcerpt();
+    const mode = excerpt?.mode ?? 'original';
+    return this.deps.prepareMedia.prepare(
+      {
+        sourcePath,
+        sourceInSeconds: excerpt ? clip.getFileStartTime() : 0,
+        sourceOutSeconds: excerpt?.endSeconds ?? source.frameCount / source.sampleRate,
+        sourceSampleRate: source.sampleRate,
+        sourceFrames: source.frameCount,
+        channels: source.channels,
+        mode,
+        fullFile: !excerpt,
+        sourceBpm: isSyncedAudioClipMode(mode) ? excerpt?.sourceBpm : undefined,
+        targetBpm: settings.bpm,
+        outputSampleRate: settings.sampleRate,
+        outputPrecision: 'float64',
+        clipName: clip.getName() || name,
+        gainDb: clip.getGainDb(),
+        transposeSemitones: clip.getTransposeSemitones(),
+        detuneCents: clip.getDetuneCents(),
+        reverse: clip.isReverse(),
+        invertPolarity: clip.isInvertPolarity(),
+        channelMode: clip.getChannelMode(),
+      },
+      signal,
+    );
+  }
+
+  private async launch(
+    fence: ProjectAudioFence,
+    native: RuntimeScoreSharedSnapshot,
+    graph: Graph,
+    data: BlueData,
+    request: Extract<SharedPlaybackIntent, { type: 'launch' }>,
+    intent: TrackIntent,
+  ): Promise<ClipPlaybackResult> {
+    const scene = data.getClips().getScene(request.sceneId);
+    const changes: RuntimeScoreSharedChange[] = [];
+    const selection: { sceneId: string; clipId: string }[] = [];
+    const instances = new Map<string, bigint>();
+    const trackIds = new Map<number, string>();
+    for (const cell of scene?.cells ?? []) {
+      if (request.clipId && (cell.kind !== 'clip' || cell.id !== request.clipId)) continue;
+      if (!intent.current(cell.trackId)) continue;
+      const trackKey = graph.keys.tracks.get(cell.trackId);
+      if (trackKey === undefined) throw new Error('The selected Track changed before launch.');
+      trackIds.set(trackKey, cell.trackId);
+      if (cell.kind === 'stop') {
+        changes.push({ trackKey, source: { kind: 'stopped' }, entry: 'triggerFromStart' });
+      } else {
+        const instanceId = graph.nextInstance++;
+        instances.set(cell.id, instanceId);
+        selection.push({ sceneId: request.sceneId, clipId: cell.id });
+        changes.push({
+          trackKey,
+          source: { kind: 'clip', instanceId },
+          entry: data.getClips().launchMode,
+        });
+      }
+    }
+    if (!changes.length) return failed('This launch has no Track changes.');
+    const unpublished = [...graph.preparingClips.keys()].filter(
+      (instanceId) => !graph.clips.has(instanceId),
+    );
+    if (unpublished.length + graph.clips.size + selection.length > native.limits.clips) {
+      return failed('Too many Clips are being prepared. Cancel a pending launch or try again.');
+    }
+    const grid: RuntimeScoreSharedGrid = grids[data.getClips().launchQuantization];
+    const reserve = (snapshot: RuntimeScoreSharedSnapshot, prepared: boolean, members = changes) =>
+      this.musical(fence, snapshot, { kind: 'reserve', grid, changes: members, prepared }, intent);
+    if (!selection.length) {
+      const result = await reserve(native, true);
+      return admitted(result) ? succeeded : failed(resultReason(result));
+    }
+    // None admits an already prepared binding to the first unprocessed block.
+    // A timed request instead owns its original crossing throughout preparation.
+    let reservation: RuntimeScoreSharedResult | undefined;
+    const leases: Lease[] = [];
+    for (const { sceneId, clipId } of selection)
+      graph.preparingClips.set(instances.get(clipId)!, { id: clipId, sceneId });
+    try {
+      if (grid !== 'immediate') {
+        reservation = await reserve(native, false);
+        if (!admitted(reservation)) return failed(resultReason(reservation));
+        const retained = await this.awaitControl(graph, reservation.identity);
+        if (!admitted(retained)) return failed(resultReason(retained));
+      }
+      const clips = await this.prepareClipBindings(
+        data,
+        graph.prepared,
+        graph,
+        selection,
+        instances,
+        leases,
+      );
+      if (this.deps.readProject().revision !== request.documentRevision || this.graph !== graph) {
+        throw new Error('The project changed before the Clip was ready.');
+      }
+      const latest = await graph.handle.read();
+      if (latest.runToken !== native.runToken)
+        throw new Error('The musical run changed before the Clip was ready.');
+      const survives = (trackKey: number) => intent.current(trackIds.get(trackKey)!);
+      const surviving = changes.filter(({ trackKey }) => survives(trackKey));
+      if (!surviving.length) throw new Error('A newer playback request replaced this launch.');
+      if (reservation) {
+        const reservationId = reservation.identity;
+        const reserved = latest.results.find(({ identity }) => identity === reservationId);
+        if (
+          (reserved && !['reserved', 'ready'].includes(reserved.code)) ||
+          (reservation.crossing && latest.frame > reservation.crossing.frame)
+        ) {
+          throw new Error(
+            reserved && !admitted(reserved)
+              ? resultReason(reserved)
+              : 'The reserved playback boundary passed before the source was ready.',
+          );
+        }
+        const replaced = changes
+          .filter(({ trackKey }) => !survives(trackKey))
+          .map(({ trackKey }) => trackKey);
+        if (replaced.length)
+          await this.musical(fence, latest, {
+            kind: 'cancel',
+            targetCommandId: reservation.identity,
+            trackKeys: replaced,
+          });
+      }
+      const preparedClips = clips.filter(({ wire }) => survives(wire.trackKey!));
+      const publishedClips = [...neededClips(graph, latest), ...preparedClips];
+      const prepared = graph.prepared;
+      const candidate = makeSharedPlaybackCandidate(
+        prepared,
+        {
+          owner: latest.owner,
+          revision: ++graph.revision,
+          expectedAppliedRevision: latest.appliedRevision,
+        },
+        graph.keys,
+        latest.limits,
+        publishedClips.map(({ wire }) => wire),
+        launchGrid(data),
+        clipReaderEntries(publishedClips),
+      );
+      const publication = await this.publishScoreCandidate(graph, prepared, candidate);
+      if (!admitted(publication)) {
+        throw new Error(
+          publicationRejection(
+            publication,
+            candidate,
+            prepared,
+            graph.keys,
+            data,
+            publishedClips,
+          ) ?? resultReason(publication),
+        );
+      }
+      this.retainClips(
+        graph,
+        preparedClips,
+        candidate.revision,
+        latest.limits.appliedRecords,
+        leases,
+      );
+      const readySnapshot = await this.awaitRevision(graph, candidate.revision, native.runToken);
+      const readyChanges = surviving.filter(({ trackKey }) => survives(trackKey));
+      if (!readyChanges.length) throw new Error('A newer playback request replaced this launch.');
+      if (reservation) {
+        const replaced = surviving
+          .filter(({ trackKey }) => !survives(trackKey))
+          .map(({ trackKey }) => trackKey);
+        if (replaced.length)
+          await this.musical(fence, readySnapshot, {
+            kind: 'cancel',
+            targetCommandId: reservation.identity,
+            trackKeys: replaced,
+          });
+      }
+      const ready = reservation
+        ? await this.musical(fence, readySnapshot, {
+            kind: 'ready',
+            targetCommandId: reservation.identity,
+          })
+        : await reserve(readySnapshot, true, readyChanges);
+      if (!admitted(ready)) return failed(resultReason(ready));
+      const confirmed = await this.awaitControl(graph, ready.identity);
+      return admitted(confirmed) ? succeeded : failed(resultReason(confirmed));
+    } catch (error) {
+      const current = reservation && (await graph.handle.read().catch(() => null));
+      if (reservation && current?.runToken === native.runToken) {
+        await this.musical(fence, current, {
+          kind: 'cancel',
+          targetCommandId: reservation.identity,
+        }).catch(() => {});
+      }
+      throw error;
+    } finally {
+      for (const instanceId of instances.values()) graph.preparingClips.delete(instanceId);
+      await Promise.all(leases.map((lease) => lease.release()));
+    }
+  }
+
+  private async awaitControl(graph: Graph, commandId: bigint): Promise<RuntimeScoreSharedResult> {
+    const deadline = Date.now() + 1000;
+    do {
+      graph.signal.throwIfAborted();
+      const snapshot = await graph.handle.read();
+      const result = snapshot.results.find(({ identity }) => identity === commandId);
+      if (result) return result;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } while (Date.now() < deadline);
+    throw new Error('Blue Engine did not confirm the playback request.');
+  }
+
+  private async prepareClipBindings(
+    data: BlueData,
+    score: Eligible,
+    graph: Graph,
+    selection: readonly { sceneId: string; clipId: string }[],
+    instances: ReadonlyMap<string, bigint>,
+    leases: Lease[],
+  ): Promise<SharedClip[]> {
+    const base = clipMediaBasePath(this.deps.readProject());
+    const directory = base ? dirname(base) : this.deps.projectDirectory();
+    const byClip = new Map<string, Lease>();
+    const prepared = await prepareProjectClips(data, selection, directory, {
+      sfDir: this.deps.sampleDirectory?.(data, directory) ?? process.env.SFDIR,
+      compiled: { ...score, tempo: [score.tempo[0]!], clips: [] },
+      preparation: this.deps.prepareMedia,
+      outputPrecision: 'float64',
+      sharedOrchestra: true,
+      scope: {
+        signal: graph.signal,
+        retain: (lease, clipId) => {
+          if (clipId) byClip.set(clipId, lease);
+          leases.push(lease);
+        },
+      },
+    });
+    if (!prepared.eligible) throw new Error(prepared.reason);
+    const scenes = new Map(selection.map(({ clipId, sceneId }) => [clipId, sceneId]));
+    return prepared.clips.map((clip) => {
+      const instanceId = instances.get(clip.clipId)!;
+      const events = clip.events.map((event, index) => ({ ...event, key: BigInt(index + 1) }));
+      const binding: SharedClip = {
+        id: clip.clipId,
+        sceneId: scenes.get(clip.clipId)!,
+        lease: byClip.get(clip.clipId),
+        wire: {
+          instanceId,
+          trackKey: graph.keys.tracks.get(clip.trackId),
+          durationBeats: clip.durationBeats,
+          loop: clip.loop,
+          audioReader: clip.audioReader,
+          events,
+        },
+      };
+      if (clip.readerEntry) {
+        const { renderedStart, renderedEnd, entryFrame } = clip.readerEntry;
+        const source =
+          'audioSourcesByClipId' in prepared
+            ? prepared.audioSourcesByClipId?.get(clip.clipId)
+            : undefined;
+        const event = events[0]!;
+        const signature = JSON.stringify([
+          source,
+          event.pfields,
+          renderedStart,
+          renderedEnd,
+          entryFrame,
+        ]);
+        const previous = graph.clips.get(instanceId)?.reader;
+        binding.reader =
+          previous?.signature === signature
+            ? previous
+            : {
+                signature,
+                entry: {
+                  eventKey: event.key,
+                  mediaRevision: (previous?.entry.mediaRevision ?? 0n) + 1n,
+                  renderedStart: BigInt(renderedStart),
+                  renderedEnd: BigInt(renderedEnd),
+                  entryFrame: BigInt(entryFrame),
+                },
+              };
+      }
+      return binding;
+    });
+  }
+
+  private async awaitRevision(graph: Graph, revision: bigint, runToken: bigint) {
+    const deadline = Date.now() + 500;
+    do {
+      const snapshot = await graph.handle.read();
+      if (snapshot.runToken !== runToken)
+        throw new Error('The musical run changed before the Clip was ready.');
+      if (snapshot.appliedRevision === revision) return snapshot;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    } while (Date.now() < deadline);
+    throw new Error('Blue Engine did not confirm the prepared source revision.');
+  }
+}

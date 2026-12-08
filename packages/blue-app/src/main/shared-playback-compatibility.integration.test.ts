@@ -1,0 +1,1134 @@
+import { existsSync } from 'node:fs';
+import { mkdtemp, open, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  AudioClip,
+  BlueData,
+  GenericInstrument,
+  GenericScore,
+  LiveObject,
+  TimeBehavior,
+  ScoreTrack,
+  TrackLayerGroup,
+  type PolyObject,
+} from '@blue/data';
+import type { RuntimeScoreSharedSnapshot } from '@blue/engine-client';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+
+import {
+  createSharedPlaybackProject,
+  createSharedPlaybackStemWav,
+} from '../../../blue-data/src/test-support/shared-playback-project';
+import { decodeWavFile } from '../../../blue-data/src/test-support/csd-render-fixtures';
+import {
+  createDefaultProgramSettings,
+  type ProjectAudioLifetime,
+} from '../shared/program-settings';
+import {
+  RENDER_OPERATION_STATUS_CHANNEL,
+  type RenderOperationStatus,
+} from '../shared/render-freeze-contract';
+import { BlueLiveEngineSession } from './blue-live-engine';
+import { BlueLiveTriggerController } from './blue-live-trigger-controller';
+import { ClipStretchPreparation } from './clip-stretch-preparation';
+import { EngineBridge } from './engine-bridge';
+import { EngineRuntimeService } from './engine-runtime';
+import { ProjectHistory } from './project-history';
+import { createDeferred, MockHistoryContext } from './project-history-test-support';
+import { clearSettingsCache, setSettingsFilePathForTesting } from './program-settings-store';
+import { ProjectSession } from './project-session';
+import { createRenderFreezeCoordinator } from './render-freeze-coordinator';
+import { SharedProjectPlayback } from './shared-project-playback';
+import {
+  assignScoreObjectId,
+  reconcileMixerWithArrangement,
+  type ScoreObjectEditorTargetSnapshot,
+} from '../shared/project-editor';
+
+vi.mock('electron', () => ({
+  app: { getPath: () => tmpdir() },
+  BrowserWindow: class {},
+  dialog: { showSaveDialog: vi.fn() },
+  shell: { showItemInFolder: vi.fn() },
+}));
+vi.mock('./workbench-window-host', () => ({ broadcastToWorkbenchWindows: () => {} }));
+
+const root = fileURLToPath(new URL('../../../../', import.meta.url));
+const sidecar = process.env.BLUE_ENGINE_PATH;
+const oldSidecar = process.env.BLUE_OLD_ENGINE_PATH;
+const requireStock = process.env.BLUE_REQUIRE_SHARED_PLAYBACK_TESTS === '1';
+const requireOld = process.env.BLUE_REQUIRE_LEGACY_ENGINE_TESTS === '1';
+const lifetimes = ['renderOnPlay', 'alwaysOn'] as const;
+const nullOptions = ['-+rtaudio=null', '-odac', '-d', '-m0'];
+const window = {
+  isDestroyed: () => false,
+  webContents: { isDestroyed: () => false, send: vi.fn() },
+} as never;
+
+let directory: string;
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'blue-shared-compatibility-'));
+  setSettingsFilePathForTesting(join(directory, 'settings.json'));
+  clearSettingsCache();
+  vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+});
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  clearSettingsCache();
+  await rm(directory, { force: true, recursive: true });
+});
+
+function runtime(enginePath: string) {
+  return new EngineRuntimeService({
+    isPackaged: false,
+    repoRoot: root,
+    resourcesPath: root,
+    getSettingsEnginePath: () => enginePath,
+    getCsoundLibraryPath: () => process.env.CSOUND_LIBRARY_PATH ?? '',
+  });
+}
+
+function installed(path: string | undefined, label: string): string {
+  if (!(path && existsSync(path))) throw new Error(`Set ${label} to the installed engine binary.`);
+  return path;
+}
+
+function roundTripFixture() {
+  return BlueData.loadFromString(createSharedPlaybackProject().data.saveToString());
+}
+
+function harness(
+  data: BlueData,
+  bridge: EngineBridge | null,
+  service: EngineRuntimeService | null,
+  enabled: () => boolean,
+) {
+  const filename = join(directory, 'compatibility.blue');
+  const project = new ProjectSession();
+  project.replace(data, filename);
+  const preparation = new ClipStretchPreparation({
+    executeCsound: (request, hooks) => {
+      if (!service) throw new Error('Unexpected media preparation.');
+      return service.executeCsound(request, hooks);
+    },
+  });
+  const shared = new SharedProjectPlayback({
+    enabled,
+    readProject: () => project.read(),
+    bridge: () => bridge,
+    projectDirectory: () => directory,
+    engineOptions: () => [...nullOptions],
+    prepareMedia: preparation,
+    notify: () => {},
+  });
+  const selectLifetime = async (lifetime: ProjectAudioLifetime) => {
+    const selected = await shared.command({
+      ...shared.status().fence!,
+      type: 'set-lifetime',
+      lifetime,
+    });
+    expect(selected).toEqual({ ok: true });
+    expect(shared.status().desired).toBe(lifetime);
+  };
+  const startOrdinaryScore = async () => {
+    if (!bridge) throw new Error('The test requires an ordinary Score bridge.');
+    const render = data.toRealtimePlaybackCSD();
+    const playback = await bridge.playCSD(render.csdText, render.parameters, undefined, directory, [
+      ...nullOptions,
+    ]);
+    expect(playback, playback.errorMessage).toMatchObject({ ok: true });
+    expect(bridge.hasRuntimeScorePlayback()).toBe(false);
+    await bridge.stopEngine(false);
+  };
+  return {
+    filename,
+    project,
+    shared,
+    preparation,
+    selectLifetime,
+    startOrdinaryScore,
+    async dispose() {
+      await shared.dispose();
+      await bridge?.stopEngine(false);
+      await preparation.dispose();
+    },
+  };
+}
+
+function fixtureStem(data: BlueData, groupId: string, trackId: string) {
+  const groupIndex = data
+    .getScore()
+    .findIndex((group) => group instanceof TrackLayerGroup && group.getUniqueId() === groupId);
+  const group = data.getScore()[groupIndex] as TrackLayerGroup;
+  const layerIndex = group.findIndex((track) => track.getUniqueId() === trackId);
+  const track = group[layerIndex]!;
+  const clip = track[0] as AudioClip;
+  return { groupIndex, group, layerIndex, track, clip };
+}
+
+function fixtureStemTarget(
+  data: BlueData,
+  groupId: string,
+  trackId: string,
+): ScoreObjectEditorTargetSnapshot {
+  const { groupIndex, layerIndex, clip } = fixtureStem(data, groupId, trackId);
+  return {
+    selectionId: assignScoreObjectId(clip, 'aclp'),
+    selectedObjectType: 'AudioClip',
+    editorObjectType: 'AudioClip',
+    ownerKind: 'timeline',
+    displayContext: 'timeline',
+    supportsTimeBehavior: false,
+    supportsRepeatPoint: false,
+    supportsNoteProcessorChain: false,
+    location: {
+      rootGroupIndex: groupIndex,
+      rootGroupId: groupId,
+      containerPath: [],
+      layerIndex,
+      objectIndex: 0,
+      trackId,
+      layerKind: 'track',
+    },
+  };
+}
+
+it.runIf(Boolean(requireStock || sidecar)).each([false, true])(
+  'shares one large Score PCM allocation with an unrelated Clip (duplicate Score Track: %s)',
+  async (duplicate) => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const stemPath = join(directory, 'large-stem.wav');
+    const wav = createSharedPlaybackStemWav(48_000);
+    const payloadBytes = 36 * 1024 * 1024;
+    const header = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+    header.setUint32(4, payloadBytes + 36, true);
+    header.setUint32(40, payloadBytes, true);
+    const recording = await open(stemPath, 'w');
+    try {
+      await recording.writeFile(wav);
+      await recording.truncate(payloadBytes + 44);
+    } finally {
+      await recording.close();
+    }
+    const fixture = createSharedPlaybackProject({ sampleRate: 48_000, stemPath });
+    const data = BlueData.loadFromString(fixture.data.saveToString());
+    const { group, clip } = fixtureStem(data, fixture.groupId, fixture.stemTrackId!);
+    clip.setAudioDuration(payloadBytes / (4 * 48_000));
+    if (duplicate) {
+      const second = new ScoreTrack();
+      second.setName('Second Score reader');
+      second.push(AudioClip.copyFrom(clip));
+      group.push(second);
+    }
+    data.getClips().launchQuantization = 'None';
+    reconcileMixerWithArrangement(data);
+    const app = harness(data, bridge, service, () => true);
+    try {
+      expect(await app.shared.play(), app.shared.status().reason).toBe(true);
+      await vi.waitFor(() => expect(app.shared.status().transport).toBe('playing'));
+      const originalHost = bridge.getActiveSession();
+      const unavailablePath = join(directory, 'unavailable-stem.wav');
+      await rename(stemPath, unavailablePath);
+      try {
+        expect(
+          await app.shared.command({
+            ...app.shared.status().fence!,
+            type: 'launch',
+            sceneId: fixture.sceneId,
+          }),
+        ).toEqual({ ok: true });
+      } finally {
+        await rename(unavailablePath, stemPath);
+      }
+      const bass = () =>
+        app.shared.status().tracks.find(({ trackId }) => trackId === fixture.bassTrackId);
+      await vi.waitFor(() => expect(bass()?.source).toBe('clip'));
+      const activeClip = bass();
+      expect(bridge.getActiveSession()).toBe(originalHost);
+
+      // Keep the exact filename, length, and apparent write time. The changed
+      // samples need a different resident generation, which exceeds 256 MiB
+      // while the original 144 MiB allocation is held by the current Score.
+      const before = await stat(stemPath);
+      const changed = await open(stemPath, 'r+');
+      try {
+        await changed.write(Buffer.from([1, 2]), 0, 2, 44);
+      } finally {
+        await changed.close();
+      }
+      await utimes(stemPath, before.atime, before.mtime);
+      const history = new ProjectHistory({
+        session: app.project,
+        publishUpdated: () => app.shared.onProjectEdit(),
+      });
+      const context = new MockHistoryContext('score-media-identity');
+      const current = app.project.read();
+      const applied = app.shared.status().fence!.appliedRevision;
+      expect(
+        await history.commit(
+          context.nextCommitRequest(
+            current.documentId!,
+            current.revision,
+            'Rename Score recording',
+            [
+              {
+                score: {
+                  type: 'updateSharedProperties',
+                  target: fixtureStemTarget(current.data!, fixture.groupId, fixture.stemTrackId!),
+                  patch: { name: 'Updated original stem' },
+                },
+              },
+            ],
+          ),
+        ),
+      ).toMatchObject({ status: 'committed' });
+      await vi.waitFor(
+        () => expect(app.shared.status().reason).toMatch(/missing-binding|capacity/i),
+        { timeout: 5000 },
+      );
+      expect(app.shared.status().fence!.appliedRevision).toBe(applied);
+      expect(
+        app.shared.status().tracks.find(({ trackId }) => trackId === fixture.bassTrackId)
+          ?.instanceId,
+      ).toBe(activeClip?.instanceId);
+    } finally {
+      await app.dispose();
+    }
+  },
+  15_000,
+);
+
+it.runIf(Boolean(requireStock || sidecar)).each(['parked', 'rolling'] as const)(
+  'reclaims replaced Score worker files in an Always On %s graph and after Undo',
+  async (transport) => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const stemPath = join(directory, 'prepared-stem.wav');
+    await writeFile(stemPath, createSharedPlaybackStemWav(48_000));
+    const fixture = createSharedPlaybackProject({ sampleRate: 48_000, stemPath });
+    const data = BlueData.loadFromString(fixture.data.saveToString());
+    const { clip } = fixtureStem(data, fixture.groupId, fixture.stemTrackId!);
+    clip.editTiming(data.getScore().getTimeContext(), {
+      kind: 'fitBpm',
+      startSeconds: 0,
+      endSeconds: 12,
+      mode: 'repitch',
+      bpm: 120,
+    });
+    reconcileMixerWithArrangement(data);
+    const firstEdit = createDeferred<void>();
+    const allowFirstEdit = createDeferred<void>();
+    const start = bridge.startSharedPlayback.bind(bridge);
+    let gateNextPublish = true;
+    vi.spyOn(bridge, 'startSharedPlayback').mockImplementation(async (request) => {
+      const handle = await start(request);
+      return {
+        ...handle,
+        publish: async (candidate) => {
+          if (gateNextPublish) {
+            gateNextPublish = false;
+            firstEdit.resolve();
+            await allowFirstEdit.promise;
+          }
+          return handle.publish(candidate);
+        },
+      };
+    });
+    const app = harness(data, bridge, service, () => true);
+    const files: string[] = [];
+    const prepare = app.preparation.prepare.bind(app.preparation);
+    vi.spyOn(app.preparation, 'prepare').mockImplementation(async (...args) => {
+      const lease = await prepare(...args);
+      files.push(lease.path);
+      return lease;
+    });
+    const history = new ProjectHistory({
+      session: app.project,
+      publishUpdated: () => app.shared.onProjectEdit(),
+    });
+    const context = new MockHistoryContext('score-media-retirement');
+    const waitForRevision = async (before: string) => {
+      await vi.waitFor(
+        () => {
+          expect(BigInt(app.shared.status().fence!.appliedRevision)).toBeGreaterThan(
+            BigInt(before),
+          );
+        },
+        { timeout: 5000 },
+      );
+    };
+    try {
+      await app.selectLifetime('alwaysOn');
+      await vi.waitFor(() => expect(app.shared.status().readiness).toBe('ready'), {
+        timeout: 5000,
+      });
+      if (transport === 'rolling') {
+        expect(await app.shared.play()).toBe(true);
+        await vi.waitFor(() => expect(app.shared.status().transport).toBe('playing'));
+      }
+      const host = bridge.getActiveSession();
+      const run = app.shared.status().fence!.runToken;
+      expect(files).toHaveLength(1);
+      for (const gainDb of [-3, -6, -9]) {
+        const oldPath = files.at(-1)!;
+        const before = app.shared.status().fence!.appliedRevision;
+        const current = app.project.read();
+        const target = fixtureStemTarget(current.data!, fixture.groupId, fixture.stemTrackId!);
+        expect(
+          await history.commit(
+            context.nextCommitRequest(
+              current.documentId!,
+              current.revision,
+              'Change Score recording gain',
+              [
+                {
+                  score: { type: 'updateTypeSpecificEditor', target, patch: { gainDb } },
+                },
+              ],
+            ),
+          ),
+        ).toMatchObject({ status: 'committed' });
+        if (gainDb === -3) {
+          await firstEdit.promise;
+          expect(app.shared.status().fence!.appliedRevision).toBe(before);
+          expect((await app.shared.observe())?.retainedScoreReaders).toHaveLength(1);
+          expect(files).toHaveLength(2);
+          expect(files.every((file) => existsSync(file))).toBe(true);
+          allowFirstEdit.resolve();
+        }
+        await waitForRevision(before);
+        expect(files.at(-1)).not.toBe(oldPath);
+        expect(existsSync(files.at(-1)!)).toBe(true);
+        await vi.waitFor(() => expect(existsSync(oldPath)).toBe(false), { timeout: 4000 });
+      }
+      const lastPath = files.at(-1)!;
+      const current = app.project.read();
+      const target = fixtureStemTarget(current.data!, fixture.groupId, fixture.stemTrackId!);
+      const revisionBeforeRemoval = app.shared.status().fence!.appliedRevision;
+      expect(
+        await history.commit(
+          context.nextCommitRequest(
+            current.documentId!,
+            current.revision,
+            'Remove Score recording',
+            [
+              {
+                score: { type: 'removeScoreObjects', targets: [target] },
+              },
+            ],
+          ),
+        ),
+      ).toMatchObject({ status: 'committed' });
+      await waitForRevision(revisionBeforeRemoval);
+      await vi.waitFor(() => expect(existsSync(lastPath)).toBe(false), { timeout: 4000 });
+      const beforeUndo = app.shared.status().fence!.appliedRevision;
+      expect(
+        await history.undo(
+          context.nextUndoRequest(current.documentId!, app.project.read().revision),
+        ),
+      ).toMatchObject({ status: 'committed' });
+      await waitForRevision(beforeUndo);
+      expect(files).toHaveLength(5);
+      expect(existsSync(files.at(-1)!)).toBe(true);
+      expect(files.slice(0, -1).every((path) => !existsSync(path))).toBe(true);
+      expect(app.shared.status().fence!.runToken).toBe(run);
+      expect(bridge.getActiveSession()).toBe(host);
+    } finally {
+      allowFirstEdit.resolve();
+      await app.dispose();
+    }
+    expect(files.every((path) => !existsSync(path))).toBe(true);
+  },
+  20_000,
+);
+
+it('honors shared playback opt-out and leaves machine-local lifetime changes outside the project', async () => {
+  const data = roundTripFixture();
+  const engine = requireStock || sidecar ? installed(sidecar, 'BLUE_ENGINE_PATH') : null;
+  const service = engine ? runtime(engine) : null;
+  const bridge =
+    engine && service
+      ? new EngineBridge(window, engine, undefined, undefined, 'realtime', service)
+      : null;
+  const app = harness(data, bridge, service, () => false);
+  const original = data.saveToString();
+  const { documentId, revision } = app.project.read();
+  try {
+    for (const lifetime of lifetimes) {
+      await app.selectLifetime(lifetime);
+      expect(await app.shared.play()).toBeNull();
+      expect(app.shared.status()).toMatchObject({
+        available: false,
+        transport: 'stopped',
+        readiness: 'off',
+      });
+      if (bridge) await app.startOrdinaryScore();
+    }
+    expect(app.project.read()).toMatchObject({ documentId, revision });
+    expect(data.saveToString()).toBe(original);
+  } finally {
+    await app.dispose();
+  }
+});
+
+it.runIf(Boolean(requireOld || oldSidecar))(
+  'declines an old sidecar through negotiation and still uses the same bridge for ordinary Score',
+  async () => {
+    const engine = installed(oldSidecar, 'BLUE_OLD_ENGINE_PATH');
+    vi.stubEnv('BLUE_ENGINE_PATH', engine);
+    const service = runtime(engine);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const data = roundTripFixture();
+    const app = harness(data, bridge, service, () => true);
+    const original = data.saveToString();
+    try {
+      for (const lifetime of lifetimes) {
+        await app.selectLifetime(lifetime);
+        expect(await app.shared.play()).toBeNull();
+        expect(app.shared.status().reason).toMatch(/does not support shared Score and Clips/);
+        expect(bridge.getActiveSession()).toBeNull();
+        await app.startOrdinaryScore();
+      }
+      expect(data.saveToString()).toBe(original);
+    } finally {
+      await app.dispose();
+    }
+  },
+  15_000,
+);
+
+it.runIf(Boolean(requireStock || sidecar))(
+  'preserves a rolling warm graph on an exclusive request and rearms only after the parked device is released',
+  async () => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const app = harness(roundTripFixture(), bridge, service, () => true);
+    try {
+      await app.selectLifetime('alwaysOn');
+      await vi.waitFor(() =>
+        expect(app.shared.status().readiness, app.shared.status().reason).toBe('ready'),
+      );
+      const first = bridge.getActiveSession();
+      expect(first).toBeTruthy();
+      expect(await app.shared.play()).toBe(true);
+      await vi.waitFor(() => expect(app.shared.status().transport).toBe('playing'));
+      expect(await app.shared.yieldForExclusive('blueLive')).toBe(false);
+      expect(await app.shared.yieldForExclusive('audition')).toBe(false);
+      expect(bridge.getActiveSession()).toBe(first);
+      expect(await app.shared.stop()).toBe(true);
+      await vi.waitFor(() => expect(app.shared.status().transport).toBe('stopped'));
+
+      expect(await app.shared.yieldForExclusive('blueLive')).toBe(true);
+      expect(bridge.getActiveSession()).toBeNull();
+      expect(await app.shared.yieldForExclusive('audition')).toBe(false);
+      app.shared.exclusiveEnded('audition');
+      expect(app.shared.status().readiness).toBe('off');
+      app.shared.exclusiveEnded('blueLive');
+      await vi.waitFor(() => expect(app.shared.status().readiness).toBe('ready'));
+      expect(bridge.getActiveSession()).not.toBe(first);
+      expect(app.shared.status().transport).toBe('stopped');
+    } finally {
+      await app.dispose();
+    }
+  },
+  15_000,
+);
+
+it.runIf(Boolean(requireStock || sidecar)).each(lifetimes)(
+  'offers a transient realtime profile after a Disk mismatch in %s',
+  async (lifetime) => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const data = roundTripFixture();
+    const settings = data.getProjectProperties();
+    settings.diskSampleRate = '44100';
+    const original = data.saveToString();
+    const app = harness(data, bridge, service, () => true);
+    const { documentId, revision } = app.project.read();
+    try {
+      await app.selectLifetime(lifetime);
+      expect(await app.shared.play()).toBeNull();
+      const offer = app.shared.status();
+      expect(offer).toMatchObject({
+        matchingProfile: true,
+        readiness: 'failed',
+        transport: 'stopped',
+        reason: expect.stringMatching(/Realtime and Disk synthesis settings differ/i),
+      });
+      expect(bridge.getActiveSession()).toBeNull();
+
+      const fence = offer.fence!;
+      expect(
+        await app.shared.command({
+          ...fence,
+          documentRevision: fence.documentRevision + 1,
+          type: 'use-realtime-profile',
+        }),
+      ).toMatchObject({ ok: false });
+      expect(app.shared.status().matchingProfile).toBe(true);
+      expect(await app.shared.command({ ...fence, type: 'use-realtime-profile' })).toEqual({
+        ok: true,
+      });
+      expect(app.shared.status()).toMatchObject({ matchingProfile: false, transport: 'stopped' });
+      expect(await app.shared.play(), app.shared.status().reason).toBe(true);
+      await vi.waitFor(() =>
+        expect(app.shared.status()).toMatchObject({
+          readiness: 'ready',
+          transport: 'playing',
+          sampleRate: 48000,
+        }),
+      );
+      expect(await app.shared.observe()).toMatchObject({ sampleRate: 48000, ksmps: 64 });
+      const active = bridge.getActiveSession();
+      expect(active).toBeTruthy();
+
+      expect(await app.shared.stop()).toBe(true);
+      await vi.waitFor(() => expect(app.shared.status().transport).toBe('stopped'));
+      if (lifetime === 'alwaysOn') expect(bridge.getActiveSession()).toBe(active);
+      else await vi.waitFor(() => expect(bridge.getActiveSession()).toBeNull());
+      expect(
+        await app.shared.command({ ...app.shared.status().fence!, type: 'audio-off' }),
+      ).toEqual({ ok: true });
+      expect(bridge.getActiveSession()).toBeNull();
+      expect(app.shared.status().readiness).toBe('off');
+      expect(app.project.read()).toMatchObject({ documentId, revision });
+      expect(settings.diskSampleRate).toBe('44100');
+      expect(data.saveToString()).toBe(original);
+    } finally {
+      await app.dispose();
+    }
+  },
+  15_000,
+);
+
+it.runIf(Boolean(requireStock || sidecar))(
+  'keeps a Score with independent Global Score events on the whole-CSD path in both lifetimes',
+  async () => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const data = roundTripFixture();
+    data.getGlobalOrcSco().setGlobalSco('i1 0 0.25 90 0.04');
+    const app = harness(data, bridge, service, () => true);
+    const original = data.saveToString();
+    try {
+      for (const lifetime of lifetimes) {
+        await app.selectLifetime(lifetime);
+        expect(await app.shared.play()).toBeNull();
+        expect(app.shared.status().reason).toMatch(/global tempo statement/i);
+        expect(bridge.getActiveSession()).toBeNull();
+        expect(data.toRealtimePlaybackCSD().csdText).toContain('i1 0 0.25 90 0.04');
+        await app.startOrdinaryScore();
+      }
+      expect(data.saveToString()).toBe(original);
+    } finally {
+      await app.dispose();
+    }
+  },
+  15_000,
+);
+
+it.runIf(Boolean(requireStock || sidecar)).each([
+  [
+    'autonomous instrument',
+    'alwayson "Preview"\ninstr Preview\naSignal oscili 0.03, 233\nouts aSignal, aSignal\nendin',
+    /alwayson/i,
+  ],
+  [
+    'turnon startup instrument',
+    'turnon 911\nchn_k "untracked-start", 2\ninstr 911\nchnset 1, "untracked-start"\naSignal oscili 0.03, 233\nouts aSignal, aSignal\nendin',
+    /turnon/i,
+  ],
+  ['clock random seed', 'seed(0)', /fixed positive integer/i],
+] as const)('declines a %s before starting a shared host', async (_label, orchestra, reason) => {
+  const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+  const service = runtime(engine);
+  const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+  const startShared = vi.spyOn(bridge, 'startSharedPlayback');
+  const data = roundTripFixture();
+  data.getGlobalOrcSco().setGlobalOrc(orchestra);
+  const app = harness(data, bridge, service, () => true);
+  try {
+    for (const lifetime of lifetimes) {
+      await app.selectLifetime(lifetime);
+      if (lifetime === 'alwaysOn') {
+        await vi.waitFor(() => expect(app.shared.status().readiness).toBe('failed'));
+        expect(app.shared.status().transport).toBe('stopped');
+        expect(bridge.getActiveSession()).toBeNull();
+      }
+      expect(await app.shared.play()).toBeNull();
+      expect(app.shared.status().reason).toMatch(reason);
+      expect(startShared).not.toHaveBeenCalled();
+      await app.startOrdinaryScore();
+    }
+  } finally {
+    await app.dispose();
+  }
+});
+
+it.runIf(Boolean(requireStock || sidecar))('qualifies a fixed literal Csound seed', async () => {
+  const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+  const service = runtime(engine);
+  const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+  const data = roundTripFixture();
+  data.getGlobalOrcSco().setGlobalOrc('seed(37)\n; alwayson "not authored"');
+  const app = harness(data, bridge, service, () => true);
+  try {
+    expect(await app.shared.play()).toBe(true);
+    await vi.waitFor(() => expect(app.shared.status().scoreParticipating).toBe(true));
+  } finally {
+    await app.dispose();
+  }
+});
+
+it.runIf(Boolean(requireStock || sidecar)).each(lifetimes)(
+  'treats a standalone Track Stop as idle in %s',
+  async (lifetime) => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const app = harness(roundTripFixture(), bridge, service, () => true);
+    try {
+      await app.selectLifetime(lifetime);
+      if (lifetime === 'alwaysOn') {
+        await vi.waitFor(() => expect(app.shared.status().readiness).toBe('ready'));
+      }
+      const host = bridge.getActiveSession();
+      const state = app.shared.status();
+      for (let i = 0; i < 2; i++) {
+        expect(
+          await app.shared.command(
+            { ...app.shared.status().fence!, type: 'stop-track', trackId: 'fixture-bass' },
+            true,
+          ),
+        ).toEqual({ ok: true });
+      }
+      expect(app.shared.status()).toMatchObject({
+        transport: 'stopped',
+        readiness: state.readiness,
+      });
+      expect(app.shared.status().reason).toBeUndefined();
+      expect(
+        app.shared
+          .status()
+          .tracks.every((track) => track.source === 'score' && !track.pending && !track.issue),
+      ).toBe(true);
+      expect(bridge.getActiveSession()).toBe(host);
+      expect(
+        (await app.shared.observe())?.records.some(({ result }) => result.kind === 'reserve'),
+      ).not.toBe(true);
+      expect(await app.shared.play()).toBe(true);
+    } finally {
+      await app.dispose();
+    }
+  },
+);
+
+it.runIf(Boolean(requireStock || sidecar)).each(lifetimes)(
+  'revalidates the latest authored revision before Play in %s',
+  async (lifetime) => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const parked = createDeferred<void>();
+    const settleFirst = createDeferred<void>();
+    let starts = 0;
+    class BlockedBridge extends EngineBridge {
+      override async startSharedPlayback(
+        options: Parameters<EngineBridge['startSharedPlayback']>[0],
+      ) {
+        const host = await super.startSharedPlayback(options);
+        if (++starts === 1) {
+          expect((await host.read()).runToken).toBe(0n);
+          parked.resolve();
+          await settleFirst.promise;
+        }
+        return host;
+      }
+    }
+    const bridge = new BlockedBridge(window, engine, undefined, undefined, 'realtime', service);
+    const data = roundTripFixture();
+    const app = harness(data, bridge, service, () => true);
+    try {
+      await app.selectLifetime(lifetime);
+      const play = app.shared.play();
+      await parked.promise;
+      const revised = data.deepCopy('history');
+      revised.setRenderStartTime(4);
+      app.project.publishCommittedDocument(revised);
+      app.shared.onProjectEdit();
+      app.project.publishCommittedDocument(data);
+      app.shared.onProjectEdit();
+      settleFirst.resolve();
+      expect(await play, app.shared.status().reason).toBe(true);
+      expect(starts).toBe(2);
+      const applied = await app.shared.observe();
+      expect(applied?.appliedRevision).toBe(BigInt(app.project.read().revision) + 1n);
+      expect(
+        applied?.records.filter(
+          ({ result }) => result.kind === 'play' && result.code === 'applied',
+        ),
+      ).toHaveLength(1);
+    } finally {
+      settleFirst.resolve();
+      await app.dispose();
+    }
+  },
+);
+
+it.runIf(Boolean(requireStock || sidecar))(
+  'opens a fresh parked native owner for an applied output change',
+  async () => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const app = harness(roundTripFixture(), bridge, service, () => true);
+    try {
+      await app.selectLifetime('alwaysOn');
+      await vi.waitFor(() => expect(app.shared.status().readiness).toBe('ready'));
+      const old = app.shared.status().fence!;
+      const player = bridge.getActiveSession();
+      await app.shared.outputChanged();
+      await vi.waitFor(() => expect(app.shared.status().readiness).toBe('ready'));
+      expect(app.shared.status().fence!.generation).not.toBe(old.generation);
+      expect(app.shared.status().transport).toBe('stopped');
+      expect(bridge.getActiveSession()).not.toBe(player);
+      expect(await app.shared.command({ ...old, type: 'audio-off' })).toMatchObject({ ok: false });
+      await app.selectLifetime('renderOnPlay');
+      await app.shared.outputChanged();
+      expect(app.shared.status().readiness).toBe('off');
+      expect(bridge.getActiveSession()).toBeNull();
+    } finally {
+      await app.dispose();
+    }
+  },
+);
+
+it.runIf(Boolean(requireStock || sidecar))(
+  'reopens a saved zero-Track Set and triggers it through legacy Blue Live',
+  async () => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const data = new BlueData();
+    data.getMixer().setEnabled(false);
+    const instrument = new GenericInstrument();
+    instrument.setText(
+      'chnset p4, "compatibility-fired"\naTone oscili 0.05, p4\nouts aTone, aTone',
+    );
+    instrument.setGlobalOrc('chn_k "compatibility-fired", 3');
+    data.getArrangement().addInstrument(instrument, '1');
+    const live = data.getLiveData();
+    live.setCommandLineEnabled(true);
+    live.setCommandLineOverride(true);
+    live.setCommandLine(nullOptions.join(' '));
+    const cell = new LiveObject();
+    const phrase = new GenericScore();
+    phrase.setScoreText('i1 0 0.25 293');
+    cell.setSoundObject(phrase);
+    cell.setEnabled(true);
+    const bins = live.getLiveObjectBins();
+    bins.setLiveObject(0, 0, cell);
+    const saved = live.getLiveObjectSets().captureEnabledSet(bins, 'Saved legacy Set');
+    cell.setEnabled(false);
+    const filename = join(directory, 'legacy-set.blue');
+    await writeFile(filename, data.saveToString());
+    const reopened = BlueData.loadFromString(await readFile(filename, 'utf8'));
+    expect(reopened.getScore().some((group) => group instanceof TrackLayerGroup)).toBe(false);
+    const reopenedLive = reopened.getLiveData();
+    const reopenedSets = reopenedLive.getLiveObjectSets();
+    const reopenedBins = reopenedLive.getLiveObjectBins();
+    expect(reopenedSets.getSets()[0]?.getLiveObjectIds()).toEqual(saved.getLiveObjectIds());
+    expect(reopenedBins.getEnabledLiveObjectSet()).toEqual([]);
+    expect(reopenedSets.applySet(0, reopenedBins)).toBe(true);
+    expect(reopenedBins.getEnabledLiveObjectSet().map((item) => item.getUniqueId())).toEqual(
+      saved.getLiveObjectIds(),
+    );
+    const before = reopened.saveToString();
+    const app = harness(reopened, null, null, () => false);
+    const blueLive = new BlueLiveEngineSession(window, engine, undefined, undefined, service);
+    const trigger = new BlueLiveTriggerController({
+      getCanonicalProject: () => reopened,
+      getProjectSessionId: () => app.project.read().sessionId,
+      getDocumentRevision: () => app.project.read().revision,
+      getBlueLiveSession: () => blueLive,
+      getJavaScriptSession: () => null,
+      getJavaRuntimeSessionManager: () => null,
+      getCurrentFilePath: () => filename,
+    });
+    try {
+      expect(await app.shared.yieldForExclusive('blueLive')).toBe(true);
+      expect(await blueLive.start(reopened, app.project.read().revision, directory)).toMatchObject({
+        status: 'running',
+      });
+      for (const lifetime of lifetimes) {
+        await app.selectLifetime(lifetime);
+        expect(blueLive.isRunning()).toBe(true);
+      }
+      expect(await trigger.trigger({ mode: 'enabled' })).toMatchObject({ ok: true });
+      await vi.waitFor(async () =>
+        expect(await blueLive.getChannels(['compatibility-fired'])).toEqual({
+          ok: true,
+          values: [293],
+        }),
+      );
+      expect(reopened.saveToString()).toBe(before);
+      expect(await blueLive.sendAllNotesOff()).toMatchObject({ ok: true });
+    } finally {
+      await blueLive.stop();
+      app.shared.exclusiveEnded('blueLive');
+      await app.dispose();
+    }
+  },
+  15_000,
+);
+
+function gate() {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { wait, release };
+}
+
+it.runIf(Boolean(requireStock || sidecar)).each([
+  { lifetime: 'renderOnPlay', full: false, expectedFrames: 192064 },
+  { lifetime: 'alwaysOn', full: true, expectedFrames: 864000 },
+] as const)(
+  'waits for a deliberately paced disk render before Play handoff ($lifetime, full=$full)',
+  async ({ lifetime, full, expectedFrames }) => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const data = roundTripFixture();
+    data.setRenderStartTime(16);
+    data.setRenderEndTime(24);
+    const props = data.getProjectProperties();
+    props.diskAlwaysRenderEntireProject = full;
+    props.askOnRender = false;
+    props.fileName = join(directory, 'deliberately-paced.wav');
+    const before = data.saveToString();
+    const app = harness(data, bridge, service, () => true);
+    const entered = gate();
+    const resume = gate();
+    const workerProducedOutput = gate();
+    const reportFinished = gate();
+    const execute = service.executeCsound.bind(service);
+    const work = vi.spyOn(service, 'executeCsound').mockImplementation(async (request, hooks) => {
+      entered.release();
+      await resume.wait;
+      const result = await execute(request, hooks);
+      workerProducedOutput.release();
+      await reportFinished.wait;
+      return result;
+    });
+    const settings = createDefaultProgramSettings(process.platform);
+    settings.diskRender.sampleFormat = 'FLOAT';
+    const authorize = vi.fn((path: string) => existsSync(path));
+    const playback = vi.fn();
+    const coordinator = createRenderFreezeCoordinator({
+      getCurrentData: () => data,
+      getCurrentFilePath: () => app.filename,
+      getCurrentProjectDirectory: () => directory,
+      getCurrentProjectSessionId: () => app.project.read().sessionId,
+      getCurrentProjectSessionDocumentId: () => app.project.read().documentId!,
+      getCurrentProjectRevision: () => app.project.read().revision,
+      getCurrentProjectDocument: () => null,
+      getMainWindow: () => window,
+      getEngineRuntimeService: () => service,
+      getJavaScriptSession: () => null,
+      getProjectHistory: () => {
+        throw new Error('Disk playback is not a project edit.');
+      },
+      loadProgramSettings: () => settings,
+      getConfiguredWorkDirectory: () => undefined,
+      runProjectOnLoad: async () => null,
+      transferProjectEditorIdentities: () => {},
+      authorizeAudioFilePath: authorize,
+      broadcastToWorkbenchWindows(channel, payload) {
+        if (channel !== RENDER_OPERATION_STATUS_CHANNEL) return;
+        const status = payload as RenderOperationStatus;
+        if (status.phase === 'completed' && status.action === 'play') playback(status.outputPath);
+      },
+      rebuildApplicationMenuIfChanged: () => {},
+    });
+    let result: ReturnType<typeof coordinator.handleRenderToDisk> | undefined;
+    try {
+      await app.selectLifetime(lifetime);
+      if (lifetime === 'alwaysOn') {
+        await vi.waitFor(
+          () => expect(app.shared.status().readiness, app.shared.status().reason).toBe('ready'),
+          { timeout: 4000 },
+        );
+      } else {
+        expect(
+          await app.shared.command({ ...app.shared.status().fence!, type: 'audio-off' }),
+        ).toEqual({ ok: true });
+      }
+      const parked = bridge.getActiveSession();
+      result = coordinator.handleRenderToDisk('play', 'compatibility-render');
+      await Promise.race([
+        entered.wait,
+        result.then((early) => {
+          throw new Error(early.error ?? 'Render finished before the worker entered.');
+        }),
+      ]);
+      expect(coordinator.isRenderOperationActive()).toBe(true);
+      expect(existsSync(props.fileName)).toBe(false);
+      expect(authorize).not.toHaveBeenCalled();
+      expect(playback).not.toHaveBeenCalled();
+      expect(bridge.getActiveSession()).toBe(parked);
+      expect(app.shared.status().transport).toBe('stopped');
+      resume.release();
+      await Promise.race([
+        workerProducedOutput.wait,
+        result.then((early) => {
+          throw new Error(early.error ?? 'Render completed before the worker response.');
+        }),
+      ]);
+      expect(existsSync(props.fileName)).toBe(true);
+      expect(authorize).not.toHaveBeenCalled();
+      expect(playback).not.toHaveBeenCalled();
+      reportFinished.release();
+      expect(await result).toMatchObject({ ok: true, outputPath: props.fileName });
+      expect(work).toHaveBeenCalledTimes(1);
+      expect(authorize).toHaveBeenCalledExactlyOnceWith(props.fileName);
+      expect(playback).toHaveBeenCalledExactlyOnceWith(props.fileName);
+      expect(coordinator.isRenderOperationActive()).toBe(false);
+      expect(bridge.getActiveSession()).toBe(parked);
+      const output = decodeWavFile(props.fileName);
+      expect(output).toMatchObject({ sampleRate: 48000, channels: 2 });
+      expect(output.samples.length / 2).toBe(expectedFrames);
+      if (full)
+        expect(output.samples.subarray(17 * 48000 * 2).some((sample) => sample !== 0)).toBe(true);
+      await app.selectLifetime(full ? 'renderOnPlay' : 'alwaysOn');
+      expect(app.shared.status().readiness).toBe('off');
+      if (!full) {
+        expect(
+          await app.shared.command({ ...app.shared.status().fence!, type: 'audio-on' }),
+        ).toEqual({ ok: true });
+        expect(app.shared.status().readiness).toBe('ready');
+      }
+      expect(data.saveToString()).toBe(before);
+    } finally {
+      resume.release();
+      reportFinished.release();
+      await result?.catch(() => {});
+      await app.dispose();
+    }
+  },
+  20_000,
+);
+
+it.runIf(Boolean(requireStock || sidecar)).each(lifetimes)(
+  'retires a late synth host fault and recovers %s playback after correction',
+  async (lifetime) => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const snapshots: RuntimeScoreSharedSnapshot[] = [];
+    class FaultObservingBridge extends EngineBridge {
+      override async startSharedPlayback(
+        options: Parameters<EngineBridge['startSharedPlayback']>[0],
+      ) {
+        const host = await super.startSharedPlayback(options);
+        return {
+          ...host,
+          read: async () => {
+            const snapshot = await host.read();
+            snapshots.push(snapshot);
+            return snapshot;
+          },
+        };
+      }
+    }
+    const bridge = new FaultObservingBridge(
+      window,
+      engine,
+      undefined,
+      undefined,
+      'realtime',
+      service,
+    );
+    const data = roundTripFixture();
+    const instrument = new GenericInstrument();
+    instrument.setText('aTone oscili 0.05, 293, 999999\nouts aTone, aTone');
+    data.getArrangement().addInstrument(instrument, '47');
+    const score = new GenericScore();
+    score.setTimeBehavior(TimeBehavior.NONE);
+    score.setScoreText('i47 1 0.25');
+    (data.getScore()[0] as PolyObject)[0]!.push(score);
+    const app = harness(data, bridge, service, () => true);
+    try {
+      app.shared.syncProject();
+      await app.selectLifetime(lifetime);
+      const generation = BigInt(app.shared.status().fence!.generation);
+      expect(await app.shared.play()).toBe(true);
+      const firstSession = bridge.getActiveSession();
+      expect(firstSession).toBeTruthy();
+      const play = snapshots
+        .flatMap(({ results }) => results)
+        .find(({ kind, code }) => kind === 'play' && code === 'applied');
+      expect(play?.effective).toBeDefined();
+      const failedFrame = play!.effective!.frame + 24_000n;
+      await vi.waitFor(
+        () => {
+          expect(app.shared.status()).toMatchObject({
+            readiness: 'failed',
+            transport: 'stopped',
+            fence: { generation: (generation + 1n).toString() },
+            reason: expect.stringMatching(new RegExp(`frame ${failedFrame}.*Audio On.*Play`)),
+          });
+          expect(bridge.getActiveSession()).toBeNull();
+        },
+        { timeout: 5000 },
+      );
+      const faults = snapshots.filter(({ readiness }) => readiness === 'host-fault');
+      expect(faults).toHaveLength(1);
+      expect(faults[0]!.frame).toBe(failedFrame);
+      expect(faults[0]!.results.some(({ reason }) => reason === 'host-fault')).toBe(false);
+
+      const corrected = data.deepCopy('history');
+      const correctedInstrument = corrected
+        .getArrangement()
+        .getInstrumentById('47') as GenericInstrument;
+      correctedInstrument.setText('aTone oscili 0.05, 293\nouts aTone, aTone');
+      app.project.publishCommittedDocument(corrected);
+      app.shared.onProjectEdit();
+      expect(await app.shared.play()).toBe(true);
+      expect(bridge.getActiveSession()).toBeTruthy();
+      expect(bridge.getActiveSession()).not.toBe(firstSession);
+      const recoveredPlay = snapshots
+        .at(-1)
+        ?.results.find(({ kind, code }) => kind === 'play' && code === 'applied');
+      expect(recoveredPlay?.effective).toBeDefined();
+      await vi.waitFor(
+        async () => {
+          expect(app.shared.status()).toMatchObject({ readiness: 'ready', transport: 'playing' });
+          expect((await app.shared.observe())?.frame).toBeGreaterThan(
+            recoveredPlay!.effective!.frame + 24_000n,
+          );
+        },
+        { timeout: 5000 },
+      );
+      expect(app.shared.status().reason).toBeUndefined();
+      expect(await app.shared.stop()).toBe(true);
+      await vi.waitFor(
+        () =>
+          expect(app.shared.status()).toMatchObject({
+            readiness: lifetime === 'alwaysOn' ? 'ready' : 'off',
+            transport: 'stopped',
+          }),
+        { timeout: 5000 },
+      );
+      expect(app.shared.status().reason).toBeUndefined();
+    } finally {
+      await app.dispose();
+    }
+  },
+  20_000,
+);

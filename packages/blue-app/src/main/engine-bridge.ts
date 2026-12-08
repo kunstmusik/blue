@@ -21,6 +21,10 @@ import {
   type RuntimeScoreOwner,
   type RuntimeScoreReadiness,
   type RuntimeScoreResult,
+  type RuntimeScoreSharedCandidate,
+  type RuntimeScoreSharedControl,
+  type RuntimeScoreSharedResult,
+  type RuntimeScoreSharedSnapshot,
   type RuntimeScoreStatus,
 } from '@blue/engine-client';
 import { BrowserWindow } from 'electron';
@@ -268,6 +272,26 @@ export interface RuntimeScoreStartup {
   onClipsReadersClosed?: () => void;
 }
 
+export interface SharedPlaybackStartup {
+  readonly sessionId: bigint;
+  readonly isCurrent: () => boolean;
+  describePublicationRejection?(
+    candidate: RuntimeScoreSharedCandidate,
+    result: RuntimeScoreSharedResult,
+  ): string | undefined;
+  prepare(
+    initial: RuntimeScoreSharedSnapshot,
+    owner: RuntimeScoreOwner,
+  ): RuntimeScoreSharedCandidate;
+}
+
+export interface SharedPlaybackEngineHandle {
+  read(): Promise<RuntimeScoreSharedSnapshot>;
+  control(command: RuntimeScoreSharedControl): Promise<RuntimeScoreSharedResult>;
+  publish(candidate: RuntimeScoreSharedCandidate): Promise<RuntimeScoreSharedResult>;
+  dispose(): Promise<void>;
+}
+
 const MAX_RUNTIME_SCORE_CLIP_FEEDBACK_ROWS = 128;
 
 function monotonicNowMs(): number {
@@ -441,6 +465,7 @@ export interface EngineBridgeDependencies {
 
 export class EngineBridge {
   private activeSession: EngineSession | null = null;
+  private sharedPlaybackSession: EngineSession | null = null;
   private mainWindow: BrowserWindow;
   private isPlaying = false;
   private enginePath: string;
@@ -547,7 +572,7 @@ export class EngineBridge {
 
   async probeMixerMeteringSupport(): Promise<boolean> {
     if (this.engineRuntime) {
-      const probeResult = await this.engineRuntime.probe();
+      const probeResult = await this.engineRuntime.probe(undefined, { useConfiguredLibrary: true });
       if (probeResult.ok && probeResult.report) {
         this.mixerMeteringSupported = hasEngineFeature(
           probeResult.report.engine,
@@ -1534,8 +1559,9 @@ export class EngineBridge {
     }
 
     let enginePath: string | null = null;
+    let csoundLibraryPath: string | undefined;
     if (this.engineRuntime) {
-      const probeResult = await this.engineRuntime.probe();
+      const probeResult = await this.engineRuntime.probe(undefined, { useConfiguredLibrary: true });
       if (!probeResult.ok || !probeResult.selection) {
         return {
           ok: false,
@@ -1552,6 +1578,7 @@ export class EngineBridge {
         };
       }
       enginePath = probeResult.selection.executablePath;
+      csoundLibraryPath = probeResult.report?.csound.loadedPath || undefined;
       this.enginePath = enginePath;
       this.ownerLivenessSupported = Boolean(
         probeResult.report && hasEngineFeature(probeResult.report.engine, OWNER_LIVENESS_FEATURE),
@@ -1577,7 +1604,12 @@ export class EngineBridge {
     const transport = resolveEngineTransport();
     let tcpAttempts = 0;
     for (;;) {
-      const result = await this.startEngineWithTransport(enginePath, transport, isCurrent);
+      const result = await this.startEngineWithTransport(
+        enginePath,
+        transport,
+        isCurrent,
+        csoundLibraryPath,
+      );
       if (result.retryWithoutOwnerPid) {
         // Keep compatibility with an engine whose probe report was stale or
         // inaccurate, but never optimistically pass the flag to unknown engines.
@@ -1600,6 +1632,7 @@ export class EngineBridge {
     enginePath: string,
     transport: EngineTransport,
     isCurrent: () => boolean = () => true,
+    csoundLibraryPath?: string,
   ): Promise<EngineTransportStartResult> {
     const sharedMemoryDisabled = process.env.BLUE_ENGINE_DISABLE_SHARED_MEMORY === '1';
     const channelMirroringDisabled = process.env.BLUE_ENGINE_DISABLE_CHANNEL_MIRRORING === '1';
@@ -1667,6 +1700,7 @@ export class EngineBridge {
     )({
       kind: this.engineSessionKind,
       enginePath,
+      csoundLibraryPath,
       generation: ++this.playbackSessionId,
       transport,
       port,
@@ -1882,7 +1916,20 @@ export class EngineBridge {
     meterBindingMap?: MeterBindingMapPayload,
     fence?: EnginePlaybackFence,
     runtime?: RuntimeScoreStartup,
+    shared?: SharedPlaybackStartup & { connect: (handle: SharedPlaybackEngineHandle) => void },
   ): Promise<EngineOperationResult> {
+    if (
+      runtime?.onClipsStatus &&
+      this.activeSession &&
+      this.sharedPlaybackSession === this.activeSession
+    ) {
+      runtime.onClipsReadersClosed?.();
+      return {
+        ok: false,
+        runtimeFallbackReason:
+          'Shared project audio already owns the engine. Use the shared Clip launch and stop controls.',
+      };
+    }
     if (this.playbackLock) {
       runtime?.onClipsReadersClosed?.();
       console.warn('[EngineBridge] Playback already in progress, ignoring');
@@ -1906,6 +1953,7 @@ export class EngineBridge {
       if (
         (gate?.ok ?? true) &&
         (!runtime || runtime.isCurrent()) &&
+        (!shared || shared.isCurrent()) &&
         this.playbackLock === playbackLock &&
         (!capturedSession || this.activeSession === capturedSession)
       ) {
@@ -1964,8 +2012,9 @@ export class EngineBridge {
         () =>
           this.playbackLock === playbackLock &&
           (!runtime || runtime.isCurrent()) &&
+          (!shared || shared.isCurrent()) &&
           (fence?.check().ok ?? true),
-        Boolean(runtime?.onClipsStatus),
+        Boolean(runtime?.onClipsStatus || shared),
       );
       const postStartFenced = await abortIfFenced();
       if (postStartFenced) return postStartFenced;
@@ -1991,6 +2040,11 @@ export class EngineBridge {
       if (runtime?.onClipsStatus && !client.supportsRuntimeScoreClips()) {
         return await runtimeFallback(
           'Select a Blue Engine that supports Clips playback and live loop edits in Settings.',
+        );
+      }
+      if (shared && !client.supportsRuntimeScoreShared()) {
+        return await runtimeFallback(
+          'This Blue Engine does not support shared Score and Clips playback.',
         );
       }
 
@@ -2040,7 +2094,7 @@ export class EngineBridge {
               `Csound could not compile the project orchestra. ${diagnostic || resp.message}. See Output for the full diagnostic.`,
             );
           }
-          if (runtime)
+          if (runtime || shared)
             return await runtimeFallback(`Runtime Score orchestra compile failed: ${resp.message}`);
           this.sendPlaybackError(`Orchestra compile failed: ${resp.message}`);
           const cleaned = await this.killEngine();
@@ -2053,7 +2107,9 @@ export class EngineBridge {
         }
       }
 
-      if (parameters && parameters.length > 0) {
+      // The shared graph's globals already hold the compiled cursor values.
+      // Seeding them from beat zero would change a parked effect's audible state.
+      if (!shared && parameters && parameters.length > 0) {
         const preAutoFenced = await abortIfFenced();
         if (preAutoFenced) return preAutoFenced;
         if (runtime) {
@@ -2084,7 +2140,7 @@ export class EngineBridge {
         if (postScoreFenced) return postScoreFenced;
         console.log(`[EngineBridge] readScore: ${resp.ok ? 'OK' : 'FAILED'} ${resp.message}`);
         if (!resp.ok) {
-          if (runtime)
+          if (runtime || shared)
             return await runtimeFallback(`Runtime Score startup score failed: ${resp.message}`);
           this.sendPlaybackError(`Score read failed: ${resp.message}`);
           const cleaned = await this.killEngine();
@@ -2099,6 +2155,38 @@ export class EngineBridge {
 
       const preStartPerfFenced = await abortIfFenced();
       if (preStartPerfFenced) return preStartPerfFenced;
+
+      let sharedOwner: RuntimeScoreOwner | undefined;
+      let initialSharedRevision: bigint | undefined;
+      if (shared) {
+        const readiness = await client.getRuntimeScoreSharedSnapshot();
+        const readinessFenced = await abortIfFenced();
+        if (readinessFenced) return readinessFenced;
+        if (!readiness.ok) return await runtimeFallback(readiness.message);
+        sharedOwner = {
+          sessionId: shared.sessionId,
+          generation: readiness.snapshot.owner.generation,
+        };
+        const candidate = shared.prepare(readiness.snapshot, sharedOwner);
+        initialSharedRevision = candidate.revision;
+        const reply = await client.publishRuntimeScoreShared(candidate, shared.isCurrent);
+        const publishFenced = await abortIfFenced();
+        if (publishFenced) return publishFenced;
+        if (
+          !reply.ok ||
+          (reply.result.code !== 'ready' &&
+            reply.result.code !== 'applied' &&
+            reply.result.code !== 'reserved')
+        ) {
+          const detail = reply.ok
+            ? shared.describePublicationRejection?.(candidate, reply.result)
+            : undefined;
+          return await runtimeFallback(
+            detail ??
+              `Blue Engine could not stage the initial shared revision. ${reply.ok ? reply.result.reason : reply.message}`,
+          );
+        }
+      }
 
       if (runtime) {
         if (this.engineSessionKind === 'blue-live') {
@@ -2186,7 +2274,7 @@ export class EngineBridge {
       if (!startResp.ok) {
         const failedStartFenced = await abortIfFenced();
         if (failedStartFenced) return failedStartFenced;
-        if (runtime)
+        if (runtime || shared)
           return await runtimeFallback(`Runtime Score engine start failed: ${startResp.message}`);
         this.sendPlaybackError(`Engine start failed: ${startResp.message}`);
         const cleaned = await this.killEngine();
@@ -2197,6 +2285,75 @@ export class EngineBridge {
             : 'cleanup-failed',
           errorMessage: `Engine start failed: ${startResp.message}`,
         };
+      }
+
+      if (shared && sharedOwner && capturedSession) {
+        const deadline = Date.now() + 1500;
+        let adopted = false;
+        do {
+          const state = await client.getRuntimeScoreSharedSnapshot({ owner: sharedOwner });
+          const stateFenced = await abortIfFenced();
+          if (stateFenced) return stateFenced;
+          if (!state.ok) return await runtimeFallback(state.message);
+          if (state.snapshot.readiness === 'host-fault')
+            return await runtimeFallback(`Project audio failed at frame ${state.snapshot.frame}.`);
+          if (state.snapshot.readiness !== 'ready')
+            return await runtimeFallback(`Compiled project audio is ${state.snapshot.readiness}.`);
+          adopted = state.snapshot.appliedRevision === initialSharedRevision;
+          if (!adopted) await new Promise((resolve) => setTimeout(resolve, 10));
+        } while (!adopted && Date.now() < deadline);
+        if (!adopted)
+          return await runtimeFallback(
+            'Blue Engine could not confirm its initial shared Score revision.',
+          );
+        const afterSharedStartFenced = await abortIfFenced();
+        if (afterSharedStartFenced) return afterSharedStartFenced;
+        if (this.mixerMeteringSupported) {
+          if (meterBindingMap) broadcastToWorkbenchWindows('meter-binding-map', meterBindingMap);
+          this.unsubscribeMeters?.();
+          this.unsubscribeMeters = client.onEngineMeters((frame) => {
+            broadcastToWorkbenchWindows('meter-frame', frame);
+          });
+        }
+        const session = capturedSession;
+        const owner = sharedOwner;
+        this.sharedPlaybackSession = session;
+        const isCurrent = () => shared.isCurrent() && this.activeSession === session;
+        const requireCurrent = () => {
+          if (!isCurrent()) throw new Error('Project audio was replaced or turned off.');
+        };
+        shared.connect({
+          read: async () => {
+            requireCurrent();
+            const response = await client.getRuntimeScoreSharedSnapshot({ owner });
+            requireCurrent();
+            if (!response.ok) throw new Error(response.message);
+            if (
+              response.snapshot.readiness !== 'ready' &&
+              response.snapshot.readiness !== 'host-fault'
+            )
+              throw new Error(`Project audio is ${response.snapshot.readiness}.`);
+            return response.snapshot;
+          },
+          control: async (command) => {
+            requireCurrent();
+            const response = await client.controlRuntimeScoreShared(command, isCurrent);
+            requireCurrent();
+            if (!response.ok) throw new Error(response.message);
+            return response.result;
+          },
+          publish: async (candidate) => {
+            requireCurrent();
+            const response = await client.publishRuntimeScoreShared(candidate, isCurrent);
+            requireCurrent();
+            if (!response.ok) throw new Error(response.message);
+            return response.result;
+          },
+          dispose: async () => {
+            if (this.activeSession === session) await this.stopEngine(false);
+          },
+        });
+        return { ok: true };
       }
 
       if (runtime || this.playbackLock !== playbackLock) {
@@ -2254,7 +2411,7 @@ export class EngineBridge {
     } catch (error) {
       const catchFenced = await abortIfFenced();
       if (catchFenced) return catchFenced;
-      if (runtime)
+      if (runtime || shared)
         return await runtimeFallback(error instanceof Error ? error.message : String(error));
       const cleaned = await this.killEngine();
       if (!cleaned) {
@@ -2269,6 +2426,43 @@ export class EngineBridge {
       if (!observingReaderExit) runtime?.onClipsReadersClosed?.();
       if (this.playbackLock === playbackLock) this.playbackLock = null;
     }
+  }
+
+  async startSharedPlayback(options: {
+    startup: SharedPlaybackStartup;
+    csd: string;
+    parameters?: Parameter[];
+    workingDirectory?: string | null;
+    engineOptions?: string[];
+    meterBindingMap?: MeterBindingMapPayload;
+  }): Promise<SharedPlaybackEngineHandle> {
+    if (this.activeSession || this.playbackLock)
+      throw new Error('Stop the current performance before enabling shared project audio.');
+    let handle: SharedPlaybackEngineHandle | undefined;
+    const result = await this.playCSD(
+      options.csd,
+      options.parameters,
+      undefined,
+      options.workingDirectory,
+      options.engineOptions,
+      options.meterBindingMap,
+      undefined,
+      undefined,
+      {
+        ...options.startup,
+        connect: (value) => {
+          handle = value;
+        },
+      },
+    );
+    if (!result.ok || !handle) {
+      throw new Error(
+        result.runtimeFallbackReason ??
+          result.errorMessage ??
+          'Blue Engine could not enable shared project audio.',
+      );
+    }
+    return handle;
   }
 
   private async flushFixedChannelsChunk(

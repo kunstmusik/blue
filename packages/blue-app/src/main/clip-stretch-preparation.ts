@@ -34,6 +34,7 @@ import { STOCK_CSOUND_FILENAME_LIMIT } from './csound-windows-filename';
 const prefix = 'blue-audio-clip-stretch-';
 const maxPrivateBytes = 512 * 1024 * 1024;
 const wavOverhead = 4096;
+const preparedWavVersion = 1;
 const outputBlockFrames = 64;
 const localSource = 'source.wav';
 const sourceChanged = 'The recording changed during preparation. Launch it again.';
@@ -48,6 +49,8 @@ export interface ClipStretchPreparationRequest {
   sourceBpm?: number;
   targetBpm: number;
   outputSampleRate: number;
+  /** Shared playback requests native double output. Standalone preparation defaults to float32. */
+  outputPrecision?: 'float32' | 'float64';
   clipName: string;
   mode?: AudioClipSpeedMode;
   /** Preserve the entire native traversal for diskin2's legacy offset, loop and EOF. */
@@ -86,6 +89,7 @@ interface VerifiedRequest {
   readonly input: ReturnType<typeof getAudioClipStretchBounds>;
   readonly outputFrames: number;
   readonly outputBytes: number;
+  readonly outputBits: 32 | 64;
 }
 
 type Material = Omit<ClipStretchLease, 'release'>;
@@ -129,6 +133,10 @@ async function verify(
 ): Promise<VerifiedRequest> {
   const mode = request.mode ?? 'sync';
   const synced = isSyncedAudioClipMode(mode);
+  const precision = request.outputPrecision === undefined ? 'float32' : request.outputPrecision;
+  if (precision !== 'float32' && precision !== 'float64') {
+    throw new Error('Select float32 or float64 for the private audio file.');
+  }
   if (
     !isAbsolute(request.sourcePath) ||
     (synced && (!Number.isFinite(request.sourceBpm) || (request.sourceBpm ?? 0) <= 0)) ||
@@ -145,7 +153,8 @@ async function verify(
     : request.sourceOutSeconds - request.sourceInSeconds;
   const outputFrames = Math.round(durationSeconds * request.outputSampleRate);
   const outputChannels = request.channels;
-  const outputBytes = outputFrames * outputChannels * 4 + wavOverhead;
+  const outputBits = precision === 'float64' ? 64 : 32;
+  const outputBytes = outputFrames * outputChannels * (outputBits / 8) + wavOverhead;
   if (!Number.isSafeInteger(outputFrames) || outputFrames < 1 || outputBytes > maxPrivateBytes) {
     throw new Error('Select a shorter excerpt that fits in the private audio cache.');
   }
@@ -174,7 +183,29 @@ async function verify(
     input,
     outputFrames,
     outputBytes,
+    outputBits,
   };
+}
+
+async function checkPreparedOutput(
+  filePath: string,
+  request: ClipStretchPreparationRequest,
+  source: VerifiedRequest,
+): Promise<void> {
+  const metadata = await readAudioFileMetadataHeader(filePath, true);
+  if (
+    metadata?.format !== 'WAV' ||
+    metadata.encodingType !== 'IEEE_FLOAT' ||
+    metadata.bitsPerSample !== source.outputBits ||
+    metadata.channels !== request.channels ||
+    metadata.sampleRate !== request.outputSampleRate ||
+    metadata.frameCount !== source.outputFrames ||
+    metadata.byteLength > source.outputBytes
+  ) {
+    throw new Error(
+      `Csound did not produce the complete expected float${source.outputBits} audio file.`,
+    );
+  }
 }
 
 function workerCsd(
@@ -291,6 +322,8 @@ export class ClipStretchPreparation {
     this.checkActive(signal);
     const key = JSON.stringify([
       AUDIO_CLIP_STRETCH_REVISION,
+      preparedWavVersion,
+      source.outputBits,
       source.identity,
       source.input.sourceInFrame,
       source.input.sourceOutFrame,
@@ -310,6 +343,7 @@ export class ClipStretchPreparation {
       request.channelMode ?? 'stereo',
     ]);
     let entry = this.entries.get(key);
+    const reuse = entry !== undefined;
     if (!entry) {
       const sourceBytes = source.input.sampleCount * 8;
       if (
@@ -364,6 +398,14 @@ export class ClipStretchPreparation {
               else signal.addEventListener('abort', cancel, { once: true });
             }),
           ]);
+      if (reuse) {
+        try {
+          await checkPreparedOutput(material.path, request, source);
+        } catch (error) {
+          if (this.entries.get(key) === retained) this.entries.delete(key);
+          throw error;
+        }
+      }
       if (
         (await sourceFacts(await realpath(request.sourcePath))).statIdentity !== source.statIdentity
       )
@@ -446,7 +488,14 @@ export class ClipStretchPreparation {
       {
         kind: 'performance',
         operationId: `clip-stretch-${randomUUID()}`,
-        args: ['-d', '-m0', '-W', '-f', '-o', './preparing.wav', './prepare.csd'],
+        args: [
+          '-d',
+          '-m0',
+          ...(source.outputBits === 64 ? ['--format=wav:double'] : ['-W', '-f']),
+          '-o',
+          './preparing.wav',
+          './prepare.csd',
+        ],
         cwd: entry.directory,
       },
       { signal },
@@ -457,17 +506,7 @@ export class ClipStretchPreparation {
         result.stderr.trim() || result.message || 'The private Csound worker failed.',
       );
     }
-    const metadata = await readAudioFileMetadataHeader(partial, true);
-    if (
-      metadata?.format !== 'WAV' ||
-      metadata.encodingType !== 'IEEE_FLOAT' ||
-      metadata.bitsPerSample !== 32 ||
-      metadata.channels !== request.channels ||
-      metadata.sampleRate !== request.outputSampleRate ||
-      metadata.frameCount !== source.outputFrames
-    ) {
-      throw new Error('Csound did not produce the complete expected float audio file.');
-    }
+    await checkPreparedOutput(partial, request, source);
     signal.throwIfAborted();
     if (staged) {
       await rm(aliasPath);

@@ -83,7 +83,21 @@ export interface UtilitySettingsSnapshot {
   freezeMaxJobs: number;
 }
 
+export type ProjectAudioLifetime = 'renderOnPlay' | 'alwaysOn';
+
+export interface ProjectAudioLifetimePreference {
+  defaultLifetime: ProjectAudioLifetime;
+  override: ProjectAudioLifetime | null;
+  desiredLifetime: ProjectAudioLifetime;
+}
+
+export function isProjectAudioLifetime(value: unknown): value is ProjectAudioLifetime {
+  return value === 'renderOnPlay' || value === 'alwaysOn';
+}
+
 export interface RealtimeRenderSettingsSnapshot {
+  /** Application default for new, unsaved, and inheriting saved projects. */
+  projectAudioLifetime: ProjectAudioLifetime;
   csoundExecutable: string;
   defaultSr: string;
   defaultKsmps: string;
@@ -171,6 +185,8 @@ export interface CurrentAppSettingsSnapshot {
    * unrenamed roots omit their entry or map to empty string to keep defaults.
    */
   fileManagerRootLabels: Record<string, string>;
+  /** Main-owned overrides keyed by canonical saved-project path. Missing paths inherit. */
+  projectAudioLifetimeOverrides: Readonly<Record<string, ProjectAudioLifetime>>;
 }
 
 export interface ProgramSettingsSnapshot {
@@ -500,6 +516,7 @@ export function createDefaultRealtimeRenderSettings(
   platform: string,
 ): RealtimeRenderSettingsSnapshot {
   return {
+    projectAudioLifetime: 'renderOnPlay',
     csoundExecutable: getDefaultCsoundExecutable(platform),
     defaultSr: '44100',
     defaultKsmps: '64',
@@ -575,6 +592,7 @@ export function createDefaultCurrentAppSettings(): CurrentAppSettingsSnapshot {
     appZoomPercent: APP_ZOOM_DEFAULT_PERCENT,
     fileManagerFavorites: [],
     fileManagerRootLabels: {},
+    projectAudioLifetimeOverrides: {},
   };
 }
 
@@ -702,6 +720,14 @@ export function validateProgramSettings(
     issues.push({
       path: 'playback.playbackFps',
       message: 'Must be between 1 and 120',
+      severity: 'error',
+    });
+  }
+
+  if (!isProjectAudioLifetime(snapshot.realtimeRender?.projectAudioLifetime)) {
+    issues.push({
+      path: 'realtimeRender.projectAudioLifetime',
+      message: 'Select Render on Play or Always On',
       severity: 'error',
     });
   }
@@ -936,7 +962,13 @@ export function mergeWithDefaults(
       ...saved.utility,
       freezeMaxJobs: normalizeFreezeMaxJobs(saved.utility?.freezeMaxJobs),
     },
-    realtimeRender: { ...defaults.realtimeRender, ...saved.realtimeRender },
+    realtimeRender: {
+      ...defaults.realtimeRender,
+      ...saved.realtimeRender,
+      projectAudioLifetime: isProjectAudioLifetime(saved.realtimeRender?.projectAudioLifetime)
+        ? saved.realtimeRender.projectAudioLifetime
+        : defaults.realtimeRender.projectAudioLifetime,
+    },
     diskRender: { ...defaults.diskRender, ...saved.diskRender },
     appSpecific: mergedAppSpecific,
     midiInput: mergedMidiInput,

@@ -3,6 +3,7 @@ import { BlueData } from '@blue/data';
 import {
   buildUsageMatrix,
   buildRealtimeEngineOptions,
+  getSharedOutputSettingsIdentity,
   FEATURE_PARITY_NOTES,
 } from './program-settings-usage';
 import { createDefaultProgramSettings } from '../shared/program-settings';
@@ -152,6 +153,31 @@ describe('program-settings-usage matrix', () => {
 });
 
 describe('buildRealtimeEngineOptions', () => {
+  it('identifies effective output and runtime changes separately from presentation settings', () => {
+    const data = new BlueData();
+    data.getProjectProperties().useAudioOut = true;
+    const settings = createDefaultProgramSettings('darwin');
+    const identity = getSharedOutputSettingsIdentity(data, settings);
+    settings.general.messageColorsEnabled = !settings.general.messageColorsEnabled;
+    settings.realtimeRender.displaysDisabled = !settings.realtimeRender.displaysDisabled;
+    settings.realtimeRender.projectAudioLifetime = 'alwaysOn';
+    expect(getSharedOutputSettingsIdentity(data, settings)).toBe(identity);
+    settings.realtimeRender.audioOutText = 'dac2';
+    expect(getSharedOutputSettingsIdentity(data, settings)).not.toBe(identity);
+    const oldRuntime = getSharedOutputSettingsIdentity(data, settings);
+    settings.appSpecific.csoundLibraryPath = '/alternate/csound';
+    expect(getSharedOutputSettingsIdentity(data, settings)).not.toBe(oldRuntime);
+    const override = getSharedOutputSettingsIdentity(data, settings, '/selected/sidecar');
+    settings.appSpecific.enginePath = '/ignored/sidecar';
+    expect(getSharedOutputSettingsIdentity(data, settings, '/selected/sidecar')).toBe(override);
+    expect(getSharedOutputSettingsIdentity(data, settings)).not.toBe(override);
+    settings.appSpecific.enginePath = 'C:\\Blue\\blue-engine.exe';
+    settings.appSpecific.csoundLibraryPath = 'C:\\Csound\\csound64.dll';
+    const windows = getSharedOutputSettingsIdentity(data, settings, undefined, 'win32');
+    settings.appSpecific.enginePath = 'c:/blue/blue-engine.exe';
+    settings.appSpecific.csoundLibraryPath = 'c:/csound/CSOUND64.dll';
+    expect(getSharedOutputSettingsIdentity(data, settings, undefined, 'win32')).toBe(windows);
+  });
   it('includes -+msg_color=false when message colors disabled', () => {
     const data = new BlueData();
     const settings = createDefaultProgramSettings('darwin');

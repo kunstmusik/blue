@@ -40,6 +40,8 @@ export interface EngineSessionEndpoints {
 }
 
 export interface EngineSessionCreationRequest {
+  /** Library verified by the playback probe for this child. */
+  csoundLibraryPath?: string;
   kind: EngineSessionKind;
   enginePath: string;
   generation?: number;
@@ -331,6 +333,7 @@ export class EngineSession {
     args: string[],
     options: SpawnOptions,
   ) => ChildProcess;
+  private readonly csoundLibraryPath?: string;
   private readonly createClientFn: (options: EngineClientOptions) => EngineClient;
   private readonly registerManifestFn: (manifest: EngineProcessManifest) => Promise<string>;
   private readonly removeManifestFn: (path: string | null | undefined) => Promise<void>;
@@ -346,6 +349,7 @@ export class EngineSession {
     this.ownerPid = request.ownerPid ?? dependencies.ownerPid ?? process.pid;
     this.shmName = createEngineSharedMemoryName(this.kind, this.ownerPid, this.sessionId);
     this.enginePath = request.enginePath;
+    this.csoundLibraryPath = request.csoundLibraryPath;
     this.clock = dependencies.clock ?? defaultClock;
     this.createdAt = this.clock.now();
 
@@ -480,6 +484,9 @@ export class EngineSession {
       child = this.spawnFn(this.enginePath, [...this.spawnArgs], {
         stdio: ['pipe', 'pipe', 'pipe'],
         cwd: spawnCwd,
+        ...(this.csoundLibraryPath && {
+          env: { ...process.env, LIBCSOUND_PATH: this.csoundLibraryPath },
+        }),
       });
     } catch (error: unknown) {
       const processError = error instanceof Error ? error : new Error(String(error));

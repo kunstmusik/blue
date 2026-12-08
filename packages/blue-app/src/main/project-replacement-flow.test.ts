@@ -12,6 +12,8 @@ import {
 } from './project-replacement-flow';
 import { runMidiImportReplacement } from './project-replacement-entry-points';
 import { isSameProjectPathIdentity } from './project-path';
+import { ProjectAudioCoordinator, type ProjectAudioHost } from './project-audio-coordinator';
+import { createDeferred } from './project-history-test-support';
 
 interface StubTarget {
   kind: 'project-file' | 'import';
@@ -56,6 +58,45 @@ function expectOutcome(
 }
 
 describe('runReplacementFlow', () => {
+  it('waits for replaced audio preparation before installing the next project', async () => {
+    const preparing = createDeferred<ProjectAudioHost>();
+    const started = createDeferred<AbortSignal>();
+    const dispose = vi.fn(async () => {});
+    const audio = new ProjectAudioCoordinator({
+      start: ({ signal }) => {
+        started.resolve(signal);
+        return preparing.promise;
+      },
+    });
+    audio.setProject('old', 'renderOnPlay');
+    const fence = { documentId: 'old', generation: audio.snapshot().generation };
+    const firstPlay = audio.acquire(fence);
+    const signal = await started.promise;
+    const install = vi.fn(() => audio.setProject('new', 'renderOnPlay'));
+    const flow = createStubFlow({
+      commit: async () => {
+        expect(await audio.audioOff(fence)).toBe(true);
+        install();
+      },
+    });
+    const replacement = runReplacementFlow(flow);
+    await vi.waitFor(() => expect(signal.aborted).toBe(true));
+    expect(install).not.toHaveBeenCalled();
+    preparing.resolve({
+      read: vi.fn(async () => {
+        throw new Error('A replaced host cannot be observed');
+      }),
+      control: vi.fn(async () => {
+        throw new Error('A replaced host cannot receive controls');
+      }),
+      dispose,
+    });
+    await expect(replacement).resolves.toEqual({ status: 'committed' });
+    await expect(firstPlay).resolves.toBeNull();
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(audio.snapshot()).toMatchObject({ documentId: 'new', readiness: 'idle' });
+  });
+
   it('commits exactly once through the full ordered stage sequence', async () => {
     const flow = createStubFlow();
     const outcome = await runReplacementFlow(flow);

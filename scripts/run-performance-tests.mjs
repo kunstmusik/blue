@@ -77,14 +77,26 @@ async function run() {
   const suite = process.argv[2];
   if (!Object.hasOwn(suites, suite)) throw new Error('Choose node, browser, engine, or data');
   const selected = suites[suite];
+  const deviceMode =
+    suite === 'engine' && process.env.BLUE_SHARED_PLAYBACK_DEVICE_PROFILE === '1'
+      ? (process.env.BLUE_SHARED_PLAYBACK_DEVICE_MODE ?? 'verify')
+      : null;
+  if (deviceMode !== null && !['prepare', 'verify'].includes(deviceMode)) {
+    throw new Error('BLUE_SHARED_PLAYBACK_DEVICE_MODE must be prepare or verify');
+  }
+  const config = deviceMode ? 'vitest.performance.device.config.mts' : selected.config;
   const packageRoot = path.join(repositoryRoot, 'packages', selected.directory);
   const vitestManifestUrl = import.meta.resolve('vitest/package.json');
   const vitestPackage = JSON.parse(readFileSync(new URL(vitestManifestUrl), 'utf8'));
   const vitestCli = fileURLToPath(new URL(vitestPackage.bin.vitest, vitestManifestUrl));
-  const rounds = Number(process.env.BLUE_PERFORMANCE_ROUNDS ?? 3);
+  const rounds = deviceMode ? 1 : Number(process.env.BLUE_PERFORMANCE_ROUNDS ?? 3);
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > 10)
     throw new Error('BLUE_PERFORMANCE_ROUNDS must be an integer from 1 to 10');
-  const directory = path.join(packageRoot, 'performance-results', suite);
+  const directory = path.join(
+    packageRoot,
+    'performance-results',
+    deviceMode ? 'engine-device' : suite,
+  );
   mkdirSync(directory, { recursive: true });
   const environment = {
     package: JSON.parse(readFileSync(path.join(packageRoot, 'package.json'), 'utf8')).name,
@@ -99,6 +111,7 @@ async function run() {
     node: process.version,
     vitest: vitestPackage.version,
     rounds,
+    ...(deviceMode ? { deviceMode } : {}),
     workingTreeDirty: Boolean(
       execFileSync('git', ['status', '--porcelain'], { cwd: packageRoot, encoding: 'utf8' }).trim(),
     ),
@@ -110,7 +123,16 @@ async function run() {
   let expectedCases = selected.cases;
   let childEnv = process.env;
   try {
-    if (suite === 'engine') {
+    if (deviceMode) {
+      const evidence = process.env.BLUE_SHARED_PLAYBACK_DEVICE_EVIDENCE_DIR;
+      if (!evidence || !path.isAbsolute(evidence)) {
+        throw new Error('Set BLUE_SHARED_PLAYBACK_DEVICE_EVIDENCE_DIR to an absolute path');
+      }
+      expectedCases = deviceMode === 'prepare' ? 2 : 4;
+      environment.deviceEvidenceDirectory = evidence;
+      childEnv = { ...process.env, BLUE_SHARED_PLAYBACK_DEVICE_MODE: deviceMode };
+      writeFileSync(summaryPath, JSON.stringify(summary, null, 2));
+    } else if (suite === 'engine') {
       const enginePath =
         process.env.BLUE_ENGINE_PATH ??
         path.join(
@@ -156,7 +178,7 @@ async function run() {
         vitestCli,
         'run',
         '--config',
-        selected.config,
+        config,
         '--reporter=default',
         '--reporter=json',
         `--outputFile=${resultPath}`,
@@ -177,6 +199,11 @@ async function run() {
         throw new Error(
           `Expected ${expectedCases} ${suite} performance cases; selected ${parsed.tests.length}`,
         );
+      if (deviceMode && parsed.metrics.length !== expectedCases) {
+        throw new Error(
+          `Expected ${expectedCases} device results; recorded ${parsed.metrics.length}`,
+        );
+      }
       if (suite === 'browser' && parsed.comparisons.length !== meterPolicy.pairsPerRound) {
         throw new Error('Incomplete meter comparison collection');
       }
@@ -200,12 +227,32 @@ async function run() {
       summary.comparisonError = error.message;
     }
   }
+  const deviceResults = deviceMode ? (summary.rounds[0]?.metrics ?? []) : [];
+  const deviceReasons = deviceResults.flatMap(({ profile, reasons = [] }) =>
+    reasons.map((reason) => `${profile}: ${reason}`),
+  );
+  const deviceVerdict =
+    deviceMode === 'prepare'
+      ? {
+          status: 'prepared',
+          reason: 'Workload fixtures written. Physical observation has not run.',
+        }
+      : deviceMode === 'verify'
+        ? {
+            status: deviceResults.some(({ status }) => status === 'failed')
+              ? 'failed'
+              : deviceResults.every(({ status }) => status === 'passed')
+                ? 'passed'
+                : 'inconclusive',
+            reasons: deviceReasons,
+          }
+        : null;
   summary.verdict = failed
     ? {
         status: 'error',
         reason: 'A test, setup, or collection check failed; inspect round reports',
       }
-    : (summary.meterComparison ?? { status: 'passed' });
+    : (deviceVerdict ?? summary.meterComparison ?? { status: 'passed' });
   writeFileSync(summaryPath, JSON.stringify(summary, null, 2));
   console.log(`${suite} performance verdict: ${summary.verdict.status.toUpperCase()}`);
   if (summary.verdict.status === 'inconclusive') {
@@ -235,7 +282,11 @@ async function run() {
     );
   }
 
-  if (['error', 'failed'].includes(summary.verdict.status)) process.exitCode = 1;
+  if (
+    ['error', 'failed'].includes(summary.verdict.status) ||
+    (deviceMode === 'verify' && summary.verdict.status === 'inconclusive')
+  )
+    process.exitCode = 1;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

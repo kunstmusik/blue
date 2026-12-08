@@ -7,6 +7,7 @@ import {
   type ToolbarProjectTransportSnapshot,
 } from '../../shared/project-editor';
 import type { ProgramSettingsSnapshot } from '../../shared/program-settings';
+import type { SharedPlaybackStatus } from '../../shared/clip-playback';
 import {
   isTerminalRuntimeScoreTransport,
   type RuntimeScorePlaybackStatus,
@@ -586,6 +587,7 @@ export interface PlaybackState {
   display: PlaybackDisplayState;
   transportAnchor: PlaybackTransportAnchor | null;
   runtimeScoreStatus: RuntimeScorePlaybackStatus | null;
+  sharedPlaybackStatus: SharedPlaybackStatus | null;
   runtimeControlPending: { type: RuntimeTransportAction; sessionId: number } | null;
   runtimeControlError: string | null;
 }
@@ -609,6 +611,7 @@ export interface PlaybackActions {
   setError: (error: string) => void;
   acceptPlaybackClock: (snapshot: PlaybackClockSnapshot) => void;
   acceptRuntimeScoreStatus: (status: RuntimeScorePlaybackStatus) => void;
+  acceptSharedPlaybackStatus: (status: SharedPlaybackStatus) => void;
   controlRuntimeScore: (
     type: RuntimeTransportAction | 'seek',
     positionBeat?: number,
@@ -836,6 +839,25 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     if (typeof positionBeat !== 'number' || !Number.isFinite(positionBeat) || positionBeat < 0) {
       return;
     }
+    const shared = get().sharedPlaybackStatus;
+    if (shared?.fence && (shared.transport === 'playing' || shared.transport === 'paused')) {
+      const fence = shared.fence;
+      try {
+        const reply = await window.blueAPI.requestSharedPlayback?.({
+          ...fence,
+          type: 'seek',
+          positionBeat,
+        });
+        if (reply && !reply.ok && get().sharedPlaybackStatus?.fence?.runToken === fence.runToken) {
+          set({ runtimeControlError: reply.reason });
+        }
+      } catch (error) {
+        if (get().sharedPlaybackStatus?.fence?.runToken === fence.runToken) {
+          set({ runtimeControlError: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      return;
+    }
     const status = get().runtimeScoreStatus;
     if (status?.path !== 'runtime' || isTerminalRuntimeScoreTransport(status.transport)) {
       return;
@@ -880,6 +902,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     clock: null,
     display: IDLE_PLAYBACK_DISPLAY,
     runtimeScoreStatus: null,
+    sharedPlaybackStatus: null,
     runtimeControlPending: null,
     runtimeControlError: null,
 
@@ -889,6 +912,19 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       }
 
       const runtime = get().runtimeScoreStatus;
+      const shared = get().sharedPlaybackStatus;
+      if (
+        shared?.fence &&
+        (shared.transport === 'paused' ||
+          (shared.transport === 'playing' && !shared.scoreParticipating))
+      ) {
+        const result = await window.blueAPI.requestSharedPlayback?.({
+          ...shared.fence,
+          type: shared.transport === 'paused' ? 'resume' : 'join-score',
+        });
+        if (result && !result.ok) set({ runtimeControlError: result.reason });
+        return;
+      }
       if (runtime?.path === 'runtime' && runtime.transport === 'draining') {
         await get().startFresh();
         return;
@@ -1301,6 +1337,46 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       restoreFollowFromSaved(get(), set);
     },
 
+    acceptSharedPlaybackStatus: (status) => {
+      const project = useProjectStore.getState();
+      const state = get();
+      if (
+        !status.available ||
+        !status.fence ||
+        status.fence.documentId !== project.documentId ||
+        status.fence.sessionId !== project.sessionId ||
+        (state.sharedPlaybackStatus &&
+          BigInt(state.sharedPlaybackStatus.sequence) >= BigInt(status.sequence))
+      )
+        return;
+      const active = status.transport !== 'stopped' && status.transport !== 'completed';
+      const previous = state.sharedPlaybackStatus;
+      const wasActive =
+        previous && previous.transport !== 'stopped' && previous.transport !== 'completed';
+      if (active && !wasActive) state.setStatus({ status: 'playing', auditioning: false });
+      if (!active && wasActive)
+        state.setStatus({
+          status: status.readiness === 'failed' ? 'error' : 'stopped',
+          message: status.reason,
+        });
+      const anchor = get().transportAnchor;
+      const elapsed =
+        anchor && status.positionBeat !== undefined && status.bpm && status.sampleRate
+          ? (Math.max(0, status.positionBeat - anchor.renderStartTime) * 60) / status.bpm
+          : undefined;
+      set({
+        sharedPlaybackStatus: status,
+        ...(active &&
+          elapsed !== undefined && {
+            display: {
+              elapsedSeconds: elapsed,
+              sampleFrames: Math.round(elapsed * status.sampleRate!),
+              source: 'engine-authority',
+            },
+          }),
+      });
+    },
+
     acceptRuntimeScoreStatus: (status) => {
       const state = get();
       const current = state.runtimeScoreStatus;
@@ -1554,6 +1630,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
         playbackFps,
         latencyCorrection: 0,
         runtimeScoreStatus: null,
+        sharedPlaybackStatus: null,
         runtimeControlPending: null,
         runtimeControlError: null,
         clock: null,
@@ -1569,7 +1646,20 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
 (globalThis as unknown as Record<symbol, (positionBeat: number) => (() => void) | undefined>)[
   Symbol.for('blue.renderer.runtimeScoreSeekHandler')
 ] = (positionBeat) => {
-  const status = usePlaybackStore.getState().runtimeScoreStatus;
+  const { runtimeScoreStatus: status, sharedPlaybackStatus: shared } = usePlaybackStore.getState();
+  if (shared?.fence && (shared.transport === 'playing' || shared.transport === 'paused')) {
+    const expected = shared.fence;
+    return () => {
+      const playback = usePlaybackStore.getState();
+      const current = playback.sharedPlaybackStatus?.fence;
+      if (
+        current?.generation === expected.generation &&
+        current.runToken === expected.runToken &&
+        current.documentId === expected.documentId
+      )
+        void playback.seekRuntimeScore(positionBeat);
+    };
+  }
   if (status?.path !== 'runtime' || isTerminalRuntimeScoreTransport(status.transport)) return;
   return () => {
     const playback = usePlaybackStore.getState();

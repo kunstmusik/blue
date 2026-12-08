@@ -59,6 +59,7 @@ export function useIPCListeners(): void {
   const setError = usePlaybackStore((s) => s.setError);
   const acceptPlaybackClock = usePlaybackStore((s) => s.acceptPlaybackClock);
   const acceptRuntimeScoreStatus = usePlaybackStore((s) => s.acceptRuntimeScoreStatus);
+  const acceptSharedPlaybackStatus = usePlaybackStore((s) => s.acceptSharedPlaybackStatus);
   const resetPlayback = usePlaybackStore((s) => s.reset);
   const handleNativeMenuCommand = useWorkbenchStore((s) => s.handleNativeMenuCommand);
   const appendToTab = useOutputStore((s) => s.appendToTab);
@@ -316,6 +317,10 @@ export function useIPCListeners(): void {
         meterStore.reset();
       }
     });
+    const unsubSharedPlaybackStatus = window.blueAPI.onSharedPlaybackStatus?.(
+      acceptSharedPlaybackStatus,
+    );
+    void window.blueAPI.getSharedPlaybackStatus?.().then(acceptSharedPlaybackStatus, () => {});
 
     const unsubPlaybackClock = window.blueAPI.onPlaybackClock((clock) => {
       acceptPlaybackClock(clock);
@@ -569,6 +574,7 @@ export function useIPCListeners(): void {
       unsubProjectClosed();
       unsubPlaybackStatus();
       unsubRuntimeScoreStatus?.();
+      unsubSharedPlaybackStatus?.();
       unsubPlaybackClock();
       unsubPlaybackError();
       unsubNativeMenuCommand();
@@ -596,6 +602,7 @@ export function useIPCListeners(): void {
     addRecentFile,
     acceptPlaybackClock,
     acceptRuntimeScoreStatus,
+    acceptSharedPlaybackStatus,
     appendChunksToTab,
     appendToTab,
     getOrCreateTab,

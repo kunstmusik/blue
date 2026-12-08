@@ -27,6 +27,33 @@ describe('bounded history runtime hints', () => {
     expect(extractPatchRuntimeWork(hints[0]!)).toEqual(extractPatchRuntimeWork(patches[0]!));
     expect(validateProjectDocumentPatch(hints[0]!).valid).toBe(false);
   });
+
+  it('retains independent Score and mixer work when a Clip removal is also committed', () => {
+    const clipRemoval: ProjectDocumentPatch = {
+      clips: {
+        type: 'clearCell',
+        sceneId: 'scene',
+        track: { rootGroupId: 'group', trackId: 'bass', projectSessionId: 3, projectRevision: 4 },
+        expected: { kind: 'clip', clipId: 'fill' },
+      },
+    };
+    const mask: ProjectDocumentPatch = {
+      mixer: { type: 'updateChannel', channelId: 'master', patch: { muted: true } },
+    };
+    const removeTrack: ProjectDocumentPatch = {
+      score: { type: 'removeLayer', groupId: 'group', layerIndex: 1 },
+    };
+    expect(isDormantClipsCommit(compactHistoryRuntimePatches([clipRemoval]))).toBe(true);
+    for (const hints of [
+      compactHistoryRuntimePatches([clipRemoval, mask, removeTrack]),
+      structuralRuntimeInverse([clipRemoval, mask, removeTrack]),
+    ]) {
+      expect(isDormantClipsCommit(hints)).toBe(false);
+      expect(hints.flatMap((hint) => extractPatchRuntimeWork(hint).operations)).toContainEqual(
+        expect.objectContaining({ kind: 'mixer-gates' }),
+      );
+    }
+  });
   it('keeps latest values forward and earliest values backward per runtime target', () => {
     const patches = [0.2, 0.4, 0.9].map((level) => ({
       mixer: { type: 'updateChannel' as const, channelId: 'Master', patch: { level } },

@@ -1,5 +1,6 @@
 import type { BlueData } from '@blue/data';
 import type { ProgramSettingsSnapshot, UsageParityMatrixEntry } from '../shared/program-settings';
+import { canonicalSavedProjectPathIdentity } from './project-path';
 
 export type { UsageParityMatrixEntry } from '../shared/program-settings';
 
@@ -893,4 +894,23 @@ export function buildRealtimeEngineOptions(
   );
 
   return options;
+}
+
+/** Settings whose effective value owns the current realtime output generation. */
+export function getSharedOutputSettingsIdentity(
+  data: BlueData,
+  settings: ProgramSettingsSnapshot,
+  engineOverride?: string,
+  platform: string = process.platform,
+): string {
+  const options = buildRealtimeEngineOptions(data, null, settings).filter(
+    (option) => option !== '-d' && !option.startsWith('-+msg_color='),
+  );
+  const engine = engineOverride?.trim() || settings.appSpecific.enginePath;
+  const library = settings.appSpecific.csoundLibraryPath;
+  return JSON.stringify([
+    canonicalSavedProjectPathIdentity(engine, platform) ?? engine,
+    canonicalSavedProjectPathIdentity(library, platform) ?? library,
+    options,
+  ]);
 }

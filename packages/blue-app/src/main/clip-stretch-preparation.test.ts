@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, type BigIntStats } from 'node:fs';
 import {
   copyFile,
@@ -13,6 +14,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { AUDIO_CLIP_STRETCH_ORC } from '@blue/data';
+import {
+  assertExactRenderAudio,
+  decodeWavFile,
+} from '../../../blue-data/src/test-support/csd-render-fixtures';
 import type {
   CsoundExecutionResult,
   CsoundPerformanceExecutionRequest,
@@ -58,7 +64,7 @@ const coordinators: ClipStretchPreparation[] = [];
 let directory: string;
 let request: ClipStretchPreparationRequest;
 
-function wave(samples: number, bits: 16 | 32 = 32, sampleRate = rate, tones = [440]): Buffer {
+function wave(samples: number, bits: 16 | 32 | 64 = 32, sampleRate = rate, tones = [440]): Buffer {
   const width = bits / 8;
   const channels = tones.length;
   const frameWidth = channels * width;
@@ -67,7 +73,7 @@ function wave(samples: number, bits: 16 | 32 = 32, sampleRate = rate, tones = [4
   bytes.writeUInt32LE(bytes.length - 8, 4);
   bytes.write('WAVEfmt ', 8);
   bytes.writeUInt32LE(16, 16);
-  bytes.writeUInt16LE(bits === 32 ? 3 : 1, 20);
+  bytes.writeUInt16LE(bits === 16 ? 1 : 3, 20);
   bytes.writeUInt16LE(channels, 22);
   bytes.writeUInt32LE(sampleRate, 24);
   bytes.writeUInt32LE(sampleRate * frameWidth, 28);
@@ -80,7 +86,8 @@ function wave(samples: number, bits: 16 | 32 = 32, sampleRate = rate, tones = [4
       const gain = channel === 0 ? 0.4 : -0.18;
       const value = gain * Math.sin((2 * Math.PI * tones[channel]! * frame) / sampleRate);
       const offset = 44 + frame * frameWidth + channel * width;
-      if (bits === 32) bytes.writeFloatLE(value, offset);
+      if (bits === 64) bytes.writeDoubleLE(value, offset);
+      else if (bits === 32) bytes.writeFloatLE(value, offset);
       else bytes.writeInt16LE(Math.round(32767 * value), offset);
     }
   }
@@ -187,6 +194,80 @@ it('deduplicates equal requests before publishing a verified file and retains in
   await expect(stat(leases[1]!.path)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+it('keeps float64 and legacy float32 leases separate and invalidates a stale cached WAV format', async () => {
+  const worker = vi.fn(async (operation: CsoundPerformanceExecutionRequest) => {
+    const bits = operation.args.includes('--format=wav:double') ? 64 : 32;
+    await writeFile(output(operation), wave(frames, bits));
+    return completed(operation);
+  });
+  const coordinator = setup(worker);
+  const qualified = { ...request, outputPrecision: 'float64' } as const;
+  const legacy = await coordinator.prepare(request);
+  const first = await coordinator.prepare(qualified);
+  held.push(legacy, first);
+  expect(first.path).not.toBe(legacy.path);
+  expect(decodeWavFile(first.path).bitsPerSample).toBe(64);
+  expect(decodeWavFile(legacy.path).bitsPerSample).toBe(32);
+  expect(worker).toHaveBeenCalledTimes(2);
+
+  await writeFile(first.path, wave(frames, 32));
+  await expect(coordinator.prepare(qualified)).rejects.toThrow(/expected float64/i);
+  expect(worker).toHaveBeenCalledTimes(2);
+  const rebuilt = await coordinator.prepare(qualified);
+  held.push(rebuilt);
+  expect(rebuilt.path).not.toBe(first.path);
+  expect(decodeWavFile(rebuilt.path).bitsPerSample).toBe(64);
+  expect(worker).toHaveBeenCalledTimes(3);
+  await expect(stat(first.path)).resolves.toBeTruthy();
+  first.release();
+  await coordinator.dispose();
+  await expect(stat(first.path)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(stat(rebuilt.path)).resolves.toBeTruthy();
+});
+
+it('counts float64 bytes before starting the worker and rejects a float32 result for a float64 request', async () => {
+  const worker = vi.fn(async (operation: CsoundPerformanceExecutionRequest) => {
+    await writeFile(output(operation), wave(frames, 32));
+    return completed(operation);
+  });
+  const coordinator = setup(worker);
+  const qualified = { ...request, outputPrecision: 'float64' } as const;
+  const targetBpm = (100 * frames) / 70_000_000;
+  await expect(coordinator.prepare({ ...qualified, targetBpm })).rejects.toThrow(/shorter excerpt/);
+  expect(worker).not.toHaveBeenCalled();
+  await expect(coordinator.prepare({ ...request, targetBpm })).rejects.toThrow(
+    /complete expected float32/,
+  );
+  expect(worker).toHaveBeenCalledTimes(1);
+  await expect(coordinator.prepare(qualified)).rejects.toThrow(/complete expected float64/);
+  expect(worker).toHaveBeenCalledTimes(2);
+});
+
+it('accounts for both float64 jobs against the same private cache budget', async () => {
+  const started = gate();
+  const finish = gate();
+  const worker = vi.fn(async () => {
+    started.resolve();
+    await finish.wait;
+    throw new Error('End the test worker without creating a large file.');
+  });
+  const coordinator = setup(worker);
+  const large = {
+    ...request,
+    outputPrecision: 'float64',
+    targetBpm: (100 * frames) / 35_000_000,
+  } as const;
+  const first = expect(coordinator.prepare(large)).rejects.toThrow(/End the test worker/);
+  await started.wait;
+  try {
+    await expect(coordinator.prepare({ ...large, reverse: true })).rejects.toThrow(/cache is full/);
+    expect(worker).toHaveBeenCalledTimes(1);
+  } finally {
+    finish.resolve();
+    await first;
+  }
+});
+
 it('stages changed audio with identical file metadata while an earlier lease remains readable', async () => {
   const worker = vi.fn(async (operation: CsoundPerformanceExecutionRequest) => {
     await writeFile(output(operation), wave(frames));
@@ -254,31 +335,37 @@ it('writes UTF-8 source bytes for the Blue Engine worker without staging another
   expect(worker).toHaveBeenCalledOnce();
 });
 
-it('rejects an equal-metadata rewrite during a worker and removes its unpublished output', async () => {
-  const ready = gate();
-  const entered = gate();
-  const worker = vi.fn(async (operation: CsoundPerformanceExecutionRequest) => {
-    await writeFile(output(operation), wave(frames));
-    entered.resolve();
-    await ready.wait;
-    return completed(operation);
-  });
-  const coordinator = setup(worker);
-  const canonical = await realpath(request.sourcePath);
-  const facts = await stat(canonical, { bigint: true });
-  unchangedStats.set(canonical, facts);
-  const pending = coordinator.prepare(request);
-  const failed = expect(pending).rejects.toThrow(/Test AudioClip.*recording changed/i);
-  await entered.wait;
-  const changed = wave(frames, 16);
-  changed.writeInt16LE(123, 46);
-  await writeFile(request.sourcePath, changed);
-  expect(await stat(canonical, { bigint: true })).toBe(facts);
-  ready.resolve();
-  await failed;
-  await coordinator.dispose();
-  await expect(stat(worker.mock.calls[0]![0].cwd)).rejects.toMatchObject({ code: 'ENOENT' });
-});
+it.each([32, 64] as const)(
+  'rejects an equal-metadata rewrite during a float%d worker and removes its unpublished output',
+  async (bits) => {
+    const ready = gate();
+    const entered = gate();
+    const worker = vi.fn(async (operation: CsoundPerformanceExecutionRequest) => {
+      await writeFile(output(operation), wave(frames, bits));
+      entered.resolve();
+      await ready.wait;
+      return completed(operation);
+    });
+    const coordinator = setup(worker);
+    const canonical = await realpath(request.sourcePath);
+    const facts = await stat(canonical, { bigint: true });
+    unchangedStats.set(canonical, facts);
+    const pending = coordinator.prepare({
+      ...request,
+      outputPrecision: bits === 64 ? 'float64' : 'float32',
+    });
+    const failed = expect(pending).rejects.toThrow(/Test AudioClip.*recording changed/i);
+    await entered.wait;
+    const changed = wave(frames, 16);
+    changed.writeInt16LE(123, 46);
+    await writeFile(request.sourcePath, changed);
+    expect(await stat(canonical, { bigint: true })).toBe(facts);
+    ready.resolve();
+    await failed;
+    await coordinator.dispose();
+    await expect(stat(worker.mock.calls[0]![0].cwd)).rejects.toMatchObject({ code: 'ENOENT' });
+  },
+);
 
 it('cancels only its own subscriber while an equal request still needs the private worker', async () => {
   const entered = gate();
@@ -417,9 +504,86 @@ const runtime = new EngineRuntimeService({
 const nativeProbe =
   requiresAudio || existsSync(engine) ? await runtime.probe({ csoundLibraryPath }) : undefined;
 
-it.skipIf(!requiresAudio && !nativeProbe?.ok)(
-  'prepares audible float audio with Blue Engine from and into Unicode paths',
-  async () => {
+const stockVersion = spawnSync('csound', ['--version'], { encoding: 'utf8' });
+const stockDouble =
+  stockVersion.status === 0 &&
+  /Csound version 7\..*\(double samples\)/.test(stockVersion.stdout + stockVersion.stderr);
+
+it.skipIf(!requiresAudio && (!nativeProbe?.ok || !stockDouble)).each([
+  ['original', 100],
+  ['sync', 120],
+  ['repitch', 120],
+] as const)(
+  'preserves stock double samples for %s and detects the former float32 loss',
+  async (mode, targetBpm) => {
+    expect(nativeProbe?.ok, nativeProbe?.message).toBe(true);
+    expect(stockDouble, stockVersion.stdout + stockVersion.stderr).toBe(true);
+    const sourceFrames = 4800;
+    const original = wave(sourceFrames, 16, rate, [227, 613]);
+    await writeFile(request.sourcePath, original);
+    const selection = {
+      ...request,
+      sourceFrames,
+      sourceOutSeconds: sourceFrames / rate,
+      channels: 2,
+      targetBpm,
+      mode,
+    } as const;
+    const coordinator = setup((operation, hooks) => runtime.executeCsound(operation, hooks));
+    const native = await coordinator.prepare({ ...selection, outputPrecision: 'float64' });
+    const rounded = await coordinator.prepare(selection);
+    held.push(native, rounded);
+
+    const expectedFrames = mode === 'original' ? sourceFrames : 4000;
+    const duration = expectedFrames / rate;
+    const directoryForOracle = join(directory, 'stock-reference');
+    await mkdir(directoryForOracle);
+    await writeFile(join(directoryForOracle, 'original.wav'), original);
+    const opcode = mode === 'sync' ? 'BlueAudioClipRead' : 'BlueAudioClipRepitchRead';
+    const optional = mode === 'sync' ? ', 1, 0' : ', 0';
+    await writeFile(
+      join(directoryForOracle, 'reference.csd'),
+      `<CsoundSynthesizer>
+<CsInstruments>
+sr = ${rate}
+ksmps = 1
+nchnls = 2
+0dbfs = 1
+${AUDIO_CLIP_STRETCH_ORC}
+giRecording BlueAudioClipTable "original.wav", 0, ${sourceFrames}, ${rate}, 2
+instr 1
+  aLeft, aRight ${opcode} giRecording, 0, ${sourceFrames}, ${rate}, 2, ${duration}, 0, ${64 / rate}${optional}
+  outs aLeft, aRight
+endin
+</CsInstruments>
+<CsScore>
+i1 0 ${duration}
+e
+</CsScore>
+</CsoundSynthesizer>`,
+    );
+    const result = spawnSync(
+      'csound',
+      ['-d', '-m0', '--format=wav:double', '-o', 'reference.wav', 'reference.csd'],
+      {
+        cwd: directoryForOracle,
+        encoding: 'utf8',
+      },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const expected = decodeWavFile(join(directoryForOracle, 'reference.wav'));
+    expect(expected.samples.length).toBe(expectedFrames * 2);
+    expect(decodeWavFile(native.path).bitsPerSample).toBe(64);
+    assertExactRenderAudio(expected, decodeWavFile(native.path));
+    expect(() => assertExactRenderAudio(expected, decodeWavFile(rounded.path))).toThrow(
+      /Render samples differ at frame \d+, channel [01]/,
+    );
+  },
+);
+
+it.skipIf(!requiresAudio && !nativeProbe?.ok).each([32, 64] as const)(
+  'prepares audible float%d audio with Blue Engine from and into Unicode paths',
+  async (bits) => {
     expect(nativeProbe?.ok, nativeProbe?.message).toBe(true);
     const privateRoot = join(directory, 'Private 部屋');
     await mkdir(privateRoot);
@@ -428,24 +592,19 @@ it.skipIf(!requiresAudio && !nativeProbe?.ok)(
     vi.stubEnv('TEMP', privateRoot);
     vi.stubEnv('TMP', privateRoot);
     const lease = await coordinator
-      .prepare({ ...request, targetBpm: 92 })
+      .prepare({ ...request, targetBpm: 92, outputPrecision: bits === 64 ? 'float64' : 'float32' })
       .finally(() => vi.unstubAllEnvs());
     held.push(lease);
     expect(dirname(dirname(lease.path))).toBe(privateRoot);
     const metadata = await readAudioFileMetadataHeader(lease.path, true);
     expect(metadata).toMatchObject({
       encodingType: 'IEEE_FLOAT',
+      bitsPerSample: bits,
       frameCount: Math.round((frames * 100) / 92),
       channels: 1,
       sampleRate: rate,
     });
-    const wav = await readFile(lease.path);
-    let position = 12;
-    while (wav.toString('ascii', position, position + 4) !== 'data') {
-      const size = wav.readUInt32LE(position + 4);
-      position += 8 + size + (size % 2);
-    }
-    expect(Math.abs(wav.readFloatLE(position + 8 + 100 * 4))).toBeGreaterThan(0.1);
+    expect(Math.abs(decodeWavFile(lease.path).samples[100]!)).toBeGreaterThan(0.1);
   },
 );
 

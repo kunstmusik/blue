@@ -114,7 +114,7 @@ type EngineUpdate = Pick<
 type PreparedAudioLease = Awaited<ReturnType<ClipStretchPreparation['prepare']>>;
 interface PreparationScope {
   readonly signal: AbortSignal;
-  retain(lease: PreparedAudioLease): void;
+  retain(lease: PreparedAudioLease, clipId?: string): void;
 }
 type EngineObserver = (status: EngineUpdate | null, error?: string) => void;
 
@@ -396,6 +396,8 @@ export async function prepareProjectClips(
     emitMetering?: boolean;
     compiled?: Prepared;
     preparation?: Pick<ClipStretchPreparation, 'prepare'>;
+    outputPrecision?: 'float32' | 'float64';
+    sharedOrchestra?: boolean;
     scope?: PreparationScope;
   } = {},
 ): Promise<ClipPlaybackPreparation | PreparedWithAudioSources> {
@@ -489,6 +491,7 @@ export async function prepareProjectClips(
               : {}),
             targetBpm: profile.bpm,
             outputSampleRate: profile.sampleRate,
+            outputPrecision: options.outputPrecision,
             clipName: clip.getName() || file,
             gainDb: clip.getGainDb(),
             transposeSemitones: clip.getTransposeSemitones(),
@@ -499,7 +502,7 @@ export async function prepareProjectClips(
           },
           options.scope.signal,
         );
-        options.scope.retain(lease);
+        options.scope.retain(lease, clipId);
         preparedOutputFrames = lease.frames > 0 ? lease.frames : undefined;
         preparedAudioByClipId.set(
           clipId,
@@ -556,7 +559,12 @@ export async function prepareProjectClips(
   const prepared = await prepareClipPlaybackAsync(
     data,
     selection,
-    { layoutManifest: layout.manifest, emitMetering: options.emitMetering, preparedAudioByClipId },
+    {
+      layoutManifest: layout.manifest,
+      emitMetering: options.emitMetering,
+      preparedAudioByClipId,
+      sharedOrchestra: options.sharedOrchestra,
+    },
     options.session,
     options.runtimeClient,
     options.compiled,
@@ -593,7 +601,7 @@ function clipEvents(clip: PreparedPlaybackClip) {
   return clip.events.map((event, i) => ({ ...event, key: BigInt(i + 1) }));
 }
 
-function launchGrid(data: BlueData): RuntimeScoreRevision['clipLaunchGrid'] {
+export function launchGrid(data: BlueData): RuntimeScoreRevision['clipLaunchGrid'] {
   const grid = data.getClips().launchQuantization;
   if (grid === 'None') return undefined;
   if (grid !== '1 bar') return [{ startBeat: 0, intervalBeats: 4 / Number(grid.slice(2)) }];

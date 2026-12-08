@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -11,6 +11,8 @@ import {
   clearSettingsCache,
   setSettingsFilePathForTesting,
   updatePlaybackPreferences,
+  getProjectAudioLifetimePreference,
+  updateProjectAudioLifetimeOverride,
 } from './program-settings-store';
 import { applyProgramSettingsToNewProject } from './program-settings-application';
 import { createDefaultProgramSettings } from '../shared/program-settings';
@@ -152,6 +154,166 @@ describe('program-settings-store', () => {
   it('creates default midiInput preferences when none are saved', () => {
     const settings = loadProgramSettings('darwin');
     expect(settings.midiInput).toEqual({ devices: [] });
+  });
+
+  describe('project audio lifetime preferences', () => {
+    const firstPath = 'C:\\Projects\\étude.blue';
+    const samePath = 'c:/PROJECTS/./ÉTUDE.blue';
+    const newPath = 'C:\\Projects\\étude-copy.blue';
+    const platform = 'win32';
+
+    it('inherits for old preferences, unsaved projects, and a Save As destination', () => {
+      const file = path.join(tempDir, 'program-settings.json');
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ version: 3, general: { messageColorsEnabled: true } }),
+      );
+      const read = (filePath: string | null) =>
+        getProjectAudioLifetimePreference(filePath, platform);
+      expect(read(null)).toEqual({
+        defaultLifetime: 'renderOnPlay',
+        override: null,
+        desiredLifetime: 'renderOnPlay',
+      });
+      expect(updateProjectAudioLifetimeOverride(firstPath, 'alwaysOn', platform).ok).toBe(true);
+      expect(read(samePath)).toMatchObject({ override: 'alwaysOn', desiredLifetime: 'alwaysOn' });
+      expect(read(newPath)).toMatchObject({ override: null, desiredLifetime: 'renderOnPlay' });
+      expect(updateProjectAudioLifetimeOverride(newPath, 'renderOnPlay', platform).ok).toBe(true);
+      clearSettingsCache();
+      expect(read(firstPath).override).toBe('alwaysOn');
+      expect(read(newPath).override).toBe('renderOnPlay');
+      expect(read(null).desiredLifetime).toBe('renderOnPlay');
+      expect(loadProgramSettings(platform).general.messageColorsEnabled).toBe(true);
+    });
+
+    it('merges updates and preserves a newer override against a stale full draft', () => {
+      const staleDraft = structuredClone(loadProgramSettings(platform));
+      expect(updateProjectAudioLifetimeOverride(firstPath, 'renderOnPlay', platform).ok).toBe(true);
+      staleDraft.realtimeRender.projectAudioLifetime = 'alwaysOn';
+      expect(saveProgramSettings(staleDraft, platform).ok).toBe(true);
+      expect(getProjectAudioLifetimePreference(samePath, platform)).toEqual({
+        defaultLifetime: 'alwaysOn',
+        override: 'renderOnPlay',
+        desiredLifetime: 'renderOnPlay',
+      });
+      expect(getProjectAudioLifetimePreference(null, platform).desiredLifetime).toBe('alwaysOn');
+      expect(updateProjectAudioLifetimeOverride(samePath, null, platform).ok).toBe(true);
+      clearSettingsCache();
+      expect(getProjectAudioLifetimePreference(firstPath, platform)).toEqual({
+        defaultLifetime: 'alwaysOn',
+        override: null,
+        desiredLifetime: 'alwaysOn',
+      });
+      expect(loadProgramSettings(platform).appSpecific.projectAudioLifetimeOverrides).toEqual({});
+    });
+
+    it('normalizes and diagnoses malformed stored preferences while retaining usable values', () => {
+      const file = path.join(tempDir, 'program-settings.json');
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          version: 3,
+          realtimeRender: { projectAudioLifetime: 'Always' },
+          appSpecific: {
+            projectAudioLifetimeOverrides: {
+              [firstPath]: 'alwaysOn',
+              [newPath]: true,
+              'relative.blue': 'alwaysOn',
+            },
+          },
+        }),
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(getProjectAudioLifetimePreference(samePath, platform)).toMatchObject({
+          defaultLifetime: 'renderOnPlay',
+          override: 'alwaysOn',
+        });
+        expect(getProjectAudioLifetimePreference(newPath, platform).override).toBeNull();
+        expect(
+          Object.keys(loadProgramSettings(platform).appSpecific.projectAudioLifetimeOverrides),
+        ).toHaveLength(1);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('projectAudioLifetime'));
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('projectAudioLifetimeOverrides'));
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('rejects malformed writes and unsaved overrides without altering the persisted file', () => {
+      expect(updateProjectAudioLifetimeOverride(firstPath, 'alwaysOn', platform).ok).toBe(true);
+      const file = path.join(tempDir, 'program-settings.json');
+      const before = fs.readFileSync(file, 'utf8');
+      const malformed = 'Always' as 'alwaysOn';
+      expect(updateProjectAudioLifetimeOverride(firstPath, malformed, platform).ok).toBe(false);
+      expect(updateProjectAudioLifetimeOverride(null, 'alwaysOn', platform).ok).toBe(false);
+      expect(updateProjectAudioLifetimeOverride('relative.blue', 'alwaysOn', platform).ok).toBe(
+        false,
+      );
+      const draft = structuredClone(loadProgramSettings(platform));
+      draft.realtimeRender.projectAudioLifetime = malformed;
+      expect(saveProgramSettings(draft, platform).ok).toBe(false);
+      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    });
+
+    it('preserves disk and effective preferences when a save fails', () => {
+      expect(updateProjectAudioLifetimeOverride(firstPath, 'alwaysOn', platform).ok).toBe(true);
+      const file = path.join(tempDir, 'program-settings.json');
+      const before = fs.readFileSync(file, 'utf8');
+      fs.mkdirSync(`${file}.tmp`);
+      expect(updateProjectAudioLifetimeOverride(firstPath, 'renderOnPlay', platform).ok).toBe(
+        false,
+      );
+      const draft = structuredClone(loadProgramSettings(platform));
+      draft.realtimeRender.projectAudioLifetime = 'alwaysOn';
+      expect(saveProgramSettings(draft, platform).ok).toBe(false);
+      expect(getProjectAudioLifetimePreference(firstPath, platform).desiredLifetime).toBe(
+        'alwaysOn',
+      );
+      expect(getProjectAudioLifetimePreference(null, platform).desiredLifetime).toBe(
+        'renderOnPlay',
+      );
+      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    });
+
+    it('can read old preferences when their settings file cannot be upgraded', () => {
+      const file = path.join(tempDir, 'program-settings.json');
+      const before = JSON.stringify({ version: 2, general: { messageColorsEnabled: true } });
+      fs.writeFileSync(file, before);
+      fs.mkdirSync(`${file}.tmp`);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(getProjectAudioLifetimePreference(null, platform).desiredLifetime).toBe(
+          'renderOnPlay',
+        );
+        expect(loadProgramSettings(platform).general.messageColorsEnabled).toBe(true);
+        expect(updateProjectAudioLifetimeOverride(firstPath, 'alwaysOn', platform).ok).toBe(false);
+        expect(getProjectAudioLifetimePreference(firstPath, platform).desiredLifetime).toBe(
+          'renderOnPlay',
+        );
+        expect(fs.readFileSync(file, 'utf8')).toBe(before);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('normalized program settings'),
+          expect.anything(),
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('keeps settings outside project XML when applying defaults to a new project', () => {
+      const data = new BlueData();
+      const baseline = data.historyCopy();
+      const defaults = createDefaultProgramSettings(platform);
+      defaults.projectDefaults.defaultLayerGroupType = 'SOUND_OBJECT';
+      applyProgramSettingsToNewProject(baseline, defaults);
+      expect(updateProjectAudioLifetimeOverride(firstPath, 'renderOnPlay', platform).ok).toBe(true);
+      const settings = structuredClone(loadProgramSettings(platform));
+      settings.projectDefaults.defaultLayerGroupType = 'SOUND_OBJECT';
+      settings.realtimeRender.projectAudioLifetime = 'alwaysOn';
+      applyProgramSettingsToNewProject(data, settings);
+      expect(data.saveToString()).toBe(baseline.saveToString());
+    });
   });
 
   it('normalizes and dedupes structured midiInput preferences on load', () => {

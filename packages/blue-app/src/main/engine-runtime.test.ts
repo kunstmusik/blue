@@ -105,6 +105,22 @@ describe('EngineRuntimeService', () => {
     expect(selection.executablePath).not.toContain('/usr/local/bin');
   });
 
+  it('probes the configured Csound library for managed playback', async () => {
+    const probe = vi.fn(runner);
+    const runtime = service({
+      getCsoundLibraryPath: () => ` ${libraryPath} `,
+      runProbeProcess: probe,
+    });
+    const result = await runtime.probe(undefined, { useConfiguredLibrary: true });
+    expect(result.ok).toBe(true);
+    expect(result.report?.csound.loadedPath).toBe(libraryPath);
+    expect(probe).toHaveBeenCalledWith(
+      enginePath,
+      ['--probe-csound', '--json', '--csound-library', libraryPath],
+      expect.any(Number),
+    );
+  });
+
   it.each([
     ['darwin', 'arm64', 'blue-engine'],
     ['darwin', 'x64', 'blue-engine'],

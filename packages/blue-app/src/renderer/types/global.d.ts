@@ -9,6 +9,8 @@ import type {
   ClipPlaybackRequest,
   ClipPlaybackResult,
   ClipPlaybackStatus,
+  SharedPlaybackIntent,
+  SharedPlaybackStatus,
 } from '../../shared/clip-playback';
 import type { AudioFileMetadata } from '@blue/data';
 import type { ProjectAudioOwner } from '../../shared/audio-player-formats';
@@ -512,6 +514,9 @@ declare global {
       ) => Promise<RuntimeScoreControlResult>;
       requestClipPlayback: (request: ClipPlaybackRequest) => Promise<ClipPlaybackResult>;
       getClipPlaybackStatus: () => Promise<ClipPlaybackStatus>;
+      requestSharedPlayback?: (request: SharedPlaybackIntent) => Promise<ClipPlaybackResult>;
+      getSharedPlaybackStatus?: () => Promise<SharedPlaybackStatus>;
+      onSharedPlaybackStatus?: (callback: (status: SharedPlaybackStatus) => void) => () => void;
       readClipEligibility: (
         request: ClipEligibilityRequest,
         requestId: string,

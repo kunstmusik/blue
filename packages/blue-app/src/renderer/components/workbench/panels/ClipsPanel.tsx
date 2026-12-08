@@ -34,6 +34,7 @@ import type {
   ClipSceneSnapshot,
   ClipsPatch,
 } from '../../../../shared/project-editor';
+import type { SharedPlaybackFence } from '../../../../shared/clip-playback';
 import { CLIP_SOUND_OBJECT_TYPES, clipsPatchActionLabel } from '../../../../shared/project-editor';
 import {
   flushProjectDocumentPatches,
@@ -46,6 +47,11 @@ import {
   portalEventIsolationProps,
 } from '../../../hooks/host-portals';
 import { useProjectHistory } from '../../../hooks/use-project-history';
+import {
+  requestSharedPlayback,
+  getSharedPlaybackStatusSnapshot,
+  type SharedPlaybackAction,
+} from '../../../hooks/use-shared-playback';
 import { cn } from '../../../lib/cn';
 import { useScoreSelectionStore } from '../../../stores/score-selection-store';
 import { useWorkbenchStore } from '../../../stores/workbench-store';
@@ -263,6 +269,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     timing,
     timingMode,
     sceneFeedback,
+    shared,
     performanceId,
     preparing,
     error: playbackError,
@@ -395,7 +402,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     : null;
 
   const eligibilityTarget =
-    !loaded || !documentId || !chosenScene
+    !loaded || !documentId || !chosenScene || (shared && shared.readiness !== 'failed')
       ? null
       : chosenColumn
         ? chosenCell?.kind === 'clip'
@@ -639,6 +646,17 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     const initiatingWindow = section.current?.ownerDocument.defaultView;
     if (!captured || !initiatingWindow) return;
     const observedPerformance = performanceId;
+    const sharedFence = shared?.readiness === 'failed' ? null : shared?.fence;
+    const affected =
+      'trackId' in action
+        ? [action.trackId]
+        : column
+          ? [column.trackId]
+          : 'sceneId' in action
+            ? (scenes.find(({ id }) => id === action.sceneId)?.cells ?? []).map(
+                ({ trackId }) => trackId,
+              )
+            : undefined;
     let windowClosed = false;
     const onPageHide = () => {
       windowClosed = true;
@@ -681,16 +699,96 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       const current = currentContext();
       if (current) {
         sentRevision = current.revision;
-        await requestClipPlayback(action, current, observedPerformance);
+        if (sharedFence && (!observedPerformance || shared?.readiness === 'ready')) {
+          if (sharedFence.documentRevision !== current.revision)
+            throw new Error('The project changed. Try the current playback control again.');
+          let change: SharedPlaybackAction | undefined;
+          switch (action.type) {
+            case 'launch-scene':
+            case 'launch-clip':
+              change = {
+                type: 'launch',
+                sceneId: action.sceneId,
+                ...('clipId' in action && { clipId: action.clipId }),
+              };
+              break;
+            case 'stop-all':
+              change = { type: 'stop-all-clips' };
+              break;
+            case 'stop-track':
+              change = { type: 'stop-track', trackId: action.trackId };
+              break;
+            case 'cancel-track-stop':
+            case 'cancel-launch': {
+              const trackId = 'trackId' in action ? action.trackId : column?.trackId;
+              const pending = shared?.tracks.find((track) => track.trackId === trackId)?.pending;
+              if (trackId && pending)
+                change = { type: 'cancel-track', trackId, commandId: pending.commandId };
+              break;
+            }
+            case 'stop-clip':
+              if (column) {
+                const track = shared?.tracks.find(({ trackId }) => trackId === column.trackId);
+                if (track?.clipId === action.clipId && track.instanceId) {
+                  change = {
+                    type: 'stop-clip',
+                    trackId: column.trackId,
+                    clipId: action.clipId,
+                    instanceId: track.instanceId,
+                  };
+                }
+              }
+              break;
+          }
+          if (change) await requestSharedPlayback(sharedFence, change);
+        } else {
+          await requestClipPlayback(action, current, observedPerformance);
+        }
       }
     } catch (cause) {
       const current = currentContext();
-      if (current && (sentRevision === undefined || current.revision === sentRevision)) {
+      if (
+        current &&
+        (sentRevision === undefined || current.revision === sentRevision) &&
+        stillObservesSharedGesture(sharedFence, affected)
+      ) {
         reportPlaybackError(cause instanceof Error ? cause.message : String(cause));
       }
     } finally {
       initiatingWindow.removeEventListener('pagehide', onPageHide);
     }
+  }
+
+  async function directSharedPlayback(action: SharedPlaybackAction) {
+    if (!shared?.fence || !active.current) return;
+    const fence = shared.fence;
+    try {
+      await requestSharedPlayback(fence, action);
+    } catch (error) {
+      if (
+        active.current &&
+        stillObservesSharedGesture(fence, 'trackId' in action ? [action.trackId] : undefined)
+      )
+        reportPlaybackError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function stillObservesSharedGesture(
+    fence: SharedPlaybackFence | null | undefined,
+    tracks?: readonly string[],
+  ) {
+    if (!fence) return true;
+    const observed = getSharedPlaybackStatusSnapshot()?.fence;
+    return (
+      observed?.documentId === fence.documentId &&
+      observed.sessionId === fence.sessionId &&
+      observed.generation === fence.generation &&
+      observed.runToken === fence.runToken &&
+      (tracks ?? Object.keys(fence.trackIntents ?? {})).every(
+        (trackId) =>
+          (observed.trackIntents?.[trackId] ?? '0') === (fence.trackIntents?.[trackId] ?? '0'),
+      )
+    );
   }
 
   function selectClip(cell: ClipCellSnapshot | undefined, edit = false) {
@@ -1485,12 +1583,45 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
           <Square size={12} fill="currentColor" aria-hidden="true" />
           Stop All Clips
         </button>
+        {shared?.readiness === 'ready' && (
+          <>
+            {!shared.scoreParticipating && shared.transport === 'playing' && (
+              <button
+                type="button"
+                className={clipButton}
+                onClick={() => void directSharedPlayback({ type: 'join-score' })}
+              >
+                Join Score
+              </button>
+            )}
+            <button
+              type="button"
+              className={clipButton}
+              onClick={() => void directSharedPlayback({ type: 'return-all' })}
+            >
+              Return All to Score
+            </button>
+          </>
+        )}
         {!columns.length && (
           <button className={clipButton} disabled={!loaded} onClick={addTrack}>
             Add Track Layer
           </button>
         )}
       </div>
+      {shared && (
+        <p
+          role="status"
+          className="border-b border-app-border px-3 py-1 text-role-callout text-app-text-muted"
+        >
+          {shared.reason ??
+            (shared.readiness === 'ready'
+              ? 'Shared Score and Clips audio ready'
+              : shared.readiness === 'preparing'
+                ? 'Preparing project audio…'
+                : 'Project audio off')}
+        </p>
+      )}
       <div aria-live="polite" data-clips-playback-status="true" className="sr-only">
         {[
           pendingStops.length > 0
@@ -1556,6 +1687,19 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       {eligibilityState?.kind === 'checking' && (
         <span role="status" className="sr-only">
           Checking {eligibilityState.targetLabel}…
+        </span>
+      )}
+      {shared && (
+        <span role="status" className="sr-only">
+          {shared.tracks
+            .flatMap(({ trackId, issue }) =>
+              issue
+                ? [
+                    `${columns.find((column) => column.trackId === trackId)?.trackName ?? 'Track'}: ${issue.reason}`,
+                  ]
+                : [],
+            )
+            .join(' ')}
         </span>
       )}
       {eligibilityState && eligibilityState.kind !== 'checking' && (
@@ -1656,6 +1800,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                 const trackPendingStop = pendingStops.find(
                   (stop) => stop.groupId === c.groupId && stop.trackId === c.trackId,
                 );
+                const sharedTrack = shared?.tracks.find((track) => track.trackId === c.trackId);
                 return (
                   <th
                     scope="col"
@@ -1692,6 +1837,93 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                         <span>Stop</span>
                       </button>
                     </div>
+                    {sharedTrack && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1 text-role-callout">
+                        <span role="status">
+                          {sharedTrack.source === 'score'
+                            ? 'Follow Score'
+                            : sharedTrack.source === 'clip'
+                              ? 'Playing Clip'
+                              : 'Clips stopped'}
+                          {sharedTrack.pending &&
+                            (sharedTrack.pending.source === 'score'
+                              ? ' · Return queued'
+                              : sharedTrack.pending.source === 'clip'
+                                ? ' · Launch queued'
+                                : ' · Stop queued')}
+                        </span>
+                        {sharedTrack.pending?.beat !== undefined && (
+                          <span>
+                            Beat {sharedTrack.pending.beat}
+                            {sharedTrack.pending.pass && sharedTrack.pending.pass !== '0'
+                              ? ` · pass ${BigInt(sharedTrack.pending.pass) + 1n}`
+                              : ''}
+                            {sharedTrack.pending.clipId &&
+                              (() => {
+                                const scene = scenes.find(
+                                  ({ id }) => id === sharedTrack.pending?.sceneId,
+                                );
+                                const cell = scene?.cells.find(
+                                  (cell) =>
+                                    cell.kind === 'clip' &&
+                                    cell.clipId === sharedTrack.pending?.clipId,
+                                );
+                                return cell ? ` · ${clipCellName(cell)}` : '';
+                              })()}
+                          </span>
+                        )}
+                        {sharedTrack.issue && (
+                          <span className="text-app-danger">{sharedTrack.issue.reason}</span>
+                        )}
+                        {sharedTrack.source !== 'score' && (
+                          <>
+                            <button
+                              type="button"
+                              className={clipButton}
+                              aria-label={`Return ${trackLabel} to Score`}
+                              onClick={() =>
+                                void directSharedPlayback({
+                                  type: 'return-track',
+                                  trackId: c.trackId,
+                                })
+                              }
+                            >
+                              Return
+                            </button>
+                            <button
+                              type="button"
+                              className={clipButton}
+                              aria-label={`Return ${trackLabel} to Score now`}
+                              onClick={() =>
+                                void directSharedPlayback({
+                                  type: 'return-now',
+                                  trackId: c.trackId,
+                                })
+                              }
+                            >
+                              Return Now
+                            </button>
+                          </>
+                        )}
+                        {sharedTrack.pending && (
+                          <button
+                            type="button"
+                            className={clipButton}
+                            aria-label={`Cancel queued change on ${trackLabel}`}
+                            onClick={() => {
+                              if (sharedTrack.pending)
+                                void directSharedPlayback({
+                                  type: 'cancel-track',
+                                  trackId: c.trackId,
+                                  commandId: sharedTrack.pending.commandId,
+                                });
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
+                    )}
                     {trackPendingStop && (
                       <div className="mt-1 flex items-center justify-between gap-1 text-role-callout text-app-text">
                         <span data-track-pending-stop="true" className="truncate">

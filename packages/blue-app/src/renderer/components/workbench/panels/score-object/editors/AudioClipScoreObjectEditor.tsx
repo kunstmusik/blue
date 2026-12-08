@@ -269,7 +269,8 @@ function AudioClipScoreObjectEditorContent({
   const isAuditioning = usePlaybackStore((s) => s.isAuditioning);
   const auditionScoreObjects = usePlaybackStore((s) => s.auditionScoreObjects);
   const stopAuditioning = usePlaybackStore((s) => s.stopAuditioning);
-  const { playingClipIds, instances, timing, timingMode, launchClip, stopClip } = useClipPlayback();
+  const { playingClipIds, instances, timing, timingMode, shared, launchClip, stopClip } =
+    useClipPlayback();
   const resolvedClipPlayback = useMemo<AudioClipPlaybackProps | undefined>(() => {
     if (clipPlayback) return clipPlayback;
     if (!bin || !document.target.clips) return undefined;
@@ -324,10 +325,10 @@ function AudioClipScoreObjectEditorContent({
   const handleTogglePreview = useCallback(() => {
     setError('');
     if (bin && document.target.clips) {
-      const { sceneId, clipId } = document.target.clips;
+      const { sceneId, clipId, trackId } = document.target.clips;
       const op = playingClipIds.has(clipId)
-        ? stopClip(sceneId, clipId)
-        : launchClip(sceneId, clipId);
+        ? stopClip(sceneId, clipId, trackId, shared)
+        : launchClip(sceneId, clipId, trackId, shared);
       void op.catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
       return;
     }
@@ -344,6 +345,7 @@ function AudioClipScoreObjectEditorContent({
     isAuditioning,
     launchClip,
     playingClipIds,
+    shared,
     stopAuditioning,
     stopClip,
   ]);

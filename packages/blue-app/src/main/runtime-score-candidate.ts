@@ -1,6 +1,14 @@
 import type { RuntimeScorePublicationResult } from './runtime-score-publication';
-import type { RuntimeScorePreparation } from '@blue/data';
-import type { BatchChannelWriteResult, RuntimeScoreCandidate } from '@blue/engine-client';
+import type { RuntimeScorePreparation, SharedScorePreparation } from '@blue/data';
+import {
+  encodeRuntimeScoreSharedPublish,
+  type BatchChannelWriteResult,
+  type RuntimeScoreCandidate,
+  type RuntimeScoreClip,
+  type RuntimeScoreLimits,
+  type RuntimeScoreSharedCandidate,
+  type RuntimeScoreSharedResult,
+} from '@blue/engine-client';
 import { getAutomationResolutionText, mapAutomationCurve } from './engine-bridge';
 
 type EligibleRuntimeScore = Extract<RuntimeScorePreparation, { eligible: true }>;
@@ -219,4 +227,167 @@ export function makeRuntimeScoreCandidate(
     automations,
     fixedChannels,
   };
+}
+
+/** Shared bindings keep numeric wire keys stable across accepted document revisions. */
+export interface SharedPlaybackKeys {
+  readonly tracks: Map<string, number>;
+  readonly events: Map<string, bigint>;
+}
+
+export interface SharedScoreMedia {
+  readonly mediaId: bigint;
+  readonly mediaRevision: bigint;
+  readonly path: string;
+  readonly name: string;
+}
+
+export type PreparedSharedScore = Extract<SharedScorePreparation, { eligible: true }> & {
+  readonly scoreMedia: ReadonlyMap<string, SharedScoreMedia>;
+};
+
+export function describeSharedReaderRejection(
+  result: RuntimeScoreSharedResult,
+  labels: { score?: string; clip?: string; track?: string } = {},
+): string | undefined {
+  const diagnostic = result.readerDiagnostic;
+  if (!diagnostic) return undefined;
+  const target = diagnostic.clipInstanceId
+    ? labels.clip
+      ? `Clip “${labels.clip}”`
+      : 'The selected Clip'
+    : labels.score
+      ? `Score recording “${labels.score}”`
+      : 'The Score recording';
+  const track = labels.track ? ` on Track “${labels.track}”` : '';
+  const advice = {
+    'invalid-binding':
+      'has no valid prepared file binding. Relink the original recording and try again.',
+    'invalid-entry':
+      'has an entry outside the prepared audio. Adjust the excerpt or relink the recording.',
+    unsupported:
+      'uses an unsupported format or sample rate. Relink a supported mono or stereo WAV or AIFF recording.',
+    unreadable: 'could not be opened. Check the file and its permissions, then relink it.',
+    'non-finite': 'contains invalid audio samples. Relink a clean copy of the recording.',
+    capacity:
+      'would exceed the prepared audio capacity. Use a shorter recording or turn project audio off to release its current readers.',
+  }[diagnostic.issue];
+  return `${target}${track} ${advice}`;
+}
+
+/** Stages one complete revision and reserves identities only after all validation succeeds. */
+export function makeSharedPlaybackCandidate(
+  prepared: PreparedSharedScore,
+  identity: Pick<RuntimeScoreSharedCandidate, 'owner' | 'revision' | 'expectedAppliedRevision'>,
+  keys: SharedPlaybackKeys,
+  limits: RuntimeScoreLimits,
+  clips: readonly RuntimeScoreClip[] = [],
+  grid: RuntimeScoreSharedCandidate['clipLaunchGrid'] = [],
+  readerEntries: RuntimeScoreSharedCandidate['readerEntries'] = [],
+): RuntimeScoreSharedCandidate {
+  qualifySharedPlaybackOrchestra(prepared.startup.csdText);
+  const trackKeys = new Map(keys.tracks);
+  const eventKeys = new Map(keys.events);
+  const inventory = prepared.trackIds.map((id) => {
+    const existing = trackKeys.get(id);
+    if (existing !== undefined) return existing;
+    if (trackKeys.size >= 65_536)
+      throw new Error(
+        'Shared playback Track identity capacity was reached. Restart project audio.',
+      );
+    const key = trackKeys.size + 1;
+    trackKeys.set(id, key);
+    return key;
+  });
+  const legacyBody = makeRuntimeScoreCandidate(prepared, identity.revision, eventKeys);
+  const candidate: RuntimeScoreSharedCandidate = {
+    ...legacyBody,
+    automations: [],
+    ...identity,
+    clips,
+    clipLaunchGrid: grid,
+    trackKeys: inventory,
+    scoreTrackKeys: prepared.events.map(({ trackId }) =>
+      trackId === null ? 0 : trackKeys.get(trackId)!,
+    ),
+    scoreOrder: prepared.events.map(({ sourceOrder }) => sourceOrder),
+    readerEntries: [
+      ...prepared.events.flatMap(({ key: source, readerEntry }, index) => {
+        if (!readerEntry) return [];
+        const media = prepared.scoreMedia.get(source);
+        if (!media) throw new Error('The Score reader has no verified media binding.');
+        const key = legacyBody.events[index]!.key;
+        return [
+          {
+            clipInstanceId: 0n,
+            eventKey: key,
+            mediaId: media.mediaId,
+            mediaRevision: media.mediaRevision,
+            renderedStart: BigInt(readerEntry.renderedStart),
+            renderedEnd: BigInt(readerEntry.renderedEnd),
+            entryFrame: BigInt(readerEntry.entryFrame),
+          },
+        ];
+      }),
+      ...readerEntries,
+    ],
+  };
+  const eventCount =
+    candidate.events.length + clips.reduce((count, clip) => count + clip.events.length, 0);
+  if (
+    eventCount > limits.events ||
+    encodeRuntimeScoreSharedPublish(candidate).length - 5 > limits.candidateBytes
+  ) {
+    throw new Error('The combined Score and Clips revision exceeds the audio engine capacity.');
+  }
+  for (const [id, key] of trackKeys) keys.tracks.set(id, key);
+  for (const [id, key] of eventKeys) keys.events.set(id, key);
+  return candidate;
+}
+
+export function qualifySharedPlaybackOrchestra(csd: string): void {
+  const orchestra = /<CsInstruments>([\s\S]*?)<\/CsInstruments>/.exec(csd)?.[1];
+  const score = /<CsScore>([\s\S]*?)<\/CsScore>/.exec(csd)?.[1];
+  if (!orchestra || !score) throw new Error('The shared playback graph is incomplete.');
+  const program = orchestra.replace(/\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|;[^\n]*/g, (text) =>
+    text.startsWith('"') ? '""' : ' ',
+  );
+  const autonomous = /\b(alwayson|turnon)\b[ \t]*(?=[^\s=,])/.exec(program)?.[1];
+  if (autonomous) {
+    throw new Error(
+      `The orchestra starts an instrument with ${autonomous}. Use established Score or Clips playback.`,
+    );
+  }
+  for (const match of program.matchAll(/\bseed(?:\s*\(\s*([^)\r\n]*)\)|[ \t]+([^\r\n]*))/g)) {
+    // A seed of zero reads system time. An expression cannot prove a reproducible seed.
+    const literal = (match[1] ?? match[2] ?? '').trim();
+    const seed = /^\+?\d+$/.test(literal) ? Number(literal) : NaN;
+    if (!Number.isSafeInteger(seed) || seed <= 0 || seed >= 2 ** 32) {
+      throw new Error(
+        'The orchestra uses a random seed that is not a fixed positive integer. Use established Score or Clips playback.',
+      );
+    }
+  }
+  if (
+    /\b(?:timek|times|date|date_i|rtclock|clockon|clockoff|opentext|printks|fout|fin|sensekey|midiin|inch|inh|ino|inq|ins|in32|in|OSCinit|OSCinitM|OSClisten|event|event_i|schedule|schedulek|schedwhen|schedkwhen|schedkwhennamed|scoreline|scorelinei|scoreline_i|readscore|evalstr|compilestr|compileorc|turnoff2?|reinit|setksmps)\b|\bplay[ \t]*\(|#\s*include\b/.test(
+      program,
+    )
+  ) {
+    throw new Error(
+      'The orchestra uses an independent clock, external state, or untracked event scheduling. Use established Score or Clips playback.',
+    );
+  }
+  for (const line of score.split(/\r?\n/)) {
+    const statement = line.split(';', 1)[0]!.trim();
+    if (
+      statement &&
+      !/^(?:e|f\s+0\s+z|t\s+[\d.eE+\-\s]+|i\s*"BlueMixer"\s+0(?:\.0)?\s+-1)$/.test(
+        statement.replaceAll('\t', ' '),
+      )
+    ) {
+      throw new Error(
+        'Global Score contains musical or finite startup material. Use established Score playback for this project.',
+      );
+    }
+  }
 }

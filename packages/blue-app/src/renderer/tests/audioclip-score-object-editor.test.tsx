@@ -18,7 +18,7 @@ import {
   type TimeConversionContext,
   type ScoreObjectEditorDocumentSnapshot,
 } from '../../shared/project-editor';
-import type { ClipPlaybackStatus } from '../../shared/clip-playback';
+import type { ClipPlaybackStatus, SharedPlaybackStatus } from '../../shared/clip-playback';
 import AudioClipScoreObjectEditor from '../components/workbench/panels/score-object/editors/AudioClipScoreObjectEditor';
 import ScoreObjectEditorPanel from '../components/workbench/panels/ScoreObjectEditorPanel';
 import ScoreObjectPropertiesForm from '../components/workbench/panels/score-object/ScoreObjectPropertiesForm';
@@ -1909,6 +1909,96 @@ describe('AudioClipScoreObjectEditor — Transient playback head & audible revis
     container = null;
     root = null;
   });
+
+  it.each(['renderOnPlay', 'alwaysOn'] as const)(
+    'launches and stops the displayed bin through the shared Score owner in %s',
+    async (lifetime) => {
+      let push: (status: SharedPlaybackStatus) => void = () => {};
+      const fence = {
+        documentId: 'doc-1',
+        sessionId: 7,
+        documentRevision: 0,
+        generation: '9',
+        runToken: '13',
+        appliedRevision: '17',
+        trackIntents: { 'track-1': '24' },
+      };
+      const status: SharedPlaybackStatus = {
+        sequence: '1',
+        available: true,
+        fence,
+        saved: true,
+        override: null,
+        desired: lifetime,
+        effective: lifetime,
+        readiness: 'ready',
+        transport: 'playing',
+        scoreParticipating: true,
+        tracks: [{ trackId: 'track-1', source: 'score' }],
+      };
+      const shared = vi.fn(async () => ({ ok: true }));
+      const standalone = vi.fn(async () => ({ ok: true }));
+      vi.stubGlobal('blueAPI', {
+        getSharedPlaybackStatus: async () => status,
+        onSharedPlaybackStatus: (listener: typeof push) => {
+          push = listener;
+          return () => {};
+        },
+        requestSharedPlayback: shared,
+        requestClipPlayback: standalone,
+      });
+      window.blueAPI = globalThis.window.blueAPI;
+      await act(async () =>
+        root!.render(<AudioClipScoreObjectEditor document={makeClipsDoc()} onPatch={() => {}} />),
+      );
+      const button = container!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Preview Audio Clip"]',
+      )!;
+      await act(async () => button.click());
+      expect(shared).toHaveBeenLastCalledWith({
+        ...fence,
+        type: 'launch',
+        sceneId: 'scene-1',
+        clipId: 'clip-0',
+      });
+      expect(standalone).not.toHaveBeenCalled();
+      const currentFence = { ...fence, appliedRevision: '18', trackIntents: { 'track-1': '25' } };
+      act(() =>
+        push({
+          ...status,
+          sequence: '2',
+          fence: currentFence,
+          tracks: [
+            {
+              trackId: 'track-1',
+              source: 'clip',
+              sceneId: 'scene-1',
+              clipId: 'clip-0',
+              instanceId: '18446744073709551610',
+            },
+          ],
+        }),
+      );
+      expect(button.getAttribute('aria-pressed')).toBe('true');
+      await act(async () => button.click());
+      expect(shared).toHaveBeenLastCalledWith({
+        ...currentFence,
+        type: 'stop-clip',
+        trackId: 'track-1',
+        clipId: 'clip-0',
+        instanceId: '18446744073709551610',
+      });
+      expect(standalone).not.toHaveBeenCalled();
+      act(() =>
+        push({ ...status, sequence: '3', readiness: 'failed', transport: 'stopped', tracks: [] }),
+      );
+      await act(async () => button.click());
+      expect(standalone).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'launch-clip', sceneId: 'scene-1', clipId: 'clip-0' }),
+      );
+      expect(shared).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it('tracks audible revision across loop wrap while preserving edit cursor and zoom, and hides on relink/stale/v5/EOF/offscreen/teardown', async () => {
     vi.useFakeTimers();

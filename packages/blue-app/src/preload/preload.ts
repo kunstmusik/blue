@@ -11,6 +11,9 @@ import {
   CLIP_PLAYBACK_READ,
   CLIP_PLAYBACK_REQUEST,
   CLIP_PLAYBACK_STATUS,
+  SHARED_PLAYBACK_READ,
+  SHARED_PLAYBACK_INTENT,
+  SHARED_PLAYBACK_STATUS,
   isClipEligibilityResult,
   isClipPlaybackStatus,
   type ClipEligibilityRequest,
@@ -18,6 +21,8 @@ import {
   type ClipPlaybackRequest,
   type ClipPlaybackResult,
   type ClipPlaybackStatus,
+  type SharedPlaybackIntent,
+  type SharedPlaybackStatus,
 } from '../shared/clip-playback';
 import type { AudioFileMetadata } from '@blue/data';
 import type { ProjectAudioOwner } from '../shared/audio-player-formats';
@@ -1152,6 +1157,16 @@ contextBridge.exposeInMainWorld('blueAPI', {
   },
   requestClipPlayback: (request: ClipPlaybackRequest): Promise<ClipPlaybackResult> =>
     ipcRenderer.invoke(CLIP_PLAYBACK_REQUEST, request),
+  requestSharedPlayback: (request: SharedPlaybackIntent): Promise<ClipPlaybackResult> =>
+    ipcRenderer.invoke(SHARED_PLAYBACK_INTENT, request),
+  getSharedPlaybackStatus: (): Promise<SharedPlaybackStatus> =>
+    ipcRenderer.invoke(SHARED_PLAYBACK_READ),
+  onSharedPlaybackStatus: (callback: (status: SharedPlaybackStatus) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: SharedPlaybackStatus) =>
+      callback(status);
+    ipcRenderer.on(SHARED_PLAYBACK_STATUS, handler);
+    return () => ipcRenderer.removeListener(SHARED_PLAYBACK_STATUS, handler);
+  },
   getClipPlaybackStatus: async (): Promise<ClipPlaybackStatus> => {
     const status: unknown = await ipcRenderer.invoke(CLIP_PLAYBACK_READ);
     if (!isClipPlaybackStatus(status)) {

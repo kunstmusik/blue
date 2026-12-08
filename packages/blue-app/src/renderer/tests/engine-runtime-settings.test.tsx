@@ -53,6 +53,15 @@ function render(
   return onEnginePathChange;
 }
 
+function findSelect(label: string): HTMLElement {
+  const labelNode = Array.from(container.querySelectorAll('label')).find(
+    (element) => element.textContent === label,
+  );
+  const select = document.getElementById(labelNode?.htmlFor ?? '');
+  expect(select?.getAttribute('role')).toBe('combobox');
+  return select!;
+}
+
 describe('RealtimeRenderSettings engine controls', () => {
   const readyReport = {
     schemaVersion: 1,
@@ -114,6 +123,15 @@ describe('RealtimeRenderSettings engine controls', () => {
     );
     act(() => reset?.click());
     expect(onEnginePathChange).toHaveBeenCalledWith('blue-engine');
+  });
+
+  it('offers both project audio lifetimes without changing the draft on load', async () => {
+    const onChange = vi.fn();
+    render('blue-engine', vi.fn(), onChange);
+    const policy = findSelect('Default Project Audio');
+    expect(policy.textContent).toBe('Render on Play');
+    expect(await getAppSelectOptionLabels(policy)).toEqual(['Render on Play', 'Always On']);
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it('probes the draft external path and displays a structured mismatch', async () => {
@@ -277,8 +295,7 @@ describe('RealtimeRenderSettings engine controls', () => {
       csoundLibraryPath: null,
       midiModule: 'portmidi',
     });
-    const moduleTriggers = container.querySelectorAll<HTMLElement>('[role="combobox"]');
-    expect(await getAppSelectOptionLabels(moduleTriggers[0]!)).toContain(
+    expect(await getAppSelectOptionLabels(findSelect('Audio Module'))).toContain(
       'PortAudio - Blocking (pa_bl)',
     );
     expect(
@@ -320,13 +337,12 @@ describe('RealtimeRenderSettings engine controls', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    const selects = container.querySelectorAll<HTMLElement>('[role="combobox"]');
-    expect(await getAppSelectOptionLabels(selects[0]!)).toEqual([
+    expect(await getAppSelectOptionLabels(findSelect('Audio Module'))).toEqual([
       'CoreAudio (auhal)',
       'PortAudio - Blocking (pa_bl)',
       'third-party-backend',
     ]);
-    expect(await getAppSelectOptionLabels(selects[1]!)).toEqual([
+    expect(await getAppSelectOptionLabels(findSelect('MIDI Module'))).toEqual([
       'CoreMIDI (coremidi)',
       'PortMIDI (portmidi)',
     ]);
@@ -408,9 +424,7 @@ describe('RealtimeRenderSettings engine controls', () => {
     });
     expect(container.textContent).toContain('saved audio module is currently unavailable');
     expect(container.textContent).toContain('Audio module is unavailable');
-    expect(container.querySelector<HTMLElement>('[role="combobox"]')?.textContent).toContain(
-      'CoreAudio (auhal)',
-    );
+    expect(findSelect('Audio Module').textContent).toContain('CoreAudio (auhal)');
   });
 
   it('keeps device fields editable when defaults are disabled and exposes default entries', () => {
