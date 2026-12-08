@@ -1,6 +1,6 @@
 # Feature Specification: Edit mixer effects during playback
 
-**Feature** 130-live-mixer-effects | **Worktree branch** `codex/clip-launcher` | **Created** 2026-12-08 | **Status** Specified
+**Feature** 130-live-mixer-effects | **Worktree branch** `codex/clip-launcher` | **Created** 2026-12-08 | **Status** Implementation under verification
 
 A musician can audition a mixer change in context. Adding, removing or moving an insert while Score or Clips plays must keep the music going, including held notes, clip position and the sound already in a delay or reverb. Undo and Redo should be as audible as the original edit.
 
