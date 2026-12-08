@@ -133,7 +133,9 @@ jobs:
           "$fixture" --shared-playback-host-only
           "$fixture_dir/test_live_mixer_revision$executable_suffix"
           "$fixture_dir/test_live_mixer_audio$executable_suffix"
-          for scenario in --tail --retirement --cold --cold-expiry --cold-instrument; do
+          # Match the cold automation fixture's CTest profile for the null audio device.
+          BLUE_RUNTIME_SCORE_TEST_PROFILE=1 "$fixture_dir/test_live_mixer_audio$executable_suffix" --cold
+          for scenario in --tail --retirement --cold-expiry --cold-instrument; do
             "$fixture_dir/test_live_mixer_audio$executable_suffix" "$scenario"
           done
 
