@@ -2,14 +2,14 @@
 import { expect, it } from 'vite-plus/test';
 import { convertCoreAudioTrace } from './convert-coreaudio-fixture.mjs';
 
-function fixture() {
-  const frames = 768;
+function fixture(silentPrefix = 0) {
+  const frames = 768 + silentPrefix;
   const origin = 512;
-  const deviceFrames = 1536;
+  const deviceFrames = 1536 + silentPrefix;
   const measured = 512;
   const devicePeriodNs = 10666667n;
   const safetyNs = 1541667n;
-  const rows = 3;
+  const rows = deviceFrames / measured;
   const headerBytes = 48;
   const rowBytes = 56;
   const pcmOffset = headerBytes + rows * rowBytes + 8;
@@ -36,13 +36,25 @@ function fixture() {
   master.write('BLUEMAST');
   master.writeUInt32LE(48000, 8);
   master.writeUInt32LE(2, 12);
-  for (let i = 0; i < frames * 2; i++) {
+  for (let i = silentPrefix * 2; i < frames * 2; i++) {
     const sample = i === 0 ? -0 : Math.cos(i / 399) * 0.17 + Math.sin(i / 31) * 0.31;
     master.writeDoubleLE(sample, 16 + i * 8);
     raw.writeFloatLE(sample || 0, pcmOffset + origin * 8 + i * 4);
   }
   return { raw, master, pcmOffset, origin };
 }
+
+it('covers the initial silent callbacks of a parked mixer before the audible anchors', () => {
+  const parked = 32768;
+  const { raw, master, pcmOffset, origin } = fixture(parked);
+  const { trace, capture } = convertCoreAudioTrace(raw, master);
+  expect(trace.anchors[0]).toMatchObject({ nativeFrame: '0', deviceFrame: String(origin) });
+  expect(trace.anchors[0].evidence).toContain(`native frame ${parked},`);
+  expect(trace.callbacks[0].deviceFrame).toBe(String(origin));
+  expect(capture.matchedFrames).toBe(parked + 768);
+  raw.writeFloatLE(0.125, pcmOffset + (origin + 690) * 8);
+  expect(() => convertCoreAudioTrace(raw, master)).toThrow('native frame 690');
+});
 
 it('aligns all rendered PCM from two independent windows and reports an observed HAL overload', () => {
   const { raw, master } = fixture();

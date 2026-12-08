@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vite-plus/test';
@@ -97,9 +97,11 @@ const coreAudioConverter = fileURLToPath(
 );
 
 function verifyCoreAudioCapture(trial: string, expectedBuffer: number) {
-  const verified = spawnSync(process.execPath, [coreAudioConverter, trial, '--verify'], {
-    encoding: 'utf8',
-  });
+  const verified = spawnSync(
+    process.execPath,
+    [coreAudioConverter, trial, '--verify', String(expectedBuffer)],
+    { encoding: 'utf8' },
+  );
   if (verified.status === 2) throw new MeasuredFailure(verified.stderr.trim());
   requireEvidence(verified.status === 0, verified.stderr?.trim() || 'Invalid raw AUHAL capture.');
   const report = JSON.parse(verified.stdout) as {
@@ -226,7 +228,6 @@ function compareAudio(
     decodeWavFile(join(replay, 'performed.wav')),
     master,
     observation.warmupFrames + observation.endFrame,
-    profile === 'score',
   );
   return {
     frames: master.frames,
@@ -285,6 +286,7 @@ function verify(
   );
   const passes = [];
   const failures: string[] = [];
+  let missing = 0;
   for (const buffer of new Set([512, machine.smallestBuffer])) {
     const pairs: number[] = [];
     let lastEnd = -1n;
@@ -293,6 +295,10 @@ function verify(
       const variants = pair % 2 ? ['direct', 'interactive'] : ['interactive', 'direct'];
       for (const variant of variants) {
         const trial = join(directory, String(buffer), 'pair-' + pair, variant);
+        if (!existsSync(join(trial, 'observation.json'))) {
+          missing++;
+          continue;
+        }
         const o = readEvidence<Observation>(join(trial, 'observation.json'));
         requireEvidence(
           o.profile === profile &&
@@ -311,6 +317,7 @@ function verify(
             o.warmupFrames >= 0 &&
             Array.isArray(o.sourceEvents) &&
             Number.isSafeInteger(o.steadyStartFrame) &&
+            o.steadyStartFrame >= o.warmupFrames &&
             Number.isSafeInteger(o.steadyEndFrame) &&
             o.steadyEndFrame - o.steadyStartFrame >= sampleRate &&
             Number.isSafeInteger(o.peakResidentBytes) &&
@@ -336,10 +343,20 @@ function verify(
           edits.rows,
           stem,
         );
+        let coreAudioCloseFade: ReturnType<typeof verifyCoreAudioCapture> | undefined;
+        if (machine.platform === 'darwin' && existsSync(join(trial, 'coreaudio.trace'))) {
+          try {
+            coreAudioCloseFade = verifyCoreAudioCapture(trial, buffer);
+          } catch (error) {
+            // A physical PCM gap can prevent generation of driver.json. Keep
+            // the failure and prior observations even if later trials stop.
+            if (!(error instanceof MeasuredFailure)) throw error;
+            failures.push(trial + ': ' + error.message);
+            continue;
+          }
+        }
         const trace = readEvidence<DriverTrace>(join(trial, 'driver.json'));
         attachedEvidence(trial, trace.rawTrace);
-        const coreAudioCloseFade =
-          trace.rawTrace === 'coreaudio.trace' ? verifyCoreAudioCapture(trial, buffer) : undefined;
         const driver = measureDriver(trace, sampleRate, buffer, capture.frames);
         requireEvidence(
           driver.startNs > lastEnd && o.steadyStartFrame >= 0 && o.steadyEndFrame < capture.frames,
@@ -384,8 +401,11 @@ function verify(
           peakRetainedOwners: o.peakRetainedOwners,
         });
       }
-      pairs.push(cpu.interactive! - cpu.direct!);
+      if (cpu.interactive !== undefined && cpu.direct !== undefined) {
+        pairs.push(cpu.interactive - cpu.direct);
+      }
     }
+    if (pairs.length !== 4) continue;
     const meanDelta = pairs.reduce((sum, v) => sum + v, 0) / pairs.length;
     if (meanDelta > 2)
       failures.push(
@@ -395,7 +415,15 @@ function verify(
           ' percentage points exceeds 2.',
       );
   }
-  return { machine, passes, status: failures.length ? 'failed' : 'passed', reasons: failures };
+  return {
+    machine,
+    passes,
+    status: failures.length ? 'failed' : missing ? 'inconclusive' : 'passed',
+    reasons: [
+      ...failures,
+      ...(missing ? [`Missing observations for ${missing} planned trials.`] : []),
+    ],
+  };
 }
 
 if (process.env.BLUE_LIVE_MIXER_DEVICE_MODE === 'prepare') {

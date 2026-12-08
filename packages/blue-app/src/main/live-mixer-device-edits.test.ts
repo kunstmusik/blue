@@ -105,7 +105,7 @@ describe('live Mixer device evidence', () => {
     }
   });
 
-  it('compares a manually stopped Score from frame zero through the full recorded endpoint', () => {
+  it('compares every frame through the recorded endpoint when the stock Score includes a longer tail', () => {
     const audio = (...samples: number[]) => ({
       sampleRate: 48_000,
       channels: 2,
@@ -113,11 +113,11 @@ describe('live Mixer device evidence', () => {
     });
     const fullScore = audio(0.1, -0.2, 0.3, -0.4, 0.5, -0.6);
     const stopped = audio(0.1, -0.2, 0.3, -0.4);
-    expect(() => verifyLiveMixerCapture(fullScore, stopped, 2, true)).not.toThrow();
-    expect(() => verifyLiveMixerCapture(stopped, stopped, 3, true)).toThrow(/endpoint/);
-    expect(() => verifyLiveMixerCapture(stopped, fullScore, 3, true)).toThrow(/frame counts/);
-    expect(() => verifyLiveMixerCapture(fullScore, stopped, 2, false)).toThrow(/frame counts/);
-    expect(() => verifyLiveMixerCapture(fullScore, audio(0.1, -0.2, 0.3, 0), 2, true)).toThrow(
+    expect(() => verifyLiveMixerCapture(fullScore, stopped, 2)).not.toThrow();
+    expect(() => verifyLiveMixerCapture(stopped, stopped, 3)).toThrow(/endpoint/);
+    expect(() => verifyLiveMixerCapture(stopped, fullScore, 3)).toThrow(/frame counts/);
+    expect(() => verifyLiveMixerCapture(fullScore, fullScore, 2)).toThrow(/endpoint/);
+    expect(() => verifyLiveMixerCapture(fullScore, audio(0.1, -0.2, 0.3, 0), 2)).toThrow(
       /frame 1, channel 1/,
     );
   });

@@ -135,15 +135,22 @@ function verifyDevicePcm(native, aligned, master, coveringCallbacks, start, buff
   );
 }
 
-export function convertCoreAudioTrace(raw, master) {
+export function convertCoreAudioTrace(raw, master, expectedBuffer) {
   const { rows, xrunTimes, pcm, rate, device, buffer, safety, latency } = readTrace(raw);
+  assert(expectedBuffer === undefined || expectedBuffer === buffer, 'Wrong AUHAL buffer size.');
   const native = nativeFloat32(master, rate);
   normalizeZero(native);
   normalizeZero(pcm);
   const frames = native.length / frameBytes;
-  const span = Math.min(anchorSearchFrames, Math.floor(frames / 2));
+  // A parked mixer can already be performing before Play produces its first sample.
+  // Start the search there and still verify callback timing and PCM back to frame zero.
+  let firstSound = 0;
+  while (firstSound < frames && native.readBigUInt64LE(firstSound * frameBytes) === 0n)
+    firstSound++;
+  const firstWindow = Math.floor(firstSound / anchorFrames) * anchorFrames;
+  const span = Math.min(anchorSearchFrames, Math.floor((frames - firstWindow) / 2));
   assert(span >= anchorFrames, 'Native capture is too short for two independent anchors.');
-  const first = findAnchor(native, pcm, 0, span - anchorFrames);
+  const first = findAnchor(native, pcm, firstWindow, firstWindow + span - anchorFrames);
   const last = findAnchor(native, pcm, frames - anchorFrames, frames - span);
   const start = first.device - first.native;
   const end = start + frames;
@@ -235,14 +242,19 @@ export function convertCoreAudioTrace(raw, master) {
 const invoked = process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
 if (invoked) {
   try {
-    const [trial, mode, ...extra] = process.argv.slice(2);
-    if (!trial || (mode && mode !== '--verify') || extra.length)
+    const [trial, mode, buffer, ...extra] = process.argv.slice(2);
+    if (
+      !trial ||
+      (mode && mode !== '--verify') ||
+      (buffer !== undefined && !/^[1-9]\d*$/.test(buffer)) ||
+      extra.length
+    )
       throw new Error(
-        'Usage: node scripts/performance/convert-coreaudio-fixture.mjs TRIAL [--verify]',
+        'Usage: node scripts/performance/convert-coreaudio-fixture.mjs TRIAL [--verify [BUFFER]]',
       );
     const raw = readFileSync(join(trial, rawName));
     const master = readFileSync(join(trial, 'master.bluemast'));
-    const { trace, capture } = convertCoreAudioTrace(raw, master);
+    const { trace, capture } = convertCoreAudioTrace(raw, master, buffer && Number(buffer));
     const driverPath = join(trial, 'driver.json');
     if (mode === '--verify') {
       assert(

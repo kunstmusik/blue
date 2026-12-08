@@ -8,7 +8,6 @@ export function verifyLiveMixerCapture(
   stock: Parameters<typeof assertExactRenderAudio>[0],
   master: Parameters<typeof assertExactRenderAudio>[1],
   expectedFrames: number,
-  wholeScore: boolean,
 ) {
   requireEvidence(
     Number.isSafeInteger(expectedFrames) &&
@@ -16,12 +15,12 @@ export function verifyLiveMixerCapture(
       master.samples.length === expectedFrames * master.channels,
     'The native capture must end at the recorded transport endpoint.',
   );
-  // A stopped whole Score has a longer natural Disk render. Shared replay
-  // already has an explicit exclusive end frame in the performed timeline.
-  const expected = wholeScore
-    ? { ...stock, samples: stock.samples.subarray(0, expectedFrames * stock.channels) }
-    : stock;
-  assertExactRenderAudio(expected, master);
+  // The stock Score can keep rendering after the device closes, including
+  // Shared and Clips references that inherit the project's Disk tail.
+  assertExactRenderAudio(
+    { ...stock, samples: stock.samples.subarray(0, expectedFrames * stock.channels) },
+    master,
+  );
 }
 
 export interface LiveMixerDeviceEdit {
