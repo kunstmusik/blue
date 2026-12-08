@@ -306,3 +306,34 @@ stock comparison logs. The Mac 512-frame continuity failure remains open.
 The 256 result covers one Score pair. Repeated pairs, other transport/lifetime
 profiles and physical Windows and Linux results are still required for T038
 and SC-004.
+
+#### Committed candidate follow-up
+
+The packaged sidecar `fb77eae26053a94c9bcb436a9c87b17567db1d9930f169bc39252011f0c4e9c8`
+completed a newer 512-frame Score pair on the same hardware and stock
+runtime. Both runs matched all 768064 frames, with 1501 aligned callbacks
+each and zero missed deadlines, HAL overloads or timestamp gaps. Direct
+callback p99 and worst were 43.4 µs and 60.7 µs. The edited run measured
+47.7 µs and 210.5 µs. Steady performing-thread CPU changed from 5.584% to
+6.447%, a difference of +0.863 percentage points. The real first Add took
+effect at frame 150528 in the original engine generation. The complete
+edited native Master matched stock Csound. Omitting Add first diverged at
+frame 150528. The native PCM SHA-256 was
+`c14feb0d02110d3da6f3e76dcb580e30e3380a5bbb2c3748cebdc9c1769152c6`.
+The raw trials are `committed-512-direct` and `committed-512-interactive`
+under the local evidence directory above. The two previous 512 failures
+remain part of the record.
+
+Two separate 256-frame BSB control checks used this same packaged sidecar.
+In both Shared and standalone Clips, the numeric slider silenced and
+restored only the left channel. Clearing the File Selector silenced only
+the right channel. Dropping the original file restored the right channel
+while the left continued. Each run kept one engine generation. The full
+device PCM matched 299520 native frames in Shared and 201984 in Clips.
+The Shared receipts place Play at frame 1280 and Bass Fill at frame 97280,
+order 0, entry beat 0. Standalone native feedback observed the fixture's
+active first cycle at frame 3008 with phase 3008, placing its launch at
+frame 0. Both launches map to their actual project clip and take the
+terminal frame from the sidecar's stopped transport event. The raw trials
+are `committed-shared-controls` and `committed-clips-controls`. The complete
+cross-platform qualification remains open.
