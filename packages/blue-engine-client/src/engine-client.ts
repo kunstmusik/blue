@@ -15,6 +15,7 @@ import {
   BATCH_AUTOMATIONS_FEATURE,
   MIXER_METERING_FEATURE,
   LIVE_MIXER_INSTRUMENT_FEATURE,
+  LIVE_MIXER_FAILURE_FEATURE,
   LIVE_MIXER_REVISION_FEATURE,
   RUNTIME_SCORE_FEATURE,
   RUNTIME_SCORE_CLIPS_FEATURE,
@@ -740,7 +741,10 @@ export class EngineClient {
     if (!guard.ok) return guard;
     let payload: Buffer;
     try {
-      payload = encodeMixerRevisionCommand(fence, chains, coldOwners);
+      const reportColdFailure =
+        !!coldOwners?.length &&
+        this.featureGuard(LIVE_MIXER_FAILURE_FEATURE, 'Live mixer effect diagnostics').ok;
+      payload = encodeMixerRevisionCommand(fence, chains, coldOwners, reportColdFailure);
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }

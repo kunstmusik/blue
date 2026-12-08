@@ -218,6 +218,27 @@ void testWire() {
   MixerRevisionCandidate request;
   require(parseMixerCandidate(bytes, request) && request.chains == MixerChains{{1024, 7}, {0}},
           "failed to parse valid chains");
+  auto cold = bytes;
+  encode<uint8_t>(cold, 1);
+  encode<uint16_t>(cold, 7);
+  encode<uint8_t>(cold, 1);
+  encode<uint16_t>(cold, 4);
+  cold += "Test";
+  encode<uint32_t>(cold, 6);
+  cold += "source";
+  encode<uint16_t>(cold, 0);
+  encode<uint16_t>(cold, 0);
+  require(parseMixerCandidate(cold, request) && request.cold.size() == 1 && !request.reportColdFailure,
+          "legacy cold Prepare unexpectedly opted in to failure metadata");
+  require(parseMixerCandidate(cold + '\1', request) && request.reportColdFailure,
+          "failed cold-owner metadata opt-in did not parse");
+  require(!parseMixerCandidate(cold + '\2', request) &&
+              !parseMixerCandidate(cold + '\1' + '\1', request),
+          "accepted unknown or duplicate cold-owner metadata flags");
+  const MixerRevisionReceipt failed{MixerOutcome::Failed, 3, 0, 254, 17, 0, 0, "illegal delay time", 7};
+  const auto diagnostic = serializeMixerReceipt(failed);
+  require(diagnostic[41] == 8 && diagnostic.substr(47) == failed.detail,
+          "failed slot did not use the negotiated receipt field");
   auto malformed = bytes.substr(0, bytes.size() - 1);
   require(!parseMixerCandidate(malformed, request), "accepted truncated chain");
   bytes[bytes.size() - 2] = 7;

@@ -128,6 +128,7 @@ export type MixerRevisionReceipt =
       outcome: Exclude<MixerRevisionOutcome, 'applied' | 'prepared' | 'pending'>;
       audibleRevision: bigint;
       detail?: string;
+      failedColdSlot?: number;
     };
 
 export type MixerRevisionReply =
@@ -187,6 +188,7 @@ export function encodeMixerRevisionCommand(
   fence: MixerRevisionFence,
   chains?: MixerRevisionCandidate['chains'],
   coldOwners: readonly MixerRevisionColdOwner[] = [],
+  reportColdFailure = false,
 ): Buffer {
   const { documentId, engineGeneration, requestId, baseRevision, desiredRevision } = fence;
   if (!/^[A-Za-z0-9_.:-]+$/.test(documentId) || documentId.length > MAX_ID_BYTES) {
@@ -240,6 +242,7 @@ export function encodeMixerRevisionCommand(
   const coldBytes =
     descriptors.length > 0
       ? 1 +
+        Number(reportColdFailure) +
         descriptors.reduce(
           (size, { opcode, sourceBytes, controls }) =>
             size + 9 + opcode.length + sourceBytes + controls.length,
@@ -272,6 +275,7 @@ export function encodeMixerRevisionCommand(
       offset += bytes.write(source, offset, 'utf8');
       offset += controls.copy(bytes, offset);
     }
+    if (reportColdFailure) bytes.writeUInt8(1, offset);
   }
   return bytes;
 }
@@ -533,6 +537,18 @@ export function decodeMixerRevisionReceipt(
     if (order !== 0) throw new RangeError('Unexpected pending mixer revision order');
     return { outcome, audibleRevision, readyFrame: sampleFrame, ...description };
   }
-  if (sampleFrame !== 0n || order !== 0) throw new RangeError('Unexpected mixer revision frame');
-  return { outcome, audibleRevision, ...description };
+  const failedColdSlot = order === 0 ? undefined : order - 1;
+  if (
+    sampleFrame !== 0n ||
+    (failedColdSlot !== undefined &&
+      ((outcome !== 'unsupported' && outcome !== 'failed') || failedColdSlot >= MAX_EFFECTS))
+  ) {
+    throw new RangeError('Unexpected mixer revision frame or failed processor slot');
+  }
+  return {
+    outcome,
+    audibleRevision,
+    ...description,
+    ...(failedColdSlot === undefined ? {} : { failedColdSlot }),
+  };
 }

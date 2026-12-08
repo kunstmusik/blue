@@ -28,9 +28,37 @@ struct InstallDiagnostics {
   uint16_t rack;
   bool failed = false;
   bool complete = false;
+  std::string reason;
 };
 
 thread_local InstallDiagnostics *currentInstall = nullptr;
+
+std::string coldFailureReason(std::string_view message) {
+  constexpr std::string_view missingOpcode = "unable to find opcode with name: ";
+  auto line = message.substr(std::min(message.size(), message.find_first_not_of(" \t\r\n")));
+  line = line.substr(0, line.find('\n'));
+  std::string reason;
+  if (const auto start = line.find(missingOpcode); start != std::string_view::npos) {
+    line.remove_prefix(start + missingOpcode.size());
+    line = line.substr(0, line.find(','));
+    reason = "Csound could not find opcode ";
+  } else if (line.find("INIT ERROR") != std::string_view::npos) {
+    const auto description = line.find(": ");
+    if (description == std::string_view::npos)
+      return {};
+    line.remove_prefix(description + 2);
+  } else if (const auto location = line.find(",  line "); location != std::string_view::npos) {
+    line = line.substr(0, location);
+  }
+  line = line.substr(0, line.find_last_not_of(" \t\r") + 1);
+  if (line == "syntax error," || line == "syntax error" ||
+      line == "Parsing failed due to syntax errors" || line == "Stopping on parser failure")
+    return {};
+  // Keep a short valid UTF-8 receipt even if the runtime emits locale-specific bytes.
+  for (const unsigned char byte : line.substr(0, 200))
+    reason += byte >= 0x20 && byte <= 0x7e ? static_cast<char>(byte) : ' ';
+  return reason;
+}
 
 void reportCsoundMessage(Instance *cs, int32_t attributes, const char *message) {
   // Stock Csound can report an init failure while returning success and
@@ -46,9 +74,14 @@ void reportCsoundMessage(Instance *cs, int32_t attributes, const char *message) 
                                   line.size() >= 2 && line.substr(line.size() - 2) == ":\n";
     const bool reportedError = (attributes & messageType) == errorMessage ||
                                line.find("INIT ERROR") != std::string_view::npos ||
+                               line.find("syntax error") != std::string_view::npos ||
                                line.find("error:") != std::string_view::npos;
-    if (!allocationReport && reportedError)
+    if (!allocationReport && (reportedError ||
+        line.find("unable to find opcode with name: ") != std::string_view::npos)) {
       currentInstall->failed = true;
+      if (currentInstall->reason.empty())
+        currentInstall->reason = coldFailureReason(line);
+    }
   }
   std::fputs(message, stderr);
 }
@@ -58,6 +91,40 @@ bool letter(char ch) {
 }
 
 bool part(char ch) { return letter(ch) || (ch >= '0' && ch <= '9'); }
+
+struct MathConstant {
+  std::string_view name, value;
+};
+
+std::string_view readMathConstant(std::string_view &source) {
+  // Materialize numeric builtins so a project macro with the same name cannot
+  // inject an unvalidated expansion into a live initializer.
+  constexpr MathConstant constants[]{
+      {"M_E", "2.718281828459045"}, {"M_LOG2E", "1.4426950408889634"},
+      {"M_LOG10E", "0.4342944819032518"}, {"M_LN2", "0.6931471805599453"},
+      {"M_LN10", "2.302585092994046"}, {"M_PI", "3.141592653589793"},
+      {"M_PI_2", "1.5707963267948966"}, {"M_PI_4", "0.7853981633974483"},
+      {"M_1_PI", "0.3183098861837907"}, {"M_2_PI", "0.6366197723675814"},
+      {"M_2_SQRTPI", "1.1283791670955126"}, {"M_SQRT2", "1.4142135623730951"},
+      {"M_SQRT1_2", "0.7071067811865476"}, {"M_INF", "800000000000.0"},
+      {"M_MAX_VALUE", "1.7976931348623157e308"}, {"M_MIN_VALUE", "2.2250738585072014e-308"},
+  };
+  size_t length = 1;
+  while (length < source.size() && (part(source[length]) || source[length] == '`'))
+    ++length;
+  const auto name = source.substr(1, length - 1);
+  if (length < source.size() && source[length] == '.')
+    ++length;
+  if (length < source.size() && source[length] == '(')
+    return {};
+  for (const auto &constant : constants) {
+    if (constant.name == name) {
+      source.remove_prefix(length);
+      return constant.value;
+    }
+  }
+  return {};
+}
 
 std::string_view nextWord(std::string_view &line) {
   const auto begin = line.find_first_not_of(" \r\t");
@@ -93,6 +160,8 @@ bool maskOrchestra(std::string_view source, std::string &code) {
       for (size_t end = 1; end < rest.size(); ++end) {
         if (rest[end] == '\\')
           ++end;
+        else if (rest[end] == '$')
+          return false;
         else if (rest[end] == '"') {
           size = end + 1;
           break;
@@ -100,7 +169,15 @@ bool maskOrchestra(std::string_view source, std::string &code) {
       }
       if (!size)
         return false;
-    } else if (rest.front() == '#' || rest.front() == '$') {
+    } else if (rest.front() == '$') {
+      auto remaining = rest;
+      if (readMathConstant(remaining).empty())
+        return false;
+      const auto length = rest.size() - remaining.size();
+      std::fill_n(code.begin() + i + 1, length - 1, ' ');
+      i += length;
+      continue;
+    } else if (rest.front() == '#') {
       return false;
     } else {
       ++i;
@@ -200,7 +277,11 @@ std::string renameDefinitions(std::string_view source, std::string_view code, co
   std::string result;
   result.reserve(source.size());
   while (!source.empty()) {
-    if (letter(code.front())) {
+    if (code.front() == '$') {
+      const auto length = source.size();
+      result += readMathConstant(source);
+      code.remove_prefix(length - source.size());
+    } else if (letter(code.front())) {
       const auto name = nextWord(code);
       const auto entry = std::find_if(names.begin(), names.end(),
                                       [name](const auto &definition) { return definition.first == name; });
@@ -218,7 +299,7 @@ std::string renameDefinitions(std::string_view source, std::string_view code, co
 std::string csoundString(const std::string &text) {
   std::string escaped = "\"";
   for (const auto ch : text) {
-    if (ch == '\\' || ch == '"')
+    if (ch == '\\' || ch == '"' || ch == '$')
       escaped += '\\';
     if (ch == '\n')
       escaped += "\\n";
@@ -365,8 +446,11 @@ public:
     names.insert(names.end(), ports.begin(), ports.end());
     auto canonical = renameDefinitions(source, code, names);
     auto rejectionKey = instrument ? canonical + std::string(body) : canonical;
-    if (std::find(rejected_.begin(), rejected_.end(), rejectionKey) != rejected_.end()) {
-      detail = "Stock Csound rejected this private effect definition";
+    const auto priorRejection = std::find_if(rejected_.begin(), rejected_.end(), [&](const auto &entry) {
+      return entry.first == rejectionKey;
+    });
+    if (priorRejection != rejected_.end()) {
+      detail = priorRejection->second;
       return MixerOutcome::Failed;
     }
     const auto cached = installed_.find(canonical);
@@ -464,14 +548,19 @@ public:
         definitionCount_ += failedRegistrations(cs_, names, count);
       }
     }
-    if (compiled != 0)
-      rejected_[nextRejection_++ % rejected_.size()] = std::move(rejectionKey);
     if (compiled != 0 || diagnostics.failed || !diagnostics.complete) {
       if (trace_) {
         std::fprintf(stderr, "LiveMixerCold rack=%u stock_compile=%d init_error=%d init_marker=%d\n",
                      static_cast<unsigned>(rack), compiled, diagnostics.failed, diagnostics.complete);
       }
-      detail = "Stock Csound did not initialize the private effect processor";
+      if (!diagnostics.reason.empty()) {
+        detail = std::move(diagnostics.reason);
+      } else {
+        detail = compiled != 0 ? "Csound rejected the effect definition"
+                               : "Csound did not complete effect initialization";
+      }
+      if (compiled != 0)
+        rejected_[nextRejection_++ % rejected_.size()] = {std::move(rejectionKey), detail};
       return MixerOutcome::Failed;
     }
     constexpr auto numericKind = csound::CSOUND_CONTROL_CHANNEL | csound::CSOUND_INPUT_CHANNEL;
@@ -618,7 +707,7 @@ private:
   MixerCompileBudget budget_{0, 1024, 0, 16 * 1024 * 1024};
   std::array<InstrumentRack, MixerMaxColdStages> instruments_{};
   std::map<std::string, std::string> installed_;
-  std::array<std::string, 16> rejected_;
+  std::array<std::pair<std::string, std::string>, 16> rejected_;
   size_t nextRejection_ = 0;
   size_t definitionCount_ = 0;
   uint64_t definitionSerial_ = 0;

@@ -176,9 +176,9 @@ private:
   void remember(const MixerRevisionFence &fence, MixerRevisionReceipt receipt);
   void collect();
   std::unique_ptr<RenderPlan> makePlan(MixerRevisionCandidate candidate, MixerOutcome &failure,
-                                       std::string &detail);
+                                       std::string &detail, std::optional<uint16_t> &failedSlot);
   bool reserveCold(RenderPlan &next, const std::vector<MixerColdDescriptor> &effects,
-                   MixerOutcome &failure, std::string &detail);
+                   MixerOutcome &failure, std::string &detail, std::optional<uint16_t> &failedSlot);
   void adopt() noexcept;
   void consumeScopedWrite() noexcept;
   void applyScoped(const ScopedValue &value, ScopedValue *prior = nullptr) noexcept;

@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -410,9 +411,35 @@ void checkScopedMixerControls() {
 }
 
 void checkColdStockBank() {
+  struct Samples {
+    std::filesystem::path directory = std::filesystem::temp_directory_path() /
+        ("blue-live-mixer-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    Samples() {
+      require(std::filesystem::create_directories(directory / "Samples"), "Could not create mixer sample fixture");
+    }
+    ~Samples() {
+      std::error_code ignored;
+      std::filesystem::remove_all(directory, ignored);
+    }
+    void write(const char *name, unsigned frames) const {
+      // Mono signed 16-bit PCM at 48 kHz. The different lengths distinguish the two paths.
+      const unsigned char header[]{'R','I','F','F',static_cast<unsigned char>(36 + 2 * frames),0,0,0,
+          'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,1,0,0x80,0xbb,0,0,0,0x77,1,0,2,0,16,0,
+          'd','a','t','a',static_cast<unsigned char>(2 * frames),0,0,0};
+      std::ofstream file(directory / "Samples" / name, std::ios::binary);
+      file.write(reinterpret_cast<const char *>(header), sizeof(header));
+      for (unsigned frame = 0; frame < frames; ++frame)
+        file.write("\x00\x20", 2);
+      require(file.good(), "Could not write the dollar-sign sample fixture");
+    }
+  } samples;
+  samples.write("$Room.wav", 8);
+  samples.write("$Hall.wav", 16);
+  const auto sampleSearch = "--env:SSDIR=\"" + samples.directory.generic_u8string() + "\"";
   CsoundEngine engine;
   require(engine.create(), engine.getLastError());
   require(engine.setOption("-+rtaudio=null -odac -b128 -B256 -d -m0"), engine.getLastError());
+  require(engine.setOption(sampleSearch), engine.getLastError());
   require(engine.compileOrc(fixture("cold-bank.orc")), engine.getLastError());
   require(engine.readScore("i1 0 -1\nf0 z"), engine.getLastError());
   require(engine.observeMaster(64 * 2048), "Could not arm capture for the cold bank");
@@ -432,38 +459,61 @@ void checkColdStockBank() {
     require(declined.outcome == MixerOutcome::Unsupported && engine.mixerRevisionStatus().audibleRevision == 0,
             "A cold initializer was allowed to write shared project state before failing");
   }
-  const MixerRevisionFence unavailable{"cold", status.engineGeneration, request++, 0, 1};
-  const auto absent = engine.prepareMixerRevision(
-      {unavailable, {{0}, {}},
-       {{0, true, "ColdNeedsPlugin",
-         "opcode ColdNeedsPlugin, aa, aa\naL, aR xin\n"
-         "aWet BlueUninstalledFixturePlugin aL\nxout aWet, aR\nendop\n"}}});
-  require((absent.outcome == MixerOutcome::Unsupported || absent.outcome == MixerOutcome::Failed) &&
-              engine.mixerRevisionStatus().audibleRevision == 0 && engine.isRunning(),
-          "A cold effect with a missing plugin changed the audible graph");
-  const std::string failing = "opcode ColdFault, aa, aa\naL, aR xin\n"
-      "aD delay aL, 0.00000001\nxout aD, aR\nendop\n";
-  const MixerRevisionFence refuse{"cold", status.engineGeneration, request++, 0, 1};
-  const auto failure = engine.prepareMixerRevision({refuse, {{0}, {}}, {{0, true, "ColdFault", failing}}});
-  require(failure.outcome == MixerOutcome::Failed && engine.mixerRevisionStatus().audibleRevision == 0,
-          "Stock i-time failure escaped the cold preparation fence: " + failure.detail);
-
   const auto effect = [](uint16_t slot, const std::string &name, double gain, std::string file) {
     const auto level = "gk_" + name + "_0";
     const auto fileName = "gS_" + name + "_0";
     auto definition = "opcode PrivateTaps, aa, aa\naL, aR xin\n"
         "aDelayL delay aL, 0.002\naDelayR delay aR, 0.003\nxout aDelayL, aDelayR\nendop\n"
         "opcode " + name + ", aa, aa\naL, aR xin\n"
-        "aTapL, aTapR PrivateTaps aL, aR\niNameLength strlen " + fileName + "\n"
+        "aTapL, aTapR PrivateTaps aL, aR\niFileDuration filelen " + fileName + "\n"
         "iProjectGain table 0, giProjectTable\n"
-        "xout aL * gkProjectGain + aTapL * " + level + ", "
-        "aR * iProjectGain - aTapR * iNameLength * 0.125\nendop\n";
+        "xout aL * gkProjectGain + aTapL * " + level + " * ($M_PI / 8), "
+        "aR * iProjectGain - aTapR * iFileDuration * sr / 32\nendop\n";
     return MixerColdDescriptor{slot, true, name, std::move(definition), {{level, gain}},
                                {{fileName, std::move(file)}}};
   };
+  const MixerRevisionFence unavailable{"cold", status.engineGeneration, request++, 0, 1};
+  const auto absent = engine.prepareMixerRevision(
+      {unavailable, {{0}, {}},
+       {{0, true, "ColdNeedsPlugin",
+         "opcode ColdNeedsPlugin, aa, aa\naL, aR xin\n"
+         "aWet BlueUninstalledFixturePlugin aL\nxout aWet, aR\nendop\n"}}, true});
+  require((absent.outcome == MixerOutcome::Unsupported || absent.outcome == MixerOutcome::Failed) &&
+              absent.failedColdSlot == 0 &&
+              absent.detail.find("BlueUninstalledFixturePlugin") != std::string::npos &&
+              engine.mixerRevisionStatus().audibleRevision == 0 && engine.isRunning(),
+          "A missing plugin had the wrong diagnostic or changed the audible graph: " + absent.detail);
+  for (const std::string expression : {"$PROJECT_MACRO", "$M_PI(123)"}) {
+    const std::string source = "opcode ColdMacro, aa, aa\naL, aR xin\n"
+        "xout aL * " + expression + ", aR\nendop\n";
+    const MixerRevisionFence fence{"cold", status.engineGeneration, request++, 0, 1};
+    const auto unsafe = engine.prepareMixerRevision(
+        {fence, {{0}, {}}, {{0, true, "ColdMacro", source}}});
+    require(unsafe.outcome == MixerOutcome::Unsupported && !unsafe.failedColdSlot &&
+                engine.mixerRevisionStatus().audibleRevision == 0,
+            "A project-defined or callable macro bypassed cold source admission");
+  }
+  const std::string failing = "opcode ColdFault, aa, aa\naL, aR xin\n"
+      "aD delay aL, 0.00000001\nxout aD, aR\nendop\n";
+  const MixerRevisionFence refuse{"cold", status.engineGeneration, request++, 0, 1};
+  const auto failure = engine.prepareMixerRevision(
+      {refuse, {{0}, {1}},
+       {effect(0, "ColdValidBeforeFailure", 0.25, "Samples/$Room.wav"),
+        {1, true, "ColdFault", failing}},
+       true});
+  const auto refusedStatus = engine.mixerRevisionStatus();
+  require(failure.outcome == MixerOutcome::Failed && failure.failedColdSlot == 1 &&
+              failure.detail.find("illegal delay time") != std::string::npos &&
+              refusedStatus.audibleRevision == 0 && refusedStatus.coldOwned == 0 &&
+              refusedStatus.coldReserved == 0,
+          "A failed Paste did not identify the failing initializer or preserve the previous mix: " + failure.detail);
+  const auto duplicateRefusal = engine.inspectMixerRevision(refuse);
+  require(duplicateRefusal.failedColdSlot == 1 && duplicateRefusal.detail == failure.detail,
+          "Receipt inspection lost the failing cold owner");
+
   const MixerRevisionFence willCancel{"cold", status.engineGeneration, request++, 0, 2};
   const auto reservation = engine.prepareMixerRevision(
-      {willCancel, {{0}, {}}, {effect(0, "ColdCancelledBeforePublish", 0.25, "cancelled")}});
+      {willCancel, {{0}, {}}, {effect(0, "ColdCancelledBeforePublish", 0.25, "Samples/$Room.wav")}});
   require(reservation.outcome == MixerOutcome::Prepared &&
               engine.mixerRevisionStatus().coldReserved == 1,
           "Could not reserve the cold effect before cancelling it");
@@ -475,7 +525,7 @@ void checkColdStockBank() {
           "Cancelled cold DSP reservation was retained or published");
 
   const MixerRevisionFence first{"cold", status.engineGeneration, request++, 0, 8};
-  const auto one = engine.prepareMixerRevision({first, {{0}, {}}, {effect(0, "FreshFilter", 0.5, "ab")}});
+  const auto one = engine.prepareMixerRevision({first, {{0}, {}}, {effect(0, "FreshFilter", 0.5, "Samples/$Room.wav")}});
   require(one.outcome == MixerOutcome::Prepared, "Could not prepare the first cold effect: " + one.detail);
   engine.publishMixerRevision(first);
   const auto firstReceipt = test::waitForMixerReceipt(engine, first);
@@ -483,12 +533,12 @@ void checkColdStockBank() {
 
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
   const MixerRevisionFence collision{"cold", status.engineGeneration, request++, 1, 13};
-  const auto rejected = engine.prepareMixerRevision({collision, {{0}, {1}}, {effect(1, "FreshFilter", 0.75, "four")}});
+  const auto rejected = engine.prepareMixerRevision({collision, {{0}, {1}}, {effect(1, "FreshFilter", 0.75, "Samples/$Hall.wav")}});
   require(rejected.outcome == MixerOutcome::Unsupported && engine.mixerRevisionStatus().audibleRevision == 1,
           "The duplicate effect was allowed to claim an existing owner's control aliases");
 
   const MixerRevisionFence second{"cold", status.engineGeneration, request++, 1, 14};
-  const auto two = engine.prepareMixerRevision({second, {{0}, {1}}, {effect(1, "CopyFilter", 0.75, "four")}});
+  const auto two = engine.prepareMixerRevision({second, {{0}, {1}}, {effect(1, "CopyFilter", 0.75, "Samples/$Hall.wav")}});
   require(two.outcome == MixerOutcome::Prepared, "Could not prepare the independent duplicate: " + two.detail);
   engine.publishMixerRevision(second);
   const auto secondReceipt = test::waitForMixerReceipt(engine, second);
@@ -507,6 +557,7 @@ void checkColdStockBank() {
   std::unique_ptr<csound::CSOUND, decltype(Loader::csoundDestroy)> reference(
       Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
   require(reference && Loader::csoundSetOption(reference.get(), "-n -d -m0") == 0 &&
+          Loader::csoundSetOption(reference.get(), sampleSearch.c_str()) == 0 &&
           Loader::csoundCompileOrc(reference.get(), source.c_str(), 0) == 0,
           "Could not compile the independent cold effect reference");
   Loader::csoundEventString(reference.get(), "i1 0 -1\nf0 z", 0);

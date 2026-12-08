@@ -74,6 +74,43 @@ describe('live mixer revision wire', () => {
     );
   });
 
+  it('opts in to a failed cold owner and validates the reported slot', () => {
+    const cold = [{ slot: 4, stereo: true, opcode: 'BlueTest', source: 'effect code' }];
+    const original = encodeMixerRevisionCommand(fence, [[4]], cold);
+    expect(encodeMixerRevisionCommand(fence, [[4]], cold, true)).toEqual(
+      Buffer.concat([original, Buffer.from([1])]),
+    );
+    expect(encodeMixerRevisionCommand(fence, [[4]], [], true)).toEqual(
+      encodeMixerRevisionCommand(fence, [[4]]),
+    );
+
+    const detail = Buffer.from('illegal delay time');
+    const receipt = Buffer.concat([Buffer.alloc(47), detail]);
+    receipt.writeUInt8(7, 0);
+    receipt.writeBigUInt64LE(2n, 1);
+    receipt.writeBigUInt64LE(4n, 9);
+    receipt.writeBigUInt64LE(7n, 17);
+    receipt.writeBigUInt64LE(8n, 25);
+    receipt.writeUInt16LE(detail.length, 45);
+    expect(decodeMixerRevisionReceipt(receipt, fence)).toEqual({
+      outcome: 'failed',
+      audibleRevision: 4n,
+      detail: 'illegal delay time',
+    });
+    receipt.writeUInt32LE(5, 41);
+    expect(decodeMixerRevisionReceipt(receipt, fence)).toEqual({
+      outcome: 'failed',
+      audibleRevision: 4n,
+      failedColdSlot: 4,
+      detail: 'illegal delay time',
+    });
+    receipt.writeUInt8(5, 0);
+    expect(() => decodeMixerRevisionReceipt(receipt, fence)).toThrow(RangeError);
+    receipt.writeUInt8(7, 0);
+    receipt.writeUInt32LE(1025, 41);
+    expect(() => decodeMixerRevisionReceipt(receipt, fence)).toThrow(RangeError);
+  });
+
   it('requires usable, bounded resources in the session readiness response', () => {
     const status = Buffer.alloc(23);
     status.writeUInt8(7, 0);

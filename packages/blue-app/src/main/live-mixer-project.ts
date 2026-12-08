@@ -96,17 +96,19 @@ export function mixerEndpoint(
               beat,
               widgetIdentity: getBsbWidgetSnapshotId,
             });
-            const cold =
-              compiled.inputs === Number(data.getProjectProperties().channels) &&
-              compiled.outputs === compiled.inputs
-                ? {
-                    opcode: compiled.opcode,
-                    source: compiled.definition,
-                    stereo: compiled.outputs > 1,
-                    numeric: compiled.numericBindings,
-                    strings: compiled.stringBindings,
-                  }
-                : undefined;
+            const mixer = Number(data.getProjectProperties().channels);
+            const { inputs, outputs } = compiled;
+            const incompatibleChannels =
+              inputs !== mixer || outputs !== mixer ? { inputs, outputs, mixer } : undefined;
+            const cold = incompatibleChannels
+              ? undefined
+              : {
+                  opcode: compiled.opcode,
+                  source: compiled.definition,
+                  stereo: outputs > 1,
+                  numeric: compiled.numericBindings,
+                  strings: compiled.stringBindings,
+                };
             return {
               id,
               kind: 'effect' as const,
@@ -126,6 +128,7 @@ export function mixerEndpoint(
               ),
               name: entry.getName(),
               cold,
+              incompatibleChannels,
               coldInstrumentSource: cold ? compiled.instrumentDefinition : undefined,
               numericBindings: new Map(
                 compiled.numericBindings.map(({ id, channel }) => [id, channel]),

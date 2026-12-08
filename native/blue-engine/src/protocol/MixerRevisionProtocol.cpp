@@ -125,6 +125,7 @@ bool parseMixerCandidate(std::string_view bytes, MixerRevisionCandidate &candida
     }
   }
   candidate.cold.clear();
+  candidate.reportColdFailure = false;
   if (reader.empty())
     return true;
   uint8_t count = 0;
@@ -161,7 +162,13 @@ bool parseMixerCandidate(std::string_view bytes, MixerRevisionCandidate &candida
         return false;
     }
   }
-  return reader.empty();
+  if (reader.empty())
+    return true;
+  uint8_t reportColdFailure = 0;
+  if (!reader.integer(reportColdFailure) || reportColdFailure != 1 || !reader.empty())
+    return false;
+  candidate.reportColdFailure = true;
+  return true;
 }
 
 bool parseMixerScopedWrite(std::string_view bytes, MixerScopedWrite &write, bool string) {
@@ -181,7 +188,8 @@ std::string serializeMixerReceipt(const MixerRevisionReceipt &receipt) {
   append(bytes, receipt.requestId);
   append(bytes, receipt.desiredRevision);
   append(bytes, receipt.sampleFrame);
-  append(bytes, receipt.order);
+  // Only a Prepare that opted in uses the otherwise unused terminal order field.
+  append(bytes, receipt.failedColdSlot ? uint32_t(*receipt.failedColdSlot) + 1 : receipt.order);
   const auto detail = std::string_view(receipt.detail).substr(0, MixerMaxDetailBytes);
   append(bytes, static_cast<uint16_t>(detail.size()));
   bytes += detail;

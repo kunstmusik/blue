@@ -217,6 +217,81 @@ describe('live mixer reconciliation', () => {
     expect(client.publishMixerRevision).toHaveBeenCalledTimes(1);
   });
 
+  it('reports the authored name and actual initializer failure for the invalid member of a Paste', async () => {
+    const { client, issue, reconciliation } = setup(mix([a, b, c]), false, true);
+    const paste = [
+      {
+        ...effect('owner-ok'),
+        name: 'Concert Echo',
+        cold: {
+          stereo: true,
+          opcode: 'BlueConcert',
+          source: 'valid effect',
+        },
+      },
+      {
+        ...effect('owner-broken'),
+        name: 'Broken Hall',
+        cold: {
+          stereo: true,
+          opcode: 'BlueHall',
+          source: 'invalid effect',
+        },
+      },
+    ];
+    client.prepareMixerRevision.mockImplementationOnce(async (candidate) => ({
+      ok: true,
+      receipt: {
+        outcome: 'failed',
+        audibleRevision: 0n,
+        failedColdSlot: candidate.coldOwners?.[1]?.slot,
+        detail: 'illegal delay time',
+      },
+    }));
+
+    const authored = mix([a, b, c, ...paste]);
+    expect(reconciliation.commit(6, authored)).toBe(true);
+    await reconciliation.settled();
+    expect(client.prepareMixerRevision.mock.lastCall?.[0].chains).toEqual([[0, 1, 2, 3, 4], []]);
+    expect(client.publishMixerRevision).not.toHaveBeenCalled();
+    expect(issue).toHaveBeenCalledExactlyOnceWith({
+      documentId: 'project-id',
+      revision: 6,
+      owners: ['owner-broken'],
+      detail:
+        '“Broken Hall” could not be applied during playback. Illegal delay time. Check the delay time in the effect editor, or undo the edit.',
+    });
+    expect(reconciliation.commit(7, authored)).toBe(false);
+    await reconciliation.settled();
+    reconciliation.commit(8, mix([c, a, b, ...paste]), false, [c.id]);
+    await reconciliation.settled();
+    expect(client.prepareMixerRevision.mock.lastCall?.[0]).toMatchObject({
+      chains: [[2, 0, 1], []],
+      fence: { baseRevision: 0n },
+    });
+    expect(client.publishMixerRevision).toHaveBeenCalledTimes(1);
+    expect(issue.mock.lastCall?.[0]).toMatchObject({ owners: ['owner-broken'] });
+  });
+
+  it('reports the incompatible effect width and how to correct it before preparation', async () => {
+    const { client, issue, reconciliation } = setup(mix([a, b, c]), false, true);
+    const wrongWidth = {
+      ...effect('owner-width'),
+      name: 'Single Channel Colour',
+      incompatibleChannels: { inputs: 1, outputs: 1, mixer: 2 },
+    };
+    reconciliation.commit(6, mix([a, b, c, wrongWidth]));
+    await reconciliation.settled();
+    expect(client.prepareMixerRevision).not.toHaveBeenCalled();
+    expect(issue).toHaveBeenCalledExactlyOnceWith({
+      documentId: 'project-id',
+      revision: 6,
+      owners: ['owner-width'],
+      detail:
+        '“Single Channel Colour” could not be applied during playback. The effect has 1 input and 1 output channels. This mixer uses 2 channels. Match the input and output channel counts in the effect editor, or undo the edit.',
+    });
+  });
+
   it('declines a mixed Send paste and waits on an unavailable insertion anchor', async () => {
     const { client, issue, reconciliation } = setup();
     const copiedSend = { ...send, id: 'copy of Send' };

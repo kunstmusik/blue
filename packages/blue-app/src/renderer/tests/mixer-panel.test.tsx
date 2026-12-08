@@ -186,7 +186,7 @@ describe('MixerPanel', () => {
     container.remove();
   });
 
-  it('shows a deferred effect edit in the Mixer independently of other playback status', () => {
+  it('shows the failed effect and recovery in the Mixer status region', () => {
     seedLoadedProject();
     mockProjectState.runtimeOutcomes = [
       {
@@ -200,11 +200,18 @@ describe('MixerPanel', () => {
         generation: 3,
         desiredRevision: 6,
         status: 'failed',
-        message: 'The authored Delay is still sounding. Undo to clear the deferred edit.',
+        message:
+          '“Broken Hall” could not be applied during playback. Illegal delay time. Check the delay time in the effect editor, or undo the edit.',
       },
     ];
     const { container, root } = renderPanel();
-    expect(container.querySelector('[role="status"]')?.textContent).toContain('Delay');
+    expect(
+      [...container.querySelectorAll('[role="status"]')]
+        .map(({ textContent }) => textContent)
+        .filter(Boolean),
+    ).toEqual([
+      '“Broken Hall” could not be applied during playback. Illegal delay time. Check the delay time in the effect editor, or undo the edit.',
+    ]);
     act(() => root.unmount());
     container.remove();
   });

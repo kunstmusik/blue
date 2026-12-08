@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -62,6 +63,7 @@ struct MixerRevisionCandidate {
   MixerRevisionFence fence;
   MixerChains chains;
   std::vector<MixerColdDescriptor> cold;
+  bool reportColdFailure = false;
 };
 
 struct MixerRevisionReceipt {
@@ -73,6 +75,7 @@ struct MixerRevisionReceipt {
   uint64_t sampleFrame = 0;
   uint32_t order = 0;
   std::string detail;
+  std::optional<uint16_t> failedColdSlot;
 };
 
 struct MixerScopedWrite {

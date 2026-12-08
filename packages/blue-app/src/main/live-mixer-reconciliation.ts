@@ -16,6 +16,7 @@ export interface MixerEndpointEntry {
   readonly hasDsp?: boolean;
   readonly cold?: Omit<MixerRevisionColdOwner, 'slot'>;
   readonly coldInstrumentSource?: string;
+  readonly incompatibleChannels?: { inputs: number; outputs: number; mixer: number };
   readonly numericBindings?: ReadonlyMap<string, string>;
   readonly numericValues?: readonly { id: string; value: number }[];
   readonly stringBindings?: readonly { id: string; channel: string; value: string }[];
@@ -86,6 +87,7 @@ interface Gesture {
   readonly touched: ReadonlySet<string>;
   readonly mixed: boolean;
   detail?: string;
+  failedOwner?: string;
   waitingOn?: MixerEndpoint;
   retriedUnchangedBase?: bigint;
   retriedAfterRetirement?: boolean;
@@ -119,6 +121,15 @@ interface LiveMixerOptions extends LiveMixerStartup {
     isCurrent: () => boolean,
   ) => Promise<(() => Promise<void>) | false | undefined>;
   readonly releaseColdAutomation?: (id: string) => Promise<void>;
+}
+
+function effectFailure(entry: MixerEndpointEntry, cause: string, remedy: string): string {
+  const name = entry.name?.trim() || 'Unnamed effect';
+  const sentence = cause
+    .trim()
+    .replace(/[.!?]+$/, '')
+    .replace(/^[a-z]/, (letter) => letter.toUpperCase());
+  return `“${name}” could not be applied during playback. ${sentence}. ${remedy}`;
 }
 
 function entries(endpoint: MixerEndpoint): Map<string, MixerEndpointEntry> {
@@ -521,7 +532,7 @@ export class LiveMixerReconciliation {
         const first = this.gestures[0];
         if (first)
           this.report(
-            [...first.touched],
+            first.failedOwner ? [first.failedOwner] : [...first.touched],
             first.detail ??
               'A mixer edit is waiting for an effect or insertion position that is not sounding.',
           );
@@ -586,9 +597,26 @@ export class LiveMixerReconciliation {
           continue;
         }
       }
-      gesture.detail =
-        ('detail' in result && result.detail) ||
-        'The mixer edit could not be applied. Adjust or undo it to keep editing during playback.';
+      const failureIndex =
+        'failedColdSlot' in result && result.failedColdSlot !== undefined
+          ? candidate.coldOwners.findIndex(({ slot }) => slot === result.failedColdSlot)
+          : result.outcome === 'failed' && candidate.coldIds.length === 1
+            ? 0
+            : -1;
+      const failureId = candidate.coldIds[failureIndex];
+      const owner = failureId === undefined ? undefined : candidate.owners.get(failureId)?.entry;
+      if (owner) {
+        gesture.failedOwner = owner.id;
+        const cause = result.detail || 'Csound could not prepare the effect';
+        const remedy = /illegal delay time/i.test(cause)
+          ? 'Check the delay time in the effect editor, or undo the edit.'
+          : 'Check the effect’s Csound code and dependencies in the effect editor, or undo the edit.';
+        gesture.detail = effectFailure(owner, cause, remedy);
+      } else {
+        gesture.detail =
+          result.detail ||
+          'The mixer edit could not be applied. Adjust or undo it to keep editing during playback.';
+      }
     }
   }
 
@@ -712,6 +740,15 @@ export class LiveMixerReconciliation {
       ) {
         const latest = authored.get(id);
         const controls = latest && sameDefinition(next, latest) ? latest : next;
+        if (controls.incompatibleChannels) {
+          const { inputs, outputs, mixer } = controls.incompatibleChannels;
+          gesture.failedOwner = id;
+          return effectFailure(
+            controls,
+            `The effect has ${inputs} input and ${outputs} output channels. This mixer uses ${mixer} channels`,
+            'Match the input and output channel counts in the effect editor, or undo the edit.',
+          );
+        }
         if (
           !controls.cold ||
           !this.options.status.cold ||
