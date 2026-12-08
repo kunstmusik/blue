@@ -959,15 +959,9 @@ MixerRevisionReceipt CsoundEngine::writeScopedMixerControl(const MixerScopedWrit
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
   if (!liveMixer_)
     return missingMixer(write.fence);
-  if (!write.string && (hasActiveAutomation(write.channel) ||
-                        (runtimeScore_ && runtimeScore_->isChannelAutomated(write.channel)))) {
-    auto receipt = missingMixer(write.fence);
-    receipt.outcome = MixerOutcome::Unsupported;
-    receipt.audibleRevision = liveMixer_->status().audibleRevision;
-    receipt.detail = "An active automation owns this mixer control";
-    return receipt;
-  }
-  return liveMixer_->writeControl(write);
+  const auto automated = !write.string && (hasActiveAutomation(write.channel) ||
+                                           (runtimeScore_ && runtimeScore_->isChannelAutomated(write.channel)));
+  return liveMixer_->writeControl(write, automated);
 }
 
 bool CsoundEngine::observeMaster(size_t maxFrames) {

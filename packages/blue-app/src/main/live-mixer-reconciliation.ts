@@ -250,7 +250,7 @@ export class LiveMixerReconciliation {
   }
 
   getEffectBindings(id: string, definitionKey: string): ReadonlyMap<string, string> | undefined {
-    if (!this.current()) return undefined;
+    if (!this.current() || this.deferredReceipt) return undefined;
     const live = entries(this.audible).get(id);
     const desired = entries(this.authored).get(id);
     if (
@@ -558,6 +558,7 @@ export class LiveMixerReconciliation {
     const frames = BigInt(sampleRate * 10);
     for (const [id, start] of this.detachedAt) {
       if (frame < start + frames) continue;
+      if (this.options.owners.has(id)) continue;
       this.detachedAt.delete(id);
       this.owners.delete(id);
     }

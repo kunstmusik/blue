@@ -80,12 +80,21 @@ function observed(
   };
 }
 
-function setup(endpoint = mix([a, send, b, c])) {
+function setup(endpoint = mix([a, send, b, c]), scopedControls = false) {
   let isCurrent = true;
   let revision = 0n;
   const client = {
+    writeMixerString: vi.fn<
+      (update: MixerStringWrite, canSend?: () => boolean) => Promise<MixerRevisionReply>
+    >(async () => ({ ok: true, receipt: { outcome: 'prepared', audibleRevision: revision } })),
+    writeMixerNumber: vi.fn<
+      (update: MixerNumberWrite, canSend?: () => boolean) => Promise<MixerRevisionReply>
+    >(async () => ({ ok: true, receipt: { outcome: 'prepared', audibleRevision: revision } })),
     getMixerRevisionStatus: vi.fn<
-      () => Promise<{ ok: false; message: string } | { ok: true; status: MixerRevisionStatus }>
+      () => Promise<
+        | { ok: false; message: string }
+        | { ok: true; status: MixerRevisionStatus; MixerStringWrite; MixerNumberWrite }
+      >
     >(async () => ({ ok: false, message: 'not available' })),
     prepareMixerRevision: vi.fn<(_: MixerRevisionCandidate) => Promise<MixerRevisionReply>>(
       async () => ({
@@ -106,15 +115,31 @@ function setup(endpoint = mix([a, send, b, c])) {
     revision: 5,
     documentId: 'project-id',
     owners: new Map([
-      [a.id, { token: 0, entry: a }],
-      [b.id, { token: 1, entry: b }],
+      [
+        a.id,
+        {
+          token: 0,
+          entry: a,
+          bindings: new Map([['gain', 'gk_delay']]),
+          strings: new Map([['same-widget-id', 'gS_delay']]),
+        },
+      ],
+      [
+        b.id,
+        {
+          token: 1,
+          entry: b,
+          bindings: new Map([['gain', 'gk_filter']]),
+          strings: new Map([['same-widget-id', 'gS_filter']]),
+        },
+      ],
       [c.id, { token: 2, entry: c }],
       [send.id, { token: 1025, entry: send }],
     ]),
     isCurrent: () => isCurrent,
     wait: async () => {},
     onIssue: issue,
-    status,
+    status: { ...status, stringControls: scopedControls },
     client,
   });
   return {
@@ -280,6 +305,92 @@ describe('live mixer reconciliation', () => {
       fence: { baseRevision: 1n, desiredRevision: 7n },
     });
     expect(issue.mock.lastCall?.[0]).toMatchObject({ detail: null });
+  });
+
+  it('keeps matching widget identities private to each owner and fences a write after removal', async () => {
+    const { client, reconciliation } = setup(undefined, true);
+    await reconciliation.writeEffectString(
+      a.id,
+      a.definitionKey,
+      'same-widget-id',
+      'echo.wav',
+      () => true,
+    );
+    await reconciliation.writeEffectString(
+      b.id,
+      b.definitionKey,
+      'same-widget-id',
+      'filter.wav',
+      () => true,
+    );
+    expect(
+      client.writeMixerString.mock.calls.map(([{ token, channel, value }]) => [
+        token,
+        channel,
+        value,
+      ]),
+    ).toEqual([
+      [0, 'gS_delay', 'echo.wav'],
+      [1, 'gS_filter', 'filter.wav'],
+    ]);
+
+    reconciliation.commit(6, mix([send, b, c], [a]), false, [a.id]);
+    await reconciliation.settled();
+    await reconciliation.writeEffectNumbers(
+      a.id,
+      a.definitionKey,
+      [{ parameterId: 'gain', value: 0.75 }],
+      () => true,
+    );
+    expect(client.writeMixerNumber.mock.lastCall?.[0]).toMatchObject({
+      fence: { baseRevision: 1n },
+      token: 0,
+      channel: 'gk_delay',
+    });
+    await reconciliation.writeEffectString(
+      a.id,
+      a.definitionKey,
+      'same-widget-id',
+      'changed.wav',
+      () => true,
+    );
+    const canSend = client.writeMixerString.mock.lastCall?.[1];
+    expect(canSend?.()).toBe(true);
+    reconciliation.commit(7, mix([send, b, c]));
+    expect(canSend?.()).toBe(false);
+    await reconciliation.settled();
+    await reconciliation.writeEffectString(
+      a.id,
+      a.definitionKey,
+      'same-widget-id',
+      'too late.wav',
+      () => true,
+    );
+    expect(client.writeMixerString).toHaveBeenCalledTimes(3);
+
+    const restored = {
+      ...a,
+      stringBindings: [{ id: 'same-widget-id', channel: 'gS_delay', value: 'restored.wav' }],
+      numericValues: [{ id: 'gain', value: 0.25 }],
+    };
+    reconciliation.commit(8, mix([send, b, c], [restored]));
+    await reconciliation.settled();
+    const fence = client.prepareMixerRevision.mock.lastCall?.[0].fence;
+    expect(client.writeMixerString.mock.lastCall?.[0]).toMatchObject({
+      fence,
+      token: 0,
+      channel: 'gS_delay',
+      value: 'restored.wav',
+    });
+    expect(client.writeMixerNumber.mock.lastCall?.[0]).toMatchObject({
+      fence,
+      token: 0,
+      channel: 'gk_delay',
+      value: 0.25,
+    });
+    expect(client.writeMixerString.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      client.publishMixerRevision.mock.invocationCallOrder.at(-1)!,
+    );
   });
 
   it('ignores a previous session completion after device teardown', async () => {

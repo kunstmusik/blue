@@ -41,7 +41,7 @@ public:
   MixerRevisionReceipt publish(const MixerRevisionFence &fence);
   MixerRevisionReceipt cancel(const MixerRevisionFence &fence);
   MixerRevisionReceipt inspect(const MixerRevisionFence &fence);
-  MixerRevisionReceipt writeControl(const MixerScopedWrite &write);
+  MixerRevisionReceipt writeControl(const MixerScopedWrite &write, bool automated = false);
 
   bool start(double sampleRate, const std::function<double *(const std::string &)> &findChannel,
              const std::function<char *(const std::string &)> &findString = {});

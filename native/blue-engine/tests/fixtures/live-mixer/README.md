@@ -85,3 +85,19 @@ At 48 kHz and 64 samples the control block has 1,333.33 µs. The December
 cases with 1,024 and 4,096 pre-existing definitions exceeded that budget
 before any new effect initialized. The smaller measured merges do not
 establish an allocation-free or bounded installation contract.
+
+The warm status snapshot includes the last successfully mixed block, current
+audible revision, authored site operation tokens and last applied request.
+Active, draining and high-water values count DSP effects. The resident count
+covers startup Csound allocations. An expired tail releases its audible
+processing ownership even when a compiled stateful allocation stays resident
+until the performance ends.
+
+The scoped control test uses two separately bound stock Csound effects and an
+independent PCM calculation. Moving one effect carries its numeric and string
+values. The removed owner continues with its previous string value during the
+drain. Its prepared restoration applies the current values before the first
+restored block. The string fixture makes the rendered waveform depend on a
+file-selector-style value's bytes. This proves string delivery and ownership.
+Effects that reopen or initialize media at Csound i-time still require a
+qualified resource and processor initialization path.

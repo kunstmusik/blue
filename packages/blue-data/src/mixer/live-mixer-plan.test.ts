@@ -39,6 +39,7 @@ describe('interactive mixer identity and binding projection', () => {
     shape.addParameter(parameter);
     const file = new BSBFileSelector();
     file.objectName = 'file';
+    file.id = 'shared-file-widget';
     file.setPresetValue('C:\\path with spaces\\file.wav');
     shape.getGraphicInterface().rootGroup.addChild(file);
     shape.setCode('aout1 = ain1 * <mix>\naout2 = ain2 * <mix>\nSFile = <file>');
@@ -59,8 +60,10 @@ describe('interactive mixer identity and binding projection', () => {
     expect(one.numericBindings[0]?.id).toBe(two.numericBindings[0]?.id);
     expect(one.numericBindings[0]?.channel).not.toBe(two.numericBindings[0]?.channel);
     expect(two.numericBindings[0]?.channel.length).toBeLessThanOrEqual(63);
+    expect(one.stringBindings[0]?.id).toBe(two.stringBindings[0]?.id);
+    expect(one.stringBindings[0]?.channel).not.toBe(two.stringBindings[0]?.channel);
     expect(two.stringBindings[0]).toMatchObject({
-      id: 'file',
+      id: 'shared-file-widget',
       value: 'C:/path with spaces/file.wav',
     });
 

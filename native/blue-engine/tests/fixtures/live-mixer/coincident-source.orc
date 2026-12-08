@@ -54,4 +54,20 @@ opcode CoincidentMeters, 0, aaaaaaaaaa
   chnset kWetR, "bm_meter_peak_sub_Return_1"
   chnset kMasterL, "bm_meter_peak_sub_Master_0"
   chnset kMasterR, "bm_meter_peak_sub_Master_1"
+  kDryRmsL rms aDryL
+  kDryRmsR rms aDryR
+  kPeerRmsL rms aPeerL
+  kPeerRmsR rms aPeerR
+  kWetRmsL rms aWetL
+  kWetRmsR rms aWetR
+  kMasterRmsL rms aMasterL
+  kMasterRmsR rms aMasterR
+  chnset kDryRmsL, "bm_meter_rms_0_0"
+  chnset kDryRmsR, "bm_meter_rms_0_1"
+  chnset kPeerRmsL, "bm_meter_rms_1_0"
+  chnset kPeerRmsR, "bm_meter_rms_1_1"
+  chnset kWetRmsL, "bm_meter_rms_sub_Return_0"
+  chnset kWetRmsR, "bm_meter_rms_sub_Return_1"
+  chnset kMasterRmsL, "bm_meter_rms_sub_Master_0"
+  chnset kMasterRmsR, "bm_meter_rms_sub_Master_1"
 endop

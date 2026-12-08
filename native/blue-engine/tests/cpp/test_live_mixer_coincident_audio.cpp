@@ -32,6 +32,9 @@ constexpr const char *meterKeys[]{
     "test_send_peak_0", "test_send_peak_1",
     "bm_meter_peak_sub_Return_0", "bm_meter_peak_sub_Return_1",
     "bm_meter_peak_sub_Master_0", "bm_meter_peak_sub_Master_1",
+    "bm_meter_rms_0_0", "bm_meter_rms_0_1", "bm_meter_rms_1_0", "bm_meter_rms_1_1",
+    "bm_meter_rms_sub_Return_0", "bm_meter_rms_sub_Return_1",
+    "bm_meter_rms_sub_Master_0", "bm_meter_rms_sub_Master_1",
 };
 using Meters = std::array<double, std::size(meterKeys)>;
 using Instance = std::unique_ptr<csound::CSOUND, decltype(Loader::csoundDestroy)>;

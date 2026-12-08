@@ -246,7 +246,7 @@ MixerRevisionReceipt MixerRevisionPublication::inspect(const MixerRevisionFence 
   return owns(fence) ? current(fence) : result(fence, MixerOutcome::SessionEnded);
 }
 
-MixerRevisionReceipt MixerRevisionPublication::writeControl(const MixerScopedWrite &write) {
+MixerRevisionReceipt MixerRevisionPublication::writeControl(const MixerScopedWrite &write, bool automated) {
   collect();
   const auto &fence = write.fence;
   if (!owns(fence) || ended_.load(std::memory_order_acquire))
@@ -278,6 +278,8 @@ MixerRevisionReceipt MixerRevisionPublication::writeControl(const MixerScopedWri
     });
     if (port == controls_.end() || !std::isfinite(write.number))
       return result(fence, MixerOutcome::Unsupported, "Numeric control does not belong to the mixer owner");
+    if (automated)
+      return result(fence, MixerOutcome::Unsupported, "An active automation owns this mixer control");
     value.index = static_cast<uint16_t>(port - controls_.begin());
     value.number = write.number;
   }

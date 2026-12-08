@@ -168,6 +168,23 @@ void testWire() {
   require(parseMixerFence(bytes, fence) && fence.engineGeneration == 3 && fence.requestId == 254 &&
           fence.baseRevision == 0 && fence.desiredRevision == 17, "failed to parse valid fences");
   require(!parseMixerFence(bytes + '\0', fence), "accepted trailing bytes");
+  auto scoped = bytes;
+  encode<uint16_t>(scoped, 2);
+  const std::string alias = "fixture-file";
+  encode<uint16_t>(scoped, static_cast<uint16_t>(alias.size()));
+  scoped += alias;
+  auto numeric = scoped;
+  encode<uint64_t>(numeric, 0x3fd0000000000000ull); // IEEE double 0.25.
+  MixerScopedWrite write;
+  require(parseMixerScopedWrite(numeric, write, false) && !write.string &&
+          write.slot == 2 && write.channel == alias && write.number == 0.25,
+          "invalid scoped numeric value");
+  encode<uint16_t>(scoped, 4);
+  scoped += "file";
+  require(parseMixerScopedWrite(scoped, write, true) && write.string && write.text == "file" &&
+          write.fence == fence, "invalid scoped string value");
+  scoped.back() = '\0';
+  require(!parseMixerScopedWrite(scoped, write, true), "accepted embedded NUL in a mixer string");
   encode<uint16_t>(bytes, 2);
   encode<uint16_t>(bytes, 2);
   encode<uint16_t>(bytes, 1024);
