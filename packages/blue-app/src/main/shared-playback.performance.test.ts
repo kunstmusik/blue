@@ -1,7 +1,21 @@
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import {
+  type DriverCallback,
+  type DriverTrace,
+  Inconclusive,
+  requireEvidence,
+  readEvidence,
+  attachedEvidence,
+  decimal,
+  measureDriver,
+  sha256,
+  measurement,
+  masterFile,
+  percentile99,
+  maximum,
+} from '../test-support/device-performance-evidence';
 import { expect, it } from 'vite-plus/test';
 import { BlueData as AppBlueData } from '@blue/data';
 
@@ -29,25 +43,6 @@ const hardwareBuffer = 512;
 
 type Rate = (typeof rates)[number];
 type Lifetime = (typeof lifetimes)[number];
-
-interface DriverCallback {
-  deviceFrame: string;
-  frames: number;
-  deviceTimestampNs: string;
-  callbackStartNs: string;
-  callbackEndNs: string;
-  deadlineNs: string;
-  xruns: number;
-  discontinuities: number;
-}
-
-interface DriverTrace {
-  rawTrace: string;
-  complete: boolean;
-  droppedEvents: number;
-  anchors: Array<{ nativeFrame: string; deviceFrame: string; evidence: string }>;
-  callbacks: DriverCallback[];
-}
 
 interface ProfileEvidence {
   version: 1;
@@ -94,150 +89,10 @@ interface ActionEvidence {
   }>;
 }
 
-class Inconclusive extends Error {}
-
 interface WorkloadEvidence {
   version: 1;
   projectSha256: string;
   stemSha256: string;
-}
-
-function requireEvidence(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new Inconclusive(message);
-}
-
-function readEvidence<T>(file: string): T {
-  requireEvidence(existsSync(file), `Missing ${file}`);
-  try {
-    return JSON.parse(readFileSync(file, 'utf8')) as T;
-  } catch (error) {
-    if (error instanceof SyntaxError) throw new Inconclusive(`Invalid JSON in ${file}`);
-    throw error;
-  }
-}
-
-function attachedEvidence(directory: string, item: string): string {
-  requireEvidence(
-    typeof item === 'string' && item.trim() !== '' && !isAbsolute(item),
-    'Specify a relative evidence path.',
-  );
-  const path = resolve(directory, item);
-  const child = relative(directory, path);
-  requireEvidence(
-    child && child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child),
-    'Evidence must stay in its run directory.',
-  );
-  requireEvidence(
-    existsSync(path) && statSync(path).size > 0,
-    `Missing or empty attached evidence ${path}`,
-  );
-  return path;
-}
-
-function decimal(value: string): bigint {
-  requireEvidence(
-    typeof value === 'string' && /^\d+$/.test(value),
-    'Expected a lossless unsigned decimal frame, timestamp or identity.',
-  );
-  return BigInt(value);
-}
-
-function measureDriver(
-  trace: DriverTrace,
-  rate: Rate,
-  callbackFrames: number,
-  captureFrames: number,
-) {
-  requireEvidence(
-    trace.complete === true && trace.droppedEvents === 0,
-    'The driver trace is incomplete or dropped events.',
-  );
-  const [origin, end] = trace.anchors ?? [];
-  requireEvidence(
-    trace.anchors?.length === 2 &&
-      typeof origin?.evidence === 'string' &&
-      origin.evidence.trim() &&
-      typeof end?.evidence === 'string' &&
-      end.evidence.trim() &&
-      origin.evidence !== end.evidence &&
-      decimal(origin.nativeFrame) === 0n &&
-      decimal(end.nativeFrame) === BigInt(captureFrames),
-    'Attach two independently observed driver/native anchors, at frame zero and the capture end.',
-  );
-  const offset = decimal(origin.deviceFrame);
-  const endsAt = decimal(end.deviceFrame);
-  requireEvidence(
-    endsAt - offset === BigInt(captureFrames),
-    'The two measured frame anchors disagree.',
-  );
-  requireEvidence(
-    Array.isArray(trace.callbacks) && trace.callbacks.length > 1,
-    'Measured callback rows are missing.',
-  );
-
-  const periodNs = (callbackFrames * 1e9) / rate;
-  const durations: number[] = [];
-  let firstFrame: bigint | undefined;
-  let nextFrame = 0n;
-  let startNs = 0n;
-  let endNs = 0n;
-  let previousTimestamp: bigint | undefined;
-  let previousDeadline = 0n;
-  let missed = 0;
-  let xruns = 0;
-  let discontinuities = 0;
-  let maxTimestampGapNs = 0;
-  for (const callback of trace.callbacks) {
-    const frame = decimal(callback.deviceFrame);
-    const timestamp = decimal(callback.deviceTimestampNs);
-    const start = decimal(callback.callbackStartNs);
-    const finish = decimal(callback.callbackEndNs);
-    const deadline = decimal(callback.deadlineNs);
-    requireEvidence(
-      callback.frames === callbackFrames &&
-        finish > start &&
-        deadline > timestamp &&
-        Number.isSafeInteger(callback.xruns) &&
-        callback.xruns >= 0 &&
-        Number.isSafeInteger(callback.discontinuities) &&
-        callback.discontinuities >= 0,
-      'A driver callback row has invalid timings, period or failure counters.',
-    );
-    if (previousTimestamp !== undefined) {
-      const gap = Number(timestamp - previousTimestamp);
-      maxTimestampGapNs = Math.max(maxTimestampGapNs, gap);
-      // An interval 1.5 periods or longer indicates a missing whole cycle.
-      if (
-        frame !== nextFrame ||
-        gap <= 0 ||
-        gap >= 1.5 * periodNs ||
-        deadline <= previousDeadline
-      ) {
-        discontinuities++;
-      }
-    } else {
-      firstFrame = frame;
-      startNs = start;
-    }
-    const duration = Number(finish - start);
-    durations.push(duration);
-    if (finish > deadline || duration > Math.ceil(periodNs)) missed++;
-    xruns += callback.xruns;
-    discontinuities += callback.discontinuities;
-    nextFrame = frame + BigInt(callbackFrames);
-    previousTimestamp = timestamp;
-    previousDeadline = deadline;
-    endNs = finish;
-  }
-  requireEvidence(
-    firstFrame !== undefined &&
-      firstFrame <= offset &&
-      offset < firstFrame + BigInt(callbackFrames) &&
-      endsAt <= nextFrame &&
-      endsAt > nextFrame - BigInt(callbackFrames),
-    'Measured callbacks must cover the entire aligned capture, allowing partial first and last periods.',
-  );
-  return { durations, startNs, endNs, periodNs, missed, xruns, discontinuities, maxTimestampGapNs };
 }
 
 function makeWorkload(sampleRate: Rate) {
@@ -248,10 +103,6 @@ function makeWorkload(sampleRate: Rate) {
   const canonical = AppBlueData.loadFromString(fixture.data.saveToString());
   reconcileMixerWithArrangement(canonical);
   return { ...fixture, data: ReferenceBlueData.loadFromString(canonical.saveToString()) };
-}
-
-function sha256(bytes: string | Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex');
 }
 
 function loadWorkload(root: string, rate: Rate) {
@@ -275,32 +126,6 @@ function evidenceDirectory(): string {
   if (!path || !isAbsolute(path))
     throw new Error('An absolute device evidence directory is required.');
   return path;
-}
-
-function measurement(metric: Record<string, unknown>) {
-  console.log(`BLUE_PERFORMANCE ${JSON.stringify(metric)}`);
-}
-
-function masterFile(path: string, rate: Rate) {
-  requireEvidence(existsSync(path), 'The native master was not captured.');
-  const pcm = readFileSync(path);
-  requireEvidence(
-    pcm.length > 16 &&
-      pcm.subarray(0, 8).toString() === 'BLUEMAST' &&
-      pcm.readUInt32LE(8) === rate &&
-      pcm.readUInt32LE(12) === 2 &&
-      (pcm.length - 16) % (8 * 2 * blockFrames) === 0,
-    'The BLUEMAST header, channel layout or native block count is invalid.',
-  );
-  const frames = (pcm.length - 16) / 16;
-  return {
-    frames,
-    sampleRate: rate,
-    channels: 2,
-    samples: Float64Array.from({ length: frames * 2 }, (_, sample) =>
-      pcm.readDoubleLE(16 + sample * 8),
-    ),
-  };
 }
 
 function readActions(
@@ -517,15 +342,6 @@ function measureProfile(root: string, rate: Rate, lifetime: Lifetime) {
     status: failures.length ? 'failed' : missing.length ? 'inconclusive' : 'passed',
     reasons: [...failures, ...missing],
   };
-}
-
-function percentile99(samples: readonly number[]) {
-  const ordered = [...samples].sort((a, b) => a - b);
-  return ordered[Math.ceil(samples.length * 0.99) - 1];
-}
-
-function maximum(samples: readonly number[]) {
-  return samples.reduce((max, next) => Math.max(max, next), 0);
 }
 
 const preparing = process.env.BLUE_SHARED_PLAYBACK_DEVICE_MODE === 'prepare';

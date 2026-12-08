@@ -73,17 +73,34 @@ export function readPerformanceResult(report, output, suite) {
   return { tests, metrics, comparisons };
 }
 
+export function resolveDeviceProfile(suite, env = process.env) {
+  if (suite !== 'engine') return null;
+  const shared = env.BLUE_SHARED_PLAYBACK_DEVICE_PROFILE === '1';
+  const mixer = env.BLUE_LIVE_MIXER_DEVICE_PROFILE === '1';
+  if (shared && mixer) throw new Error('Select one physical device workload per run');
+  if (!shared && !mixer) return null;
+  const prefix = shared ? 'BLUE_SHARED_PLAYBACK_DEVICE' : 'BLUE_LIVE_MIXER_DEVICE';
+  const mode = env[prefix + '_MODE'] ?? 'verify';
+  if (!['prepare', 'verify'].includes(mode))
+    throw new Error(prefix + '_MODE must be prepare or verify');
+  const evidence = env[prefix + '_EVIDENCE_DIR'];
+  if (!evidence || !path.isAbsolute(evidence))
+    throw new Error('Set ' + prefix + '_EVIDENCE_DIR to an absolute path');
+  return {
+    prefix,
+    mode,
+    evidence,
+    directory: shared ? 'engine-device' : 'live-mixer-device',
+    cases: shared ? (mode === 'prepare' ? 2 : 4) : mode === 'prepare' ? 1 : 6,
+  };
+}
+
 async function run() {
   const suite = process.argv[2];
   if (!Object.hasOwn(suites, suite)) throw new Error('Choose node, browser, engine, or data');
   const selected = suites[suite];
-  const deviceMode =
-    suite === 'engine' && process.env.BLUE_SHARED_PLAYBACK_DEVICE_PROFILE === '1'
-      ? (process.env.BLUE_SHARED_PLAYBACK_DEVICE_MODE ?? 'verify')
-      : null;
-  if (deviceMode !== null && !['prepare', 'verify'].includes(deviceMode)) {
-    throw new Error('BLUE_SHARED_PLAYBACK_DEVICE_MODE must be prepare or verify');
-  }
+  const device = resolveDeviceProfile(suite);
+  const deviceMode = device?.mode;
   const config = deviceMode ? 'vitest.performance.device.config.mts' : selected.config;
   const packageRoot = path.join(repositoryRoot, 'packages', selected.directory);
   const vitestManifestUrl = import.meta.resolve('vitest/package.json');
@@ -92,11 +109,7 @@ async function run() {
   const rounds = deviceMode ? 1 : Number(process.env.BLUE_PERFORMANCE_ROUNDS ?? 3);
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > 10)
     throw new Error('BLUE_PERFORMANCE_ROUNDS must be an integer from 1 to 10');
-  const directory = path.join(
-    packageRoot,
-    'performance-results',
-    deviceMode ? 'engine-device' : suite,
-  );
+  const directory = path.join(packageRoot, 'performance-results', device?.directory ?? suite);
   mkdirSync(directory, { recursive: true });
   const environment = {
     package: JSON.parse(readFileSync(path.join(packageRoot, 'package.json'), 'utf8')).name,
@@ -123,14 +136,10 @@ async function run() {
   let expectedCases = selected.cases;
   let childEnv = process.env;
   try {
-    if (deviceMode) {
-      const evidence = process.env.BLUE_SHARED_PLAYBACK_DEVICE_EVIDENCE_DIR;
-      if (!evidence || !path.isAbsolute(evidence)) {
-        throw new Error('Set BLUE_SHARED_PLAYBACK_DEVICE_EVIDENCE_DIR to an absolute path');
-      }
-      expectedCases = deviceMode === 'prepare' ? 2 : 4;
-      environment.deviceEvidenceDirectory = evidence;
-      childEnv = { ...process.env, BLUE_SHARED_PLAYBACK_DEVICE_MODE: deviceMode };
+    if (device) {
+      expectedCases = device.cases;
+      environment.deviceEvidenceDirectory = device.evidence;
+      childEnv = { ...process.env, [device.prefix + '_MODE']: device.mode };
       writeFileSync(summaryPath, JSON.stringify(summary, null, 2));
     } else if (suite === 'engine') {
       const enginePath =

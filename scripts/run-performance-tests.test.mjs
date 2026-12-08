@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readPerformanceResult } from './run-performance-tests.mjs';
+import { tmpdir } from 'node:os';
+import { readPerformanceResult, resolveDeviceProfile } from './run-performance-tests.mjs';
 import { evaluateMeterComparisons } from '../packages/blue-app/scripts/meter-performance-verdict.mjs';
 
 const measurement =
@@ -170,4 +171,27 @@ test('missing, malformed, incomplete, or incorrectly ordered observations are er
     invalid.comparisons[0].baseline.frameIntervalsMs = samples;
     assert.throws(() => evaluateMeterComparisons([invalid]), /samples|phase|window/);
   }
+});
+
+test('selects one physical workload and keeps fixture preparation separate from device qualification', () => {
+  const env = {
+    BLUE_LIVE_MIXER_DEVICE_PROFILE: '1',
+    BLUE_LIVE_MIXER_DEVICE_EVIDENCE_DIR: tmpdir(),
+  };
+  assert.equal(resolveDeviceProfile('node', env), null);
+  assert.equal(resolveDeviceProfile('engine', {}), null);
+  assert.equal(resolveDeviceProfile('engine', env).cases, 6);
+  assert.equal(
+    resolveDeviceProfile('engine', { ...env, BLUE_LIVE_MIXER_DEVICE_MODE: 'prepare' }).cases,
+    1,
+  );
+  assert.throws(
+    () => resolveDeviceProfile('engine', { ...env, BLUE_SHARED_PLAYBACK_DEVICE_PROFILE: '1' }),
+    /one physical/,
+  );
+  assert.throws(
+    () =>
+      resolveDeviceProfile('engine', { ...env, BLUE_LIVE_MIXER_DEVICE_EVIDENCE_DIR: 'relative' }),
+    /absolute/,
+  );
 });

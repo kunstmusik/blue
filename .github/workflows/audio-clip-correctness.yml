@@ -42,6 +42,21 @@ jobs:
         run: |
           pnpm --filter @blue/data build
           pnpm --filter @blue/engine-client build
+      - name: Prepare the physical Mixer test project
+        if: matrix.target-id == 'linux-x64'
+        env:
+          BLUE_LIVE_MIXER_DEVICE_MODE: prepare
+          BLUE_LIVE_MIXER_DEVICE_PROFILE: '1'
+          BLUE_LIVE_MIXER_DEVICE_EVIDENCE_DIR: ${{ runner.temp }}/live-mixer-device
+        run: pnpm --filter @blue/app test:performance:engine
+      - name: Upload the portable Mixer test project
+        if: matrix.target-id == 'linux-x64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: live-mixer-device-project
+          path: ${{ runner.temp }}/live-mixer-device/workload/
+          if-no-files-found: error
+          retention-days: 30
       - name: Render a clean Score export with its Unicode original
         env:
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
@@ -57,10 +72,12 @@ jobs:
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
         shell: bash
         run: pnpm --filter @blue/data test src/score/audio/audio-clip-stretch.integration.test.ts
-      - name: Build and test native Clips audio
+      - name: Build and test native Clips and mixer audio
         env:
           BLUE_KEEP_CLIP_AUDIO_FIXTURES: '1'
           BLUE_REQUIRE_SHARED_PLAYBACK_TESTS: '1'
+          BLUE_REQUIRE_LIVE_MIXER_TESTS: '1'
+          BLUE_LIVE_MIXER_TEST_CAPTURE_ROOT: ${{ runner.temp }}/blue-live-mixer
           BLUE_COMPARE_SHARED_PCM: '1'
           BLUE_COMPARE_SHARED_STEM: '1'
           BLUE_COMPARE_SHARED_PROCESSED: '1'
@@ -74,11 +91,12 @@ jobs:
           export CSOUND_LIBRARY_PATH="$LIBCSOUND_PATH"
           node native/blue-engine/scripts/build.mjs
           build="native/blue-engine/build-$TARGET_ID-release"
-          cmake --build "$build" --target test_csound_integration --config Release
+          cmake --build "$build" --target test_csound_integration test_live_mixer_revision test_live_mixer_audio --config Release
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS=1 pnpm --filter @blue/app test src/main/clip-stretch-preparation.test.ts
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS=1 pnpm --filter @blue/app test src/main/clip-playback-sync.integration.test.ts
           export BLUE_ENGINE_PATH
           BLUE_ENGINE_PATH=$(node -p "require('node:path').resolve('native/blue-engine/dist', process.env.TARGET_ID, process.platform === 'win32' ? 'blue-engine.exe' : 'blue-engine')")
+          pnpm --filter @blue/app test src/main/live-mixer-parity.integration.test.ts
           pnpm --filter @blue/app test src/main/shared-playback-compatibility.integration.test.ts src/main/shared-playback-reader-admission.integration.test.ts
           pnpm --filter @blue/app test src/main/shared-playback-parity.integration.test.ts
           BLUE_CHECK_SHARED_PLAYBACK_44100=1 BLUE_COMPARE_SHARED_PROCESSED=0 \
@@ -93,13 +111,18 @@ jobs:
           export BLUE_COMPARE_SHARED_TIMELINE=1
           pnpm --filter @blue/app test src/main/shared-playback-parity.integration.test.ts
 
-          fixture="$build/tests/cpp/test_csound_integration"
+          fixture_dir="$build/tests/cpp"
+          executable_suffix=""
           if [[ "$RUNNER_OS" == 'Windows' ]]; then
-            fixture="$build/tests/cpp/Release/test_csound_integration.exe"
+            fixture_dir="$fixture_dir/Release"
+            executable_suffix=".exe"
           fi
+          fixture="$fixture_dir/test_csound_integration$executable_suffix"
           # Direct invocation makes an unavailable runtime or SDK fail the job.
           "$fixture" --runtime-score-clips-only
           "$fixture" --shared-playback-host-only
+          "$fixture_dir/test_live_mixer_revision$executable_suffix"
+          "$fixture_dir/test_live_mixer_audio$executable_suffix"
 
       - name: Retain synthetic audio captures
         if: always()
@@ -110,5 +133,6 @@ jobs:
             ${{ runner.temp }}/blue-prepared-clips/
             ${{ runner.temp }}/blue-clip-audio-*/
             ${{ runner.temp }}/blue-shared-playback/
+            ${{ runner.temp }}/blue-live-mixer/
           if-no-files-found: ignore
           retention-days: 7

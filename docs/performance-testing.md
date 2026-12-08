@@ -118,6 +118,26 @@ Keep engine failure outcomes and canonical commit preservation in correctness
 tests. For reporting latency, measure from failure determination to the relevant
 renderer reporting boundary and state whether the measurement includes painting.
 
+### Measure edits to a running mixer
+
+The live mixer profile pairs the direct mixer with 48 active stereo effects
+against the editable mixer with the same effects, project, and audio device.
+Start from the repository root. The first command writes the original project,
+stem, cold effect and direct CSD. The second checks a recorded device session.
+
+```sh
+export BLUE_LIVE_MIXER_DEVICE_PROFILE=1
+export BLUE_LIVE_MIXER_DEVICE_EVIDENCE_DIR=/absolute/path/to/mixer-device-run
+BLUE_LIVE_MIXER_DEVICE_MODE=prepare pnpm --filter @blue/app test:performance:engine
+BLUE_LIVE_MIXER_DEVICE_MODE=verify pnpm --filter @blue/app test:performance:engine
+```
+
+The verifier reports steady-state performing-thread CPU separately from
+physical callback p99, worst duration, missed deadlines, output gaps, and
+edit timing. Preparing a project produces a **prepared** result. A passing
+profile requires a complete device capture and stock-reference PCM comparison.
+[Device workload and evidence format](../specs/130-live-mixer-effects/quickstart.md#physical-mixer-workload)
+
 ## Results and interpretation
 
 The workspace runner is `scripts/run-performance-tests.mjs`, shared by both packages.
