@@ -190,27 +190,15 @@ is both sounding and queued).
   while reporting that per-clip phase, exact stop-frame boundaries, and the
   AudioClip source playhead require an updated engine.
 
-## Check launch eligibility before playing
+## Check a clip before a performance
 
-Selecting a clip checks its source and Track in the background. Selecting a
-scene checks its occupied bins. A message appears above the grid only when
-Blue finds a problem or needs more information. Use **Recheck** to try again.
+For standalone Clips, right-click an occupied bin or open a scene’s **…** menu
+and choose **Check Playback**. Blue opens **Output → Project Messages** with the
+result. For a scene, the report names the Track and clip for each problem. If a
+recording is missing, relink it and run **Check Playback** again.
 
-- **Known blocker** identifies the affected project setting, Track, or bin with
-  a reason and suggested remedy (for example, non-stereo output, unsupported
-  sample rate or `ksmps`, non-constant tempo, disallowed note processors,
-  unresolved or cyclic library Instances, malformed numeric scores, missing
-  instruments, or missing/unreadable audio files). In a mixed scene, a known
-  blocker takes precedence while still preserving individual bin diagnostics.
-- **Checks outstanding** flags checks that cannot finish without launching or
-  probing (such as `JavaScriptInstrument` or `PythonInstrument` scripts, or
-  unverified media).
-
-Inspecting eligibility never starts playback, evaluates project scripts,
-modifies the document, or adds undo history, and unsupported material remains
-editable and available for Score placement. Rechecks run automatically after
-relevant edits, instrument assignment changes, relinking, and **Save As**.
-Csound compiles the orchestra and Blue validates the full scene when you launch.
+Selecting or editing a bin keeps the grid quiet. You can launch a clip directly.
+Blue checks the requested clips together when you press Play.
 
 ## Cut, copy, and paste
 

@@ -47,7 +47,7 @@ Paths below are relative to the repository root. A parallel marker applies only 
 
 ## Phase 5 · US3 · Explain eligibility before launch (P2)
 
-**Independent acceptance.** Select the six example bins and inspect a mixed-eligibility scene while another scene plays. Confirm each known blocker names a remedy, relinking refreshes the result, late answers disappear and final admission remains atomic.
+**Independent acceptance.** Browse the six example bins with no automatic checks or announcements. Use Check Playback on each bin and on a mixed scene while another scene plays. Confirm Project Messages names each affected target and remedy, a check after relinking uses the new location, late answers are discarded and final admission remains atomic.
 
 - [x] T026 [P] [US3] Test source/processor/profile rules, canonical linked and cyclic Instances, malformed numeric scores, enabled Arrangement assignment fallbacks and outstanding compiler-only checks in `packages/blue-data/src/clips/clip-playback.test.ts`.
 - [x] T027 [P] [US3] Test scoped file/header reads, duplicate file coalescing, missing versus unreadable media, bin anchors, relink/Save As, and a failed final scene admission preserving unrelated sound in `packages/blue-app/src/main/clip-playback.test.ts`. Assert inspection creates no preparation, engine, script or history call.
@@ -55,7 +55,7 @@ Paths below are relative to the repository root. A parallel marker applies only 
 - [x] T029 [US3] Expose shared, non-executing source/profile/ownership rules in `packages/blue-data/src/clips/clip-playback.ts`. Apply the actual numeric instrument override/fallback and Instance-chain rules. Reserve uncertain emitted instruments, generator outcomes and final event bounds for normal launch admission.
 - [x] T030 [US3] Resolve only the requested bin or occupied scene cells from the canonical document, coalesce and cancel bounded file checks, and return target-specific reasons in `packages/blue-app/src/main/clip-playback.ts`. Reuse the path/metadata behavior in `packages/blue-app/src/main/clip-media-paths.ts`, `packages/blue-app/src/main/audio-file-metadata.ts` and `packages/blue-app/src/main/audio-layout-preflight.ts`.
 - [x] T031 [US3] Add the strict read-only eligibility request/result to `packages/blue-app/src/shared/clip-playback.ts`, `packages/blue-app/src/main/main.ts`, `packages/blue-app/src/preload/preload.ts` and `packages/blue-app/src/renderer/types/global.d.ts`. Validate session, revision, scene/bin target and current media anchor. Keep these reads independent of engine availability.
-- [x] T032 [US3] Check the selected target in the background and display a notice for a blocker or outstanding check in `packages/blue-app/src/renderer/components/workbench/panels/ClipsPanel.tsx`. Include the remedy for a blocker and clear the notice after a successful check. Recheck after relevant changes using `packages/blue-app/src/renderer/stores/project-store.ts`. Reject late responses on close or selection change and keep offline editing/placement available.
+- [x] T032 [US3] Offer Check Playback on standalone occupied bins and scenes in `packages/blue-app/src/renderer/components/workbench/panels/ClipsPanel.tsx`. Show requested reports and remedies in Output → Project Messages. Keep passive navigation and editing free of diagnostic banners and announcements. Discard superseded checks on revision, file, selection, project, playback-owner or window changes.
 
 ## Phase 6 · Compatibility, verification and handoff
 

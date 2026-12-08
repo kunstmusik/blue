@@ -53,7 +53,7 @@ Build the stock integration executable if needed with `cmake --build native/blue
 
 ## US3 · Inspect a bin or scene
 
-Inspect a PianoRoll, numeric GenericScore, linked Instance, unsupported generator, missing AudioClip and the same clip after relinking. Test an assignment with an enabled numeric fallback and one with no valid target. Inspect a mixed eligible/ineligible scene while another scene plays. A known blocker names the target, reason and remedy. A deferred dependency explains the outstanding check. Final scene rejection leaves the current performance alone. Prove inspection reads only selected media and never compiles, plays or runs project scripts.
+Select a PianoRoll, numeric GenericScore, linked Instance, unsupported generator, missing AudioClip and the same clip after relinking. Confirm selection and editing produce no checks or diagnostic banners. Choose **Check Playback** to inspect each in **Output → Project Messages**. Test an assignment with an enabled numeric fallback and one with no valid target. Inspect a mixed eligible/ineligible scene while another scene plays. A known blocker names the target, reason and remedy. A deferred dependency explains the outstanding check. Final scene rejection leaves the current performance alone. Prove inspection reads only selected media and never compiles, plays or runs project scripts.
 
 ## Compatibility and acceptance
 

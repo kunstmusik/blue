@@ -10,7 +10,7 @@
 | Stop intent | Performance, Track and exact outgoing instance/stop revision | Main keeps the accepted intent and origin grid. A stop revision is positive and no greater than the applied revision when confirmed. Repeating a pending stop preserves its boundary. |
 | Audible cycle | Instance and native prepared-content revision | Keep mappings needed for active, queued or accepted replacement content. Release an unpublished lease on cancellation. Published private audio follows the existing performance lifetime. Identity may survive unrelated publications. |
 | View snapshot | Document session, performance ID, increasing projection sequence | Contains capability, freshness, instance states, contributing rows and the source mapping needed for the bin editor. Apply a newer reset immediately. Late broadcasts, initial reads and timers cannot restore an old owner. |
-| Eligibility assessment | Current document ID, session, revision, media anchor, selected bin/scene and local request generation | Read-only, selection-scoped and cancellable. A scene response identifies the affected Track and bin for each local blocker. Recheck after an authored edit, relink or Save As. |
+| Eligibility assessment | Current document ID, session, revision, media anchor, selected bin/scene and local request generation | Read-only, selection-scoped and cancellable. A scene response identifies the affected Track and bin for each local blocker. An edit, relink or Save As invalidates pending work. A new explicit check reads the current state. |
 
 ## State transitions
 
@@ -19,7 +19,7 @@
 - Stop All replaces earlier individual stops on every still-sounding target with its common boundary. Repeating that Stop All with the same covered targets preserves it. A repeated individual Track Stop or an unrelated command also preserves the existing boundary. A target with only a pending start becomes idle. An established session with no active instances continues counting frames.
 - An active edited loop can reference both its audible cycle and a replacement revision. At the old cycle's wrap the native cursor changes the playing revision. Resolve source, direction and length against that revision. Retire unreferenced display mappings. A change of phase or content stamp does not establish that Csound has closed a file. Hold published private files until the performance has stopped and its readers have closed. [AudioClip lifetime](../126-audio-clip-tempo-sync/contracts/playback.md)
 - Scene membership counts active instances, including an intentional empty loop or a rest. It excludes queued starts, completed instances, release tails and action cells with no source. Deduplicate originating scene IDs. Silence has zero contributors, a single scene has one, and mixed playback has two or more.
-- Eligibility reports a local checking state followed by passed available checks, known blocker, or checks outstanding. Use a reason with each blocker/outstanding result and a remedy for a blocker. Only launch admission can accept a performance.
+- An explicitly requested eligibility report goes to Project Messages. Include a reason for each blocking or outstanding check and a remedy for a blocker. Only launch admission can accept a performance.
 
 ## Timing and media
 

@@ -34,8 +34,8 @@ A composer can store and arrange more kinds of material than the standalone laun
 
 **Independent test.** Inspect a playable PianoRoll, a numeric GenericScore, a linked Instance, an unsupported generator, a missing AudioClip and a repaired AudioClip. Inspect a scene containing both playable and unavailable content while another scene is sounding.
 
-1. Selecting a bin runs the available checks in the background. The grid shows the reason and remedy for a known blocker, or the reason a check is outstanding. A successful check clears any previous notice. Launch still performs final validation.
-2. Relinking a file or fixing an instrument assignment refreshes the assessment. A result from the previous selection or project cannot label the current bin.
+1. Opening the grid, selecting a bin or scene, and editing leave it quiet. In standalone Clips, the musician can choose **Check Playback** from an occupied bin or scene menu. The result opens in **Output → Project Messages**. Launch still performs final validation.
+2. After relinking a file or fixing an instrument assignment, the next requested check uses the current project. Changing the selection, revision, project or file location discards an unfinished check.
 3. A scene with a known blocker identifies the affected Track and bin. Failure during final validation leaves the existing performance intact. Inspecting a bin, reading the diagnostic or navigating away preserves the project and undo history.
 
 ### Edge cases
@@ -62,7 +62,7 @@ A composer can store and arrange more kinds of material than the standalone laun
 - **FR-007** Show progress against the sounding clip’s own cycle and actual entry phase for all three launch modes. Reflect one-shot end, repeated wraps and loop replacements at their applied boundaries. Mark or clear stale progress until fresh timing arrives.
 - **FR-008** Derive the playing scene from sounding source membership. Mark one originating row, multiple contributing rows and a mixed state, or silence. Waiting starts and Stop/Keep Playing cells alone do not identify a sounding scene.
 - **FR-009** In the editor for a sounding bin AudioClip, map the playback head to that audible revision’s source time and direction. Preserve the independent edit cursor, selection and zoom. Hide the head when the displayed media cannot represent that audible revision.
-- **FR-010** Before Play, display an eligibility notice only for confirmed blockers and outstanding checks. Identify the affected bin, Track or project setting and give the reason. Refresh after relevant edits, assignment changes and relinking. Opening a view must not start playback or execute project scripts.
+- **FR-010** Offer an explicit **Check Playback** action before standalone launch. Write the current result, affected target and any remedy to **Output → Project Messages**. Browsing and editing must not trigger checks, show diagnostic banners or announce preflight status. A check must not start playback or execute project scripts.
 - **FR-011** Keep existing live source eligibility and scene admission. A failed final check or command must leave existing sounds and accepted unrelated commands intact. All storable material remains available for editing, copying and Score placement under existing rules.
 - **FR-012** Scope controls, asynchronous preparation, diagnostics and feedback to the active project and performance. Ignore stale results, restore current state on attach and clear it on teardown. When enhanced feedback is unavailable, expose the reason and retain supported standalone actions.
 - **FR-013** Keep commands, state, timing anchors and eligibility assessments transient. Launch, Stop, cancellation and viewing feedback produce zero document edits and history entries. Existing authored edits continue to use their existing undo and redo paths.
@@ -84,7 +84,7 @@ Specs 124–126 supply runtime scheduling, standalone launch, scene authoring, S
 - **SC-003** For a stop cancellation just before and just after application, and a delayed preparation followed by Stop, the audible result and all open views agree. Zero superseded starts become audible.
 - **SC-004** In all three launch modes, a one-bar and a four-bar clip show their independent phase. At the same reported audio position, grid and editor positions agree with reference audio timing within one supported control block. A one-shot ends once and a loop edit appears at its accepted wrap.
 - **SC-005** A mixed two-row performance and a silent performance show the correct contributors. A keyboard-only user can identify queued, playing and stopping states and execute both scoped stops in either window.
-- **SC-006** The six eligibility examples in Story 3 yield a reason or a playable assessment before launch. Fixing the cause removes a previous blocker. An unsupported scene produces no partial launch.
+- **SC-006** The six eligibility examples in Story 3 yield a reason or a playable assessment before launch. Checking again after a repair reports the current result. An unsupported scene produces no partial launch.
 - **SC-007** Exercising controls, errors, opening/closing views and inspecting eligibility leaves saved project content, dirty state and history count unchanged. A project switch never displays or operates the preceding performance.
 
 ## Assumptions and scope

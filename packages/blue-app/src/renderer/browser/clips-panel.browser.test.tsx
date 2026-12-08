@@ -1,7 +1,7 @@
 import { useLibraryStore } from '../stores/library-store';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { toast } from 'sonner';
+import { toast, Toaster } from 'sonner';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { commands, page, userEvent } from 'vite-plus/test/browser';
 import {
@@ -37,7 +37,9 @@ import {
   type AudioClipImportIntent,
   type AudioClipImportResult,
 } from '../../shared/file-manager';
+import { PROJECT_MESSAGES_TAB } from '../../shared/xml-diagnostics';
 import { useWorkbenchStore } from '../stores/workbench-store';
+import { useOutputStore } from '../stores/output-store';
 import ClipsPanel from '../components/workbench/panels/ClipsPanel';
 import ScorePanel from '../components/workbench/panels/ScorePanel';
 import ScoreObjectPropertiesPanel from '../components/workbench/panels/ScoreObjectPropertiesPanel';
@@ -137,6 +139,7 @@ function load(groups: TrackLayerGroupSnapshot[]) {
 
 beforeEach(() => {
   useProjectStore.getState().clearProject();
+  useOutputStore.setState({ tabs: {}, tabOrder: [], activeTabId: null });
   commitProjectHistory.mockReset();
   preview.mockReset();
   usePlaybackStore.getState().reset();
@@ -1182,464 +1185,350 @@ it.each(['main', 'detached'])(
   },
 );
 
-it.each(['main', 'detached'])(
-  'inspects all six eligibility examples and mixed scenes before launch in the %s window',
-  async (hostKind) => {
-    const { host } = keyboardHost(hostKind, 'clips-eligibility-examples');
-    const fixture = placementFixture([
-      { name: 'Piano', clipName: 'PianoRollClip', beats: 4 },
-      { name: 'Score', clipName: 'NumericScoreClip', beats: 4 },
-      { name: 'Link', clipName: 'LinkedInstanceClip', beats: 4 },
-      { name: 'Gen', clipName: 'GeneratorClip', beats: 4 },
-      { name: 'Audio', clipName: 'MissingAudioClip', beats: 4, audio: true },
-    ]);
-    const sceneId = useProjectStore.getState().clips.scenes[0].id;
-    const cells = fixture.data.getClips().getScene(sceneId)!.cells;
-    const [pianoCell, scoreCell, instanceCell, generatorCell, audioCell] = cells as Array<
-      Extract<(typeof cells)[number], { kind: 'clip' }>
-    >;
+const playbackCheck = 'Check Playback';
+const sceneActions = 'Verse, scene actions';
+const audioBin = 'Verse, Band / Audio, Clip Recording, One-shot';
+const leadBin = 'Verse, Band / Lead, Clip Lead, One-shot';
 
-    let repaired = false;
-    const readClipEligibility = vi.fn(
-      async (req: ClipEligibilityRequest): Promise<ClipEligibilityResult> => {
-        const base = {
-          documentId: req.documentId,
-          sessionId: req.sessionId,
-          revision: req.revision,
-          mediaAnchor: 'anchor-1',
-          sceneId: req.sceneId,
-          ...(req.clipId !== undefined ? { clipId: req.clipId } : {}),
-        };
-        if (req.clipId === pianoCell.id) {
-          return {
-            ...base,
-            status: 'passed',
-            reasons: [],
-            deferredChecks: ['Final orchestra compilation runs at launch.'],
-          };
-        }
-        if (req.clipId === scoreCell.id) {
-          return {
-            ...base,
-            status: 'passed',
-            reasons: [],
-            deferredChecks: ['Target instrument output is verified at launch.'],
-          };
-        }
-        if (req.clipId === instanceCell.id) {
-          return {
-            ...base,
-            status: 'passed',
-            reasons: [],
-            deferredChecks: [],
-          };
-        }
-        if (req.clipId === generatorCell.id) {
-          return {
-            ...base,
-            status: 'blocked',
-            reasons: [
-              {
-                kind: 'bin',
-                status: 'blocked',
-                code: 'unsupported-clip-source',
-                message: 'Unsupported generator SoundObject for live Clips playback.',
-                remedy: 'Use a PianoRoll, numeric GenericScore, compatible Instance, or AudioClip.',
-                sceneId: req.sceneId,
-                groupId: generatorCell.groupId,
-                trackId: generatorCell.trackId,
-                clipId: generatorCell.id,
-              },
-            ],
-            deferredChecks: [],
-          };
-        }
-        if (req.clipId === audioCell.id) {
-          if (!repaired) {
-            return {
-              ...base,
-              status: 'blocked',
-              reasons: [
-                {
-                  kind: 'bin',
-                  status: 'blocked',
-                  code: 'missing-audio-file',
-                  message: 'Missing audio file for AudioClip.',
-                  remedy: 'Relink the recording to an existing WAV/AIFF file.',
-                  sceneId: req.sceneId,
-                  groupId: audioCell.groupId,
-                  trackId: audioCell.trackId,
-                  clipId: audioCell.id,
-                },
-              ],
-              deferredChecks: [],
-            };
-          }
-          return {
-            ...base,
-            status: 'passed',
-            reasons: [],
-            deferredChecks: [],
-          };
-        }
-        // Mixed scene inspection: identifies affected Track & bin blockers while preserving checks.
-        return {
-          ...base,
-          status: 'blocked',
-          reasons: [
-            {
-              kind: 'bin',
-              status: 'blocked',
-              code: 'unsupported-clip-source',
-              message: 'Unsupported generator SoundObject.',
-              remedy: 'Replace or edit this bin before launching the scene.',
-              sceneId: req.sceneId,
-              groupId: generatorCell.groupId,
-              trackId: generatorCell.trackId,
-              clipId: generatorCell.id,
-            },
-            {
-              kind: 'bin',
-              status: 'blocked',
-              code: 'missing-audio-file',
-              message: 'Missing audio file.',
-              remedy: 'Relink the audio file.',
-              sceneId: req.sceneId,
-              groupId: audioCell.groupId,
-              trackId: audioCell.trackId,
-              clipId: audioCell.id,
-            },
-          ],
-          deferredChecks: [],
-        };
-      },
-    );
-    window.blueAPI = { ...globalThis.window.blueAPI, readClipEligibility };
+function clipGridButton(host: Document, label: string) {
+  const button = host.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]');
+  expect(button).toBeTruthy();
+  return button!;
+}
 
-    mount(host);
-    const statusRegion = () => host.querySelector<HTMLElement>('[role="status"]');
+function playbackCheckItem(host: Document) {
+  return host.querySelector<HTMLElement>('[role="menuitem"][aria-label="Check Playback"]');
+}
 
-    // Initial selection defaults to scene row 0 -> mixed scene inspection.
-    await vi.waitFor(() => expect(statusRegion()?.textContent).toContain('Known blocker'));
-    expect(statusRegion()?.textContent).toContain('Gen');
-    expect(statusRegion()?.textContent).toContain('Audio');
-    expect(statusRegion()?.textContent).toContain('Relink the audio file.');
+async function runPlaybackCheck(host: Document, label: string) {
+  rightClickAt(clipGridButton(host, label));
+  await vi.waitFor(() => expect(playbackCheckItem(host)).toBeVisible());
+  act(() => playbackCheckItem(host)!.click());
+  expect(host.querySelector('[role="menu"]')).toBeNull();
+}
 
-    // Example 1: playable PianoRoll
-    const selectBin = (trackName: string, clipName: string) => {
-      const btn = host.querySelector<HTMLButtonElement>(
-        `button[aria-label="Verse, Band / ${trackName}, Clip ${clipName}, One-shot"]`,
-      )!;
-      expect(btn).toBeTruthy();
-      act(() => {
-        btn.focus();
-        btn.click();
-      });
-    };
+function projectMessages() {
+  const tab = useOutputStore.getState().tabs[PROJECT_MESSAGES_TAB];
+  return tab ? [...tab.lines.map((line) => line.text), tab.pendingText].join('\n') : '';
+}
 
-    const expectQuietAssessment = async (clipId: string, revision = 0) => {
-      await vi.waitFor(() => {
-        expect(readClipEligibility.mock.lastCall?.[0]).toMatchObject({ clipId, revision });
-        expect(statusRegion()).toBeNull();
-      });
-      expect(host.querySelector('button[aria-label="Recheck eligibility"]')).toBeNull();
-    };
-    selectBin('Piano', 'PianoRollClip');
-    await expectQuietAssessment(pianoCell.id);
+function expectQuietClipGrid(host: Document) {
+  const panel = host.querySelector('[aria-label="Clips panel"]');
+  expect(panel).toBeTruthy();
+  const announcements = Array.from(
+    panel!.querySelectorAll('[role="status"], [role="alert"], [aria-live]'),
+    (node) => node.textContent?.trim(),
+  ).filter(Boolean);
+  expect(announcements).toEqual([]);
+  expect(panel).not.toHaveTextContent(playbackCheck);
+  expect(host.querySelector('[data-sonner-toast]')).toBeNull();
+}
 
-    // Example 2: numeric GenericScore
-    selectBin('Score', 'NumericScoreClip');
-    await expectQuietAssessment(scoreCell.id);
-
-    // Example 3: linked Instance
-    selectBin('Link', 'LinkedInstanceClip');
-    await expectQuietAssessment(instanceCell.id);
-
-    // Example 4: unsupported generator
-    selectBin('Gen', 'GeneratorClip');
-    await vi.waitFor(() => expect(statusRegion()?.textContent).toContain('Known blocker'));
-    expect(statusRegion()?.textContent).toContain(
-      'Unsupported generator SoundObject for live Clips playback.',
-    );
-    expect(statusRegion()?.textContent).toContain(
-      'Use a PianoRoll, numeric GenericScore, compatible Instance, or AudioClip.',
-    );
-
-    // Example 5: missing AudioClip
-    selectBin('Audio', 'MissingAudioClip');
-    await vi.waitFor(() =>
-      expect(statusRegion()?.textContent).toContain('Missing audio file for AudioClip.'),
-    );
-    expect(statusRegion()?.textContent).toContain(
-      'Relink the recording to an existing WAV/AIFF file.',
-    );
-
-    // Example 6: repaired/relinked AudioClip refreshes when revision updates.
-    repaired = true;
-    act(() => fixture.publish(1));
-    await expectQuietAssessment(audioCell.id, 1);
-
-    // Empty / Stop cell clears inspection without triggering an unnecessary read.
-    const callsBeforeStopCell = readClipEligibility.mock.calls.length;
-    const stopCell = host.querySelector<HTMLButtonElement>(
-      'button[aria-label="Verse, Band / Stop, Stop"]',
-    )!;
-    act(() => {
-      stopCell.focus();
-      stopCell.click();
-    });
-    expect(statusRegion()).toBeNull();
-    expect(readClipEligibility).toHaveBeenCalledTimes(callsBeforeStopCell);
-
-    expect(host.querySelector('[role="alert"]:not(:empty)')).toBeNull();
-    expect(commitProjectHistory).not.toHaveBeenCalled();
-  },
-);
-
-it('checks in the background and drops late eligibility responses on selection, Save As, and project changes', async () => {
-  const fixture = placementFixture([
-    { name: 'Piano', clipName: 'PianoClip', beats: 4 },
-    { name: 'Audio', clipName: 'AudioClip', beats: 4, audio: true },
-  ]);
-  const sceneId = useProjectStore.getState().clips.scenes[0].id;
-  const cells = fixture.data.getClips().getScene(sceneId)!.cells;
-  const [pianoCell, audioCell] = cells as Array<Extract<(typeof cells)[number], { kind: 'clip' }>>;
-
-  const pendingResolvers: Array<(res: ClipEligibilityResult) => void> = [];
-  const readClipEligibility = vi.fn(
-    (_request: ClipEligibilityRequest, _requestId: string) =>
-      new Promise<ClipEligibilityResult>((resolve) => {
-        pendingResolvers.push(resolve);
-      }),
-  );
-  const cancelClipEligibility = vi.fn(async (_id: string) => {});
-  window.blueAPI = { ...globalThis.window.blueAPI, readClipEligibility, cancelClipEligibility };
-
-  mount();
-  const statusRegion = () => document.querySelector<HTMLElement>('[role="status"]');
-
-  // Initial check starts in Checking…
-  await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(1));
-  expect(statusRegion()?.textContent).toContain('Checking');
-  expect(document.querySelector('[data-clips-eligibility-strip]')).toBeNull();
-
-  // Switch to Piano bin before initial scene check resolves -> late scene response is dropped.
-  const pianoBtn = document.querySelector<HTMLButtonElement>(
-    'button[aria-label="Verse, Band / Piano, Clip PianoClip, One-shot"]',
-  )!;
-  act(() => {
-    pianoBtn.focus();
-    pianoBtn.click();
-  });
-  await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(2));
-  expect(cancelClipEligibility).toHaveBeenCalledWith(readClipEligibility.mock.calls[0]![1]);
-
-  await act(async () => {
-    pendingResolvers[0]?.({
-      documentId: 'band',
-      sessionId: 23,
-      revision: 0,
-      mediaAnchor: 'a1',
-      sceneId,
-      status: 'blocked',
-      reasons: [
-        {
-          kind: 'bin',
-          status: 'blocked',
-          code: 'stale-scene-blocker',
-          message: 'Stale scene blocker should not appear.',
-          remedy: 'Ignore.',
-        },
-      ],
-      deferredChecks: [],
-    });
-  });
-  expect(statusRegion()?.textContent).toContain('Checking');
-  expect(statusRegion()?.textContent).not.toContain('Stale scene blocker');
-
-  // Resolve Piano check -> shows Checks outstanding.
-  await act(async () => {
-    pendingResolvers[1]?.({
-      documentId: 'band',
-      sessionId: 23,
-      revision: 0,
-      mediaAnchor: 'a1',
-      sceneId,
-      clipId: pianoCell.id,
-      status: 'outstanding',
-      reasons: [
-        {
-          kind: 'track',
-          status: 'outstanding',
-          code: 'scripted-instrument',
-          message: 'Scripted Track instrument requires launch compilation.',
-          groupId: pianoCell.groupId,
-          trackId: pianoCell.trackId,
-        },
-      ],
-      deferredChecks: ['Compile Track instrument at launch.'],
-    });
-  });
-  expect(statusRegion()?.textContent).toContain('Checks outstanding');
-  expect(statusRegion()?.textContent).toContain(
-    'Scripted Track instrument requires launch compilation.',
-  );
-
-  // Save As (filePath changes without revision increment): starts fresh check & drops late answer.
-  const audioBtn = document.querySelector<HTMLButtonElement>(
-    'button[aria-label="Verse, Band / Audio, Clip AudioClip, One-shot"]',
-  )!;
-  act(() => {
-    audioBtn.focus();
-    audioBtn.click();
-  });
-  await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(3));
-
-  act(() => {
-    useProjectStore.setState({ filePath: '/tmp/saved-elsewhere/band.blue' });
-  });
-  await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(4));
-  expect(cancelClipEligibility).toHaveBeenCalledWith(readClipEligibility.mock.calls[2]![1]);
-
-  // Late response #2 (before Save As) must be dropped.
-  await act(async () => {
-    pendingResolvers[2]?.({
-      documentId: 'band',
-      sessionId: 23,
-      revision: 0,
-      mediaAnchor: 'old-anchor',
-      sceneId,
-      clipId: audioCell.id,
-      status: 'blocked',
-      reasons: [
-        {
-          kind: 'bin',
-          status: 'blocked',
-          code: 'stale-save-as',
-          message: 'Old Save As anchor blocker.',
-          remedy: 'Ignore.',
-        },
-      ],
-      deferredChecks: [],
-    });
-  });
-  expect(statusRegion()?.textContent).toContain('Checking');
-  expect(statusRegion()?.textContent).not.toContain('Old Save As anchor blocker.');
-
-  // The new location has a real issue that can be rechecked.
-  await act(async () => {
-    pendingResolvers[3]?.({
-      documentId: 'band',
-      sessionId: 23,
-      revision: 0,
-      mediaAnchor: 'new-anchor',
-      sceneId,
-      clipId: audioCell.id,
-      status: 'blocked',
-      reasons: [
-        {
-          kind: 'bin',
-          status: 'blocked',
-          code: 'missing-audio-file',
-          message: 'Audio file is missing at the new location.',
-          remedy: 'Relink the recording.',
-        },
-      ],
-      deferredChecks: [],
-    });
-  });
-  expect(statusRegion()?.textContent).toContain('Audio file is missing at the new location.');
-
-  // Manual Recheck triggers a fresh read.
-  const recheckBtn = document.querySelector<HTMLButtonElement>(
-    'button[aria-label="Recheck eligibility"]',
-  )!;
-  expect(recheckBtn).toBeTruthy();
-  act(() => {
-    recheckBtn.focus();
-    recheckBtn.click();
-  });
-  await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(5));
-  expect(document.activeElement).toBe(audioBtn);
-  expect(document.querySelector('[data-clips-eligibility-strip]')).toBeNull();
-
-  // Project switch drops in-flight response #4.
-  act(() => {
-    useProjectStore.getState().setProjectInfo({
-      ...createEmptyProjectEditorSnapshot(),
-      sessionId: 99,
-      documentId: 'other-project',
-      loaded: true,
-    });
-  });
-  expect(cancelClipEligibility).toHaveBeenCalledWith(readClipEligibility.mock.calls[4]![1]);
-  await act(async () => {
-    pendingResolvers[4]?.({
-      documentId: 'band',
-      sessionId: 23,
-      revision: 0,
-      mediaAnchor: 'new-anchor',
-      sceneId,
-      clipId: audioCell.id,
-      status: 'blocked',
-      reasons: [
-        {
-          kind: 'bin',
-          status: 'blocked',
-          code: 'stale-project',
-          message: 'Old project blocker.',
-        },
-      ],
-      deferredChecks: [],
-    });
-  });
-  expect(statusRegion()).toBeNull();
-  expect(commitProjectHistory).not.toHaveBeenCalled();
-});
-
-it('cancels only the navigating or closing view’s eligibility read when docked and detached grids share an API', async () => {
-  placementFixture([{ name: 'Lead', beats: 4 }]);
+function mockPendingPlaybackChecks() {
   const reads = new Map<string, ReturnType<typeof Promise.withResolvers<ClipEligibilityResult>>>();
-  const readClipEligibility = vi.fn((_request: ClipEligibilityRequest, id: string) => {
-    const read = Promise.withResolvers<ClipEligibilityResult>();
-    reads.set(id, read);
-    return read.promise;
+  const read = vi.fn((_request: ClipEligibilityRequest, id: string) => {
+    const response = Promise.withResolvers<ClipEligibilityResult>();
+    reads.set(id, response);
+    return response.promise;
   });
-  const cancelClipEligibility = vi.fn(async (_id: string) => {});
-  window.blueAPI = { ...window.blueAPI, readClipEligibility, cancelClipEligibility };
-  mount();
-  popout = window.open(
-    'about:blank',
-    'clips-eligibility-independent',
-    'popup,width=850,height=700',
-  );
-  expect(popout).toBeTruthy();
-  const host = popout!.document;
-  const node = host.createElement('div');
-  host.body.append(node);
-  const detached = createRoot(node);
-  const selectLead = (host: Document) => {
-    const button = host.querySelector<HTMLButtonElement>(
-      'button[aria-label="Verse, Band / Lead, Clip Lead, One-shot"]',
-    );
-    expect(button).toBeTruthy();
-    act(() => {
-      button!.focus();
-      button!.click();
-    });
-  };
-  const complete = async (index: number) => {
-    const [request, id] = readClipEligibility.mock.calls[index]!;
-    await act(async () =>
+  const cancel = vi.fn(async (_id: string) => {});
+  window.blueAPI = { ...window.blueAPI, readClipEligibility: read, cancelClipEligibility: cancel };
+
+  function finish(index: number, message?: string) {
+    const [request, id] = read.mock.calls[index]!;
+    return act(async () =>
       reads.get(id)!.resolve({
         ...request,
         mediaAnchor: null,
-        status: 'passed',
-        reasons: [],
+        status: message ? 'blocked' : 'passed',
+        reasons: message ? [{ kind: 'project', status: 'blocked', code: 'test', message }] : [],
         deferredChecks: [],
       }),
     );
-  };
+  }
+
+  return { read, cancel, finish };
+}
+
+it('keeps opening, selecting, navigating, editing and relinking the Clips grid quiet', async () => {
+  const fixture = placementFixture([
+    { name: 'Audio', clipName: 'Recording', beats: 4, audio: true },
+  ]);
+  useCanonicalClipCommits(fixture);
+  const { read } = mockPendingPlaybackChecks();
+  window.blueAPI.getScoreObjectEditorDocument = async (request) =>
+    createScoreObjectEditorDocument(fixture.data, request);
+  const relink = vi.fn<typeof window.blueAPI.editAudioClipMedia>(async (request) => {
+    if (request.kind !== 'relink') return { status: 'cancelled' };
+    const cell = fixture.data.getClips().getScene(fixture.scene.id)!.cells[0];
+    if (cell?.kind !== 'clip' || !(cell.item instanceof AudioClip)) throw new Error('Missing clip');
+    cell.item.setAudioFile('media/relinked.wav');
+    const revision = request.revision + 1;
+    fixture.publish(revision);
+    return {
+      status: 'settled',
+      receipt: { documentId: 'band', sessionId: 23, revision, changed: true },
+    };
+  });
+  window.blueAPI.editAudioClipMedia = relink;
+  const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
+  try {
+    await act(async () =>
+      mount(
+        document,
+        <div className="grid h-full grid-rows-2">
+          <ClipsPanel />
+          <ScoreObjectEditorPanel />
+          <Toaster />
+        </div>,
+      ),
+    );
+    expectQuietClipGrid(document);
+
+    const bin = page.getByRole('button', { name: audioBin, exact: true });
+    await act(() => bin.click());
+    expect(useScoreSelectionStore.getState().selectedObjectIds.has('clip-0')).toBe(true);
+    await act(() => userEvent.keyboard('{ArrowRight}'));
+    await expect
+      .element(page.getByRole('button', { name: 'Verse, Band / Stop, Stop', exact: true }))
+      .toHaveFocus();
+    await act(() => bin.click({ button: 'right' }));
+    await act(() => page.getByRole('menuitem', { name: 'Edit clip', exact: true }).click());
+    const dialog = page.getByRole('dialog', { name: 'Edit clip' });
+    await act(() =>
+      dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Edited recording'),
+    );
+    await act(() => dialog.getByRole('button', { name: 'Apply', exact: true }).click());
+    await expect
+      .element(
+        page.getByRole('button', { name: 'Verse, Band / Audio, Clip Edited recording, One-shot' }),
+      )
+      .toBeVisible();
+    await act(() => page.getByRole('button', { name: 'Replace Audio File', exact: true }).click());
+
+    expect(relink).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'relink', revision: 1, selectionId: 'clip-0' }),
+    );
+    expect(getProjectDocumentRevision()).toBe(2);
+    expect(commitProjectHistory).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+    expect(requestClipPlayback).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalledWith('OutputTopComponent');
+    expect(useOutputStore.getState().tabs[PROJECT_MESSAGES_TAB]).toBeUndefined();
+    expectQuietClipGrid(document);
+  } finally {
+    open.mockRestore();
+  }
+});
+
+it.each(['docked', 'detached'])(
+  'reports an explicit occupied bin or scene playback check in Project Messages from the %s window',
+  async (hostKind) => {
+    const { host, press } = keyboardHost(hostKind, 'clips-explicit-check-playback');
+    const { scene, tracks } = placementFixture([
+      { name: 'Lead', beats: 4 },
+      { name: 'Audio', clipName: 'Recording', beats: 4, audio: true },
+    ]);
+    const reason = 'The recording file is missing.';
+    const remedy = 'Relink the recording to an existing WAV or AIFF file.';
+    const read = vi.fn(
+      async (request: ClipEligibilityRequest, _id: string): Promise<ClipEligibilityResult> => ({
+        ...request,
+        mediaAnchor: 'original',
+        status: 'blocked',
+        reasons: [
+          {
+            kind: 'bin',
+            status: 'blocked',
+            code: 'missing-audio-file',
+            message: reason,
+            remedy,
+            sceneId: scene.id,
+            groupId: scene.cells[1]!.groupId,
+            trackId: tracks[1]!.getUniqueId(),
+            clipId: 'clip-1',
+          },
+        ],
+        deferredChecks: [],
+      }),
+    );
+    window.blueAPI.readClipEligibility = read;
+    const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
+    useOutputStore.getState().getOrCreateTab('Csound');
+    try {
+      mount(
+        host,
+        <>
+          <ClipsPanel />
+          <Toaster />
+        </>,
+      );
+      expectQuietClipGrid(host);
+      expect(read).not.toHaveBeenCalled();
+
+      rightClickAt(clipGridButton(host, audioBin));
+      await vi.waitFor(() => expect(playbackCheckItem(host)).toBeVisible());
+      if (host !== document) expect(playbackCheckItem(document)).toBeNull();
+      await press('Escape');
+      expect(host.querySelector('[role="menu"]')).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+
+      await runPlaybackCheck(host, audioBin);
+      await vi.waitFor(() => expect(projectMessages()).toContain(reason));
+      expect(read.mock.calls.map(([request]) => request)).toEqual([
+        { documentId: 'band', sessionId: 23, revision: 0, sceneId: scene.id, clipId: 'clip-1' },
+      ]);
+      expect(projectMessages()).toContain(remedy);
+      expect(useOutputStore.getState().activeTabId).toBe(PROJECT_MESSAGES_TAB);
+      expect(open).toHaveBeenCalledExactlyOnceWith('OutputTopComponent');
+      expectQuietClipGrid(host);
+      expect(host.querySelector('[aria-label="Clips panel"]')).not.toHaveTextContent(reason);
+
+      act(() => useOutputStore.getState().selectTab('Csound'));
+      await runPlaybackCheck(host, sceneActions);
+      await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+      expect(read).toHaveBeenLastCalledWith(
+        { documentId: 'band', sessionId: 23, revision: 0, sceneId: scene.id },
+        expect.any(String),
+      );
+      expect(useOutputStore.getState().activeTabId).toBe(PROJECT_MESSAGES_TAB);
+      expect(projectMessages()).toContain('Verse');
+      expect(projectMessages()).toMatch(
+        /Audio[^\n]*Recording[^\n]*The recording file is missing\./,
+      );
+      expect(projectMessages()).toContain(remedy);
+      expectQuietClipGrid(host);
+      expect(requestClipPlayback).not.toHaveBeenCalled();
+      expect(commitProjectHistory).not.toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+    }
+  },
+);
+
+it.each([
+  { target: 'empty bin', label: 'Verse, Band / Keep, Keep Playing', shared: false },
+  { target: 'stop marker', label: 'Verse, Band / Stop, Stop', shared: false },
+  { target: 'shared playback scene', label: sceneActions, shared: true },
+  { target: 'shared playback bin', label: leadBin, shared: true },
+])('omits Check Playback from the $target menu', async ({ label, shared }) => {
+  placementFixture([{ name: 'Lead', beats: 4 }]);
+  const { read } = mockPendingPlaybackChecks();
+  if (shared) {
+    window.blueAPI.getSharedPlaybackStatus = async () => ({
+      sequence: '1',
+      available: true,
+      fence: {
+        documentId: 'band',
+        sessionId: 23,
+        documentRevision: 0,
+        generation: '1',
+        runToken: '1',
+        appliedRevision: '0',
+      },
+      saved: true,
+      override: null,
+      desired: 'alwaysOn',
+      effective: 'alwaysOn',
+      readiness: 'ready',
+      transport: 'playing',
+      scoreParticipating: true,
+      tracks: [],
+    });
+  }
+  await act(async () => mount());
+  if (shared) {
+    await expect.element(page.getByRole('button', { name: 'Return All to Score' })).toBeVisible();
+  }
+  rightClickAt(clipGridButton(document, label));
+  await expect.element(page.getByRole('menu')).toBeVisible();
+  expect(playbackCheckItem(document)).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it.each(['selection', 'file path', 'revision', 'project'])(
+  'cancels a pending playback check and drops the stale result when the %s changes',
+  async (change) => {
+    const fixture = placementFixture([{ name: 'Lead', beats: 4 }]);
+    const { read, cancel, finish } = mockPendingPlaybackChecks();
+    const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
+    try {
+      mount();
+      await runPlaybackCheck(document, leadBin);
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      expectQuietClipGrid(document);
+
+      act(() => {
+        if (change === 'selection') clipGridButton(document, sceneActions).focus();
+        if (change === 'file path') useProjectStore.setState({ filePath: 'saved-elsewhere.blue' });
+        if (change === 'revision') fixture.publish(1);
+        if (change === 'project') {
+          useProjectStore.getState().setProjectInfo({
+            ...createEmptyProjectEditorSnapshot(),
+            sessionId: 99,
+            documentId: 'other-project',
+            loaded: true,
+          });
+        }
+      });
+      expect(cancel).toHaveBeenCalledExactlyOnceWith(read.mock.calls[0]![1]);
+      await finish(0, 'A stale playback result');
+      expect(read).toHaveBeenCalledOnce();
+      expect(useOutputStore.getState().tabs[PROJECT_MESSAGES_TAB]).toBeUndefined();
+      expect(open).not.toHaveBeenCalled();
+      expectQuietClipGrid(document);
+    } finally {
+      open.mockRestore();
+    }
+  },
+);
+
+it('keeps only the latest explicit playback check and sends transport errors to Project Messages', async () => {
+  placementFixture([{ name: 'Lead', beats: 4 }]);
+  const { read, cancel, finish } = mockPendingPlaybackChecks();
+  const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
+  try {
+    mount(
+      document,
+      <>
+        <ClipsPanel />
+        <Toaster />
+      </>,
+    );
+    await runPlaybackCheck(document, leadBin);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    await runPlaybackCheck(document, leadBin);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(read.mock.calls[0]![1]).not.toBe(read.mock.calls[1]![1]);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(read.mock.calls[0]![1]);
+
+    await finish(1);
+    expect(projectMessages()).toContain('No playback problems found before launch.');
+    await finish(0, 'Superseded blocker');
+    expect(projectMessages()).not.toContain('Superseded blocker');
+    expect(open).toHaveBeenCalledExactlyOnceWith('OutputTopComponent');
+
+    read.mockRejectedValueOnce(new Error('Could not read source media.'));
+    await runPlaybackCheck(document, leadBin);
+    await vi.waitFor(() => expect(projectMessages()).toContain('Could not read source media.'));
+    expect(open).toHaveBeenCalledTimes(2);
+    expectQuietClipGrid(document);
+    expect(requestClipPlayback).not.toHaveBeenCalled();
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+  } finally {
+    open.mockRestore();
+  }
+});
+
+it('cancels only the navigating or closing grid’s check when docked and detached views share an API', async () => {
+  placementFixture([{ name: 'Lead', beats: 4 }]);
+  const { host } = keyboardHost('detached', 'clips-independent-check-playback');
+  const { read, cancel, finish } = mockPendingPlaybackChecks();
+  const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
+  mount();
+  const node = host.createElement('div');
+  host.body.append(node);
+  const detached = createRoot(node);
   try {
     act(() =>
       detached.render(
@@ -1648,26 +1537,35 @@ it('cancels only the navigating or closing view’s eligibility read when docked
         </HostDocumentContext.Provider>,
       ),
     );
-    await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(2));
-    const dockedId = readClipEligibility.mock.calls[0]![1];
-    const detachedId = readClipEligibility.mock.calls[1]![1];
+    await runPlaybackCheck(document, leadBin);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    await runPlaybackCheck(host, leadBin);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    const dockedId = read.mock.calls[0]![1];
+    const detachedId = read.mock.calls[1]![1];
     expect(dockedId).not.toBe(detachedId);
-    selectLead(document);
-    await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(3));
-    expect(cancelClipEligibility.mock.calls).toEqual([[dockedId]]);
-    expect(host.querySelector('[role="status"]')?.textContent).toContain('Checking');
-    await complete(1);
-    expect(host.querySelector('[role="status"]')).toBeNull();
-    expect(document.querySelector('[role="status"]')?.textContent).toContain('Checking');
-    selectLead(host);
-    await vi.waitFor(() => expect(readClipEligibility).toHaveBeenCalledTimes(4));
-    const detachedBin = readClipEligibility.mock.calls[3]![1];
-    act(() => popout!.dispatchEvent(new Event('pagehide')));
-    expect(cancelClipEligibility.mock.calls).toEqual([[dockedId], [detachedBin]]);
-    await complete(2);
-    expect(document.querySelector('[role="status"]')).toBeNull();
+
+    act(() => clipGridButton(document, sceneActions).focus());
+    expect(cancel.mock.calls).toEqual([[dockedId]]);
+    await finish(0, 'Stale docked result');
+    expect(open).not.toHaveBeenCalled();
+    await finish(1, 'Current detached result');
+    expect(projectMessages()).toContain('Current detached result');
+    expect(projectMessages()).not.toContain('Stale docked result');
+
+    await runPlaybackCheck(host, leadBin);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    const view = host.defaultView!;
+    act(() => view.dispatchEvent(new view.Event('pagehide')));
+    expect(cancel.mock.calls).toEqual([[dockedId], [read.mock.calls[2]![1]]]);
+    await finish(2, 'Result from closing detached grid');
+    expect(projectMessages()).not.toContain('Result from closing detached grid');
+    expect(open).toHaveBeenCalledOnce();
+    expectQuietClipGrid(document);
+    expectQuietClipGrid(host);
   } finally {
     act(() => detached.unmount());
+    open.mockRestore();
   }
 });
 

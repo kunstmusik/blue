@@ -24,17 +24,13 @@ import type {
   LibraryInsertionMode,
   LibraryTransferSourceReference,
 } from '../../../../shared/unified-library';
-import { formatLibraryError } from '../../../../shared/xml-diagnostics';
-import type {
-  ClipEligibilityReason,
-  ClipEligibilityResult,
-} from '../../../../shared/clip-playback';
+import { formatLibraryError, PROJECT_MESSAGES_TAB } from '../../../../shared/xml-diagnostics';
+import type { ClipEligibilityReason, SharedPlaybackFence } from '../../../../shared/clip-playback';
 import type {
   ClipCellSnapshot,
   ClipSceneSnapshot,
   ClipsPatch,
 } from '../../../../shared/project-editor';
-import type { SharedPlaybackFence } from '../../../../shared/clip-playback';
 import { CLIP_SOUND_OBJECT_TYPES, clipsPatchActionLabel } from '../../../../shared/project-editor';
 import {
   flushProjectDocumentPatches,
@@ -46,13 +42,13 @@ import {
   navigatePopoutMenu,
   portalEventIsolationProps,
 } from '../../../hooks/host-portals';
-import { useProjectHistory } from '../../../hooks/use-project-history';
 import {
   requestSharedPlayback,
   getSharedPlaybackStatusSnapshot,
   type SharedPlaybackAction,
 } from '../../../hooks/use-shared-playback';
 import { cn } from '../../../lib/cn';
+import { useOutputStore } from '../../../stores/output-store';
 import { useScoreSelectionStore } from '../../../stores/score-selection-store';
 import { useWorkbenchStore } from '../../../stores/workbench-store';
 import {
@@ -225,25 +221,18 @@ function reportClipError(message: string): void {
   toast.error(message);
 }
 
-type EligibilityState =
-  | { kind: 'checking'; targetLabel: string }
-  | { kind: 'ready'; targetLabel: string; result: ClipEligibilityResult }
-  | { kind: 'error'; targetLabel: string; message: string }
-  | null;
-
 function formatEligibilityReasonTarget(
   reason: ClipEligibilityReason,
   columns: readonly ClipColumn[],
-  scene: ClipSceneSnapshot | undefined,
+  scene: ClipSceneSnapshot,
 ): string | null {
   const column =
     reason.groupId && reason.trackId
       ? columns.find((col) => col.groupId === reason.groupId && col.trackId === reason.trackId)
       : undefined;
-  const cell =
-    reason.clipId && scene
-      ? scene.cells.find((entry) => entry.kind === 'clip' && entry.clipId === reason.clipId)
-      : undefined;
+  const cell = reason.clipId
+    ? scene.cells.find((entry) => entry.kind === 'clip' && entry.clipId === reason.clipId)
+    : undefined;
   const parts = [column?.trackName, cell ? clipCellName(cell) : undefined].filter(Boolean);
   return parts.length > 0 ? parts.join(' / ') : null;
 }
@@ -254,13 +243,8 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   const launchQuantization = useProjectStore((s) => s.clips.launchQuantization ?? '1 bar');
   const groups = useProjectStore((s) => s.score.layerGroups);
   const loaded = useProjectStore((s) => s.loaded);
-  const documentId = useProjectStore((s) => s.documentId);
-  const sessionId = useProjectStore((s) => s.sessionId);
   const filePath = useProjectStore((s) => s.filePath);
-  const lastScorePatch = useProjectStore((s) => s.lastScorePatch);
-  const projectProperties = useProjectStore((s) => s.projectProperties);
   const documentRevision = useProjectStore(getProjectDocumentRevision);
-  const { revision: historyRevision } = useProjectHistory();
   const {
     playingClipIds,
     queuedClipIds,
@@ -395,138 +379,97 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   const chosenColumn = columns.find(
     (c) => c.groupId === selection?.groupId && c.trackId === selection?.trackId,
   );
-  const chosenCell =
-    chosenScene && chosenColumn ? clipCellAt(chosenScene, chosenColumn) : undefined;
   const chosen = chosenScene
     ? { sceneId: chosenScene.id, groupId: chosenColumn?.groupId, trackId: chosenColumn?.trackId }
     : null;
 
-  const eligibilityTarget =
-    !loaded || !documentId || !chosenScene || (shared && shared.readiness !== 'failed')
-      ? null
-      : chosenColumn
-        ? chosenCell?.kind === 'clip'
-          ? {
-              sceneId: chosenScene.id,
-              clipId: chosenCell.clipId,
-              label: `${chosenScene.name} / ${chosenColumn.trackName} · ${clipCellName(chosenCell)}`,
-            }
-          : null
-        : {
-            sceneId: chosenScene.id,
-            clipId: undefined,
-            label: `Scene ${chosenScene.name}`,
-          };
-
-  const [eligibilityNonce, setEligibilityNonce] = useState(0);
-  const [eligibilityState, setEligibilityState] = useState<EligibilityState>(null);
-
+  const selectedKey = chosen && targetKey(chosen);
+  const standalone = !shared || shared.readiness === 'failed';
+  const checkApi =
+    typeof window.blueAPI?.readClipEligibility === 'function'
+      ? window.blueAPI
+      : host?.defaultView?.blueAPI;
+  const pendingCheck = useRef<AbortController | null>(null);
   useLayoutEffect(() => {
-    const hostWindow = section.current?.ownerDocument.defaultView;
-    const api =
-      typeof window.blueAPI?.readClipEligibility === 'function'
-        ? window.blueAPI
-        : hostWindow?.blueAPI;
-    if (!eligibilityTarget || !hostWindow || typeof api?.readClipEligibility !== 'function') {
-      setEligibilityState(null);
-      return;
-    }
-
-    const requestId = crypto.randomUUID();
-    const controller = new AbortController();
-    let pending = false;
-    const cancel = () => {
-      if (controller.signal.aborted) return;
-      controller.abort();
-      if (pending) void api.cancelClipEligibility?.(requestId).catch(() => {});
-    };
-    hostWindow.addEventListener('pagehide', cancel, { once: true });
-    const expectedDocumentId = documentId;
-    const expectedSessionId = sessionId;
-    const expectedFilePath = filePath;
-    const targetSceneId = eligibilityTarget.sceneId;
-    const targetClipId = eligibilityTarget.clipId;
-    const targetLabel = eligibilityTarget.label;
-    const isCurrent = (context: ClipsContext | null) =>
-      !controller.signal.aborted &&
-      active.current &&
-      !hostWindow.closed &&
-      section.current?.ownerDocument.defaultView === hostWindow &&
-      context?.documentId === expectedDocumentId &&
-      context.sessionId === expectedSessionId &&
-      useProjectStore.getState().filePath === expectedFilePath;
-
-    setEligibilityState({ kind: 'checking', targetLabel });
-
-    void (async () => {
-      let startedAtRevision: number | undefined;
-      try {
-        await flushProjectDocumentPatches();
-        const context = captureClipsContext();
-        if (!context || !isCurrent(context)) return;
-        startedAtRevision = context.revision;
-        pending = true;
-        const result = await api.readClipEligibility(
-          {
-            ...context,
-            sceneId: targetSceneId,
-            ...(targetClipId !== undefined ? { clipId: targetClipId } : {}),
-          },
-          requestId,
-        );
-        const latestContext = captureClipsContext();
-        if (
-          !isCurrent(latestContext) ||
-          latestContext?.revision !== startedAtRevision ||
-          result.documentId !== context.documentId ||
-          result.sessionId !== context.sessionId ||
-          result.revision !== context.revision ||
-          result.sceneId !== targetSceneId ||
-          (result.clipId ?? undefined) !== targetClipId
-        ) {
-          return;
-        }
-        setEligibilityState(
-          result.status === 'passed' ? null : { kind: 'ready', targetLabel, result },
-        );
-      } catch (cause) {
-        const current = captureClipsContext();
-        if (
-          !isCurrent(current) ||
-          (startedAtRevision !== undefined && current?.revision !== startedAtRevision)
-        )
-          return;
-        setEligibilityState({
-          kind: 'error',
-          targetLabel,
-          message: cause instanceof Error ? cause.message : String(cause),
-        });
-      } finally {
-        pending = false;
-      }
-    })();
-
+    const hostWindow = host?.defaultView;
+    const cancel = () => pendingCheck.current?.abort();
+    hostWindow?.addEventListener('pagehide', cancel);
     return () => {
-      hostWindow.removeEventListener('pagehide', cancel);
+      hostWindow?.removeEventListener('pagehide', cancel);
       cancel();
     };
-  }, [
-    documentId,
-    documentRevision,
-    eligibilityNonce,
-    eligibilityTarget?.clipId,
-    eligibilityTarget?.label,
-    eligibilityTarget?.sceneId,
-    filePath,
-    groups,
-    historyRevision,
-    host,
-    lastScorePatch,
-    loaded,
-    projectProperties,
-    scenes,
-    sessionId,
-  ]);
+  }, [host, selectedKey, documentRevision, filePath, standalone]);
+
+  async function checkPlayback(
+    context: ClipsContext,
+    scene: ClipSceneSnapshot,
+    column?: ClipColumn,
+    cell?: ClipCellSnapshot,
+  ) {
+    const owner = receivingHost.current;
+    if (
+      !checkApi?.readClipEligibility ||
+      !standalone ||
+      !owner ||
+      owner.closed ||
+      !isCurrent(context)
+    )
+      return;
+    pendingCheck.current?.abort();
+    const controller = new AbortController();
+    pendingCheck.current = controller;
+    const current = () =>
+      !controller.signal.aborted &&
+      !owner.closed &&
+      isCurrent(context) &&
+      useProjectStore.getState().filePath === filePath;
+    const clipId = cell?.kind === 'clip' ? cell.clipId : undefined;
+    const label = column
+      ? [scene.name, column.trackName, clipCellName(cell)].join(' / ')
+      : scene.name;
+    let lines: string[];
+    try {
+      await flushProjectDocumentPatches();
+      if (!current()) return;
+      const requestId = crypto.randomUUID();
+      controller.signal.addEventListener(
+        'abort',
+        () => {
+          void checkApi.cancelClipEligibility?.(requestId).catch(() => {});
+        },
+        { once: true },
+      );
+      const result = await checkApi.readClipEligibility(
+        { ...context, sceneId: scene.id, ...(clipId !== undefined && { clipId }) },
+        requestId,
+      );
+      if (
+        !current() ||
+        result.documentId !== context.documentId ||
+        result.sessionId !== context.sessionId ||
+        result.revision !== context.revision ||
+        result.sceneId !== scene.id ||
+        result.clipId !== clipId
+      )
+        return;
+      lines = result.reasons.map((reason) => {
+        const target = !column && formatEligibilityReasonTarget(reason, columns, scene);
+        const detail = [reason.message, reason.remedy].filter(Boolean).join(' ');
+        return target ? target + ' — ' + detail : detail;
+      });
+      if (result.status === 'passed') lines.unshift('No playback problems found before launch.');
+      lines.push(...result.deferredChecks);
+    } catch (cause) {
+      if (!current()) return;
+      lines = [cause instanceof Error ? cause.message : String(cause)];
+    } finally {
+      if (pendingCheck.current === controller) pendingCheck.current = null;
+    }
+    const output = useOutputStore.getState();
+    output.appendToTab(PROJECT_MESSAGES_TAB, [label, ...lines, ''].join('\n'));
+    output.selectTab(PROJECT_MESSAGES_TAB);
+    openPanel('OutputTopComponent');
+  }
 
   useLayoutEffect(() => {
     active.current = true;
@@ -1301,9 +1244,14 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       label: string,
       description: string,
     ) => setDialog({ kind: 'confirm', context, target, command, label, description });
+    const checkAction: ClipGridAction[] =
+      standalone && checkApi?.readClipEligibility
+        ? [{ label: 'Check Playback', run: (c) => void checkPlayback(c, scene, column, cell) }]
+        : [];
     if (!column)
       return [
         { label: 'Edit scene', run: (c) => open('edit', c) },
+        ...checkAction,
         {
           label: 'Duplicate scene',
           run: (c) => void submit(c, { type: 'duplicateScene', sceneId: scene.id }),
@@ -1447,6 +1395,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     return [
       { label: 'Open SoundObject', run: () => selectClip(cell, true) },
       { label: 'Edit clip', run: (c) => open('edit', c) },
+      ...checkAction,
       { label: 'Duplicate clip', run: (c) => open('duplicate', c) },
       { label: 'Move to bin', run: (c) => open('move', c) },
       { label: 'Copy to bin', run: (c) => open('copy', c) },
@@ -1609,19 +1558,6 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
           </button>
         )}
       </div>
-      {shared && (
-        <p
-          role="status"
-          className="border-b border-app-border px-3 py-1 text-role-callout text-app-text-muted"
-        >
-          {shared.reason ??
-            (shared.readiness === 'ready'
-              ? 'Shared Score and Clips audio ready'
-              : shared.readiness === 'preparing'
-                ? 'Preparing project audio…'
-                : 'Project audio off')}
-        </p>
-      )}
       <div aria-live="polite" data-clips-playback-status="true" className="sr-only">
         {[
           pendingStops.length > 0
@@ -1684,11 +1620,6 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
             {timingMode === 'unavailable' && timing?.reason && <span>{timing.reason}</span>}
           </div>
         )}
-      {eligibilityState?.kind === 'checking' && (
-        <span role="status" className="sr-only">
-          Checking {eligibilityState.targetLabel}…
-        </span>
-      )}
       {shared && (
         <span role="status" className="sr-only">
           {shared.tracks
@@ -1701,74 +1632,6 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
             )
             .join(' ')}
         </span>
-      )}
-      {eligibilityState && eligibilityState.kind !== 'checking' && (
-        <div
-          role="status"
-          aria-live="polite"
-          data-clips-eligibility-strip="true"
-          className="flex flex-wrap items-start justify-between gap-2 border-b border-app-border bg-app-surface px-3 py-1.5 text-role-body"
-        >
-          <div className="min-w-0 flex-1 space-y-0.5">
-            {eligibilityState.kind === 'error' ? (
-              <p className="text-app-text">
-                <span className="font-semibold">Checks outstanding</span> ·{' '}
-                {eligibilityState.targetLabel}: {eligibilityState.message}
-              </p>
-            ) : (
-              <>
-                <p className="text-app-text">
-                  <span className="font-semibold">
-                    {eligibilityState.result.status === 'blocked'
-                      ? 'Known blocker'
-                      : 'Checks outstanding'}
-                  </span>{' '}
-                  · <span className="text-app-text-muted">{eligibilityState.targetLabel}</span>
-                </p>
-                {eligibilityState.result.reasons.length > 0 && (
-                  <ul className="space-y-0.5 text-role-callout text-app-text-muted">
-                    {eligibilityState.result.reasons.map((reason, index) => {
-                      const targetPrefix = formatEligibilityReasonTarget(
-                        reason,
-                        columns,
-                        chosenScene,
-                      );
-                      return (
-                        <li
-                          key={`${reason.code}-${reason.trackId ?? ''}-${reason.clipId ?? ''}-${index}`}
-                        >
-                          {targetPrefix && (
-                            <span className="font-semibold text-app-text">{targetPrefix}: </span>
-                          )}
-                          <span>{reason.message}</span>
-                          {reason.remedy && (
-                            <span className="text-app-text"> Remedy: {reason.remedy}</span>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-                {eligibilityState.result.deferredChecks.length > 0 && (
-                  <p className="text-role-callout text-app-text-muted">
-                    {eligibilityState.result.deferredChecks.join(' ')}
-                  </p>
-                )}
-              </>
-            )}
-          </div>
-          <button
-            type="button"
-            aria-label="Recheck eligibility"
-            className="shrink-0 rounded border border-app-border bg-app-surface-strong px-2 py-0.5 text-role-callout text-app-text hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
-            onClick={() => {
-              focusTarget(chosen);
-              setEligibilityNonce((n) => n + 1);
-            }}
-          >
-            Recheck
-          </button>
-        </div>
       )}
       {!columns.length && (
         <p className="px-3 pt-2 text-role-body text-app-text-muted">
