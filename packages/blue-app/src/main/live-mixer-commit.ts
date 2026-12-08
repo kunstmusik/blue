@@ -23,6 +23,12 @@ export function reconcileLiveMixerCommit(
     return false;
   const data = current.data;
   if (!bridge?.acceptsLiveMixerEdits(documentId)) return false;
+  void bridge
+    .refreshLiveMixerAutomation(data, () => {
+      const latest = readProject();
+      return latest.documentId === documentId && latest.revision === revision;
+    })
+    ?.catch((error: unknown) => console.error('[mixer] Effect automation update failed', error));
   const moved = patches
     .flatMap((patch) => {
       if ('historyMixerTopology' in patch)

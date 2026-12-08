@@ -1318,7 +1318,7 @@ const clipPlayback = new ClipPlaybackController({
       session: javaScriptSession ?? undefined,
       runtimeClient,
       emitMetering,
-      liveMixer: mixerSupported ? compileLiveMixer : undefined,
+      liveMixer: mixerSupported ? engineBridge?.getLiveMixerCompileOptions() : undefined,
     });
   },
   async start(prepared, candidate, documentId, isCurrent, onClipsStatus, onClipsReadersClosed) {
@@ -4223,7 +4223,12 @@ function startRuntimeScorePublication(
       }
       const prepared = prepareRuntimeScore(current, {
         emitMetering,
-        liveMixer: initial.startup.liveMixer ? compileLiveMixer : undefined,
+        liveMixer: initial.startup.liveMixer
+          ? {
+              ...compileLiveMixer,
+              coldInstrumentBank: initial.startup.liveMixer.coldInstrumentBank,
+            }
+          : undefined,
         layoutManifest: preflight.manifest,
         getSourceIdentity: getRuntimeScoreSourceIdentity,
       });
@@ -4418,7 +4423,7 @@ async function startPlayback(
           emitMetering = meters ?? false;
           if (mixerSupported && !activeAuditionPlayback && documentAtStart.documentId) {
             ensureMixerEditorIdentities(data);
-            liveMixer = compileLiveMixer;
+            liveMixer = engineBridge?.getLiveMixerCompileOptions();
           }
           return isSessionCurrent();
         },

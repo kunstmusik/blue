@@ -319,8 +319,9 @@ export function makeSharedPlaybackCandidate(
     eventKeys,
     isMixerEffectAudible,
   );
-  // The shared host already schedules the original stock Score lanes. Private
-  // live effect channels need host automation before the mixer freezes a tail.
+  // Initial lanes use the same stock Score instruments as a saved render.
+  // Newly encountered effect lanes follow the native playback clock.
+  const stockLanes = new Set(prepared.startup.sharedEffectAutomation);
   const effectChannels = new Set(
     prepared.startup.liveMixer?.sites.flatMap(({ entries }) =>
       entries.flatMap((entry) =>
@@ -330,7 +331,9 @@ export function makeSharedPlaybackCandidate(
   );
   const candidate: RuntimeScoreSharedCandidate = {
     ...legacyBody,
-    automations: legacyBody.automations.filter(({ name }) => effectChannels.has(name)),
+    automations: legacyBody.automations.filter(
+      ({ name }) => effectChannels.has(name) && !stockLanes.has(name),
+    ),
     ...identity,
     clips,
     clipLaunchGrid: grid,

@@ -15,6 +15,7 @@ export interface MixerEndpointEntry {
   readonly name?: string;
   readonly hasDsp?: boolean;
   readonly cold?: Omit<MixerRevisionColdOwner, 'slot'>;
+  readonly coldInstrumentSource?: string;
   readonly numericBindings?: ReadonlyMap<string, string>;
   readonly numericValues?: readonly { id: string; value: number }[];
   readonly stringBindings?: readonly { id: string; channel: string; value: string }[];
@@ -50,6 +51,7 @@ interface EffectControlOwner {
 export interface LiveMixerStartup {
   readonly documentId: string;
   readonly revision: number;
+  readonly coldInstrumentBank?: boolean;
   readonly endpoint: MixerEndpoint;
   readonly owners: ReadonlyMap<string, StartupOwner>;
   readonly onIssue?: (issue: LiveMixerIssue) => void;
@@ -105,6 +107,7 @@ export interface LiveMixerEditCapture {
 
 interface LiveMixerOptions extends LiveMixerStartup {
   readonly status: MixerRevisionStatus;
+  readonly supportsColdInstruments?: boolean;
   readonly client: RevisionClient;
   readonly isCurrent: () => boolean;
   readonly wait?: () => Promise<void>;
@@ -673,7 +676,9 @@ export class LiveMixerReconciliation {
           return `${effect} needs an available mixer processor. Allow the current tails to finish or undo the edit.`;
         }
         used.add(slot);
-        coldOwners.push({ ...next.cold, slot });
+        const source =
+          (this.options.supportsColdInstruments && next.coldInstrumentSource) || next.cold.source;
+        coldOwners.push({ ...next.cold, source, slot });
         coldIds.push(id);
         owners.set(id, {
           entry: next,

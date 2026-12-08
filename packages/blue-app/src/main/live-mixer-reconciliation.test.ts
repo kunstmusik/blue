@@ -86,9 +86,10 @@ function setup(
   endpoint = mix([a, send, b, c]),
   scopedControls = false,
   cold = false,
-  stageColdAutomation?: ConstructorParameters<
-    typeof LiveMixerReconciliation
-  >[0]['stageColdAutomation'],
+  options: Pick<
+    ConstructorParameters<typeof LiveMixerReconciliation>[0],
+    'stageColdAutomation' | 'supportsColdInstruments'
+  > = {},
 ) {
   let isCurrent = true;
   let revision = 0n;
@@ -146,7 +147,7 @@ function setup(
     wait: async () => {},
     onIssue: issue,
     status: { ...status, cold, stringControls: scopedControls },
-    stageColdAutomation,
+    ...options,
     client,
   });
   return {
@@ -314,10 +315,33 @@ describe('live mixer reconciliation', () => {
     expect(issue.mock.lastCall?.[0]).toMatchObject({ detail: null });
   });
 
+  it.each([true, false])(
+    'selects only the negotiated cold source (instrument: %s)',
+    async (supportsColdInstruments) => {
+      const { client, reconciliation } = setup(undefined, false, true, { supportsColdInstruments });
+      const fresh = {
+        ...cold,
+        coldInstrumentSource: ';@blue-live-mixer-instr-v1\ninstr 1\nendin',
+        cold: {
+          stereo: true,
+          opcode: 'blueFresh',
+          source: 'opcode blueFresh, aa, aa\nendop',
+        },
+      };
+      reconciliation.commit(6, mix([a, send, b, c, fresh]));
+      await reconciliation.settled();
+      expect(client.prepareMixerRevision.mock.lastCall?.[0].coldOwners).toMatchObject([
+        { source: supportsColdInstruments ? fresh.coldInstrumentSource : fresh.cold.source },
+      ]);
+    },
+  );
+
   it('stages a new owner’s automation before native readiness and releases an unapplied lane', async () => {
     const release = vi.fn(async () => {});
     const stage = vi.fn(async () => release);
-    const { client, reconciliation } = setup(undefined, false, true, stage);
+    const { client, reconciliation } = setup(undefined, false, true, {
+      stageColdAutomation: stage,
+    });
     const fresh = {
       ...cold,
       numericBindings: new Map([['gain', 'gk_fresh']]),

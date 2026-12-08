@@ -1216,7 +1216,9 @@ export class SharedProjectPlayback {
         bridge.probeMixerMeteringSupport(),
         bridge.probeLiveMixerRevisionSupport?.(),
       ]);
-      const liveMixer = mixerSupported ? compileLiveMixer : undefined;
+      const liveMixer = mixerSupported
+        ? (bridge.getLiveMixerCompileOptions?.() ?? compileLiveMixer)
+        : undefined;
       if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
       const prepared = await this.prepareScore(data, dir, signal, leases, emitMetering, liveMixer);
       if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
@@ -1320,7 +1322,10 @@ export class SharedProjectPlayback {
         nextInstance: 1n,
         commandIntents: new Map(),
         emitMetering,
-        liveMixer,
+        liveMixer: liveMixer && {
+          ...liveMixer,
+          sharedEffectAutomation: prepared.startup.sharedEffectAutomation ?? [],
+        },
         loopEnabled: data.isLoopRendering(),
         signal,
       };

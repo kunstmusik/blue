@@ -126,6 +126,7 @@ export function mixerEndpoint(
               ),
               name: entry.getName(),
               cold,
+              coldInstrumentSource: cold ? compiled.instrumentDefinition : undefined,
               numericBindings: new Map(
                 compiled.numericBindings.map(({ id, channel }) => [id, channel]),
               ),
@@ -189,6 +190,7 @@ export function liveMixerStartup(
   return {
     documentId,
     revision,
+    coldInstrumentBank: manifest.coldInstrumentBank,
     endpoint: manifest.sites.map(({ channelId, chain, entries }) => ({
       key: `${channelId}:${chain}`,
       entries: entries.map(({ id }) => owners.get(id)!.entry),
