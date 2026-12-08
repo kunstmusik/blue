@@ -105,7 +105,7 @@ jobs:
           export BLUE_ENGINE_PATH
           BLUE_ENGINE_PATH=$(node -p "require('node:path').resolve('native/blue-engine/dist', process.env.TARGET_ID, process.platform === 'win32' ? 'blue-engine.exe' : 'blue-engine')")
           pnpm --filter @blue/app test src/main/live-mixer-parity.integration.test.ts
-          BLUE_REQUIRE_LIVE_MIXER_TESTS=1 pnpm --filter @blue/app test src/main/live-mixer-playback.integration.test.ts src/main/live-mixer-retirement.integration.test.ts
+          BLUE_REQUIRE_LIVE_MIXER_TESTS=1 pnpm --filter @blue/app test src/main/live-mixer-playback.integration.test.ts src/main/live-mixer-retirement.integration.test.ts src/main/engine-session-ownership.integration.test.ts
           BLUE_REQUIRE_LIVE_MIXER_COLD_TESTS=1 pnpm --filter @blue/app test src/main/live-mixer-playback.integration.test.ts src/main/live-mixer-macros.integration.test.ts
           pnpm --filter @blue/app test src/main/shared-playback-compatibility.integration.test.ts src/main/shared-playback-reader-admission.integration.test.ts
           pnpm --filter @blue/app test src/main/shared-playback-parity.integration.test.ts
