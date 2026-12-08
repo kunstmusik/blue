@@ -396,6 +396,30 @@ segment. The extended 847616-frame score matched through the measured stock
 close fade. See `project-hvADIh` and `project-pwcB1e` in that diagnostic
 directory. The original project dropout remains part of the verdict.
 
+Four further diagnostic runs exercised the same unedited Shared Render on
+Play project at `-b256 -B512`. Three runs with producer and stock AuHAL
+pacing observations matched the full physical output. A fourth run also
+sampled the sidecar's stack and inserted nine zero-filled output buffers.
+Those nine callbacks met their own deadlines. Every other frame in the
+aligned performance matched the native master exactly.
+Six consecutive buffers beginning at native frame 368128 overlapped one
+stock `rtplay_` wait that requested 100 µs and returned after 43.31 ms.
+The native Perform call took 45.05 ms, including 44.99 ms in measured stock
+sleeps. It used 0.089 ms of thread CPU.
+The shared playback boundary took 0.001 ms and the post-Perform work took
+0.011 ms. Earlier zero buffers at frames 158208, 158464 and 171776 coincided
+with low-CPU stalls inside Csound without a recorded pacing sleep at those
+callbacks. The matched producer's aggregate stack samples predominantly
+showed stock `rtplay_` sleeping. Each run matched independent stock replay
+through its recorded terminal frame, including all 751104 native frames in
+the sampled run. The sampled gaps confirm that the stock output wait can
+starve audio in this setup. The trace cannot separate a sleeping thread from
+a runnable thread waiting to be scheduled, and it does not attribute the
+original unsampled gap at frame 77056. A per-thread scheduler trace aligned
+to an unsampled gap would distinguish sleep, runnable delay and lock wait.
+Raw traces, sample reports and replay comparisons are in
+`/private/tmp/blue130-mac-causal.ZwSkjV/`.
+
 #### Packaged Shared Always On and standalone profiles
 
 The same `b7ed8422…` sidecar ran on an Apple M3 Pro with stock double Csound
