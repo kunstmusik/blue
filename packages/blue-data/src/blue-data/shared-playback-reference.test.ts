@@ -18,6 +18,7 @@ import {
   buildSharedPlaybackReference,
   type PerformedScoreAction,
   type PerformedScoreTimeline,
+  type PerformedTimelineAction,
 } from './shared-playback-reference';
 
 function renderStock(text: string, name: string, dir: string) {
@@ -114,6 +115,50 @@ describe('stock performed Score reference', () => {
           dir,
         );
         expect(() => assertExactRenderAudio(expected, held)).toThrow(/frame \d+/);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(stock || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'releases Score and Clip together at the applied Stop before shutdown',
+    () => {
+      expect(stock, version.stdout + version.stderr).toBe(true);
+      const { data, sceneId, bassTrackId, bassFillClipId } = createSharedPlaybackProject();
+      const stopFrame = 1_024;
+      const endFrame = stopFrame + 1_024;
+      const source: PerformedTimelineAction = {
+        kind: 'source',
+        frame: 0,
+        order: 0,
+        changes: [
+          { trackId: bassTrackId, source: { kind: 'clip', sceneId, clipId: bassFillClipId } },
+        ],
+      };
+      const reference = (frame: number) =>
+        buildSharedPlaybackReference(data, {
+          initialBeat: 0,
+          scoreParticipating: true,
+          endFrame,
+          actions: [source, { kind: 'stop', frame, order: 0 }],
+        });
+      const stopped = reference(stopFrame);
+      expect(stopped.notes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ trackId: bassTrackId, releaseFrame: stopFrame }),
+          expect.objectContaining({ trackId: 'fixture-drums', releaseFrame: stopFrame }),
+        ]),
+      );
+      const dir = mkdtempSync(join(tmpdir(), 'blue-reference-shared-stop-'));
+      try {
+        const correct = renderStock(stopped.csdText, 'stopped', dir);
+        const late = renderStock(reference(stopFrame + 64).csdText, 'late', dir);
+        const firstDifference = Math.floor(
+          correct.samples.findIndex((sample, index) => sample !== late.samples[index]) / 2,
+        );
+        expect(firstDifference).toBeGreaterThanOrEqual(stopFrame);
+        expect(firstDifference).toBeLessThan(stopFrame + 64);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

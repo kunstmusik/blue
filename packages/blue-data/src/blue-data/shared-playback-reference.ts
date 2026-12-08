@@ -46,6 +46,7 @@ export type PerformedTimelineAction = {
       /** The independently mapped musical crossing before control-block rounding. */
       readonly nominalFrame?: number;
     }
+  | { readonly kind: 'stop' }
   | { readonly kind: 'revision'; readonly revision: bigint }
   | (PerformedMixerAction & { readonly kind: 'mixer' })
 );
@@ -622,6 +623,11 @@ function planTimeline(data: BlueData, timeline: PerformedScoreTimeline, quantum:
           clips.push(span);
         }
       }
+    } else if (action.kind === 'stop') {
+      score = false;
+      for (const clip of activeClips.values()) clip.to = from;
+      activeClips.clear();
+      sources.clear();
     } else if (action.kind !== 'mixer') {
       if (!validBeat(action.beat))
         throw new Error('Transport entry requires a valid authored beat.');
@@ -723,10 +729,15 @@ function buildTimelineReference(
   const mixerAutomationClock = {
     endFrame: timeline.endFrame,
     beatAtFrame(frame: number) {
-      const window = frame < 0 ? undefined : windows.find(({ to }) => frame < to);
-      if (!window?.score) return data.getRenderStartTime();
+      const index = frame < 0 ? -1 : windows.findIndex(({ to }) => frame < to);
+      const window = windows[index];
+      if (!window) return data.getRenderStartTime();
+      let score = window;
+      for (let i = index - 1; !score.score && i >= 0; i--) score = windows[i]!;
+      if (!score.score) return data.getRenderStartTime();
+      const sampledFrame = window.score ? frame : score.to - quantum;
       const projectFrame =
-        window.anchorBeat * secondsPerBeat * sampleRate + (frame - window.anchorFrame);
+        score.anchorBeat * secondsPerBeat * sampleRate + (sampledFrame - score.anchorFrame);
       return projectFrame / sampleRate / secondsPerBeat;
     },
   };

@@ -356,3 +356,23 @@ The edited device stream inserted 256 silent frames at native frame
 The digital replay and the physical failure are both retained in
 `committed-clips-direct256` and `committed-clips-interactive256` under the
 local evidence directory.
+
+#### Shared Stop reference
+
+At 256 frames, the packaged sidecar
+`b7ed84227d34743b44f994b78aedbdd97898615eeb1eed32d6d94a59d41baf48`
+recorded paired Shared performances on the MacBook speakers. Native Play
+was observed at frame 1280 and Bass Fill at frame 97280. The direct and
+edited performances applied Stop at frames 750848 and 750592, then reached
+engine shutdown at frames 751616 and 751360. The independent stock renders
+matched their complete native Masters. Omitting Stop first changed audio
+one control block after the observed Stop in each render. Omitting the new
+effect changed the edited render at its applied frame 240640.
+
+The edited device output matched all 751360 native frames. The direct
+device inserted 256 silent frames at frame 77056 before the Clip handoff.
+The renderer callback lasted 2.67 µs and the device timestamps
+advanced continuously. Both the failure and the clean edited output are retained,
+with the applied Stop record and separate terminal notification, under
+`final-shared-direct256` and `final-shared-interactive256` in the local
+evidence directory.
