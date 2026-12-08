@@ -47,9 +47,9 @@ Paths start at the repository root. Tasks name both existing integration points 
 **Independent acceptance.** Start with existing delays, remove one ahead of a send and feed a second impulse. Compare the dry and return routes through the last decay sample. Repeat with a delayed first echo and self-sustaining feedback.
 
 - [x] T023 [P] [US3] Write the independent explicit, score-driven tail reference at `native/blue-engine/tests/fixtures/live-mixer/remove-tail.csd`. Include silent pre-delay, sustained feedback, adjacent removals, nonlinear downstream processing, overlapping tails and an independent Master reverb. Exercise 44.1 kHz/64 so the end and fade do not land on block boundaries.
-- [ ] T024 [P] [US3] Add the teardown/capacity and deterministic fake-clock tests in `native/blue-engine/tests/cpp/test_live_mixer_retirement.cpp`. Assert “Pending operations, active and draining slots, completion records and retained definitions have finite negotiated bounds. Reserve capacity before admission.” Prove refusal keeps audio intact and repeated unique add/remove/drain cycles eventually reuse capacity on each supported profile.
+- [x] T024 [P] [US3] Add the teardown/capacity and deterministic fake-clock tests in `native/blue-engine/tests/cpp/test_live_mixer_audio.cpp` and `test_live_mixer_retirement_audio.cpp`. Assert “Pending operations, active and draining slots, completion records and retained definitions have finite negotiated bounds. Reserve capacity before admission.” Prove refusal keeps audio intact and repeated unique add/remove/drain cycles eventually reuse capacity on each supported profile.
 - [x] T025 [US3] Generate a zero-input drain at the former chain boundary and an ordered sum before surviving downstream effects/sends in `packages/blue-data/src/blue-data/csd-mixer-codegen.ts` and `packages/blue-data/src/mixer/live-mixer-plan.ts`. Resolve tail anchors after subsequent moves/removals, preserve processing order at shared anchors and keep stereo tails audible across the last stereo insert's removal.
-- [ ] T026 [US3] Implement sample-accurate tail lifetime, parameter freeze, cleanup and safe storage/dependency reclamation in `native/blue-engine/src/csound/LiveMixerHost.cpp` and `native/blue-engine/src/engine/MixerRevisionPublication.h`. “The drain cap is 10 seconds including the final 10 milliseconds of sample-linear fade.” Use the frame formula in the data model. Preserve a silent pre-delay, forbid unsafe occupied-slot reuse and recover bounded capacity after the last reader exits.
+- [x] T026 [US3] Implement sample-accurate tail lifetime, parameter freeze, cleanup and safe storage/dependency reclamation in `native/blue-engine/src/csound/LiveMixerHost.cpp` and `native/blue-engine/src/engine/MixerRevisionPublication.h`. “The drain cap is 10 seconds including the final 10 milliseconds of sample-linear fade.” Use the frame formula in the data model. Preserve a silent pre-delay, forbid unsafe occupied-slot reuse and recover bounded capacity after the last reader exits.
 - [x] T027 [US3] Route Remove and Cut, retained Stop and actual audio shutdown through `packages/blue-app/src/main/live-mixer-reconciliation.ts` and `packages/blue-app/src/main/project-audio-coordinator.ts`. In `packages/blue-app/src/main/live-mixer-retirement.integration.test.ts` cover an edit with Always On parked followed by first playback, Audio Off, normal Render on Play release, device loss, reopened document, rejected late receipt, and recovery while the old delay is still ringing.
 - [x] T028 [US3] Compare actual shipping removal/Cut and several overlapping drains to T023 in `native/blue-engine/tests/cpp/test_live_mixer_audio.cpp`. Verify no shifted, missing or doubled samples; force reset, wrong anchor, premature silence and duplicate-tail controls to diverge. Compare the first/last stereo effect transition at a mono Track panner.
 
@@ -67,7 +67,7 @@ Paths start at the repository root. Tasks name both existing integration points 
 ## Phase 7 — Qualification and closure
 
 - [x] T035 Extend the independent performed-reference exporter in `packages/blue-data/src/blue-data/shared-playback-reference.ts` and shipping capture in `native/blue-engine/src/engine/SharedPlaybackCapture.h` to record actual mixer actions across all playback modes. Replay accepted frames/order in one stock CSD with explicit independent calls. Compare full precision, frame count, both stereo and qualified wider channels, automation, saved fresh starts, edited performance and full tails. Drive all deliberate negative controls in `packages/blue-app/src/main/live-mixer-parity.integration.test.ts`.
-- [ ] T036 Run native correctness with the production artifact on macOS, Windows and Linux, including negative/recovery cases, transport modes, layout transitions, rapid revisions and bounded resource counts. Register the native suites in `native/blue-engine/tests/cpp/CMakeLists.txt` and the app fixtures in `packages/blue-app/src/main/live-mixer-parity.integration.test.ts`. Keep functional workloads in ordinary CI. Record engine/runtime capabilities and any untested profile in `specs/130-live-mixer-effects/quickstart.md`.
+- [x] T036 Run native correctness with the production artifact on macOS, Windows and Linux, including negative/recovery cases, transport modes, layout transitions, rapid revisions and bounded resource counts. Register the native suites in `native/blue-engine/tests/cpp/CMakeLists.txt` and the app fixtures in `packages/blue-app/src/main/live-mixer-parity.integration.test.ts`. Keep functional workloads in ordinary CI. Record engine/runtime capabilities and any untested profile in `specs/130-live-mixer-effects/quickstart.md`.
 - [x] T037 [P] Add opt-in paired edit workload and evidence capture in `packages/blue-app/src/main/live-mixer.performance.test.ts` and `scripts/run-performance-tests.mjs`. Compare 48 stateful inserts at 48 kHz/64 against direct calls, measure ready/apply latency, callback p99/worst, underruns, sample continuity and retained resources during real structural edits. Follow `docs/performance-testing.md`.
 - [ ] T038 Run T037 via `pnpm --filter @blue/app test:performance:engine` and the matching packaged app on physical outputs on macOS, Windows and Linux. Cover the device-admitted Score, Clips and shared profiles and both applicable lifetimes. Measure the driver callback, including deadlines through edits. Record environment, raw measurement location, reference hashes, callback results at 512 frames and the smallest supported test buffer, and a verdict per OS in `specs/130-live-mixer-effects/quickstart.md`. Apply SC-004. Missing hardware or inconclusive results leave this task open.
 - [x] T039 [P] Document live gestures, tail limit, undo-before/after-retirement, saved-vs-audible recovery and operation scope in `docs/manual/mixer.qmd` and `docs/manual/clips.qmd`; validate terminology against the actual Mixer. Record the Spec 129 behavior superseded by this feature in the Spec 130 guide.
@@ -106,13 +106,13 @@ Run focused tests at each increment. Keep performance qualification opt-in and d
 
 ## Remaining qualification evidence
 
-- **T024/T026** have local evidence for DSP storage reuse through 160 distinct
-  effect bodies on each tested stock Csound build. Csound retains some compiler
-  memory until the session ends. The engine bounds compiler submissions and
-  source bytes and tests recovery of individual DSP slots. Cross-platform
-  coverage is part of T036.
-- **T036, T038, T040 and T046** require the cross-platform production results
-  and paired physical-device measurements described in the validation guide.
+- **T024, T026 and T036** passed with production Blue Engine and stock Csound
+  on macOS arm64, Windows x64 and Linux x64. Each run reclaimed DSP slots
+  through 160 distinct inserts and checked that a refused insert preserved the
+  sounding graph. [Three-platform audio results](https://github.com/kunstmusik/blue/actions/runs/48186696123)
+- **T038, T040 and T046** remain open. The Mac speaker trial recorded a
+  256-frame gap with the direct mixer. Windows and Linux still need paired
+  physical measurements. [Device results and procedure](quickstart.md#physical-device-acceptance)
 
 ## Phase 9: Convergence
 

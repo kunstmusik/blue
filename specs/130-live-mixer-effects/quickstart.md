@@ -53,6 +53,17 @@ pnpm lint
 git diff --check
 ```
 
+## Cross-platform stock audio results
+
+At `4310911f0`, the production Blue Engine and double-precision Csound 7
+passed the audio suite on macOS arm64, Windows x64 and Linux x64. Each runner
+exercised Score, standalone Clips and shared playback, including a first-time
+insert, reorder across a send, tail retirement, Undo and Redo. The native test
+inserted and retired 160 distinct effects in one project Csound instance and
+checked slot reuse after each tail. At the compiler budget limit, a new insert
+was refused and a revision requiring no compilation still took effect.
+[Stock audio CI run](https://github.com/kunstmusik/blue/actions/runs/48186696123)
+
 ## Local stock integration results
 
 The macOS arm64 null-audio matrix exercises whole-CSD Score, qualified Runtime
