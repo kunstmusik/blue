@@ -410,7 +410,12 @@ void checkScopedMixerControls() {
   clearLiveMixerHost(cs.get());
 }
 
-void checkColdStockBank(std::string directive = {}, const char *macroOption = nullptr) {
+void checkColdStockBank(std::string directive = {}, const char *macroOption = nullptr,
+                        uint64_t earliestSecondFrame = 0) {
+  constexpr size_t captureFrames = 20 * 48000;
+  // Two complete pulse periods cover both delay lengths, regardless of the
+  // phase at which the processor was added.
+  constexpr uint64_t effectFrames = 2 * 17 * quantum;
   struct Samples {
     std::filesystem::path directory = std::filesystem::temp_directory_path() /
         ("blue-live-mixer-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -444,7 +449,9 @@ void checkColdStockBank(std::string directive = {}, const char *macroOption = nu
     require(engine.setOption(macroOption), engine.getLastError());
   require(engine.compileOrc(directive + fixture("cold-bank.orc")), engine.getLastError());
   require(engine.readScore("i1 0 -1\nf0 z"), engine.getLastError());
-  require(engine.observeMaster(64 * 2048), "Could not arm capture for the cold bank");
+  // Keep a contiguous capture from frame zero across all negative and
+  // positive prepares, even when Csound's compiler takes several seconds.
+  require(engine.observeMaster(captureFrames), "Could not arm capture for the cold bank");
   require(engine.start(), engine.getLastError());
   const auto status = test::waitForMixer([&]() -> std::optional<MixerRevisionStatus> {
     const auto current = engine.mixerRevisionStatus();
@@ -532,9 +539,18 @@ void checkColdStockBank(std::string directive = {}, const char *macroOption = nu
   require(one.outcome == MixerOutcome::Prepared, "Could not prepare the first cold effect: " + one.detail);
   engine.publishMixerRevision(first);
   const auto firstReceipt = test::waitForMixerReceipt(engine, first);
-  require(firstReceipt.outcome == MixerOutcome::Applied, "No first cold effect audio receipt");
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  require(firstReceipt.outcome == MixerOutcome::Applied && firstReceipt.audibleRevision == 1 &&
+              firstReceipt.order == 0 && firstReceipt.sampleFrame > 0 &&
+              firstReceipt.sampleFrame % quantum == 0,
+          "No valid first cold effect audio receipt");
+  const auto performThrough = [&](uint64_t frame) {
+    test::waitForMixer([&]() -> std::optional<bool> {
+      const auto state = engine.getStateSnapshot();
+      require(state.running, "Cold-bank performance ended before frame " + std::to_string(frame));
+      return state.sampleFrames >= static_cast<int64_t>(frame) ? std::optional(true) : std::nullopt;
+    });
+  };
+  performThrough(std::max(firstReceipt.sampleFrame + effectFrames, earliestSecondFrame));
   const MixerRevisionFence collision{"cold", status.engineGeneration, request++, 1, 13};
   const auto rejected = engine.prepareMixerRevision({collision, {{0}, {1}}, {effect(1, "FreshFilter", 0.75, "Samples/$Hall.wav")}});
   require(rejected.outcome == MixerOutcome::Unsupported && engine.mixerRevisionStatus().audibleRevision == 1,
@@ -545,15 +561,34 @@ void checkColdStockBank(std::string directive = {}, const char *macroOption = nu
   require(two.outcome == MixerOutcome::Prepared, "Could not prepare the independent duplicate: " + two.detail);
   engine.publishMixerRevision(second);
   const auto secondReceipt = test::waitForMixerReceipt(engine, second);
-  require(secondReceipt.outcome == MixerOutcome::Applied && secondReceipt.sampleFrame > firstReceipt.sampleFrame,
-          "No independent duplicate effect audio receipt");
+  require(secondReceipt.outcome == MixerOutcome::Applied && secondReceipt.audibleRevision == 2 &&
+              secondReceipt.order == 0 && secondReceipt.sampleFrame % quantum == 0 &&
+              secondReceipt.sampleFrame >= firstReceipt.sampleFrame + effectFrames &&
+              secondReceipt.sampleFrame >= earliestSecondFrame,
+          "No valid independent duplicate effect audio receipt");
   require(engine.mixerRevisionStatus().coldOwned == 2, "The two cold effects share ownership");
 
-  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  performThrough(secondReceipt.sampleFrame + effectFrames);
   engine.stop();
   const auto capture = engine.readMaster(0, 0);
-  require(capture.closed && !capture.overflow && capture.samples.size() / channels > secondReceipt.sampleFrame,
-          "Capture did not observe both cold effects");
+  require(capture.closed && !capture.overflow,
+          "Cold-bank master capture was incomplete or overran after " +
+              std::to_string(capture.nextBlock * quantum) + " frames (second Add at " +
+              std::to_string(secondReceipt.sampleFrame) + ")");
+  require(capture.frame == 0 && capture.samples.size() == capture.nextBlock * quantum * channels &&
+              capture.samples.size() / channels >= secondReceipt.sampleFrame + effectFrames,
+          "Cold-bank master capture missed startup or post-Add audio");
+  const std::array applied{firstReceipt, secondReceipt};
+  size_t appliedIndex = 0;
+  for (const auto &observed : capture.receipts) {
+    if (!observed.identity)
+      continue;
+    require(appliedIndex < applied.size() && observed.identity == applied[appliedIndex].requestId &&
+                observed.frame == applied[appliedIndex].sampleFrame && observed.order == applied[appliedIndex].order,
+            "Cold-bank master observed an unexpected edit or mismatched audio receipt");
+    ++appliedIndex;
+  }
+  require(appliedIndex == applied.size(), "Cold-bank master missed an applied audio receipt");
   auto source = directive + fixture("cold-bank-reference.orc");
   replace(source, "@FIRST@", firstReceipt.sampleFrame);
   replace(source, "@SECOND@", secondReceipt.sampleFrame);
@@ -884,7 +919,8 @@ int main(int argc, char **argv) {
     } else if (argc == 2 && std::string_view(argv[1]) == "--cold") {
       checkColdStockBank();
       checkColdStockBank("#define M_PI #2#\n#define BLUE_UNSAFE_MIXER #(2 + 3)#\n", "--omacro:M_PI=3");
-      checkColdStockBank({}, "--omacro:M_PI=2.5");
+      // Keep one case beyond the previous 131,072-frame capture limit.
+      checkColdStockBank({}, "--omacro:M_PI=2.5", 3 * 48000);
       checkColdStockRestoration();
       checkColdRuntimeAutomation();
     } else if (argc == 2 && std::string_view(argv[1]) == "--cold-expiry") {
