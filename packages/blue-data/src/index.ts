@@ -19,6 +19,20 @@ export type {
   XmlLoadResult,
 } from './serialization/xml-load';
 export type { RenderCsdResult } from './blue-data';
+export {
+  compileLiveMixerEffect,
+  describeLiveMixerEffect,
+  readLiveMixerEffectStringValue,
+} from './mixer/live-mixer-plan';
+export type {
+  LiveMixerBinding,
+  LiveMixerCompileOptions,
+  LiveMixerEffectCompileOptions,
+  LiveMixerEffectDefinition,
+  LiveMixerEntry,
+  LiveMixerManifest,
+  LiveMixerSite,
+} from './mixer/live-mixer-plan';
 export type { BlueDataObject, BlueDataObjectStatic } from './blue-data-object';
 export type { CopyMode, DeepCopyable, HistoryCopyable } from './deep-copyable';
 export { BLUE_VERSION } from './blue-constants';

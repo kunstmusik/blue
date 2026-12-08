@@ -11,6 +11,7 @@ import { TrackLayerGroup } from '../score/track/track-layer-group';
 import { Note } from '../sound-objects/note';
 import { TimePosition } from '../time/time-position';
 import { buildPerformedDiskCSD } from './csd-policy';
+import { PerformedMixerProgram, type PerformedMixerAction } from './csd-performed-mixer';
 import { buildParameterInits, getRenderWindow } from './csd-parameter-score';
 
 export interface PerformedScoreAction {
@@ -45,6 +46,7 @@ export type PerformedTimelineAction = {
       readonly nominalFrame?: number;
     }
   | { readonly kind: 'revision'; readonly revision: bigint }
+  | (PerformedMixerAction & { readonly kind: 'mixer' })
 );
 
 /** A monotonic performed run with authored project positions and accepted snapshots. */
@@ -614,7 +616,7 @@ function planTimeline(data: BlueData, timeline: PerformedScoreTimeline, quantum:
           clips.push(span);
         }
       }
-    } else {
+    } else if (action.kind !== 'mixer') {
       if (!validBeat(action.beat))
         throw new Error('Transport entry requires a valid authored beat.');
       if (action.kind === 'join-score') score = true;
@@ -706,6 +708,7 @@ function buildTimelineReference(
   const toFrame = (beat: number) =>
     Math.round((beat * secondsPerBeat * sampleRate) / quantum) * quantum;
   const { windows, clips } = planTimeline(data, timeline, quantum);
+  const mixerActions = timeline.actions.filter((action) => action.kind === 'mixer');
   const finalWindow = windows.at(-1)!;
   const declaredEnd = getRenderWindow(finalWindow.project, 'disk').endTime;
   const toOutputBeat = (window: TimelineWindow, beat: number) => {
@@ -787,11 +790,17 @@ function buildTimelineReference(
     let origins: ReturnType<typeof collectPerformedTrackNotes>;
     let parameters: readonly Parameter[] = [];
     const stockNotes: TimelineStockNote[] = [];
+    const performedMixer = mixerActions.length
+      ? new PerformedMixerProgram(data, mixerActions, warmupFrames)
+      : undefined;
     const { csdText } = buildPerformedDiskCSD(
       snapshot,
       (compileData) => {
         origins = collectPerformedTrackNotes(compileData);
-        parameters = compileData.getOriginalParameters();
+        parameters = [
+          ...compileData.getOriginalParameters(),
+          ...(performedMixer?.parameters() ?? []),
+        ];
       },
       (notes) => {
         for (const note of notes) {
@@ -805,6 +814,8 @@ function buildTimelineReference(
         }
       },
       layoutManifest,
+      0,
+      performedMixer,
     );
     const orchestra = csdText.match(/<CsInstruments>([\s\S]*?)<\/CsInstruments>/)?.[1];
     if (!orchestra) throw new Error('The stock CSD is missing its orchestra.');

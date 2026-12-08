@@ -3,6 +3,8 @@ import { BlueData } from '../blue-data';
 import { Parameter } from '../automation/parameter';
 import { GenericInstrument } from '../instruments/generic-instrument';
 import { Channel } from '../mixer/channel';
+import { Effect } from '../mixer/effect';
+import { Send } from '../mixer/send';
 import { AddProcessor } from '../note-processors/add-processor';
 import { MultiplyProcessor } from '../note-processors/multiply-processor';
 import { AudioFile } from '../sound-objects/audio-file';
@@ -117,6 +119,46 @@ describe('shared Score preparation', () => {
 });
 
 describe('portable runtime Score preparation', () => {
+  it('keeps qualified note generation and editable taps in the same startup', () => {
+    const { data, instrument, roll } = fixture();
+    const mixer = data.getMixer();
+    mixer.setEnabled(true);
+    instrument.setText('aout oscili p5, p4\nblueMixerOut aout, aout');
+    addNote(roll, 0, 1);
+    const source = new Channel();
+    source.setName('1');
+    mixer.getChannels().push(source);
+    const returned = new Channel();
+    returned.setName('Return');
+    mixer.getSubChannels().push(returned);
+    const send = new Send();
+    send.setSendChannel('Return');
+    const fx = new Effect();
+    fx.setCode('aout1 = ain1 * 0.5\naout2 = ain2 * 0.5');
+    source.getPreEffects().push(fx, send);
+
+    expect(prepareRuntimeScore(data)).toMatchObject({ eligible: false });
+    const started = prepareRuntimeScore(data, { liveMixer: {} });
+    if (!started.eligible) throw new Error(started.reason);
+    expect(started.events.map((event) => event.pfields.slice(0, 3))).toEqual([[1, 0, 1]]);
+    expect(started.startup.liveMixer!.sites[0]!.entries.map((entry) => entry.kind)).toEqual([
+      'effect',
+      'send',
+    ]);
+
+    source.getPreEffects().reverse();
+    const moved = prepareRuntimeScore(data, { liveMixer: {} });
+    if (!moved.eligible) throw new Error(moved.reason);
+    expect(moved.events).toEqual(started.events);
+    expect(moved.startupDependencySignature).toBe(started.startupDependencySignature);
+
+    send.setSendChannel('Unknown return');
+    expect(prepareRuntimeScore(data, { liveMixer: {} })).toMatchObject({
+      eligible: false,
+      reason: expect.stringContaining('resolved acyclic'),
+    });
+  });
+
   it('keeps full-precision finite events in project coordinates and preserves equal-onset generation order', () => {
     const { data, roll } = fixture();
     addNote(roll, 2, 0.25, 2);

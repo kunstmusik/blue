@@ -9,7 +9,11 @@ import type { JavaScriptSession } from '../javascript-runtime';
 import type { JavaRuntimeClientContract } from '../java-runtime';
 import type { ScoreGenerationOptions } from '../score/score-generation-options';
 import { replaceTrackInstrumentP1 } from '../score/score-generation-options';
-import { createRenderSnapshot, getNchnls } from '../blue-data/csd-parameter-score';
+import {
+  copyMixerRuntimeIdentities,
+  createRenderSnapshot,
+  getNchnls,
+} from '../blue-data/csd-parameter-score';
 import { getEffectiveTrackLayerMuteSoloMode } from '../blue-data/csd-disk-pruning';
 import { usesScoreAudioClipTable } from '../blue-data/csd-audio-clip-score';
 import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
@@ -1504,6 +1508,8 @@ function clipPlan(
   const secondsPerBeat = 60 / bpm;
   const sources = data.getScore();
   const snapshot = data.deepCopyWithoutScoreLayers('history');
+  if (options.liveMixer)
+    copyMixerRuntimeIdentities(data.getMixer(), snapshot.getMixer(), options.liveMixer);
   snapshot.setRenderStartTime(0);
   snapshot.setRenderEndTime(-1);
   const score = snapshot.getScore();
@@ -1723,6 +1729,8 @@ export function prepareClipPlayback(
         options.emitMetering,
         options.layoutManifest,
         plan.generate,
+        false,
+        options.liveMixer,
       ),
     );
   } catch (error) {
@@ -1777,6 +1785,7 @@ export async function prepareClipPlaybackAsync(
         plan.generate,
         session,
         runtimeClient,
+        options.liveMixer,
       ),
     );
   } catch (error) {

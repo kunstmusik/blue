@@ -1,4 +1,5 @@
 import type { BlueData } from '../blue-data';
+import type { PerformedMixerProgram } from './csd-performed-mixer';
 import { Arrangement } from '../arrangement';
 import { ProjectProperties } from '../project-properties';
 import { GlobalOrcSco } from '../global-orc-sco';
@@ -17,6 +18,13 @@ import {
   finalizeSoundInstruments,
 } from '../sound-objects/sound-occurrences';
 import { Mixer } from '../mixer/mixer';
+import {
+  formatMixerStringLiteral,
+  prepareLiveMixerBindings,
+  supportsLiveMixerProfile,
+  type LiveMixerCompileOptions,
+  type LiveMixerManifest,
+} from '../mixer/live-mixer-plan';
 import { OpcodeList } from '../opcodes/opcode-list';
 import { Parameter } from '../automation/parameter';
 import { getParameterInstrumentTextJava } from '../automation/csd-parameter-automation';
@@ -95,6 +103,10 @@ import { computeDiskPruningSet, getEffectiveTrackLayerMuteSoloMode } from './csd
 export type RenderCsdResult = {
   /** Complete generated Csound document. */
   csdText: string;
+  /** Interactive graph and generated channels, present when negotiated by the realtime host. */
+  liveMixer?: LiveMixerManifest;
+  /** Immutable startup material for an interactive whole-CSD or scheduler-owned performance. */
+  startupDependencySignature?: string;
   /** Automation parameters collected for this compilation, when available. */
   parameters?: Parameter[];
   /** Initial string channel values and their generated Csound channel names. */
@@ -168,6 +180,9 @@ interface StandardCSDState {
   runtimeClips: boolean;
   sharedPlayback: boolean;
   sharedAutomationTargets: number[];
+  liveMixer?: LiveMixerCompileOptions;
+  effectBindings?: ReturnType<typeof prepareLiveMixerBindings>;
+  performedMixer?: PerformedMixerProgram;
   clonedArrangement: Arrangement;
   clonedTables: Tables;
   clonedMixer: Mixer;
@@ -195,8 +210,12 @@ interface StandardCSDOrchestraInputs {
   parameterMap: ReturnType<typeof buildParameterMap>;
   globalSco: string;
   mixerInstruments: string;
+  structuralMixerInstruments: string;
   arrangementGlobalOrc: string;
   udoText: string;
+  structuralUdoText: string;
+  liveMixer?: LiveMixerManifest;
+  effectParameterChannels: ReadonlySet<string>;
 }
 
 function createStandardCSDState(
@@ -209,13 +228,14 @@ function createStandardCSDState(
   runtimeScore = false,
   runtimeClips = false,
   sharedPlayback = false,
+  liveMixer?: LiveMixerCompileOptions,
 ): StandardCSDState {
   const {
     arrangement: clonedArrangement,
     tables: clonedTables,
     mixer: clonedMixer,
     compileData,
-  } = createRenderSnapshot(blueData, session, runtimeClient, layoutManifest);
+  } = createRenderSnapshot(blueData, session, runtimeClient, layoutManifest, liveMixer);
   if (runtimeClips) compiledClipTargets.set(compileData, new Set());
   if (sharedPlayback) sharedPlaybackCompilations.add(compileData);
   return {
@@ -225,6 +245,7 @@ function createStandardCSDState(
     runtimeClips,
     sharedPlayback,
     sharedAutomationTargets: [],
+    liveMixer: clonedMixer.isEnabled() ? liveMixer : undefined,
     clonedArrangement,
     clonedTables,
     clonedMixer,
@@ -292,17 +313,27 @@ function prepareStandardCSDScoreGeneration(state: StandardCSDState) {
     compileData.getChannelIdAssignments().set(channel, id);
   }
   compileData.setMixerEnabled(clonedMixer.isEnabled());
-  const gateContext = buildBlueMixerGateContext(
-    clonedMixer,
-    profile === 'disk' ? 'fixed' : 'live',
-    state.runtimeScore,
-  );
-  const gateBindings = gateContext ? buildCompiledMixerGateBindings(gateContext) : undefined;
-
-  // Build CsInstruments header (sr/ksmps/nchnls/0dbfs go here, not in CsOptions)
+  // Build CsInstruments header (sr/ksmps/nchnls/0dbfs go here, not in CsOptions).
   const orchestraHeader = buildOrchestraHeader(blueData, profile);
   const nchnls = getNchnls(blueData, profile);
   configureCompileChannels(compileData, nchnls);
+
+  const gateMode = profile === 'disk' ? 'fixed' : 'live';
+  let gateContext = buildBlueMixerGateContext(
+    clonedMixer,
+    gateMode,
+    state.runtimeScore || state.liveMixer !== undefined,
+    state.liveMixer !== undefined,
+  );
+  if (
+    state.liveMixer &&
+    gateContext &&
+    !supportsLiveMixerProfile(gateContext.orderedChannels, nchnls, gateContext.sendGateOrdinals)
+  ) {
+    state.liveMixer = undefined;
+    gateContext = buildBlueMixerGateContext(clonedMixer, gateMode, state.runtimeScore);
+  }
+  const gateBindings = gateContext ? buildCompiledMixerGateBindings(gateContext) : undefined;
   const pannerBindings =
     clonedMixer.isEnabled() && compileData.isPanningEnabled() && nchnls === 2 && profile !== 'disk'
       ? buildCompiledPannerBindings(clonedMixer)
@@ -345,11 +376,18 @@ function prepareStandardCSDScoreGeneration(state: StandardCSDState) {
 
   const udos = new OpcodeList(getBlueDataState(blueData).opcodeList);
 
+  const effectBindings =
+    state.liveMixer && gateContext
+      ? prepareLiveMixerBindings(gateContext.orderedChannels, blueData.getRenderStartTime())
+      : undefined;
+  const effectParameters = new Set(
+    [...(effectBindings?.keys() ?? [])].flatMap((effect) => effect.getParameters()),
+  );
   const parameters = getAllParameters(
     clonedArrangement,
     clonedMixer,
     compileData.isPanningEnabled(),
-  );
+  ).filter((parameter) => !effectParameters.has(parameter));
   assignParameterNames(parameters);
   const stringChannels = collectStringChannels(blueData, clonedArrangement);
   compileData.registerExistingAutomationState(parameters, stringChannels);
@@ -362,7 +400,9 @@ function prepareStandardCSDScoreGeneration(state: StandardCSDState) {
     ? { startTime: 0, endTime: -1 }
     : getRenderWindow(blueData, profile);
   const pruneInaudibleTracks =
-    gateContext?.mode === 'fixed' ? computeDiskPruningSet(blueData, gateContext) : undefined;
+    gateContext?.mode === 'fixed' && !state.performedMixer
+      ? computeDiskPruningSet(blueData, gateContext)
+      : undefined;
   const prunedDurationSink = { value: 0 };
   if (!state.runtimeScore)
     planScoreAudioExcerpts(blueData, compileData, baseGlobalSco, startTime, endTime);
@@ -372,6 +412,7 @@ function prepareStandardCSDScoreGeneration(state: StandardCSDState) {
     channelIdAssignments,
     gateContext,
     gateBindings,
+    effectBindings,
     orchestraHeader,
     nchnls,
     pannerBindings,
@@ -417,8 +458,25 @@ function prepareStandardCSDOrchestraInputs(
 
   finalizeSoundInstruments(noteList, compileData, startTime, endTime);
   clonedArrangement.generateUserDefinedOpcodes(udos);
-  const allParameters = compileData.getOriginalParameters();
-  const allStringChannels = compileData.getStringChannels();
+  const scoreParameters = state.performedMixer
+    ? [...compileData.getOriginalParameters(), ...state.performedMixer.parameters()]
+    : compileData.getOriginalParameters();
+  const scoreStringChannels = compileData.getStringChannels();
+  const effects = [...(state.effectBindings?.entries() ?? [])];
+  const effectParameters = effects.flatMap(([effect]) => effect.getParameters());
+  const effectStrings = effects.flatMap(([, bindings]) =>
+    bindings.strings.map(({ objectName, value, channel }) => ({
+      objectName,
+      value,
+      channelName: channel,
+    })),
+  );
+  const allParameters = effectParameters.length
+    ? [...scoreParameters, ...effectParameters]
+    : scoreParameters;
+  const allStringChannels = effectStrings.length
+    ? [...scoreStringChannels, ...effectStrings]
+    : scoreStringChannels;
   compileData.setHandleParametersAndChannels(false);
 
   if (finishAtSelectedEnd && endTime > 0 && endTime > startTime) {
@@ -504,6 +562,8 @@ function prepareStandardCSDOrchestraInputs(
 
   let mixerEffectUDOs: string[] = [];
   let mixerInstruments = '';
+  let structuralMixerInstruments = '';
+  let liveMixer: LiveMixerManifest | undefined;
   if (clonedMixer.isEnabled()) {
     const mixerOutput = generateMixerOrchestra(
       blueData,
@@ -515,9 +575,13 @@ function prepareStandardCSDOrchestraInputs(
       actualEmitMetering,
       gateContext,
       pruneInaudibleTracks,
+      state.effectBindings,
+      state.performedMixer,
     );
     mixerEffectUDOs = mixerOutput.effectUDOs;
     mixerInstruments = mixerOutput.instrumentsText;
+    structuralMixerInstruments = mixerOutput.structuralInstrumentsText;
+    liveMixer = mixerOutput.liveMixer;
     addScoreNote(blueData, noteList, `i"BlueMixer" 0 ${runtimeScore ? -1 : globalDur}`);
   }
 
@@ -539,16 +603,23 @@ function prepareStandardCSDOrchestraInputs(
   const initStatements = buildRuntimeInitStatements(
     blueData,
     allParameters,
-    allStringChannels,
+    scoreStringChannels,
     profile,
     state.sharedPlayback ? blueData.getRenderStartTime() : startTime,
   );
-  const stringInits = buildStringChannelInits(blueData, allStringChannels, profile);
+  const effectStringInits = effectStrings
+    .flatMap(({ channelName, value }) => [
+      `${channelName} = ${formatMixerStringLiteral(value)}`,
+      `${channelName} chnexport "${channelName}", 3`,
+    ])
+    .join('\n');
+  const stringInits = buildStringChannelInits(blueData, scoreStringChannels, profile);
   const structuralParamInits =
-    profile === 'disk' ? '' : buildStructuralParameterInits(allParameters);
+    profile === 'disk' ? '' : buildStructuralParameterInits(scoreParameters);
   const structuralInitStatements = [stringInits, structuralParamInits]
     .filter((section) => section.length > 0)
     .join('\n');
+  if (effectStringInits) appendStandardGlobalOrc(state, effectStringInits, '');
   if (initStatements.length > 0 || structuralInitStatements.length > 0) {
     appendStandardGlobalOrc(
       state,
@@ -556,6 +627,9 @@ function prepareStandardCSDOrchestraInputs(
       structuralInitStatements.length > 0 ? `${structuralInitStatements}\n` : '',
     );
   }
+
+  const referenceControls = state.performedMixer?.globalOrchestra();
+  if (referenceControls) appendStandardGlobalOrc(state, referenceControls);
 
   const compileGlobalOrc = compileData.getGlobalOrc();
   if (compileGlobalOrc.trim().length > 0) {
@@ -578,8 +652,14 @@ function prepareStandardCSDOrchestraInputs(
     parameterMap,
     globalSco,
     mixerInstruments,
+    structuralMixerInstruments,
     arrangementGlobalOrc,
     udoText,
+    structuralUdoText: liveMixer ? masterUDOText : udoText,
+    liveMixer,
+    effectParameterChannels: new Set(
+      effectParameters.map((parameter) => parameter.getCompilationVarName()!),
+    ),
   };
 }
 
@@ -590,6 +670,7 @@ function buildStartupDependencySignature(
   orc: string,
 ): string {
   const parameterBindings = inputs.allParameters
+    .filter((parameter) => !inputs.effectParameterChannels.has(parameter.getCompilationVarName()!))
     .map((param) => `${param.getCompilationVarName() ?? ''}:${param.getName()}`)
     .join('\n');
   return (
@@ -604,10 +685,10 @@ function buildStartupDependencySignature(
     '\n\n' +
     inputs.arrangementGlobalOrc +
     '\n\n' +
-    inputs.udoText +
+    inputs.structuralUdoText +
     '\n\n' +
     orc +
-    inputs.mixerInstruments +
+    inputs.structuralMixerInstruments +
     '\n\n</CsInstruments>\n\n' +
     '<CsScore>\n\n' +
     scoreText +
@@ -677,9 +758,14 @@ function assembleStandardCSDResult(
     '</CsScore>\n\n' +
     '</CsoundSynthesizer>';
 
+  const startupDependencySignature =
+    state.runtimeScore || inputs.liveMixer
+      ? buildStartupDependencySignature(state, inputs, scoreText, orc)
+      : '';
   return {
     result: {
       csdText,
+      ...(inputs.liveMixer ? { liveMixer: inputs.liveMixer, startupDependencySignature } : {}),
       parameters: inputs.allParameters,
       stringChannels: inputs.allStringChannels,
       midiInstrumentTargets: [],
@@ -691,9 +777,7 @@ function assembleStandardCSDResult(
       mixerGateBindings: gateContext?.mode === 'live' ? gateBindings : undefined,
       pannerBindings,
     },
-    startupDependencySignature: state.runtimeScore
-      ? buildStartupDependencySignature(state, inputs, scoreText, orc)
-      : '',
+    startupDependencySignature,
   };
 }
 
@@ -719,8 +803,18 @@ export function buildStandardCSD(
   session?: JavaScriptSession,
   emitMetering = false,
   layoutManifest?: AudioLayoutManifest | null,
+  liveMixer?: LiveMixerCompileOptions,
 ): RenderCsdResult {
-  return buildStandardCSDSync(blueData, profile, session, emitMetering, layoutManifest);
+  return buildStandardCSDSync(
+    blueData,
+    profile,
+    session,
+    emitMetering,
+    layoutManifest,
+    undefined,
+    undefined,
+    liveMixer,
+  );
 }
 
 export function buildRuntimeScoreCSD(
@@ -730,6 +824,7 @@ export function buildRuntimeScoreCSD(
   layoutManifest?: AudioLayoutManifest | null,
   generateClips?: (compileData: CompileData, options: ScoreGenerationOptions) => void,
   sharedPlayback = false,
+  liveMixer?: LiveMixerCompileOptions,
 ) {
   let events = new NoteList();
   let enabledTargets = new Set<number>();
@@ -758,6 +853,8 @@ export function buildRuntimeScoreCSD(
         startupDependencySignature = signature;
       },
     },
+    undefined,
+    liveMixer,
   );
   return { startup, events, enabledTargets, startupDependencySignature };
 }
@@ -768,12 +865,41 @@ export function buildPerformedDiskCSD(
   editGeneratedNotes: (notes: NoteList) => void,
   layoutManifest?: AudioLayoutManifest | null,
   warmupBeats = 0,
+  performedMixer?: PerformedMixerProgram,
 ): RenderCsdResult {
-  return buildStandardCSDSync(blueData, 'disk', undefined, false, layoutManifest, undefined, {
-    configureGeneration,
-    editGeneratedNotes,
-    warmupBeats,
-  });
+  return buildStandardCSDSync(
+    blueData,
+    'disk',
+    undefined,
+    false,
+    layoutManifest,
+    undefined,
+    {
+      configureGeneration,
+      editGeneratedNotes,
+      warmupBeats,
+    },
+    undefined,
+    performedMixer,
+  );
+}
+
+export function buildPerformedMixerCSD(
+  blueData: BlueData,
+  performedMixer: PerformedMixerProgram,
+  layoutManifest?: AudioLayoutManifest | null,
+): RenderCsdResult {
+  return buildStandardCSDSync(
+    blueData,
+    'disk',
+    undefined,
+    false,
+    layoutManifest,
+    undefined,
+    undefined,
+    undefined,
+    performedMixer,
+  );
 }
 
 function appendSharedAutomation(state: StandardCSDState, notes: NoteList): void {
@@ -843,6 +969,8 @@ function buildStandardCSDSync(
     editGeneratedNotes: (notes: NoteList) => void;
     warmupBeats: number;
   },
+  liveMixer?: LiveMixerCompileOptions,
+  performedMixer?: PerformedMixerProgram,
 ): RenderCsdResult {
   const state = createStandardCSDState(
     blueData,
@@ -854,7 +982,9 @@ function buildStandardCSDSync(
     runtime !== undefined,
     runtime?.sharedPlayback || runtime?.generateClips !== undefined,
     runtime?.sharedPlayback,
+    liveMixer,
   );
+  state.performedMixer = performedMixer;
   let generationError: unknown = null;
   const logPrefix = profile === 'disk' ? '[BlueData.toDiskCSD]' : '[BlueData.toCSD]';
 
@@ -919,6 +1049,7 @@ export async function buildStandardCSDAsync(
   runtimeClient?: JavaRuntimeClientContract | null,
   emitMetering = false,
   layoutManifest?: AudioLayoutManifest | null,
+  liveMixer?: LiveMixerCompileOptions,
 ): Promise<RenderCsdResult> {
   const assembled = await buildStandardCSDWithRuntimeAsync(
     blueData,
@@ -927,6 +1058,8 @@ export async function buildStandardCSDAsync(
     runtimeClient,
     emitMetering,
     layoutManifest,
+    undefined,
+    liveMixer,
   );
   return assembled.result;
 }
@@ -941,6 +1074,7 @@ export function buildRuntimeClipCSDAsync(
   generate: ClipGeneration,
   session?: JavaScriptSession,
   runtimeClient?: JavaRuntimeClientContract | null,
+  liveMixer?: LiveMixerCompileOptions,
 ) {
   return buildStandardCSDWithRuntimeAsync(
     data,
@@ -953,6 +1087,7 @@ export function buildRuntimeClipCSDAsync(
       configure(compileData);
       generate(compileData, options);
     },
+    liveMixer,
   ).then(({ result: startup, startupDependencySignature }) => ({
     startup,
     startupDependencySignature,
@@ -967,6 +1102,7 @@ async function buildStandardCSDWithRuntimeAsync(
   emitMetering = false,
   layoutManifest?: AudioLayoutManifest | null,
   generateClips?: ClipGeneration,
+  liveMixer?: LiveMixerCompileOptions,
 ) {
   const state = createStandardCSDState(
     blueData,
@@ -977,6 +1113,8 @@ async function buildStandardCSDWithRuntimeAsync(
     layoutManifest,
     !!generateClips,
     !!generateClips,
+    false,
+    liveMixer,
   );
   let generationError: unknown = null;
   const logPrefix = profile === 'disk' ? '[BlueData.toDiskCSDAsync]' : '[BlueData.toCSDAsync]';

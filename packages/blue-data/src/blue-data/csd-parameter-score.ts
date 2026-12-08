@@ -7,6 +7,11 @@ import { NoteList } from '../sound-objects/note-list';
 import { Mixer } from '../mixer/mixer';
 import { Channel } from '../mixer/channel';
 import { Send } from '../mixer/send';
+import { Effect } from '../mixer/effect';
+import {
+  copyLiveMixerWidgetIdentities,
+  type LiveMixerCompileOptions,
+} from '../mixer/live-mixer-plan';
 import { Parameter } from '../automation/parameter';
 import { Instrument } from '../instruments/instrument';
 import { GenericInstrument } from '../instruments/generic-instrument';
@@ -305,6 +310,7 @@ export function createRenderSnapshot(
   session?: JavaScriptSession,
   runtimeClient?: JavaRuntimeClientContract | null,
   layoutManifest?: AudioLayoutManifest | null,
+  liveMixer?: LiveMixerCompileOptions,
 ): {
   arrangement: Arrangement;
   tables: Tables;
@@ -315,8 +321,8 @@ export function createRenderSnapshot(
   arrangement.clearUnusedInstrAssignments();
   const tables = new Tables(blueData.getTableSet());
   const sourceMixer = blueData.getMixer();
-  const mixer = sourceMixer.deepCopy() as Mixer;
-  copyMixerRuntimeIdentities(sourceMixer, mixer);
+  const mixer = sourceMixer.deepCopy(liveMixer ? 'history' : 'duplication') as Mixer;
+  copyMixerRuntimeIdentities(sourceMixer, mixer, liveMixer);
   const compileData = new CompileData(arrangement, tables, false);
   const score = blueData.getScore();
   compileData.setPanningEnabled(mixer.isPanningEnabled());
@@ -350,7 +356,11 @@ export function createRenderSnapshot(
  * back to the canonical channel/send objects, so transfer only the disposable
  * runtime identities captured before cloning.
  */
-export function copyMixerRuntimeIdentities(source: Mixer, target: Mixer): void {
+export function copyMixerRuntimeIdentities(
+  source: Mixer,
+  target: Mixer,
+  liveMixer?: LiveMixerCompileOptions,
+): void {
   const sourceChannels = [
     ...source.getAllSourceChannels(),
     ...source.getSubChannels(),
@@ -387,6 +397,11 @@ export function copyMixerRuntimeIdentities(source: Mixer, target: Mixer): void {
         const targetItem = targetChain[itemIndex];
         if (sourceItem instanceof Send && targetItem instanceof Send) {
           targetItem.setRuntimeIdentity(sourceItem.getRuntimeIdentity());
+        } else if (liveMixer && sourceItem instanceof Effect && targetItem instanceof Effect) {
+          targetItem.setRuntimeIdentity(
+            liveMixer.effectIdentity?.(sourceItem) ?? sourceItem.getRuntimeIdentity(),
+          );
+          copyLiveMixerWidgetIdentities(sourceItem, targetItem, liveMixer.widgetIdentity);
         }
       }
     }

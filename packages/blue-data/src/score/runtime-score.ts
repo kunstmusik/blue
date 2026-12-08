@@ -2,7 +2,8 @@ import type { BlueData } from '../blue-data';
 import { parseJavaDecimal } from '../automation/java-decimal';
 import type { Parameter } from '../automation/parameter';
 import { usesScoreAudioClipTable } from '../blue-data/csd-audio-clip-score';
-import { getNchnls } from '../blue-data/csd-parameter-score';
+import { copyMixerRuntimeIdentities, getNchnls } from '../blue-data/csd-parameter-score';
+import type { LiveMixerCompileOptions } from '../mixer/live-mixer-plan';
 import { buildRuntimeScoreCSD, type RenderCsdResult } from '../blue-data/csd-policy';
 import { GenericInstrument } from '../instruments/generic-instrument';
 import type { Instrument } from '../instruments/instrument';
@@ -90,6 +91,8 @@ export interface RuntimeScoreOptions {
   readonly emitMetering?: boolean;
   /** Render-time host audio layout when applicable. */
   readonly layoutManifest?: AudioLayoutManifest | null;
+  /** Negotiated options for the host-native interactive mixer. */
+  readonly liveMixer?: LiveMixerCompileOptions;
   /**
    * Supplies unique session IDs for canonical placements and notes before they are copied.
    * Omit it for object identity within one graph or supply the host's history identity across graphs.
@@ -335,7 +338,7 @@ function isAsciiPrintable(text: string): boolean {
   return true;
 }
 
-function qualifyRuntimeScoreProject(data: BlueData): void {
+function qualifyRuntimeScoreProject(data: BlueData, interactiveMixer: boolean): void {
   if (
     data.getGlobalOrcSco().getGlobalOrc().trim() ||
     data.getTableSet().getTables().trim() ||
@@ -382,15 +385,16 @@ function qualifyRuntimeScoreProject(data: BlueData): void {
     if (
       !graph.acyclic ||
       graph.hasUnresolvedRoutes ||
-      channels.some(
-        (channel) =>
-          channel.getPreEffects().length > 0 ||
-          channel.getPostEffects().length > 0 ||
-          channel.getEffectsChain().length > 0,
-      )
+      channels.some((channel) => channel.getEffectsChain().length > 0) ||
+      (!interactiveMixer &&
+        channels.some(
+          (channel) => channel.getPreEffects().length > 0 || channel.getPostEffects().length > 0,
+        ))
     ) {
       throw new Error(
-        'Runtime Score requires resolved acyclic mixer routing with no effects or sends.',
+        interactiveMixer
+          ? 'Runtime Score requires resolved acyclic interactive mixer routing.'
+          : 'Runtime Score requires resolved acyclic mixer routing with no effects or sends.',
       );
     }
   }
@@ -664,13 +668,15 @@ export function prepareRuntimeScore(
   options: RuntimeScoreOptions = {},
 ): RuntimeScorePreparation {
   try {
-    qualifyRuntimeScoreProject(data);
+    qualifyRuntimeScoreProject(data, options.liveMixer !== undefined);
     const score = data.getScore();
     const tempo = readRuntimeScoreTempo(data);
     const rolls = qualifyScore(score);
     qualifyRuntimeScoreRollNotes(rolls, score.getTimeContext());
 
     const snapshot = data.deepCopy('history');
+    if (options.liveMixer)
+      copyMixerRuntimeIdentities(data.getMixer(), snapshot.getMixer(), options.liveMixer);
     const snapshotScore = snapshot.getScore();
     snapshotScore.getTimeContext().setSampleRate(score.getTimeContext().getSampleRate());
     const copiedRolls = qualifyScore(snapshotScore);
@@ -686,7 +692,14 @@ export function prepareRuntimeScore(
       },
       options.emitMetering,
       options.layoutManifest,
+      undefined,
+      false,
+      options.liveMixer,
     );
+
+    if (options.liveMixer && !compiled.startup.liveMixer) {
+      qualifyRuntimeScoreProject(data, false);
+    }
 
     const startBeat = snapshot.getRenderStartTime();
     const renderEnd = snapshot.getRenderEndTime();
@@ -827,6 +840,8 @@ export function prepareSharedScore(
 
     const original = collectSharedPlacements(score);
     const snapshot = data.deepCopy('history');
+    if (options.liveMixer)
+      copyMixerRuntimeIdentities(data.getMixer(), snapshot.getMixer(), options.liveMixer);
     const snapshotScore = snapshot.getScore();
     const context = snapshotScore.getTimeContext();
     context.setSampleRate(score.getTimeContext().getSampleRate());
@@ -876,6 +891,7 @@ export function prepareSharedScore(
       options.layoutManifest,
       undefined,
       true,
+      options.liveMixer,
     );
 
     const startBeat = snapshot.getRenderStartTime();

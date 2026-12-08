@@ -61,6 +61,7 @@ import {
   toBlueLiveCSDAsync,
 } from './blue-data/csd-policy';
 import type { RenderCsdResult } from './blue-data/csd-policy';
+import type { LiveMixerCompileOptions } from './mixer/live-mixer-plan';
 export type { RenderCsdResult };
 export type {
   CompiledMeterChannelBinding,
@@ -462,14 +463,23 @@ export class BlueData implements BlueDataObject, DeepCopyable<BlueData>, History
    * @param session Optional QuickJS session shared across script evaluations.
    * @param emitMetering Whether to emit mixer RMS/peak meter channels and `meterBindingMap`.
    * @param layoutManifest Optional host-observed audio file channel layout manifest for track panning.
+   * @param liveMixer Negotiated options for the host-native interactive mixer.
    * @returns Compiled CSD text and disposable engine runtime bindings.
    */
   toRealtimePlaybackCSD(
     session?: JavaScriptSession,
     emitMetering = false,
     layoutManifest?: AudioLayoutManifest | null,
+    liveMixer?: LiveMixerCompileOptions,
   ): RenderCsdResult {
-    return buildStandardCSD(this, 'realtime-playback', session, emitMetering, layoutManifest);
+    return buildStandardCSD(
+      this,
+      'realtime-playback',
+      session,
+      emitMetering,
+      layoutManifest,
+      liveMixer,
+    );
   }
 
   /**
@@ -483,6 +493,7 @@ export class BlueData implements BlueDataObject, DeepCopyable<BlueData>, History
    * @param runtimeClient Host-provided Java runtime client for Clojure/Jython evaluation.
    * @param emitMetering Whether to emit mixer RMS/peak meter channels and `meterBindingMap`.
    * @param layoutManifest Optional host-observed audio file channel layout manifest for track panning.
+   * @param liveMixer Negotiated options for the host-native interactive mixer.
    * @returns Promise resolving to compiled CSD text and disposable engine runtime bindings.
    */
   async toRealtimePlaybackCSDAsync(
@@ -490,6 +501,7 @@ export class BlueData implements BlueDataObject, DeepCopyable<BlueData>, History
     runtimeClient?: JavaRuntimeClientContract | null,
     emitMetering = false,
     layoutManifest?: AudioLayoutManifest | null,
+    liveMixer?: LiveMixerCompileOptions,
   ): Promise<RenderCsdResult> {
     return buildStandardCSDAsync(
       this,
@@ -498,6 +510,7 @@ export class BlueData implements BlueDataObject, DeepCopyable<BlueData>, History
       runtimeClient,
       emitMetering,
       layoutManifest,
+      liveMixer,
     );
   }
 
