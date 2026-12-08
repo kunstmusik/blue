@@ -31,6 +31,7 @@ import { Send } from '../mixer/send';
 import {
   buildLiveMixerPlan,
   getLiveMixerStartupMarkers,
+  liveMixerColdSlots,
   liveMixerEffectCapacity,
   type LiveMixerManifest,
   type LiveMixerPlan,
@@ -69,6 +70,7 @@ export function generateMixerOrchestra(
   prunedTrackIds?: ReadonlySet<string>,
   liveBindings?: ReturnType<typeof prepareLiveMixerBindings>,
   performed?: PerformedMixerProgram,
+  coldBank = false,
 ): {
   effectUDOs: string[];
   instrumentsText: string;
@@ -98,6 +100,7 @@ export function generateMixerOrchestra(
               resolveChannelLayout(blueData, channel, compileData.getAudioLayoutManifest(), true),
             ),
           },
+          coldBank,
         )
       : undefined;
 
@@ -153,6 +156,13 @@ export function generateMixerOrchestra(
   );
   if (compileData.isPanningEnabled() && nchnls === 2) {
     instrBuffer.push(BLUE_MIXER_CALC_PAN_GAINS_MACRO, '');
+  }
+  if (livePlan?.coldBank) {
+    // Scalar global object references can be installed into an unused native slot
+    // without adding new definitions to the already-running mixer instrument.
+    for (let slot = 0; slot < liveMixerColdSlots; slot++) {
+      instrBuffer.push(`blueMixerCold${slot}@global:Opcode = create(opcoderef("abs"))`);
+    }
   }
   instrBuffer.push(blueMixerCode);
   const structuralInstrumentsText = instrBuffer.join('\n');
@@ -844,14 +854,27 @@ function emitLiveEffectsChain(
   lines.push('kMixOrdinal = 0');
   lines.push('while kMixOrdinal < kMixCount do');
   lines.push(`kMixEntry, kMixMode, kMixElapsed, kMixHeldGain blueMixerEntry ${site}, kMixOrdinal`);
-  lines.push(`if kMixEntry >= 0 && kMixEntry < ${liveMixerEffectCapacity} then`);
+  const warm = `kMixEntry >= 0 && kMixEntry < ${liveMixerEffectCapacity}`;
+  const cold = `kMixEntry <= -2 && kMixEntry >= -${1 + liveMixerColdSlots}`;
+  lines.push(`if ${livePlan.coldBank ? `(${warm}) || (${cold})` : warm} then`);
 
   lines.push('if kMixMode == 1 then');
   for (const input of inputs) lines.push(`${input} = 0`);
   lines.push('else');
   for (const [channel, input] of inputs.entries()) lines.push(`${input} = ${signalVars[channel]}`);
   lines.push('endif');
+  if (livePlan.coldBank) lines.push('if kMixEntry >= 0 then');
   lines.push(`${outputs.join(', ')} perf objects[kMixEntry], ${inputs.join(', ')}`);
+  if (livePlan.coldBank) {
+    lines.push('else', 'kMixColdSlot = -2 - kMixEntry');
+    for (let slot = 0; slot < liveMixerColdSlots; slot++) {
+      lines.push(
+        `${slot === 0 ? 'if' : 'elseif'} kMixColdSlot == ${slot} then`,
+        `${outputs.join(', ')} perf blueMixerCold${slot}, ${inputs.join(', ')}`,
+      );
+    }
+    lines.push('endif', 'endif');
+  }
 
   lines.push('if kMixMode == 0 then');
   for (const [channel, output] of outputs.entries())

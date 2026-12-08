@@ -398,7 +398,7 @@ function prepareStandardCSDScoreGeneration(state: StandardCSDState) {
 
   const { startTime, endTime } = state.runtimeScore
     ? { startTime: 0, endTime: -1 }
-    : getRenderWindow(blueData, profile);
+    : getRenderWindow(blueData, state.performedMixer ? 'realtime-playback' : profile);
   const pruneInaudibleTracks =
     gateContext?.mode === 'fixed' && !state.performedMixer
       ? computeDiskPruningSet(blueData, gateContext)
@@ -458,9 +458,7 @@ function prepareStandardCSDOrchestraInputs(
 
   finalizeSoundInstruments(noteList, compileData, startTime, endTime);
   clonedArrangement.generateUserDefinedOpcodes(udos);
-  const scoreParameters = state.performedMixer
-    ? [...compileData.getOriginalParameters(), ...state.performedMixer.parameters()]
-    : compileData.getOriginalParameters();
+  const scoreParameters = compileData.getOriginalParameters();
   const scoreStringChannels = compileData.getStringChannels();
   const effects = [...(state.effectBindings?.entries() ?? [])];
   const effectParameters = effects.flatMap(([effect]) => effect.getParameters());
@@ -577,6 +575,7 @@ function prepareStandardCSDOrchestraInputs(
       pruneInaudibleTracks,
       state.effectBindings,
       state.performedMixer,
+      state.liveMixer?.coldBank,
     );
     mixerEffectUDOs = mixerOutput.effectUDOs;
     mixerInstruments = mixerOutput.instrumentsText;

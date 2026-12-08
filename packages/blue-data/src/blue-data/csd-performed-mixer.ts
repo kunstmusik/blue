@@ -1,5 +1,6 @@
 import type { BlueData } from '../blue-data';
 import type { Parameter } from '../automation/parameter';
+import { getEngineAutomationPoints } from '../automation/parameter-runtime';
 import { Effect } from '../mixer/effect';
 import type { Mixer } from '../mixer/mixer';
 import { formatMixerStringLiteral, getEffectFileSelectors } from '../mixer/live-mixer-plan';
@@ -12,7 +13,6 @@ import {
 import { Send } from '../mixer/send';
 import { OpcodeList } from '../opcodes/opcode-list';
 import type { AudioLayoutManifest } from '../score/audio/audio-layout';
-import { formatBlueNumber } from '../utilities/number-format';
 import { buildPerformedMixerCSD } from './csd-policy';
 
 /** An authored mixer snapshot accepted at the supplied block and acceptance order. */
@@ -23,6 +23,14 @@ export interface PerformedMixerAction {
   readonly order: number;
   /** Detached accepted mixer snapshot retaining the playback session's entry identities. */
   readonly mixer: Mixer;
+}
+
+/** Playback clock used to evaluate numeric controls in the performed reference. */
+export interface PerformedMixerAutomationClock {
+  /** Project beat applied before performing each block. Use the whole-CSD clock when omitted. */
+  readonly beatAtFrame: (frame: number) => number;
+  /** Exclusive comparison boundary, in frames from the playback origin. */
+  readonly endFrame: number;
 }
 
 interface Processor {
@@ -69,13 +77,18 @@ function editableRows(mixer: Mixer) {
   ].flatMap((strip) => [strip.getPreEffects(), strip.getPostEffects()]);
 }
 
-function allocateProcessor(effect: Effect, index: number, start: number, beat: number): Processor {
+function allocateProcessor(
+  effect: Effect,
+  index: number,
+  start: number,
+  valueAtStart: (parameter: Parameter) => number,
+): Processor {
   const copy = effect.deepCopy('history') as Effect;
   const opcode = `BlueReferenceEffect${index}`;
   const controls = copy.getParameters().map((param, port) => {
     const channel = `gkBlueReferenceEffect${index}_${port}`;
     param.setCompilationVarName(channel);
-    const value = param.isAutomationEnabled() ? param.getValue(beat) : param.getFixedValue();
+    const value = valueAtStart(param);
     return { channel, value };
   });
   const strings = getEffectFileSelectors(copy).map((selector, port) => {
@@ -119,19 +132,34 @@ export class PerformedMixerProgram {
   readonly #length: number;
   readonly #fade: number;
   readonly #processors: Processor[] = [];
-  readonly #parameters: Parameter[] = [];
+  #parameterCount = 0;
   readonly #bindings = new Map<Processor, Map<string, readonly Parameter[]>>();
   readonly #intervals: Interval[] = [];
   readonly #continuations = new Map<Processor, { index: number; label: string }[]>();
   readonly #width: number;
   readonly #warmupFrames: number;
+  readonly #clock: PerformedMixerAutomationClock | undefined;
+  readonly #sampleRate: number;
+  readonly #quantum: number;
+  readonly #data: BlueData;
+  readonly #automationCode: string[] = [];
+  readonly #automationTables: string[] = [];
   #nextContinuation = 0;
 
-  constructor(data: BlueData, actions: readonly PerformedMixerAction[], warmupFrames: number) {
+  constructor(
+    data: BlueData,
+    actions: readonly PerformedMixerAction[],
+    warmupFrames: number,
+    clock?: PerformedMixerAutomationClock,
+  ) {
+    this.#data = data;
+    this.#clock = clock;
     this.#warmupFrames = warmupFrames;
     const props = data.getProjectProperties();
     const sampleRate = Number(props.diskSampleRate);
     const quantum = Number(props.diskKsmps);
+    this.#sampleRate = sampleRate;
+    this.#quantum = quantum;
     this.#width = Number(props.diskChannels);
     if (
       !Number.isSafeInteger(sampleRate) ||
@@ -143,6 +171,12 @@ export class PerformedMixerProgram {
     ) {
       throw new Error('A performed mixer reference requires a valid Disk synthesis profile.');
     }
+    if (
+      clock &&
+      (!Number.isSafeInteger(clock.endFrame) || clock.endFrame <= 0 || clock.endFrame % quantum)
+    ) {
+      throw new Error('The performed automation clock requires an exact final control block.');
+    }
     this.#length = Math.round(sampleRate * 10);
     this.#fade = Math.max(2, Math.round(sampleRate * 0.01));
 
@@ -153,8 +187,6 @@ export class PerformedMixerProgram {
     let sounding: readonly (readonly Operation[])[] = [];
     let tails: readonly Tail[] = [];
     let active = new Map<string, ActiveEffect>();
-    const startBeat = data.getRenderStartTime();
-    const bpm = data.getScore().getTimeContext().getTempoMap().getTempo(0);
     for (const { frame, order, mixer } of [
       { frame: -warmupFrames, order: -1, mixer: data.getMixer() },
       ...ordered,
@@ -240,11 +272,8 @@ export class PerformedMixerProgram {
         }
         if (effect.getNumIns() !== this.#width || effect.getNumOuts() !== this.#width)
           throw new Error('A performed mixer effect must match the Disk bus width.');
-        const owner = allocateProcessor(
-          effect,
-          this.#processors.length,
-          frame,
-          startBeat + ((Math.max(0, frame) / sampleRate) * bpm) / 60,
+        const owner = allocateProcessor(effect, this.#processors.length, frame, (parameter) =>
+          this.#controlClock(parameter).valueAt(frame),
         );
         this.#processors.push(owner);
         nextActive.set(id, {
@@ -303,8 +332,9 @@ export class PerformedMixerProgram {
     if (!parameters) {
       parameters = authored.map((parameter) => {
         const copy = parameter.deepCopy('history') as Parameter;
-        copy.setCompilationVarName(`gkBlueReferenceDesired${this.#parameters.length}`);
-        this.#parameters.push(copy);
+        const index = this.#parameterCount++;
+        copy.setCompilationVarName(`gkBlueReferenceDesired${index}`);
+        this.#compileControl(copy, index);
         return copy;
       });
       versions.set(controls, parameters);
@@ -327,8 +357,64 @@ export class PerformedMixerProgram {
     });
   }
 
-  parameters(): readonly Parameter[] {
-    return this.#parameters;
+  #controlClock(parameter: Parameter): { end: number; valueAt: (frame: number) => number } {
+    const initialBeat = this.#data.getRenderStartTime();
+    const clock = this.#clock;
+    const fixed = parameter.getValue(initialBeat);
+    const constant = { end: 0, valueAt: () => fixed };
+    if (!parameter.isAutomationEnabled() || parameter.getPointCount() < 2) return constant;
+    if (clock) {
+      return {
+        end: clock.endFrame - this.#quantum,
+        valueAt: (frame) => parameter.getValue(clock.beatAtFrame(frame)),
+      };
+    }
+    const rate = this.#sampleRate;
+    const tempo = this.#data.getScore().getTimeContext().getTempoMap();
+    const points = getEngineAutomationPoints(parameter, initialBeat, tempo);
+    if (points.length < 2) return constant;
+    const elapsed = parameter.deepCopy('history') as Parameter;
+    elapsed.setPoints(points);
+    return {
+      end: points.at(-1)!.time * rate,
+      valueAt: (frame) => elapsed.getValue(Math.max(0, frame) / rate),
+    };
+  }
+
+  #compileControl(parameter: Parameter, index: number): void {
+    const name = parameter.getCompilationVarName();
+    const q = this.#quantum;
+    const { end, valueAt } = this.#controlClock(parameter);
+    const blockCount = 1 + Math.ceil((end + this.#warmupFrames) / q);
+    let value = valueAt(-this.#warmupFrames);
+    this.#automationTables.push(`${name} init ${value}`);
+    if (blockCount === 1) return;
+
+    const tableWidth = 128;
+    for (let start = 0; start < blockCount; start += tableWidth) {
+      const count = Math.min(tableWidth, blockCount - start);
+      const values = Array.from({ length: count }, (_, offset) => {
+        const frame = (start + offset) * q - this.#warmupFrames;
+        return valueAt(frame);
+      });
+      const condition = `kRefAutomationBlock >= ${start}${
+        start + count < blockCount ? ` && kRefAutomationBlock < ${start + count}` : ''
+      }`;
+      const last = values.at(-1)!;
+      if (values.every((sample) => sample === value)) continue;
+      if (values.every((sample) => sample === last)) {
+        this.#automationCode.push(`if ${condition} then`, `${name} = ${last}`, 'endif');
+      } else {
+        const table = `giBlueReferenceLane${index}_${start}`;
+        this.#automationTables.push(`${table} ftgen 0, 0, -${count}, -2, ${values.join(', ')}`);
+        this.#automationCode.push(
+          `if ${condition} then`,
+          `${name} table min(kRefAutomationBlock - ${start}, ${count - 1}), ${table}`,
+          'endif',
+        );
+      }
+      value = last;
+    }
   }
 
   #tailAlive(tail: Tail, frame: number): boolean {
@@ -349,18 +435,29 @@ export class PerformedMixerProgram {
   }
 
   globalOrchestra(): string {
-    return this.#processors
-      .flatMap((owner) => [
-        ...owner.controls.map(({ channel, value }) => `${channel} init ${formatBlueNumber(value)}`),
+    return [
+      ...this.#automationTables,
+      ...this.#processors.flatMap((owner) => [
+        ...owner.controls.map(({ channel, value }) => `${channel} init ${value}`),
         ...owner.strings.map(
           ({ channel, value }) => `${channel} = ${formatMixerStringLiteral(value)}`,
         ),
-      ])
-      .join('\n');
+      ]),
+    ].join('\n');
   }
 
   definitions(): string[] {
-    return this.#processors.map(({ definition }) => definition);
+    return [
+      `opcode BlueReferenceFadeOut, a, aii\n` +
+        `setksmps 1\naOrdinal, iLast, iStart xin\nkOrdinal downsamp aOrdinal\n` +
+        `kRemaining = iLast - kOrdinal\n` +
+        `aGain = iStart * limit(kRemaining / ${this.#fade - 1}, 0, 1)\nxout aGain\nendop`,
+      `opcode BlueReferenceFadeIn, a, aii\n` +
+        `setksmps 1\naOrdinal, iFirst, iStart xin\nkOrdinal downsamp aOrdinal\n` +
+        `kElapsed = kOrdinal - iFirst\n` +
+        `aGain = iStart + (1 - iStart) * limit(kElapsed / ${this.#fade - 1}, 0, 1)\nxout aGain\nendop`,
+      ...this.#processors.map(({ definition }) => definition),
+    ];
   }
 
   preamble(): string[] {
@@ -450,13 +547,9 @@ export class PerformedMixerProgram {
 
         if (effect.mode === 'tail') {
           const end = operationFrame + this.#length - 1;
-          lines.push(
-            `aRefGain = ${effect.gain} * limit((${end} - (kRefFrame + aRefSample)) / ${this.#fade - 1}, 0, 1)`,
-          );
+          lines.push(`aRefGain BlueReferenceFadeOut kRefFrame + aRefSample, ${end}, ${effect.gain}`);
         } else if (effect.mode === 'restore') {
-          lines.push(
-            `aRefGain = ${effect.gain} + ${1 - effect.gain} * limit((kRefFrame + aRefSample - ${operationFrame}) / ${this.#fade - 1}, 0, 1)`,
-          );
+          lines.push(`aRefGain BlueReferenceFadeIn kRefFrame + aRefSample, ${operationFrame}, ${effect.gain}`);
         }
         for (const [lane, signal] of signals.entries()) {
           const wet = `aRefWet${lane + 1}`;
@@ -508,6 +601,15 @@ export class PerformedMixerProgram {
     // routing position. An initially absent processor initializes on first use.
     const start = lines.indexOf('kgoto ReferenceStart');
     lines.splice(start + 1, 0, ...definitions, 'ReferenceStart:');
+    if (this.#automationCode.length) {
+      const label = lines.indexOf('ReferenceStart:');
+      lines.splice(
+        label + 1,
+        0,
+        'kRefAutomationBlock = kRefFrame / ksmps',
+        ...this.#automationCode,
+      );
+    }
     lines.push('ReferenceEnd:');
   }
 }
@@ -517,9 +619,11 @@ export function buildLiveMixerReference(
   data: BlueData,
   actions: readonly PerformedMixerAction[],
   layoutManifest?: AudioLayoutManifest | null,
+  clock?: PerformedMixerAutomationClock,
 ): string {
-  return actions.length
-    ? buildPerformedMixerCSD(data, new PerformedMixerProgram(data, actions, 0), layoutManifest)
-        .csdText
-    : data.toDiskCSD(undefined, layoutManifest);
+  return buildPerformedMixerCSD(
+    data,
+    new PerformedMixerProgram(data, actions, 0, clock),
+    layoutManifest,
+  ).csdText;
 }

@@ -31,18 +31,35 @@ describe('interactive BlueMixer generation', () => {
   });
 
   it('exports only history-free precompiled owners for post-expiry reactivation', () => {
-    const { data, channel, shape } = makeLiveMixerFixture();
+    const { data, shape } = makeLiveMixerFixture();
     // The first echo has state. The adjacent arithmetic effect can start again.
     let rendered = data.toRealtimePlaybackCSD(undefined, false, undefined, {});
     expect(rendered.csdText).toMatch(/^;@blue-live-mixer-reactivate 1 2 3$/m);
+    expect(rendered.liveMixer?.reactivatableSlots).toEqual([1, 2, 3]);
     shape.setCode('aout1 = ain1 * gaRuntimeOther\naout2 = ain2');
     rendered = data.toRealtimePlaybackCSD(undefined, false, undefined, {});
     expect(rendered.csdText).toMatch(/^;@blue-live-mixer-reactivate 2 3$/m);
+    expect(rendered.liveMixer?.reactivatableSlots).toEqual([2, 3]);
+  });
 
+  it('emits unused scalar cold slots only for a host that requests the bank', () => {
+    const { data, channel, shape } = makeLiveMixerFixture();
     channel.getPreEffects().length = 0;
-    expect(data.toRealtimePlaybackCSD(undefined, false, undefined, {}).csdText).not.toContain(
-      ';@blue-live-mixer-cold-v1',
-    );
+    const ordinary = data.toRealtimePlaybackCSD(undefined, false, undefined, {});
+    const cold = data.toRealtimePlaybackCSD(undefined, false, undefined, { coldBank: true });
+    expect(ordinary.csdText).not.toContain('blueMixerCold');
+    expect(cold.csdText).toContain(';@blue-live-mixer-cold-bank-v1');
+    expect(
+      cold.csdText.match(/^blueMixerCold\d+@global:Opcode = create\(opcoderef\("abs"\)\)$/gm),
+    ).toHaveLength(16);
+    expect(cold.csdText).toContain('aMixWet1, aMixWet2 perf blueMixerCold15, aMixIn1, aMixIn2');
+    expect(cold.csdText).toContain('kMixColdSlot = -2 - kMixEntry');
+    expect(cold.startupDependencySignature).not.toBe(ordinary.startupDependencySignature);
+    channel.getPreEffects().push(shape);
+    expect(
+      data.toRealtimePlaybackCSD(undefined, false, undefined, { coldBank: true })
+        .startupDependencySignature,
+    ).toBe(cold.startupDependencySignature);
   });
 
   it('keeps first-insert and disabled positions out of immutable startup dependencies', async () => {

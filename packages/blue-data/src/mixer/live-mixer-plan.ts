@@ -22,6 +22,8 @@ export interface LiveMixerCompileOptions {
   readonly effectIdentity?: (effect: Effect) => string | undefined;
   /** Supplies the editor's session ID for a canonical widget missing a persistent ID. */
   readonly widgetIdentity?: (widget: BSBWidget) => string | undefined;
+  /** Emits the stock same-instance cold installation bank for a host that requests it. */
+  readonly coldBank?: boolean;
 }
 
 /** A compiled channel bound to one owner and one parameter or widget. */
@@ -109,6 +111,8 @@ export interface LiveMixerManifest {
   readonly channelCount: number;
   /** Pre and Post sites for each source, then sorted returns and Master. Array indexes address native sites. */
   readonly sites: readonly LiveMixerSite[];
+  /** Startup effects whose instance can be reused after complete retirement. */
+  readonly reactivatableSlots: readonly number[];
   /** Exact comparison key including authored order, definitions, control values, and automation. */
   readonly fingerprint: string;
 }
@@ -122,7 +126,7 @@ export interface LiveMixerPlan {
   readonly manifest: LiveMixerManifest;
   readonly sites: ReadonlyMap<Channel, number>;
   readonly sends: ReadonlyMap<Send, number>;
-  readonly reactivatableSlots: readonly number[];
+  readonly coldBank: boolean;
 }
 
 // Csound host channels have a 63-byte limit. Admission also checks the generated namespaces.
@@ -441,6 +445,7 @@ export function buildLiveMixerPlan(
     readonly panning: readonly (boolean | number)[];
     readonly sourceLayouts: readonly string[];
   },
+  coldBank: boolean,
 ): LiveMixerPlan {
   const sitesByChannel = new Map<Channel, number>();
   const sends = new Map<Send, number>();
@@ -516,11 +521,12 @@ export function buildLiveMixerPlan(
     manifest: {
       channelCount,
       sites,
+      reactivatableSlots,
       fingerprint: JSON.stringify([sites, automation, stripControls, mixerControls]),
     },
     sites: sitesByChannel,
     sends,
-    reactivatableSlots,
+    coldBank,
   };
 }
 
@@ -532,8 +538,9 @@ export function getLiveMixerStartupMarkers(plan: LiveMixerPlan): string {
     ),
   );
   const lines = [';@blue-live-mixer-v1'];
-  if (plan.reactivatableSlots.length) {
-    lines.push([';@blue-live-mixer-reactivate', ...plan.reactivatableSlots].join(' '));
+  if (plan.coldBank) lines.push(';@blue-live-mixer-cold-bank-v1');
+  if (plan.manifest.reactivatableSlots.length) {
+    lines.push([';@blue-live-mixer-reactivate', ...plan.manifest.reactivatableSlots].join(' '));
   }
 
   for (const site of plan.manifest.sites) {
@@ -566,3 +573,4 @@ export function getLiveMixerStartupMarkers(plan: LiveMixerPlan): string {
 }
 
 export const liveMixerEffectCapacity = MAX_EFFECT_SLOTS;
+export const liveMixerColdSlots = 16;

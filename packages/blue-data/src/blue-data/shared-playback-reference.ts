@@ -709,6 +709,16 @@ function buildTimelineReference(
     Math.round((beat * secondsPerBeat * sampleRate) / quantum) * quantum;
   const { windows, clips } = planTimeline(data, timeline, quantum);
   const mixerActions = timeline.actions.filter((action) => action.kind === 'mixer');
+  const mixerAutomationClock = {
+    endFrame: timeline.endFrame,
+    beatAtFrame(frame: number) {
+      const window = frame < 0 ? undefined : windows.find(({ to }) => frame < to);
+      if (!window?.score) return data.getRenderStartTime();
+      const projectFrame =
+        window.anchorBeat * secondsPerBeat * sampleRate + (frame - window.anchorFrame);
+      return projectFrame / sampleRate / secondsPerBeat;
+    },
+  };
   const finalWindow = windows.at(-1)!;
   const declaredEnd = getRenderWindow(finalWindow.project, 'disk').endTime;
   const toOutputBeat = (window: TimelineWindow, beat: number) => {
@@ -791,16 +801,13 @@ function buildTimelineReference(
     let parameters: readonly Parameter[] = [];
     const stockNotes: TimelineStockNote[] = [];
     const performedMixer = mixerActions.length
-      ? new PerformedMixerProgram(data, mixerActions, warmupFrames)
+      ? new PerformedMixerProgram(data, mixerActions, warmupFrames, mixerAutomationClock)
       : undefined;
     const { csdText } = buildPerformedDiskCSD(
       snapshot,
       (compileData) => {
         origins = collectPerformedTrackNotes(compileData);
-        parameters = [
-          ...compileData.getOriginalParameters(),
-          ...(performedMixer?.parameters() ?? []),
-        ];
+        parameters = compileData.getOriginalParameters();
       },
       (notes) => {
         for (const note of notes) {

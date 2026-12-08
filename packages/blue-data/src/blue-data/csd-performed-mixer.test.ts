@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
 import { Parameter } from '../automation/parameter';
 import { BSBFileSelector } from '../instruments/blue-synth-builder/bsb-file-selector';
+import { GenericInstrument } from '../instruments/generic-instrument';
 import { decodeWavFile } from '../test-support/csd-render-fixtures';
 import { createSharedPlaybackProject } from '../test-support/shared-playback-project';
 import { buildLiveMixerReference } from './csd-performed-mixer';
@@ -62,10 +63,10 @@ describe('stock performed mixer reference', () => {
       expect(supportsReference).toBe(true);
       const directory = mkdtempSync(join(tmpdir(), 'blue-mixer-mono-'));
       try {
-        const filePath = join(directory, 'source pulse.wav');
+        const fileName = 'source pulse.wav';
         const { data, channel, bytes, manifest, frame, expiry } =
-          makeLiveMixerMonoFixture(filePath);
-        writeFileSync(filePath, bytes);
+          makeLiveMixerMonoFixture(fileName);
+        writeFileSync(join(directory, fileName), bytes);
         const stereoEffect = new Effect();
         stereoEffect.setCode('aout1 = ain1\naout2 = -ain2');
         const removed = data.deepCopy('history');
@@ -161,10 +162,68 @@ describe('stock performed mixer reference', () => {
     ]);
     expect(csd.match(/aRefWet1, aRefWet2 BlueReferenceEffect0 /g)).toHaveLength(1);
     expect(csd).toContain('aRefIn1 = 0');
-    expect(csd).toContain('aRefGain = 1 * limit');
+    expect(csd).toContain('aRefGain BlueReferenceFadeOut');
     expect(csd).toContain('gkBlueReferenceEffect0_0 = gkBlueReferenceDesired0');
-    expect(csd).toContain('Param: mix');
+    expect(csd).toContain('giBlueReferenceLane0_0 ftgen');
+    expect(data.toDiskCSD()).toContain('Param: mix');
   });
+
+  it.runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'performs no-edit numeric automation on the current block with projected tempo and duplicate points',
+    () => {
+      expect(supportsReference).toBe(true);
+      const { data, channel, steady, returned, master } = makeLiveMixerFixture();
+      channel.getPreEffects().length = 0;
+      steady.getPostEffects().length = 0;
+      returned.getPreEffects().length = 0;
+      master.getPostEffects().length = 0;
+      const source = data.getArrangement().getArrangement()[0]!.instr as GenericInstrument;
+      source.setText('aLeft = 0.125\naRight = -0.25\nblueMixerOut aLeft, aRight');
+      data.getGlobalOrcSco().setGlobalSco('i 1 0 0.016');
+      const tempo = data.getScore().getTimeContext().getTempoMap();
+      tempo.setTempo(120);
+      tempo.setEnabled(true);
+      const peakSeconds = (4 * 16) / 48000;
+      const wet = new Parameter();
+      wet.setName('wet');
+      wet.setAutomationEnabled(true);
+      wet.setPoints([
+        { time: 0, value: 0.15 },
+        { time: peakSeconds * 2, value: 0.4 },
+        { time: peakSeconds * 2, value: 0.73 },
+        { time: peakSeconds * 4, value: 0.22 },
+      ]);
+      const gain = new Effect();
+      gain.setCode('aout1 = ain1 * <wet>\naout2 = ain2 * <wet>');
+      gain.addParameter(wet);
+      master.getPostEffects().push(gain);
+
+      const current = buildLiveMixerReference(data, []);
+      const late = current.replace(
+        'kRefAutomationBlock = kRefFrame / ksmps',
+        'kRefAutomationBlock = max(0, kRefFrame / ksmps - 1)',
+      );
+      const directory = mkdtempSync(join(tmpdir(), 'blue-mixer-block-automation-'));
+      try {
+        const actual = render(current, directory, 'current');
+        const shifted = render(late, directory, 'late');
+        for (let frame = 0; frame < 12 * 16; frame++) {
+          const time = (Math.floor(frame / 16) * 16) / 48000;
+          const wetAtBlock =
+            time < peakSeconds
+              ? ((0.4 - 0.15) / peakSeconds) * time + 0.15
+              : time < 2 * peakSeconds
+                ? ((0.22 - 0.73) / peakSeconds) * (time - peakSeconds) + 0.73
+                : 0.22;
+          expect(actual[frame * 2]).toBe(0.125 * wetAtBlock);
+          expect(actual[frame * 2 + 1]).toBe(-0.25 * wetAtBlock);
+        }
+        expect(actual.findIndex((sample, index) => sample !== shifted[index]) / 2).toBe(16);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('accepts direct mixer operations and additional source controls in one warm timeline', () => {
     const { data, bassTrackId } = createSharedPlaybackProject();
