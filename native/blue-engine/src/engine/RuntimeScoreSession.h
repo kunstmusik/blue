@@ -50,6 +50,8 @@ public:
   RuntimeScoreOwner owner() const noexcept { return owner_; }
   bool isClips() const noexcept { return clips_; }
   bool isShared() const noexcept { return shared_; }
+  // Sampled by the mixer after the transport reconciles this block.
+  double mixerAutomationBeat() const noexcept { return transport_.positionBeat(); }
   // Valid on the perform thread until the next boundary.
   bool sharedNaturalCompletion() const noexcept { return sharedNaturalCompletion_; }
   bool isClosed() const noexcept { return closed_.load(std::memory_order_acquire); }

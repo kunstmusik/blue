@@ -16,10 +16,16 @@ static_assert(std::atomic<uint16_t>::is_always_lock_free);
 
 struct MixerStartup {
   MixerChains chains;
+  bool coldBank = false;
   std::array<bool, MixerSendOffset> stereo{};
   std::array<bool, MixerSendOffset> historyFree{};
   std::array<std::vector<std::string>, MixerSendOffset> controls;
   std::array<std::vector<std::string>, MixerSendOffset> strings;
+};
+
+struct MixerColdPorts {
+  std::vector<std::pair<std::string, double *>> numeric;
+  std::vector<std::pair<std::string, char *>> strings;
 };
 
 struct MixerRenderEntry {
@@ -36,7 +42,15 @@ struct MixerRenderEntry {
 class MixerRevisionPublication {
 public:
   MixerRevisionPublication(uint64_t generation, MixerStartup startup);
+  using PrepareCold = std::function<MixerOutcome(
+      uint16_t, const MixerColdDescriptor &, MixerColdPorts &, std::string &)>;
   MixerRevisionStatus status();
+  bool hasColdBank() const noexcept { return startup_.coldBank; }
+  uint64_t bindingEpoch() const noexcept { return bindingEpoch_.load(std::memory_order_acquire); }
+  bool hasColdControls() const noexcept {
+    return !automationPlan_.load(std::memory_order_acquire)->automationPorts.empty();
+  }
+  double *findColdControl(const std::string &name) const noexcept;
   MixerRevisionReceipt prepare(MixerRevisionCandidate candidate);
   MixerRevisionReceipt publish(const MixerRevisionFence &fence);
   MixerRevisionReceipt cancel(const MixerRevisionFence &fence);
@@ -44,7 +58,8 @@ public:
   MixerRevisionReceipt writeControl(const MixerScopedWrite &write, bool automated = false);
 
   bool start(double sampleRate, const std::function<double *(const std::string &)> &findChannel,
-             const std::function<char *(const std::string &)> &findString = {});
+             const std::function<char *(const std::string &)> &findString = {},
+             PrepareCold prepareCold = {});
   void beginBlock(uint64_t frame) noexcept;
   void prepareControls() noexcept;
   uint64_t completeBlock(bool performed) noexcept;
@@ -75,9 +90,11 @@ private:
   };
   static constexpr size_t scopedCapacity = 32;
   struct ScopedValue {
-    uint64_t baseRevision = 0;
+    uint64_t incarnation = 0;
+    uint64_t request = 0;
     uint16_t slot = 0;
     uint16_t index = 0;
+    int8_t rack = -1;
     uint16_t size = 0;
     bool string = false;
     double number = 0;
@@ -87,7 +104,14 @@ private:
     MixerChains authored;
     uint16_t audibleOwners = 0;
     std::array<bool, MixerSendOffset> activeTokens{};
+    // A move keeps control custody. Detachment invalidates the old live
+    // incarnation even if Undo later reattaches that processor's DSP state.
+    std::array<uint64_t, MixerSendOffset> incarnations{};
     std::vector<ScopedValue> initialControls;
+    std::array<int8_t, MixerSendOffset> coldRack;
+    std::array<bool, MixerSendOffset> coldStereo{};
+    std::vector<uint16_t> coldFresh;
+    std::vector<std::pair<std::string, double *>> automationPorts;
     std::vector<std::vector<Operation>> sites;
     std::vector<Tail> tails;
     std::vector<uint16_t> detach;
@@ -113,6 +137,11 @@ private:
     char *buffer;
     uint16_t token;
   };
+  struct ColdOwnerPorts {
+    uint16_t token = 0;
+    std::vector<ControlPort> numeric;
+    std::vector<StringPort> strings;
+  };
   struct HistoricalReceipt {
     MixerRevisionFence fence;
     MixerRevisionReceipt receipt;
@@ -124,11 +153,15 @@ private:
   bool owns(const MixerRevisionFence &fence) const noexcept;
   void remember(const MixerRevisionFence &fence, MixerRevisionReceipt receipt);
   void collect();
-  std::unique_ptr<RenderPlan> makePlan(MixerChains chains, MixerOutcome &failure,
-                                       std::string &detail) const;
+  std::unique_ptr<RenderPlan> makePlan(MixerRevisionCandidate candidate, MixerOutcome &failure,
+                                       std::string &detail);
+  bool reserveCold(RenderPlan &next, const std::vector<MixerColdDescriptor> &effects,
+                   MixerOutcome &failure, std::string &detail);
   void adopt() noexcept;
   void consumeScopedWrite() noexcept;
   void applyScoped(const ScopedValue &value, ScopedValue *prior = nullptr) noexcept;
+  void preparePort(ControlPort &port) noexcept;
+  void completePort(ControlPort &port, bool performed) noexcept;
   void refreshDrains() noexcept;
   void recordBoundary(uint64_t revision) noexcept;
   bool expired(const Owner &owner) const noexcept;
@@ -153,6 +186,9 @@ private:
   MixerRevisionFence lastScopedFence_;
   std::vector<StringPort> strings_;
   bool scopedControls_ = false;
+  PrepareCold prepareCold_;
+  std::array<bool, MixerMaxColdStages> rackInstalled_{};
+  std::array<ColdOwnerPorts, MixerMaxColdStages> coldPorts_;
   MixerRevisionFence pendingFence_;
   std::unique_ptr<RenderPlan> committed_, pending_;
   std::atomic<Stage> stage_{Stage::Idle};
@@ -176,6 +212,9 @@ private:
   std::atomic<uint16_t> boundaryHighWater_{0};
 
   const RenderPlan *active_ = nullptr;
+  std::atomic<const RenderPlan *> automationPlan_{nullptr};
+  std::atomic<uint64_t> bindingEpoch_{0};
+  std::array<int, MixerMaxColdStages> activeRackTokens_;
   const RenderPlan *beforeAdoption_ = nullptr;
   std::array<Owner, MixerSendOffset> owners_, previousOwners_;
   std::vector<ControlPort> controls_;

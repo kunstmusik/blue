@@ -277,6 +277,9 @@ private:
   std::unique_ptr<RuntimeScoreSession> runtimeScore_;
   std::unique_ptr<MixerRevisionPublication> liveMixer_;
   size_t liveMixerOpcodes_ = 0;
+  // This lock serializes only the stopped/reset boundary with cold preparation.
+  // Ordinary performing blocks do not acquire it.
+  std::mutex coldInstallMutex_;
   uint32_t masterCaptureChannels_ = 0;
   std::unique_ptr<SharedPlaybackCapture> masterCapture_;
   std::string masterCapturePath_;

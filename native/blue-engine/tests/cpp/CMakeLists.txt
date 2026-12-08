@@ -474,6 +474,7 @@ add_test(NAME LiveMixerRevisionTests COMMAND test_live_mixer_revision)
 add_executable(test_live_mixer_audio
     test_live_mixer_audio.cpp
     test_live_mixer_coincident_audio.cpp
+    test_live_mixer_retirement_audio.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
     ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
@@ -499,6 +500,25 @@ set_tests_properties(LiveMixerAudioTests PROPERTIES
 )
 add_test(NAME LiveMixerTailTests COMMAND test_live_mixer_audio --tail)
 set_tests_properties(LiveMixerTailTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+)
+add_test(NAME LiveMixerRetirementTests COMMAND test_live_mixer_audio --retirement)
+set_tests_properties(LiveMixerRetirementTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+)
+add_test(NAME LiveMixerColdBankTests COMMAND test_live_mixer_audio --cold)
+set_tests_properties(LiveMixerColdBankTests PROPERTIES
+    LABELS "integration;requires-csound"
+    ENVIRONMENT "BLUE_RUNTIME_SCORE_TEST_PROFILE=1"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 20
+)
+add_test(NAME LiveMixerColdExpiryTests COMMAND test_live_mixer_audio --cold-expiry)
+set_tests_properties(LiveMixerColdExpiryTests PROPERTIES
     LABELS "integration;requires-csound"
     SKIP_RETURN_CODE 77
     TIMEOUT 30

@@ -2,6 +2,7 @@
 #include "RuntimeScoreSession.h"
 #include "csound/RuntimeScoreHost.h"
 #include "csound/LiveMixerHost.h"
+#include "csound/StockColdMixer.h"
 #include "../automation/AutomationManager.h"
 #include "../automation/AutomationStore.h"
 #include "../csound/CsoundLoader.h"
@@ -285,10 +286,13 @@ bool CsoundEngine::create() {
       automationStore_,
       AutomationManager::ChannelWriter{},
       [this](const std::string &name) {
-        return findControlChannelPointer(name);
+        // Runtime Score owns its existing project curves. The host store may
+        // stage new mixer owners before their structural receipt arrives.
+        auto *cold = liveMixer_ ? liveMixer_->findColdControl(name) : nullptr;
+        return (cold || runtimeScore_) ? cold : findControlChannelPointer(name);
       },
       [this]() {
-        return getChannelBindingGeneration();
+        return getChannelBindingGeneration() + (liveMixer_ ? liveMixer_->bindingEpoch() : 0);
       });
 
   sampleNumber_.store(0);
@@ -937,7 +941,12 @@ MixerRevisionStatus CsoundEngine::mixerRevisionStatus() const {
 
 MixerRevisionReceipt CsoundEngine::prepareMixerRevision(MixerRevisionCandidate candidate) {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
-  return liveMixer_ ? liveMixer_->prepare(std::move(candidate)) : missingMixer(candidate.fence);
+  if (!liveMixer_)
+    return missingMixer(candidate.fence);
+  std::unique_lock<std::mutex> coldLock(coldInstallMutex_, std::defer_lock);
+  if (!candidate.cold.empty() && liveMixer_->hasColdBank())
+    coldLock.lock();
+  return liveMixer_->prepare(std::move(candidate));
 }
 
 MixerRevisionReceipt CsoundEngine::publishMixerRevision(const MixerRevisionFence &fence) {
@@ -1039,9 +1048,7 @@ bool CsoundEngine::start() {
 
   // A qualified verification harness may observe the actual master. Its
   // storage is fixed before the first block, and export follows thread join.
-  const char *capturePath = nullptr;
-  if (liveMixer_)
-    capturePath = std::getenv("BLUE_LIVE_MIXER_CAPTURE_PATH");
+  const char *capturePath = std::getenv("BLUE_LIVE_MIXER_CAPTURE_PATH");
   if ((!capturePath || !*capturePath) && runtimeScore_ && runtimeScore_->isShared())
     capturePath = std::getenv("BLUE_SHARED_PLAYBACK_CAPTURE_PATH");
   if (capturePath && *capturePath && CsoundLoader::csoundGetSpout &&
@@ -1088,7 +1095,9 @@ bool CsoundEngine::start() {
           : std::function<char *(const std::string &)>{};
   if (liveMixer_ && !liveMixer_->start(sampleRate_, [this](const auto &name) {
         return findControlChannelPointer(name);
-      }, mixerStringResolver)) {
+      }, mixerStringResolver, liveMixer_->hasColdBank()
+                                 ? openStockColdBank(csound_)
+                                 : MixerRevisionPublication::PrepareCold{})) {
     // The startup mix can still render. Only live publication is declined.
     liveMixer_->end();
   }
@@ -1439,6 +1448,8 @@ void CsoundEngine::performThread() {
         }
         break;
       }
+      if (automationManager_ && liveMixer_ && liveMixer_->hasColdControls())
+        automationManager_->processAtProjectBeat(runtimeScore_->mixerAutomationBeat());
     } else if (automationManager_) {
       automationManager_->process(localSample, sampleRate);
     }
@@ -1647,6 +1658,9 @@ void CsoundEngine::performThread() {
   if (!preservePerformanceState && liveMixer_)
     liveMixer_->end();
   if (!preservePerformanceState && csound_ && CsoundLoader::csoundReset) {
+    std::unique_lock<std::mutex> coldLock(coldInstallMutex_, std::defer_lock);
+    if (liveMixer_ && liveMixer_->hasColdBank())
+      coldLock.lock();
     CsoundLoader::csoundReset(csound_);
     liveMixerOpcodes_ = 0;
     resetScoreHost(csound_);

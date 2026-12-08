@@ -31,6 +31,8 @@ Running:
   kBank = kCommit % 2
   kTapGate += limit((kBank == 0 ? gkTap0 : gkTap1) - kTapGate, -kStep, kStep)
   kDryGate += limit((kBank == 0 ? gkDry0 : gkDry1) - kDryGate, -kStep, kStep)
+  chnset kTapGate, "capture-tap-gate"
+  chnset kDryGate, "capture-dry-gate"
 
   aLeft = gaInputL
   aRight = gaInputR

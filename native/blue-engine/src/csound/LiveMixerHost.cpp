@@ -1,6 +1,7 @@
 #include "LiveMixerHost.h"
 #include "CsoundLoader.h"
 #include "RuntimeScoreHost.h"
+#include "StockColdMixer.h"
 
 #include <algorithm>
 #include <charconv>
@@ -12,6 +13,7 @@
 namespace blue {
 namespace {
 constexpr std::string_view header = ";@blue-live-mixer-v1";
+constexpr std::string_view coldBankMarker = ";@blue-live-mixer-cold-bank-v1";
 constexpr std::string_view siteMarker = ";@blue-live-mixer-site";
 constexpr std::string_view stereoMarker = ";@blue-live-mixer-stereo";
 constexpr std::string_view reactivateMarker = ";@blue-live-mixer-reactivate";
@@ -97,6 +99,11 @@ struct Bind {
   OPDS h;
   double *attached;
 };
+struct ColdInstalled {
+  OPDS h;
+  double *rack;
+};
+
 struct Completed {
   OPDS h;
   double *output;
@@ -148,6 +155,13 @@ template <typename Op> int32_t initSite(Instance *cs, void *data) {
   if (!op.owner || !validIndex(*op.siteInput, op.owner->siteCount()))
     return initError(cs, "Uncompiled Blue live mixer site");
   op.site = static_cast<size_t>(*op.siteInput);
+  return 0;
+}
+
+int32_t coldInstalled(Instance *cs, void *data) {
+  const auto rack = *static_cast<ColdInstalled *>(data)->rack;
+  if (validIndex(rack, MixerMaxColdStages))
+    recordStockColdInitialization(cs, static_cast<uint16_t>(rack));
   return 0;
 }
 
@@ -242,7 +256,11 @@ MixerStartupResult readMixerStartup(std::string_view orchestra, MixerStartup &st
       declared = true;
       continue;
     }
-    if (isMarker(line, siteMarker)) {
+    if (line == coldBankMarker) {
+      if (!declared || startup.coldBank)
+        return MixerStartupResult::Invalid;
+      startup.coldBank = true;
+    } else if (isMarker(line, siteMarker)) {
       if (!declared || !readSite(line.substr(siteMarker.size()), startup, seen))
         return MixerStartupResult::Invalid;
     } else if (isMarker(line, stereoMarker)) {
@@ -311,6 +329,7 @@ bool installLiveMixerHost(csound::CSOUND *cs, MixerRevisionPublication *publicat
   };
   const Opcode opcodes[] = {
       {"blueMixerBind", sizeof(Bind), "i", "", bind, nullptr},
+      {"blueMixerColdInstalled", sizeof(ColdInstalled), "", "i", coldInstalled, nullptr},
       {"blueMixerCount", sizeof(Count), "k", "i", initSite<Count>, count},
       {"blueMixerEnd", sizeof(Completed), "k", "", initCompleted, complete},
       {"blueMixerEntry", sizeof(Entry), "kkkk", "ik", initSite<Entry>, entry},

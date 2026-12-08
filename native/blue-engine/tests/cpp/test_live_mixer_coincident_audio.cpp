@@ -38,9 +38,15 @@ constexpr const char *meterKeys[]{
 };
 using Meters = std::array<double, std::size(meterKeys)>;
 using Instance = std::unique_ptr<csound::CSOUND, decltype(Loader::csoundDestroy)>;
+constexpr const char *tapKeys[]{
+    "capture-dry-l", "capture-dry-r", "capture-peer-l", "capture-peer-r",
+    "capture-send-l", "capture-send-r", "capture-return-l", "capture-return-r",
+};
 
 struct Capture {
   std::vector<double> pcm;
+  std::array<std::vector<double>, std::size(tapKeys)> taps;
+  std::vector<std::array<double, 2>> gates;
   std::vector<Meters> meters;
 };
 
@@ -72,6 +78,15 @@ double getChannel(csound::CSOUND *cs, const char *channel) {
 void capture(csound::CSOUND *cs, Capture &output) {
   const auto *pcm = Loader::csoundGetSpout(cs);
   output.pcm.insert(output.pcm.end(), pcm, pcm + 2 * blockSize);
+  for (size_t index = 0; index < std::size(tapKeys); ++index) {
+    void *channel = nullptr;
+    const auto flags = csound::CSOUND_AUDIO_CHANNEL | csound::CSOUND_OUTPUT_CHANNEL;
+    require(Loader::csoundGetChannelPtr(cs, &channel, tapKeys[index], flags) == 0 && channel,
+            std::string("Missing coincident mixer tap ") + tapKeys[index]);
+    const auto *samples = static_cast<const double *>(channel);
+    output.taps[index].insert(output.taps[index].end(), samples, samples + blockSize);
+  }
+  output.gates.push_back({getChannel(cs, "capture-tap-gate"), getChannel(cs, "capture-dry-gate")});
   auto &meters = output.meters.emplace_back();
   std::transform(std::begin(meterKeys), std::end(meterKeys), meters.begin(),
                  [cs](const char *key) { return getChannel(cs, key); });
@@ -235,6 +250,12 @@ void checkCoincidentMixerAudio() {
           "Coincident mixer PCM differs at frame " + std::to_string(firstDifference(actual.pcm, expected.pcm)));
   require(actual.meters == expected.meters,
           "Source, send, return and Master meters differ from the flat coincident reference");
+  require(actual.taps == expected.taps,
+          "The dry strip, continuing peer, send or return differs from the flat PCM reference");
+  require(actual.gates == expected.gates && actual.gates.front() == std::array{1.0, 1.0} &&
+              actual.gates[editFrame / blockSize].front() < 1 &&
+              actual.gates[editFrame / blockSize + 4] == std::array{0.0, 0.0},
+          "The first block and the timed mute/solo ramp use unexpected dry and send gates");
   const auto preRamp = actual.meters[editFrame / blockSize - 1];
   const auto afterRamp = actual.meters[editFrame / blockSize + 4];
   require(preRamp[0] > 0 && preRamp[4] > 0 && afterRamp[0] == 0 &&
@@ -248,4 +269,8 @@ void checkCoincidentMixerAudio() {
                 late->meters[editFrame / blockSize] != actual.meters[editFrame / blockSize],
             "A one-block-late gate bank or mixer owner did not change the measured boundary");
   }
+  require(lateGate.gates[editFrame / blockSize] == std::array{1.0, 1.0} &&
+              lateGate.taps[0][editFrame] != actual.taps[0][editFrame] &&
+              lateOwner.taps[4][editFrame] != actual.taps[4][editFrame],
+          "A one-block delay was not visible at the affected dry or send tap");
 }

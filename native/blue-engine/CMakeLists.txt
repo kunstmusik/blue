@@ -56,11 +56,11 @@ endif()
 # free after control-thread preparation.
 find_package(Boost CONFIG REQUIRED)
 
-# Floating-point parity controls: the Java-linear automation translation unit
-# must not use fused multiply-add contraction or algebraic reassociation.
-# Only the parity unit is restricted; unrelated DSP/host code is untouched.
+# Match the separate operations in Java-linear automation and Csound mixer
+# ramps by disabling contraction and reassociation in their translation units.
 set(BLUE_ENGINE_PARITY_SOURCES
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/MixerRevisionPublication.cpp
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     foreach(parity_source ${BLUE_ENGINE_PARITY_SOURCES})
@@ -99,6 +99,7 @@ file(COPY "${BLUE_ENGINE_PARITY_FIXTURES_SOURCE_DIR}/" DESTINATION
 add_library(blue-score-host OBJECT
     src/csound/RuntimeScoreHost.cpp
     src/csound/LiveMixerHost.cpp
+    src/csound/StockColdMixer.cpp
     src/engine/MixerRevisionPublication.cpp
     src/protocol/MixerRevisionProtocol.cpp
     src/csound/RuntimeScorePreparedReader.cpp

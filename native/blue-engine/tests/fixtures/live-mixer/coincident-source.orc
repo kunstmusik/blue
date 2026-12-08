@@ -33,6 +33,14 @@ endop
 
 opcode CoincidentMeters, 0, aaaaaaaaaa
   aDryL, aDryR, aPeerL, aPeerR, aTapL, aTapR, aWetL, aWetR, aMasterL, aMasterR xin
+  chnset aDryL, "capture-dry-l"
+  chnset aDryR, "capture-dry-r"
+  chnset aPeerL, "capture-peer-l"
+  chnset aPeerR, "capture-peer-r"
+  chnset aTapL, "capture-send-l"
+  chnset aTapR, "capture-send-r"
+  chnset aWetL, "capture-return-l"
+  chnset aWetR, "capture-return-r"
   kTrg init 1
   kDryL maxk aDryL, kTrg, 1
   kDryR maxk aDryR, kTrg, 1

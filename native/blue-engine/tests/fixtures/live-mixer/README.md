@@ -15,8 +15,9 @@ samples, 48 kHz, stereo, ksmps 16 and `CSOUND7RC=''`.
 The October release (`67fc4649e57396bebae029249e789911b6483981`) and December
 build (`1a2665f95a96996a24049d18a6bc7e8a24914693`) agree on the three checks.
 Omitting the reorder, selecting the wrong send tap, or resetting the echo
-diverges on the left at frame 384. Reusing an occupied slot diverges on the
-left at frame 400 on the October release. Its PCM hash is
+diverges on the left at frame 384. Reusing an occupied slot without guarding
+the startup registry writes diverges on the left at frame 400 on the October
+release. Its PCM hash is
 `0c4520c0360e67c6ea187d86be2cb7a21f31cab38064f716b52e892bee8a16b0`.
 
 The probe sources stay in their original license scope. The native fixtures
@@ -51,8 +52,29 @@ reattach while draining, and a request for expired stateful storage is refused.
 
 ## Stock same-instance cold research
 
-The native engine reports cold preparation as unavailable. These experiments
-use stock public Csound APIs to distinguish the available mechanisms.
+The cold bank test opens the ordinary playback path with an empty mixer site.
+The native sidecar prepares two copies of a new stateful effect inside the
+original project Csound. Each copy uses its own numeric value, i-time string
+value and delay state. The effect uses a nested UDO and reads an existing
+project control global. A separately written stock reference matches every
+sample through both insertions. An invalid delay initialization and a
+deliberate control alias collision leave the prior chain audible. The
+restoration test recycles the same physical rack through 40 stateful restores
+with different initial values. It also exercises a live numeric edit, a
+file-selector-style string edit, frozen tail values and a first-block Undo.
+The October and December Csound builds pass the two tests.
+
+The native sidecar admits the bank when Blue's generated marker and the stock
+API are present. It can reserve 16 cold processors in the active, prepared or
+draining states. Private compiled definitions are cached for the session, with
+a limit of 128 new compiled attempts. Stock Csound offers no public removal API
+for these definitions. Rack reuse reinitializes the processor and binds its
+current controls independently of the compiled definition cache. The worker
+compiles in the original Csound instance and shares Csound's API lock. The
+tests here cover PCM and ownership. Device callback timing is measured
+separately.
+
+These probes distinguish the mechanisms available through stock Csound APIs.
 
 - `same-instance-bank.py <library> realtime scalar` initializes a new UDO in
   a dormant global scalar opcode on the existing Csound instance. It next

@@ -4,6 +4,8 @@ instr 100
   kRamp init 1
   kStep init ksmps / (0.005 * sr)
   kRamp = kRamp + limit(kTarget - kRamp, -kStep, kStep)
+  chnset kRamp, "capture-tap-gate"
+  chnset kRamp, "capture-dry-gate"
 
   if kFrame >= @OWNER_FRAME@ then
     aBeforeL, aBeforeR CoincidentShape gaInputL, gaInputR
