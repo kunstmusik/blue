@@ -27,6 +27,8 @@ enum class MixerOutcome : uint8_t {
   Unsupported, Failed, Capacity, SessionEnded
 };
 
+enum class MixerCapacityReason : uint8_t { None, ProcessorSlots, CompilerBudget };
+
 enum MixerStatusFlag : uint8_t {
   MixerConfigured = 1,
   MixerReady = 2,
@@ -64,6 +66,7 @@ struct MixerRevisionCandidate {
   MixerChains chains;
   std::vector<MixerColdDescriptor> cold;
   bool reportColdFailure = false;
+  bool reportCapacityReason = false;
 };
 
 struct MixerRevisionReceipt {
@@ -76,6 +79,7 @@ struct MixerRevisionReceipt {
   uint32_t order = 0;
   std::string detail;
   std::optional<uint16_t> failedColdSlot;
+  MixerCapacityReason capacityReason = MixerCapacityReason::None;
 };
 
 struct MixerScopedWrite {

@@ -111,6 +111,36 @@ describe('live mixer revision wire', () => {
     expect(() => decodeMixerRevisionReceipt(receipt, fence)).toThrow(RangeError);
   });
 
+  it('keeps transient bank capacity separate from the session compiler limit', () => {
+    const cold = [{ slot: 4, stereo: true, opcode: 'BlueTest', source: 'effect code' }];
+    expect(encodeMixerRevisionCommand(fence, [[4]], cold, true, true).at(-1)).toBe(3);
+    const receipt = Buffer.alloc(47);
+    receipt.writeUInt8(8, 0);
+    receipt.writeBigUInt64LE(2n, 1);
+    receipt.writeBigUInt64LE(4n, 9);
+    receipt.writeBigUInt64LE(7n, 17);
+    receipt.writeBigUInt64LE(8n, 25);
+    expect(decodeMixerRevisionReceipt(receipt, fence)).toEqual({
+      outcome: 'capacity',
+      audibleRevision: 4n,
+    });
+    receipt.writeUInt32LE(1 << 16, 41);
+    expect(decodeMixerRevisionReceipt(receipt, fence)).toEqual({
+      outcome: 'capacity',
+      audibleRevision: 4n,
+      capacityReason: 'processor-slots',
+    });
+    receipt.writeUInt32LE((2 << 16) | 5, 41);
+    expect(decodeMixerRevisionReceipt(receipt, fence)).toEqual({
+      outcome: 'capacity',
+      audibleRevision: 4n,
+      capacityReason: 'compiler-budget',
+      failedColdSlot: 4,
+    });
+    receipt.writeUInt32LE(3 << 16, 41);
+    expect(() => decodeMixerRevisionReceipt(receipt, fence)).toThrow(RangeError);
+  });
+
   it('requires usable, bounded resources in the session readiness response', () => {
     const status = Buffer.alloc(23);
     status.writeUInt8(7, 0);

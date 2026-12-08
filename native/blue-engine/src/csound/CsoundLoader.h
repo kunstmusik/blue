@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdarg>
+
 #include "CsoundTypes.h"
 #include <string>
 #include <vector>
@@ -136,6 +138,13 @@ public:
   static void (*csoundDisposeOpcodeList)(csound::CSOUND *, csound::OpcodeListEntry *);
   static void (*csoundSetMessageStringCallback)(
       csound::CSOUND *, void (*)(csound::CSOUND *, int32_t, const char *));
+
+  static int32_t (*csoundGetMessageLevel)(csound::CSOUND *);
+  static void (*csoundSetMessageLevel)(csound::CSOUND *, int32_t);
+  static void (*csoundSetMessageCallback)(
+      csound::CSOUND *, void (*)(csound::CSOUND *, int32_t, const char *, va_list));
+  static void *(*csoundParseOrc)(csound::CSOUND *, const char *);
+  static void (*csoundDeleteTree)(csound::CSOUND *, void *);
 
   // Audio parameters
   static csound::csoundGetSr_t csoundGetSr;

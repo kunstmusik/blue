@@ -406,6 +406,8 @@ void CsoundEngine::destroy() {
   }
 
   liveMixer_.reset();
+  liveMixerMacros_.reset();
+  compiledOrchestra_ = false;
   clearControlChannelCache();
   automationManager_.reset();
   automationStore_->clear();
@@ -488,6 +490,7 @@ bool CsoundEngine::compileOrc(const std::string &orc) {
     clearLiveMixerHost(csound_);
     liveMixer_.reset();
   }
+  liveMixerMacros_.reset();
   if (mixerDeclaration == MixerStartupResult::Valid) {
     auto mixer = std::make_unique<MixerRevisionPublication>(
         allocateRuntimeScoreGeneration(), std::move(mixerStartup));
@@ -495,8 +498,11 @@ bool CsoundEngine::compileOrc(const std::string &orc) {
       setLastError("Live mixer requires the stock double-precision Csound 7.0 plugin ABI");
       return false;
     }
+    if (mixer->hasColdBank() && !compiledOrchestra_)
+      liveMixerMacros_ = readStockMixerMacros(csound_, orc);
     liveMixer_ = std::move(mixer);
   }
+  compiledOrchestra_ = true;
   const int result = compileScoreOrchestra(csound_, orc);
   const bool compiled = result == csound::CSOUND_SUCCESS;
   if (!compiled && liveMixer_) {
@@ -1161,6 +1167,8 @@ bool CsoundEngine::start() {
     if (CsoundLoader::csoundReset) {
       discardScoreHost(csound_);
       CsoundLoader::csoundReset(csound_);
+      compiledOrchestra_ = false;
+      liveMixerMacros_.reset();
       liveMixerOpcodes_ = 0;
       liveMixer_.reset();
     }
@@ -1180,7 +1188,7 @@ bool CsoundEngine::start() {
   if (liveMixer_ && !liveMixer_->start(sampleRate_, [this](const auto &name) {
         return findControlChannelPointer(name);
       }, mixerStringResolver, liveMixer_->hasColdBank()
-                                 ? openStockColdBank(csound_, liveMixer_.get())
+                                 ? openStockColdBank(csound_, liveMixer_.get(), liveMixerMacros_)
                                  : MixerRevisionPublication::PrepareCold{})) {
     // The startup mix can still render. Only live publication is declined.
     liveMixer_->end();

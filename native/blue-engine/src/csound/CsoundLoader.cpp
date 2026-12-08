@@ -58,6 +58,11 @@ csound::csoundPopFirstMessage_t CsoundLoader::csoundPopFirstMessage = nullptr;
 csound::csoundGetMessageCnt_t CsoundLoader::csoundGetMessageCnt = nullptr;
 csound::csoundDestroyMessageBuffer_t CsoundLoader::csoundDestroyMessageBuffer = nullptr;
 decltype(CsoundLoader::csoundSetMessageStringCallback) CsoundLoader::csoundSetMessageStringCallback = nullptr;
+decltype(CsoundLoader::csoundGetMessageLevel) CsoundLoader::csoundGetMessageLevel = nullptr;
+decltype(CsoundLoader::csoundSetMessageLevel) CsoundLoader::csoundSetMessageLevel = nullptr;
+decltype(CsoundLoader::csoundSetMessageCallback) CsoundLoader::csoundSetMessageCallback = nullptr;
+decltype(CsoundLoader::csoundParseOrc) CsoundLoader::csoundParseOrc = nullptr;
+decltype(CsoundLoader::csoundDeleteTree) CsoundLoader::csoundDeleteTree = nullptr;
 csound::csoundGetSr_t CsoundLoader::csoundGetSr = nullptr;
 csound::csoundGetKsmps_t CsoundLoader::csoundGetKsmps = nullptr;
 csound::csoundGetChannelPtr_t CsoundLoader::csoundGetChannelPtr = nullptr;
@@ -205,6 +210,11 @@ void clearSymbols() {
   CsoundLoader::csoundGetMessageCnt = nullptr;
   CsoundLoader::csoundDestroyMessageBuffer = nullptr;
   CsoundLoader::csoundSetMessageStringCallback = nullptr;
+  CsoundLoader::csoundGetMessageLevel = nullptr;
+  CsoundLoader::csoundSetMessageLevel = nullptr;
+  CsoundLoader::csoundSetMessageCallback = nullptr;
+  CsoundLoader::csoundParseOrc = nullptr;
+  CsoundLoader::csoundDeleteTree = nullptr;
   CsoundLoader::csoundGetSr = nullptr;
   CsoundLoader::csoundGetKsmps = nullptr;
   CsoundLoader::csoundGetChannelPtr = nullptr;
@@ -297,6 +307,16 @@ bool loadAllSymbols(void *handle, std::vector<std::string> &missingSymbols) {
   CsoundLoader::csoundSetMessageStringCallback =
       reinterpret_cast<decltype(CsoundLoader::csoundSetMessageStringCallback)>(
           getSymbol(handle, "csoundSetMessageStringCallback"));
+  CsoundLoader::csoundGetMessageLevel =
+      reinterpret_cast<decltype(CsoundLoader::csoundGetMessageLevel)>(getSymbol(handle, "csoundGetMessageLevel"));
+  CsoundLoader::csoundSetMessageLevel =
+      reinterpret_cast<decltype(CsoundLoader::csoundSetMessageLevel)>(getSymbol(handle, "csoundSetMessageLevel"));
+  CsoundLoader::csoundSetMessageCallback =
+      reinterpret_cast<decltype(CsoundLoader::csoundSetMessageCallback)>(getSymbol(handle, "csoundSetMessageCallback"));
+  CsoundLoader::csoundParseOrc =
+      reinterpret_cast<decltype(CsoundLoader::csoundParseOrc)>(getSymbol(handle, "csoundParseOrc"));
+  CsoundLoader::csoundDeleteTree =
+      reinterpret_cast<decltype(CsoundLoader::csoundDeleteTree)>(getSymbol(handle, "csoundDeleteTree"));
   loadRequiredSymbol(handle, "csoundGetSr", CsoundLoader::csoundGetSr,
                      missingSymbols);
   loadRequiredSymbol(handle, "csoundGetKsmps", CsoundLoader::csoundGetKsmps,

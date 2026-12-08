@@ -129,6 +129,7 @@ export type MixerRevisionReceipt =
       audibleRevision: bigint;
       detail?: string;
       failedColdSlot?: number;
+      capacityReason?: 'processor-slots' | 'compiler-budget';
     };
 
 export type MixerRevisionReply =
@@ -189,6 +190,7 @@ export function encodeMixerRevisionCommand(
   chains?: MixerRevisionCandidate['chains'],
   coldOwners: readonly MixerRevisionColdOwner[] = [],
   reportColdFailure = false,
+  reportCapacityReason = false,
 ): Buffer {
   const { documentId, engineGeneration, requestId, baseRevision, desiredRevision } = fence;
   if (!/^[A-Za-z0-9_.:-]+$/.test(documentId) || documentId.length > MAX_ID_BYTES) {
@@ -275,7 +277,7 @@ export function encodeMixerRevisionCommand(
       offset += bytes.write(source, offset, 'utf8');
       offset += controls.copy(bytes, offset);
     }
-    if (reportColdFailure) bytes.writeUInt8(1, offset);
+    if (reportColdFailure) bytes.writeUInt8(reportCapacityReason ? 3 : 1, offset);
   }
   return bytes;
 }
@@ -537,11 +539,19 @@ export function decodeMixerRevisionReceipt(
     if (order !== 0) throw new RangeError('Unexpected pending mixer revision order');
     return { outcome, audibleRevision, readyFrame: sampleFrame, ...description };
   }
-  const failedColdSlot = order === 0 ? undefined : order - 1;
+  const slot = order & 0xffff;
+  const reason = order >>> 16;
+  const failedColdSlot = slot === 0 ? undefined : slot - 1;
+  const capacityReason =
+    reason === 1 ? 'processor-slots' : reason === 2 ? 'compiler-budget' : undefined;
   if (
     sampleFrame !== 0n ||
+    (reason > 0 && (!capacityReason || outcome !== 'capacity')) ||
     (failedColdSlot !== undefined &&
-      ((outcome !== 'unsupported' && outcome !== 'failed') || failedColdSlot >= MAX_EFFECTS))
+      ((outcome !== 'unsupported' &&
+        outcome !== 'failed' &&
+        capacityReason !== 'compiler-budget') ||
+        failedColdSlot >= MAX_EFFECTS))
   ) {
     throw new RangeError('Unexpected mixer revision frame or failed processor slot');
   }
@@ -550,5 +560,6 @@ export function decodeMixerRevisionReceipt(
     audibleRevision,
     ...description,
     ...(failedColdSlot === undefined ? {} : { failedColdSlot }),
+    ...(capacityReason === undefined ? {} : { capacityReason }),
   };
 }

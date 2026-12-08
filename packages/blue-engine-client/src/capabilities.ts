@@ -26,6 +26,7 @@ export const LIVE_MIXER_REVISION_FEATURE = 'live-mixer-v1';
 export const LIVE_MIXER_INSTRUMENT_FEATURE = 'live-mixer-instr-v1';
 /** Declared by engines accepting opt-in failed cold owner information. */
 export const LIVE_MIXER_FAILURE_FEATURE = 'live-mixer-failure-v1';
+export const LIVE_MIXER_CAPACITY_FEATURE = 'live-mixer-capacity-v1';
 /** Declared by engines supporting realtime mixer audio metering publication. */
 export const MIXER_METERING_FEATURE = 'mixer-metering-v1';
 /** Declares the sidecar protocol. The selected session has a separate readiness check. */

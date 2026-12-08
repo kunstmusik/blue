@@ -212,6 +212,7 @@ MixerRevisionReceipt MixerRevisionPublication::prepare(MixerRevisionCandidate ca
   collect();
   const auto fence = candidate.fence;
   const auto reportColdFailure = candidate.reportColdFailure;
+  const auto reportCapacityReason = candidate.reportCapacityReason;
   if (!owns(fence))
     return result(fence, MixerOutcome::SessionEnded);
   if (fence.requestId <= highestRequest_)
@@ -224,7 +225,7 @@ MixerRevisionReceipt MixerRevisionPublication::prepare(MixerRevisionCandidate ca
   }
   highestRequest_ = fence.requestId;
   std::string detail;
-  std::optional<uint16_t> failedSlot;
+  MixerRevisionReceipt diagnostic;
   MixerOutcome outcome = MixerOutcome::Prepared;
   if (ended_.load(std::memory_order_acquire)) {
     outcome = MixerOutcome::SessionEnded;
@@ -236,7 +237,7 @@ MixerRevisionReceipt MixerRevisionPublication::prepare(MixerRevisionCandidate ca
     outcome = MixerOutcome::Capacity;
     detail = "Another mixer revision has reserved the publication slot";
   } else {
-    pending_ = makePlan(std::move(candidate), outcome, detail, failedSlot);
+    pending_ = makePlan(std::move(candidate), outcome, detail, diagnostic);
     if (ended_.load(std::memory_order_acquire)) {
       pending_.reset();
       outcome = MixerOutcome::SessionEnded;
@@ -249,7 +250,11 @@ MixerRevisionReceipt MixerRevisionPublication::prepare(MixerRevisionCandidate ca
   }
   auto receipt = result(fence, outcome, detail.c_str());
   if (reportColdFailure && (outcome == MixerOutcome::Failed || outcome == MixerOutcome::Unsupported))
-    receipt.failedColdSlot = failedSlot;
+    receipt.failedColdSlot = diagnostic.failedColdSlot;
+  if (reportCapacityReason && outcome == MixerOutcome::Capacity) {
+    receipt.capacityReason = diagnostic.capacityReason;
+    receipt.failedColdSlot = diagnostic.failedColdSlot;
+  }
   if (outcome == MixerOutcome::Prepared)
     receipt.sampleFrame = preparedFrame_;
   else
@@ -426,7 +431,7 @@ double *MixerRevisionPublication::findColdControl(const std::string &name) const
 
 bool MixerRevisionPublication::reserveCold(
     RenderPlan &next, const std::vector<MixerColdDescriptor> &effects,
-    MixerOutcome &failure, std::string &detail, std::optional<uint16_t> &failedSlot) {
+    MixerOutcome &failure, std::string &detail, MixerRevisionReceipt &diagnostic) {
   if (effects.empty())
     return true;
   if (!prepareCold_) {
@@ -441,6 +446,7 @@ bool MixerRevisionPublication::reserveCold(
   if (effects.size() > static_cast<size_t>(std::count(taken.begin(), taken.end(), false))) {
     failure = MixerOutcome::Capacity;
     detail = "All private stock mixer racks are still owned";
+    diagnostic.capacityReason = MixerCapacityReason::ProcessorSlots;
     return false;
   }
   std::map<std::string_view, uint16_t> aliases;
@@ -463,7 +469,7 @@ bool MixerRevisionPublication::reserveCold(
         std::any_of(next.tails.begin(), next.tails.end(), [token](const auto &tail) {
           return tail.token == token;
         })) {
-      failedSlot = token;
+      diagnostic.failedColdSlot = token;
       detail = "The previous processor is still active or draining";
       return false;
     }
@@ -473,7 +479,7 @@ bool MixerRevisionPublication::reserveCold(
       });
     };
     if (!available(effect.numeric) || !available(effect.strings)) {
-      failedSlot = token;
+      diagnostic.failedColdSlot = token;
       detail = "A new effect declares another owner's control alias";
       return false;
     }
@@ -485,8 +491,10 @@ bool MixerRevisionPublication::reserveCold(
     MixerColdPorts bindings;
     const auto prepared = prepareCold_(rack, effect, bindings, detail);
     if (prepared != MixerOutcome::Prepared) {
-      failedSlot = token;
+      diagnostic.failedColdSlot = token;
       failure = prepared;
+      if (prepared == MixerOutcome::Capacity)
+        diagnostic.capacityReason = MixerCapacityReason::CompilerBudget;
       return false;
     }
     auto &ports = coldPorts_[rack];
@@ -510,7 +518,7 @@ bool MixerRevisionPublication::reserveCold(
 
 std::unique_ptr<MixerRevisionPublication::RenderPlan> MixerRevisionPublication::makePlan(
     MixerRevisionCandidate candidate, MixerOutcome &failure, std::string &detail,
-    std::optional<uint16_t> &failedSlot) {
+    MixerRevisionReceipt &diagnostic) {
   auto &chains = candidate.chains;
   failure = MixerOutcome::Unsupported;
   if (chains.size() != startup_.chains.size()) {
@@ -626,7 +634,7 @@ std::unique_ptr<MixerRevisionPublication::RenderPlan> MixerRevisionPublication::
         operations.push_back({authored[position], false});
     }
   }
-  if (!reserveCold(*next, candidate.cold, failure, detail, failedSlot))
+  if (!reserveCold(*next, candidate.cold, failure, detail, diagnostic))
     return nullptr;
   for (size_t token = 0; token < MixerSendOffset; ++token) {
     if (!next->activeTokens[token] || next->coldRack[token] < 0)

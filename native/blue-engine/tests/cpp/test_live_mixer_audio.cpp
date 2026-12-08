@@ -410,7 +410,7 @@ void checkScopedMixerControls() {
   clearLiveMixerHost(cs.get());
 }
 
-void checkColdStockBank() {
+void checkColdStockBank(std::string directive = {}, const char *macroOption = nullptr) {
   struct Samples {
     std::filesystem::path directory = std::filesystem::temp_directory_path() /
         ("blue-live-mixer-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -440,7 +440,9 @@ void checkColdStockBank() {
   require(engine.create(), engine.getLastError());
   require(engine.setOption("-+rtaudio=null -odac -b128 -B256 -d -m0"), engine.getLastError());
   require(engine.setOption(sampleSearch), engine.getLastError());
-  require(engine.compileOrc(fixture("cold-bank.orc")), engine.getLastError());
+  if (macroOption)
+    require(engine.setOption(macroOption), engine.getLastError());
+  require(engine.compileOrc(directive + fixture("cold-bank.orc")), engine.getLastError());
   require(engine.readScore("i1 0 -1\nf0 z"), engine.getLastError());
   require(engine.observeMaster(64 * 2048), "Could not arm capture for the cold bank");
   require(engine.start(), engine.getLastError());
@@ -483,13 +485,14 @@ void checkColdStockBank() {
               absent.detail.find("BlueUninstalledFixturePlugin") != std::string::npos &&
               engine.mixerRevisionStatus().audibleRevision == 0 && engine.isRunning(),
           "A missing plugin had the wrong diagnostic or changed the audible graph: " + absent.detail);
-  for (const std::string expression : {"$PROJECT_MACRO", "$M_PI(123)"}) {
+  for (const std::string expression : {"$PROJECT_MACRO", "$M_PI(123)", "$BLUE_UNSAFE_MIXER"}) {
     const std::string source = "opcode ColdMacro, aa, aa\naL, aR xin\n"
         "xout aL * " + expression + ", aR\nendop\n";
     const MixerRevisionFence fence{"cold", status.engineGeneration, request++, 0, 1};
     const auto unsafe = engine.prepareMixerRevision(
         {fence, {{0}, {}}, {{0, true, "ColdMacro", source}}});
     require(unsafe.outcome == MixerOutcome::Unsupported && !unsafe.failedColdSlot &&
+                unsafe.detail.find(expression.substr(0, expression.find('('))) != std::string::npos &&
                 engine.mixerRevisionStatus().audibleRevision == 0,
             "A project-defined or callable macro bypassed cold source admission");
   }
@@ -551,16 +554,17 @@ void checkColdStockBank() {
   const auto capture = engine.readMaster(0, 0);
   require(capture.closed && !capture.overflow && capture.samples.size() / channels > secondReceipt.sampleFrame,
           "Capture did not observe both cold effects");
-  auto source = fixture("cold-bank-reference.orc");
+  auto source = directive + fixture("cold-bank-reference.orc");
   replace(source, "@FIRST@", firstReceipt.sampleFrame);
   replace(source, "@SECOND@", secondReceipt.sampleFrame);
   std::unique_ptr<csound::CSOUND, decltype(Loader::csoundDestroy)> reference(
       Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
-  require(reference && Loader::csoundSetOption(reference.get(), "-n -d -m0") == 0 &&
-          Loader::csoundSetOption(reference.get(), sampleSearch.c_str()) == 0 &&
-          Loader::csoundCompileOrc(reference.get(), source.c_str(), 0) == 0,
-          "Could not compile the independent cold effect reference");
-  Loader::csoundEventString(reference.get(), "i1 0 -1\nf0 z", 0);
+  const std::string csd = "<CsoundSynthesizer>\n<CsOptions>\n-n -d -m0\n" +
+      sampleSearch + "\n" + (macroOption ? macroOption : "") + "\n</CsOptions>\n<CsInstruments>\n" +
+      source + "\n</CsInstruments>\n<CsScore>\ni1 0 -1\nf0 z\n</CsScore>\n</CsoundSynthesizer>\n";
+  require(reference && Loader::csoundCompileCSD &&
+          Loader::csoundCompileCSD(reference.get(), csd.c_str(), 1, 0) == 0,
+          "Could not compile the independent cold effect CSD");
   require(Loader::csoundStart(reference.get()) == 0, "Could not start the independent cold reference");
   for (size_t sample = 0; sample < capture.samples.size(); sample += quantum * channels) {
     require(Loader::csoundPerformKsmps(reference.get()) == 0, "Reference stopped before the compared interval");
@@ -819,7 +823,7 @@ void checkStockInstrumentRecycling() {
   uint64_t request = 321;
   const auto prepare = [&](const std::string &source) {
     const MixerRevisionFence fence{"instrument-recycle", 77, request++, 320, 321};
-    return std::pair(fence, mixer->prepare({fence, {{0}}, {{0, true, "StockRack", source}}}));
+    return std::pair(fence, mixer->prepare({fence, {{0}}, {{0, true, "StockRack", source}}, true, true}));
   };
   const std::string missing = "opcode StockRack, aa, aa\naL, aR xin\n"
       "aWet MissingMixerPlugin aL\nxout aWet, aR\nendop\n";
@@ -840,7 +844,9 @@ void checkStockInstrumentRecycling() {
     require(prepared.outcome == MixerOutcome::Prepared && mixer->cancel(fence).outcome == MixerOutcome::Cancelled,
             "A reserved private template could not be cancelled while the last mix continued");
   }
-  require(prepare(valid).second.outcome == MixerOutcome::Capacity &&
+  const auto capacity = prepare(valid).second;
+  require(capacity.outcome == MixerOutcome::Capacity &&
+          capacity.capacityReason == MixerCapacityReason::CompilerBudget && capacity.failedColdSlot == 0 &&
           mixer->status().compileBudget.compilerProgramsUsed == budget.maxCompilerPrograms - 1 &&
           mixer->status().audibleRevision == 320 && mixer->status().activeChains == MixerChains{{}},
           "Exhausting the actual stock compile budget disturbed the previous mix");
@@ -877,6 +883,8 @@ int main(int argc, char **argv) {
       checkRetirementMixerAudio();
     } else if (argc == 2 && std::string_view(argv[1]) == "--cold") {
       checkColdStockBank();
+      checkColdStockBank("#define M_PI #2#\n#define BLUE_UNSAFE_MIXER #(2 + 3)#\n", "--omacro:M_PI=3");
+      checkColdStockBank({}, "--omacro:M_PI=2.5");
       checkColdStockRestoration();
       checkColdRuntimeAutomation();
     } else if (argc == 2 && std::string_view(argv[1]) == "--cold-expiry") {

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <iomanip>
@@ -18,6 +19,13 @@
 #include <thread>
 
 namespace blue {
+
+struct StockMixerMacros {
+  bool verified = false;
+  // Empty text means the macro is undefined or could execute unverified text.
+  std::map<std::string, std::string, std::less<>> values;
+};
+
 namespace {
 using Loader = CsoundLoader;
 using Instance = csound::CSOUND;
@@ -28,10 +36,21 @@ struct InstallDiagnostics {
   uint16_t rack;
   bool failed = false;
   bool complete = false;
+  bool initializerError = false;
+  bool parserError = false;
   std::string reason;
 };
 
 thread_local InstallDiagnostics *currentInstall = nullptr;
+
+struct OptionMacroCapture {
+  Instance *instance;
+  StockMixerMacros &macros;
+};
+
+thread_local OptionMacroCapture *currentOptionMacros = nullptr;
+
+void recordOptionMacro(StockMixerMacros &macros, std::string_view message);
 
 std::string coldFailureReason(std::string_view message) {
   constexpr std::string_view missingOpcode = "unable to find opcode with name: ";
@@ -65,6 +84,10 @@ void reportCsoundMessage(Instance *cs, int32_t attributes, const char *message) 
   // continuing the remainder of global initialization with csoundErrCnt unchanged.
   constexpr int32_t messageType = 0x7000;
   constexpr int32_t errorMessage = 0x1000;
+  if (currentOptionMacros && currentOptionMacros->instance == cs) {
+    recordOptionMacro(currentOptionMacros->macros, message);
+    return;
+  }
   if (currentInstall && currentInstall->instance == cs) {
     // Both stock Csound releases send this allocation report through ErrorMsg
     // when the range-message flag is enabled.
@@ -79,6 +102,8 @@ void reportCsoundMessage(Instance *cs, int32_t attributes, const char *message) 
     if (!allocationReport && (reportedError ||
         line.find("unable to find opcode with name: ") != std::string_view::npos)) {
       currentInstall->failed = true;
+      currentInstall->initializerError |= line.find("INIT ERROR") != std::string_view::npos;
+      currentInstall->parserError |= line.find("syntax error") != std::string_view::npos;
       if (currentInstall->reason.empty())
         currentInstall->reason = coldFailureReason(line);
     }
@@ -96,9 +121,7 @@ struct MathConstant {
   std::string_view name, value;
 };
 
-std::string_view readMathConstant(std::string_view &source) {
-  // Materialize numeric builtins so a project macro with the same name cannot
-  // inject an unvalidated expansion into a live initializer.
+std::string_view stockMathConstant(std::string_view name) {
   constexpr MathConstant constants[]{
       {"M_E", "2.718281828459045"}, {"M_LOG2E", "1.4426950408889634"},
       {"M_LOG10E", "0.4342944819032518"}, {"M_LN2", "0.6931471805599453"},
@@ -109,21 +132,59 @@ std::string_view readMathConstant(std::string_view &source) {
       {"M_SQRT1_2", "0.7071067811865476"}, {"M_INF", "800000000000.0"},
       {"M_MAX_VALUE", "1.7976931348623157e308"}, {"M_MIN_VALUE", "2.2250738585072014e-308"},
   };
-  size_t length = 1;
-  while (length < source.size() && (part(source[length]) || source[length] == '`'))
-    ++length;
-  const auto name = source.substr(1, length - 1);
-  if (length < source.size() && source[length] == '.')
-    ++length;
-  if (length < source.size() && source[length] == '(')
-    return {};
-  for (const auto &constant : constants) {
-    if (constant.name == name) {
-      source.remove_prefix(length);
+  for (const auto &constant : constants)
+    if (constant.name == name)
       return constant.value;
-    }
-  }
   return {};
+}
+
+std::string_view trimSpace(std::string_view text) {
+  const auto first = text.find_first_not_of(" \t\r");
+  return first == std::string_view::npos
+      ? std::string_view{} : text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
+}
+
+std::string verifiedNumber(std::string_view body) {
+  body = trimSpace(body);
+  if (body.empty() || body.size() > 128 || body.find_first_not_of("0123456789+-.eE") != std::string_view::npos)
+    return {};
+  std::istringstream input{std::string(body)};
+  input.imbue(std::locale::classic());
+  double number;
+  if (!(input >> number) || !input.eof() || !std::isfinite(number))
+    return {};
+  return std::string(body);
+}
+
+void recordOptionMacro(StockMixerMacros &macros, std::string_view message) {
+  constexpr std::string_view marker = "omacro:";
+  const auto start = message.find(marker);
+  if (start == std::string_view::npos)
+    return;
+  message.remove_prefix(start + marker.size());
+  if (message.empty() || message.back() != '\n') {
+    // A truncated callback can hide trailing content in a macro body.
+    macros.verified = false;
+    return;
+  }
+  message.remove_suffix(1);
+  const auto equal = message.find('=');
+  const auto name = message.substr(0, equal);
+  if (name.empty() || !letter(name.front()) ||
+      !std::all_of(name.begin(), name.end(), part)) {
+    macros.verified = false;
+    return;
+  }
+  // Stock reports the actual option records in its application order.
+  macros.values[std::string(name)] = equal == std::string_view::npos
+      ? std::string{} : verifiedNumber(message.substr(equal + 1));
+}
+
+std::string_view resolveMacro(const StockMixerMacros &macros, std::string_view name) {
+  if (!macros.verified)
+    return {};
+  const auto project = macros.values.find(name);
+  return project == macros.values.end() ? stockMathConstant(name) : std::string_view(project->second);
 }
 
 std::string_view nextWord(std::string_view &line) {
@@ -139,54 +200,156 @@ std::string_view nextWord(std::string_view &line) {
   return word;
 }
 
+// Skip comments and literals while keeping byte positions for stock source rewriting.
+size_t orchestraTrivia(std::string_view source, bool &literal) {
+  literal = false;
+  if (source.front() == ';' || source.substr(0, 2) == "//")
+    return std::min(source.find('\n'), source.size());
+  if (source.substr(0, 2) == "/*" || source.substr(0, 2) == "{{") {
+    literal = source.front() == '{';
+    const auto end = source.find(literal ? "}}" : "*/", 2);
+    return end == std::string_view::npos ? end : end + 2;
+  }
+  if (source.front() == '"') {
+    literal = true;
+    for (size_t end = 1; end < source.size(); ++end) {
+      if (source[end] == '\\')
+        ++end;
+      else if (source[end] == '"')
+        return end + 1;
+    }
+    return std::string_view::npos;
+  }
+  return 0;
+}
+
+bool containsMacro(std::string_view literal) {
+  for (size_t i = 0; i < literal.size(); ++i) {
+    if (literal[i] == '\\')
+      ++i;
+    else if (literal[i] == '$')
+      return true;
+  }
+  return false;
+}
+
+void recordSourceMacros(StockMixerMacros &macros, std::string_view source) {
+  while (!source.empty() && macros.verified) {
+    bool literal;
+    const auto trivia = orchestraTrivia(source, literal);
+    if (trivia == std::string_view::npos) {
+      macros.verified = false;
+      return;
+    }
+    if (trivia != 0) {
+      if (literal && containsMacro(source.substr(0, trivia)))
+        macros.verified = false;
+      source.remove_prefix(trivia);
+      continue;
+    }
+    if (source.front() == '$') {
+      source.remove_prefix(1);
+      const auto name = nextWord(source);
+      if (resolveMacro(macros, name).empty())
+        macros.verified = false;
+      continue;
+    }
+    if (source.front() != '#') {
+      source.remove_prefix(1);
+      continue;
+    }
+
+    const auto line = source.substr(0, source.find('\n'));
+    auto directive = line.substr(1);
+    const auto kind = nextWord(directive);
+    const auto name = nextWord(directive);
+    directive = trimSpace(directive);
+    if (kind == "undef" && !name.empty()) {
+      macros.values[std::string(name)].clear();
+      // Stock continues preprocessing the rest of this line.
+      source.remove_prefix(directive.empty() ? line.size() : size_t(directive.data() - source.data()));
+      continue;
+    } else if (kind == "define" && !name.empty() && !directive.empty() && directive.front() == '#') {
+      directive.remove_prefix(1);
+      const auto close = directive.find('#');
+      if (close == std::string_view::npos || directive.find('\\') < close) {
+        macros.verified = false;
+        return;
+      }
+      macros.values[std::string(name)] = verifiedNumber(directive.substr(0, close));
+      // Continue after the delimiter so additional directives cannot be hidden.
+      source.remove_prefix(size_t(directive.data() - source.data()) + close + 1);
+      continue;
+    } else {
+      // Includes, conditional preprocessing and callable or multiline
+      // definitions can replace arbitrary names. Their values need another proof.
+      macros.verified = false;
+      return;
+    }
+  }
+}
+
+bool expandColdNumbers(std::string_view source, const StockMixerMacros &macros,
+                       std::string &expanded, std::string &detail) {
+  if (source.size() > MixerMaxColdSourceBytes || source.find('\0') != std::string_view::npos)
+    return false;
+  expanded.reserve(source.size());
+  for (size_t i = 0; i < source.size();) {
+    const auto rest = source.substr(i);
+    bool literal;
+    const auto trivia = orchestraTrivia(rest, literal);
+    if (trivia == std::string_view::npos)
+      return false;
+    if (trivia != 0) {
+      if (literal && containsMacro(rest.substr(0, trivia))) {
+        detail = "An unescaped Csound macro in a string could change the prepared effect";
+        return false;
+      }
+      expanded += rest.substr(0, trivia);
+      i += trivia;
+    } else if (rest.front() == '$') {
+      auto nameEnd = size_t(1);
+      while (nameEnd < rest.size() && (part(rest[nameEnd]) || rest[nameEnd] == '`'))
+        ++nameEnd;
+      const auto name = rest.substr(1, nameEnd - 1);
+      auto next = nameEnd;
+      if (next < rest.size() && rest[next] == '.')
+        ++next;
+      const auto value = resolveMacro(macros, name);
+      if (value.empty() || (next < rest.size() && rest[next] == '(')) {
+        detail = "Could not verify the numeric value of Csound macro $" +
+                 std::string(name.substr(0, 128)) + " for this project";
+        return false;
+      }
+      expanded += value;
+      i += next;
+    } else {
+      expanded += rest.front();
+      ++i;
+    }
+  }
+  return true;
+}
+
 bool maskOrchestra(std::string_view source, std::string &code) {
-  if (source.empty() || source.size() > MixerMaxColdSourceBytes || source.find('\0') != std::string_view::npos)
+  if (source.empty() || source.size() > MixerMaxColdSourceBytes)
     return false;
   code = source;
   for (size_t i = 0; i < code.size();) {
     const auto rest = source.substr(i);
-    size_t size = 0;
-    bool literal = false;
-    if (rest.front() == ';' || rest.substr(0, 2) == "//") {
-      size = std::min(rest.find('\n'), rest.size());
-    } else if (rest.substr(0, 2) == "/*" || rest.substr(0, 2) == "{{") {
-      literal = rest.front() == '{';
-      const auto end = rest.find(literal ? "}}" : "*/", 2);
-      if (end == std::string_view::npos)
-        return false;
-      size = end + 2;
-    } else if (rest.front() == '"') {
-      literal = true;
-      for (size_t end = 1; end < rest.size(); ++end) {
-        if (rest[end] == '\\')
-          ++end;
-        else if (rest[end] == '$')
-          return false;
-        else if (rest[end] == '"') {
-          size = end + 1;
-          break;
-        }
-      }
-      if (!size)
-        return false;
-    } else if (rest.front() == '$') {
-      auto remaining = rest;
-      if (readMathConstant(remaining).empty())
-        return false;
-      const auto length = rest.size() - remaining.size();
-      std::fill_n(code.begin() + i + 1, length - 1, ' ');
-      i += length;
-      continue;
-    } else if (rest.front() == '#') {
+    bool literal;
+    const auto size = orchestraTrivia(rest, literal);
+    if (size == std::string_view::npos)
       return false;
-    } else {
+    if (!size) {
+      if (rest.front() == '#' || rest.front() == '$')
+        return false;
       ++i;
       continue;
     }
-    for (size_t end = i + size; i < end; ++i) {
+    for (size_t end = i + size; i < end; ++i)
       if (code[i] != '\n')
         code[i] = ' ';
-    }
     if (literal)
       code[i - size] = '0';
   }
@@ -277,11 +440,7 @@ std::string renameDefinitions(std::string_view source, std::string_view code, co
   std::string result;
   result.reserve(source.size());
   while (!source.empty()) {
-    if (code.front() == '$') {
-      const auto length = source.size();
-      result += readMathConstant(source);
-      code.remove_prefix(length - source.size());
-    } else if (letter(code.front())) {
+    if (letter(code.front())) {
       const auto name = nextWord(code);
       const auto entry = std::find_if(names.begin(), names.end(),
                                       [name](const auto &definition) { return definition.first == name; });
@@ -375,8 +534,10 @@ size_t failedRegistrations(Instance *cs, const Rename &names, size_t count) {
 
 class ColdDefinitions {
 public:
-  ColdDefinitions(Instance *cs, MixerRevisionPublication *publication)
-      : cs_(cs), mixer_(publication), trace_(std::getenv("BLUE_LIVE_MIXER_PREP_TIMING") != nullptr) {
+  ColdDefinitions(Instance *cs, MixerRevisionPublication *publication,
+                  std::shared_ptr<const StockMixerMacros> macros)
+      : cs_(cs), mixer_(publication), macros_(std::move(macros)),
+        trace_(std::getenv("BLUE_LIVE_MIXER_PREP_TIMING") != nullptr) {
     if (mixer_)
       mixer_->setCompileBudget(budget_);
   }
@@ -397,7 +558,14 @@ public:
     }
     constexpr std::string_view instrumentMarker = ";@blue-live-mixer-instr-v1\n";
     constexpr std::string_view bodyMarker = ";@blue-live-mixer-body\n";
-    std::string_view source = effect.definition;
+    static const StockMixerMacros unverifiedMacros;
+    std::string expanded;
+    if (!expandColdNumbers(effect.definition, macros_ ? *macros_ : unverifiedMacros, expanded, detail)) {
+      if (detail.empty())
+        detail = "Could not read the effect's Csound source";
+      return MixerOutcome::Unsupported;
+    }
+    std::string_view source = expanded;
     const bool instrument = source.substr(0, instrumentMarker.size()) == instrumentMarker;
     std::string_view body;
     std::string bodyCode;
@@ -559,7 +727,7 @@ public:
         detail = compiled != 0 ? "Csound rejected the effect definition"
                                : "Csound did not complete effect initialization";
       }
-      if (compiled != 0)
+      if (compiled != 0 && diagnostics.parserError && !diagnostics.initializerError)
         rejected_[nextRejection_++ % rejected_.size()] = {std::move(rejectionKey), detail};
       return MixerOutcome::Failed;
     }
@@ -701,6 +869,7 @@ private:
   static constexpr size_t MaxDefinitions = 256;
   Instance *cs_;
   MixerRevisionPublication *mixer_;
+  std::shared_ptr<const StockMixerMacros> macros_;
   bool trace_;
   // The original Csound compiler retains allocations beyond template removal.
   // Count every actual compile, including parse failures and cleanup programs.
@@ -720,8 +889,35 @@ void recordStockColdInitialization(csound::CSOUND *cs, uint16_t rack) noexcept {
     currentInstall->complete = true;
 }
 
-MixerRevisionPublication::PrepareCold openStockColdBank(csound::CSOUND *cs,
-                                                       MixerRevisionPublication *publication) {
+std::shared_ptr<const StockMixerMacros> readStockMixerMacros(Instance *cs, std::string_view orchestra) {
+  auto macros = std::make_shared<StockMixerMacros>();
+  if (!Loader::csoundParseOrc || !Loader::csoundDeleteTree || !Loader::csoundGetMessageLevel ||
+      !Loader::csoundSetMessageLevel || !Loader::csoundSetMessageStringCallback ||
+      !Loader::csoundSetMessageCallback)
+    return macros;
+
+  // Read the effective option macros before parsing any authored orchestra.
+  // This fixed parse has no opcode body or initializer to execute.
+  const auto level = Loader::csoundGetMessageLevel(cs);
+  macros->verified = true;
+  OptionMacroCapture capture{cs, *macros};
+  currentOptionMacros = &capture;
+  Loader::csoundSetMessageStringCallback(cs, reportCsoundMessage);
+  Loader::csoundSetMessageLevel(cs, level | 1);
+  auto *tree = Loader::csoundParseOrc(cs, "ksmps = 32\n");
+  Loader::csoundSetMessageLevel(cs, level);
+  Loader::csoundSetMessageCallback(cs, nullptr);
+  currentOptionMacros = nullptr;
+  if (tree)
+    Loader::csoundDeleteTree(cs, tree);
+  else
+    macros->verified = false;
+  recordSourceMacros(*macros, orchestra);
+  return macros;
+}
+
+MixerRevisionPublication::PrepareCold openStockColdBank(
+    Instance *cs, MixerRevisionPublication *publication, std::shared_ptr<const StockMixerMacros> macros) {
   const auto *profile = std::getenv("BLUE_LIVE_MIXER_COLD_PROBE");
   if ((profile && std::string_view(profile) == "0") || !Loader::csoundSetMessageStringCallback ||
       !Loader::csoundSetStringChannel ||
@@ -730,7 +926,7 @@ MixerRevisionPublication::PrepareCold openStockColdBank(csound::CSOUND *cs,
       !Loader::csoundNewOpcodeList || !Loader::csoundDisposeOpcodeList)
     return {};
   Loader::csoundSetMessageStringCallback(cs, reportCsoundMessage);
-  auto definitions = std::make_shared<ColdDefinitions>(cs, publication);
+  auto definitions = std::make_shared<ColdDefinitions>(cs, publication, std::move(macros));
   return [definitions](uint16_t rack, const MixerColdDescriptor &descriptor,
                        MixerColdPorts &bindings, std::string &detail) {
     return definitions->install(rack, descriptor, bindings, detail);

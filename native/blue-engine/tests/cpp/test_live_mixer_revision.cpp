@@ -168,6 +168,59 @@ void testFencesAndTail() {
   require(mixer.inspect(remove).outcome == MixerOutcome::Applied, "shutdown changed already heard receipt");
 }
 
+void testOccupiedColdRacks() {
+  MixerStartup startup;
+  startup.coldBank = true;
+  startup.chains = {{}};
+  auto mixer = std::make_unique<MixerRevisionPublication>(9, std::move(startup));
+  require(mixer->start(48000, {}, {}, [](auto, const auto &, auto &, auto &) {
+    return MixerOutcome::Prepared;
+  }) && mixer->bind(), "could not start a cold publication fixture");
+  const auto block = [&](uint64_t frame) {
+    mixer->beginBlock(frame);
+    mixer->markMixerComplete();
+    return mixer->completeBlock(true);
+  };
+  block(0);
+  MixerChains full{{}};
+  std::vector<MixerColdDescriptor> original;
+  for (uint16_t slot = 0; slot < MixerMaxColdStages; ++slot) {
+    full[0].push_back(slot);
+    original.push_back({slot, true, "SameDefinition", "test fixture"});
+  }
+  const MixerRevisionFence fill{"project", 9, 1, 0, 1};
+  require(mixer->prepare({fill, full, original}).outcome == MixerOutcome::Prepared &&
+          mixer->publish(fill).outcome == MixerOutcome::Pending && block(64) == 1,
+          "could not fill the cold racks");
+  auto remaining = full;
+  remaining[0].erase(remaining[0].begin());
+  const MixerRevisionFence remove{"project", 9, 2, 1, 2};
+  require(mixer->prepare({remove, remaining}).outcome == MixerOutcome::Prepared &&
+          mixer->publish(remove).outcome == MixerOutcome::Pending && block(128) == 2,
+          "could not detach the first processor to drain");
+  const MixerRevisionFence refused{"project", 9, 3, 2, 3};
+  const MixerRevisionFence legacy{"project", 9, 4, 2, 3};
+  constexpr uint16_t next = MixerMaxColdStages;
+  const std::vector<MixerColdDescriptor> insert{{next, true, "NewEffect", "test fixture"}};
+  auto wanted = remaining;
+  wanted[0].push_back(next);
+  const auto capacity = mixer->prepare({refused, wanted, insert, true, true});
+  const auto oldReceipt = mixer->prepare({legacy, wanted, insert, true});
+  const auto status = mixer->status();
+  require(capacity.outcome == MixerOutcome::Capacity &&
+          capacity.capacityReason == MixerCapacityReason::ProcessorSlots &&
+          !capacity.failedColdSlot &&
+          oldReceipt.outcome == MixerOutcome::Capacity && oldReceipt.capacityReason == MixerCapacityReason::None &&
+          status.audibleRevision == 2 && status.activeChains == remaining && status.draining == 1,
+          "a full draining bank did not report recoverable capacity or changed the current mix");
+  block(128 + 480000);
+  const MixerRevisionFence retry{"project", 9, 5, 2, 3};
+  require(mixer->prepare({retry, wanted, insert, true, true}).outcome == MixerOutcome::Prepared &&
+          mixer->publish(retry).outcome == MixerOutcome::Pending && block(128 + 480064) == 5 &&
+          mixer->status().activeChains == wanted,
+          "a cold Add could not retry after an occupied processor finished draining");
+}
+
 template <typename T> void encode(std::string &bytes, T value) {
   for (size_t byte = 0; byte < sizeof(T); ++byte)
     bytes.push_back(static_cast<char>((value >> (8 * byte)) & 255));
@@ -233,7 +286,8 @@ void testWire() {
   require(parseMixerCandidate(cold + '\1', request) && request.reportColdFailure,
           "failed cold-owner metadata opt-in did not parse");
   require(!parseMixerCandidate(cold + '\2', request) &&
-              !parseMixerCandidate(cold + '\1' + '\1', request),
+              !parseMixerCandidate(cold + '\1' + '\1', request) &&
+              parseMixerCandidate(cold + '\3', request) && request.reportCapacityReason,
           "accepted unknown or duplicate cold-owner metadata flags");
   const MixerRevisionReceipt failed{MixerOutcome::Failed, 3, 0, 254, 17, 0, 0, "illegal delay time", 7};
   const auto diagnostic = serializeMixerReceipt(failed);
@@ -258,4 +312,5 @@ void testWire() {
 int main() {
   testWire();
   testFencesAndTail();
+  testOccupiedColdRacks();
 }

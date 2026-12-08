@@ -16,6 +16,7 @@ import {
   MIXER_METERING_FEATURE,
   LIVE_MIXER_INSTRUMENT_FEATURE,
   LIVE_MIXER_FAILURE_FEATURE,
+  LIVE_MIXER_CAPACITY_FEATURE,
   LIVE_MIXER_REVISION_FEATURE,
   RUNTIME_SCORE_FEATURE,
   RUNTIME_SCORE_CLIPS_FEATURE,
@@ -744,7 +745,16 @@ export class EngineClient {
       const reportColdFailure =
         !!coldOwners?.length &&
         this.featureGuard(LIVE_MIXER_FAILURE_FEATURE, 'Live mixer effect diagnostics').ok;
-      payload = encodeMixerRevisionCommand(fence, chains, coldOwners, reportColdFailure);
+      const reportCapacityReason =
+        reportColdFailure &&
+        this.featureGuard(LIVE_MIXER_CAPACITY_FEATURE, 'Live mixer capacity diagnostics').ok;
+      payload = encodeMixerRevisionCommand(
+        fence,
+        chains,
+        coldOwners,
+        reportColdFailure,
+        reportCapacityReason,
+      );
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }

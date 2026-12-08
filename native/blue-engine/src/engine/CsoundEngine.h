@@ -22,6 +22,7 @@ namespace blue {
 class SharedMemory;
 class RuntimeScoreSession;
 class MixerRevisionPublication;
+struct StockMixerMacros;
 struct ChannelEntry;
 class AutomationStore;
 class AutomationManager;
@@ -276,6 +277,8 @@ private:
   bool runtimeScoreStartupAvailable_ = false;
   std::unique_ptr<RuntimeScoreSession> runtimeScore_;
   std::unique_ptr<MixerRevisionPublication> liveMixer_;
+  std::shared_ptr<const StockMixerMacros> liveMixerMacros_;
+  bool compiledOrchestra_ = false;
   size_t liveMixerOpcodes_ = 0;
   // This lock serializes only the stopped/reset boundary with cold preparation.
   // Ordinary performing blocks do not acquire it.

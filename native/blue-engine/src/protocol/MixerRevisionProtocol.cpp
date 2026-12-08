@@ -165,9 +165,11 @@ bool parseMixerCandidate(std::string_view bytes, MixerRevisionCandidate &candida
   if (reader.empty())
     return true;
   uint8_t reportColdFailure = 0;
-  if (!reader.integer(reportColdFailure) || reportColdFailure != 1 || !reader.empty())
+  if (!reader.integer(reportColdFailure) || (reportColdFailure != 1 && reportColdFailure != 3) ||
+      !reader.empty())
     return false;
   candidate.reportColdFailure = true;
+  candidate.reportCapacityReason = (reportColdFailure & 2) != 0;
   return true;
 }
 
@@ -189,7 +191,11 @@ std::string serializeMixerReceipt(const MixerRevisionReceipt &receipt) {
   append(bytes, receipt.desiredRevision);
   append(bytes, receipt.sampleFrame);
   // Only a Prepare that opted in uses the otherwise unused terminal order field.
-  append(bytes, receipt.failedColdSlot ? uint32_t(*receipt.failedColdSlot) + 1 : receipt.order);
+  if (receipt.outcome == MixerOutcome::Applied)
+    append(bytes, receipt.order);
+  else
+    append(bytes, (uint32_t(receipt.capacityReason) << 16) |
+                  (receipt.failedColdSlot ? uint32_t(*receipt.failedColdSlot) + 1 : 0u));
   const auto detail = std::string_view(receipt.detail).substr(0, MixerMaxDetailBytes);
   append(bytes, static_cast<uint16_t>(detail.size()));
   bytes += detail;
