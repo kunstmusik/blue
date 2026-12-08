@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 import type {
   MixerRevisionCandidate,
+  MixerRevisionFence,
   MixerRevisionReply,
   MixerRevisionStatus,
   MixerStringWrite,
@@ -25,6 +26,23 @@ const a = effect('delay');
 const b = effect('filter');
 const c = effect('waveshaper');
 const cold = effect('unknown insert');
+const coldCopy = (value: number, text: string): MixerEndpointEntry => {
+  const numeric = { id: 'gain', channel: 'gk_copy', value };
+  const string = { id: 'same-widget-id', channel: 'gS_copy', value: text };
+  return {
+    ...effect('copy'),
+    numericBindings: new Map([[numeric.id, numeric.channel]]),
+    numericValues: [numeric],
+    stringBindings: [string],
+    cold: {
+      stereo: true,
+      opcode: 'blueCold_copy',
+      source: 'opcode blueCold_copy, aa, aa\nendop',
+      numeric: [numeric],
+      strings: [string],
+    },
+  };
+};
 const send: MixerEndpointEntry = {
   id: 'send',
   kind: 'send',
@@ -109,7 +127,9 @@ function setup(
         receipt: { outcome: 'prepared', audibleRevision: revision },
       }),
     ),
-    publishMixerRevision: vi.fn(async (): Promise<MixerRevisionReply> => applied(++revision)),
+    publishMixerRevision: vi.fn<
+      (fence: MixerRevisionFence, canSend?: () => boolean) => Promise<MixerRevisionReply>
+    >(async () => applied(++revision)),
     cancelMixerRevision: vi.fn(async (): Promise<MixerRevisionReply> => ({
       ok: true,
       receipt: { outcome: 'cancelled', audibleRevision: revision },
@@ -146,7 +166,12 @@ function setup(
     isCurrent: () => isCurrent,
     wait: async () => {},
     onIssue: issue,
-    status: { ...status, cold, stringControls: scopedControls },
+    status: {
+      ...status,
+      cold,
+      stringControls: scopedControls,
+      coldControls: cold && scopedControls,
+    },
     ...options,
     client,
   });
@@ -201,6 +226,140 @@ describe('live mixer reconciliation', () => {
     await reconciliation.settled();
     expect(client.prepareMixerRevision).not.toHaveBeenCalled();
     expect(issue.mock.lastCall?.[0]).toMatchObject({ owners: [cold.id, copiedSend.id] });
+  });
+
+  it.each([false, true])(
+    'applies a waiting move after a corrected insertion becomes audible (other refusal: %s)',
+    async (withOtherRefusal) => {
+      const { client, issue, reconciliation } = setup(mix([a, b, c]), false, true);
+      const invalid = {
+        ...cold,
+        cold: { stereo: true, opcode: 'blueNew', source: 'invalid Csound definition' },
+      };
+      const corrected = {
+        ...invalid,
+        definitionKey: 'corrected definition',
+        cold: { ...invalid.cold, source: 'opcode blueNew, aa, aa\nendop' },
+      };
+      client.prepareMixerRevision.mockResolvedValueOnce({
+        ok: true,
+        receipt: {
+          outcome: 'unsupported',
+          audibleRevision: 0n,
+          detail: 'effect could not compile',
+        },
+      });
+
+      reconciliation.commit(6, mix([a, b, c, invalid]));
+      await reconciliation.settled();
+      reconciliation.commit(7, mix([a, c, b, invalid]), false, [b.id]);
+      await reconciliation.settled();
+      expect(client.prepareMixerRevision).toHaveBeenCalledTimes(1);
+      expect(issue.mock.lastCall?.[0]).toMatchObject({ owners: [invalid.id] });
+
+      const other = withOtherRefusal ? [effect('independent invalid insert')] : [];
+      if (withOtherRefusal) {
+        reconciliation.commit(8, mix([a, c, b, invalid], other));
+        await reconciliation.settled();
+      }
+      reconciliation.commit(9, mix([a, c, b, corrected], other));
+      await reconciliation.settled();
+      expect(client.prepareMixerRevision.mock.calls.map(([candidate]) => candidate.chains)).toEqual(
+        [
+          [[0, 1, 2, 3], []],
+          [[0, 1, 2, 3], []],
+          [[0, 2, 1, 3], []],
+        ],
+      );
+      expect(client.publishMixerRevision).toHaveBeenCalledTimes(2);
+      expect(issue.mock.lastCall?.[0]).toMatchObject(
+        withOtherRefusal
+          ? { revision: 9, owners: [other[0]!.id], detail: expect.stringContaining(other[0]!.id) }
+          : { revision: 9, detail: null },
+      );
+    },
+  );
+
+  it('adopts a pending cold copy with its latest numeric and string values on its first block', async () => {
+    const { client, issue, reconciliation } = setup(mix([a, b, c]), true, true);
+    const oldCopy = coldCopy(0.2, 'old.wav');
+    const latestCopy = coldCopy(0.8, 'new.wav');
+
+    const preparing = createDeferred<MixerRevisionReply>();
+    client.prepareMixerRevision.mockReturnValueOnce(preparing.promise);
+    reconciliation.commit(6, mix([a, b, c, oldCopy]));
+    await vi.waitFor(() => expect(client.prepareMixerRevision).toHaveBeenCalledTimes(1));
+    expect(client.prepareMixerRevision.mock.lastCall?.[0].coldOwners?.[0]).toMatchObject({
+      slot: 3,
+      numeric: oldCopy.cold?.numeric,
+      strings: oldCopy.cold?.strings,
+    });
+    expect(reconciliation.commit(7, mix([a, b, c, latestCopy]))).toBe(false);
+    preparing.resolve({ ok: true, receipt: { outcome: 'prepared', audibleRevision: 0n } });
+    await reconciliation.settled();
+
+    const oldRequest = client.prepareMixerRevision.mock.calls[0]![0];
+    const adopted = client.prepareMixerRevision.mock.calls[1]![0];
+    expect(client.cancelMixerRevision).toHaveBeenCalledExactlyOnceWith(oldRequest.fence);
+    expect(client.publishMixerRevision.mock.lastCall?.[0]).toEqual(adopted.fence);
+    expect(client.publishMixerRevision).toHaveBeenCalledOnce();
+    expect(adopted.coldOwners).toMatchObject([
+      {
+        slot: 3,
+        numeric: latestCopy.cold?.numeric,
+        strings: latestCopy.cold?.strings,
+      },
+    ]);
+    expect(adopted.chains).toEqual([[0, 1, 2, 3], []]);
+    expect(client.writeMixerNumber).not.toHaveBeenCalled();
+    expect(client.writeMixerString).not.toHaveBeenCalled();
+    expect(issue).not.toHaveBeenCalled();
+  });
+
+  it('delivers later controls to only the new owner after its already-applied receipt arrives late', async () => {
+    const { client, reconciliation } = setup(mix([a, b, c]), true, true);
+    const receipt = createDeferred<MixerRevisionReply>();
+    client.publishMixerRevision.mockReturnValueOnce(receipt.promise);
+    const oldCopy = coldCopy(0.2, 'old.wav');
+    const latestCopy = coldCopy(0.8, 'new.wav');
+    reconciliation.commit(6, mix([a, b, c, oldCopy]));
+    await vi.waitFor(() => expect(client.publishMixerRevision).toHaveBeenCalledOnce());
+    reconciliation.commit(7, mix([a, b, c, latestCopy]));
+    await reconciliation.writeEffectString(
+      latestCopy.id,
+      latestCopy.definitionKey,
+      'same-widget-id',
+      'new.wav',
+      () => true,
+    );
+    await reconciliation.writeEffectNumbers(
+      latestCopy.id,
+      latestCopy.definitionKey,
+      [{ parameterId: 'gain', value: 0.8 }],
+      () => true,
+    );
+    expect(client.writeMixerString).not.toHaveBeenCalled();
+    expect(client.writeMixerNumber).not.toHaveBeenCalled();
+
+    receipt.resolve(applied(1n));
+    await reconciliation.settled();
+    expect(client.writeMixerString.mock.calls.map(([write]) => write)).toMatchObject([
+      {
+        fence: { baseRevision: 1n, desiredRevision: 7n },
+        token: 3,
+        channel: 'gS_copy',
+        value: 'new.wav',
+      },
+    ]);
+    expect(client.writeMixerNumber.mock.calls.map(([write]) => write)).toMatchObject([
+      {
+        fence: { baseRevision: 1n, desiredRevision: 7n },
+        token: 3,
+        channel: 'gk_copy',
+        value: 0.8,
+      },
+    ]);
+    expect(client.prepareMixerRevision).toHaveBeenCalledOnce();
   });
 
   it('cancels a superseded prepare before an Undo can publish obsolete work', async () => {

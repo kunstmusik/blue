@@ -86,6 +86,7 @@ interface Gesture {
   readonly touched: ReadonlySet<string>;
   readonly mixed: boolean;
   detail?: string;
+  waitingOn?: MixerEndpoint;
   retriedUnchangedBase?: bigint;
   retriedAfterRetirement?: boolean;
 }
@@ -456,7 +457,7 @@ export class LiveMixerReconciliation {
     this.pending = this.reconcile()
       .catch((error: unknown) => {
         const detail = error instanceof Error ? error.message : String(error);
-        const edit = this.gestures.find((gesture) => gesture.detail === undefined);
+        const edit = this.nextGesture();
         if (edit) edit.detail = detail;
         this.report(edit ? [...edit.touched] : [], detail);
       })
@@ -464,12 +465,18 @@ export class LiveMixerReconciliation {
         this.pending = null;
         if (
           this.current() &&
-          this.gestures.some((gesture) => gesture.detail === undefined) &&
+          this.nextGesture() &&
           (!this.deferredReceipt || this.deferredReceipt.checkedRevision < this.revision)
         ) {
           this.drain();
         }
       });
+  }
+
+  private nextGesture(): Gesture | undefined {
+    return this.gestures.find(
+      (edit) => edit.detail === undefined && edit.waitingOn !== this.audible,
+    );
   }
 
   private report(owners: readonly string[], detail: string | null) {
@@ -509,10 +516,15 @@ export class LiveMixerReconciliation {
         this.report([], null);
         return;
       }
-      const gesture = this.gestures.find((edit) => edit.detail === undefined);
+      const gesture = this.nextGesture();
       if (!gesture) {
         const first = this.gestures[0];
-        if (first?.detail) this.report([...first.touched], first.detail);
+        if (first)
+          this.report(
+            [...first.touched],
+            first.detail ??
+              'A mixer edit is waiting for an effect or insertion position that is not sounding.',
+          );
         return;
       }
       const expired =
@@ -522,8 +534,7 @@ export class LiveMixerReconciliation {
       if (!this.current() || !this.gestures.includes(gesture)) continue;
       const next = applyGesture(this.audible, gesture, this.owners);
       if (!next) {
-        gesture.detail =
-          'A mixer edit is waiting for an effect or insertion position that is not sounding.';
+        gesture.waitingOn = this.audible;
         continue;
       }
       if (sameEndpoint(this.audible, next)) {
@@ -591,8 +602,46 @@ export class LiveMixerReconciliation {
     this.owners = candidate.owners;
     this.audible = next;
     this.audibleRevision = result.audibleRevision;
-    if (candidate.coldIds.length) this.options.onColdApplied?.(candidate.coldIds);
+    if (candidate.coldIds.length) {
+      this.reconcileAdoptedControls(candidate.coldIds);
+      this.options.onColdApplied?.(candidate.coldIds);
+    }
     this.remove(gesture);
+  }
+
+  private reconcileAdoptedControls(ids: readonly string[]) {
+    // Native may already have applied while main was still awaiting its receipt.
+    // A control committed in that interval had no confirmed incarnation to target.
+    const failed = (error: unknown) =>
+      console.warn('[mixer] Could not update adopted controls', error);
+    for (const id of ids) {
+      const owner = this.owners.get(id)!;
+      const readCurrent = () =>
+        this.owners.get(id) === owner ? entries(this.authored).get(id) : undefined;
+      const current = readCurrent();
+      if (!current || !sameDefinition(owner.entry, current)) continue;
+      for (const { id: widgetId, value } of current.stringBindings ?? []) {
+        if (owner.entry.stringBindings?.find(({ id }) => id === widgetId)?.value === value)
+          continue;
+        void this.writeEffectString(
+          id,
+          current.definitionKey,
+          widgetId,
+          value,
+          () => readCurrent()?.stringBindings?.find(({ id }) => id === widgetId)?.value === value,
+        ).catch(failed);
+      }
+      for (const { id: parameterId, value } of current.numericValues ?? []) {
+        if (owner.entry.numericValues?.find(({ id }) => id === parameterId)?.value === value)
+          continue;
+        void this.writeEffectNumbers(
+          id,
+          current.definitionKey,
+          [{ parameterId, value }],
+          () => readCurrent()?.numericValues?.find(({ id }) => id === parameterId)?.value === value,
+        ).catch(failed);
+      }
+    }
   }
 
   private remove(gesture: Gesture) {
@@ -641,6 +690,7 @@ export class LiveMixerReconciliation {
     const coldIds: string[] = [];
     const original = entries(gesture.before);
     const desired = entries(gesture.after);
+    const authored = entries(this.authored);
     const names = [...gesture.touched].map((id) => desired.get(id)?.name ?? original.get(id)?.name);
     const effect = names.find(Boolean) ?? 'Mixer effect';
     for (const id of gesture.touched) {
@@ -660,11 +710,13 @@ export class LiveMixerReconciliation {
         next.hasDsp &&
         (needsFresh || startup?.token == null || !sameDefinition(startup.entry, next))
       ) {
+        const latest = authored.get(id);
+        const controls = latest && sameDefinition(next, latest) ? latest : next;
         if (
-          !next.cold ||
+          !controls.cold ||
           !this.options.status.cold ||
           (!this.options.status.coldControls &&
-            (next.cold.numeric?.length || next.cold.strings?.length))
+            (controls.cold.numeric?.length || controls.cold.strings?.length))
         ) {
           return `${effect} is authored but this engine cannot prepare it during playback. The current mix continues. Correct or undo the edit.`;
         }
@@ -677,14 +729,15 @@ export class LiveMixerReconciliation {
         }
         used.add(slot);
         const source =
-          (this.options.supportsColdInstruments && next.coldInstrumentSource) || next.cold.source;
-        coldOwners.push({ ...next.cold, source, slot });
+          (this.options.supportsColdInstruments && controls.coldInstrumentSource) ||
+          controls.cold.source;
+        coldOwners.push({ ...controls.cold, source, slot });
         coldIds.push(id);
         owners.set(id, {
-          entry: next,
+          entry: controls,
           token: slot,
-          bindings: next.numericBindings,
-          strings: new Map(next.stringBindings?.map(({ id, channel }) => [id, channel])),
+          bindings: controls.numericBindings,
+          strings: new Map(controls.stringBindings?.map(({ id, channel }) => [id, channel])),
         });
       }
       if (!next && startup?.token != null && !this.options.status.tail) {
