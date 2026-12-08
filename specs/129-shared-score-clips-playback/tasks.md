@@ -167,3 +167,8 @@ The MVP closes SC-001 for the qualified note workflow in both policy settings. S
 - [X] T065 Give unchanged Score PCM stable media identity across graph publications, independent of transport or Clip updates. Charge resident PCM once and distinguish a changed source before admitting it. Verify a large valid Score reader and an unrelated Clip launch over the real sidecar, per FR-004/006, US2/AC2 and the media revision contract (contradicts).
 - [X] T066 Retire temporary Score audio leases after their replacement or removal once pending publications and native reader ownership allow cleanup. Cover a parked host, live playback, repeated edits and Undo without leaking files or releasing a lease another publication needs, per T026–T027 and the reader lifetime plan (partial).
 - [X] T067 Report an affected Score row or Clip slot and the reason shared reader admission refused it. Explain capacity or invalid/unsupported media with an actionable reading of the result and preserve the current sound. Verify both startup and a rolling denial over the real sidecar, per FR-007/009 and US2/AC2 (partial).
+
+## Phase 11: Convergence
+
+- [X] T068 Honor a global Stop when a concurrent Score publication advances the revision of its captured run. Retry safely within that generation and run, report a failure if it cannot stop, and verify that a later run is unaffected, per FR-007/008/011 (contradicts).
+- [X] T069 Keep managed Blue Live score delivery on IPC without enabling an unused Csound line reader. Preserve an explicitly configured line option and verify that the Windows runtime can perform the saved Set's submitted note, per FR-009 and US4/AC2 (contradicts).

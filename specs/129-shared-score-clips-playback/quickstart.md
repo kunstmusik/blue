@@ -191,6 +191,20 @@ passed. The complete Chromium rerun passed 228 cases with four skipped after
 a waveform paint test timed out alongside a parallel build. All eight
 published-stock native integration cases passed.
 
+The first Windows runner found two stock-render fixtures that embedded
+native Windows paths and a managed Blue Live startup that enabled Csound
+line input on an unused pipe. Both fixture paths now convert at the
+embedded Csound boundary. The same published Windows Csound DLL
+`44d1c5821ed545ccd155d231970b53a8ea0b633c` reproduced the stall under Wine.
+With the line reader disabled, the probe's submitted note advanced the
+engine and set its expected channel to 293. The saved Set integration
+passed over TCP on macOS with the app fix applied.
+
+Linux CI passed all exact comparisons and exposed a Stop race after a
+history edit. The regression advances a real native revision after Stop
+preflight. Both lifetimes then retry Stop for the same owner and run and
+reach the expected stopped state.
+
 An Apple Audio System Trace diagnostic captured 49 `BuiltInSpeakerDevice`
 hardware writes of 256 frames. The nearby 512-frame events were
 `AVVCAggregateDevice` reads. AUHAL can submit silence while its asynchronous
