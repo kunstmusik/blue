@@ -685,7 +685,7 @@ void checkStockInstrumentRecycling() {
   std::unique_ptr<csound::CSOUND, decltype(Loader::csoundDestroy)> cs(
       Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
   size_t opcodeCount = 0;
-  require(cs && Loader::csoundSetOption(cs.get(), "-n -d -m0") == 0 &&
+  require(cs && Loader::csoundSetOption(cs.get(), "-n -d -m2") == 0 &&
           installLiveMixerHost(cs.get(), mixer.get(), opcodeCount) &&
           Loader::csoundCompileOrc(cs.get(), orchestra.c_str(), 0) == 0,
           "The reusable instrument fixture could not compile");

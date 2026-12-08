@@ -7,7 +7,6 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -37,10 +36,19 @@ void reportCsoundMessage(Instance *cs, int32_t attributes, const char *message) 
   // continuing the remainder of global initialization with csoundErrCnt unchanged.
   constexpr int32_t messageType = 0x7000;
   constexpr int32_t errorMessage = 0x1000;
-  if (currentInstall && currentInstall->instance == cs &&
-      ((attributes & messageType) == errorMessage ||
-       std::strstr(message, "INIT ERROR") || std::strstr(message, "error:")))
-    currentInstall->failed = true;
+  if (currentInstall && currentInstall->instance == cs) {
+    // Both stock Csound releases send this allocation report through ErrorMsg
+    // when the range-message flag is enabled.
+    constexpr std::string_view allocation = "new free alloc for instr ";
+    const std::string_view line(message);
+    const bool allocationReport = line.substr(0, allocation.size()) == allocation &&
+                                  line.size() >= 2 && line.substr(line.size() - 2) == ":\n";
+    const bool reportedError = (attributes & messageType) == errorMessage ||
+                               line.find("INIT ERROR") != std::string_view::npos ||
+                               line.find("error:") != std::string_view::npos;
+    if (!allocationReport && reportedError)
+      currentInstall->failed = true;
+  }
   std::fputs(message, stderr);
 }
 
@@ -458,6 +466,10 @@ public:
     if (compiled != 0)
       rejected_[nextRejection_++ % rejected_.size()] = std::move(rejectionKey);
     if (compiled != 0 || diagnostics.failed || !diagnostics.complete) {
+      if (trace_) {
+        std::fprintf(stderr, "LiveMixerCold rack=%u stock_compile=%d init_error=%d init_marker=%d\n",
+                     static_cast<unsigned>(rack), compiled, diagnostics.failed, diagnostics.complete);
+      }
       detail = "Stock Csound did not initialize the private effect processor";
       return MixerOutcome::Failed;
     }
