@@ -387,3 +387,59 @@ diagnostic runs through the project at 256 frames also matched the captured
 Master, including all five edits in the edited run. The earlier gap at frame
 77056 remains unexplained. Raw stock runs are in
 `/private/tmp/blue130-stock-pacing.JZOIGyL1/` on the reference Mac.
+
+Two diagnostic runs also sent the exact captured `performed.csd` through
+the same packaged native project performance loop without Electron. Both
+256- and 512-frame runs matched the first 751616 frames with zero missed
+deadlines and zero overloads across 2936 and 1468 callbacks for that
+segment. The extended 847616-frame score matched through the measured stock
+close fade. See `project-hvADIh` and `project-pwcB1e` in that diagnostic
+directory. The original project dropout remains part of the verdict.
+
+#### Packaged Shared Always On and standalone profiles
+
+The same `b7ed8422…` sidecar ran on an Apple M3 Pro with stock double Csound
+7.0 `1a2665f95`, using CoreAudio device 109. The local `Blue.app` bundle
+archive SHA-256 was
+`464b44729f23826089aae3bf91f017b66aa3af19086d19ca60c2b70db1a5e6fa`.
+These first pairs ran direct first, with the same Csound options and ordinary
+CoreAudio observer on both sides. The selected callback sizes were 256 and
+512 frames. All listed outputs matched stock PCM through actual engine close
+and recorded zero missed deadlines, overloads, physical gaps and timestamp gaps.
+
+| Playback | Callback frames | Native frames, direct / edited | Core CPU, direct / edited | AUHAL p99 / worst, direct and edited |
+| --- | ---: | ---: | ---: | --- |
+| Shared Always On | 256 | 752896 / 751872 | 4.945% / 5.725% | 9.9 / 204.2 µs and 9.9 / 43.3 µs |
+| Shared Always On | 512 | 754176 / 754176 | 4.683% / 5.490% | 25.6 / 179.2 µs and 25.6 / 212.4 µs |
+| Standalone Clips | 512 | 750592 / 750720 | 5.124% / 5.546% | 41.9 / 117.4 µs and 41.8 / 88.3 µs |
+| Whole-CSD Score | 256 | Edited 768064 | Edited 6.408% | Edited 10.8 / 173.0 µs |
+
+Shared Always On was ready with transport stopped before each Play. Bass Fill
+joined exactly 96000 frames after the native Play receipt in all four runs.
+Native Stop returned the project to parked, and Audio Off closed the device.
+The edited stock comparisons first differed without **Cold crossfeed** at
+242688 and 244224, respectively. The independent 512-frame parked trial
+applied a Move across the send at frame 15360. Play started at 18432 and
+Bass Fill joined at 114432 on that same engine. Its 485888 captured frames
+matched the independent stock chain with the already adopted placement.
+The old placement first differed at frame 20556. Native preparation to
+applied receipts ranged from one to nine control blocks in these Shared
+measurements. That interval includes the handoff from Prepare to Publish.
+
+With Always On requested, the ordinary whole-CSD and standalone Clips runs
+reported Shared unavailable and its audio readiness Off throughout playback.
+These execution paths opened the device on Play or Launch. The measurements
+therefore cover their ordinary per-performance lifetimes. Standalone Bass
+Fill launched at frame 0 in both runs. Omitting the new effect changed the
+first sample at its applied frame 180736 in Clips and 143616 in Score.
+
+The canonical verifier output is in
+`/private/tmp/blue130-live-mixer-device/measurements.json` on the reference Mac.
+It records the WAV hashes and physical timing. The raw trials are under the
+corresponding profile, buffer and `pair-1` directories with native source and
+Stop frames, thread CPU windows and ownership evidence. The additional
+pre-Play Move is under `shared-alwaysOn/512/parked-move`.
+The Mac verdict is **failed** because Shared Render on Play inserted a
+256-frame silent buffer in the direct trial described above. The Always On,
+standalone Clips and Score trial sets are incomplete against the prescribed
+alternating matrix. T038 also still requires physical Windows and Linux results.
