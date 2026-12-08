@@ -376,3 +376,14 @@ advanced continuously. Both the failure and the clean edited output are retained
 with the applied Stop record and separate terminal notification, under
 `final-shared-direct256` and `final-shared-interactive256` in the local
 evidence directory.
+
+The same direct performance was replayed four times on the same speakers
+using the packaged sidecar's `--run-csound` command. This runs the captured
+`performed.csd` through stock Csound outside Blue's project playback loop.
+Three runs used `-b256 -B512` and one used `-b512 -B1024`. All four matched
+the 751616 reference frames from the project run. The ordinary observer and
+the three diagnostic runs recorded continuous device timestamps. Two further
+diagnostic runs through the project at 256 frames also matched the captured
+Master, including all five edits in the edited run. The earlier gap at frame
+77056 remains unexplained. Raw stock runs are in
+`/private/tmp/blue130-stock-pacing.JZOIGyL1/` on the reference Mac.
