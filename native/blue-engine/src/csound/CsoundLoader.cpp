@@ -37,6 +37,8 @@ csound::csoundCompileCSD_t CsoundLoader::csoundCompileCSD = nullptr;
 csound::csoundCompile_t CsoundLoader::csoundCompile = nullptr;
 csound::csoundStart_t CsoundLoader::csoundStart = nullptr;
 csound::csoundPerformKsmps_t CsoundLoader::csoundPerformKsmps = nullptr;
+csound::csoundGetSizeOfMYFLT_t CsoundLoader::csoundGetSizeOfMYFLT = nullptr;
+csound::csoundGetSpout_t CsoundLoader::csoundGetSpout = nullptr;
 csound::csoundEventString_t CsoundLoader::csoundEventString = nullptr;
 csound::csoundGetModule_t CsoundLoader::csoundGetModule = nullptr;
 csound::csoundSetRTAudioModule_t CsoundLoader::csoundSetRTAudioModule = nullptr;
@@ -178,6 +180,8 @@ void clearSymbols() {
   CsoundLoader::csoundCompile = nullptr;
   CsoundLoader::csoundStart = nullptr;
   CsoundLoader::csoundPerformKsmps = nullptr;
+  CsoundLoader::csoundGetSizeOfMYFLT = nullptr;
+  CsoundLoader::csoundGetSpout = nullptr;
   CsoundLoader::csoundEventString = nullptr;
   CsoundLoader::csoundGetModule = nullptr;
   CsoundLoader::csoundSetRTAudioModule = nullptr;
@@ -242,6 +246,10 @@ bool loadAllSymbols(void *handle, std::vector<std::string> &missingSymbols) {
                      missingSymbols);
   loadRequiredSymbol(handle, "csoundPerformKsmps",
                      CsoundLoader::csoundPerformKsmps, missingSymbols);
+  CsoundLoader::csoundGetSizeOfMYFLT = reinterpret_cast<csound::csoundGetSizeOfMYFLT_t>(
+      getSymbol(handle, "csoundGetSizeOfMYFLT"));
+  CsoundLoader::csoundGetSpout = reinterpret_cast<csound::csoundGetSpout_t>(
+      getSymbol(handle, "csoundGetSpout"));
   loadRequiredSymbol(handle, "csoundEventString",
                      CsoundLoader::csoundEventString, missingSymbols);
   loadRequiredSymbol(handle, "csoundGetModule", CsoundLoader::csoundGetModule,

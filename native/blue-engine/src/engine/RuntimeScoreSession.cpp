@@ -5,6 +5,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstdio>
+#include <map>
+#include <tuple>
 #include <string_view>
 
 namespace blue {
@@ -41,12 +43,14 @@ RuntimeScoreSession::RuntimeScoreSession(
     RuntimeScoreOwner owner, double sampleRate, uint32_t quantum,
     csound::CSOUND *csound, const csound::ScoreVoiceApi &host,
     AutomationManager::ChannelResolver channelResolver,
-    AutomationManager::BindingGenerationProvider bindingGeneration, bool clips)
+    AutomationManager::BindingGenerationProvider bindingGeneration, bool clips, bool shared)
     : owner_(owner), sampleRate_(sampleRate), quantum_(quantum),
-      capacity_(host.info.maxRecords), clips_(clips), csound_(csound), host_(host),
+      capacity_(host.info.maxRecords), clips_(clips), shared_(shared), csound_(csound), host_(host),
       channelResolver_(std::move(channelResolver)), bindingGeneration_(std::move(bindingGeneration)),
-      transport_(sampleRate, quantum) {
-  const size_t initialReserve = std::min<uint32_t>(capacity_, 4096);
+      transport_(sampleRate, quantum, shared),
+      sharedState_(shared ? makeSharedState() : nullptr, destroySharedState),
+      sharedDispatchFields_(shared ? std::make_unique<std::array<double, RUNTIME_SCORE_MAX_PFIELDS>>() : nullptr) {
+  const size_t initialReserve = std::min<size_t>(capacity_, RUNTIME_SCORE_MAX_VOICE_RECORDS);
   const char *profile = std::getenv("BLUE_RUNTIME_SCORE_PROFILE_BLOCKS");
   if (profile && std::string_view(profile) == "1") {
     blockProfile_ = std::make_unique<std::array<BlockProfile, 128>>();
@@ -69,7 +73,7 @@ RuntimeScoreSession::~RuntimeScoreSession() {
 }
 
 bool RuntimeScoreSession::prepareHost() {
-  if (capacity_ == 0 || capacity_ > 4096) {
+  if (capacity_ == 0 || capacity_ > RUNTIME_SCORE_MAX_VOICE_RECORDS) {
     return false;
   }
   return host_.prepare(csound_, capacity_) == 0;
@@ -162,7 +166,9 @@ RuntimeScoreSession::PreparedRevision::find(uint64_t key) const noexcept {
 }
 
 std::unique_ptr<RuntimeScoreSession::PreparedRevision>
-RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreRejection &failure) {
+RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreRejection &failure,
+                             RuntimeScoreSharedCandidate *shared,
+                             std::optional<RuntimeScoreSharedReaderDiagnostic> &readerDiagnostic) {
   failure.kind = Rejection::INVALID_SCORE;
   std::vector<RuntimeScoreTempoMap::Point> points;
   points.reserve(candidate.tempo.size());
@@ -170,11 +176,11 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
     points.push_back({point.beat, point.bpm, point.linear});
   }
   auto tempo = RuntimeScoreTempoMap::prepare(points);
-  if (candidate.clips.has_value() != clips_ ||
+  if (!shared && (candidate.clips.has_value() != clips_ ||
       (clips_ && (!candidate.events.empty() || !candidate.automations.empty() ||
                    candidate.tempo.size() != 1 || candidate.tempo.front().linear ||
                    candidate.endBeat != 0 || candidate.tailSeconds != 0 || candidate.loop ||
-                   candidate.reanchorBeat))) return nullptr;
+                   candidate.reanchorBeat)))) return nullptr;
   if (!tempo || !validFrame(tempo->secondsAt(candidate.endBeat) * sampleRate_)) {
     return nullptr;
   }
@@ -198,6 +204,24 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
                                           channelResolver_, bindingGeneration_),
       std::move(automatedChannels), candidate.loop, candidate.reanchorBeat, {}, std::nullopt, 0, {}, {}, {},
   });
+  if (shared) {
+    if (shared->scoreTrackKeys.size() != candidate.events.size() ||
+        shared->scoreOrder.size() != candidate.events.size() ||
+        shared->trackKeys.size() > RUNTIME_SCORE_MAX_CLIPS) return nullptr;
+    std::sort(shared->trackKeys.begin(), shared->trackKeys.end());
+    if ((!shared->trackKeys.empty() && !shared->trackKeys.front()) ||
+        std::adjacent_find(shared->trackKeys.begin(), shared->trackKeys.end()) != shared->trackKeys.end() ||
+        std::any_of(shared->scoreTrackKeys.begin(), shared->scoreTrackKeys.end(), [&](uint32_t key) {
+          return key && !std::binary_search(shared->trackKeys.begin(), shared->trackKeys.end(), key);
+        })) return nullptr;
+    revision->sharedTracks = std::move(shared->trackKeys);
+    sharedTimingStorage_.erase(std::remove_if(sharedTimingStorage_.begin(), sharedTimingStorage_.end(),
+        [](const auto &value) { return value.use_count() == 1; }), sharedTimingStorage_.end());
+    revision->sharedTiming = std::make_shared<SharedTiming>(
+        SharedTiming{revision->tempo, std::move(candidate.clipLaunchGrid)});
+    sharedTimingStorage_.push_back(revision->sharedTiming);
+    revision->sharedReaderEntries = std::move(shared->readerEntries);
+  }
   for (auto &[name, value] : candidate.fixedChannels) {
     revision->fixedChannels.push_back({std::move(name), value});
   }
@@ -227,12 +251,90 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
       failure = {Rejection::STARTS_PER_BLOCK, RUNTIME_SCORE_MAX_DUE_EVENTS};
       return nullptr;
     }
+    const auto trackKey = shared ? shared->scoreTrackKeys[size] : 0;
+    const bool automation = shared && host_.isAutomationTarget && host_.isAutomationTarget(csound_, event.pfields[0]);
+    if (automation && (trackKey != 0 || (event.pfields.size() != 4 && event.pfields.size() != 5))) return nullptr;
     revision->byKey.push_back(size);
-    revision->events.push_back({std::move(event), start, end});
+    revision->events.push_back({std::move(event), start, end, trackKey,
+                                shared ? shared->scoreOrder[size] : 0, std::nullopt, automation});
   }
   std::sort(revision->byKey.begin(), revision->byKey.end(), [&](size_t left, size_t right) {
     return revision->events[left].event.key < revision->events[right].event.key;
   });
+  if (shared) {
+    std::map<uint32_t, std::vector<const PreparedEvent *>> lanes;
+    for (const auto &event : revision->events) {
+      if (event.automation) lanes[static_cast<uint32_t>(event.event.pfields[0])].push_back(&event);
+    }
+    revision->sharedAutomationLanes.reserve(lanes.size());
+    for (auto &[target, events] : lanes) {
+      std::sort(events.begin(), events.end(), [](const auto *left, const auto *right) {
+        return std::tie(left->event.startBeat, left->event.pfields[2], left->scoreOrder) <
+               std::tie(right->event.startBeat, right->event.pfields[2], right->scoreOrder);
+      });
+      revision->sharedAutomationLanes.push_back(std::move(events));
+    }
+    std::vector<std::vector<const PreparedEvent *>> tracks(revision->sharedTracks.size() + 1);
+    for (const auto &event : revision->events) {
+      const auto index = event.trackKey == 0 ? 0 :
+          1 + std::lower_bound(revision->sharedTracks.begin(), revision->sharedTracks.end(), event.trackKey) -
+              revision->sharedTracks.begin();
+      tracks[index].push_back(&event);
+    }
+    revision->sharedBudgets.resize(tracks.size());
+    for (size_t i = 0; i < tracks.size(); ++i) {
+      const auto &events = tracks[i];
+      auto &budget = revision->sharedBudgets[i];
+      std::vector<long double> ends;
+      ends.reserve(events.size());
+      for (const auto *event : events) ends.push_back(event->endFrame + quantum_);
+      std::sort(ends.begin(), ends.end());
+      size_t firstStart = 0, firstEnd = 0;
+      for (size_t j = 0; j < events.size(); ++j) {
+        const auto frame = events[j]->startFrame;
+        while (frame - events[firstStart]->startFrame >= quantum_) ++firstStart;
+        while (firstEnd < ends.size() && ends[firstEnd] <= frame) ++firstEnd;
+        budget.starts = std::max(budget.starts, j + 1 - firstStart);
+        budget.voices = std::max(budget.voices, j + 1 - firstEnd);
+      }
+    }
+    const auto rejectScoreReader = [&](const PreparedEvent &row, RuntimeScoreReaderIssue issue) {
+      failure.kind = Rejection::STALE_BINDINGS;
+      readerDiagnostic = RuntimeScoreSharedReaderDiagnostic{issue, row.trackKey, 0, row.event.key};
+      return nullptr;
+    };
+    for (const auto &entry : revision->sharedReaderEntries) {
+      if (entry.clipInstanceId) continue;
+      const auto *event = revision->find(entry.eventKey);
+      if (!event) return nullptr;
+      if (event->reader || !hasSharedReaderFields(event->event)) {
+        return rejectScoreReader(*event, RuntimeScoreReaderIssue::INVALID_BINDING);
+      }
+      if (entry.entryFrame < entry.renderedStart || entry.entryFrame >= entry.renderedEnd) {
+        return rejectScoreReader(*event, RuntimeScoreReaderIssue::INVALID_ENTRY);
+      }
+      revision->events[event - revision->events.data()].reader = entry;
+    }
+    for (auto &row : revision->events) {
+      if (const auto issue = prepareSharedReader(row)) return rejectScoreReader(row, *issue);
+    }
+  }
+  if (shared && candidate.clips) {
+    const auto validTrack = [&](const auto &clip) {
+      return std::binary_search(revision->sharedTracks.begin(), revision->sharedTracks.end(), clip.trackKey);
+    };
+    if (!std::all_of(candidate.clips->begin(), candidate.clips->end(), validTrack)) return nullptr;
+    const long double framesPerBeat = sampleRate_ * 60.0L / candidate.tempo.front().bpm;
+    if (!prepareClips(std::move(*candidate.clips), framesPerBeat, *revision, failure, readerDiagnostic)) return nullptr;
+  }
+  if (shared) {
+    for (const auto &entry : revision->sharedReaderEntries) {
+      if (!entry.clipInstanceId) continue;
+      const auto index = revision->clipIndex(entry.clipInstanceId);
+      if (index == revision->clips.size() || !revision->clips[index]->audioReader ||
+          !revision->clips[index]->events.front().reader) return nullptr;
+    }
+  }
   if (clips_) {
     revision->launchMode = candidate.clipLaunchMode;
     if (revision->launchMode > ClipLaunchMode::FromProject ||
@@ -245,12 +347,18 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
           (revision->clipGrid.empty() ? start != 0 : start <= revision->clipGrid.back().startFrame)) return nullptr;
       revision->clipGrid.push_back({start, interval});
     }
-    if (!prepareClips(std::move(*candidate.clips), framesPerBeat, *revision, failure)) return nullptr;
-  } else if (!candidate.clipLaunchGrid.empty() || candidate.clipLaunchMode != ClipLaunchMode::FromStart) return nullptr;
+    if (!prepareClips(std::move(*candidate.clips), framesPerBeat, *revision, failure, readerDiagnostic)) return nullptr;
+  } else if (!shared && (!candidate.clipLaunchGrid.empty() || candidate.clipLaunchMode != ClipLaunchMode::FromStart)) return nullptr;
   return revision;
 }
 
 RuntimeScoreResult RuntimeScoreSession::publish(RuntimeScoreCandidate candidate, uint64_t channelReceipt) {
+  if (shared_) return {candidate.revision, Code::UNAVAILABLE};
+  return publishCandidate(std::move(candidate), channelReceipt, nullptr);
+}
+
+RuntimeScoreResult RuntimeScoreSession::publishCandidate(RuntimeScoreCandidate candidate, uint64_t channelReceipt,
+                                                       RuntimeScoreSharedCandidate *shared) {
   reclaim();
   const auto revision = candidate.revision;
   if (candidate.owner != owner_ || isClosed()) {
@@ -275,10 +383,12 @@ RuntimeScoreResult RuntimeScoreSession::publish(RuntimeScoreCandidate candidate,
     return {revision, Code::DEPENDENCY};
   }
   RuntimeScoreRejection rejection;
-  auto prepared = prepare(std::move(candidate), rejection);
+  std::optional<RuntimeScoreSharedReaderDiagnostic> readerDiagnostic;
+  auto prepared = prepare(std::move(candidate), rejection, shared, readerDiagnostic);
   if (!prepared) {
     highestRevision_ = revision;
     rejectedRevision_ = {revision, Code::REJECTED, 0, rejection};
+    rejectedReaderDiagnostic_ = readerDiagnostic;
     return rejectedRevision_;
   }
   prepared->channelReceipt = channelReceipt;
@@ -307,6 +417,7 @@ void RuntimeScoreSession::reclaim() noexcept {
       appliedFrame_ = result->frame;
       if (rejectedRevision_.identity == result->revision) {
         rejectedRevision_ = {};
+        rejectedReaderDiagnostic_.reset();
       }
     } else {
       acceptedRevision_ = appliedRevision_;
@@ -315,6 +426,19 @@ void RuntimeScoreSession::reclaim() noexcept {
       if (reason == Rejection::STARTS_PER_BLOCK) rejection.limit = RUNTIME_SCORE_MAX_DUE_EVENTS;
       if (reason == Rejection::VOICE_RECORDS) rejection.limit = capacity_;
       rejectedRevision_ = {result->revision, Code::REJECTED, 0, rejection};
+      rejectedReaderDiagnostic_.reset();
+    }
+  }
+  if (!preparedReaderStorage_.empty()) {
+    clipStorage_.erase(std::remove_if(clipStorage_.begin(), clipStorage_.end(),
+        [](const auto &clip) { return clip.use_count() == 1; }), clipStorage_.end());
+  }
+  for (auto reader = preparedReaderStorage_.begin(); reader != preparedReaderStorage_.end();) {
+    if (reader->second.use_count() == 1) {
+      reservedReaderSamples_ -= reader->second->samples.size();
+      reader = preparedReaderStorage_.erase(reader);
+    } else {
+      ++reader;
     }
   }
   const auto processed = controlProcessed_.load(std::memory_order_acquire);
@@ -577,8 +701,9 @@ bool RuntimeScoreSession::isChannelAutomated(const std::string &name) const noex
 
 RuntimeScoreSession::Boundary RuntimeScoreSession::boundary(uint64_t consumedChannelWrites) noexcept {
   currentProfile_ = nullptr;
-  observeVoices();
-  if (clips_ && faulted_) return Boundary::Failed;
+  sharedNaturalCompletion_ = false;
+  if (!shared_) observeVoices();
+  if ((clips_ || shared_) && faulted_) return Boundary::Failed;
   using Clock = std::chrono::steady_clock;
   using Nanos = std::chrono::nanoseconds;
   const auto adoptionStart = blockProfile_ ? Clock::now() : Clock::time_point{};
@@ -610,15 +735,23 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::boundary(uint64_t consumedCha
         next.bindingGeneration != (bindingGeneration_ ? bindingGeneration_() : 0)) {
       return reject(Rejection::STALE_BINDINGS);
     }
-    if (clips_) {
+    if (shared_) {
+      const auto reason = sharedPublicationBudget(next);
+      if (reason != Rejection::NONE) return reject(reason);
+    } else if (clips_) {
       const auto reason = adoptClips(next, previous);
       if (reason != Rejection::NONE) return reject(reason);
-    } else if (!reserveStarts(next, previous, staged)) {
+    } else if (!shared_ && !reserveStarts(next, previous, staged)) {
       return reject(capacity_ - voices_.size() < RUNTIME_SCORE_MAX_DUE_EVENTS
                     ? Rejection::VOICE_RECORDS : Rejection::STARTS_PER_BLOCK);
     }
     transport_ = staged;
-    if (next.reanchorBeat) {
+    if (shared_) {
+      recordSharedPublication(next);
+      adoptSharedTracks(next, previous);
+      if (previous) reconcile(next, *previous);
+      endSharedReleaseEvidence();
+    } else if (next.reanchorBeat) {
       releaseAll();
       dispatchPass_ = transport_.pass();
     } else if (previous && !clips_) {
@@ -632,6 +765,11 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::boundary(uint64_t consumedCha
   const bool adopted = adoption == decltype(publication_)::Adoption::Applied;
   const auto adoptionNs = blockProfile_ && adopted
       ? std::chrono::duration_cast<Nanos>(Clock::now() - adoptionStart).count() : -1;
+  if (shared_) {
+    const bool revisionUnavailable = waitingRevision != 0 ||
+        adoption == decltype(publication_)::Adoption::Rejected;
+    return sharedBoundary(publication_.active(), revisionUnavailable);
+  }
   const auto processed = processControls(waitingRevision);
   if (clips_) {
     if (!clipsStopped_) {
@@ -702,14 +840,20 @@ void RuntimeScoreSession::didPerformBlock() noexcept {
     const auto initNs = host_.performed(csound_);
     if (currentProfile_) currentProfile_->initNs = initNs;
   }
+  if (shared_) sharedDidPerformBlock();
   transport_.didPerformBlock();
+  if (shared_) captureShared();
 }
 
-void RuntimeScoreSession::finish() noexcept {
+void RuntimeScoreSession::finish(bool hostFailed) noexcept {
   closed_.store(true, std::memory_order_release);
   activeRevision_.store(nullptr, std::memory_order_release);
   clipsStopped_ = true;
   transport_.terminate();
+  if (shared_) {
+    faulted_ = faulted_ || hostFailed;
+    finishShared();
+  }
   auto read = controlProcessed_.load(std::memory_order_relaxed);
   const auto write = controlWrite_.load(std::memory_order_acquire);
   while (read != write) {

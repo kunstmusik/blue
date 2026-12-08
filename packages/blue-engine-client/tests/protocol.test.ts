@@ -41,12 +41,282 @@ import {
   encodeRuntimeScoreClipsStatus,
   decodeRuntimeScoreClipsStatus,
   encodeRuntimeScorePublish,
+  encodeRuntimeScoreSharedPublish,
   encodeRuntimeScoreControl,
   encodeRuntimeScoreRetire,
   decodeRuntimeScoreStatus,
   decodeRuntimeScoreResult,
   type RuntimeScoreCandidate,
+  type RuntimeScoreSharedCandidate,
 } from '../src/runtime-score-protocol';
+
+import {
+  decodeRuntimeScoreSharedResult,
+  decodeRuntimeScoreSharedSnapshot,
+  encodeRuntimeScoreSharedControl,
+  encodeRuntimeScoreSharedRead,
+  type RuntimeScoreSharedControl,
+} from '../src/runtime-score-shared-protocol';
+
+describe('Shared Score wire format', () => {
+  const fixtures = readFileSync(
+    new URL('../../../native/blue-engine/tests/fixtures/shared-playback-wire.tsv', import.meta.url),
+    'utf8',
+  )
+    .trim()
+    .split('\n')
+    .slice(1)
+    .map((row) => {
+      const [name, type, valid, hex] = row.split('\t');
+      return { name, type, valid: valid === '1', bytes: Buffer.from(hex, 'hex') };
+    });
+
+  const owner = { sessionId: 9_007_199_254_740_993n, generation: 0xfedc_ba98_7654_3210n };
+  const revision = 9_007_199_254_740_999n;
+  const runToken = 0x8000_0000_0000_0015n;
+  const instanceId = 0x8000_0000_0000_0002n;
+  const commandId = 0xffff_ffff_ffff_fffen;
+  const frame = 0xf000_0000_0000_0001n;
+  const candidate: RuntimeScoreSharedCandidate = {
+    owner,
+    revision,
+    expectedAppliedRevision: revision - 1n,
+    endBeat: 8,
+    tailSeconds: 0.25,
+    tempo: [{ beat: 0, bpm: 120, linear: false }],
+    events: [
+      { key: 9n, startBeat: 0.125, endBeat: 1.25, pfields: [7.25, 0.125, 1.125, -0.5] },
+      { key: 10n, startBeat: 0.125, endBeat: 0.5, pfields: [7.125, 0.125, 0.375, 4] },
+    ],
+    automations: [],
+    clips: [
+      {
+        trackKey: 8,
+        instanceId,
+        durationBeats: 4,
+        loop: true,
+        audioReader: true,
+        events: [{ key: 11n, startBeat: 0, endBeat: 4, pfields: [7.25, 0, 4] }],
+      },
+    ],
+    trackKeys: [7, 8],
+    scoreTrackKeys: [7, 0],
+    scoreOrder: [1, 0],
+    readerEntries: [
+      {
+        clipInstanceId: instanceId,
+        eventKey: 11n,
+        mediaId: 12n,
+        mediaRevision: revision,
+        renderedStart: 10n,
+        renderedEnd: 40n,
+        entryFrame: 20n,
+      },
+    ],
+  };
+  const fence = { owner, requiredAppliedRevision: revision, runToken, commandId };
+  const reserve = {
+    ...fence,
+    kind: 'reserve',
+    grid: 'bar',
+    crossing: { beat: 20, pass: 4n },
+    changes: [
+      { trackKey: 7, source: { kind: 'score' }, entry: 'triggerFromStart' },
+      { trackKey: 8, source: { kind: 'clip', instanceId }, entry: 'legatoFromProject' },
+    ],
+  } satisfies RuntimeScoreSharedControl;
+
+  it('encodes mixed publications and all golden requests with the v2 envelope', () => {
+    const requests = new Map([
+      ['mixed', encodeRuntimeScoreSharedPublish(candidate)],
+      ['capture-crossing', encodeRuntimeScoreSharedControl(reserve)],
+      [
+        'prepared-return',
+        encodeRuntimeScoreSharedControl({
+          ...fence,
+          kind: 'reserve',
+          grid: 'immediate',
+          prepared: true,
+          changes: [reserve.changes[0]!],
+        }),
+      ],
+      [
+        'resume-parked',
+        encodeRuntimeScoreSharedControl({
+          ...fence,
+          runToken: 0n,
+          kind: 'play',
+          positionBeat: 0,
+          boundedEndBeat: 8,
+        }),
+      ],
+      [
+        'ready',
+        encodeRuntimeScoreSharedControl({
+          ...fence,
+          kind: 'ready',
+          commandId: commandId + 1n,
+          targetCommandId: commandId,
+        }),
+      ],
+      [
+        'cancel',
+        encodeRuntimeScoreSharedControl({
+          ...fence,
+          kind: 'cancel',
+          commandId: commandId + 1n,
+          targetCommandId: commandId,
+          trackKeys: [7],
+        }),
+      ],
+      [
+        'stop-all-clips',
+        encodeRuntimeScoreSharedControl({ ...fence, kind: 'stop-all-clips', grid: 'bar' }),
+      ],
+      [
+        'stop-clip',
+        encodeRuntimeScoreSharedControl({ ...fence, kind: 'stop-clip', trackKey: 8, instanceId }),
+      ],
+      ['read-current', encodeRuntimeScoreSharedRead()],
+      ['read-after', encodeRuntimeScoreSharedRead({ owner, afterRecord: frame })],
+    ]);
+    for (const row of fixtures.filter((entry) => entry.valid && entry.type === 'request')) {
+      expect(requests.get(row.name), row.name).toEqual(row.bytes);
+    }
+    expect(() => encodeRuntimeScorePublish(candidate)).toThrow();
+  });
+
+  it('rejects invalid ownership, membership, frame spans and combined counts before sending', () => {
+    expect(() => encodeRuntimeScoreSharedPublish({ ...candidate, trackKeys: [7, 7] })).toThrow();
+    expect(() =>
+      encodeRuntimeScoreSharedPublish({ ...candidate, scoreTrackKeys: [42, 0] }),
+    ).toThrow();
+    expect(() => encodeRuntimeScoreSharedPublish({ ...candidate, scoreOrder: [0, 0] })).toThrow();
+    expect(() =>
+      encodeRuntimeScoreSharedPublish({
+        ...candidate,
+        readerEntries: [{ ...candidate.readerEntries![0]!, entryFrame: 40n }],
+      }),
+    ).toThrow();
+    const events = Array.from({ length: 8192 }, (_, i) => ({
+      key: BigInt(i + 1),
+      startBeat: 0,
+      endBeat: 1,
+      pfields: [1, 0, 1],
+    }));
+    expect(() =>
+      encodeRuntimeScoreSharedPublish({
+        ...candidate,
+        events,
+        scoreTrackKeys: events.map(() => 7),
+        scoreOrder: events.map((_, i) => i),
+      }),
+    ).toThrow('counts');
+    expect(() =>
+      encodeRuntimeScoreSharedControl({
+        ...reserve,
+        changes: [reserve.changes[0]!, reserve.changes[0]!],
+      }),
+    ).toThrow();
+    expect(() =>
+      encodeRuntimeScoreSharedControl({ ...fence, kind: 'stop', commandId: 0n }),
+    ).toThrow();
+    expect(() =>
+      encodeRuntimeScoreSharedControl({
+        ...fence,
+        kind: 'ready',
+        targetCommandId: commandId,
+      }),
+    ).toThrow();
+    expect(() =>
+      encodeRuntimeScoreSharedControl({ ...fence, kind: 'stop-clip', trackKey: 0, instanceId }),
+    ).toThrow();
+    expect(() =>
+      encodeRuntimeScoreSharedControl({ ...fence, kind: 'stop-clip', trackKey: 8, instanceId: 0n }),
+    ).toThrow();
+    expect(() => encodeRuntimeScoreSharedRead({ afterRecord: frame })).toThrow();
+  });
+
+  it.each(fixtures.filter((entry) => entry.type === 'result'))('decodes result $name', (row) => {
+    if (!row.valid) {
+      expect(() => decodeRuntimeScoreSharedResult(row.bytes)).toThrow();
+      return;
+    }
+    const result = decodeRuntimeScoreSharedResult(row.bytes);
+    if (row.name === 'reader-capacity') {
+      expect(result).toMatchObject({
+        kind: 'publish',
+        code: 'rejected',
+        identity: commandId,
+        revision,
+        reason: 'missing-binding',
+        readerDiagnostic: {
+          issue: 'capacity',
+          trackKey: 8,
+          clipInstanceId: instanceId,
+          eventKey: 11n,
+        },
+      });
+      return;
+    }
+    expect(result.readerDiagnostic).toBeUndefined();
+    expect(result.code).toBe(row.name.startsWith('applied') ? 'applied' : row.name);
+    expect(result.identity).toBe(row.name === 'ready' ? commandId + 1n : commandId);
+    expect(result.runToken).toBe(runToken);
+    expect(result.revision).toBe(revision);
+    expect(result.crossing?.frame).toBe(row.name === 'applied-frame-zero' ? 0n : frame);
+    expect(result.members[1]?.source).toEqual({ kind: 'clip', instanceId });
+    if (result.code === 'applied') expect(result.effective?.frame).toBe(result.crossing?.frame);
+  });
+
+  it.each(fixtures.filter((entry) => entry.type === 'snapshot'))(
+    'decodes snapshot $name',
+    (row) => {
+      if (!row.valid) {
+        expect(() => decodeRuntimeScoreSharedSnapshot(row.bytes)).toThrow();
+        return;
+      }
+      const snapshot = decodeRuntimeScoreSharedSnapshot(row.bytes);
+      expect(snapshot.owner).toEqual(owner);
+      expect(snapshot.runToken).toBe(runToken);
+      expect(snapshot.frame).toBe(frame);
+      expect(snapshot.overflow).toBe(row.name === 'snapshot-overflow');
+      if (row.name === 'snapshot-retirement' || row.name === 'snapshot-score-readers') {
+        expect(snapshot.retirementThroughCommandId).toBe(commandId);
+        expect(snapshot.retainedClips).toEqual([
+          { instanceId, mediaRevision: 0n },
+          { instanceId, mediaRevision: revision },
+        ]);
+      } else {
+        expect(snapshot.retainedClips).toBeUndefined();
+        expect(snapshot.retirementThroughCommandId).toBeUndefined();
+      }
+      if (row.name === 'snapshot-score-readers') {
+        expect(snapshot.retainedScoreReaders).toEqual([
+          { mediaId: instanceId, mediaRevision: revision },
+          { mediaId: instanceId, mediaRevision: revision + 1n },
+        ]);
+      } else {
+        expect(snapshot.retainedScoreReaders).toBeUndefined();
+      }
+      expect(snapshot.scoreParticipating).toBe(true);
+      expect(snapshot.tracks[1]).toEqual({
+        trackKey: 8,
+        source: { kind: 'clip', instanceId },
+        pending: {
+          commandId: commandId - 1n,
+          source: { kind: 'stopped' },
+          crossing: { beat: 24, pass: 4n, frame: frame + 64n },
+        },
+      });
+      expect(snapshot.results[0]?.identity).toBe(commandId);
+      expect(snapshot.records[0]).toMatchObject({
+        sequence: frame,
+        releases: [{ trackKey: 7, voiceHandle: frame - 1n, generation: runToken }],
+      });
+    },
+  );
+});
 
 describe('Runtime Score wire format', () => {
   const fixtures = readFileSync(

@@ -71,16 +71,16 @@ void RuntimeScoreSession::reconcile(const PreparedRevision &next,
   const auto frame = transport_.frame();
   const auto pass = transport_.pass();
   const auto firstFinished = std::remove_if(voices_.begin(), voices_.end(), [&](Voice &voice) {
-    if (voice.releasing || voice.pass != pass) {
+    if (voice.releasing || voice.clipId || voice.pass != pass) {
       return false;
     }
     const auto *before = previous.find(voice.key);
     const auto *after = next.find(voice.key);
-    if (!before || !after || before->event.startBeat != after->event.startBeat) {
+    if (!before || !after || before->trackKey != after->trackKey || before->event.startBeat != after->event.startBeat) {
       return release(voice);
     }
 
-    if (!sameFields(before->event, after->event)) {
+    if (!sameFields(before->event, after->event) || (shared_ && before->preparedReader != after->preparedReader)) {
       return release(voice);
     }
 
@@ -108,6 +108,7 @@ bool RuntimeScoreSession::release(Voice &voice) noexcept {
     return false;
   }
   voice.releasing = true;
+  if (shared_) recordSharedRelease(voice);
   if (state == kFinished) {
     if (host_.acknowledge(csound_, voice.trigger) == 0) {
       return true;
@@ -163,11 +164,14 @@ void RuntimeScoreSession::recordDispatchFailure(uint64_t trigger, int32_t error)
   ++dispatchFailures_;
   lastFailedTrigger_ = trigger;
   lastDispatchError_ = error;
-  if (clips_) faulted_ = true;
+  if (clips_ || shared_) faulted_ = true;
 }
 
 void RuntimeScoreSession::dispatch(const PreparedEvent &event, uint64_t pass,
-                                   long double remaining, uint64_t clipId, long double deadline) noexcept {
+                                   long double remaining, uint64_t clipId, long double deadline,
+                                   double audibleStart, long double readerOffset,
+                                   std::optional<double> audibleDuration, std::optional<double> scheduledDuration,
+                                   std::optional<std::pair<double, double>> automationValues) noexcept {
   if (voices_.size() >= capacity_) {
     recordDispatchFailure(0, kDispatchCapacity);
     return;
@@ -179,9 +183,36 @@ void RuntimeScoreSession::dispatch(const PreparedEvent &event, uint64_t pass,
   }
 
   const auto &fields = event.event.pfields;
+  const double *payload = fields.data();
+  if (automationValues) {
+    auto &scratch = *sharedDispatchFields_;
+    std::copy(fields.begin(), fields.end(), scratch.begin());
+    scratch[3] = automationValues->first;
+    if (fields.size() == 5) scratch[4] = automationValues->second;
+    payload = scratch.data();
+  } else if (shared_ && readerOffset > 0) {
+    auto &scratch = *sharedDispatchFields_;
+    std::copy(fields.begin(), fields.end(), scratch.begin());
+    const auto offset = static_cast<double>(readerOffset / sampleRate_);
+    scratch[5] += offset;
+    if (fields.size() == 14) scratch[13] += offset;
+    payload = scratch.data();
+  }
   const uint64_t id = nextTrigger_++;
-  const auto result = host_.dispatch(csound_, id, fields.data(), static_cast<uint32_t>(fields.size()),
-                                     static_cast<double>(remaining / sampleRate_));
+  const double duration = audibleDuration.value_or(static_cast<double>(remaining / sampleRate_));
+  const auto count = static_cast<uint32_t>(fields.size());
+  const double start = audibleStart < 0 ? fields[1] : audibleStart;
+  int32_t result;
+  if (shared_ && scheduledDuration && event.preparedReader && host_.dispatchWithReader) {
+    result = host_.dispatchWithReader(csound_, id, payload, count, duration, start, *scheduledDuration,
+                                      event.preparedReader.get());
+  } else if (shared_ && scheduledDuration && host_.dispatchWithTiming) {
+    result = host_.dispatchWithTiming(csound_, id, payload, count, duration, start, *scheduledDuration);
+  } else if (shared_ && host_.dispatchWithStart) {
+    result = host_.dispatchWithStart(csound_, id, payload, count, duration, start);
+  } else {
+    result = host_.dispatch(csound_, id, payload, count, duration);
+  }
   if (result != 0) {
     recordDispatchFailure(id, result);
     faulted_ = faulted_ || result == kTrackingFault;
@@ -214,7 +245,9 @@ void RuntimeScoreSession::dispatch(const PreparedEvent &event, uint64_t pass,
   const auto originalScoreEnd = static_cast<long double>(now) +
                                 (event.endFrame - transport_.projectFrame());
   voices_.push_back({id, outcome.activation, event.event.key, pass, originalScoreEnd,
-                    clipId ? deadline : std::numeric_limits<long double>::infinity(), false, clipId});
+                    clipId ? deadline : std::numeric_limits<long double>::infinity(), false, clipId, event.trackKey,
+                    clipId == 0 && event.trackKey != 0 && event.reader.has_value(),
+                    event.reader ? event.reader->mediaRevision : 0, event.preparedReader});
 }
 
 } // namespace blue

@@ -6,6 +6,7 @@ import type { NoteList } from '../sound-objects/note-list';
 
 // Numeric targets emitted into this transient Clips orchestra. Named helpers still compile normally.
 export const compiledClipTargets = new WeakMap<CompileData, Set<number>>();
+export const sharedPlaybackCompilations = new WeakSet<CompileData>();
 
 export const MAX_RUNTIME_SCORE_EVENTS = 8192;
 export const MAX_RUNTIME_SCORE_PFIELDS = 32_767;
@@ -18,18 +19,68 @@ export interface RuntimePianoRollSource {
   readonly placementKey: string;
   readonly noteKeys: ReadonlyMap<PianoNote, string>;
   readonly budget: { remainingFields: number };
+  readonly owner?: SharedScoreOwner;
+}
+
+export interface SharedScoreOwner {
+  readonly trackId: string | null;
+  readonly reader: boolean;
+  readonly automation?: boolean;
+}
+
+export interface SharedScoreSource {
+  readonly placementKey: string;
+  readonly owner: SharedScoreOwner;
+}
+
+interface PerformedTrackNote {
+  trackId: string;
+  placement?: object;
+}
+
+const PERFORMED_SOURCES = new WeakMap<CompileData, WeakMap<Note, PerformedTrackNote>>();
+
+export function collectPerformedTrackNotes(compileData: CompileData) {
+  const notes = new WeakMap<Note, PerformedTrackNote>();
+  PERFORMED_SOURCES.set(compileData, notes);
+  return notes;
+}
+
+export function recordPerformedTrackNotes(
+  compileData: CompileData,
+  trackId: string,
+  notes: Iterable<Note>,
+  placement?: object,
+): void {
+  const sources = PERFORMED_SOURCES.get(compileData);
+  if (!sources) return;
+  for (const note of notes) {
+    if (!sources.has(note)) sources.set(note, { trackId, placement });
+  }
 }
 
 const SOURCE_KEYS = new WeakMap<CompileData, ReadonlyMap<PianoRoll, RuntimePianoRollSource>>();
+const SHARED_SOURCES = new WeakMap<
+  CompileData,
+  { sources: ReadonlyMap<object, SharedScoreSource>; budget: RuntimePianoRollSource['budget'] }
+>();
 const CLIP_SCORE_BUDGETS = new WeakMap<CompileData, RuntimePianoRollSource['budget']>();
-const EVENTS = new WeakMap<Note, { key: string; budget: RuntimePianoRollSource['budget'] }>();
+const EVENTS = new WeakMap<
+  Note,
+  { key: string; budget: RuntimePianoRollSource['budget']; owner?: SharedScoreOwner }
+>();
 
-function recordEvent(note: Note, key: string, budget: RuntimePianoRollSource['budget']): void {
+function recordEvent(
+  note: Note,
+  key: string,
+  budget: RuntimePianoRollSource['budget'],
+  owner?: SharedScoreOwner,
+): void {
   if (note.getPCount() > budget.remainingFields) {
     throw new Error('Runtime Score numeric fields exceed the 4 MiB revision capacity.');
   }
   budget.remainingFields -= note.getPCount();
-  EVENTS.set(note, { key, budget });
+  EVENTS.set(note, { key, budget, owner });
 }
 
 export function setRuntimeScoreSources(
@@ -43,7 +94,55 @@ export function beginRuntimeClipScore(compileData: CompileData): void {
   CLIP_SCORE_BUDGETS.set(compileData, { remainingFields: MAX_RUNTIME_SCORE_TOTAL_PFIELDS });
 }
 
-export function recordRuntimeClipScoreNotes(compileData: CompileData, notes: NoteList): void {
+export function setSharedScoreSources(
+  compileData: CompileData,
+  sources: ReadonlyMap<object, SharedScoreSource>,
+  budget: RuntimePianoRollSource['budget'],
+): void {
+  SHARED_SOURCES.set(compileData, { sources, budget });
+}
+
+export function recordSharedAutomation(
+  compileData: CompileData,
+  channel: string,
+  notes: NoteList,
+): void {
+  const shared = SHARED_SOURCES.get(compileData);
+  if (!shared) return;
+  let order = 0;
+  for (const note of notes)
+    recordEvent(note, JSON.stringify(['automation', channel, order++]), shared.budget, {
+      trackId: null,
+      reader: false,
+      automation: true,
+    });
+}
+
+export function recordSharedScoreReader(compileData: CompileData, clip: object, note: Note): void {
+  const shared = SHARED_SOURCES.get(compileData);
+  const source = shared?.sources.get(clip);
+  if (shared && source) recordEvent(note, source.placementKey, shared.budget, source.owner);
+}
+
+export function recordRuntimeClipScoreNotes(
+  compileData: CompileData,
+  placement: object,
+  notes: NoteList,
+): void {
+  const shared = SHARED_SOURCES.get(compileData);
+  const source = shared?.sources.get(placement);
+  if (shared && source) {
+    let index = 0;
+    for (const note of notes) {
+      recordEvent(
+        note,
+        JSON.stringify([source.placementKey, index++]),
+        shared.budget,
+        source.owner,
+      );
+    }
+    return;
+  }
   const budget = CLIP_SCORE_BUDGETS.get(compileData);
   if (!budget) return;
   let index = 0;
@@ -65,6 +164,10 @@ export function getRuntimeScoreEventKey(note: Note): string | undefined {
   return EVENTS.get(note)?.key;
 }
 
+export function getSharedScoreEventOwner(note: Note): SharedScoreOwner | undefined {
+  return EVENTS.get(note)?.owner;
+}
+
 export function recordRuntimeScoreEvent(
   generated: Note | null,
   source: RuntimePianoRollSource,
@@ -79,7 +182,12 @@ export function recordRuntimeScoreEvent(
       throw new Error('Runtime Score requires finite numeric PianoRoll fields.');
     }
   }
-  recordEvent(generated, JSON.stringify([source.placementKey, noteKey]), source.budget);
+  recordEvent(
+    generated,
+    JSON.stringify([source.placementKey, noteKey]),
+    source.budget,
+    source.owner,
+  );
 }
 
 // Repeat generation replaces its source list with the occurrences it actually emits.
@@ -92,5 +200,7 @@ export function releaseRuntimeScoreFields(notes: Iterable<Note>): void {
 
 export function deriveRuntimeScoreEvent(source: Note, event: Note, repetition: number): void {
   const original = EVENTS.get(source);
-  if (original) recordEvent(event, `${original.key}/repeat:${repetition}`, original.budget);
+  if (original) {
+    recordEvent(event, `${original.key}/repeat:${repetition}`, original.budget, original.owner);
+  }
 }

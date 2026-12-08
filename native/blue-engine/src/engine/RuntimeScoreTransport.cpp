@@ -123,8 +123,8 @@ double RuntimeScoreTempoMap::firstEligibleBeat(long double frame, double sampleR
   return first;
 }
 
-RuntimeScoreTransport::RuntimeScoreTransport(double sampleRate, uint32_t quantum) noexcept
-    : sampleRate_(sampleRate), quantum_(quantum) {}
+RuntimeScoreTransport::RuntimeScoreTransport(double sampleRate, uint32_t quantum, bool nearest) noexcept
+    : sampleRate_(sampleRate), quantum_(quantum), nearest_(nearest) {}
 
 bool RuntimeScoreTransport::Window::contains(long double projectFrame) const noexcept {
   return (projectFrame > begin || (includeBegin && projectFrame == begin)) &&
@@ -143,13 +143,13 @@ long double RuntimeScoreTransport::projectFrameAt(double beat) const noexcept {
   return map_ ? map_->secondsAt(beat) * sampleRate_ : 0;
 }
 
-RuntimeScoreTransport::Position RuntimeScoreTransport::position() const noexcept {
+RuntimeScoreTransport::Position RuntimeScoreTransport::position(long double advance) const noexcept {
   if (state_ != State::Playing) {
     return anchor_;
   }
-  const long double advanced = anchor_.projectFrame + (frame_ - anchorFrame_);
+  const long double advanced = anchor_.projectFrame + (frame_ - anchorFrame_) + advance;
   if (!loop_) {
-    return {std::min(advanced, end_), anchor_.pass};
+    return {openEnded() ? advanced : std::min(advanced, effectiveEnd()), anchor_.pass};
   }
   if (advanced < loopEnd_) {
     return {advanced, anchor_.pass};
@@ -240,8 +240,8 @@ bool RuntimeScoreTransport::adopt(const RuntimeScoreTempoMap &map, double endBea
   if (loop_) {
     loopStart_ = projectFrameAt(loop_->startBeat);
     loopEnd_ = projectFrameAt(loop_->endBeat);
-  } else if (current.projectFrame > end_) {
-    current.projectFrame = end_;
+  } else if (!openEnded() && current.projectFrame > effectiveEnd()) {
+    current.projectFrame = effectiveEnd();
     if (state_ == State::Paused) pausedBeat_ = endBeat;
   }
   reanchor(current);
@@ -250,7 +250,7 @@ bool RuntimeScoreTransport::adopt(const RuntimeScoreTempoMap &map, double endBea
 
 double RuntimeScoreTransport::startBeatFor(double requestedBeat) const noexcept {
   if (loop_) return requestedBeat >= loop_->endBeat ? loop_->startBeat : requestedBeat;
-  return std::min(requestedBeat, endBeat_);
+  return openEnded() ? requestedBeat : std::min(requestedBeat, effectiveEndBeat());
 }
 
 bool RuntimeScoreTransport::play(double beat) noexcept {
@@ -368,9 +368,9 @@ void RuntimeScoreTransport::applyLoop(std::optional<Loop> loop, Position current
         if (state_ == State::Paused) pausedBeat_ = loop_->startBeat;
       }
     }
-  } else if (current.projectFrame > end_) {
-    current.projectFrame = end_;
-    if (state_ == State::Paused) pausedBeat_ = map_->beatAt(static_cast<double>(end_ / sampleRate_));
+  } else if (!openEnded() && current.projectFrame > effectiveEnd()) {
+    current.projectFrame = effectiveEnd();
+    if (state_ == State::Paused) pausedBeat_ = map_->beatAt(static_cast<double>(effectiveEnd() / sampleRate_));
   }
   if (!crossedLoop_ && (lastDispatch_.pass != current.pass ||
                         lastDispatch_.projectFrame > current.projectFrame)) {
@@ -399,16 +399,22 @@ bool RuntimeScoreTransport::stop() noexcept {
 
 RuntimeScoreTransport::Due RuntimeScoreTransport::boundary(bool hasVoices) noexcept {
   Due due;
-  if (state_ == State::Draining && (!hasVoices || frame_ >= drainDeadline_)) {
+  const bool keepMixerTail = nearest_ && !stopRequested_ && tailFrames_ > 0;
+  if (state_ == State::Draining && ((!hasVoices && !keepMixerTail) || frame_ >= drainDeadline_)) {
     state_ = stopRequested_ ? State::Stopped : State::Completed;
   }
   if (state_ != State::Playing) {
     return due;
   }
 
-  const auto now = position();
-  const bool endReached = !loop_ && now.projectFrame >= end_;
-  const auto endBeat = endReached ? std::optional<double>{endBeat_} : std::nullopt;
+  // Stock Score onsets round to the nearest control period with ties in the
+  // incoming block. The upper midpoint is therefore an exclusive edge.
+  const auto lookahead = nearest_ ? quantum_ / 2.L : 0;
+  const auto now = position(lookahead);
+  const auto nominalEnd = nominalStreamFrame(effectiveEnd(), now.pass);
+  const bool endReached = !loop_ && !openEnded() &&
+      (nearest_ ? nominalEnd < frame_ + lookahead : now.projectFrame >= effectiveEnd());
+  const auto endBeat = endReached ? std::optional<double>{effectiveEndBeat()} : std::nullopt;
   if (now.pass != lastDispatch_.pass && (loop_ || crossedLoop_)) {
     const auto &range = crossedLoop_ ? *crossedLoop_ : *loop_;
     const auto start = crossedLoop_ ? projectFrameAt(crossedLoop_->startBeat) : loopStart_;
@@ -419,11 +425,11 @@ RuntimeScoreTransport::Due RuntimeScoreTransport::boundary(bool hasVoices) noexc
       due.windows[due.size++] = beforeWrap;
     }
     due.windows[due.size++] = {std::min(start, now.projectFrame), now.projectFrame, now.pass,
-                              true, !endReached, range.startBeat, endBeat};
+                              true, !nearest_ && !endReached, range.startBeat, endBeat};
   } else if ((lastDispatch_.projectFrame < now.projectFrame || firstBeat_ || (includeLast_ && !endReached)) &&
              !(endBeat && firstBeat_ && *firstBeat_ >= *endBeat)) {
     due.windows[due.size++] = {lastDispatch_.projectFrame, now.projectFrame, now.pass,
-                              includeLast_, !endReached, firstBeat_, endBeat};
+                              includeLast_, !nearest_ && !endReached, firstBeat_, endBeat};
   }
   // A new projection can place even the old, already consumed onset past the
   // current numeric frame. Keep its beat cutoff until this pass catches up.
@@ -432,11 +438,15 @@ RuntimeScoreTransport::Due RuntimeScoreTransport::boundary(bool hasVoices) noexc
   }
   lastDispatch_ = now;
   crossedLoop_.reset();
-  includeLast_ = false;
+  includeLast_ = nearest_;
 
   if (endReached) {
+    if (nearest_) due.boundedEnd = boundedEnd_;
     startDrain(now);
-    if (due.size == 0 && !hasVoices) {
+    if (keepMixerTail) {
+      drainDeadline_ = std::floor((nominalEnd + tailFrames_) / quantum_ + 0.5L) * quantum_;
+    }
+    if (due.size == 0 && !hasVoices && !keepMixerTail) {
       state_ = State::Completed;
     }
   }
@@ -448,6 +458,46 @@ void RuntimeScoreTransport::terminate() noexcept {
     reanchor(position());
     state_ = State::Stopped;
   }
+}
+
+bool RuntimeScoreTransport::setBoundedEnd(std::optional<double> beat) noexcept {
+  if (beat && (!map_ || !validProjectFrame(projectFrameAt(*beat)))) return false;
+  boundedEnd_ = beat;
+  return true;
+}
+
+long double RuntimeScoreTransport::nominalStreamFrame(long double projectFrame, uint64_t pass) const noexcept {
+  const long double passes = pass >= anchor_.pass
+      ? static_cast<long double>(pass - anchor_.pass)
+      : -static_cast<long double>(anchor_.pass - pass);
+  const long double elapsed = projectFrame - anchor_.projectFrame;
+  return anchorFrame_ + (loop_ ? elapsed + passes * (loopEnd_ - loopStart_) : elapsed);
+}
+
+std::optional<uint64_t> RuntimeScoreTransport::frameAt(double beat, uint64_t pass) const noexcept {
+  if (!map_ || state_ != State::Playing) return std::nullopt;
+  const auto target = projectFrameAt(beat);
+  const auto now = position();
+  if (!validProjectFrame(target) || pass < now.pass ||
+      (!loop_ && (pass != now.pass || (!openEnded() && target >= effectiveEnd()))) ||
+      (loop_ && (target >= loopEnd_ || (pass > now.pass && target < loopStart_)))) return std::nullopt;
+  long double delta = target - now.projectFrame;
+  if (loop_ && pass > now.pass) delta += (pass - now.pass) * (loopEnd_ - loopStart_);
+  const long double offset = std::floor(delta / quantum_ + 0.5L) * quantum_;
+  if (offset < 0 || offset >= static_cast<long double>(UINT64_MAX - frame_)) return std::nullopt;
+  return frame_ + static_cast<uint64_t>(offset);
+}
+
+double RuntimeScoreTransport::firstOpenBeat() const noexcept {
+  if (!map_) return 0;
+  const auto frame = std::max(0.L, position().projectFrame - quantum_ / 2.L);
+  return map_->firstEligibleBeat(frame, sampleRate_, true);
+}
+
+void RuntimeScoreTransport::park() noexcept {
+  reanchor(position());
+  state_ = State::Stopped;
+  crossedLoop_.reset();
 }
 
 void RuntimeScoreTransport::didPerformBlock() noexcept {

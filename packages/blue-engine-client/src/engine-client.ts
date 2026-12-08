@@ -19,6 +19,7 @@ import {
   RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
   RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
   RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
+  RUNTIME_SCORE_SHARED_FEATURE,
   decodeEngineCapabilitiesJson,
   EngineCapabilities,
   hasEngineFeature,
@@ -58,6 +59,9 @@ import {
   CMD_RUNTIME_SCORE_PUBLISH,
   CMD_RUNTIME_SCORE_CONTROL,
   CMD_RUNTIME_SCORE_RETIRE,
+  CMD_RUNTIME_SCORE_SHARED_PUBLISH,
+  CMD_RUNTIME_SCORE_SHARED_CONTROL,
+  CMD_RUNTIME_SCORE_SHARED_READ,
   CMD_CREATE_CHANNEL,
   CMD_SET_CHANNEL,
   CMD_GET_CHANNEL,
@@ -88,6 +92,7 @@ import {
   decodeRuntimeScoreStatus,
   encodeRuntimeScoreControl,
   encodeRuntimeScorePublish,
+  encodeRuntimeScoreSharedPublish,
   encodeRuntimeScoreRetire,
   encodeRuntimeScoreStatus,
   type RuntimeScoreCandidate,
@@ -97,7 +102,19 @@ import {
   type RuntimeScoreStatus,
   type RuntimeScoreClipsFeedback,
   type RuntimeScoreClipsStatus,
+  type RuntimeScoreSharedCandidate,
 } from './runtime-score-protocol';
+import {
+  decodeRuntimeScoreSharedResult,
+  decodeRuntimeScoreSharedSnapshot,
+  encodeRuntimeScoreSharedControl,
+  encodeRuntimeScoreSharedRead,
+  type RuntimeScoreSharedControl,
+  type RuntimeScoreSharedKind,
+  type RuntimeScoreSharedRead,
+  type RuntimeScoreSharedResult,
+  type RuntimeScoreSharedSnapshot,
+} from './runtime-score-shared-protocol';
 
 // Status codes (from engine protocol)
 const STATUS_OK = 0x00;
@@ -160,6 +177,14 @@ export type RuntimeScoreClipsStatusReply =
 export type RuntimeScoreClipsFeedbackReply =
   | { ok: true; feedback: RuntimeScoreClipsFeedback }
   | { ok: false; message: string };
+
+export type RuntimeScoreSharedMutationReply =
+  | { ok: true; result: RuntimeScoreSharedResult }
+  | { ok: false; message: string; unsupported?: true; ambiguous?: true };
+
+export type RuntimeScoreSharedSnapshotReply =
+  | { ok: true; snapshot: RuntimeScoreSharedSnapshot }
+  | { ok: false; message: string; unsupported?: true };
 
 const EMPTY_PAYLOAD = Buffer.alloc(0);
 const MAX_RUNTIME_SCORE_STATUS_ATTEMPTS = 3;
@@ -602,6 +627,116 @@ export class EngineClient {
 
   supportsRuntimeScoreClipsFeedback(): boolean {
     return this.runtimeScoreClipsFeedbackGuard().ok;
+  }
+
+  supportsRuntimeScoreShared(): boolean {
+    return this.featureGuard(RUNTIME_SCORE_SHARED_FEATURE, 'Shared Score commands').ok;
+  }
+
+  async getRuntimeScoreSharedSnapshot(
+    query?: RuntimeScoreSharedRead,
+  ): Promise<RuntimeScoreSharedSnapshotReply> {
+    const guard = this.featureGuard(RUNTIME_SCORE_SHARED_FEATURE, 'Shared Score commands');
+    if (!guard.ok) return { ...guard, unsupported: true };
+    try {
+      const { response } = await this.sendRawWithTransport(
+        CMD_RUNTIME_SCORE_SHARED_READ,
+        encodeRuntimeScoreSharedRead(query),
+      );
+      if (!response.ok) return { ok: false, message: response.message };
+      const snapshot = decodeRuntimeScoreSharedSnapshot(response.payload);
+      if (
+        query?.owner &&
+        snapshot.readiness === 'ready' &&
+        (query.owner.sessionId !== snapshot.owner.sessionId ||
+          query.owner.generation !== snapshot.owner.generation)
+      ) {
+        return { ok: false, message: 'Shared Score snapshot belongs to another session' };
+      }
+      return { ok: true, snapshot };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async publishRuntimeScoreShared(
+    candidate: RuntimeScoreSharedCandidate,
+    canSend?: () => boolean,
+  ): Promise<RuntimeScoreSharedMutationReply> {
+    return this.sendRuntimeScoreSharedMutation(
+      CMD_RUNTIME_SCORE_SHARED_PUBLISH,
+      candidate.revision,
+      'publish',
+      0n,
+      () => encodeRuntimeScoreSharedPublish(candidate),
+      canSend,
+    );
+  }
+
+  async controlRuntimeScoreShared(
+    control: RuntimeScoreSharedControl,
+    canSend?: () => boolean,
+  ): Promise<RuntimeScoreSharedMutationReply> {
+    return this.sendRuntimeScoreSharedMutation(
+      CMD_RUNTIME_SCORE_SHARED_CONTROL,
+      control.commandId,
+      control.kind,
+      'targetCommandId' in control ? control.targetCommandId : 0n,
+      () => encodeRuntimeScoreSharedControl(control),
+      canSend,
+    );
+  }
+
+  private async sendRuntimeScoreSharedMutation(
+    command: number,
+    identity: bigint,
+    kind: RuntimeScoreSharedKind,
+    targetCommandId: bigint,
+    encode: () => Buffer,
+    canSend?: () => boolean,
+  ): Promise<RuntimeScoreSharedMutationReply> {
+    const guard = this.featureGuard(RUNTIME_SCORE_SHARED_FEATURE, 'Shared Score commands');
+    if (!guard.ok) return { ...guard, unsupported: true };
+    let encoded: Buffer;
+    try {
+      encoded = encode();
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+    try {
+      const { response, unreliableReply } = await this.sendRawWithTransport(
+        command,
+        encoded,
+        canSend,
+        'Shared Score request was superseded before delivery',
+      );
+      if (!response.ok) {
+        return {
+          ok: false,
+          message: response.message,
+          ...(unreliableReply && { ambiguous: true }),
+        };
+      }
+      const result = decodeRuntimeScoreSharedResult(response.payload);
+      if (
+        result.identity === identity &&
+        result.kind === kind &&
+        result.targetCommandId === targetCommandId
+      ) {
+        return { ok: true, result };
+      }
+      return {
+        ok: false,
+        ambiguous: true,
+        message: 'Shared Score result belongs to another request',
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        ambiguous: true,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   private runtimeScoreClipsGuard(): ReturnType<EngineClient['featureGuard']> {

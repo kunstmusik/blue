@@ -443,6 +443,14 @@ target_include_directories(test_runtime_score_reconciliation PRIVATE ${CMAKE_SOU
 target_link_libraries(test_runtime_score_reconciliation PRIVATE Boost::boost)
 add_test(NAME RuntimeScoreReconciliationTests COMMAND test_runtime_score_reconciliation)
 
+add_executable(test_shared_playback_capture test_shared_playback_capture.cpp)
+target_include_directories(test_shared_playback_capture PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME SharedPlaybackCaptureTests COMMAND test_shared_playback_capture)
+add_test(NAME SharedPlaybackOriginalHostTests COMMAND test_csound_integration --shared-playback-host-only)
+set_tests_properties(SharedPlaybackOriginalHostTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77)
+
 add_executable(test_runtime_score_protocol
     test_runtime_score_protocol.cpp
     ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
@@ -451,5 +459,6 @@ add_executable(test_runtime_score_protocol
 target_include_directories(test_runtime_score_protocol PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_runtime_score_protocol PRIVATE Boost::boost)
 target_compile_definitions(test_runtime_score_protocol PRIVATE
-    BLUE_RUNTIME_SCORE_WIRE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/runtime-score-wire.tsv")
+    BLUE_RUNTIME_SCORE_WIRE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/runtime-score-wire.tsv"
+    BLUE_SHARED_PLAYBACK_WIRE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/shared-playback-wire.tsv")
 add_test(NAME RuntimeScoreProtocolTests COMMAND test_runtime_score_protocol)

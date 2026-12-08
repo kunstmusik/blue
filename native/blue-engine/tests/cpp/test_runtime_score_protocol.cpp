@@ -177,9 +177,184 @@ RuntimeScoreStatus goldenStatus() {
     return status;
 }
 
+constexpr uint64_t sharedRun = 0x8000000000000015ull;
+constexpr uint64_t sharedClip = 0x8000000000000002ull;
+
+bool decodeSharedRequest(const std::string& name, const std::string& bytes) {
+    Request request;
+    if (!Request::parse(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), request)) return false;
+    switch (request.command) {
+    case Command::RUNTIME_SCORE_SHARED_PUBLISH: {
+        RuntimeScoreSharedCandidate candidate;
+        if (!parseRuntimeScoreSharedCandidate(request.payload, candidate)) return false;
+        assert(name == "mixed");
+        assert(candidate.score.owner == owner && candidate.score.revision == revision);
+        assert(candidate.score.expectedAppliedRevision == revision - 1);
+        assert((candidate.trackKeys == std::vector<uint32_t>{7, 8}));
+        assert((candidate.scoreTrackKeys == std::vector<uint32_t>{7, 0}));
+        assert((candidate.scoreOrder == std::vector<uint32_t>{1, 0}));
+        assert(candidate.score.events.size() == 2 && candidate.score.events[0].pfields[0] == 7.25);
+        assert((candidate.score.events[1].pfields == std::vector<double>{7.125, 0.125, 0.375, 4}));
+        assert(candidate.score.clips && candidate.score.clips->front().instanceId == sharedClip);
+        assert(candidate.readerEntries.size() == 1 && candidate.readerEntries.front().entryFrame == 20);
+        assert(candidate.readerEntries.front().mediaRevision == revision);
+        return true;
+    }
+    case Command::RUNTIME_SCORE_SHARED_CONTROL: {
+        RuntimeScoreSharedControl control;
+        if (!parseRuntimeScoreSharedControl(request.payload, control)) return false;
+        assert(control.owner == owner && control.requiredAppliedRevision == revision);
+        if (name == "capture-crossing") {
+            assert(control.kind == RuntimeScoreSharedKind::RESERVE && control.runToken == sharedRun);
+            assert(control.commandId == command && control.crossing && control.crossing->pass == 4);
+            assert(control.grid == RuntimeScoreSharedGrid::BAR && control.crossing->beat == 20);
+            assert(control.changes.size() == 2 && control.changes[1].source.instanceId == sharedClip);
+            assert(control.changes[1].entry == ClipLaunchMode::FromProject);
+        } else if (name == "prepared-return") {
+            assert(control.kind == RuntimeScoreSharedKind::RESERVE && control.prepared && !control.crossing);
+            assert(control.changes.size() == 1 && control.changes.front().source.kind == RuntimeScoreSharedSourceKind::SCORE);
+        } else if (name == "stop-all-clips") {
+            assert(control.kind == RuntimeScoreSharedKind::STOP_ALL_CLIPS && control.grid == RuntimeScoreSharedGrid::BAR);
+            assert(control.changes.empty() && control.commandId == command && control.runToken == sharedRun);
+        } else if (name == "stop-clip") {
+            assert(control.kind == RuntimeScoreSharedKind::STOP_CLIP && control.expectedTrackKey == 8);
+            assert(control.expectedClipInstance == sharedClip && control.commandId == command);
+        } else if (name == "resume-parked") {
+            assert(control.commandId == command && control.runToken == 0 && control.positionBeat == 0);
+            assert(control.kind == RuntimeScoreSharedKind::PLAY && control.boundedEndBeat == 8);
+        } else {
+            assert(name == "ready" || name == "cancel");
+            assert(control.runToken == sharedRun && control.commandId == command + 1);
+            assert(control.targetCommandId == command);
+            if (name == "ready") assert(control.kind == RuntimeScoreSharedKind::READY && control.trackKeys.empty());
+            else assert(control.kind == RuntimeScoreSharedKind::CANCEL && control.trackKeys == std::vector<uint32_t>{7});
+        }
+        return true;
+    }
+    case Command::RUNTIME_SCORE_SHARED_READ: {
+        RuntimeScoreSharedRead query;
+        if (!parseRuntimeScoreSharedRead(request.payload, query)) return false;
+        if (name == "read-current") assert(query.owner == RuntimeScoreOwner{} && query.afterRecord == 0);
+        else assert(name == "read-after" && query.owner == owner && query.afterRecord == boundary);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+RuntimeScoreSharedResult sharedApplied() {
+    RuntimeScoreSharedResult result;
+    result.identity = command;
+    result.kind = RuntimeScoreSharedKind::RESERVE;
+    result.code = RuntimeScoreSharedResultCode::APPLIED;
+    result.runToken = sharedRun;
+    result.revision = revision;
+    result.crossing = RuntimeScoreSharedCrossing{{20, 4}, boundary};
+    result.effective = RuntimeScoreSharedEffective{boundary, 0};
+    result.members = {{7, {}, 20}, {8, {RuntimeScoreSharedSourceKind::CLIP, sharedClip}, 2}};
+    return result;
+}
+
+void checkSharedFixtures() {
+    std::ifstream input(BLUE_SHARED_PLAYBACK_WIRE_FIXTURES);
+    assert(input);
+    size_t requests = 0;
+    size_t responses = 0;
+    std::string line;
+    while (std::getline(input, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream row(line);
+        std::string name, kind, valid, hex;
+        std::getline(row, name, '\t');
+        std::getline(row, kind, '\t');
+        std::getline(row, valid, '\t');
+        std::getline(row, hex, '\t');
+        std::string bytes;
+        for (size_t offset = 0; offset < hex.size(); offset += 2) {
+            bytes.push_back(static_cast<char>(std::stoi(hex.substr(offset, 2), nullptr, 16)));
+        }
+        if (kind == "request") {
+            assert(decodeSharedRequest(name, bytes) == (valid == "1"));
+            ++requests;
+            continue;
+        }
+        // The native side originates responses. The TypeScript suite rejects malformed responses.
+        if (valid != "1") continue;
+        auto result = sharedApplied();
+        if (kind == "result") {
+            if (name == "reserved") result.code = RuntimeScoreSharedResultCode::RESERVED;
+            if (name == "ready") {
+                result.code = RuntimeScoreSharedResultCode::READY;
+                result.kind = RuntimeScoreSharedKind::READY;
+                result.targetCommandId = command;
+                result.identity = command + 1;
+            }
+            if (name == "missed") {
+                result.code = RuntimeScoreSharedResultCode::MISSED;
+                result.reason = RuntimeScoreSharedReason::UNREADY;
+            }
+            if (name == "reader-capacity") {
+                result.kind = RuntimeScoreSharedKind::PUBLISH;
+                result.code = RuntimeScoreSharedResultCode::REJECTED;
+                result.reason = RuntimeScoreSharedReason::MISSING_BINDING;
+                result.crossing.reset();
+                result.members.clear();
+                result.readerDiagnostic = RuntimeScoreSharedReaderDiagnostic{
+                    RuntimeScoreReaderIssue::CAPACITY, 8, sharedClip, 11};
+            }
+            if (name == "applied-frame-zero") {
+                result.crossing = RuntimeScoreSharedCrossing{};
+                result.effective = RuntimeScoreSharedEffective{};
+            }
+            if (result.code != RuntimeScoreSharedResultCode::APPLIED) result.effective.reset();
+            assert(serializeRuntimeScoreSharedResult(result) == bytes);
+        } else {
+            assert(kind == "snapshot");
+            RuntimeScoreSharedSnapshot status;
+            status.readiness = RuntimeScoreSharedReadiness::READY;
+            status.owner = owner;
+            status.acceptedRevision = status.appliedRevision = revision;
+            status.lastCommandId = command;
+            status.frame = boundary;
+            status.runToken = sharedRun;
+            status.beat = 20;
+            status.pass = 4;
+            status.transport = RuntimeScoreWireTransport::PLAYING;
+            status.scoreParticipating = true;
+            status.sampleRate = 44100;
+            status.ksmps = 64;
+            status.limits.voiceRecords = status.limits.terminalRecords = 128;
+            status.tracks = {
+                {7, {}, {}},
+                {8, {RuntimeScoreSharedSourceKind::CLIP, sharedClip},
+                 RuntimeScoreSharedPending{
+                   command - 1, {RuntimeScoreSharedSourceKind::STOPPED, 0},
+                   RuntimeScoreSharedCrossing{{24, 4}, boundary + 64}}}
+            };
+            status.results = {result};
+            status.overflow = name == "snapshot-overflow";
+            status.records = {{boundary, result, {{7, boundary - 1, sharedRun}}, {}}};
+            if (name == "snapshot-retirement" || name == "snapshot-score-readers") {
+                status.retirement = RuntimeScoreSharedRetirement{command, {{sharedClip, 0}, {sharedClip, revision}}};
+            }
+            if (name == "snapshot-score-readers") {
+                status.retirement->scoreReaders = std::vector<RuntimeScoreSharedScoreReaderRetention>{
+                    {sharedClip, revision}, {sharedClip, revision + 1}};
+            }
+            assert(serializeRuntimeScoreSharedSnapshot(status) == bytes);
+        }
+        ++responses;
+    }
+    assert(requests >= 25 && responses == 10);
+    RuntimeScoreSharedCandidate candidate;
+    assert(!parseRuntimeScoreSharedCandidate(std::string(RUNTIME_SCORE_MAX_BYTES + 1, '\0'), candidate));
+}
+
 } // namespace
 
 int main() {
+    checkSharedFixtures();
     RuntimeScoreStatusQuery query;
     std::string recovery(32, '\0');
     recovery[0] = 1;

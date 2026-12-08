@@ -60,9 +60,19 @@ public:
   struct Due {
     std::array<Window, 2> windows{};
     size_t size = 0;
+    std::optional<double> boundedEnd;
   };
 
-  RuntimeScoreTransport(double sampleRate, uint32_t quantum) noexcept;
+  RuntimeScoreTransport(double sampleRate, uint32_t quantum, bool nearest = false) noexcept;
+  void setOpenEnded(bool openEnded) noexcept { openEnded_ = openEnded; }
+  bool setBoundedEnd(std::optional<double> endBeat) noexcept;
+  bool hasBoundedEnd() const noexcept { return boundedEnd_.has_value(); }
+  bool openEnded() const noexcept { return openEnded_ && !boundedEnd_; }
+  std::optional<uint64_t> frameAt(double beat, uint64_t pass) const noexcept;
+  long double nominalStreamFrame(long double projectFrame, uint64_t pass) const noexcept;
+  double firstOpenBeat() const noexcept;
+  void rebindTiming(const RuntimeScoreTempoMap &map) noexcept { map_ = &map; }
+  void park() noexcept;
   bool adopt(const RuntimeScoreTempoMap &map, double endBeat, double tailSeconds) noexcept;
   bool adopt(const RuntimeScoreTempoMap &map, double endBeat, double tailSeconds,
              std::optional<Loop> loop) noexcept;
@@ -82,6 +92,7 @@ public:
   bool stopCompleted() const noexcept { return state_ == State::Stopped && stopRequested_; }
   uint64_t frame() const noexcept { return frame_; }
   uint64_t pass() const noexcept { return position().pass; }
+  uint64_t processedPass() const noexcept { return lastDispatch_.pass; }
   long double projectFrame() const noexcept { return position().projectFrame; }
   double positionBeat() const noexcept;
   double positionSeconds() const noexcept;
@@ -93,10 +104,12 @@ private:
     uint64_t pass = 0;
   };
 
-  Position position() const noexcept;
+  Position position(long double advance = 0) const noexcept;
   double startBeatFor(double requestedBeat) const noexcept;
   bool wouldWrapTwice(std::optional<Loop> loop, const RuntimeScoreTempoMap &map,
                       Position current, long double previousFrame) const noexcept;
+  double effectiveEndBeat() const noexcept { return boundedEnd_.value_or(endBeat_); }
+  long double effectiveEnd() const noexcept { return boundedEnd_ ? projectFrameAt(*boundedEnd_) : end_; }
   void applyLoop(std::optional<Loop> loop, Position current) noexcept;
   void reanchor(Position where) noexcept;
   void startDrain(Position where) noexcept;
@@ -104,6 +117,9 @@ private:
 
   double sampleRate_;
   uint32_t quantum_;
+  bool nearest_;
+  bool openEnded_ = false;
+  std::optional<double> boundedEnd_;
   const RuntimeScoreTempoMap *map_ = nullptr;
   std::optional<Loop> loop_;
   std::optional<Loop> crossedLoop_; // Original range of a wrap awaiting boundary dispatch.

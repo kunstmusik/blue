@@ -20,7 +20,11 @@ import { JavaScriptInstrument } from '../instruments/javascript-instrument';
 import { PythonInstrument } from '../instruments/python-instrument';
 import { NoteProcessorChain } from '../note-processors/note-processor-chain';
 import { AudioClip } from '../score/audio/audio-clip';
-import { isSyncedAudioClipMode } from '../score/audio/audio-clip-timing';
+import {
+  getAudioClipRenderedEntry,
+  isSyncedAudioClipMode,
+  type AudioClipRenderedEntry,
+} from '../score/audio/audio-clip-timing';
 import type { AudioLayoutManifest } from '../score/audio/audio-layout';
 import {
   copyRuntimeScoreSourceKeys,
@@ -83,6 +87,8 @@ export interface PreparedPlaybackClip {
   readonly loop: boolean;
   /** Present for the generated file reader whose source and fades follow a mid-clip launch. */
   readonly audioReader?: true;
+  /** Prepared pass in project-rate output frames for shared playback. */
+  readonly readerEntry?: AudioClipRenderedEntry;
   /** Finite numeric events in clip-local beat coordinates, sorted by onset. */
   readonly events: readonly RuntimeScoreEvent[];
 }
@@ -419,7 +425,11 @@ function validateAudioClipFades(item: AudioClip): void {
   }
 }
 
-function qualifyClipSource(item: TrackItem, context: TimeContext): PianoRoll | null {
+function qualifyClipSource(
+  item: TrackItem,
+  context: TimeContext,
+  sharedOrchestra = false,
+): PianoRoll | null {
   if (item instanceof AudioClip) {
     validateAudioClipFades(item);
     return null;
@@ -432,7 +442,7 @@ function qualifyClipSource(item: TrackItem, context: TimeContext): PianoRoll | n
   }
   qualifyRuntimeScoreProcessors(source.getNoteProcessorChain());
   if (source instanceof PianoRoll && Object.getPrototypeOf(source) === PianoRoll.prototype) {
-    qualifyRuntimeScoreRollNotes([source], context);
+    qualifyRuntimeScoreRollNotes([source], context, sharedOrchestra);
     return source;
   }
   if (source instanceof GenericScore && Object.getPrototypeOf(source) === GenericScore.prototype) {
@@ -585,6 +595,8 @@ export function needsPreparedClipAudio(clip: AudioClip): boolean {
 export interface ClipPlaybackOptions extends RuntimeScoreOptions {
   /** Verified private playback filenames, keyed by occupied bin ID. */
   readonly preparedAudioByClipId?: ReadonlyMap<string, string>;
+  /** Admit fractional PianoRoll targets when using an original shared orchestra. */
+  readonly sharedOrchestra?: boolean;
 }
 
 function classifyInstrumentVerification(
@@ -1492,7 +1504,7 @@ function clipPlan(
   clips: readonly ClipPlaybackSelection[],
   options: ClipPlaybackOptions,
 ) {
-  const { bpm } = getClipPlaybackProfile(data);
+  const { bpm, sampleRate } = getClipPlaybackProfile(data);
   const secondsPerBeat = 60 / bpm;
   const sources = data.getScore();
   const snapshot = data.deepCopyWithoutScoreLayers('history');
@@ -1571,7 +1583,7 @@ function clipPlan(
           'Remove the Track and Score note processors before launching an AudioClip.',
         );
       }
-      const roll = qualifyClipSource(item, context);
+      const roll = qualifyClipSource(item, context, options.sharedOrchestra);
       const durationBeats =
         item instanceof AudioClip
           ? item.getTimelineDurationBeats(context)
@@ -1608,6 +1620,19 @@ function clipPlan(
           arrangementTargets,
           allowEmptyCycle,
         );
+        let readerEntry: AudioClipRenderedEntry | null | undefined;
+        if (options.sharedOrchestra && item instanceof AudioClip) {
+          if (events.length !== 1)
+            throw new Error('Shared playback requires one finite Clip reader.');
+          const reader = events[0]!;
+          readerEntry = getAudioClipRenderedEntry({
+            outputSampleRate: sampleRate,
+            durationSeconds: reader.pfields[6]!,
+            enteredSeconds: reader.pfields[5]!,
+          });
+        }
+        if (readerEntry === null)
+          throw new Error('The Clip reader has no remaining prepared output frames.');
         totalEvents += events.length;
         for (const event of events) totalFields += event.pfields.length;
         if (
@@ -1623,6 +1648,7 @@ function clipPlan(
           durationBeats,
           loop: cell.mode === 'loop',
           ...(item instanceof AudioClip && { audioReader: true as const }),
+          ...(readerEntry && { readerEntry }),
           events,
         });
       } finally {

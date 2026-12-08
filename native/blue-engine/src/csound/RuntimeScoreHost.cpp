@@ -1,5 +1,6 @@
 #include "RuntimeScoreHost.h"
 #include "CsoundLoader.h"
+#include "RuntimeScorePreparedReader.h"
 #include <algorithm>
 #include <atomic>
 #include <charconv>
@@ -27,6 +28,9 @@ constexpr uint32_t pending = 4, sounding = 1, releasing = 2, finished = 3,
 constexpr std::string_view header = ";@blue-score-host-v1";
 constexpr std::string_view clipsPreamble =
     "\n;@blue-score-clips-v2\n;@blue-clip-targets";
+constexpr std::string_view sharedDeclaration = "\n;@blue-score-shared-v1\n";
+constexpr std::string_view sharedAutomationDeclaration = ";@blue-shared-automation-targets";
+constexpr std::string_view sharedPreparedDeclaration = "\n;@blue-shared-prepared-readers";
 constexpr std::string_view begin = ";@blue-score-voice ";
 constexpr std::string_view end = ";@blue-score-end";
 constexpr char releaseName[] = "BlueScoreControl_v1";
@@ -55,9 +59,10 @@ endin
 
 struct Record {
   uint64_t trigger = 0, generation = 0;
-  double p1 = 0, p2 = 0, dispatchP1 = 0;
+  double p1 = 0, p2 = 0, dispatchP1 = 0, audibleDuration = 0;
   uint32_t outcome = pending, state = sounding;
   int32_t errorsAtInit = -1;
+  const RuntimeScorePreparedReader *reader = nullptr;
   INSDS *instance =
       nullptr; // Valid only between this opcode's init and deinit.
 };
@@ -66,10 +71,16 @@ struct Host {
   std::atomic<bool> qualified{true};
   size_t registeredOpcodes = 0;
   bool clips = false;
+  bool shared = false;
+  bool preparedReaders = false;
+  std::optional<RuntimeScoreReaderMath> readerArithmetic;
   Record *armedClip = nullptr;
+  Record *boundShared = nullptr;
   struct Target {
     uint32_t authored;
     int32_t compiled = 0;
+    bool automation = false;
+    bool preparedReader = false;
   };
   std::vector<Target> targets;
   std::vector<Record> records;
@@ -194,18 +205,21 @@ struct ClipVoice {
   uint64_t epoch;
 };
 
+Record *bindOriginalVoice(Instance *cs, OPDS &head, double target) {
+  auto *owner = host(cs);
+  if (!owner || !owner->armedClip || owner->armedClip->p1 != target) return nullptr;
+  auto *record = owner->armedClip;
+  owner->armedClip = nullptr;
+  record->instance = head.insdshead;
+  record->errorsAtInit = CsoundLoader::csoundErrCnt(cs);
+  record->outcome = 1;
+  return record;
+}
+
 int32_t bindClip(Instance *cs, void *data) {
   auto &op = *static_cast<ClipVoice *>(data);
-  auto *owner = host(cs);
-  if (owner && owner->armedClip && owner->armedClip->p1 == *op.target) {
-    auto *record = owner->armedClip;
-    owner->armedClip = nullptr;
-    op.record = record;
-    op.epoch = owner->epoch;
-    record->instance = op.h.insdshead;
-    record->errorsAtInit = CsoundLoader::csoundErrCnt(cs);
-    record->outcome = 1;
-  }
+  op.record = bindOriginalVoice(cs, op.h, *op.target);
+  if (op.record) op.epoch = host(cs)->epoch;
   return 0;
 }
 int32_t performClip(Instance *cs, void *data) {
@@ -222,6 +236,100 @@ int32_t endClip(Instance *cs, void *data) {
     op.record->instance = nullptr;
   }
   op.record = nullptr;
+  return 0;
+}
+
+struct SharedVoice {
+  OPDS h;
+  double *p2, *p3, *target, *clock, *scheduledDuration;
+  Record *record;
+  uint64_t epoch;
+};
+struct SharedTime {
+  OPDS h;
+  double *p2, *p3, *clock, *scheduledDuration;
+};
+int32_t bindShared(Instance *cs, void *data) {
+  auto &op = *static_cast<SharedVoice *>(data);
+  op.record = bindOriginalVoice(cs, op.h, *op.target);
+  if (auto *owner = host(cs)) {
+    owner->boundShared = op.record;
+    if (op.record) op.epoch = owner->epoch;
+  }
+  *op.p2 = op.record ? op.record->p2 : *op.clock;
+  *op.p3 = op.record ? op.record->audibleDuration : *op.scheduledDuration;
+  return 0;
+}
+int32_t performShared(Instance *cs, void *data) {
+  auto &op = *static_cast<SharedVoice *>(data);
+  if (op.record && host(cs) && host(cs)->epoch == op.epoch) {
+    *op.p2 = op.record->p2;
+    *op.p3 = op.record->audibleDuration;
+    if (GetReleaseFlag(&op)) op.record->state = releasing;
+  }
+  return 0;
+}
+int32_t endShared(Instance *cs, void *data) {
+  auto &op = *static_cast<SharedVoice *>(data);
+  if (op.record && host(cs) && host(cs)->epoch == op.epoch) {
+    op.record->state = finished;
+    op.record->instance = nullptr;
+  }
+  op.record = nullptr;
+  return 0;
+}
+int32_t restoreSharedTime(Instance *, void *data) {
+  auto &op = *static_cast<SharedTime *>(data);
+  *op.p2 = *op.clock;
+  *op.p3 = *op.scheduledDuration;
+  return 0;
+}
+
+const RuntimeScorePreparedReader *preparedReader(Instance *cs, const OPDS &head) {
+  const auto *owner = host(cs);
+  const auto *record = owner ? owner->boundShared : nullptr;
+  return record && record->instance == head.insdshead ? record->reader : nullptr;
+}
+
+struct ReaderInfo {
+  OPDS h;
+  double *channels, *seconds, *wrap;
+};
+
+struct ReadPrepared {
+  OPDS h;
+  double *left, *right, *seconds, *wrap;
+  const RuntimeScorePreparedReader *reader;
+  RuntimeScorePreparedReader::Cursor cursor;
+  double scale;
+  bool wrapping;
+};
+
+int32_t readerInfo(Instance *cs, void *data) {
+  auto &op = *static_cast<ReaderInfo *>(data);
+  const auto *reader = preparedReader(cs, op.h);
+  if (!reader || !reader->entry(*op.seconds, GetLocalSr(&op.h))) return -1;
+  *op.channels = reader->channels;
+  return 0;
+}
+
+int32_t initReader(Instance *cs, void *data) {
+  auto &op = *static_cast<ReadPrepared *>(data);
+  op.reader = preparedReader(cs, op.h);
+  const auto cursor = op.reader ? op.reader->entry(*op.seconds, GetLocalSr(&op.h)) : std::nullopt;
+  if (!cursor) return -1;
+  op.cursor = *cursor;
+  auto *instance = reinterpret_cast<::CSOUND *>(cs);
+  op.scale = instance->Get0dBFS(instance);
+  op.wrapping = *op.wrap != 0;
+  return 0;
+}
+
+int32_t performReader(Instance *, void *data) {
+  auto &op = *static_cast<ReadPrepared *>(data);
+  const auto block = GetLocalKsmps(&op.h);
+  op.reader->read(op.cursor, op.wrapping, op.scale, op.left, op.right,
+                  GetKsmpsOffset(&op.h), block - GetEarlySmps(&op.h), block);
   return 0;
 }
 
@@ -242,6 +350,7 @@ int32_t controlNote(Instance *cs, void *data) {
   }
   if (*op.release == 0) {
     owner->armedClip = nullptr;
+    owner->boundShared = nullptr;
     // The synchronous init has returned. An early self-turnoff and an init
     // error can both skip the epilogue and run deinit before this receipt.
     if (record.outcome == pending || record.state == finished) {
@@ -279,7 +388,13 @@ bool installOpcodes(Instance *cs, size_t &registered) {
       {"blueScoreControl", sizeof(Control), ":Instr;i", "iii", controlNote,
        nullptr, nullptr},
       {"blueClipVoice", sizeof(ClipVoice), "", "i", bindClip, performClip,
-       endClip}};
+       endClip},
+      {"blueSharedVoice", sizeof(SharedVoice), "ii", "iii", bindShared,
+       performShared, endShared},
+      {"blueSharedTime", sizeof(SharedTime), "ii", "ii", restoreSharedTime,
+       nullptr, nullptr},
+      {"blueSharedReaderInfo", sizeof(ReaderInfo), "i", "ii", readerInfo, nullptr, nullptr},
+      {"blueSharedReader", sizeof(ReadPrepared), "aa", "ii", initReader, performReader, nullptr}};
   for (; registered < std::size(opcodes); ++registered) {
     const auto &op = opcodes[registered];
     if (CsoundLoader::csoundAppendOpcode(cs, op.name, op.size, 0, op.outputs,
@@ -341,17 +456,29 @@ bool supportsTarget(Instance *cs, double p1) {
   const auto *owner = host(cs);
   return owner && owner->qualified && findTarget(*owner, p1);
 }
-int32_t dispatch(Instance *cs, uint64_t id, const double *fields,
-                 uint32_t count, double duration) {
+bool isAutomationTarget(Instance *cs, double p1) {
+  const auto *owner = host(cs);
+  const auto *target = owner && owner->qualified && owner->shared ? findTarget(*owner, p1) : nullptr;
+  return target && target->automation;
+}
+bool isPreparedReaderTarget(Instance *cs, double p1) {
+  const auto *owner = host(cs);
+  const auto *target = owner && owner->qualified && owner->shared ? findTarget(*owner, p1) : nullptr;
+  return target && target->preparedReader;
+}
+int32_t dispatchWithReader(Instance *cs, uint64_t id, const double *fields, uint32_t count,
+                           double audibleDuration, double audibleStart, double scheduledDuration,
+                           const RuntimeScorePreparedReader *reader) {
   auto &owner = *host(cs);
   if (!fields || count < 3 || count > csound::MAX_EVENT_PFIELDS ||
-      !(duration > 0) || !std::isfinite(duration) || !(fields[2] > 0) ||
+      !(audibleDuration > 0) || !std::isfinite(audibleDuration) || !std::isfinite(audibleStart) ||
+      !(scheduledDuration > 0) || !std::isfinite(scheduledDuration) || !(fields[2] > 0) ||
       !std::all_of(fields, fields + count,
                    [](double x) { return std::isfinite(x); }))
     return -1;
   const auto *target = findTarget(owner, fields[0]);
-  if (!target)
-    return -1;
+  if (!target || (target->preparedReader &&
+      (!reader || count < 6 || !reader->entry(fields[4] + fields[5], CsoundLoader::csoundGetSr(cs))))) return -1;
   if (!id || id <= owner.lastId)
     return -8;
   if (owner.free.empty())
@@ -363,7 +490,8 @@ int32_t dispatch(Instance *cs, uint64_t id, const double *fields,
     return -7;
   const double dispatchP1 =
       owner.clips ? fields[0] : target->compiled + (slot + 1) / slotDivisor;
-  record = {id, record.generation + 1, fields[0], fields[1], dispatchP1};
+  record = {id, record.generation + 1, fields[0], audibleStart, dispatchP1, audibleDuration};
+  record.reader = reader;
   owner.free.pop_back();
   owner.recent = slot;
   owner.lastId = id;
@@ -379,7 +507,7 @@ int32_t dispatch(Instance *cs, uint64_t id, const double *fields,
   }
   owner.packet[0] = dispatchP1;
   owner.packet[1] = 0;
-  owner.packet[2] = duration;
+  owner.packet[2] = scheduledDuration;
   std::copy(fields + 3, fields + count, owner.packet.begin() + 3);
   CsoundLoader::csoundEvent(cs, 0, owner.packet.data(),
                             static_cast<int32_t>(count), 0);
@@ -391,6 +519,19 @@ int32_t dispatch(Instance *cs, uint64_t id, const double *fields,
                          0};
   CsoundLoader::csoundEvent(cs, 0, receipt, 6, 0);
   return 0;
+}
+int32_t dispatchWithTiming(Instance *cs, uint64_t id, const double *fields,
+                           uint32_t count, double audibleDuration, double audibleStart, double scheduledDuration) {
+  return dispatchWithReader(cs, id, fields, count, audibleDuration, audibleStart, scheduledDuration, nullptr);
+}
+
+int32_t dispatchWithStart(Instance *cs, uint64_t id, const double *fields,
+                          uint32_t count, double duration, double audibleStart) {
+  return dispatchWithTiming(cs, id, fields, count, duration, audibleStart, duration);
+}
+int32_t dispatch(Instance *cs, uint64_t id, const double *fields,
+                 uint32_t count, double duration) {
+  return dispatchWithStart(cs, id, fields, count, duration, fields && count > 1 ? fields[1] : 0);
 }
 int64_t performed(Instance *cs) {
   auto &owner = *host(cs);
@@ -460,7 +601,8 @@ int32_t acknowledge(Instance *cs, uint64_t id) {
   owner.free.push_back(owner.recent);
   return 0;
 }
-bool collectClipTargets(Host &owner, std::string_view ids) {
+template <typename Add>
+bool collectTargets(std::string_view ids, Add add) {
   while (!ids.empty()) {
     if (ids.front() != ' ')
       return false;
@@ -471,7 +613,7 @@ bool collectClipTargets(Host &owner, std::string_view ids) {
     if (parsed.ec != std::errc{} || !target || target > INT32_MAX)
       return false;
     ids.remove_prefix(static_cast<size_t>(parsed.ptr - ids.data()));
-    owner.targets.push_back({target});
+    if (!add(target)) return false;
   }
   return true;
 }
@@ -544,6 +686,17 @@ csound::ScoreVoiceApi runtimeScoreHostApi() noexcept {
   api.supportsTarget = supportsTarget;
   api.prepare = prepare;
   api.dispatch = dispatch;
+  api.dispatchWithStart = dispatchWithStart;
+  api.dispatchWithTiming = dispatchWithTiming;
+  api.isAutomationTarget = isAutomationTarget;
+  api.isPreparedReaderTarget = isPreparedReaderTarget;
+  api.prepareReader = [](Instance *cs, const char *path, double sampleRate, size_t maxSamples) {
+    auto *owner = host(cs);
+    if (!owner || !owner->preparedReaders) return RuntimeScoreReaderLoad{};
+    if (!owner->readerArithmetic) owner->readerArithmetic = qualifyRuntimeScoreReaderMath();
+    return prepareRuntimeScoreReader(cs, path, sampleRate, maxSamples, *owner->readerArithmetic);
+  };
+  api.dispatchWithReader = dispatchWithReader;
   api.trigger = trigger;
   api.activation = activation;
   api.release = release;
@@ -570,6 +723,14 @@ bool hasScoreClipsHost(csound::CSOUND *cs) noexcept {
 #endif
 }
 
+bool hasSharedPlaybackHost(csound::CSOUND *cs) noexcept {
+#ifdef BLUE_CSOUND_OPCODE_SDK
+  return hasScoreHost(cs) && host(cs)->shared;
+#else
+  return false;
+#endif
+}
+
 int compileScoreOrchestra(csound::CSOUND *cs, const std::string &source) {
 #ifdef BLUE_CSOUND_OPCODE_SDK
   Host *previous = cs && CsoundLoader::csoundGetHostData ? host(cs) : nullptr;
@@ -584,16 +745,38 @@ int compileScoreOrchestra(csound::CSOUND *cs, const std::string &source) {
     auto owner = std::make_unique<Host>();
     std::string orc;
     const auto afterHeader = declaration + header.size();
+    std::string_view automationTargets, preparedTargets;
     if (std::string_view(source).substr(afterHeader, clipsPreamble.size()) ==
         clipsPreamble) {
       const auto start = afterHeader + clipsPreamble.size();
       const auto eol = source.find('\n', start);
-      if (!collectClipTargets(
-              *owner, std::string_view(source).substr(start, eol - start)))
+      if (!collectTargets(std::string_view(source).substr(start, eol - start), [&](uint32_t target) {
+            owner->targets.push_back({target});
+            return true;
+          }))
         return -1;
       // Launch directly into the compiled definitions, with their authored
       // instrument order and p1.
       owner->clips = true;
+      owner->shared = eol != std::string::npos &&
+                      std::string_view(source).substr(eol, sharedDeclaration.size()) == sharedDeclaration;
+      if (owner->shared) {
+        const auto preparedMarker = source.find(sharedPreparedDeclaration, eol);
+        if (preparedMarker != std::string::npos) {
+          const auto start = preparedMarker + sharedPreparedDeclaration.size();
+          if (source.find(sharedPreparedDeclaration, start) != std::string::npos) return -1;
+          preparedTargets = std::string_view(source).substr(start, source.find('\n', start) - start);
+          if (preparedTargets.empty()) return -1;
+          owner->preparedReaders = true;
+        }
+        const auto marker = eol + sharedDeclaration.size();
+        const auto markerEnd = source.find('\n', marker);
+        const auto line = std::string_view(source).substr(marker, markerEnd - marker);
+        if (line.substr(0, sharedAutomationDeclaration.size()) == sharedAutomationDeclaration) {
+          automationTargets = line.substr(sharedAutomationDeclaration.size());
+          if (automationTargets.empty()) return -1;
+        }
+      }
       orc = source;
     } else if (!buildTimelineVoices(*owner, source, orc)) {
       return -1;
@@ -605,6 +788,21 @@ int compileScoreOrchestra(csound::CSOUND *cs, const std::string &source) {
                              return a.authored == b.authored;
                            }) != owner->targets.end())
       return -1;
+    if (!collectTargets(automationTargets, [&](uint32_t number) {
+          const auto target = std::lower_bound(owner->targets.begin(), owner->targets.end(), number,
+              [](const auto &entry, uint32_t value) { return entry.authored < value; });
+          if (target == owner->targets.end() || target->authored != number || target->automation) return false;
+          target->automation = true;
+          return true;
+        })) return -1;
+    if (!collectTargets(preparedTargets, [&](uint32_t number) {
+          const auto target = std::lower_bound(owner->targets.begin(), owner->targets.end(), number,
+              [](const auto &entry, uint32_t value) { return entry.authored < value; });
+          if (target == owner->targets.end() || target->authored != number ||
+              target->automation || target->preparedReader) return false;
+          target->preparedReader = true;
+          return true;
+        })) return -1;
     orc += releaseCode;
     // Opcode registration survives even when Csound rejects this orchestra.
     // A retry on the same instance resumes after the last installed opcode.

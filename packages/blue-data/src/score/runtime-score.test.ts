@@ -17,7 +17,8 @@ import { Meter } from '../time/meter';
 import { TimeDuration } from '../time/time-duration';
 import { TimePosition } from '../time/time-position';
 import { AudioClip } from './audio/audio-clip';
-import { prepareRuntimeScore } from './runtime-score';
+import { prepareRuntimeScore, prepareSharedScore } from './runtime-score';
+import { Track } from './track/track';
 import { TrackLayerGroup } from './track/track-layer-group';
 
 const instrumentBody = 'aout oscili p5, p4\nouts aout, aout';
@@ -62,6 +63,58 @@ function numericEvents(csdText: string): number[][] {
     fields!.split(/\s+/).map(Number),
   );
 }
+
+describe('shared Score preparation', () => {
+  it('preserves unscoped and same-target Track ownership, source order, and original fields', () => {
+    const { data, roll, instrument } = fixture();
+    instrument.setText('aout oscili p5, p4\nouts aout * p1, aout * p3');
+    addNote(roll, 2, 0.25);
+    const group = new TrackLayerGroup();
+    data.getScore().push(group);
+    for (const [id, text] of [
+      ['first', 'i1.125 2 0.5 220 0.1\ni1 0.25 0.1 110 0.2'],
+      ['second', 'i1.125 2 0.25 330 0.3'],
+    ]) {
+      const track = new Track();
+      track.setUniqueId(id!);
+      group.push(track);
+      const item = new GenericScore();
+      item.setTimeBehavior(TimeBehavior.NONE);
+      item.setSubjectiveDuration(TimeDuration.beats(8));
+      item.setScoreText(text!);
+      track.push(item);
+    }
+
+    const result = prepareSharedScore(data);
+    if (!result.eligible) throw new Error(result.reason);
+    expect(result.trackIds).toEqual(['first', 'second']);
+    expect(
+      result.events.map(({ trackId, sourceOrder, pfields }) => [
+        trackId,
+        sourceOrder,
+        pfields.slice(0, 3),
+      ]),
+    ).toEqual([
+      ['first', 2, [1, 0.25, 0.1]],
+      [null, 0, [1, 2, 0.25]],
+      ['first', 1, [1.125, 2, 0.5]],
+      ['second', 3, [1.125, 2, 0.25]],
+    ]);
+    expect(new Set(result.events.map(({ key }) => key)).size).toBe(4);
+    expect(result.startup.csdText).toContain('instr 1');
+    expect(result.startup.csdText).toContain(
+      'p2, p3 blueSharedVoice p1, iBlueSharedClock, iBlueSharedDuration',
+    );
+    expect(result.startup.csdText).toContain('outs aout * p1, aout * p3');
+    expect(numericEvents(result.startup.csdText)).toEqual([]);
+
+    group[1]!.setUniqueId('first');
+    expect(prepareSharedScore(data)).toMatchObject({
+      eligible: false,
+      reason: expect.stringContaining('unique Track IDs'),
+    });
+  });
+});
 
 describe('portable runtime Score preparation', () => {
   it('keeps full-precision finite events in project coordinates and preserves equal-onset generation order', () => {

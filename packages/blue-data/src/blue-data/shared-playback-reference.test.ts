@@ -1,0 +1,396 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vite-plus/test';
+import { AudioClip } from '../score/audio/audio-clip';
+import { createAudioLayoutManifest } from '../score/audio/audio-layout';
+import type { TrackLayerGroup } from '../score/track/track-layer-group';
+import type { PianoRoll } from '../sound-objects/piano-roll';
+import { assertExactRenderAudio, decodeWavFile } from '../test-support/csd-render-fixtures';
+import {
+  createSharedPlaybackProject,
+  createSharedPlaybackStemWav,
+} from '../test-support/shared-playback-project';
+import {
+  buildSharedPlaybackReference,
+  type PerformedScoreAction,
+  type PerformedScoreTimeline,
+} from './shared-playback-reference';
+
+function renderStock(text: string, name: string, dir: string) {
+  const input = join(dir, `${name}.csd`);
+  const output = join(dir, `${name}.wav`);
+  writeFileSync(input, text);
+  const result = spawnSync('csound', ['-d', '-m0', '--format=wav:double', '-o', output, input], {
+    cwd: dir,
+    encoding: 'utf8',
+  });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  return decodeWavFile(output);
+}
+
+describe('stock performed Score reference', () => {
+  it('reproduces the independent ordinary Disk CSD for an empty action record', () => {
+    const { data } = createSharedPlaybackProject();
+    expect(buildSharedPlaybackReference(data, []).csdText).toBe(data.toDiskCSD());
+  });
+
+  const version = spawnSync('csound', ['--version'], { encoding: 'utf8' });
+  const stock =
+    version.status === 0 &&
+    /Csound version 7\.0 \(double samples\)/.test(version.stdout + version.stderr);
+  it('separates half-block scheduling from the authored audible fields', () => {
+    const { data, bassTrackId, drumsTrackId } = createSharedPlaybackProject();
+    data.setRenderStartTime(14);
+    data.setRenderEndTime(32);
+    const frame = 48_000;
+    const changes = [{ trackId: bassTrackId, source: { kind: 'stopped' as const } }];
+    for (const warmup of [0, 896]) {
+      for (const reference of [
+        buildSharedPlaybackReference(data, [{ frame, changes }], undefined, warmup),
+        buildSharedPlaybackReference(
+          data,
+          {
+            initialBeat: 14,
+            scoreParticipating: true,
+            endFrame: 432_000,
+            actions: [{ kind: 'source', frame, order: 0, changes }],
+          },
+          undefined,
+          warmup,
+        ),
+      ]) {
+        const authored = reference.notes.find(
+          (note) => note.trackId === drumsTrackId && note.startBeat === 17.5,
+        );
+        expect(authored).toMatchObject({ onFrame: 420_032, duration: 0.5 });
+        const row = reference.csdText.match(/^i1\.125\t([^\t]+)\t([^\t]+)\t149\t0\.12$/m);
+        expect(Number(row?.[1])).toBeGreaterThan(17.5 + warmup / 24_000);
+        expect(Math.round(((Number(row?.[1]) + Number(row?.[2])) * 24_000) / 64) * 64).toBe(
+          432_000 + warmup,
+        );
+        expect(reference.csdText).toContain(
+          'iBlueReferenceStart = 8.75\niBlueReferenceDuration = 0.25',
+        );
+      }
+    }
+  });
+  it.runIf(stock || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'resumes Sync with the same spectrum as an independently opened stock reader',
+    () => {
+      expect(stock, version.stdout + version.stderr).toBe(true);
+      const dir = mkdtempSync(join(tmpdir(), 'blue-performed-sync-resume-'));
+      try {
+        const stemPath = 'Original.wav';
+        writeFileSync(join(dir, stemPath), createSharedPlaybackStemWav(44_100));
+        const { data, stemTrackId } = createSharedPlaybackProject({ stemPath });
+        const group = data.getScore()[1] as TrackLayerGroup;
+        const clip = group[2]![0] as AudioClip;
+        clip.editTiming(data.getScore().getTimeContext(), {
+          kind: 'fitBpm',
+          startSeconds: 0.375,
+          endSeconds: 15.625,
+          mode: 'sync',
+          bpm: 135,
+        });
+        clip.setReverse(true);
+        clip.setTransposeSemitones(2);
+        clip.setDetuneCents(-13);
+        data.setRenderStartTime(14);
+        data.setRenderEndTime(32);
+        const warmupFrames = 896;
+        const returnedFrame = 240_000;
+        const reference = buildSharedPlaybackReference(
+          data,
+          [
+            {
+              frame: 48_000,
+              beat: 16,
+              changes: [{ trackId: stemTrackId!, source: { kind: 'stopped' } }],
+            },
+            {
+              frame: returnedFrame,
+              beat: 24,
+              changes: [{ trackId: stemTrackId!, source: { kind: 'score' } }],
+            },
+          ],
+          createAudioLayoutManifest({
+            [stemPath]: {
+              filePath: stemPath,
+              channels: 2,
+              status: 'verified',
+              sampleRate: 44_100,
+              frameCount: 16 * 44_100,
+            },
+          }),
+          warmupFrames,
+        );
+        const target = reference.notes.find(({ trackId }) => trackId === stemTrackId)!.target;
+        const bus = reference.csdText.match(/^(ga_bluemix_\d+_0) \+= aBlueClipOutL$/m)![1];
+        const stemOnly = reference.csdText.replace(
+          'outc ga_bluesub_Master_0, ga_bluesub_Master_1',
+          `outc ${bus}, ${bus}`,
+        );
+        const firstStem = new RegExp(`^i${target}\\t0\\.[^\\n]+\\n`, 'm');
+        expect(stemOnly).toMatch(firstStem);
+        const resumed = renderStock(stemOnly, 'resumed', dir);
+        const fresh = renderStock(stemOnly.replace(firstStem, ''), 'fresh', dir);
+        const offset = (returnedFrame + warmupFrames) * 2;
+        expect(resumed.samples.subarray(offset).some((sample) => sample !== 0)).toBe(true);
+        assertExactRenderAudio(
+          { ...fresh, samples: fresh.samples.subarray(offset) },
+          {
+            ...resumed,
+            samples: resumed.samples.subarray(offset),
+          },
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+  it.runIf(stock || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'replays Score join, seek, wrap, and revision without restarting the Clip or mixer',
+    () => {
+      expect(stock, version.stdout + version.stderr).toBe(true);
+      const { data, sceneId, bassTrackId, drumsTrackId, bassFillClipId } =
+        createSharedPlaybackProject();
+      const revision = data.deepCopy('history');
+      const tracks = revision.getScore()[1] as TrackLayerGroup;
+      (tracks[1]![0] as PianoRoll)
+        .getNotes()[2]!
+        .setNoteTemplate('i <INSTR_ID> <START> <DUR> 401 0.19');
+      const timeline: PerformedScoreTimeline = {
+        initialBeat: 0,
+        scoreParticipating: false,
+        endFrame: 432_000,
+        revisions: new Map([[2n, revision]]),
+        actions: [
+          {
+            kind: 'source',
+            frame: 0,
+            order: 0,
+            changes: [
+              { trackId: bassTrackId, source: { kind: 'clip', sceneId, clipId: bassFillClipId } },
+            ],
+          },
+          { kind: 'join-score', frame: 96_000, order: 0, beat: 4 },
+          { kind: 'seek', frame: 144_000, order: 0, beat: 15 },
+          { kind: 'wrap', frame: 312_000, nominalFrame: 312_014, order: 0, beat: 0 },
+          { kind: 'revision', frame: 336_000, order: 0, revision: 2n },
+        ],
+      };
+      const reference = buildSharedPlaybackReference(data, timeline);
+      const bass = reference.notes.filter((note) => note.trackId === bassTrackId);
+      expect(bass.map((note) => note.startBeat)).toEqual([
+        0, 0, 1.375, 4, 8, 8, 9.375, 12, 16, 16, 17.375,
+      ]);
+      const drums = reference.notes.filter((note) => note.trackId === drumsTrackId);
+      expect(drums).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ startBeat: 4, onFrame: 96_000 }),
+          expect.objectContaining({ startBeat: 6.5, onFrame: 156_032 }),
+          expect.objectContaining({ startBeat: 312_014 / 24_000, onFrame: 312_000 }),
+          expect.objectContaining({ startBeat: 408_014 / 24_000, onFrame: 408_000 }),
+        ]),
+      );
+      expect(reference.csdText).toContain(`i1.125\t${408_014 / 24_000}\t0.125\t401\t0.19`);
+      const wet = Number(reference.csdText.match(/\binstr\s+(\d+)\s*;Param: wet/)?.[1]);
+      const wetNotes = reference.notes.filter((note) => note.target === wet);
+      expect(wetNotes.slice(0, 3)).toEqual([
+        expect.objectContaining({ startBeat: 4, duration: 8, releaseFrame: 144_000 }),
+        expect.objectContaining({ startBeat: 6, duration: 9, releaseFrame: 312_000 }),
+        expect.objectContaining({
+          startBeat: 312_014 / 24_000,
+          duration: 12,
+          releaseFrame: 432_000,
+        }),
+      ]);
+
+      const dir = mkdtempSync(join(tmpdir(), 'blue-performed-timeline-'));
+      try {
+        const audio = renderStock(reference.csdText, 'timeline', dir);
+        expect(audio.samples.length).toBe((432_000 + 96_000) * 2);
+        expect(audio.samples.subarray(480_000 * 2).some((sample) => sample !== 0)).toBe(true);
+        const warmupFrames = 19_200;
+        const cold = buildSharedPlaybackReference(data, timeline, undefined, warmupFrames);
+        const warm = buildSharedPlaybackReference(data, timeline, undefined, warmupFrames, [
+          [1.125, 0, 0.05, 211, 0.28],
+        ]);
+        const withoutPrior = renderStock(cold.csdText, 'no-prior-input', dir);
+        const withPrior = renderStock(warm.csdText, 'with-prior-input', dir);
+        expect(withPrior.samples.length).toBe((432_000 + 96_000 + warmupFrames) * 2);
+        const afterJoin = (96_000 + warmupFrames) * 2;
+        expect(withPrior.samples.subarray(afterJoin, afterJoin + 4_096)).not.toEqual(
+          withoutPrior.samples.subarray(afterJoin, afterJoin + 4_096),
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+  it.runIf(stock || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'reopens original Score media at the selected starting beat and after a seek',
+    () => {
+      expect(stock, version.stdout + version.stderr).toBe(true);
+      const dir = mkdtempSync(join(tmpdir(), 'blue-performed-readers-'));
+      try {
+        const stemPath = join(dir, 'original-stem.wav');
+        writeFileSync(stemPath, createSharedPlaybackStemWav());
+        const { data, stemTrackId } = createSharedPlaybackProject({ stemPath });
+        data.setRenderStartTime(8);
+        const reference = buildSharedPlaybackReference(data, {
+          initialBeat: 8,
+          scoreParticipating: true,
+          endFrame: 192_000,
+          actions: [{ kind: 'seek', frame: 96_000, order: 0, beat: 16 }],
+        });
+        const readers = reference.notes.filter((note) => note.trackId === stemTrackId);
+        expect(reference.csdText).toMatch(/^gk_blue_auto\d+ init 0\.3166666667$/m);
+        expect(readers).toEqual([
+          expect.objectContaining({ startBeat: 0, duration: 24, releaseFrame: 96_000 }),
+          expect.objectContaining({ startBeat: 4, duration: 16, releaseFrame: 192_000 }),
+        ]);
+        const readerRows = reference.csdText
+          .split('\n')
+          .filter(
+            (line) =>
+              line.startsWith(`i${readers[0]!.target}\t`) && line.includes('original-stem.wav'),
+          );
+        expect(readerRows.map((row) => Number(row.split('\t')[5]))).toEqual([4, 8]);
+        const audio = renderStock(reference.csdText, 'media-entry', dir);
+        expect(audio.samples.length).toBe((192_000 + 96_000) * 2);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+  it.runIf(stock || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'applies the final automation anchor on the first bounded tail frame',
+    () => {
+      expect(stock, version.stdout + version.stderr).toBe(true);
+      const { data } = createSharedPlaybackProject();
+      data.setRenderStartTime(14);
+      data.setRenderEndTime(32);
+      const endFrame = 432_000;
+      const reference = buildSharedPlaybackReference(data, {
+        initialBeat: 14,
+        scoreParticipating: true,
+        endFrame,
+        actions: [],
+      });
+      const wet = Number(reference.csdText.match(/\binstr\s+(\d+)\s*;Param: wet/)?.[1]);
+      expect(reference.notes).toContainEqual(
+        expect.objectContaining({ target: wet, onFrame: endFrame }),
+      );
+      const finalAnchor = `i${wet}\t18.0\t0.0001\t0.32\t0.32`;
+      expect(reference.csdText).toContain(finalAnchor);
+      const dir = mkdtempSync(join(tmpdir(), 'blue-performed-tail-'));
+      try {
+        const expected = renderStock(reference.csdText, 'with-anchor', dir);
+        const dropped = renderStock(
+          reference.csdText.replace(finalAnchor, ''),
+          'dropped-anchor',
+          dir,
+        );
+        expect(expected.samples.length).toBe((endFrame + 96_000) * 2);
+        expect(() => assertExactRenderAudio(expected, dropped)).toThrow(`frame ${endFrame}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+  it.runIf(stock || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'preserves an authored synth voice through the bounded mixer endpoint',
+    () => {
+      expect(stock, version.stdout + version.stderr).toBe(true);
+      const { data } = createSharedPlaybackProject({ sampleRate: 44_100 });
+      data.setRenderStartTime(14);
+      data.setRenderEndTime(16.001);
+      const warmupFrames = 128;
+      const reference = buildSharedPlaybackReference(
+        data,
+        {
+          initialBeat: 14,
+          scoreParticipating: true,
+          endFrame: 44_096,
+          actions: [],
+        },
+        undefined,
+        warmupFrames,
+      );
+      expect(reference.notes).toContainEqual(
+        expect.objectContaining({
+          target: 32,
+          onFrame: 0,
+          duration: 12,
+          releaseFrame: undefined,
+        }),
+      );
+      const dir = mkdtempSync(join(tmpdir(), 'blue-performed-tail-limit-'));
+      try {
+        const capped = renderStock(reference.csdText, 'capped', dir);
+        const continued = renderStock(
+          reference.csdText.replace(/^i"BluePerformedReferenceEnd".*$/m, ''),
+          'continued',
+          dir,
+        );
+        const endFrame = 132_352 + warmupFrames;
+        expect(capped.samples.length).toBe(endFrame * 2);
+        expect(continued.samples.length).toBeGreaterThan(capped.samples.length);
+        expect(capped.samples.subarray(-128).some((sample) => sample !== 0)).toBe(true);
+        assertExactRenderAudio(capped, {
+          ...continued,
+          samples: continued.samples.subarray(0, endFrame * 2),
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+  it.runIf(stock || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'keeps simultaneous same-p1 voices separate and detects a dropped release in PCM',
+    () => {
+      expect(stock, version.stdout + version.stderr).toBe(true);
+      const { data, sceneId, bassTrackId, drumsTrackId, bassFillClipId } =
+        createSharedPlaybackProject();
+      const actions: PerformedScoreAction[] = [
+        {
+          frame: 384_000,
+          changes: [
+            { trackId: bassTrackId, source: { kind: 'clip', sceneId, clipId: bassFillClipId } },
+          ],
+        },
+        { frame: 576_000, changes: [{ trackId: bassTrackId, source: { kind: 'score' } }] },
+      ];
+      const reference = buildSharedPlaybackReference(data, actions);
+      expect(
+        reference.notes.find((note) => note.trackId === bassTrackId && note.startBeat === 15),
+      ).toMatchObject({ target: 1.125, duration: 4, releaseFrame: 384_000 });
+      expect(
+        reference.notes.find((note) => note.trackId === drumsTrackId && note.startBeat === 15.5),
+      ).toMatchObject({ target: 1.125, duration: 2, releaseFrame: undefined });
+      expect(reference.csdText).toContain('i1.125\t15.0\t4');
+      expect(reference.csdText).not.toContain('blueClipVoice');
+
+      const dir = mkdtempSync(join(tmpdir(), 'blue-performed-reference-'));
+      try {
+        const expected = renderStock(reference.csdText, 'expected', dir);
+        const dropped = renderStock(
+          reference.csdText.replace('turnoff(blueReferenceSelf, kBlueReferenceRelease)', ''),
+          'dropped-release',
+          dir,
+        );
+        expect(() => assertExactRenderAudio(expected, dropped)).toThrow(
+          /frame.*channel|channel.*frame/i,
+        );
+        expect(expected.samples.subarray(0, 384_000 * 2)).toEqual(
+          dropped.samples.subarray(0, 384_000 * 2),
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});

@@ -35,6 +35,11 @@ import {
 } from '../audio/audio-clip-timing';
 import type { TempoMap } from '../../time/tempo-map';
 import { fadeTypeToCsound } from '../audio/fade-type';
+import {
+  recordPerformedTrackNotes,
+  recordSharedScoreReader,
+  sharedPlaybackCompilations,
+} from '../runtime-score-provenance';
 
 const AUDIO_INSTRUMENT_PREFIX = 'track-audio-instrument:';
 const clipPlaybackClocks = new WeakMap<CompileData, number>();
@@ -58,17 +63,22 @@ const MAX_CLIP_PLAYBACK_PATH_BYTES = 4096;
 
 // Runtime voice dispatch accepts only numeric p-fields. p4 is the byte count,
 // followed by the host-verified path at p13 and then the channel mode and signed gain.
-const CLIP_PLAYBACK_FILENAME_ORC = `iPathLength = p4
-Saudio_file init ""
-iField = 13
+const CLIP_PATH_DECODE_ORC = `iField = 13
 while iField < 13 + iPathLength do
     iByte pindex iField
     Sbyte sprintf "%c", iByte
     Saudio_file strcat Saudio_file, Sbyte
     iField += 1
-od
+od`;
+const CLIP_PLAYBACK_FILENAME_ORC = `iPathLength = p4
+Saudio_file init ""
+${CLIP_PATH_DECODE_ORC}
 iClipChannelMode pindex iField
 iClipGain pindex iField + 1`;
+const SHARED_READER_SETUP_ORC = `ichannels blueSharedReaderInfo ifileStart, iwrap
+iPathLength = p4
+iClipChannelMode pindex 13 + iPathLength
+iClipGain pindex 14 + iPathLength`;
 
 export function prepareClipAudioReaders(
   compileData: CompileData,
@@ -78,7 +88,12 @@ export function prepareClipAudioReaders(
 ): void {
   clipPlaybackClocks.set(compileData, secondsPerBeat);
   compileData.appendGlobalOrc(AUDIO_CLIP_CONDITION_ORC);
-  for (const id of trackIds) ensureTrackAudioPlaybackInstrument(id, context, compileData);
+  const targets = Array.from(trackIds, (id) =>
+    ensureTrackAudioPlaybackInstrument(id, context, compileData),
+  );
+  if (sharedPlaybackCompilations.has(compileData) && targets.length) {
+    compileData.appendGlobalOrc(';@blue-shared-prepared-readers ' + targets.join(' '));
+  }
 }
 
 function readClipPlaybackFilename(clip: AudioClip, compileData: CompileData): Uint8Array {
@@ -222,7 +237,11 @@ export function generateTrackAudioPlaybackNotes(
           tempo,
           startTime,
         );
-        if (note) notes.add(note);
+        if (note) {
+          recordSharedScoreReader(compileData, clip, note);
+          recordPerformedTrackNotes(compileData, trackId, [note], clip);
+          notes.add(note);
+        }
       }
       continue;
     }
@@ -308,6 +327,8 @@ export function generateTrackAudioPlaybackNotes(
     note.setPField(String(clip.getFadeOut()), 11);
     note.setPField(!excerpt && clip.isLooping() ? '1' : '0', 12);
     note.setTrackInstrumentTarget('preserve');
+    recordSharedScoreReader(compileData, clip, note);
+    recordPerformedTrackNotes(compileData, trackId, [note], clip);
     notes.add(note);
   }
 
@@ -638,18 +659,27 @@ export function ensureTrackAudioPlaybackInstrument(
 
   if (launcher) {
     ensureTrackFadeOpcode(compileData);
-    // A legato entry dispatches this full-cycle reader with only the remaining seconds in p3.
-    body = body
-      .replace('Saudio_file = p4', CLIP_PLAYBACK_FILENAME_ORC)
-      .replace('ioffset = p6', 'ioffset = max(p6, p7 - p3)')
-      .replace(
-        'a0  diskin2 Saudio_file, 1, ifileStart, iwrap',
-        'a0  diskin2 Saudio_file, 1, ifileStart, iwrap\n    a0 *= iClipGain',
-      )
-      .replace(
-        'a0, a1  diskin2 Saudio_file, 1, ifileStart, iwrap',
-        'a0, a1  diskin2 Saudio_file, 1, ifileStart, iwrap\n    a0, a1 BlueAudioClipCondition a0, a1, ichannels, iClipChannelMode, iClipGain, 0',
-      );
+    const shared = sharedPlaybackCompilations.has(compileData);
+    if (shared) {
+      body = body
+        .replace('Saudio_file = p4\n', '')
+        .replace('ichannels filenchnls Saudio_file', SHARED_READER_SETUP_ORC);
+    } else {
+      // Legacy legato conveys the entry by shortening p3.
+      body = body
+        .replace('ioffset = p6', 'ioffset = max(p6, p7 - p3)')
+        .replace('Saudio_file = p4', CLIP_PLAYBACK_FILENAME_ORC);
+    }
+    body = body.replace(
+      /^    (a0(?:, a1)?  diskin2 Saudio_file, 1, ifileStart, iwrap)$/gm,
+      (_, disk: string) => {
+        const condition = disk.startsWith('a0,')
+          ? 'a0, a1 BlueAudioClipCondition a0, a1, ichannels, iClipChannelMode, iClipGain, 0'
+          : 'a0 *= iClipGain';
+        const read = shared ? 'a0, a1 blueSharedReader ifileStart, iwrap' : disk;
+        return `    ${read}\n    ${condition}`;
+      },
+    );
   }
   instrument.setText(body);
   instrument.setName(launcher ? 'Track Audio Playback' : `Track Audio Playback (${trackId})`);

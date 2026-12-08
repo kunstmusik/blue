@@ -112,6 +112,8 @@ public:
   static csound::csoundCompile_t csoundCompile;
   static csound::csoundStart_t csoundStart;
   static csound::csoundPerformKsmps_t csoundPerformKsmps;
+  static csound::csoundGetSizeOfMYFLT_t csoundGetSizeOfMYFLT;
+  static csound::csoundGetSpout_t csoundGetSpout;
   static csound::csoundEventString_t csoundEventString;
 
   // Runtime modules, devices, utilities, and messages

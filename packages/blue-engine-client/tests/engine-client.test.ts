@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
 type RequestLike = {
@@ -130,6 +131,7 @@ import {
   RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
   RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
   RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
+  RUNTIME_SCORE_SHARED_FEATURE,
 } from '../src/capabilities';
 import {
   AutomationCurveCode,
@@ -145,6 +147,8 @@ import {
   CMD_RUNTIME_SCORE_PUBLISH,
   CMD_RUNTIME_SCORE_RETIRE,
   CMD_RUNTIME_SCORE_STATUS,
+  CMD_RUNTIME_SCORE_SHARED_CONTROL,
+  CMD_RUNTIME_SCORE_SHARED_READ,
   ENGINE_STATE_TOPIC,
 } from '../src/protocol';
 import type {
@@ -961,6 +965,67 @@ describe('EngineClient', () => {
         expect(publication).toMatchObject(missing);
         expect(socket.sent).toHaveLength(0);
       }
+    });
+
+    it('keeps shared Score off for older engines and separates capability support from readiness', async () => {
+      const legacy = await createRuntimeScoreClient([
+        RUNTIME_SCORE_CLIPS_FEATURE,
+        RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
+        RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
+      ]);
+      expect(legacy.supportsRuntimeScoreClipsFeedback()).toBe(true);
+      expect(legacy.supportsRuntimeScoreShared()).toBe(false);
+      expect(await legacy.getRuntimeScoreSharedSnapshot()).toEqual({
+        ok: false,
+        unsupported: true,
+        message: `Blue Engine is missing required capability: ${RUNTIME_SCORE_SHARED_FEATURE}`,
+      });
+      expect(mockState.requestInstances[0]!.sent).toHaveLength(0);
+      await legacy.disconnect(false);
+      mockState.requestInstances.length = 0;
+      const shared = await createRuntimeScoreClient([RUNTIME_SCORE_SHARED_FEATURE]);
+      expect(shared.supportsRuntimeScoreShared()).toBe(true);
+      expect(shared.supportsRuntimeScoreClips()).toBe(false);
+      const socket = mockState.requestInstances[0]!;
+      const fixtures = readFileSync(
+        new URL(
+          '../../../native/blue-engine/tests/fixtures/shared-playback-wire.tsv',
+          import.meta.url,
+        ),
+        'utf8',
+      )
+        .trim()
+        .split('\n')
+        .map((row) => row.split('\t'));
+      const snapshot = Buffer.from(
+        fixtures.find((row) => row[0] === 'snapshot-overflow')![3]!,
+        'hex',
+      );
+      snapshot.writeUInt8(5); // The compiled host's profile does not match.
+      socket.responses.push(encodeOkBinaryResponse(snapshot));
+
+      const response = await shared.getRuntimeScoreSharedSnapshot();
+      expect(response).toMatchObject({
+        ok: true,
+        snapshot: { readiness: 'profile-mismatch', overflow: true },
+      });
+      const controlPayload = Buffer.from(fixtures.find((row) => row[0] === 'reserved')![3]!, 'hex');
+      socket.responses.push(encodeOkBinaryResponse(controlPayload));
+      const reply = await shared.controlRuntimeScoreShared({
+        owner,
+        commandId: 0xffff_ffff_ffff_fffen,
+        requiredAppliedRevision: 1n,
+        runToken: 0x8000_0000_0000_0015n,
+        kind: 'reserve',
+        grid: 'bar',
+        changes: [{ trackKey: 7, source: { kind: 'score' }, entry: 'triggerFromStart' }],
+      });
+      expect(reply).toMatchObject({ ok: true, result: { code: 'reserved' } });
+      expect(socket.sent.map((buffer) => buffer[0])).toEqual([
+        CMD_RUNTIME_SCORE_SHARED_READ,
+        CMD_RUNTIME_SCORE_SHARED_CONTROL,
+      ]);
+      await shared.disconnect(false);
     });
 
     it('negotiates runtime-score-clips-feedback-v1 for enhanced and v5-only engines', async () => {

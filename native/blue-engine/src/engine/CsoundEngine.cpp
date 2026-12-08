@@ -19,6 +19,8 @@
 #include <cstdlib>
 #include <random>
 #include <functional>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <string_view>
 #include <unordered_set>
@@ -302,6 +304,7 @@ bool CsoundEngine::create() {
 void CsoundEngine::destroy() {
   std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
   joinPerformThread(false);
+  saveMasterObservationLocked();
   runtimeScore_.reset();
   runtimeScoreStartupAvailable_ = false;
   runtimeScoreGeneration_ = 0;
@@ -416,7 +419,7 @@ bool CsoundEngine::readScore(const std::string &sco) {
     return false;
   }
 
-  if (runtimeScore_ && runtimeScore_->isClips() && !runtimeScoreStartupAvailable_) {
+  if (runtimeScore_ && (runtimeScore_->isClips() || runtimeScore_->isShared()) && !runtimeScoreStartupAvailable_) {
     setLastError("Clips owns the active Csound note input");
     return false;
   }
@@ -680,13 +683,14 @@ RuntimeScoreReadiness CsoundEngine::runtimeScoreReadinessLocked(bool clips) cons
              !backend || std::strcmp(backend, "null") != 0 || !output || std::strcmp(output, "dac") != 0) {
     return RuntimeScoreReadiness::UNQUALIFIED;
   }
-  return runtimeScoreStartupAvailable_ && hasScoreHost(csound_) && hasScoreClipsHost(csound_) == clips
+  return runtimeScoreStartupAvailable_ && hasScoreHost(csound_) && !hasSharedPlaybackHost(csound_) &&
+             hasScoreClipsHost(csound_) == clips
       ? RuntimeScoreReadiness::READY : RuntimeScoreReadiness::UNSUPPORTED_SESSION;
 }
 
 RuntimeScoreStatus CsoundEngine::runtimeScoreStatus(const RuntimeScoreStatusQuery &query) {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
-  if (runtimeScore_) {
+  if (runtimeScore_ && !runtimeScore_->isShared()) {
     return runtimeScore_->status(query);
   }
 
@@ -740,6 +744,7 @@ RuntimeScoreResult CsoundEngine::publishRuntimeScore(RuntimeScoreCandidate candi
     return {candidate.revision, RuntimeScoreResultCode::STALE_OWNER};
   }
   if (runtimeScore_) {
+    if (runtimeScore_->isShared()) return {candidate.revision, RuntimeScoreResultCode::UNAVAILABLE};
     uint64_t receipt = 0;
     const auto includeChannel = [&](const std::string &name) {
       const auto it = runtimeChannelReceipts_.find(name);
@@ -774,13 +779,13 @@ RuntimeScoreResult CsoundEngine::publishRuntimeScore(RuntimeScoreCandidate candi
 
 RuntimeScoreResult CsoundEngine::controlRuntimeScore(const RuntimeScoreControl &request) {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
-  return runtimeScore_ ? runtimeScore_->control(request)
+  return runtimeScore_ && !runtimeScore_->isShared() ? runtimeScore_->control(request)
                        : RuntimeScoreResult{request.commandId, RuntimeScoreResultCode::STALE_OWNER};
 }
 
 RuntimeScoreResult CsoundEngine::retireRuntimeScore(const RuntimeScoreOwner &owner) {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
-  if (!runtimeScore_ || runtimeScore_->owner() != owner) {
+  if (!runtimeScore_ || runtimeScore_->isShared() || runtimeScore_->owner() != owner) {
     return {0, RuntimeScoreResultCode::STALE_OWNER};
   }
   joinPerformThread(false);
@@ -788,6 +793,126 @@ RuntimeScoreResult CsoundEngine::retireRuntimeScore(const RuntimeScoreOwner &own
   runtimeScoreStartupAvailable_ = false;
   runtimeScoreGeneration_ = allocateRuntimeScoreGeneration();
   return {0, RuntimeScoreResultCode::APPLIED};
+}
+
+RuntimeScoreSharedResult CsoundEngine::publishRuntimeScoreShared(RuntimeScoreSharedCandidate candidate) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  RuntimeScoreSharedResult unavailable;
+  unavailable.identity = candidate.score.revision;
+  const auto owner = candidate.score.owner;
+  if (!owner.sessionId || owner.generation != runtimeScoreGeneration_) {
+    unavailable.code = RuntimeScoreSharedResultCode::STALE;
+    unavailable.reason = RuntimeScoreSharedReason::STALE_OWNER;
+    return unavailable;
+  }
+  if (runtimeScore_) {
+    if (!runtimeScore_->isShared()) return unavailable;
+    uint64_t receipt = 0;
+    const auto includeChannel = [&](const std::string &name) {
+      const auto current = runtimeChannelReceipts_.find(name);
+      if (current != runtimeChannelReceipts_.end()) receipt = std::max(receipt, current->second);
+    };
+    for (const auto &channel : candidate.score.fixedChannels) includeChannel(channel.first);
+    for (const auto &automation : candidate.score.automations) includeChannel(automation.channelName);
+    return runtimeScore_->publishShared(std::move(candidate), receipt);
+  }
+  if (sharedPlaybackReadinessLocked() != RuntimeScoreSharedReadiness::READY ||
+      running_.load(std::memory_order_acquire)) return unavailable;
+  auto session = std::make_unique<RuntimeScoreSession>(
+      owner, CsoundLoader::csoundGetSr(csound_), CsoundLoader::csoundGetKsmps(csound_),
+      csound_, *CsoundLoader::scoreHostApi(),
+      [this](const std::string &name) { return findControlChannelPointer(name); },
+      [this] { return getChannelBindingGeneration(); }, false, true);
+  auto result = session->publishShared(std::move(candidate));
+  if (result.code == RuntimeScoreSharedResultCode::READY || result.code == RuntimeScoreSharedResultCode::RESERVED) {
+    runtimeScore_ = std::move(session);
+  }
+  return result;
+}
+
+RuntimeScoreSharedResult CsoundEngine::controlRuntimeScoreShared(const RuntimeScoreSharedControl &request) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  if (runtimeScore_ && runtimeScore_->isShared()) return runtimeScore_->controlShared(request);
+  RuntimeScoreSharedResult result;
+  result.identity = request.commandId;
+  result.kind = request.kind;
+  result.targetCommandId = request.targetCommandId;
+  return result;
+}
+
+RuntimeScoreSharedReadiness CsoundEngine::sharedPlaybackReadinessLocked() const {
+  using Ready = RuntimeScoreSharedReadiness;
+  if (!csound_) return Ready::NO_ENGINE;
+  const auto &report = CsoundLoader::getReport();
+  const auto *api = CsoundLoader::scoreHostApi();
+  if (report.versionRaw != 7000 || !api || !api->dispatchWithTiming ||
+      !CsoundLoader::csoundGetSizeOfMYFLT || CsoundLoader::csoundGetSizeOfMYFLT() != sizeof(double) ||
+      !CsoundLoader::csoundGetSpout) return Ready::INCOMPATIBLE_RUNTIME;
+  if (!runtimeScoreStartupAvailable_ || !hasSharedPlaybackHost(csound_)) return Ready::UNSUPPORTED_PROGRAM;
+  const auto rate = CsoundLoader::csoundGetSr(csound_);
+  if ((rate != 44100 && rate != 48000) || CsoundLoader::csoundGetChannels(csound_, 0) != 2 ||
+      CsoundLoader::csoundGetKsmps(csound_) != 64) return Ready::PROFILE_MISMATCH;
+  const auto *backend = CsoundLoader::csoundQueryGlobalVariable
+      ? static_cast<const char *>(CsoundLoader::csoundQueryGlobalVariable(csound_, "_RTAUDIO")) : nullptr;
+  const auto *output = CsoundLoader::csoundGetOutputName ? CsoundLoader::csoundGetOutputName(csound_) : nullptr;
+  const bool dac = output && (std::strcmp(output, "dac") == 0 ||
+      std::strncmp(output, "dac:", 4) == 0 ||
+      (std::strncmp(output, "dac", 3) == 0 && output[3] >= '0' && output[3] <= '9'));
+  if (!backend || !*backend || !dac) return Ready::UNAVAILABLE_DEVICE;
+  // The null harness can run functional comparisons. Physical profiles are
+  // admitted only after their packaged build and backend have release evidence.
+  const auto *testing = std::getenv("BLUE_SHARED_PLAYBACK_TEST_PROFILE");
+  const auto *deviceHarness = std::getenv("BLUE_SHARED_PLAYBACK_DEVICE_PROFILE");
+  const bool nullOutput = std::strcmp(backend, "null") == 0;
+  return ((nullOutput && testing && std::strcmp(testing, "1") == 0) ||
+          (!nullOutput && deviceHarness && std::strcmp(deviceHarness, "1") == 0))
+      ? Ready::READY : Ready::UNAVAILABLE_DEVICE;
+}
+
+RuntimeScoreSharedSnapshot CsoundEngine::runtimeScoreSharedSnapshot(const RuntimeScoreSharedRead &request) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  RuntimeScoreSharedSnapshot result;
+  if (!csound_) return result;
+  result.owner.generation = runtimeScoreGeneration_;
+  if (runtimeScore_ && runtimeScore_->isShared()) return runtimeScore_->sharedSnapshot(request);
+  if (request.owner.sessionId != 0 && (!runtimeScore_ || request.owner != runtimeScore_->owner())) {
+    result.readiness = RuntimeScoreSharedReadiness::STALE_OWNER;
+    return result;
+  }
+  result.readiness = sharedPlaybackReadinessLocked();
+  if (result.readiness == RuntimeScoreSharedReadiness::READY) {
+    result.retirement.emplace().scoreReaders.emplace();
+    const auto *api = CsoundLoader::scoreHostApi();
+    result.limits.voiceRecords = api->info.maxRecords;
+    result.limits.terminalRecords = api->info.maxRecords;
+  }
+  result.sampleRate = CsoundLoader::csoundGetSr(csound_);
+  const auto quantum = CsoundLoader::csoundGetKsmps(csound_);
+  if (quantum > 0) result.ksmps = static_cast<uint32_t>(quantum);
+  return result;
+}
+
+bool CsoundEngine::observeMaster(size_t maxFrames) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  if (!csound_ || running_.load() || performThread_.joinable() ||
+      !CsoundLoader::csoundGetSizeOfMYFLT || !CsoundLoader::csoundGetSpout ||
+      !CsoundLoader::csoundGetChannels || CsoundLoader::csoundGetSizeOfMYFLT() != sizeof(double)) return false;
+  const auto quantum = CsoundLoader::csoundGetKsmps(csound_);
+  const auto channels = CsoundLoader::csoundGetChannels(csound_, 0);
+  constexpr size_t sampleCapacity = (128 * 1024 * 1024) / sizeof(double);
+  if (quantum <= 0 || channels == 0 || maxFrames > sampleCapacity / channels ||
+      maxFrames < static_cast<size_t>(quantum) || maxFrames % quantum != 0) return false;
+  masterCapture_ = std::make_unique<SharedPlaybackCapture>(quantum, channels, maxFrames / quantum);
+  return true;
+}
+
+SharedPlaybackCapture::Snapshot CsoundEngine::readMaster(size_t afterBlock, size_t afterReceipt) const {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  if (masterCapture_) return masterCapture_->read(afterBlock, afterReceipt);
+  SharedPlaybackCapture::Snapshot unavailable;
+  unavailable.overflow = true;
+  unavailable.closed = true;
+  return unavailable;
 }
 
 bool CsoundEngine::start() {
@@ -839,6 +964,17 @@ bool CsoundEngine::start() {
     ksmps_ = CsoundLoader::csoundGetKsmps(csound_);
   }
 
+  // A qualified verification harness may observe the actual master. Its
+  // storage is fixed before the first block, and export follows thread join.
+  if (runtimeScore_ && runtimeScore_->isShared()) {
+    const auto *capturePath = std::getenv("BLUE_SHARED_PLAYBACK_CAPTURE_PATH");
+    if (capturePath && *capturePath && CsoundLoader::csoundGetSpout) {
+      constexpr size_t captureFrames = 2'097'152;
+      masterCapture_ = std::make_unique<SharedPlaybackCapture>(ksmps_, 2, captureFrames / ksmps_);
+      masterCapturePath_ = capturePath;
+    }
+  }
+
   if (!rebuildControlChannelCache()) {
     running_.store(false);
     return false;
@@ -874,6 +1010,22 @@ bool CsoundEngine::start() {
 void CsoundEngine::stop() {
   std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
   joinPerformThread(false);
+  saveMasterObservationLocked();
+}
+
+void CsoundEngine::saveMasterObservationLocked() {
+  if (masterCapturePath_.empty()) return;
+  const auto destination = std::filesystem::u8path(std::move(masterCapturePath_));
+  masterCapturePath_.clear();
+  if (!masterCapture_) return;
+  const auto observed = masterCapture_->read(0, 0);
+  if (!observed.closed || observed.overflow || observed.samples.empty()) return;
+  std::ofstream file(destination, std::ios::binary | std::ios::trunc);
+  constexpr char tag[] = "BLUEMAST";
+  const uint32_t format[]{static_cast<uint32_t>(sampleRate_), 2};
+  file.write(tag, sizeof(tag) - 1);
+  file.write(reinterpret_cast<const char *>(format), sizeof(format));
+  file.write(reinterpret_cast<const char *>(observed.samples.data()), observed.samples.size() * sizeof(double));
 }
 
 void CsoundEngine::resumePerformThread() {
@@ -1357,6 +1509,14 @@ void CsoundEngine::performThread() {
     if (runtimeScore_) {
       runtimeScore_->didPerformBlock();
     }
+    if (masterCapture_) {
+      const auto frame = static_cast<uint64_t>(localSample);
+      if (runtimeScore_ && runtimeScore_->sharedNaturalCompletion()) masterCapture_->close();
+      else {
+        masterCapture_->observeBlock(frame, CsoundLoader::csoundGetSpout(csound_));
+        masterCapture_->observeReceipt({frame, 0, 0});
+      }
+    }
     localSample += ksmps;
     sampleNumber_.store(localSample, std::memory_order_relaxed);
   }
@@ -1366,8 +1526,9 @@ void CsoundEngine::performThread() {
   }
 
   if (runtimeScore_) {
-    runtimeScore_->finish();
+    runtimeScore_->finish(stopReason == EngineStopReason::FAILED);
   }
+  if (masterCapture_) masterCapture_->close();
 
   // Flush one final snapshot so observers catch the latest values before reset.
   syncSharedMemoryFromChannels(cachedBindings, cachedBindingGeneration);

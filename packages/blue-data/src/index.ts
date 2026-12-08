@@ -54,7 +54,7 @@ export type {
   MixerRouteNode,
 } from './mixer/mute-solo-policy';
 export { buildStandardCSD, buildStandardCSDAsync } from './blue-data/csd-policy';
-export { prepareRuntimeScore } from './score/runtime-score';
+export { prepareRuntimeScore, prepareSharedScore } from './score/runtime-score';
 export {
   assessClipPlaybackEligibility,
   getClipPlaybackProfile,
@@ -80,6 +80,9 @@ export type {
   RuntimeScoreOptions,
   RuntimeScorePreparation,
   RuntimeScoreTempoPoint,
+  SharedScoreEvent,
+  SharedScoreOptions,
+  SharedScorePreparation,
 } from './score/runtime-score';
 export { getJavaRuntimeClient, setJavaRuntimeClient } from './java-runtime';
 export type {
@@ -365,6 +368,7 @@ export {
 } from './score/audio/audio-clip-timing';
 export type {
   AudioClipExcerpt,
+  AudioClipRenderedEntry,
   AudioClipSpeedMode,
   AudioClipTimingEdit,
 } from './score/audio/audio-clip-timing';

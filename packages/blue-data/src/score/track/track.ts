@@ -49,6 +49,7 @@ import { generateTrackAudioPlaybackNotes } from './track-audio-playback';
 import { loadSoundObjectFromXML } from '../../sound-objects/sound-object-registry';
 import { rebaseScoreToRenderStart } from '../../utilities/score';
 import { generateUuid } from '../../utilities/uuid';
+import { recordPerformedTrackNotes } from '../runtime-score-provenance';
 
 /** An audio clip or a compatible sound object stored on a track. */
 export type TrackItem = AudioClip | SoundObject;
@@ -313,6 +314,7 @@ export class Track extends Array<TrackItem> implements AutomatableLayer {
           entry.adjustedEnd,
           entry.options,
         );
+        recordPerformedTrackNotes(compileData, this._uniqueId, generated, entry.item);
         this.mergeGeneratedItem(notes, entry, generated);
       }
       return this._npc.apply(
@@ -348,6 +350,7 @@ export class Track extends Array<TrackItem> implements AutomatableLayer {
               entry.adjustedEnd,
               entry.options,
             );
+        recordPerformedTrackNotes(compileData, this._uniqueId, generated, entry.item);
         this.mergeGeneratedItem(notes, entry, generated);
       }
       return this._npc.applyAsync(

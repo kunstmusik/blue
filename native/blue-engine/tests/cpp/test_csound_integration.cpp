@@ -1,4 +1,5 @@
 #include "csound/RuntimeScoreHost.h"
+#include "csound/RuntimeScorePreparedReader.h"
 #include "csound/CsoundLoader.h"
 #include "csound/CsoundRuntimeServices.h"
 #include "engine/CsoundEngine.h"
@@ -11,10 +12,14 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -28,6 +33,357 @@ void require(bool condition, const std::string &message) {
   if (!condition) {
     throw std::runtime_error(message);
   }
+}
+
+void checkSharedPlaybackOriginalHost() {
+  const std::unique_ptr<blue::csound::CSOUND, blue::csound::csoundDestroy_t>
+      instance(Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
+  auto *csound = instance.get();
+  require(csound != nullptr, "Could not create the original-orchestra fixture");
+  require(Loader::csoundSetOption(csound, "-n -d -m0") == 0, "Could not select null output");
+  require(blue::compileScoreOrchestra(csound, R"(sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets 1
+;@blue-score-shared-v1
+instr 1
+  iBlueSharedClock = p2
+  iBlueSharedDuration = p3
+  p2, p3 blueSharedVoice p1, iBlueSharedClock, iBlueSharedDuration
+  Sp1 sprintf "original-p1-%d", p4
+  Sp2 sprintf "original-p2-%d", p4
+  Sp3 sprintf "original-p3-%d", p4
+  chnset p1, Sp1
+  chnset p2, Sp2
+  chnset p3, Sp3
+  a0 linsegr 1, 0.010, 0
+  if p4 == 1 then
+    outs a0 * p2, a0 * 0
+  else
+    outs a0 * 0, a0 * p2
+  endif
+  p2, p3 blueSharedTime iBlueSharedClock, iBlueSharedDuration
+endin
+)") == 0 && blue::hasSharedPlaybackHost(csound), "Could not compile the shared declarations");
+  require(Loader::csoundStart(csound) == 0, "Could not start original-orchestra fixture");
+  const auto &host = *Loader::scoreHostApi();
+  require(host.prepare(csound, 8) == 0, "Could not prepare the shared original targets");
+  const auto block = [&] {
+    require(Loader::csoundPerformKsmps(csound) == 0, "Original orchestra stopped");
+    host.performed(csound);
+    return Loader::csoundGetSpout(csound);
+  };
+  for (int i = 0; i < 6; ++i) block();
+  constexpr double left[]{1.125, 17, 2, 1};
+  constexpr double right[]{1.125, 17, 2, 2};
+  blue::csound::ScoreTriggerResult first{}, second{};
+  require(host.dispatchWithStart(csound, 1, left, 4, 2, .125) == 0 &&
+              host.trigger(csound, 1, &first) == 0 &&
+              host.dispatchWithStart(csound, 2, right, 4, 2, .250) == 0 &&
+              host.trigger(csound, 2, &second) == 0,
+          "Could not reserve original fractional targets");
+  const auto *audio = block();
+  require(audio && audio[0] == .125 && audio[1] == .250, "Warm output used the absolute stream clock for audible p2");
+  require(host.trigger(csound, 1, &first) == 0 && first.state == 1 &&
+              host.trigger(csound, 2, &second) == 0 && second.state == 1 &&
+              first.activation.slot != second.activation.slot,
+          "The same authored p1 did not produce two distinct receipts");
+  int error = 0;
+  require(Loader::csoundGetControlChannel(csound, "original-p1-1", &error) == 1.125 && error == 0 &&
+              Loader::csoundGetControlChannel(csound, "original-p2-1", &error) == .125 && error == 0 &&
+              Loader::csoundGetControlChannel(csound, "original-p3-1", &error) == 2 && error == 0,
+          "Shared init modified the authored Score fields");
+  uint32_t state = 0;
+  require(host.release(csound, &first.activation, &state) == 0 && state == 2,
+          "Could not release the chosen activation");
+  audio = block();
+  require(audio[0] > 0 && audio[1] == .250, "Outgoing tail or peer voice stopped at the switch");
+  for (int i = 0; i < 10; ++i) audio = block();
+  require(audio[0] == 0 && audio[1] == .250, "Scoped release affected the peer or failed to finish");
+  blue::discardScoreHost(csound);
+}
+
+void checkSharedPlaybackAudibleFieldTime() {
+  using blue::RuntimeScoreSharedKind;
+  using blue::RuntimeScoreSharedResultCode;
+  using blue::RuntimeScoreSharedSourceKind;
+  using Instance = std::unique_ptr<blue::csound::CSOUND, blue::csound::csoundDestroy_t>;
+  const auto instance = [] {
+    Instance csound(Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
+    require(csound && Loader::csoundSetOption(csound.get(), "-n -d -m0") == 0, "Could not create the p-field fixture");
+    return csound;
+  };
+  const std::string globals = R"(sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+)";
+  const std::string observe = R"(
+  SStart sprintf "start-%d", p4
+  SDuration sprintf "duration-%d", p4
+  chnset p2, SStart
+  chnset p3, SDuration
+  aOn init 1
+  aOff init 0
+  if p4 == 1 then
+    outs aOn, aOff
+  else
+    outs aOff, aOn
+  endif
+)";
+  const std::string wet = R"(
+  chnset p4, "terminal-wet"
+  aWet = p4
+  aDry init 0
+  outs aDry, aWet
+)";
+  const std::string reader = R"(
+  aSample = p4
+  aSilent init 0
+  outs aSample, aSilent
+)";
+  auto stock = instance();
+  const auto stockCsd = "<CsoundSynthesizer>\n<CsInstruments>\n" + globals + "instr 1\n" + observe +
+      "endin\ninstr 35\n" + wet + "endin\ninstr 36\n" + reader +
+      "endin\n</CsInstruments>\n<CsScore>\nt 0 120\ni 1.125 1 0.3 1\ni 1.125 2.125 0.2495 2\n"
+      "i 36 2 0.4 0.125 0 0 1 0 0 0 0 0\ni 35 2.4 0.03 0.75\nf 0 6\n"
+      "</CsScore>\n</CsoundSynthesizer>\n";
+  require(Loader::csoundCompileCSD(stock.get(), stockCsd.c_str(), 1, 0) == 0 &&
+          Loader::csoundStart(stock.get()) == 0, "Could not start the stock performed Score");
+
+  const auto wrap = [](const std::string &body) {
+    return "  iBlueSharedClock = p2\n"
+           "  iBlueSharedDuration = p3\n"
+           "  p2, p3 blueSharedVoice p1, iBlueSharedClock, iBlueSharedDuration\n" + body +
+           "  p2, p3 blueSharedTime iBlueSharedClock, iBlueSharedDuration\n";
+  };
+  auto shared = instance();
+  const auto sharedOrchestra = globals +
+      ";@blue-score-host-v1\n;@blue-score-clips-v2\n;@blue-clip-targets 1 35 36\n;@blue-score-shared-v1\n"
+      ";@blue-shared-automation-targets 35\n"
+      "instr 1\n" +
+      wrap(observe) + "endin\ninstr 35\n" + wrap(wet) + "endin\ninstr 36\n" + wrap(reader) + "endin\n";
+  {
+    auto unbound = instance();
+    auto invalid = sharedOrchestra;
+    const auto marker = invalid.find(";@blue-shared-automation-targets 35");
+    invalid.replace(marker, sizeof(";@blue-shared-automation-targets 35") - 1,
+                    ";@blue-shared-automation-targets 37");
+    require(blue::compileScoreOrchestra(unbound.get(), invalid) == -1, "Automation targets must be compiled originals");
+  }
+  require(blue::compileScoreOrchestra(shared.get(), sharedOrchestra) == 0 &&
+          Loader::csoundStart(shared.get()) == 0, "Could not start the shared performed Score");
+  const blue::RuntimeScoreOwner owner{1, 1};
+  blue::RuntimeScoreSession session(owner, 48000, 64, shared.get(), *Loader::scoreHostApi(), {}, {}, false, true);
+  blue::RuntimeScoreSharedCandidate candidate;
+  candidate.score = {owner, 1, 0, 20, 0.25, {{0, 120, false}},
+                     {{1, 15, 15.3, {1.125, 15, 0.3, 1}},
+                      {5, 16, 18, {36, 16, 2, 0.125, 0, 0, 1, 0, 0, 0, 0, 0}},
+                      {3, 16.4, 16.45, {1.125, 16.4, 0.05, 9}},
+                      {4, 16.4, 16.43, {35, 16.4, 0.03, 0.75}}}, {}};
+  candidate.score.clips = std::vector<blue::RuntimeScoreClip>{
+      {4, 4, false, {{2, 0.125, 0.3745, {1.125, 0.125, 0.2495, 2}}}, 0, 5}};
+  candidate.trackKeys = {5, 6, 10};
+  candidate.scoreTrackKeys = {6, 10, 6, 0};
+  candidate.scoreOrder = {0, 1, 2, 3};
+  candidate.readerEntries = {{0, 5, 6, 1, 0, 48000, 0}};
+  std::string error;
+  require(session.publishShared(std::move(candidate)).code == RuntimeScoreSharedResultCode::READY &&
+          session.prepareHost() && session.bindInitialChannels(error), "Could not prepare the native shared session");
+  const auto step = [&] {
+    require(session.boundary() == blue::RuntimeScoreSession::Boundary::Continue &&
+            Loader::csoundPerformKsmps(shared.get()) == 0, "Shared native performance stopped early");
+    session.didPerformBlock();
+  };
+  for (int i = 0; i < 6; ++i) step();
+  auto play = blue::RuntimeScoreSharedControl{owner, 1, 1, 0, RuntimeScoreSharedKind::PLAY};
+  play.positionBeat = 14;
+  play.boundedEndBeat = 16.4;
+  require(session.controlShared(play).code == RuntimeScoreSharedResultCode::READY, "Could not play selected range");
+  step();
+  const auto active = session.sharedSnapshot({owner, 0});
+  auto overlay = blue::RuntimeScoreSharedControl{owner, 2, 1, active.runToken, RuntimeScoreSharedKind::RESERVE};
+  overlay.crossing = blue::RuntimeScoreSharedBeat{16, 0};
+  overlay.prepared = true;
+  overlay.changes = {{5, {RuntimeScoreSharedSourceKind::CLIP, 4}}};
+  require(session.controlShared(overlay).code == RuntimeScoreSharedResultCode::RESERVED, "Could not schedule the Clip overlay");
+  int firstDifference = -1;
+  for (int i = 0; i < 920; ++i) {
+    require(Loader::csoundPerformKsmps(stock.get()) == 0, "Stock p-field performance stopped early");
+    const auto *stockBlock = Loader::csoundGetSpout(stock.get());
+    const auto *sharedBlock = Loader::csoundGetSpout(shared.get());
+    if (firstDifference < 0 && !std::equal(stockBlock, stockBlock + 128, sharedBlock)) firstDifference = i * 64;
+    step();
+  }
+  for (auto *name : {"start-1", "duration-1", "start-2", "duration-2", "terminal-wet"}) {
+    int stockError = -1, sharedError = -1;
+    const auto expected = Loader::csoundGetControlChannel(stock.get(), name, &stockError);
+    const auto actual = Loader::csoundGetControlChannel(shared.get(), name, &sharedError);
+    require(stockError == 0 && sharedError == 0 && expected > 0 && actual == expected,
+            std::string("Warm selected Score/Clip p-field differs from stock: ") + name);
+  }
+  require(firstDifference < 0, "Stock playback with a bounded reader and terminal automation differs at frame " + std::to_string(firstDifference));
+  session.finish();
+  blue::discardScoreHost(shared.get());
+}
+
+void checkSharedLegatoEntryAgainstStock() {
+  using blue::ClipLaunchMode;
+  using blue::RuntimeScoreSharedKind;
+  using blue::RuntimeScoreSharedResultCode;
+  using blue::RuntimeScoreSharedSourceKind;
+  using Instance = std::unique_ptr<blue::csound::CSOUND, blue::csound::csoundDestroy_t>;
+  const auto instance = [] {
+    Instance csound(Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
+    require(csound && Loader::csoundSetOption(csound.get(), "-n -d -m0") == 0, "Could not create Legato fixture");
+    return csound;
+  };
+  for (const double rate : {44100, 48000}) {
+    const std::string globals = "sr = " + std::to_string(rate) + "\nksmps = 64\nnchnls = 2\n0dbfs = 1\n";
+    const std::string body = "  aSample = p4\n  outs aSample, aSample\n";
+    const auto sharedOrchestra = globals +
+        ";@blue-score-host-v1\n;@blue-score-clips-v2\n;@blue-clip-targets 1\n;@blue-score-shared-v1\n"
+        "instr 1\n"
+        "  iBlueSharedClock = p2\n"
+        "  iBlueSharedDuration = p3\n"
+        "  p2, p3 blueSharedVoice p1, iBlueSharedClock, iBlueSharedDuration\n" + body +
+        "  p2, p3 blueSharedTime iBlueSharedClock, iBlueSharedDuration\nendin\n";
+    for (const auto mode : {ClipLaunchMode::FromProject, ClipLaunchMode::FromClip}) {
+      const double phase = mode == ClipLaunchMode::FromProject ? 128 : 64;
+      std::ostringstream stockRows;
+      stockRows << std::setprecision(17);
+      std::vector<blue::RuntimeScoreEvent> notes;
+      const int offsets[] = {-33, -31, 0, 31, 33};
+      for (size_t i = 0; i < std::size(offsets); ++i) {
+        const auto onset = (phase + offsets[i]) / rate;
+        const auto tag = (1u << i) / 64.0;
+        notes.push_back({i + 1, onset, onset + 0.5, {1, onset, 0.5, tag}});
+        if (offsets[i] >= -32) stockRows << "i 1 " << (128 + offsets[i]) / rate << " 0.5 " << tag << '\n';
+      }
+      auto stock = instance();
+      const auto stockCsd = "<CsoundSynthesizer>\n<CsInstruments>\n" + globals + "instr 1\n" + body +
+          "endin\n</CsInstruments>\n<CsScore>\n" + stockRows.str() + "f 0 1\n</CsScore>\n</CsoundSynthesizer>\n";
+      require(Loader::csoundCompileCSD(stock.get(), stockCsd.c_str(), 1, 0) == 0 &&
+                  Loader::csoundStart(stock.get()) == 0, "Could not start stock Legato reference");
+
+      auto shared = instance();
+      require(blue::compileScoreOrchestra(shared.get(), sharedOrchestra) == 0 &&
+                  Loader::csoundStart(shared.get()) == 0, "Could not start shared Legato fixture");
+      const blue::RuntimeScoreOwner owner{1, 1};
+      blue::RuntimeScoreSession session(owner, rate, 64, shared.get(), *Loader::scoreHostApi(), {}, {}, false, true);
+      blue::RuntimeScoreSharedCandidate candidate;
+      candidate.score = {owner, 1, 0, 1, 0.25, {{0, 60, false}}, {}, {}};
+      candidate.trackKeys = {7};
+      candidate.score.clips = std::vector<blue::RuntimeScoreClip>{
+          {3, 1, true, {{1, 0, 0.5, {1, 0, 0.5, 0}}}, 0, 7},
+          {4, 1, true, std::move(notes), 0, 7}};
+      std::string error;
+      require(session.publishShared(std::move(candidate)).code == RuntimeScoreSharedResultCode::READY &&
+                  session.prepareHost() && session.bindInitialChannels(error), "Could not prepare Legato");
+      const auto step = [&] {
+        require(session.boundary() == blue::RuntimeScoreSession::Boundary::Continue &&
+                    Loader::csoundPerformKsmps(shared.get()) == 0, "Shared Legato stopped early");
+        session.didPerformBlock();
+      };
+      step();
+      require(session.controlShared({owner, 1, 1, 0, RuntimeScoreSharedKind::PLAY}).code ==
+                  RuntimeScoreSharedResultCode::READY, "Could not start musical transport");
+      const auto launch = [&](uint64_t command, uint64_t clip, double beat, ClipLaunchMode entry) {
+        const auto status = session.sharedSnapshot({owner, 0});
+        auto request = blue::RuntimeScoreSharedControl{owner, command, 1, status.runToken, RuntimeScoreSharedKind::RESERVE};
+        request.prepared = true;
+        request.crossing = blue::RuntimeScoreSharedBeat{beat, 0};
+        request.changes = {{7, {RuntimeScoreSharedSourceKind::CLIP, clip}, entry}};
+        require(session.controlShared(request).code == RuntimeScoreSharedResultCode::RESERVED,
+                "Could not stage Legato crossing");
+      };
+      for (int block = 0; block < 6; ++block) {
+        if (block == 1) launch(2, 3, 64 / rate, ClipLaunchMode::FromStart);
+        if (block == 2) launch(3, 4, 128 / rate, mode);
+        step();
+        require(Loader::csoundPerformKsmps(stock.get()) == 0, "Stock Legato reference stopped early");
+        const auto *reference = Loader::csoundGetSpout(stock.get());
+        const auto *actual = Loader::csoundGetSpout(shared.get());
+        require(std::equal(reference, reference + 128, actual),
+                "Stock Legato samples differ at rate " + std::to_string(rate) + " block " + std::to_string(block));
+      }
+      session.finish();
+      blue::discardScoreHost(shared.get());
+    }
+  }
+}
+
+void checkSharedAutomationAtSeek() {
+  using Instance = std::unique_ptr<blue::csound::CSOUND, blue::csound::csoundDestroy_t>;
+  const auto instance = [] {
+    Instance csound(Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
+    require(csound && Loader::csoundSetOption(csound.get(), "-n -d -m0") == 0, "Could not create the automation fixture");
+    return csound;
+  };
+  const std::string header = R"(sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+gkWet init 0.125
+instr 99
+  aWet = gkWet
+  outs aWet, aWet
+endin
+alwayson 99
+)";
+  auto stock = instance();
+  const auto csd = "<CsoundSynthesizer>\n<CsInstruments>\n" + header +
+      "instr 35\ngkWet line p4, p3, p5\nendin\n</CsInstruments>\n"
+      "<CsScore>\nt 0 120\ni 35 0 2 0.5 1\nf 0 2\n</CsScore>\n</CsoundSynthesizer>\n";
+  require(Loader::csoundCompileCSD(stock.get(), csd.c_str(), 1, 0) == 0 &&
+          Loader::csoundStart(stock.get()) == 0, "Could not compile the cropped stock ramp");
+  auto shared = instance();
+  const auto orchestra = header +
+      ";@blue-score-host-v1\n;@blue-score-clips-v2\n;@blue-clip-targets 35\n;@blue-score-shared-v1\n"
+      ";@blue-shared-automation-targets 35\n"
+      "instr 35\niBlueSharedClock = p2\niBlueSharedDuration = p3\n"
+      "p2, p3 blueSharedVoice p1, iBlueSharedClock, iBlueSharedDuration\n"
+      "gkWet line p4, p3, p5\n"
+      "p2, p3 blueSharedTime iBlueSharedClock, iBlueSharedDuration\nendin\n";
+  require(blue::compileScoreOrchestra(shared.get(), orchestra) == 0 &&
+          Loader::csoundStart(shared.get()) == 0, "Could not compile the live automation ramp");
+
+  using Kind = blue::RuntimeScoreSharedKind;
+  using Result = blue::RuntimeScoreSharedResultCode;
+  const blue::RuntimeScoreOwner owner{3, 1};
+  blue::RuntimeScoreSession session(owner, 48000, 64, shared.get(), *Loader::scoreHostApi(), {}, {}, false, true);
+  blue::RuntimeScoreSharedCandidate candidate;
+  candidate.score = {owner, 1, 0, 4, 0, {{0, 120, false}}, {{1, 0, 4, {35, 0, 4, 0, 1}}}, {}};
+  candidate.scoreTrackKeys = {0};
+  candidate.scoreOrder = {0};
+  std::string error;
+  require(session.publishShared(std::move(candidate)).code == Result::READY &&
+          session.prepareHost() && session.bindInitialChannels(error), "Could not prepare shared automation");
+  const auto step = [&] {
+    require(session.boundary() == blue::RuntimeScoreSession::Boundary::Continue &&
+            Loader::csoundPerformKsmps(shared.get()) == 0, "Live automation stopped early");
+    session.didPerformBlock();
+  };
+  step();
+  require(session.controlShared({owner, 1, 1, 0, Kind::PLAY}).code == Result::READY, "Could not start the full ramp");
+  step();
+  const auto token = session.sharedSnapshot({owner, 0}).runToken;
+  auto seek = blue::RuntimeScoreSharedControl{owner, 2, 1, token, Kind::SEEK};
+  seek.positionBeat = 2;
+  require(session.controlShared(seek).code == Result::READY, "Could not seek into the ramp");
+  for (int block = 0; block < 32; ++block) {
+    require(Loader::csoundPerformKsmps(stock.get()) == 0, "Stock ramp stopped early");
+    step();
+    const auto *expected = Loader::csoundGetSpout(stock.get());
+    const auto *actual = Loader::csoundGetSpout(shared.get());
+    require(expected[0] > 0.4 && std::equal(expected, expected + 128, actual),
+            "Live automation after seek differs from the cropped stock ramp in block " + std::to_string(block));
+  }
+  session.finish();
+  blue::discardScoreHost(shared.get());
 }
 
 void checkLegacyFiniteVoiceRelease() {
@@ -975,6 +1331,314 @@ std::string clipPathLiteral(const std::filesystem::path &path) {
     quoted += character;
   }
   return quoted + '"';
+}
+
+enum class ReaderFixtureSamples { Finite, NonFinite, Sparse };
+
+void writePreparedSharedReaderFixture(const std::filesystem::path &file, int rate, uint32_t frames,
+                                      ReaderFixtureSamples format = ReaderFixtureSamples::Finite) {
+  std::ofstream out(file, std::ios::binary);
+  const auto write = [&](uint64_t value, int bytes) {
+    for (int i = 0; i < bytes; ++i) out.put(static_cast<char>((value >> (8 * i)) & 255u));
+  };
+  out.write("RIFF", 4);
+  write(36 + frames * 16, 4);
+  out.write("WAVEfmt ", 8);
+  write(16, 4);
+  write(3, 2);
+  write(2, 2);
+  write(rate, 4);
+  write(rate * 16, 4);
+  write(16, 2);
+  write(64, 2);
+  out.write("data", 4);
+  write(frames * 16, 4);
+  if (format == ReaderFixtureSamples::Sparse) {
+    out.seekp(static_cast<std::streamoff>(frames) * 16 - 1, std::ios::cur);
+    out.put(0);
+    require(out.good(), "Could not write oversized sparse reader fixture");
+    return;
+  }
+  for (uint32_t i = 0; i < frames; ++i) {
+    const auto left = static_cast<int32_t>((i * i * 71 + i * 37) % 337) - 168;
+    const auto right = static_cast<int32_t>((i * i * 17 + i * 91) % 307) - 153;
+    const double first = format == ReaderFixtureSamples::NonFinite && i == 0
+        ? std::numeric_limits<double>::quiet_NaN() : left * 0x1.000000000001p-11;
+    for (const double sample : {first, right * 0x1.000000000003p-11}) {
+      uint64_t bits = 0;
+      std::memcpy(&bits, &sample, sizeof(bits));
+      write(bits, 8);
+    }
+  }
+  require(out.good(), "Could not write float64 reader fixture");
+}
+
+void checkPreparedSharedReaderAgainstStock() {
+  const AudioClipCaptureDirectory workspace;
+  using Instance = std::unique_ptr<blue::csound::CSOUND, blue::csound::csoundDestroy_t>;
+  const auto instance = [] {
+    Instance csound(Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
+    require(csound && Loader::csoundSetOption(csound.get(), "-n -d -m0") == 0, "Could not create prepared-file fixture");
+    return csound;
+  };
+  struct Profile {
+    int rate, sourceRate;
+    double wrapStart, finiteStart;
+  };
+  const Profile profiles[] = {{44100, 44100, 137, 29}, {48000, 48000, 137, 29},
+                              {48000, 48000, 137.125, 29.25}, {44100, 48000, 137.375, 29.75},
+                              {48000, 44100, 137.375, 29.75}, {48000, 32000, 137.375, -.375}};
+  for (const auto &[rate, sourceRate, wrapStart, finiteStart] : profiles) {
+    constexpr size_t blockSamples = 128, blocks = 6;
+    const auto file = workspace.path / ("shared-" + std::to_string(rate) + "-from-" + std::to_string(sourceRate) + ".wav");
+    writePreparedSharedReaderFixture(file, sourceRate, 193);
+    const auto globals = "sr = " + std::to_string(rate) + "\nksmps = 64\nnchnls = 2\n0dbfs = 2\n";
+    const std::string route = "  aZero init 0\n  aTail linsegr 1, 0.04, 0\n  if p1 == 1.125 then\n"
+                              "    outs aL * aTail, aZero\n  else\n    outs aZero, aR * aTail\n  endif\n";
+    const auto offsets = std::array<double, 2>{wrapStart / sourceRate, finiteStart / sourceRate};
+    std::array<double, blockSamples * blocks> reference{};
+    {
+      auto stock = instance();
+      std::ostringstream orc;
+      orc << std::setprecision(17) << globals << "instr 1\n  aL, aR diskin2 "
+          << clipPathLiteral(file) << ", 1, p5, p6\n" << route << "endin\n";
+      require(Loader::csoundCompileOrc(stock.get(), orc.str().c_str(), 0) == 0 &&
+                  Loader::csoundStart(stock.get()) == 0, "Could not open stock PCM reader");
+      const double left[]{1.125, 0, 1, 1, offsets[0], 1};
+      const double right[]{1.25, 0, 1, 2, offsets[1], 0};
+      Loader::csoundEvent(stock.get(), 0, left, 6, 0);
+      Loader::csoundEvent(stock.get(), 0, right, 6, 0);
+      for (size_t block = 0; block < blocks; ++block) {
+        require(Loader::csoundPerformKsmps(stock.get()) == 0, "Stock PCM reader stopped early");
+        std::copy_n(Loader::csoundGetSpout(stock.get()), blockSamples, reference.begin() + block * blockSamples);
+      }
+    }
+
+    auto common = instance();
+    const auto cs = common.get();
+    const auto orchestra = globals +
+        ";@blue-score-host-v1\n;@blue-score-clips-v2\n;@blue-clip-targets 1\n;@blue-score-shared-v1\n"
+        ";@blue-shared-prepared-readers 1\n"
+        "instr 1\n"
+        "  iBlueSharedClock = p2\n"
+        "  iBlueSharedDuration = p3\n"
+        "  p2, p3 blueSharedVoice p1, iBlueSharedClock, iBlueSharedDuration\n"
+        "  iChannels blueSharedReaderInfo p5 + p6, p12\n"
+        "  aL, aR blueSharedReader p5 + p6, p12\n" + route +
+        "  p2, p3 blueSharedTime iBlueSharedClock, iBlueSharedDuration\nendin\n";
+    require(blue::compileScoreOrchestra(cs, orchestra) == 0 && Loader::csoundStart(cs) == 0,
+            "Could not open Blue's prepared PCM opcodes");
+    const auto &host = *Loader::scoreHostApi();
+    const auto path = file.generic_u8string();
+    require(!host.prepareReader(cs, path.c_str(), rate, 193 * 2 - 1).reader,
+            "Unsupported capacity stays out of the prepared route");
+    bool resident = false;
+    {
+      const auto probe = host.prepareReader(cs, path.c_str(), rate, 193 * 2);
+      require(probe.issue != blue::RuntimeScoreReaderIssue::UNREADABLE, "Could not read the generated stock reader fixture");
+      resident = probe.reader && probe.reader->arithmetic != blue::RuntimeScoreReaderMath::IntegerOnly &&
+          probe.reader->entry(offsets[0], rate) && probe.reader->entry(offsets[1], rate);
+    }
+    std::cout << "Stock reader " << sourceRate << " -> " << rate << " phase " << wrapStart << ", " << finiteStart
+              << (resident ? " prepared\n" : " rejected unqualified source\n");
+    using blue::RuntimeScoreSharedKind;
+    using blue::RuntimeScoreSharedResultCode;
+    using blue::RuntimeScoreSharedSourceKind;
+    const blue::RuntimeScoreOwner owner{1, 1};
+    blue::RuntimeScoreSession session(owner, rate, 64, cs, host, {}, {}, false, true);
+    const auto row = [](std::string_view filename, double instrument, double offset, bool wrap) {
+      std::vector<double> fields{instrument, 0, 1, static_cast<double>(filename.size()), offset, 0,
+                                 1, 0, 0, 0, 0, wrap ? 1.0 : 0.0};
+      for (const unsigned char byte : filename) fields.push_back(byte);
+      fields.insert(fields.end(), {0, 1});
+      return blue::RuntimeScoreEvent{1, 0, 1, std::move(fields)};
+    };
+    blue::RuntimeScoreSharedCandidate candidate;
+    candidate.score = {owner, 1, 0, 1, .1, {{0, 60, false}}, {}, {}};
+    candidate.trackKeys = {7, 8};
+    candidate.score.clips = std::vector<blue::RuntimeScoreClip>{
+        {3, 1, false, {row(path, 1.125, offsets[0], true)}, 0, 7, true},
+        {4, 1, false, {row(path, 1.25, offsets[1], false)}, 0, 8, true}};
+    candidate.readerEntries = {{3, 1, 5, 1, 0, 48000, 0}, {4, 1, 5, 1, 0, 48000, 0}};
+    std::string error;
+    const auto admission = session.publishShared(std::move(candidate));
+    if (!resident) {
+      require(admission.code == RuntimeScoreSharedResultCode::REJECTED &&
+                  admission.reason == blue::RuntimeScoreSharedReason::MISSING_BINDING,
+              "An unqualified stock arithmetic profile cannot stream inside shared playback");
+      blue::discardScoreHost(cs);
+      continue;
+    }
+    require(admission.code == RuntimeScoreSharedResultCode::READY &&
+                session.prepareHost() && session.bindInitialChannels(error), "Could not stage native shared readers");
+    require(std::filesystem::remove(file) && host.prepareReader(cs, path.c_str(), rate, 193 * 2).issue == blue::RuntimeScoreReaderIssue::UNREADABLE,
+            "The native revision is staged before its original media file disappears");
+    const auto step = [&] {
+      require(session.boundary() == blue::RuntimeScoreSession::Boundary::Continue &&
+                  Loader::csoundPerformKsmps(cs) == 0, "Prepared native PCM reader stopped early");
+      session.didPerformBlock();
+    };
+    step();
+    auto launch = blue::RuntimeScoreSharedControl{owner, 1, 1, 0, RuntimeScoreSharedKind::RESERVE};
+    launch.prepared = true;
+    launch.changes = {{7, {RuntimeScoreSharedSourceKind::CLIP, 3}}, {8, {RuntimeScoreSharedSourceKind::CLIP, 4}}};
+    require(session.controlShared(launch).code == RuntimeScoreSharedResultCode::RESERVED,
+            "Could not queue independent cursors sharing a prepared asset");
+    for (size_t block = 0; block < blocks; ++block) {
+      step();
+      const auto actual = Loader::csoundGetSpout(cs);
+      const auto difference = std::mismatch(reference.begin() + block * blockSamples,
+                                            reference.begin() + (block + 1) * blockSamples, actual);
+      if (difference.first != reference.begin() + (block + 1) * blockSamples) {
+        std::ostringstream diagnostic;
+        diagnostic << "Stock and prepared PCM differ from " << sourceRate << " to " << rate
+                   << " at interleaved sample " << difference.first - reference.begin()
+                   << std::hexfloat << ": stock " << *difference.first << " prepared " << *difference.second;
+        throw std::runtime_error(diagnostic.str());
+      }
+    }
+    auto status = session.sharedSnapshot({owner, 0});
+    blue::RuntimeScoreSharedCandidate missing;
+    missing.score = {owner, 2, 1, 1, .1, {{0, 60, false}}, {}, {}};
+    missing.trackKeys = {7, 8};
+    missing.score.clips = std::vector<blue::RuntimeScoreClip>{
+        {3, 1, false, {row(path, 1.125, offsets[0], true)}, 0, 7, true}};
+    missing.readerEntries = {{3, 1, 5, 2, 0, 48000, 0}};
+    const auto rejected = session.publishShared(std::move(missing));
+    require(rejected.code == RuntimeScoreSharedResultCode::REJECTED &&
+                rejected.reason == blue::RuntimeScoreSharedReason::MISSING_BINDING &&
+                rejected.readerDiagnostic &&
+                rejected.readerDiagnostic->issue == blue::RuntimeScoreReaderIssue::UNREADABLE &&
+                session.sharedSnapshot({owner, 0}).appliedRevision == 1,
+            "A new media revision that cannot open is rejected while the old readers remain sounding");
+    uint64_t nextRevision = 3;
+    if (rate == 44100 && sourceRate == 44100) {
+      constexpr uint32_t overBudgetFrames = (256u * 1024u * 1024u) / 16u + 1u;
+      const auto unsupported = workspace.path / "unsupported-rate.wav";
+      const auto nonfinite = workspace.path / "nonfinite.wav";
+      const auto oversized = workspace.path / "over-budget.wav";
+      writePreparedSharedReaderFixture(unsupported, 400000, 193);
+      writePreparedSharedReaderFixture(nonfinite, rate, 193, ReaderFixtureSamples::NonFinite);
+      writePreparedSharedReaderFixture(oversized, rate, overBudgetFrames, ReaderFixtureSamples::Sparse);
+      using Issue = blue::RuntimeScoreReaderIssue;
+      const auto invalidReaders = std::array{
+          std::pair{unsupported, Issue::UNSUPPORTED}, std::pair{nonfinite, Issue::NON_FINITE},
+          std::pair{oversized, Issue::CAPACITY},
+      };
+      for (const auto &[invalid, expectedIssue] : invalidReaders) {
+        const auto invalidPath = invalid.generic_u8string();
+        blue::RuntimeScoreSharedCandidate replacement;
+        replacement.score = {owner, nextRevision++, 1, 1, .1, {{0, 60, false}}, {}, {}};
+        replacement.trackKeys = {7, 8};
+        replacement.score.clips = std::vector<blue::RuntimeScoreClip>{
+            {5, 1, false, {row(invalidPath, 1.125, 0, false)}, 0, 7, true}};
+        replacement.readerEntries = {{5, 1, 5, nextRevision, 0, 48000, 0}};
+        const auto denied = session.publishShared(std::move(replacement));
+        require(denied.code == RuntimeScoreSharedResultCode::REJECTED &&
+                    denied.reason == blue::RuntimeScoreSharedReason::MISSING_BINDING &&
+                    denied.readerDiagnostic && denied.readerDiagnostic->issue == expectedIssue &&
+                    denied.readerDiagnostic->trackKey == 7 && denied.readerDiagnostic->clipInstanceId == 5 &&
+                    denied.readerDiagnostic->eventKey == 1,
+                "Identify unusable media before activation: " + invalid.filename().u8string());
+      }
+      blue::RuntimeScoreSharedCandidate invalidCursor;
+      invalidCursor.score = {owner, nextRevision++, 1, 1, .1, {{0, 60, false}}, {}, {}};
+      invalidCursor.trackKeys = {7, 8};
+      invalidCursor.score.clips = std::vector<blue::RuntimeScoreClip>{
+          {5, 1, false, {row(path, 1.125, 0, false)}, 0, 7, true}};
+      // Match the valid resident asset while requesting an unsupported future phase.
+      invalidCursor.readerEntries = {{5, 1, 5, 1, 0, UINT64_MAX, 0}};
+      const auto denied = session.publishShared(std::move(invalidCursor));
+      require(denied.code == RuntimeScoreSharedResultCode::REJECTED &&
+                  denied.reason == blue::RuntimeScoreSharedReason::MISSING_BINDING &&
+                  denied.readerDiagnostic && denied.readerDiagnostic->issue == Issue::INVALID_ENTRY,
+              "Reject unrepresentable future cursors even when the PCM is already prepared");
+      step();
+      const auto unchanged = session.sharedSnapshot({owner, 0});
+      require(unchanged.appliedRevision == 1 && unchanged.tracks[0].source.instanceId == 3 &&
+                  unchanged.tracks[1].source.instanceId == 4,
+              "Denied media leaves both applied readers sounding");
+    }
+    require(status.tracks[0].source.instanceId == 3 && status.tracks[1].source.instanceId == 4,
+            "Prepared readers initialized independently");
+    auto stop = blue::RuntimeScoreSharedControl{owner, 2, 1, status.runToken, RuntimeScoreSharedKind::STOP_CLIP};
+    stop.expectedTrackKey = 7;
+    stop.expectedClipInstance = 3;
+    require(session.controlShared(stop).code == RuntimeScoreSharedResultCode::READY, "Could not queue scoped reader release");
+    step();
+    status = session.sharedSnapshot({owner, 0});
+    require(status.tracks[0].source.kind == RuntimeScoreSharedSourceKind::STOPPED &&
+                status.tracks[1].source.instanceId == 4 && status.records.back().releases.size() == 1,
+            "Releasing a prepared reader leaves a peer sharing its samples alive");
+
+    blue::RuntimeScoreSharedCandidate empty;
+    empty.score = {owner, nextRevision, 1, 1, .1, {{0, 60, false}}, {}, {}};
+    empty.trackKeys = {7, 8};
+    require(session.publishShared(std::move(empty)).code == RuntimeScoreSharedResultCode::READY,
+            "Publish a revision with neither Clip while the first still releases");
+    step();
+    status = session.sharedSnapshot({owner, 0}); // Reclaim the former candidate on the control thread.
+    require(status.appliedRevision == nextRevision && status.retirement->clips.size() == 2,
+            "Replacing the revision retains both actual release-owned readers");
+    step();
+    const auto *tail = Loader::csoundGetSpout(cs);
+    require(std::any_of(tail, tail + blockSamples, [](double sample) { return sample != 0; }),
+            "The releasing reader continues to render after its candidate was reclaimed");
+    for (int block = 0; block < 40; ++block) step();
+    require(session.sharedSnapshot({owner, 0}).retirement->clips.empty(),
+            "Reader ownership ends after the host acknowledges both releases");
+    if (rate == 44100 && sourceRate == 44100) {
+      constexpr uint64_t scoreMedia = uint64_t{1} << 63;
+      writePreparedSharedReaderFixture(file, rate, 193);
+      blue::RuntimeScoreSharedCandidate scoreReader;
+      scoreReader.score = {owner, nextRevision + 1, nextRevision, 1, .1, {{0, 60, false}},
+                           {row(path, 1.125, 0, true)}, {}};
+      scoreReader.trackKeys = {7, 8};
+      scoreReader.scoreTrackKeys = {7};
+      scoreReader.scoreOrder = {0};
+      scoreReader.readerEntries = {{0, 1, scoreMedia, 3, 0, 48000, 0}};
+      require(session.publishShared(std::move(scoreReader)).code == RuntimeScoreSharedResultCode::READY,
+              "Stage a new Score reader on the current graph");
+      const auto expectScoreReader = [&] {
+        const auto current = session.sharedSnapshot({owner, 0});
+        require(current.retirement->scoreReaders && current.retirement->scoreReaders->size() == 1 &&
+                    current.retirement->scoreReaders->front().mediaId == scoreMedia &&
+                    current.retirement->scoreReaders->front().mediaRevision == 3,
+                "The Score reader's actual PCM lease remains visible");
+      };
+      expectScoreReader();
+      step();
+      const auto current = session.sharedSnapshot({owner, 0});
+      const auto stopTransport = blue::RuntimeScoreSharedControl{
+          owner, 3, nextRevision + 1, current.runToken, RuntimeScoreSharedKind::STOP};
+      require(session.controlShared(stopTransport).code == RuntimeScoreSharedResultCode::READY,
+              "Reset the warm transport and its scoped Track Stops");
+      step();
+      const auto parked = session.sharedSnapshot({owner, 0});
+      const auto playScore = blue::RuntimeScoreSharedControl{
+          owner, 4, nextRevision + 1, parked.runToken, RuntimeScoreSharedKind::PLAY};
+      require(session.controlShared(playScore).code == RuntimeScoreSharedResultCode::READY,
+              "Start the prepared Score on the warm graph");
+      step();
+      const auto started = session.sharedSnapshot({owner, 0});
+      const auto *scoreBlock = Loader::csoundGetSpout(cs);
+      require(started.scoreParticipating && started.records.back().result.kind == RuntimeScoreSharedKind::PLAY &&
+                  std::any_of(scoreBlock, scoreBlock + blockSamples, [](double sample) { return sample != 0; }),
+              "The prepared Score reader is audibly active");
+      blue::RuntimeScoreSharedCandidate removeScore;
+      removeScore.score = {owner, nextRevision + 2, nextRevision + 1, 1, .1, {{0, 60, false}}, {}, {}};
+      removeScore.trackKeys = {7, 8};
+      require(session.publishShared(std::move(removeScore)).code == RuntimeScoreSharedResultCode::READY,
+              "Replace the Score with a revision that has no readers");
+      step();
+      expectScoreReader();
+      for (int block = 0; block < 40; ++block) step();
+      require(session.sharedSnapshot({owner, 0}).retirement->scoreReaders->empty(),
+              "Retire the Score reader after the actual release ends");
+    }
+    session.finish();
+    blue::discardScoreHost(cs);
+  }
 }
 
 std::string clipTapOrchestra(int rate, const std::filesystem::path &capture, bool launcher) {
@@ -2283,6 +2947,15 @@ int main(int argc, char **argv) {
     }
 
     const std::string_view mode = argc == 2 ? argv[1] : "";
+    if (mode == "--shared-playback-host-only") {
+      if (!Loader::scoreHostApi() || !Loader::csoundGetSpout) return kCtestSkipReturnCode;
+      checkSharedPlaybackOriginalHost();
+      checkSharedPlaybackAudibleFieldTime();
+      checkSharedLegatoEntryAgainstStock();
+      checkPreparedSharedReaderAgainstStock();
+      checkSharedAutomationAtSeek();
+      return 0;
+    }
     if (mode == "--runtime-score-clips-only" || mode == "--runtime-score-clips-macos-dac") {
       if (!Loader::scoreHostApi()) return kCtestSkipReturnCode;
       if (mode == "--runtime-score-clips-macos-dac") {
@@ -2335,11 +3008,12 @@ ksmps = 32
 nchnls = 2
 0dbfs = 1
 instr 1
-  a0 init 0
-  out a0, a0
+  a0 init 0.125
+  out a0, a0 * -2
 endin
 )"), engine.getLastError());
     require(engine.readScore("i1 0 0.05"), engine.getLastError());
+    require(engine.observeMaster(4096), "Could not arm the native double master observation");
     require(engine.start(), engine.getLastError());
 
     const auto deadline =
@@ -2351,6 +3025,11 @@ endin
     const auto state = engine.getStateSnapshot();
     require(state.stopReason == blue::EngineStopReason::COMPLETED,
             "Null-audio performance did not report completion");
+    const auto master = engine.readMaster(0, 0);
+    require(master.closed && !master.overflow && master.nextBlock == master.nextReceipt &&
+                !master.samples.empty() && master.samples[0] == .125 && master.samples[1] == -.25 &&
+                master.receipts.front().frame == 0 && master.receipts.back().frame == (master.nextBlock - 1) * 32,
+            "Master observation changed native precision, channel order, frame zero, or block continuity");
     engine.destroy();
 
     // Live compilation pauses performance internally; consumers must not see

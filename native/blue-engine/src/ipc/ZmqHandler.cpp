@@ -530,6 +530,30 @@ bool ZmqHandler::processOne() {
                 break;
             }
 
+            case Command::RUNTIME_SCORE_SHARED_PUBLISH: {
+                RuntimeScoreSharedCandidate candidate;
+                resp = parseRuntimeScoreSharedCandidate(req.payload, candidate)
+                    ? Response::ok(serializeRuntimeScoreSharedResult(engine_.publishRuntimeScoreShared(std::move(candidate))))
+                    : Response::error("Invalid shared Score publication");
+                break;
+            }
+
+            case Command::RUNTIME_SCORE_SHARED_CONTROL: {
+                RuntimeScoreSharedControl control;
+                resp = parseRuntimeScoreSharedControl(req.payload, control)
+                    ? Response::ok(serializeRuntimeScoreSharedResult(engine_.controlRuntimeScoreShared(control)))
+                    : Response::error("Invalid shared Score control");
+                break;
+            }
+
+            case Command::RUNTIME_SCORE_SHARED_READ: {
+                RuntimeScoreSharedRead query;
+                resp = parseRuntimeScoreSharedRead(req.payload, query)
+                    ? Response::ok(serializeRuntimeScoreSharedSnapshot(engine_.runtimeScoreSharedSnapshot(query)))
+                    : Response::error("Invalid shared Score snapshot query");
+                break;
+            }
+
             case Command::SET_CHANNEL: {
                 // payload: name\0 + double value (8 bytes)
                 size_t nameLen = std::strlen(req.payload.c_str());

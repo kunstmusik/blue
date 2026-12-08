@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 // ============================================================================
@@ -9,6 +10,11 @@
 // ============================================================================
 
 namespace blue {
+struct RuntimeScorePreparedReader;
+struct RuntimeScoreReaderLoad;
+enum class RuntimeScoreReaderIssue : uint8_t {
+    INVALID_BINDING, INVALID_ENTRY, UNSUPPORTED, UNREADABLE, NON_FINITE, CAPACITY,
+};
 namespace csound {
 
 // Opaque Csound instance pointer
@@ -125,6 +131,8 @@ typedef void (*csoundDestroyMessageBuffer_t)(CSOUND* csound);
 // Audio parameters
 typedef double (*csoundGetSr_t)(CSOUND* csound);
 typedef int (*csoundGetKsmps_t)(CSOUND* csound);
+typedef int32_t (*csoundGetSizeOfMYFLT_t)();
+typedef const double *(*csoundGetSpout_t)(CSOUND* csound);
 
 // Channel access
 typedef int32_t (*csoundGetChannelPtr_t)(CSOUND* csound, void** ptr,
@@ -174,6 +182,18 @@ struct ScoreVoiceApi {
     int32_t (*activation)(CSOUND *, const ScoreActivation *, uint32_t *) = nullptr;
     int32_t (*release)(CSOUND *, const ScoreActivation *, uint32_t *) = nullptr;
     int32_t (*acknowledge)(CSOUND *, uint64_t) = nullptr;
+    // Shared original orchestra: report the performed Score's p2 to DSP,
+    // while the engine still owns scheduling on the independent stream clock.
+    int32_t (*dispatchWithStart)(CSOUND *, uint64_t, const double *, uint32_t,
+                                 double duration, double audibleStart) = nullptr;
+    int32_t (*dispatchWithTiming)(CSOUND *, uint64_t, const double *, uint32_t,
+                                  double audibleDuration, double audibleStart, double scheduledDuration) = nullptr;
+    bool (*isAutomationTarget)(CSOUND *, double) = nullptr;
+    bool (*isPreparedReaderTarget)(CSOUND *, double) = nullptr;
+    RuntimeScoreReaderLoad (*prepareReader)(CSOUND *, const char *, double sampleRate, size_t maxSamples) = nullptr;
+    int32_t (*dispatchWithReader)(CSOUND *, uint64_t, const double *, uint32_t, double audibleDuration,
+                                  double audibleStart, double scheduledDuration,
+                                  const RuntimeScorePreparedReader *) = nullptr;
 };
 
 }  // namespace csound

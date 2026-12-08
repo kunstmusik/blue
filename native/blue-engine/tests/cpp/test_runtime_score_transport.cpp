@@ -406,6 +406,59 @@ void testPositionRolloverAndPendingLoopWraps() {
   }
 }
 
+void testSharedExplicitBoundOverridesLauncherClock() {
+  const auto map = RuntimeScoreTempoMap::prepare({{0, 60, false}});
+  RuntimeScoreTransport clock(8, 2, true);
+  require(clock.adopt(*map, 1, 0), "stage natural Score end");
+  clock.setOpenEnded(true);
+  require(clock.play(0), "start the launcher clock");
+  for (; clock.frame() < 12; clock.didPerformBlock()) clock.boundary(false);
+  require(clock.state() == State::Playing && clock.positionBeat() > 1,
+          "the launcher's silent clock continues past the Score's natural end");
+  clock.park();
+  require(clock.setBoundedEnd(1.375) && clock.play(0), "start a new bounded run on the same stream");
+  for (; clock.frame() < 24; clock.didPerformBlock()) {
+    clock.boundary(false);
+    require(clock.state() == State::Playing, "the explicit range stays open until its rounded end");
+  }
+  const auto terminal = clock.boundary(false);
+  require(terminal.boundedEnd == 1.375 && clock.state() == State::Completed,
+          "the explicit end still terminates a launcher-enabled run");
+}
+
+void testSharedNaturalMixerTail() {
+  const auto map = RuntimeScoreTempoMap::prepare({{0, 60, false}});
+  RuntimeScoreTransport shared(8, 2, true);
+  require(shared.adopt(*map, 0.375, 0.375) && shared.play(0), "start the shared natural-tail fixture");
+  shared.boundary(false);
+  shared.didPerformBlock();
+  shared.boundary(false);
+  require(shared.state() == State::Playing, "a half-period end rounds to the incoming block");
+  shared.didPerformBlock();
+  shared.boundary(false);
+  require(shared.frame() == 4 && shared.state() == State::Draining,
+          "natural completion preserves the mixer even with no tracked voices");
+  shared.didPerformBlock();
+  shared.boundary(false);
+  require(shared.frame() == 6 && shared.state() == State::Completed,
+          "stock rounds the nominal score exit and mixer tail together");
+
+  RuntimeScoreTransport legacy(8, 2);
+  require(legacy.adopt(*map, 0.375, 0.375) && legacy.play(0), "start the legacy drain fixture");
+  while (legacy.frame() < 4) {
+    legacy.boundary(false);
+    legacy.didPerformBlock();
+  }
+  legacy.boundary(false);
+  legacy.boundary(false);
+  require(legacy.state() == State::Completed, "legacy still completes when its tracked voices are gone");
+
+  RuntimeScoreTransport stopped(8, 2, true);
+  require(stopped.adopt(*map, 1, 1) && stopped.play(0) && stopped.stop(), "explicit shared stop is accepted");
+  stopped.boundary(false);
+  require(stopped.state() == State::Stopped, "explicit stop consumes no natural mixer tail");
+}
+
 } // namespace
 
 int main() {
@@ -419,6 +472,8 @@ int main() {
     testFractionalLoops();
     testTransitionsAndDrain();
     testPositionRolloverAndPendingLoopWraps();
+    testSharedNaturalMixerTail();
+    testSharedExplicitBoundOverridesLauncherClock();
     return 0;
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

@@ -1,6 +1,7 @@
 import type { BlueData } from '../blue-data';
 import { parseJavaDecimal } from '../automation/java-decimal';
 import type { Parameter } from '../automation/parameter';
+import { usesScoreAudioClipTable } from '../blue-data/csd-audio-clip-score';
 import { getNchnls } from '../blue-data/csd-parameter-score';
 import { buildRuntimeScoreCSD, type RenderCsdResult } from '../blue-data/csd-policy';
 import { GenericInstrument } from '../instruments/generic-instrument';
@@ -9,22 +10,29 @@ import { buildMixerRouteGraph } from '../mixer/mute-solo-policy';
 import { AddProcessor } from '../note-processors/add-processor';
 import { MultiplyProcessor } from '../note-processors/multiply-processor';
 import type { NoteProcessorChain } from '../note-processors/note-processor-chain';
+import { GenericScore } from '../sound-objects/generic-score';
 import { PianoRoll } from '../sound-objects/piano-roll';
 import { PolyObject } from '../sound-objects/poly-object';
 import { TimeBehavior } from '../sound-objects/time-behavior';
 import { CurveType } from '../time/curve-type';
 import type { TimeContext } from '../time/time-context';
+import { AudioClip } from './audio/audio-clip';
+import { getAudioClipRenderedEntry, type AudioClipRenderedEntry } from './audio/audio-clip-timing';
 import type { AudioLayoutManifest } from './audio/audio-layout';
 import {
   getRuntimeScoreEventKey,
+  getSharedScoreEventOwner,
   MAX_RUNTIME_SCORE_EVENTS,
   MAX_RUNTIME_SCORE_PFIELDS,
   MAX_RUNTIME_SCORE_TOTAL_PFIELDS,
   RUNTIME_SCORE_NUMBER,
   type RuntimePianoRollSource,
+  type SharedScoreSource,
   setRuntimeScoreSources,
+  setSharedScoreSources,
 } from './runtime-score-provenance';
 import type { Score } from './score';
+import { prepareClipAudioReaders, registerPreparedClipAudio } from './track/track-audio-playback';
 import { TrackLayerGroup } from './track/track-layer-group';
 
 /** A tempo point in project beat coordinates, with the segment curve to the next point. */
@@ -87,6 +95,57 @@ export interface RuntimeScoreOptions {
    * Omit it for object identity within one graph or supply the host's history identity across graphs.
    */
   readonly getSourceIdentity?: (node: object) => string;
+}
+
+/** Score event with its original source, independent of the assigned orchestra target. */
+export interface SharedScoreEvent extends RuntimeScoreEvent {
+  /** Durable Track ID, or `null` for material outside all Tracks. */
+  readonly trackId: string | null;
+  /** Zero-based position in the generated Score before sorting by onset. */
+  readonly sourceOrder: number;
+  /** Indicates a continuous file-backed reader that may be entered mid-span. */
+  readonly reader: boolean;
+  /** Half-open numeric reader entry in project-rate frames, when this event has a reader. */
+  readonly readerEntry?: AudioClipRenderedEntry;
+}
+
+/** Full-orchestra startup and the detached Score revision, or an eligibility diagnostic. */
+export type SharedScorePreparation =
+  | {
+      /** The Score qualifies for preparation in the original orchestra. */
+      readonly eligible: true;
+      /** Realtime CSD and bindings for the compiled orchestra and startup infrastructure. */
+      readonly startup: RenderCsdResult;
+      /** Structural startup dependencies, including mixer routes and excluding mutable values. */
+      readonly startupDependencySignature: string;
+      /** Selected playback start in project beats. */
+      readonly startBeat: number;
+      /** Explicit render end or the effective Score extent in project beats. */
+      readonly endBeat: number;
+      /** Finite duration in seconds after Score dispatch ends. */
+      readonly tailSeconds: number;
+      /** Effective playback tempo in increasing project beat order. */
+      readonly tempo: readonly RuntimeScoreTempoPoint[];
+      /** Scheduled events in onset order, including masked audio-mode Tracks. */
+      readonly events: readonly SharedScoreEvent[];
+      /** Durable Track IDs in project order, including empty and muted Tracks. */
+      readonly trackIds: readonly string[];
+      /** Original numeric definitions emitted in the compiled orchestra. */
+      readonly instrumentNumbers: ReadonlySet<number>;
+      /** Indicates that the Score has an authored upper playback bound. */
+      readonly bounded: boolean;
+    }
+  | {
+      /** The Score must use an established playback path or retain its current source. */
+      readonly eligible: false;
+      /** Actionable reason this Score or compiled graph cannot be prepared. */
+      readonly reason: string;
+    };
+
+/** Host observations and optional private readers for shared Score generation. */
+export interface SharedScoreOptions extends RuntimeScoreOptions {
+  /** Resolved playback paths for processed AudioClips, keyed by the supplied source identity. */
+  readonly preparedAudioBySourceKey?: ReadonlyMap<string, string>;
 }
 
 const PORTABLE_SOURCE_IDS = new WeakMap<object, string>();
@@ -354,7 +413,10 @@ export function qualifyRuntimeScoreProcessors(chain: NoteProcessorChain): void {
   }
 }
 
-function qualifyPlacement(object: PianoRoll | PolyObject, context: TimeContext): void {
+function qualifyPlacement(
+  object: PianoRoll | PolyObject | GenericScore,
+  context: TimeContext,
+): void {
   const start = object.getStartTime().toBeats(context);
   const duration = object.getSubjectiveDuration().toBeats(context);
   const repeat = object.getRepeatPoint()?.toBeats(context) ?? 0;
@@ -415,7 +477,12 @@ function qualifyScore(score: Score): PianoRoll[] {
   return rolls;
 }
 
-function qualifyTemplate(roll: PianoRoll, noteTemplate: string, fields: ReadonlySet<string>): void {
+function qualifyTemplate(
+  roll: PianoRoll,
+  noteTemplate: string,
+  fields: ReadonlySet<string>,
+  shared: boolean,
+): void {
   const template = /^i\s*(\S+)\s+<START>\s+<DUR>\s+(\S+(?:\s+\S+)*)$/.exec(noteTemplate.trim());
   const target = template?.[1];
   const authoredTarget = target === '<INSTR_ID>' ? roll.getInstrumentId().trim() : target;
@@ -425,7 +492,7 @@ function qualifyTemplate(roll: PianoRoll, noteTemplate: string, fields: Readonly
   }
   if (
     !authoredTarget ||
-    !/^[1-9]\d*$/.test(authoredTarget) ||
+    !(shared ? /^[1-9]\d*(?:\.\d+)?$/ : /^[1-9]\d*$/).test(authoredTarget) ||
     values.length < 2 ||
     /[\r\n]/.test(noteTemplate.trim()) ||
     values.some(
@@ -442,17 +509,18 @@ function qualifyTemplate(roll: PianoRoll, noteTemplate: string, fields: Readonly
 export function qualifyRuntimeScoreRollNotes(
   rolls: readonly PianoRoll[],
   context: TimeContext,
+  shared = false,
 ): void {
   let upperEventCount = 0;
   for (const roll of rolls) {
     const rollFieldNames = new Set(
       roll.getFieldDefinitions().map((fieldDef) => fieldDef.getFieldName()),
     );
-    qualifyTemplate(roll, roll.getNoteTemplate(), rollFieldNames);
+    qualifyTemplate(roll, roll.getNoteTemplate(), rollFieldNames, shared);
     let rawEnd = 0;
     for (const note of roll.getNotes()) {
       const fields = new Set(note.getFields().map((field) => field.getFieldDef().getFieldName()));
-      qualifyTemplate(roll, note.getNoteTemplate() || roll.getNoteTemplate(), fields);
+      qualifyTemplate(roll, note.getNoteTemplate() || roll.getNoteTemplate(), fields, shared);
       if (
         !Number.isFinite(note.start) ||
         note.start < 0 ||
@@ -684,6 +752,220 @@ export function prepareRuntimeScore(
       tailSeconds,
       tempo,
       events,
+    };
+  } catch (error) {
+    return { eligible: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function collectSharedPlacements(score: Score) {
+  const placements: { item: PianoRoll | GenericScore | AudioClip; trackId: string | null }[] = [];
+  const trackIds = new Set<string>();
+  const context = score.getTimeContext();
+  qualifyRuntimeScoreProcessors(score.getNoteProcessorChain());
+
+  function add(item: unknown, trackId: string | null): void {
+    if (item instanceof AudioClip && trackId !== null) {
+      placements.push({ item, trackId });
+    } else if (item instanceof PianoRoll || item instanceof GenericScore) {
+      qualifyPlacement(item, context);
+      placements.push({ item, trackId });
+    } else {
+      throw new Error(
+        'Shared playback qualifies PianoRoll, GenericScore, and Track AudioClip placements.',
+      );
+    }
+  }
+
+  for (const group of score) {
+    if (group instanceof TrackLayerGroup) {
+      for (const track of group) {
+        const trackId = track.getUniqueId();
+        if (trackIds.has(trackId)) throw new Error('Shared playback requires unique Track IDs.');
+        trackIds.add(trackId);
+        qualifyRuntimeScoreProcessors(track.getNoteProcessorChain());
+        for (const item of track) add(item, trackId);
+      }
+    } else if (group instanceof PolyObject && group.getTimeBehavior() === TimeBehavior.NONE) {
+      qualifyPlacement(group, context);
+      for (const layer of group) {
+        qualifyRuntimeScoreProcessors(layer.getNoteProcessorChain());
+        for (const item of layer) add(item, null);
+      }
+    } else {
+      throw new Error(
+        'Shared playback requires Track groups or untransformed Sound Object groups.',
+      );
+    }
+  }
+  return { placements, trackIds };
+}
+
+/**
+ * Compiles the original orchestra with numeric shared playback entry points and derives the Score
+ * revision from a detached full-range copy. Does not launch playback or change the project.
+ * @param data - Canonical composition to snapshot.
+ * @param options - Stable source identities and host-observed audio dependencies.
+ * @returns The startup graph, Track catalog and finite events, or a fallback diagnostic.
+ */
+export function prepareSharedScore(
+  data: BlueData,
+  options: SharedScoreOptions = {},
+): SharedScorePreparation {
+  try {
+    const score = data.getScore();
+    const tempo = readRuntimeScoreTempo(data);
+    const bpm = tempo[0]!.bpm;
+    if (tempo.some((point) => point.bpm !== bpm)) {
+      throw new Error('Shared playback requires a constant tempo.');
+    }
+
+    const original = collectSharedPlacements(score);
+    const snapshot = data.deepCopy('history');
+    const snapshotScore = snapshot.getScore();
+    const context = snapshotScore.getTimeContext();
+    context.setSampleRate(score.getTimeContext().getSampleRate());
+    const { placements } = collectSharedPlacements(snapshotScore);
+    const rolls = original.placements.flatMap(({ item }) =>
+      item instanceof PianoRoll ? [item] : [],
+    );
+    qualifyRuntimeScoreRollNotes(rolls, context, true);
+    const getIdentity = options.getSourceIdentity ?? getPortableSourceId;
+    const budget = { remainingFields: MAX_RUNTIME_SCORE_TOTAL_PFIELDS };
+    const placementKeys = new Set<string>();
+    const sharedSources = new Map<object, SharedScoreSource>();
+    const pianoSources = new Map<PianoRoll, RuntimePianoRollSource>();
+    const preparedAudio = new Map<AudioClip, string>();
+    placements.forEach(({ item, trackId }, index) => {
+      const source = original.placements[index]!.item;
+      const placementKey = getIdentity(source);
+      if (!placementKey || placementKeys.has(placementKey)) {
+        throw new Error('Shared playback requires a unique identity for each Score placement.');
+      }
+      placementKeys.add(placementKey);
+      const owner = { trackId, reader: item instanceof AudioClip };
+      sharedSources.set(item, { placementKey, owner });
+      if (item instanceof PianoRoll && source instanceof PianoRoll) {
+        const notes = source.getNotes();
+        const noteKeys = new Map(item.getNotes().map((note, i) => [note, getIdentity(notes[i]!)]));
+        pianoSources.set(item, { placementKey, noteKeys, budget, owner });
+      }
+      if (item instanceof AudioClip && usesScoreAudioClipTable(item)) {
+        const path = options.preparedAudioBySourceKey?.get(placementKey);
+        if (!path)
+          throw new Error(`Prepare the Score audio on Track ${trackId} for shared playback.`);
+        preparedAudio.set(item, path);
+      }
+    });
+
+    const compiled = buildRuntimeScoreCSD(
+      snapshot,
+      (compileData) => {
+        setRuntimeScoreSources(compileData, pianoSources);
+        setSharedScoreSources(compileData, sharedSources, budget);
+        prepareClipAudioReaders(compileData, original.trackIds, context, 60 / bpm);
+        for (const [clip, path] of preparedAudio)
+          registerPreparedClipAudio(compileData, clip, path);
+      },
+      options.emitMetering,
+      options.layoutManifest,
+      undefined,
+      true,
+    );
+
+    const startBeat = snapshot.getRenderStartTime();
+    const renderEnd = snapshot.getRenderEndTime();
+    const bounded = renderEnd >= 0 && (startBeat !== 0 || renderEnd !== 0);
+    const mixer = snapshot.getMixer();
+    const tailSeconds = mixer.isEnabled() ? mixer.getExtraRenderTime() * (60 / bpm) : 0;
+    if (
+      !Number.isFinite(startBeat) ||
+      startBeat < 0 ||
+      !Number.isFinite(renderEnd) ||
+      (bounded && renderEnd <= startBeat) ||
+      !Number.isFinite(tailSeconds) ||
+      tailSeconds < 0 ||
+      tailSeconds > 60
+    ) {
+      throw new Error(
+        'Shared playback requires a finite render range and a mixer tail between 0 and 60 seconds.',
+      );
+    }
+    validateRuntimeAutomationChannels(compiled.startup.parameters ?? []);
+    if (compiled.events.length > MAX_RUNTIME_SCORE_EVENTS) {
+      throw new Error('Shared Score exceeds the available event capacity.');
+    }
+
+    const keys = new Set<string>();
+    let extent = startBeat;
+    const events = compiled.events.map((note, sourceOrder): SharedScoreEvent => {
+      const key = getRuntimeScoreEventKey(note);
+      const owner = getSharedScoreEventOwner(note);
+      if (key === undefined || owner === undefined || keys.has(key)) {
+        throw new Error(
+          'Shared playback requires unique ownership and provenance for every Score event.',
+        );
+      }
+      keys.add(key);
+      const pfields = note
+        .toScoreText()
+        .slice(1)
+        .split('\t')
+        .map((field) => {
+          if (!RUNTIME_SCORE_NUMBER.test(field)) {
+            throw new Error('Shared playback requires numeric Score event fields.');
+          }
+          return Number(field);
+        });
+      const [target, onset, duration] = pfields;
+      const end = onset! + duration!;
+      if (
+        note.isTiedNote() ||
+        onset! < 0 ||
+        !(end > onset!) ||
+        !Number.isFinite(end) ||
+        pfields.some((value) => !Number.isFinite(value)) ||
+        pfields.length > MAX_RUNTIME_SCORE_PFIELDS ||
+        !compiled.enabledTargets.has(Math.trunc(target!))
+      ) {
+        throw new Error(
+          'Shared playback requires finite positive Score intervals and enabled instrument targets.',
+        );
+      }
+      if (!owner.automation) extent = Math.max(extent, end);
+      const readerEntry = owner.reader
+        ? getAudioClipRenderedEntry({
+            outputSampleRate: Number(snapshot.getProjectProperties().sampleRate),
+            durationSeconds: pfields[6]!,
+            enteredSeconds: pfields[5]!,
+          })
+        : undefined;
+      if (owner.reader && !readerEntry)
+        throw new Error('The Score reader has no remaining prepared output frames.');
+      return {
+        key,
+        trackId: owner.trackId,
+        reader: owner.reader,
+        sourceOrder,
+        startBeat: onset!,
+        endBeat: end,
+        pfields,
+        readerEntry: readerEntry ?? undefined,
+      };
+    });
+    events.sort((a, b) => a.startBeat - b.startBeat);
+    return {
+      eligible: true,
+      startup: compiled.startup,
+      startupDependencySignature: compiled.startupDependencySignature,
+      startBeat,
+      endBeat: bounded ? renderEnd : extent,
+      bounded,
+      tailSeconds,
+      tempo,
+      events,
+      trackIds: [...original.trackIds],
+      instrumentNumbers: compiled.enabledTargets,
     };
   } catch (error) {
     return { eligible: false, reason: error instanceof Error ? error.message : String(error) };

@@ -23,6 +23,8 @@ struct FakeHost {
   std::vector<uint64_t> acknowledged;
   std::vector<uint32_t> activationQueries;
   std::vector<double> tags;
+  std::vector<double> instruments;
+  std::vector<double> audibleStarts, durations;
   std::vector<int64_t> actions;
   bool suppressNext = false;
   bool zeroTailRelease = false;
@@ -30,26 +32,40 @@ struct FakeHost {
   uint32_t forcedTriggerState = 0;
   double lastAuthoredStart = -1;
   double lastDuration = -1;
+  double lastReaderOffset = -1, lastReaderTableOffset = -1, lastReaderDuration = -1;
 
   static FakeHost &of(csound::CSOUND *handle) { return *reinterpret_cast<FakeHost *>(handle); }
 
   csound::ScoreVoiceApi api() {
     csound::ScoreVoiceApi result;
     result.info.maxRecords = 32;
+    result.isAutomationTarget = [](csound::CSOUND *, double p1) { return p1 == 35 || p1 == 36; };
     result.prepare = [](csound::CSOUND *handle, uint32_t) {
       of(handle).prepareCalled = true;
       return 0;
     };
-    result.dispatch = [](csound::CSOUND *handle, uint64_t id, const double *fields, uint32_t, double duration) {
+    result.dispatch = [](csound::CSOUND *handle, uint64_t id, const double *fields, uint32_t count, double duration) {
       auto &host = of(handle);
       host.tags.push_back(fields[3]);
+      host.instruments.push_back(fields[0]);
       host.actions.push_back(static_cast<int64_t>(id));
       host.lastAuthoredStart = fields[1];
       host.lastDuration = duration;
+      host.durations.push_back(duration);
+      if (count >= 12) {
+        host.lastReaderOffset = fields[5];
+        host.lastReaderDuration = duration;
+      }
+      if (count == 14) host.lastReaderTableOffset = fields[13];
       host.states.resize(id + 1);
       host.states[id] = host.suppressNext ? 0u : 1u;
       host.suppressNext = false;
       return 0;
+    };
+    result.dispatchWithStart = [](csound::CSOUND *handle, uint64_t id, const double *fields,
+                                   uint32_t count, double duration, double audibleStart) {
+      of(handle).audibleStarts.push_back(audibleStart);
+      return of(handle).api().dispatch(handle, id, fields, count, duration);
     };
     result.trigger = [](csound::CSOUND *handle, uint64_t id, csound::ScoreTriggerResult *out) {
       const auto &host = of(handle);
@@ -2060,10 +2076,852 @@ void testValidationAndControlEdgeCases() {
   }
 }
 
+struct SharedHarness {
+  using Kind = RuntimeScoreSharedKind;
+  using Result = RuntimeScoreSharedResultCode;
+  using Source = RuntimeScoreSharedSourceKind;
+
+  FakeHost host;
+  csound::ScoreVoiceApi api = host.api();
+  RuntimeScoreSession session;
+  uint64_t now = 0;
+  const uint32_t quantum;
+
+  SharedHarness(double rate, uint32_t block, uint32_t capacity = 32)
+      : session(owner, rate, block, reinterpret_cast<csound::CSOUND *>(&host),
+                [&]() -> const auto & { api.info.maxRecords = capacity; return api; }(), {}, {}, false, true),
+        quantum(block) {}
+
+  RuntimeScoreSharedSnapshot view() { return session.sharedSnapshot({owner, 0}); }
+
+  void step() {
+    require(session.boundary() == RuntimeScoreSession::Boundary::Continue, "shared boundary remains running");
+    session.didPerformBlock();
+    now += quantum;
+  }
+
+  void before(uint64_t frame) {
+    while (now < frame) step();
+    require(now == frame, "target is an aligned stream frame");
+  }
+
+  RuntimeScoreSharedControl command(uint64_t id, Kind kind) {
+    const auto status = view();
+    return {owner, id, status.appliedRevision, status.runToken, kind};
+  }
+
+  RuntimeScoreSharedControl reserve(uint64_t id, double beat, std::vector<RuntimeScoreSharedChange> changes) {
+    auto request = command(id, Kind::RESERVE);
+    request.crossing = RuntimeScoreSharedBeat{beat, view().pass};
+    request.changes = std::move(changes);
+    require(session.controlShared(request).code == Result::RESERVED, "source reservation reaches the audio queue");
+    return request;
+  }
+
+  void ready(uint64_t id, uint64_t target) {
+    auto request = command(id, Kind::READY);
+    request.targetCommandId = target;
+    require(session.controlShared(request).code == Result::READY, "prepared source reaches the audio queue");
+  }
+
+  static RuntimeScoreSharedCandidate candidate(std::vector<RuntimeScoreEvent> events, std::vector<uint32_t> keys,
+                                              std::vector<RuntimeScoreClip> clips, double bpm = 60) {
+    RuntimeScoreSharedCandidate result;
+    result.score = revision(1, std::move(events), bpm);
+    result.score.clips = std::move(clips);
+    result.trackKeys = {7, 8};
+    result.scoreTrackKeys = std::move(keys);
+    for (uint32_t i = 0; i < result.score.events.size(); ++i) result.scoreOrder.push_back(i);
+    return result;
+  }
+};
+
+void testSharedRoundedHandoffAndReturn() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(44100, 64);
+  auto score = SharedHarness::candidate({
+      event(1, 0, 9, 10), event(2, 0, 9, 20), event(3, 0, 9, 30),
+      event(4, 3.9999, 5, 40), event(5, 4, 5, 41), event(6, 4.0001, 5, 42),
+      event(7, 4, 5, 45), event(8, 7.9999, 9, 80), event(9, 8, 9, 81), event(10, 8.0001, 9, 82),
+    }, {7, 8, 0, 7, 7, 7, 8, 7, 7, 7},
+    {{2, 5, true, {event(1, 0, 5, 60), event(2, 4, 5, 61)}, 0, 7}}, 120);
+  score.score.events[0].pfields[0] = 1.75;
+  score.score.events[1].pfields[0] = 1.75;
+  score.score.events[2].pfields[0] = 1.25;
+  // Order Score rows by their nominal onset, preserving authored ordinals.
+  std::swap(score.score.events[5], score.score.events[6]);
+  std::swap(score.scoreTrackKeys[5], score.scoreTrackKeys[6]);
+  std::swap(score.scoreOrder[5], score.scoreOrder[6]);
+  score.wireBytes = "initial validated payload";
+  require(run.session.publishShared(score).code == Result::READY &&
+          run.session.publishShared(score).code == Result::READY, "byte-identical publication retry returns admission");
+  score.wireBytes = "different validated payload";
+  require(run.session.publishShared(std::move(score)).reason == RuntimeScoreSharedReason::CONFLICT,
+          "a reused revision cannot replace the accepted candidate");
+  run.step();
+  require(run.view().appliedRevision == 1 && run.host.tags.empty(), "prepared host remains parked");
+  auto play = run.command(1, Kind::PLAY);
+  require(run.session.controlShared(play).code == Result::READY, "Score starts from a parked token");
+  run.step(); // The warm stream has already advanced one block.
+  const auto token = run.view().runToken;
+  require(token != 0 && run.view().scoreParticipating &&
+          run.host.tags == std::vector<double>{10, 20, 30} &&
+          run.host.instruments == std::vector<double>{1.75, 1.75, 1.25},
+          "the numerical tie follows authored order with exact p1 and one warm origin");
+
+  auto launch = run.reserve(2, 4, {{7, {Source::CLIP, 2}}});
+  run.step();
+  auto pending = run.view();
+  require(pending.tracks[0].source.kind == Source::SCORE && pending.tracks[0].pending &&
+          pending.tracks[0].pending->crossing->frame == 88192 + 64, "44.1 kHz bar rounds down on admission");
+  require(run.session.controlShared(launch).crossing->frame == 88192 + 64, "identical retry returns captured crossing");
+  launch.changes[0].source.instanceId = 3;
+  require(run.session.controlShared(launch).reason == RuntimeScoreSharedReason::CONFLICT, "conflicting reuse is rejected");
+  run.ready(3, 2);
+  run.before(88192 + 64);
+  require(run.host.releases.empty() && run.host.tags.size() == 3, "nothing changes before its rounded block");
+  require(run.session.boundary() == RuntimeScoreSession::Boundary::Continue, "commit one shared block");
+  require(run.view().tracks[0].source.kind == Source::SCORE, "unperformed change is not visible as effective");
+  run.session.didPerformBlock();
+  run.now += 64;
+  const auto handoff = run.view();
+  require(handoff.tracks[0].source.kind == Source::CLIP && handoff.tracks[1].source.kind == Source::SCORE,
+          "one Track changes only after the block performs");
+  require(run.host.releases == std::vector<uint32_t>{1} && run.host.states[2] == 1 && run.host.states[3] == 1,
+          "same-instrument sibling and unscoped voices stay live while outgoing voice releases");
+  require(run.host.tags.size() == 5 &&
+      std::find(run.host.tags.begin(), run.host.tags.end(), 45) != run.host.tags.end() &&
+      std::find(run.host.tags.begin(), run.host.tags.end(), 60) != run.host.tags.end(),
+      "both sides of the rounded edge suppress the outgoing Track and preserve the incoming Clip and Score row");
+  require(handoff.records.back().releases.size() == 1 && handoff.records.back().result.effective->frame == 88192 + 64,
+          "post-perform evidence names the targeted release and effective frame");
+
+  run.reserve(4, 8, {{7, {Source::SCORE, 0}}});
+  run.ready(5, 4);
+  run.before(176384 + 64);
+  run.step();
+  const auto returned = run.view();
+  require(returned.runToken == token && returned.tracks[0].source.kind == Source::SCORE,
+          "Return preserves the same musical run");
+  require(std::find(run.host.tags.begin(), run.host.tags.end(), 61) == run.host.tags.end() &&
+          std::count(run.host.tags.begin(), run.host.tags.end(), 80) == 1 &&
+          std::count(run.host.tags.begin(), run.host.tags.end(), 81) == 1 &&
+          std::count(run.host.tags.begin(), run.host.tags.end(), 82) == 1,
+          "Return suppresses the rounded outgoing Clip onset and admits each adjacent Score onset once");
+}
+
+void testSharedLegatoIncludesRoundedEntryBlock() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  for (const auto mode : {ClipLaunchMode::FromProject, ClipLaunchMode::FromClip}) {
+    SharedHarness run(8, 2);
+    const auto step = mode == ClipLaunchMode::FromClip ? 1.0 : 2.0;
+    auto score = SharedHarness::candidate({event(1, 0, 8, 10)}, {8},
+        {{3, 4, true, {event(1, 0, 4, 30)}, 0, 7},
+         {4, 4, true, {event(1, step - 0.126, 3, 40), event(2, step - 0.125, 3, 41),
+                       event(3, step, 3, 42), event(4, step + 0.124, 3, 43),
+                       event(5, step + 0.125, 3, 44)}, 0, 7}});
+    require(run.session.publishShared(std::move(score)).code == Result::READY, "stage legato neighbors");
+    run.step();
+    run.session.controlShared(run.command(1, Kind::PLAY));
+    run.step();
+    run.reserve(2, 1, {{7, {Source::CLIP, 3}}});
+    run.ready(3, 2);
+    run.before(12);
+    run.reserve(4, 2, {{7, {Source::CLIP, 4}, mode}});
+    run.ready(5, 4);
+    run.before(18);
+    run.step();
+    require(run.host.tags == std::vector<double>{10, 30, 41, 42, 43},
+            "both legato modes admit the complete nearest entry block exactly once");
+    run.step();
+    require(run.host.tags == std::vector<double>{10, 30, 41, 42, 43, 44},
+            "the upper half-period tie belongs to the next block");
+  }
+}
+
+void testSharedStopAllClipsAndExpectedSource() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2);
+  auto score = SharedHarness::candidate({event(1, 0, 8, 10), event(2, 0, 8, 20)}, {8, 9},
+      {{3, 8, true, {event(1, 0, 8, 30)}, 0, 7},
+       {4, 8, true, {event(1, 0, 8, 40)}, 0, 8},
+       {5, 8, true, {event(1, 0, 8, 50)}, 0, 10}});
+  score.trackKeys = {7, 8, 9, 10};
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage Stop All candidates");
+  run.step();
+  run.session.controlShared(run.command(1, Kind::PLAY));
+  run.step();
+  run.reserve(2, 1, {{7, {Source::CLIP, 3}}, {10, {Source::CLIP, 5}}});
+  run.ready(3, 2);
+  run.before(12);
+  auto later = run.reserve(4, 4, {{7, {Source::SCORE, 0}}, {8, {Source::CLIP, 4}}, {9, {Source::STOPPED, 0}}});
+  run.ready(5, 4);
+  run.step();
+  auto stopAll = run.command(6, Kind::STOP_ALL_CLIPS);
+  stopAll.grid = RuntimeScoreSharedGrid::BEAT;
+  require(run.session.controlShared(stopAll).code == Result::READY, "accept one scoped Stop All");
+  run.step();
+  const auto scheduled = run.view();
+  require(scheduled.tracks[0].source.kind == Source::CLIP && scheduled.tracks[0].pending->commandId == 6 &&
+          scheduled.tracks[1].source.kind == Source::SCORE && !scheduled.tracks[1].pending &&
+          scheduled.tracks[2].pending->commandId == 4 && scheduled.tracks[3].pending->commandId == 6,
+          "Stop All stages sounding Tracks and cancels only its scope through a mixed pending group");
+  require(run.host.releases.empty(), "quantized Stop All waits for its common boundary");
+  run.before(18);
+  run.step();
+  const auto stopped = run.view();
+  require(stopped.tracks[0].source.kind == Source::STOPPED && stopped.tracks[1].source.kind == Source::SCORE &&
+          stopped.tracks[3].source.kind == Source::STOPPED && stopped.scoreParticipating &&
+          stopped.transport == RuntimeScoreWireTransport::PLAYING && stopped.runToken == scheduled.runToken,
+          "Stop All leaves Follow Score and the launcher clock intact");
+  require(stopped.records.back().result.identity == 6 && stopped.records.back().result.effective->frame == 18 &&
+          stopped.records.back().result.members.size() == 2 &&
+          run.host.releases == std::vector<uint32_t>{3, 4},
+          "one applied Stop All record confirms both scoped releases at the same frame");
+  run.before(36);
+  require(run.session.controlShared(later).members.size() == 1 && run.view().tracks[2].source.kind == Source::STOPPED &&
+          run.host.tags == std::vector<double>{10, 20, 30, 50}, "the mixed group's unrelated member still applies");
+
+  auto stale = run.command(7, Kind::STOP_CLIP);
+  stale.expectedTrackKey = 8;
+  stale.expectedClipInstance = 4;
+  run.session.controlShared(stale);
+  run.step();
+  require(run.session.controlShared(stale).reason == RuntimeScoreSharedReason::STALE_SOURCE &&
+          run.host.states[1] == 1, "direct Clip Stop preserves an applied Score follower");
+  auto launch = run.command(8, Kind::RESERVE);
+  launch.prepared = true;
+  launch.changes = {{8, {Source::CLIP, 4}}};
+  run.session.controlShared(launch);
+  run.step();
+  auto direct = run.command(9, Kind::STOP_CLIP);
+  direct.expectedTrackKey = 8;
+  direct.expectedClipInstance = 4;
+  run.session.controlShared(direct);
+  run.step();
+  require(run.session.controlShared(direct).code == Result::APPLIED &&
+          run.view().tracks[1].source.kind == Source::STOPPED && run.host.releases.back() == 5,
+          "direct Clip Stop releases the exact applied Clip source");
+}
+
+void testSharedClipRetirementIsBoundedIndependently() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2);
+  auto score = SharedHarness::candidate({}, {}, {{3, 8, true, {event(1, 0, 8, 30)}, 0, 7}});
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage synth-only ownership");
+  run.step();
+  auto launch = run.command(1, Kind::RESERVE);
+  launch.changes = {{7, {Source::CLIP, 3}}};
+  run.session.controlShared(launch);
+  require(run.view().retirement && run.view().retirement->throughCommandId == 0,
+          "admission is separate from the retirement fence");
+  run.step();
+  const auto pending = run.view();
+  require(pending.retirement->throughCommandId == 1 && pending.retirement->clips.size() == 1 &&
+          pending.retirement->clips[0].instanceId == 3 && pending.retirement->clips[0].mediaRevision == 0,
+          "pending synth-only bindings remain retained");
+  run.ready(2, 1);
+  run.step();
+  require(run.view().retirement->clips.size() == 1, "one active synth-only binding is retained");
+  run.session.controlShared(run.command(3, Kind::STOP));
+  run.step();
+  require(run.view().retirement->clips.size() == 1 && run.host.states[1] == 2,
+          "warm Stop keeps the binding through its actual voice release");
+  for (uint64_t id = 4; id < 44; ++id) {
+    run.session.controlShared(run.command(id, Kind::STOP));
+    run.step();
+  }
+  const auto overflow = run.view();
+  require(overflow.overflow && overflow.retirement->clips.size() == 1 &&
+          overflow.retirement->throughCommandId == 43, "evidence overflow does not retire a live release");
+  run.host.states[1] = 3;
+  run.step();
+  require(run.view().retirement->clips.empty(), "actual deinit retires a binding even without a transport change");
+
+  run.host.zeroTailRelease = true;
+  uint64_t commandId = 44;
+  for (uint64_t revision = 2; revision <= 46; ++revision) {
+    const auto clipId = revision + 100;
+    auto latest = SharedHarness::candidate({}, {}, {{clipId, 8, true, {event(1, 0, 8, 30)}, 0, 7}});
+    latest.score.revision = revision;
+    latest.score.expectedAppliedRevision = revision - 1;
+    require(run.session.publishShared(std::move(latest)).code == Result::READY, "stage a fresh synth instance");
+    run.step();
+    auto fresh = run.command(commandId++, Kind::RESERVE);
+    fresh.prepared = true;
+    fresh.changes = {{7, {Source::CLIP, clipId}}};
+    run.session.controlShared(fresh);
+    run.step();
+    const auto active = run.view();
+    require(active.retirement->clips.size() == 1 && active.retirement->clips[0].instanceId == clipId,
+            "many synth-only launches retain only the current instance");
+    run.session.controlShared(run.command(commandId++, Kind::STOP));
+    run.step();
+    require(run.view().retirement->clips.empty(), "each fully released warm run retires all synth bindings");
+  }
+}
+
+void testSharedClipRetainsTwoMediaRevisionsThroughWrap() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2);
+  auto reader = event(1, 0, 2, 0);
+  reader.pfields.resize(12, 0);
+  auto score = SharedHarness::candidate({}, {}, {{3, 2, true, {reader}, 0, 7, true}});
+  score.readerEntries = {{3, 1, 5, 77, 0, 16, 0}};
+  require(run.session.publishShared(score).code == Result::READY, "stage first media revision");
+  run.step();
+  auto launch = run.command(1, Kind::RESERVE);
+  launch.prepared = true;
+  launch.changes = {{7, {Source::CLIP, 3}}};
+  run.session.controlShared(launch);
+  run.step();
+  require(run.view().retirement->clips.at(0).mediaRevision == 77, "record original reader revision");
+  score.score.revision = 2;
+  score.score.expectedAppliedRevision = 1;
+  score.readerEntries[0].mediaRevision = 78;
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage next loop's media revision");
+  run.step();
+  const auto held = run.view().retirement->clips;
+  require(held.size() == 2 && held[0].mediaRevision == 77 && held[1].mediaRevision == 78,
+          "one instance pins both the playing and next loop media");
+  run.before(18);
+  run.step();
+  require(run.host.states[1] == 2 && run.host.states[2] == 1 && run.view().retirement->clips.size() == 2,
+          "after wrap, separate old releasing and new playing revisions remain pinned");
+  run.host.states[1] = 3;
+  run.step();
+  const auto remaining = run.view().retirement->clips;
+  require(remaining.size() == 1 && remaining[0].mediaRevision == 78,
+          "acknowledging the old reader retires its revision alone");
+}
+
+void testSharedMissAndStaleParkedRun() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2);
+  const auto media = RuntimeScoreClip{9, 4, true, {event(1, 0, 4, 9)}, 0, 7};
+  auto score = SharedHarness::candidate({event(1, 0, 8, 1)}, {7}, {media});
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage shared candidate");
+  run.step();
+  run.session.controlShared(run.command(1, Kind::PLAY));
+  run.step();
+  const auto oldRun = run.view().runToken;
+  const auto reserve = run.reserve(2, 1, {{7, {Source::CLIP, 9}}});
+  run.before(12);
+  require(run.session.controlShared(reserve).code == Result::MISSED &&
+          run.host.tags == std::vector<double>{1} && run.host.releases.empty(),
+          "a missed prep has visible result and keeps original Score voice untouched");
+  auto late = run.command(3, Kind::READY);
+  late.targetCommandId = 2;
+  run.session.controlShared(run.command(4, Kind::STOP));
+  run.step();
+  require(run.view().runToken != oldRun && run.view().transport == RuntimeScoreWireTransport::STOPPED,
+          "transport Stop retires the old token without closing the host");
+  run.session.controlShared(run.command(5, Kind::PLAY));
+  run.step();
+  late.commandId = 6;
+  run.session.controlShared(late);
+  run.step();
+  require(run.session.controlShared(late).reason == RuntimeScoreSharedReason::STALE_RUN,
+          "a delayed ready is stale across warm Stop and Play with the same revision");
+}
+
+void testSharedWholeGroupPreflightAndTerminalFault() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2, 2);
+  auto score = SharedHarness::candidate({event(1, 0, 8, 1)}, {7},
+      {{3, 4, true, {event(1, 0, 4, 3)}, 0, 7}, {4, 4, true, {event(1, 0, 4, 4)}, 0, 8}});
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage a shared candidate");
+  run.step();
+  run.session.controlShared(run.command(1, Kind::PLAY));
+  run.step();
+  auto scene = run.reserve(2, 1, {{7, {Source::CLIP, 3}}, {8, {Source::CLIP, 4}}});
+  run.ready(3, 2);
+  run.before(12);
+  require(run.session.controlShared(scene).reason == RuntimeScoreSharedReason::CAPACITY &&
+          run.host.tags == std::vector<double>{1} && run.host.releases.empty(),
+          "whole-group capacity counts an outgoing activation that will still occupy a release slot");
+  run.reserve(4, 2, {{7, {Source::CLIP, 3}}});
+  run.ready(5, 4);
+  run.before(18);
+  run.host.forcedTriggerState = 2;
+  require(run.session.boundary() == RuntimeScoreSession::Boundary::Failed, "post-commit init fault ends the old performance");
+  run.session.finish();
+  require(run.view().records.back().result.reason == RuntimeScoreSharedReason::HOST_FAULT,
+          "terminal evidence retains the failed frame separately from a preflight rejection");
+}
+
+void testSharedClipsFirstJoinSeekAndPartialCancel() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2);
+  auto score = SharedHarness::candidate(
+      {event(1, 0, 1, 100), event(2, 1, 3, 101), event(3, 3.75, 4, 102)},
+      {0, 0, 0},
+      {{3, 5, true, {event(1, 0, 5, 3), event(2, 2.25, 4, 30)}, 0, 7},
+       {4, 5, true, {event(1, 0, 5, 4)}, 0, 8}});
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage two same-target Clips");
+  run.step();
+  auto launch = run.command(1, Kind::RESERVE);
+  launch.changes = {{7, {Source::CLIP, 3}}, {8, {Source::CLIP, 4}}};
+  launch.prepared = true;
+  require(run.session.controlShared(launch).code == Result::RESERVED, "reserve a prepared scene from rest");
+  run.step();
+  require(!run.view().scoreParticipating && run.host.tags == std::vector<double>{3, 4} &&
+          run.view().records.back().result.members.size() == 2,
+          "Clips start on one block with no Score participation");
+  run.session.controlShared(run.command(2, Kind::JOIN_SCORE));
+  run.step();
+  require(run.view().scoreParticipating && run.host.tags == std::vector<double>{3, 4},
+          "joining Score does not restart running Clips or replay old Score onsets");
+
+  auto scene = run.reserve(3, 1, {{7, {Source::SCORE, 0}}, {8, {Source::SCORE, 0}}});
+  auto partialCancel = run.command(4, Kind::CANCEL);
+  partialCancel.targetCommandId = 3;
+  partialCancel.trackKeys = {7};
+  run.session.controlShared(partialCancel);
+  run.ready(5, 3);
+  run.before(10);
+  run.step();
+  const auto sceneResult = run.session.controlShared(scene);
+  require(sceneResult.code == Result::APPLIED && sceneResult.members.size() == 1 &&
+          sceneResult.members.front().trackKey == 8 && run.view().tracks[0].source.kind == Source::CLIP,
+          "partial cancel keeps the other member's exact frame while one Clip keeps its phase");
+
+  auto loop = run.command(6, Kind::SET_LOOP);
+  loop.loop = RuntimeScoreLoop{true, 0, 4};
+  run.session.controlShared(loop);
+  auto seek = run.command(7, Kind::SEEK);
+  seek.positionBeat = 3;
+  run.session.controlShared(seek);
+  run.step();
+  run.before(20);
+  run.step();
+  require(run.view().pass > 1 && std::count(run.host.tags.begin(), run.host.tags.end(), 30) == 1 &&
+          run.host.states[1] == 1 && std::count(run.host.releases.begin(), run.host.releases.end(), 1) == 0,
+          "Score seek and mapped loop leave the still-playing Clip and its independent clock intact");
+}
+
+void testSharedAudibleTimeSurvivesWarmPrefixAndSeek() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(1'000, 10);
+  auto note = event(2, 15, 15.3, 15);
+  note.pfields[2] = 0.3;
+  auto score = SharedHarness::candidate(
+      {event(1, 14, 14.25, 14), note}, {8, 8},
+      {{3, 5, true, {event(1, 0.125, 0.375, 16)}, 0, 7}}, 120);
+  score.score.endBeat = 20;
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage shared audible timing fixture");
+  run.before(50);
+  auto play = run.command(1, Kind::PLAY);
+  play.positionBeat = 14;
+  run.session.controlShared(play);
+  run.step();
+  run.reserve(2, 16, {{7, {Source::CLIP, 3}}});
+  run.ready(3, 2);
+  run.before(1110);
+  run.step();
+  require(run.host.tags == std::vector<double>{14, 15, 16} &&
+          run.host.audibleStarts == std::vector<double>{0, 0.5, 1.0625} &&
+          run.host.durations[1] == (1.0 + 0.3) * 0.5 - 0.5,
+          "the warm prefix and block rounding do not shift stock p2 or p3");
+
+  auto loop = run.command(4, Kind::SET_LOOP);
+  loop.loop = RuntimeScoreLoop{true, 14, 16};
+  run.session.controlShared(loop);
+  auto seek = run.command(5, Kind::SEEK);
+  seek.positionBeat = 15;
+  run.session.controlShared(seek);
+  run.step();
+  require(run.host.tags.back() == 15 && run.host.audibleStarts.back() == 1.07,
+          "seek rebases the score range without restarting the performed time axis");
+  run.before(1620);
+  run.step();
+  require(run.host.tags.back() == 14 && run.host.audibleStarts.back() == 1.57,
+          "loop wraps keep the performed time axis and map the incoming nominal onset");
+}
+
+void testSharedAutomationReentersAtJoinSeekAndWrap() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2);
+  auto ramp = event(1, 0, 4, 0);
+  ramp.pfields[0] = 35;
+  ramp.pfields.push_back(8);
+  auto firstStep = event(2, 0, 0.125, 10);
+  firstStep.pfields[0] = 36;
+  auto laterStep = event(3, 2, 2.125, 20);
+  laterStep.pfields[0] = 36;
+  auto score = SharedHarness::candidate({ramp, firstStep, laterStep}, {0, 0, 0},
+      {{3, 8, true, {event(1, 0, 8, 50)}, 0, 7}});
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage stepped and linear automation");
+  run.step();
+  auto launch = run.command(1, Kind::RESERVE);
+  launch.prepared = true;
+  launch.changes = {{7, {Source::CLIP, 3}}};
+  run.session.controlShared(launch);
+  run.step();
+  run.before(12);
+  require(run.host.tags == std::vector<double>{50}, "Clips-first does not start Score automation");
+  run.session.controlShared(run.command(2, Kind::JOIN_SCORE));
+  run.step();
+  require(run.host.tags == std::vector<double>{50, 2.5, 10} && run.host.durations[1] == 2.75,
+          "join restores both values at the current beat and continues the remaining ramp");
+  auto seek = run.command(3, Kind::SEEK);
+  seek.positionBeat = 2.5;
+  run.session.controlShared(seek);
+  run.step();
+  require(run.host.tags == std::vector<double>{50, 2.5, 10, 5, 20} && run.host.durations[3] == 1.5,
+          "seek restores automation after a jump over completed step notes");
+  auto loop = run.command(4, Kind::SET_LOOP);
+  loop.loop = RuntimeScoreLoop{true, 1, 3};
+  run.session.controlShared(loop);
+  run.step();
+  run.step();
+  require(run.host.tags == std::vector<double>{50, 2.5, 10, 5, 20, 2, 10} &&
+          run.host.states[1] == 1 && std::count(run.host.releases.begin(), run.host.releases.end(), 1) == 0,
+          "normal wrap restores the incoming automation phase without touching the independent Clip");
+
+  seek = run.command(5, Kind::SEEK);
+  seek.positionBeat = 2;
+  run.session.controlShared(seek);
+  run.step();
+  require(run.host.tags == std::vector<double>{50, 2.5, 10, 5, 20, 2, 10, 4, 20},
+          "the exact authored step supplies its own value once when seeking to its onset");
+
+  run.session.controlShared(run.command(6, Kind::PAUSE));
+  run.step();
+  run.step();
+  run.session.controlShared(run.command(7, Kind::RESUME));
+  run.step();
+  require(run.host.tags == std::vector<double>{50, 2.5, 10, 5, 20, 2, 10, 4, 20, 4.5, 20},
+          "resume continues the ramp from the paused beat even after more device blocks");
+}
+
+void testSharedFinalAutomationAtBoundedEnd() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2);
+  auto wet = event(2, 0, 2, 30);
+  wet.pfields[0] = 35;
+  auto finalWet = event(4, 1.125, 1.25, 31);
+  finalWet.pfields[0] = 35;
+  auto score = SharedHarness::candidate(
+      {event(1, 0, 2, 1), wet, event(3, 1.125, 2, 2), finalWet}, {7, 0, 7, 0},
+      {{3, 4, true, {event(1, 0, 4, 3)}, 0, 7}});
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage the terminal automation fixture");
+  run.step();
+  auto play = run.command(1, Kind::PLAY);
+  play.boundedEndBeat = 1.125;
+  run.session.controlShared(play);
+  run.step();
+  run.reserve(2, 0.625, {{7, {Source::CLIP, 3}}});
+  run.ready(3, 2);
+  run.before(12);
+  require(run.host.tags == std::vector<double>{1, 30, 3} && run.host.states[2] == 1,
+          "handoff preserves already sounding global automation and never runs the final anchor early");
+  run.step();
+  require(run.host.tags == std::vector<double>{1, 30, 3, 31} && run.host.states[2] == 1,
+          "a half-period terminal boundary includes its marked helper but excludes the ordinary note");
+}
+
+void testSharedPreparedImmediateUsesConsumingBoundary() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2);
+  auto score = SharedHarness::candidate({event(1, 0, 8, 1)}, {7},
+      {{3, 4, true, {event(1, 0, 4, 3)}, 0, 7}});
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage prepared immediate fixture");
+  run.step();
+  run.session.controlShared(run.command(1, Kind::PLAY));
+  run.step();
+  auto switchNow = run.command(2, Kind::RESERVE);
+  switchNow.prepared = true;
+  switchNow.changes = {{7, {Source::CLIP, 3}}};
+  require(run.session.boundary() == RuntimeScoreSession::Boundary::Continue, "the current period has begun");
+  const auto admission = run.session.controlShared(switchNow);
+  require(admission.code == Result::RESERVED && !admission.crossing,
+          "a prepared immediate request does not fence itself to a control-thread frame");
+  run.session.didPerformBlock();
+  run.now += 2;
+  require(run.host.tags == std::vector<double>{1}, "the closed period keeps the previous source");
+  run.step();
+  const auto applied = run.session.controlShared(switchNow);
+  require(applied.code == Result::APPLIED && applied.effective->frame == 6 &&
+          applied.crossing->frame == 6 && run.host.tags == std::vector<double>{1, 3},
+          "the consumer selects the next unprocessed period and confirms it after perform");
+}
+
+void testSharedReturnWaitsForCoveringRevision() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2);
+  const auto clip = RuntimeScoreClip{9, 8, true, {event(1, 0, 8, 9)}, 0, 7};
+  auto score = SharedHarness::candidate({event(1, 0, 8, 1), event(2, 3, 4, 3)}, {7, 7}, {clip});
+  require(run.session.publishShared(score).code == Result::READY, "mixed candidate staged");
+  run.step();
+  run.session.controlShared(run.command(1, Kind::PLAY));
+  run.step();
+  run.reserve(2, 1, {{7, {Source::CLIP, 9}}});
+  run.ready(3, 2);
+  run.before(10);
+  run.step();
+  require(run.view().tracks[0].source.kind == Source::CLIP, "override Track before the project edit");
+  auto firstReturn = run.reserve(4, 2, {{7, {Source::SCORE, 0}}});
+  run.ready(5, 4);
+  score.score.revision = 2;
+  score.score.expectedAppliedRevision = 1;
+  score.score.events.back().pfields[3] = 33;
+  require(run.session.publishShared(std::move(score), 10).code == Result::READY, "covering edit staged");
+  run.before(18);
+  run.step();
+  require(run.session.controlShared(firstReturn).reason == RuntimeScoreSharedReason::UNREADY &&
+          run.view().tracks[0].source.kind == Source::CLIP,
+          "Return cannot revert to the old Score when the covering revision misses its reserved frame");
+  require(run.session.boundary(10) == RuntimeScoreSession::Boundary::Continue, "the new revision binds later");
+  run.session.didPerformBlock();
+  run.now += 2;
+  auto secondReturn = run.reserve(6, 3, {{7, {Source::SCORE, 0}}});
+  run.ready(7, 6);
+  run.before(26);
+  run.step();
+  require(run.session.controlShared(secondReturn).revision == 2 && run.host.tags.back() == 33,
+          "next Return resolves stable Track ownership against the latest content");
+}
+
+void testSharedClipReaderLateEntryAndOwnership() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  for (const bool exclusiveEnd : {false, true}) {
+    SharedHarness run(8, 2);
+    auto media = event(1, 0, 4, 3);
+    media.pfields.resize(17, 0);
+    media.pfields[5] = 0.125;
+    media.pfields[6] = 4;
+    auto score = SharedHarness::candidate({event(1, 0, 8, 1), event(2, 0, 8, 2)}, {7, 8},
+        {{3, 4, true, {media}, 0, 7, true}});
+    const RuntimeScoreSharedReaderEntry reader{3, 1, 5, 1, 10, exclusiveEnd ? 22u : 42u, 12};
+    score.readerEntries = {reader};
+    require(run.session.publishShared(std::move(score)).code == Result::READY, "stage the shared Clip reader");
+    run.step();
+    run.session.controlShared(run.command(1, Kind::PLAY));
+    run.step();
+    auto unknown = run.reserve(2, 1, {{7, {Source::CLIP, 404}}});
+    run.ready(3, 2);
+    run.before(10);
+    run.step();
+    require(run.session.controlShared(unknown).reason == RuntimeScoreSharedReason::MISSING_BINDING &&
+            run.host.releases.empty(), "unknown prepared media leaves both existing voices untouched");
+
+    auto launch = run.command(4, Kind::RESERVE);
+    launch.prepared = true;
+    launch.changes = {{7, {Source::CLIP, 3}, ClipLaunchMode::FromProject}};
+    const auto block = run.now;
+    run.session.controlShared(launch);
+    run.step();
+    require(run.session.controlShared(launch).effective->frame == block &&
+            run.host.releases == std::vector<uint32_t>{1} && run.host.states[2] == 1,
+            "only the outgoing Track's real handle is released at the reader handoff");
+    if (exclusiveEnd) {
+      require(run.host.tags == std::vector<double>{1, 2}, "a phase at the rendered exclusive end starts no reader");
+      continue;
+    }
+    require(run.host.tags == std::vector<double>{1, 2, 3} &&
+            run.host.lastReaderOffset == 1.375 && run.host.lastDuration == 2.5,
+            "shared p6 advances by the admitted entry while p3 independently fits the rendered remainder");
+
+    auto loop = run.command(5, Kind::SET_LOOP);
+    loop.loop = RuntimeScoreLoop{true, 0, 2};
+    run.session.controlShared(loop);
+    auto seek = run.command(6, Kind::SEEK);
+    seek.positionBeat = 1.5;
+    run.session.controlShared(seek);
+    run.step();
+    run.before(20);
+    require(run.host.states[3] == 1 && std::count(run.host.releases.begin(), run.host.releases.end(), 3) == 0,
+            "Score seek and wrap leave the Clip reader in its own phase");
+    run.before(34);
+    run.step();
+    require(std::count(run.host.tags.begin(), run.host.tags.end(), 3) == 2 &&
+            run.host.lastReaderOffset == 0.125 && run.host.lastReaderDuration == 3.75,
+            "the Clip reader's next local cycle starts at the prepared lower bound");
+  }
+
+  for (const bool unknownMedia : {false, true}) {
+    SharedHarness run(8, 2);
+    auto media = event(1, 0, 4, 0);
+    media.pfields.resize(12, 0);
+    auto score = SharedHarness::candidate({}, {}, {{3, 4, true, {media}, 0, 7, true}});
+    score.readerEntries = {{3, 1, unknownMedia ? 0u : 5u, 1, 10, 42, unknownMedia ? 10u : 9u}};
+    require(run.session.publishShared(std::move(score)).code == Result::REJECTED,
+            "an invalid media identity or entry below the lower bound rejects the publication");
+  }
+}
+
+void testSharedBoundedEndReleasesScoreReaderThroughTail() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  SharedHarness run(8, 2);
+  auto reader = event(1, 0, 8, 1);
+  reader.pfields.resize(12, 0);
+  auto wet = event(3, 0, 8, 3);
+  wet.pfields[0] = 35;
+  auto score = SharedHarness::candidate({reader, event(2, 0, 8, 2), wet}, {7, 8, 0}, {});
+  score.readerEntries = {{0, 1, 42, 1, 0, 64, 0}};
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage reader and unrelated voices");
+  run.step();
+  auto play = run.command(1, Kind::PLAY);
+  play.boundedEndBeat = 1;
+  run.session.controlShared(play);
+  run.step();
+  run.before(10);
+  require(run.host.releases.empty() && run.host.states[1] == 1, "reader plays up to the selected end");
+  run.step();
+  require(run.host.releases == std::vector<uint32_t>{1} && run.host.states[1] == 2 &&
+          run.host.states[2] == 1 && run.host.states[3] == 1 &&
+          run.view().transport == RuntimeScoreWireTransport::DRAINING,
+          "the end retires the reader before the tail and preserves synth and automation");
+  run.before(18);
+  require(run.host.releases == std::vector<uint32_t>{1} && run.host.states[2] == 1 && run.host.states[3] == 1,
+          "later mixer-tail blocks do not release unrelated voices or repeat the reader release");
+}
+
+void testSharedMeterSeekAndSameBlockGroups() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2);
+  auto score = SharedHarness::candidate({}, {},
+      {{3, 8, true, {event(1, 0, 8, 3)}, 0, 7},
+       {4, 8, true, {event(1, 0, 8, 4)}, 0, 7},
+       {5, 8, true, {event(1, 0, 8, 5)}, 0, 8}});
+  score.score.endBeat = 3;
+  score.score.clipLaunchGrid = {{0, 4}, {2, 3}};
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage two meter segments");
+  run.step();
+  auto launch = run.command(1, Kind::RESERVE);
+  launch.prepared = true;
+  launch.changes = {{7, {Source::CLIP, 3}}};
+  run.session.controlShared(launch);
+  run.step();
+  run.session.controlShared(run.command(2, Kind::JOIN_SCORE));
+  run.step();
+
+  const auto queued = [&](uint64_t id, uint32_t track, uint64_t clip, uint64_t frame) {
+    auto command = run.command(id, Kind::RESERVE);
+    command.prepared = true;
+    command.grid = RuntimeScoreSharedGrid::BAR;
+    command.changes = {{track, {Source::CLIP, clip}}};
+    const auto result = run.session.controlShared(command);
+    require(result.crossing && result.crossing->position.beat == 2 && result.crossing->frame == frame,
+            "fixed-tempo bar quantization finds the next meter segment's downbeat");
+    return command;
+  };
+  const auto firstA = queued(3, 7, 4, 18);
+  const auto firstB = queued(4, 8, 5, 18);
+  run.before(18);
+  auto seek = run.command(5, Kind::SEEK);
+  seek.positionBeat = 0;
+  run.session.controlShared(seek);
+  run.step();
+  require(run.session.controlShared(firstA).code == Result::CANCELLED &&
+          run.session.controlShared(firstB).code == Result::CANCELLED &&
+          run.host.tags == std::vector<double>{3} && run.host.releases.empty(),
+          "explicit seek cancels all source changes at the competing boundary");
+
+  const auto nextA = queued(6, 7, 4, 34);
+  const auto nextB = queued(7, 8, 5, 34);
+  run.before(34);
+  run.step();
+  require(run.session.controlShared(nextA).effective->frame == 34 &&
+          run.session.controlShared(nextB).effective->frame == 34 &&
+          run.host.tags == std::vector<double>{3, 4, 5} && run.host.releases == std::vector<uint32_t>{1},
+          "disjoint surviving changes share one meter boundary and dispatch in authored order");
+
+  auto stopAll = run.command(8, Kind::RESERVE);
+  stopAll.prepared = true;
+  stopAll.changes = {{7, {Source::STOPPED, 0}}, {8, {Source::STOPPED, 0}}};
+  run.session.controlShared(stopAll);
+  run.step();
+  run.before(50);
+  const auto snapshot = run.view();
+  require(snapshot.transport == RuntimeScoreWireTransport::PLAYING && snapshot.scoreParticipating &&
+          snapshot.beat > 3 && snapshot.tracks[0].source.kind == Source::STOPPED &&
+          snapshot.tracks[1].source.kind == Source::STOPPED,
+          "Stop All clears the Tracks while the launcher clock continues silently past natural Score end");
+}
+
+void testSharedScoreReaderEntryUsesHalfOpenRenderedFrames() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  for (const bool numericFilename : {false, true}) {
+    for (const bool atEnd : {false, true}) {
+      SharedHarness run(8, 2);
+      auto reader = event(1, 0, 4, numericFilename ? 3 : 0);
+      reader.pfields.resize(numericFilename ? 17 : 14, 0);
+      reader.pfields[5] = 0.125;
+      reader.pfields[13] = numericFilename ? 66 : 0.25;
+      auto score = SharedHarness::candidate({reader}, {7}, {});
+      score.readerEntries.push_back({0, 1, 3, 1, 2, atEnd ? 10u : 26u, 2});
+      require(run.session.publishShared(std::move(score)).code == Result::READY, "prebound Score reader staged");
+      run.step();
+      auto play = run.command(1, Kind::PLAY);
+      play.positionBeat = 1;
+      run.session.controlShared(play);
+      run.step();
+      if (atEnd) {
+        require(run.host.tags.empty(), "exclusive rendered end starts no reader");
+      } else {
+        require(run.host.tags.size() == 1 && run.host.lastReaderOffset == 1.125 && run.host.lastDuration == 2 &&
+                (numericFilename || run.host.lastReaderTableOffset == 1.25),
+                "reader starts at exact offset with rendered span truncation and stored fade phase");
+      }
+    }
+  }
+}
+
 } // namespace
 
 int main() {
   try {
+    testSharedRoundedHandoffAndReturn();
+    testSharedLegatoIncludesRoundedEntryBlock();
+    testSharedStopAllClipsAndExpectedSource();
+    testSharedClipRetirementIsBoundedIndependently();
+    testSharedClipRetainsTwoMediaRevisionsThroughWrap();
+    testSharedMissAndStaleParkedRun();
+    testSharedWholeGroupPreflightAndTerminalFault();
+    testSharedClipsFirstJoinSeekAndPartialCancel();
+    testSharedScoreReaderEntryUsesHalfOpenRenderedFrames();
+    testSharedReturnWaitsForCoveringRevision();
+    testSharedAudibleTimeSurvivesWarmPrefixAndSeek();
+    testSharedPreparedImmediateUsesConsumingBoundary();
+    testSharedFinalAutomationAtBoundedEnd();
+    testSharedAutomationReentersAtJoinSeekAndWrap();
+    testSharedClipReaderLateEntryAndOwnership();
+    testSharedBoundedEndReleasesScoreReaderThroughTail();
+    testSharedMeterSeekAndSameBlockGroups();
     testCancelledSeekCannotArriveAfterCoveringEdit();
     testSourceReconciliation();
     testClipSceneAdoptionAndScope();

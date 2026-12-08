@@ -96,7 +96,10 @@ file(COPY "${BLUE_ENGINE_PARITY_FIXTURES_SOURCE_DIR}/" DESTINATION
 
 # The Blue voice opcode and the Windows confined WAV callback use the stock
 # plugin SDK. Static Score and Blue Live build without the headers.
-add_library(blue-score-host OBJECT src/csound/RuntimeScoreHost.cpp)
+add_library(blue-score-host OBJECT
+    src/csound/RuntimeScoreHost.cpp
+    src/csound/RuntimeScorePreparedReader.cpp
+)
 find_path(BLUE_CSOUND_INCLUDE_DIR csdl.h
     HINTS /Library/Frameworks/CsoundLib64.framework/Headers
     PATH_SUFFIXES csound csound64)
@@ -114,6 +117,7 @@ endif()
 set(BLUE_RUNTIME_SCORE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreTransport.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreSession.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreSharedSession.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreReconciliation.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreClips.cpp
 )

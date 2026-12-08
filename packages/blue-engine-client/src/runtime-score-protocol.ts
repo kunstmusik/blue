@@ -5,6 +5,7 @@ import {
   CMD_RUNTIME_SCORE_PUBLISH,
   CMD_RUNTIME_SCORE_RETIRE,
   CMD_RUNTIME_SCORE_STATUS,
+  CMD_RUNTIME_SCORE_SHARED_PUBLISH,
   MAX_BATCH_AUTOMATIONS,
   MAX_BATCH_NAME_BYTES,
   encodeBatchUpdateAutomations,
@@ -80,6 +81,26 @@ export interface RuntimeScoreCandidate {
   /** Position reference captured by newly queued clips, independent of the launch grid. */
   clipLaunchMode?: (typeof clipLaunchModes)[number];
   loop?: { enabled: boolean; startBeat: number; endBeat: number };
+}
+
+export interface RuntimeScoreSharedReaderEntry {
+  /** Zero identifies a Score event. */
+  clipInstanceId: bigint;
+  eventKey: bigint;
+  mediaId: bigint;
+  mediaRevision: bigint;
+  renderedStart: bigint;
+  renderedEnd: bigint;
+  entryFrame: bigint;
+}
+
+export interface RuntimeScoreSharedCandidate extends RuntimeScoreCandidate {
+  trackKeys: readonly number[];
+  /** A zero row owner identifies an event from unscoped Score. */
+  scoreTrackKeys: readonly number[];
+  /** Authored ordinals, indexed by the existing onset-sorted Score event rows. */
+  scoreOrder: readonly number[];
+  readerEntries?: readonly RuntimeScoreSharedReaderEntry[];
 }
 
 interface RuntimeScoreControlIdentity {
@@ -260,7 +281,6 @@ export function encodeRuntimeScoreClipsFeedback(owner?: RuntimeScoreOwner): Buff
   if (owner) writeOwner(buffer, owner);
   return buffer;
 }
-
 export function decodeRuntimeScoreClipsStatus(payload: Buffer): RuntimeScoreClipsStatus {
   const headerBytes = 35;
   if (payload.length < headerBytes)
@@ -507,7 +527,7 @@ function writeRuntimeScoreEvents(
   return offset;
 }
 
-export function encodeRuntimeScorePublish(candidate: RuntimeScoreCandidate): Buffer {
+function encodeRuntimeScoreCandidate(candidate: RuntimeScoreCandidate, shared: boolean): Buffer {
   checkU64(candidate.revision);
   checkU64(candidate.expectedAppliedRevision, true);
   if (
@@ -535,9 +555,10 @@ export function encodeRuntimeScorePublish(candidate: RuntimeScoreCandidate): Buf
     }
     previousBeat = point.beat;
   }
-  const clips = candidate.clips;
+  const clips = candidate.clips ?? (shared && candidate.clipLaunchGrid ? [] : undefined);
   const grid = candidate.clipLaunchGrid ?? [];
   const positioned =
+    (shared && clips !== undefined) ||
     candidate.clipLaunchMode !== undefined ||
     !!clips?.some((clip) => clip.trackKey !== undefined || clip.audioReader);
   const mode = clipLaunchModes.indexOf(
@@ -561,19 +582,20 @@ export function encodeRuntimeScorePublish(candidate: RuntimeScoreCandidate): Buf
   if (clips !== undefined) {
     if (
       clips.length > MAX_RUNTIME_SCORE_CLIPS ||
-      candidate.events.length ||
-      candidate.automations.length ||
-      candidate.tempo.length !== 1 ||
-      candidate.tempo[0]?.linear ||
-      candidate.endBeat !== 0 ||
-      candidate.tailSeconds !== 0 ||
-      candidate.loop ||
-      candidate.reanchorBeat !== undefined
+      (!shared &&
+        (candidate.events.length ||
+          candidate.automations.length ||
+          candidate.tempo.length !== 1 ||
+          candidate.tempo[0]?.linear ||
+          candidate.endBeat !== 0 ||
+          candidate.tailSeconds !== 0 ||
+          candidate.loop ||
+          candidate.reanchorBeat !== undefined))
     ) {
       throw new RangeError('Invalid Runtime Score Clips performance');
     }
     const ids = new Set<bigint>();
-    let eventCount = 0;
+    let eventCount = candidate.events.length;
     clipBytes = 2 + (positioned ? 1 : 0) + (scheduled ? 2 + grid.length * 16 : 0);
     for (const clip of clips) {
       checkU64(clip.instanceId);
@@ -592,7 +614,7 @@ export function encodeRuntimeScorePublish(candidate: RuntimeScoreCandidate): Buf
         throw new RangeError('Invalid clip audio reader');
       if (clip.stopRevision !== undefined) {
         checkU64(clip.stopRevision);
-        if (clip.stopRevision > candidate.revision)
+        if (shared || clip.stopRevision > candidate.revision)
           throw new RangeError('Invalid clip stop revision');
       }
       eventCount += clip.events.length;
@@ -757,6 +779,85 @@ function readResult(payload: Buffer, offset: number, baseLength: number): Runtim
       return { ...result, rejection: { kind: reasons[kind] } };
   }
   throw new RangeError('Invalid Runtime Score rejection cause');
+}
+
+export function encodeRuntimeScorePublish(candidate: RuntimeScoreCandidate): Buffer {
+  return encodeRuntimeScoreCandidate(candidate, false);
+}
+
+export function encodeRuntimeScoreSharedPublish(candidate: RuntimeScoreSharedCandidate): Buffer {
+  if (
+    candidate.trackKeys.length > MAX_RUNTIME_SCORE_CLIPS ||
+    candidate.events.length > MAX_RUNTIME_SCORE_EVENTS ||
+    (candidate.clips?.length ?? 0) > MAX_RUNTIME_SCORE_CLIPS ||
+    candidate.scoreTrackKeys.length !== candidate.events.length ||
+    candidate.scoreOrder.length !== candidate.events.length
+  ) {
+    throw new RangeError('Invalid shared Score counts');
+  }
+  const tracks = new Set(candidate.trackKeys);
+  if (
+    tracks.size !== candidate.trackKeys.length ||
+    candidate.trackKeys.some((key) => !Number.isInteger(key) || key <= 0 || key > 0xffffffff) ||
+    new Set(candidate.scoreOrder).size !== candidate.events.length ||
+    candidate.scoreTrackKeys.some((key) => key !== 0 && !tracks.has(key)) ||
+    candidate.scoreOrder.some(
+      (order) => !Number.isInteger(order) || order < 0 || order > 0xffffffff,
+    ) ||
+    candidate.clips?.some((clip) => !tracks.has(clip.trackKey!))
+  ) {
+    throw new RangeError('Invalid shared Score Track ownership');
+  }
+
+  const body = encodeRuntimeScoreCandidate(candidate, true).subarray(5);
+  const readers = candidate.readerEntries ?? [];
+  const payloadBytes =
+    4 + body.length + 2 + tracks.size * 4 + candidate.events.length * 8 + 2 + readers.length * 56;
+  if (readers.length > MAX_RUNTIME_SCORE_EVENTS || payloadBytes > MAX_RUNTIME_SCORE_BYTES)
+    throw new RangeError('Shared Score candidate exceeds its wire limits');
+
+  const readerKeys = new Map<bigint, Set<bigint>>();
+  if (readers.length > 0) {
+    readerKeys.set(0n, new Set(candidate.events.map((event) => event.key)));
+    for (const clip of candidate.clips ?? []) {
+      if (clip.audioReader) readerKeys.set(clip.instanceId, new Set([clip.events[0]!.key]));
+    }
+  }
+
+  const buffer = request(CMD_RUNTIME_SCORE_SHARED_PUBLISH, payloadBytes);
+  let offset = buffer.writeUInt32LE(body.length, 5);
+  offset += body.copy(buffer, offset);
+  offset = buffer.writeUInt16LE(tracks.size, offset);
+  for (const key of tracks) offset = buffer.writeUInt32LE(key, offset);
+  for (const [index, key] of candidate.scoreTrackKeys.entries()) {
+    offset = buffer.writeUInt32LE(key, offset);
+    offset = buffer.writeUInt32LE(candidate.scoreOrder[index]!, offset);
+  }
+  offset = buffer.writeUInt16LE(readers.length, offset);
+  for (const reader of readers) {
+    if (
+      !readerKeys.get(reader.clipInstanceId)?.delete(reader.eventKey) ||
+      reader.entryFrame < reader.renderedStart ||
+      reader.entryFrame >= reader.renderedEnd
+    ) {
+      throw new RangeError('Invalid shared Score reader entry');
+    }
+    for (const value of [
+      reader.clipInstanceId,
+      reader.eventKey,
+      reader.mediaId,
+      reader.mediaRevision,
+      reader.renderedStart,
+      reader.renderedEnd,
+      reader.entryFrame,
+    ]) {
+      checkU64(value, true);
+      offset = buffer.writeBigUInt64LE(value, offset);
+    }
+    checkU64(reader.mediaId);
+    checkU64(reader.mediaRevision);
+  }
+  return buffer;
 }
 
 export function decodeRuntimeScoreResult(payload: Buffer): RuntimeScoreResult {

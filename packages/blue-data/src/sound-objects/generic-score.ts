@@ -103,7 +103,7 @@ export class GenericScore extends AbstractSoundObject implements SoundObject {
     _endTime: number,
   ): NoteList {
     const noteList = getNotes(this._scoreText);
-    recordRuntimeClipScoreNotes(compileData, noteList);
+    recordRuntimeClipScoreNotes(compileData, this, noteList);
 
     const processed = applyNoteProcessorChain(noteList, this.getNoteProcessorChain());
     const duration = this.getSubjectiveDuration().toBeats(context);
@@ -125,6 +125,7 @@ export class GenericScore extends AbstractSoundObject implements SoundObject {
     _endTime: number,
   ): Promise<NoteList> {
     const noteList = getNotes(this._scoreText);
+    recordRuntimeClipScoreNotes(compileData, this, noteList);
 
     const processed = await applyNoteProcessorChainAsync(
       noteList,

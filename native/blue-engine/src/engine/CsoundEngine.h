@@ -4,6 +4,7 @@
 #include "protocol/RuntimeScoreProtocol.h"
 #include "EditorOpenGapDiagnostics.h"
 #include "RealtimeChannelMailbox.h"
+#include "SharedPlaybackCapture.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -175,6 +176,13 @@ public:
   RuntimeScoreResult publishRuntimeScore(RuntimeScoreCandidate candidate);
   RuntimeScoreResult controlRuntimeScore(const RuntimeScoreControl &request);
   RuntimeScoreResult retireRuntimeScore(const RuntimeScoreOwner &owner);
+  RuntimeScoreSharedResult publishRuntimeScoreShared(RuntimeScoreSharedCandidate candidate);
+  RuntimeScoreSharedResult controlRuntimeScoreShared(const RuntimeScoreSharedControl &request);
+  RuntimeScoreSharedSnapshot runtimeScoreSharedSnapshot(const RuntimeScoreSharedRead &request);
+
+  // Verification only. Arm once, after compilation and before starting performance.
+  bool observeMaster(size_t maxFrames);
+  SharedPlaybackCapture::Snapshot readMaster(size_t afterBlock, size_t afterReceipt) const;
 
   bool start();
   void stop();
@@ -213,7 +221,9 @@ public:
 private:
   std::atomic<uint64_t> captureHotPathAllocationCount_{0};
   void performThread();
+  void saveMasterObservationLocked();
   RuntimeScoreReadiness runtimeScoreReadinessLocked(bool clips = false) const;
+  RuntimeScoreSharedReadiness sharedPlaybackReadinessLocked() const;
   bool rebuildControlChannelCache();
   void clearControlChannelCache();
   void applyPendingChannelValues();
@@ -256,6 +266,8 @@ private:
   uint64_t runtimeScoreGeneration_ = 0;
   bool runtimeScoreStartupAvailable_ = false;
   std::unique_ptr<RuntimeScoreSession> runtimeScore_;
+  std::unique_ptr<SharedPlaybackCapture> masterCapture_;
+  std::string masterCapturePath_;
 
 
   // Automation system

@@ -17,7 +17,11 @@ import { checkRoot, checkShape } from './utilities/xml';
 import { Mixer } from './mixer/mixer';
 import { Channel } from './mixer/channel';
 import { Tables } from './tables';
-import { compiledClipTargets, isRuntimeScoreGeneration } from './score/runtime-score-provenance';
+import {
+  compiledClipTargets,
+  isRuntimeScoreGeneration,
+  sharedPlaybackCompilations,
+} from './score/runtime-score-provenance';
 import type { CopyMode } from './deep-copyable';
 
 /** Ordered assignments mapping Csound instrument IDs to project instruments. */
@@ -204,7 +208,13 @@ export class Arrangement {
         const id = label.trim();
         if (/^[1-9]\d*$/.test(id)) {
           targets.add(Number(id));
-          entry = 'blueClipVoice p1\n';
+          if (sharedPlaybackCompilations.has(compileData)) {
+            entry =
+              'iBlueSharedClock = p2\niBlueSharedDuration = p3\np2, p3 blueSharedVoice p1, iBlueSharedClock, iBlueSharedDuration\n';
+            exit = 'p2, p3 blueSharedTime iBlueSharedClock, iBlueSharedDuration\n';
+          } else {
+            entry = 'blueClipVoice p1\n';
+          }
         }
       }
     } else if (isRuntimeScoreGeneration(compileData)) {

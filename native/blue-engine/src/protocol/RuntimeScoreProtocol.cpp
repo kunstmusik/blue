@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -421,9 +422,7 @@ bool parseRuntimeScoreEvents(Reader& reader, uint32_t eventCount, std::vector<Ru
     return true;
 }
 
-} // namespace
-
-bool parseRuntimeScoreCandidate(const std::string& payload, RuntimeScoreCandidate& output) {
+bool parseRuntimeScoreCandidateBody(const std::string& payload, RuntimeScoreCandidate& output, bool shared) {
     constexpr size_t kTempoRowBytes = 17;
     RuntimeScoreCandidate candidate;
     Reader reader(payload);
@@ -499,10 +498,13 @@ bool parseRuntimeScoreCandidate(const std::string& payload, RuntimeScoreCandidat
             candidate.reanchorBeat = beat;
         }
         if (flags & 16) {
-            if ((flags & 11) || reader.remaining() < 2 || !candidate.events.empty() ||
-                !candidate.automations.empty() || candidate.tempo.size() != 1 ||
-                candidate.tempo.front().linear || candidate.endBeat != 0 || candidate.tailSeconds != 0) return false;
             const bool positioned = flags & 64;
+            if (reader.remaining() < 2 ||
+                (shared ? !positioned : ((flags & 11) || !candidate.events.empty() ||
+                 !candidate.automations.empty() || candidate.tempo.size() != 1 ||
+                 candidate.tempo.front().linear || candidate.endBeat != 0 || candidate.tailSeconds != 0))) {
+                return false;
+            }
             if (positioned) {
                 if (reader.remaining() < 3) return false;
                 const auto mode = reader.byte();
@@ -513,7 +515,7 @@ bool parseRuntimeScoreCandidate(const std::string& payload, RuntimeScoreCandidat
             const auto recordSize = 21u + (flags & 32 ? 8u : 0u) + (positioned ? 4u : 0u);
             if (clipCount > RUNTIME_SCORE_MAX_CLIPS || clipCount * recordSize > reader.remaining()) return false;
             std::unordered_set<uint64_t> identities;
-            uint32_t remainingEvents = RUNTIME_SCORE_MAX_EVENTS;
+            uint32_t remainingEvents = RUNTIME_SCORE_MAX_EVENTS - eventCount;
             auto& clips = candidate.clips.emplace();
             clips.reserve(clipCount);
             for (uint16_t index = 0; index < clipCount; ++index) {
@@ -527,7 +529,7 @@ bool parseRuntimeScoreCandidate(const std::string& payload, RuntimeScoreCandidat
                 if (id == 0 || !identities.insert(id).second || !isBeat(beats) ||
                     beats <= 0 || beats > RUNTIME_SCORE_MAX_CLIP_BEATS || playback > (positioned ? 3 : 1) ||
                     (positioned && trackKey == 0) ||
-                    count > remainingEvents || stopRevision > candidate.revision) return false;
+                    count > remainingEvents || stopRevision > candidate.revision || (shared && stopRevision)) return false;
                 RuntimeScoreClip clip{id, beats, (playback & 1) != 0, {}, stopRevision, trackKey, (playback & 2) != 0};
                 if (!parseRuntimeScoreEvents(reader, count, clip.events, beats)) return false;
                 if (clip.audioReader && (clip.events.size() != 1 || clip.events[0].startBeat != 0 ||
@@ -552,6 +554,331 @@ bool parseRuntimeScoreCandidate(const std::string& payload, RuntimeScoreCandidat
     }
     output = std::move(candidate);
     return true;
+}
+
+bool readSharedTrackKeys(Reader& reader, std::vector<uint32_t>& keys) {
+    if (reader.remaining() < 2) return false;
+    const auto count = reader.u16();
+    if (count > RUNTIME_SCORE_MAX_CLIPS || count * 4u > reader.remaining()) return false;
+    std::unordered_set<uint32_t> seen;
+    keys.reserve(count);
+    for (uint16_t i = 0; i < count; ++i) {
+        const auto key = reader.u32();
+        if (key == 0 || !seen.insert(key).second) return false;
+        keys.push_back(key);
+    }
+    return true;
+}
+
+bool readSharedSource(Reader& reader, RuntimeScoreSharedSource& source) {
+    source.kind = static_cast<RuntimeScoreSharedSourceKind>(reader.byte());
+    source.instanceId = reader.u64();
+    return source.kind <= RuntimeScoreSharedSourceKind::STOPPED &&
+        (source.kind == RuntimeScoreSharedSourceKind::CLIP) == (source.instanceId != 0);
+}
+
+void appendU16(std::string& output, uint16_t value) {
+    output.push_back(static_cast<char>(value));
+    output.push_back(static_cast<char>(value >> 8));
+}
+
+void appendSharedSource(std::string& output, const RuntimeScoreSharedSource& source) {
+    output.push_back(static_cast<char>(source.kind));
+    appendU64(output, source.instanceId);
+}
+
+void appendSharedCrossing(std::string& output, const std::optional<RuntimeScoreSharedCrossing>& crossing) {
+    output.push_back(crossing.has_value());
+    if (!crossing) return;
+    appendF64(output, crossing->position.beat);
+    appendU64(output, crossing->position.pass);
+    appendU64(output, crossing->frame);
+}
+
+void appendSharedResult(std::string& output, const RuntimeScoreSharedResult& result) {
+    appendU64(output, result.identity);
+    output.push_back(static_cast<char>(result.kind));
+    output.push_back(static_cast<char>(result.code));
+    appendU64(output, result.runToken);
+    appendU64(output, result.revision);
+    appendU64(output, result.targetCommandId);
+    output.push_back(static_cast<char>(result.reason));
+    appendSharedCrossing(output, result.crossing);
+    output.push_back(result.effective.has_value());
+    if (result.effective) {
+        appendU64(output, result.effective->frame);
+        appendU32(output, result.effective->order);
+    }
+    appendU16(output, static_cast<uint16_t>(result.members.size()));
+    for (const auto& member : result.members) {
+        appendU32(output, member.trackKey);
+        appendSharedSource(output, member.source);
+        appendF64(output, member.entryBeat);
+    }
+}
+
+} // namespace
+
+bool parseRuntimeScoreCandidate(const std::string& payload, RuntimeScoreCandidate& output) {
+    return parseRuntimeScoreCandidateBody(payload, output, false);
+}
+
+bool parseRuntimeScoreSharedCandidate(const std::string& payload, RuntimeScoreSharedCandidate& output) {
+    RuntimeScoreSharedCandidate candidate;
+    Reader reader(payload);
+    if (payload.size() < 8 || payload.size() > RUNTIME_SCORE_MAX_BYTES) return false;
+    const auto bodyBytes = reader.u32();
+    if (bodyBytes > reader.remaining() - 4 ||
+        !parseRuntimeScoreCandidateBody(payload.substr(reader.offset, bodyBytes), candidate.score, true)) return false;
+    reader.offset += bodyBytes;
+    if (!readSharedTrackKeys(reader, candidate.trackKeys)) return false;
+    std::unordered_set<uint32_t> tracks(candidate.trackKeys.begin(), candidate.trackKeys.end());
+    const auto& events = candidate.score.events;
+    if (reader.remaining() < events.size() * 8 + 2) return false;
+    std::unordered_set<uint32_t> order;
+    order.reserve(events.size());
+    candidate.scoreTrackKeys.reserve(events.size());
+    candidate.scoreOrder.reserve(events.size());
+    for (size_t i = 0; i < events.size(); ++i) {
+        const auto track = reader.u32();
+        const auto ordinal = reader.u32();
+        if ((track != 0 && !tracks.count(track)) || !order.insert(ordinal).second) return false;
+        candidate.scoreTrackKeys.push_back(track);
+        candidate.scoreOrder.push_back(ordinal);
+    }
+    const auto count = reader.u16();
+    if (count > RUNTIME_SCORE_MAX_EVENTS || reader.remaining() != count * 56u) return false;
+    std::unordered_map<uint64_t, std::unordered_set<uint64_t>> readerKeys;
+    if (count != 0) {
+        auto& scoreKeys = readerKeys[0];
+        scoreKeys.reserve(events.size());
+        for (const auto& event : events) scoreKeys.insert(event.key);
+    }
+    if (candidate.score.clips) {
+        for (const auto& clip : *candidate.score.clips) {
+            if (!tracks.count(clip.trackKey)) return false;
+            if (count != 0 && clip.audioReader) readerKeys[clip.instanceId].insert(clip.events.front().key);
+        }
+    }
+    candidate.readerEntries.reserve(count);
+    for (uint16_t i = 0; i < count; ++i) {
+        RuntimeScoreSharedReaderEntry entry{
+            reader.u64(), reader.u64(), reader.u64(), reader.u64(),
+            reader.u64(), reader.u64(), reader.u64()
+        };
+        const auto clip = readerKeys.find(entry.clipInstanceId);
+        if (clip == readerKeys.end() || !clip->second.erase(entry.eventKey) ||
+            entry.mediaId == 0 || entry.mediaRevision == 0 ||
+            entry.entryFrame < entry.renderedStart || entry.entryFrame >= entry.renderedEnd) return false;
+        candidate.readerEntries.push_back(entry);
+    }
+    candidate.wireBytes = payload;
+    output = std::move(candidate);
+    return true;
+}
+
+bool parseRuntimeScoreSharedControl(const std::string& payload, RuntimeScoreSharedControl& output) {
+    RuntimeScoreSharedControl control;
+    Reader reader(payload);
+    if (payload.size() < 41 || !reader.owner(control.owner)) return false;
+    control.commandId = reader.u64();
+    control.requiredAppliedRevision = reader.u64();
+    control.runToken = reader.u64();
+    if (control.commandId == 0 || control.requiredAppliedRevision == 0) return false;
+    control.kind = static_cast<RuntimeScoreSharedKind>(reader.byte());
+    switch (control.kind) {
+    case RuntimeScoreSharedKind::PLAY:
+    case RuntimeScoreSharedKind::SEEK: {
+        const bool play = control.kind == RuntimeScoreSharedKind::PLAY;
+        if (reader.remaining() < (play ? 9u : 8u)) return false;
+        control.positionBeat = reader.f64();
+        if (!isBeat(control.positionBeat)) return false;
+        if (play) {
+            const auto bounded = reader.byte();
+            if (bounded > 1 || reader.remaining() != bounded * 8u) return false;
+            if (bounded) {
+                const double end = reader.f64();
+                if (!isBeat(end) || end <= control.positionBeat) return false;
+                control.boundedEndBeat = end;
+            }
+        }
+        break;
+    }
+    case RuntimeScoreSharedKind::SET_LOOP: {
+        if (reader.remaining() < 1) return false;
+        const auto enabled = reader.byte();
+        if (enabled > 1 || reader.remaining() != enabled * 16u) return false;
+        if (enabled) {
+            const auto start = reader.f64();
+            const auto end = reader.f64();
+            if (!isBeat(start) || !isBeat(end) || end <= start) return false;
+            control.loop = RuntimeScoreLoop{true, start, end};
+        }
+        break;
+    }
+    case RuntimeScoreSharedKind::RESERVE: {
+        if (reader.remaining() < 4) return false;
+        control.grid = static_cast<RuntimeScoreSharedGrid>(reader.byte());
+        const auto flags = reader.byte();
+        if (control.grid > RuntimeScoreSharedGrid::SIXTEENTH || flags > 3) return false;
+        control.prepared = (flags & 2) != 0;
+        if (flags & 1) {
+            if (reader.remaining() < 18) return false;
+            control.crossing = RuntimeScoreSharedBeat{reader.f64(), reader.u64()};
+            if (!isBeat(control.crossing->beat)) return false;
+        }
+        const auto count = reader.u16();
+        if (count == 0 || count > RUNTIME_SCORE_MAX_CLIPS || reader.remaining() != count * 14u) return false;
+        std::unordered_set<uint32_t> keys;
+        control.changes.reserve(count);
+        for (uint16_t i = 0; i < count; ++i) {
+            RuntimeScoreSharedChange change;
+            change.trackKey = reader.u32();
+            if (change.trackKey == 0 || !keys.insert(change.trackKey).second ||
+                !readSharedSource(reader, change.source)) return false;
+            change.entry = static_cast<ClipLaunchMode>(reader.byte());
+            if (change.entry > ClipLaunchMode::FromProject ||
+                (change.source.kind != RuntimeScoreSharedSourceKind::CLIP && change.entry != ClipLaunchMode::FromStart)) {
+                return false;
+            }
+            control.changes.push_back(change);
+        }
+        break;
+    }
+    case RuntimeScoreSharedKind::STOP_ALL_CLIPS:
+        if (reader.remaining() != 1) return false;
+        control.grid = static_cast<RuntimeScoreSharedGrid>(reader.byte());
+        if (control.grid > RuntimeScoreSharedGrid::SIXTEENTH) return false;
+        break;
+    case RuntimeScoreSharedKind::STOP_CLIP:
+        if (reader.remaining() != 12) return false;
+        control.expectedTrackKey = reader.u32();
+        control.expectedClipInstance = reader.u64();
+        if (!control.expectedTrackKey || !control.expectedClipInstance) return false;
+        break;
+    case RuntimeScoreSharedKind::READY:
+    case RuntimeScoreSharedKind::CANCEL:
+        if (reader.remaining() < 8) return false;
+        control.targetCommandId = reader.u64();
+        if (!control.targetCommandId || control.targetCommandId == control.commandId) return false;
+        if (control.kind == RuntimeScoreSharedKind::CANCEL && !readSharedTrackKeys(reader, control.trackKeys)) return false;
+        break;
+    case RuntimeScoreSharedKind::PAUSE:
+    case RuntimeScoreSharedKind::RESUME:
+    case RuntimeScoreSharedKind::STOP:
+    case RuntimeScoreSharedKind::JOIN_SCORE:
+        break;
+    default:
+        return false;
+    }
+    if (reader.remaining()) return false;
+    output = std::move(control);
+    return true;
+}
+
+bool parseRuntimeScoreSharedRead(const std::string& payload, RuntimeScoreSharedRead& output) {
+    RuntimeScoreSharedRead query;
+    if (!payload.empty()) {
+        Reader reader(payload);
+        if (payload.size() != 24 || !reader.owner(query.owner)) return false;
+        query.afterRecord = reader.u64();
+    }
+    output = query;
+    return true;
+}
+
+std::string serializeRuntimeScoreSharedResult(const RuntimeScoreSharedResult& result) {
+    std::string output;
+    appendSharedResult(output, result);
+    if (result.readerDiagnostic && result.kind == RuntimeScoreSharedKind::PUBLISH &&
+        result.code == RuntimeScoreSharedResultCode::REJECTED) {
+        const auto& diagnostic = *result.readerDiagnostic;
+        output.push_back(static_cast<char>(diagnostic.issue));
+        appendU32(output, diagnostic.trackKey);
+        appendU64(output, diagnostic.clipInstanceId);
+        appendU64(output, diagnostic.eventKey);
+    }
+    return output;
+}
+
+std::string serializeRuntimeScoreSharedSnapshot(const RuntimeScoreSharedSnapshot& snapshot) {
+    std::string output;
+    output.push_back(static_cast<char>(snapshot.readiness));
+    appendU64(output, snapshot.owner.sessionId);
+    appendU64(output, snapshot.owner.generation);
+    appendU64(output, snapshot.acceptedRevision);
+    appendU64(output, snapshot.appliedRevision);
+    appendU64(output, snapshot.lastCommandId);
+    appendU64(output, snapshot.frame);
+    appendU64(output, snapshot.runToken);
+    appendF64(output, snapshot.beat);
+    appendU64(output, snapshot.pass);
+    output.push_back(static_cast<char>(snapshot.transport));
+    output.push_back(snapshot.scoreParticipating);
+    appendF64(output, snapshot.sampleRate);
+    appendU32(output, snapshot.ksmps);
+    const auto& limits = snapshot.limits;
+    appendU32(output, limits.candidateBytes);
+    appendU32(output, limits.events);
+    appendU32(output, limits.pendingCommands);
+    appendU32(output, limits.retainedCommandResults);
+    appendU32(output, limits.dueEventsPerBlock);
+    appendU32(output, limits.wrapsPerBlock);
+    appendU32(output, limits.voiceRecords);
+    appendU32(output, limits.terminalRecords);
+    appendU32(output, limits.retainedGenerations);
+    appendU32(output, RUNTIME_SCORE_MAX_CLIPS);
+    appendU32(output, RUNTIME_SCORE_MAX_CLIPS);
+    appendU32(output, RUNTIME_SCORE_MAX_EVENTS);
+    appendU32(output, RUNTIME_SCORE_MAX_CONTROL_RESULTS);
+    appendU16(output, static_cast<uint16_t>(snapshot.tracks.size()));
+    for (const auto& track : snapshot.tracks) {
+        appendU32(output, track.trackKey);
+        appendSharedSource(output, track.source);
+        output.push_back(track.pending.has_value());
+        if (track.pending) {
+            appendU64(output, track.pending->commandId);
+            appendSharedSource(output, track.pending->source);
+            appendSharedCrossing(output, track.pending->crossing);
+        }
+    }
+    appendU16(output, static_cast<uint16_t>(snapshot.results.size()));
+    for (const auto& result : snapshot.results) appendSharedResult(output, result);
+    output.push_back(snapshot.overflow);
+    appendU16(output, static_cast<uint16_t>(snapshot.records.size()));
+    for (const auto& record : snapshot.records) {
+        appendU64(output, record.sequence);
+        appendSharedResult(output, record.result);
+        appendU32(output, static_cast<uint32_t>(record.releases.size()));
+        for (const auto& release : record.releases) {
+            appendU32(output, release.trackKey);
+            appendU64(output, release.voiceHandle);
+            appendU64(output, release.generation);
+        }
+        const auto& loop = record.loop;
+        output.push_back(loop ? (loop->enabled ? 1 : 2) : 0);
+        if (loop && loop->enabled) {
+            appendF64(output, loop->startBeat);
+            appendF64(output, loop->endBeat);
+        }
+    }
+    if (snapshot.retirement) {
+        appendU64(output, snapshot.retirement->throughCommandId);
+        appendU16(output, static_cast<uint16_t>(snapshot.retirement->clips.size()));
+        for (const auto& clip : snapshot.retirement->clips) {
+            appendU64(output, clip.instanceId);
+            appendU64(output, clip.mediaRevision);
+        }
+        if (snapshot.retirement->scoreReaders) {
+            const auto& scoreReaders = *snapshot.retirement->scoreReaders;
+            appendU16(output, static_cast<uint16_t>(scoreReaders.size()));
+            for (const auto& reader : scoreReaders) {
+                appendU64(output, reader.mediaId);
+                appendU64(output, reader.mediaRevision);
+            }
+        }
+    }
+    return output;
 }
 
 std::string serializeRuntimeScoreResult(const RuntimeScoreResult& result) {

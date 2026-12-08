@@ -207,6 +207,57 @@ export interface AudioClipScoreInterval {
   readonly exit: number;
 }
 
+/** Entry into a half-open, prepared AudioClip pass in project-rate output frames. */
+export interface AudioClipRenderedEntry {
+  /** Inclusive rendered pass start, relative to its own output buffer. */
+  readonly renderedStart: number;
+  /** Exclusive end of the prepared pass. */
+  readonly renderedEnd: number;
+  /** First output frame consumed by this entry. */
+  readonly entryFrame: number;
+  /** Output frames remaining until the pass end. */
+  readonly remainingFrames: number;
+  /** Authored fade position in seconds from the beginning of the pass. */
+  readonly fadePhaseSeconds: number;
+}
+
+/** Maps an output-time entry to native sample frames, or returns `null` at the exclusive end. */
+export function getAudioClipRenderedEntry({
+  outputSampleRate,
+  durationSeconds,
+  enteredSeconds,
+}: {
+  outputSampleRate: number;
+  durationSeconds: number;
+  enteredSeconds: number;
+}): AudioClipRenderedEntry | null {
+  if (
+    !Number.isSafeInteger(outputSampleRate) ||
+    outputSampleRate <= 0 ||
+    !Number.isFinite(durationSeconds) ||
+    durationSeconds <= 0 ||
+    !Number.isFinite(enteredSeconds) ||
+    enteredSeconds < 0
+  ) {
+    throw new RangeError(
+      'AudioClip reader timing requires finite positive output settings and a finite entry.',
+    );
+  }
+  const renderedEnd = Math.round(durationSeconds * outputSampleRate);
+  const entryFrame = Math.round(enteredSeconds * outputSampleRate);
+  if (!Number.isSafeInteger(renderedEnd) || !Number.isSafeInteger(entryFrame)) {
+    throw new RangeError('AudioClip reader timing exceeds exact output frame precision.');
+  }
+  if (entryFrame >= renderedEnd) return null;
+  return {
+    renderedStart: 0,
+    renderedEnd,
+    entryFrame,
+    remainingFrames: renderedEnd - entryFrame,
+    fadePhaseSeconds: enteredSeconds,
+  };
+}
+
 export function getAudioClipScoreInterval(
   clip: AudioClip,
   context: TimeContext,

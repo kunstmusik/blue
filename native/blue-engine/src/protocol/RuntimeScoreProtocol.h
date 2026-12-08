@@ -212,6 +212,184 @@ std::string serializeRuntimeScoreClipsFeedback(const RuntimeScoreClipsFeedback& 
 std::string serializeRuntimeScoreStatus(const RuntimeScoreStatus& status);
 std::string serializeRuntimeScoreResult(const RuntimeScoreResult& result);
 
+// Shared v1 has its own commands and leaves the existing v2 payloads intact.
+struct RuntimeScoreSharedReaderEntry {
+    uint64_t clipInstanceId = 0; // Zero identifies a Score event.
+    uint64_t eventKey = 0;
+    uint64_t mediaId = 0;
+    uint64_t mediaRevision = 0;
+    uint64_t renderedStart = 0;
+    uint64_t renderedEnd = 0;
+    uint64_t entryFrame = 0;
+
+    bool operator==(const RuntimeScoreSharedReaderEntry& other) const noexcept {
+        return clipInstanceId == other.clipInstanceId && eventKey == other.eventKey &&
+            mediaId == other.mediaId && mediaRevision == other.mediaRevision &&
+            renderedStart == other.renderedStart && renderedEnd == other.renderedEnd &&
+            entryFrame == other.entryFrame;
+    }
+};
+
+struct RuntimeScoreSharedCandidate {
+    RuntimeScoreCandidate score;
+    std::vector<uint32_t> trackKeys;
+    std::vector<uint32_t> scoreTrackKeys; // Zero is unscoped Score.
+    std::vector<uint32_t> scoreOrder;
+    std::vector<RuntimeScoreSharedReaderEntry> readerEntries;
+    std::string wireBytes; // Exact validated bytes used to fence revision retries.
+};
+
+enum class RuntimeScoreSharedKind : uint8_t {
+    PUBLISH = 0, PLAY, PAUSE, RESUME, SEEK, SET_LOOP, STOP, JOIN_SCORE, RESERVE, READY, CANCEL, STOP_ALL_CLIPS, STOP_CLIP,
+};
+enum class RuntimeScoreSharedGrid : uint8_t { IMMEDIATE, BAR, HALF, BEAT, EIGHTH, SIXTEENTH };
+enum class RuntimeScoreSharedSourceKind : uint8_t { SCORE, CLIP, STOPPED };
+struct RuntimeScoreSharedSource {
+    RuntimeScoreSharedSourceKind kind = RuntimeScoreSharedSourceKind::SCORE;
+    uint64_t instanceId = 0;
+};
+struct RuntimeScoreSharedChange {
+    uint32_t trackKey = 0;
+    RuntimeScoreSharedSource source;
+    ClipLaunchMode entry = ClipLaunchMode::FromStart;
+};
+
+struct RuntimeScoreSharedBeat {
+    double beat = 0;
+    uint64_t pass = 0;
+};
+struct RuntimeScoreSharedCrossing {
+    RuntimeScoreSharedBeat position;
+    uint64_t frame = 0;
+};
+
+struct RuntimeScoreSharedControl {
+    RuntimeScoreOwner owner;
+    uint64_t commandId = 0;
+    uint64_t requiredAppliedRevision = 0;
+    uint64_t runToken = 0;
+    RuntimeScoreSharedKind kind = RuntimeScoreSharedKind::STOP;
+    double positionBeat = 0;
+    std::optional<double> boundedEndBeat;
+    std::optional<RuntimeScoreLoop> loop;
+    RuntimeScoreSharedGrid grid = RuntimeScoreSharedGrid::IMMEDIATE;
+    std::optional<RuntimeScoreSharedBeat> crossing;
+    bool prepared = false;
+    std::vector<RuntimeScoreSharedChange> changes;
+    uint64_t targetCommandId = 0;
+    std::vector<uint32_t> trackKeys; // Empty means all pending members of the target command.
+    uint32_t expectedTrackKey = 0;
+    uint64_t expectedClipInstance = 0;
+};
+
+struct RuntimeScoreSharedRead {
+    RuntimeScoreOwner owner;
+    uint64_t afterRecord = 0;
+};
+
+enum class RuntimeScoreSharedReadiness : uint8_t {
+    READY, NO_ENGINE, INCOMPATIBLE_RUNTIME, UNSUPPORTED_PROGRAM, UNAVAILABLE_DEVICE, PROFILE_MISMATCH, STALE_OWNER,
+    HOST_FAULT,
+};
+enum class RuntimeScoreSharedResultCode : uint8_t {
+    RESERVED, READY, APPLIED, CANCELLED, MISSED, REJECTED, STALE, EXPIRED, UNAVAILABLE,
+};
+enum class RuntimeScoreSharedReason : uint8_t {
+    NONE, CAPACITY, STALE_OWNER, STALE_REVISION, STALE_RUN, CONFLICT, MISSING_BINDING, INVALID_TRANSPORT, HOST_FAULT,
+    UNREADY, SUPERSEDED, STALE_SOURCE,
+};
+
+struct RuntimeScoreSharedEffective {
+    uint64_t frame = 0;
+    uint32_t order = 0;
+};
+struct RuntimeScoreSharedMember {
+    uint32_t trackKey = 0;
+    RuntimeScoreSharedSource source;
+    double entryBeat = 0;
+};
+struct RuntimeScoreSharedReaderDiagnostic {
+    RuntimeScoreReaderIssue issue = RuntimeScoreReaderIssue::INVALID_BINDING;
+    uint32_t trackKey = 0;
+    uint64_t clipInstanceId = 0;
+    uint64_t eventKey = 0;
+};
+struct RuntimeScoreSharedResult {
+    uint64_t identity = 0;
+    RuntimeScoreSharedKind kind = RuntimeScoreSharedKind::PUBLISH;
+    RuntimeScoreSharedResultCode code = RuntimeScoreSharedResultCode::UNAVAILABLE;
+    uint64_t runToken = 0;
+    uint64_t revision = 0;
+    std::optional<RuntimeScoreSharedCrossing> crossing;
+    std::optional<RuntimeScoreSharedEffective> effective;
+    RuntimeScoreSharedReason reason = RuntimeScoreSharedReason::NONE;
+    std::vector<RuntimeScoreSharedMember> members;
+    uint64_t targetCommandId = 0;
+    std::optional<RuntimeScoreSharedReaderDiagnostic> readerDiagnostic;
+};
+struct RuntimeScoreSharedPending {
+    uint64_t commandId = 0;
+    RuntimeScoreSharedSource source;
+    std::optional<RuntimeScoreSharedCrossing> crossing;
+};
+struct RuntimeScoreSharedTrack {
+    uint32_t trackKey = 0;
+    RuntimeScoreSharedSource source;
+    std::optional<RuntimeScoreSharedPending> pending;
+};
+struct RuntimeScoreSharedRelease {
+    uint32_t trackKey = 0;
+    uint64_t voiceHandle = 0;
+    uint64_t generation = 0;
+};
+struct RuntimeScoreSharedRecord {
+    uint64_t sequence = 0;
+    RuntimeScoreSharedResult result;
+    std::vector<RuntimeScoreSharedRelease> releases;
+    std::optional<RuntimeScoreLoop> loop;
+};
+constexpr size_t RUNTIME_SCORE_MAX_VOICE_RECORDS = 4096;
+struct RuntimeScoreSharedClipRetention {
+    uint64_t instanceId = 0;
+    uint64_t mediaRevision = 0;
+};
+struct RuntimeScoreSharedScoreReaderRetention {
+    uint64_t mediaId = 0;
+    uint64_t mediaRevision = 0;
+};
+struct RuntimeScoreSharedRetirement {
+    uint64_t throughCommandId = 0;
+    std::vector<RuntimeScoreSharedClipRetention> clips;
+    std::optional<std::vector<RuntimeScoreSharedScoreReaderRetention>> scoreReaders;
+};
+struct RuntimeScoreSharedSnapshot {
+    RuntimeScoreSharedReadiness readiness = RuntimeScoreSharedReadiness::NO_ENGINE;
+    RuntimeScoreOwner owner;
+    uint64_t acceptedRevision = 0;
+    uint64_t appliedRevision = 0;
+    uint64_t lastCommandId = 0;
+    uint64_t frame = 0;
+    uint64_t runToken = 0;
+    double beat = 0;
+    uint64_t pass = 0;
+    RuntimeScoreWireTransport transport = RuntimeScoreWireTransport::STOPPED;
+    bool scoreParticipating = false;
+    double sampleRate = 0;
+    uint32_t ksmps = 0;
+    RuntimeScoreLimits limits;
+    std::vector<RuntimeScoreSharedTrack> tracks;
+    std::vector<RuntimeScoreSharedResult> results;
+    bool overflow = false;
+    std::vector<RuntimeScoreSharedRecord> records;
+    std::optional<RuntimeScoreSharedRetirement> retirement;
+};
+
+bool parseRuntimeScoreSharedCandidate(const std::string& payload, RuntimeScoreSharedCandidate& output);
+bool parseRuntimeScoreSharedControl(const std::string& payload, RuntimeScoreSharedControl& output);
+bool parseRuntimeScoreSharedRead(const std::string& payload, RuntimeScoreSharedRead& output);
+std::string serializeRuntimeScoreSharedResult(const RuntimeScoreSharedResult& result);
+std::string serializeRuntimeScoreSharedSnapshot(const RuntimeScoreSharedSnapshot& snapshot);
+
 struct AutomationWireLimits {
     size_t nameBytes = SIZE_MAX;
     size_t resolutionBytes = SIZE_MAX;

@@ -1,6 +1,7 @@
 #include "RuntimeScoreSession.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <cmath>
 #include <iterator>
 
@@ -97,8 +98,62 @@ size_t RuntimeScoreSession::PreparedClip::peakStarts(uint32_t quantum) const noe
   return maximum;
 }
 
+bool RuntimeScoreSession::hasSharedReaderFields(const RuntimeScoreEvent &event) noexcept {
+  const auto &fields = event.pfields;
+  const bool fixedReader = fields.size() == 12 || fields.size() == 14;
+  const bool numericFilename = fields.size() > 14 && fields[3] == static_cast<double>(fields.size() - 14);
+  return (fixedReader || numericFilename) && std::isfinite(fields[5]) && fields[5] >= 0;
+}
+
+std::optional<RuntimeScoreReaderIssue> RuntimeScoreSession::prepareSharedReader(PreparedEvent &event) {
+  using Issue = RuntimeScoreReaderIssue;
+  const auto &fields = event.event.pfields;
+  const bool needsPreparedReader = host_.isPreparedReaderTarget && host_.isPreparedReaderTarget(csound_, fields[0]);
+  if (!needsPreparedReader) return std::nullopt;
+  if (!host_.prepareReader || !host_.dispatchWithReader) return Issue::UNSUPPORTED;
+  if (!event.reader || fields.size() <= 14 || fields[3] != static_cast<double>(fields.size() - 14)) {
+    return Issue::INVALID_BINDING;
+  }
+  const auto &entry = *event.reader;
+  if (!entry.mediaId || !entry.mediaRevision) return Issue::INVALID_BINDING;
+  const auto length = fields.size() - 14;
+  std::string path;
+  path.reserve(length);
+  for (size_t i = 0; i < length; ++i) {
+    const auto code = fields[i + 12];
+    if (!(code >= 1 && code <= 255) || code != std::trunc(code)) return Issue::INVALID_BINDING;
+    path.push_back(static_cast<char>(code));
+  }
+  if (!std::filesystem::path(path).is_absolute()) return Issue::INVALID_BINDING;
+  const auto key = std::make_tuple(path, entry.mediaId, entry.mediaRevision, entry.clipInstanceId == 0);
+  auto found = preparedReaderStorage_.find(key);
+  if (found == preparedReaderStorage_.end()) {
+    constexpr size_t maxReaderSamples = 256 * 1024 * 1024 / sizeof(double);
+    auto loaded = host_.prepareReader(csound_, path.c_str(), sampleRate_, maxReaderSamples - reservedReaderSamples_);
+    if (!loaded.reader) return loaded.issue;
+    found = preparedReaderStorage_.emplace(key, std::move(loaded.reader)).first;
+    reservedReaderSamples_ += found->second->samples.size();
+  }
+  event.preparedReader = found->second;
+  // An arbitrary later join, seek, loop or legato can select any remaining
+  // rendered frame. A proven interpolation mode and valid extreme cursors
+  // qualify the entire interval, including entries far past the authored start.
+  const auto lastFrame = entry.renderedEnd - entry.entryFrame - 1;
+  if (event.preparedReader->arithmetic == RuntimeScoreReaderMath::IntegerOnly) return Issue::UNSUPPORTED;
+  if (!preparedReaderEntry(event, 0) || !preparedReaderEntry(event, lastFrame)) return Issue::INVALID_ENTRY;
+  return std::nullopt;
+}
+
+bool RuntimeScoreSession::preparedReaderEntry(const PreparedEvent &event, long double offset) const noexcept {
+  if (!event.preparedReader) return true;
+  const auto &fields = event.event.pfields;
+  const auto seconds = fields[4] + (fields[5] + static_cast<double>(offset / sampleRate_));
+  return event.preparedReader->entry(seconds, sampleRate_).has_value();
+}
+
 bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long double framesPerBeat, PreparedRevision &revision,
-                                       RuntimeScoreRejection &failure) {
+                                       RuntimeScoreRejection &failure,
+                                       std::optional<RuntimeScoreSharedReaderDiagnostic> &readerDiagnostic) {
   if (clips.size() > RUNTIME_SCORE_MAX_CLIPS) return false;
   clipStorage_.erase(std::remove_if(clipStorage_.begin(), clipStorage_.end(),
       [](const auto &cycle) { return cycle.use_count() == 1; }), clipStorage_.end());
@@ -107,7 +162,7 @@ bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long
   });
   const auto *previous = activeRevision_.load(std::memory_order_acquire);
   std::unordered_set<uint32_t> destinationTracks;
-  size_t totalEvents = 0;
+  size_t totalEvents = shared_ ? revision.events.size() : 0;
   size_t totalStarts = 0;
   size_t totalVoices = 0;
   const bool hasScheduledStops = std::any_of(clips.begin(), clips.end(),
@@ -121,10 +176,11 @@ bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long
         (clip.loop && duration < quantum_) || totalEvents > RUNTIME_SCORE_MAX_EVENTS) return false;
 
     if ((!clip.trackKey && revision.launchMode == ClipLaunchMode::FromClip) ||
-        (clip.trackKey && !clip.stopRevision && !destinationTracks.insert(clip.trackKey).second) ||
+        (!shared_ && clip.trackKey && !clip.stopRevision && !destinationTracks.insert(clip.trackKey).second) ||
         (clip.audioReader && (clip.events.size() != 1 || clip.events[0].startBeat != 0 ||
                               clip.events[0].endBeat != clip.durationBeats))) return false;
     PreparedClip prepared{clip.instanceId, duration, clip.loop, {}, clip.trackKey, clip.audioReader};
+    prepared.durationBeats = clip.durationBeats;
     prepared.events.reserve(clip.events.size());
     for (auto &event : clip.events) {
       const long double start = event.startBeat * framesPerBeat;
@@ -133,7 +189,33 @@ bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long
           (!prepared.events.empty() && prepared.events.back().startFrame > start) ||
           event.pfields.size() < 3 || event.pfields.size() > host_.info.maxPfields ||
           (host_.supportsTarget && !host_.supportsTarget(csound_, event.pfields[0]))) return false;
-      prepared.events.push_back({std::move(event), start, end});
+      const auto eventKey = event.key;
+      const auto rejectReader = [&](RuntimeScoreReaderIssue issue) {
+        failure.kind = RuntimeScoreRejectionKind::STALE_BINDINGS;
+        readerDiagnostic = RuntimeScoreSharedReaderDiagnostic{issue, clip.trackKey, clip.instanceId, eventKey};
+        return false;
+      };
+      std::optional<RuntimeScoreSharedReaderEntry> reader;
+      if (shared_ && clip.audioReader) {
+        if (!hasSharedReaderFields(event)) return rejectReader(RuntimeScoreReaderIssue::INVALID_BINDING);
+        for (const auto &entry : revision.sharedReaderEntries) {
+          if (entry.clipInstanceId != clip.instanceId) continue;
+          if (reader || entry.eventKey != event.key || !entry.mediaId || !entry.mediaRevision) {
+            return rejectReader(RuntimeScoreReaderIssue::INVALID_BINDING);
+          }
+          if (entry.entryFrame < entry.renderedStart || entry.entryFrame >= entry.renderedEnd) {
+            return rejectReader(RuntimeScoreReaderIssue::INVALID_ENTRY);
+          }
+          reader = entry;
+        }
+      }
+      prepared.events.push_back({std::move(event), start, end, clip.trackKey, 0, reader});
+      const auto &row = prepared.events.back();
+      if (shared_ && clip.audioReader && host_.isPreparedReaderTarget &&
+          !host_.isPreparedReaderTarget(csound_, row.event.pfields[0])) {
+        return rejectReader(RuntimeScoreReaderIssue::INVALID_BINDING);
+      }
+      if (const auto issue = prepareSharedReader(prepared.events.back())) return rejectReader(*issue);
     }
 
     std::shared_ptr<const PreparedClip> cycle;
@@ -147,7 +229,8 @@ bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long
             std::equal(old.events.begin(), old.events.end(), prepared.events.begin(), prepared.events.end(),
                        [](const auto &left, const auto &right) {
               return left.startFrame == right.startFrame && left.endFrame == right.endFrame &&
-                     left.event.key == right.event.key && left.event.pfields == right.event.pfields;
+                     left.event.key == right.event.key && left.event.pfields == right.event.pfields &&
+                     left.reader == right.reader;
             })) cycle = *found;
         else if (!old.loop || !clip.loop) return false;
       }
@@ -170,12 +253,12 @@ bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long
     }
     totalStarts += cycle->startsPerBlock;
     if (cycle->startsPerBlock > RUNTIME_SCORE_MAX_DUE_EVENTS ||
-        (!hasScheduledStops && totalStarts > RUNTIME_SCORE_MAX_DUE_EVENTS)) {
+        (!shared_ && !hasScheduledStops && totalStarts > RUNTIME_SCORE_MAX_DUE_EVENTS)) {
       failure = {Rejection::STARTS_PER_BLOCK, RUNTIME_SCORE_MAX_DUE_EVENTS};
       return false;
     }
     totalVoices += cycle->peakVoices;
-    if (revision.predecessor == 0 && totalVoices > capacity_) {
+    if (!shared_ && revision.predecessor == 0 && totalVoices > capacity_) {
       failure = {Rejection::VOICE_RECORDS, capacity_};
       return false;
     }
