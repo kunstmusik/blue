@@ -13,12 +13,13 @@ gaBlueMixerColdIn2_0 init 0
 gaBlueMixerColdOut1_0 init 0
 gaBlueMixerColdOut2_0 init 0
 
-instr blueMixerColdRunner0
+instr +blueMixerColdRunner0
 endin
-blueMixerColdInstr0@global:Instr = create(blueMixerColdRunner0)
+blueMixerColdDef0:InstrDef init nstrnum("blueMixerColdRunner0")
+blueMixerColdInstr0@global:Instr = create(blueMixerColdDef0)
 iBlueMixerColdStartup init blueMixerColdInstr0
 
-instr blueMixerColdCleanup0
+instr +blueMixerColdCleanup0
   xtratim 0
   delete blueMixerColdInstr0
   blueMixerColdReleased 0

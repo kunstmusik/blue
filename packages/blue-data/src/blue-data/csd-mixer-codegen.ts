@@ -71,6 +71,7 @@ export function generateMixerOrchestra(
   liveBindings?: ReturnType<typeof prepareLiveMixerBindings>,
   performed?: PerformedMixerProgram,
   coldBank = false,
+  coldInstrumentBank = false,
 ): {
   effectUDOs: string[];
   instrumentsText: string;
@@ -101,6 +102,7 @@ export function generateMixerOrchestra(
             ),
           },
           coldBank,
+          coldInstrumentBank,
         )
       : undefined;
 
@@ -162,6 +164,29 @@ export function generateMixerOrchestra(
     // without adding new definitions to the already-running mixer instrument.
     for (let slot = 0; slot < liveMixerColdSlots; slot++) {
       instrBuffer.push(`blueMixerCold${slot}@global:Opcode = create(opcoderef("abs"))`);
+    }
+  }
+  if (livePlan?.manifest.coldInstrumentBank) {
+    for (let slot = 0; slot < liveMixerColdSlots; slot++) {
+      for (let lane = 1; lane <= nchnls; lane++) {
+        instrBuffer.push(
+          `gaBlueMixerColdIn${lane}_${slot} init 0`,
+          `gaBlueMixerColdOut${lane}_${slot} init 0`,
+        );
+      }
+      const runner = `blueMixerColdRunner${slot}`;
+      const instance = `blueMixerColdInstr${slot}`;
+      const definition = `blueMixerColdDef${slot}`;
+      // Csound assigns ordinary named instruments the first free number. Reserve
+      // helpers after those names so Score voices, automation and BlueMixer keep
+      // their original order within each control block.
+      instrBuffer.push(
+        `instr +${runner}\nendin`,
+        `${definition}:InstrDef init nstrnum("${runner}")`,
+        `${instance}@global:Instr = create(${definition})`,
+        `iBlueMixerColdReady${slot} init ${instance}`,
+        `instr +blueMixerColdCleanup${slot}\nxtratim 0\ndelete ${instance}\nblueMixerColdReleased ${slot}\nendin`,
+      );
     }
   }
   instrBuffer.push(blueMixerCode);
@@ -555,6 +580,7 @@ export function generateBlueMixer(
 
   lines.push('\tinstr BlueMixer\t;Blue Mixer Instrument');
   if (performed) lines.push(...performed.preamble());
+  if (livePlan?.manifest.coldInstrumentBank) lines.push('kMixColdOk = 1');
   const performedChannels = performed ? [...sourceChannels, ...subChannels, mixer.getMaster()] : [];
   const performedSends = new Map<string, Send>();
   for (const channel of performedChannels) {
@@ -794,7 +820,11 @@ export function generateBlueMixer(
     );
   }
 
-  if (livePlan) lines.push('kMixComplete blueMixerEnd');
+  if (livePlan?.manifest.coldInstrumentBank) {
+    lines.push('if kMixColdOk == 1 then', 'kMixComplete blueMixerEnd', 'endif');
+  } else if (livePlan) {
+    lines.push('kMixComplete blueMixerEnd');
+  }
   if (performed) performed.wrapInstrument(lines);
   lines.push('');
   lines.push('\tendin');
@@ -856,7 +886,15 @@ function emitLiveEffectsChain(
   lines.push(`kMixEntry, kMixMode, kMixElapsed, kMixHeldGain blueMixerEntry ${site}, kMixOrdinal`);
   const warm = `kMixEntry >= 0 && kMixEntry < ${liveMixerEffectCapacity}`;
   const cold = `kMixEntry <= -2 && kMixEntry >= -${1 + liveMixerColdSlots}`;
-  lines.push(`if ${livePlan.coldBank ? `(${warm}) || (${cold})` : warm} then`);
+  const coldInstrOffset = 2 + liveMixerColdSlots;
+  const coldInstr = `kMixEntry <= -${coldInstrOffset} && kMixEntry >= -${1 + 2 * liveMixerColdSlots}`;
+  const effectEntries = [
+    livePlan.coldBank && cold,
+    livePlan.manifest.coldInstrumentBank && coldInstr,
+  ].filter(Boolean);
+  lines.push(
+    `if ${effectEntries.length ? [warm, ...effectEntries].map((part) => `(${part})`).join(' || ') : warm} then`,
+  );
 
   lines.push('if kMixMode == 1 then');
   for (const input of inputs) lines.push(`${input} = 0`);
@@ -866,14 +904,32 @@ function emitLiveEffectsChain(
   if (livePlan.coldBank) lines.push('if kMixEntry >= 0 then');
   lines.push(`${outputs.join(', ')} perf objects[kMixEntry], ${inputs.join(', ')}`);
   if (livePlan.coldBank) {
-    lines.push('else', 'kMixColdSlot = -2 - kMixEntry');
+    lines.push(
+      livePlan.manifest.coldInstrumentBank ? `elseif ${cold} then` : 'else',
+      'kMixColdSlot = -2 - kMixEntry',
+    );
     for (let slot = 0; slot < liveMixerColdSlots; slot++) {
       lines.push(
         `${slot === 0 ? 'if' : 'elseif'} kMixColdSlot == ${slot} then`,
         `${outputs.join(', ')} perf blueMixerCold${slot}, ${inputs.join(', ')}`,
       );
     }
-    lines.push('endif', 'endif');
+    lines.push('endif');
+    if (livePlan.manifest.coldInstrumentBank) {
+      lines.push('else', `kMixColdSlot = -${coldInstrOffset} - kMixEntry`);
+      for (let slot = 0; slot < liveMixerColdSlots; slot++) {
+        lines.push(`${slot === 0 ? 'if' : 'elseif'} kMixColdSlot == ${slot} then`);
+        for (const [lane, input] of inputs.entries())
+          lines.push(`gaBlueMixerColdIn${lane + 1}_${slot} = ${input}`);
+        lines.push(`kMixColdStatus perf blueMixerColdInstr${slot}`);
+        for (const [lane, output] of outputs.entries())
+          lines.push(`${output} = gaBlueMixerColdOut${lane + 1}_${slot}`);
+      }
+      lines.push('endif', 'if kMixColdStatus != 0 then', 'kMixColdOk = 0');
+      for (const [lane, output] of outputs.entries()) lines.push(`${output} = ${inputs[lane]}`);
+      lines.push('endif');
+    }
+    lines.push('endif');
   }
 
   lines.push('if kMixMode == 0 then');

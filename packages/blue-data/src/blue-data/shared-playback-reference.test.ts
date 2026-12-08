@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
+import { Effect } from '../mixer/effect';
+import type { Mixer } from '../mixer/mixer';
 import { AudioClip } from '../score/audio/audio-clip';
 import { createAudioLayoutManifest } from '../score/audio/audio-layout';
 import type { TrackLayerGroup } from '../score/track/track-layer-group';
@@ -40,6 +42,84 @@ describe('stock performed Score reference', () => {
   const stock =
     version.status === 0 &&
     /Csound version 7\.0 \(double samples\)/.test(version.stdout + version.stderr);
+
+  it.runIf(stock || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'keeps the original stock automation clock for an edited owner and gives a fresh copy its own clock',
+    () => {
+      expect(stock).toBe(true);
+      const { data } = createSharedPlaybackProject();
+      const opening: PerformedScoreTimeline = {
+        initialBeat: 0,
+        scoreParticipating: true,
+        endFrame: 48_000,
+        actions: [{ kind: 'seek', frame: 8_192, order: 0, beat: 14 }],
+      };
+      const warmup = 64;
+      const flat = buildSharedPlaybackReference(data, opening, undefined, warmup).csdText;
+      const unchanged = buildSharedPlaybackReference(
+        data,
+        {
+          ...opening,
+          actions: [
+            { kind: 'mixer', frame: 384, order: 0, mixer: data.getMixer() },
+            ...opening.actions,
+          ],
+        },
+        undefined,
+        warmup,
+      ).csdText;
+      const lane = flat.match(/;Param: wet\b[\s\S]*?\b(gk_blue_auto\d+)\s+init\s+p4/)?.[1];
+      expect(lane).toMatch(/^gk_blue_auto\d+$/);
+      const binding = `gkBlueReferenceEffect0_0 = ${lane}`;
+      expect(unchanged).toContain(binding);
+
+      const mixers = data.deepCopy('history').getMixer();
+      const [moved] = mixers.getSubChannels()[0]!.getPreEffects().splice(0, 1) as Effect[];
+      const master = mixers.getMaster().getPreEffects();
+      master.push(moved!);
+      const afterMove = mixers.deepCopy('history') as Mixer;
+      master.length = 0;
+      const afterRemove = mixers.deepCopy('history') as Mixer;
+      master.push(moved!, moved!.deepCopy() as Effect);
+      const afterRestore = mixers.deepCopy('history') as Mixer;
+      const edited = buildSharedPlaybackReference(
+        data,
+        {
+          ...opening,
+          actions: [
+            ...[afterMove, afterRemove, afterRestore].map((mixer, index) => ({
+              kind: 'mixer' as const,
+              frame: (index + 1) * 384,
+              order: 0,
+              mixer,
+            })),
+            ...opening.actions,
+          ],
+        },
+        undefined,
+        warmup,
+      ).csdText;
+      expect(edited.split(binding)).toHaveLength(4);
+      expect(edited).toMatch(/gkBlueReferenceEffect1_0 = gkBlueReferenceDesired\d+/);
+      expect(edited).toMatch(/giBlueReferenceLane\d+_0 ftgen/);
+
+      const dir = mkdtempSync(join(tmpdir(), 'blue-reference-mixer-stock-clock-'));
+      try {
+        const expected = renderStock(flat, 'flat', dir);
+        const performed = renderStock(unchanged, 'performed', dir);
+        assertExactRenderAudio(expected, performed);
+        const held = renderStock(
+          unchanged.replaceAll(binding, 'gkBlueReferenceEffect0_0 = 0.15'),
+          'held',
+          dir,
+        );
+        expect(() => assertExactRenderAudio(expected, held)).toThrow(/frame \d+/);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('separates half-block scheduling from the authored audible fields', () => {
     const { data, bassTrackId, drumsTrackId } = createSharedPlaybackProject();
     data.setRenderStartTime(14);

@@ -54,6 +54,32 @@ describe('interactive BlueMixer generation', () => {
     ).toHaveLength(16);
     expect(cold.csdText).toContain('aMixWet1, aMixWet2 perf blueMixerCold15, aMixIn1, aMixIn2');
     expect(cold.csdText).toContain('kMixColdSlot = -2 - kMixEntry');
+    expect(cold.csdText).not.toContain('blueMixerColdInstr');
+    const instruments = data.toRealtimePlaybackCSD(undefined, false, undefined, {
+      coldBank: true,
+      coldInstrumentBank: true,
+    });
+    expect(instruments.csdText).toContain(';@blue-live-mixer-instr-v1');
+    expect(instruments.csdText).toContain(
+      'instr +blueMixerColdRunner15\nendin\nblueMixerColdDef15:InstrDef init nstrnum("blueMixerColdRunner15")\nblueMixerColdInstr15@global:Instr = create(blueMixerColdDef15)',
+    );
+    expect(instruments.csdText).toContain('kMixColdSlot = -18 - kMixEntry');
+    expect(instruments.csdText).toContain(
+      'gaBlueMixerColdIn1_15 = aMixIn1\ngaBlueMixerColdIn2_15 = aMixIn2\nkMixColdStatus perf blueMixerColdInstr15',
+    );
+    expect(instruments.csdText).toContain('aMixWet2 = gaBlueMixerColdOut2_15');
+    expect(instruments.csdText).toContain(
+      'if kMixColdStatus != 0 then\nkMixColdOk = 0\naMixWet1 = aMixIn1\naMixWet2 = aMixIn2\nendif',
+    );
+    expect(instruments.csdText).toContain(
+      'if kMixColdOk == 1 then\nkMixComplete blueMixerEnd\nendif',
+    );
+    expect(instruments.csdText).toContain(
+      'instr +blueMixerColdCleanup15\nxtratim 0\ndelete blueMixerColdInstr15\nblueMixerColdReleased 15\nendin',
+    );
+    expect(instruments.liveMixer?.coldInstrumentBank).toBe(true);
+    expect(cold.liveMixer?.coldInstrumentBank).toBe(false);
+    expect(instruments.startupDependencySignature).not.toBe(cold.startupDependencySignature);
     expect(cold.startupDependencySignature).not.toBe(ordinary.startupDependencySignature);
     channel.getPreEffects().push(shape);
     expect(

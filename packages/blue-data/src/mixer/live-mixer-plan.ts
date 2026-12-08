@@ -24,6 +24,10 @@ export interface LiveMixerCompileOptions {
   readonly widgetIdentity?: (widget: BSBWidget) => string | undefined;
   /** Emits the stock same-instance cold installation bank for a host that requests it. */
   readonly coldBank?: boolean;
+  /** Also emits reusable instrument slots when supported by the native host. */
+  readonly coldInstrumentBank?: boolean;
+  /** Stock Score automation channels compiled at shared audio startup, in instrument order. */
+  readonly sharedEffectAutomation?: readonly string[];
 }
 
 /** A compiled channel bound to one owner and one parameter or widget. */
@@ -46,6 +50,8 @@ export interface LiveMixerEffectDefinition {
   readonly definitionKey: string;
   /** Private generated Csound definition and its private opcode dependencies. */
   readonly definition: string;
+  /** Prepared same-instance instrument source for qualified context-independent effect bodies. */
+  readonly instrumentDefinition?: string;
   /** Generated name of the effect opcode. */
   readonly opcode: string;
   /** Whether this effect requires a stereo-capable panner. */
@@ -113,6 +119,8 @@ export interface LiveMixerManifest {
   readonly sites: readonly LiveMixerSite[];
   /** Startup effects whose instance can be reused after complete retirement. */
   readonly reactivatableSlots: readonly number[];
+  /** Whether this CSD includes a reusable instrument bank as well as its startup effect objects. */
+  readonly coldInstrumentBank: boolean;
   /** Exact comparison key including authored order, definitions, control values, and automation. */
   readonly fingerprint: string;
 }
@@ -324,6 +332,87 @@ function compileDefinition(effect: Effect, opcode: string): string {
   return [dependencies.toString().trimEnd(), generated].filter(Boolean).join('\n');
 }
 
+const instrumentOpcodes = new Set([
+  'abs',
+  'ampdb',
+  'butterlp',
+  'ceil',
+  'cos',
+  'dbamp',
+  'delay',
+  'delay1',
+  'delayr',
+  'delayw',
+  'deltap',
+  'deltap3',
+  'diskin2',
+  'exp',
+  'filelen',
+  'floor',
+  'frac',
+  'i',
+  'init',
+  'int',
+  'limit',
+  'log',
+  'max',
+  'min',
+  'mpulse',
+  'oscili',
+  'reverbsc',
+  'sin',
+  'sqrt',
+  'strcmp',
+  'strcmpk',
+  'strcpy',
+  'strcpyk',
+  'strlenk',
+  'tan',
+]);
+
+function compileInstrumentDefinition(effect: Effect): string | undefined {
+  // Some supported stock builds cannot safely retire a manual Instr with UDOs.
+  if (effect.getOpcodeList().size()) return;
+  const body = effect.compileProcessingCode(effect.getParameters());
+  const qualify = () =>
+    body
+      .replace(/"(?:\\[\s\S]|[^"\\])*"|\/\*[\s\S]*?\*\/|;[^\r\n]*|\/\/[^\r\n]*/g, ' ')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .every((line) => {
+        if (!line) return true;
+        if (/\b(?:p\d+|this_instr|this|self|(?:gaBlueMixerCold|blueMixerCold)\w*)\b/.test(line))
+          return false;
+        if (
+          [...line.matchAll(/\b([A-Za-z_]\w*)\s*\(/g)].some(
+            ([, name]) => !instrumentOpcodes.has(name!) && name !== 'if' && name !== 'elseif',
+          )
+        )
+          return false;
+        if (/^(?:[aikS]\w*\s*(?:[+*/-]?=)|(?:if|elseif)\b.*\bthen$|(?:else|endif)$)/.test(line))
+          return true;
+        const bare = /^([A-Za-z_]\w*)(?:\s|$)/.exec(line)?.[1];
+        if (bare && instrumentOpcodes.has(bare)) return true;
+        const opcode = /^[aikS]\w*(?:\s*,\s*[aikS]\w*)*\s+([A-Za-z_]\w*)(?:\s|$)/.exec(line)?.[1];
+        return opcode !== undefined && instrumentOpcodes.has(opcode);
+      });
+
+  // Only dispatch context-independent statements as an Instr. The legacy UDO
+  // compiler handles bodies that depend on enclosing note or UDO semantics.
+  if (!body || !qualify()) return;
+  const inputs = Array.from({ length: effect.getNumIns() }, (_, index) => {
+    const lane = index + 1;
+    return `ain${lane} = gaBlueMixerColdIn${lane}`;
+  });
+  const outputs = Array.from({ length: effect.getNumOuts() }, (_, index) => {
+    const lane = index + 1;
+    return `gaBlueMixerColdOut${lane} = aout${lane}`;
+  });
+  return [';@blue-live-mixer-instr-v1', ';@blue-live-mixer-body', ...inputs, body, ...outputs].join(
+    '\n',
+  );
+}
+
 function definitionKey(
   definition: string,
   opcode: string,
@@ -360,12 +449,14 @@ export function compileLiveMixerEffect(
     options.namespace === undefined ? baseOpcode : `${baseOpcode}_${encodeId(options.namespace)}`;
   const bindings = prepareEffectBindings(snapshot, opcode, options.beat);
   const definition = compileDefinition(snapshot, opcode);
+  const instrumentDefinition = compileInstrumentDefinition(snapshot);
   const outputs = snapshot.getNumOuts();
   return {
     id: snapshot.getRuntimeIdentity(),
     enabled: snapshot.isEnabled(),
     definitionKey: definitionKey(definition, opcode, bindings),
     definition,
+    instrumentDefinition,
     opcode,
     stereo: outputs > 1,
     numericBindings: bindings.numeric,
@@ -446,6 +537,7 @@ export function buildLiveMixerPlan(
     readonly sourceLayouts: readonly string[];
   },
   coldBank: boolean,
+  coldInstrumentBank = false,
 ): LiveMixerPlan {
   const sitesByChannel = new Map<Channel, number>();
   const sends = new Map<Send, number>();
@@ -522,6 +614,7 @@ export function buildLiveMixerPlan(
       channelCount,
       sites,
       reactivatableSlots,
+      coldInstrumentBank: coldBank && coldInstrumentBank,
       fingerprint: JSON.stringify([sites, automation, stripControls, mixerControls]),
     },
     sites: sitesByChannel,
@@ -539,6 +632,7 @@ export function getLiveMixerStartupMarkers(plan: LiveMixerPlan): string {
   );
   const lines = [';@blue-live-mixer-v1'];
   if (plan.coldBank) lines.push(';@blue-live-mixer-cold-bank-v1');
+  if (plan.manifest.coldInstrumentBank) lines.push(';@blue-live-mixer-instr-v1');
   if (plan.manifest.reactivatableSlots.length) {
     lines.push([';@blue-live-mixer-reactivate', ...plan.manifest.reactivatableSlots].join(' '));
   }

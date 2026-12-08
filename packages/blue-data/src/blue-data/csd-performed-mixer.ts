@@ -14,6 +14,7 @@ import { Send } from '../mixer/send';
 import { OpcodeList } from '../opcodes/opcode-list';
 import type { AudioLayoutManifest } from '../score/audio/audio-layout';
 import { buildPerformedMixerCSD } from './csd-policy';
+import { copyMixerRuntimeIdentities } from './csd-parameter-score';
 
 /** An authored mixer snapshot accepted at the supplied block and acceptance order. */
 export interface PerformedMixerAction {
@@ -23,6 +24,8 @@ export interface PerformedMixerAction {
   readonly order: number;
   /** Detached accepted mixer snapshot retaining the playback session's entry identities. */
   readonly mixer: Mixer;
+  /** Startup owners observed reusing their original history-free storage after a completed drain. */
+  readonly reactivated?: readonly string[];
 }
 
 /** Playback clock used to evaluate numeric controls in the performed reference. */
@@ -39,6 +42,7 @@ interface Processor {
   readonly opcode: string;
   readonly definition: string;
   readonly start: number;
+  readonly initial: boolean;
   readonly controls: readonly { channel: string; value: number }[];
   readonly strings: readonly { objectName: string; channel: string; value: string }[];
 }
@@ -81,6 +85,7 @@ function allocateProcessor(
   effect: Effect,
   index: number,
   start: number,
+  initial: boolean,
   valueAtStart: (parameter: Parameter) => number,
 ): Processor {
   const copy = effect.deepCopy('history') as Effect;
@@ -105,6 +110,7 @@ function allocateProcessor(
     id: effect.getRuntimeIdentity(),
     definition: [dependencies.toString().trimEnd(), definition].filter(Boolean).join('\n'),
     start,
+    initial,
     controls,
     strings,
   };
@@ -142,6 +148,8 @@ export class PerformedMixerProgram {
   readonly #sampleRate: number;
   readonly #quantum: number;
   readonly #data: BlueData;
+  readonly #stockInitialAutomation: boolean;
+  readonly #stockParameters = new Map<string, Map<number, Parameter>>();
   readonly #automationCode: string[] = [];
   readonly #automationTables: string[] = [];
   #nextContinuation = 0;
@@ -151,9 +159,11 @@ export class PerformedMixerProgram {
     actions: readonly PerformedMixerAction[],
     warmupFrames: number,
     clock?: PerformedMixerAutomationClock,
+    stockInitialAutomation = false,
   ) {
     this.#data = data;
     this.#clock = clock;
+    this.#stockInitialAutomation = stockInitialAutomation;
     this.#warmupFrames = warmupFrames;
     const props = data.getProjectProperties();
     const sampleRate = Number(props.diskSampleRate);
@@ -187,7 +197,8 @@ export class PerformedMixerProgram {
     let sounding: readonly (readonly Operation[])[] = [];
     let tails: readonly Tail[] = [];
     let active = new Map<string, ActiveEffect>();
-    for (const { frame, order, mixer } of [
+    const startupOwners = new Map<string, Processor>();
+    for (const { frame, order, mixer, reactivated } of [
       { frame: -warmupFrames, order: -1, mixer: data.getMixer() },
       ...ordered,
     ]) {
@@ -272,10 +283,21 @@ export class PerformedMixerProgram {
         }
         if (effect.getNumIns() !== this.#width || effect.getNumOuts() !== this.#width)
           throw new Error('A performed mixer effect must match the Disk bus width.');
-        const owner = allocateProcessor(effect, this.#processors.length, frame, (parameter) =>
-          this.#controlClock(parameter).valueAt(frame),
-        );
-        this.#processors.push(owner);
+        let owner = reactivated?.includes(id) ? startupOwners.get(id) : undefined;
+        if (reactivated?.includes(id) && !owner) {
+          throw new Error('A reactivated owner must have an original startup processor.');
+        }
+        if (!owner) {
+          owner = allocateProcessor(
+            effect,
+            this.#processors.length,
+            frame,
+            order === -1,
+            (parameter) => this.#controlClock(parameter).valueAt(frame),
+          );
+          this.#processors.push(owner);
+          if (owner.initial) startupOwners.set(id, owner);
+        }
         nextActive.set(id, {
           owner,
           mode: 'active',
@@ -330,8 +352,20 @@ export class PerformedMixerProgram {
     const versions = this.#bindings.get(owner) ?? new Map<string, readonly Parameter[]>();
     let parameters = versions.get(controls);
     if (!parameters) {
-      parameters = authored.map((parameter) => {
+      parameters = authored.map((parameter, port) => {
         const copy = parameter.deepCopy('history') as Parameter;
+        if (
+          this.#stockInitialAutomation &&
+          owner.initial &&
+          versions.size === 0 &&
+          parameter.isAutomationEnabled() &&
+          parameter.getPointCount() >= 2
+        ) {
+          const ports = this.#stockParameters.get(owner.id) ?? new Map<number, Parameter>();
+          ports.set(port, copy);
+          this.#stockParameters.set(owner.id, ports);
+          return copy;
+        }
         const index = this.#parameterCount++;
         copy.setCompilationVarName(`gkBlueReferenceDesired${index}`);
         this.#compileControl(copy, index);
@@ -341,6 +375,30 @@ export class PerformedMixerProgram {
       this.#bindings.set(owner, versions);
     }
     return parameters;
+  }
+
+  bindStockAutomation(source: Mixer, mixer: Mixer): void {
+    if (!this.#stockParameters.size) return;
+    copyMixerRuntimeIdentities(source, mixer, {});
+    let bound = 0;
+    for (const row of editableRows(mixer)) {
+      for (const effect of row) {
+        if (!(effect instanceof Effect)) continue;
+        const ports = this.#stockParameters.get(effect.getRuntimeIdentity());
+        if (!ports) continue;
+        const compiled = effect.getParameters();
+        for (const [index, copy] of ports) {
+          const channel = compiled[index]?.getCompilationVarName();
+          if (!channel)
+            throw new Error('The stock reference lost an initial effect automation lane.');
+          copy.setCompilationVarName(channel);
+        }
+        bound++;
+      }
+    }
+    if (bound !== this.#stockParameters.size) {
+      throw new Error('The stock reference lost an initially automated effect.');
+    }
   }
 
   #strings(owner: Processor, effect: Effect): readonly string[] {

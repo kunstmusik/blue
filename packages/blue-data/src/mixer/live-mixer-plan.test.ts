@@ -3,6 +3,8 @@ import { BlueData } from '../blue-data';
 import { Parameter } from '../automation/parameter';
 import { BSBFileSelector } from '../instruments/blue-synth-builder/bsb-file-selector';
 import { makeLiveMixerFixture } from '../blue-data/live-mixer-test-fixtures';
+import { OpcodeDefinition } from '../opcodes/opcode-definition';
+import { UDOStyle } from '../opcodes/udo-style';
 import { Effect } from './effect';
 import {
   compileLiveMixerEffect,
@@ -11,6 +13,39 @@ import {
 } from './live-mixer-plan';
 
 describe('interactive mixer identity and binding projection', () => {
+  it('wraps reusable leaf bodies and preserves UDO dependencies on the original path', () => {
+    const { echo } = makeLiveMixerFixture();
+    const gain = new Parameter();
+    gain.setName('gain');
+    gain.setFixedValue(0.75);
+    echo.addParameter(gain);
+    echo.setCode('aWetL delay ain1, 0.008\naout1 = aWetL * <gain>\naout2 = ain2 * gkProjectGain');
+    const compiled = compileLiveMixerEffect(echo, { beat: 0 });
+    const { instrumentDefinition, opcode, numericBindings } = compiled;
+    expect(instrumentDefinition).toContain(';@blue-live-mixer-instr-v1\n');
+    expect(instrumentDefinition).toContain(
+      `;@blue-live-mixer-body\nain1 = gaBlueMixerColdIn1\nain2 = gaBlueMixerColdIn2\n` +
+        `aWetL delay ain1, 0.008\naout1 = aWetL * ${numericBindings[0]!.channel}\n` +
+        'aout2 = ain2 * gkProjectGain\ngaBlueMixerColdOut1 = aout1\ngaBlueMixerColdOut2 = aout2',
+    );
+    expect(compiled.definition).toContain(`opcode ${opcode},aa,aa`);
+    expect(compiled.definitionKey).toBe(describeLiveMixerEffect(echo));
+
+    echo.setCode('aout1 = ain1 * p4\naout2 = ain2');
+    expect(compileLiveMixerEffect(echo, { beat: 0 }).instrumentDefinition).toBeUndefined();
+    echo.setCode('aout1,aout2 Color ain1,ain2');
+    expect(compileLiveMixerEffect(echo, { beat: 0 }).instrumentDefinition).toBeUndefined();
+    const dependency = new OpcodeDefinition();
+    dependency.setName('Color');
+    dependency.setStyle(UDOStyle.CLASSIC);
+    dependency.setInTypes('aa');
+    dependency.setOutTypes('aa');
+    dependency.setCode('aLeft,aRight xin\nxout aLeft,aRight');
+    echo.getOpcodeList().addOpcode(dependency);
+    const dependent = compileLiveMixerEffect(echo, { beat: 0 });
+    expect(dependent.instrumentDefinition).toBeUndefined();
+    expect(dependent.definition).toContain(`opcode ${opcode}_dependency_0,aa,aa`);
+  });
   it('preserves an injected effect identity across detached rendering and preserves ordinary XML', () => {
     const { data, shape } = makeLiveMixerFixture();
     const before = data.saveAsXML().toString();
@@ -31,7 +66,7 @@ describe('interactive mixer identity and binding projection', () => {
   });
 
   it('separates owners with identical inner controls and keeps channels stable when one moves', () => {
-    const { data, shape, channel, returned } = makeLiveMixerFixture();
+    const { data, shape, send, channel, returned } = makeLiveMixerFixture();
     const parameter = new Parameter();
     parameter.setName('mix');
     parameter.setUniqueId('shared-control-id');
@@ -79,6 +114,26 @@ describe('interactive mixer identity and binding projection', () => {
       stringBindings: one.stringBindings,
     });
     expect(moved.startupDependencySignature).toBe(first.startupDependencySignature);
+    const firstSend = first.liveMixer!.sites[0]!.entries.find(
+      ({ id }) => id === send.getRuntimeIdentity(),
+    );
+    expect(firstSend).toMatchObject({ kind: 'send', slot: 1024, gateOrdinal: 0 });
+    expect(moved.liveMixer!.sites[0]!.entries.find(({ id }) => id === firstSend!.id)).toEqual(
+      firstSend,
+    );
+
+    returned.getPostEffects().pop();
+    channel.getPreEffects().splice(2, 0, shape);
+    const roundTrip = data.toRealtimePlaybackCSD(undefined, false, undefined, {});
+    expect(roundTrip.startupDependencySignature).toBe(first.startupDependencySignature);
+    expect(roundTrip.liveMixer!.sites[0]!.entries[1]).toEqual(firstSend);
+    expect(roundTrip.liveMixer!.sites[0]!.entries[2]).toMatchObject({
+      id: one.id,
+      definitionKey: one.definitionKey,
+      numericBindings: [{ channel: one.numericBindings[0]?.channel, value: 0.75 }],
+      stringBindings: one.stringBindings,
+    });
+    expect(roundTrip.liveMixer!.sites[5]!.entries).toEqual([]);
   });
 
   it('keeps an editor-owned legacy file selector bound while its pathname changes', () => {

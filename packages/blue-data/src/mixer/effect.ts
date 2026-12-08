@@ -147,6 +147,41 @@ export class Effect implements BlueDataObject {
   ): string {
     if (!this._code) return '';
 
+    const compiledCode = this.compileProcessingCode(parameters, udoList, privateName);
+    const udo = new OpcodeDefinition();
+    udo.setName(privateName ?? `blueEffect${effectId}`);
+    if (!privateName) udo.setCommentText(this._name);
+    udo.setStyle(this._style);
+
+    const inArgs = [];
+    for (let i = 0; i < this._numIns; i++) inArgs.push(`ain${i + 1}`);
+    const outArgs = [];
+    for (let i = 0; i < this._numOuts; i++) outArgs.push(`aout${i + 1}`);
+
+    if (this._style === UDOStyle.CLASSIC) {
+      const inTypes = this._getSigTypes(this._numIns);
+      const outTypes = this._getSigTypes(this._numOuts);
+      udo.setInTypes(inTypes);
+      udo.setOutTypes(outTypes);
+      udo.setInputArguments('');
+      udo.setCode(`${inArgs.join(',')}\txin\n\n${compiledCode}\n\nxout\t${outArgs.join(',')}\n\n`);
+    } else {
+      const outTypes = this._getCommaSeparatedSigTypes(this._numOuts);
+      udo.setInputArguments(inArgs.join(', '));
+      udo.setOutTypes(outTypes);
+      udo.setInTypes('');
+      udo.setCode([compiledCode, '', '', `xout\t${outArgs.join(',')}`, ''].join('\n'));
+    }
+
+    return udo.generateCode();
+  }
+
+  /** Compiles the authored processing statements and appends their dependencies without wrapping audio I/O. */
+  compileProcessingCode(
+    parameters?: Parameter[],
+    udoList?: OpcodeList,
+    privateName?: string,
+  ): string {
     const replacementParameters = parameters ?? this._parameters;
     const udoReplacementValues =
       udoList && !privateName ? appendUserDefinedOpcodes(this._opcodeList, udoList) : null;
@@ -181,33 +216,7 @@ export class Effect implements BlueDataObject {
       compiledCode = replacePrivateEffectOpcodeNames(compiledCode, names);
     }
 
-    const udo = new OpcodeDefinition();
-    udo.setName(privateName ?? `blueEffect${effectId}`);
-    if (!privateName) udo.setCommentText(this._name);
-    udo.setStyle(this._style);
-
-    const inArgs = [];
-    for (let i = 0; i < this._numIns; i++) inArgs.push(`ain${i + 1}`);
-    const outArgs = [];
-    for (let i = 0; i < this._numOuts; i++) outArgs.push(`aout${i + 1}`);
-
-    if (this._style === UDOStyle.CLASSIC) {
-      const inTypes = this._getSigTypes(this._numIns);
-      const outTypes = this._getSigTypes(this._numOuts);
-      udo.setInTypes(inTypes);
-      udo.setOutTypes(outTypes);
-      udo.setInputArguments('');
-      udo.setCode(`${inArgs.join(',')}\txin\n\n${compiledCode}\n\nxout\t${outArgs.join(',')}\n\n`);
-    } else {
-      // Modern style
-      const outTypes = this._getCommaSeparatedSigTypes(this._numOuts);
-      udo.setInputArguments(inArgs.join(', '));
-      udo.setOutTypes(outTypes);
-      udo.setInTypes('');
-      udo.setCode([compiledCode, '', '', `xout\t${outArgs.join(',')}`, ''].join('\n'));
-    }
-
-    return udo.generateCode();
+    return compiledCode;
   }
 
   private _getSigTypes(num: number): string {

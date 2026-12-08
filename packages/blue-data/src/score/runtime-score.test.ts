@@ -22,6 +22,7 @@ import { AudioClip } from './audio/audio-clip';
 import { prepareRuntimeScore, prepareSharedScore } from './runtime-score';
 import { Track } from './track/track';
 import { TrackLayerGroup } from './track/track-layer-group';
+import { createSharedPlaybackProject } from '../test-support/shared-playback-project';
 
 const instrumentBody = 'aout oscili p5, p4\nouts aout, aout';
 
@@ -67,6 +68,44 @@ function numericEvents(csdText: string): number[][] {
 }
 
 describe('shared Score preparation', () => {
+  it('keeps stock effect automation bound to its original owner through a move, removal and restore', () => {
+    const { data } = createSharedPlaybackProject();
+    const source = data.getMixer().getSubChannels()[0]!.getPreEffects();
+    const destination = data.getMixer().getMaster().getPostEffects();
+    const reverb = source[0] as Effect;
+    function compile(sharedEffectAutomation?: readonly string[]) {
+      const result = prepareSharedScore(data, { liveMixer: { sharedEffectAutomation } });
+      if (!result.eligible) throw new Error(result.reason);
+      return result;
+    }
+    const initial = compile();
+    const channels = initial.startup.sharedEffectAutomation!;
+    expect(channels).toHaveLength(1);
+    const notes = (result: typeof initial) =>
+      result.events.filter(({ key }) => key.includes(channels[0]!));
+    const original = notes(initial);
+    expect(original.length).toBeGreaterThan(1);
+    const target = original[0]!.pfields[0];
+    source.splice(0, 1);
+    destination.push(reverb);
+    expect(notes(compile(channels))).toEqual(original);
+    destination.pop();
+    const removed = compile(channels);
+    expect(removed.startupDependencySignature).toBe(initial.startupDependencySignature);
+    expect(notes(removed)).toEqual([]);
+    destination.push(reverb.deepCopy('duplication') as Effect);
+    expect(notes(compile(channels))).toEqual([]);
+    source.push(reverb);
+    reverb.getParameters()[0]!.setResolution(0.05);
+    const restored = compile(channels);
+    expect(restored.startupDependencySignature).toBe(initial.startupDependencySignature);
+    const steps = notes(restored);
+    expect(steps.length).toBeGreaterThan(1);
+    expect(steps.every(({ pfields }) => pfields[0] === target && pfields[3] === pfields[4])).toBe(
+      true,
+    );
+  });
+
   it('preserves unscoped and same-target Track ownership, source order, and original fields', () => {
     const { data, roll, instrument } = fixture();
     instrument.setText('aout oscili p5, p4\nouts aout * p1, aout * p3');

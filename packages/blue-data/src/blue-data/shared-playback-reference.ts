@@ -3,6 +3,7 @@ import type { Parameter } from '../automation/parameter';
 import { appendParameterScoreJava } from '../automation/csd-parameter-automation';
 import { cloneTrackItem } from '../clips/clip-copy';
 import type { SceneCell } from '../clips/clips';
+import type { Mixer } from '../mixer/mixer';
 import { AudioClip } from '../score/audio/audio-clip';
 import type { AudioLayoutManifest } from '../score/audio/audio-layout';
 import { collectPerformedTrackNotes } from '../score/runtime-score-provenance';
@@ -784,6 +785,8 @@ function buildTimelineReference(
       throw new Error('Performed revisions must preserve the fixed stock synthesis profile.');
     }
     const snapshot = version.deepCopy('history');
+    if (mixerActions.length && version !== data)
+      snapshot.setMixer(data.getMixer().deepCopy('history') as Mixer);
     snapshot.setRenderStartTime(0);
     snapshot.setRenderEndTime(-1);
     const tracks = authoredTracks(snapshot);
@@ -801,7 +804,13 @@ function buildTimelineReference(
     let parameters: readonly Parameter[] = [];
     const stockNotes: TimelineStockNote[] = [];
     const performedMixer = mixerActions.length
-      ? new PerformedMixerProgram(data, mixerActions, warmupFrames, mixerAutomationClock)
+      ? new PerformedMixerProgram(
+          data,
+          mixerActions,
+          warmupFrames,
+          mixerAutomationClock,
+          windows.some(({ score }) => score),
+        )
       : undefined;
     const { csdText } = buildPerformedDiskCSD(
       snapshot,

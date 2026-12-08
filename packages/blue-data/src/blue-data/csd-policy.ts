@@ -105,6 +105,8 @@ export type RenderCsdResult = {
   csdText: string;
   /** Interactive graph and generated channels, present when negotiated by the realtime host. */
   liveMixer?: LiveMixerManifest;
+  /** Stable effect channels driven by stock Score parameter instruments in this shared session. */
+  sharedEffectAutomation?: readonly string[];
   /** Immutable startup material for an interactive whole-CSD or scheduler-owned performance. */
   startupDependencySignature?: string;
   /** Automation parameters collected for this compilation, when available. */
@@ -180,6 +182,7 @@ interface StandardCSDState {
   runtimeClips: boolean;
   sharedPlayback: boolean;
   sharedAutomationTargets: number[];
+  sharedEffectAutomation?: readonly string[];
   liveMixer?: LiveMixerCompileOptions;
   effectBindings?: ReturnType<typeof prepareLiveMixerBindings>;
   performedMixer?: PerformedMixerProgram;
@@ -389,6 +392,7 @@ function prepareStandardCSDScoreGeneration(state: StandardCSDState) {
     compileData.isPanningEnabled(),
   ).filter((parameter) => !effectParameters.has(parameter));
   assignParameterNames(parameters);
+  state.performedMixer?.bindStockAutomation(blueData.getMixer(), clonedMixer);
   const stringChannels = collectStringChannels(blueData, clonedArrangement);
   compileData.registerExistingAutomationState(parameters, stringChannels);
 
@@ -576,6 +580,7 @@ function prepareStandardCSDOrchestraInputs(
       state.effectBindings,
       state.performedMixer,
       state.liveMixer?.coldBank,
+      state.liveMixer?.coldInstrumentBank,
     );
     mixerEffectUDOs = mixerOutput.effectUDOs;
     mixerInstruments = mixerOutput.instrumentsText;
@@ -764,6 +769,7 @@ function assembleStandardCSDResult(
   return {
     result: {
       csdText,
+      ...(state.sharedEffectAutomation && { sharedEffectAutomation: state.sharedEffectAutomation }),
       ...(inputs.liveMixer ? { liveMixer: inputs.liveMixer, startupDependencySignature } : {}),
       parameters: inputs.allParameters,
       stringChannels: inputs.allStringChannels,
@@ -906,21 +912,54 @@ function appendSharedAutomation(state: StandardCSDState, notes: NoteList): void 
   const start = blueData.getRenderStartTime();
   const tail = clonedMixer.isEnabled() ? clonedMixer.getExtraRenderTime() : 0;
   const end = Math.max(getNoteListDuration(blueData, notes), blueData.getRenderEndTime()) + tail;
-  for (const parameter of compileData.getOriginalParameters()) {
-    const channel = parameter.getCompilationVarName();
-    if (!channel || !parameter.isAutomationEnabled() || parameter.getPointCount() < 2) continue;
+  const automated = (parameter: Parameter) =>
+    parameter.isAutomationEnabled() && parameter.getPointCount() >= 2;
+  const effectParameters = new Map(
+    [...(state.effectBindings?.keys() ?? [])].flatMap((effect) =>
+      effect
+        .getParameters()
+        .map((parameter) => [parameter.getCompilationVarName()!, parameter] as const),
+    ),
+  );
+  if (state.liveMixer) {
+    state.sharedEffectAutomation =
+      state.liveMixer.sharedEffectAutomation ??
+      [...effectParameters]
+        .filter(([, parameter]) => automated(parameter))
+        .map(([channel]) => channel);
+  }
+  const lanes = [
+    ...compileData
+      .getOriginalParameters()
+      .filter(automated)
+      .flatMap((parameter) => {
+        const channel = parameter.getCompilationVarName();
+        return channel ? [{ channel, parameter, effect: false as const }] : [];
+      }),
+    ...(state.sharedEffectAutomation ?? []).map((channel) => ({
+      channel,
+      parameter: effectParameters.get(channel),
+      effect: true as const,
+    })),
+  ];
+  for (const { channel, parameter, effect } of lanes) {
+    if (effect && !/^gk_blueLiveEffect[0-9a-f]{16}_\d+$/.test(channel))
+      throw new Error('Shared mixer automation requires a generated effect channel.');
+    if (!parameter) appendStandardGlobalOrc(state, `${channel} init 0\n`, '');
     const instrument = new GenericInstrument();
-    instrument.setName(`Param: ${parameter.getName()}`);
+    instrument.setName(effect ? 'Mixer parameter' : `Param: ${parameter.getName()}`);
     // A constant init note already expires at its ordinary Score deadline.
     // Use Csound's stock line opcode for the nonconstant segments.
     instrument.setText(
-      getParameterInstrumentTextJava(channel, parameter.getResolution()).replace(
+      getParameterInstrumentTextJava(channel, effect ? -1 : parameter.getResolution()).replace(
         /^turnoff\n?/gm,
         '',
       ),
     );
     const target = clonedArrangement.addInstrumentAtEnd(instrument);
     state.sharedAutomationTargets.push(target);
+    // A removed lane retains its instrument number so a later edit cannot redirect its notes.
+    if (!parameter || !automated(parameter)) continue;
     const automation = new NoteList();
     if (start > 0) {
       appendParameterScore(blueData, parameter, target, automation, 0, start);
@@ -945,6 +984,8 @@ function appendSharedAutomation(state: StandardCSDState, notes: NoteList): void 
       );
     }
     automation.merge(selected);
+    if (effect && parameter.getResolution() > 0)
+      for (const note of automation) note.setPField(note.getPField(4)!, 5);
     recordSharedAutomation(compileData, channel, automation);
     notes.merge(automation);
   }
