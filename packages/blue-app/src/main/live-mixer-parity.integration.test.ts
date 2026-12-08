@@ -73,6 +73,7 @@ const profiles = [
   'Runtime Score',
   'standalone Clips',
   'shared Score/Clips',
+  'shared Score/Clips after startup effect retirement',
 ] as const;
 const run = promisify(execFile);
 
@@ -275,14 +276,52 @@ it.runIf(Boolean(enabled)).each(profiles)(
     });
     const channels = profile === 'four-channel whole-CSD Score' ? 4 : 2;
     const wholeScore = profile === 'whole-CSD Score' || channels === 4;
+    const verifyRetirement = profile === 'shared Score/Clips after startup effect retirement';
+    const sharedScore = verifyRetirement || profile === 'shared Score/Clips';
     const fixture = preparedFixture(channels === 2 && profile !== 'standalone Clips', channels);
     const { data, sceneId, bassTrackId } = fixture;
     if (profile === 'Runtime Score' || profile === 'shared Score/Clips') {
       const ret = data.getMixer().getSubChannels()[0]!.getPreEffects()[0] as Effect;
       ret.getParameters()[0]!.setResolution(-1);
     }
+    if (verifyRetirement) {
+      const returned = data.getMixer().getSubChannels()[0]!.getPreEffects()[0] as Effect;
+      returned.getParameters()[0]!.setAutomationEnabled(false);
+      const points = (before: number, detached: number, after: number) => [
+        { time: 0, value: before },
+        { time: 14, value: before },
+        { time: 18, value: detached },
+        { time: 22, value: detached },
+        { time: 24, value: after },
+      ];
+      fixture.echo.getParameters()[0]!.setPoints(points(0.125, 0.5, 0.75));
+      const shapeWet = new Parameter();
+      shapeWet.setName('shapeWet');
+      shapeWet.setUniqueId('owned-shape-wet');
+      shapeWet.setFixedValue(1);
+      shapeWet.setResolution(0.125);
+      shapeWet.setAutomationEnabled(true);
+      shapeWet.setPoints(points(1, 0.5, 0.25));
+      fixture.shape.addParameter(shapeWet);
+      fixture.shape.setCode(
+        'aout1 = ain1 * ain1 * 2 * <shapeWet>\naout2 = ain2 * ain2 * -1 * <shapeWet>',
+      );
+    }
     const original = data.deepCopy('history');
     const expected = authoredSnapshots(fixture);
+    if (verifyRetirement) {
+      const withoutShape = expected[3]!.deepCopy('history') as Mixer;
+      const row = withoutShape
+        .getChannels()
+        .find((channel) => channel.getAssociation() === '1')!
+        .getPostEffects();
+      const shapeIndex = row.findIndex(
+        (entry) => entry.getRuntimeIdentity() === fixture.shape.getRuntimeIdentity(),
+      );
+      expect(shapeIndex).toBeGreaterThanOrEqual(0);
+      row.splice(shapeIndex, 1);
+      expected.push(withoutShape, expected[3]!, expected[2]!);
+    }
     const project = new ProjectSession();
     const initial = project.replace(data, join(directory, 'project.blue'));
     const documentId = initial.documentId!;
@@ -292,7 +331,7 @@ it.runIf(Boolean(enabled)).each(profiles)(
       executeCsound: (request, hooks) => runtime.executeCsound(request, hooks),
     });
     const shared = new SharedProjectPlayback({
-      enabled: () => profile === 'shared Score/Clips',
+      enabled: () => sharedScore,
       readProject: () => project.read(),
       bridge: () => bridge,
       projectDirectory: () => directory,
@@ -377,7 +416,7 @@ it.runIf(Boolean(enabled)).each(profiles)(
     let clipOrder = 0;
     try {
       expect(await bridge.probeLiveMixerRevisionSupport()).toBe(true);
-      if (profile === 'shared Score/Clips') {
+      if (sharedScore) {
         shared.syncProject();
         expect(await shared.play()).toBe(true);
         await vi.waitFor(() => expect(shared.status().scoreParticipating).toBe(true));
@@ -514,7 +553,36 @@ it.runIf(Boolean(enabled)).each(profiles)(
         await history.redo(context.nextRedoRequest(documentId, project.read().revision)),
       ).toMatchObject({ status: 'committed' });
       const retired = await adopted(3);
-      const finalFrame = Number(retired.sampleFrame) + 480_000 + 64;
+      let finalFrame = Number(retired.sampleFrame) + 480_000 + 64;
+      if (verifyRetirement) {
+        await commit('Remove history-free waveshaper', {
+          mixer: { type: 'removeChainEntry', channelId, chain: 'post', entryId: shapeId },
+        });
+        const shapeRemoved = await adopted(4);
+        finalFrame = Math.max(finalFrame, Number(shapeRemoved.sampleFrame) + 480_000 + 64);
+        await waitFrame(finalFrame);
+        expect(await client.getMixerRevisionStatus()).toMatchObject({
+          ok: true,
+          status: { audibleRevision: 5n, draining: 0, cold: true, coldOwned: 0 },
+        });
+        expect(
+          await history.undo(context.nextUndoRequest(documentId, project.read().revision)),
+        ).toMatchObject({ status: 'committed' });
+        await adopted(5);
+        expect(await client.getMixerRevisionStatus()).toMatchObject({
+          ok: true,
+          status: { coldOwned: 0 },
+        });
+        expect(
+          await history.undo(context.nextUndoRequest(documentId, project.read().revision)),
+        ).toMatchObject({ status: 'committed' });
+        await adopted(6);
+        expect(await client.getMixerRevisionStatus()).toMatchObject({
+          ok: true,
+          status: { coldOwned: 1 },
+        });
+        finalFrame = Number(origin) + 600_000;
+      }
       await waitFrame(finalFrame);
       await bridge.stopEngine(false);
 
@@ -527,6 +595,9 @@ it.runIf(Boolean(enabled)).each(profiles)(
         frame: Number(BigInt(sampleFrame) - origin),
         order,
         mixer: expected[index]!,
+        ...(verifyRetirement && index === 5
+          ? { reactivated: [fixture.shape.getRuntimeIdentity()] }
+          : {}),
       }));
       const reference = (edits: typeof changes) => {
         if (wholeScore || profile === 'Runtime Score') {
@@ -584,6 +655,33 @@ it.runIf(Boolean(enabled)).each(profiles)(
           .digest('hex');
       const nativeSha256 = pcmSha256(native.samples);
       expect(nativeSha256).toBe(pcmSha256(excerpt));
+      if (verifyRetirement) {
+        for (const [effectId, firstEdit, label] of [
+          [fixture.shape.getRuntimeIdentity(), 5, 'held-restored-shape'],
+          [fixture.echo.getRuntimeIdentity(), 6, 'held-restored-echo'],
+        ] as const) {
+          const held = changes.map((change, index) => {
+            if (index < firstEdit) return change;
+            const mixer = change.mixer.deepCopy('history') as Mixer;
+            const effect = mixer
+              .getChannels()
+              .find((channel) => channel.getAssociation() === '1')!
+              .getPostEffects()
+              .find(
+                (entry): entry is Effect =>
+                  entry instanceof Effect && entry.getRuntimeIdentity() === effectId,
+              )!;
+            const parameter = effect.getParameters()[0]!;
+            parameter.setAutomationEnabled(false);
+            parameter.setFixedValue(0.5);
+            return { ...change, mixer };
+          });
+          const frozen = await stock(directory, label, reference(held));
+          const firstHeldDifference = mismatch(native.samples, frozen.samples, channels);
+          expect(firstHeldDifference).toBeGreaterThanOrEqual(Number(origin) + 528_000);
+          expect(firstHeldDifference).toBeLessThan(native.frames);
+        }
+      }
       await writeFile(
         join(directory, 'parity.json'),
         JSON.stringify(
