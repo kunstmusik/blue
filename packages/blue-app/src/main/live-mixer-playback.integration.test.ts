@@ -1224,8 +1224,13 @@ it
 
 it
   .runIf(requireColdMixer)
-  .each(['correcting its definition', 'cutting the anchor', 'choosing a valid sample'] as const)(
-  'sounds a waiting move once after %s',
+  .each([
+    'correcting its definition',
+    'cutting the anchor',
+    'choosing a valid sample',
+    'queueing three rapid moves',
+  ] as const)(
+  'sounds the authored order after %s',
   async (resolution) => {
     if (!enginePath || !existsSync(enginePath))
       throw new Error('Set BLUE_ENGINE_PATH to a live-mixer sidecar.');
@@ -1271,6 +1276,7 @@ it
     const c = effect('C', 'aout1 = ain1 - 0.01');
     const removeAnchor = resolution === 'cutting the anchor';
     const recoverFile = resolution === 'choosing a valid sample';
+    const rapidMoves = resolution === 'queueing three rapid moves';
     const sampleEffect = (fileName: string) => {
       const x = effect(
         'X',
@@ -1304,6 +1310,15 @@ it
         throw new Error(`Could not commit ${label}`);
       return result.receipt;
     };
+    const move = (id: string, from: number, to: number) =>
+      commit('Reorder Mixer Effect', {
+        type: 'reorderChainEntry',
+        channelId: masterId,
+        chain: 'pre',
+        entryId: id,
+        from,
+        to,
+      });
     const issues: LiveMixerIssue[] = [];
     try {
       if (recoverFile) {
@@ -1353,17 +1368,42 @@ it
         () => expect(issues.at(-1)).toMatchObject({ owners: ['X'], detail: expect.any(String) }),
         { timeout: coldReplyTimeout },
       );
-      await commit('Reorder Mixer Effect', {
-        type: 'reorderChainEntry',
-        channelId: masterId,
-        chain: 'pre',
-        entryId: ids[1],
-        from: 1,
-        to: 2,
-      });
-      expect(await client.getMixerRevisionStatus()).toMatchObject({
-        status: { audibleRevision: 0n },
-      });
+      if (rapidMoves) {
+        const ready = createDeferred<void>();
+        const release = createDeferred<void>();
+        const prepare = client.prepareMixerRevision.bind(client);
+        vi.spyOn(client, 'prepareMixerRevision').mockImplementationOnce(async (candidate) => {
+          const prepared = await prepare(candidate);
+          ready.resolve(undefined);
+          await release.promise;
+          return prepared;
+        });
+        const cancel = vi.spyOn(client, 'cancelMixerRevision');
+        try {
+          await move(ids[0]!, 0, 1);
+          await ready.promise;
+          await move(ids[2]!, 2, 1);
+          await move(ids[0]!, 2, 1);
+        } finally {
+          release.resolve(undefined);
+        }
+        await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce(), {
+          timeout: coldReplyTimeout,
+        });
+        expect(
+          project
+            .read()
+            .data!.getMixer()
+            .getMaster()
+            .getPreEffects()
+            .map((entry) => getMixerEntrySnapshotId(entry)),
+        ).toEqual([ids[1], ids[0], ids[2], 'X']);
+      } else {
+        await move(ids[1]!, 1, 2);
+        expect(await client.getMixerRevisionStatus()).toMatchObject({
+          status: { audibleRevision: 0n },
+        });
+      }
       if (removeAnchor) {
         const library = createHistoryLibraryAdapter({ session: project, history });
         const source = {
@@ -1415,7 +1455,7 @@ it
             },
           }),
         ).toMatchObject({ projectRef });
-      } else {
+      } else if (!rapidMoves) {
         await commit('Correct Mixer Effect', {
           type: 'updateEffect',
           channelId: masterId,
@@ -1429,15 +1469,22 @@ it
           const status = await client.getMixerRevisionStatus();
           expect(status).toMatchObject({
             status: {
-              audibleRevision: removeAnchor ? 1n : 2n,
-              snapshot: { activeOwners: removeAnchor ? 3 : 4 },
+              audibleRevision: rapidMoves ? 3n : removeAnchor ? 1n : 2n,
+              snapshot: { activeOwners: removeAnchor || rapidMoves ? 3 : 4 },
             },
           });
           if (!status.ok) throw new Error(status.message);
           expect(status.status.frame).toBeGreaterThan(
             status.status.snapshot!.lastApplied!.sampleFrame + 1024n,
           );
-          expect(issues.at(-1)?.detail).toBeNull();
+          if (rapidMoves) {
+            expect(status.status.snapshot!.lastApplied!.desiredRevision).toBe(
+              BigInt(project.read().revision),
+            );
+            expect(issues.at(-1)).toMatchObject({ owners: ['X'], detail: expect.any(String) });
+          } else {
+            expect(issues.at(-1)?.detail).toBeNull();
+          }
         },
         { timeout: coldReplyTimeout },
       );
@@ -1449,25 +1496,37 @@ it
         .split('\n')
         .map((line) => JSON.parse(line) as LiveMixerDeviceEdit);
       const applied = edits.filter(({ outcome }) => outcome === 'applied');
-      const first = [ids[0], ids[1], ids[2], 'X'];
-      const final = [ids[0], ids[2], ids[1], ...(removeAnchor ? [] : ['X'])];
+      const expected = rapidMoves
+        ? [
+            [1, 0, 2],
+            [1, 2, 0],
+            [1, 0, 2],
+          ]
+        : removeAnchor
+          ? [[0, 2, 1]]
+          : [
+              [0, 1, 2, 3],
+              [0, 2, 1, 3],
+            ];
+      const ownerIds = [...ids, 'X'];
       expect(
         applied.map(({ chains, owners }) =>
           chains
-            .find((row) => row.length === final.length)
+            .find((row) => row.length === expected[0]!.length)
             ?.map((token) => owners.find((owner) => owner.token === token)?.id),
         ),
-      ).toEqual(removeAnchor ? [final] : [first, final]);
-      const staged = base.historyCopy().getMixer();
-      staged.getMaster().getPreEffects().push(x);
-      const reordered = base.historyCopy().getMixer();
-      const chain = reordered.getMaster().getPreEffects();
-      chain.splice(2, 0, chain.splice(1, 1)[0]!);
-      if (!removeAnchor) chain.push(x);
+      ).toEqual(expected.map((row) => row.map((index) => ownerIds[index])));
+      const snapshots = expected.map((row) => {
+        const snapshot = base.historyCopy().getMixer();
+        const chain = snapshot.getMaster().getPreEffects();
+        const effects = [...chain, x];
+        chain.splice(0, chain.length, ...row.map((index) => effects[index]!));
+        return snapshot;
+      });
       const timeline = applied.map((edit, i) => ({
         frame: Number(edit.sampleFrame),
         order: edit.order,
-        mixer: i === 0 && !removeAnchor ? staged : reordered,
+        mixer: snapshots[i]!,
       }));
       const capture = masterFile(pcmPath, 48000);
       for (const omitMove of [false, true]) {

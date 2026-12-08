@@ -588,6 +588,138 @@ describe('live mixer reconciliation', () => {
     expect(client.publishMixerRevision).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    'settles three rapid moves in authored order while preparation is held (refused insert: %s)',
+    async (withRefusal) => {
+      const { client, reconciliation, issue } = setup(mix([a, b, c]));
+      const other = withRefusal ? [cold] : [];
+      if (withRefusal) {
+        reconciliation.commit(6, mix([a, b, c], other));
+        await reconciliation.settled();
+      }
+      const prepared = createDeferred<MixerRevisionReply>();
+      client.prepareMixerRevision.mockReturnValueOnce(prepared.promise);
+      reconciliation.commit(7, mix([b, a, c], other), false, [a.id]);
+      reconciliation.commit(8, mix([b, c, a], other), false, [c.id]);
+      reconciliation.commit(9, mix([b, a, c], other), false, [a.id]);
+      prepared.resolve({ ok: true, receipt: { outcome: 'prepared', audibleRevision: 0n } });
+      await reconciliation.settled();
+
+      const proposed = client.prepareMixerRevision.mock.calls.map(([candidate]) => candidate);
+      expect(client.cancelMixerRevision).toHaveBeenCalledExactlyOnceWith(proposed[0]!.fence);
+      const published = client.publishMixerRevision.mock.calls.map(
+        ([fence]) => proposed.find((candidate) => candidate.fence === fence)!.chains,
+      );
+      expect(
+        published.every(
+          (rows) => ['1,0,2', '1,2,0'].includes(rows[0]!.join(',')) && rows[1]!.length === 0,
+        ),
+      ).toBe(true);
+      expect(published.at(-1)).toEqual([[1, 0, 2], []]);
+      if (withRefusal) expect(issue.mock.lastCall?.[0]).toMatchObject({ owners: [cold.id] });
+      else expect(issue).not.toHaveBeenCalled();
+    },
+  );
+
+  it('preserves accepted order when a move crosses chains and an interleaved move is undone', async () => {
+    const { client, reconciliation, issue } = setup(mix([a, b, c]));
+    const prepared = createDeferred<MixerRevisionReply>();
+    client.prepareMixerRevision.mockReturnValueOnce(prepared.promise);
+    reconciliation.commit(6, mix([b, c], [a]), false, [a.id]);
+    reconciliation.commit(7, mix([b], [c, a]), false, [c.id]);
+    reconciliation.commit(8, mix([b], [a, c]), false, [a.id]);
+    // Undo the last move, keeping the two earlier cross-chain placements.
+    reconciliation.commit(9, mix([b], [c, a]), false, [a.id]);
+    prepared.resolve({ ok: true, receipt: { outcome: 'prepared', audibleRevision: 0n } });
+    await reconciliation.settled();
+
+    const proposed = client.prepareMixerRevision.mock.calls.map(([candidate]) => candidate);
+    const published = client.publishMixerRevision.mock.calls.map(
+      ([fence]) => proposed.find((candidate) => candidate.fence === fence)!.chains,
+    );
+    expect(published.at(-1)).toEqual([[1], [2, 0]]);
+    for (const chains of published)
+      expect([
+        [[1, 2], [0]],
+        [[1], [2, 0]],
+        [[1], [0, 2]],
+      ]).toContainEqual(chains);
+    expect(issue).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'preserves prior moves when the moved owner is removed (restored: %s)',
+    async (restore) => {
+      const { client, reconciliation, issue } = setup(mix([a, b, c]));
+      const prepared = createDeferred<MixerRevisionReply>();
+      client.prepareMixerRevision.mockReturnValueOnce(prepared.promise);
+      reconciliation.commit(6, mix([b, a, c]), false, [a.id]);
+      reconciliation.commit(7, mix([b, c, a]), false, [c.id]);
+      reconciliation.commit(8, mix([b, c]));
+      if (restore) reconciliation.commit(9, mix([b, c, a]));
+      prepared.resolve({ ok: true, receipt: { outcome: 'prepared', audibleRevision: 0n } });
+      await reconciliation.settled();
+
+      const proposed = client.prepareMixerRevision.mock.calls.map(([candidate]) => candidate);
+      const published = client.publishMixerRevision.mock.calls.map(([fence]) =>
+        proposed.find((candidate) => candidate.fence === fence)!,
+      );
+      expect(published.map(({ chains }) => chains)).toEqual([
+        [[1, 0, 2], []],
+        [[1, 2, 0], []],
+        ...(restore ? [] : [[[1, 2], []]]),
+      ]);
+      expect(published.every(({ coldOwners }) => !coldOwners?.length)).toBe(true);
+      expect(issue).not.toHaveBeenCalled();
+    },
+  );
+
+  it('never publishes an unauthored order across all three-move sequences on three effects', async () => {
+    const moves = [
+      [0, 1],
+      [0, 2],
+      [1, 0],
+      [1, 2],
+      [2, 0],
+      [2, 1],
+    ] as const;
+    const slots = new Map([
+      [a.id, 0],
+      [b.id, 1],
+      [c.id, 2],
+    ]);
+    for (const first of moves) {
+      for (const second of moves) {
+        for (const third of moves) {
+          const { client, reconciliation } = setup(mix([a, b, c]));
+          const prepared = createDeferred<MixerRevisionReply>();
+          client.prepareMixerRevision.mockReturnValueOnce(prepared.promise);
+          const chain = [a, b, c];
+          const authored = [chain.map(({ id }) => slots.get(id)!).join(',')];
+          for (const [index, [from, to]] of [first, second, third].entries()) {
+            const entry = chain.splice(from, 1)[0]!;
+            chain.splice(to, 0, entry);
+            reconciliation.commit(6 + index, mix([...chain]), false, [entry.id]);
+            authored.push(chain.map(({ id }) => slots.get(id)!).join(','));
+          }
+          prepared.resolve({ ok: true, receipt: { outcome: 'prepared', audibleRevision: 0n } });
+          await reconciliation.settled();
+          const proposals = client.prepareMixerRevision.mock.calls.map(([candidate]) => candidate);
+          let audible = authored[0];
+          let previous = 0;
+          for (const [fence] of client.publishMixerRevision.mock.calls) {
+            audible = proposals
+              .find((candidate) => candidate.fence === fence)!
+              .chains[0]!.join(',');
+            previous = authored.indexOf(audible, previous + 1);
+            expect(previous, `${authored.join(' → ')} published ${audible}`).toBeGreaterThan(0);
+          }
+          expect(audible, authored.join(' → ')).toBe(authored.at(-1));
+        }
+      }
+    }
+  });
+
   it('reconciles against a receipt recovered after an Undo raced the audio boundary', async () => {
     const { client, reconciliation } = setup();
     client.publishMixerRevision

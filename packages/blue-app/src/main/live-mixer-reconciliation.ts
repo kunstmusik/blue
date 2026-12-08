@@ -226,6 +226,17 @@ function touchedEntries(before: MixerEndpoint, after: MixerEndpoint, forced: rea
   return touched;
 }
 
+function changesOnlyEffectPositions({ before, after, touched, mixed }: Gesture): boolean {
+  if (mixed || !touched.size) return false;
+  const previous = entries(before);
+  const next = entries(after);
+  return [...touched].every((id) => {
+    const old = previous.get(id);
+    const entry = next.get(id);
+    return old?.kind === 'effect' && entry !== undefined && sameDefinition(old, entry);
+  });
+}
+
 function applyGesture(
   audible: MixerEndpoint,
   authored: MixerEndpoint,
@@ -446,9 +457,16 @@ export class LiveMixerReconciliation {
       touched: touchedEntries(this.authored, endpoint, moved),
       mixed,
     };
-    const related = this.gestures.filter((edit) =>
-      [...edit.touched].some((id) => nextGesture.touched.has(id)),
-    );
+    const movesOnly = changesOnlyEffectPositions(nextGesture);
+    let related: Gesture[] = [];
+    for (const edit of this.gestures) {
+      if ([...edit.touched].some((id) => nextGesture.touched.has(id))) related.push(edit);
+      else {
+        // The intervening edit's placement can depend on an earlier move of
+        // another owner. Keep those moves in their original ledger order.
+        related = movesOnly ? [] : related.filter((prior) => !changesOnlyEffectPositions(prior));
+      }
+    }
     if (related.length) {
       const first = related[0]!;
       nextGesture = {
