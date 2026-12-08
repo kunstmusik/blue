@@ -165,7 +165,10 @@ it
       data.getMixer().setEnabled(true);
       if (fourChannel) data.getMixer().setPanningEnabled(false);
       if (monoTrack) {
-        const frames = 44_100 * 3;
+        // Add, Paste, and the failed initializer each get a full preparation
+        // window. Keep the source sounding through those windows and the PCM check.
+        const duration = Math.ceil((3 * coldReplyTimeout) / 1000) + 1;
+        const frames = 44_100 * duration;
         const bytes = buildWavBytes(1, 44_100, 16, frames);
         const wav = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         for (let frame = 0; frame < frames; frame++) {
@@ -178,7 +181,7 @@ it
         track.setUniqueId('cold-mono-track');
         const clip = new AudioClip();
         clip.setAudioFile(source);
-        clip.setSubjectiveDuration(TimeDuration.beats(3));
+        clip.setSubjectiveDuration(TimeDuration.seconds(duration));
         track.push(clip);
         data.getScore().push(group);
         const strip = new Channel();
@@ -914,7 +917,7 @@ it
           () =>
             expect(issues.at(-1)).toMatchObject({
               owners: expect.arrayContaining(['initializer-failure']),
-              detail: expect.any(String),
+              detail: monoTrack ? expect.stringMatching(/illegal delay time/i) : expect.any(String),
             }),
           {
             timeout: coldReplyTimeout,
@@ -933,6 +936,26 @@ it
           },
         });
         expect(bridge.getActiveSession()).toBe(session);
+        const refusedFrame = monoTrack && status.ok ? status.status.frame : undefined;
+        const postRefusalFrames = 1024n;
+        if (monoTrack) {
+          if (refusedFrame === undefined)
+            throw new Error('No native frame after the refused edit.');
+          await vi.waitFor(async () => {
+            const afterRefusal = await client.getMixerRevisionStatus();
+            if (!afterRefusal.ok) throw new Error(afterRefusal.message);
+            expect(afterRefusal.status).toMatchObject({
+              ready: true,
+              engineGeneration,
+              audibleRevision: expectedAudibleRevision,
+              coldOwned: insertedOwners,
+              coldReserved: 0,
+            });
+            expect(afterRefusal.status.frame).toBeGreaterThanOrEqual(
+              refusedFrame + postRefusalFrames,
+            );
+          });
+        }
         if (verifyFinalRetirement && status.ok && status.status.sampleRate) {
           const undo = () =>
             history.undo(context.nextUndoRequest(documentId, project.read().revision));
@@ -1018,6 +1041,12 @@ it
             ).toMatchObject({ state: 'completed', exitCode: 0 });
             return decodeWavFile(audioPath).samples;
           };
+          if (refusedFrame !== undefined) {
+            const first = Number(refusedFrame) * channels;
+            const end = Number(refusedFrame + postRefusalFrames) * channels;
+            expect(actual.length).toBeGreaterThanOrEqual(end);
+            expect(actual.subarray(first, end).some((sample) => sample !== 0)).toBe(true);
+          }
           const correct = await reference('performed-edits', changes);
           const oneCopy = await reference('one-copy', [added]);
           const none = await reference('no-copies', []);
