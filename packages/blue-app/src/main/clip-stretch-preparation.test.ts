@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { getEventListeners } from 'node:events';
 import { existsSync, type BigIntStats } from 'node:fs';
 import {
   copyFile,
@@ -383,13 +384,17 @@ it('cancels only its own subscriber while an equal request still needs the priva
   const cancel = new AbortController();
   const first = coordinator.prepare(request, cancel.signal);
   const cancelled = expect(first).rejects.toMatchObject({ name: 'AbortError' });
-  const second = coordinator.prepare(request);
   await entered.wait;
-  // Both asynchronous verifications must have a chance to join the same worker.
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  cancel.abort();
-  await cancelled;
-  finish.resolve();
+  const remaining = new AbortController().signal;
+  const second = coordinator.prepare(request, remaining);
+  try {
+    // The second request subscribes only after verifying the recording.
+    await vi.waitUntil(() => getEventListeners(remaining, 'abort').length > 0);
+    cancel.abort();
+    await cancelled;
+  } finally {
+    finish.resolve();
+  }
   held.push(await second);
   expect(worker).toHaveBeenCalledOnce();
 });
