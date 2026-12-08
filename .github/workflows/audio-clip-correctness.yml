@@ -60,17 +60,38 @@ jobs:
       - name: Build and test native Clips audio
         env:
           BLUE_KEEP_CLIP_AUDIO_FIXTURES: '1'
+          BLUE_REQUIRE_SHARED_PLAYBACK_TESTS: '1'
+          BLUE_COMPARE_SHARED_PCM: '1'
+          BLUE_COMPARE_SHARED_STEM: '1'
+          BLUE_COMPARE_SHARED_PROCESSED: '1'
+          BLUE_SHARED_TEST_CAPTURE_ROOT: ${{ runner.temp }}/blue-shared-playback
           TMPDIR: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
           TARGET_ID: ${{ matrix.target-id }}
           BLUE_PREPARED_CLIP_PCM_ROOT: ${{ runner.temp }}/blue-prepared-clips
         shell: bash
         run: |
+          export CSOUND_LIBRARY_PATH="$LIBCSOUND_PATH"
           node native/blue-engine/scripts/build.mjs
           build="native/blue-engine/build-$TARGET_ID-release"
           cmake --build "$build" --target test_csound_integration --config Release
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS=1 pnpm --filter @blue/app test src/main/clip-stretch-preparation.test.ts
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS=1 pnpm --filter @blue/app test src/main/clip-playback-sync.integration.test.ts
+          export BLUE_ENGINE_PATH
+          BLUE_ENGINE_PATH=$(node -p "require('node:path').resolve('native/blue-engine/dist', process.env.TARGET_ID, process.platform === 'win32' ? 'blue-engine.exe' : 'blue-engine')")
+          pnpm --filter @blue/app test src/main/shared-playback-compatibility.integration.test.ts src/main/shared-playback-reader-admission.integration.test.ts
+          pnpm --filter @blue/app test src/main/shared-playback-parity.integration.test.ts
+          BLUE_CHECK_SHARED_PLAYBACK_44100=1 BLUE_COMPARE_SHARED_PROCESSED=0 \
+            pnpm --filter @blue/app test src/main/shared-playback-parity.integration.test.ts
+          export BLUE_COMPARE_SHARED_PCM=0
+          export BLUE_CHECK_SHARED_PLAYBACK_TRANSPORT=1
+          export BLUE_CHECK_SHARED_PLAYBACK_LATE_MEDIA=1
+          export BLUE_CHECK_SHARED_PLAYBACK_HISTORY=1
+          export BLUE_CHECK_SHARED_PLAYBACK_CLIP_READER=1
+          export BLUE_CHECK_SHARED_PLAYBACK_IMMEDIATE=1
+          export BLUE_CHECK_SHARED_PLAYBACK_RETIREMENT=1
+          export BLUE_COMPARE_SHARED_TIMELINE=1
+          pnpm --filter @blue/app test src/main/shared-playback-parity.integration.test.ts
 
           fixture="$build/tests/cpp/test_csound_integration"
           if [[ "$RUNNER_OS" == 'Windows' ]]; then
@@ -78,6 +99,7 @@ jobs:
           fi
           # Direct invocation makes an unavailable runtime or SDK fail the job.
           "$fixture" --runtime-score-clips-only
+          "$fixture" --shared-playback-host-only
 
       - name: Retain synthetic audio captures
         if: always()
@@ -87,5 +109,6 @@ jobs:
           path: |
             ${{ runner.temp }}/blue-prepared-clips/
             ${{ runner.temp }}/blue-clip-audio-*/
+            ${{ runner.temp }}/blue-shared-playback/
           if-no-files-found: ignore
           retention-days: 7
