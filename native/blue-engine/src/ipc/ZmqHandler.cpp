@@ -9,6 +9,7 @@
 
 #include <zmq.h>
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -278,8 +279,8 @@ Response setBatchChannels(CsoundEngine& engine, const std::string& payload) {
 
 }  // namespace
 
-ZmqHandler::ZmqHandler(CsoundEngine& engine, SharedMemory& shm)
-    : engine_(engine), shm_(shm)
+ZmqHandler::ZmqHandler(CsoundEngine& engine, SharedMemory& shm, std::string launchName)
+    : engine_(engine), shm_(shm), launchName_(std::move(launchName))
 {
     context_ = zmq_ctx_new();
 
@@ -323,12 +324,16 @@ bool ZmqHandler::bind(const std::string& controlEndpoint, const std::string& pub
     zmq_setsockopt(pubSocket_, ZMQ_LINGER, &linger, sizeof(linger));
 
     if (zmq_bind(controlSocket_, controlEndpoint.c_str()) != 0) {
-        std::fprintf(stderr, "Failed to bind control socket to %s: %s\n", controlEndpoint.c_str(), zmq_strerror(zmq_errno()));
+        const int error = zmq_errno();
+        bindAddressInUse_ = error == EADDRINUSE;
+        std::fprintf(stderr, "Failed to bind control socket to %s: %s\n", controlEndpoint.c_str(), zmq_strerror(error));
         return false;
     }
 
     if (zmq_bind(pubSocket_, pubEndpoint.c_str()) != 0) {
-        std::fprintf(stderr, "Failed to bind pub socket to %s: %s\n", pubEndpoint.c_str(), zmq_strerror(zmq_errno()));
+        const int error = zmq_errno();
+        bindAddressInUse_ = error == EADDRINUSE;
+        std::fprintf(stderr, "Failed to bind pub socket to %s: %s\n", pubEndpoint.c_str(), zmq_strerror(error));
         return false;
     }
 
@@ -422,13 +427,22 @@ bool ZmqHandler::processOne() {
     } else {
         // Handle command
         switch (req.command) {
+            case Command::CREATE_OWNED_ENGINE:
+                if (launchName_.empty() || req.payload.size() != 16 + launchName_.size() ||
+                    req.payload.compare(16, launchName_.size(), launchName_) != 0) {
+                    resp = Response::error("Endpoint contention: startup owner does not match");
+                    break;
+                }
+                req.payload.resize(16);
+                [[fallthrough]];
+
             case Command::CREATE_ENGINE:
             case Command::START:
                 if (!req.payload.empty() && req.payload.size() != 16) {
                     resp = Response::error("Invalid gate writer identity");
                     break;
                 }
-                if (req.command == Command::CREATE_ENGINE ? engine_.create() : engine_.start()) {
+                if (req.command != Command::START ? engine_.create() : engine_.start()) {
                     gateWriter_ = req.payload;
                     gateWriteId_ = 0;
                     gateWriteError_.clear();
@@ -647,7 +661,8 @@ bool ZmqHandler::processOne() {
             }
 
             case Command::GET_SHM_NAME:
-                resp = Response::ok(shm_.getName());
+                resp = Response::ok(req.payload == "launch-name-v1" && !launchName_.empty()
+                    ? "launch-name-v1:" + launchName_ : shm_.getName());
                 break;
 
             case Command::BATCH_SET_CHANNELS:

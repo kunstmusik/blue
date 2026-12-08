@@ -139,9 +139,11 @@ import {
   CMD_BATCH_CREATE_AUTOMATIONS,
   CMD_BATCH_UPDATE_AUTOMATIONS,
   CMD_CREATE_ENGINE,
+  CMD_CREATE_OWNED_ENGINE,
   CMD_DESTROY_ENGINE,
   CMD_GET_CAPABILITIES,
   CMD_GET_ENGINE_STATE,
+  CMD_GET_SHM_NAME,
   CMD_RUNTIME_SCORE_CONTROL,
   CMD_RUNTIME_SCORE_CLIPS_STATUS,
   CMD_RUNTIME_SCORE_CLIPS_FEEDBACK,
@@ -674,6 +676,68 @@ describe('EngineClient', () => {
     request.responses.push(encodeOkResponse());
     await client.disconnect();
   });
+
+  it.each(['launch-name-v1:foreign', '/foreign'])(
+    'sends no mutation to a foreign launch replying %s',
+    async (reply) => {
+      const client = new EngineClient();
+      await client.connect();
+      const request = mockState.requestInstances[0]!;
+      request.responses.push(encodeOkResponse(reply));
+      expect(
+        await client.createEngine({ name: 'own-launch', hasLegacyReadySignal: () => true }),
+      ).toMatchObject({ ok: false, message: expect.stringContaining('Endpoint contention') });
+      expect(request.sent.map((message) => message[0])).toEqual([CMD_GET_SHM_NAME]);
+      await client.disconnect(false);
+    },
+  );
+
+  it('fences the first CREATE and preserves an already-created owned instance', async () => {
+    const client = new EngineClient();
+    await client.connect();
+    const request = mockState.requestInstances[0]!;
+    request.responses.push(
+      encodeOkResponse('launch-name-v1:own-launch'),
+      encodeOkResponse(capabilities()),
+      encodeErrorResponse('Engine already created'),
+    );
+    expect(
+      await client.createEngine({ name: 'own-launch', hasLegacyReadySignal: () => false }),
+    ).toMatchObject({ ok: false, message: 'Engine already created' });
+    expect(request.sent.map((message) => message[0])).toEqual([
+      CMD_GET_SHM_NAME,
+      CMD_GET_CAPABILITIES,
+      CMD_CREATE_OWNED_ENGINE,
+    ]);
+    expect(request.sent[0]!.subarray(5).toString()).toBe('launch-name-v1');
+    expect(request.sent[2]!.subarray(5 + 16).toString()).toBe('own-launch');
+    await client.disconnect(false);
+  });
+
+  it.each([
+    { reply: '/own-launch', ready: false, succeeds: true },
+    { reply: '', ready: true, succeeds: true },
+    { reply: '', ready: false, succeeds: false },
+  ])(
+    'checks proof for a legacy TCP sidecar ($reply, ready=$ready)',
+    async ({ reply, ready, succeeds }) => {
+      const client = new EngineClient();
+      await client.connect();
+      const request = mockState.requestInstances[0]!;
+      request.responses.push(
+        encodeOkResponse(reply),
+        encodeOkResponse(capabilities()),
+        encodeOkResponse(),
+      );
+      expect(
+        await client.createEngine({ name: 'own-launch', hasLegacyReadySignal: () => ready }),
+      ).toMatchObject({ ok: succeeds });
+      expect(request.sent.map((message) => message[0])).toEqual(
+        succeeds ? [CMD_GET_SHM_NAME, CMD_GET_CAPABILITIES, CMD_CREATE_ENGINE] : [CMD_GET_SHM_NAME],
+      );
+      await client.disconnect(false);
+    },
+  );
 
   it.each([false, true])(
     'recovers a lost mixer receipt or retries the same request (seen %s)',

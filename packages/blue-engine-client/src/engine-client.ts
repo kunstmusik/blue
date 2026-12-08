@@ -49,6 +49,7 @@ import {
   ENGINE_STATE_TOPIC,
   ENGINE_METERS_TOPIC,
   CMD_CREATE_ENGINE,
+  CMD_CREATE_OWNED_ENGINE,
   CMD_COMPILE_ORC,
   CMD_READ_SCORE,
   CMD_SET_OPTION,
@@ -153,6 +154,13 @@ export interface EngineClientOptions {
   /** Connection timeout in ms (default: 5000) */
   timeout?: number;
 }
+
+interface EngineLaunchOwner {
+  readonly name: string;
+  readonly hasLegacyReadySignal: () => boolean;
+}
+
+const LAUNCH_NAME_QUERY = 'launch-name-v1';
 
 export type EngineStateListener = (snapshot: EngineStateSnapshot) => void;
 export type EngineMeterListener = (frame: DecodedMeterFrame) => void;
@@ -516,7 +524,26 @@ export class EngineClient {
    * Create the Csound engine instance.
    * Must be called before any other command.
    */
-  async createEngine(): Promise<{ ok: boolean; message: string }> {
+  async createEngine(launchOwner?: EngineLaunchOwner): Promise<{ ok: boolean; message: string }> {
+    let ownedName: string | undefined;
+    if (launchOwner) {
+      const reply = await this.sendCommand(CMD_GET_SHM_NAME, LAUNCH_NAME_QUERY);
+      if (!reply.ok) return reply;
+      if (reply.message === `${LAUNCH_NAME_QUERY}:${launchOwner.name}`) {
+        ownedName = launchOwner.name;
+      } else if (!reply.message && !launchOwner.hasLegacyReadySignal()) {
+        return {
+          ok: false,
+          message:
+            'Blue Engine could not verify TCP startup ownership. Update Blue Engine or enable shared memory.',
+        };
+      } else if (reply.message && reply.message.replace(/^\//, '') !== launchOwner.name) {
+        return {
+          ok: false,
+          message: 'Endpoint contention: a different Blue Engine owns the TCP port.',
+        };
+      }
+    }
     if (!this.verifiedCapabilities) {
       const capabilityResult = await this.getCapabilities();
       if (!capabilityResult.ok || !capabilityResult.capabilities) {
@@ -552,9 +579,10 @@ export class EngineClient {
       }
     }
 
-    // If engine already exists, destroy it first
-    let resp = await this.beginGateWriter(CMD_CREATE_ENGINE);
-    if (!resp.ok && resp.message.includes('Engine already created')) {
+    // A spawned session must start empty. Report duplicate creation without
+    // sending a destroy command to its TCP endpoint.
+    let resp = await this.beginGateWriter(CMD_CREATE_ENGINE, ownedName);
+    if (!launchOwner && !resp.ok && resp.message.includes('Engine already created')) {
       await this.destroyEngine();
       resp = await this.beginGateWriter(CMD_CREATE_ENGINE);
     }
@@ -599,15 +627,21 @@ export class EngineClient {
 
   private async beginGateWriter(
     command: typeof CMD_CREATE_ENGINE | typeof CMD_START,
+    launchName?: string,
   ): Promise<EngineResponse> {
     const writer =
-      this.verifiedCapabilities &&
-      hasEngineFeature(this.verifiedCapabilities, ORDERED_GATE_WRITE_FEATURE)
+      launchName ||
+      (this.verifiedCapabilities &&
+        hasEngineFeature(this.verifiedCapabilities, ORDERED_GATE_WRITE_FEATURE))
         ? randomBytes(16)
         : null;
+    // The receiver checks this name in the same operation as CREATE. The
+    // distinct command also fails closed on an older receiver after reconnect.
+    const wireCommand = launchName ? CMD_CREATE_OWNED_ENGINE : command;
+    const payload = launchName ? Buffer.concat([writer!, Buffer.from(launchName, 'utf8')]) : writer;
     const { response, unreliableReply } = await this.sendRawWithTransport(
-      command,
-      writer ? binaryCommand(command, writer) : undefined,
+      wireCommand,
+      payload ? binaryCommand(wireCommand, payload) : undefined,
     );
     if (response.ok) {
       this.gateWriter = writer;

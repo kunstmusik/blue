@@ -498,7 +498,7 @@ int main(int argc, char *argv[]) {
   } else {
     std::printf("Channel mirroring disabled (baseline mode).\n");
   }
-  blue::ZmqHandler handler(engine, shm);
+  blue::ZmqHandler handler(engine, shm, shmName);
   g_handler = &handler;
 
   // Validate and start owner monitoring before opening IPC endpoints. The
@@ -518,16 +518,16 @@ int main(int argc, char *argv[]) {
   }
 
   // Bind to port
-  if (!controlEndpoint.empty()) {
-    if (!handler.bind(controlEndpoint, pubEndpoint)) {
-      return 1;
-    }
-  } else if (!handler.bind(port, pubPort)) {
-    return 1;
+  const auto bound = controlEndpoint.empty() ? handler.bind(port, pubPort)
+                                            : handler.bind(controlEndpoint, pubEndpoint);
+  if (!bound) {
+    // Let EngineSession distinguish contention even if exit arrives before stderr.
+    return handler.bindAddressInUse() ? 73 : 1;
   }
 
   // Main loop
   std::printf("blue-engine ready. Press Ctrl+C to quit.\n");
+  std::fflush(stdout);
   while (handler.processOne()) {
     // Continue processing
   }

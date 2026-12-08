@@ -171,7 +171,9 @@ export function classifyProcessError(
     `${error instanceof Error ? error.message : (error ?? '')} ${stderr}`.toLowerCase();
 
   if (
+    exitCode === 73 || // Native sidecar could not bind an occupied endpoint.
     message.includes('address already in use') ||
+    message.includes('address in use') ||
     message.includes('eaddrinuse') ||
     message.includes('zmq_bind') ||
     message.includes('bind error') ||
@@ -597,7 +599,15 @@ export class EngineSession {
           }
         });
 
-        const createResp = await client.createEngine();
+        const createResp = await client.createEngine(
+          this.transport === 'tcp'
+            ? {
+                name: this.shmName,
+                hasLegacyReadySignal: () =>
+                  /^blue-engine ready\. Press Ctrl\+C to quit\.\r?$/m.test(this.stdoutBuffer),
+              }
+            : undefined,
+        );
         if (!createResp.ok) {
           throw new Error(createResp.message || 'Failed to create engine');
         }
@@ -624,6 +634,8 @@ export class EngineSession {
       this.failureCategory = classifyProcessError(
         err instanceof Error ? err : String(err),
         this.stderrBuffer,
+        this.exitCode,
+        this.signalCode,
       );
       this.outcomeMessage = `Readiness failed: ${errorMessage}`;
       this.actionsPerformed.push(`readiness-failure:${this.failureCategory}`);

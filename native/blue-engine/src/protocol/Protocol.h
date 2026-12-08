@@ -18,12 +18,14 @@ enum class Command : uint8_t {
     DESTROY_ENGINE  = 0x07,
     GET_ENGINE_STATE = 0x08,
     GET_CAPABILITIES = 0x09,
+    // payload: gate writer (16 bytes) followed by the launch name
+    CREATE_OWNED_ENGINE = 0x0a,
 
     // Channel commands (native Csound control channels mirrored to shared memory)
     SET_CHANNEL     = 0x10,  // payload: name\0 + double value (8 bytes)
     GET_CHANNEL     = 0x11,  // payload: name\0, response: double value
     CREATE_CHANNEL  = 0x12,  // payload: name\0 + double initial (8 bytes)
-    GET_SHM_NAME    = 0x13,  // no payload, response: shm name string
+    GET_SHM_NAME    = 0x13,  // empty: shm name; "launch-name-v1": prefixed launch name
 
     // Batch channel commands (feature batch-channels-v1). Allocated from the
     // channel range without changing existing values.

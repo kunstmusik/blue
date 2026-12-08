@@ -376,6 +376,16 @@ describe('EngineSession lifecycle and ordering', () => {
     expect(classifyProcessError(null, '', 127)).toBe('engine-unavailable');
   });
 
+  it('classifies bind collisions with or without the Windows stderr line', () => {
+    expect(classifyProcessError(null, '', 73)).toBe('address-contention');
+    expect(
+      classifyProcessError(
+        null,
+        'Failed to bind control socket to tcp://127.0.0.1:5555: Address in use',
+      ),
+    ).toBe('address-contention');
+  });
+
   it('completes shutdown cleanly when called before spawn instead of reporting cleanup failure', async () => {
     const session = new EngineSession(
       { kind: 'realtime', enginePath: '/bin/blue-engine' },

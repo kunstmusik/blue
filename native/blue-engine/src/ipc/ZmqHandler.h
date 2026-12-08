@@ -14,7 +14,7 @@ class SharedMemory;
 
 class ZmqHandler {
 public:
-    explicit ZmqHandler(CsoundEngine& engine, SharedMemory& shm);
+    explicit ZmqHandler(CsoundEngine& engine, SharedMemory& shm, std::string launchName = {});
     ~ZmqHandler();
 
     // Non-copyable
@@ -24,6 +24,7 @@ public:
     // Initialize and bind to control and pubsub endpoints.
     bool bind(int port, int pubPort);
     bool bind(const std::string& controlEndpoint, const std::string& pubEndpoint);
+    bool bindAddressInUse() const { return bindAddressInUse_; }
 
     // Process one request, using a bounded poll so other threads can request
     // shutdown without touching ZeroMQ sockets they do not own.
@@ -38,9 +39,11 @@ public:
 private:
     CsoundEngine& engine_;
     SharedMemory& shm_;
+    const std::string launchName_;
     void* context_ = nullptr;
     void* controlSocket_ = nullptr;
     void* pubSocket_ = nullptr;
+    bool bindAddressInUse_ = false;
     std::atomic<bool> shutdownRequested_{false};
     enum class GateWriteOutcome : char {
         Drained = 0,
