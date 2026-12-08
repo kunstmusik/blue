@@ -240,12 +240,21 @@ describe('stock performed Score reference', () => {
         writeFileSync(stemPath, createSharedPlaybackStemWav());
         const { data, stemTrackId } = createSharedPlaybackProject({ stemPath });
         data.setRenderStartTime(8);
-        const reference = buildSharedPlaybackReference(data, {
-          initialBeat: 8,
-          scoreParticipating: true,
-          endFrame: 192_000,
-          actions: [{ kind: 'seek', frame: 96_000, order: 0, beat: 16 }],
-        });
+        const reference = buildSharedPlaybackReference(
+          data,
+          {
+            initialBeat: 8,
+            scoreParticipating: true,
+            endFrame: 192_000,
+            actions: [{ kind: 'seek', frame: 96_000, order: 0, beat: 16 }],
+          },
+          {
+            observations: new Map(),
+            playbackPaths: new Map([
+              [stemPath, process.platform === 'win32' ? stemPath.replaceAll('\\', '/') : stemPath],
+            ]),
+          },
+        );
         const readers = reference.notes.filter((note) => note.trackId === stemTrackId);
         expect(reference.csdText).toMatch(/^gk_blue_auto\d+ init 0\.3166666667$/m);
         expect(readers).toEqual([

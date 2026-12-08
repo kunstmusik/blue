@@ -339,7 +339,13 @@ describe('ordinary Disk controls for shared playback', () => {
         const stemPath = join(directory, 'stereo-stem.wav');
         writeFileSync(stemPath, createSharedPlaybackStemWav());
         const { data } = createSharedPlaybackProject({ stemPath });
-        const disk = data.toDiskCSD();
+        const layout = {
+          observations: new Map(),
+          playbackPaths: new Map([
+            [stemPath, process.platform === 'win32' ? stemPath.replaceAll('\\', '/') : stemPath],
+          ]),
+        };
+        const disk = data.toDiskCSD(undefined, layout);
         expect(disk).toContain('diskin2');
         expect(disk).toContain('stereo-stem.wav');
         const input = join(directory, 'ordinary.csd');
@@ -374,12 +380,12 @@ describe('ordinary Disk controls for shared playback', () => {
         expect(first.samples.subarray(17 * 48000 * 2).some((sample) => sample !== 0)).toBe(true);
         assertExactRenderAudio(
           first,
-          perform(BlueData.loadFromString(data.saveToString()).toDiskCSD()),
+          perform(BlueData.loadFromString(data.saveToString()).toDiskCSD(undefined, layout)),
         );
 
         data.setRenderStartTime(16);
         data.setRenderEndTime(24);
-        const selected = perform(data.toDiskCSD());
+        const selected = perform(data.toDiskCSD(undefined, layout));
         expect(selected.samples.length / 2).toBe(4 * 48000 + 64); // Includes the render-end block.
       } finally {
         rmSync(directory, { recursive: true, force: true });
