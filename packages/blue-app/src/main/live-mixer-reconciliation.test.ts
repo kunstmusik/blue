@@ -3,6 +3,8 @@ import type {
   MixerRevisionCandidate,
   MixerRevisionReply,
   MixerRevisionStatus,
+  MixerStringWrite,
+  MixerNumberWrite,
 } from '@blue/engine-client';
 import {
   LiveMixerReconciliation,
@@ -93,7 +95,7 @@ function setup(endpoint = mix([a, send, b, c]), scopedControls = false) {
     getMixerRevisionStatus: vi.fn<
       () => Promise<
         | { ok: false; message: string }
-        | { ok: true; status: MixerRevisionStatus; MixerStringWrite; MixerNumberWrite }
+        | { ok: true; status: MixerRevisionStatus }
       >
     >(async () => ({ ok: false, message: 'not available' })),
     prepareMixerRevision: vi.fn<(_: MixerRevisionCandidate) => Promise<MixerRevisionReply>>(
