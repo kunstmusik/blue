@@ -90,6 +90,8 @@ interface Observation {
   sourceTrace: string;
 }
 
+class MeasuredFailure extends Error {}
+
 const coreAudioConverter = fileURLToPath(
   new URL('../../../../scripts/performance/convert-coreaudio-fixture.mjs', import.meta.url),
 );
@@ -98,7 +100,7 @@ function verifyCoreAudioCapture(trial: string, expectedBuffer: number) {
   const verified = spawnSync(process.execPath, [coreAudioConverter, trial, '--verify'], {
     encoding: 'utf8',
   });
-  if (verified.status === 2) throw new Error(verified.stderr.trim());
+  if (verified.status === 2) throw new MeasuredFailure(verified.stderr.trim());
   requireEvidence(verified.status === 0, verified.stderr?.trim() || 'Invalid raw AUHAL capture.');
   const report = JSON.parse(verified.stdout) as {
     sampleRate: number;
@@ -411,10 +413,10 @@ if (process.env.BLUE_LIVE_MIXER_DEVICE_MODE === 'prepare') {
             ...verify(rootDirectory(), profile, lifetime),
           });
         } catch (error) {
-          if (!(error instanceof Inconclusive)) throw error;
+          if (!(error instanceof Inconclusive) && !(error instanceof MeasuredFailure)) throw error;
           measurement({
             profile: profile + '-' + lifetime,
-            status: 'inconclusive',
+            status: error instanceof MeasuredFailure ? 'failed' : 'inconclusive',
             reasons: [error.message],
           });
         }

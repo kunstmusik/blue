@@ -147,7 +147,11 @@ export function convertCoreAudioTrace(raw, master) {
   const last = findAnchor(native, pcm, frames - anchorFrames, frames - span);
   const start = first.device - first.native;
   const end = start + frames;
-  assert(start === last.device - last.native, 'AUHAL PCM anchors disagree about the clock offset.');
+  const offsetChange = last.device - last.native - start;
+  if (offsetChange !== 0)
+    throw new DevicePcmMismatch(
+      `The independently matched AUHAL PCM anchors shifted by ${offsetChange} frames during playback.`,
+    );
   assert(
     start >= 0 && end * frameBytes <= pcm.length,
     'AUHAL PCM does not cover the native capture.',

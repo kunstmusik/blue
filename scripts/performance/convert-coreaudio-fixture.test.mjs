@@ -101,3 +101,12 @@ it('compares the exact stock close ramp and catches a one-sample error inside it
   raw.writeFloatLE(0.125, pcmOffset + (origin + 677) * 8);
   expect(() => convertCoreAudioTrace(raw, master)).toThrow('expected float32 PCM');
 });
+
+it('reports an inserted silent period despite continuous callback timestamps and counters', () => {
+  const { raw, master, pcmOffset, origin } = fixture();
+  const insert = pcmOffset + (origin + 320) * 8;
+  const after = insert + 64 * 8;
+  raw.copy(raw, after, insert, raw.length - (after - insert));
+  raw.fill(0, insert, after);
+  expect(() => convertCoreAudioTrace(raw, master)).toThrow('anchors shifted by 64 frames');
+});
