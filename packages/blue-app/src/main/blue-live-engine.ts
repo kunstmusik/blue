@@ -987,12 +987,11 @@ export class BlueLiveEngineSession {
     const cmdLine = liveData.getCommandLine().trim();
     if (liveData.isCommandLineEnabled() && cmdLine) {
       if (liveData.isCommandLineOverride()) options.length = 0;
-      // Csound parses each setOption call on its own. Keep a line reader's
-      // authored filename with -L, including paths quoted in the project.
-      const authored = cmdLine.match(/-L\s+(?:"[^"]*"|'[^']*'|(?!-)\S+)|\S+/g) ?? [];
+      // Csound needs the filename attached to -L when the path contains spaces.
+      const authored = cmdLine.match(/-L\s*(?:"[^"]*"|'[^']*'|(?!-)\S+)|\S+/g) ?? [];
       options.push(
         ...authored.map((option) =>
-          option.replace(/^-L\s+/, '-L ').replace(/^-L '([^']*)'$/, '-L "$1"'),
+          option.replace(/^-L\s+/, '-L').replace(/^-L'([^']*)'$/, '-L"$1"'),
         ),
       );
     }

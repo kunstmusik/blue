@@ -810,9 +810,9 @@ it.runIf(Boolean(requireStock || sidecar))(
   },
 );
 
-it.runIf(Boolean(requireStock || sidecar)).each([false, true])(
-  'reopens a saved zero-Track Set and triggers it through legacy Blue Live (authored stdin: %s)',
-  async (authoredStdin) => {
+it.runIf(Boolean(requireStock || sidecar)).each(['default', 'stdin', 'spaced file', 'joined file'])(
+  'reopens a saved zero-Track Set and triggers it through legacy Blue Live (line input: %s)',
+  async (lineInput) => {
     const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
     const service = runtime(engine);
     const data = new BlueData();
@@ -826,7 +826,16 @@ it.runIf(Boolean(requireStock || sidecar)).each([false, true])(
     const live = data.getLiveData();
     live.setCommandLineEnabled(true);
     live.setCommandLineOverride(true);
-    live.setCommandLine([...nullOptions, ...(authoredStdin ? ['-L stdin'] : [])].join(' '));
+    const lineFile = 'authored score notes.sco';
+    const hasLineFile = lineInput.endsWith(' file');
+    if (hasLineFile) await writeFile(join(directory, lineFile), 'i1 0 0.25 317\n');
+    const lineOption =
+      lineInput === 'stdin'
+        ? '-L stdin'
+        : hasLineFile
+          ? `-L${lineInput === 'spaced file' ? ' ' : ''}"${lineFile}"`
+          : undefined;
+    live.setCommandLine([...nullOptions, ...(lineOption ? [lineOption] : [])].join(' '));
     const cell = new LiveObject();
     const phrase = new GenericScore();
     phrase.setScoreText('i1 0 0.25 293');
@@ -869,8 +878,19 @@ it.runIf(Boolean(requireStock || sidecar)).each([false, true])(
         status: 'running',
       });
       expect(output[0]).toContain('-+rtaudio=null');
-      if (authoredStdin) expect(output[0]).toContain('-L stdin');
-      else expect(output[0]).not.toMatch(/-L\s*stdin/);
+      if (lineInput === 'stdin') expect(output[0]).toContain('-Lstdin');
+      if (lineInput === 'default') expect(output[0]).not.toMatch(/-L\s*stdin/);
+      if (hasLineFile) {
+        await vi.waitFor(async () =>
+          expect(
+            await blueLive.getChannels(['compatibility-fired']),
+            output.slice(-20).join(''),
+          ).toEqual({
+            ok: true,
+            values: [317],
+          }),
+        );
+      }
       for (const lifetime of lifetimes) {
         await app.selectLifetime(lifetime);
         expect(blueLive.isRunning()).toBe(true);

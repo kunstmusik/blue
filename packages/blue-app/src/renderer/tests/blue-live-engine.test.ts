@@ -99,11 +99,16 @@ function createRunningSession(
 
 describe('BlueLiveEngineSession', () => {
   it.each([
-    { override: false, commandLine: '-L stdin', lineOption: '-L stdin' },
+    { override: false, commandLine: '-L stdin', lineOption: '-Lstdin' },
     {
       override: true,
       commandLine: '-L "takes/live notes.sco" -m0',
-      lineOption: '-L "takes/live notes.sco"',
+      lineOption: '-L"takes/live notes.sco"',
+    },
+    {
+      override: false,
+      commandLine: '-L"takes/live notes.sco"',
+      lineOption: '-L"takes/live notes.sco"',
     },
     { override: true, commandLine: '-Lstdin', lineOption: '-Lstdin' },
   ])(
