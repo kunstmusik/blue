@@ -1123,7 +1123,11 @@ export class UnifiedLibraryService {
           children: [],
         };
         preview = itemPreview;
-        await this.projectAdapter.deleteProjectItem(request.source.key, request.confirmationToken);
+        await this.projectAdapter.deleteProjectItem(
+          request.source.key,
+          request.confirmationToken,
+          'cut',
+        );
         closedEditorSessionIds = this.editorSessions?.closeDeletedKey(request.source.key) ?? [];
         this.publishProjectChanged();
       }
@@ -2045,6 +2049,7 @@ export class UnifiedLibraryService {
         payloadXml: pending.payloadXml,
         target,
         mode: pending.mode,
+        fromClipboard: pending.source.kind === 'clipboard',
       });
       this.publishProjectChanged();
       return { ok: true, value: receipt };

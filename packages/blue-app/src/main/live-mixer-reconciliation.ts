@@ -1,0 +1,886 @@
+import type {
+  EngineClient,
+  MixerRevisionFence,
+  MixerRevisionColdOwner,
+  MixerRevisionReceipt,
+  MixerRevisionReply,
+  MixerRevisionStatus,
+} from '@blue/engine-client';
+
+export interface MixerEndpointEntry {
+  readonly id: string;
+  readonly kind: 'effect' | 'send';
+  readonly enabled: boolean;
+  readonly definitionKey: string;
+  readonly name?: string;
+  readonly hasDsp?: boolean;
+  readonly cold?: Omit<MixerRevisionColdOwner, 'slot'>;
+  readonly numericBindings?: ReadonlyMap<string, string>;
+  readonly numericValues?: readonly { id: string; value: number }[];
+  readonly stringBindings?: readonly { id: string; channel: string; value: string }[];
+}
+
+export interface MixerEndpointSite {
+  readonly key: string;
+  readonly entries: readonly MixerEndpointEntry[];
+}
+
+export type MixerEndpoint = readonly MixerEndpointSite[];
+
+type RevisionClient = Pick<
+  EngineClient,
+  'prepareMixerRevision' | 'publishMixerRevision' | 'cancelMixerRevision' | 'inspectMixerRevision'
+> &
+  Partial<Pick<EngineClient, 'getMixerRevisionStatus' | 'writeMixerString' | 'writeMixerNumber'>>;
+
+interface StartupOwner {
+  readonly entry: MixerEndpointEntry;
+  readonly token: number | null;
+  readonly bindings?: ReadonlyMap<string, string>;
+  readonly strings?: ReadonlyMap<string, string>;
+}
+
+export interface LiveMixerStartup {
+  readonly documentId: string;
+  readonly revision: number;
+  readonly endpoint: MixerEndpoint;
+  readonly owners: ReadonlyMap<string, StartupOwner>;
+  readonly onIssue?: (issue: LiveMixerIssue) => void;
+}
+
+export interface LiveMixerIssue {
+  readonly documentId: string;
+  readonly revision: number;
+  readonly owners: readonly string[];
+  readonly detail: string | null;
+}
+
+interface NativeCandidate {
+  readonly chains: number[][];
+  readonly coldOwners: MixerRevisionColdOwner[];
+  readonly coldIds: string[];
+  readonly owners: Map<string, StartupOwner>;
+}
+
+interface DeferredReceipt {
+  readonly gesture: Gesture;
+  readonly candidate: NativeCandidate;
+  readonly next: MixerEndpoint;
+  readonly recover: () => Promise<MixerRevisionReceipt | string>;
+  checkedRevision: number;
+}
+
+interface Gesture {
+  readonly revision: number;
+  readonly before: MixerEndpoint;
+  readonly after: MixerEndpoint;
+  readonly touched: ReadonlySet<string>;
+  readonly mixed: boolean;
+  detail?: string;
+  retriedUnchangedBase?: bigint;
+}
+
+export interface LiveMixerEditCapture {
+  readonly fence: MixerRevisionFence;
+  readonly chains: readonly (readonly number[])[];
+  readonly owners: readonly {
+    id: string;
+    kind: MixerEndpointEntry['kind'];
+    token: number | null;
+  }[];
+  readonly requestNs: bigint;
+  readonly readyNs: bigint | null;
+  readonly readyFrame: bigint | null;
+  readonly completionNs: bigint;
+  readonly receipt: MixerRevisionReceipt;
+}
+
+interface LiveMixerOptions extends LiveMixerStartup {
+  readonly status: MixerRevisionStatus;
+  readonly client: RevisionClient;
+  readonly isCurrent: () => boolean;
+  readonly wait?: () => Promise<void>;
+  readonly capture?: (record: LiveMixerEditCapture) => void;
+  readonly onColdApplied?: (ids: readonly string[]) => void;
+}
+
+function entries(endpoint: MixerEndpoint): Map<string, MixerEndpointEntry> {
+  return new Map(endpoint.flatMap((site) => site.entries.map((entry) => [entry.id, entry])));
+}
+
+function sameDefinition(left: MixerEndpointEntry, right: MixerEndpointEntry): boolean {
+  return (
+    left.kind === right.kind &&
+    left.enabled === right.enabled &&
+    left.definitionKey === right.definitionKey
+  );
+}
+
+function sameEndpoint(left: MixerEndpoint, right: MixerEndpoint): boolean {
+  return (
+    left.length === right.length &&
+    left.every(({ key, entries }, row) => {
+      const other = right[row];
+      return (
+        key === other.key &&
+        entries.length === other.entries.length &&
+        entries.every((entry, index) => {
+          const peer = other.entries[index]!;
+          return entry.id === peer.id && sameDefinition(entry, peer);
+        })
+      );
+    })
+  );
+}
+
+/** Find untouched neighbors. Prefer keeping fixed sends when an effect crosses them. */
+function stableEntries(before: MixerEndpointSite, after: MixerEndpointSite, moved: Set<string>) {
+  const index = new Map(before.entries.map(({ id }, position) => [id, position]));
+  const candidates = after.entries.filter(({ id }) => index.has(id) && !moved.has(id));
+  const chains: Array<{ weight: number; previous: number }> = [];
+  let best = -1;
+  for (const [position, entry] of candidates.entries()) {
+    const weight = entry.kind === 'send' ? candidates.length + 1 : 1;
+    let previous = -1;
+    for (let prior = 0; prior < position; prior += 1) {
+      if (
+        index.get(candidates[prior]!.id)! < index.get(entry.id)! &&
+        (previous === -1 || chains[prior]!.weight > chains[previous]!.weight)
+      ) {
+        previous = prior;
+      }
+    }
+    const total = weight + (chains[previous]?.weight ?? 0);
+    chains.push({ weight: total, previous });
+    if (best === -1 || total > chains[best]!.weight) best = position;
+  }
+  const stable = new Set<string>();
+  while (best !== -1) {
+    stable.add(candidates[best]!.id);
+    best = chains[best]!.previous;
+  }
+  return stable;
+}
+
+function touchedEntries(before: MixerEndpoint, after: MixerEndpoint, forced: readonly string[]) {
+  const old = entries(before);
+  const next = entries(after);
+  const touched = new Set(forced.filter((id) => old.has(id) || next.has(id)));
+  for (const [id, entry] of old) {
+    const replacement = next.get(id);
+    if (!replacement || !sameDefinition(entry, replacement)) touched.add(id);
+  }
+  const previousSites = new Map(before.map((site) => [site.key, site]));
+  for (const site of after) {
+    const previous = previousSites.get(site.key);
+    const stable = previous ? stableEntries(previous, site, touched) : new Set<string>();
+    for (const entry of site.entries) if (!stable.has(entry.id)) touched.add(entry.id);
+  }
+  return touched;
+}
+
+function applyGesture(
+  audible: MixerEndpoint,
+  gesture: Gesture,
+  owners: LiveMixerStartup['owners'],
+) {
+  const { before, after, touched } = gesture;
+  const previous = entries(before);
+  const heard = entries(audible);
+  const desired = entries(after);
+  for (const id of touched) {
+    const original = previous.get(id);
+    const active = heard.get(id);
+    const restore = !active && owners.has(id);
+    if (desired.has(id) && original && !restore && (!active || !sameDefinition(original, active))) {
+      return null;
+    }
+  }
+  const next = audible.map((site) => ({
+    key: site.key,
+    entries: site.entries.filter(({ id }) => !touched.has(id)),
+  }));
+  const sites = new Map(next.map((site) => [site.key, site.entries]));
+  for (const site of after) {
+    const row = sites.get(site.key);
+    for (let position = site.entries.length - 1; position >= 0; position -= 1) {
+      const entry = site.entries[position]!;
+      if (!touched.has(entry.id)) continue;
+      if (!row) return null;
+      const anchor = site.entries[position + 1];
+      const destination = anchor ? row.findIndex(({ id }) => id === anchor.id) : row.length;
+      if (destination < 0) return null;
+      row.splice(destination, 0, entry);
+    }
+  }
+  return next;
+}
+
+/** Owns the disposable authored/audible difference for one engine instance. */
+export class LiveMixerReconciliation {
+  private authored: MixerEndpoint;
+  private audible: MixerEndpoint;
+  private revision: number;
+  private audibleRevision: bigint;
+  private nextRequest = 1n;
+  private pending: Promise<void> | null = null;
+  private gestures: Gesture[] = [];
+  private closed = false;
+  private readonly startupOrder: MixerEndpoint;
+  private owners: Map<string, StartupOwner>;
+  private readonly detachedAt = new Map<string, bigint>();
+  private wasReportingIssue = false;
+  private deferredReceipt: DeferredReceipt | null = null;
+
+  constructor(private readonly options: LiveMixerOptions) {
+    this.startupOrder = options.endpoint;
+    this.owners = new Map(options.owners);
+    this.authored = options.endpoint;
+    this.audible = options.endpoint;
+    this.revision = options.revision;
+    this.audibleRevision = options.status.audibleRevision;
+  }
+
+  get siteOrder(): MixerEndpoint {
+    return this.startupOrder;
+  }
+
+  get documentId(): string {
+    return this.options.documentId;
+  }
+
+  getEffectBindings(id: string, definitionKey: string): ReadonlyMap<string, string> | undefined {
+    if (!this.current()) return undefined;
+    const live = entries(this.audible).get(id);
+    const desired = entries(this.authored).get(id);
+    if (
+      live?.definitionKey !== definitionKey ||
+      desired?.definitionKey !== definitionKey ||
+      !live.enabled ||
+      !desired.enabled
+    )
+      return undefined;
+    return this.owners.get(id)?.bindings;
+  }
+
+  supportsScopedControls(): boolean {
+    return this.options.status.stringControls === true;
+  }
+
+  getEffectControlOwner(id: string, definitionKey: string) {
+    if (!this.options.status.stringControls || !this.getEffectBindings(id, definitionKey)) {
+      return undefined;
+    }
+    const owner = this.owners.get(id);
+    if (owner?.token == null) return undefined;
+    return { owner, token: owner.token, audibleRevision: this.audibleRevision };
+  }
+
+  async writeEffectString(
+    id: string,
+    definitionKey: string,
+    widgetId: string,
+    value: string,
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    const target = this.getEffectControlOwner(id, definitionKey);
+    const channel = target?.owner.strings?.get(widgetId);
+    if (!target || !channel || !isCurrent()) return;
+    const canSend = () => {
+      const current = this.getEffectControlOwner(id, definitionKey);
+      return (
+        current?.owner === target.owner &&
+        current.audibleRevision === target.audibleRevision &&
+        isCurrent()
+      );
+    };
+    await this.options.client.writeMixerString?.(
+      {
+        fence: this.controlFence(target.audibleRevision),
+        token: target.token,
+        channel,
+        value,
+      },
+      canSend,
+    );
+  }
+
+  async writeEffectNumbers(
+    id: string,
+    definitionKey: string,
+    values: readonly { parameterId: string; value: number }[],
+    isCurrent: () => boolean,
+  ): Promise<boolean> {
+    if (!this.options.status.stringControls || !this.options.client.writeMixerNumber) return false;
+    const target = this.getEffectControlOwner(id, definitionKey);
+    if (!target) return true;
+    const canSend = () => {
+      const current = this.getEffectControlOwner(id, definitionKey);
+      return (
+        current?.owner === target.owner &&
+        current.audibleRevision === target.audibleRevision &&
+        isCurrent()
+      );
+    };
+    for (const { parameterId, value } of values) {
+      if (!canSend()) break;
+      const channel = target.owner.bindings?.get(parameterId);
+      if (!channel || !Number.isFinite(value)) continue;
+      await this.options.client.writeMixerNumber(
+        {
+          fence: this.controlFence(target.audibleRevision),
+          token: target.token,
+          channel,
+          value,
+        },
+        canSend,
+      );
+    }
+    return true;
+  }
+
+  private controlFence(baseRevision: bigint): MixerRevisionFence {
+    return {
+      documentId: this.documentId,
+      engineGeneration: this.options.status.engineGeneration,
+      requestId: this.nextRequest++,
+      baseRevision,
+      desiredRevision: BigInt(this.revision),
+    };
+  }
+
+  /** A commit returns immediately. Saving and history never wait for audio. */
+  commit(revision: number, endpoint: MixerEndpoint, mixed = false, moved: readonly string[] = []) {
+    if (!this.current() || revision <= this.revision) return false;
+    if (sameEndpoint(this.authored, endpoint)) {
+      this.authored = endpoint;
+      this.revision = revision;
+      this.drain();
+      return false;
+    }
+    let nextGesture: Gesture = {
+      revision,
+      before: this.authored,
+      after: endpoint,
+      touched: touchedEntries(this.authored, endpoint, moved),
+      mixed,
+    };
+    const related = this.gestures.filter((edit) =>
+      [...edit.touched].some((id) => nextGesture.touched.has(id)),
+    );
+    if (related.length) {
+      const first = related[0]!;
+      nextGesture = {
+        ...nextGesture,
+        before: first.before,
+        mixed: mixed || related.some((edit) => edit.mixed),
+        touched: new Set([
+          ...related.flatMap(({ touched }) => [...touched]),
+          ...nextGesture.touched,
+        ]),
+      };
+      this.gestures = this.gestures.filter((edit) => !related.includes(edit));
+    }
+    this.authored = endpoint;
+    this.revision = revision;
+    this.gestures.push(nextGesture);
+    this.drain();
+    return true;
+  }
+
+  async settled(): Promise<void> {
+    await this.pending;
+  }
+
+  close(): void {
+    if (this.wasReportingIssue) {
+      this.wasReportingIssue = false;
+      this.options.onIssue?.({
+        documentId: this.documentId,
+        revision: this.revision,
+        owners: [],
+        detail: null,
+      });
+    }
+    this.closed = true;
+    this.gestures = [];
+    this.deferredReceipt = null;
+  }
+
+  private current() {
+    return !this.closed && this.options.isCurrent();
+  }
+
+  private drain() {
+    if (this.pending) return;
+    this.pending = this.reconcile()
+      .catch((error: unknown) => {
+        const detail = error instanceof Error ? error.message : String(error);
+        const edit = this.gestures.find((gesture) => gesture.detail === undefined);
+        if (edit) edit.detail = detail;
+        this.report(edit ? [...edit.touched] : [], detail);
+      })
+      .finally(() => {
+        this.pending = null;
+        if (
+          this.current() &&
+          this.gestures.some((gesture) => gesture.detail === undefined) &&
+          (!this.deferredReceipt || this.deferredReceipt.checkedRevision < this.revision)
+        ) {
+          this.drain();
+        }
+      });
+  }
+
+  private report(owners: readonly string[], detail: string | null) {
+    if (!this.current() || (!this.wasReportingIssue && detail === null)) return;
+    this.wasReportingIssue = detail !== null;
+    this.options.onIssue?.({
+      documentId: this.documentId,
+      revision: this.revision,
+      owners,
+      detail,
+    });
+  }
+
+  private async reconcile() {
+    while (this.current()) {
+      const deferred = this.deferredReceipt;
+      if (deferred) {
+        if (deferred.checkedRevision === this.revision) return;
+        deferred.checkedRevision = this.revision;
+        const result = await deferred.recover();
+        if (!this.current()) return;
+        if (typeof result === 'string' && result !== 'retry') {
+          this.report([...deferred.gesture.touched], result);
+          return;
+        }
+        this.deferredReceipt = null;
+        if (typeof result !== 'string' && result.outcome === 'session-ended') {
+          this.close();
+          return;
+        }
+        if (typeof result !== 'string' && result.outcome === 'applied') {
+          this.accept(deferred.gesture, deferred.candidate, deferred.next, result);
+        }
+      }
+      if (sameEndpoint(this.audible, this.authored)) {
+        this.gestures = [];
+        this.report([], null);
+        return;
+      }
+      const gesture = this.gestures.find((edit) => edit.detail === undefined);
+      if (!gesture) {
+        const first = this.gestures[0];
+        if (first?.detail) this.report([...first.touched], first.detail);
+        return;
+      }
+      if (this.options.status.cold && this.detachedAt.size > 0) await this.reclaim();
+      if (!this.current() || !this.gestures.includes(gesture)) continue;
+      const next = applyGesture(this.audible, gesture, this.owners);
+      if (!next) {
+        gesture.detail =
+          'A mixer edit is waiting for an effect or insertion position that is not sounding.';
+        continue;
+      }
+      if (sameEndpoint(this.audible, next)) {
+        this.remove(gesture);
+        continue;
+      }
+      const candidate = this.plan(gesture, next);
+      if (typeof candidate === 'string') {
+        gesture.detail = candidate;
+        continue;
+      }
+      const oldChains = this.tokens(this.audible, this.owners);
+      if (
+        !candidate.coldOwners.length &&
+        candidate.chains.every((chain, i) => chain.toString() === oldChains[i]?.toString())
+      ) {
+        this.audible = next;
+        this.remove(gesture);
+        continue;
+      }
+      const result = await this.publish(gesture, candidate, next);
+      if (!this.current()) return;
+      if (result === 'retry') continue;
+      if (typeof result === 'string') {
+        if (this.deferredReceipt) {
+          this.report([...gesture.touched], result);
+          return;
+        }
+        gesture.detail = result;
+        continue;
+      }
+      if (result.outcome === 'session-ended') {
+        this.close();
+        return;
+      }
+      if (result.outcome === 'applied') {
+        this.accept(gesture, candidate, next, result);
+        continue;
+      }
+      gesture.detail =
+        ('detail' in result && result.detail) ||
+        'The mixer edit could not be applied. Adjust or undo it to keep editing during playback.';
+    }
+  }
+
+  private accept(
+    gesture: Gesture,
+    candidate: NativeCandidate,
+    next: MixerEndpoint,
+    result: Extract<MixerRevisionReceipt, { outcome: 'applied' }>,
+  ) {
+    this.noteDetachedOwners(next, result.sampleFrame);
+    this.owners = candidate.owners;
+    this.audible = next;
+    this.audibleRevision = result.audibleRevision;
+    if (candidate.coldIds.length) this.options.onColdApplied?.(candidate.coldIds);
+    this.remove(gesture);
+  }
+
+  private remove(gesture: Gesture) {
+    this.gestures = this.gestures.filter((edit) => edit !== gesture);
+  }
+
+  private async reclaim(): Promise<void> {
+    if (!this.options.status.cold || this.detachedAt.size === 0) return;
+    const result = await this.options.client.getMixerRevisionStatus?.();
+    if (
+      !result?.ok ||
+      !this.current() ||
+      result.status.engineGeneration !== this.options.status.engineGeneration
+    )
+      return;
+    const { frame, sampleRate } = result.status;
+    if (frame === undefined || !sampleRate) return;
+    const frames = BigInt(sampleRate * 10);
+    for (const [id, start] of this.detachedAt) {
+      if (frame < start + frames) continue;
+      this.detachedAt.delete(id);
+      this.owners.delete(id);
+    }
+  }
+
+  private plan(gesture: Gesture, graph: MixerEndpoint): NativeCandidate | string {
+    if (gesture.mixed || gesture.before.length !== gesture.after.length) {
+      return 'This edit changes mixer routing or other playback dependencies. Reopen project audio to hear it.';
+    }
+    const owners = new Map(this.owners);
+    const used = new Set(
+      [...owners.values()].flatMap(({ token }) => (token === null ? [] : [token])),
+    );
+    const coldOwners: MixerRevisionColdOwner[] = [];
+    const coldIds: string[] = [];
+    const original = entries(gesture.before);
+    const desired = entries(gesture.after);
+    const names = [...gesture.touched].map((id) => desired.get(id)?.name ?? original.get(id)?.name);
+    const effect = names.find(Boolean) ?? 'Mixer effect';
+    for (const id of gesture.touched) {
+      const old = original.get(id);
+      const next = desired.get(id);
+      if (
+        old?.kind === 'send' ||
+        next?.kind === 'send' ||
+        (old && next && !sameDefinition(old, next))
+      ) {
+        return 'This edit changes an existing definition or Send. Reopen project audio to hear it.';
+      }
+      const startup = owners.get(id);
+      if (next?.enabled && next.hasDsp && (!startup || !sameDefinition(startup.entry, next))) {
+        if (
+          !next.cold ||
+          !this.options.status.cold ||
+          (!this.options.status.coldControls &&
+            (next.cold.numeric?.length || next.cold.strings?.length))
+        ) {
+          return `${effect} is authored but this engine cannot prepare it during playback. Correct or undo the edit, or reopen project audio to hear the authored mix.`;
+        }
+        let slot = 0;
+        while (slot < 1024 && used.has(slot)) slot += 1;
+        if (slot === 1024 || coldOwners.length === 16) {
+          return `${effect} needs an available mixer processor. Allow the current tails to finish or undo the edit.`;
+        }
+        used.add(slot);
+        coldOwners.push({ ...next.cold, slot });
+        coldIds.push(id);
+        owners.set(id, {
+          entry: next,
+          token: slot,
+          bindings: next.numericBindings,
+          strings: new Map(next.stringBindings?.map(({ id, channel }) => [id, channel])),
+        });
+      }
+      if (!next && startup?.token != null && !this.options.status.tail) {
+        return `${effect} is still sounding. This engine cannot let removed effects ring during playback.`;
+      }
+    }
+
+    return { chains: this.tokens(graph, owners), coldOwners, coldIds, owners };
+  }
+
+  private tokens(graph: MixerEndpoint, owners: ReadonlyMap<string, StartupOwner>) {
+    return graph.map(({ entries }) =>
+      entries.flatMap(({ id }) => {
+        const token = owners.get(id)?.token;
+        return token === undefined || token === null ? [] : [token];
+      }),
+    );
+  }
+
+  private async recover(
+    fence: MixerRevisionFence,
+    gesture: Gesture,
+    candidate: NativeCandidate,
+    mayStillApply: boolean,
+  ): Promise<MixerRevisionReceipt | string> {
+    const status = await this.options.client.getMixerRevisionStatus?.();
+    if (!this.current()) return 'retry';
+    const unavailable =
+      'Blue could not confirm the audible mixer. Reopen project audio to recover.';
+    if (!status?.ok) return unavailable;
+    const { ready, engineGeneration, audibleRevision, snapshot, frame } = status.status;
+    if (engineGeneration !== fence.engineGeneration || !ready) {
+      return { outcome: 'session-ended', audibleRevision };
+    }
+    if (
+      !snapshot ||
+      audibleRevision < fence.baseRevision ||
+      (snapshot.documentId !== this.documentId &&
+        (snapshot.documentId !== null || audibleRevision !== 0n)) ||
+      snapshot.chains.length !== this.startupOrder.length
+    )
+      return unavailable;
+
+    const sameRows = (
+      left: readonly (readonly number[])[],
+      right: readonly (readonly number[])[],
+    ) =>
+      left.length === right.length &&
+      left.every((row, i) => row.toString() === right[i]?.toString());
+    const { lastApplied, chains } = snapshot;
+    if (
+      lastApplied?.requestId === fence.requestId &&
+      lastApplied.desiredRevision === fence.desiredRevision &&
+      audibleRevision === fence.baseRevision + 1n &&
+      sameRows(chains, candidate.chains)
+    ) {
+      return {
+        outcome: 'applied',
+        audibleRevision,
+        sampleFrame: lastApplied.sampleFrame,
+        order: lastApplied.order,
+      };
+    }
+
+    if (audibleRevision === fence.baseRevision) {
+      // An unconfirmed publish might still reach a later audio block. Only retry
+      // when its inspection/cancellation already proved the request was unknown.
+      if (
+        mayStillApply ||
+        gesture.retriedUnchangedBase === audibleRevision ||
+        !sameRows(chains, this.tokens(this.audible, this.owners))
+      )
+        return unavailable;
+      gesture.retriedUnchangedBase = audibleRevision;
+      return 'retry';
+    }
+
+    const byToken = new Map(
+      [...this.owners.values()].flatMap(({ token, entry }) =>
+        token === null ? [] : [[token, entry] as const],
+      ),
+    );
+    if (chains.some((chain) => chain.some((token) => !byToken.has(token)))) return unavailable;
+
+    const next = this.startupOrder.map(({ key }, index) => {
+      const chain = chains[index]!.map((token) => byToken.get(token)!);
+      const previous = this.audible[index]!.entries;
+      // Disabled/blank entries have authored positions but no native token.
+      for (let i = previous.length - 1; i >= 0; i -= 1) {
+        const entry = previous[i]!;
+        if (this.owners.get(entry.id)?.token != null) continue;
+        const successor = previous
+          .slice(i + 1)
+          .find(({ id }) => chain.some((audible) => audible.id === id));
+        const position = successor
+          ? chain.findIndex(({ id }) => id === successor.id)
+          : chain.length;
+        chain.splice(position, 0, entry);
+      }
+      return { key, entries: chain };
+    });
+
+    this.noteDetachedOwners(next, frame);
+    this.audible = next;
+    this.audibleRevision = audibleRevision;
+    return 'retry';
+  }
+
+  private noteDetachedOwners(next: MixerEndpoint, frame: bigint | undefined) {
+    const desired = entries(next);
+    if (frame !== undefined) {
+      for (const { id } of entries(this.audible).values()) {
+        if (!desired.has(id) && this.owners.get(id)?.token != null) this.detachedAt.set(id, frame);
+      }
+    }
+    for (const id of desired.keys()) this.detachedAt.delete(id);
+  }
+
+  private async stageRestoredControls(
+    fence: MixerRevisionFence,
+    { owners }: NativeCandidate,
+    upcoming: MixerEndpoint,
+    isCurrent: () => boolean,
+  ): Promise<boolean> {
+    if (!this.options.status.stringControls) return true;
+    const client = this.options.client;
+    const audible = entries(this.audible);
+    const authored = entries(this.authored);
+    for (const id of entries(upcoming).keys()) {
+      const owner = owners.get(id);
+      const target = authored.get(id);
+      if (audible.has(id) || owner?.token == null || !target) continue;
+      for (const { id: widgetId, value } of target.stringBindings ?? []) {
+        const channel = owner.strings?.get(widgetId);
+        if (!channel) continue;
+        if (!isCurrent()) return false;
+        const reply = await client.writeMixerString?.(
+          { fence, token: owner.token, channel, value },
+          isCurrent,
+        );
+        if (!reply?.ok || reply.receipt.outcome !== 'prepared') return false;
+      }
+      for (const { id: parameterId, value } of target.numericValues ?? []) {
+        const channel = owner.bindings?.get(parameterId);
+        if (!channel) continue;
+        if (!isCurrent()) return false;
+        const reply = await client.writeMixerNumber?.(
+          { fence, token: owner.token, channel, value },
+          isCurrent,
+        );
+        if (!reply?.ok || reply.receipt.outcome !== 'prepared') return false;
+      }
+    }
+    return true;
+  }
+
+  private async publish(
+    gesture: Gesture,
+    candidate: NativeCandidate,
+    next: MixerEndpoint,
+  ): Promise<MixerRevisionReceipt | string> {
+    const { chains, coldOwners, owners } = candidate;
+    const client = this.options.client;
+    const base = this.audibleRevision;
+    const fence: MixerRevisionFence = {
+      documentId: this.documentId,
+      engineGeneration: this.options.status.engineGeneration,
+      requestId: this.nextRequest++,
+      baseRevision: base,
+      desiredRevision: BigInt(gesture.revision),
+    };
+    const desired = this.revision;
+    const stillDesired = () => this.current() && this.revision === desired;
+    const capture = this.options.capture;
+    const requestNs = capture ? process.hrtime.bigint() : 0n;
+    let result = await client.prepareMixerRevision({
+      fence,
+      chains,
+      ...(coldOwners.length ? { coldOwners } : {}),
+    });
+    const prepared = result.ok && result.receipt.outcome === 'prepared' ? result.receipt : null;
+    const readyNs = capture && prepared ? process.hrtime.bigint() : null;
+    const readyFrame = prepared?.readyFrame ?? null;
+    if (!this.current()) return 'retry';
+    if (result.ok && result.receipt.outcome === 'prepared' && stillDesired()) {
+      const staged = await this.stageRestoredControls(fence, candidate, next, stillDesired);
+      if (!staged && stillDesired()) {
+        const cancelled = await client.cancelMixerRevision(fence);
+        if (cancelled.ok && cancelled.receipt.outcome === 'applied') result = cancelled;
+        else return 'Blue could not restore the mixer effect controls. Adjust or undo the edit.';
+      } else if (stillDesired()) {
+        result = await client.publishMixerRevision(fence, stillDesired);
+      }
+    }
+
+    let cancelled = false;
+    const cancel = async (): Promise<MixerRevisionReply> => {
+      cancelled = true;
+      return client.cancelMixerRevision(fence);
+    };
+    if (
+      !stillDesired() &&
+      this.current() &&
+      (!result.ok || result.receipt.outcome === 'prepared' || result.receipt.outcome === 'pending')
+    ) {
+      result = await cancel();
+    }
+    const wait =
+      this.options.wait ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 10)));
+    const record = (receipt: MixerRevisionReceipt) => {
+      capture?.({
+        fence,
+        chains,
+        owners: [...owners.values()].map(({ entry, token }) => ({
+          id: entry.id,
+          kind: entry.kind,
+          token,
+        })),
+        requestNs,
+        readyNs,
+        readyFrame,
+        completionNs: process.hrtime.bigint(),
+        receipt,
+      });
+      return receipt;
+    };
+    const recover = async (mayStillApply: boolean) => {
+      const check = async () => {
+        // Reconfirm cancellation when a publish may still be queued at the old base.
+        // Inspectable transport recovery also works if the original operation ran.
+        const cancellation = mayStillApply ? await client.cancelMixerRevision(fence) : undefined;
+        if (cancellation?.ok && cancellation.receipt.outcome === 'applied') {
+          return record(cancellation.receipt);
+        }
+        const pending =
+          mayStillApply &&
+          (!cancellation?.ok ||
+            (cancellation.receipt.outcome !== 'cancelled' &&
+              cancellation.receipt.outcome !== 'unknown'));
+        const result = await this.recover(fence, gesture, candidate, pending);
+        return typeof result === 'string' ? result : record(result);
+      };
+      const checkedRevision = this.revision;
+      const result = await check();
+      if (typeof result === 'string' && result !== 'retry') {
+        this.deferredReceipt = { gesture, candidate, next, checkedRevision, recover: check };
+      }
+      return result;
+    };
+    for (let attempt = 0; attempt < 100 && this.current(); attempt += 1) {
+      if (result.ok) {
+        const { receipt } = result;
+        if (receipt.outcome === 'cancelled' && !stillDesired()) {
+          record(receipt);
+          return 'retry';
+        }
+        if (receipt.outcome === 'unknown' || receipt.outcome === 'stale-base')
+          return recover(false);
+        if (receipt.outcome !== 'pending' && receipt.outcome !== 'prepared') return record(receipt);
+      } else if (!result.uncertain) {
+        return result.message;
+      }
+      await wait();
+      result =
+        !stillDesired() && !cancelled && this.current()
+          ? await cancel()
+          : await client.inspectMixerRevision(fence);
+    }
+    if (!this.current()) return 'retry';
+    // A timed-out request can still be queued. Only an applied receipt or a
+    // later authoritative graph proves the native side has passed its base.
+    return recover(true);
+  }
+}

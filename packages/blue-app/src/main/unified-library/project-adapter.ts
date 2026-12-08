@@ -270,6 +270,7 @@ export interface ProjectInsertionInput {
   readonly payloadXml?: string;
   readonly target: InsertionTargetSnapshot;
   readonly mode: LibraryInsertionMode;
+  readonly fromClipboard?: boolean;
 }
 
 export interface ProjectLibraryEditorSource {
@@ -1130,11 +1131,15 @@ export class UnifiedLibraryProjectAdapter {
     const source = this.resolveInsertionSource(project, input);
     const insertedIdentity = this.insertResolvedSource(project, input, source);
     const clipsOnly = input.target.destinationKind === 'clipsBin';
-    const label = !clipsOnly
-      ? 'Insert Library Item'
-      : input.mode === 'sharedInstance'
-        ? 'Link Project SoundObject to Clips'
-        : 'Copy Library SoundObject to Clips';
+    let label = 'Insert Library Item';
+    if (input.key.libraryType === 'effect') {
+      label = input.fromClipboard ? 'Paste Mixer Effect' : 'Add Mixer Effect';
+    } else if (clipsOnly) {
+      label =
+        input.mode === 'sharedInstance'
+          ? 'Link Project SoundObject to Clips'
+          : 'Copy Library SoundObject to Clips';
+    }
     return withProjectRevision(
       project,
       label,
@@ -1204,7 +1209,11 @@ export class UnifiedLibraryProjectAdapter {
     };
   }
 
-  deleteProjectItem(key: LibraryItemKey, confirmationToken: string): ProjectMutationReceipt {
+  deleteProjectItem(
+    key: LibraryItemKey,
+    confirmationToken: string,
+    action: 'remove' | 'cut' = 'remove',
+  ): ProjectMutationReceipt {
     if (key.scope === 'user') throw new Error('Project delete requires a project key');
     const confirmation = this.deleteConfirmations.get(confirmationToken);
     this.deleteConfirmations.delete(confirmationToken);
@@ -1258,18 +1267,19 @@ export class UnifiedLibraryProjectAdapter {
       changed = project.data.getSoundObjectLibrary().removeObjectById(identity) || changed;
     }
     if (!changed) throw new Error('Project library item not found');
-    return withProjectRevision(
-      project,
-      'Delete Project Library Item',
-      (project.revision ?? 0) + 1,
-      (projectRevision) => ({
-        projectSessionId: project.sessionId,
-        projectRevision,
-        libraryType: key.libraryType,
-        insertedIdentity: identity,
-        message: 'Project library item and linked usages were removed.',
-      }),
-    ) as ProjectMutationReceipt;
+    const label =
+      key.locator.kind === 'effect'
+        ? action === 'cut'
+          ? 'Cut Mixer Effect'
+          : 'Remove Mixer Effect'
+        : 'Delete Project Library Item';
+    return withProjectRevision(project, label, (project.revision ?? 0) + 1, (projectRevision) => ({
+      projectSessionId: project.sessionId,
+      projectRevision,
+      libraryType: key.libraryType,
+      insertedIdentity: identity,
+      message: 'Project library item and linked usages were removed.',
+    })) as ProjectMutationReceipt;
   }
 
   async copyProjectItemToUser(

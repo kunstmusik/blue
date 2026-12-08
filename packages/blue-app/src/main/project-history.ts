@@ -1,5 +1,6 @@
 import { getProjectPatchRootFields } from './project-history-bsb';
 import { clipMediaBasePath, relocateClipMediaPath, visitClipItemMedia } from './clip-media-paths';
+import { mixerTopologyHistoryHint } from './project-runtime-reconciliation';
 import {
   compactHistoryRuntimePatches,
   dormantClipsHint,
@@ -2375,10 +2376,13 @@ export class ProjectHistory {
     }
 
     const clipsOnly = options.clipsOnly || (scope.size === 1 && scope.has('clips'));
-    const changedTargets = clipsOnly ? ['clips'] : undefined;
+    const mixerOnly = scope.size === 1 && scope.has('mixer');
+    const changedTargets = clipsOnly ? ['clips'] : mixerOnly ? ['mixer'] : undefined;
     const runtimePatches: ProjectDocumentPatch[] = clipsOnly
       ? [dormantClipsHint]
-      : [{ orchestra: { type: 'structuralChange' } as never }];
+      : mixerOnly
+        ? [mixerTopologyHistoryHint]
+        : [{ orchestra: { type: 'structuralChange' } as never }];
 
     const entry: HistoryEntry = {
       entryId: `entry-${randomUUID()}`,

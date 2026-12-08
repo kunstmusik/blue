@@ -1104,18 +1104,25 @@ export const useProjectStore = create<ProjectState & ProjectActions>()((set, get
         const updatedOutcomes = Array.from(map.values());
 
         let statusText = '';
-        const hasFailed = updatedOutcomes.find((o) => o.status === 'failed');
-        const hasRestart = updatedOutcomes.find((o) => o.status === 'restart-required');
-        const hasPending = updatedOutcomes.find((o) => o.status === 'pending');
+        const generalOutcomes = updatedOutcomes.filter(
+          (outcome) => outcome.performanceKind !== 'mixer',
+        );
+        const hasFailed = generalOutcomes.find((o) => o.status === 'failed');
+        const hasRestart = generalOutcomes.find((o) => o.status === 'restart-required');
+        const hasPending = generalOutcomes.find((o) => o.status === 'pending');
         const allApplied =
-          updatedOutcomes.length > 0 && updatedOutcomes.every((o) => o.status === 'applied');
+          generalOutcomes.length > 0 && generalOutcomes.every((o) => o.status === 'applied');
 
         if (hasFailed) {
           statusText = hasFailed.message
             ? `Live synchronization failed: ${hasFailed.message}`
             : 'Live synchronization failed';
-          const previousFailed = state.runtimeOutcomes.find((o) => o.status === 'failed');
-          const incomingFailure = outcomes.find((o) => o.status === 'failed');
+          const previousFailed = state.runtimeOutcomes.find(
+            (o) => o.performanceKind !== 'mixer' && o.status === 'failed',
+          );
+          const incomingFailure = outcomes.find(
+            (o) => o.performanceKind !== 'mixer' && o.status === 'failed',
+          );
           if (
             !previousFailed ||
             (incomingFailure !== undefined &&

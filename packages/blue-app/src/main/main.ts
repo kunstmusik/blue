@@ -45,8 +45,10 @@ import {
   buildMidiImportProject,
   buildMixerRouteGraph,
   resolveMixerGateIntent,
+  readLiveMixerEffectStringValue,
   prepareRuntimeScore,
   type RuntimeScorePreparation,
+  type LiveMixerCompileOptions,
 } from '@blue/data';
 import { buildBatchedEngineOutputPayload, type EngineOutputChunk } from '../shared/io-provider';
 import { buildMeterBindingMapPayload } from './meter-binding';
@@ -169,6 +171,7 @@ import {
 import {
   getKnownMixerChannelSnapshotId,
   getRuntimeScoreSourceIdentity,
+  getBsbWidgetSnapshotId,
   transferProjectEditorIdentities,
 } from '../shared/project-editor/identity';
 import { BlueLiveEngineSession, type BlueLiveStatusSnapshot } from './blue-live-engine';
@@ -268,12 +271,25 @@ import {
   syncCompiledRuntimeParameterNames,
 } from './runtime-parameter-sync';
 import {
+  compileLiveMixer,
+  ensureMixerEditorIdentities,
+  findMixerEffect,
+  liveMixerMoveIdentity,
+  liveMixerStartup,
+} from './live-mixer-project';
+import type { LiveMixerIssue } from './live-mixer-reconciliation';
+import {
   ProjectRuntimeReconciliation,
   applyRuntimeChannelValuesBatch,
   type AcknowledgedRuntimeClient,
   type RuntimeMixerGatesOperation,
   type RuntimeOperationAck,
   type RuntimeWorkOperation,
+  isMixerTopologyRuntimePatch,
+  mixerStringControlTargets,
+  extractPatchRuntimeWork,
+  type HistoryMixerTopologyPatch,
+  type HistoryRuntimeWorkPatch,
 } from './project-runtime-reconciliation';
 import { MixerGatePublisher, type MixerGateEngineIO } from './mixer-mute-solo-runtime';
 import {
@@ -578,7 +594,148 @@ const blueLiveGatePublisher = new MixerGatePublisher({
       : Promise.resolve({ ok: false, message: 'no-active-blue-live-session' }),
 });
 
+function broadcastLiveMixerIssue(issue: LiveMixerIssue): void {
+  const current = projectSession.read();
+  if (current.documentId !== issue.documentId) return;
+  if (issue.detail === null) {
+    broadcastRuntimePerformanceCleared('mixer');
+    return;
+  }
+  const event: ProjectRuntimeOutcomeEvent = {
+    documentId: issue.documentId,
+    revision: current.revision,
+    outcomes: [
+      {
+        performanceKind: 'mixer',
+        generation: timelinePerformanceGeneration,
+        desiredRevision: issue.revision,
+        status: 'failed',
+        affectedOwnerIds: [...issue.owners],
+        message: issue.detail,
+      },
+    ],
+  };
+  broadcastToWorkbenchWindows(PROJECT_RUNTIME_OUTCOME_CHANNEL, event);
+}
+
 const projectRuntimeReconciliation = new ProjectRuntimeReconciliation({
+  onLiveMixerCommit: ({ documentId, revision, patches }) => {
+    const current = projectSession.read();
+    if (!current.data || current.documentId !== documentId || current.revision !== revision)
+      return false;
+    const data = current.data;
+    const bridge = engineBridge;
+    if (!bridge?.acceptsLiveMixerEdits(documentId)) return false;
+    const moved = patches
+      .flatMap((patch) => {
+        if ('historyMixerTopology' in patch)
+          return (patch as HistoryMixerTopologyPatch).movedEntryIds ?? [];
+        const edit = patch.mixer;
+        return edit &&
+          (edit.type === 'reorderChainEntry' || edit.type === 'moveChainEntryAcrossChains') &&
+          edit.entryId
+          ? [edit.entryId]
+          : [];
+      })
+      .map((id) => liveMixerMoveIdentity(data, id));
+    const valueOwners = new Set<string>();
+    const fileSelectors = new Map<string, { effectId: string; widgetId: string }>();
+    const acceptsStrings = bridge.acceptsMixerStringControls(documentId);
+    const isScalarEffectPatch = (patch: ProjectDocumentPatch) => {
+      const strings = acceptsStrings ? mixerStringControlTargets(patch) : [];
+      if (strings.length) {
+        for (const target of strings) fileSelectors.set(JSON.stringify(target), target);
+        return true;
+      }
+      if (
+        Object.keys(patch).every((key) => key === 'mixer') &&
+        patch.mixer?.type === 'updateEffect' &&
+        Object.keys(patch.mixer.patch).every((key) =>
+          ['bsbInterface', 'comments', 'name'].includes(key),
+        )
+      ) {
+        const control = patch.mixer.patch.bsbInterface;
+        if (
+          control?.type === 'updateWidgetProperties' &&
+          Object.values(control.properties).some(
+            (value) => typeof value !== 'number' && typeof value !== 'boolean',
+          )
+        )
+          return false;
+        if (extractPatchRuntimeWork(patch).capability === 'restart-required') return false;
+        valueOwners.add(patch.mixer.entryId);
+        return true;
+      }
+      if ('historyRuntimeWork' in patch) {
+        const { operations, restartRequiredOwnerIds } = (patch as HistoryRuntimeWorkPatch)
+          .historyRuntimeWork;
+        if (
+          !restartRequiredOwnerIds.length &&
+          operations.length > 0 &&
+          operations.every((op) => op.kind === 'channel-value' && op.ownerKey.startsWith('effect:'))
+        ) {
+          for (const op of operations) valueOwners.add(op.ownerKey.slice('effect:'.length));
+          return true;
+        }
+      }
+      return false;
+    };
+    const scalar = patches.map(isScalarEffectPatch);
+    const mixerOnly =
+      patches.length > 0 &&
+      patches.every((patch, i) => scalar[i] || isMixerTopologyRuntimePatch(patch));
+    const valuesOnly = scalar.length > 0 && scalar.every(Boolean);
+    const handled =
+      (valuesOnly || patches.some(isMixerTopologyRuntimePatch)) &&
+      bridge.reconcileLiveMixer(data, documentId, revision, mixerOnly, moved, valuesOnly);
+    for (const { effectId, widgetId } of fileSelectors.values()) {
+      const effect = findMixerEffect(data, effectId)?.entry;
+      if (!effect) continue;
+      const value = readLiveMixerEffectStringValue(effect, widgetId, getBsbWidgetSnapshotId);
+      if (value === undefined) continue;
+      void bridge.writeLiveMixerEffectString(effect, widgetId, value, () => {
+        const latest = projectSession.read();
+        if (latest.documentId !== documentId || !latest.data) return false;
+        const current = findMixerEffect(latest.data, effectId)?.entry;
+        return (
+          current === effect &&
+          readLiveMixerEffectStringValue(effect, widgetId, getBsbWidgetSnapshotId) === value
+        );
+      });
+    }
+    for (const id of valueOwners) {
+      const target = findMixerEffect(data, id);
+      if (!target) continue;
+      const values = target.entry
+        .getParameters()
+        .filter((parameter) => !parameter.isAutomationEnabled())
+        .map((parameter) => ({
+          parameterId: parameter.getUniqueId(),
+          value: parameter.getFixedValue(),
+        }));
+      void bridge
+        .writeLiveMixerEffectValues(target.entry, values, () => {
+          const latest = projectSession.read();
+          if (latest.documentId !== documentId || !latest.data) return false;
+          const entry = findMixerEffect(latest.data, id)?.entry;
+          if (entry !== target.entry) return false;
+          return values.every(({ parameterId, value }) =>
+            entry
+              .getParameters()
+              .some(
+                (parameter) =>
+                  parameter.getUniqueId() === parameterId &&
+                  !parameter.isAutomationEnabled() &&
+                  parameter.getFixedValue() === value,
+              ),
+          );
+        })
+        .catch((error: unknown) =>
+          console.error('[main] Mixer effect control write failed', error),
+        );
+    }
+    return handled;
+  },
   resolveRuntimeScoreGateChange: (kind) => {
     const current = getCurrentData();
     if (current && getCurrentProjectSessionDocumentId() === runtimeScorePlaybackDocumentId) {
@@ -606,7 +763,7 @@ const projectRuntimeReconciliation = new ProjectRuntimeReconciliation({
   resolveMixerGates: () => {
     const data = getCurrentData();
     if (!data) return null;
-    return resolveMixerGateIntent(data.getMixer());
+    return resolveMixerGateIntent(data.getMixer(), engineBridge?.hasLiveMixerRevision());
   },
   onOutcome: (outcome, context) => {
     const current = projectSession.read();
@@ -772,7 +929,10 @@ const projectHistory = createProjectHistory({
       broadcastProjectDocumentUpdateToTrackInstrumentWindows(fullEvent as never);
     }
     if (event.publicationKind !== 'checkpoint') {
-      clipPlayback.onProjectEdit(changedTargets);
+      clipPlayback.onProjectEdit(
+        changedTargets,
+        engineBridge?.handledLiveMixerRevision(event.revision),
+      );
       sharedProjectPlayback.onProjectEdit();
     } else {
       sharedProjectPlayback.syncProject();
@@ -1254,6 +1414,7 @@ const sharedProjectPlayback = new SharedProjectPlayback({
   engineOptions: buildRealtimeEngineOptions,
   prepareMedia: clipStretchPreparation,
   notify: (status) => broadcastToWorkbenchWindows(SHARED_PLAYBACK_STATUS, status),
+  onMixerIssue: broadcastLiveMixerIssue,
 });
 const clipPlayback = new ClipPlaybackController({
   read: () => projectSession.read(),
@@ -1268,11 +1429,17 @@ const clipPlayback = new ClipPlaybackController({
     await ensureJavaScriptEngine();
     if (getCurrentData() !== data) throw new Error('The project changed during Clips preparation.');
     const runtimeClient = await runProjectOnLoad(data);
+    const [emitMetering, mixerSupported] = await Promise.all([
+      engineBridge?.probeMixerMeteringSupport(),
+      engineBridge?.probeLiveMixerRevisionSupport(),
+    ]);
+    if (mixerSupported) ensureMixerEditorIdentities(data);
     return prepareProjectClips(data, selection, directory, {
       ...preparation,
       session: javaScriptSession ?? undefined,
       runtimeClient,
-      emitMetering: (await engineBridge?.probeMixerMeteringSupport()) ?? false,
+      emitMetering,
+      liveMixer: mixerSupported ? compileLiveMixer : undefined,
     });
   },
   async start(prepared, candidate, documentId, isCurrent, onClipsStatus, onClipsReadersClosed) {
@@ -1292,23 +1459,44 @@ const clipPlayback = new ClipPlaybackController({
     }
     const data = getCurrentData(),
       directory = getCurrentProjectDirectory();
-    const transportGeneration = timelinePerformanceGeneration;
-    mcpPlaybackController.clearMcpPlaybackGrant();
-    activeAuditionPlayback = true;
-    broadcastToWorkbenchWindows('playback-status', {
-      status: 'starting',
-      message: 'Starting Clips…',
-      auditioning: true,
-    });
+    let transportGeneration = timelinePerformanceGeneration;
+    const isCurrentTransport = () =>
+      bridge === engineBridge &&
+      transportGeneration === timelinePerformanceGeneration &&
+      projectSession.read().documentId === documentId;
+    const discardStart = async (error: unknown) => {
+      const disposal = bridge.discardClipsStartup(onClipsStatus);
+      if (!disposal) return;
+      if (isCurrentTransport()) {
+        activeAuditionPlayback = false;
+        activePlaybackDocumentId = null;
+        invalidateTimelinePerformanceGeneration();
+        clearOrFlushTimelineOutputBatch?.(false);
+        broadcastPlaybackError(error);
+      }
+      await disposal;
+    };
+    let readersHandedOff = false;
     try {
+      const options = buildRealtimeEngineOptions(data, directory);
+      const meterBindings =
+        prepared.startup.meterBindingMap &&
+        buildMeterBindingMapPayload(data, prepared.startup.meterBindingMap);
+      mcpPlaybackController.clearMcpPlaybackGrant();
+      activeAuditionPlayback = true;
+      broadcastToWorkbenchWindows('playback-status', {
+        status: 'starting',
+        message: 'Starting Clips…',
+        auditioning: true,
+      });
+      readersHandedOff = true;
       const result = await bridge.playCSD(
         prepared.startup.csdText,
         prepared.startup.parameters,
         undefined,
         directory,
-        buildRealtimeEngineOptions(data, directory),
-        prepared.startup.meterBindingMap &&
-          buildMeterBindingMapPayload(data, prepared.startup.meterBindingMap),
+        options,
+        meterBindings,
         undefined,
         {
           candidate,
@@ -1319,6 +1507,13 @@ const clipPlayback = new ClipPlaybackController({
           onClipsStatus,
           onClipsReadersClosed,
         },
+        undefined,
+        liveMixerStartup(
+          prepared.startup.liveMixer,
+          documentId,
+          projectSession.read().revision,
+          broadcastLiveMixerIssue,
+        ),
       );
       if (!result.ok)
         throw new Error(
@@ -1327,24 +1522,34 @@ const clipPlayback = new ClipPlaybackController({
             'Blue Engine could not start Clips.',
         );
     } catch (error) {
-      if (
-        bridge === engineBridge &&
-        transportGeneration === timelinePerformanceGeneration &&
-        projectSession.read().documentId === documentId
-      ) {
+      if (!readersHandedOff) onClipsReadersClosed();
+      if (isCurrentTransport()) {
         activeAuditionPlayback = false;
         broadcastPlaybackError(error);
       }
       throw error;
     }
-    syncCompiledRuntimeParameterNames(
-      data.getArrangement(),
-      data.getMixer(),
-      prepared.startup.parameters,
-      data.getScore(),
-    );
-    registerRealtimePerformance(data, prepared.startup, bridge);
-    broadcastRuntimePerformanceCleared('timeline');
+    try {
+      if (!isCurrentTransport() || !isCurrent())
+        throw new Error('The Clips performance is no longer current.');
+      syncCompiledRuntimeParameterNames(
+        data.getArrangement(),
+        data.getMixer(),
+        prepared.startup.parameters,
+        data.getScore(),
+        prepared.startup.liveMixer,
+      );
+      try {
+        registerRealtimePerformance(data, prepared.startup, bridge);
+      } finally {
+        transportGeneration = timelinePerformanceGeneration;
+      }
+      broadcastRuntimePerformanceCleared('timeline');
+      return discardStart;
+    } catch (error) {
+      await discardStart(error);
+      throw error;
+    }
   },
   async publish(candidate, isCurrent) {
     const bridge = engineBridge;
@@ -4139,6 +4344,7 @@ function startRuntimeScorePublication(
       }
       const prepared = prepareRuntimeScore(current, {
         emitMetering,
+        liveMixer: initial.startup.liveMixer ? compileLiveMixer : undefined,
         layoutManifest: preflight.manifest,
         getSourceIdentity: getRuntimeScoreSourceIdentity,
       });
@@ -4154,7 +4360,12 @@ function startRuntimeScorePublication(
       return {
         ok: true,
         snapshot: {
-          candidate: { ...makeRuntimeScoreCandidate(prepared, nextRevision, keys), editLabel },
+          candidate: {
+            ...makeRuntimeScoreCandidate(prepared, nextRevision, keys, (entry) =>
+              bridge.isMixerEffectAudible(entry),
+            ),
+            editLabel,
+          },
           gates: prepared.startup.mixerGateBindings,
           startBeat: prepared.startBeat,
           loop: getRuntimeScoreLoop(prepared, current),
@@ -4260,11 +4471,18 @@ async function startPlayback(
         : (mcpFence?.check() ?? { ok: true, value: true }),
   };
 
+  const documentAtStart = projectSession.read();
+  const endMixerPreparation =
+    !activeAuditionPlayback && documentAtStart.documentId
+      ? engineBridge.beginMixerPreparation(documentAtStart.documentId)
+      : undefined;
+
   try {
     const preflight = preflightBlueEngineScoreAudioLayout(data, {
       projectDirectory: getCurrentProjectDirectory(),
     });
     let emitMetering = false;
+    let liveMixer: LiveMixerCompileOptions | undefined;
 
     type PlaybackRender = ReturnType<BlueData['toRealtimePlaybackCSD']>;
     let preparedRender: PlaybackRender | null = null;
@@ -4276,7 +4494,7 @@ async function startPlayback(
     let fixedForPerformance: RuntimeScoreFixedChannels | undefined;
     let runtimeFallbackReason: string | undefined;
     const runtimeKeys = new Map<string, bigint>();
-    const documentAtStart = projectSession.read();
+    let renderMixerRevision = documentAtStart.revision;
     const runtimeRevision = BigInt(documentAtStart.revision) + 1n;
     let beginPublication: (() => void) | undefined;
     let extraRealtimeOptions: string[] = [];
@@ -4314,24 +4532,38 @@ async function startPlayback(
           }
 
           await ensureJavaScriptEngine();
-          emitMetering = (await engineBridge?.probeMixerMeteringSupport()) ?? false;
+          const [meters, mixerSupported] = await Promise.all([
+            engineBridge?.probeMixerMeteringSupport(),
+            engineBridge?.probeLiveMixerRevisionSupport(),
+          ]);
+          emitMetering = meters ?? false;
+          if (mixerSupported && !activeAuditionPlayback && documentAtStart.documentId) {
+            ensureMixerEditorIdentities(data);
+            liveMixer = compileLiveMixer;
+          }
           return isSessionCurrent();
         },
         runProjectOnLoad: () => runProjectOnLoad(data, forceProcessOnLoad),
         generateRealtimeCsd: async (javaRuntimeClient) => {
           renderWholeCsd = () => {
+            renderMixerRevision = projectSession.read().revision;
             const preparedProject = prepareProjectTuningDependencies(data);
+            if (liveMixer && preparedProject !== data) {
+              transferProjectEditorIdentities(data, preparedProject);
+            }
             return javaRuntimeClient
               ? preparedProject.toRealtimePlaybackCSDAsync(
                   javaScriptSession ?? undefined,
                   javaRuntimeClient,
                   emitMetering,
                   preflight.manifest,
+                  liveMixer,
                 )
               : preparedProject.toRealtimePlaybackCSD(
                   javaScriptSession ?? undefined,
                   emitMetering,
                   preflight.manifest,
+                  liveMixer,
                 );
           };
           extraRealtimeOptions = buildRealtimeEngineOptions(data, getCurrentProjectDirectory());
@@ -4349,15 +4581,20 @@ async function startPlayback(
             });
           }
           if (timeline && !runtimeFallbackReason) {
+            renderMixerRevision = projectSession.read().revision;
             const prepared = prepareRuntimeScore(data, {
               emitMetering,
+              liveMixer,
               layoutManifest: preflight.manifest,
               getSourceIdentity: getRuntimeScoreSourceIdentity,
             });
             if (prepared.eligible) {
               runtimeScore = prepared;
               initialGates = prepared.startup.mixerGateBindings
-                ? new RuntimeScoreMixerGates(buildMixerRouteGraph(data.getMixer()))
+                ? new RuntimeScoreMixerGates(
+                    buildMixerRouteGraph(data.getMixer()),
+                    Boolean(prepared.startup.liveMixer),
+                  )
                 : undefined;
               preparedRender = prepared.startup;
               return preparedRender;
@@ -4385,6 +4622,7 @@ async function startPlayback(
                 data.getMixer(),
                 parameters,
                 data.getScore(),
+                selectedRender.liveMixer,
               );
               if (runtimeParameterSync.liveCount !== runtimeParameterSync.compiledCount) {
                 console.warn(
@@ -4414,6 +4652,13 @@ async function startPlayback(
                       isCurrent: isSessionCurrent,
                     }
                   : undefined,
+                undefined,
+                liveMixerStartup(
+                  selectedRender.liveMixer,
+                  documentAtStart.documentId,
+                  renderMixerRevision,
+                  broadcastLiveMixerIssue,
+                ),
               );
             };
             let result = await launch(runtimeScore ?? undefined);
@@ -4522,6 +4767,8 @@ async function startPlayback(
     activeAuditionPlayback = false;
     broadcastPlaybackError(err);
     return false;
+  } finally {
+    endMixerPreparation?.();
   }
 }
 
@@ -7466,6 +7713,29 @@ ipcRegistration.handle(
       projectRef: { channelId: update.channelId, chain: update.chain, entryId: update.entryId },
     });
     if (!effectEntry) return;
+
+    const bridged = engineBridge;
+    if (bridged?.hasLiveMixerRevision()) {
+      const parameters = effectEntry.entry.getParameters();
+      const values = Object.entries(update.bsbWidgetValues).flatMap(([name, value]) => {
+        const matches = parameters.filter(
+          (parameter) => parameter.getName() === name && !parameter.isAutomationEnabled(),
+        );
+        return matches.length === 1 ? [{ parameterId: matches[0]!.getUniqueId(), value }] : [];
+      });
+      const documentId = projectSession.read().documentId;
+      await bridged.writeLiveMixerEffectValues(effectEntry.entry, values, () => {
+        const latest = projectSession.read();
+        return (
+          latest.documentId === documentId &&
+          Boolean(
+            latest.data &&
+            findMixerEffect(latest.data, effectEntry.effectId)?.entry === effectEntry.entry,
+          )
+        );
+      });
+      return;
+    }
 
     const gestureId = (update as unknown as { gestureId?: string }).gestureId;
     const params = effectEntry.entry.getParameters();

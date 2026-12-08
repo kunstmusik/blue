@@ -30,8 +30,8 @@ import {
 import { BrowserWindow } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
-import type { Parameter, TempoMap } from '@blue/data';
-import { AutomationCurve, getEngineAutomationPoints } from '@blue/data';
+import type { BlueData, Effect, Parameter, TempoMap } from '@blue/data';
+import { AutomationCurve, describeLiveMixerEffect, getEngineAutomationPoints } from '@blue/data';
 import type { PlaybackClockSnapshot } from '../shared/project-editor';
 import { formatRenderCommandLine, writeTempCsdSnapshot } from './render-command';
 import { revisionLoop, type RuntimeScoreSeekRecovery } from './runtime-score-publication';
@@ -47,6 +47,18 @@ import {
   type RuntimeScorePlaybackStatus,
 } from '../shared/runtime-score-playback';
 
+import {
+  findMixerEffect,
+  mixerEffectIdentity,
+  mixerEndpoint,
+  orderMixerEndpoint,
+} from './live-mixer-project';
+import {
+  LiveMixerReconciliation,
+  type LiveMixerEditCapture,
+  type LiveMixerStartup,
+} from './live-mixer-reconciliation';
+
 export interface EngineControlTrafficObservation {
   readonly readCommands: number;
   readonly readEntries: number;
@@ -57,6 +69,7 @@ import {
   hasEngineFeature,
   OWNER_LIVENESS_FEATURE,
   MIXER_METERING_FEATURE,
+  LIVE_MIXER_REVISION_FEATURE,
 } from '@blue/engine-client/capabilities';
 import type { MeterBindingMapPayload } from '../shared/meter-types';
 import {
@@ -395,6 +408,24 @@ function validateClipsFeedbackPayload(
   return null;
 }
 
+interface MixerPreparation {
+  readonly documentId: string;
+  readonly edits: Array<{
+    revision: number;
+    endpoint: LiveMixerStartup['endpoint'];
+    mixerOnly: boolean;
+    moved: readonly string[];
+  }>;
+  data?: BlueData;
+  readonly values: Map<string, () => void>;
+}
+
+interface MixerStartupWork {
+  readonly lock: symbol;
+  readonly startup: LiveMixerStartup;
+  readonly preparation: MixerPreparation;
+}
+
 type RuntimeScoreDiagnostic = Extract<
   RuntimeScorePlaybackStatus,
   { path: 'runtime' }
@@ -492,6 +523,13 @@ export class EngineBridge {
   private mixerMeteringSupported = false;
   private unsubscribeMeters: (() => void) | null = null;
   private readonly engineSessionKind: EngineSessionKind;
+  private liveMixer: LiveMixerReconciliation | null = null;
+  private startingMixer: MixerStartupWork | null = null;
+  private preparingMixer: MixerPreparation | null = null;
+  private liveMixerData: BlueData | null = null;
+  private liveMixerClock: { frame: number; sampleRate: number } | null = null;
+  private sharedPositionBeat: number | undefined;
+  private mixerHandledRevision: number | null = null;
   private readonly engineRuntime: EngineRuntimeService | null;
   private readonly automationSyncIntervalMs = 33;
   private readonly pendingAutomationSyncs = new Map<string, PendingAutomationSync>();
@@ -562,12 +600,42 @@ export class EngineBridge {
   private setPlayingState(running: boolean): void {
     if (this.isPlaying === running) return;
     this.isPlaying = running;
-    if (!running) {
-      this.unsubscribeMeters?.();
-      this.unsubscribeMeters = null;
+    this.playbackStateChangeCallback?.(running);
+  }
+
+  private subscribeToMeters(
+    session: EngineSession,
+    client: EngineClient,
+    meterBindingMap?: MeterBindingMapPayload,
+    isCurrent?: () => boolean,
+  ): void {
+    if (!this.mixerMeteringSupported) return;
+    if (meterBindingMap) broadcastToWorkbenchWindows('meter-binding-map', meterBindingMap);
+    this.unsubscribeMeters = client.onEngineMeters((frame) => {
+      if (isSessionActive(session, this.activeSession) && (isCurrent?.() ?? true)) {
+        broadcastToWorkbenchWindows('meter-frame', frame);
+      }
+    });
+  }
+
+  private releaseActiveSession(): EngineSession | null {
+    const session = this.activeSession;
+    this.liveMixer?.close();
+    this.liveMixer = null;
+    this.liveMixerData = null;
+    this.liveMixerClock = null;
+    this.sharedPositionBeat = undefined;
+    this.mixerHandledRevision = null;
+    this.activeSession = null;
+    this.sharedPlaybackSession = null;
+    // A parked shared graph still owns metering even when transport is stopped.
+    const unsubscribeMeters = this.unsubscribeMeters;
+    this.unsubscribeMeters = null;
+    unsubscribeMeters?.();
+    if (unsubscribeMeters || this.isPlaying) {
       broadcastToWorkbenchWindows('meter-reset', {});
     }
-    this.playbackStateChangeCallback?.(running);
+    return session;
   }
 
   async probeMixerMeteringSupport(): Promise<boolean> {
@@ -581,6 +649,274 @@ export class EngineBridge {
       }
     }
     return this.mixerMeteringSupported;
+  }
+
+  async probeLiveMixerRevisionSupport(): Promise<boolean> {
+    if (!this.engineRuntime) return false;
+    const result = await this.engineRuntime.probe(undefined, { useConfiguredLibrary: true });
+    return Boolean(
+      result.ok &&
+      result.report &&
+      result.report.csound.runtimeScoreHost === 'available' &&
+      hasEngineFeature(result.report.engine, LIVE_MIXER_REVISION_FEATURE),
+    );
+  }
+
+  reconcileLiveMixer(
+    data: BlueData,
+    documentId: string,
+    revision: number,
+    mixerOnly: boolean,
+    moved: readonly string[] = [],
+    valuesOnly = false,
+  ): boolean {
+    const startup = this.startingMixer?.preparation ?? this.preparingMixer;
+    if (startup?.documentId === documentId) {
+      startup.data = data;
+      if (!valuesOnly) {
+        startup.edits.push({
+          revision,
+          endpoint: mixerEndpoint(data),
+          mixerOnly,
+          moved: [...moved],
+        });
+      }
+      return mixerOnly;
+    }
+    const mixer = this.liveMixer;
+    if (!mixer || mixer.documentId !== documentId) return false;
+    this.liveMixerData = data;
+    const tempo = data.getScore().getTimeContext().getTempoMap();
+    const clip = this.runtimeScoreSession?.lastClipObservation;
+    const clock = this.liveMixerClock;
+    const start = data.getRenderStartTime();
+    const frameBeat = clip
+      ? tempo.secondsToBeats(Number(clip.frame) / clip.sampleRate)
+      : clock
+        ? tempo.secondsToBeats(tempo.beatsToSeconds(start) + clock.frame / clock.sampleRate)
+        : start;
+    const beat =
+      this.sharedPositionBeat ??
+      (clip ? frameBeat : (this.runtimeScoreSession?.status?.positionBeat ?? frameBeat));
+    const handled =
+      mixer.commit(revision, mixerEndpoint(data, mixer.siteOrder, beat), !mixerOnly, moved) ||
+      valuesOnly;
+    if (handled && mixerOnly) this.mixerHandledRevision = revision;
+    return handled && mixerOnly;
+  }
+
+  beginMixerPreparation(documentId: string): () => void {
+    const preparation: MixerPreparation = { documentId, edits: [], values: new Map() };
+    this.preparingMixer = preparation;
+    return () => {
+      if (this.preparingMixer === preparation) this.preparingMixer = null;
+    };
+  }
+
+  acceptsLiveMixerEdits(documentId: string): boolean {
+    return (
+      this.startingMixer?.startup.documentId === documentId ||
+      this.preparingMixer?.documentId === documentId ||
+      this.liveMixer?.documentId === documentId
+    );
+  }
+
+  async writeLiveMixerEffectValues(
+    effect: Effect,
+    values: readonly { parameterId: string; value: number }[],
+    isCurrent?: () => boolean,
+  ): Promise<void> {
+    const staged = this.startingMixer?.preparation ?? this.preparingMixer;
+    if (staged) {
+      staged.values.set(`number:${mixerEffectIdentity(effect)}`, () => {
+        void this.writeLiveMixerEffectValues(effect, values, isCurrent);
+      });
+      return;
+    }
+    const owner = this.liveMixer;
+    const client = this.getClient();
+    if (!owner || !client) return;
+    const id = mixerEffectIdentity(effect);
+    const definition = describeLiveMixerEffect(effect);
+    if (
+      await owner.writeEffectNumbers(
+        id,
+        definition,
+        values,
+        () => this.liveMixer === owner && (isCurrent?.() ?? true),
+      )
+    )
+      return;
+    const bindings = owner.getEffectBindings(id, definition);
+    if (!bindings) return;
+    const updates = values.flatMap(({ parameterId, value }) => {
+      const name = bindings.get(parameterId);
+      return name && Number.isFinite(value) ? [{ name, value }] : [];
+    });
+    const canSend = () =>
+      this.liveMixer === owner &&
+      owner.getEffectBindings(id, definition) === bindings &&
+      (isCurrent?.() ?? true);
+    for (let start = 0; start < updates.length && canSend(); start += MAX_BATCH_CHANNELS) {
+      const applied = await client.setChannels(updates.slice(start, start + MAX_BATCH_CHANNELS), {
+        canSend,
+      });
+      if (!applied.ok) return;
+    }
+  }
+
+  acceptsMixerStringControls(documentId: string): boolean {
+    return (
+      this.startingMixer?.startup.documentId === documentId ||
+      this.preparingMixer?.documentId === documentId ||
+      (this.liveMixer?.documentId === documentId && this.liveMixer.supportsScopedControls())
+    );
+  }
+
+  async writeLiveMixerEffectString(
+    effect: Effect,
+    widgetId: string,
+    value: string,
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    const id = mixerEffectIdentity(effect);
+    const staged = this.startingMixer?.preparation ?? this.preparingMixer;
+    if (staged) {
+      staged.values.set(JSON.stringify(['string', id, widgetId]), () => {
+        void this.writeLiveMixerEffectString(effect, widgetId, value, isCurrent);
+      });
+      return;
+    }
+    const mixer = this.liveMixer;
+    if (!mixer) return;
+    await mixer.writeEffectString(
+      id,
+      describeLiveMixerEffect(effect),
+      widgetId,
+      value,
+      () => this.liveMixer === mixer && isCurrent(),
+    );
+  }
+
+  isMixerEffectAudible(entry: { id: string; definitionKey: string }): boolean {
+    return this.liveMixer?.getEffectBindings(entry.id, entry.definitionKey) !== undefined;
+  }
+
+  private syncColdMixerAutomations(ids: readonly string[]) {
+    const data = this.liveMixerData;
+    const mixer = this.liveMixer;
+    if (!data || !mixer) return;
+    const parameters = ids.flatMap((id) => {
+      const effect = findMixerEffect(data, id)?.entry;
+      if (!effect) return [];
+      const bindings = mixer.getEffectBindings(id, describeLiveMixerEffect(effect));
+      if (!bindings) return [];
+      return effect.getParameters().flatMap((parameter) => {
+        const channel = bindings.get(parameter.getUniqueId());
+        if (!channel) return [];
+        parameter.setCompilationVarName(channel);
+        return parameter.isAutomationEnabled() ? [parameter.deepCopy('history') as Parameter] : [];
+      });
+    });
+    if (parameters.length) {
+      void this.syncAutomationParameters(parameters, {
+        renderStartTime: data.getRenderStartTime(),
+        tempoMap: data.getScore().getTimeContext().getTempoMap(),
+      }).catch((error: unknown) =>
+        console.error('[EngineBridge] Mixer automation sync failed', error),
+      );
+    }
+  }
+
+  hasLiveMixerRevision(): boolean {
+    return this.liveMixer !== null;
+  }
+
+  handledLiveMixerRevision(revision: number): boolean {
+    return this.mixerHandledRevision === revision;
+  }
+
+  private async startLiveMixer(
+    startup: LiveMixerStartup | undefined,
+    client: EngineClient,
+    session: EngineSession,
+  ) {
+    if (!startup || !client.supportsLiveMixerRevision()) return;
+    const capturePath = process.env.BLUE_LIVE_MIXER_EDITS_PATH;
+    let writes = Promise.resolve();
+
+    const isCurrent = () => isSessionActive(session, this.activeSession);
+    for (let attempt = 0; attempt < 25 && isCurrent(); attempt += 1) {
+      const result = await client.getMixerRevisionStatus();
+      if (!result.ok || !result.status.configured || !isCurrent()) return;
+      if (result.status.ready) {
+        const { status } = result;
+        const capture = capturePath
+          ? (record: LiveMixerEditCapture) => {
+              const { fence, receipt, ...timing } = record;
+              writes = writes
+                .then(async () => {
+                  const observed = isCurrent() ? await client.getMixerRevisionStatus() : undefined;
+                  const resources =
+                    observed?.ok && observed.status.engineGeneration === fence.engineGeneration
+                      ? {
+                          audibleRevision: observed.status.audibleRevision,
+                          frame: observed.status.frame,
+                          sampleRate: observed.status.sampleRate,
+                          coldOwned: observed.status.coldOwned,
+                          coldReserved: observed.status.coldReserved,
+                          draining: observed.status.draining,
+                          snapshot: observed.status.snapshot,
+                        }
+                      : undefined;
+                  const line = JSON.stringify(
+                    {
+                      schemaVersion: 1,
+                      ...fence,
+                      ...timing,
+                      ...receipt,
+                      maxSites: status.maxSites,
+                      maxEntries: status.maxEntries,
+                      maxReceipts: status.maxReceipts,
+                      resources,
+                    },
+                    (_key, value: unknown) =>
+                      typeof value === 'bigint' ? value.toString() : value,
+                  );
+                  await fs.promises.appendFile(capturePath, `${line}\n`);
+                })
+                .catch((error: unknown) =>
+                  this.outputCallback?.(`Live mixer capture failed: ${String(error)}\n`, 'stderr'),
+                );
+            }
+          : undefined;
+        const mixer = new LiveMixerReconciliation({
+          ...startup,
+          status,
+          client,
+          isCurrent,
+          capture,
+          onColdApplied: (ids) => this.syncColdMixerAutomations(ids),
+        });
+        this.liveMixer = mixer;
+        const staged = this.startingMixer;
+        if (staged?.startup === startup) {
+          this.startingMixer = null;
+          const { preparation } = staged;
+          if (this.preparingMixer === preparation) this.preparingMixer = null;
+          this.liveMixerData = preparation.data ?? null;
+          for (const { revision, endpoint, mixerOnly, moved } of preparation.edits) {
+            const compiledOrder = orderMixerEndpoint(endpoint, mixer.siteOrder);
+            if (mixer.commit(revision, compiledOrder, !mixerOnly, moved) && mixerOnly) {
+              this.mixerHandledRevision = revision;
+            }
+          }
+          for (const apply of preparation.values.values()) apply();
+        }
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
   }
 
   isMixerMeteringSupported(): boolean {
@@ -624,8 +960,6 @@ export class EngineBridge {
     this.awaitingPlaybackTerminalState = false;
     this.pendingPolledTerminalState = null;
     this.lastEngineStateSequence = 0;
-    this.unsubscribeMeters?.();
-    this.unsubscribeMeters = null;
   }
 
   private startStatePolling(sessionId: number): void {
@@ -1096,6 +1430,17 @@ export class EngineBridge {
     return false;
   }
 
+  /** The startup observer identifies the performance even when the transport has moved on. */
+  discardClipsStartup(
+    observe: NonNullable<RuntimeScoreStartup['onClipsStatus']>,
+  ): Promise<boolean> | undefined {
+    const session = this.activeSession;
+    const runtime = this.runtimeScoreSession;
+    if (!session || runtime?.onClipsStatus !== observe || session.getClient() !== runtime.client)
+      return;
+    return this.killEngine(undefined, session);
+  }
+
   async publishClipRevision(candidate: RuntimeScoreRevision, isCurrent: () => boolean) {
     const runtime = this.runtimeScoreSession;
     if (!runtime?.onClipsStatus)
@@ -1320,6 +1665,9 @@ export class EngineBridge {
       return;
     }
 
+    if (snapshot.running && snapshot.sampleRate > 0) {
+      this.liveMixerClock = { frame: snapshot.sampleFrames, sampleRate: snapshot.sampleRate };
+    }
     if (source === 'pubsub' && snapshot.running) {
       this.sendPlaybackClock({
         sessionId: this.playbackSessionId,
@@ -1458,10 +1806,9 @@ export class EngineBridge {
     }
 
     this.terminalCleanupPromise = (async () => {
+      const session = this.releaseActiveSession();
       this.setPlayingState(false);
       const stopReason = snapshot.stopReason ?? 'none';
-      const session = this.activeSession;
-      this.activeSession = null;
       if (session) {
         await session.shutdown('terminal-state');
       }
@@ -1501,7 +1848,11 @@ export class EngineBridge {
     this.runtimeScoreSession = null;
   }
 
-  private async killEngine(runtimeDiagnostic?: RuntimeScoreDiagnostic): Promise<boolean> {
+  private async killEngine(
+    runtimeDiagnostic?: RuntimeScoreDiagnostic,
+    expectedSession = this.activeSession,
+  ): Promise<boolean> {
+    if (this.activeSession !== expectedSession) return true;
     this.broadcastRuntimeScoreStopped(runtimeDiagnostic);
     const pendingTerminalCleanup = this.terminalCleanupPromise;
     if (pendingTerminalCleanup) {
@@ -1513,13 +1864,13 @@ export class EngineBridge {
         );
       }
     }
+    if (this.activeSession !== expectedSession) return true;
 
     this.resetPlaybackTracking();
     this.clearPendingAutomationSyncs();
+    const session = this.releaseActiveSession();
     this.setPlayingState(false);
     this.terminalCleanupPromise = null;
-    const session = this.activeSession;
-    this.activeSession = null;
     if (session) {
       try {
         const result = await session.shutdown('kill');
@@ -1812,7 +2163,7 @@ export class EngineBridge {
 
             this.resetPlaybackTracking();
             this.clearPendingAutomationSyncs();
-            this.activeSession = null;
+            this.releaseActiveSession();
             this.setPlayingState(false);
 
             const cleanupResult = await session.shutdown('process-exit');
@@ -1862,33 +2213,42 @@ export class EngineBridge {
 
       try {
         const resp = await stopClientWithTimeout(client);
+        if (this.activeSession !== session) {
+          await this.terminalCleanupPromise;
+          return;
+        }
         console.log(`[EngineBridge] stop: ${resp.ok ? 'OK' : 'FAILED'} ${resp.message}`);
         if (!resp.ok) {
-          await this.killEngine({
-            kind: 'failed',
-            reason: `Engine stop failed: ${resp.message}`,
-          });
-          if (emitStatus && wasPlaying) {
+          await this.killEngine(
+            { kind: 'failed', reason: `Engine stop failed: ${resp.message}` },
+            session,
+          );
+          if (emitStatus && wasPlaying && !this.activeSession) {
             this.sendPlaybackStatus('error', `Engine stop failed: ${resp.message}`);
           }
         } else if (this.terminalCleanupPromise) {
           await this.terminalCleanupPromise;
         } else if (this.awaitingPlaybackTerminalState) {
           const stateResp = await client.getEngineState();
+          if (this.activeSession !== session) {
+            await this.terminalCleanupPromise;
+            return;
+          }
           if (!stateResp.ok || !stateResp.state || stateResp.state.state !== 'stopped') {
             throw new Error(stateResp.message || 'Engine did not reach the stopped state');
           }
           await this.finalizePlaybackFromEngine(stateResp.state, 'stop-command');
         } else {
-          await this.killEngine();
+          await this.killEngine(undefined, session);
         }
       } catch (err) {
+        if (this.activeSession !== session) return;
         console.warn(
           `[EngineBridge] stop command error: ${err instanceof Error ? err.message : String(err)}`,
         );
         const reason = err instanceof Error ? err.message : String(err);
-        await this.killEngine({ kind: 'failed', reason });
-        if (emitStatus && wasPlaying) {
+        await this.killEngine({ kind: 'failed', reason }, session);
+        if (emitStatus && wasPlaying && !this.activeSession) {
           this.sendPlaybackStatus('error', reason);
         }
       }
@@ -1917,6 +2277,7 @@ export class EngineBridge {
     fence?: EnginePlaybackFence,
     runtime?: RuntimeScoreStartup,
     shared?: SharedPlaybackStartup & { connect: (handle: SharedPlaybackEngineHandle) => void },
+    liveMixer?: LiveMixerStartup,
   ): Promise<EngineOperationResult> {
     if (
       runtime?.onClipsStatus &&
@@ -1941,6 +2302,13 @@ export class EngineBridge {
     }
     const playbackLock = Symbol();
     this.playbackLock = playbackLock;
+    if (liveMixer) {
+      const preparation =
+        this.preparingMixer?.documentId === liveMixer.documentId
+          ? this.preparingMixer
+          : { documentId: liveMixer.documentId, edits: [], values: new Map() };
+      this.startingMixer = { lock: playbackLock, startup: liveMixer, preparation };
+    }
     this.setWorkingDirectory(workingDirectory);
 
     let capturedSession: EngineSession | null = null;
@@ -2027,8 +2395,8 @@ export class EngineBridge {
       const postStartEngineFenced = await abortIfFenced();
       if (postStartEngineFenced) return postStartEngineFenced;
 
-      const client = this.activeSession?.getClient();
-      if (!client) {
+      const client = capturedSession?.getClient();
+      if (!capturedSession || !client) {
         const cleaned = await this.killEngine();
         return {
           ok: false,
@@ -2287,7 +2655,7 @@ export class EngineBridge {
         };
       }
 
-      if (shared && sharedOwner && capturedSession) {
+      if (shared && sharedOwner) {
         const deadline = Date.now() + 1500;
         let adopted = false;
         do {
@@ -2306,19 +2674,14 @@ export class EngineBridge {
           return await runtimeFallback(
             'Blue Engine could not confirm its initial shared Score revision.',
           );
+        await this.startLiveMixer(liveMixer, client, capturedSession);
         const afterSharedStartFenced = await abortIfFenced();
         if (afterSharedStartFenced) return afterSharedStartFenced;
-        if (this.mixerMeteringSupported) {
-          if (meterBindingMap) broadcastToWorkbenchWindows('meter-binding-map', meterBindingMap);
-          this.unsubscribeMeters?.();
-          this.unsubscribeMeters = client.onEngineMeters((frame) => {
-            broadcastToWorkbenchWindows('meter-frame', frame);
-          });
-        }
         const session = capturedSession;
         const owner = sharedOwner;
         this.sharedPlaybackSession = session;
         const isCurrent = () => shared.isCurrent() && this.activeSession === session;
+        this.subscribeToMeters(session, client, meterBindingMap, isCurrent);
         const requireCurrent = () => {
           if (!isCurrent()) throw new Error('Project audio was replaced or turned off.');
         };
@@ -2333,6 +2696,7 @@ export class EngineBridge {
               response.snapshot.readiness !== 'host-fault'
             )
               throw new Error(`Project audio is ${response.snapshot.readiness}.`);
+            this.sharedPositionBeat = response.snapshot.beat;
             return response.snapshot;
           },
           control: async (command) => {
@@ -2380,6 +2744,18 @@ export class EngineBridge {
         }
       }
 
+      if (liveMixer) {
+        await this.startLiveMixer(liveMixer, client, capturedSession);
+        if (this.activeSession !== capturedSession) {
+          return {
+            ok: false,
+            fenced: true,
+            failureKind: 'project',
+            errorMessage: 'Playback session is no longer current.',
+          };
+        }
+      }
+
       this.setPlayingState(true);
       this.playbackSessionId += 1;
       this.awaitingPlaybackTerminalState = true;
@@ -2388,15 +2764,7 @@ export class EngineBridge {
       this.startStatePolling(this.playbackSessionId);
       if (runtimeSession) void this.refreshRuntimeScoreStatus(runtimeSession);
 
-      if (this.mixerMeteringSupported) {
-        if (meterBindingMap) {
-          broadcastToWorkbenchWindows('meter-binding-map', meterBindingMap);
-        }
-        this.unsubscribeMeters?.();
-        this.unsubscribeMeters = client.onEngineMeters((frame) => {
-          broadcastToWorkbenchWindows('meter-frame', frame);
-        });
-      }
+      this.subscribeToMeters(capturedSession, client, meterBindingMap);
 
       this.sendPlaybackClock({
         sessionId: this.playbackSessionId,
@@ -2424,6 +2792,7 @@ export class EngineBridge {
       throw error;
     } finally {
       if (!observingReaderExit) runtime?.onClipsReadersClosed?.();
+      if (this.startingMixer?.lock === playbackLock) this.startingMixer = null;
       if (this.playbackLock === playbackLock) this.playbackLock = null;
     }
   }
@@ -2435,6 +2804,7 @@ export class EngineBridge {
     workingDirectory?: string | null;
     engineOptions?: string[];
     meterBindingMap?: MeterBindingMapPayload;
+    liveMixer?: LiveMixerStartup;
   }): Promise<SharedPlaybackEngineHandle> {
     if (this.activeSession || this.playbackLock)
       throw new Error('Stop the current performance before enabling shared project audio.');
@@ -2454,6 +2824,7 @@ export class EngineBridge {
           handle = value;
         },
       },
+      options.liveMixer,
     );
     if (!result.ok || !handle) {
       throw new Error(
@@ -3113,7 +3484,7 @@ export class EngineBridge {
     if (session && client && session.isCommandAccepting()) {
       await stopClientWithTimeout(client);
     }
-    await this.killEngine();
+    await this.killEngine(undefined, session);
   }
 
   async killAndWait(): Promise<void> {
@@ -3123,7 +3494,7 @@ export class EngineBridge {
     if (session && client && session.isCommandAccepting()) {
       await stopClientWithTimeout(client);
     }
-    await this.killEngine();
+    await this.killEngine(undefined, session);
   }
 }
 

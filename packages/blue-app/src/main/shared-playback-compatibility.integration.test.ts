@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   AudioClip,
   BlueData,
+  Effect,
   GenericInstrument,
   GenericScore,
   LiveObject,
@@ -43,6 +44,8 @@ import { createRenderFreezeCoordinator } from './render-freeze-coordinator';
 import { SharedProjectPlayback } from './shared-project-playback';
 import {
   assignScoreObjectId,
+  getMixerChannelSnapshotId,
+  getMixerEntrySnapshotId,
   reconcileMixerWithArrangement,
   type ScoreObjectEditorTargetSnapshot,
 } from '../shared/project-editor';
@@ -194,6 +197,113 @@ function fixtureStemTarget(
     },
   };
 }
+
+it.runIf(Boolean(requireStock || sidecar))(
+  'defers a committed mixer effect silently during Clips playback and uses it after reopening audio',
+  async () => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const fixture = createSharedPlaybackProject();
+    const data = BlueData.loadFromString(fixture.data.saveToString());
+    data.getClips().launchQuantization = 'None';
+    const effect = new Effect();
+    effect.setName('Test attenuator');
+    effect.setCode('aout1 = ain1 * 0.5\naout2 = ain2 * 0.5');
+    const app = harness(data, bridge, service, () => true);
+    const history = new ProjectHistory({
+      session: app.project,
+      publishUpdated: () => app.shared.onProjectEdit(),
+    });
+    history.checkpointSave();
+    const start = vi.spyOn(bridge, 'startSharedPlayback');
+    const context = new MockHistoryContext('deferred-mixer-effect');
+    const { documentId, revision } = app.project.read();
+    const addedEffect = () => {
+      const entry = app.project.read().data!.getMixer().getMaster().getPreEffects()[0];
+      return entry instanceof Effect ? entry : undefined;
+    };
+    const bass = () =>
+      app.shared.status().tracks.find(({ trackId }) => trackId === fixture.bassTrackId);
+    try {
+      app.shared.syncProject();
+      expect(
+        await app.shared.command({
+          ...app.shared.status().fence!,
+          type: 'launch',
+          sceneId: fixture.sceneId,
+        }),
+      ).toEqual({ ok: true });
+      await vi.waitFor(() => expect(bass()?.source).toBe('clip'));
+      const instanceId = bass()!.instanceId;
+      const before = app.shared.status().fence!;
+      const engineSession = bridge.getActiveSession();
+
+      expect(
+        await history.commit(
+          context.nextCommitRequest(documentId!, revision, 'Add Mixer Effect', [
+            {
+              mixer: {
+                type: 'addEffectFromLibrary',
+                channelId: getMixerChannelSnapshotId(data.getMixer().getMaster()),
+                chain: 'pre',
+                libraryEffectId: 'test-attenuator',
+                effectXml: effect.saveAsXML().toXml(),
+                entryId: 'test-attenuator',
+              },
+            },
+          ]),
+        ),
+      ).toMatchObject({ status: 'committed' });
+      expect(addedEffect()?.getName()).toBe('Test attenuator');
+      expect(getMixerEntrySnapshotId(addedEffect()!)).toBe('test-attenuator');
+      expect(history.isDirty()).toBe(true);
+
+      // Play waits for edit reconciliation before checking the compiled revision.
+      expect(await app.shared.play()).toBe(false);
+      expect(app.shared.status().reason).toBeUndefined();
+      expect(app.shared.status()).toMatchObject({
+        readiness: 'ready',
+        transport: 'playing',
+        fence: { runToken: before.runToken, appliedRevision: before.appliedRevision },
+      });
+      expect(bridge.getActiveSession()).toBe(engineSession);
+      expect(bass()?.instanceId).toBe(instanceId);
+      expect(start).toHaveBeenCalledTimes(1);
+      const recovery = 'To use the edited Score, click Audio Off, then press Play.';
+      expect(
+        await app.shared.command({ ...app.shared.status().fence!, type: 'join-score' }),
+      ).toEqual({ ok: false, reason: recovery });
+      expect(app.shared.status().reason).toBe(recovery);
+
+      expect(
+        await history.undo(context.nextUndoRequest(documentId!, app.project.read().revision)),
+      ).toMatchObject({ status: 'committed' });
+      expect(addedEffect()).toBeUndefined();
+      expect(history.isDirty()).toBe(false);
+      await vi.waitFor(() =>
+        expect(app.shared.status().fence!.appliedRevision).not.toBe(before.appliedRevision),
+      );
+      expect(bass()?.instanceId).toBe(instanceId);
+
+      expect(
+        await history.redo(context.nextRedoRequest(documentId!, app.project.read().revision)),
+      ).toMatchObject({ status: 'committed' });
+      expect(getMixerEntrySnapshotId(addedEffect()!)).toBe('test-attenuator');
+      expect(await app.shared.play()).toBe(false);
+      expect(
+        await app.shared.command({ ...app.shared.status().fence!, type: 'audio-off' }),
+      ).toEqual({ ok: true });
+      expect(await app.shared.play(), app.shared.status().reason).toBe(true);
+      expect(bridge.getActiveSession()).not.toBe(engineSession);
+      expect(start.mock.calls.at(-1)?.[0].csd.includes('aout1 = ain1 * 0.5')).toBe(true);
+      expect(app.shared.status().reason).toBeUndefined();
+    } finally {
+      await app.dispose();
+    }
+  },
+  15_000,
+);
 
 it.runIf(Boolean(requireStock || sidecar)).each([false, true])(
   'shares one large Score PCM allocation with an unrelated Clip (duplicate Score Track: %s)',

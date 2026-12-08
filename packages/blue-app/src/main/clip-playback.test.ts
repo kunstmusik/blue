@@ -630,7 +630,8 @@ describe('Clips launcher ownership', () => {
   });
 
   it('fences queued launches and late confirmations when the project closes during startup', async () => {
-    const { controller, request, session, start, publish, verse, fill } = launcher();
+    const { controller, request, session, start, publish, stop, verse, fill } = launcher();
+    const discardStart = vi.fn(async () => {});
     let finish!: () => void;
     start.mockImplementationOnce(async (_prepared, candidate, _doc, current, observe) => {
       await new Promise<void>((resolve) => {
@@ -638,6 +639,7 @@ describe('Clips launcher ownership', () => {
       });
       expect(current()).toBe(false);
       observe({ appliedRevision: candidate.revision, frame: 64n, activeInstanceIds: [1n, 2n] });
+      return discardStart;
     });
     const first = controller.command(request(verse.id));
     const queued = controller.command(request(fill.id));
@@ -650,6 +652,8 @@ describe('Clips launcher ownership', () => {
     expect(controller.readStatus()).toMatchObject({ documentId: null, playingClipIds: [] });
     expect(start).toHaveBeenCalledTimes(1);
     expect(publish).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    expect(discardStart).toHaveBeenCalledOnce();
   });
 
   it('checks the exact workspace command and rejects foreign or non-finite fields', () => {
@@ -725,7 +729,7 @@ describe('Clips launcher ownership', () => {
       ok: false,
       reason: 'Engine failed to start.',
     });
-    expect(stop).toHaveBeenCalledTimes(1);
+    expect(stop).not.toHaveBeenCalled();
     expect(controller.ownsPerformance).toBe(false);
     expect(controller.readStatus()).toMatchObject({
       documentId: null,
@@ -737,6 +741,44 @@ describe('Clips launcher ownership', () => {
     const thirdStatus = controller.readStatus();
     expect(thirdStatus.performanceId).toBeTruthy();
     expect(thirdStatus.clockRunning).toBe(true);
+  });
+
+  it('preserves an existing transport and releases prepared readers when the host refuses Clips', async () => {
+    const { controller, request, verse, prepare, start, stop } = launcher();
+    const prepareTrack = prepare.getMockImplementation()!;
+    const release = vi.fn();
+    prepare.mockImplementationOnce((data, selection, compiled, scope) => {
+      scope?.retain({ path: 'prepared.wav', sampleRate: 48000, channels: 1, frames: 64, release });
+      return prepareTrack(data, selection, compiled, scope);
+    });
+    start.mockImplementationOnce(async (_prepared, _candidate, _doc, _current, _observe, close) => {
+      close();
+      throw new Error('Stop Score playback or audition before launching clips.');
+    });
+
+    expect(await controller.command(request(verse.id, 'drum'))).toEqual({
+      ok: false,
+      reason: 'Stop Score playback or audition before launching clips.',
+    });
+    expect(stop).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+    expect(controller.ownsPerformance).toBe(false);
+    expect(await controller.command(request(verse.id, 'drum'))).toEqual({ ok: true });
+  });
+
+  it('discards only the startup session when the host cannot confirm the first launch', async () => {
+    const { controller, request, verse, start, stop } = launcher();
+    const discardStart = vi.fn(async () => {});
+    start.mockResolvedValueOnce(discardStart);
+
+    expect(await controller.command(request(verse.id, 'drum'))).toEqual({
+      ok: false,
+      reason: 'Blue Engine could not confirm the clip change.',
+    });
+    expect(discardStart).toHaveBeenCalledOnce();
+    expect(stop).not.toHaveBeenCalled();
+    expect(controller.ownsPerformance).toBe(false);
+    expect(await controller.command(request(verse.id, 'drum'))).toEqual({ ok: true });
   });
 
   it('cancels a preparing first launch before engine admission via stop-clip or cancel-launch', async () => {

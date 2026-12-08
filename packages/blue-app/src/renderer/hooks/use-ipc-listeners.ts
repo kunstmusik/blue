@@ -195,7 +195,18 @@ export function useIPCListeners(): void {
     const runtimeKey = (documentId: string, revision: number) => `${documentId}:${revision}`;
     const applyRuntimeOutcomeEvent = (event: ProjectRuntimeOutcomeEvent) => {
       if (event.clearPerformanceKind) {
-        pendingRuntimeOutcomes.delete(runtimeKey(event.documentId, event.revision));
+        const key = runtimeKey(event.documentId, event.revision);
+        const pending = pendingRuntimeOutcomes.get(key);
+        if (pending) {
+          const otherOutcomes = pending.flatMap((item) => {
+            const outcomes = item.outcomes.filter(
+              ({ performanceKind }) => performanceKind !== event.clearPerformanceKind,
+            );
+            return outcomes.length ? [{ ...item, outcomes }] : [];
+          });
+          if (otherOutcomes.length) pendingRuntimeOutcomes.set(key, otherOutcomes);
+          else pendingRuntimeOutcomes.delete(key);
+        }
       }
       const store = useProjectStore.getState();
       store.handleRuntimeOutcomes(event.outcomes, {

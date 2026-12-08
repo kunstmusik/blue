@@ -341,13 +341,16 @@ export class RuntimeScoreMixerGates {
   private readonly appliedSequence = new Map<string, number>();
   private nextSequence = 0;
 
-  constructor(private observed: MixerRouteGraph) {
+  constructor(
+    private observed: MixerRouteGraph,
+    private readonly liveMixer = false,
+  ) {
     this.audible = observed;
-    this.signature = getMixerRouteSignature(observed);
+    this.signature = getMixerRouteSignature(observed, liveMixer);
   }
 
   observe(next: MixerRouteGraph, kind: 'only' | 'mixed'): RuntimeScoreGateChange | undefined {
-    if (getMixerRouteSignature(next) !== this.signature) return undefined;
+    if (getMixerRouteSignature(next, this.liveMixer) !== this.signature) return undefined;
     const owned = kind === 'mixed' ? this.mixed : this.independent;
     const superseded = kind === 'mixed' ? this.independent : this.mixed;
     for (const node of next.nodes) {

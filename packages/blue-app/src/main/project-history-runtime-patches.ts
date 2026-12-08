@@ -2,6 +2,11 @@ import type { ProjectDocumentPatch } from '../shared/project-editor/contract';
 import {
   extractPatchRuntimeWork,
   isDormantClipsCommit,
+  isMixerTopologyRuntimePatch,
+  mixerTopologyHistoryHint,
+  mixerStringControlTargets,
+  type HistoryMixerStringControlPatch,
+  type HistoryMixerTopologyPatch,
   type HistoryDormantClipsPatch,
   type HistoryRuntimeWorkPatch,
   type RuntimeWorkOperation,
@@ -26,11 +31,41 @@ function operationKey(operation: RuntimeWorkOperation): string {
   ]);
 }
 
+function compactMixerIntent(
+  patches: readonly ProjectDocumentPatch[],
+): HistoryMixerTopologyPatch | null {
+  if (patches.length === 0 || !patches.every(isMixerTopologyRuntimePatch)) return null;
+  if (!patches.some(({ mixer }) => mixer && mixer.type !== 'updateEffect')) {
+    const retained = patches.find((patch) => 'historyMixerTopology' in patch);
+    return (retained as HistoryMixerTopologyPatch | undefined) ?? null;
+  }
+  const movedEntryIds = patches.flatMap(({ mixer }) =>
+    mixer &&
+    (mixer.type === 'reorderChainEntry' || mixer.type === 'moveChainEntryAcrossChains') &&
+    mixer.entryId
+      ? [mixer.entryId]
+      : [],
+  );
+  return movedEntryIds.length
+    ? { ...mixerTopologyHistoryHint, movedEntryIds }
+    : mixerTopologyHistoryHint;
+}
+
+function stringMixerIntent(
+  patches: readonly ProjectDocumentPatch[],
+): HistoryMixerStringControlPatch | null {
+  const controls = patches.map(mixerStringControlTargets);
+  if (controls.length === 0 || controls.some((group) => group.length === 0)) return null;
+  return { historyMixerStringControls: controls.flat() };
+}
+
 /** A structural fallback rebuilds the Score. Gate reconciliation reads restored canonical flags. */
 export function structuralRuntimeInverse(
   forward: readonly ProjectDocumentPatch[],
 ): ProjectDocumentPatch[] {
   if (isDormantClipsCommit(forward)) return [dormantClipsHint];
+  const mixer = stringMixerIntent(forward) ?? compactMixerIntent(forward);
+  if (mixer) return [mixer];
   const structural: ProjectDocumentPatch = { orchestra: { type: 'structuralChange' } as never };
   for (const patch of forward) {
     const gate = extractPatchRuntimeWork(patch).operations.find((op) => op.kind === 'mixer-gates');
@@ -50,11 +85,19 @@ export function compactHistoryRuntimePatches(
   prefer: 'first' | 'last' = 'last',
 ): ProjectDocumentPatch[] {
   if (isDormantClipsCommit(patches)) return [dormantClipsHint];
+  const mixer = stringMixerIntent(patches) ?? compactMixerIntent(patches);
+  if (mixer) return [mixer];
   const seen = new Set<string>(),
     restart = new Set<string>(),
     result: ProjectDocumentPatch[] = [];
   const ordered = prefer === 'last' ? [...patches].reverse() : patches;
   for (const patch of ordered) {
+    const strings = stringMixerIntent([patch]);
+    if (strings) {
+      if (prefer === 'last') result.unshift(strings);
+      else result.push(strings);
+      continue;
+    }
     const work = extractPatchRuntimeWork(patch);
     work.restartRequiredOwnerIds.forEach((owner) => restart.add(owner));
     const operations = work.operations.filter((operation) => {

@@ -31,6 +31,32 @@ function collectAllMixerChannels(mixer: MixerSnapshot): MixerChannelSnapshot[] {
   ];
 }
 
+function describesEffectGesture(mixer: MixerSnapshot, patch: MixerPatch): boolean {
+  if (patch.type === 'pasteChainEntries') {
+    return (
+      patch.payload.entries.length > 0 &&
+      patch.payload.entries.every(({ kind }) => kind === 'effect')
+    );
+  }
+  if (
+    patch.type !== 'removeChainEntry' &&
+    patch.type !== 'duplicateChainEntry' &&
+    patch.type !== 'reorderChainEntry' &&
+    patch.type !== 'moveChainEntryAcrossChains'
+  )
+    return false;
+  const across = patch.type === 'moveChainEntryAcrossChains';
+  const channelId = across ? patch.fromChannelId : patch.channelId;
+  const chain = across ? patch.fromChain : patch.chain;
+  const channel = collectAllMixerChannels(mixer).find(({ id }) => id === channelId);
+  const entries = chain === 'pre' ? channel?.preChain : channel?.postChain;
+  const selected =
+    patch.type === 'reorderChainEntry'
+      ? entries?.[patch.from]
+      : entries?.find(({ entryId }) => entryId === patch.entryId);
+  return selected?.kind === 'effect';
+}
+
 function effectTopologyEntryKey(entry: MixerChannelSnapshot['preChain'][number]): string | null {
   if (entry.kind !== 'effect') return null;
   return `${entry.entryId}:${entry.name}:${entry.enabled ? '1' : '0'}:${entry.numIns}:${entry.numOuts}:${entry.style}:${entry.code}:${entry.comments}:${entry.effectXml ?? ''}`;
@@ -164,6 +190,10 @@ function sameEffectNodes(
 export default function MixerPanel(): React.ReactElement {
   const loaded = useProjectStore((state) => state.loaded);
   const mixer = useProjectStore((state) => state.mixer);
+  const mixerIssue = useProjectStore(
+    (state) =>
+      state.runtimeOutcomes.find(({ performanceKind }) => performanceKind === 'mixer')?.message,
+  );
   const setMixerPanning = useProjectStore((state) => state.setMixerPanning);
   const setMixerPanLaw = useProjectStore((state) => state.setMixerPanLaw);
   const setMixerPanBoost = useProjectStore((state) => state.setMixerPanBoost);
@@ -275,11 +305,11 @@ export default function MixerPanel(): React.ReactElement {
       void applyProjectDocumentPatch(
         { mixer: mixerPatch },
         {
-          label: mixerPatchActionLabel(mixerPatch),
+          label: mixerPatchActionLabel(mixerPatch, describesEffectGesture(getMixer(), mixerPatch)),
         },
       );
     },
-    [applyProjectDocumentPatch],
+    [applyProjectDocumentPatch, getMixer],
   );
 
   const handleOpenEffectInterface = useCallback(
@@ -406,6 +436,12 @@ export default function MixerPanel(): React.ReactElement {
             <Settings className="h-3.5 w-3.5" />
           </button>
         </div>
+
+        <p role="status">
+          {mixerIssue ? (
+            <span className="block px-2 py-1 text-role-callout text-app-warning">{mixerIssue}</span>
+          ) : null}
+        </p>
 
         <div className="mixer-main">
           <div className="mixer-channels-scroll">

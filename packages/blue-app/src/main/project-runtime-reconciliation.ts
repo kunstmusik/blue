@@ -216,6 +216,8 @@ export interface PatchRuntimeClassificationOptions {
 }
 
 export interface ProjectRuntimeReconciliationOptions {
+  /** Returns true when the active timeline's mixer revision owns this whole commit. */
+  onLiveMixerCommit?: (request: CommittedRuntimeRevision) => boolean;
   /** Queues canonical Score preparation independently of Blue Live and channel work. */
   onRuntimeScoreCommit?: (
     request: CommittedRuntimeRevision,
@@ -526,7 +528,7 @@ function classifyMixerPatch(
     }
     case 'updateEffect': {
       const works: PatchRuntimeWork[] = [];
-      const ownerKey = `${patch.channelId}:${patch.entryId}`;
+      const ownerKey = `effect:${patch.entryId}`;
       for (const key of Object.keys(patch.patch) as Array<keyof typeof patch.patch>) {
         if (key === 'bsbInterface') {
           works.push(classifyBsbInterfacePatch(patch.patch.bsbInterface, ownerKey));
@@ -730,6 +732,63 @@ export interface HistoryDormantClipsPatch extends ProjectDocumentPatch {
   readonly historyDormantClips: true;
 }
 
+interface MixerStringControlTarget {
+  readonly effectId: string;
+  readonly widgetId: string;
+}
+
+export type HistoryMixerStringControlPatch = ProjectDocumentPatch & {
+  readonly historyMixerStringControls: readonly MixerStringControlTarget[];
+};
+
+/** Preserve the owner and property through replay. Values are read from the accepted endpoint. */
+export function mixerStringControlTargets(
+  patch: ProjectDocumentPatch,
+): readonly MixerStringControlTarget[] {
+  if ('historyMixerStringControls' in patch) {
+    return (patch as HistoryMixerStringControlPatch).historyMixerStringControls;
+  }
+  const mixer = patch.mixer;
+  if (
+    Object.keys(patch).length !== 1 ||
+    mixer?.type !== 'updateEffect' ||
+    Object.keys(mixer.patch).length !== 1
+  )
+    return [];
+  const bsb = mixer.patch.bsbInterface;
+  if (
+    bsb?.type !== 'updateWidgetProperties' ||
+    Object.keys(bsb.properties).length !== 1 ||
+    typeof bsb.properties.fileName !== 'string'
+  )
+    return [];
+  return [{ effectId: mixer.entryId, widgetId: bsb.widgetId }];
+}
+
+export type HistoryMixerTopologyPatch = ProjectDocumentPatch & {
+  readonly historyMixerTopology: true;
+  readonly movedEntryIds?: readonly string[];
+};
+
+export const mixerTopologyHistoryHint: HistoryMixerTopologyPatch = { historyMixerTopology: true };
+export function isMixerTopologyRuntimePatch(patch: ProjectDocumentPatch): boolean {
+  if ('historyMixerTopology' in patch) return true;
+  if (Object.keys(patch).some((key) => key !== 'mixer')) return false;
+  switch (patch.mixer?.type) {
+    case 'addEffectFromLibrary':
+    case 'updateEffect':
+    case 'removeChainEntry':
+    case 'reorderChainEntry':
+    case 'moveChainEntryAcrossChains':
+    case 'duplicateChainEntry':
+    case 'copyChainEntry':
+    case 'pasteChainEntries':
+      return true;
+    default:
+      return false;
+  }
+}
+
 export function isDormantClipsCommit(patches: readonly ProjectDocumentPatch[]): boolean {
   return (
     patches.length > 0 &&
@@ -751,6 +810,8 @@ export function extractPatchRuntimeWork(
   options: PatchRuntimeClassificationOptions = {},
 ): PatchRuntimeWork {
   if ('historyDormantClips' in patch) return emptyPatchWork();
+  if ('historyMixerTopology' in patch || 'historyMixerStringControls' in patch)
+    return restartWork('mixer');
   if ('historyRuntimeWork' in patch) {
     const work = (patch as HistoryRuntimeWorkPatch).historyRuntimeWork;
     if (!options.runtimeScoreOwned || !work.operations.some(isMixerGatesMarker)) return work;
@@ -882,6 +943,7 @@ export class ProjectRuntimeReconciliation {
   private latestRuntimeCommit?: { documentId: string; revision: number };
   private readonly resolveRuntimeScoreGateChange: ProjectRuntimeReconciliationOptions['resolveRuntimeScoreGateChange'];
   private readonly onRuntimeScoreCommit: ProjectRuntimeReconciliationOptions['onRuntimeScoreCommit'];
+  private readonly onLiveMixerCommit: ProjectRuntimeReconciliationOptions['onLiveMixerCommit'];
   private readonly performances = new Map<PerformanceKind, ActivePerformance>();
   private readonly onOutcome: (
     outcome: ProjectRuntimeOutcome,
@@ -904,6 +966,7 @@ export class ProjectRuntimeReconciliation {
 
   constructor(options: ProjectRuntimeReconciliationOptions = {}) {
     this.onRuntimeScoreCommit = options.onRuntimeScoreCommit;
+    this.onLiveMixerCommit = options.onLiveMixerCommit;
     this.resolveRuntimeScoreGateChange = options.resolveRuntimeScoreGateChange;
     this.onOutcome = options.onOutcome ?? (() => undefined);
     this.operationTimeoutMs = options.operationTimeoutMs ?? 1000;
@@ -1194,6 +1257,7 @@ export class ProjectRuntimeReconciliation {
     request: CommittedRuntimeRevision,
     standardWorks = request.patches.map((patch) => extractPatchRuntimeWork(patch)),
     change?: RuntimeScoreGateChange,
+    mixerHandled = false,
   ): RuntimeWorkPlan[] {
     const gates = runtimeGateChange(standardWorks);
     let standardCapability: RuntimeCapability = 'none';
@@ -1205,6 +1269,7 @@ export class ProjectRuntimeReconciliation {
 
     const plans: RuntimeWorkPlan[] = [];
     for (const performance of this.performances.values()) {
+      if (mixerHandled && performance.kind === 'timeline') continue;
       if (performance.kind === 'timeline' && performance.runtimeScoreOwned && gates !== 'only') {
         if (!runtimeScoreBatchWork) {
           const ownedWorks = request.patches.map((patch) =>
@@ -1402,6 +1467,7 @@ export class ProjectRuntimeReconciliation {
   async reconcileCommit(request: CommittedRuntimeRevision): Promise<ProjectRuntimeOutcome[]> {
     if (isDormantClipsCommit(request.patches)) return [];
     this.latestRuntimeCommit = { documentId: request.documentId, revision: request.revision };
+    const mixerHandled = this.onLiveMixerCommit?.(request) ?? false;
     const works = request.patches.map((patch) => extractPatchRuntimeWork(patch));
     const gates = runtimeGateChange(works);
     const timeline = this.performances.get('timeline');
@@ -1410,8 +1476,8 @@ export class ProjectRuntimeReconciliation {
         ? this.resolveRuntimeScoreGateChange?.(gates)
         : undefined;
     const independent = Boolean(timeline?.runtimeScoreOwned && areIndependentChannelWrites(works));
-    this.onRuntimeScoreCommit?.(request, gates, independent);
-    const plans = this.planCommit(request, works, change);
+    if (!mixerHandled) this.onRuntimeScoreCommit?.(request, gates, independent);
+    const plans = this.planCommit(request, works, change, mixerHandled);
     if (plans.length === 0) return [];
 
     const outcomes = await Promise.all(plans.map((plan) => this.enqueuePlan(plan, independent)));

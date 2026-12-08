@@ -21,7 +21,7 @@ import {
 } from '@blue/data';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { clipsHistory } from '../clips-history-test-support';
-import { forkProjectGraph } from '../project-history-graph';
+import { createHistoryLibraryAdapter } from './project-history-test-support';
 import { UnifiedLibraryProjectAdapter } from './project-adapter';
 
 function projectData(): BlueData {
@@ -51,34 +51,6 @@ function projectData(): BlueData {
   return data;
 }
 
-function createClipsLibraryAdapter({
-  session,
-  history,
-}: Pick<ReturnType<typeof clipsHistory>, 'session' | 'history'>) {
-  return new UnifiedLibraryProjectAdapter((options) => {
-    const snap = session.read();
-    if (!options) return { data: snap.data!, sessionId: snap.sessionId, revision: snap.revision };
-    const candidate = forkProjectGraph(snap.data!, new Set(options.rootFields));
-    return {
-      data: candidate,
-      sessionId: snap.sessionId,
-      revision: snap.revision,
-      commit: async (label = 'Update library') => {
-        const receipt = await history.commitPreparedStructuralMutation({
-          label,
-          candidate,
-          rootFields: options.rootFields,
-          expectedDocumentId: snap.documentId!,
-          expectedSessionId: snap.sessionId,
-          expectedRevision: snap.revision,
-        });
-        if (!receipt.changed) throw new Error(receipt.error ?? 'Library did not change');
-        return receipt.revision;
-      },
-    };
-  });
-}
-
 describe('UnifiedLibraryProjectAdapter', () => {
   it('validates a library definition used only by a clip and restores the cell on undo', async () => {
     const { data, group, session, history, undo, redo } = clipsHistory();
@@ -98,7 +70,7 @@ describe('UnifiedLibraryProjectAdapter', () => {
       mode: 'loop',
       item: instance,
     });
-    const adapter = createClipsLibraryAdapter({ session, history });
+    const adapter = createHistoryLibraryAdapter({ session, history });
     const key = adapter.list('soundObject')[0]!.key;
     const editor = adapter.getEditorSource(key)!;
     const incompatible = new PolyObject();
@@ -162,7 +134,7 @@ describe('UnifiedLibraryProjectAdapter', () => {
       item: frozen,
     });
 
-    const adapter = createClipsLibraryAdapter(fixture);
+    const adapter = createHistoryLibraryAdapter(fixture);
     const current = () => session.read().data!;
     const cell = () => current().getClips().getCell(sceneId, groupId, trackId);
     const definition = () => current().getSoundObjectLibrary().getObjectById(libraryId);

@@ -1,5 +1,5 @@
 import type { RuntimeScorePublicationResult } from './runtime-score-publication';
-import type { RuntimeScorePreparation, SharedScorePreparation } from '@blue/data';
+import type { LiveMixerEntry, RuntimeScorePreparation, SharedScorePreparation } from '@blue/data';
 import {
   encodeRuntimeScoreSharedPublish,
   type BatchChannelWriteResult,
@@ -13,6 +13,7 @@ import { getAutomationResolutionText, mapAutomationCurve } from './engine-bridge
 
 type EligibleRuntimeScore = Extract<RuntimeScorePreparation, { eligible: true }>;
 type RuntimeScoreCandidateBody = Omit<RuntimeScoreCandidate, 'owner' | 'expectedAppliedRevision'>;
+type AudibleMixerEffect = (effect: Extract<LiveMixerEntry, { kind: 'effect' }>) => boolean;
 
 type FixedChannel = { name: string; value: number };
 type RevisionOutcome = () => Promise<'applied' | 'not-applied' | 'unknown'>;
@@ -183,6 +184,7 @@ export function makeRuntimeScoreCandidate(
   prepared: EligibleRuntimeScore,
   revision: bigint,
   keys: Map<string, bigint>,
+  isMixerEffectAudible?: AudibleMixerEffect,
 ): RuntimeScoreCandidateBody {
   const events = prepared.events.map((event) => {
     let key = keys.get(event.key);
@@ -197,10 +199,21 @@ export function makeRuntimeScoreCandidate(
     }
     return { ...event, key };
   });
+  const excluded = new Set(
+    isMixerEffectAudible
+      ? prepared.startup.liveMixer?.sites.flatMap(({ entries }) =>
+          entries.flatMap((entry) =>
+            entry.kind === 'effect' && !isMixerEffectAudible(entry)
+              ? entry.numericBindings.map(({ channel }) => channel)
+              : [],
+          ),
+        )
+      : [],
+  );
   const byName = new Map(
     (prepared.startup.parameters ?? []).flatMap((parameter) => {
       const name = parameter.getCompilationVarName();
-      return name ? [[name, parameter] as const] : [];
+      return name && !excluded.has(name) ? [[name, parameter] as const] : [];
     }),
   );
   const fixedChannels: { name: string; value: number }[] = [];
@@ -284,6 +297,7 @@ export function makeSharedPlaybackCandidate(
   clips: readonly RuntimeScoreClip[] = [],
   grid: RuntimeScoreSharedCandidate['clipLaunchGrid'] = [],
   readerEntries: RuntimeScoreSharedCandidate['readerEntries'] = [],
+  isMixerEffectAudible?: AudibleMixerEffect,
 ): RuntimeScoreSharedCandidate {
   qualifySharedPlaybackOrchestra(prepared.startup.csdText);
   const trackKeys = new Map(keys.tracks);
@@ -299,7 +313,12 @@ export function makeSharedPlaybackCandidate(
     trackKeys.set(id, key);
     return key;
   });
-  const legacyBody = makeRuntimeScoreCandidate(prepared, identity.revision, eventKeys);
+  const legacyBody = makeRuntimeScoreCandidate(
+    prepared,
+    identity.revision,
+    eventKeys,
+    isMixerEffectAudible,
+  );
   const candidate: RuntimeScoreSharedCandidate = {
     ...legacyBody,
     automations: [],

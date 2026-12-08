@@ -17,6 +17,7 @@ import {
   type BlueData,
   type ClipPlaybackPreparation,
   type ClipPlaybackSelection,
+  type LiveMixerCompileOptions,
   type PreparedPlaybackClip,
 } from '@blue/data';
 import type { RuntimeScoreClip, RuntimeScoreClipsStatus } from '@blue/engine-client';
@@ -117,6 +118,7 @@ interface PreparationScope {
   retain(lease: PreparedAudioLease, clipId?: string): void;
 }
 type EngineObserver = (status: EngineUpdate | null, error?: string) => void;
+type DiscardClipStartup = (error: unknown) => Promise<void>;
 
 interface ClipPlaybackHost {
   read(): Readonly<ProjectSessionSnapshot>;
@@ -126,6 +128,7 @@ interface ClipPlaybackHost {
     compiled?: Prepared,
     scope?: PreparationScope,
   ): Promise<ClipPlaybackPreparation>;
+  /** The host owns failures until it returns cleanup for an opened session. */
   start(
     prepared: Prepared,
     revision: RuntimeScoreRevision,
@@ -133,7 +136,7 @@ interface ClipPlaybackHost {
     isCurrent: () => boolean,
     observe: EngineObserver,
     readersClosed: () => void,
-  ): Promise<void>;
+  ): Promise<DiscardClipStartup | void>;
   publish(revision: RuntimeScoreRevision, isCurrent: () => boolean): Promise<void>;
   stop(): Promise<void>;
   notify(status: ClipPlaybackStatus): void;
@@ -394,6 +397,7 @@ export async function prepareProjectClips(
     session?: JavaScriptSession;
     runtimeClient?: JavaRuntimeClientContract | null;
     emitMetering?: boolean;
+    liveMixer?: LiveMixerCompileOptions;
     compiled?: Prepared;
     preparation?: Pick<ClipStretchPreparation, 'prepare'>;
     outputPrecision?: 'float32' | 'float64';
@@ -562,6 +566,7 @@ export async function prepareProjectClips(
     {
       layoutManifest: layout.manifest,
       emitMetering: options.emitMetering,
+      liveMixer: options.liveMixer,
       preparedAudioByClipId,
       sharedOrchestra: options.sharedOrchestra,
     },
@@ -1677,10 +1682,11 @@ export class ClipPlaybackController {
     session.pending = revision;
     const owner = session;
     const isCurrent = () => this.performance === owner && isCurrentRequest();
+    let discardStart: DiscardClipStartup | void = undefined;
     try {
       result?.adopt(owner);
       if (starting && prepared) {
-        await this.host.start(
+        discardStart = await this.host.start(
           prepared,
           { ...candidate, fixedChannels: startupChannels(prepared) },
           documentId,
@@ -1693,7 +1699,8 @@ export class ClipPlaybackController {
       }
       // Both host paths return after reading back the applied revision. A very
       // short one-shot can already have completed in that first observation.
-      if (this.performance !== owner) throw new Error('The Clips performance stopped.');
+      if (this.performance !== owner || (starting && !isCurrentRequest()))
+        throw new Error('The Clips performance stopped.');
       if (owner.applied.id !== revision.id)
         throw new Error('Blue Engine could not confirm the clip change.');
       if (!owner.admitted || owner.editError) {
@@ -1702,10 +1709,8 @@ export class ClipPlaybackController {
         this.showPerformance(owner);
       }
     } catch (error) {
-      if (starting && this.performance === owner) {
-        this.reset(owner.sessionId);
-        await this.host.stop();
-      }
+      if (starting && this.performance === owner) this.reset(owner.sessionId);
+      if (discardStart) await discardStart(error);
       throw error;
     } finally {
       if (owner.pending === revision) owner.pending = undefined;
@@ -1731,7 +1736,18 @@ export class ClipPlaybackController {
   }
 
   /** Capture deletions before Undo can restore the same ID. Edits to retained loops take effect at their own wraps. */
-  onProjectEdit(targets?: readonly string[]) {
+  onProjectEdit(targets?: readonly string[], liveMixerHandled = false) {
+    const playing = this.performance;
+    const projected = this.host.read();
+    if (
+      liveMixerHandled &&
+      playing?.documentId === projected.documentId &&
+      playing.sessionId === projected.sessionId &&
+      playing.documentRevision === projected.revision - 1
+    ) {
+      playing.documentRevision = projected.revision;
+      return;
+    }
     const preparingLoopEdit = this.preparation?.purpose === 'edit';
     this.preparation?.controller.abort();
     const current = this.host.read();

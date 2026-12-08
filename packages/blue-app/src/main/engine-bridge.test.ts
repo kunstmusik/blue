@@ -1685,6 +1685,67 @@ i1 0 1
     isCurrent: () => true,
   };
 
+  it.each(['Score', 'Clips'])(
+    'keeps replacement %s playback when discarding an old Clips startup',
+    async (source) => {
+      const { bridge, session } = createRuntimeBridge({
+        supportsRuntimeScoreClips: () => true,
+        getRuntimeScoreClipsStatus: async (owner?: RuntimeScoreOwner) => ({
+          ok: true,
+          status: {
+            readiness: 'ready',
+            owner: owner ?? { sessionId: 0n, generation: 21n },
+            appliedRevision: 1n,
+            frame: 10n,
+            activeInstanceIds: [],
+            queuedInstanceIds: [],
+          },
+        }),
+      });
+      await session.spawn();
+      await session.awaitReady();
+      vi.spyOn(bridge, 'startEngine').mockImplementation(async () => {
+        Object.assign(bridge, { activeSession: session });
+        return { ok: true };
+      });
+      const oldObservation = vi.fn();
+      const observation = vi.fn();
+      const readersClosed = vi.fn();
+      const startup =
+        source === 'Clips'
+          ? { ...runtimeStartup, onClipsStatus: observation, onClipsReadersClosed: readersClosed }
+          : undefined;
+      try {
+        await expect(
+          bridge.playCSD(
+            runtimeCsd,
+            undefined,
+            undefined,
+            undefined,
+            [],
+            undefined,
+            undefined,
+            startup,
+          ),
+        ).resolves.toEqual({ ok: true });
+
+        expect(bridge.discardClipsStartup(oldObservation)).toBeUndefined();
+        expect(bridge.getActiveSession()).toBe(session);
+        expect(bridge.isCurrentlyPlaying()).toBe(true);
+        expect(readersClosed).not.toHaveBeenCalled();
+        if (startup) {
+          await expect(bridge.discardClipsStartup(observation)).resolves.toBe(true);
+          expect(bridge.getActiveSession()).toBeNull();
+          expect(bridge.isCurrentlyPlaying()).toBe(false);
+          expect(readersClosed).toHaveBeenCalledOnce();
+          expect(bridge.discardClipsStartup(observation)).toBeUndefined();
+        }
+      } finally {
+        await bridge.dispose();
+      }
+    },
+  );
+
   it.each([
     { host: 'unsupported-mode', mode: 'clips', succeeds: false },
     { host: 'incompatible-abi', mode: 'clips', succeeds: false },

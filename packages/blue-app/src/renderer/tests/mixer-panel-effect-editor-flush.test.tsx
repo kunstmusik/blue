@@ -21,6 +21,7 @@ declare global {
 interface MockProjectState {
   loaded: boolean;
   mixer: MixerSnapshot;
+  runtimeOutcomes: [];
   setMixerPanning: (enabled: boolean) => void;
   applyProjectDocumentPatch: (patch: { mixer: MixerPatch }) => Promise<void> | void;
   flushPendingPatches: () => Promise<void>;
@@ -43,6 +44,7 @@ const editorRequest: EffectEditorRequest = {
 const { mockProjectState, mockUIState } = vi.hoisted(() => ({
   mockProjectState: {
     loaded: true,
+    runtimeOutcomes: [],
     mixer: {
       enabled: true,
       enableMeters: true,

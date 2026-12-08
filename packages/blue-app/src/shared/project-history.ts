@@ -141,7 +141,7 @@ export interface ProjectHistoryReadRequest {
 export type ProjectRuntimeOutcomeStatus = 'pending' | 'applied' | 'restart-required' | 'failed';
 
 export interface ProjectRuntimeOutcome {
-  performanceKind: 'timeline' | 'blueLive';
+  performanceKind: 'timeline' | 'blueLive' | 'mixer';
   generation: number;
   desiredRevision: number;
   appliedRevision?: number;
@@ -642,7 +642,9 @@ export function isProjectRuntimeOutcome(value: unknown): value is ProjectRuntime
     return false;
   }
   return (
-    (value.performanceKind === 'timeline' || value.performanceKind === 'blueLive') &&
+    (value.performanceKind === 'timeline' ||
+      value.performanceKind === 'blueLive' ||
+      value.performanceKind === 'mixer') &&
     isSafeNonNegativeInteger(value.generation) &&
     isSafeNonNegativeInteger(value.desiredRevision) &&
     (value.appliedRevision === undefined || isSafeNonNegativeInteger(value.appliedRevision)) &&
@@ -981,7 +983,8 @@ export function isProjectRuntimeOutcomeEvent(value: unknown): value is ProjectRu
     candidate.outcomes.every(isProjectRuntimeOutcome) &&
     (candidate.clearPerformanceKind === undefined ||
       candidate.clearPerformanceKind === 'timeline' ||
-      candidate.clearPerformanceKind === 'blueLive')
+      candidate.clearPerformanceKind === 'blueLive' ||
+      candidate.clearPerformanceKind === 'mixer')
   );
 }
 

@@ -1660,6 +1660,7 @@ export type MixerPatch =
       type: 'reorderChainEntry';
       channelId: string;
       chain: MixerChainKind;
+      entryId?: string;
       from: number;
       to: number;
     }

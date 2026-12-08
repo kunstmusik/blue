@@ -11,6 +11,7 @@ import {
   resolveMixerGateIntent,
   type AudioLayoutManifest,
   type BlueData,
+  type LiveMixerCompileOptions,
 } from '@blue/data';
 import type {
   RuntimeScoreClip,
@@ -52,6 +53,12 @@ import {
 import { preflightSharedPlayback } from './runtime-score-publication';
 import { buildMeterBindingMapPayload } from './meter-binding';
 import { MixerGatePublisher } from './mixer-mute-solo-runtime';
+import {
+  compileLiveMixer,
+  ensureMixerEditorIdentities,
+  liveMixerStartup,
+} from './live-mixer-project';
+import type { LiveMixerIssue } from './live-mixer-reconciliation';
 import { findClipAudioFile } from './missing-audio-assets';
 import { getRuntimeScoreSourceIdentity } from '../shared/project-editor/identity';
 
@@ -83,11 +90,14 @@ interface Graph {
   revision: bigint;
   documentRevision: number;
   scoreDocumentRevision: number;
-  scoreFault?: { revision: number; reason: string };
+  scoreIssue?:
+    | { kind: 'restart-required'; revision: number }
+    | { kind: 'failed'; revision: number; reason: string };
   nextCommand: bigint;
   nextInstance: bigint;
   commandIntents: Map<bigint, TrackIntent>;
   emitMetering: boolean;
+  liveMixer?: LiveMixerCompileOptions;
   loopEnabled: boolean;
   gates?: { publisher: MixerGatePublisher; values: readonly number[] };
   signal: AbortSignal;
@@ -108,6 +118,7 @@ interface SharedProjectPlaybackDeps {
   engineOptions(data: BlueData, dir: string | null): string[];
   prepareMedia: ClipStretchPreparation;
   notify(status: SharedPlaybackStatus): void;
+  onMixerIssue?: (issue: LiveMixerIssue) => void;
 }
 
 const failed = (reason: string): ClipPlaybackResult => ({ ok: false, reason });
@@ -292,6 +303,15 @@ export class SharedProjectPlayback {
     const fence = this.audioFence();
     if (!graph || !before.data || !fence || graph.documentRevision === before.revision) return;
     const { data, revision } = before;
+    if (
+      graph.documentRevision === revision - 1 &&
+      this.deps.bridge()?.handledLiveMixerRevision?.(revision)
+    ) {
+      graph.documentRevision = revision;
+      if (!graph.scoreIssue) graph.scoreDocumentRevision = revision;
+      this.publishStatus();
+      return;
+    }
     const current = () =>
       this.graph === graph &&
       this.deps.readProject().revision === revision &&
@@ -301,6 +321,7 @@ export class SharedProjectPlayback {
       const leases: Lease[] = [];
       const clipLeases: Lease[] = [];
       const heldReturns: bigint[] = [];
+      let scoreIssue: Graph['scoreIssue'];
       try {
         const observed = await graph.handle.read();
         const returns = new Map<
@@ -337,6 +358,7 @@ export class SharedProjectPlayback {
           graph.signal,
           leases,
           graph.emitMetering,
+          graph.liveMixer,
         );
         if (!current()) return;
         const needsReopen =
@@ -344,9 +366,8 @@ export class SharedProjectPlayback {
         const keptTracks = new Set(requested.trackIds);
         const removedTracks = graph.prepared.trackIds.filter((id) => !keptTracks.has(id));
         if (needsReopen && removedTracks.length === 0) {
-          throw new Error(
-            'The edit changes the compiled orchestra. Reopen project audio to use the new graph.',
-          );
+          scoreIssue = { kind: 'restart-required', revision };
+          return;
         }
         // A removed source must stop even when the new mixer or instrument
         // layout cannot be installed in this graph. Keep the existing
@@ -407,6 +428,7 @@ export class SharedProjectPlayback {
           clips.map(({ wire }) => wire),
           launchGrid(data),
           clipReaderEntries(clips),
+          (entry) => this.deps.bridge()?.isMixerEffectAudible?.(entry) ?? true,
         );
         let admittedRevision = false;
         const submit = async (next: RuntimeScoreSharedCandidate) => {
@@ -421,7 +443,9 @@ export class SharedProjectPlayback {
           this.retainClips(graph, clips, next.revision, snapshot.limits.appliedRecords, clipLeases);
           await this.awaitRevision(graph, next.revision, latest.runToken);
         };
-        const gateIntent = needsReopen ? null : resolveMixerGateIntent(data.getMixer());
+        const gateIntent = needsReopen
+          ? null
+          : resolveMixerGateIntent(data.getMixer(), Boolean(graph.liveMixer));
         if (
           gateIntent &&
           graph.gates &&
@@ -471,12 +495,11 @@ export class SharedProjectPlayback {
         graph.prepared = prepared;
         graph.documentRevision = revision;
         if (needsReopen) {
-          throw new Error(
-            'The removed sources stopped. Reopen project audio to apply the new orchestra layout.',
-          );
+          scoreIssue = { kind: 'restart-required', revision };
+          return;
         }
         graph.scoreDocumentRevision = revision;
-        graph.scoreFault = undefined;
+        graph.scoreIssue = undefined;
         graph.loopEnabled = data.isLoopRendering();
         if (changeLoop && (latest.transport === 'playing' || latest.transport === 'paused')) {
           await this.musical(fence, await graph.handle.read(), {
@@ -498,21 +521,27 @@ export class SharedProjectPlayback {
         }
         this.reason = undefined;
       } catch (error) {
-        if (!current()) return;
-        this.reason = error instanceof Error ? error.message : String(error);
-        if (graph.scoreDocumentRevision !== revision)
-          graph.scoreFault = { revision, reason: this.reason };
-        const snapshot = await graph.handle.read().catch(() => null);
-        const groups = new Set(
-          snapshot?.tracks.flatMap(({ pending }) =>
-            pending?.source.kind === 'score' ? [pending.commandId] : [],
-          ),
-        );
-        for (const targetCommandId of groups) {
-          if (!current() || !snapshot) break;
-          await this.musical(fence, snapshot, { kind: 'cancel', targetCommandId }).catch(() => {});
-        }
+        scoreIssue = {
+          kind: 'failed',
+          revision,
+          reason: error instanceof Error ? error.message : String(error),
+        };
       } finally {
+        if (scoreIssue && current()) {
+          graph.scoreIssue = scoreIssue;
+          const snapshot = await graph.handle.read().catch(() => null);
+          const groups = new Set(
+            snapshot?.tracks.flatMap(({ pending }) =>
+              pending?.source.kind === 'score' ? [pending.commandId] : [],
+            ),
+          );
+          for (const targetCommandId of groups) {
+            if (!current() || !snapshot) break;
+            await this.musical(fence, snapshot, { kind: 'cancel', targetCommandId }).catch(
+              () => {},
+            );
+          }
+        }
         for (const lease of leases) lease.release();
         for (const lease of clipLeases) lease.release();
         if (current()) this.publishStatus();
@@ -588,6 +617,7 @@ export class SharedProjectPlayback {
     const project = this.deps.readProject();
     const audio = this.coordinator.snapshot();
     const native = audio.native;
+    const scoreIssue = this.graph?.scoreIssue;
     const preference = getProjectAudioLifetimePreference(project.filePath);
     const ids = new Map([...(this.graph?.keys.tracks ?? [])].map(([id, key]) => [key, id]));
     const clip = (id?: bigint) =>
@@ -620,8 +650,8 @@ export class SharedProjectPlayback {
       sampleRate: native?.sampleRate,
       reason:
         audio.diagnostic ??
-        (this.graph?.scoreFault?.revision === project.revision
-          ? this.graph.scoreFault.reason
+        (scoreIssue?.kind === 'failed' && scoreIssue.revision === project.revision
+          ? scoreIssue.reason
           : this.reason),
       matchingProfile:
         this.matchingProfile?.documentId === project.documentId &&
@@ -969,14 +999,15 @@ export class SharedProjectPlayback {
         ['return-track', 'return-now', 'return-all', 'join-score'].includes(request.type) &&
         graph.scoreDocumentRevision !== request.documentRevision
       ) {
-        const fault =
-          graph.scoreFault?.revision === request.documentRevision
-            ? graph.scoreFault.reason
-            : undefined;
+        const issue = graph.scoreIssue;
+        if (issue?.revision === request.documentRevision) {
+          if (issue.kind === 'restart-required') {
+            throw new Error('To use the edited Score, click Audio Off, then press Play.');
+          }
+          return failed(`The current Score revision could not be installed. ${issue.reason}`);
+        }
         return failed(
-          fault
-            ? `The current Score revision could not be installed. ${fault}`
-            : 'The current Score revision is still preparing. Try again when project audio is ready.',
+          'The current Score revision is still preparing. Try again when project audio is ready.',
         );
       }
       if (request.type === 'join-score') {
@@ -1181,9 +1212,13 @@ export class SharedProjectPlayback {
     const deviceHarness = this.deps.deviceHarness?.() ?? false;
     const leases: Lease[] = [];
     try {
-      const emitMetering = await bridge.probeMixerMeteringSupport();
+      const [emitMetering, mixerSupported] = await Promise.all([
+        bridge.probeMixerMeteringSupport(),
+        bridge.probeLiveMixerRevisionSupport?.(),
+      ]);
+      const liveMixer = mixerSupported ? compileLiveMixer : undefined;
       if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
-      const prepared = await this.prepareScore(data, dir, signal, leases, emitMetering);
+      const prepared = await this.prepareScore(data, dir, signal, leases, emitMetering, liveMixer);
       if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
       qualifySharedPlaybackOrchestra(prepared.startup.csdText);
       const properties = data.getProjectProperties();
@@ -1250,6 +1285,12 @@ export class SharedProjectPlayback {
         },
         csd: prepared.startup.csdText,
         parameters: prepared.startup.parameters,
+        liveMixer: liveMixerStartup(
+          prepared.startup.liveMixer,
+          documentId,
+          project.revision,
+          this.deps.onMixerIssue,
+        ),
         workingDirectory: dir,
         engineOptions: this.deps.engineOptions(data, dir),
         meterBindingMap:
@@ -1279,13 +1320,14 @@ export class SharedProjectPlayback {
         nextInstance: 1n,
         commandIntents: new Map(),
         emitMetering,
+        liveMixer,
         loopEnabled: data.isLoopRendering(),
         signal,
       };
       this.retainScoreReaders(graph, prepared, leases);
       for (const lease of leases.splice(0)) lease.release();
       const client = bridge.getClient();
-      const gateIntent = resolveMixerGateIntent(data.getMixer());
+      const gateIntent = resolveMixerGateIntent(data.getMixer(), Boolean(liveMixer));
       if (client && gateIntent && prepared.startup.mixerGateBindings) {
         const publisher = new MixerGatePublisher({
           setChannels: (entries) => client.setChannels(entries, { orderedGateWrite: true }),
@@ -1480,6 +1522,7 @@ export class SharedProjectPlayback {
     signal: AbortSignal,
     leases: Lease[],
     emitMetering: boolean,
+    liveMixer?: LiveMixerCompileOptions,
   ): Promise<Eligible> {
     const sfDir = this.deps.sampleDirectory?.(data, dir) ?? process.env.SFDIR ?? null;
     const readers = Array.from(data.getScore()).flatMap((group) =>
@@ -1523,7 +1566,9 @@ export class SharedProjectPlayback {
       leases.push(lease);
       paths.set(key, embeddedScorePath(lease.path));
     }
+    if (liveMixer) ensureMixerEditorIdentities(data);
     const prepared = prepareSharedScore(data, {
+      liveMixer,
       layoutManifest: layout.manifest,
       emitMetering,
       getSourceIdentity: getRuntimeScoreSourceIdentity,
@@ -1729,6 +1774,7 @@ export class SharedProjectPlayback {
         publishedClips.map(({ wire }) => wire),
         launchGrid(data),
         clipReaderEntries(publishedClips),
+        (entry) => this.deps.bridge()?.isMixerEffectAudible?.(entry) ?? true,
       );
       const publication = await this.publishScoreCandidate(graph, prepared, candidate);
       if (!admitted(publication)) {

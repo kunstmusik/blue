@@ -13,6 +13,7 @@ import {
   type MixerSnapshot,
 } from '../../shared/project-editor';
 import { meterStore } from '../stores/meter-store';
+import type { ProjectRuntimeOutcome } from '../../shared/project-history';
 
 declare global {
   interface Window {
@@ -26,6 +27,7 @@ declare global {
 interface MockProjectState {
   loaded: boolean;
   mixer: MixerSnapshot;
+  runtimeOutcomes: ProjectRuntimeOutcome[];
   setMixerPanning: (enabled: boolean) => void;
   applyProjectDocumentPatch: (patch: ProjectDocumentPatch) => Promise<void> | void;
 }
@@ -38,6 +40,7 @@ const { mockProjectState, mockUIState } = vi.hoisted(() => ({
   mockProjectState: {
     loaded: false,
     mixer: {} as MixerSnapshot,
+    runtimeOutcomes: [] as ProjectRuntimeOutcome[],
     setMixerPanning: vi.fn(),
     applyProjectDocumentPatch: vi.fn(),
   } satisfies MockProjectState,
@@ -156,6 +159,7 @@ function setTextInputValue(input: HTMLInputElement, value: string): void {
 beforeEach(() => {
   mockProjectState.loaded = false;
   mockProjectState.mixer = createEmptyMixerSnapshot();
+  mockProjectState.runtimeOutcomes = [];
   mockProjectState.setMixerPanning.mockReset();
   mockProjectState.applyProjectDocumentPatch.mockReset();
   mockUIState.openEffectsLibrary.mockReset();
@@ -179,6 +183,29 @@ describe('MixerPanel', () => {
     act(() => {
       root.unmount();
     });
+    container.remove();
+  });
+
+  it('shows a deferred effect edit in the Mixer independently of other playback status', () => {
+    seedLoadedProject();
+    mockProjectState.runtimeOutcomes = [
+      {
+        performanceKind: 'timeline',
+        generation: 3,
+        desiredRevision: 6,
+        status: 'restart-required',
+      },
+      {
+        performanceKind: 'mixer',
+        generation: 3,
+        desiredRevision: 6,
+        status: 'failed',
+        message: 'The authored Delay is still sounding. Undo to clear the deferred edit.',
+      },
+    ];
+    const { container, root } = renderPanel();
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('Delay');
+    act(() => root.unmount());
     container.remove();
   });
 
