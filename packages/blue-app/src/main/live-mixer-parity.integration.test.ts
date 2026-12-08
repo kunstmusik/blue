@@ -125,7 +125,7 @@ function mismatch(actual: Float64Array, expected: Float64Array, channels: number
   return index < 0 ? -1 : Math.floor(index / channels);
 }
 
-function preparedFixture(automatedReturn: boolean, channels: number) {
+function preparedFixture(automatedReturn: boolean, channels: number, standaloneClips: boolean) {
   const fixture = createSharedPlaybackProject();
   const data = BlueData.loadFromString(fixture.data.saveToString());
   reconcileMixerWithArrangement(data);
@@ -137,33 +137,35 @@ function preparedFixture(automatedReturn: boolean, channels: number) {
     .getScene(fixture.sceneId)
     ?.cells.find((cell) => cell.kind === 'clip');
   if (fill?.kind !== 'clip') throw new Error('Missing authored fill.');
-  fill.item.setSubjectiveDuration(TimeDuration.beats(56));
-  for (const assignment of data.getArrangement().getArrangement()) {
-    if (assignment.instr instanceof GenericInstrument) {
-      assignment.instr.setText(
-        channels === 2
-          ? 'aout oscili p5, p4\nblueMixerOut aout, aout'
-          : 'aout oscili p5, p4\nblueMixerOut aout, aout, aout * -0.25, aout * 0.375',
-      );
+  if (!standaloneClips) {
+    fill.item.setSubjectiveDuration(TimeDuration.beats(56));
+    for (const assignment of data.getArrangement().getArrangement()) {
+      if (assignment.instr instanceof GenericInstrument) {
+        assignment.instr.setText(
+          channels === 2
+            ? 'aout oscili p5, p4\nblueMixerOut aout, aout'
+            : 'aout oscili p5, p4\nblueMixerOut aout, aout, aout * -0.25, aout * 0.375',
+        );
+      }
     }
+    visitScoreGraph(data, (node) => {
+      if (node instanceof Instance) node.setSubjectiveDuration(TimeDuration.beats(56));
+      if (!(node instanceof PianoRoll)) return;
+      if (node.getInstrumentId() === '32') {
+        node.setNotes([]);
+        return;
+      }
+      node.setInstrumentId(node.getInstrumentId().split('.')[0]!);
+      node.setNoteTemplate('i <INSTR_ID> <START> <DUR> <FREQ> 0.125');
+      const notes = node.getNotes();
+      for (let index = notes.length - 1; index > 0; index--) node.removeNote(index);
+      if (notes[0]) {
+        notes[0].start = 0;
+        notes[0].duration = 56;
+      }
+      node.setSubjectiveDuration(TimeDuration.beats(56));
+    });
   }
-  visitScoreGraph(data, (node) => {
-    if (node instanceof Instance) node.setSubjectiveDuration(TimeDuration.beats(56));
-    if (!(node instanceof PianoRoll)) return;
-    if (node.getInstrumentId() === '32') {
-      node.setNotes([]);
-      return;
-    }
-    node.setInstrumentId(node.getInstrumentId().split('.')[0]!);
-    node.setNoteTemplate('i <INSTR_ID> <START> <DUR> <FREQ> 0.125');
-    const notes = node.getNotes();
-    for (let index = notes.length - 1; index > 0; index--) node.removeNote(index);
-    if (notes[0]) {
-      notes[0].start = 0;
-      notes[0].duration = 56;
-    }
-    node.setSubjectiveDuration(TimeDuration.beats(56));
-  });
   data.setRenderStartTime(0);
   data.setRenderEndTime(56);
   const mixer = data.getMixer();
@@ -278,7 +280,8 @@ it.runIf(Boolean(enabled)).each(profiles)(
     const wholeScore = profile === 'whole-CSD Score' || channels === 4;
     const verifyRetirement = profile === 'shared Score/Clips after startup effect retirement';
     const sharedScore = verifyRetirement || profile === 'shared Score/Clips';
-    const fixture = preparedFixture(channels === 2 && profile !== 'standalone Clips', channels);
+    const standaloneClips = profile === 'standalone Clips';
+    const fixture = preparedFixture(channels === 2 && !standaloneClips, channels, standaloneClips);
     const { data, sceneId, bassTrackId } = fixture;
     if (profile === 'Runtime Score' || profile === 'shared Score/Clips') {
       const ret = data.getMixer().getSubChannels()[0]!.getPreEffects()[0] as Effect;
@@ -609,7 +612,7 @@ it.runIf(Boolean(enabled)).each(profiles)(
           ? { reactivated: [fixture.shape.getRuntimeIdentity()] }
           : {}),
       }));
-      const reference = (edits: typeof changes) => {
+      const reference = (edits: typeof changes, useStandaloneTiming = standaloneClips) => {
         if (wholeScore || profile === 'Runtime Score') {
           const tempo = data.getScore().getTimeContext().getTempoMap();
           return buildLiveMixerReference(
@@ -644,7 +647,8 @@ it.runIf(Boolean(enabled)).each(profiles)(
           {
             initialBeat: 0,
             endFrame: native.frames - Number(origin),
-            scoreParticipating: profile !== 'standalone Clips',
+            scoreParticipating: !standaloneClips,
+            ...(useStandaloneTiming ? { clipTiming: 'standalone' as const } : {}),
             actions,
           },
           undefined,
@@ -659,6 +663,10 @@ it.runIf(Boolean(enabled)).each(profiles)(
         mismatch(native.samples, excerpt, channels),
         'first differing native/stock frame',
       ).toBe(-1);
+      if (standaloneClips) {
+        const wrongTiming = await stock(directory, 'shared-clip-timing', reference(changes, false));
+        expect(mismatch(native.samples, wrongTiming.samples, channels)).toBe(33_025);
+      }
       const pcmSha256 = (samples: Float64Array) =>
         createHash('sha256')
           .update(Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength))

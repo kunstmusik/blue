@@ -54,6 +54,8 @@ export type PerformedTimelineAction = {
 export interface PerformedScoreTimeline {
   readonly initialBeat: number;
   readonly scoreParticipating: boolean;
+  /** Standalone Clips uses immediate Csound events at the next control block. */
+  readonly clipTiming?: 'standalone';
   /** Exclusive musical end before the configured mixer tail. */
   readonly endFrame: number;
   readonly actions: readonly PerformedTimelineAction[];
@@ -70,6 +72,7 @@ interface ReferenceNote {
   releaseFrame?: number;
   ordinal?: number;
   restoreTiming?: boolean;
+  standaloneTiming?: { start: number; duration: number; endFrame: number };
 }
 
 function alignStockBeat(
@@ -194,7 +197,9 @@ function insertStockReleases(
           if (warmupFrames || row.restoreTiming) {
             const nominalStart = row.startBeat * secondsPerBeat;
             const nominalEnd = (row.startBeat + row.duration) * secondsPerBeat;
-            body += `iBlueReferenceStart = ${nominalStart}\niBlueReferenceDuration = ${nominalEnd - nominalStart}\n`;
+            const start = row.standaloneTiming?.start ?? nominalStart;
+            const duration = row.standaloneTiming?.duration ?? nominalEnd - nominalStart;
+            body += `iBlueReferenceStart = ${start}\niBlueReferenceDuration = ${duration}\n`;
           }
           body += 'endif\n';
         }
@@ -709,6 +714,11 @@ function buildTimelineReference(
   const toFrame = (beat: number) =>
     Math.round((beat * secondsPerBeat * sampleRate) / quantum) * quantum;
   const { windows, clips } = planTimeline(data, timeline, quantum);
+  const standaloneClips = timeline.clipTiming === 'standalone';
+  if (standaloneClips && windows.some(({ score }) => score))
+    throw new Error('Standalone Clips timing requires a Clips-only performance.');
+  const clipFrame = (beat: number) =>
+    standaloneClips ? Math.ceil((beat * framesPerBeat - 1e-7) / quantum) * quantum : toFrame(beat);
   const mixerActions = timeline.actions.filter((action) => action.kind === 'mixer');
   const mixerAutomationClock = {
     endFrame: timeline.endFrame,
@@ -745,8 +755,8 @@ function buildTimelineReference(
     if (span.from === span.to) continue;
     let beat = span.from / framesPerBeat - (span.source.entryBeat ?? 0);
     let cycle = 0;
-    while (toFrame(beat) < span.to) {
-      const snapshot = authoredAt(Math.max(span.from, toFrame(beat)));
+    while (clipFrame(beat) < span.to) {
+      const snapshot = authoredAt(Math.max(span.from, clipFrame(beat)));
       const cell = snapshot
         .getClips()
         .getScene(span.source.sceneId)
@@ -894,7 +904,20 @@ function buildTimelineReference(
         }
       }
     }
-    const onFrame = nominalOnFrame ?? toFrame(startBeat);
+    const immediate = standaloneClips && authored.clip;
+    const onFrame = nominalOnFrame ?? (immediate ? clipFrame(startBeat) : toFrame(startBeat));
+    const startSeconds = (onFrame + warmupFrames) / sampleRate;
+    const durationSeconds = duration * secondsPerBeat;
+    const standaloneTiming = immediate
+      ? {
+          start: startSeconds,
+          duration: durationSeconds,
+          endFrame: Math.round((startSeconds + durationSeconds) * (sampleRate / quantum)) * quantum,
+        }
+      : undefined;
+    const endFrame = standaloneTiming
+      ? standaloneTiming.endFrame - warmupFrames
+      : toFrame(startBeat + duration);
     notes.push({
       note,
       trackId: authored.trackId,
@@ -902,8 +925,8 @@ function buildTimelineReference(
       startBeat,
       duration,
       onFrame,
-      releaseFrame:
-        release !== undefined && release < toFrame(startBeat + duration) ? release : undefined,
+      standaloneTiming,
+      releaseFrame: release !== undefined && release < endFrame ? release : undefined,
     });
   };
 
@@ -917,7 +940,7 @@ function buildTimelineReference(
     if (authored.reader && beat < start && end > start) {
       const offset = Math.round((start - beat) * framesPerBeat) / sampleRate;
       add(authored, start, end - start, clip.to, offset, clip.from);
-    } else if (toFrame(beat) >= clip.from && toFrame(beat) < clip.to) {
+    } else if (clipFrame(beat) >= clip.from && clipFrame(beat) < clip.to) {
       add(authored, beat, duration, clip.to);
     }
   }
@@ -1067,11 +1090,30 @@ function buildTimelineReference(
     ordinal.set(number, (ordinal.get(number) ?? 0) + 1);
     return `i${target}\t${start / secondsPerBeat}\t${duration / secondsPerBeat}\t${rest.join('\t')}`;
   });
+  const standaloneBlocks = new Map<number, ReferenceNote[]>();
+  for (const note of notes) {
+    if (!note.standaloneTiming) continue;
+    const block = standaloneBlocks.get(note.onFrame);
+    if (block) block.push(note);
+    else standaloneBlocks.set(note.onFrame, [note]);
+  }
+  const standaloneStarts = new Map<ReferenceNote, number>();
+  for (const [frame, block] of standaloneBlocks) {
+    // Standalone dispatch preserves authored order for simultaneous starts.
+    // Stock Score sorts equal-time targets by duration. Give the Score rows
+    // ordered times within one block, then restore Csound's visible p2 and p3.
+    block.sort((a, b) => a.startBeat - b.startBeat);
+    const step = quantum / (4 * block.length);
+    block.forEach((row, index) =>
+      standaloneStarts.set(row, (frame + index * step) / framesPerBeat),
+    );
+  }
+  const scoreStart = (row: ReferenceNote) => standaloneStarts.get(row) ?? row.startBeat;
   const sorted = notes
     .slice()
     .sort(
       (a, b) =>
-        a.startBeat - b.startBeat ||
+        scoreStart(a) - scoreStart(b) ||
         Math.trunc(a.target) - Math.trunc(b.target) ||
         a.duration - b.duration,
     );
@@ -1081,19 +1123,20 @@ function buildTimelineReference(
     ordinal.set(target, row.ordinal + 1);
     const start = row.startBeat + warmupBeats;
     const end = row.startBeat + row.duration + warmupBeats;
-    const scheduledStart = alignStockBeat(
-      start,
-      row.onFrame + warmupFrames,
-      framesPerBeat,
-      quantum,
-    );
-    const scheduledEnd = alignStockBeat(
-      end,
-      toFrame(row.startBeat + row.duration) + warmupFrames,
-      framesPerBeat,
-      quantum,
-    );
-    if (warmupFrames || start !== scheduledStart || end !== scheduledEnd) {
+    const standaloneStart = standaloneStarts.get(row);
+    const scheduledStart =
+      standaloneStart === undefined
+        ? alignStockBeat(start, row.onFrame + warmupFrames, framesPerBeat, quantum)
+        : standaloneStart + warmupBeats;
+    const scheduledEnd = row.standaloneTiming
+      ? row.standaloneTiming.endFrame / framesPerBeat
+      : alignStockBeat(
+          end,
+          toFrame(row.startBeat + row.duration) + warmupFrames,
+          framesPerBeat,
+          quantum,
+        );
+    if (row.standaloneTiming || warmupFrames || start !== scheduledStart || end !== scheduledEnd) {
       row.note.setStartTime(scheduledStart);
       row.note.setSubjectiveDuration(scheduledEnd - scheduledStart);
       row.restoreTiming = true;
@@ -1135,6 +1178,13 @@ function buildTimelineReference(
       warmupFrames,
       secondsPerBeat,
     ),
-    notes: notes.map(({ note: _note, restoreTiming: _restoreTiming, ...row }) => row),
+    notes: notes.map(
+      ({
+        note: _note,
+        restoreTiming: _restoreTiming,
+        standaloneTiming: _standaloneTiming,
+        ...row
+      }) => row,
+    ),
   };
 }

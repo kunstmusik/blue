@@ -201,6 +201,7 @@ function compareAudio(
       {
         initialBeat: observation.initialBeat,
         scoreParticipating: profile === 'shared',
+        ...(profile === 'clips' ? { clipTiming: 'standalone' as const } : {}),
         endFrame: observation.endFrame,
         actions,
       },

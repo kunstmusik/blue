@@ -337,3 +337,22 @@ frame 0. Both launches map to their actual project clip and take the
 terminal frame from the sidecar's stopped transport event. The raw trials
 are `committed-shared-controls` and `committed-clips-controls`. The complete
 cross-platform qualification remains open.
+
+#### Standalone Clips source and timing evidence
+
+A separate 256-frame standalone Clips pair on that package recorded a
+verified Bass Fill launch at frame 0 and confirmed both terminal frames
+through the sidecar's stopped notifications. The independent stock replay
+matched 668928 direct and 829440 edited native frames. The omit-Add
+reference first diverged at the applied frame 146688. Standalone dispatches
+immediate stock notes on the next control block and preserves authored
+order for equal-time starts. The reference models that schedule separately
+from the Shared Score/Clips stock-clock behavior. Applying the Shared
+timing to this standalone capture first differed at frame 33025.
+
+The direct device PCM matched its native Master through the final callback.
+The edited device stream inserted 256 silent frames at native frame
+160256 while its AUHAL callback and timestamps remained within deadline.
+The digital replay and the physical failure are both retained in
+`committed-clips-direct256` and `committed-clips-interactive256` under the
+local evidence directory.
