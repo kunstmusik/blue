@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 import type {
+  EngineClient,
   MixerRevisionCandidate,
   MixerRevisionFence,
   MixerRevisionReply,
@@ -113,6 +114,7 @@ function setup(
   let revision = 0n;
   const initialA = endpoint.flatMap(({ entries }) => entries).find(({ id }) => id === a.id) ?? a;
   const client = {
+    setChannels: vi.fn<EngineClient['setChannels']>(async () => ({ ok: true, message: '' })),
     writeMixerString: vi.fn<
       (update: MixerStringWrite, canSend?: () => boolean) => Promise<MixerRevisionReply>
     >(async () => ({ ok: true, receipt: { outcome: 'prepared', audibleRevision: revision } })),
@@ -1129,6 +1131,256 @@ describe('live mixer reconciliation', () => {
     ]);
     expect(issue).not.toHaveBeenCalled();
   });
+
+  it.each([
+    'applied',
+    'unapplied',
+    'removed',
+    'new-generation',
+    'changed-definition',
+    'legacy',
+    'queue-full',
+  ] as const)(
+    'replays only current manual controls after an uncertain publication is %s',
+    async (outcome) => {
+      const values = (gain: number, path: string) => ({
+        ...a,
+        numericValues: [{ id: 'gain', value: gain }],
+        stringBindings: [{ id: 'same-widget-id', channel: 'gS_delay', value: path }],
+      });
+      const other = (gain?: number) => ({
+        ...b,
+        numericValues: gain === undefined ? [] : [{ id: 'gain', value: gain }],
+      });
+      const original = values(0.2, 'old.wav');
+      const { client, issue, reconciliation } = setup(
+        mix([original, send, other(0.2), c]),
+        outcome !== 'legacy',
+        true,
+      );
+      client.publishMixerRevision.mockResolvedValueOnce({
+        ok: true,
+        receipt: { outcome: 'unknown', audibleRevision: 0n },
+      });
+      reconciliation.commit(6, mix([original, send, other(0.2)], [c]), false, [c.id]);
+      await reconciliation.settled();
+      expect(issue.mock.lastCall?.[0].detail).toContain('could not confirm');
+      const edit = async (revision: number, gain: number, path: string, otherGain?: number) => {
+        reconciliation.commit(revision, mix([values(gain, path), send, other(otherGain)], [c]));
+        await Promise.all([
+          reconciliation.writeEffectNumbers(
+            a.id,
+            a.definitionKey,
+            [{ parameterId: 'gain', value: gain }],
+            () => true,
+          ),
+          reconciliation.writeEffectString(
+            a.id,
+            a.definitionKey,
+            'same-widget-id',
+            path,
+            () => true,
+          ),
+        ]);
+        await reconciliation.settled();
+      };
+      await edit(7, 0.5, 'draft.wav', 0.7);
+      await edit(8, 0.8, 'new.wav');
+      await edit(9, 0.5, 'draft.wav');
+      await edit(10, 0.8, 'new.wav');
+      expect(client.writeMixerNumber).not.toHaveBeenCalled();
+      expect(client.writeMixerString).not.toHaveBeenCalled();
+      const confirmations =
+        outcome === 'unapplied'
+          ? observed(0n, [[0, 1025, 1, 2], []])
+          : observed(1n, [[0, 1025, 1], [2]]);
+      client.getMixerRevisionStatus.mockResolvedValue({
+        ...confirmations,
+        status: {
+          ...confirmations.status,
+          engineGeneration: outcome === 'new-generation' ? 21n : 20n,
+        },
+      });
+      if (outcome === 'queue-full')
+        client.writeMixerNumber.mockResolvedValueOnce({
+          ok: true,
+          receipt: { outcome: 'capacity', audibleRevision: 1n },
+        });
+      if (outcome === 'removed') {
+        client.publishMixerRevision.mockResolvedValueOnce(applied(2n));
+        reconciliation.commit(11, mix([send, other()], [c]));
+        await reconciliation.settled();
+      } else if (outcome === 'changed-definition') {
+        reconciliation.commit(
+          11,
+          mix(
+            [{ ...values(0.9, 'replacement.wav'), definitionKey: 'replacement' }, send, other()],
+            [c],
+          ),
+        );
+        await reconciliation.settled();
+      } else {
+        await edit(11, 0.8, 'final.wav');
+      }
+      if (['removed', 'new-generation', 'changed-definition', 'legacy'].includes(outcome)) {
+        expect(client.writeMixerNumber).not.toHaveBeenCalled();
+        expect(client.writeMixerString).not.toHaveBeenCalled();
+      } else {
+        const baseRevision = outcome === 'unapplied' ? 0n : 1n;
+        const latest = {
+          fence: { baseRevision, desiredRevision: 11n },
+          token: 0,
+          channel: 'gk_delay',
+          value: 0.8,
+        };
+        expect(client.writeMixerNumber.mock.calls.map(([write]) => write)).toMatchObject(
+          outcome === 'queue-full' ? [latest, latest] : [latest],
+        );
+        expect(client.writeMixerString.mock.calls.map(([write]) => write)).toMatchObject([
+          {
+            fence: { baseRevision, desiredRevision: 11n },
+            token: 0,
+            channel: 'gS_delay',
+            value: 'final.wav',
+          },
+        ]);
+        expect(client.prepareMixerRevision).toHaveBeenCalledTimes(outcome === 'unapplied' ? 2 : 1);
+      }
+      expect(client.setChannels.mock.calls.map(([values]) => values)).toEqual(
+        outcome === 'legacy' ? [[{ name: 'gk_delay', value: 0.8 }]] : [],
+      );
+      expect(issue.mock.lastCall?.[0].detail).toBe(
+        outcome === 'changed-definition'
+          ? 'This edit changes an existing definition or Send. Reopen project audio to hear it.'
+          : null,
+      );
+    },
+  );
+
+  it('recovers a write attempted before the lost publication reply was known', async () => {
+    const values = (value: number) => ({ ...a, numericValues: [{ id: 'gain', value }] });
+    const { client, reconciliation, issue } = setup(mix([values(0.2), send, b, c]), true, true);
+    const receipt = createDeferred<MixerRevisionReply>();
+    client.publishMixerRevision.mockReturnValueOnce(receipt.promise);
+    reconciliation.commit(6, mix([values(0.2), send, b], [c]), false, [c.id]);
+    await vi.waitFor(() => expect(client.publishMixerRevision).toHaveBeenCalledOnce());
+
+    reconciliation.commit(7, mix([values(0.8), send, b], [c]));
+    client.writeMixerNumber.mockResolvedValueOnce({
+      ok: true,
+      receipt: { outcome: 'stale-base', audibleRevision: 1n },
+    });
+    const pendingWrite = reconciliation.writeEffectNumbers(
+      a.id,
+      a.definitionKey,
+      [{ parameterId: 'gain', value: 0.8 }],
+      () => true,
+    );
+    receipt.resolve({ ok: true, receipt: { outcome: 'unknown', audibleRevision: 1n } });
+    await pendingWrite;
+    await reconciliation.settled();
+    expect(issue.mock.lastCall?.[0].detail).toContain('could not confirm');
+
+    client.getMixerRevisionStatus.mockResolvedValue(observed(1n, [[0, 1025, 1], [2]]));
+    reconciliation.commit(8, mix([values(0.8), send, b], [c]));
+    await reconciliation.settled();
+    expect(
+      client.writeMixerNumber.mock.calls.map(([write]) => [write.fence.baseRevision, write.value]),
+    ).toEqual([
+      [0n, 0.8],
+      [1n, 0.8],
+    ]);
+    expect(issue.mock.lastCall?.[0].detail).toBeNull();
+  });
+
+  it('drops outstanding controls when the document closes during ownership recovery', async () => {
+    const values = (value: number) => ({ ...a, numericValues: [{ id: 'gain', value }] });
+    const { client, end, issue, reconciliation } = setup(
+      mix([values(0.2), send, b, c]),
+      true,
+      true,
+    );
+    client.publishMixerRevision.mockResolvedValueOnce({
+      ok: true,
+      receipt: { outcome: 'unknown', audibleRevision: 1n },
+    });
+    reconciliation.commit(6, mix([values(0.2), send, b], [c]), false, [c.id]);
+    await reconciliation.settled();
+    const delayed = createDeferred<Awaited<ReturnType<typeof client.getMixerRevisionStatus>>>();
+    client.getMixerRevisionStatus.mockReturnValueOnce(delayed.promise);
+    reconciliation.commit(7, mix([values(0.8), send, b], [c]));
+    await vi.waitFor(() => expect(client.getMixerRevisionStatus).toHaveBeenCalledTimes(2));
+    end();
+    reconciliation.close();
+    const replacement = setup(mix([values(0.2), send, b, c]), true, true);
+    delayed.resolve(observed(1n, [[0, 1025, 1], [2]]));
+    await reconciliation.settled();
+    expect(client.writeMixerNumber).not.toHaveBeenCalled();
+    expect(replacement.client.writeMixerNumber).not.toHaveBeenCalled();
+    expect(issue.mock.lastCall?.[0].detail).toBeNull();
+  });
+
+  it.each([true, false])(
+    'retains undelivered controls while an independent move publishes (scoped: %s)',
+    async (scoped) => {
+      const values = (value: number) => ({ ...a, numericValues: [{ id: 'gain', value }] });
+      const { client, reconciliation, issue } = setup(mix([values(0.2), send, b, c]), scoped, true);
+      client.publishMixerRevision
+        .mockResolvedValueOnce({ ok: true, receipt: { outcome: 'unknown', audibleRevision: 1n } })
+        .mockResolvedValueOnce(applied(2n));
+      if (scoped) {
+        client.writeMixerNumber
+          .mockResolvedValueOnce({ ok: false, message: 'temporary control transport failure' })
+          .mockResolvedValueOnce({
+            ok: true,
+            receipt: { outcome: 'stale-base', audibleRevision: 1n },
+          });
+      } else {
+        client.setChannels
+          .mockRejectedValueOnce(new Error('temporary channel transport failure'))
+          .mockResolvedValueOnce({ ok: false, message: 'temporary channel rejection' });
+      }
+      reconciliation.commit(6, mix([values(0.2), send, b], [c]), false, [c.id]);
+      await reconciliation.settled();
+      reconciliation.commit(7, mix([values(0.8), send, b], [c]));
+      await reconciliation.settled();
+      client.getMixerRevisionStatus.mockResolvedValue(observed(1n, [[0, 1025, 1], [2]]));
+      reconciliation.commit(8, mix([values(0.8), send, b], [c]));
+      await reconciliation.settled();
+      expect(issue.mock.lastCall?.[0]).toMatchObject({
+        owners: [a.id],
+        detail: expect.stringContaining('could not send'),
+      });
+      expect(client.publishMixerRevision).toHaveBeenCalledOnce();
+
+      reconciliation.commit(9, mix([values(0.6), send], [c, b]), false, [b.id]);
+      await reconciliation.settled();
+      expect(client.prepareMixerRevision.mock.lastCall?.[0]).toMatchObject({
+        chains: [
+          [0, 1025],
+          [2, 1],
+        ],
+      });
+      expect(client.publishMixerRevision).toHaveBeenCalledTimes(2);
+      if (scoped) {
+        expect(
+          client.writeMixerNumber.mock.calls.map(([write]) => [
+            write.fence.baseRevision,
+            write.value,
+          ]),
+        ).toEqual([
+          [1n, 0.8],
+          [1n, 0.6],
+          [2n, 0.6],
+        ]);
+      } else {
+        expect(client.setChannels.mock.calls.map(([updates]) => updates[0]?.value)).toEqual([
+          0.8, 0.6, 0.6,
+        ]);
+      }
+      expect(issue.mock.lastCall?.[0].detail).toBeNull();
+    },
+  );
 
   it('rebases on the actual distinct native graph and preserves an independent deferred gesture', async () => {
     const { client, reconciliation, issue } = setup();

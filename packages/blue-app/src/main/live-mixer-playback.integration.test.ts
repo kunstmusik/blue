@@ -2352,3 +2352,257 @@ it.runIf(requireColdMixer).each([
   },
   15_000,
 );
+
+it
+  .runIf(requireColdMixer)
+  .each(['normal delivery', 'a lost receipt', 'a lost receipt and refused control write'] as const)(
+  'keeps a surviving processor’s numeric and file controls through %s',
+  async (delivery) => {
+    if (!enginePath || !existsSync(enginePath))
+      throw new Error('Set BLUE_ENGINE_PATH to a live-mixer sidecar.');
+    const directory = await mkdtemp(join(tmpdir(), 'blue-mixer-control-recovery-'));
+    const pcmPath = join(directory, 'native.bluemast');
+    vi.stubEnv('BLUE_LIVE_MIXER_CAPTURE_PATH', pcmPath);
+    setSettingsFilePathForTesting(join(directory, 'settings.json'));
+    clearSettingsCache();
+    const runtime = new EngineRuntimeService({
+      isPackaged: false,
+      repoRoot: root,
+      resourcesPath: root,
+      getSettingsEnginePath: () => enginePath,
+      getCsoundLibraryPath: () => process.env.CSOUND_LIBRARY_PATH ?? '',
+    });
+    const bridge = new EngineBridge(window, enginePath, undefined, undefined, 'realtime', runtime);
+    const { data, master } = makeRingingMixerProject(true);
+    const channelId = getMixerChannelSnapshotId(master);
+    const effectA = master.getPreEffects()[0] as Effect;
+    for (const effect of [...master.getPreEffects(), ...master.getPostEffects()]) {
+      if (effect instanceof Effect && effect !== effectA)
+        effect.setCode('aout1 = ain1\naout2 = ain2');
+    }
+    effectA.setCode(
+      [
+        'aMemory init 0',
+        'aFeed = ain2 + 0.95 * aMemory',
+        'aMemory delay aFeed, 0.031',
+        'kDiff strcmpk <filePath>, "new.wav"',
+        'kFile = (kDiff == 0 ? 0.5 : 1)',
+        'aout1 = aMemory * <gain> * kFile',
+        'aout2 = ain2',
+      ].join('\n'),
+    );
+    const slider = new BSBHSlider();
+    slider.id = 'slider';
+    slider.objectName = 'gain';
+    slider.minimum = 0;
+    slider.maximum = 1;
+    slider.setValue(0.2);
+    const selector = new BSBFileSelector();
+    selector.id = 'selector';
+    selector.objectName = 'filePath';
+    selector.fileName = 'old.wav';
+    effectA.getGraphicInterface().getRootGroup().addChild(slider);
+    effectA.getGraphicInterface().getRootGroup().addChild(selector);
+    const gain = new Parameter();
+    gain.setName('gain');
+    gain.setUniqueId('gain-param');
+    gain.setFixedValue(0.2);
+    effectA.setParameters([gain]);
+    ensureMixerEditorIdentities(data);
+    const baseline = data.historyCopy();
+    const project = new ProjectSession();
+    const initial = project.replace(data, join(directory, 'project.blue'));
+    const documentId = initial.documentId!;
+    const issues: LiveMixerIssue[] = [];
+    const history = new ProjectHistory({
+      session: project,
+      reconciliation: new ProjectRuntimeReconciliation({
+        onLiveMixerCommit: (request) =>
+          reconcileLiveMixerCommit(bridge, () => project.read(), request),
+      }),
+    });
+    const context = new MockHistoryContext('mixer-control-recovery');
+    const commit = async (label: string, patch: MixerPatch) => {
+      expect(
+        await history.commit(
+          context.nextCommitRequest(documentId, project.read().revision, label, [{ mixer: patch }]),
+        ),
+      ).toMatchObject({ status: 'committed' });
+    };
+    const move = (entryId: string, fromChain: 'pre' | 'post', toChain: 'pre' | 'post') =>
+      commit('Move Mixer Effect', {
+        type: 'moveChainEntryAcrossChains',
+        fromChannelId: channelId,
+        toChannelId: channelId,
+        fromChain,
+        toChain,
+        entryId,
+        index: 0,
+      });
+    const update = (index: number, properties: { value: number } | { fileName: string }) => {
+      const effect = findMixerEffect(project.read().data!, 'A')!.entry;
+      const widget = effect.getGraphicInterface().getRootGroup().getChildren()[index]!;
+      return commit('Update Effect', {
+        type: 'updateEffect',
+        channelId,
+        chain: 'pre',
+        entryId: 'A',
+        patch: {
+          bsbInterface: {
+            type: 'updateWidgetProperties',
+            widgetId: getBsbWidgetSnapshotId(widget)!,
+            properties,
+          },
+        },
+      });
+    };
+    try {
+      expect(await bridge.probeLiveMixerRevisionSupport()).toBe(true);
+      const render = data.toRealtimePlaybackCSD(
+        undefined,
+        false,
+        undefined,
+        bridge.getLiveMixerCompileOptions(),
+      );
+      const startup = liveMixerStartup(render.liveMixer, documentId, initial.revision, (issue) =>
+        issues.push(issue),
+      );
+      expect(
+        await bridge.playCSD(
+          render.csdText,
+          render.parameters,
+          undefined,
+          directory,
+          [...options],
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          startup,
+        ),
+      ).toMatchObject({ ok: true });
+      const session = bridge.getActiveSession();
+      const client = bridge.getClient()!;
+      const readNative = client.getMixerRevisionStatus.bind(client);
+      const publish = client.publishMixerRevision.bind(client);
+      const numeric = vi.spyOn(client, 'writeMixerNumber');
+      const strings = vi.spyOn(client, 'writeMixerString');
+      const recovering = delivery !== 'normal delivery';
+      const retryControl = delivery === 'a lost receipt and refused control write';
+      if (retryControl)
+        numeric.mockResolvedValueOnce({
+          ok: false,
+          message: 'Test transport refused the first control write',
+        });
+      let fenced = false;
+      const status = vi
+        .spyOn(client, 'getMixerRevisionStatus')
+        .mockImplementation(() =>
+          fenced
+            ? Promise.resolve({ ok: false, message: 'Test transport omitted the status reply' })
+            : readNative(),
+        );
+      if (recovering) {
+        vi.spyOn(client, 'publishMixerRevision').mockImplementationOnce(async (...args) => {
+          const actual = await publish(...args);
+          expect(actual).toMatchObject({ ok: true });
+          await vi.waitFor(async () =>
+            expect(await readNative()).toMatchObject({ status: { audibleRevision: 1n } }),
+          );
+          fenced = true;
+          return { ok: true, receipt: { outcome: 'unknown', audibleRevision: 1n } };
+        });
+      }
+      await move('C', 'pre', 'post');
+      if (recovering) {
+        await vi.waitFor(() => expect(issues.at(-1)?.detail).toContain('could not confirm'), {
+          timeout: coldReplyTimeout,
+        });
+      } else {
+        await vi.waitFor(
+          async () => expect(await readNative()).toMatchObject({ status: { audibleRevision: 1n } }),
+          { timeout: coldReplyTimeout },
+        );
+      }
+      await update(0, { value: 0.8 });
+      await update(1, { fileName: 'new.wav' });
+      expect(
+        await history.undo(context.nextUndoRequest(documentId, project.read().revision)),
+      ).toMatchObject({ status: 'committed' });
+      expect(
+        await history.redo(context.nextRedoRequest(documentId, project.read().revision)),
+      ).toMatchObject({ status: 'committed' });
+      if (recovering) {
+        await vi.waitFor(() => expect(status.mock.calls.length).toBeGreaterThan(1));
+        expect(numeric).not.toHaveBeenCalled();
+        expect(strings).not.toHaveBeenCalled();
+      }
+      fenced = false;
+      await move('D', 'post', 'pre');
+      const comparisonEnd = await vi.waitFor(
+        async () => {
+          const observed = await readNative();
+          if (!observed.ok) throw new Error(observed.message);
+          expect(observed.status.audibleRevision).toBe(2n);
+          const { frame, snapshot } = observed.status;
+          expect(frame).toBeGreaterThan(snapshot!.lastApplied!.sampleFrame + 2048n);
+          expect(numeric.mock.calls.at(-1)?.[0]).toMatchObject({ token: 0, value: 0.8 });
+          expect(strings.mock.calls.at(-1)?.[0]).toMatchObject({ token: 0, value: 'new.wav' });
+          if (recovering) {
+            expect(issues.at(-1)?.detail).toBeNull();
+            expect(
+              numeric.mock.calls.map(([write]) => [write.fence.baseRevision, write.value]),
+            ).toEqual(
+              retryControl
+                ? [
+                    [1n, 0.8],
+                    [2n, 0.8],
+                  ]
+                : [[1n, 0.8]],
+            );
+            expect(
+              strings.mock.calls.map(([write]) => [write.fence.baseRevision, write.value]),
+            ).toEqual([[1n, 'new.wav']]);
+          }
+          return Number(frame);
+        },
+        { timeout: coldReplyTimeout },
+      );
+      expect(bridge.getActiveSession()).toBe(session);
+      await bridge.stopEngine(false);
+
+      const confirmed = baseline.historyCopy();
+      const referenceEffect = confirmed.getMixer().getMaster().getPreEffects()[0] as Effect;
+      referenceEffect.getParameters()[0]!.setFixedValue(0.8);
+      const widgets = referenceEffect.getGraphicInterface().getRootGroup().getChildren();
+      (widgets[0] as BSBHSlider).setValue(0.8);
+      (widgets[1] as BSBFileSelector).fileName = 'new.wav';
+      const csd = join(directory, 'reference.csd');
+      const wave = join(directory, 'reference.wav');
+      await writeFile(csd, buildLiveMixerReference(confirmed, []));
+      expect(
+        await runtime.executeCsound({
+          kind: 'performance',
+          operationId: 'confirmed-effect-control-reference',
+          cwd: directory,
+          args: ['-d', '-m0', '--format=wav:double', '-o', wave, csd],
+        }),
+      ).toMatchObject({ state: 'completed', exitCode: 0 });
+      const capture = masterFile(pcmPath, 48000);
+      const comparisonStart = (comparisonEnd - 1024) * 2;
+      const pcmWindow = capture.samples.slice(comparisonStart, comparisonEnd * 2);
+      expect(pcmWindow.length).toBe(2048);
+      expect(pcmWindow.some((sample) => sample !== 0)).toBe(true);
+      const reference = decodeWavFile(wave);
+      expect(
+        pcmWindow.findIndex((sample, i) => sample !== reference.samples[comparisonStart + i]),
+      ).toBe(-1);
+    } finally {
+      await bridge.stopEngine(false);
+      vi.unstubAllEnvs();
+      clearSettingsCache();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  15_000,
+);
