@@ -222,6 +222,16 @@ Spec 129 initially kept the old mixer graph sounding after an effect edit.
 This feature's qualified edit path supersedes that restriction for effects.
 Blue Live and Disk retain their existing lifecycles.
 
+### Windows and Linux listening handoff
+
+The `live-mixer-device-project` artifact includes a launcher and the
+[Windows and Linux guide](../../scripts/performance/README-live-mixer-device.md).
+Use the matching installed Blue to capture ordinary Mixer edits, the reported
+output configuration, performing-thread CPU and native Master audio from an
+isolated trial. The guide shows how to add Windows WPR or Linux PipeWire
+diagnostics and identifies the additional evidence needed for full device
+timing acceptance.
+
 ### Mac desktop gesture check
 
 On December 8, 2026 the packaged arm64 app played the 48-effect fixture on

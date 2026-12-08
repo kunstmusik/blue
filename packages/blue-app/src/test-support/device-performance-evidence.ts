@@ -63,6 +63,50 @@ export function decimal(value: string): bigint {
   return BigInt(value);
 }
 
+export function verifyNativeCpu(
+  rawThreadTrace: string,
+  observation: {
+    cpuClock: string;
+    sampleRate: number;
+    ksmps: number;
+    steadyStartFrame: number;
+    steadyEndFrame: number;
+    steadyThreadCpuNs: string;
+  },
+  platform: string,
+) {
+  const clock = platform === 'win32' ? 'GetThreadTimes' : 'CLOCK_THREAD_CPUTIME_ID';
+  const capture = readEvidence<{
+    clock: string;
+    sampleRate: number;
+    ksmps: number;
+    requestedStartFrame: number;
+    requestedEndFrame: number;
+    complete: boolean;
+    samples: Array<{ frame: number; threadCpuNs: string }>;
+  }>(rawThreadTrace);
+  requireEvidence(
+    capture.complete === true &&
+      capture.clock === clock &&
+      observation.cpuClock === clock &&
+      capture.sampleRate === observation.sampleRate &&
+      capture.ksmps === observation.ksmps &&
+      capture.requestedStartFrame === observation.steadyStartFrame &&
+      capture.requestedEndFrame === observation.steadyEndFrame &&
+      capture.samples?.length === 2,
+    'The native performing-thread CPU capture does not describe the observed window.',
+  );
+  const [first, last] = capture.samples;
+  const observedCpuNs = decimal(observation.steadyThreadCpuNs);
+  requireEvidence(
+    first?.frame === observation.steadyStartFrame &&
+      last?.frame === observation.steadyEndFrame &&
+      observedCpuNs > 0n &&
+      decimal(last.threadCpuNs) - decimal(first.threadCpuNs) === observedCpuNs,
+    'The native performing-thread CPU samples do not match the observed frames or CPU interval.',
+  );
+}
+
 export function measureDriver(
   trace: DriverTrace,
   rate: number,

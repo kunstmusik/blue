@@ -42,13 +42,21 @@ jobs:
         run: |
           pnpm --filter @blue/data build
           pnpm --filter @blue/engine-client build
+      - name: Test the portable Mixer launcher
+        run: node --test scripts/performance/launch-mixer.test.cjs
       - name: Prepare the physical Mixer test project
         if: matrix.target-id == 'linux-x64'
+        shell: bash
         env:
           BLUE_LIVE_MIXER_DEVICE_MODE: prepare
           BLUE_LIVE_MIXER_DEVICE_PROFILE: '1'
           BLUE_LIVE_MIXER_DEVICE_EVIDENCE_DIR: ${{ runner.temp }}/live-mixer-device
-        run: pnpm --filter @blue/app test:performance:engine
+        run: |
+          pnpm --filter @blue/app test:performance:engine
+          workload="$BLUE_LIVE_MIXER_DEVICE_EVIDENCE_DIR/workload"
+          cp scripts/performance/launch-mixer.cjs "$workload/"
+          cp scripts/performance/README-live-mixer-device.md "$workload/README.md"
+          cp LICENSE "$workload/LICENSE"
       - name: Upload the portable Mixer test project
         if: matrix.target-id == 'linux-x64'
         uses: actions/upload-artifact@v7

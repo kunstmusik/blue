@@ -1,4 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
+import { verifyNativeCpu } from '../test-support/device-performance-evidence';
 import {
   verifyLiveMixerCapture,
   verifyLiveMixerEdits,
@@ -56,6 +60,51 @@ function capturedEdits(): LiveMixerDeviceEdit[] {
 }
 
 describe('live Mixer device evidence', () => {
+  it('checks the Windows performing-thread clock, exact frame window and elapsed CPU', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'blue-perform-cpu-'));
+    const file = join(directory, 'perform-cpu.json');
+    const observation = {
+      cpuClock: 'GetThreadTimes',
+      sampleRate: 48000,
+      ksmps: 64,
+      steadyStartFrame: 24576,
+      steadyEndFrame: 73728,
+      steadyThreadCpuNs: '6358200',
+    };
+    const captured = {
+      clock: 'GetThreadTimes',
+      sampleRate: 48000,
+      ksmps: 64,
+      requestedStartFrame: 24576,
+      requestedEndFrame: 73728,
+      complete: true,
+      samples: [
+        { frame: 24576, threadCpuNs: '1000000' },
+        { frame: 73728, threadCpuNs: '7358200' },
+      ],
+    };
+    try {
+      writeFileSync(file, JSON.stringify(captured));
+      expect(() => verifyNativeCpu(file, observation, 'win32')).not.toThrow();
+      expect(() =>
+        verifyNativeCpu(file, { ...observation, steadyThreadCpuNs: '6358100' }, 'win32'),
+      ).toThrow(/CPU interval/);
+      expect(() => verifyNativeCpu(file, { ...observation, cpuClock: 'elapsed' }, 'win32')).toThrow(
+        /observed window/,
+      );
+      writeFileSync(
+        file,
+        JSON.stringify({
+          ...captured,
+          samples: [captured.samples[0], { ...captured.samples[1], frame: 73728 + 64 }],
+        }),
+      );
+      expect(() => verifyNativeCpu(file, observation, 'win32')).toThrow(/observed frames/);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('compares a manually stopped Score from frame zero through the full recorded endpoint', () => {
     const audio = (...samples: number[]) => ({
       sampleRate: 48_000,

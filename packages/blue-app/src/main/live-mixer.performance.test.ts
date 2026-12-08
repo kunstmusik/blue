@@ -36,6 +36,7 @@ import {
   readEvidence,
   requireEvidence,
   sha256,
+  verifyNativeCpu,
   type DriverTrace,
 } from '../test-support/device-performance-evidence';
 
@@ -87,37 +88,6 @@ interface Observation {
   initialBeat: number;
   sourceEvents: SourceEvent[];
   sourceTrace: string;
-}
-
-function verifyNativeCpu(rawThreadTrace: string, observation: Observation) {
-  if (observation.cpuClock !== 'CLOCK_THREAD_CPUTIME_ID') return;
-  const capture = readEvidence<{
-    clock: string;
-    sampleRate: number;
-    ksmps: number;
-    requestedStartFrame: number;
-    requestedEndFrame: number;
-    complete: boolean;
-    samples: Array<{ frame: number; threadCpuNs: string }>;
-  }>(rawThreadTrace);
-  requireEvidence(
-    capture.complete === true &&
-      capture.clock === observation.cpuClock &&
-      capture.sampleRate === observation.sampleRate &&
-      capture.ksmps === observation.ksmps &&
-      capture.requestedStartFrame === observation.steadyStartFrame &&
-      capture.requestedEndFrame === observation.steadyEndFrame &&
-      capture.samples?.length === 2,
-    'The native performing-thread CPU capture does not describe the observed window.',
-  );
-  const [first, last] = capture.samples;
-  requireEvidence(
-    first?.frame === observation.steadyStartFrame &&
-      last?.frame === observation.steadyEndFrame &&
-      decimal(last.threadCpuNs) - decimal(first.threadCpuNs) ===
-        decimal(observation.steadyThreadCpuNs),
-    'The native performing-thread CPU samples do not match the observed frames or CPU interval.',
-  );
 }
 
 const coreAudioConverter = fileURLToPath(
@@ -348,7 +318,7 @@ function verify(
             o.peakRetainedOwners >= o.retainedOwnersAtStart,
           'Missing matched load, steady CPU interval, active source, generation or resource observations.',
         );
-        verifyNativeCpu(attachedEvidence(trial, o.rawThreadTrace), o);
+        verifyNativeCpu(attachedEvidence(trial, o.rawThreadTrace), o, machine.platform);
         attachedEvidence(trial, o.rawResourceTrace);
         attachedEvidence(trial, o.sourceTrace);
         const edits =
