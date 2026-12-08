@@ -1,6 +1,10 @@
 import { getProjectPatchRootFields } from './project-history-bsb';
 import { clipMediaBasePath, relocateClipMediaPath, visitClipItemMedia } from './clip-media-paths';
-import { mixerTopologyHistoryHint } from './project-runtime-reconciliation';
+import {
+  isMixerTopologyRuntimePatch,
+  mixerTopologyHistoryHint,
+} from './project-runtime-reconciliation';
+import type { MixerHistoryTransition } from './live-mixer-reconciliation';
 import {
   compactHistoryRuntimePatches,
   dormantClipsHint,
@@ -729,6 +733,22 @@ export class ProjectHistory {
       documentId: current.documentId ?? undefined,
       stateId,
       ...extra,
+    };
+  }
+
+  private mixerHistoryTransition(
+    patches: readonly ProjectDocumentPatch[],
+    beforeStateId: string | null,
+    afterStateId: string | null,
+    replay = false,
+  ): MixerHistoryTransition | undefined {
+    if (!beforeStateId || !afterStateId || !patches.some(isMixerTopologyRuntimePatch))
+      return undefined;
+    return {
+      beforeStateId,
+      afterStateId,
+      retainedStateIds: this.entries.flatMap((entry) => [entry.beforeStateId, entry.afterStateId]),
+      replay,
     };
   }
 
@@ -1963,6 +1983,11 @@ export class ProjectHistory {
           documentId: updatedSnap.documentId!,
           revision: updatedSnap.revision,
           patches: request.patches ?? [],
+          mixerHistory: this.mixerHistoryTransition(
+            request.patches ?? [],
+            current.stateId,
+            updatedSnap.stateId,
+          ),
           ...(request.gestureId &&
             (isLiveGesture || request.phase === 'end') && { gestureId: request.gestureId }),
           label: request.label,
@@ -2427,6 +2452,11 @@ export class ProjectHistory {
           documentId: updatedSnap.documentId!,
           revision: updatedSnap.revision,
           patches: runtimePatches,
+          mixerHistory: this.mixerHistoryTransition(
+            runtimePatches,
+            current.stateId,
+            updatedSnap.stateId,
+          ),
           label: options.label,
         })
       : undefined;
@@ -2604,6 +2634,12 @@ export class ProjectHistory {
           revision: updatedSnap.revision,
           patches: inversePatches,
           label: `Undo ${entry.label}`,
+          mixerHistory: this.mixerHistoryTransition(
+            inversePatches,
+            entry.afterStateId,
+            entry.beforeStateId,
+            true,
+          ),
         })
       : undefined;
 
@@ -2795,6 +2831,12 @@ export class ProjectHistory {
           revision: updatedSnap.revision,
           patches: forwardPatches,
           label: `Redo ${entry.label}`,
+          mixerHistory: this.mixerHistoryTransition(
+            forwardPatches,
+            entry.beforeStateId,
+            entry.afterStateId,
+            true,
+          ),
         })
       : undefined;
 

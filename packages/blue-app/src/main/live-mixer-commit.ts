@@ -16,7 +16,7 @@ import type { ProjectSession } from './project-session';
 export function reconcileLiveMixerCommit(
   bridge: EngineBridge | null | undefined,
   readProject: ProjectSession['read'],
-  { documentId, revision, patches }: CommittedRuntimeRevision,
+  { documentId, revision, patches, mixerHistory }: CommittedRuntimeRevision,
 ): boolean {
   const current = readProject();
   if (!current.data || current.documentId !== documentId || current.revision !== revision)
@@ -101,7 +101,15 @@ export function reconcileLiveMixerCommit(
   const valuesOnly = scalar.length > 0 && scalar.every(Boolean);
   const handled =
     (valuesOnly || patches.some(isMixerTopologyRuntimePatch)) &&
-    bridge.reconcileLiveMixer(data, documentId, revision, mixerOnly, moved, valuesOnly);
+    bridge.reconcileLiveMixer(
+      data,
+      documentId,
+      revision,
+      mixerOnly,
+      moved,
+      valuesOnly,
+      mixerHistory,
+    );
   for (const { effectId, effect, widgetId, value } of fileSelectors.values()) {
     void bridge
       .writeLiveMixerEffectString(effect, widgetId, value, () => {

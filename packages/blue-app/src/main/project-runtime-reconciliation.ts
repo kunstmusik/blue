@@ -1,6 +1,7 @@
 import { isScoreObjectLeafPatch } from '../shared/project-editor/patch-score-objects';
 import type { RuntimeScoreFixedChannels } from './runtime-score-candidate';
 import type { RuntimeScoreGateChange } from './runtime-score-publication';
+import type { MixerHistoryTransition } from './live-mixer-reconciliation';
 import type { BsbInterfacePatch, ProjectDocumentPatch } from '../shared/project-editor/contract';
 import type { ProjectRuntimeOutcome, ProjectRuntimeOutcomeStatus } from '../shared/project-history';
 import { blueX7PatchToRuntimeIntent } from '../shared/blue-x7-patch-intents';
@@ -208,6 +209,7 @@ export interface CommittedRuntimeRevision {
   revision: number;
   patches: readonly ProjectDocumentPatch[];
   label?: string;
+  mixerHistory?: MixerHistoryTransition;
 }
 
 export interface PatchRuntimeClassificationOptions {

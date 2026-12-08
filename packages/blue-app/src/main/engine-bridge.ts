@@ -58,6 +58,7 @@ import {
   LiveMixerReconciliation,
   type LiveMixerEditCapture,
   type LiveMixerStartup,
+  type MixerHistoryTransition,
 } from './live-mixer-reconciliation';
 
 export interface EngineControlTrafficObservation {
@@ -417,6 +418,7 @@ interface MixerPreparation {
     endpoint: LiveMixerStartup['endpoint'];
     mixerOnly: boolean;
     moved: readonly string[];
+    history?: MixerHistoryTransition;
   }>;
   data?: BlueData;
   readonly values: Map<string, () => void>;
@@ -686,6 +688,7 @@ export class EngineBridge {
     mixerOnly: boolean,
     moved: readonly string[] = [],
     valuesOnly = false,
+    history?: MixerHistoryTransition,
   ): boolean {
     const startup = this.startingMixer?.preparation ?? this.preparingMixer;
     if (startup?.documentId === documentId) {
@@ -696,6 +699,7 @@ export class EngineBridge {
           endpoint: mixerEndpoint(data),
           mixerOnly,
           moved: [...moved],
+          history,
         });
       }
       return mixerOnly;
@@ -716,8 +720,13 @@ export class EngineBridge {
       this.sharedPositionBeat ??
       (clip ? frameBeat : (this.runtimeScoreSession?.status?.positionBeat ?? frameBeat));
     const handled =
-      mixer.commit(revision, mixerEndpoint(data, mixer.siteOrder, beat), !mixerOnly, moved) ||
-      valuesOnly;
+      mixer.commit(
+        revision,
+        mixerEndpoint(data, mixer.siteOrder, beat),
+        !mixerOnly,
+        moved,
+        history,
+      ) || valuesOnly;
     if (handled && mixerOnly) this.mixerHandledRevision = revision;
     return handled && mixerOnly;
   }
@@ -1058,9 +1067,9 @@ export class EngineBridge {
           const { preparation } = staged;
           if (this.preparingMixer === preparation) this.preparingMixer = null;
           this.liveMixerData = preparation.data ?? null;
-          for (const { revision, endpoint, mixerOnly, moved } of preparation.edits) {
+          for (const { revision, endpoint, mixerOnly, moved, history } of preparation.edits) {
             const compiledOrder = orderMixerEndpoint(endpoint, mixer.siteOrder);
-            if (mixer.commit(revision, compiledOrder, !mixerOnly, moved) && mixerOnly) {
+            if (mixer.commit(revision, compiledOrder, !mixerOnly, moved, history) && mixerOnly) {
               this.mixerHandledRevision = revision;
             }
           }

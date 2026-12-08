@@ -29,6 +29,18 @@ export interface MixerEndpointSite {
 
 export type MixerEndpoint = readonly MixerEndpointSite[];
 
+export interface MixerHistoryTransition {
+  readonly beforeStateId: string;
+  readonly afterStateId: string;
+  readonly retainedStateIds: readonly string[];
+  readonly replay: boolean;
+}
+
+interface HeardPlacement {
+  readonly site: string;
+  readonly unheard: ReadonlySet<string>;
+}
+
 type RevisionClient = Pick<
   EngineClient,
   'prepareMixerRevision' | 'publishMixerRevision' | 'cancelMixerRevision' | 'inspectMixerRevision'
@@ -87,6 +99,9 @@ interface Gesture {
   readonly after: MixerEndpoint;
   readonly touched: ReadonlySet<string>;
   readonly mixed: boolean;
+  readonly history?: Pick<MixerHistoryTransition, 'beforeStateId' | 'afterStateId' | 'replay'> & {
+    readonly before: MixerEndpoint;
+  };
   detail?: string;
   failedOwners?: readonly string[];
   rejectedControls?: MixerEndpointEntry;
@@ -242,6 +257,7 @@ function applyGesture(
   authored: MixerEndpoint,
   gesture: Gesture,
   owners: LiveMixerStartup['owners'],
+  heardPlacements?: ReadonlyMap<string, HeardPlacement>,
 ) {
   const { before, after, touched } = gesture;
   const previous = entries(before);
@@ -268,11 +284,16 @@ function applyGesture(
       if (!touched.has(entry.id)) continue;
       if (!row) return null;
       // An unavailable entry still in the document is a dependency. A removed
-      // entry that is also absent from audio can no longer anchor the move.
+      // entry or one absent from this recorded placement cannot anchor a replay.
+      const placement = heardPlacements?.get(entry.id);
       let successor = position + 1;
       while (successor < site.entries.length) {
         const { id } = site.entries[successor]!;
-        if (current.has(id) || heard.has(id)) break;
+        if (
+          heard.has(id) ||
+          (current.has(id) && !(placement?.site === site.key && placement.unheard.has(id)))
+        )
+          break;
         successor += 1;
       }
       const anchor = site.entries[successor];
@@ -297,6 +318,8 @@ export class LiveMixerReconciliation {
   private readonly startupOrder: MixerEndpoint;
   private owners: Map<string, StartupOwner>;
   private readonly detachedAt = new Map<string, bigint>();
+  private readonly heardHistory = new Map<string, Map<string, HeardPlacement>>();
+  private retainedHistoryStates = new Set<string>();
   private wasReportingIssue = false;
   private deferredReceipt: DeferredReceipt | null = null;
 
@@ -442,8 +465,20 @@ export class LiveMixerReconciliation {
   }
 
   /** A commit returns immediately. Saving and history never wait for audio. */
-  commit(revision: number, endpoint: MixerEndpoint, mixed = false, moved: readonly string[] = []) {
+  commit(
+    revision: number,
+    endpoint: MixerEndpoint,
+    mixed = false,
+    moved: readonly string[] = [],
+    history?: MixerHistoryTransition,
+  ) {
     if (!this.current() || revision <= this.revision) return false;
+    if (history) {
+      this.retainedHistoryStates = new Set(history.retainedStateIds);
+      for (const state of this.heardHistory.keys()) {
+        if (!this.retainedHistoryStates.has(state)) this.heardHistory.delete(state);
+      }
+    }
     if (sameEndpoint(this.authored, endpoint)) {
       this.authored = endpoint;
       this.revision = revision;
@@ -456,7 +491,14 @@ export class LiveMixerReconciliation {
       after: endpoint,
       touched: touchedEntries(this.authored, endpoint, moved),
       mixed,
+      history: history && {
+        beforeStateId: history.beforeStateId,
+        afterStateId: history.afterStateId,
+        replay: history.replay,
+        before: this.authored,
+      },
     };
+    this.rememberPlacement(history?.beforeStateId, this.authored, nextGesture.touched);
     const movesOnly = changesOnlyEffectPositions(nextGesture);
     let related: Gesture[] = [];
     for (const edit of this.gestures) {
@@ -505,6 +547,42 @@ export class LiveMixerReconciliation {
     this.closed = true;
     this.gestures = [];
     this.deferredReceipt = null;
+    this.heardHistory.clear();
+  }
+
+  private rememberPlacement(
+    state: string | undefined,
+    authored: MixerEndpoint,
+    touched: ReadonlySet<string>,
+  ) {
+    if (!state || !this.retainedHistoryStates.has(state)) return;
+    const audibleOwners = entries(this.audible);
+    const audibleSites = new Map(this.audible.map((site) => [site.key, site.entries]));
+    for (const site of authored) {
+      const heard = audibleSites.get(site.key);
+      if (!heard?.some(({ id, kind }) => kind === 'effect' && touched.has(id))) continue;
+      const projected = site.entries.filter(({ id }) => audibleOwners.has(id));
+      const positions = new Map(heard.map(({ id }, i) => [id, i]));
+      if (projected.length !== heard.length || projected.some(({ id }) => !positions.has(id)))
+        continue;
+      const unheard = new Set(
+        site.entries.filter(({ id }) => !audibleOwners.has(id)).map(({ id }) => id),
+      );
+      if (!unheard.size) continue;
+      const placements = this.heardHistory.get(state) ?? new Map<string, HeardPlacement>();
+      for (const [position, entry] of projected.entries()) {
+        if (entry.kind !== 'effect' || !touched.has(entry.id)) continue;
+        const audiblePosition = positions.get(entry.id)!;
+        // Independent moves can reorder peers on either side of this owner.
+        if (
+          sameDefinition(entry, heard[audiblePosition]!) &&
+          projected.every(({ id }, i) => i < position === positions.get(id)! < audiblePosition)
+        ) {
+          placements.set(entry.id, { site: site.key, unheard });
+        }
+      }
+      if (placements.size) this.heardHistory.set(state, placements);
+    }
   }
 
   private current() {
@@ -592,12 +670,22 @@ export class LiveMixerReconciliation {
           ? await this.observeRetirement(gesture.touched)
           : new Set<string>();
       if (!this.current() || !this.gestures.includes(gesture)) continue;
-      const next = applyGesture(this.audible, this.authored, gesture, this.owners);
+      if (gesture.history)
+        this.rememberPlacement(
+          gesture.history.beforeStateId,
+          gesture.history.before,
+          gesture.touched,
+        );
+      const placements = gesture.history?.replay
+        ? this.heardHistory.get(gesture.history.afterStateId)
+        : undefined;
+      const next = applyGesture(this.audible, this.authored, gesture, this.owners, placements);
       if (!next) {
         gesture.waitingOn = this.audible;
         continue;
       }
       if (sameEndpoint(this.audible, next)) {
+        this.rememberPlacement(gesture.history?.afterStateId, gesture.after, gesture.touched);
         this.remove(gesture);
         continue;
       }
@@ -612,6 +700,7 @@ export class LiveMixerReconciliation {
         candidate.chains.every((chain, i) => chain.toString() === oldChains[i]?.toString())
       ) {
         this.audible = next;
+        this.rememberPlacement(gesture.history?.afterStateId, gesture.after, gesture.touched);
         this.remove(gesture);
         continue;
       }
@@ -730,6 +819,7 @@ export class LiveMixerReconciliation {
     this.owners = candidate.owners;
     this.audible = next;
     this.audibleRevision = result.audibleRevision;
+    this.rememberPlacement(gesture.history?.afterStateId, gesture.after, gesture.touched);
     this.reconcileAdoptedControls(candidate.preparedControls);
     if (candidate.coldIds.length) this.options.onColdApplied?.(candidate.coldIds);
     this.remove(gesture);

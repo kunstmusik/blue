@@ -588,6 +588,200 @@ describe('live mixer reconciliation', () => {
     expect(client.publishMixerRevision).not.toHaveBeenCalled();
   });
 
+  it.each(['remove', 'reorder', 'cross-chain'] as const)(
+    'replays a previously heard placement across a refused anchor after %s',
+    async (kind) => {
+      const { client, issue, reconciliation } = setup(mix([a, b, c]));
+      const original = mix([a, b, cold, c]);
+      const changed =
+        kind === 'remove'
+          ? mix([a, cold, c])
+          : kind === 'reorder'
+            ? mix([a, cold, c, b])
+            : mix([a, cold, c], [b]);
+      const retainedStateIds = ['start', 'refused', 'changed'];
+      reconciliation.commit(6, original, false, [], {
+        beforeStateId: 'start',
+        afterStateId: 'refused',
+        retainedStateIds,
+        replay: false,
+      });
+      await reconciliation.settled();
+      reconciliation.commit(7, changed, false, [b.id], {
+        beforeStateId: 'refused',
+        afterStateId: 'changed',
+        retainedStateIds,
+        replay: false,
+      });
+      await reconciliation.settled();
+      reconciliation.commit(8, original, false, [b.id], {
+        beforeStateId: 'changed',
+        afterStateId: 'refused',
+        retainedStateIds,
+        replay: true,
+      });
+      await reconciliation.settled();
+      reconciliation.commit(9, changed, false, [b.id], {
+        beforeStateId: 'refused',
+        afterStateId: 'changed',
+        retainedStateIds,
+        replay: true,
+      });
+      await reconciliation.settled();
+      const heard =
+        kind === 'remove' ? [[0, 2], []] : kind === 'reorder' ? [[0, 2, 1], []] : [[0, 2], [1]];
+      expect(client.prepareMixerRevision.mock.calls.map(([candidate]) => candidate.chains)).toEqual(
+        [heard, [[0, 1, 2], []], heard],
+      );
+      expect(
+        client.prepareMixerRevision.mock.calls.every(
+          ([candidate]) => !candidate.coldOwners?.length,
+        ),
+      ).toBe(true);
+      expect(issue.mock.lastCall?.[0]).toMatchObject({ owners: [cold.id] });
+    },
+  );
+
+  it('keeps a new move waiting after Undo and Redo if its intended placement never sounded', async () => {
+    const { client, issue, reconciliation } = setup(mix([a, b, c]));
+    const original = mix([a, b, cold, c]);
+    const moved = mix([b, a, cold, c]);
+    const retainedStateIds = ['start', 'refused', 'moved', 'cut'];
+    reconciliation.commit(6, original, false, [], {
+      beforeStateId: 'start',
+      afterStateId: 'refused',
+      retainedStateIds,
+      replay: false,
+    });
+    await reconciliation.settled();
+    reconciliation.commit(7, moved, false, [a.id], {
+      beforeStateId: 'refused',
+      afterStateId: 'moved',
+      retainedStateIds,
+      replay: false,
+    });
+    await reconciliation.settled();
+    reconciliation.commit(8, original, false, [a.id], {
+      beforeStateId: 'moved',
+      afterStateId: 'refused',
+      retainedStateIds,
+      replay: true,
+    });
+    await reconciliation.settled();
+    reconciliation.commit(9, moved, false, [a.id], {
+      beforeStateId: 'refused',
+      afterStateId: 'moved',
+      retainedStateIds,
+      replay: true,
+    });
+    await reconciliation.settled();
+    expect(client.prepareMixerRevision).not.toHaveBeenCalled();
+    expect(issue.mock.lastCall?.[0]).toMatchObject({ owners: [cold.id] });
+
+    reconciliation.commit(10, mix([b, a, c]), false, [], {
+      beforeStateId: 'moved',
+      afterStateId: 'cut',
+      retainedStateIds,
+      replay: false,
+    });
+    await reconciliation.settled();
+    expect(client.prepareMixerRevision.mock.lastCall?.[0]).toMatchObject({
+      chains: [[1, 0, 2], []],
+    });
+    expect(client.publishMixerRevision).toHaveBeenCalledOnce();
+    expect(issue.mock.lastCall?.[0]).toMatchObject({ detail: null });
+  });
+
+  it('returns to the heard chain when the applied move acknowledgement follows Undo', async () => {
+    const { client, reconciliation } = setup(mix([a, b, c]));
+    const original = mix([a, b, cold, c]);
+    const retainedStateIds = ['start', 'refused', 'moved'];
+    reconciliation.commit(6, original, false, [], {
+      beforeStateId: 'start',
+      afterStateId: 'refused',
+      retainedStateIds,
+      replay: false,
+    });
+    await reconciliation.settled();
+    const result = createDeferred<MixerRevisionReply>();
+    client.publishMixerRevision
+      .mockReturnValueOnce(result.promise)
+      .mockResolvedValueOnce(applied(2n));
+    reconciliation.commit(7, mix([a, cold, c], [b]), false, [b.id], {
+      beforeStateId: 'refused',
+      afterStateId: 'moved',
+      retainedStateIds,
+      replay: false,
+    });
+    await vi.waitFor(() => expect(client.publishMixerRevision).toHaveBeenCalledOnce());
+    reconciliation.commit(8, original, false, [b.id], {
+      beforeStateId: 'moved',
+      afterStateId: 'refused',
+      retainedStateIds,
+      replay: true,
+    });
+    result.resolve(applied(1n));
+    await reconciliation.settled();
+    expect(client.prepareMixerRevision.mock.lastCall?.[0]).toMatchObject({
+      fence: { baseRevision: 1n },
+      chains: [[0, 1, 2], []],
+    });
+    expect(client.publishMixerRevision).toHaveBeenCalledTimes(2);
+  });
+
+  it('restores the owner while an independent move and correction keep their own order', async () => {
+    const { client, issue, reconciliation } = setup(mix([a, b, c]), false, true);
+    const retainedStateIds = ['start', 'refused', 'moved', 'removed', 'corrected'];
+    const commit = (
+      revision: number,
+      endpoint: MixerEndpoint,
+      beforeStateId: string,
+      afterStateId: string,
+      moved: readonly string[] = [],
+      replay = false,
+    ) =>
+      reconciliation.commit(revision, endpoint, false, moved, {
+        beforeStateId,
+        afterStateId,
+        retainedStateIds,
+        replay,
+      });
+    commit(6, mix([a, cold, b, c]), 'start', 'refused');
+    await reconciliation.settled();
+
+    const prepared = createDeferred<MixerRevisionReply>();
+    client.prepareMixerRevision.mockReturnValueOnce(prepared.promise);
+    commit(7, mix([a, cold, c, b]), 'refused', 'moved', [c.id]);
+    await vi.waitFor(() => expect(client.prepareMixerRevision).toHaveBeenCalledOnce());
+    commit(8, mix([cold, c, b]), 'moved', 'removed');
+    prepared.resolve({ ok: true, receipt: { outcome: 'prepared', audibleRevision: 0n } });
+    await reconciliation.settled();
+
+    commit(9, mix([a, cold, c, b]), 'removed', 'moved', [], true);
+    await reconciliation.settled();
+    expect(issue.mock.lastCall?.[0]).toMatchObject({ owners: [cold.id] });
+
+    const corrected = {
+      ...cold,
+      definitionKey: 'corrected',
+      cold: { stereo: true, opcode: 'blueNew', source: 'opcode blueNew, aa, aa\nendop' },
+    };
+    commit(10, mix([a, corrected, c, b]), 'moved', 'corrected');
+    await reconciliation.settled();
+    const proposals = client.prepareMixerRevision.mock.calls.map(([candidate]) => candidate);
+    expect(client.cancelMixerRevision).toHaveBeenCalledExactlyOnceWith(proposals[0]!.fence);
+    const published = client.publishMixerRevision.mock.calls.map(
+      ([fence]) => proposals.find((candidate) => candidate.fence === fence)!.chains,
+    );
+    expect(published).toEqual([
+      [[0, 2, 1], []],
+      [[2, 1], []],
+      [[0, 2, 1], []],
+      [[0, 3, 2, 1], []],
+    ]);
+    expect(issue.mock.lastCall?.[0]).toMatchObject({ revision: 10, detail: null });
+  });
+
   it.each([false, true])(
     'settles three rapid moves in authored order while preparation is held (refused insert: %s)',
     async (withRefusal) => {
