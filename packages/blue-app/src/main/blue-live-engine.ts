@@ -980,6 +980,8 @@ export class BlueLiveEngineSession {
   }
 
   private buildLiveOptions(liveData: LiveData, csdOptions: string[]): string[] {
+    // Managed Blue Live submits score batches over IPC. A stdin score reader
+    // can block Csound's performance thread on the open Windows child pipe.
     const options = [...csdOptions];
 
     if (liveData.isCommandLineEnabled()) {
@@ -997,9 +999,6 @@ export class BlueLiveEngineSession {
       }
     }
 
-    if (!options.includes('-Lstdin')) {
-      options.push('-Lstdin');
-    }
     if (!options.includes('--omacro:BLUE_LIVE=1')) {
       options.push('--omacro:BLUE_LIVE=1');
     }

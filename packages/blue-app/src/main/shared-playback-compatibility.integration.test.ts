@@ -852,6 +852,8 @@ it.runIf(Boolean(requireStock || sidecar))(
     const before = reopened.saveToString();
     const app = harness(reopened, null, null, () => false);
     const blueLive = new BlueLiveEngineSession(window, engine, undefined, undefined, service);
+    const output: string[] = [];
+    blueLive.setOutputCallback((text) => output.push(text));
     const trigger = new BlueLiveTriggerController({
       getCanonicalProject: () => reopened,
       getProjectSessionId: () => app.project.read().sessionId,
@@ -866,13 +868,23 @@ it.runIf(Boolean(requireStock || sidecar))(
       expect(await blueLive.start(reopened, app.project.read().revision, directory)).toMatchObject({
         status: 'running',
       });
+      expect(output[0]).toContain('-+rtaudio=null');
+      expect(output[0]).not.toContain('-Lstdin');
       for (const lifetime of lifetimes) {
         await app.selectLifetime(lifetime);
         expect(blueLive.isRunning()).toBe(true);
       }
-      expect(await trigger.trigger({ mode: 'enabled' })).toMatchObject({ ok: true });
+      expect(await trigger.trigger({ mode: 'enabled' })).toMatchObject({
+        ok: true,
+        status: 'submitted',
+        targetCount: 1,
+        noteCount: 1,
+      });
       await vi.waitFor(async () =>
-        expect(await blueLive.getChannels(['compatibility-fired'])).toEqual({
+        expect(
+          await blueLive.getChannels(['compatibility-fired']),
+          output.slice(-20).join(''),
+        ).toEqual({
           ok: true,
           values: [293],
         }),
