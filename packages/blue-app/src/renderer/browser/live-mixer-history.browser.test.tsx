@@ -1,15 +1,20 @@
-import { BlueData, Channel, Effect, GenericInstrument, Send } from '@blue/data';
+import { BlueData, BSBFileSelector, Channel, Effect, GenericInstrument, Send } from '@blue/data';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { userEvent } from 'vite-plus/test/browser';
-import { applyProjectDocumentPatch, createMixerSnapshot } from '../../shared/project-editor';
+import {
+  applyProjectDocumentPatch,
+  createEffectEditorSnapshot,
+  createMixerSnapshot,
+} from '../../shared/project-editor';
 import type { MixerPatch } from '../../shared/project-editor/contract';
 import { getMixerEntrySnapshotId } from '../../shared/project-editor/identity';
 import { useLibraryStore } from '../stores/library-store';
 import { BLUE_LIBRARY_DRAG_MIME } from '../components/libraries/library-drag-drop';
 import type { LibraryBrowseNode } from '../../shared/unified-library';
 import ChannelStrip from '../components/workbench/panels/mixer/ChannelStrip';
+import EffectInterfacePanel from '../components/effect-editor/EffectInterfacePanel';
 
 describe('Mixer effect gestures', () => {
   let host: HTMLDivElement;
@@ -150,8 +155,9 @@ describe('Mixer effect gestures', () => {
       await vi.waitFor(() => expect(button()).toBeDefined());
       expect(patches).toEqual([]);
       await act(async () => userEvent.click(button()!));
+      await vi.waitFor(() => expect(button()).toBeUndefined());
     }
-    expect(patches).toHaveLength(1);
+    await vi.waitFor(() => expect(patches).toHaveLength(1));
     expect(patches[0]).toMatchObject({
       type: 'addEffectFromLibrary',
       channelId: 'master',
@@ -159,6 +165,57 @@ describe('Mixer effect gestures', () => {
       effectXml: expect.stringContaining('<effect>'),
     });
     expect(target.querySelectorAll('[role="option"]')).toHaveLength(1);
+  });
+
+  it('edits the selected copy through the real file selector after it moves to another strip', async () => {
+    const file = new BSBFileSelector();
+    file.id = 'same-selector';
+    file.objectName = 'sampleFile';
+    file.fileName = 'original.wav';
+    const original = data.getMixer().getChannels()[0]!.getPreEffects()[0] as Effect;
+    original.getGraphicInterface().getRootGroup().addChild(file);
+    const pasted = original.deepCopy('history') as Effect;
+    const fileChooser = vi.fn(async () => 'moved-copy.wav');
+    window.blueAPI.openBsbFileSelector = fileChooser;
+    const patchOriginal = vi.fn();
+    const patchMoved = vi.fn();
+    const snapshot = (effect: Effect, entryId: string, channelId: string, chain: 'pre' | 'post') =>
+      createEffectEditorSnapshot(effect, entryId, 'project', {
+        projectRef: { channelId, chain, entryId },
+      });
+    act(() => {
+      root.render(
+        <>
+          <section aria-label="Original effect interface">
+            <EffectInterfacePanel
+              snapshot={snapshot(original, 'echo', '1', 'pre')}
+              onPatch={patchOriginal}
+            />
+          </section>
+          <section aria-label="Moved copy interface">
+            <EffectInterfacePanel
+              snapshot={snapshot(pasted, 'copy', 'master', 'post')}
+              onPatch={patchMoved}
+            />
+          </section>
+        </>,
+      );
+    });
+    const copy = chain('Moved copy interface');
+    const browse = () =>
+      [...copy.querySelectorAll('button')].find((button) => button.textContent === '...');
+    await vi.waitFor(() => expect(browse()).toBeDefined());
+    await act(async () => userEvent.click(browse()!));
+    expect(fileChooser).toHaveBeenCalledWith('original.wav');
+    expect(patchMoved).toHaveBeenCalledOnce();
+    expect(patchMoved.mock.lastCall?.[0]).toEqual({
+      bsbInterface: {
+        type: 'updateWidgetProperties',
+        widgetId: 'same-selector',
+        properties: { fileName: 'moved-copy.wav' },
+      },
+    });
+    expect(patchOriginal).not.toHaveBeenCalled();
   });
 
   it('uses the selected entry for Duplicate, Push Down, and Remove', async () => {

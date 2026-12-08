@@ -1359,6 +1359,35 @@ describe('EngineBridge runtime selection and lifecycle', () => {
     expect(bridge.getLastDiagnosticReport()?.trim()).toBe(report?.trim());
   });
 
+  it('keeps metering on for direct-call device trials and enables live edits for the paired run', async () => {
+    const runtime = {
+      probe: vi.fn(async () => ({
+        ok: true,
+        report: {
+          engine: { features: ['live-mixer-v1', 'mixer-metering-v1'] },
+          csound: { runtimeScoreHost: 'available' },
+        },
+      })),
+    } as unknown as EngineRuntimeService;
+    const bridge = new EngineBridge(
+      windowStub(),
+      undefined,
+      undefined,
+      undefined,
+      'realtime',
+      runtime,
+    );
+    try {
+      vi.stubEnv('BLUE_LIVE_MIXER_DEVICE_VARIANT', 'direct');
+      expect(await bridge.probeLiveMixerRevisionSupport()).toBe(false);
+      expect(await bridge.probeMixerMeteringSupport()).toBe(true);
+      vi.stubEnv('BLUE_LIVE_MIXER_DEVICE_VARIANT', 'interactive');
+      expect(await bridge.probeLiveMixerRevisionSupport()).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('probes mixer-metering-v1 capability and falls back gracefully when unsupported', async () => {
     // 1. Engine without mixer-metering-v1 feature
     const runtimeWithoutMetering = {

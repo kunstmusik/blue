@@ -652,6 +652,8 @@ export class EngineBridge {
   }
 
   async probeLiveMixerRevisionSupport(): Promise<boolean> {
+    // The paired device trial runs this same transport with ordinary stock mixer calls.
+    if (process.env.BLUE_LIVE_MIXER_DEVICE_VARIANT === 'direct') return false;
     if (!this.engineRuntime) return false;
     const result = await this.engineRuntime.probe(undefined, { useConfiguredLibrary: true });
     return Boolean(
@@ -799,32 +801,24 @@ export class EngineBridge {
   }
 
   isMixerEffectAudible(entry: { id: string; definitionKey: string }): boolean {
-    return this.liveMixer?.getEffectBindings(entry.id, entry.definitionKey) !== undefined;
+    // Runtime Score publishes only the startup graph's bindings. Cold owners'
+    // curves are staged by the mixer and read with its own active-owner lookup.
+    return this.liveMixer?.hasStartupBindings(entry.id, entry.definitionKey) ?? false;
   }
 
-  private syncColdMixerAutomations(ids: readonly string[]) {
+  private bindAdoptedMixerParameters(ids: readonly string[]) {
     const data = this.liveMixerData;
     const mixer = this.liveMixer;
     if (!data || !mixer) return;
-    const parameters = ids.flatMap((id) => {
+    for (const id of ids) {
       const effect = findMixerEffect(data, id)?.entry;
-      if (!effect) return [];
+      if (!effect) continue;
       const bindings = mixer.getEffectBindings(id, describeLiveMixerEffect(effect));
-      if (!bindings) return [];
-      return effect.getParameters().flatMap((parameter) => {
+      if (!bindings) continue;
+      for (const parameter of effect.getParameters()) {
         const channel = bindings.get(parameter.getUniqueId());
-        if (!channel) return [];
-        parameter.setCompilationVarName(channel);
-        return parameter.isAutomationEnabled() ? [parameter.deepCopy('history') as Parameter] : [];
-      });
-    });
-    if (parameters.length) {
-      void this.syncAutomationParameters(parameters, {
-        renderStartTime: data.getRenderStartTime(),
-        tempoMap: data.getScore().getTimeContext().getTempoMap(),
-      }).catch((error: unknown) =>
-        console.error('[EngineBridge] Mixer automation sync failed', error),
-      );
+        if (channel) parameter.setCompilationVarName(channel);
+      }
     }
   }
 
@@ -840,12 +834,30 @@ export class EngineBridge {
     startup: LiveMixerStartup | undefined,
     client: EngineClient,
     session: EngineSession,
+    usesProjectBeat = false,
   ) {
     if (!startup || !client.supportsLiveMixerRevision()) return;
     const capturePath = process.env.BLUE_LIVE_MIXER_EDITS_PATH;
     let writes = Promise.resolve();
 
     const isCurrent = () => isSessionActive(session, this.activeSession);
+    const coldAutomations = new Map<string, Set<string>>();
+    const startupAliases = new Set(
+      usesProjectBeat
+        ? []
+        : [...startup.owners.values()].flatMap(({ bindings }) => [...(bindings?.values() ?? [])]),
+    );
+    const releaseColdAutomation = async (id: string) => {
+      if (!isCurrent()) return;
+      const names = coldAutomations.get(id);
+      if (!names) return;
+      for (const name of names) {
+        if (!isCurrent()) return;
+        const result = await client.deleteAutomation(name);
+        if (result.ok) names.delete(name);
+      }
+      if (names.size === 0) coldAutomations.delete(id);
+    };
     for (let attempt = 0; attempt < 25 && isCurrent(); attempt += 1) {
       const result = await client.getMixerRevisionStatus();
       if (!result.ok || !result.status.configured || !isCurrent()) return;
@@ -896,7 +908,63 @@ export class EngineBridge {
           client,
           isCurrent,
           capture,
-          onColdApplied: (ids) => this.syncColdMixerAutomations(ids),
+          onColdApplied: (ids) => this.bindAdoptedMixerParameters(ids),
+          releaseColdAutomation,
+          stageColdAutomation: async (owners, stillDesired) => {
+            const data = this.liveMixerData;
+            if (!data) return undefined;
+            const tempo = data.getScore().getTimeContext().getTempoMap();
+            const renderStart = data.getRenderStartTime();
+            const stagedIds = new Set<string>();
+            const rollback = async () => {
+              for (const id of stagedIds) await releaseColdAutomation(id);
+            };
+            const lanes = owners.flatMap(({ id, bindings }) => {
+              const effect = findMixerEffect(data, id)?.entry;
+              return (
+                effect?.getParameters().flatMap((parameter) => {
+                  if (!parameter.isAutomationEnabled() || parameter.getPointCount() < 2) return [];
+                  const name = bindings?.get(parameter.getUniqueId());
+                  if (!name) return [];
+                  return [
+                    {
+                      id,
+                      name,
+                      curve: mapAutomationCurve(parameter.getCurve()),
+                      enabled: true,
+                      resolutionDecimal: getAutomationResolutionText(parameter),
+                      points: usesProjectBeat
+                        ? parameter.getPoints()
+                        : getEngineAutomationPoints(parameter, renderStart, tempo),
+                    },
+                  ];
+                }) ?? []
+              );
+            });
+            if (!lanes.length) return undefined;
+            try {
+              for (let i = 0; i < lanes.length && stillDesired(); i += MAX_BATCH_AUTOMATIONS) {
+                const batch = lanes.slice(i, i + MAX_BATCH_AUTOMATIONS);
+                const applied = await client.createAutomations(batch);
+                if (!applied.ok) {
+                  await rollback();
+                  return false;
+                }
+                for (const { id, name } of batch) {
+                  if (startupAliases.has(name)) continue;
+                  const names = coldAutomations.get(id) ?? new Set();
+                  names.add(name);
+                  coldAutomations.set(id, names);
+                  stagedIds.add(id);
+                }
+              }
+            } catch (error: unknown) {
+              if (isCurrent()) await rollback();
+              console.warn('[mixer] Could not stage effect automation', error);
+              return false;
+            }
+            return rollback;
+          },
         });
         this.liveMixer = mixer;
         const staged = this.startingMixer;
@@ -2674,7 +2742,7 @@ export class EngineBridge {
           return await runtimeFallback(
             'Blue Engine could not confirm its initial shared Score revision.',
           );
-        await this.startLiveMixer(liveMixer, client, capturedSession);
+        await this.startLiveMixer(liveMixer, client, capturedSession, true);
         const afterSharedStartFenced = await abortIfFenced();
         if (afterSharedStartFenced) return afterSharedStartFenced;
         const session = capturedSession;
@@ -2745,7 +2813,7 @@ export class EngineBridge {
       }
 
       if (liveMixer) {
-        await this.startLiveMixer(liveMixer, client, capturedSession);
+        await this.startLiveMixer(liveMixer, client, capturedSession, Boolean(runtime));
         if (this.activeSession !== capturedSession) {
           return {
             ok: false,

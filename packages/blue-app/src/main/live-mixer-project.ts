@@ -19,6 +19,9 @@ import type { LiveMixerIssue, LiveMixerStartup, MixerEndpoint } from './live-mix
 export const compileLiveMixer: LiveMixerCompileOptions = {
   effectIdentity: getKnownMixerEntrySnapshotId,
   widgetIdentity: getBsbWidgetSnapshotId,
+  get coldBank() {
+    return process.env.BLUE_LIVE_MIXER_COLD_PROBE !== '0';
+  },
 };
 
 export function projectMixerChannels(data: BlueData): Channel[] {
@@ -153,6 +156,7 @@ export function liveMixerStartup(
   onIssue?: (issue: LiveMixerIssue) => void,
 ): LiveMixerStartup | undefined {
   if (!manifest || !documentId) return undefined;
+  const reactivatable = new Set(manifest.reactivatableSlots);
   const owners = new Map(
     manifest.sites.flatMap(({ entries }) =>
       entries.map(
@@ -163,6 +167,7 @@ export function liveMixerStartup(
               token: entry.slot,
               ...(entry.kind === 'effect'
                 ? {
+                    reactivatable: entry.slot !== null && reactivatable.has(entry.slot),
                     bindings: new Map(
                       entry.numericBindings.map(({ id, channel }) => [id, channel]),
                     ),

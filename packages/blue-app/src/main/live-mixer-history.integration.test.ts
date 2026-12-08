@@ -1,11 +1,13 @@
 import {
   BlueData,
+  BSBFileSelector,
   BSBHSlider,
   Channel,
   Effect,
   GenericInstrument,
   Parameter,
   Send,
+  readLiveMixerEffectStringValue,
 } from '@blue/data';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -18,7 +20,11 @@ import {
   decodeWavFile,
 } from '../../../blue-data/src/test-support/csd-render-fixtures';
 import type { MixerPatch } from '../shared/project-editor/contract';
-import { getMixerEntrySnapshotId } from '../shared/project-editor/identity';
+import {
+  assignBsbWidgetSnapshotId,
+  getBsbWidgetSnapshotId,
+  getMixerEntrySnapshotId,
+} from '../shared/project-editor/identity';
 import { createMixerSnapshot } from '../shared/project-editor/snapshot-mixer-orchestra';
 import { ProjectHistory } from './project-history';
 import {
@@ -30,6 +36,7 @@ import { createHistoryLibraryAdapter } from './unified-library/project-history-t
 import { LiveMixerReconciliation, type LiveMixerIssue } from './live-mixer-reconciliation';
 import { mixerEndpoint } from './live-mixer-project';
 import {
+  mixerStringControlTargets,
   ProjectRuntimeReconciliation,
   type CommittedRuntimeRevision,
 } from './project-runtime-reconciliation';
@@ -122,13 +129,23 @@ function fixture(onLiveMixerCommit?: (request: CommittedRuntimeRevision) => bool
 }
 
 describe('live Mixer effect edits in project history', () => {
-  it('an open effect editor updates its moved effect and Undo restores its control value', async () => {
-    const f = fixture();
+  it('an open effect editor updates numeric and file values after a move and replays both', async () => {
+    const requests: CommittedRuntimeRevision[] = [];
+    const f = fixture((request) => {
+      requests.push(request);
+      return true;
+    });
     const slider = new BSBHSlider();
     slider.objectName = 'decay';
     slider.id = 'decay-slider';
     slider.setValue(0.2);
     f.effect.getGraphicInterface().getRootGroup().addChild(slider);
+    const file = new BSBFileSelector();
+    file.id = 'delay-file';
+    file.objectName = 'delayFile';
+    file.fileName = 'initial.wav';
+    f.effect.setCode('Sfile strcpy <delayFile>\n' + f.effect.getCode());
+    f.effect.getGraphicInterface().getRootGroup().addChild(file);
     await f.add();
     const editor = createSecondaryEditorCoordinator({
       getCurrentData: () => f.session.read().data,
@@ -188,6 +205,44 @@ describe('live Mixer effect edits in project history', () => {
     await f.redo();
     expect(value()).toBeCloseTo(0.8);
     expect(editor.getProjectEffectEntryByRequest(request)?.ref).toEqual(moved.ref);
+
+    const fileWidget = editor
+      .getProjectEffectEntryByRequest(request)!
+      .entry.getGraphicInterface()
+      .getRootGroup()
+      .getChildren()[1]!;
+    const fileId = assignBsbWidgetSnapshotId(fileWidget, fileWidget.id);
+    const fileValue = () =>
+      readLiveMixerEffectStringValue(
+        editor.getProjectEffectEntryByRequest(request)!.entry,
+        fileId,
+        getBsbWidgetSnapshotId,
+      );
+    const acceptedValues: (string | undefined)[] = [];
+    const accepted = () => {
+      const targets = requests.at(-1)!.patches.flatMap(mixerStringControlTargets);
+      expect(targets).toEqual([{ effectId: 'echo', widgetId: fileId }]);
+      acceptedValues.push(fileValue());
+    };
+    expect(fileValue()).toBe('initial.wav');
+    expect(
+      await editor.applyProjectEffectEditorPatch({
+        ...request,
+        patch: {
+          bsbInterface: {
+            type: 'updateWidgetProperties',
+            widgetId: fileId,
+            properties: { fileName: 'edited file.wav' },
+          },
+        },
+      }),
+    ).toMatchObject({ projectRef: moved.ref });
+    accepted();
+    await f.undo();
+    accepted();
+    await f.redo();
+    accepted();
+    expect(acceptedValues).toEqual(['edited file.wav', 'initial.wav', 'edited file.wav']);
   });
 
   it('replays moves across a Send and between strips with the saved identity, order and automation', async () => {

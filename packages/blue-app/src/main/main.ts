@@ -45,7 +45,6 @@ import {
   buildMidiImportProject,
   buildMixerRouteGraph,
   resolveMixerGateIntent,
-  readLiveMixerEffectStringValue,
   prepareRuntimeScore,
   type RuntimeScorePreparation,
   type LiveMixerCompileOptions,
@@ -171,7 +170,6 @@ import {
 import {
   getKnownMixerChannelSnapshotId,
   getRuntimeScoreSourceIdentity,
-  getBsbWidgetSnapshotId,
   transferProjectEditorIdentities,
 } from '../shared/project-editor/identity';
 import { BlueLiveEngineSession, type BlueLiveStatusSnapshot } from './blue-live-engine';
@@ -270,11 +268,11 @@ import {
   buildRuntimeBindingRegistry,
   syncCompiledRuntimeParameterNames,
 } from './runtime-parameter-sync';
+import { reconcileLiveMixerCommit } from './live-mixer-commit';
 import {
   compileLiveMixer,
   ensureMixerEditorIdentities,
   findMixerEffect,
-  liveMixerMoveIdentity,
   liveMixerStartup,
 } from './live-mixer-project';
 import type { LiveMixerIssue } from './live-mixer-reconciliation';
@@ -285,11 +283,7 @@ import {
   type RuntimeMixerGatesOperation,
   type RuntimeOperationAck,
   type RuntimeWorkOperation,
-  isMixerTopologyRuntimePatch,
-  mixerStringControlTargets,
   extractPatchRuntimeWork,
-  type HistoryMixerTopologyPatch,
-  type HistoryRuntimeWorkPatch,
 } from './project-runtime-reconciliation';
 import { MixerGatePublisher, type MixerGateEngineIO } from './mixer-mute-solo-runtime';
 import {
@@ -619,123 +613,8 @@ function broadcastLiveMixerIssue(issue: LiveMixerIssue): void {
 }
 
 const projectRuntimeReconciliation = new ProjectRuntimeReconciliation({
-  onLiveMixerCommit: ({ documentId, revision, patches }) => {
-    const current = projectSession.read();
-    if (!current.data || current.documentId !== documentId || current.revision !== revision)
-      return false;
-    const data = current.data;
-    const bridge = engineBridge;
-    if (!bridge?.acceptsLiveMixerEdits(documentId)) return false;
-    const moved = patches
-      .flatMap((patch) => {
-        if ('historyMixerTopology' in patch)
-          return (patch as HistoryMixerTopologyPatch).movedEntryIds ?? [];
-        const edit = patch.mixer;
-        return edit &&
-          (edit.type === 'reorderChainEntry' || edit.type === 'moveChainEntryAcrossChains') &&
-          edit.entryId
-          ? [edit.entryId]
-          : [];
-      })
-      .map((id) => liveMixerMoveIdentity(data, id));
-    const valueOwners = new Set<string>();
-    const fileSelectors = new Map<string, { effectId: string; widgetId: string }>();
-    const acceptsStrings = bridge.acceptsMixerStringControls(documentId);
-    const isScalarEffectPatch = (patch: ProjectDocumentPatch) => {
-      const strings = acceptsStrings ? mixerStringControlTargets(patch) : [];
-      if (strings.length) {
-        for (const target of strings) fileSelectors.set(JSON.stringify(target), target);
-        return true;
-      }
-      if (
-        Object.keys(patch).every((key) => key === 'mixer') &&
-        patch.mixer?.type === 'updateEffect' &&
-        Object.keys(patch.mixer.patch).every((key) =>
-          ['bsbInterface', 'comments', 'name'].includes(key),
-        )
-      ) {
-        const control = patch.mixer.patch.bsbInterface;
-        if (
-          control?.type === 'updateWidgetProperties' &&
-          Object.values(control.properties).some(
-            (value) => typeof value !== 'number' && typeof value !== 'boolean',
-          )
-        )
-          return false;
-        if (extractPatchRuntimeWork(patch).capability === 'restart-required') return false;
-        valueOwners.add(patch.mixer.entryId);
-        return true;
-      }
-      if ('historyRuntimeWork' in patch) {
-        const { operations, restartRequiredOwnerIds } = (patch as HistoryRuntimeWorkPatch)
-          .historyRuntimeWork;
-        if (
-          !restartRequiredOwnerIds.length &&
-          operations.length > 0 &&
-          operations.every((op) => op.kind === 'channel-value' && op.ownerKey.startsWith('effect:'))
-        ) {
-          for (const op of operations) valueOwners.add(op.ownerKey.slice('effect:'.length));
-          return true;
-        }
-      }
-      return false;
-    };
-    const scalar = patches.map(isScalarEffectPatch);
-    const mixerOnly =
-      patches.length > 0 &&
-      patches.every((patch, i) => scalar[i] || isMixerTopologyRuntimePatch(patch));
-    const valuesOnly = scalar.length > 0 && scalar.every(Boolean);
-    const handled =
-      (valuesOnly || patches.some(isMixerTopologyRuntimePatch)) &&
-      bridge.reconcileLiveMixer(data, documentId, revision, mixerOnly, moved, valuesOnly);
-    for (const { effectId, widgetId } of fileSelectors.values()) {
-      const effect = findMixerEffect(data, effectId)?.entry;
-      if (!effect) continue;
-      const value = readLiveMixerEffectStringValue(effect, widgetId, getBsbWidgetSnapshotId);
-      if (value === undefined) continue;
-      void bridge.writeLiveMixerEffectString(effect, widgetId, value, () => {
-        const latest = projectSession.read();
-        if (latest.documentId !== documentId || !latest.data) return false;
-        const current = findMixerEffect(latest.data, effectId)?.entry;
-        return (
-          current === effect &&
-          readLiveMixerEffectStringValue(effect, widgetId, getBsbWidgetSnapshotId) === value
-        );
-      });
-    }
-    for (const id of valueOwners) {
-      const target = findMixerEffect(data, id);
-      if (!target) continue;
-      const values = target.entry
-        .getParameters()
-        .filter((parameter) => !parameter.isAutomationEnabled())
-        .map((parameter) => ({
-          parameterId: parameter.getUniqueId(),
-          value: parameter.getFixedValue(),
-        }));
-      void bridge
-        .writeLiveMixerEffectValues(target.entry, values, () => {
-          const latest = projectSession.read();
-          if (latest.documentId !== documentId || !latest.data) return false;
-          const entry = findMixerEffect(latest.data, id)?.entry;
-          if (entry !== target.entry) return false;
-          return values.every(({ parameterId, value }) =>
-            entry
-              .getParameters()
-              .some(
-                (parameter) =>
-                  parameter.getUniqueId() === parameterId &&
-                  !parameter.isAutomationEnabled() &&
-                  parameter.getFixedValue() === value,
-              ),
-          );
-        })
-        .catch((error: unknown) =>
-          console.error('[main] Mixer effect control write failed', error),
-        );
-    }
-    return handled;
-  },
+  onLiveMixerCommit: (commit) =>
+    reconcileLiveMixerCommit(engineBridge, () => projectSession.read(), commit),
   resolveRuntimeScoreGateChange: (kind) => {
     const current = getCurrentData();
     if (current && getCurrentProjectSessionDocumentId() === runtimeScorePlaybackDocumentId) {

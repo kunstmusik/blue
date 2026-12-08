@@ -11,6 +11,7 @@ import {
   Effect,
   GenericInstrument,
   Instance,
+  Parameter,
   PianoRoll,
   Send,
   TimeDuration,
@@ -184,9 +185,24 @@ function preparedFixture(automatedReturn: boolean, channels: number) {
   const send = chain.find((entry) => entry instanceof Send)!;
   const echo = new Effect();
   echo.setName('Ringing source delay');
+  const feedbackMultiplier = automatedReturn ? '<echoWet>' : '1';
   echo.setCode(
-    'aDelay delayr 0.1\naTap deltap 0.01\ndelayw ain1 + aTap * 0.75\naout1 = ain1 + aTap\naout2 = ain2 * 0.5',
+    'aDelay delayr 0.1\naTap deltap 0.01\ndelayw ain1 + aTap * 0.75\n' +
+      `aout1 = ain1 + aTap * ${feedbackMultiplier}\naout2 = ain2 * 0.5`,
   );
+  if (automatedReturn) {
+    const wet = new Parameter();
+    wet.setName('echoWet');
+    wet.setUniqueId('owned-echo-wet');
+    wet.setResolution(0.125);
+    wet.setFixedValue(0.125);
+    wet.setAutomationEnabled(true);
+    wet.setPoints([
+      { time: 0, value: 0.125 },
+      { time: 2, value: 0.25 },
+    ]);
+    echo.addParameter(wet);
+  }
   const shape = new Effect();
   shape.setName('Waveshaper');
   shape.setCode('aout1 = ain1 * ain1 * 2\naout2 = ain2 * ain2 * -1');
@@ -239,6 +255,7 @@ it.runIf(Boolean(enabled)).each(profiles)(
     vi.stubEnv('BLUE_LIVE_MIXER_CAPTURE_PATH', pcmPath);
     vi.stubEnv('BLUE_LIVE_MIXER_EDITS_PATH', editsPath);
     vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+    if (profile === 'Runtime Score') vi.stubEnv('BLUE_RUNTIME_SCORE_TEST_PROFILE', '1');
     setSettingsFilePathForTesting(join(directory, 'settings.json'));
     clearSettingsCache();
     const runtime = new EngineRuntimeService({
@@ -258,8 +275,12 @@ it.runIf(Boolean(enabled)).each(profiles)(
     });
     const channels = profile === 'four-channel whole-CSD Score' ? 4 : 2;
     const wholeScore = profile === 'whole-CSD Score' || channels === 4;
-    const fixture = preparedFixture(profile === 'whole-CSD Score', channels);
+    const fixture = preparedFixture(channels === 2 && profile !== 'standalone Clips', channels);
     const { data, sceneId, bassTrackId } = fixture;
+    if (profile === 'Runtime Score' || profile === 'shared Score/Clips') {
+      const ret = data.getMixer().getSubChannels()[0]!.getPreEffects()[0] as Effect;
+      ret.getParameters()[0]!.setResolution(-1);
+    }
     const original = data.deepCopy('history');
     const expected = authoredSnapshots(fixture);
     const project = new ProjectSession();
@@ -477,11 +498,18 @@ it.runIf(Boolean(enabled)).each(profiles)(
       await commit('Remove ringing effect', {
         mixer: { type: 'removeChainEntry', channelId, chain: 'post', entryId: echoId },
       });
-      await adopted(1);
+      const detached = await adopted(1);
+      if (profile === 'whole-CSD Score') {
+        // Leave the retired echo ringing across a step in its authored automation.
+        expect(Number(detached.sampleFrame)).toBeLessThan(48_000);
+        await waitFrame(48_000 + 64);
+      }
       expect(
         await history.undo(context.nextUndoRequest(documentId, project.read().revision)),
       ).toMatchObject({ status: 'committed' });
-      await adopted(2);
+      const restored = await adopted(2);
+      if (profile === 'whole-CSD Score')
+        expect(Number(restored.sampleFrame)).toBeGreaterThan(48_000);
       expect(
         await history.redo(context.nextRedoRequest(documentId, project.read().revision)),
       ).toMatchObject({ status: 'committed' });
@@ -502,9 +530,18 @@ it.runIf(Boolean(enabled)).each(profiles)(
       }));
       const reference = (edits: typeof changes) => {
         if (wholeScore || profile === 'Runtime Score') {
+          const tempo = data.getScore().getTimeContext().getTempoMap();
           return buildLiveMixerReference(
             original,
             edits.map((edit) => ({ ...edit, frame: edit.frame + Number(origin) })),
+            undefined,
+            profile === 'Runtime Score'
+              ? {
+                  endFrame: native.frames,
+                  beatAtFrame: (frame) =>
+                    Math.max(0, frame - Number(origin)) / 48_000 / (60 / tempo.getTempo()),
+                }
+              : undefined,
           );
         }
         const actions: PerformedTimelineAction[] = [...edits];

@@ -1,16 +1,28 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   BlueData,
+  BSBFileSelector,
+  BSBHSlider,
   Effect,
   GenericInstrument,
+  Instance,
+  OpcodeDefinition,
+  Parameter,
   PianoRoll,
+  TimeDuration,
   prepareRuntimeScore,
   visitScoreGraph,
 } from '@blue/data';
+import {
+  buildLiveMixerReference,
+  buildSharedPlaybackReference,
+  decodeWavFile,
+  type PerformedTimelineAction,
+} from '@blue/data/test-support';
 import { expect, it, vi } from 'vite-plus/test';
 import { createSharedPlaybackProject } from '../../../blue-data/src/test-support/shared-playback-project';
 import {
@@ -22,6 +34,7 @@ import { ClipPlaybackController, prepareProjectClips } from './clip-playback';
 import { ClipStretchPreparation } from './clip-stretch-preparation';
 import { EngineBridge } from './engine-bridge';
 import { EngineRuntimeService } from './engine-runtime';
+import { reconcileLiveMixerCommit } from './live-mixer-commit';
 import {
   compileLiveMixer,
   ensureMixerEditorIdentities,
@@ -32,13 +45,12 @@ import { reconcileMixerWithArrangement } from '../shared/project-editor/snapshot
 import { clearSettingsCache, setSettingsFilePathForTesting } from './program-settings-store';
 import { ProjectHistory } from './project-history';
 import { MockHistoryContext } from './project-history-test-support';
-import {
-  isMixerTopologyRuntimePatch,
-  ProjectRuntimeReconciliation,
-} from './project-runtime-reconciliation';
+import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
 import { ProjectSession } from './project-session';
 import { makeRuntimeScoreCandidate } from './runtime-score-candidate';
+import { runtimeScoreProfileReason } from './runtime-score-publication';
 import { SharedProjectPlayback } from './shared-project-playback';
+import { createHistoryLibraryAdapter } from './unified-library/project-history-test-support';
 
 vi.mock('electron', () => ({
   app: { getPath: () => tmpdir() },
@@ -50,6 +62,9 @@ vi.mock('./workbench-window-host', () => ({ broadcastToWorkbenchWindows: () => {
 
 const enginePath = process.env.BLUE_ENGINE_PATH;
 const requireLiveMixer = process.env.BLUE_REQUIRE_LIVE_MIXER_TESTS === '1';
+const requireColdMixer =
+  process.env.BLUE_REQUIRE_LIVE_MIXER_COLD_TESTS === '1' ||
+  process.env.BLUE_LIVE_MIXER_COLD_PROBE === '1';
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const options = ['-+rtaudio=null', '-odac', '-d', '-m0'];
 const window = {
@@ -60,20 +75,39 @@ const window = {
 const profiles = [
   'whole-CSD Score',
   'Runtime Score',
+  'Runtime Score with native fallback',
   'standalone Clips',
   'shared Score/Clips',
   'Always On parked',
 ] as const;
 
-it.runIf(Boolean(requireLiveMixer || enginePath)).each(profiles)(
-  'publishes a live move and reattaches a removal in %s without replacing the engine',
+it
+  .runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath))
+  .each(
+    profiles.filter(
+      (profile) => !requireColdMixer || profile !== 'Runtime Score with native fallback',
+    ),
+  )(
+  requireColdMixer
+    ? 'publishes first-time Add and Library Paste in %s without replacing the engine'
+    : 'publishes a live move and reattaches a removal in %s without replacing the engine',
   async (profile) => {
     if (!enginePath || !existsSync(enginePath))
       throw new Error('Set BLUE_ENGINE_PATH to a live-mixer sidecar.');
-    const directory = await mkdtemp(join(tmpdir(), 'blue-live-mixer-'));
+    const captureRoot = process.env.BLUE_LIVE_MIXER_TEST_CAPTURE_ROOT;
+    if (captureRoot) await mkdir(captureRoot, { recursive: true });
+    const directory = await mkdtemp(join(captureRoot ?? tmpdir(), 'blue-live-mixer-'));
     setSettingsFilePathForTesting(join(directory, 'settings.json'));
     clearSettingsCache();
+    const coldCapture = join(directory, 'cold.bluemast');
+    if (requireColdMixer) {
+      vi.stubEnv('BLUE_LIVE_MIXER_CAPTURE_PATH', coldCapture);
+    }
     vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+    if (!requireColdMixer) vi.stubEnv('BLUE_LIVE_MIXER_COLD_PROBE', '0');
+    const runtimeFallback = profile === 'Runtime Score with native fallback';
+    if (profile === 'Runtime Score' || runtimeFallback)
+      vi.stubEnv('BLUE_RUNTIME_SCORE_TEST_PROFILE', runtimeFallback ? '0' : '1');
     const runtime = new EngineRuntimeService({
       isPackaged: false,
       repoRoot: root,
@@ -87,14 +121,64 @@ it.runIf(Boolean(requireLiveMixer || enginePath)).each(profiles)(
       if (stream === 'stderr') process.stderr.write(message);
     });
     const { sceneId, bassTrackId } = fixture;
-    const data = BlueData.loadFromString(fixture.data.saveToString());
+    const exactColdReference = requireColdMixer && profile === 'whole-CSD Score';
+    const data = exactColdReference
+      ? new BlueData()
+      : BlueData.loadFromString(fixture.data.saveToString());
+    if (exactColdReference) {
+      const properties = data.getProjectProperties();
+      properties.diskKsmps = properties.ksmps;
+      properties.useZeroDbFS = properties.diskUseZeroDbFS = true;
+      data.getMixer().setEnabled(true);
+      for (const instrumentId of ['1', '2']) {
+        const instrument = new GenericInstrument();
+        instrument.setText(
+          'aVoice poscil 0.1, p4\n' +
+            (instrumentId === '1' ? 'blueMixerOut aVoice, 0' : 'blueMixerOut 0, aVoice'),
+        );
+        data.getArrangement().addInstrumentWithId(instrument, instrumentId);
+      }
+      data.getGlobalOrcSco().setGlobalSco('i 1 0 14 350\ni 2 0 14 2100');
+    }
     reconcileMixerWithArrangement(data);
     data.getClips().launchQuantization = 'None';
-    if (profile === 'Runtime Score') {
+    if (
+      profile === 'Runtime Score' ||
+      runtimeFallback ||
+      (requireColdMixer && !exactColdReference)
+    ) {
+      if (requireColdMixer) {
+        const properties = data.getProjectProperties();
+        properties.diskKsmps = properties.ksmps;
+        const fill = data
+          .getClips()
+          .getScene(sceneId)
+          ?.cells.find((cell) => cell.kind === 'clip');
+        if (fill?.kind !== 'clip') throw new Error('Missing cold test clip.');
+        fill.item.setSubjectiveDuration(TimeDuration.beats(24));
+        const returnEffect = data.getMixer().getSubChannels()[0]!.getPreEffects()[0] as Effect;
+        returnEffect.setParameters([]);
+        returnEffect.setCode('aout1 delay ain1 * 0.125, 0.003\naout2 delay ain2 * -0.125, 0.004');
+      }
       visitScoreGraph(data, (node) => {
+        if (requireColdMixer && node instanceof Instance)
+          node.setSubjectiveDuration(TimeDuration.beats(24));
         if (node instanceof PianoRoll) {
+          if (requireColdMixer && node.getInstrumentId() === '32') {
+            node.setNotes([]);
+            return;
+          }
           node.setInstrumentId(node.getInstrumentId().split('.')[0]!);
           node.setNoteTemplate('i <INSTR_ID> <START> <DUR> <FREQ> 0.1');
+          if (requireColdMixer) {
+            const notes = node.getNotes();
+            for (let index = notes.length - 1; index > 0; index--) node.removeNote(index);
+            if (notes[0]) {
+              notes[0].start = 0;
+              notes[0].duration = 24;
+            }
+            node.setSubjectiveDuration(TimeDuration.beats(24));
+          }
         }
       });
       for (const assignment of data.getArrangement().getArrangement()) {
@@ -107,10 +191,15 @@ it.runIf(Boolean(requireLiveMixer || enginePath)).each(profiles)(
     const masterId = getMixerChannelSnapshotId(master);
     const effect = new Effect();
     effect.setName('Attenuated delay');
-    effect.setCode('aout1 delay ain1 * 0.5, 0.1\naout2 delay ain2 * 0.5, 0.1');
-    master.getPreEffects().push(effect);
+    effect.setCode(
+      requireColdMixer
+        ? 'aout1 = ain1 * 0.5\naout2 = ain2 * 0.5'
+        : 'aout1 delay ain1 * 0.5, 0.1\naout2 delay ain2 * 0.5, 0.1',
+    );
+    (exactColdReference ? master.getPostEffects() : master.getPreEffects()).push(effect);
     const effectId = getMixerEntrySnapshotId(effect);
     ensureMixerEditorIdentities(data);
+    const original = requireColdMixer ? data.historyCopy() : null;
     const project = new ProjectSession();
     const initial = project.replace(data, join(directory, 'project.blue'));
     const documentId = initial.documentId!;
@@ -170,16 +259,7 @@ it.runIf(Boolean(requireLiveMixer || enginePath)).each(profiles)(
       notify: () => {},
     });
     const reconciliation = new ProjectRuntimeReconciliation({
-      onLiveMixerCommit: ({ revision, patches }) =>
-        bridge.reconcileLiveMixer(
-          project.read().data!,
-          documentId,
-          revision,
-          patches.every(isMixerTopologyRuntimePatch),
-          patches.flatMap(({ mixer }) =>
-            mixer?.type === 'moveChainEntryAcrossChains' ? [mixer.entryId] : [],
-          ),
-        ),
+      onLiveMixerCommit: (commit) => reconcileLiveMixerCommit(bridge, () => project.read(), commit),
     });
     const history = new ProjectHistory({
       session: project,
@@ -206,6 +286,25 @@ it.runIf(Boolean(requireLiveMixer || enginePath)).each(profiles)(
         ]),
       );
     let earlyMoveCommitted = false;
+    let scoreEntry: PerformedTimelineAction | undefined;
+    let clipEntry: PerformedTimelineAction | undefined;
+    const readSharedEntry = async (kind: 'play' | 'reserve') => {
+      const observed = await shared.observe();
+      const entry = observed?.records
+        .map(({ result }) => result)
+        .find((row) => row.kind === kind && row.code === 'applied')?.effective;
+      if (!entry) throw new Error('Missing applied shared source entry: ' + kind);
+      return { frame: Number(entry.frame), order: entry.order };
+    };
+    const launchedClip = {
+      trackId: bassTrackId,
+      source: {
+        kind: 'clip' as const,
+        sceneId,
+        clipId: fixture.bassFillClipId,
+        entryBeat: 0,
+      },
+    };
     let finishPreparation: (() => void) | undefined;
 
     try {
@@ -222,6 +321,13 @@ it.runIf(Boolean(requireLiveMixer || enginePath)).each(profiles)(
           ).toEqual({ ok: true });
           await vi.waitFor(() => expect(bridge.hasLiveMixerRevision()).toBe(true));
         } else {
+          if (requireColdMixer) {
+            expect(await shared.play()).toBe(true);
+            await vi.waitFor(() => expect(shared.status().scoreParticipating).toBe(true));
+            await vi.waitFor(async () => {
+              scoreEntry = { ...(await readSharedEntry('play')), kind: 'join-score', beat: 0 };
+            });
+          }
           expect(
             await shared.command({ ...shared.status().fence!, type: 'launch', sceneId }),
           ).toEqual({ ok: true });
@@ -230,6 +336,15 @@ it.runIf(Boolean(requireLiveMixer || enginePath)).each(profiles)(
               shared.status().tracks.find(({ trackId }) => trackId === bassTrackId)?.source,
             ).toBe('clip'),
           );
+          if (requireColdMixer) {
+            await vi.waitFor(async () => {
+              clipEntry = {
+                ...(await readSharedEntry('reserve')),
+                kind: 'source',
+                changes: [launchedClip],
+              };
+            });
+          }
         }
       } else if (profile === 'standalone Clips') {
         expect(
@@ -241,45 +356,83 @@ it.runIf(Boolean(requireLiveMixer || enginePath)).each(profiles)(
             sceneId,
           }),
         ).toEqual({ ok: true });
+        if (requireColdMixer) {
+          await vi.waitFor(async () => {
+            const feedback = await bridge.getClient()!.getRuntimeScoreClipsFeedback();
+            if (!feedback.ok) throw new Error(feedback.message);
+            const active = feedback.feedback.rows.find((row) => row.state === 'active');
+            if (!active) throw new Error('Missing active cold test Clip.');
+            clipEntry = {
+              frame: Number(feedback.feedback.frame - active.phaseFrames),
+              order: 0,
+              kind: 'source',
+              changes: [launchedClip],
+            };
+          });
+        }
       } else {
         const runtimeScore =
-          profile === 'Runtime Score'
+          profile === 'Runtime Score' || runtimeFallback
             ? prepareRuntimeScore(data, {
                 getSourceIdentity: getRuntimeScoreSourceIdentity,
                 liveMixer: compileLiveMixer,
               })
             : undefined;
         if (runtimeScore && !runtimeScore.eligible) throw new Error(runtimeScore.reason);
-        if (profile === 'whole-CSD Score')
+        if (profile === 'whole-CSD Score' && !requireColdMixer)
           finishPreparation = bridge.beginMixerPreparation(documentId);
         const render =
           runtimeScore?.startup ??
           data.toRealtimePlaybackCSD(undefined, false, undefined, compileLiveMixer);
-        if (profile === 'whole-CSD Score') {
+        if (profile === 'whole-CSD Score' && !requireColdMixer) {
           expect(bridge.hasLiveMixerRevision()).toBe(false);
           expect(await moveToPost()).toMatchObject({ status: 'committed' });
           earlyMoveCommitted = true;
         }
-        const started = await bridge.playCSD(
-          render.csdText,
-          render.parameters,
-          undefined,
-          directory,
-          [...options],
-          undefined,
-          undefined,
-          runtimeScore
-            ? {
-                candidate: makeRuntimeScoreCandidate(runtimeScore, 1n, new Map()),
-                startBeat: runtimeScore.startBeat,
-                loop: null,
-                documentId,
-                isCurrent: () => project.read().documentId === documentId,
-              }
-            : undefined,
-          undefined,
-          liveMixerStartup(render.liveMixer, documentId, initial.revision, onIssue),
-        );
+        const launch = (candidate: typeof render, useRuntimeScore: boolean) =>
+          bridge.playCSD(
+            candidate.csdText,
+            candidate.parameters,
+            undefined,
+            directory,
+            [...options],
+            undefined,
+            undefined,
+            useRuntimeScore && runtimeScore
+              ? {
+                  candidate: makeRuntimeScoreCandidate(runtimeScore, 1n, new Map()),
+                  startBeat: runtimeScore.startBeat,
+                  loop: null,
+                  documentId,
+                  isCurrent: () => project.read().documentId === documentId,
+                }
+              : undefined,
+            undefined,
+            liveMixerStartup(candidate.liveMixer, documentId, initial.revision, onIssue),
+          );
+        let started = await launch(render, Boolean(runtimeScore));
+        if (runtimeFallback) {
+          expect(
+            runtimeScoreProfileReason({
+              platform: process.platform,
+              arch: process.arch,
+              isPackaged: false,
+              testProfileEnv: '0',
+              sampleRate: Number(data.getProjectProperties().sampleRate),
+              ksmps: Number(data.getProjectProperties().ksmps),
+              options,
+            }),
+          ).toMatch(/disabled/i);
+          expect(started).toMatchObject({
+            ok: false,
+            runtimeFallbackReason: expect.stringContaining('unavailable'),
+          });
+          expect(bridge.getActiveSession()).toBeNull();
+          started = await launch(
+            data.toRealtimePlaybackCSD(undefined, false, undefined, compileLiveMixer),
+            false,
+          );
+        }
         expect(started, started.errorMessage ?? started.runtimeFallbackReason).toMatchObject({
           ok: true,
         });
@@ -297,6 +450,276 @@ it.runIf(Boolean(requireLiveMixer || enginePath)).each(profiles)(
           });
           expect(bridge.getActiveSession()).toBe(session);
         });
+
+      if (requireColdMixer) {
+        const makeEffect = (name: string, code: string) => {
+          const added = new Effect();
+          added.setName(name);
+          added.setCode(code);
+          return added;
+        };
+        const addFromDialog = async (id: string, added: Effect) => {
+          expect(
+            await history.commit(
+              context.nextCommitRequest(documentId, project.read().revision, 'Add Mixer Effect', [
+                {
+                  mixer: {
+                    type: 'addEffectFromLibrary',
+                    channelId: masterId,
+                    chain: 'pre',
+                    entryId: id,
+                    libraryEffectId: '__new__',
+                    effectXml: added.saveAsXML().toXml(),
+                  },
+                },
+              ]),
+            ),
+          ).toMatchObject({ status: 'committed' });
+        };
+        const startingOwners = exactColdReference ? 1 : 2;
+        const initialStatus = await client.getMixerRevisionStatus();
+        expect(initialStatus).toMatchObject({
+          ok: true,
+          status: {
+            cold: true,
+            coldControls: true,
+            audibleRevision: 0n,
+            snapshot: { activeOwners: startingOwners },
+          },
+        });
+        if (!initialStatus.ok) throw new Error(initialStatus.message);
+        const { engineGeneration } = initialStatus.status;
+        const performedGraph = async (revision: bigint, insertedOwners = Number(revision)) => {
+          await expectRevision(revision);
+          const current = await client.getMixerRevisionStatus();
+          if (!current.ok) throw new Error(current.message);
+          const { snapshot } = current.status;
+          expect(current.status.engineGeneration).toBe(engineGeneration);
+          expect(snapshot?.activeOwners).toBe(insertedOwners + startingOwners);
+          const receipt = snapshot?.lastApplied;
+          if (!receipt) throw new Error('Mixer status omitted the adopted receipt.');
+          await vi.waitFor(async () => {
+            const clock = await client.getMixerRevisionStatus();
+            if (!clock.ok) throw new Error(clock.message);
+            expect(clock.status.frame).toBeGreaterThanOrEqual(receipt.sampleFrame + 1024n);
+          });
+          return {
+            frame: Number(receipt.sampleFrame),
+            order: receipt.order,
+            mixer: project.read().data!.historyCopy().getMixer(),
+          };
+        };
+        const filter = (name: string, cutoff: number, fileName: string, automate = false) => {
+          const authored = makeEffect(
+            name,
+            'aFiltered BlueLibraryFixtureFilter ain1, <cutoff>\n' +
+              'kFileLength strlenk <filePath>\n' +
+              'aout1 = aFiltered * (kFileLength / 64)\naout2 = ain2',
+          );
+          const embedded = new OpcodeDefinition();
+          embedded.setName('BlueLibraryFixtureFilter');
+          embedded.setOutTypes('a');
+          embedded.setInTypes('ak');
+          embedded.setCode('aInput, kCutoff xin\naWet butterlp aInput, kCutoff\nxout aWet');
+          authored.getOpcodeList().addOpcode(embedded);
+          const slider = new BSBHSlider();
+          slider.id = 'cutoff-widget';
+          slider.objectName = 'cutoff';
+          slider.minimum = 20;
+          slider.maximum = 20_000;
+          slider.setValue(cutoff);
+          const file = new BSBFileSelector();
+          file.id = 'file-widget';
+          file.objectName = 'filePath';
+          file.fileName = fileName;
+          authored.getGraphicInterface().getRootGroup().addChild(slider);
+          authored.getGraphicInterface().getRootGroup().addChild(file);
+          const frequency = new Parameter();
+          frequency.setName('cutoff');
+          frequency.setUniqueId('filter-cutoff');
+          frequency.setMaximum(20_000);
+          frequency.setMinimum(20);
+          frequency.setFixedValue(automate ? cutoff / 3 : cutoff);
+          if (automate) {
+            frequency.setAutomationEnabled(true);
+            frequency.setPoints([
+              { time: 0, value: cutoff / 3 },
+              { time: 0.01, value: cutoff },
+            ]);
+          }
+          authored.setParameters([frequency]);
+          return authored;
+        };
+        await addFromDialog('cold-filter', filter('New filter from the dialog', 800, 'first.wav'));
+        const added = await performedGraph(1n);
+        if (profile === 'Always On parked') {
+          expect(await shared.play()).toBe(true);
+          expect(bridge.getActiveSession()).toBe(session);
+          await vi.waitFor(async () => {
+            scoreEntry = { ...(await readSharedEntry('play')), kind: 'join-score', beat: 0 };
+          });
+          await vi.waitFor(async () => {
+            const clock = await client.getMixerRevisionStatus();
+            if (!clock.ok) throw new Error(clock.message);
+            expect(clock.status.frame).toBeGreaterThanOrEqual(BigInt(scoreEntry!.frame + 1024));
+          });
+        }
+        const adapter = createHistoryLibraryAdapter({ session: project, history });
+        const paste = await adapter.applyInsertion({
+          key: { scope: 'user', libraryType: 'effect', nodeId: 'rack-filter' },
+          mode: 'independent',
+          payloadXml: filter('Library copy with its own bindings', 1200, 'second preset.wav', true)
+            .saveAsXML()
+            .toXml(),
+          fromClipboard: true,
+          target: {
+            libraryType: 'effect',
+            label: 'Pre effect chain',
+            valid: true,
+            projectSessionId: project.read().sessionId,
+            targetRevision: String(project.read().revision),
+            channelId: masterId,
+            chain: 'pre',
+            insertIndex: 1,
+          },
+        });
+        expect(paste.insertedIdentity).not.toBe('cold-filter');
+        expect(history.read().undoLabel).toBe('Paste Mixer Effect');
+        const pasted = await performedGraph(2n);
+        await addFromDialog(
+          'initializer-failure',
+          makeEffect('Filter that fails initialization', 'aout1 delay ain1, -1\naout2 = ain2'),
+        );
+        await vi.waitFor(() => expect(issues.at(-1)?.owners).toContain('initializer-failure'));
+        const status = await client.getMixerRevisionStatus();
+        expect(status).toMatchObject({
+          ok: true,
+          status: {
+            engineGeneration,
+            audibleRevision: 2n,
+            snapshot: { activeOwners: startingOwners + 2 },
+          },
+        });
+        expect(bridge.getActiveSession()).toBe(session);
+        const changes = [added, pasted];
+        if (exactColdReference && status.ok && status.status.sampleRate) {
+          const undo = () =>
+            history.undo(context.nextUndoRequest(documentId, project.read().revision));
+          expect(await undo()).toMatchObject({ status: 'committed' });
+          await vi.waitFor(() => expect(issues.at(-1)?.detail).toBeNull());
+          issues.length = 0;
+          const authoredIds = () =>
+            project
+              .read()
+              .data!.getMixer()
+              .getMaster()
+              .getPreEffects()
+              .map((entry) => getMixerEntrySnapshotId(entry));
+          const beforeRemoval = authoredIds();
+          expect(beforeRemoval).toContain('cold-filter');
+          expect(
+            await history.commit(
+              context.nextCommitRequest(
+                documentId,
+                project.read().revision,
+                'Remove Mixer Effect',
+                [
+                  {
+                    mixer: {
+                      type: 'removeChainEntry',
+                      channelId: masterId,
+                      chain: 'pre',
+                      entryId: 'cold-filter',
+                    },
+                  },
+                ],
+              ),
+            ),
+          ).toMatchObject({ status: 'committed' });
+          const removed = await performedGraph(3n, 1);
+          await vi.waitFor(
+            async () => {
+              const clock = await client.getMixerRevisionStatus();
+              if (!clock.ok) throw new Error(clock.message);
+              expect(clock.status.snapshot?.released).toBe(1n);
+              expect(clock.status.draining).toBe(0);
+            },
+            { interval: 25, timeout: 15_000 },
+          );
+          expect(await undo()).toMatchObject({ status: 'committed' });
+          const restored = await performedGraph(4n, 2);
+          expect(authoredIds()).toEqual(beforeRemoval);
+          expect(restored.frame).toBeGreaterThanOrEqual(
+            removed.frame + status.status.sampleRate * 10,
+          );
+          changes.push(removed, restored);
+        }
+        if (original) {
+          await bridge.stopEngine(false);
+          const bytes = await readFile(coldCapture);
+          expect(bytes.subarray(0, 8).toString()).toBe('BLUEMAST');
+          expect(bytes.readUInt32LE(12)).toBe(2);
+          const actual = Float64Array.from({ length: (bytes.length - 16) / 8 }, (_, index) =>
+            bytes.readDoubleLE(16 + index * 8),
+          );
+          const reference = async (label: string, actions: (typeof added)[]) => {
+            const csdPath = join(directory, label + '.csd');
+            const audioPath = join(directory, label + '.wav');
+            const timeline: PerformedTimelineAction[] = actions.map((action) => ({
+              ...action,
+              kind: 'mixer',
+            }));
+            if (scoreEntry) timeline.push(scoreEntry);
+            if (clipEntry) timeline.push(clipEntry);
+            timeline.sort((left, right) => left.frame - right.frame || left.order - right.order);
+            const csd =
+              exactColdReference || profile === 'Runtime Score'
+                ? buildLiveMixerReference(original, actions)
+                : buildSharedPlaybackReference(original, {
+                    initialBeat: 0,
+                    scoreParticipating: false,
+                    endFrame: actual.length / 2,
+                    actions: timeline,
+                  }).csdText;
+            await writeFile(csdPath, csd);
+            expect(
+              await runtime.executeCsound({
+                kind: 'performance',
+                operationId: 'live-mixer-cold-' + label,
+                args: ['-d', '-m0', '--format=wav:double', '-o', audioPath, csdPath],
+                cwd: directory,
+              }),
+            ).toMatchObject({ state: 'completed', exitCode: 0 });
+            return decodeWavFile(audioPath).samples;
+          };
+          const correct = await reference('performed-edits', changes);
+          const oneCopy = await reference('one-copy', [added]);
+          const none = await reference('no-copies', []);
+          expect(correct.length).toBeGreaterThanOrEqual(actual.length);
+          const mismatch = actual.findIndex((sample, index) => sample !== correct[index]);
+          expect(
+            mismatch,
+            `first differing sample ${mismatch}: native ${actual[mismatch]}, reference ${correct[mismatch]}; first effect at ${added.frame}, second at ${pasted.frame}`,
+          ).toBe(-1);
+          const firstDifferentFrame = (pcm: Float64Array) =>
+            Math.floor(actual.findIndex((sample, index) => sample !== pcm[index]) / 2);
+          if (profile === 'Always On parked') {
+            expect(firstDifferentFrame(none)).toBeGreaterThanOrEqual(scoreEntry!.frame);
+          } else {
+            expect(firstDifferentFrame(none)).toBe(added.frame);
+          }
+          expect(firstDifferentFrame(oneCopy)).toBe(pasted.frame);
+          if (changes.length > 2) {
+            const withoutUndo = await reference('expired-no-undo', changes.slice(0, -1));
+            expect(firstDifferentFrame(withoutUndo)).toBe(changes.at(-1)!.frame);
+          }
+          expect(actual.every((sample, index) => index % 2 === 0 || sample === none[index])).toBe(
+            true,
+          );
+          expect(actual.some((sample, index) => index % 2 === 1 && sample !== 0)).toBe(true);
+        }
+        return;
+      }
 
       if (!earlyMoveCommitted) expect(await moveToPost()).toMatchObject({ status: 'committed' });
       await expectRevision(1n);
@@ -447,8 +870,8 @@ it.runIf(Boolean(requireLiveMixer || enginePath)).each(profiles)(
       await media.dispose();
       vi.unstubAllEnvs();
       clearSettingsCache();
-      await rm(directory, { force: true, recursive: true });
+      if (!captureRoot) await rm(directory, { force: true, recursive: true });
     }
   },
-  20_000,
+  30_000,
 );

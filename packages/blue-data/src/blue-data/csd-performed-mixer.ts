@@ -547,9 +547,13 @@ export class PerformedMixerProgram {
 
         if (effect.mode === 'tail') {
           const end = operationFrame + this.#length - 1;
-          lines.push(`aRefGain BlueReferenceFadeOut kRefFrame + aRefSample, ${end}, ${effect.gain}`);
+          lines.push(
+            `aRefGain BlueReferenceFadeOut kRefFrame + aRefSample, ${end}, ${effect.gain}`,
+          );
         } else if (effect.mode === 'restore') {
-          lines.push(`aRefGain BlueReferenceFadeIn kRefFrame + aRefSample, ${operationFrame}, ${effect.gain}`);
+          lines.push(
+            `aRefGain BlueReferenceFadeIn kRefFrame + aRefSample, ${operationFrame}, ${effect.gain}`,
+          );
         }
         for (const [lane, signal] of signals.entries()) {
           const wet = `aRefWet${lane + 1}`;

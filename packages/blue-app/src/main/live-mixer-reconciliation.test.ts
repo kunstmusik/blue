@@ -82,7 +82,14 @@ function observed(
   };
 }
 
-function setup(endpoint = mix([a, send, b, c]), scopedControls = false) {
+function setup(
+  endpoint = mix([a, send, b, c]),
+  scopedControls = false,
+  cold = false,
+  stageColdAutomation?: ConstructorParameters<
+    typeof LiveMixerReconciliation
+  >[0]['stageColdAutomation'],
+) {
   let isCurrent = true;
   let revision = 0n;
   const client = {
@@ -93,10 +100,7 @@ function setup(endpoint = mix([a, send, b, c]), scopedControls = false) {
       (update: MixerNumberWrite, canSend?: () => boolean) => Promise<MixerRevisionReply>
     >(async () => ({ ok: true, receipt: { outcome: 'prepared', audibleRevision: revision } })),
     getMixerRevisionStatus: vi.fn<
-      () => Promise<
-        | { ok: false; message: string }
-        | { ok: true; status: MixerRevisionStatus }
-      >
+      () => Promise<{ ok: false; message: string } | { ok: true; status: MixerRevisionStatus }>
     >(async () => ({ ok: false, message: 'not available' })),
     prepareMixerRevision: vi.fn<(_: MixerRevisionCandidate) => Promise<MixerRevisionReply>>(
       async () => ({
@@ -141,7 +145,8 @@ function setup(endpoint = mix([a, send, b, c]), scopedControls = false) {
     isCurrent: () => isCurrent,
     wait: async () => {},
     onIssue: issue,
-    status: { ...status, stringControls: scopedControls },
+    status: { ...status, cold, stringControls: scopedControls },
+    stageColdAutomation,
     client,
   });
   return {
@@ -307,6 +312,101 @@ describe('live mixer reconciliation', () => {
       fence: { baseRevision: 1n, desiredRevision: 7n },
     });
     expect(issue.mock.lastCall?.[0]).toMatchObject({ detail: null });
+  });
+
+  it('stages a new owner’s automation before native readiness and releases an unapplied lane', async () => {
+    const release = vi.fn(async () => {});
+    const stage = vi.fn(async () => release);
+    const { client, reconciliation } = setup(undefined, false, true, stage);
+    const fresh = {
+      ...cold,
+      numericBindings: new Map([['gain', 'gk_fresh']]),
+      cold: {
+        stereo: true,
+        opcode: 'blueFresh',
+        source: 'opcode blueFresh, aa, aa\nendop',
+      },
+    };
+    client.publishMixerRevision.mockResolvedValueOnce({
+      ok: true,
+      receipt: { outcome: 'unsupported', audibleRevision: 0n, detail: 'could not adopt' },
+    });
+    reconciliation.commit(6, mix([a, send, b, c, fresh]));
+    await reconciliation.settled();
+    expect(stage.mock.invocationCallOrder[0]).toBeLessThan(
+      client.prepareMixerRevision.mock.invocationCallOrder[0]!,
+    );
+    expect(stage).toHaveBeenCalledWith(
+      [{ id: fresh.id, bindings: fresh.numericBindings }],
+      expect.any(Function),
+    );
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('retries a warm Undo racing expiry with fresh DSP on the original token', async () => {
+    const { client, reconciliation, issue } = setup(undefined, false, true);
+    const stateful = {
+      ...a,
+      cold: {
+        stereo: true,
+        opcode: 'blueRestored',
+        source: 'opcode blueRestored, aa, aa\nendop',
+      },
+    };
+    reconciliation.commit(6, mix([send, b, c]));
+    await reconciliation.settled();
+    const frame = 384n + 480_000n;
+    const clock = (frame: bigint) => ({
+      ok: true as const,
+      status: { ...status, cold: true, frame, sampleRate: 48000 },
+    });
+    client.getMixerRevisionStatus
+      .mockResolvedValueOnce(clock(frame - 64n))
+      .mockResolvedValue(clock(frame));
+    client.publishMixerRevision.mockResolvedValueOnce({
+      ok: true,
+      receipt: { outcome: 'unsupported', audibleRevision: 1n, detail: 'retired' },
+    });
+    reconciliation.commit(7, mix([stateful, send, b, c]));
+    await reconciliation.settled();
+    expect(client.prepareMixerRevision.mock.calls[1]![0]).toMatchObject({
+      fence: { baseRevision: 1n, desiredRevision: 7n },
+      chains: [[0, 1025, 1, 2], []],
+    });
+    expect(client.prepareMixerRevision.mock.calls[1]![0].coldOwners).toBeUndefined();
+    expect(client.prepareMixerRevision.mock.calls[2]![0]).toMatchObject({
+      fence: { baseRevision: 1n, desiredRevision: 7n },
+      chains: [[0, 1025, 1, 2], []],
+      coldOwners: [{ slot: 0, opcode: 'blueRestored' }],
+    });
+    expect(issue).not.toHaveBeenCalled();
+  });
+
+  it('retries a scoped file write after the same owner moves to a newer audible revision', async () => {
+    const { client, reconciliation } = setup(undefined, true);
+    const staleWrite = createDeferred<MixerRevisionReply>();
+    client.writeMixerString.mockReturnValueOnce(staleWrite.promise);
+    const write = reconciliation.writeEffectString(
+      a.id,
+      a.definitionKey,
+      'same-widget-id',
+      'after move.wav',
+      () => true,
+    );
+    reconciliation.commit(6, mix([send, b, c], [a]), false, [a.id]);
+    await reconciliation.settled();
+    staleWrite.resolve({ ok: true, receipt: { outcome: 'stale-base', audibleRevision: 1n } });
+    await write;
+    expect(
+      client.writeMixerString.mock.calls.map(([{ fence, token, value }]) => [
+        fence.baseRevision,
+        token,
+        value,
+      ]),
+    ).toEqual([
+      [0n, 0, 'after move.wav'],
+      [1n, 0, 'after move.wav'],
+    ]);
   });
 
   it('keeps matching widget identities private to each owner and fences a write after removal', async () => {

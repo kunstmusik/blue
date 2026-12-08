@@ -319,9 +319,18 @@ export function makeSharedPlaybackCandidate(
     eventKeys,
     isMixerEffectAudible,
   );
+  // The shared host already schedules the original stock Score lanes. Private
+  // live effect channels need host automation before the mixer freezes a tail.
+  const effectChannels = new Set(
+    prepared.startup.liveMixer?.sites.flatMap(({ entries }) =>
+      entries.flatMap((entry) =>
+        entry.kind === 'effect' ? entry.numericBindings.map(({ channel }) => channel) : [],
+      ),
+    ),
+  );
   const candidate: RuntimeScoreSharedCandidate = {
     ...legacyBody,
-    automations: [],
+    automations: legacyBody.automations.filter(({ name }) => effectChannels.has(name)),
     ...identity,
     clips,
     clipLaunchGrid: grid,
