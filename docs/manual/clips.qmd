@@ -107,6 +107,13 @@ opcodes. For example, to use `<CUTOFF>` in the instrument code, set the
 knob’s **Object Name** to `CUTOFF`. Its **Label** controls the text displayed
 on the knob.
 
+While a clip loops, you can move or remove a running effect in the routed
+strip’s **Pre** or **Post** chain, including when Score and Clips share audio.
+A move keeps a ringing effect going. Removing it lets its tail decay while new
+notes pass through. Undo can reconnect the effect during its tail. The Mixer
+reports any addition or later restoration that the running engine cannot apply.
+[Edit an effect during playback](mixer.qmd#edit-effects-during-playback).
+
 A numeric GenericScore can address an enabled Arrangement instrument by
 number. Library Instances of playable PianoRolls and numeric GenericScores
 can also play. Instruments receive the note's numeric p-fields in their
@@ -160,6 +167,10 @@ If Clips started the clock, **Join Score** brings in the arrangement at the
 current playhead. **Stop All Clips** leaves the Score and clock running.
 **Transport Stop** ends the performance. The same controls and feedback are
 available in a detached Clips panel.
+
+During shared playback, an effect’s automatable controls follow the effect
+when you move it. The same Mixer edit affects both Score and Clips audio
+routed through that strip.
 
 Shared playback requires a qualified Csound orchestra, audio profile, and device.
 An unavailable shared operation shows its reason. Use the established Score or

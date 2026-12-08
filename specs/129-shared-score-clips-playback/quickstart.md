@@ -2,6 +2,23 @@
 
 **Release target** Blue 3.0.0. These scenarios are the acceptance procedure for Spec 129. Packaged shared playback stays off by default while device qualification is open.
 
+## Try a clip while Score is playing
+
+Save your edits and quit Blue. On macOS or Linux, start the app from the
+clip-launcher worktree with the device profile enabled for that launch.
+
+```sh
+BLUE_SHARED_PLAYBACK_DEVICE_PROFILE=1 pnpm --filter @blue/app dev
+```
+
+For an installed draft build, launch its executable with the same environment
+variable. In PowerShell, set `$env:BLUE_SHARED_PLAYBACK_DEVICE_PROFILE = '1'`
+in the terminal that starts Blue. Open `fixture.blue` and press the main transport
+**Play** button. In Clips, click the play triangle in the **Fill** row under
+**Bass**. Bass switches on the next bar while Drums follows Score. Click
+**Return Bass to Score** to rejoin the arrangement at the current playhead.
+SoundObject audition uses its own exclusive playback.
+
 ## Prerequisites and baseline
 
 Use the clip-launcher checkout, the workspace pnpm version, C++ build tools and a supported stock double Csound 7 runtime/SDK. Use the repository's platform setup with its declared opcode path. Start from the repository root. The stock-Csound workflow supplies these prerequisites on the three desktop targets. The physical output tests need a configured device on each reference machine. [Build and test environment](../../.github/workflows/audio-clip-correctness.yml) · [Release packaging](../../docs/release-guide.md)

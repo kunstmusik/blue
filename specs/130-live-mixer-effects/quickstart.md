@@ -53,6 +53,36 @@ pnpm lint
 git diff --check
 ```
 
+## Local stock integration results
+
+The December 5 stock Csound 7 build `1a2665f95` (macOS arm64, double samples)
+passed the application playback matrix with null audio. The matrix uses
+whole-CSD Score, qualified Runtime Score, standalone Clips, shared Score/Clips,
+and Always On shared audio parked before Play. It checks generation continuity,
+move and removal receipts, Undo during retirement, independent duplicate IDs,
+disabled placement, and recovery from an authored cold insert that the running
+engine declined. A stock Disk run validates the refused filter definition.
+
+```sh
+BLUE_ENGINE_DISABLE_SHARED_MEMORY=1 BLUE_REQUIRE_LIVE_MIXER_TESTS=1 \
+  pnpm --filter @blue/app test src/main/live-mixer-playback.integration.test.ts
+```
+
+Set `BLUE_ENGINE_PATH` to the matching sidecar and `CSOUND_LIBRARY_PATH` to the
+stock library. The shared-memory setting allows the suite to run in a sandbox
+that denies `shm_open`. These results establish the tested null-audio behavior. A restricted
+secondary-instance gain experiment passed independently and was removed after
+the single-instance review. The stock same-instance background prototype
+introduced silent blocks and failed the Runtime Score profile. Cold insertion,
+fresh restoration after expiry, physical timing, and
+production-artifact checks on Windows and Linux remain open.
+
+The main history suite also saved and reopened authored Mixer state while an
+edit was pending or refused. Its stock Disk render matched the reopened
+authored sequence, and the previous audible sequence served as a negative
+control. Chromium covered ordinary Mixer and detached effect-editor gestures.
+The full Quarto manual built with the updated Mixer and Clips chapters.
+
 ## Physical device acceptance
 
 Use the packaged Blue application with its matching shipping engine on macOS, Windows and Linux and a real output device. After T037, run `pnpm --filter @blue/app test:performance:engine` with `BLUE_ENGINE_PATH` selecting the same engine and `LIBCSOUND_PATH` selecting the tested stock library. Exercise actual Mixer gestures through the packaged app as well. Run device-capable ordinary whole-CSD Score, standalone Clips and opted-in shared Score/Clips where admitted. Cover active Render on Play, active Always On and an edit while Always On is parked followed by Play. Record each path's negotiated capability. Exercise a null-only Runtime Score profile in deterministic native acceptance and label it as such. Measure callback entry/exit at the actual device boundary; timing the internal Csound control-block loop alone cannot establish SC-004. Use the same machine and device settings for each paired direct/interactive measurement. Record native backend, buffer sizes actually opened, CPU, OS, library build, project revision and run order. Pair 48 active stateful inserts with the direct mixer at 48 kHz/`ksmps=64`. Replay a fixed add/reorder/remove/Undo/Redo sequence with another reverb ringing. Repeat at a 512-frame callback and the smallest supported buffer in the declared configuration. Include the historically measured 44.1-kHz/512-frame configuration for comparison where supported.
@@ -62,6 +92,9 @@ Measure paired steady-state CPU difference as percentage points of one performin
 ### Physical mixer workload
 
 The performance runner selects this workload with `BLUE_LIVE_MIXER_DEVICE_PROFILE=1`.
+The **AudioClip acoustic correctness** workflow publishes the same files in the
+`live-mixer-device-project` artifact. Extract the folder beside a copy of the
+matching PR installer. Open `fixture.blue` with `stem.wav` still beside it.
 Set `BLUE_LIVE_MIXER_DEVICE_EVIDENCE_DIR` to an absolute directory.
 Use `BLUE_LIVE_MIXER_DEVICE_MODE=prepare` to write `workload/fixture.blue`,
 `stem.wav`, `cold-crossfeed.xml`, `direct.csd` and their workload manifest.
@@ -109,3 +142,27 @@ missing or invalid device evidence open. [Performance guide](../../docs/performa
 Spec 129 initially kept the old mixer graph sounding after an effect edit.
 This feature's qualified edit path supersedes that restriction for effects.
 Blue Live and Disk retain their existing lifecycles.
+
+### Mac desktop gesture check
+
+On December 8, 2026 the packaged arm64 app played the 48-effect fixture on
+MacBook Pro Speakers with stock double Csound `1a2665f95` and a negotiated
+256-frame CoreAudio output at 48 kHz. The ordinary Mixer's Push Down moved
+Delay 2.3 across its Send. Remove, Edit → Undo and Edit → Redo acted on Delay
+1.1. Each run retained one engine generation for all four edits. These stereo
+frame counts come from the closed native master captures after the final tail.
+
+| Playback | Project audio | Frames |
+| --- | --- | ---: |
+| Score | Render on Play | 551424 |
+| Clips | Render on Play | 550400 |
+| Score and Clips | Render on Play | 645632 |
+| Score and Clips | Always On | 655872 |
+
+The sidecar SHA-256 for these gesture checks was
+`8226cbaaf8674f2022ae31d4565e16855fa2d732b872c0e8c52466d94568adb4`.
+Apple Audio System Trace captured a short window with 40 named built-in
+speaker writes of 256 frames. The 512-frame events in that window were reads
+from an aggregate device. The speaker sample covers only part of the run.
+New-effect admission, callback deadlines and the paired CPU budget have their
+own qualification in T037–T038.

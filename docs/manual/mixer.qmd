@@ -69,6 +69,33 @@ subchannel. Put the reverb effect on the subchannel and route the subchannel
 to Master. Adjust the send amount to change how much of the instrument
 reaches the reverb bus.
 
+### Edit an effect during playback {#edit-effects-during-playback}
+
+During Score or Clips playback, use **Push Up** or **Push Down** to move a
+running effect in its chain. Drag its row to move it across a send, between
+Pre and Post, or to another compatible strip. A moving echo keeps its repeats.
+Moving the echo from before a send to after it changes where the send receives
+the signal. Clip launch quantization sets when clips start. A Mixer move can
+take effect partway through a bar.
+
+Right-click **Pre** or **Post** to choose **Add New Effect** or paste a copy from
+the Effects Library. The Mixer shows the authored addition as soon as you
+confirm it. If the running engine cannot start that processor, the Mixer names
+the affected edit and the current sound continues. The same feedback applies
+to a duplicate that the running engine cannot start.
+
+**Remove** and **Cut** stop feeding new sound into a running effect. A delay or
+reverb can keep ringing at its former position for up to 10 seconds, with a
+short fade at the end. Choose **Edit → Undo** while it is ringing to reconnect
+the same effect. After the tail ends, Undo restores the entry and its settings
+in the project. The Mixer reports if the running engine cannot create fresh
+processing state at that point. **Redo** repeats the edit. Cutting and pasting
+create two separate Undo steps.
+
+Save preserves the current Mixer chain, including an edit awaiting audio or
+one the running Mixer declined. Undo an unwanted edit in the usual project
+history.
+
 ## Project mixer settings
 
 When the mixer is enabled, the toolbar's **Extra render time** adds time after

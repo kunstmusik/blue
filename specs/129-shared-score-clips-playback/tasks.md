@@ -172,3 +172,9 @@ The MVP closes SC-001 for the qualified note workflow in both policy settings. S
 
 - [X] T068 Honor a global Stop when a concurrent Score publication advances the revision of its captured run. Retry safely within that generation and run, report a failure if it cannot stop, and verify that a later run is unaffected, per FR-007/008/011 (contradicts).
 - [X] T069 Keep managed Blue Live score delivery on IPC without enabling an unused Csound line reader. Preserve an explicitly configured line option and verify that the Windows runtime can perform the saved Set's submitted note, per FR-009 and US4/AC2 (contradicts).
+
+## Playback regression
+
+- [X] T070 Preserve the running Score or audition when a standalone Clip launch is refused. A failed or superseded launch may clean up only its own playback session. Verify that the transport continues after refusal and that the next valid launch can succeed, per FR-009 and US4.
+- [X] T071 Clear all mixer readings when shared audio closes. Verify Render on Play Stop, Always On tail metering, Audio Off and a fresh start. Fence meter frames and cleanup to their originating session, per FR-002/011 and US4.
+- [X] T072 Keep a committed mixer effect insertion silent in the Clips UI while the previous chain plays. Verify uninterrupted playback, Undo and Redo, actionable refusal for commands that need the edited Score, genuine engine error reporting, and adoption of the effect after reopening project audio, per FR-002/008 and the Spec 103 reconciliation contract.
