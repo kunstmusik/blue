@@ -13,6 +13,7 @@ import { Channel } from '../mixer/channel';
 import { AddProcessor } from '../note-processors/add-processor';
 import { MultiplyProcessor } from '../note-processors/multiply-processor';
 import { RandomAddProcessor } from '../note-processors/random-add-processor';
+import { prepareSharedScore } from '../score/runtime-score';
 import { Track } from '../score/track/track';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
 import { GenericScore } from '../sound-objects/generic-score';
@@ -27,6 +28,7 @@ import { copyClipItem } from './clip-copy';
 import {
   assessClipPlaybackEligibility,
   prepareClipPlayback,
+  prepareClipPlaybackAsync,
   type ClipPlaybackSelection,
 } from './clip-playback';
 import { clipFixture } from './clips-test-fixtures';
@@ -445,6 +447,72 @@ it('keeps multibyte filenames and processing distinct at the launcher path limit
 });
 
 describe('pre-launch Clips eligibility assessment', () => {
+  it.each([
+    { source: 'a library Instance with an Arrangement instrument', linked: true, p1: 1.125 },
+    { source: 'a direct PianoRoll with a Track instrument', linked: false, p1: 2.375 },
+  ])('preflights and prepares fractional targets for $source', async ({ linked, p1 }) => {
+    const { data, group, roll, instance } = clipFixture();
+    data.getProjectProperties().sampleRate = '48000';
+    const track = group[0]!;
+    const instrument = new GenericInstrument();
+    instrument.setText('aTone oscili p5, p4\nblueMixerOut aTone, aTone');
+    data.getArrangement().addInstrument(instrument, '1');
+
+    roll.setInstrumentId('1.125');
+    roll.setTimeBehavior(TimeBehavior.REPEAT);
+    roll.setRepeatPoint(TimeDuration.beats(4));
+    roll.setSubjectiveDuration(TimeDuration.beats(8));
+    const note = roll.getNotes()[0]!;
+    note.initFields(roll.getFieldDefinitions());
+    if (linked) {
+      data.getSoundObjectLibrary().addObject(roll);
+      instance.setSoundObject(roll);
+      instance.setTimeBehavior(TimeBehavior.NONE);
+      instance.setSubjectiveDuration(TimeDuration.beats(8));
+    } else {
+      track.setInstrument(instrument.deepCopy());
+      note.setNoteTemplate('i 99.375 <START> <DUR> <FREQ> <AMP>');
+    }
+    const scene = data.getClips().addScene();
+    const selection = { sceneId: scene.id, clipId: 'bass-fill' };
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: selection.clipId,
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'loop',
+      item: copyClipItem(data, linked ? instance : roll),
+    });
+
+    const score = prepareSharedScore(data);
+    if (!score.eligible) throw new Error(score.reason);
+    const shared = await prepareClipPlaybackAsync(
+      data,
+      [selection],
+      { sharedOrchestra: true },
+      undefined,
+      undefined,
+      { ...score, clips: [] },
+    );
+    const expectedClips = [
+      {
+        durationBeats: 8,
+        loop: true,
+        events: [
+          { pfields: [p1, 0, 1, expect.any(Number), 1] },
+          { pfields: [p1, 4, 1, expect.any(Number), 1] },
+        ],
+      },
+    ];
+    expect(shared).toMatchObject({ eligible: true, clips: expectedClips });
+    expect(assessClipPlaybackEligibility(data, selection)).toMatchObject({
+      status: 'passed',
+      reasons: [],
+    });
+    const standalone = await prepareClipPlaybackAsync(data, [selection]);
+    expect(standalone).toMatchObject({ eligible: true, clips: expectedClips });
+  });
+
   it('passes playable PianoRoll, numeric GenericScore, linked Instance chains, and verified AudioClips without mutating project XML', () => {
     const { data, track, instrument, scene, rollSelection, audioSelection, instanceSelection } =
       fixture();

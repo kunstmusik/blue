@@ -425,11 +425,7 @@ function validateAudioClipFades(item: AudioClip): void {
   }
 }
 
-function qualifyClipSource(
-  item: TrackItem,
-  context: TimeContext,
-  sharedOrchestra = false,
-): PianoRoll | null {
+function qualifyClipSource(item: TrackItem, context: TimeContext): PianoRoll | null {
   if (item instanceof AudioClip) {
     validateAudioClipFades(item);
     return null;
@@ -442,7 +438,7 @@ function qualifyClipSource(
   }
   qualifyRuntimeScoreProcessors(source.getNoteProcessorChain());
   if (source instanceof PianoRoll && Object.getPrototypeOf(source) === PianoRoll.prototype) {
-    qualifyRuntimeScoreRollNotes([source], context, sharedOrchestra);
+    qualifyRuntimeScoreRollNotes([source], context, true);
     return source;
   }
   if (source instanceof GenericScore && Object.getPrototypeOf(source) === GenericScore.prototype) {
@@ -595,7 +591,7 @@ export function needsPreparedClipAudio(clip: AudioClip): boolean {
 export interface ClipPlaybackOptions extends RuntimeScoreOptions {
   /** Verified private playback filenames, keyed by occupied bin ID. */
   readonly preparedAudioByClipId?: ReadonlyMap<string, string>;
-  /** Admit fractional PianoRoll targets when using an original shared orchestra. */
+  /** Include the project-rate frame range for AudioClip readers in the shared orchestra. */
   readonly sharedOrchestra?: boolean;
 }
 
@@ -1025,7 +1021,7 @@ function assessSoundObjectCell(
   let sourceQualifies = true;
   if (source instanceof PianoRoll && Object.getPrototypeOf(source) === PianoRoll.prototype) {
     try {
-      qualifyRuntimeScoreRollNotes([source], context);
+      qualifyRuntimeScoreRollNotes([source], context, true);
     } catch (error) {
       sourceQualifies = false;
       const message = error instanceof Error ? error.message : String(error);
@@ -1038,7 +1034,7 @@ function assessSoundObjectCell(
         message,
         remedy: message.includes('capacity')
           ? 'Reduce the number of notes or increase the repeat point.'
-          : 'Use a positive integer PianoRoll instrument and valid numeric/field note templates.',
+          : 'Use a positive numeric PianoRoll instrument such as 1 or 1.125 and valid note templates.',
         sceneId,
         groupId: cell.groupId,
         trackId: cell.trackId,
@@ -1583,7 +1579,7 @@ function clipPlan(
           'Remove the Track and Score note processors before launching an AudioClip.',
         );
       }
-      const roll = qualifyClipSource(item, context, options.sharedOrchestra);
+      const roll = qualifyClipSource(item, context);
       const durationBeats =
         item instanceof AudioClip
           ? item.getTimelineDurationBeats(context)

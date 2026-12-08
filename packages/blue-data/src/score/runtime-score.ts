@@ -481,7 +481,7 @@ function qualifyTemplate(
   roll: PianoRoll,
   noteTemplate: string,
   fields: ReadonlySet<string>,
-  shared: boolean,
+  allowFractionalTargets: boolean,
 ): void {
   const template = /^i\s*(\S+)\s+<START>\s+<DUR>\s+(\S+(?:\s+\S+)*)$/.exec(noteTemplate.trim());
   const target = template?.[1];
@@ -492,7 +492,7 @@ function qualifyTemplate(
   }
   if (
     !authoredTarget ||
-    !(shared ? /^[1-9]\d*(?:\.\d+)?$/ : /^[1-9]\d*$/).test(authoredTarget) ||
+    !(allowFractionalTargets ? /^[1-9]\d*(?:\.\d+)?$/ : /^[1-9]\d*$/).test(authoredTarget) ||
     values.length < 2 ||
     /[\r\n]/.test(noteTemplate.trim()) ||
     values.some(
@@ -509,18 +509,23 @@ function qualifyTemplate(
 export function qualifyRuntimeScoreRollNotes(
   rolls: readonly PianoRoll[],
   context: TimeContext,
-  shared = false,
+  allowFractionalTargets = false,
 ): void {
   let upperEventCount = 0;
   for (const roll of rolls) {
     const rollFieldNames = new Set(
       roll.getFieldDefinitions().map((fieldDef) => fieldDef.getFieldName()),
     );
-    qualifyTemplate(roll, roll.getNoteTemplate(), rollFieldNames, shared);
+    qualifyTemplate(roll, roll.getNoteTemplate(), rollFieldNames, allowFractionalTargets);
     let rawEnd = 0;
     for (const note of roll.getNotes()) {
       const fields = new Set(note.getFields().map((field) => field.getFieldDef().getFieldName()));
-      qualifyTemplate(roll, note.getNoteTemplate() || roll.getNoteTemplate(), fields, shared);
+      qualifyTemplate(
+        roll,
+        note.getNoteTemplate() || roll.getNoteTemplate(),
+        fields,
+        allowFractionalTargets,
+      );
       if (
         !Number.isFinite(note.start) ||
         note.start < 0 ||
