@@ -159,6 +159,14 @@ authored sequence, and the previous audible sequence served as a negative
 control. Chromium covered ordinary Mixer and detached effect-editor gestures.
 The full Quarto manual built with the updated Mixer and Clips chapters.
 
+All 14 native integration tests passed with the October stock library on the
+reference Mac. With December stock, 13 passed. The 64-strip metering soak
+exceeded its 72.56 µs budget on both the candidate and the pre-feature Blue
+build (`450662c30`). Running the same metering orchestra directly in Csound
+took 88.49–89.14 µs per control block with December stock and 9.45–9.47 µs
+with October stock. The paired logs and standalone reproduction are in
+`/private/tmp/blue130-metering-paired-912e9f3/`.
+
 ## Physical device acceptance
 
 Use the packaged Blue application with its matching shipping engine on macOS, Windows and Linux and a real output device. After T037, run `pnpm --filter @blue/app test:performance:engine` with `BLUE_ENGINE_PATH` selecting the same engine and `LIBCSOUND_PATH` selecting the tested stock library. Exercise actual Mixer gestures through the packaged app as well. Run device-capable ordinary whole-CSD Score, standalone Clips and opted-in shared Score/Clips where admitted. Cover active Render on Play, active Always On and an edit while Always On is parked followed by Play. Record each path's negotiated capability. Exercise a null-only Runtime Score profile in deterministic native acceptance and label it as such. Measure callback entry/exit at the actual device boundary; timing the internal Csound control-block loop alone cannot establish SC-004. Use the same machine and device settings for each paired direct/interactive measurement. Record native backend, buffer sizes actually opened, CPU, OS, library build, project revision and run order. Pair 48 active stateful inserts with the direct mixer at 48 kHz/`ksmps=64`. Replay a fixed add/reorder/remove/Undo/Redo sequence with another reverb ringing. Repeat at a 512-frame callback and the smallest supported buffer in the declared configuration. Include the historically measured 44.1-kHz/512-frame configuration for comparison where supported.
@@ -419,6 +427,12 @@ original unsampled gap at frame 77056. A per-thread scheduler trace aligned
 to an unsampled gap would distinguish sleep, runnable delay and lock wait.
 Raw traces, sample reports and replay comparisons are in
 `/private/tmp/blue130-mac-causal.ZwSkjV/`.
+
+A subsequent 12-second System Trace targeted only the Blue Engine process.
+All 752,768 physical output frames matched the native Master and stock replay.
+All 2,941 callbacks met their deadlines. This run had no silent buffer to
+correlate with scheduler activity. Its results are in
+`/private/tmp/blue130-mac-causal.ZwSkjV/system-trace.m4BVkv/RESULT.md`.
 
 #### Packaged Shared Always On and standalone profiles
 
