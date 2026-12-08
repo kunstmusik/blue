@@ -31,10 +31,13 @@ void testFencesAndTail() {
   const auto begin = [&](uint64_t frame) {
     mixer.beginBlock(frame);
     mixer.prepareControls();
+  };
+  const auto finish = [&] {
     mixer.markMixerComplete();
+    return mixer.completeBlock(true);
   };
   begin(0);
-  mixer.completeBlock(true);
+  finish();
   require((mixer.status().flags & (MixerReady | MixerTails)) == (MixerReady | MixerTails),
           "mixer was not ready after real processing");
   const auto initial = mixer.status();
@@ -73,10 +76,13 @@ void testFencesAndTail() {
           "tail order, send position or cross-strip move changed incorrectly");
   require(mixer.stereo(0, 1) && feedback == 0.5,
           "stereo tail did not freeze its controls");
+  mixer.markMixerComplete();
+  require(feedback == 0.75, "the mixer did not restore controls at its exit");
   require(mixer.inspect(remove).outcome == MixerOutcome::Pending,
           "success acknowledged before Csound returned");
-  require(mixer.completeBlock(true) == remove.requestId && feedback == 0.75,
-          "did not acknowledge completed mix or restore current controls");
+  feedback = 0.875;
+  require(mixer.completeBlock(true) == remove.requestId && feedback == 0.875,
+          "post-block publication overwrote a later control write");
   const auto receipt = mixer.inspect(remove);
   const auto removalState = mixer.status();
   require(removalState.documentId == "project" && removalState.audibleRevision == 1 &&
@@ -88,6 +94,17 @@ void testFencesAndTail() {
   require(receipt.outcome == MixerOutcome::Applied && receipt.audibleRevision == 1 &&
           receipt.sampleFrame == 64 && receipt.order == 0 &&
           mixer.publish(remove).sampleFrame == 64, "receipt was not retained");
+
+  begin(128);
+  require(feedback == 0.5 && mixer.completeBlock(true) == 0 && feedback == 0.875,
+          "an incomplete mixer block left its frozen value installed");
+  begin(192);
+  require(feedback == 0.5, "an incomplete mixer block changed the last heard value");
+  feedback = 0.625;
+  require(mixer.completeBlock(true) == 0 && feedback == 0.625,
+          "an incomplete mixer block overwrote a later control write");
+  begin(256);
+  finish();
 
   const MixerRevisionFence staleBase{"project", 29, 4, 0, 5};
   require(mixer.prepare({staleBase, {{MixerSendOffset}, {2}}}).outcome == MixerOutcome::StaleBase,
@@ -108,7 +125,7 @@ void testFencesAndTail() {
           mixer.gain(1, mixer.entry(0, 0).elapsed + 1, 1) == 439.0 / 440.0 &&
           mixer.gain(1, end - 64 - 1, 1) == 0 &&
           mixer.gain(1, end - 64, 1) == 0, "fade did not use exact sample limits");
-  mixer.completeBlock(true);
+  finish();
 
   const MixerRevisionFence restore{"project", 29, 7, 1, 8};
   require(mixer.prepare({restore, {{MixerSendOffset, 0}, {2}}}).outcome == MixerOutcome::Prepared &&
@@ -116,9 +133,9 @@ void testFencesAndTail() {
   begin(fadeStart + 176);
   const auto restorative = mixer.entry(0, 2);
   require(restorative.slot == 0 && restorative.mode == 2 && restorative.elapsed == 0 &&
-          restorative.initialGain == 264.0 / 440.0 && feedback == 0.75,
+          restorative.initialGain == 264.0 / 440.0 && feedback == 0.625,
           "restoration did not attach original owner with current controls and inherited gain");
-  mixer.completeBlock(true);
+  finish();
 
   const MixerRevisionFence redo{"project", 29, 8, 2, 9};
   require(mixer.prepare({redo, {{MixerSendOffset}, {2}}}).outcome == MixerOutcome::Prepared &&
@@ -128,14 +145,14 @@ void testFencesAndTail() {
   require(removedAgain.slot == 0 && removedAgain.mode == 1 && removedAgain.elapsed == 0 &&
           removedAgain.initialGain == mixer.gain(2, 64, restorative.initialGain),
           "redo reset restoration gain");
-  mixer.completeBlock(true);
+  finish();
 
   const MixerRevisionFence expired{"project", 29, 9, 3, 10};
   require(mixer.prepare({expired, {{MixerSendOffset, 0}, {2}}}).outcome == MixerOutcome::Prepared &&
           mixer.publish(expired).outcome == MixerOutcome::Pending, "could not reserve boundary expiry case");
   begin(fadeStart + 240 + 441000);
   require(mixer.entry(0, 2).slot == -1 && !mixer.stereo(0, 1), "expired stereo changed the next block layout");
-  mixer.completeBlock(true);
+  finish();
   const auto retired = mixer.status();
   require(mixer.inspect(expired).outcome == MixerOutcome::Unsupported &&
           retired.audibleRevision == 3 && retired.activeOwners == 1 &&

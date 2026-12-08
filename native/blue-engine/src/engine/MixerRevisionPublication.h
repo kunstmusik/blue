@@ -24,10 +24,16 @@ struct MixerStartup {
   std::array<std::vector<std::string>, MixerSendOffset> strings;
 };
 
+struct MixerStringChannel {
+  char **data = nullptr;
+  const size_t *capacity = nullptr;
+  explicit operator bool() const noexcept { return data && capacity; }
+};
+
 struct MixerColdPorts {
   bool instrument = false;
   std::vector<std::pair<std::string, double *>> numeric;
-  std::vector<std::pair<std::string, char *>> strings;
+  std::vector<std::pair<std::string, MixerStringChannel>> strings;
 };
 
 struct MixerRenderEntry {
@@ -70,7 +76,7 @@ public:
   MixerRevisionReceipt writeControl(const MixerScopedWrite &write, bool automated = false);
 
   bool start(double sampleRate, const std::function<double *(const std::string &)> &findChannel,
-             const std::function<char *(const std::string &)> &findString = {},
+             const std::function<MixerStringChannel(const std::string &)> &findString = {},
              PrepareCold prepareCold = {});
   void beginBlock(uint64_t frame) noexcept;
   void prepareControls() noexcept;
@@ -78,7 +84,7 @@ public:
   void end() noexcept;
   bool bind() noexcept;
 
-  void markMixerComplete() noexcept { mixerVisited_ = true; }
+  void markMixerComplete() noexcept;
   size_t count(size_t site) const noexcept;
   MixerRenderEntry entry(size_t site, size_t index) const noexcept;
   bool stereo(size_t pre, size_t post) const noexcept;
@@ -147,8 +153,11 @@ private:
   };
   struct StringPort {
     std::string name;
-    char *buffer;
+    MixerStringChannel channel;
     uint16_t token;
+    std::array<char, MixerMaxStringBytes + 1> latest{}, desired{};
+    uint16_t latestSize = 0;
+    uint16_t desiredSize = 0;
   };
   struct ColdOwnerPorts {
     uint16_t token = 0;
@@ -173,8 +182,11 @@ private:
   void adopt() noexcept;
   void consumeScopedWrite() noexcept;
   void applyScoped(const ScopedValue &value, ScopedValue *prior = nullptr) noexcept;
+  template <typename Visitor> void visitControls(Visitor visit) noexcept;
   void preparePort(ControlPort &port) noexcept;
-  void completePort(ControlPort &port, bool performed) noexcept;
+  void preparePort(StringPort &port) noexcept;
+  void completePort(ControlPort &port, bool heard) noexcept;
+  void completePort(StringPort &port, bool heard) noexcept;
   void refreshDrains() noexcept;
   void recordBoundary(uint64_t revision) noexcept;
   bool expired(const Owner &owner) const noexcept;

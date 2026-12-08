@@ -363,6 +363,18 @@ void checkScopedMixerControls() {
   constexpr double movedB = 19.0 / 128;
   render(movedB, 29.0 / 128);
 
+  const auto file = reserveMixerString(cs.get(), "fixture-a-file");
+  require(static_cast<bool>(file), "Could not read the native file control after the mixer block");
+  const auto checkScoreValues = [&](double level, std::string_view value) {
+    int32_t channelError = 0;
+    require(Loader::csoundGetControlChannel(cs.get(), "fixture-a-level", &channelError) == level &&
+            channelError == 0 && std::string_view(*file.data) == value,
+            "The mixer overwrote the values set by a later stock Score instrument");
+  };
+  Loader::csoundEventString(cs.get(), "i101 0 0.001 0.75 \"new.wav\"", 0);
+  render(movedB, 29.0 / 128);
+  checkScoreValues(0.75, "new.wav");
+
   const MixerRevisionFence remove{"scoped", 23, 6, 1, 11};
   require(mixer->prepare({remove, {{1}, {}}}).outcome == MixerOutcome::Prepared &&
           mixer->publish(remove).outcome == MixerOutcome::Pending, "Could not detach the string owner");
@@ -372,16 +384,18 @@ void checkScopedMixerControls() {
   require(mixer->writeControl({competing, 0, "fixture-a-file", true, "obsolete"}).outcome ==
               MixerOutcome::Pending, "Could not stage the competing write");
   render(movedB, 45.0 / 128);
+  checkScoreValues(0.75, "new.wav");
   const MixerRevisionFence detached{"scoped", 23, 8, 2, 12};
   require(mixer->writeControl({detached, 0, "fixture-a-file", true, "ignored"}).outcome ==
               MixerOutcome::Unsupported, "Detached file alter escaped the owner fence");
   require(mixer->writeControl({competing, 0, "fixture-a-level", false, "", 0.75}).outcome ==
               MixerOutcome::StaleBase, "An old numeric write was accepted after removal");
+  Loader::csoundEventString(cs.get(), "i101 0 0.001 1 \"later.wav\"", 0);
+  render(movedB, 45.0 / 128);
+  checkScoreValues(1, "later.wav");
   Loader::csoundEventString(cs.get(), "i2 0 0.001", 0);
   render(movedB, 45.0 / 128);
-  int32_t channelError = 0;
-  require(Loader::csoundGetControlChannel(cs.get(), "fixture-a-level", &channelError) == 0.75 &&
-          channelError == 0, "The mixer did not preserve the stock Score's desired control value after the tail");
+  checkScoreValues(0.75, "later.wav");
 
   const MixerRevisionFence restore{"scoped", 23, 9, 2, 13};
   require(mixer->prepare({restore, {{1}, {0}}}).outcome == MixerOutcome::Prepared &&

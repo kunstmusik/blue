@@ -8,6 +8,17 @@
 #include <string_view>
 
 namespace blue {
+
+namespace {
+uint16_t boundedStringSize(const MixerStringChannel &channel) noexcept {
+  const auto *data = *channel.data;
+  if (!data)
+    return 0;
+  const auto *limit = data + std::min(*channel.capacity, size_t(MixerMaxStringBytes) + 1);
+  const auto *end = std::find(data, limit, '\0');
+  return end != limit ? static_cast<uint16_t>(end - data + 1) : 0;
+}
+} // namespace
 namespace {
 constexpr auto waitingTail = std::numeric_limits<uint64_t>::max();
 }
@@ -90,7 +101,7 @@ MixerRevisionStatus MixerRevisionPublication::status() {
 
 bool MixerRevisionPublication::start(
     double sampleRate, const std::function<double *(const std::string &)> &findChannel,
-    const std::function<char *(const std::string &)> &findString, PrepareCold prepareCold) {
+    const std::function<MixerStringChannel(const std::string &)> &findString, PrepareCold prepareCold) {
   if (!std::isfinite(sampleRate) || sampleRate < 1'000 || sampleRate > 1'000'000)
     return false;
   sampleRate_ = static_cast<uint32_t>(std::llround(sampleRate));
@@ -110,9 +121,9 @@ bool MixerRevisionPublication::start(
       controls_.push_back({name, pointer, *pointer, *pointer, *pointer, token});
     }
     for (const auto &name : startup_.strings[token]) {
-      auto *buffer = findString ? findString(name) : nullptr;
-      if (buffer)
-        strings_.push_back({name, buffer, token});
+      auto channel = findString ? findString(name) : MixerStringChannel{};
+      if (channel)
+        strings_.push_back({name, channel, token});
       else
         scopedControls_ = false;
     }
@@ -363,14 +374,17 @@ void MixerRevisionPublication::applyScoped(const ScopedValue &value, ScopedValue
   }
   if (value.string) {
     const auto &ports = value.rack < 0 ? strings_ : coldPorts_[value.rack].strings;
-    auto *destination = ports[value.index].buffer;
+    const auto &channel = ports[value.index].channel;
     if (prior) {
-      const auto *end = std::find(destination, destination + MixerMaxStringBytes, '\0');
-      prior->size = static_cast<uint16_t>(end - destination);
-      std::copy_n(destination, prior->size, prior->text.data());
-      prior->text[prior->size] = '\0';
+      prior->size = UINT16_MAX;
+      const auto size = boundedStringSize(channel);
+      if (!size)
+        return;
+      prior->size = size - 1;
+      std::memcpy(prior->text.data(), *channel.data, size);
     }
-    std::copy_n(value.text.data(), value.size + 1, destination);
+    if (value.size <= MixerMaxStringBytes && *channel.data && value.size < *channel.capacity)
+      std::memcpy(*channel.data, value.text.data(), value.size + 1);
   } else {
     const auto &ports = value.rack < 0 ? controls_ : coldPorts_[value.rack].numeric;
     auto *destination = ports[value.index].pointer;
@@ -697,42 +711,80 @@ void MixerRevisionPublication::preparePort(ControlPort &port) noexcept {
   port.overridden = true;
 }
 
+void MixerRevisionPublication::preparePort(StringPort &port) noexcept {
+  const auto &owner = owners_[port.token];
+  if (owner.mode != Mode::Tail || expired(owner) || !port.latestSize)
+    return;
+  const auto size = boundedStringSize(port.channel);
+  if (!size || *port.channel.capacity < port.latestSize || (size == port.latestSize &&
+                std::memcmp(*port.channel.data, port.latest.data(), size) == 0))
+    return;
+  port.desiredSize = size;
+  std::memcpy(port.desired.data(), *port.channel.data, size);
+  std::memcpy(*port.channel.data, port.latest.data(), port.latestSize);
+}
+
+template <typename Visitor> void MixerRevisionPublication::visitControls(Visitor visit) noexcept {
+  const auto visitWarm = [&](auto &ports) {
+    for (auto &port : ports) {
+      if (active_->coldRack[port.token] < 0)
+        visit(port);
+    }
+  };
+  visitWarm(controls_);
+  visitWarm(strings_);
+  for (size_t rack = 0; rack < activeRackTokens_.size(); ++rack) {
+    if (activeRackTokens_[rack] < 0)
+      continue;
+    for (auto &port : coldPorts_[rack].numeric)
+      visit(port);
+    for (auto &port : coldPorts_[rack].strings)
+      visit(port);
+  }
+}
+
 void MixerRevisionPublication::prepareControls() noexcept {
   if (controlsPrepared_)
     return;
   controlsPrepared_ = true;
-  for (auto &port : controls_) {
-    if (active_->coldRack[port.token] < 0)
-      preparePort(port);
-  }
-  for (size_t rack = 0; rack < activeRackTokens_.size(); ++rack) {
-    if (activeRackTokens_[rack] < 0)
-      continue;
-    for (auto &port : coldPorts_[rack].numeric)
-      preparePort(port);
-  }
+  visitControls([this](auto &port) { preparePort(port); });
 }
 
-void MixerRevisionPublication::completePort(ControlPort &port, bool performed) noexcept {
+void MixerRevisionPublication::completePort(ControlPort &port, bool heard) noexcept {
   if (port.overridden) {
-    *port.pointer = port.desired;
+    if (heard || *port.pointer == port.frozen)
+      *port.pointer = port.desired;
     port.overridden = false;
-  } else if (performed && mixerVisited_) {
+  } else if (heard && active_->activeTokens[port.token]) {
     port.latest = *port.pointer;
   }
 }
 
+void MixerRevisionPublication::completePort(StringPort &port, bool heard) noexcept {
+  if (port.desiredSize) {
+    if (*port.channel.data && *port.channel.capacity >= port.desiredSize &&
+        (heard || (boundedStringSize(port.channel) == port.latestSize &&
+                   std::memcmp(*port.channel.data, port.latest.data(), port.latestSize) == 0)))
+      std::memcpy(*port.channel.data, port.desired.data(), port.desiredSize);
+    port.desiredSize = 0;
+  } else if (heard && active_->activeTokens[port.token]) {
+    port.latestSize = boundedStringSize(port.channel);
+    if (port.latestSize)
+      std::memcpy(port.latest.data(), *port.channel.data, port.latestSize);
+  }
+}
+
+void MixerRevisionPublication::markMixerComplete() noexcept {
+  if (mixerVisited_)
+    return;
+  // Stock Score automation can run after this instrument in the same block.
+  visitControls([this](auto &port) { completePort(port, true); });
+  mixerVisited_ = true;
+}
+
 uint64_t MixerRevisionPublication::completeBlock(bool performed) noexcept {
-  for (auto &port : controls_) {
-    if (active_->coldRack[port.token] < 0)
-      completePort(port, performed);
-  }
-  for (size_t rack = 0; rack < activeRackTokens_.size(); ++rack) {
-    if (activeRackTokens_[rack] < 0)
-      continue;
-    for (auto &port : coldPorts_[rack].numeric)
-      completePort(port, performed);
-  }
+  if (!mixerVisited_ && controlsPrepared_)
+    visitControls([this](auto &port) { completePort(port, false); });
   if (!performed || !mixerVisited_) {
     if (adopting_) {
       // A suspended dispatcher may run again. Keep its prior graph until a

@@ -1171,12 +1171,12 @@ bool CsoundEngine::start() {
   }
 
   applyPendingChannelValues();
-  const std::function<char *(const std::string &)> mixerStringResolver =
+  const std::function<MixerStringChannel(const std::string &)> mixerStringResolver =
       CsoundLoader::csoundSetStringChannel
-          ? std::function<char *(const std::string &)>{[this](const auto &name) {
+          ? std::function<MixerStringChannel(const std::string &)>{[this](const auto &name) {
               return reserveMixerString(csound_, name);
             }}
-          : std::function<char *(const std::string &)>{};
+          : std::function<MixerStringChannel(const std::string &)>{};
   if (liveMixer_ && !liveMixer_->start(sampleRate_, [this](const auto &name) {
         return findControlChannelPointer(name);
       }, mixerStringResolver, liveMixer_->hasColdBank()

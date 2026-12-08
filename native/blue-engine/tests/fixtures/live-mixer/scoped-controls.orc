@@ -80,3 +80,10 @@ Mix:
   outc aLeft, aRight
   kComplete blueMixerEnd
 endin
+
+instr 101
+  kLevel init p4
+  SFile strget p5
+  chnset kLevel, "fixture-a-level"
+  chnsetks SFile, "fixture-a-file"
+endin

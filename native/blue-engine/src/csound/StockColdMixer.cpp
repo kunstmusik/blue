@@ -473,12 +473,12 @@ public:
     }
     for (size_t index = effect.numeric.size(); index < ports.size(); ++index) {
       const auto &port = ports[index];
-      auto *pointer = reserveMixerString(cs_, port.second);
-      if (!pointer) {
+      auto channel = reserveMixerString(cs_, port.second);
+      if (!channel) {
         detail = "Could not reserve the private string mixer control";
         return MixerOutcome::Failed;
       }
-      bindings.strings.emplace_back(port.first, pointer);
+      bindings.strings.emplace_back(port.first, channel);
     }
     bindings.instrument = instrument;
     if (trace_) {

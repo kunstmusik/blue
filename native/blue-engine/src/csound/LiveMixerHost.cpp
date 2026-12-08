@@ -379,31 +379,33 @@ void clearLiveMixerHost(csound::CSOUND *cs) noexcept {
 #endif
 }
 
-char *reserveMixerString(csound::CSOUND *cs, const std::string &channel) {
+MixerStringChannel reserveMixerString(csound::CSOUND *cs, const std::string &channel) {
 #ifdef BLUE_CSOUND_OPCODE_SDK
   if (!CsoundLoader::csoundSetStringChannel)
-    return nullptr;
+    return {};
   void *raw = nullptr;
   constexpr auto kind = csound::CSOUND_STRING_CHANNEL | csound::CSOUND_INPUT_CHANNEL;
   if (CsoundLoader::csoundGetChannelPtr(cs, &raw, channel.c_str(), kind) != 0 || !raw)
-    return nullptr;
+    return {};
   auto &slot = *static_cast<STRINGDAT *>(raw);
   if (!slot.data || slot.size == 0)
-    return nullptr;
+    return {};
   const auto *end = std::find(slot.data, slot.data + std::min<size_t>(slot.size, MixerMaxStringBytes + 1), '\0');
   if (end == slot.data + std::min<size_t>(slot.size, MixerMaxStringBytes + 1))
-    return nullptr;
+    return {};
   if (slot.size <= MixerMaxStringBytes) {
     const std::string initial(slot.data, static_cast<size_t>(end - slot.data));
     const std::string reserved(MixerMaxStringBytes, ' ');
     CsoundLoader::csoundSetStringChannel(cs, channel.c_str(), reserved.c_str());
     CsoundLoader::csoundSetStringChannel(cs, channel.c_str(), initial.c_str());
   }
-  return slot.size > MixerMaxStringBytes ? slot.data : nullptr;
+  // Stock Csound can grow the value without changing the channel's slot.
+  return slot.data && slot.size > MixerMaxStringBytes ? MixerStringChannel{&slot.data, &slot.size}
+                                                       : MixerStringChannel{};
 #else
   (void)cs;
   (void)channel;
-  return nullptr;
+  return {};
 #endif
 }
 

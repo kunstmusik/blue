@@ -14,6 +14,6 @@ bool liveMixerHostBuilt() noexcept;
 bool installLiveMixerHost(csound::CSOUND *cs, MixerRevisionPublication *publication,
                           size_t &installedOpcodes) noexcept;
 void clearLiveMixerHost(csound::CSOUND *cs) noexcept;
-char *reserveMixerString(csound::CSOUND *cs, const std::string &channel);
+MixerStringChannel reserveMixerString(csound::CSOUND *cs, const std::string &channel);
 
 } // namespace blue
