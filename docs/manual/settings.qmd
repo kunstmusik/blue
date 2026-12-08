@@ -41,6 +41,12 @@ not select the current Blue Engine runtime.
 
 ## Realtime Render
 
+**Default Project Audio** selects **Render on Play** or **Always On** for shared
+project audio. A saved project can use its own setting or **Use App Default**.
+The override follows the saved path on this computer. After Save As, the new
+path determines which setting applies. Unsaved projects inherit the app default.
+During playback a pending lifetime change takes effect after Transport Stop.
+
 The **Blue Engine** section normally uses the engine bundled with Blue. Leave
 **External Engine Path** empty, or click **Use Bundled Blue Engine**, unless
 you have a separate compatible engine to run. **Check Engine and Csound**

@@ -1,6 +1,6 @@
 # Validate shared Score and Clips playback
 
-**Release target** Blue 3.0.0. These scenarios are the acceptance procedure for Spec 129. The shared feature and its new test files are planned. Existing baseline commands can be run now.
+**Release target** Blue 3.0.0. These scenarios are the acceptance procedure for Spec 129. Packaged shared playback stays off by default while device qualification is open.
 
 ## Prerequisites and baseline
 
@@ -28,6 +28,52 @@ pnpm test
 pnpm lint
 ```
 
+Set `BLUE_ENGINE_PATH` to the absolute path of the newly built sidecar and
+`BLUE_REQUIRE_SHARED_PLAYBACK_TESTS=1` for the real shared application test.
+Set `CSOUND_LIBRARY_PATH` to the library used by the `csound` command on `PATH`
+when selecting another stock build. The managed playback child inherits the
+verified library path from its engine probe.
+The test configures the null backend and exercises a real bar-5 launch and
+bar-7 Return in Render on Play and Always On. Set `BLUE_COMPARE_SHARED_PCM=1`
+to require the native master and the independent stock replay to match through
+the last sample. The strict comparison remains an acceptance gate. If a
+sandbox denies POSIX shared memory, repeat verification with native IPC
+available or use `BLUE_ENGINE_DISABLE_SHARED_MEMORY=1` for a diagnostic run.
+`BLUE_COMPARE_SHARED_STEM=1` adds the Original 44.1 kHz stereo stem in the
+48 kHz project. `BLUE_COMPARE_SHARED_PROCESSED=1` adds reverse/cropped Sync
+with transposition and detune, and reverse/cropped Re-Pitch. Each file-backed
+case uses the mixed Scene to stop the stem, then Return All to reopen the
+original stem phase in its fade. The replay starts in a fresh directory
+containing only the authored source after the sidecar and private worker
+files have closed. Add `BLUE_CHECK_SHARED_PLAYBACK_44100=1` to the strict
+synth and Original run to use a 44.1 kHz project and a same-rate original stem.
+Set `BLUE_SHARED_TEST_CAPTURE_ROOT` to retain synthetic
+captures, receipt JSON, and the stock CSD/WAV for inspection.
+
+Set `BLUE_COMPARE_SHARED_TIMELINE=1` with `BLUE_COMPARE_SHARED_PCM` unset to
+replay a performed launch, Seek, Score wrap, accepted Bass edit and Return in
+one stock CSD. The reference keeps the nominal loop crossing as well as its
+effective control block. Add `BLUE_COMPARE_SHARED_STEM=1` to include two
+independent readers of the original file, or `BLUE_COMPARE_SHARED_PROCESSED=1`
+for reversed Sync and Re-Pitch. The local synth, Original, Sync and Re-Pitch
+masters matched every sample through the final automation and tail in both lifetimes.
+
+To run command and history coverage, unset `BLUE_COMPARE_SHARED_PCM` and
+select `BLUE_CHECK_SHARED_PLAYBACK_TRANSPORT=1`,
+`BLUE_CHECK_SHARED_PLAYBACK_LATE_MEDIA=1`, or
+`BLUE_CHECK_SHARED_PLAYBACK_HISTORY=1`. Add
+`BLUE_CHECK_SHARED_PLAYBACK_CLIP_READER=1` for a late-entry Re-Pitch Clip
+while an unaffected Score Track continues reading the same source file.
+`BLUE_CHECK_SHARED_PLAYBACK_IMMEDIATE=1` runs a rolling **None** launch and
+checks that an older Track request or preparation cannot replace a newer one.
+Add `BLUE_CHECK_SHARED_PLAYBACK_RETIREMENT=1` to retrigger past the negotiated
+Clip capacity and verify that a warm Stop clears the retired bindings.
+Combining those selectors runs
+independent fixtures for each operation. To run the compatibility suite,
+set both `BLUE_REQUIRE_LEGACY_ENGINE_TESTS=1` and `BLUE_OLD_ENGINE_PATH`
+to a prior sidecar and run
+`pnpm --filter @blue/app test src/main/shared-playback-compatibility.integration.test.ts`.
+
 Use the existing test fixtures for source generation and collect the actual native master for the new tests. During release acceptance invoke the new shared case directly with stock Csound required, as in the acoustic workflow. A local mock, null output or older standalone launch cannot substitute for the physical runs below.
 
 ## 1. One handoff, two real engine lifetimes
@@ -54,4 +100,136 @@ In both modes, launch a Clip from rest. Other Tracks are quiet. Join Score at th
 
 ## 5. Release evidence
 
+Local candidate evidence was collected on macOS arm64 from the Spec 129 worktree
+based on `94ca9b45884de412a0cf4811bdbff34afbcbd9a7`, with stock double Csound 7.0
+`1a2665f95a96996a24049d18a6bc7e8a24914693`. The null-backend PCM matrix passed
+all eight cases over real POSIX shared memory. Both lifetimes matched the stock
+references through the last tail sample and detected the duplicate onset and
+lost release controls. The Always On cases measured an audible prior reverb
+tail before Play. The separate 44.1 kHz matrix matched the synth-only and
+same-rate Original case in both lifetimes. The selected and full compatibility renders produced
+192,064 and 864,000 stereo frames at 48 kHz. Compatibility exercised real
+current and previous sidecars, an old Score fallback, and the reopened zero-Track
+Blue Live Set. The current compatibility suite passed all 15 cases over real
+IPC. The full Chrome suite passed 228 cases with four skipped.
+The separate Electron smoke drove the normal toolbar and Clips UI in both
+lifetimes using the stock null backend. It verified a single musical run across
+Launch and Return, cold release after Stop, a parked warm host, and unchanged
+project history. The canonical same-rate 48 kHz workload also matched stock
+rendering through the natural tail in the actual workbench. The cold capture
+contained 868,800 stereo frames and the warm capture contained 868,096, including
+each run's observed prefix. The strict application cases separately verified a
+cancelled Return, a rejected request and a subsequent applied Return in both
+lifetimes. The two late-media cases kept the previous source past the
+reserved boundary, and the two transport cases exercised Clips-first Join,
+seek, wrap and a scoped one-shot end.
+Explicit file-backed Clip entry passed at both rates in both lifetimes. The
+Clip entered at beat 3.25 and stopped at the end of its authored interval
+while another Track continued reading the same original file.
+The published `67fc4649e57396bebae029249e789911b6483981` Csound 7.0.0 build
+passed six prepared native reader profiles, including fractional and negative
+initial positions and cross-rate input. It also passed 20 fresh application
+comparisons with the Release sidecar. These covered eight 48 kHz handoff cases,
+four 44.1 kHz handoff cases and eight performed timeline cases. The performed
+reference places exact half-block onsets in the incoming block while preserving
+authored note times and durations. Independent Sync re-entries use separate
+stock reader instances so they start with their own processing state.
+Shared AudioClip readers now require prepared PCM and a qualified entry before publication
+can replace an active revision. The real sidecar refused unsupported Score audio, a missing
+reader descriptor and a launch of the unpublished Clip while keeping the incumbent Clip on
+the same run. The native Stock comparison also refused missing, non-finite and over-budget
+media and a future cursor outside the supported range. The generated shared instrument
+reads prepared PCM exclusively. The legacy reader suite still passes. With this
+admission policy enabled, the published Stock build passed all eight 48 kHz and
+four 44.1 kHz application handoff comparisons across both lifetimes.
+
+The real sidecar also reported a startup budget refusal with the Score
+recording and Track names. A rolling reader refusal identified the Clip and
+Track, and its retry returned the same reason. The incumbent Clip stayed on
+the same run with no recorded release. Native checks distinguished rate
+support, non-finite samples, capacity and unrepresentable entry positions.
+
+The convergence cases verified that a mixed **None** scene applies together,
+direct bin Stop targets its sounding instance on a timed grid, and Stop All
+leaves Score following on a Track with only a pending launch. Both lifetimes
+accepted more than 128 consecutive synth retriggers, then released the retired
+bindings. The browser checks matched pending beat, pass, Clip and failure
+feedback in the docked and detached windows.
+Workspace tests, lint, the HTML manual and package-input checks passed locally.
+All eight native integration cases passed with the published Csound build.
+With the locally installed Dec 5 build, the existing metering benchmark
+exceeded its timing budget on both the baseline `94ca9b458` and the candidate.
+
+The packaged macOS arm64 snapshot before phase 9 passed metadata, resource,
+project round-trip and incompatible-sidecar checks. The normal workbench
+performed Play, Clip Launch and Return through CoreAudio. All four masters
+matched the local stock Csound through the last tail sample.
+
+| Project sample rate | Render on Play stereo frames | Always On stereo frames |
+| --- | ---: | ---: |
+| 44,100 Hz | 794,944 | 796,864 |
+| 48,000 Hz | 864,768 | 867,328 |
+
+The `app.asar` SHA-256 was
+`0824b8f1796d14f911e2ec7cdcf8e6c9223fcc07cc245797ca3a5c4b41dcd1c7` and the
+sidecar SHA-256 was `f4f9b0d1d97b2ba67fc41b9b2743367a1da0fb56c9dc036954fd8366c80cbc80`.
+These runs establish packaged playback and master parity. The driver timing
+and continuity criteria require aligned traces and the complete run count.
+
+After phase 10, all 20 published-stock sample comparisons and 25
+compatibility and reader admission cases passed again. The packaged macOS
+build passed its startup and project checks. Its 48 kHz CoreAudio masters
+matched stock Csound through the tail at 864,768 frames in Render on Play
+and 870,528 frames in Always On. The verifier discarded one combined smoke
+capture with two Play commands. The isolated Always On capture contained
+one Play command and passed. This build's `app.asar` SHA-256 was
+`13e9a26df3211f0fc8c6b944b7d11a3e41d21433c742df9891e42757fe57e233`
+and its sidecar SHA-256 was
+`385b49b6dcca41e80cf1f33902590b5a0ed562819e467b4b12d4b6de2a509554`.
+The final workspace run, lint, manual build and package-input verification
+passed. The complete Chromium rerun passed 228 cases with four skipped after
+a waveform paint test timed out alongside a parallel build. All eight
+published-stock native integration cases passed.
+
+An Apple Audio System Trace diagnostic captured 49 `BuiltInSpeakerDevice`
+hardware writes of 256 frames. The nearby 512-frame events were
+`AVVCAggregateDevice` reads. AUHAL can submit silence while its asynchronous
+queue is waiting, even when the HAL callbacks show no gap. Qualifying the
+512-frame output profile requires a separate validated driver trace or
+loopback with native-to-device frame anchors at both ends of the capture.
+
 Run the packaged application on macOS arm64, Windows x64 and Linux x64 with the actual device, both rates and lifetimes. Take a master capture and applied-action record for each. Exercise cold preparation, warm reuse and simultaneous reader entry. Run the reference workload and counts, record physical period, p99/max, xruns and continuity, and compare the standalone CSD according to the [device contract](contracts/parity.md#reference-device-run). Use `pnpm --filter @blue/app test:performance:engine` on each controlled machine as extended by the implementation tasks. Attach raw results, device/backend and build identifiers to the acceptance record. Missing device evidence leaves the corresponding release qualification open.
+
+### Prepare and verify the packaged workload
+
+Set `BLUE_SHARED_PLAYBACK_DEVICE_PROFILE=1`, `BLUE_SHARED_PLAYBACK_DEVICE_MODE=prepare`
+and `BLUE_SHARED_PLAYBACK_DEVICE_EVIDENCE_DIR` to an absolute evidence directory
+outside the workspace. Run `pnpm --filter @blue/app test:performance:engine`.
+This creates each authored `fixture.blue`, its sibling `stem.wav`, and a
+`manifest.json` with both source hashes in `workload/<sample-rate>/`. Preserve
+these three files for the verifier. Launch the installed
+application binary with the same device profile flag and a unique
+`BLUE_SHARED_PLAYBACK_CAPTURE_PATH` under `<sample-rate>-<lifetime>/pass-01/master.bluemast`
+through `pass-08`. Use **Render on Play** or **Always On** as named by the
+profile directory (`renderOnPlay` or `alwaysOn`). Keep that host from Play
+through natural completion. Use **Audio Off** after completion in Always On to
+write the master and adjacent `.actions.json` file. The capture holds about
+43 seconds at 48 kHz, including the warm prefix. Stage the fixture and configure
+the device before starting the capture.
+
+Quit other Blue instances before launching the installed build with these
+environment variables. Set the device rate to match the fixture and verify
+the hardware period through the driver. Open `fixture.blue` and start Score
+from the beginning. During bar 4, launch the **Fill** clip on **Bass**.
+During bar 6, select **Return Bass to Score**. Let Score finish naturally.
+Keep the captured master and its action record together.
+
+With the same evidence directory set `BLUE_SHARED_PLAYBACK_DEVICE_MODE=verify`
+and run the same performance command. The verifier expects eight passes per
+rate and lifetime, and renders a stock comparison from the hashed project and
+stem plus the applied launch and Return. Keep `profile.json` in the profile
+directory and `driver.json` beside each native capture. Attach the original
+driver trace and independently measured native/device frame anchors for the
+beginning and end of each capture. Record the actual device, negotiated
+512-frame period, clock and xrun source. Missing or unreliable device
+observations leave that profile inconclusive.

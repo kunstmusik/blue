@@ -40,6 +40,14 @@ it off when you want the disk render to follow the Score selection.
 
 ## Choose project and application render options
 
+For qualified shared project audio, **Render on Play** opens the device on first
+use and releases it after the performance. **Always On** keeps the graph ready
+while the transport is parked and preserves the mixer across Track source
+changes. **Audio Off** in the toolbar releases the project output.
+When Realtime and Disk settings differ on an otherwise eligible project,
+**Use Realtime Format** accepts the current Realtime settings for shared
+playback. The project's saved Disk settings continue to apply to exports.
+
 The **Project Properties** panel stores settings with the `.blue` project.
 Its **Realtime** tab has sample rate, `ksmps`, channel count, audio and MIDI
 input/output switches, message flags, `0dbfs`, and advanced flags. Its

@@ -148,6 +148,23 @@ next first launch.
 
 ## Playback feedback and source playhead
 
+When shared project audio is available, each Track header shows **Follow Score**,
+**Playing Clip**, or **Clips stopped**. A launch changes the source of its Track
+and leaves other Tracks and the mixer running. A queued change appears beside
+the current source until the audio engine confirms it. Use **Cancel** on a Track
+header to remove its queued change.
+
+**Return** restores Score on that Track at the launch grid. **Return Now** uses
+the next audio block. **Return All to Score** restores affected Tracks together.
+If Clips started the clock, **Join Score** brings in the arrangement at the
+current playhead. **Stop All Clips** leaves the Score and clock running.
+**Transport Stop** ends the performance. The same controls and feedback are
+available in a detached Clips panel.
+
+Shared playback requires a qualified Csound orchestra, audio profile, and device.
+An unavailable shared operation shows its reason. Use the established Score or
+standalone Clips path for projects or devices that require it.
+
 Every open Clips window shares the engine's confirmed performance state and
 distinguishes queued starts, sounding clips, pending stops, and idle bins with
 accessible labels as well as visual indicators (including when a retriggered bin

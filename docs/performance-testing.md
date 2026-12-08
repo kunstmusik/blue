@@ -101,6 +101,13 @@ carry both `performance` and `real-engine`.
 | Engine (6)  | 300-gate publication through applied echo <100 ms; real undo/redo with positive timeline and Blue Live readback p95 ≤250 ms; meter delivery ≥30 Hz with no gap ≥200 ms; stop request to meter reset <1 s; short-score startup/playback/natural reset <5 s; Runtime Score 48 kHz/64-frame native revision adoption, native 64-start submission, Csound initialization of those 64 voices, IPC publication through applied observation, off-thread preparation-to-application and edit-to-audio observations. |
 | Data (4)    | Load 100 clips <500 ms; generate their CSD <200 ms; save 100 clips <100 ms; build/clone/save/load the 1,000-clip, 32-instrument, 128-parameter fixture <1,000 / <500 / <1,000 / <2,000 ms respectively.                                                                                                                                                                                                                                                                                                     |
 
+The opt-in shared playback device workload has two fixture preparation cases
+and four verification profiles, one for each rate and lifetime. Run eight
+physical passes per profile. The verifier uses the negotiated device period,
+physical callback timestamps and xruns, and native-frame anchors. Keep the
+raw driver trace, native capture and stock render. Missing or unreliable
+physical observations leave the profile inconclusive. [Shared playback device procedure](../specs/129-shared-score-clips-playback/quickstart.md#prepare-and-verify-the-packaged-workload)
+
 The Runtime Score measurement enables `BLUE_RUNTIME_SCORE_PROFILE_BLOCKS=1` in its sidecar. The audio thread samples a monotonic clock around revision adoption and event submission. A separate timer runs from the first Blue instrument entry through the final initialization receipt in the same rendered block. The control thread emits the bounded records after playback joins. Each burst is scheduled 100 ms ahead and an init-rate Csound channel counts the actual starts. The ordinary correctness case runs the same count assertion.
 
 All these budgets remain separate from ordinary test timeouts, which prevent hangs.
