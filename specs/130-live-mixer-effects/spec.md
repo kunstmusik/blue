@@ -18,7 +18,7 @@ A musician drags a waveshaper across an echo and a reverb send. They hear the di
 
 ### User Story 2 — Add a new sound to the mix (P1)
 
-A musician can insert a library effect, including one first encountered after Play, and hear it on the current pass. Selecting a second copy of the same preset gives the musician an independent processor.
+A musician can insert a library effect, including one first encountered after Play, and hear it on the current pass. All inserts run in the existing project Csound instance. Selecting a second copy of the same preset gives the musician independent effect state inside that instance.
 
 **Independent test.** Start with an empty insert position, excite a delay elsewhere, then add a previously unused effect to the playing strip. Compare the first affected sample, both copies' independent settings and the unrelated decay.
 
@@ -63,7 +63,7 @@ A musician compares alternative chains with Undo and Redo while the same passage
 - **FR-003** Keep project audio, transport, source ownership, clip phase and unrelated voices running throughout accepted edits. Publish one complete audible change at the first processing boundary after preparation is ready. Clip launch quantization applies to launches only.
 - **FR-004** A move preserves the identity and processing history of every retained effect. A paste or second insertion creates independent identity, controls and processing history.
 - **FR-005** Preserve authored order relative to sends, faders, pan, gates, returns and Master, including summation and metering. Support an atomic move across compatible chain boundaries in the existing Mixer.
-- **FR-006** Admit a newly encountered valid effect during playback, including its required definitions and initial control values. Keep the prior mix sounding throughout preparation. Determine eligibility from actual compatibility and dependencies.
+- **FR-006** Admit a newly encountered valid effect during playback, including its required definitions and initial control values. Prepare its dependencies and activate the effect in the existing project Csound instance. Keep the prior mix sounding throughout preparation. Apply the new processor at the first ready audio block of that same run. Determine eligibility from actual compatibility and dependencies.
 - **FR-007** On removal, stop new input, bypass the removed insert for the new signal, and mix its zero-input tail once at the former point. Use the bounded decay in Story 3 for deletion, cut and Undo of an addition. Surviving effects continue uninterrupted.
 - **FR-008** Route surviving and restored controls and automation to the intended effect across reorder, copy, removal and Undo. Respect current musical time when a binding becomes active. Discard obsolete writes.
 - **FR-009** Record each durable gesture once in project history. Undo and Redo perform the same audible reconciliation, retain authored identities/references and honor the live-versus-retired restoration rule in Story 4.

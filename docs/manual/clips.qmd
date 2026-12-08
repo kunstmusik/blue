@@ -107,12 +107,12 @@ opcodes. For example, to use `<CUTOFF>` in the instrument code, set the
 knob’s **Object Name** to `CUTOFF`. Its **Label** controls the text displayed
 on the knob.
 
-While a clip loops, you can move or remove a running effect in the routed
+While a clip loops, you can add, move, or remove an effect in the routed
 strip’s **Pre** or **Post** chain, including when Score and Clips share audio.
-A move keeps a ringing effect going. Removing it lets its tail decay while new
-notes pass through. Undo can reconnect the effect during its tail. The Mixer
-reports any addition or later restoration that the running engine cannot apply.
-[Edit an effect during playback](mixer.qmd#edit-effects-during-playback).
+A compatible addition starts when it is ready and the clip keeps looping. A
+move keeps a ringing effect going. Removing it lets its tail decay while new
+notes pass through. Undo can reconnect the effect during its tail or start a
+fresh processor afterward. [Edit an effect during playback](mixer.qmd#edit-effects-during-playback).
 
 A numeric GenericScore can address an enabled Arrangement instrument by
 number. Library Instances of playable PianoRolls and numeric GenericScores

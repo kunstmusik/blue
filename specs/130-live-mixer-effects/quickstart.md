@@ -17,7 +17,7 @@ Expect exact matches for **3,088 stereo frames** during reorder/restore and **1,
 
 ## Exercise the implemented feature
 
-These are acceptance steps for the future implementation. Use a saved project with two sources feeding separate strips, a feedback delay and waveshaper straddling a send, a return with reverb, and an independent Master delay. Include a short impulse, a sustained note, an automated control and a looping clip, so resets, timing gaps and wrong bindings are audible. Start from the saved baseline for each row.
+Use a saved project with two sources feeding separate strips, a feedback delay and waveshaper straddling a send, a return with reverb, and an independent Master delay. Include a short impulse, a sustained note, an automated control and a looping clip, so resets, timing gaps and wrong bindings are audible. Start from the saved baseline for each row.
 
 | Check | Action | Expected observation |
 | --- | --- | --- |
@@ -55,27 +55,61 @@ git diff --check
 
 ## Local stock integration results
 
-The December 5 stock Csound 7 build `1a2665f95` (macOS arm64, double samples)
-passed the application playback matrix with null audio. The matrix uses
-whole-CSD Score, qualified Runtime Score, standalone Clips, shared Score/Clips,
-and Always On shared audio parked before Play. It checks generation continuity,
-move and removal receipts, Undo during retirement, independent duplicate IDs,
-disabled placement, and recovery from an authored cold insert that the running
-engine declined. A stock Disk run validates the refused filter definition.
+The macOS arm64 null-audio matrix exercises whole-CSD Score, qualified Runtime
+Score, standalone Clips, simultaneous shared Score/Clips and an Add while
+Always On shared audio is parked. It uses the ordinary Add dialog request and
+Effects Library Paste command. Two independent Butterworth filters enter at
+their acknowledged frame in the same project Csound instance. The fixture
+uses an embedded UDO and separate numeric and file-selector values. The
+independent stock Disk CSD matches the native Master capture. Omitting each
+addition changes the expected samples at its audible transition, and the
+unchanged channel stays sample-exact. A valid delay opcode with an invalid
+initialization argument leaves the current generation and audible graph intact.
 
 ```sh
-BLUE_ENGINE_DISABLE_SHARED_MEMORY=1 BLUE_REQUIRE_LIVE_MIXER_TESTS=1 \
+BLUE_ENGINE_DISABLE_SHARED_MEMORY=1 BLUE_REQUIRE_LIVE_MIXER_COLD_TESTS=1 \
   pnpm --filter @blue/app test src/main/live-mixer-playback.integration.test.ts
 ```
 
 Set `BLUE_ENGINE_PATH` to the matching sidecar and `CSOUND_LIBRARY_PATH` to the
-stock library. The shared-memory setting allows the suite to run in a sandbox
-that denies `shm_open`. These results establish the tested null-audio behavior. A restricted
-secondary-instance gain experiment passed independently and was removed after
-the single-instance review. The stock same-instance background prototype
-introduced silent blocks and failed the Runtime Score profile. Cold insertion,
-fresh restoration after expiry, physical timing, and
-production-artifact checks on Windows and Linux remain open.
+stock library, and place its matching CLI on `PATH`. The shared-memory setting
+allows the suite to run in a sandbox that denies `shm_open`. The test flag selects
+the cold gesture assertions. The normal playback path negotiates the
+capability automatically. Use `BLUE_REQUIRE_LIVE_MIXER_TESTS=1` instead to also
+exercise the warm-only compatibility path, early edit during startup, and
+whole-CSD fallback when native Runtime Score rejects the selected profile.
+The deterministic Runtime Score test opts into the 48 kHz stereo
+64-frame null profile on each CI platform.
+
+The same default matrix passed with October 21 (`67fc4649e`) and December 5
+(`1a2665f95`) double-precision stock Csound. Its whole-CSD case runs past ten
+seconds after removal, checks that the drain has retired, then uses the real
+Undo path and compares fresh processor state and restored controls to the
+stock reference. The unchanged authored ID and exact output are checked
+separately. Native stepped tests also race the retirement boundary and
+restore the same controlled effect through 40 cycles on each stock build.
+
+The reconciliation suite covers a lost acknowledgement with two newer
+authored commits in flight, rebasing against the native owner's exact audible
+order, and deferring further publication until that order is known. Protocol
+tests check the native sample frame and independent project and audible
+revisions. The whole-CSD Score fixture also commits a move while project audio
+is still starting and verifies the first adopted graph on that same engine.
+
+A new Library copy has its own cutoff automation sampled at the current
+transport position from its first performed block. A warm echo's control
+stays fixed while it drains across a transport automation step, then resumes
+the current authored value on Undo. The Chromium file selector and detached
+history tests exercise two copies with the same internal widget ID. Native
+ownership tests retain queued writes across a move, reject stale
+incarnations after removal, and compare both live copies and restored values.
+
+The stock native coincident-boundary test applies a source handoff, a mute/solo
+ramp, and a move across a Send at frame 2,304. It verifies the initial gates
+and compares all 4,096 stereo frames of dry, peer, send, return, and Master
+audio alongside each mapped meter. Delaying the gate or Mixer move by one
+block produces a mismatch at the intended boundary. Run the
+`test_live_mixer_audio --coincident` case with the matching stock Csound.
 
 The main history suite also saved and reopened authored Mixer state while an
 edit was pending or refused. Its stock Disk render matched the reopened
@@ -120,11 +154,14 @@ For each of `score`, `clips` and `shared`, test `renderOnPlay` and `alwaysOn`.
 Use 512 frames and the smallest supported physical buffer. Run four pairs at
 each buffer, alternating direct-first and interactive-first. During setup for
 Always On, also move an effect while parked and verify its placement at Play.
-The direct pass uses ordinary stock effect calls with the same source events.
-The interactive pass uses the packaged Blue and its matching sidecar. Point
-`BLUE_LIVE_MIXER_CAPTURE_PATH` at `master.bluemast` and
-`BLUE_LIVE_MIXER_EDITS_PATH` at a fresh `edits.jsonl` in the interactive
-trial directory. Preserve the native master in both variants.
+Launch the same packaged Blue and sidecar for each pass. Set
+`BLUE_LIVE_MIXER_DEVICE_VARIANT=direct` for the baseline and `interactive` for
+the edit pass before opening Blue. Open the same `fixture.blue`, use the same
+transport and source launches, and point `BLUE_LIVE_MIXER_CAPTURE_PATH` at
+`master.bluemast` in that trial’s directory. The direct variant compiles
+ordinary stock effect calls and retains metering. For the interactive pass,
+also point `BLUE_LIVE_MIXER_EDITS_PATH` at a fresh `edits.jsonl` in its trial
+directory. `direct.csd` is the fixture’s standalone Disk render for inspection.
 
 Use directories of the form
 `<profile>-<lifetime>/<buffer>/pair-1/{direct,interactive}/`.
@@ -164,5 +201,15 @@ The sidecar SHA-256 for these gesture checks was
 Apple Audio System Trace captured a short window with 40 named built-in
 speaker writes of 256 frames. The 512-frame events in that window were reads
 from an aggregate device. The speaker sample covers only part of the run.
-New-effect admission, callback deadlines and the paired CPU budget have their
-own qualification in T037–T038.
+
+In a second packaged Score run, stock AuHAL opened the same speakers with a
+512-frame buffer. The ordinary Mixer editor created **Cold crossfeed** during
+playback with 48 existing effects. The move, first insertion, removal, Undo
+and Redo took effect at frames 50176, 130560, 140800, 142336 and 143872 in
+one project engine generation. All 630784 captured stereo frames, including
+the final tail, matched the independent stock performance exactly. Omitting
+the insertion from the reference first diverged at frame 130560. The captured
+64-bit PCM SHA-256 was
+`4d50c5b2daa7671651f4a3fdd92cd9bcf8ee65f2be57c496a366b94110537c33`.
+Complete driver callback coverage and the paired CPU budget remain open in
+T037–T038.

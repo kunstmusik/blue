@@ -79,18 +79,19 @@ the signal. Clip launch quantization sets when clips start. A Mixer move can
 take effect partway through a bar.
 
 Right-click **Pre** or **Post** to choose **Add New Effect** or paste a copy from
-the Effects Library. The Mixer shows the authored addition as soon as you
-confirm it. If the running engine cannot start that processor, the Mixer names
-the affected edit and the current sound continues. The same feedback applies
-to a duplicate that the running engine cannot start.
+the Effects Library. Confirm the change while audio runs. A compatible new
+effect starts as soon as the running Csound instance prepares it. It uses its
+own settings and processing state, including when it is a copy of an effect
+already in the chain. If Csound declines a definition or cannot start another
+processor, the Mixer identifies the edit and keeps playing the current mix.
 
 **Remove** and **Cut** stop feeding new sound into a running effect. A delay or
 reverb can keep ringing at its former position for up to 10 seconds, with a
 short fade at the end. Choose **Edit → Undo** while it is ringing to reconnect
-the same effect. After the tail ends, Undo restores the entry and its settings
-in the project. The Mixer reports if the running engine cannot create fresh
-processing state at that point. **Redo** repeats the edit. Cutting and pasting
-create two separate Undo steps.
+the same effect. After the tail ends, Undo starts a fresh processor with the
+entry's saved settings. If the running engine cannot prepare it, the Mixer
+reports the edit and retains the entry in the project. **Redo** repeats the
+edit. Cutting and pasting create two separate Undo steps.
 
 Save preserves the current Mixer chain, including an edit awaiting audio or
 one the running Mixer declined. Undo an unwanted edit in the usual project
