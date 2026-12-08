@@ -136,6 +136,8 @@ it.runIf(Boolean(enabled)).each(scenarios)(
         : [];
     class FixtureBridge extends EngineBridge {
       lastPublished?: RuntimeScoreSharedCandidate;
+      reviseBeforeStop = false;
+      stopFences: { revision: bigint; runToken: bigint }[] = [];
 
       override async startSharedPlayback(
         options: Parameters<EngineBridge['startSharedPlayback']>[0],
@@ -147,6 +149,42 @@ it.runIf(Boolean(enabled)).each(scenarios)(
         const handle = await super.startSharedPlayback(options);
         return {
           ...handle,
+          control: async (command: Parameters<typeof handle.control>[0]) => {
+            if (command.kind !== 'stop' || !checkHistory) return handle.control(command);
+            this.stopFences.push({
+              revision: command.requiredAppliedRevision,
+              runToken: command.runToken,
+            });
+            if (!this.reviseBeforeStop) return handle.control(command);
+            this.reviseBeforeStop = false;
+            // A publication can apply after the coordinator has checked the
+            // command's revision, before the native host consumes the Stop.
+            const current = await handle.read();
+            const candidate = this.lastPublished!;
+            expect(candidate.revision).toBe(current.appliedRevision);
+            const revision = current.appliedRevision + 1n;
+            expect(
+              await handle.publish({
+                ...candidate,
+                revision,
+                expectedAppliedRevision: current.appliedRevision,
+              }),
+            ).toMatchObject({ code: 'ready' });
+            await vi.waitFor(async () =>
+              expect((await handle.read()).appliedRevision).toBe(revision),
+            );
+            const admission = await handle.control(command);
+            await vi.waitFor(async () =>
+              expect((await handle.read()).results).toContainEqual(
+                expect.objectContaining({
+                  identity: command.commandId,
+                  code: 'stale',
+                  reason: 'stale-revision',
+                }),
+              ),
+            );
+            return admission;
+          },
           publish: async (candidate: RuntimeScoreSharedCandidate) => {
             const result = await handle.publish(candidate);
             if (result.code === 'ready' || result.code === 'applied')
@@ -1211,7 +1249,9 @@ it.runIf(Boolean(enabled)).each(scenarios)(
         expect(historyXml()).toBe(cleanXml);
         expect(history.isDirty()).toBe(false);
         expect(bass()?.source).toBe('stopped');
+        const beforeRedo = shared.status().fence!.appliedRevision;
         expect((await redo()).status).toBe('committed');
+        await waitForRevision(beforeRedo);
         expect(historyXml()).toBe(removedXml);
         expect(history.isDirty()).toBe(true);
       }
@@ -1368,8 +1408,23 @@ it.runIf(Boolean(enabled)).each(scenarios)(
         expect(drums()?.pending).toBeUndefined();
         expect(shared.status().transport).toBe('playing');
       }
+      const beforeStop = checkHistory ? await shared.observe() : undefined;
+      if (beforeStop) {
+        await vi.waitFor(() =>
+          expect(shared.status().fence?.appliedRevision).toBe(
+            beforeStop.appliedRevision.toString(),
+          ),
+        );
+        bridge.reviseBeforeStop = true;
+      }
       expect(await shared.stop()).toBe(true);
       await vi.waitFor(() => expect(shared.status().transport).toBe('stopped'));
+      if (beforeStop) {
+        expect(bridge.stopFences).toEqual([
+          { revision: beforeStop.appliedRevision, runToken: beforeStop.runToken },
+          { revision: beforeStop.appliedRevision + 1n, runToken: beforeStop.runToken },
+        ]);
+      }
       expect(shared.status().readiness).toBe(lifetime === 'alwaysOn' ? 'ready' : 'off');
       expect(await shared.yieldForExclusive('audition')).toBe(true);
       expect(shared.status().readiness).toBe('off');

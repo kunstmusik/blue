@@ -718,20 +718,62 @@ export class SharedProjectPlayback {
     const fence = this.audioFence();
     const state = this.coordinator.snapshot();
     if (!fence || (state.readiness !== 'preparing' && state.readiness !== 'ready')) return false;
-    const command =
-      state.native && this.graph ? this.intent(state.native, { kind: 'stop' }) : undefined;
-    await this.coordinator.stop(
-      fence,
-      command as (RuntimeScoreSharedControl & { kind: 'stop' }) | undefined,
-    );
-    if (command && state.native?.transport !== 'stopped') {
-      const deadline = Date.now() + 1500;
-      do {
-        const current = await this.coordinator.refresh(fence);
-        if (!current?.native || current.native.transport === 'stopped') break;
-        await new Promise((resolve) => setTimeout(resolve, 15));
-      } while (Date.now() < deadline);
+    const graph = this.graph;
+    const requested = state.native;
+    if (!graph || !requested) {
+      await this.coordinator.stop(fence);
+      return true;
     }
+
+    // A Score edit may supersede the revision checked for Stop. The host and
+    // musical run observed at invocation still own the request.
+    const sameRun = (native: RuntimeScoreSharedSnapshot | null | undefined) =>
+      this.graph === graph &&
+      !graph.signal.aborted &&
+      native?.owner.sessionId === requested.owner.sessionId &&
+      native.owner.generation === requested.owner.generation &&
+      native.runToken === requested.runToken;
+    const deadline = Date.now() + 1500;
+    let commandId: bigint | undefined;
+    let failure = 'Blue Engine did not confirm Stop.';
+    do {
+      const native = (await this.coordinator.refresh(fence))?.native;
+      if (!native || !sameRun(native)) return true;
+      let result = native.results.find((item) => item.identity === commandId);
+      if (commandId === undefined) {
+        const command = this.intent(native, { kind: 'stop' });
+        const outcome = await this.coordinator.stop(
+          fence,
+          command as RuntimeScoreSharedControl & { kind: 'stop' },
+        );
+        if (!outcome) return true;
+        if (outcome.status !== 'processed') {
+          const latest = this.coordinator.snapshot().native;
+          if (!latest || !sameRun(latest)) return true;
+          if (outcome.status === 'stale' && latest.appliedRevision > native.appliedRevision)
+            continue;
+          failure = outcome.reason;
+          break;
+        }
+        commandId = command.commandId;
+        result = outcome.result;
+      }
+      if (result?.code === 'applied') return true;
+      if (result?.code === 'stale' && result.reason === 'stale-revision') {
+        commandId = undefined;
+        continue;
+      }
+      if (result && !admitted(result)) {
+        failure = resultReason(result);
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    } while (Date.now() < deadline);
+    if (sameRun(this.coordinator.snapshot().native)) {
+      this.reason = failure;
+      this.publishStatus();
+    }
+    // Shared transport owned this request even if it was superseded or refused.
     return true;
   }
 
