@@ -180,7 +180,6 @@ Capture hosted() {
     mixer.beginBlock(frame);
     require(session.boundary() == RuntimeScoreSession::Boundary::Continue,
             "Shared source host stopped before the comparison boundary");
-    mixer.prepareControls();
     require(Loader::csoundPerformKsmps(cs.get()) == 0, "The hosted mixer performance stopped");
     session.didPerformBlock();
     const auto applied = mixer.completeBlock(true);

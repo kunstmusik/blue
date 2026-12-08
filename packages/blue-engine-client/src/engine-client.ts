@@ -14,6 +14,7 @@ import {
   ORDERED_GATE_WRITE_FEATURE,
   BATCH_AUTOMATIONS_FEATURE,
   MIXER_METERING_FEATURE,
+  LIVE_MIXER_INSTRUMENT_FEATURE,
   LIVE_MIXER_REVISION_FEATURE,
   RUNTIME_SCORE_FEATURE,
   RUNTIME_SCORE_CLIPS_FEATURE,
@@ -638,6 +639,10 @@ export class EngineClient {
 
   supportsLiveMixerRevision(): boolean {
     return this.featureGuard(LIVE_MIXER_REVISION_FEATURE, 'Live mixer revisions').ok;
+  }
+
+  supportsLiveMixerInstruments(): boolean {
+    return this.featureGuard(LIVE_MIXER_INSTRUMENT_FEATURE, 'Reusable mixer processors').ok;
   }
 
   async getMixerRevisionStatus(): Promise<

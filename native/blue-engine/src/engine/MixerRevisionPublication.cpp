@@ -81,6 +81,8 @@ MixerRevisionStatus MixerRevisionPublication::status() {
       result.documentId = document_;
       result.lastApplied = lastApplied_;
       result.activeChains = committed_->authored;
+      if (startup_.coldInstruments)
+        result.compileBudget = compileBudget_;
     }
     return result;
   }
@@ -479,6 +481,7 @@ bool MixerRevisionPublication::reserveCold(
     taken[rack] = true;
     next.coldRack[token] = static_cast<int8_t>(rack);
     next.coldStereo[token] = effect.stereo;
+    next.coldInstrument[token] = bindings.instrument;
     next.coldFresh.push_back(token);
   }
   return true;
@@ -527,6 +530,7 @@ std::unique_ptr<MixerRevisionPublication::RenderPlan> MixerRevisionPublication::
   auto next = std::make_unique<RenderPlan>();
   next->coldRack = committed_->coldRack;
   next->coldStereo = committed_->coldStereo;
+  next->coldInstrument = committed_->coldInstrument;
   std::copy_n(seen.begin(), MixerSendOffset, next->activeTokens.begin());
   for (size_t token = 0; token < next->activeTokens.size(); ++token) {
     if (next->activeTokens[token]) {
@@ -625,6 +629,7 @@ void MixerRevisionPublication::beginBlock(uint64_t frame) noexcept {
   frame_ = frame;
   observedFrame_.store(frame, std::memory_order_release);
   mixerVisited_ = false;
+  controlsPrepared_ = false;
   if (frame_ >= nextExpiry_)
     refreshDrains();
   if (stage_.load(std::memory_order_acquire) == Stage::Pending) {
@@ -693,6 +698,9 @@ void MixerRevisionPublication::preparePort(ControlPort &port) noexcept {
 }
 
 void MixerRevisionPublication::prepareControls() noexcept {
+  if (controlsPrepared_)
+    return;
+  controlsPrepared_ = true;
   for (auto &port : controls_) {
     if (active_->coldRack[port.token] < 0)
       preparePort(port);
@@ -840,7 +848,8 @@ MixerRenderEntry MixerRevisionPublication::entry(size_t site, size_t index) cons
     return {};
   const auto elapsed = frame_ - owner.frame;
   const int rack = active_->coldRack[token];
-  const int renderToken = rack < 0 ? token : -2 - rack;
+  const int coldBase = active_->coldInstrument[token] ? -2 - MixerMaxColdStages : -2;
+  const int renderToken = rack < 0 ? token : coldBase - rack;
   if (operation.tail)
     return {renderToken, 1, elapsed, owner.initialGain};
   if (owner.mode == Mode::Restore && elapsed < fadeFrames_)

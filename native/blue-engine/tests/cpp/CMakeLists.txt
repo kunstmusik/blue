@@ -523,3 +523,9 @@ set_tests_properties(LiveMixerColdExpiryTests PROPERTIES
     SKIP_RETURN_CODE 77
     TIMEOUT 30
 )
+add_test(NAME LiveMixerColdInstrumentTests COMMAND test_live_mixer_audio --cold-instrument)
+set_tests_properties(LiveMixerColdInstrumentTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+)

@@ -251,7 +251,6 @@ void checkWarmReactivation() {
   };
   const auto block = [&](uint64_t frame, double expectedLeft, double expectedRight) {
     mixer->beginBlock(frame);
-    mixer->prepareControls();
     require(Loader::csoundPerformKsmps(cs.get()) == 0, "Stock reactivation performance stopped");
     const auto applied = mixer->completeBlock(true);
     const auto *pcm = Loader::csoundGetSpout(cs.get());
@@ -305,7 +304,7 @@ void checkScopedMixerControls() {
           installLiveMixerHost(cs.get(), mixer.get(), opcodeCount) &&
           Loader::csoundCompileOrc(cs.get(), source.c_str(), 0) == 0,
           "Could not compile the stock string and numeric controls");
-  Loader::csoundEventString(cs.get(), "i1 0 -1\nf0 z", 0);
+  Loader::csoundEventString(cs.get(), "i100 0 -1\nf0 z", 0);
   require(Loader::csoundStart(cs.get()) == 0, "Could not start the scoped fixture");
   require(mixer->start(44100, [&](const auto &name) -> double * {
       void *port = nullptr;
@@ -319,7 +318,6 @@ void checkScopedMixerControls() {
   uint64_t frame = 0;
   const auto render = [&](double left, double right) {
     mixer->beginBlock(frame);
-    mixer->prepareControls();
     require(Loader::csoundPerformKsmps(cs.get()) == 0, "Scoped fixture stopped unexpectedly");
     mixer->completeBlock(true);
     const auto *samples = Loader::csoundGetSpout(cs.get());
@@ -334,7 +332,7 @@ void checkScopedMixerControls() {
   };
 
   constexpr double originalB = 10.0 / 128;
-  render(5.0 / 128, originalB);
+  render(6.0 / 128, originalB);
   require(mixer->status().flags & MixerScopedControls, "Native string reservation failed");
   const MixerRevisionFence initial{"scoped", 23, 1, 0, 1};
   require(mixer->writeControl({initial, 1, "fixture-a-file", true, "invalid"}).outcome ==
@@ -342,11 +340,11 @@ void checkScopedMixerControls() {
           "A string write crossed to the other effect");
   require(mixer->writeControl({initial, 0, "fixture-a-file", true, "abc"}).outcome ==
               MixerOutcome::Pending, "An active admitted file alias did not accept its write");
-  render(7.0 / 128, originalB);
+  render(8.0 / 128, originalB);
   const MixerRevisionFence numeric{"scoped", 23, 2, 0, 2};
   require(mixer->writeControl({numeric, 0, "fixture-a-level", false, "", 0.5}).outcome ==
               MixerOutcome::Pending, "An active numeric alias did not accept its write");
-  render(19.0 / 128, originalB);
+  render(23.0 / 128, originalB);
 
   const MixerRevisionFence queuedLevel{"scoped", 23, 3, 0, 3};
   const MixerRevisionFence queuedFile{"scoped", 23, 4, 0, 4};
@@ -361,9 +359,9 @@ void checkScopedMixerControls() {
               MixerOutcome::Prepared &&
           mixer->publish(move).outcome == MixerOutcome::Pending,
           "Could not attach the new file value and cross-strip move in one revision");
-  render(18.0 / 128, 25.0 / 128);
+  render(18.0 / 128, 29.0 / 128);
   constexpr double movedB = 19.0 / 128;
-  render(movedB, 25.0 / 128);
+  render(movedB, 29.0 / 128);
 
   const MixerRevisionFence remove{"scoped", 23, 6, 1, 11};
   require(mixer->prepare({remove, {{1}, {}}}).outcome == MixerOutcome::Prepared &&
@@ -373,13 +371,17 @@ void checkScopedMixerControls() {
   const MixerRevisionFence competing{"scoped", 23, 7, 1, 11};
   require(mixer->writeControl({competing, 0, "fixture-a-file", true, "obsolete"}).outcome ==
               MixerOutcome::Pending, "Could not stage the competing write");
-  render(movedB, 41.0 / 128);
+  render(movedB, 45.0 / 128);
   const MixerRevisionFence detached{"scoped", 23, 8, 2, 12};
   require(mixer->writeControl({detached, 0, "fixture-a-file", true, "ignored"}).outcome ==
               MixerOutcome::Unsupported, "Detached file alter escaped the owner fence");
   require(mixer->writeControl({competing, 0, "fixture-a-level", false, "", 0.75}).outcome ==
               MixerOutcome::StaleBase, "An old numeric write was accepted after removal");
-  render(movedB, 41.0 / 128);
+  Loader::csoundEventString(cs.get(), "i2 0 0.001", 0);
+  render(movedB, 45.0 / 128);
+  int32_t channelError = 0;
+  require(Loader::csoundGetControlChannel(cs.get(), "fixture-a-level", &channelError) == 0.75 &&
+          channelError == 0, "The mixer did not preserve the stock Score's desired control value after the tail");
 
   const MixerRevisionFence restore{"scoped", 23, 9, 2, 13};
   require(mixer->prepare({restore, {{1}, {0}}}).outcome == MixerOutcome::Prepared &&
@@ -389,7 +391,7 @@ void checkScopedMixerControls() {
               MixerOutcome::Prepared &&
           mixer->publish(restore).outcome == MixerOutcome::Pending,
           "Prepared restore could not stage its current string and numeric controls");
-  render(movedB, 16.0 / 128);
+  render(movedB, 18.0 / 128);
   clearLiveMixerHost(cs.get());
 }
 
@@ -407,9 +409,27 @@ void checkColdStockBank() {
   });
   require((status.flags & (MixerCold | MixerColdControls)) == (MixerCold | MixerColdControls),
           "The same-instance stock bank and its scoped controls were not admitted");
+  uint64_t request = 1;
+  for (const auto *statement : {"gkProjectGain init 0", "chnset 0, \"external-effect-level\"", "tableiw 0, 0, giProjectTable"}) {
+    const auto writer = "opcode ColdSharedWriter, aa, aa\naL, aR xin\n" + std::string(statement) +
+        "\naD delay aL, 0.00000001\nxout aD, aR\nendop\n";
+    const MixerRevisionFence fence{"cold", status.engineGeneration, request++, 0, 1};
+    const auto declined = engine.prepareMixerRevision({fence, {{0}, {}}, {{0, true, "ColdSharedWriter", writer}}});
+    require(declined.outcome == MixerOutcome::Unsupported && engine.mixerRevisionStatus().audibleRevision == 0,
+            "A cold initializer was allowed to write shared project state before failing");
+  }
+  const MixerRevisionFence unavailable{"cold", status.engineGeneration, request++, 0, 1};
+  const auto absent = engine.prepareMixerRevision(
+      {unavailable, {{0}, {}},
+       {{0, true, "ColdNeedsPlugin",
+         "opcode ColdNeedsPlugin, aa, aa\naL, aR xin\n"
+         "aWet BlueUninstalledFixturePlugin aL\nxout aWet, aR\nendop\n"}}});
+  require((absent.outcome == MixerOutcome::Unsupported || absent.outcome == MixerOutcome::Failed) &&
+              engine.mixerRevisionStatus().audibleRevision == 0 && engine.isRunning(),
+          "A cold effect with a missing plugin changed the audible graph");
   const std::string failing = "opcode ColdFault, aa, aa\naL, aR xin\n"
       "aD delay aL, 0.00000001\nxout aD, aR\nendop\n";
-  const MixerRevisionFence refuse{"cold", status.engineGeneration, 1, 0, 1};
+  const MixerRevisionFence refuse{"cold", status.engineGeneration, request++, 0, 1};
   const auto failure = engine.prepareMixerRevision({refuse, {{0}, {}}, {{0, true, "ColdFault", failing}}});
   require(failure.outcome == MixerOutcome::Failed && engine.mixerRevisionStatus().audibleRevision == 0,
           "Stock i-time failure escaped the cold preparation fence: " + failure.detail);
@@ -421,12 +441,26 @@ void checkColdStockBank() {
         "aDelayL delay aL, 0.002\naDelayR delay aR, 0.003\nxout aDelayL, aDelayR\nendop\n"
         "opcode " + name + ", aa, aa\naL, aR xin\n"
         "aTapL, aTapR PrivateTaps aL, aR\niNameLength strlen " + fileName + "\n"
+        "iProjectGain table 0, giProjectTable\n"
         "xout aL * gkProjectGain + aTapL * " + level + ", "
-        "aR * gkProjectGain - aTapR * iNameLength * 0.125\nendop\n";
+        "aR * iProjectGain - aTapR * iNameLength * 0.125\nendop\n";
     return MixerColdDescriptor{slot, true, name, std::move(definition), {{level, gain}},
                                {{fileName, std::move(file)}}};
   };
-  const MixerRevisionFence first{"cold", status.engineGeneration, 2, 0, 8};
+  const MixerRevisionFence willCancel{"cold", status.engineGeneration, request++, 0, 2};
+  const auto reservation = engine.prepareMixerRevision(
+      {willCancel, {{0}, {}}, {effect(0, "ColdCancelledBeforePublish", 0.25, "cancelled")}});
+  require(reservation.outcome == MixerOutcome::Prepared &&
+              engine.mixerRevisionStatus().coldReserved == 1,
+          "Could not reserve the cold effect before cancelling it");
+  const auto cancelled = engine.cancelMixerRevision(willCancel);
+  require(cancelled.outcome == MixerOutcome::Cancelled &&
+              engine.publishMixerRevision(willCancel).outcome == MixerOutcome::Cancelled &&
+              engine.mixerRevisionStatus().coldReserved == 0 &&
+              engine.mixerRevisionStatus().audibleRevision == 0,
+          "Cancelled cold DSP reservation was retained or published");
+
+  const MixerRevisionFence first{"cold", status.engineGeneration, request++, 0, 8};
   const auto one = engine.prepareMixerRevision({first, {{0}, {}}, {effect(0, "FreshFilter", 0.5, "ab")}});
   require(one.outcome == MixerOutcome::Prepared, "Could not prepare the first cold effect: " + one.detail);
   engine.publishMixerRevision(first);
@@ -434,12 +468,12 @@ void checkColdStockBank() {
   require(firstReceipt.outcome == MixerOutcome::Applied, "No first cold effect audio receipt");
 
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  const MixerRevisionFence collision{"cold", status.engineGeneration, 3, 1, 13};
+  const MixerRevisionFence collision{"cold", status.engineGeneration, request++, 1, 13};
   const auto rejected = engine.prepareMixerRevision({collision, {{0}, {1}}, {effect(1, "FreshFilter", 0.75, "four")}});
   require(rejected.outcome == MixerOutcome::Unsupported && engine.mixerRevisionStatus().audibleRevision == 1,
           "The duplicate effect was allowed to claim an existing owner's control aliases");
 
-  const MixerRevisionFence second{"cold", status.engineGeneration, 4, 1, 14};
+  const MixerRevisionFence second{"cold", status.engineGeneration, request++, 1, 14};
   const auto two = engine.prepareMixerRevision({second, {{0}, {1}}, {effect(1, "CopyFilter", 0.75, "four")}});
   require(two.outcome == MixerOutcome::Prepared, "Could not prepare the independent duplicate: " + two.detail);
   engine.publishMixerRevision(second);
@@ -492,7 +526,6 @@ void checkColdStockRestoration() {
   uint64_t audible = 0;
   const auto block = [&]() {
     mixer->beginBlock(frame);
-    mixer->prepareControls();
     require(Loader::csoundPerformKsmps(cs.get()) == 0, "Private rack restore fixture stopped");
     mixer->completeBlock(true);
     frame += quantum;
@@ -629,6 +662,134 @@ void checkColdRuntimeAutomation() {
   }
 }
 
+void checkStockInstrumentRecycling() {
+  const auto orchestra = fixture("cold-instrument-bank.orc");
+  MixerStartup startup;
+  require(readMixerStartup(orchestra, startup) == MixerStartupResult::Valid && startup.coldInstruments,
+          "The reusable instrument fixture needs the generated marker");
+  auto mixer = std::make_unique<MixerRevisionPublication>(77, std::move(startup));
+  std::unique_ptr<csound::CSOUND, decltype(Loader::csoundDestroy)> cs(
+      Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
+  size_t opcodeCount = 0;
+  require(cs && Loader::csoundSetOption(cs.get(), "-n -d -m0") == 0 &&
+          installLiveMixerHost(cs.get(), mixer.get(), opcodeCount) &&
+          Loader::csoundCompileOrc(cs.get(), orchestra.c_str(), 0) == 0,
+          "The reusable instrument fixture could not compile");
+  Loader::csoundEventString(cs.get(), "i1 0 -1\nf0 z", 0);
+  require(Loader::csoundStart(cs.get()) == 0 &&
+          mixer->start(48000, {}, {}, openStockColdBank(cs.get(), mixer.get())),
+          "The reusable instrument fixture could not start");
+
+  struct Performance {
+    std::atomic<bool> stop{false}, advanceReleaseClock{false};
+    std::atomic<uint64_t> observed{0};
+    double left = 0, right = 0;
+    std::thread thread;
+    ~Performance() {
+      stop.store(true, std::memory_order_release);
+      if (thread.joinable())
+        thread.join();
+    }
+  } performance;
+  performance.thread = std::thread([&] {
+    uint64_t frame = 0;
+    while (!performance.stop.load(std::memory_order_acquire)) {
+      if (performance.advanceReleaseClock.exchange(false, std::memory_order_acq_rel))
+        frame += 480000;
+      mixer->beginBlock(frame);
+      const bool performed = Loader::csoundPerformKsmps(cs.get()) == 0;
+      const auto receipt = mixer->completeBlock(performed);
+      if (!performed)
+        break;
+      if (receipt) {
+        const auto *samples = Loader::csoundGetSpout(cs.get());
+        performance.left = samples[0];
+        performance.right = samples[1];
+        performance.observed.store(receipt, std::memory_order_release);
+      }
+      frame += quantum;
+      std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+  });
+  test::waitForMixer([&]() -> std::optional<bool> {
+    return mixer->status().flags & MixerReady ? std::optional(true) : std::nullopt;
+  });
+  const auto adopt = [&](uint64_t revision, MixerChains chains, std::vector<MixerColdDescriptor> cold) {
+    const MixerRevisionFence fence{"instrument-recycle", 77, revision, revision - 1, revision};
+    const auto result = mixer->prepare({fence, std::move(chains), std::move(cold)});
+    require(result.outcome == MixerOutcome::Prepared, "Could not prepare the reusable body: " + result.detail);
+    require(mixer->publish(fence).outcome == MixerOutcome::Pending, "Could not publish the reusable body");
+    test::waitForMixer([&]() -> std::optional<bool> {
+      return performance.observed.load(std::memory_order_acquire) == revision ? std::optional(true) : std::nullopt;
+    });
+    require(mixer->inspect(fence).outcome == MixerOutcome::Applied, "No applied receipt for the reusable body");
+  };
+  constexpr std::string_view definition = ";@blue-live-mixer-instr-v1\n"
+      "/* #define IGNORE that text\nopcode also ignored\n*/\n"
+      ";@blue-live-mixer-body\n"
+      "aL = gaBlueMixerColdIn1\naR = gaBlueMixerColdIn2\n"
+      "SFile = \"capture#take.wav\" // # never a preprocessor inside a comment\n"
+      "iLength strlen SFile\n"
+      "gaBlueMixerColdOut2 = aR\n";
+  for (uint64_t iteration = 1; iteration <= 160; ++iteration) {
+    auto source = std::string(definition) + "gaBlueMixerColdOut1 = aL * iLength * " +
+                  std::to_string(iteration) + " / 4096\n";
+    adopt(2 * iteration - 1, {{0}}, {{0, true, "StockRack", std::move(source)}});
+    require(performance.left == 0.125 * 16 * iteration / 4096 && performance.right == 0.25,
+            "The first audible stock block did not use instrument body " + std::to_string(iteration) +
+                " (received " + std::to_string(performance.left) + ", " + std::to_string(performance.right) + ')');
+    adopt(2 * iteration, {{}}, {});
+    performance.advanceReleaseClock.store(true, std::memory_order_release);
+    test::waitForMixer([&]() -> std::optional<bool> {
+      const auto state = mixer->status();
+      return state.released == iteration && state.coldOwned == 0 && state.residentOwners == 1
+                 ? std::optional(true) : std::nullopt;
+    });
+  }
+
+  auto budget = mixer->status().compileBudget;
+  require(budget.compilerProgramsUsed == 320 && budget.maxCompilerPrograms >= 320 &&
+          budget.compiledSourceBytes > 0 && budget.maxCompiledSourceBytes > budget.compiledSourceBytes,
+          "The reusable rack did not report its actual stock compiler cost");
+  uint64_t request = 321;
+  const auto prepare = [&](const std::string &source) {
+    const MixerRevisionFence fence{"instrument-recycle", 77, request++, 320, 321};
+    return std::pair(fence, mixer->prepare({fence, {{0}}, {{0, true, "StockRack", source}}}));
+  };
+  const std::string missing = "opcode StockRack, aa, aa\naL, aR xin\n"
+      "aWet MissingMixerPlugin aL\nxout aWet, aR\nendop\n";
+  require(prepare(missing).second.outcome == MixerOutcome::Failed, "A missing stock effect unexpectedly ran");
+  ++budget.compilerProgramsUsed;
+  for (size_t attempt = 0; attempt < 1025; ++attempt)
+    require(prepare(missing).second.outcome == MixerOutcome::Failed, "A rejected definition changed classification");
+  const auto rejected = mixer->status().compileBudget;
+  require(rejected.compilerProgramsUsed == budget.compilerProgramsUsed &&
+          rejected.compiledSourceBytes > budget.compiledSourceBytes,
+          "Pathological retries consumed more compiler programs or escaped their first compile charge");
+
+  const auto valid = std::string(definition) + "gaBlueMixerColdOut1 = aL * iLength / 16\n";
+  for (uint32_t used = rejected.compilerProgramsUsed; used + 2 <= budget.maxCompilerPrograms; used += 2) {
+    const auto replacement = std::string(definition) + "gaBlueMixerColdOut1 = aL * iLength / " +
+                             std::to_string(16 + used) + "\n";
+    const auto [fence, prepared] = prepare(replacement);
+    require(prepared.outcome == MixerOutcome::Prepared && mixer->cancel(fence).outcome == MixerOutcome::Cancelled,
+            "A reserved private template could not be cancelled while the last mix continued");
+  }
+  require(prepare(valid).second.outcome == MixerOutcome::Capacity &&
+          mixer->status().compileBudget.compilerProgramsUsed == budget.maxCompilerPrograms - 1 &&
+          mixer->status().audibleRevision == 320 && mixer->status().activeChains == MixerChains{{}},
+          "Exhausting the actual stock compile budget disturbed the previous mix");
+  const MixerRevisionFence retain{"instrument-recycle", 77, request, 320, 322};
+  require(mixer->prepare({retain, {{}}}).outcome == MixerOutcome::Prepared &&
+          mixer->publish(retain).outcome == MixerOutcome::Pending,
+          "A retained mixer revision incorrectly charged exhausted compiler capacity");
+  test::waitForMixer([&]() -> std::optional<bool> {
+    return mixer->inspect(retain).outcome == MixerOutcome::Applied ? std::optional(true) : std::nullopt;
+  });
+  require(mixer->status().compileBudget.compilerProgramsUsed == budget.maxCompilerPrograms - 1,
+          "Publishing without a cold processor changed compiler resource ownership");
+}
+
 } // namespace
 
 void checkCoincidentMixerAudio();
@@ -657,6 +818,8 @@ int main(int argc, char **argv) {
       if (!Loader::csoundCompileCSD)
         return 77;
       checkExactExpiryMixerAudio();
+    } else if (argc == 2 && std::string_view(argv[1]) == "--cold-instrument") {
+      checkStockInstrumentRecycling();
     } else if (argc == 2 && std::string_view(argv[1]) == "--coincident") {
       checkCoincidentMixerAudio();
     } else {

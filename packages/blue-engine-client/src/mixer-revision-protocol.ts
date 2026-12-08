@@ -20,6 +20,8 @@ const MAX_CONTROL_STRING_BYTES = 4096;
 const MAX_NUMERIC_CONTROLS = 128;
 const MAX_STRING_CONTROLS = 64;
 const MAX_RECEIPTS = 128;
+const MAX_COMPILER_PROGRAMS = 1024;
+const MAX_COMPILED_SOURCE_BYTES = 16 * 1024 * 1024;
 const FENCE_BYTES = 32;
 const MAX_U64 = (1n << 64n) - 1n;
 
@@ -80,6 +82,10 @@ export interface MixerRevisionSnapshot {
     readonly order: number;
   };
   readonly chains: readonly (readonly number[])[];
+  readonly compilerProgramsUsed?: number;
+  readonly maxCompilerPrograms?: number;
+  readonly compiledSourceBytes?: number;
+  readonly maxCompiledSourceBytes?: number;
 }
 
 export interface MixerControlTarget {
@@ -382,13 +388,13 @@ function decodeMixerSnapshot(
     }
     chains.push(chain);
   }
-  if (
-    offset !== bytes.length ||
-    [...tokens].filter((slot) => slot < MAX_EFFECTS).length !== activeOwners
-  ) {
-    throw new RangeError('Invalid live mixer snapshot length or owner count');
+  if ([...tokens].filter((slot) => slot < MAX_EFFECTS).length !== activeOwners) {
+    throw new RangeError('Invalid live mixer snapshot owner count');
   }
+  const compilerBudget =
+    bytes.length === offset ? undefined : decodeCompilerBudget(bytes.subarray(offset));
   return {
+    ...compilerBudget,
     activeOwners,
     highWater,
     residentOwners,
@@ -397,6 +403,25 @@ function decodeMixerSnapshot(
     chains,
     ...(requestId ? { lastApplied: { requestId, desiredRevision, sampleFrame, order } } : {}),
   };
+}
+
+function decodeCompilerBudget(bytes: Buffer) {
+  if (bytes.length !== 16) throw new RangeError('Invalid live mixer compiler budget length');
+  const compilerProgramsUsed = bytes.readUInt32LE(0);
+  const maxCompilerPrograms = bytes.readUInt32LE(4);
+  const compiledSourceBytes = bytes.readUInt32LE(8);
+  const maxCompiledSourceBytes = bytes.readUInt32LE(12);
+  if (
+    maxCompilerPrograms === 0 ||
+    maxCompilerPrograms > MAX_COMPILER_PROGRAMS ||
+    compilerProgramsUsed > maxCompilerPrograms ||
+    maxCompiledSourceBytes === 0 ||
+    maxCompiledSourceBytes > MAX_COMPILED_SOURCE_BYTES ||
+    compiledSourceBytes > maxCompiledSourceBytes
+  ) {
+    throw new RangeError('Invalid live mixer compiler budget');
+  }
+  return { compilerProgramsUsed, maxCompilerPrograms, compiledSourceBytes, maxCompiledSourceBytes };
 }
 
 export function decodeMixerRevisionStatus(bytes: Buffer): MixerRevisionStatus {

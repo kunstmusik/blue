@@ -132,6 +132,8 @@ public:
   static csound::csoundPopFirstMessage_t csoundPopFirstMessage;
   static csound::csoundGetMessageCnt_t csoundGetMessageCnt;
   static csound::csoundDestroyMessageBuffer_t csoundDestroyMessageBuffer;
+  static int32_t (*csoundNewOpcodeList)(csound::CSOUND *, csound::OpcodeListEntry **);
+  static void (*csoundDisposeOpcodeList)(csound::CSOUND *, csound::OpcodeListEntry *);
   static void (*csoundSetMessageStringCallback)(
       csound::CSOUND *, void (*)(csound::CSOUND *, int32_t, const char *));
 

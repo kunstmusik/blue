@@ -66,13 +66,41 @@ The October and December Csound builds pass the two tests.
 
 The native sidecar admits the bank when Blue's generated marker and the stock
 API are present. It can reserve 16 cold processors in the active, prepared or
-draining states. Private compiled definitions are cached for the session, with
-a limit of 128 new compiled attempts. Stock Csound offers no public removal API
-for these definitions. Rack reuse reinitializes the processor and binds its
-current controls independently of the compiled definition cache. The worker
-compiles in the original Csound instance and shares Csound's API lock. The
-tests here cover PCM and ownership. Device callback timing is measured
-separately.
+draining states. Stock Csound offers no public removal API for UDOs. The native
+bank budgets 256 actual retained UDO registrations, including private nested
+definitions and registrations left behind by a failed semantic compile. The
+original Opcode rack reinitializes fresh processor state independently of
+that registry. Its failure fixture also checks an initializer that attempts
+to write a project global, channel or table. Subsequent audio reads the
+original global and table values.
+
+A separate path reuses a stock Csound instrument number for leaf DSP in the
+same project instance. An inaudible Csound cleanup note deletes the retired
+manual instance. The worker waits for its deinit receipt and later performed
+blocks before removing the old template and initializing a new one. The
+native test compares the first audible block for 160 distinct bodies, followed
+by a missing opcode and 1,025 repeated requests for the failed definition.
+It then reserves and cancels further preparations until the compiler budget
+declines a new body, and applies a revision using no compiler programs.
+The October and December versions pass the leaf route. Nested UDOs use the
+Opcode rack because the October runtime can retain an outdated instrument
+number on a nested instance after a registry edit and fail during deinit.
+
+The per-performance compiler budget includes every submitted stock program,
+whether successful or failed, including instrument removal programs. It is
+bounded at 1,024 programs and 16 MiB of input source. This also bounds work
+whose allocations stock Csound retains beyond removal of an instrument
+template. In a standalone 4,096-body recycling probe, December peak RSS rose
+from 30.4 MB to 174.7 MB even though the number of registered dependencies
+stayed stable. This budget tracks measured units of work and does not predict
+the exact bytes allocated by arbitrary Csound plugins. A revision that only
+uses existing prepared owners has no compiler cost.
+
+The worker compiles in the original Csound instance and shares Csound's API
+lock. `BLUE_LIVE_MIXER_PREP_TIMING=1` reports cleanup, synchronous stock compile
+and total preparation time on stderr. The compile measurement includes time
+waiting for the stock API lock. The tests here cover PCM and ownership.
+Device callback timing is measured separately.
 
 These probes distinguish the mechanisms available through stock Csound APIs.
 

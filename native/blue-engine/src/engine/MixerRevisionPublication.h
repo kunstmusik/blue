@@ -17,6 +17,7 @@ static_assert(std::atomic<uint16_t>::is_always_lock_free);
 struct MixerStartup {
   MixerChains chains;
   bool coldBank = false;
+  bool coldInstruments = false;
   std::array<bool, MixerSendOffset> stereo{};
   std::array<bool, MixerSendOffset> historyFree{};
   std::array<std::vector<std::string>, MixerSendOffset> controls;
@@ -24,6 +25,7 @@ struct MixerStartup {
 };
 
 struct MixerColdPorts {
+  bool instrument = false;
   std::vector<std::pair<std::string, double *>> numeric;
   std::vector<std::pair<std::string, char *>> strings;
 };
@@ -46,6 +48,16 @@ public:
       uint16_t, const MixerColdDescriptor &, MixerColdPorts &, std::string &)>;
   MixerRevisionStatus status();
   bool hasColdBank() const noexcept { return startup_.coldBank; }
+  bool hasColdInstruments() const noexcept { return startup_.coldInstruments; }
+  bool ended() const noexcept { return ended_.load(std::memory_order_acquire); }
+  uint64_t completedFrame() const noexcept { return boundaryFrame_.load(std::memory_order_acquire); }
+  void markColdReleased(size_t rack) noexcept {
+    coldReleases_[rack].fetch_add(1, std::memory_order_release);
+  }
+  uint64_t coldReleaseCount(size_t rack) const noexcept {
+    return coldReleases_[rack].load(std::memory_order_acquire);
+  }
+  void setCompileBudget(MixerCompileBudget budget) noexcept { compileBudget_ = budget; }
   uint64_t bindingEpoch() const noexcept { return bindingEpoch_.load(std::memory_order_acquire); }
   bool hasColdControls() const noexcept {
     return !automationPlan_.load(std::memory_order_acquire)->automationPorts.empty();
@@ -110,6 +122,7 @@ private:
     std::vector<ScopedValue> initialControls;
     std::array<int8_t, MixerSendOffset> coldRack;
     std::array<bool, MixerSendOffset> coldStereo{};
+    std::array<bool, MixerSendOffset> coldInstrument{};
     std::vector<uint16_t> coldFresh;
     std::vector<std::pair<std::string, double *>> automationPorts;
     std::vector<std::vector<Operation>> sites;
@@ -187,6 +200,8 @@ private:
   std::vector<StringPort> strings_;
   bool scopedControls_ = false;
   PrepareCold prepareCold_;
+  MixerCompileBudget compileBudget_;
+  std::array<std::atomic<uint64_t>, MixerMaxColdStages> coldReleases_{};
   std::array<bool, MixerMaxColdStages> rackInstalled_{};
   std::array<ColdOwnerPorts, MixerMaxColdStages> coldPorts_;
   MixerRevisionFence pendingFence_;
@@ -225,6 +240,7 @@ private:
   uint16_t highWater_ = 0;
   bool mixerBound_ = false;
   bool mixerVisited_ = false;
+  bool controlsPrepared_ = false;
   bool adopting_ = false;
 };
 

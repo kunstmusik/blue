@@ -14,6 +14,7 @@ namespace blue {
 namespace {
 constexpr std::string_view header = ";@blue-live-mixer-v1";
 constexpr std::string_view coldBankMarker = ";@blue-live-mixer-cold-bank-v1";
+constexpr std::string_view coldInstrumentMarker = ";@blue-live-mixer-instr-v1";
 constexpr std::string_view siteMarker = ";@blue-live-mixer-site";
 constexpr std::string_view stereoMarker = ";@blue-live-mixer-stereo";
 constexpr std::string_view reactivateMarker = ";@blue-live-mixer-reactivate";
@@ -165,6 +166,14 @@ int32_t coldInstalled(Instance *cs, void *data) {
   return 0;
 }
 
+int32_t coldReleased(Instance *cs, void *data) {
+  const auto rack = *static_cast<ColdInstalled *>(data)->rack;
+  auto *owner = host(cs);
+  if (owner && validIndex(rack, MixerMaxColdStages))
+    owner->markColdReleased(static_cast<size_t>(rack));
+  return 0;
+}
+
 int32_t initCompleted(Instance *cs, void *data) {
   auto &op = *static_cast<Completed *>(data);
   op.owner = host(cs);
@@ -180,6 +189,7 @@ int32_t complete(Instance *, void *data) {
 
 int32_t count(Instance *, void *data) {
   auto &op = *static_cast<Count *>(data);
+  op.owner->prepareControls();
   *op.output = op.owner->count(op.site);
   return 0;
 }
@@ -260,6 +270,10 @@ MixerStartupResult readMixerStartup(std::string_view orchestra, MixerStartup &st
       if (!declared || startup.coldBank)
         return MixerStartupResult::Invalid;
       startup.coldBank = true;
+    } else if (line == coldInstrumentMarker) {
+      if (!declared || startup.coldInstruments)
+        return MixerStartupResult::Invalid;
+      startup.coldInstruments = true;
     } else if (isMarker(line, siteMarker)) {
       if (!declared || !readSite(line.substr(siteMarker.size()), startup, seen))
         return MixerStartupResult::Invalid;
@@ -281,7 +295,7 @@ MixerStartupResult readMixerStartup(std::string_view orchestra, MixerStartup &st
   }
   if (!declared)
     return MixerStartupResult::Absent;
-  if (startup.chains.empty())
+  if (startup.chains.empty() || (startup.coldInstruments && !startup.coldBank))
     return MixerStartupResult::Invalid;
   std::vector<std::string_view> ports;
   ports.reserve(controlCount + stringCount);
@@ -326,10 +340,12 @@ bool installLiveMixerHost(csound::CSOUND *cs, MixerRevisionPublication *publicat
     const char *inputs;
     CsoundLoader::OpcodeCallback init;
     CsoundLoader::OpcodeCallback perform;
+    CsoundLoader::OpcodeCallback deinit = nullptr;
   };
   const Opcode opcodes[] = {
       {"blueMixerBind", sizeof(Bind), "i", "", bind, nullptr},
       {"blueMixerColdInstalled", sizeof(ColdInstalled), "", "i", coldInstalled, nullptr},
+      {"blueMixerColdReleased", sizeof(ColdInstalled), "", "i", nullptr, nullptr, coldReleased},
       {"blueMixerCount", sizeof(Count), "k", "i", initSite<Count>, count},
       {"blueMixerEnd", sizeof(Completed), "k", "", initCompleted, complete},
       {"blueMixerEntry", sizeof(Entry), "kkkk", "ik", initSite<Entry>, entry},
@@ -339,7 +355,7 @@ bool installLiveMixerHost(csound::CSOUND *cs, MixerRevisionPublication *publicat
   for (; installedOpcodes < std::size(opcodes); ++installedOpcodes) {
     const auto &op = opcodes[installedOpcodes];
     if (CsoundLoader::csoundAppendOpcode(cs, op.name, op.size, 0, op.outputs, op.inputs,
-                                         op.init, op.perform, nullptr) != 0)
+                                         op.init, op.perform, op.deinit) != 0)
       return false;
   }
   *slot = publication;

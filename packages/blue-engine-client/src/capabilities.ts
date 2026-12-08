@@ -20,8 +20,11 @@ export const BATCH_CHANNELS_FEATURE = 'batch-channels-v1';
 export const ORDERED_GATE_WRITE_FEATURE = 'batch-gate-writes-v1';
 /** Declared by engines supporting bounded batch automation create/update commands. */
 export const BATCH_AUTOMATIONS_FEATURE = 'batch-automations-v1';
-/** Declared by engines supporting realtime mixer audio metering publication. */
+/** Declared by engines supporting realtime mixer revision publication. */
 export const LIVE_MIXER_REVISION_FEATURE = 'live-mixer-v1';
+/** Declared by engines accepting reusable processor instrument definitions. */
+export const LIVE_MIXER_INSTRUMENT_FEATURE = 'live-mixer-instr-v1';
+/** Declared by engines supporting realtime mixer audio metering publication. */
 export const MIXER_METERING_FEATURE = 'mixer-metering-v1';
 /** Declares the sidecar protocol. The selected session has a separate readiness check. */
 export const RUNTIME_SCORE_CHANNEL_ORDER_FEATURE = 'runtime-score-channel-order-v1';

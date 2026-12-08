@@ -220,6 +220,12 @@ std::string serializeMixerStatus(const MixerRevisionStatus &status) {
       for (const auto token : chain)
         append(bytes, token);
     }
+    if (status.compileBudget.maxCompilerPrograms != 0) {
+      append(bytes, status.compileBudget.compilerProgramsUsed);
+      append(bytes, status.compileBudget.maxCompilerPrograms);
+      append(bytes, status.compileBudget.compiledSourceBytes);
+      append(bytes, status.compileBudget.maxCompiledSourceBytes);
+    }
   }
   return bytes;
 }

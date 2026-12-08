@@ -146,7 +146,10 @@ std::string engineCapabilitiesJson() {
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_WIDE_PFIELDS_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_FEATURE) + "\"" +
-         (liveMixerHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_LIVE_MIXER_FEATURE) + "\"" : "") + "]}";
+         (liveMixerHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_LIVE_MIXER_FEATURE) + "\"" : "") +
+         (liveMixerHostBuilt() && CsoundLoader::csoundGetInstrNumber && CsoundLoader::csoundEvent &&
+                  CsoundLoader::csoundNewOpcodeList && CsoundLoader::csoundDisposeOpcodeList
+              ? ",\"" + std::string(BLUE_ENGINE_LIVE_MIXER_INSTR_FEATURE) + "\"" : "") + "]}";
 }
 
 std::string csoundProbeJson(const CsoundLoadReport &report) {

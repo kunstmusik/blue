@@ -3,6 +3,8 @@
 #include "LiveMixerHost.h"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -13,6 +15,7 @@
 #include <sstream>
 #include <memory>
 #include <string_view>
+#include <thread>
 
 namespace blue {
 namespace {
@@ -60,19 +63,104 @@ std::string_view nextWord(std::string_view &line) {
   return word;
 }
 
-bool collectDefinitions(const MixerColdDescriptor &effect, const std::string &stem, Rename &names) {
-  if (effect.definition.empty() || effect.definition.size() > MixerMaxColdSourceBytes ||
-      effect.definition.find('#') != std::string::npos ||
-      effect.definition.find('\0') != std::string::npos)
+bool maskOrchestra(std::string_view source, std::string &code) {
+  if (source.empty() || source.size() > MixerMaxColdSourceBytes || source.find('\0') != std::string_view::npos)
     return false;
+  code = source;
+  for (size_t i = 0; i < code.size();) {
+    const auto rest = source.substr(i);
+    size_t size = 0;
+    bool literal = false;
+    if (rest.front() == ';' || rest.substr(0, 2) == "//") {
+      size = std::min(rest.find('\n'), rest.size());
+    } else if (rest.substr(0, 2) == "/*" || rest.substr(0, 2) == "{{") {
+      literal = rest.front() == '{';
+      const auto end = rest.find(literal ? "}}" : "*/", 2);
+      if (end == std::string_view::npos)
+        return false;
+      size = end + 2;
+    } else if (rest.front() == '"') {
+      literal = true;
+      for (size_t end = 1; end < rest.size(); ++end) {
+        if (rest[end] == '\\')
+          ++end;
+        else if (rest[end] == '"') {
+          size = end + 1;
+          break;
+        }
+      }
+      if (!size)
+        return false;
+    } else if (rest.front() == '#' || rest.front() == '$') {
+      return false;
+    } else {
+      ++i;
+      continue;
+    }
+    for (size_t end = i + size; i < end; ++i) {
+      if (code[i] != '\n')
+        code[i] = ' ';
+    }
+    if (literal)
+      code[i - size] = '0';
+  }
+  return true;
+}
+
+bool projectWrite(std::string_view line, const Rename &buses = {}) {
+  // These operations have effects beyond a dormant processor's own storage.
+  // Private Csound code may read project control globals, channels and tables.
+  constexpr std::array sharedOperations{
+      "chnclear", "chnexport", "chnmix", "chnset", "chnseti", "event", "event_i", "eventi",
+      "ftfree", "ftgen", "ftgenonce", "ftgentmp", "fout", "fouti", "foutir", "fprintks", "fprints",
+      "out", "outc", "outch", "outq", "outs", "outvalue", "schedule", "schedulek", "schedkwhen",
+      "seed", "scoreline", "scoreline_i", "tablecopy", "tablegpw", "tablemix", "tablew", "tablewa",
+      "tablewkt", "tableiw", "turnoff2", "turnoff2_i", "turnoff3", "unschedule", "unscheduleall",
+      "zacl", "zaw", "zawm", "ziw", "ziwm", "zkw", "zkwm"};
+  if (line.find("@global") != std::string_view::npos)
+    return true;
+  auto tokens = line;
+  while (!tokens.empty()) {
+    if (!letter(tokens.front())) {
+      tokens.remove_prefix(1);
+      continue;
+    }
+    const auto word = nextWord(tokens);
+    if (std::find(sharedOperations.begin(), sharedOperations.end(), word) != sharedOperations.end())
+      return true;
+  }
+
+  // An output tuple precedes the opcode or assignment. A typed global in
+  // this position is a write even in legacy Csound opcode-call syntax.
+  for (auto first = nextWord(line); !first.empty(); first = nextWord(line)) {
+    if (first.size() > 2 && first.front() == 'g' &&
+        std::string_view("aikSfwt").find(first[1]) != std::string_view::npos &&
+        std::none_of(buses.begin(), buses.end(), [first](const auto &bus) { return bus.first == first; }))
+      return true;
+    line.remove_prefix(std::min(line.size(), line.find_first_not_of(" \r\t")));
+    if (!line.empty() && line.front() == '[') {
+      const auto end = line.find(']');
+      if (end == std::string_view::npos)
+        break;
+      line.remove_prefix(end + 1);
+      line.remove_prefix(std::min(line.size(), line.find_first_not_of(" \r\t")));
+    }
+    if (line.empty() || line.front() != ',')
+      break;
+    line.remove_prefix(1);
+  }
+  return false;
+}
+
+bool collectDefinitions(std::string_view source, std::string_view effectName, const std::string &stem,
+                        Rename &names, std::string &detail) {
   bool inside = false, found = false;
-  std::string_view source = effect.definition;
   while (!source.empty()) {
     const auto newline = source.find('\n');
     auto line = source.substr(0, newline);
     source.remove_prefix(newline == std::string_view::npos ? source.size() : newline + 1);
     const auto trimmed = line.find_first_not_of(" \r\t");
-    if (trimmed == std::string_view::npos || line[trimmed] == ';')
+    if (trimmed == std::string_view::npos)
       continue;
     auto remaining = line;
     const auto word = nextWord(remaining);
@@ -82,8 +170,8 @@ bool collectDefinitions(const MixerColdDescriptor &effect, const std::string &st
           std::any_of(names.begin(), names.end(), [symbol](const auto &entry) { return entry.first == symbol; }))
         return false;
       inside = true;
-      found |= symbol == effect.opcode;
-      names.emplace_back(symbol, symbol == effect.opcode
+      found |= symbol == effectName;
+      names.emplace_back(symbol, symbol == effectName
                                      ? stem : stem + "Dep" + std::to_string(names.size()));
     } else if (word == "endop") {
       if (!inside)
@@ -91,41 +179,28 @@ bool collectDefinitions(const MixerColdDescriptor &effect, const std::string &st
       inside = false;
     } else if (!inside) {
       return false;
+    } else if (projectWrite(line)) {
+      detail = "An effect writes to shared Csound state outside its processor";
+      return false;
     }
   }
   return !inside && found;
 }
 
-std::string renameDefinitions(std::string_view source, const Rename &names) {
+std::string renameDefinitions(std::string_view source, std::string_view code, const Rename &names) {
   std::string result;
   result.reserve(source.size());
   while (!source.empty()) {
-    if (source.front() == ';') {
-      const auto count = source.find('\n');
-      result.append(source.substr(0, count));
-      source.remove_prefix(std::min(source.size(), count));
-    } else if (source.front() == '"') {
-      result += source.front();
-      source.remove_prefix(1);
-      while (!source.empty()) {
-        const auto ch = source.front();
-        result += ch;
-        source.remove_prefix(1);
-        if (ch == '"')
-          break;
-        if (ch == '\\' && !source.empty()) {
-          result += source.front();
-          source.remove_prefix(1);
-        }
-      }
-    } else if (letter(source.front())) {
-      const auto name = nextWord(source);
+    if (letter(code.front())) {
+      const auto name = nextWord(code);
       const auto entry = std::find_if(names.begin(), names.end(),
                                       [name](const auto &definition) { return definition.first == name; });
       result += entry == names.end() ? name : std::string_view(entry->second);
+      source.remove_prefix(name.size());
     } else {
       result += source.front();
       source.remove_prefix(1);
+      code.remove_prefix(1);
     }
   }
   return result;
@@ -192,48 +267,116 @@ bool existingChannels(Instance *cs, const Rename &ports, std::vector<bool> &exis
   return true;
 }
 
+size_t failedRegistrations(Instance *cs, const Rename &names, size_t count) {
+  csound::OpcodeListEntry *entries = nullptr;
+  const auto length = Loader::csoundNewOpcodeList(cs, &entries);
+  if (length < 0)
+    return count;
+  size_t retained = 0;
+  for (int32_t index = 0; index < length; ++index) {
+    if (std::any_of(names.begin(), names.begin() + count, [&](const auto &name) {
+          return name.second == entries[index].name;
+        }))
+      ++retained;
+  }
+  Loader::csoundDisposeOpcodeList(cs, entries);
+  return retained;
+}
+
 class ColdDefinitions {
 public:
-  explicit ColdDefinitions(Instance *cs) : cs_(cs) {}
+  ColdDefinitions(Instance *cs, MixerRevisionPublication *publication)
+      : cs_(cs), mixer_(publication), trace_(std::getenv("BLUE_LIVE_MIXER_PREP_TIMING") != nullptr) {
+    if (mixer_)
+      mixer_->setCompileBudget(budget_);
+  }
 
   MixerOutcome install(uint16_t rack, const MixerColdDescriptor &effect, MixerColdPorts &bindings,
                        std::string &detail) {
+    const auto started = Clock::now();
     const auto id = std::to_string(rack);
     Rename ports;
     if (!declarePorts(effect, id, ports)) {
       detail = "The new effect declares invalid or overlapping owner control aliases";
       return MixerOutcome::Unsupported;
     }
-    Rename names;
-    if (!collectDefinitions(effect, "blueMixerCanonical", names)) {
-      detail = "Cold installation requires private UDO definitions and no global orchestra statements";
+    const auto layout = Loader::csoundGetChannels(cs_, 0);
+    if (layout == 0 || layout > 64 || effect.definition.size() > MixerMaxColdSourceBytes) {
+      detail = "Invalid stock mixer layout or processor definition size";
       return MixerOutcome::Unsupported;
     }
+    constexpr std::string_view instrumentMarker = ";@blue-live-mixer-instr-v1\n";
+    constexpr std::string_view bodyMarker = ";@blue-live-mixer-body\n";
+    std::string_view source = effect.definition;
+    const bool instrument = source.substr(0, instrumentMarker.size()) == instrumentMarker;
+    std::string_view body;
+    std::string bodyCode;
+    Rename buses;
+    if (instrument) {
+      if (!mixer_ || !mixer_->hasColdInstruments() || !Loader::csoundGetInstrNumber || !Loader::csoundEvent) {
+        detail = "This performance has no reusable stock instrument rack";
+        return MixerOutcome::Unsupported;
+      }
+      source.remove_prefix(instrumentMarker.size());
+      const auto split = source.find(bodyMarker);
+      if (split == std::string_view::npos || (split && source[split - 1] != '\n')) {
+        detail = "The reusable stock processor body is missing";
+        return MixerOutcome::Unsupported;
+      }
+      body = source.substr(split + bodyMarker.size());
+      source = source.substr(0, split);
+      for (uint32_t channel = 1; channel <= layout; ++channel) {
+        for (const auto *direction : {"In", "Out"}) {
+          const auto name = "gaBlueMixerCold" + std::string(direction) + std::to_string(channel);
+          buses.emplace_back(name, name + "_" + id);
+        }
+      }
+      if (!validateInstrument(body, bodyCode, buses)) {
+        detail = "The reusable stock processor writes to shared state or declares an unsafe orchestra body";
+        return MixerOutcome::Unsupported;
+      }
+    }
+    std::string code;
+    Rename names;
+    constexpr std::string_view canonicalName = "blueMixerCanonical";
+    if (instrument) {
+      if (!source.empty() && (!maskOrchestra(source, code) || code.find_first_not_of(" \t\r\n") != std::string::npos)) {
+        detail = "A reusable stock instrument requires a leaf processor";
+        return MixerOutcome::Unsupported;
+      }
+    } else {
+      if (!maskOrchestra(source, code) ||
+          !collectDefinitions(code, effect.opcode, std::string(canonicalName), names, detail)) {
+        if (detail.empty())
+          detail = "Cold installation requires private UDO definitions and no global orchestra statements";
+        return MixerOutcome::Unsupported;
+      }
+    }
+    const auto count = names.size();
     names.insert(names.end(), ports.begin(), ports.end());
-    auto canonical = renameDefinitions(effect.definition, names);
+    auto canonical = renameDefinitions(source, code, names);
+    auto rejectionKey = instrument ? canonical + std::string(body) : canonical;
+    if (std::find(rejected_.begin(), rejected_.end(), rejectionKey) != rejected_.end()) {
+      detail = "Stock Csound rejected this private effect definition";
+      return MixerOutcome::Failed;
+    }
     const auto cached = installed_.find(canonical);
-    const bool newDefinition = cached == installed_.end();
+    const bool newDefinition = count > 0 && cached == installed_.end();
     std::string voice;
     std::string orc;
     if (newDefinition) {
-      if (definitionCount_ == MaxDefinitions) {
+      if (count > MaxDefinitions - std::min(MaxDefinitions, definitionCount_)) {
         detail = "The stock Csound private definition cache is full for this performance";
         return MixerOutcome::Capacity;
       }
-      voice = "blueMixerPreparedDef" + std::to_string(++definitionCount_);
-      names.clear();
-      collectDefinitions(effect, voice, names);
-      names.insert(names.end(), ports.begin(), ports.end());
-      orc = renameDefinitions(effect.definition, names);
-    } else {
+      voice = "blueMixerPreparedDef" + std::to_string(++definitionSerial_);
+    } else if (cached != installed_.end()) {
       voice = cached->second;
     }
-
-    const auto layout = Loader::csoundGetChannels(cs_, 0);
-    if (layout == 0 || layout > 64) {
-      detail = "Invalid stock mixer layout";
-      return MixerOutcome::Unsupported;
-    }
+    for (size_t index = 0; index < count; ++index)
+      names[index].second.replace(0, canonicalName.size(), voice);
+    if (newDefinition)
+      orc = renameDefinitions(source, code, names);
     std::vector<bool> existing(ports.size());
     if (!existingChannels(cs_, ports, existing)) {
       detail = "The project Csound instance could not list its private mixer controls";
@@ -259,27 +402,61 @@ public:
         controls += name + " chnexport " + csoundString(name) + ", 3\n";
     }
     orc.insert(0, controls);
-    const auto rackName = "blueMixerCold" + id;
     const std::string staged = "blueMixerPreparedObject";
-    const auto silent = "gaBlueMixerColdInput" + id;
-    orc += "\n" + silent + " init 0\n";
-    orc += staged + ":Opcode create opcoderef(\"" + voice + "\")\n";
-    for (uint32_t channel = 0; channel < layout; ++channel) {
-      if (channel != 0)
-        orc += ", ";
-      orc += "gaBlueMixerColdOutput" + id + "_" + std::to_string(channel);
+    std::string remove;
+    if (instrument) {
+      if (!locateInstrument(rack, id)) {
+        detail = "The private stock instrument or cleanup instrument was not found";
+        return MixerOutcome::Unsupported;
+      }
+      names.insert(names.end(), buses.begin(), buses.end());
+      const auto number = std::to_string(instruments_[rack].number);
+      orc += "\ninstr " + number + "\n" + renameDefinitions(body, bodyCode, names) + "\nendin\n";
+      orc += "blueMixerPreparedDefinition:InstrDef init " + number + "\n";
+      orc += "blueMixerPreparedInstr:Instr create blueMixerPreparedDefinition\n";
+      orc += "iBlueMixerPreparedStatus init blueMixerPreparedInstr\n";
+      orc += "blueMixerColdInstr" + id + " = blueMixerPreparedInstr\n";
+      if (instruments_[rack].hasTemplate)
+        remove = "remove " + number + "\n";
+    } else {
+      appendOpcodeRack(orc, id, staged, voice, layout);
     }
-    orc += " init " + staged;
-    for (uint32_t channel = 0; channel < layout; ++channel)
-      orc += ", " + silent;
-    orc += "\n" + rackName + " = " + staged + "\nblueMixerColdInstalled " + id + "\n";
+    orc += "blueMixerColdInstalled " + id + "\n";
+
+    const auto programs = remove.empty() ? 1u : 2u;
+    if (programs > budget_.maxCompilerPrograms - budget_.compilerProgramsUsed ||
+        orc.size() + remove.size() > budget_.maxCompiledSourceBytes - budget_.compiledSourceBytes) {
+      detail = "The stock Csound compiler allocation budget is full for this performance";
+      return MixerOutcome::Capacity;
+    }
+    const auto beforeCleanup = Clock::now();
+    if (!remove.empty() && !retireInstrument(rack, remove)) {
+      detail = "The private stock instrument did not reach its cleanup boundary";
+      return MixerOutcome::Failed;
+    }
+    const auto cleanupTime = Clock::now() - beforeCleanup;
+    if (instrument)
+      instruments_[rack].hasTemplate = true;
 
     InstallDiagnostics diagnostics{cs_, rack};
     currentInstall = &diagnostics;
+    charge(orc);
+    const auto beforeCompile = Clock::now();
     const auto compiled = Loader::csoundCompileOrc(cs_, orc.c_str(), 0);
+    const auto afterCompile = Clock::now();
     currentInstall = nullptr;
-    if (compiled == 0 && newDefinition)
-      installed_.emplace(std::move(canonical), std::move(voice));
+    if (newDefinition) {
+      if (compiled == 0) {
+        definitionCount_ += count;
+        installed_.emplace(std::move(canonical), std::move(voice));
+      } else {
+        // Some semantic failures leave opcode symbols in the stock registry.
+        // Budget the actual entries while allowing ordinary syntax correction.
+        definitionCount_ += failedRegistrations(cs_, names, count);
+      }
+    }
+    if (compiled != 0)
+      rejected_[nextRejection_++ % rejected_.size()] = std::move(rejectionKey);
     if (compiled != 0 || diagnostics.failed || !diagnostics.complete) {
       detail = "Stock Csound did not initialize the private effect processor";
       return MixerOutcome::Failed;
@@ -303,18 +480,135 @@ public:
       }
       bindings.strings.emplace_back(port.first, pointer);
     }
+    bindings.instrument = instrument;
+    if (trace_) {
+      const auto micros = [](Clock::duration duration) {
+        return std::chrono::duration<double, std::micro>(duration).count();
+      };
+      std::fprintf(stderr, "LiveMixerCold rack=%u instrument=%u cleanup_us=%.1f csound_compile_us=%.1f total_us=%.1f\n",
+                   static_cast<unsigned>(rack), instrument ? 1u : 0u, micros(cleanupTime),
+                   micros(afterCompile - beforeCompile), micros(Clock::now() - started));
+    }
     return MixerOutcome::Prepared;
   }
 
 private:
-  // Older stock Csound retains the first UDO found under a redefined name.
-  // Keep immutable private definitions session-scoped and reuse the DSP rack
-  // independently. A future stock executable needs a qualified way to unload
-  // unused opcode definitions before this cap can become a revolving budget.
-  static constexpr size_t MaxDefinitions = 128;
+  using Clock = std::chrono::steady_clock;
+  struct InstrumentRack {
+    int32_t number = 0;
+    int32_t cleanup = 0;
+    bool hasTemplate = true;
+    std::optional<uint64_t> releaseCount;
+  };
+
+  static bool validateInstrument(std::string_view body, std::string &code, const Rename &buses) {
+    if (!maskOrchestra(body, code))
+      return false;
+    std::string_view lines = code;
+    while (!lines.empty()) {
+      const auto end = lines.find('\n');
+      const auto line = lines.substr(0, end);
+      lines.remove_prefix(end == std::string_view::npos ? lines.size() : end + 1);
+      auto remainder = line;
+      const auto word = nextWord(remainder);
+      if (word == "instr" || word == "endin" || word == "opcode" || word == "endop" ||
+          projectWrite(line, buses))
+        return false;
+    }
+    return true;
+  }
+
+  static void appendOpcodeRack(std::string &orc, const std::string &id, const std::string &staged,
+                               const std::string &voice, uint32_t layout) {
+    const auto silent = "gaBlueMixerColdInput" + id;
+    orc += "\n" + silent + " init 0\n";
+    orc += staged + ":Opcode create opcoderef(\"" + voice + "\")\n";
+    for (uint32_t channel = 0; channel < layout; ++channel) {
+      if (channel != 0)
+        orc += ", ";
+      orc += "gaBlueMixerColdOutput" + id + "_" + std::to_string(channel);
+    }
+    orc += " init " + staged;
+    for (uint32_t channel = 0; channel < layout; ++channel)
+      orc += ", " + silent;
+    orc += "\nblueMixerCold" + id + " = " + staged + "\n";
+  }
+
+  template <typename Ready> bool waitForBoundary(Ready ready) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    do {
+      if (ready())
+        return true;
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    } while (!mixer_->ended() && std::chrono::steady_clock::now() < deadline);
+    return false;
+  }
+
+  bool locateInstrument(uint16_t rack, const std::string &id) {
+    auto &prior = instruments_[rack];
+    if (!prior.number) {
+      const auto number = Loader::csoundGetInstrNumber(cs_, ("blueMixerColdRunner" + id).c_str());
+      const auto cleanup = Loader::csoundGetInstrNumber(cs_, ("blueMixerColdCleanup" + id).c_str());
+      if (number <= 0 || cleanup <= 0 || number == cleanup)
+        return false;
+      prior.number = number;
+      prior.cleanup = cleanup;
+    }
+    return true;
+  }
+
+  void charge(std::string_view program) noexcept {
+    ++budget_.compilerProgramsUsed;
+    budget_.compiledSourceBytes += static_cast<uint32_t>(program.size());
+    if (mixer_)
+      mixer_->setCompileBudget(budget_);
+  }
+
+  bool retireInstrument(uint16_t rack, const std::string &remove) {
+    auto &prior = instruments_[rack];
+    const auto quantum = Loader::csoundGetKsmps(cs_);
+    const double rate = Loader::csoundGetSr(cs_);
+    if (quantum <= 0 || rate <= 0)
+      return false;
+    if (!prior.releaseCount) {
+      prior.releaseCount = mixer_->coldReleaseCount(rack);
+      const double fields[]{static_cast<double>(prior.cleanup), 0, quantum / rate};
+      Loader::csoundEvent(cs_, 0, fields, 3, 1);
+    }
+    if (!waitForBoundary([&] { return mixer_->coldReleaseCount(rack) != *prior.releaseCount; }))
+      return false;
+    // On stock Csound the deinit can queue a deferred turnoff. Let a full
+    // later control cycle consume it before removing the inactive template.
+    const auto frame = mixer_->completedFrame();
+    if (!waitForBoundary([&] { return mixer_->completedFrame() - frame >= 2 * static_cast<uint64_t>(quantum); }))
+      return false;
+    InstallDiagnostics diagnostics{cs_, rack};
+    currentInstall = &diagnostics;
+    charge(remove);
+    const auto removed = Loader::csoundCompileOrc(cs_, remove.c_str(), 0);
+    currentInstall = nullptr;
+    if (removed != 0 || diagnostics.failed)
+      return false;
+    prior.releaseCount.reset();
+    prior.hasTemplate = false;
+    return true;
+  }
+
+  // Stock Csound retains every UDO definition until reset. Count both the
+  // processor and its transitive private UDOs against this registry bound.
+  static constexpr size_t MaxDefinitions = 256;
   Instance *cs_;
+  MixerRevisionPublication *mixer_;
+  bool trace_;
+  // The original Csound compiler retains allocations beyond template removal.
+  // Count every actual compile, including parse failures and cleanup programs.
+  MixerCompileBudget budget_{0, 1024, 0, 16 * 1024 * 1024};
+  std::array<InstrumentRack, MixerMaxColdStages> instruments_{};
   std::map<std::string, std::string> installed_;
+  std::array<std::string, 16> rejected_;
+  size_t nextRejection_ = 0;
   size_t definitionCount_ = 0;
+  uint64_t definitionSerial_ = 0;
 };
 
 } // namespace
@@ -324,15 +618,17 @@ void recordStockColdInitialization(csound::CSOUND *cs, uint16_t rack) noexcept {
     currentInstall->complete = true;
 }
 
-MixerRevisionPublication::PrepareCold openStockColdBank(csound::CSOUND *cs) {
+MixerRevisionPublication::PrepareCold openStockColdBank(csound::CSOUND *cs,
+                                                       MixerRevisionPublication *publication) {
   const auto *profile = std::getenv("BLUE_LIVE_MIXER_COLD_PROBE");
   if ((profile && std::string_view(profile) == "0") || !Loader::csoundSetMessageStringCallback ||
       !Loader::csoundSetStringChannel ||
       !Loader::csoundGetChannels || !Loader::csoundListChannels ||
-      !Loader::csoundDeleteChannelList || !Loader::csoundGetChannelPtr)
+      !Loader::csoundDeleteChannelList || !Loader::csoundGetChannelPtr ||
+      !Loader::csoundNewOpcodeList || !Loader::csoundDisposeOpcodeList)
     return {};
   Loader::csoundSetMessageStringCallback(cs, reportCsoundMessage);
-  auto definitions = std::make_shared<ColdDefinitions>(cs);
+  auto definitions = std::make_shared<ColdDefinitions>(cs, publication);
   return [definitions](uint16_t rack, const MixerColdDescriptor &descriptor,
                        MixerColdPorts &bindings, std::string &detail) {
     return definitions->install(rack, descriptor, bindings, detail);

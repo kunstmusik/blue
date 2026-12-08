@@ -4,6 +4,7 @@ nchnls = 2
 0dbfs = 1
 
 gkProjectGain init 0.5
+giProjectTable ftgen 1, 0, 8, -2, 0.5
 blueMixerCold0@global:Opcode = create(opcoderef("abs"))
 blueMixerCold1@global:Opcode = create(opcoderef("abs"))
 

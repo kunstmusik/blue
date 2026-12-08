@@ -15,7 +15,7 @@ gSFixtureB chnexport "fixture-b-file", 3
 opcode FixtureA, a, a
   aSignal xin
   kLength strlenk gSFixtureA
-  xout aSignal * gkFixtureA + kLength / 128
+  xout aSignal * gkFixtureA + gkFixtureA / 16 + kLength / 128
 endop
 
 opcode FixtureB, a, a
@@ -32,7 +32,11 @@ endop
 ;@blue-live-mixer-strings 0 fixture-a-file
 ;@blue-live-mixer-strings 1 fixture-b-file
 
-instr 1
+instr 2
+  chnset 0.75, "fixture-a-level"
+endin
+
+instr 100
   iAttached blueMixerBind
   igoto Registry
   kgoto Mix

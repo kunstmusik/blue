@@ -28,6 +28,7 @@ constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE = "runtim
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_FEATURE = "runtime-score-shared-v1";
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_FEATURE = "runtime-score-v6";
 constexpr const char* BLUE_ENGINE_LIVE_MIXER_FEATURE = "live-mixer-v1";
+constexpr const char* BLUE_ENGINE_LIVE_MIXER_INSTR_FEATURE = "live-mixer-instr-v1";
 
 std::string engineCapabilitiesJson();
 std::string csoundProbeJson(const CsoundLoadReport &report);

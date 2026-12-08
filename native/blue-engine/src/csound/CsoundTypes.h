@@ -147,6 +147,15 @@ typedef double (*csoundGetControlChannel_t)(CSOUND* csound,
 typedef void (*csoundSetControlChannel_t)(CSOUND* csound, const char* name,
                                           double value);
 
+// Public opcode directory entries returned by csoundNewOpcodeList.
+struct OpcodeListEntry {
+    char *name;
+    char *outputs;
+    char *inputs;
+    int32_t flags;
+    int32_t deprecated;
+};
+
 // Stock Csound 7 stores csoundEvent's numeric field count in a signed 16-bit integer.
 constexpr uint16_t MAX_EVENT_PFIELDS = INT16_MAX;
 

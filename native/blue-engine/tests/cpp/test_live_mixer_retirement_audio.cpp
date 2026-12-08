@@ -180,7 +180,6 @@ std::vector<double> native(const Timeline &timeline, bool useCold = false) {
     }
 
     mixer.beginBlock(frame);
-    mixer.prepareControls();
     audioBlock(cs.get(), pcm);
     const auto applied = mixer.completeBlock(true);
     if (!pending) {

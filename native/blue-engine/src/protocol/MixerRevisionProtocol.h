@@ -84,6 +84,13 @@ struct MixerScopedWrite {
   double number = 0;
 };
 
+struct MixerCompileBudget {
+  uint32_t compilerProgramsUsed = 0;
+  uint32_t maxCompilerPrograms = 0;
+  uint32_t compiledSourceBytes = 0;
+  uint32_t maxCompiledSourceBytes = 0;
+};
+
 struct MixerRevisionStatus {
   uint8_t flags = 0;
   uint64_t engineGeneration = 0;
@@ -100,6 +107,7 @@ struct MixerRevisionStatus {
   std::string documentId;
   MixerRevisionReceipt lastApplied;
   MixerChains activeChains;
+  MixerCompileBudget compileBudget;
 };
 
 bool isMixerProtocolName(std::string_view name);

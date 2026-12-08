@@ -1096,7 +1096,7 @@ bool CsoundEngine::start() {
   if (liveMixer_ && !liveMixer_->start(sampleRate_, [this](const auto &name) {
         return findControlChannelPointer(name);
       }, mixerStringResolver, liveMixer_->hasColdBank()
-                                 ? openStockColdBank(csound_)
+                                 ? openStockColdBank(csound_, liveMixer_.get())
                                  : MixerRevisionPublication::PrepareCold{})) {
     // The startup mix can still render. Only live publication is declined.
     liveMixer_->end();
@@ -1462,8 +1462,6 @@ void CsoundEngine::performThread() {
     const auto afterAutomation = Clock::now();
 #endif
 
-    if (liveMixer_)
-      liveMixer_->prepareControls();
     const int result = CsoundLoader::csoundPerformKsmps(csound_);
     const auto mixerReceipt = liveMixer_ ? liveMixer_->completeBlock(result == 0) : 0;
 

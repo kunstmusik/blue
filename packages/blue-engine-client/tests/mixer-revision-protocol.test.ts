@@ -136,6 +136,22 @@ describe('live mixer revision wire', () => {
     const futureApply = Buffer.from(encoded);
     futureApply.writeBigUInt64LE(513n, warm.length + 16 + fence.documentId.length + 16);
     expect(() => decodeMixerRevisionStatus(futureApply)).toThrow(RangeError);
+
+    const budget = Buffer.alloc(16);
+    budget.writeUInt32LE(42, 0);
+    budget.writeUInt32LE(1024, 4);
+    budget.writeUInt32LE(12_360, 8);
+    budget.writeUInt32LE(16 * 1024 * 1024, 12);
+    const withBudget = Buffer.concat([encoded, budget]);
+    expect(decodeMixerRevisionStatus(withBudget).snapshot).toMatchObject({
+      compilerProgramsUsed: 42,
+      maxCompilerPrograms: 1024,
+      compiledSourceBytes: 12_360,
+      maxCompiledSourceBytes: 16 * 1024 * 1024,
+    });
+    expect(() => decodeMixerRevisionStatus(withBudget.subarray(0, -1))).toThrow(RangeError);
+    withBudget.writeUInt32LE(1025, encoded.length);
+    expect(() => decodeMixerRevisionStatus(withBudget)).toThrow(RangeError);
   });
 
   it('fences private string and numeric writes with the adopted token and alias', () => {

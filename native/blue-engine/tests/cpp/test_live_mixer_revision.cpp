@@ -168,6 +168,13 @@ void testWire() {
   require(parseMixerFence(bytes, fence) && fence.engineGeneration == 3 && fence.requestId == 254 &&
           fence.baseRevision == 0 && fence.desiredRevision == 17, "failed to parse valid fences");
   require(!parseMixerFence(bytes + '\0', fence), "accepted trailing bytes");
+  MixerRevisionFence invalid;
+  auto invalidDocument = bytes;
+  invalidDocument[2] = ' ';
+  require(!parseMixerFence(invalidDocument, invalid), "accepted a malformed document identity");
+  auto invalidGeneration = bytes;
+  invalidGeneration[9] = '\0';
+  require(!parseMixerFence(invalidGeneration, invalid), "accepted a missing engine generation");
   auto scoped = bytes;
   encode<uint16_t>(scoped, 2);
   const std::string alias = "fixture-file";
