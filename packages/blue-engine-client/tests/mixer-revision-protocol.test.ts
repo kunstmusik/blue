@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vite-plus/test';
 import {
   decodeMixerRevisionReceipt,
   decodeMixerRevisionStatus,
+  encodeMixerNumberWrite,
   encodeMixerRevisionCommand,
+  encodeMixerStringWrite,
   type MixerRevisionFence,
 } from '../src/mixer-revision-protocol';
 
@@ -92,6 +94,67 @@ describe('live mixer revision wire', () => {
     });
     status.writeUInt16LE(0, 21);
     expect(() => decodeMixerRevisionStatus(status)).toThrow(RangeError);
+  });
+
+  it('decodes the warm native graph and its last apply separately from the authored revision', () => {
+    const warm = Buffer.alloc(41);
+    warm.writeUInt8(7 | 32 | 64 | 128, 0);
+    warm.writeBigUInt64LE(2n, 1);
+    warm.writeBigUInt64LE(5n, 9);
+    warm.writeUInt16LE(512, 17);
+    warm.writeUInt16LE(2048, 19);
+    warm.writeUInt16LE(128, 21);
+    warm.writeBigUInt64LE(512n, 23);
+    warm.writeUInt32LE(48000, 31);
+    warm.writeUInt16LE(1, 39);
+    const snapshot = Buffer.from(
+      '01000300020002000000000000000a0070726f6a6563743a3432' +
+        '07000000000000000d0000000000000080010000000000000200000002000100020001000004',
+      'hex',
+    );
+    const encoded = Buffer.concat([warm, snapshot]);
+    expect(decodeMixerRevisionStatus(encoded)).toMatchObject({
+      cold: false,
+      stringControls: true,
+      audibleRevision: 5n,
+      frame: 512n,
+      draining: 1,
+      snapshot: {
+        activeOwners: 1,
+        highWater: 3,
+        residentOwners: 2,
+        released: 2n,
+        documentId: 'project:42',
+        lastApplied: { requestId: 7n, desiredRevision: 13n, sampleFrame: 384n, order: 2 },
+        chains: [[2], [1024]],
+      },
+    });
+    expect(() => decodeMixerRevisionStatus(encoded.subarray(0, -1))).toThrow(RangeError);
+    const duplicateToken = Buffer.from(encoded);
+    duplicateToken.writeUInt16LE(2, duplicateToken.length - 2);
+    expect(() => decodeMixerRevisionStatus(duplicateToken)).toThrow(RangeError);
+    const futureApply = Buffer.from(encoded);
+    futureApply.writeBigUInt64LE(513n, warm.length + 16 + fence.documentId.length + 16);
+    expect(() => decodeMixerRevisionStatus(futureApply)).toThrow(RangeError);
+  });
+
+  it('fences private string and numeric writes with the adopted token and alias', () => {
+    const target = { fence, token: 24, channel: 'gSBlueLocal' };
+    const string = encodeMixerStringWrite({ ...target, value: 'Écho' });
+    const header = encodeMixerRevisionCommand(fence);
+    expect(string.subarray(0, header.length)).toEqual(header);
+    expect(string.subarray(header.length).toString('hex')).toBe(
+      '18000b006753426c75654c6f63616c0500c38963686f',
+    );
+    const numeric = encodeMixerNumberWrite({ ...target, channel: 'gkBlueLocal', value: -0.5 });
+    expect(numeric.subarray(0, header.length)).toEqual(header);
+    expect(numeric.readDoubleLE(numeric.length - 8)).toBe(-0.5);
+    expect(() => encodeMixerStringWrite({ ...target, value: 'x'.repeat(4097) })).toThrow(
+      RangeError,
+    );
+    expect(() => encodeMixerStringWrite({ ...target, value: 'x\0y' })).toThrow(RangeError);
+    expect(() => encodeMixerNumberWrite({ ...target, value: Infinity })).toThrow(RangeError);
+    expect(() => encodeMixerStringWrite({ ...target, token: 1024, value: '' })).toThrow(RangeError);
   });
 });
 

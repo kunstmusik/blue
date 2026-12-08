@@ -323,6 +323,7 @@ function decodeMixerSnapshot(
   maxEntries: number,
   audibleRevision: bigint,
   frame: bigint,
+  maxResident: number,
 ): MixerRevisionSnapshot {
   // The dynamic portion starts with the document length and ends with the site rows.
   if (bytes.length < 46) throw new RangeError('Incomplete live mixer snapshot');
@@ -336,8 +337,9 @@ function decodeMixerSnapshot(
     documentSize > MAX_ID_BYTES ||
     offset + 30 > bytes.length ||
     activeOwners > highWater ||
-    highWater > residentOwners ||
-    residentOwners > MAX_EFFECTS
+    activeOwners > residentOwners ||
+    highWater > MAX_EFFECTS ||
+    residentOwners > maxResident
   )
     throw new RangeError('Invalid live mixer snapshot');
   const idBytes = bytes.subarray(16, offset);
@@ -455,6 +457,7 @@ export function decodeMixerRevisionStatus(bytes: Buffer): MixerRevisionStatus {
             maxEntries,
             audibleRevision,
             frame,
+            MAX_EFFECTS + (cold ? MAX_COLD_EFFECTS : 0),
           ),
         }
       : {}),
