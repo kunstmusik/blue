@@ -115,6 +115,7 @@ interface Gesture {
   failedOwners?: readonly string[];
   rejectedControls?: MixerEndpointEntry;
   waitingOn?: MixerEndpoint;
+  rebasePlacement?: boolean;
   retriedUnchangedBase?: bigint;
   retriedAfterRetirement?: boolean;
 }
@@ -290,6 +291,7 @@ function applyGesture(
   authored: MixerEndpoint,
   gesture: Gesture,
   owners: LiveMixerStartup['owners'],
+  unsettled: ReadonlySet<string>,
   replay?: ReplayedPlacement,
 ) {
   const { before, after, touched } = gesture;
@@ -300,8 +302,11 @@ function applyGesture(
   for (const id of touched) {
     const original = previous.get(id);
     const active = heard.get(id);
+    const requested = desired.get(id);
+    const latest = current.get(id);
+    if (requested ? !latest || !sameDefinition(requested, latest) : latest) return null;
     const restore = !active && owners.has(id);
-    if (desired.has(id) && original && !restore && (!active || !sameDefinition(original, active))) {
+    if (requested && original && !restore && (!active || !sameDefinition(original, active))) {
       return null;
     }
   }
@@ -310,12 +315,16 @@ function applyGesture(
     entries: site.entries.filter(({ id }) => !touched.has(id)),
   }));
   const sites = new Map(next.map((site) => [site.key, site.entries]));
-  for (const site of after) {
+  // A delayed gesture places only its own entries, using their current peers.
+  // A proven history reversal uses the recorded audible placement below.
+  const placementOrder = gesture.rebasePlacement && !replay ? authored : after;
+  for (const site of placementOrder) {
     const row = sites.get(site.key);
     const ranks = replay && new Map(site.entries.map(({ id }, i) => [id, i]));
     for (let position = site.entries.length - 1; position >= 0; position -= 1) {
-      const entry = site.entries[position]!;
-      if (!touched.has(entry.id)) continue;
+      const { id } = site.entries[position]!;
+      const entry = desired.get(id);
+      if (!touched.has(id) || !entry) continue;
       if (!row) return null;
       // A later edit may have superseded this very owner's pending move.
       // An inverse of that edit first recovers the chain that was heard.
@@ -344,6 +353,7 @@ function applyGesture(
         successor += 1;
       }
       const anchor = site.entries[successor];
+      if (anchor && unsettled.has(anchor.id) && !touched.has(anchor.id)) return null;
       const destination = anchor ? row.findIndex(({ id }) => id === anchor.id) : row.length;
       if (destination < 0) return null;
       row.splice(destination, 0, entry);
@@ -561,6 +571,31 @@ export class LiveMixerReconciliation {
       },
     };
     this.rememberBefore(nextGesture);
+    const latest = entries(endpoint);
+    // A detach or definition change supersedes the previous position. A newer
+    // edit also supersedes that owner's waiting move across independent edits.
+    let supersededMove = false;
+    this.gestures = this.gestures.flatMap((edit) => {
+      if (!changesOnlyEffectPositions(edit)) return [edit];
+      const prior = entries(edit.after);
+      const touched = new Set(
+        [...edit.touched].filter((id) => {
+          const entry = latest.get(id);
+          return (
+            entry &&
+            sameDefinition(prior.get(id)!, entry) &&
+            !(edit.rebasePlacement && nextGesture.touched.has(id))
+          );
+        }),
+      );
+      if (touched.size === edit.touched.size) return [edit];
+      supersededMove = true;
+      return touched.size ? [{ ...edit, touched }] : [];
+    });
+    if (supersededMove) {
+      for (const edit of this.gestures) edit.rebasePlacement = true;
+      nextGesture.rebasePlacement = true;
+    }
     const movesOnly = changesOnlyEffectPositions(nextGesture);
     let related: Gesture[] = [];
     for (const edit of this.gestures) {
@@ -613,10 +648,11 @@ export class LiveMixerReconciliation {
     this.interruptedMoves.clear();
   }
 
-  private unsettledOwners(except?: Gesture): Set<string> {
+  private unsettledOwners(except?: Gesture, onlyBlocked = false): Set<string> {
     const owners = new Set<string>();
     for (const gesture of this.gestures) {
       if (gesture === except) continue;
+      if (onlyBlocked && !gesture.rebasePlacement && gesture.detail === undefined) continue;
       for (const id of gesture.touched) owners.add(id);
     }
     return owners;
@@ -793,18 +829,28 @@ export class LiveMixerReconciliation {
         ? this.heardHistory.get(gesture.history.afterStateId)
         : undefined;
       const interrupted = this.interruptedOnUndo(gesture);
-      const replay = (placements || interrupted) && {
-        settled: placements,
-        interrupted,
-        unsettled: this.unsettledOwners(gesture),
-      };
-      const next = applyGesture(this.audible, this.authored, gesture, this.owners, replay);
+      const replay = [...gesture.touched].some((id) => placements?.has(id) || interrupted?.has(id))
+        ? { settled: placements, interrupted, unsettled: this.unsettledOwners(gesture) }
+        : undefined;
+      const unsettled = this.unsettledOwners(gesture, !gesture.rebasePlacement);
+      const next = applyGesture(
+        this.audible,
+        this.authored,
+        gesture,
+        this.owners,
+        unsettled,
+        replay,
+      );
       if (!next) {
+        gesture.rebasePlacement = true;
         gesture.waitingOn = this.audible;
         continue;
       }
       if (sameEndpoint(this.audible, next)) {
         this.finishGesture(gesture);
+        // Waiting on a position can resolve without a DSP revision when the
+        // settling operation already matches the chain.
+        for (const edit of this.gestures) delete edit.waitingOn;
         continue;
       }
       const candidate = this.plan(gesture, next, expired);
@@ -923,6 +969,8 @@ export class LiveMixerReconciliation {
       delete gesture.detail;
       delete gesture.failedOwners;
       delete gesture.rejectedControls;
+      gesture.rebasePlacement = true;
+      delete gesture.waitingOn;
     }
   }
 

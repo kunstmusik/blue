@@ -900,7 +900,7 @@ describe('live mixer reconciliation', () => {
   });
 
   it.each([false, true])(
-    'preserves prior moves when the moved owner is removed (restored: %s)',
+    'supersedes the unpublished position of a removed owner (restored: %s)',
     async (restore) => {
       const { client, reconciliation, issue } = setup(mix([a, b, c]));
       const prepared = createDeferred<MixerRevisionReply>();
@@ -917,14 +917,117 @@ describe('live mixer reconciliation', () => {
         proposed.find((candidate) => candidate.fence === fence)!,
       );
       expect(published.map(({ chains }) => chains)).toEqual([
-        [[1, 0, 2], []],
-        [[1, 2, 0], []],
-        ...(restore ? [] : [[[1, 2], []]]),
+        restore ? [[1, 2, 0], []] : [[1, 2], []],
       ]);
+      expect(client.cancelMixerRevision).toHaveBeenCalledExactlyOnceWith(proposed[0]!.fence);
       expect(published.every(({ coldOwners }) => !coldOwners?.length)).toBe(true);
       expect(issue).not.toHaveBeenCalled();
     },
   );
+
+  it.each(['correct', 'remove'] as const)(
+    'waits for a dependent Add to use the mover’s settled position after anchor %s',
+    async (outcome) => {
+      const { client, issue, reconciliation } = setup(mix([a, b, c]), false, true);
+      const insertion = {
+        ...effect('dependent'),
+        cold: {
+          stereo: true,
+          opcode: 'blueDependent',
+          source: 'opcode blueDependent, aa, aa\nendop',
+        },
+      };
+      const independent = {
+        ...insertion,
+        id: 'independent',
+        cold: { ...insertion.cold, opcode: 'blueIndependent' },
+      };
+      reconciliation.commit(6, mix([a, cold, b, c]));
+      await reconciliation.settled();
+      reconciliation.commit(7, mix([a, c, cold, b]), false, [c.id]);
+      await reconciliation.settled();
+      reconciliation.commit(8, mix([a, insertion, c, cold, b]));
+      await reconciliation.settled();
+      expect(client.prepareMixerRevision).not.toHaveBeenCalled();
+
+      reconciliation.commit(9, mix([a, insertion, c, cold, b], [independent]));
+      await reconciliation.settled();
+      expect(client.prepareMixerRevision.mock.calls.map(([candidate]) => candidate.chains)).toEqual(
+        [[[0, 1, 2], [3]]],
+      );
+      expect(issue.mock.lastCall?.[0]).toMatchObject({ owners: [cold.id] });
+
+      const corrected = {
+        ...cold,
+        definitionKey: 'corrected',
+        cold: { ...insertion.cold, opcode: 'blueNew' },
+      };
+      reconciliation.commit(
+        10,
+        mix([a, insertion, c, ...(outcome === 'correct' ? [corrected] : []), b], [independent]),
+      );
+      await reconciliation.settled();
+      expect(
+        client.prepareMixerRevision.mock.calls.slice(1).map(([candidate]) => candidate.chains),
+      ).toEqual(
+        outcome === 'correct'
+          ? [
+              [[0, 4, 1, 2], [3]],
+              [[0, 2, 4, 1], [3]],
+              [[0, 5, 2, 4, 1], [3]],
+            ]
+          : [
+              [[0, 2, 1], [3]],
+              [[0, 4, 2, 1], [3]],
+            ],
+      );
+      expect(issue.mock.lastCall?.[0]).toMatchObject({ detail: null });
+    },
+  );
+
+  it('rebases a same-definition initializer retry after its original successor moved', async () => {
+    const { client, issue, reconciliation } = setup(mix([a, b, c]), true, true);
+    const draft = coldCopy(0.2, 'old.wav');
+    const corrected = coldCopy(0.8, 'new.wav');
+    const insertion = {
+      ...effect('dependent'),
+      cold: {
+        stereo: true,
+        opcode: 'blueDependent',
+        source: 'opcode blueDependent, aa, aa\nendop',
+      },
+    };
+    client.prepareMixerRevision.mockResolvedValueOnce({
+      ok: true,
+      receipt: {
+        outcome: 'failed',
+        audibleRevision: 0n,
+        failedColdSlot: 3,
+        detail: 'invalid initialization value',
+      },
+    });
+    reconciliation.commit(6, mix([a, draft, b, c]));
+    await reconciliation.settled();
+    reconciliation.commit(7, mix([a, draft, c], [b]), false, [b.id]);
+    await reconciliation.settled();
+    reconciliation.commit(8, mix([a, insertion, draft, c], [b]));
+    await reconciliation.settled();
+    expect(client.prepareMixerRevision).toHaveBeenCalledTimes(2);
+
+    expect(reconciliation.commit(9, mix([a, insertion, corrected, c], [b]))).toBe(false);
+    await reconciliation.settled();
+    expect(
+      client.prepareMixerRevision.mock.calls.slice(2).map(([candidate]) => candidate.chains),
+    ).toEqual([
+      [[0, 3, 2], [1]],
+      [[0, 4, 3, 2], [1]],
+    ]);
+    expect(client.prepareMixerRevision.mock.calls[2]![0].coldOwners?.[0]).toMatchObject({
+      numeric: corrected.cold?.numeric,
+      strings: corrected.cold?.strings,
+    });
+    expect(issue.mock.lastCall?.[0]).toMatchObject({ detail: null });
+  });
 
   it('never publishes an unauthored order across all three-move sequences on three effects', async () => {
     const moves = [

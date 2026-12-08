@@ -1587,6 +1587,40 @@ it
   15_000,
 );
 
+function makeRingingMixerProject(withPost: boolean) {
+  const data = new BlueData();
+  const properties = data.getProjectProperties();
+  properties.sampleRate = properties.diskSampleRate = '48000';
+  properties.ksmps = properties.diskKsmps = '64';
+  properties.useZeroDbFS = properties.diskUseZeroDbFS = true;
+  const voice = new GenericInstrument();
+  voice.setText('aVoice poscil 0.12, 350\nblueMixerOut aVoice, aVoice');
+  data.getArrangement().addInstrumentWithId(voice, '1');
+  data.getGlobalOrcSco().setGlobalSco('i 1 0 4');
+  const mixer = data.getMixer();
+  mixer.setEnabled(true);
+  reconcileMixerWithArrangement(data);
+  const master = mixer.getMaster();
+  const names = withPost ? ['A', 'B', 'C', 'D', 'E'] : ['A', 'B', 'C'];
+  for (const [i, id] of names.entries()) {
+    const effect = new Effect();
+    effect.setName(id);
+    effect.setCode(
+      [
+        'aMemory init 0',
+        'aFeed = ain1 + 0.75 * aMemory',
+        `aMemory delay aFeed, ${0.034 + i * 0.011}`,
+        `aout1 = ${i === 1 ? 'ain1 * ain1' : 'ain1 * 0.8'} + aMemory * 0.25`,
+        'aout2 = ain2',
+      ].join('\n'),
+    );
+    (i < 3 ? master.getPreEffects() : master.getPostEffects()).push(effect);
+    getMixerEntrySnapshotId(effect, id);
+  }
+  ensureMixerEditorIdentities(data);
+  return { data, master };
+}
+
 it.runIf(requireColdMixer).each([
   ['first removal', 0, 'after', 'remove', null],
   ['middle removal', 1, 'after', 'remove', null],
@@ -1624,38 +1658,9 @@ it.runIf(requireColdMixer).each([
       getCsoundLibraryPath: () => process.env.CSOUND_LIBRARY_PATH ?? '',
     });
     const bridge = new EngineBridge(window, enginePath, undefined, undefined, 'realtime', runtime);
-    const data = new BlueData();
-    const properties = data.getProjectProperties();
-    properties.sampleRate = properties.diskSampleRate = '48000';
-    properties.ksmps = properties.diskKsmps = '64';
-    properties.useZeroDbFS = properties.diskUseZeroDbFS = true;
-    const voice = new GenericInstrument();
-    voice.setText('aVoice poscil 0.12, 350\nblueMixerOut aVoice, aVoice');
-    data.getArrangement().addInstrumentWithId(voice, '1');
-    data.getGlobalOrcSco().setGlobalSco('i 1 0 4');
-    const mixer = data.getMixer();
-    mixer.setEnabled(true);
-    reconcileMixerWithArrangement(data);
-    const master = mixer.getMaster();
+    const { data, master } = makeRingingMixerProject(Boolean(waiting));
     const channelId = getMixerChannelSnapshotId(master);
     const initialPost = waiting ? [3, 4] : [];
-    const names = waiting ? ['A', 'B', 'C', 'D', 'E'] : ['A', 'B', 'C'];
-    for (const [i, id] of names.entries()) {
-      const effect = new Effect();
-      effect.setName(id);
-      effect.setCode(
-        [
-          'aMemory init 0',
-          'aFeed = ain1 + 0.75 * aMemory',
-          `aMemory delay aFeed, ${0.034 + i * 0.011}`,
-          `aout1 = ${i === 1 ? 'ain1 * ain1' : 'ain1 * 0.8'} + aMemory * 0.25`,
-          'aout2 = ain2',
-        ].join('\n'),
-      );
-      (i < 3 ? master.getPreEffects() : master.getPostEffects()).push(effect);
-      getMixerEntrySnapshotId(effect, id);
-    }
-    ensureMixerEditorIdentities(data);
     const baseline = data.historyCopy();
     const project = new ProjectSession();
     const initial = project.replace(data, join(directory, 'project.blue'));
@@ -1980,6 +1985,364 @@ it.runIf(requireColdMixer).each([
         expect(mismatch).toBeGreaterThanOrEqual(timeline[1]!.frame);
         expect(mismatch).toBeLessThan(timeline[2]!.frame);
       }
+    } finally {
+      await bridge.stopEngine(false);
+      vi.unstubAllEnvs();
+      clearSettingsCache();
+      if (!captureRoot) await rm(directory, { recursive: true, force: true });
+    }
+  },
+  15_000,
+);
+
+it.runIf(requireColdMixer).each([
+  ['Remove supersedes a waiting move through correction', 'remove', 'correct'],
+  ['Cut supersedes a waiting move through anchor removal', 'cut', 'delete'],
+  ['Add waits for the mover instead of its old position', 'add', 'correct'],
+  ['Paste waits for the mover and publishes the full group', 'paste', 'delete'],
+  ['cross-chain Move waits for the mover instead of its old position', 'cross', 'correct'],
+  ['initializer repair follows an independently moved successor', 'add', 'initialize'],
+] as const)(
+  'preserves dependent Mixer order when %s',
+  async (_label, operation, recovery) => {
+    if (!enginePath || !existsSync(enginePath))
+      throw new Error('Set BLUE_ENGINE_PATH to a live-mixer sidecar.');
+    const captureRoot = process.env.BLUE_LIVE_MIXER_TEST_CAPTURE_ROOT;
+    if (captureRoot) await mkdir(captureRoot, { recursive: true });
+    const directory = await mkdtemp(join(captureRoot ?? tmpdir(), 'blue-mixer-dependent-order-'));
+    const pcmPath = join(directory, 'native.bluemast');
+    const editsPath = join(directory, 'edits.jsonl');
+    vi.stubEnv('BLUE_LIVE_MIXER_CAPTURE_PATH', pcmPath);
+    vi.stubEnv('BLUE_LIVE_MIXER_EDITS_PATH', editsPath);
+    setSettingsFilePathForTesting(join(directory, 'settings.json'));
+    clearSettingsCache();
+    const runtime = new EngineRuntimeService({
+      isPackaged: false,
+      repoRoot: root,
+      resourcesPath: root,
+      getSettingsEnginePath: () => enginePath,
+      getCsoundLibraryPath: () => process.env.CSOUND_LIBRARY_PATH ?? '',
+    });
+    const bridge = new EngineBridge(window, enginePath, undefined, undefined, 'realtime', runtime);
+    const { data, master } = makeRingingMixerProject(true);
+    const baseline = data.historyCopy();
+    const channelId = getMixerChannelSnapshotId(master);
+    const project = new ProjectSession();
+    const initial = project.replace(data, join(directory, 'project.blue'));
+    const documentId = initial.documentId!;
+    const history = new ProjectHistory({
+      session: project,
+      reconciliation: new ProjectRuntimeReconciliation({
+        onLiveMixerCommit: (request) =>
+          reconcileLiveMixerCommit(bridge, () => project.read(), request),
+      }),
+    });
+    const context = new MockHistoryContext('dependent-mixer-order');
+    const issues: LiveMixerIssue[] = [];
+    const commit = async (label: string, patch: MixerPatch) => {
+      expect(
+        await history.commit(
+          context.nextCommitRequest(documentId, project.read().revision, label, [{ mixer: patch }]),
+        ),
+      ).toMatchObject({ status: 'committed' });
+    };
+    const add = async (
+      id: string,
+      chain: 'pre' | 'post',
+      insertIndex: number,
+      code: string,
+      fileName?: string,
+    ) => {
+      const effect = new Effect();
+      effect.setName(id);
+      effect.setCode(code);
+      if (fileName) {
+        const selector = new BSBFileSelector();
+        selector.objectName = 'samplePath';
+        selector.fileName = fileName;
+        effect.getGraphicInterface().getRootGroup().addChild(selector);
+      }
+      await commit('Add Mixer Effect', {
+        type: 'addEffectFromLibrary',
+        channelId,
+        chain,
+        insertIndex,
+        entryId: id,
+        libraryEffectId: '__new__',
+        effectXml: effect.saveAsXML().toXml(),
+      });
+    };
+    const move = (
+      entryId: string,
+      fromChain: 'pre' | 'post',
+      toChain: 'pre' | 'post',
+      index: number,
+    ) =>
+      commit('Move Mixer Effect', {
+        type: 'moveChainEntryAcrossChains',
+        fromChannelId: channelId,
+        toChannelId: channelId,
+        fromChain,
+        toChain,
+        entryId,
+        index,
+      });
+    const remove = (entryId: string, chain: 'pre' | 'post') =>
+      commit('Remove Mixer Effect', { type: 'removeChainEntry', channelId, chain, entryId });
+    const detach = operation === 'remove' || operation === 'cut';
+    const anchorChain = detach ? 'post' : 'pre';
+    const initialPre = ['A', 'B', 'C'];
+    const initialPost = ['D', 'E'];
+    const expected: [string[], string[]][] = [];
+    try {
+      expect(await bridge.probeLiveMixerRevisionSupport()).toBe(true);
+      const render = data.toRealtimePlaybackCSD(
+        undefined,
+        false,
+        undefined,
+        bridge.getLiveMixerCompileOptions(),
+      );
+      const startup = liveMixerStartup(render.liveMixer, documentId, initial.revision, (issue) =>
+        issues.push(issue),
+      )!;
+      expect(
+        await bridge.playCSD(
+          render.csdText,
+          render.parameters,
+          undefined,
+          directory,
+          [...options],
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          startup,
+        ),
+      ).toMatchObject({ ok: true });
+      const session = bridge.getActiveSession();
+      const client = bridge.getClient()!;
+      const site = (chain: string) =>
+        startup.endpoint.findIndex(({ key }) => key === `${master.getRuntimeIdentity()}:${chain}`);
+      const pre = site('pre');
+      const post = site('post');
+      const waitForReceipt = async (draining: number, warning: boolean) =>
+        vi.waitFor(
+          async () => {
+            const observed = await client.getMixerRevisionStatus();
+            if (!observed.ok) throw new Error(observed.message);
+            expect(observed.status).toMatchObject({
+              audibleRevision: BigInt(expected.length),
+              draining,
+            });
+            expect(observed.status.frame).toBeGreaterThan(
+              observed.status.snapshot!.lastApplied!.sampleFrame + 1024n,
+            );
+            expect(issues.at(-1)).toMatchObject(
+              warning
+                ? { owners: ['X'], detail: expect.any(String) }
+                : { owners: [], detail: null },
+            );
+          },
+          { timeout: coldReplyTimeout },
+        );
+
+      if (recovery === 'initialize') {
+        const sample = buildWavBytes(1, 48000, 16, 64);
+        const pcm = new DataView(sample.buffer, sample.byteOffset, sample.byteLength);
+        for (let frame = 0; frame < 64; frame += 1)
+          pcm.setInt16(44 + frame * 2, 1000 + 32 * frame, true);
+        await writeFile(join(directory, 'ready.wav'), sample);
+        await add(
+          'X',
+          'pre',
+          1,
+          'aSample diskin2 <samplePath>, 1, 0, 1\naout1 = ain1 * 0.8 + aSample * 0.1\naout2 = ain2',
+          'missing.wav',
+        );
+      } else {
+        await add('X', anchorChain, detach ? 2 : 1, 'aout1 delay ain1, -1\naout2 = ain2');
+      }
+      await vi.waitFor(() => expect(issues.at(-1)).toMatchObject({ owners: ['X'] }), {
+        timeout: coldReplyTimeout,
+      });
+      if (detach) {
+        await move('C', 'pre', 'post', 2);
+        await move('B', 'pre', 'post', 3);
+        if (operation === 'cut') {
+          const library = createHistoryLibraryAdapter({ session: project, history });
+          const source = {
+            scope: 'projectOwned' as const,
+            libraryType: 'effect' as const,
+            projectSessionId: project.read().sessionId,
+            locator: { kind: 'effect' as const, entryId: 'C', channelId, chain: 'post' as const },
+          };
+          await library.deleteProjectItem(
+            source,
+            library.previewDelete(source).confirmationToken,
+            'cut',
+          );
+          expect(history.read().undoLabel).toBe('Cut Mixer Effect');
+        } else {
+          await remove('C', 'post');
+        }
+        expected.push([['A', 'B'], initialPost]);
+        await waitForReceipt(1, true);
+        if (operation === 'remove') {
+          expect(
+            await history.undo(context.nextUndoRequest(documentId, project.read().revision)),
+          ).toMatchObject({ status: 'committed' });
+          expected.push([initialPre, initialPost]);
+          await waitForReceipt(0, true);
+          expect(
+            await history.redo(context.nextRedoRequest(documentId, project.read().revision)),
+          ).toMatchObject({ status: 'committed' });
+          expected.push([['A', 'B'], initialPost]);
+          await waitForReceipt(1, true);
+        }
+        if (recovery === 'correct') {
+          await commit('Correct Mixer Effect', {
+            type: 'updateEffect',
+            channelId,
+            chain: 'post',
+            entryId: 'X',
+            patch: { code: 'aout1 = ain1 * 0.875\naout2 = ain2' },
+          });
+          expected.push(
+            [
+              ['A', 'B'],
+              ['D', 'E', 'X'],
+            ],
+            [['A'], ['D', 'E', 'B', 'X']],
+          );
+        } else {
+          await remove('X', 'post');
+          expected.push([['A'], ['D', 'E', 'B']]);
+        }
+      } else {
+        await commit('Reorder Mixer Effect', {
+          type: 'reorderChainEntry',
+          channelId,
+          chain: 'pre',
+          entryId: 'C',
+          from: 3,
+          to: 1,
+        });
+        if (operation === 'cross') await move('D', 'post', 'pre', 1);
+        else if (operation === 'paste')
+          await commit('Paste Mixer Effects', {
+            type: 'pasteChainEntries',
+            channelId,
+            chain: 'pre',
+            index: 1,
+            payload: {
+              sourceKind: 'project',
+              entries: createMixerSnapshot(baseline.getMixer()).master.postChain,
+            },
+            newEntryIds: ['R', 'S'],
+          });
+        else await add('R', 'pre', 1, 'aout1 = tanh(ain1 * 0.9)\naout2 = ain2');
+        await add('I', 'post', 2, 'aout1 = ain1 * 0.625\naout2 = ain2');
+        const withIndependent = ['D', 'E', 'I'];
+        expected.push([initialPre, withIndependent]);
+        await waitForReceipt(0, true);
+        if (recovery === 'initialize') {
+          await move('B', 'pre', 'post', 3);
+          const withMovedSuccessor = [...withIndependent, 'B'];
+          expected.push([['A', 'C'], withMovedSuccessor]);
+          await waitForReceipt(0, true);
+          const selector = findMixerEffect(project.read().data!, 'X')!
+            .entry.getGraphicInterface()
+            .getRootGroup()
+            .getChildren()[0]!;
+          const widgetId = getBsbWidgetSnapshotId(selector);
+          if (!widgetId) throw new Error('The refused sample selector has no widget identity.');
+          await commit('Choose Sample', {
+            type: 'updateEffect',
+            channelId,
+            chain: 'pre',
+            entryId: 'X',
+            patch: {
+              bsbInterface: {
+                type: 'updateWidgetProperties',
+                widgetId,
+                properties: { fileName: 'ready.wav' },
+              },
+            },
+          });
+          expected.push(
+            [['A', 'C', 'X'], withMovedSuccessor],
+            [['A', 'R', 'C', 'X'], withMovedSuccessor],
+          );
+        } else if (recovery === 'correct') {
+          await commit('Correct Mixer Effect', {
+            type: 'updateEffect',
+            channelId,
+            chain: 'pre',
+            entryId: 'X',
+            patch: { code: 'aout1 = ain1 * 0.875\naout2 = ain2' },
+          });
+          expected.push(
+            [['A', 'X', 'B', 'C'], withIndependent],
+            [['A', 'C', 'X', 'B'], withIndependent],
+          );
+          expected.push(
+            operation === 'cross'
+              ? [
+                  ['A', 'D', 'C', 'X', 'B'],
+                  ['E', 'I'],
+                ]
+              : [['A', 'R', 'C', 'X', 'B'], withIndependent],
+          );
+        } else {
+          await remove('X', 'pre');
+          expected.push(
+            [['A', 'C', 'B'], withIndependent],
+            [['A', 'R', 'S', 'C', 'B'], withIndependent],
+          );
+        }
+      }
+      await waitForReceipt(detach ? 1 : 0, false);
+      expect(bridge.getActiveSession()).toBe(session);
+      await bridge.stopEngine(false);
+
+      const edits = (await readFile(editsPath, 'utf8'))
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as LiveMixerDeviceEdit)
+        .filter(({ outcome }) => outcome === 'applied');
+      expect(
+        edits.map(({ chains, owners }) =>
+          [chains[pre], chains[post]].map((row) =>
+            row!.map((token) => owners.find((owner) => owner.token === token)?.id),
+          ),
+        ),
+      ).toEqual(expected);
+      const timeline = edits.map(({ sampleFrame, order }, i) => {
+        const mix = baseline.historyCopy().getMixer();
+        const output = mix.getMaster();
+        const warm = [...output.getPreEffects(), ...output.getPostEffects()];
+        const effect = (id: string) =>
+          warm.find((entry) => entry instanceof Effect && entry.getName() === id) ??
+          findMixerEffect(project.read().data!, id)!.entry;
+        const [pre, post] = expected[i]!;
+        output.getPreEffects().splice(0, output.getPreEffects().length, ...pre.map(effect));
+        output.getPostEffects().splice(0, output.getPostEffects().length, ...post.map(effect));
+        return { frame: Number(sampleFrame), order, mixer: mix };
+      });
+      const csd = join(directory, 'reference.csd');
+      const wave = join(directory, 'reference.wav');
+      await writeFile(csd, buildLiveMixerReference(baseline, timeline));
+      expect(
+        await runtime.executeCsound({
+          kind: 'performance',
+          operationId: 'dependent-mixer-reference',
+          cwd: directory,
+          args: ['-d', '-m0', '--format=wav:double', '-o', wave, csd],
+        }),
+      ).toMatchObject({ state: 'completed', exitCode: 0 });
+      const capture = masterFile(pcmPath, 48000);
+      const reference = decodeWavFile(wave);
+      expect(capture.samples.findIndex((sample, i) => sample !== reference.samples[i])).toBe(-1);
     } finally {
       await bridge.stopEngine(false);
       vi.unstubAllEnvs();
