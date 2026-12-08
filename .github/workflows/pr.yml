@@ -103,6 +103,15 @@ jobs:
         shell: bash
         run: xvfb-run --auto-servernum pnpm --filter @blue/app verify:appimage
 
+      - name: Add and undo an effect in the packaged Mixer
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run --auto-servernum node packages/blue-app/scripts/verify-packaged-app.mjs --mixer-editor
+          else
+            node packages/blue-app/scripts/verify-packaged-app.mjs --mixer-editor
+          fi
+
       - name: Stage installer artifacts
         shell: bash
         env:
