@@ -11,6 +11,7 @@
 #include <limits>
 #include <locale>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <memory>
 #include <string_view>

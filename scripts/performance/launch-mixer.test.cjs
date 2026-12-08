@@ -59,7 +59,7 @@ function fixture(t) {
           BLUE_SHARED_PLAYBACK_DEVICE_PROFILE: '1',
           BLUE_SHARED_PLAYBACK_TEST_PROFILE: '1',
           ELECTRON_RUN_AS_NODE: '1',
-          NODE_OPTIONS: `--require "${simulateBlue}"`,
+          NODE_OPTIONS: `--require ${JSON.stringify(simulateBlue)}`,
         },
         encoding: 'utf8',
       }),

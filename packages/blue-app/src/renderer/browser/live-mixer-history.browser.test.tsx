@@ -1,3 +1,4 @@
+import '../styles/index.css';
 import { BlueData, BSBFileSelector, Channel, Effect, GenericInstrument, Send } from '@blue/data';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
