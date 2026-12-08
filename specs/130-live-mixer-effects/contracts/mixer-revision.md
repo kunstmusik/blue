@@ -30,3 +30,9 @@ Outcomes distinguish applied, superseded/cancelled, unsupported capability/layou
 ## Required contract tests
 
 Exercise mismatched generations, stale bases, missing/duplicate IDs, request replay, missing resources, initialization failure after compile, removal during prepare, queue backpressure and shutdown racing an acknowledgement. Force two edits close to a block boundary, cross-strip moves, simultaneous handoff/automation, older writes to a reused slot, and Undo during the final tail fade. Assert one terminal outcome per request, identical live/Disk samples, and consistent project versus audible revision. Run through each shipping playback entry point. [Qualification procedure](../quickstart.md)
+
+A reusable instrument session can append the native compiler budget to the
+audible owner snapshot. It reports used and maximum compiler programs and
+source bytes. Attempts that enter the stock compiler count toward this budget
+even when initialization fails. Moving or editing a running owner does not
+spend compiler capacity.

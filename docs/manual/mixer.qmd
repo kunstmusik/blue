@@ -82,7 +82,9 @@ Right-click **Pre** or **Post** to choose **Add New Effect** or paste a copy fro
 the Effects Library. Confirm the change while audio runs. A compatible new
 effect starts as soon as the running Csound instance prepares it. It uses its
 own settings and processing state, including when it is a copy of an effect
-already in the chain. If Csound declines a definition or cannot start another
+already in the chain. An automated effect starts with the value at the current
+musical position. Editing its automation lane during playback updates that
+copy's controls. If Csound declines a definition or cannot start another
 processor, the Mixer identifies the edit and keeps playing the current mix.
 
 **Remove** and **Cut** stop feeding new sound into a running effect. A delay or

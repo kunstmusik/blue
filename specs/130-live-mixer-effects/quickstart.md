@@ -66,6 +66,14 @@ addition changes the expected samples at its audible transition, and the
 unchanged channel stays sample-exact. A valid delay opcode with an invalid
 initialization argument leaves the current generation and audible graph intact.
 
+The wider Score fixture repeats the cold comparison with four output
+channels. The mono-file Track verifies its first stereo effect switches the
+panner on the adoption block. A shared fixture holds a Clip switch on a
+quarter-note boundary during cold Add and matches both transitions exactly.
+While the standalone Clip plays, the app also exercises a Library drop,
+Duplicate and a two-effect Paste in one adoption. A mono
+insert into that stereo chain is refused while the prior audio keeps playing.
+
 ```sh
 BLUE_ENGINE_DISABLE_SHARED_MEMORY=1 BLUE_REQUIRE_LIVE_MIXER_COLD_TESTS=1 \
   pnpm --filter @blue/app test src/main/live-mixer-playback.integration.test.ts
@@ -82,12 +90,31 @@ The deterministic Runtime Score test opts into the 48 kHz stereo
 64-frame null profile on each CI platform.
 
 The same default matrix passed with October 21 (`67fc4649e`) and December 5
-(`1a2665f95`) double-precision stock Csound. Its whole-CSD case runs past ten
-seconds after removal, checks that the drain has retired, then uses the real
-Undo path and compares fresh processor state and restored controls to the
-stock reference. The unchanged authored ID and exact output are checked
-separately. Native stepped tests also race the retirement boundary and
+(`1a2665f95`) double-precision stock Csound. Its whole-CSD case cuts the
+new effect through the ordinary Library transfer adapter and waits until the
+ten-second drain retires. It uses the real Undo path and compares fresh
+processor state and restored controls to the stock reference. The tests
+check the authored ID and the exact output separately. Native stepped tests
+also race the retirement boundary and
 restore the same controlled effect through 40 cycles on each stock build.
+The native `--cold-instrument` test inserts and retires 160 distinct effect
+bodies in one Csound instance. It checks the first block of each effect
+and the released processor count after each tail. Both stock builds passed.
+Csound retains some compiler memory after it releases an instrument. In a
+separate 4,096-replacement test, resident memory grew from 30 MB to 173 MB
+even with a repeated body. Blue limits each session to 1,024 compiler
+submissions and 16 MiB of submitted source. Cleanup and failed submissions
+consume this budget. Moving an existing effect continues to work at the limit.
+The stock tests also refuse a missing opcode and attempts to mutate project
+globals, channels, or tables during preparation. They cancel an initialized
+processor before publication and compare the continuing native output to the
+independent stock CSD.
+
+The 48-insert device fixture uncovered a stock Csound diagnostic that also
+occurs during successful allocation. With the packaged app's message flags,
+both stock builds accepted **Cold crossfeed** in that same project instance.
+A separate test verifies that a real initialization error still preserves
+the preceding mix.
 
 The reconciliation suite covers a lost acknowledgement with two newer
 authored commits in flight, rebasing against the native owner's exact audible
@@ -95,6 +122,10 @@ order, and deferring further publication until that order is known. Protocol
 tests check the native sample frame and independent project and audible
 revisions. The whole-CSD Score fixture also commits a move while project audio
 is still starting and verifies the first adopted graph on that same engine.
+Another test saves while an effect rings, simulates device loss by
+ending the test sidecar, and reopens the project on a new engine while an
+actual old acceptance receipt remains delayed. Only the new document and
+generation own audible state after reopening.
 
 A new Library copy has its own cutoff automation sampled at the current
 transport position from its first performed block. A warm echo's control
@@ -103,6 +134,17 @@ the current authored value on Undo. The Chromium file selector and detached
 history tests exercise two copies with the same internal widget ID. Native
 ownership tests retain queued writes across a move, reject stale
 incarnations after removal, and compare both live copies and restored values.
+The Runtime Score and shared fixtures also edit the active Library copy's
+cutoff lane during playback. The new curve is compared sample for sample
+across its next transition at beat 2, with the previous lane as a negative
+control.
+
+The shared playback fixture also runs an ordinary Score automation ramp on
+the reverb return. Csound assigns named instruments the first available
+number, which determines whether automation runs before or after BlueMixer.
+The live helper instruments use Csound's later named-instrument group.
+The native output and the independent Score render match on both October
+and December stock builds, including the first affected control block.
 
 The stock native coincident-boundary test applies a source handoff, a mute/solo
 ramp, and a move across a Send at frame 2,304. It verifies the initial gates
