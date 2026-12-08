@@ -138,6 +138,74 @@ edit timing. Preparing a project produces a **prepared** result. A passing
 profile requires a complete device capture and stock-reference PCM comparison.
 [Device workload and evidence format](../specs/130-live-mixer-effects/quickstart.md#physical-mixer-workload)
 
+#### macOS CoreAudio capture
+
+Use an isolated Mac test session with built-in stereo output at 48 kHz. This
+fixture observes stock Csound's AuHAL through Blue's own test sidecar. Build
+the recorder separately with Xcode. It has no application or installer
+dependency. Use a locally built or already ad-hoc development sidecar. Keep
+the release app and binaries signed as distributed.
+
+```sh
+xcrun clang -std=c17 -D_DARWIN_C_SOURCE -O2 -Wall -Wextra -Werror -dynamiclib \
+  scripts/performance/coreaudio-auhal-observer.c -framework AudioToolbox \
+  -framework CoreAudio -o /absolute/path/to/coreaudio-fixture.dylib
+```
+
+Create a temporary executable wrapper for the sidecar. Only the wrapper sets
+the dyld environment variable. Launch the app with `BLUE_ENGINE_PATH` pointing
+to the absolute wrapper path. Close other playback and leave the device in the
+intended configuration for both trials.
+
+```sh
+#!/bin/sh
+export DYLD_INSERT_LIBRARIES=/absolute/path/to/coreaudio-fixture.dylib
+exec /absolute/path/to/blue-engine "$@"
+```
+
+Set the following variables for each fresh app process. Use a new trial
+directory each time. Wait until after the steady CPU interval before making
+the first Mixer edit, then keep playback running through the final tail. Let
+the fixture finish and close the audio output before converting its capture.
+
+```sh
+export BLUE_COREAUDIO_FIXTURE_CAPTURE_PATH="$trial/coreaudio.trace"
+export BLUE_LIVE_MIXER_CAPTURE_PATH="$trial/master.bluemast"
+export BLUE_LIVE_MIXER_CPU_PATH="$trial/perform-cpu.json"
+export BLUE_LIVE_MIXER_CPU_WINDOW=24576:73728
+```
+
+Convert the closed trial with this command.
+
+```sh
+node scripts/performance/convert-coreaudio-fixture.mjs "$trial"
+```
+
+The converter checks the callback clock against the measured output period and
+hardware safety offset. It anchors the device's first and final covered
+frames with independently matched float32 PCM windows and compares every
+Master sample in between. The callback duration includes the observer's
+bounded memory copy. At close, recent stock AuHAL fades queued output from
+unity to zero. The converter verifies this curve sample for sample only at the
+end of the final two render periods, and the deadline test still covers those
+periods. Raw capture details separately record stock callback
+duration and the added observer time. The calculated callback deadline is
+the AUHAL output sample time minus the reported hardware safety offset. A
+missed deadline, HAL overload, callback gap or confirmed PCM mismatch fails
+the trial. A wrong device format or incomplete capture is inconclusive.
+
+The observation's `rawThreadTrace` is `perform-cpu.json`, `cpuClock` is
+`CLOCK_THREAD_CPUTIME_ID`, and `steadyThreadCpuNs` is the decimal difference
+between the two captured CPU samples. Use their actual frame positions for
+the steady interval. The performance verifier checks both raw files again.
+Retain device/backend metadata, edit receipts, the source event trace and
+resource observations with the trial. An instrumented trial identifies the
+exact sidecar build used for measurement. Apply the packaged desktop and
+cross-platform checks separately. [Apple AUHAL guide](https://developer.apple.com/library/archive/technotes/tn2091/)
+· [Apple IO time semantics](https://developer.apple.com/documentation/coreaudio/audiodeviceioproc)
+· [Apple overload notifications](https://developer.apple.com/documentation/coreaudio/audioobjectaddpropertylistenerblock)
+· [Stock Csound close ramp](https://github.com/csound/csound/blob/1a2665f95a96996a24049d18a6bc7e8a24914693/InOut/rt_audio_fade.h)
+
 ## Results and interpretation
 
 The workspace runner is `scripts/run-performance-tests.mjs`, shared by both packages.

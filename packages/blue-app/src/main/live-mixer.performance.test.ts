@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vite-plus/test';
 import { BlueData as AppProject } from '@blue/data';
 import { reconcileMixerWithArrangement } from '../shared/project-editor';
@@ -86,6 +87,59 @@ interface Observation {
   initialBeat: number;
   sourceEvents: SourceEvent[];
   sourceTrace: string;
+}
+
+function verifyNativeCpu(rawThreadTrace: string, observation: Observation) {
+  if (observation.cpuClock !== 'CLOCK_THREAD_CPUTIME_ID') return;
+  const capture = readEvidence<{
+    clock: string;
+    sampleRate: number;
+    ksmps: number;
+    requestedStartFrame: number;
+    requestedEndFrame: number;
+    complete: boolean;
+    samples: Array<{ frame: number; threadCpuNs: string }>;
+  }>(rawThreadTrace);
+  requireEvidence(
+    capture.complete === true &&
+      capture.clock === observation.cpuClock &&
+      capture.sampleRate === observation.sampleRate &&
+      capture.ksmps === observation.ksmps &&
+      capture.requestedStartFrame === observation.steadyStartFrame &&
+      capture.requestedEndFrame === observation.steadyEndFrame &&
+      capture.samples?.length === 2,
+    'The native performing-thread CPU capture does not describe the observed window.',
+  );
+  const [first, last] = capture.samples;
+  requireEvidence(
+    first?.frame === observation.steadyStartFrame &&
+      last?.frame === observation.steadyEndFrame &&
+      decimal(last.threadCpuNs) - decimal(first.threadCpuNs) ===
+        decimal(observation.steadyThreadCpuNs),
+    'The native performing-thread CPU samples do not match the observed frames or CPU interval.',
+  );
+}
+
+const coreAudioConverter = fileURLToPath(
+  new URL('../../../../scripts/performance/convert-coreaudio-fixture.mjs', import.meta.url),
+);
+
+function verifyCoreAudioCapture(trial: string, expectedBuffer: number) {
+  const verified = spawnSync(process.execPath, [coreAudioConverter, trial, '--verify'], {
+    encoding: 'utf8',
+  });
+  if (verified.status === 2) throw new Error(verified.stderr.trim());
+  requireEvidence(verified.status === 0, verified.stderr?.trim() || 'Invalid raw AUHAL capture.');
+  const report = JSON.parse(verified.stdout) as {
+    sampleRate: number;
+    bufferFrames: number;
+    closeFade: { startFrame: number; endFrame: number } | null;
+  };
+  requireEvidence(
+    report.sampleRate === sampleRate && report.bufferFrames === expectedBuffer,
+    'The captured AUHAL format differs from this physical trial.',
+  );
+  return report.closeFade;
 }
 
 function rootDirectory() {
@@ -294,7 +348,7 @@ function verify(
             o.peakRetainedOwners >= o.retainedOwnersAtStart,
           'Missing matched load, steady CPU interval, active source, generation or resource observations.',
         );
-        attachedEvidence(trial, o.rawThreadTrace);
+        verifyNativeCpu(attachedEvidence(trial, o.rawThreadTrace), o);
         attachedEvidence(trial, o.rawResourceTrace);
         attachedEvidence(trial, o.sourceTrace);
         const edits =
@@ -311,6 +365,8 @@ function verify(
         );
         const trace = readEvidence<DriverTrace>(join(trial, 'driver.json'));
         attachedEvidence(trial, trace.rawTrace);
+        const coreAudioCloseFade =
+          trace.rawTrace === 'coreaudio.trace' ? verifyCoreAudioCapture(trial, buffer) : undefined;
         const driver = measureDriver(trace, sampleRate, buffer, capture.frames);
         requireEvidence(
           driver.startNs > lastEnd && o.steadyStartFrame >= 0 && o.steadyEndFrame < capture.frames,
@@ -340,6 +396,7 @@ function verify(
           buffer,
           ...capture,
           steadyCorePercent: cpu[variant],
+          coreAudioCloseFade,
           p99CallbackNs: percentile99(driver.durations),
           worstCallbackNs: maximum(driver.durations),
           missed: driver.missed,
