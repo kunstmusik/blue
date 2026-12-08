@@ -984,19 +984,17 @@ export class BlueLiveEngineSession {
     // can block Csound's performance thread on the open Windows child pipe.
     const options = [...csdOptions];
 
-    if (liveData.isCommandLineEnabled()) {
-      if (liveData.isCommandLineOverride()) {
-        const cmdLine = liveData.getCommandLine().trim();
-        if (cmdLine) {
-          options.length = 0;
-          options.push(...cmdLine.split(/\s+/));
-        }
-      } else {
-        const cmdLine = liveData.getCommandLine().trim();
-        if (cmdLine) {
-          options.push(...cmdLine.split(/\s+/));
-        }
-      }
+    const cmdLine = liveData.getCommandLine().trim();
+    if (liveData.isCommandLineEnabled() && cmdLine) {
+      if (liveData.isCommandLineOverride()) options.length = 0;
+      // Csound parses each setOption call on its own. Keep a line reader's
+      // authored filename with -L, including paths quoted in the project.
+      const authored = cmdLine.match(/-L\s+(?:"[^"]*"|'[^']*'|(?!-)\S+)|\S+/g) ?? [];
+      options.push(
+        ...authored.map((option) =>
+          option.replace(/^-L\s+/, '-L ').replace(/^-L '([^']*)'$/, '-L "$1"'),
+        ),
+      );
     }
 
     if (!options.includes('--omacro:BLUE_LIVE=1')) {

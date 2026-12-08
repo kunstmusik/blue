@@ -14,6 +14,28 @@ import {
 } from './engine-session.test-support';
 
 describe('EngineSession lifecycle and ordering', () => {
+  it.each([
+    { kind: 'realtime', stdin: 'pipe' },
+    { kind: 'blue-live', stdin: 'ignore' },
+  ] as const)('starts $kind with $stdin for stdin', async ({ kind, stdin }) => {
+    const child = new FakeChildProcess(200);
+    const spawn = vi.fn(() => child as never);
+    const session = new EngineSession(
+      { kind, enginePath: 'blue-engine' },
+      { spawn, registerManifest: async () => 'test', removeManifest: async () => {} },
+    );
+    await session.spawn();
+    expect(spawn).toHaveBeenCalledWith(
+      'blue-engine',
+      expect.any(Array),
+      expect.objectContaining({
+        stdio: [stdin, 'pipe', 'pipe'],
+      }),
+    );
+    child.emitExit(0, null);
+    await session.shutdown('test-complete');
+  });
+
   it('starts the realtime child with the verified library in its private environment', async () => {
     const registry = new FakeProcessRegistry();
     const child = new FakeChildProcess(200);

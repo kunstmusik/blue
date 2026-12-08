@@ -482,7 +482,9 @@ export class EngineSession {
     let child: ChildProcess;
     try {
       child = this.spawnFn(this.enginePath, [...this.spawnArgs], {
-        stdio: ['pipe', 'pipe', 'pipe'],
+        // Blue Live's control input is IPC. Explicit -L stdin must see EOF
+        // instead of blocking stock Windows Csound on an undrained pipe.
+        stdio: [this.kind === 'blue-live' ? 'ignore' : 'pipe', 'pipe', 'pipe'],
         cwd: spawnCwd,
         ...(this.csoundLibraryPath && {
           env: { ...process.env, LIBCSOUND_PATH: this.csoundLibraryPath },

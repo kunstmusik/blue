@@ -810,9 +810,9 @@ it.runIf(Boolean(requireStock || sidecar))(
   },
 );
 
-it.runIf(Boolean(requireStock || sidecar))(
-  'reopens a saved zero-Track Set and triggers it through legacy Blue Live',
-  async () => {
+it.runIf(Boolean(requireStock || sidecar)).each([false, true])(
+  'reopens a saved zero-Track Set and triggers it through legacy Blue Live (authored stdin: %s)',
+  async (authoredStdin) => {
     const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
     const service = runtime(engine);
     const data = new BlueData();
@@ -826,7 +826,7 @@ it.runIf(Boolean(requireStock || sidecar))(
     const live = data.getLiveData();
     live.setCommandLineEnabled(true);
     live.setCommandLineOverride(true);
-    live.setCommandLine(nullOptions.join(' '));
+    live.setCommandLine([...nullOptions, ...(authoredStdin ? ['-L stdin'] : [])].join(' '));
     const cell = new LiveObject();
     const phrase = new GenericScore();
     phrase.setScoreText('i1 0 0.25 293');
@@ -869,7 +869,8 @@ it.runIf(Boolean(requireStock || sidecar))(
         status: 'running',
       });
       expect(output[0]).toContain('-+rtaudio=null');
-      expect(output[0]).not.toContain('-Lstdin');
+      if (authoredStdin) expect(output[0]).toContain('-L stdin');
+      else expect(output[0]).not.toMatch(/-L\s*stdin/);
       for (const lifetime of lifetimes) {
         await app.selectLifetime(lifetime);
         expect(blueLive.isRunning()).toBe(true);

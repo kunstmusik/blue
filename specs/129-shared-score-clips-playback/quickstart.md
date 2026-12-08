@@ -197,8 +197,10 @@ line input on an unused pipe. Both fixture paths now convert at the
 embedded Csound boundary. The same published Windows Csound DLL
 `44d1c5821ed545ccd155d231970b53a8ea0b633c` reproduced the stall under Wine.
 With the line reader disabled, the probe's submitted note advanced the
-engine and set its expected channel to 293. The saved Set integration
-passed over TCP on macOS with the app fix applied.
+engine and set its expected channel to 293. Explicit `-L` options keep
+their operands, and managed Blue Live supplies EOF to the unused stdin
+handle. The same Windows DLL played the note with explicit stdin at EOF.
+Both saved Set variants passed over TCP on macOS.
 
 Linux CI passed all exact comparisons and exposed a Stop race after a
 history edit. The regression advances a real native revision after Stop
