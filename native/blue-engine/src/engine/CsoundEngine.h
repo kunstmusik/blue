@@ -283,6 +283,8 @@ private:
   uint32_t masterCaptureChannels_ = 0;
   std::unique_ptr<SharedPlaybackCapture> masterCapture_;
   std::string masterCapturePath_;
+  struct PerformThreadCpuObservation;
+  std::unique_ptr<PerformThreadCpuObservation> performThreadCpuObservation_;
 
 
   // Automation system

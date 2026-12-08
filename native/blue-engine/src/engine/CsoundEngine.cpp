@@ -9,6 +9,7 @@
 #include "../ipc/SharedMemory.h"
 
 #include <algorithm>
+#include <charconv>
 #if BLUE_ENGINE_USE_PERFORMANCE_TRACKING
 #include <array>
 #include <chrono>
@@ -24,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <string_view>
 #include <unordered_set>
 #include <utility>
@@ -31,6 +33,8 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#else
+#include <time.h>
 #endif
 
 #if defined(__APPLE__)
@@ -46,6 +50,85 @@
 #endif
 
 namespace blue {
+
+struct CsoundEngine::PerformThreadCpuObservation {
+  std::string path;
+  std::array<int64_t, 2> frames{};
+  std::array<uint64_t, 2> cpuNs{};
+  size_t count = 0;
+
+  static std::unique_ptr<PerformThreadCpuObservation> open(int quantum) {
+    const auto *path = std::getenv("BLUE_LIVE_MIXER_CPU_PATH");
+    if (!path || !*path)
+      return {};
+    const auto *window = std::getenv("BLUE_LIVE_MIXER_CPU_WINDOW");
+    const std::string_view range = window ? window : "";
+    const auto separator = range.find(':');
+    std::array<int64_t, 2> frames{};
+    const auto parseFrame = [&](std::string_view text, int64_t &frame) {
+      const auto end = text.data() + text.size();
+      const auto parsed = std::from_chars(text.data(), end, frame);
+      return parsed.ec == std::errc{} && parsed.ptr == end &&
+             frame >= 0 && frame % quantum == 0;
+    };
+    if (quantum <= 0 || separator == std::string_view::npos ||
+        !parseFrame(range.substr(0, separator), frames[0]) ||
+        !parseFrame(range.substr(separator + 1), frames[1]) || frames[0] >= frames[1]) {
+      std::fputs("BLUE_LIVE_MIXER_CPU_WINDOW requires two increasing, block-aligned frame numbers\n", stderr);
+      return {};
+    }
+    auto observation = std::make_unique<PerformThreadCpuObservation>();
+    observation->path = path;
+    observation->frames = frames;
+    return observation;
+  }
+
+  static std::optional<uint64_t> readCpuNs() noexcept {
+#if defined(_WIN32)
+    FILETIME created{}, ended{}, kernel{}, user{};
+    if (!GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user))
+      return std::nullopt;
+    const auto ticks = [](const FILETIME &time) {
+      return (static_cast<uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+    };
+    return (ticks(kernel) + ticks(user)) * 100;
+#elif defined(CLOCK_THREAD_CPUTIME_ID)
+    timespec time{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) != 0)
+      return std::nullopt;
+    return static_cast<uint64_t>(time.tv_sec) * 1'000'000'000 + time.tv_nsec;
+#else
+    return std::nullopt;
+#endif
+  }
+
+  int64_t sample() noexcept {
+    const auto ns = readCpuNs();
+    if (!ns || (count && *ns <= cpuNs[0]))
+      return -1;
+    cpuNs[count++] = *ns;
+    return count == frames.size() ? -1 : frames[count];
+  }
+
+  void save(double sampleRate, int quantum) const {
+    std::ofstream file(std::filesystem::u8path(path), std::ios::trunc);
+#if defined(_WIN32)
+    constexpr const char *clock = "GetThreadTimes";
+#else
+    constexpr const char *clock = "CLOCK_THREAD_CPUTIME_ID";
+#endif
+    file << "{\"clock\":\"" << clock << "\",\"sampleRate\":" << sampleRate
+         << ",\"ksmps\":" << quantum << ",\"requestedStartFrame\":" << frames[0]
+         << ",\"requestedEndFrame\":" << frames[1]
+         << ",\"complete\":" << (count == frames.size() ? "true" : "false") << ",\"samples\":[";
+    for (size_t i = 0; i < count; ++i) {
+      if (i)
+        file << ',';
+      file << "{\"frame\":" << frames[i] << ",\"threadCpuNs\":\"" << cpuNs[i] << "\"}";
+    }
+    file << "]}\n";
+  }
+};
 
 namespace {
 uint64_t allocateRuntimeScoreGeneration() {
@@ -1045,6 +1128,7 @@ bool CsoundEngine::start() {
     sampleRate_ = CsoundLoader::csoundGetSr(csound_);
     ksmps_ = CsoundLoader::csoundGetKsmps(csound_);
   }
+  performThreadCpuObservation_ = PerformThreadCpuObservation::open(ksmps_);
 
   // A qualified verification harness may observe the actual master. Its
   // storage is fixed before the first block, and export follows thread join.
@@ -1118,6 +1202,10 @@ void CsoundEngine::stop() {
 }
 
 void CsoundEngine::saveMasterObservationLocked() {
+  if (performThreadCpuObservation_) {
+    performThreadCpuObservation_->save(sampleRate_, ksmps_);
+    performThreadCpuObservation_.reset();
+  }
   if (masterCapturePath_.empty()) return;
   const auto destination = std::filesystem::u8path(std::move(masterCapturePath_));
   masterCapturePath_.clear();
@@ -1180,6 +1268,11 @@ void CsoundEngine::performThread() {
   EngineStopReason stopReason = EngineStopReason::STOP_REQUESTED;
   std::string terminalError;
   int64_t localSample = sampleNumber_.load(std::memory_order_relaxed);
+  auto *cpuObservation = performThreadCpuObservation_.get();
+  // A restart must never subtract counters from two different threads.
+  auto nextCpuFrame = cpuObservation && cpuObservation->count == 0 ? cpuObservation->frames[0] : -1;
+  if (localSample == nextCpuFrame)
+    nextCpuFrame = cpuObservation->sample();
   std::shared_ptr<const RuntimeChannelBindingSnapshot> cachedBindings;
   uint64_t cachedBindingGeneration = 0;
 
@@ -1629,6 +1722,8 @@ void CsoundEngine::performThread() {
       }
     }
     localSample += ksmps;
+    if (localSample == nextCpuFrame)
+      nextCpuFrame = cpuObservation->sample();
     sampleNumber_.store(localSample, std::memory_order_relaxed);
   }
 
