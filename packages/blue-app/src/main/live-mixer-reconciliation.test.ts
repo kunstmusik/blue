@@ -782,6 +782,64 @@ describe('live mixer reconciliation', () => {
     expect(issue.mock.lastCall?.[0]).toMatchObject({ revision: 10, detail: null });
   });
 
+  it('restores beside the corrected insert and its accepted move after a late receipt', async () => {
+    const { client, issue, reconciliation } = setup(mix([a, b, c]), false, true);
+    const corrected = {
+      ...cold,
+      definitionKey: 'corrected',
+      cold: { stereo: true, opcode: 'blueNew', source: 'opcode blueNew, aa, aa\nendop' },
+    };
+    const retainedStateIds = ['start', 'refused', 'waiting', 'corrected', 'removed', 'moved'];
+    const commit = (
+      revision: number,
+      endpoint: MixerEndpoint,
+      beforeStateId: string,
+      afterStateId: string,
+      moved: readonly string[] = [],
+      replay = false,
+    ) =>
+      reconciliation.commit(revision, endpoint, false, moved, {
+        beforeStateId,
+        afterStateId,
+        retainedStateIds,
+        replay,
+      });
+    commit(6, mix([a, cold, b, c]), 'start', 'refused');
+    await reconciliation.settled();
+    commit(7, mix([a, c, cold, b]), 'refused', 'waiting', [c.id]);
+    await reconciliation.settled();
+    expect(client.publishMixerRevision).not.toHaveBeenCalled();
+
+    const receipt = createDeferred<MixerRevisionReply>();
+    client.publishMixerRevision
+      .mockReturnValueOnce(receipt.promise)
+      .mockResolvedValueOnce(applied(2n))
+      .mockResolvedValueOnce(applied(3n))
+      .mockResolvedValueOnce(applied(4n))
+      .mockResolvedValueOnce(applied(5n));
+    commit(8, mix([a, c, corrected, b]), 'waiting', 'corrected');
+    await vi.waitFor(() => expect(client.publishMixerRevision).toHaveBeenCalledOnce());
+    commit(9, mix([c, corrected, b]), 'corrected', 'removed');
+    receipt.resolve(applied(1n));
+    await reconciliation.settled();
+
+    commit(10, mix([a, c, corrected, b]), 'removed', 'corrected', [], true);
+    await reconciliation.settled();
+    commit(11, mix([a, b, c, corrected]), 'corrected', 'moved', [b.id]);
+    await reconciliation.settled();
+    expect(client.prepareMixerRevision.mock.calls.map(([candidate]) => candidate.chains)).toEqual([
+      [[0, 3, 1, 2], []],
+      [[0, 2, 3, 1], []],
+      [[2, 3, 1], []],
+      [[0, 2, 3, 1], []],
+      [[0, 1, 2, 3], []],
+    ]);
+    expect(client.prepareMixerRevision.mock.calls.map(([{ fence }]) => fence.baseRevision)).toEqual(
+      [0n, 1n, 2n, 3n, 4n],
+    );
+    expect(issue.mock.lastCall?.[0]).toMatchObject({ detail: null });
+  });
+
   it.each([false, true])(
     'settles three rapid moves in authored order while preparation is held (refused insert: %s)',
     async (withRefusal) => {

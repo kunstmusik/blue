@@ -38,7 +38,14 @@ export interface MixerHistoryTransition {
 
 interface HeardPlacement {
   readonly site: string;
-  readonly unheard: ReadonlySet<string>;
+  readonly position: number;
+  readonly ranks: ReadonlyMap<string, number>;
+}
+
+interface ReplayedPlacement {
+  readonly settled?: ReadonlyMap<string, HeardPlacement>;
+  readonly interrupted?: ReadonlyMap<string, HeardPlacement>;
+  readonly unsettled: ReadonlySet<string>;
 }
 
 type RevisionClient = Pick<
@@ -101,6 +108,8 @@ interface Gesture {
   readonly mixed: boolean;
   readonly history?: Pick<MixerHistoryTransition, 'beforeStateId' | 'afterStateId' | 'replay'> & {
     readonly before: MixerEndpoint;
+    readonly unsettledBefore: ReadonlySet<string>;
+    readonly movingBefore: ReadonlySet<string>;
   };
   detail?: string;
   failedOwners?: readonly string[];
@@ -252,12 +261,36 @@ function changesOnlyEffectPositions({ before, after, touched, mixed }: Gesture):
   });
 }
 
+function replayDestination(
+  row: readonly MixerEndpointEntry[],
+  authored: ReadonlyMap<string, number>,
+  position: number,
+  placement: HeardPlacement,
+  unsettled: ReadonlySet<string>,
+): number {
+  let first = 0;
+  let last = row.length;
+  for (const [index, { id }] of row.entries()) {
+    const rank = authored.get(id);
+    if (rank === undefined || unsettled.has(id)) continue;
+    if (rank < position) first = index + 1;
+    else last = Math.min(last, index);
+  }
+  // Settled peers follow their authored placement. Within that span, peers
+  // still waiting for an edit use the side on which they last sounded.
+  for (let index = first; index < last; index += 1) {
+    const rank = placement.ranks.get(row[index]!.id);
+    if (rank !== undefined && rank > placement.position) return index;
+  }
+  return last;
+}
+
 function applyGesture(
   audible: MixerEndpoint,
   authored: MixerEndpoint,
   gesture: Gesture,
   owners: LiveMixerStartup['owners'],
-  heardPlacements?: ReadonlyMap<string, HeardPlacement>,
+  replay?: ReplayedPlacement,
 ) {
   const { before, after, touched } = gesture;
   const previous = entries(before);
@@ -279,21 +312,35 @@ function applyGesture(
   const sites = new Map(next.map((site) => [site.key, site.entries]));
   for (const site of after) {
     const row = sites.get(site.key);
+    const ranks = replay && new Map(site.entries.map(({ id }, i) => [id, i]));
     for (let position = site.entries.length - 1; position >= 0; position -= 1) {
       const entry = site.entries[position]!;
       if (!touched.has(entry.id)) continue;
       if (!row) return null;
+      // A later edit may have superseded this very owner's pending move.
+      // An inverse of that edit first recovers the chain that was heard.
+      const interrupted = replay?.interrupted?.get(entry.id);
+      if (interrupted) {
+        const restored = sites.get(interrupted.site);
+        if (!restored) return null;
+        const anchor = restored.findIndex(({ id }) => {
+          const rank = interrupted.ranks.get(id);
+          return rank !== undefined && rank > interrupted.position;
+        });
+        restored.splice(anchor < 0 ? restored.length : anchor, 0, entry);
+        continue;
+      }
+      const placement = replay?.settled?.get(entry.id);
+      if (replay && ranks && placement?.site === site.key) {
+        row.splice(replayDestination(row, ranks, position, placement, replay.unsettled), 0, entry);
+        continue;
+      }
       // An unavailable entry still in the document is a dependency. A removed
-      // entry or one absent from this recorded placement cannot anchor a replay.
-      const placement = heardPlacements?.get(entry.id);
+      // entry that is also absent from audio can no longer anchor the move.
       let successor = position + 1;
       while (successor < site.entries.length) {
         const { id } = site.entries[successor]!;
-        if (
-          heard.has(id) ||
-          (current.has(id) && !(placement?.site === site.key && placement.unheard.has(id)))
-        )
-          break;
+        if (current.has(id) || heard.has(id)) break;
         successor += 1;
       }
       const anchor = site.entries[successor];
@@ -319,6 +366,10 @@ export class LiveMixerReconciliation {
   private owners: Map<string, StartupOwner>;
   private readonly detachedAt = new Map<string, bigint>();
   private readonly heardHistory = new Map<string, Map<string, HeardPlacement>>();
+  private readonly interruptedMoves = new Map<
+    string,
+    { beforeStateId: string; placements: Map<string, HeardPlacement> }
+  >();
   private retainedHistoryStates = new Set<string>();
   private wasReportingIssue = false;
   private deferredReceipt: DeferredReceipt | null = null;
@@ -478,6 +529,13 @@ export class LiveMixerReconciliation {
       for (const state of this.heardHistory.keys()) {
         if (!this.retainedHistoryStates.has(state)) this.heardHistory.delete(state);
       }
+      for (const [state, { beforeStateId }] of this.interruptedMoves) {
+        if (
+          !this.retainedHistoryStates.has(state) ||
+          !this.retainedHistoryStates.has(beforeStateId)
+        )
+          this.interruptedMoves.delete(state);
+      }
     }
     if (sameEndpoint(this.authored, endpoint)) {
       this.authored = endpoint;
@@ -496,9 +554,13 @@ export class LiveMixerReconciliation {
         afterStateId: history.afterStateId,
         replay: history.replay,
         before: this.authored,
+        unsettledBefore: this.unsettledOwners(),
+        movingBefore: new Set(
+          this.gestures.filter(changesOnlyEffectPositions).flatMap(({ touched }) => [...touched]),
+        ),
       },
     };
-    this.rememberPlacement(history?.beforeStateId, this.authored, nextGesture.touched);
+    this.rememberBefore(nextGesture);
     const movesOnly = changesOnlyEffectPositions(nextGesture);
     let related: Gesture[] = [];
     for (const edit of this.gestures) {
@@ -548,37 +610,93 @@ export class LiveMixerReconciliation {
     this.gestures = [];
     this.deferredReceipt = null;
     this.heardHistory.clear();
+    this.interruptedMoves.clear();
+  }
+
+  private unsettledOwners(except?: Gesture): Set<string> {
+    const owners = new Set<string>();
+    for (const gesture of this.gestures) {
+      if (gesture === except) continue;
+      for (const id of gesture.touched) owners.add(id);
+    }
+    return owners;
+  }
+
+  private rememberBefore(gesture: Gesture) {
+    const { history } = gesture;
+    if (!history) return;
+    this.rememberPlacement(
+      history.beforeStateId,
+      history.before,
+      gesture.touched,
+      history.unsettledBefore,
+    );
+    if (
+      history.replay ||
+      ![...gesture.touched].some((id) => history.movingBefore.has(id)) ||
+      !this.retainedHistoryStates.has(history.beforeStateId) ||
+      !this.retainedHistoryStates.has(history.afterStateId)
+    )
+      return;
+    const previous = entries(history.before);
+    const placements = new Map<string, HeardPlacement>();
+    for (const { key, entries: heard } of this.audible) {
+      const ranks = new Map(heard.map(({ id }, i) => [id, i]));
+      for (const [position, entry] of heard.entries()) {
+        const authored = previous.get(entry.id);
+        if (
+          authored &&
+          gesture.touched.has(entry.id) &&
+          history.movingBefore.has(entry.id) &&
+          sameDefinition(authored, entry)
+        )
+          placements.set(entry.id, { site: key, position, ranks });
+      }
+    }
+    if (placements.size)
+      this.interruptedMoves.set(history.afterStateId, {
+        beforeStateId: history.beforeStateId,
+        placements,
+      });
+  }
+
+  private interruptedOnUndo(gesture: Gesture): ReadonlyMap<string, HeardPlacement> | undefined {
+    const { history } = gesture;
+    if (!history?.replay) return;
+    const interrupted = this.interruptedMoves.get(history.beforeStateId);
+    // Only the inverse of the interrupting edit can recover its heard position.
+    if (interrupted?.beforeStateId === history.afterStateId) return interrupted.placements;
   }
 
   private rememberPlacement(
     state: string | undefined,
     authored: MixerEndpoint,
     touched: ReadonlySet<string>,
+    unsettled: ReadonlySet<string>,
   ) {
-    if (!state || !this.retainedHistoryStates.has(state)) return;
-    const audibleOwners = entries(this.audible);
+    if (!state || !unsettled.size || !this.retainedHistoryStates.has(state)) return;
     const audibleSites = new Map(this.audible.map((site) => [site.key, site.entries]));
     for (const site of authored) {
       const heard = audibleSites.get(site.key);
       if (!heard?.some(({ id, kind }) => kind === 'effect' && touched.has(id))) continue;
-      const projected = site.entries.filter(({ id }) => audibleOwners.has(id));
-      const positions = new Map(heard.map(({ id }, i) => [id, i]));
-      if (projected.length !== heard.length || projected.some(({ id }) => !positions.has(id)))
+      const projected = site.entries.filter(({ id }) => !unsettled.has(id));
+      const confirmed = heard.filter(({ id }) => !unsettled.has(id));
+      // Ordinary history already knows the full order of a settled chain.
+      if (projected.length === site.entries.length && confirmed.length === heard.length) continue;
+      const ranks = new Map(heard.map(({ id }, i) => [id, i]));
+      if (projected.length !== confirmed.length || projected.some(({ id }) => !ranks.has(id)))
         continue;
-      const unheard = new Set(
-        site.entries.filter(({ id }) => !audibleOwners.has(id)).map(({ id }) => id),
-      );
-      if (!unheard.size) continue;
       const placements = this.heardHistory.get(state) ?? new Map<string, HeardPlacement>();
       for (const [position, entry] of projected.entries()) {
         if (entry.kind !== 'effect' || !touched.has(entry.id)) continue;
-        const audiblePosition = positions.get(entry.id)!;
-        // Independent moves can reorder peers on either side of this owner.
+        const audiblePosition = ranks.get(entry.id)!;
+        // Validate this owner against the settled peers and remember its real
+        // position relative to peers whose independent work is still queued.
         if (
           sameDefinition(entry, heard[audiblePosition]!) &&
-          projected.every(({ id }, i) => i < position === positions.get(id)! < audiblePosition)
+          projected.every(({ id }, i) => i < position === ranks.get(id)! < audiblePosition)
         ) {
-          placements.set(entry.id, { site: site.key, unheard });
+          placements.set(entry.id, { site: site.key, position: audiblePosition, ranks });
         }
       }
       if (placements.size) this.heardHistory.set(state, placements);
@@ -670,23 +788,23 @@ export class LiveMixerReconciliation {
           ? await this.observeRetirement(gesture.touched)
           : new Set<string>();
       if (!this.current() || !this.gestures.includes(gesture)) continue;
-      if (gesture.history)
-        this.rememberPlacement(
-          gesture.history.beforeStateId,
-          gesture.history.before,
-          gesture.touched,
-        );
+      this.rememberBefore(gesture);
       const placements = gesture.history?.replay
         ? this.heardHistory.get(gesture.history.afterStateId)
         : undefined;
-      const next = applyGesture(this.audible, this.authored, gesture, this.owners, placements);
+      const interrupted = this.interruptedOnUndo(gesture);
+      const replay = (placements || interrupted) && {
+        settled: placements,
+        interrupted,
+        unsettled: this.unsettledOwners(gesture),
+      };
+      const next = applyGesture(this.audible, this.authored, gesture, this.owners, replay);
       if (!next) {
         gesture.waitingOn = this.audible;
         continue;
       }
       if (sameEndpoint(this.audible, next)) {
-        this.rememberPlacement(gesture.history?.afterStateId, gesture.after, gesture.touched);
-        this.remove(gesture);
+        this.finishGesture(gesture);
         continue;
       }
       const candidate = this.plan(gesture, next, expired);
@@ -700,8 +818,7 @@ export class LiveMixerReconciliation {
         candidate.chains.every((chain, i) => chain.toString() === oldChains[i]?.toString())
       ) {
         this.audible = next;
-        this.rememberPlacement(gesture.history?.afterStateId, gesture.after, gesture.touched);
-        this.remove(gesture);
+        this.finishGesture(gesture);
         continue;
       }
       const result = await this.publish(gesture, candidate, next);
@@ -819,10 +936,9 @@ export class LiveMixerReconciliation {
     this.owners = candidate.owners;
     this.audible = next;
     this.audibleRevision = result.audibleRevision;
-    this.rememberPlacement(gesture.history?.afterStateId, gesture.after, gesture.touched);
+    this.finishGesture(gesture);
     this.reconcileAdoptedControls(candidate.preparedControls);
     if (candidate.coldIds.length) this.options.onColdApplied?.(candidate.coldIds);
-    this.remove(gesture);
   }
 
   private reconcileAdoptedControls(prepared: ReadonlyMap<string, MixerEndpointEntry>) {
@@ -858,8 +974,31 @@ export class LiveMixerReconciliation {
     }
   }
 
-  private remove(gesture: Gesture) {
-    this.gestures = this.gestures.filter((edit) => edit !== gesture);
+  private finishGesture(gesture: Gesture) {
+    const index = this.gestures.indexOf(gesture);
+    const interrupted = this.interruptedOnUndo(gesture);
+    const restored = interrupted ? [...gesture.touched].filter((id) => interrupted.has(id)) : [];
+    if (gesture.history) {
+      const unsettled = this.unsettledOwners(gesture);
+      for (const id of restored) unsettled.add(id);
+      this.rememberPlacement(
+        gesture.history.afterStateId,
+        gesture.after,
+        gesture.touched,
+        unsettled,
+      );
+    }
+    // An obsolete receipt still updates the audible graph, but its earlier
+    // move intent is now superseded by the newer edit that owns this effect.
+    if (index < 0) return;
+    const pending = restored.map((id): Gesture => ({
+      revision: gesture.revision,
+      before: this.audible,
+      after: gesture.after,
+      touched: new Set([id]),
+      mixed: false,
+    }));
+    this.gestures.splice(index, 1, ...pending);
   }
 
   private async observeRetirement(restoring: ReadonlySet<string>): Promise<ReadonlySet<string>> {

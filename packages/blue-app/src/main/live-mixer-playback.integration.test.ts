@@ -1559,16 +1559,23 @@ it
 );
 
 it.runIf(requireColdMixer).each([
-  ['first removal', 0, 'after', 'remove'],
-  ['middle removal', 1, 'after', 'remove'],
-  ['last removal', 2, 'after', 'remove'],
-  ['removal after the refused effect', 1, 'before', 'remove'],
-  ['removal on a separate chain', 1, 'other', 'remove'],
-  ['move to Post', 1, 'after', 'move'],
-  ['reorder in Pre', 1, 'after', 'reorder'],
+  ['first removal', 0, 'after', 'remove', null],
+  ['middle removal', 1, 'after', 'remove', null],
+  ['last removal', 2, 'after', 'remove', null],
+  ['removal after the refused effect', 1, 'before', 'remove', null],
+  ['removal on a separate chain', 1, 'other', 'remove', null],
+  ['move to Post', 1, 'after', 'move', null],
+  ['reorder in Pre', 1, 'after', 'reorder', null],
+  ['removal while a reorder waits in Pre', 0, 'after', 'remove', 'same'],
+  ['removal while a move into Pre waits', 0, 'after', 'remove', 'incoming'],
+  ['removal while a move out of Pre waits', 0, 'after', 'remove', 'outgoing'],
+  ['removal while a reorder waits in Post', 0, 'after', 'remove', 'independent'],
+  ['removal of the owner waiting to reorder', 0, 'after', 'remove', 'own-reorder'],
+  ['removal of the owner waiting to cross chains', 0, 'after', 'remove', 'own-cross'],
+  ['accepted move of the owner waiting to reorder', 0, 'after', 'move', 'own-reorder'],
 ] as const)(
   'restores the heard owner on Undo and Redo of %s',
-  async (_label, position, relation, action) => {
+  async (_label, position, relation, action, waiting) => {
     if (!enginePath || !existsSync(enginePath))
       throw new Error('Set BLUE_ENGINE_PATH to a live-mixer sidecar.');
     const captureRoot = process.env.BLUE_LIVE_MIXER_TEST_CAPTURE_ROOT;
@@ -1602,7 +1609,9 @@ it.runIf(requireColdMixer).each([
     reconcileMixerWithArrangement(data);
     const master = mixer.getMaster();
     const channelId = getMixerChannelSnapshotId(master);
-    for (const [i, id] of ['A', 'B', 'C'].entries()) {
+    const initialPost = waiting ? [3, 4] : [];
+    const names = waiting ? ['A', 'B', 'C', 'D', 'E'] : ['A', 'B', 'C'];
+    for (const [i, id] of names.entries()) {
       const effect = new Effect();
       effect.setName(id);
       effect.setCode(
@@ -1614,7 +1623,7 @@ it.runIf(requireColdMixer).each([
           'aout2 = ain2',
         ].join('\n'),
       );
-      master.getPreEffects().push(effect);
+      (i < 3 ? master.getPreEffects() : master.getPostEffects()).push(effect);
       getMixerEntrySnapshotId(effect, id);
     }
     ensureMixerEditorIdentities(data);
@@ -1672,26 +1681,60 @@ it.runIf(requireColdMixer).each([
         ({ key }) => key === `${master.getRuntimeIdentity()}:post`,
       );
       expect([pre, post].every((i) => i >= 0)).toBe(true);
-      const invalid = new Effect();
-      invalid.setName('X');
-      invalid.setCode('aout1 delay ain1, -1\naout2 = ain2');
-      await commit('Add Mixer Effect', {
-        type: 'addEffectFromLibrary',
-        channelId,
-        chain: relation === 'other' ? 'post' : 'pre',
-        insertIndex: relation === 'other' ? 0 : position + (relation === 'before' ? 0 : 1),
-        entryId: 'X',
-        libraryEffectId: '__new__',
-        effectXml: invalid.saveAsXML().toXml(),
-      });
+      const reject = async (id: string, chain: 'pre' | 'post', insertIndex: number) => {
+        const invalid = new Effect();
+        invalid.setName(id);
+        invalid.setCode('aout1 delay ain1, -1\naout2 = ain2');
+        await commit('Add Mixer Effect', {
+          type: 'addEffectFromLibrary',
+          channelId,
+          chain,
+          insertIndex,
+          entryId: id,
+          libraryEffectId: '__new__',
+          effectXml: invalid.saveAsXML().toXml(),
+        });
+      };
+      const refusedChain = relation === 'other' || waiting === 'own-cross' ? 'post' : 'pre';
+      const refusedIndex =
+        relation === 'other'
+          ? 0
+          : waiting === 'own-reorder'
+            ? 2
+            : position + (relation === 'before' ? 0 : 1);
+      await reject('X', refusedChain, refusedIndex);
       await vi.waitFor(() => expect(issues.at(-1)).toMatchObject({ owners: ['X'] }), {
         timeout: coldReplyTimeout,
       });
+      const hasY = waiting === 'outgoing' || waiting === 'independent';
+      if (hasY) await reject('Y', 'post', 2);
+      if (waiting === 'incoming' || waiting === 'outgoing' || waiting === 'own-cross') {
+        const incoming = waiting === 'incoming';
+        await commit('Move Mixer Effect', {
+          type: 'moveChainEntryAcrossChains',
+          fromChannelId: channelId,
+          fromChain: incoming ? 'post' : 'pre',
+          toChannelId: channelId,
+          toChain: incoming ? 'pre' : 'post',
+          entryId: incoming ? 'D' : waiting === 'own-cross' ? 'A' : 'C',
+          index: waiting === 'outgoing' ? 2 : 1,
+        });
+      } else if (waiting) {
+        const inPost = waiting === 'independent';
+        await commit('Reorder Mixer Effect', {
+          type: 'reorderChainEntry',
+          channelId,
+          chain: inPost ? 'post' : 'pre',
+          entryId: inPost ? 'D' : waiting === 'same' ? 'C' : 'A',
+          from: waiting === 'same' ? 3 : 0,
+          to: 1,
+        });
+      }
       const refusedState = project.read().stateId;
       const slots = [0, 1, 2];
       const entryId = ['A', 'B', 'C'][position]!;
       const changedPre = slots.filter((i) => i !== position);
-      const changedPost = action === 'move' ? [position] : [];
+      const changedPost = action === 'move' ? [position, ...initialPost] : initialPost;
       if (action === 'reorder') changedPre.push(position);
       const waitUntilAudible = (
         audibleRevision: bigint,
@@ -1699,6 +1742,8 @@ it.runIf(requireColdMixer).each([
         postRow: number[],
         draining: number,
         elapsed = 1024n,
+        affected: string[] = ['X'],
+        coldOwned = 0,
       ) =>
         vi.waitFor(
           async () => {
@@ -1709,11 +1754,14 @@ it.runIf(requireColdMixer).each([
               ready: true,
               audibleRevision,
               draining,
-              coldOwned: 0,
+              coldOwned,
             });
             expect([snapshot!.chains[pre], snapshot!.chains[post]]).toEqual([preRow, postRow]);
             expect(frame).toBeGreaterThan(snapshot!.lastApplied!.sampleFrame + elapsed);
-            expect(issues.at(-1)).toMatchObject({ owners: ['X'], detail: expect.any(String) });
+            expect(issues.at(-1)).toMatchObject({
+              owners: affected,
+              detail: affected.length ? expect.any(String) : null,
+            });
             expect(bridge.getActiveSession()).toBe(session);
           },
           { timeout: coldReplyTimeout },
@@ -1741,7 +1789,7 @@ it.runIf(requireColdMixer).each([
         await commit('Remove Mixer Effect', {
           type: 'removeChainEntry',
           channelId,
-          chain: 'pre',
+          chain: waiting === 'own-cross' ? 'post' : 'pre',
           entryId,
         });
       const changedState = project.read().stateId;
@@ -1758,11 +1806,95 @@ it.runIf(requireColdMixer).each([
       });
       // The restore starts with zero wet gain. Let each feedback delay sound
       // before Redo so the reset-owner negative can isolate the Undo window.
-      await waitUntilAudible(2n, slots, [], 0, 4096n);
+      await waitUntilAudible(2n, slots, initialPost, 0, 4096n);
       expect(
         await history.redo(context.nextRedoRequest(documentId, project.read().revision)),
       ).toMatchObject({ status: 'committed', stateId: changedState });
       await waitUntilAudible(3n, changedPre, changedPost, draining);
+      const expectedRows = [
+        [changedPre, changedPost],
+        [slots, initialPost],
+        [changedPre, changedPost],
+      ];
+      const corrected = new Map<number, Effect>();
+      if (waiting) {
+        expect(
+          await history.undo(context.nextUndoRequest(documentId, project.read().revision)),
+        ).toMatchObject({ status: 'committed', stateId: refusedState });
+        await waitUntilAudible(4n, slots, initialPost, 0);
+        expectedRows.push([slots, initialPost]);
+
+        const correct = async (id: string, chain: 'pre' | 'post', token: number) => {
+          await commit('Correct Mixer Effect', {
+            type: 'updateEffect',
+            channelId,
+            chain,
+            entryId: id,
+            patch: { code: `aout1 = ain1 * ${id === 'X' ? '0.875' : '0.625'}\naout2 = ain2` },
+          });
+          const current = project.read().data!.getMixer().getMaster();
+          const row = chain === 'pre' ? current.getPreEffects() : current.getPostEffects();
+          corrected.set(
+            token,
+            row.find(
+              (entry): entry is Effect => entry instanceof Effect && entry.getName() === id,
+            )!,
+          );
+        };
+        const orders = {
+          same: { admitted: [[0, 5, 1, 2], initialPost], final: [[0, 2, 5, 1], initialPost] },
+          incoming: { admitted: [[0, 5, 1, 2], initialPost], final: [[0, 3, 5, 1, 2], [4]] },
+          outgoing: {
+            admitted: [[0, 5, 1, 2], initialPost],
+            final: [
+              [0, 5, 1],
+              [3, 4, 2, 6],
+            ],
+          },
+          independent: {
+            admitted: [[0, 5, 1, 2], initialPost],
+            final: [
+              [0, 5, 1, 2],
+              [4, 3, 6],
+            ],
+          },
+          'own-cross': {
+            admitted: [
+              [0, 1, 2],
+              [3, 5, 4],
+            ],
+            final: [
+              [1, 2],
+              [3, 0, 5, 4],
+            ],
+          },
+          'own-reorder': {
+            admitted: [[0, 1, 5, 2], initialPost],
+            final: [[1, 0, 5, 2], initialPost],
+          },
+        };
+        const { admitted, final } = orders[waiting];
+        await correct('X', refusedChain, 5);
+        expectedRows.push(admitted);
+        if (hasY) {
+          await waitUntilAudible(5n, [0, 5, 1, 2], initialPost, 0, 1024n, ['Y'], 1);
+          await correct('Y', 'post', 6);
+          expectedRows.push([
+            [0, 5, 1, 2],
+            [3, 4, 6],
+          ]);
+        }
+        expectedRows.push(final);
+        await waitUntilAudible(
+          BigInt(expectedRows.length),
+          final[0]!,
+          final[1]!,
+          0,
+          1024n,
+          [],
+          hasY ? 2 : 1,
+        );
+      }
       await bridge.stopEngine(false);
 
       const edits = (await readFile(editsPath, 'utf8'))
@@ -1770,20 +1902,22 @@ it.runIf(requireColdMixer).each([
         .split('\n')
         .map((line) => JSON.parse(line) as LiveMixerDeviceEdit);
       const adopted = edits.filter(({ outcome }) => outcome === 'applied');
-      expect(adopted.map(({ chains }) => [chains[pre], chains[post]])).toEqual([
-        [changedPre, changedPost],
-        [slots, []],
-        [changedPre, changedPost],
-      ]);
-      const changedMixer = baseline.historyCopy().getMixer();
-      const changedMaster = changedMixer.getMaster();
-      const oldRow = [...changedMaster.getPreEffects()];
-      changedMaster.getPreEffects().splice(0, slots.length, ...changedPre.map((i) => oldRow[i]!));
-      changedMaster.getPostEffects().push(...changedPost.map((i) => oldRow[i]!));
+      expect(adopted.map(({ chains }) => [chains[pre], chains[post]])).toEqual(expectedRows);
+      const referenceMixer = ([preRow, postRow]: number[][]) => {
+        const mix = baseline.historyCopy().getMixer();
+        const output = mix.getMaster();
+        const pre = output.getPreEffects();
+        const post = output.getPostEffects();
+        const warm = [...pre, ...post];
+        const effect = (id: number) => warm[id] ?? corrected.get(id)!;
+        pre.splice(0, pre.length, ...preRow!.map(effect));
+        post.splice(0, post.length, ...postRow!.map(effect));
+        return mix;
+      };
       const timeline = adopted.map(({ sampleFrame, order }, index) => ({
         frame: Number(sampleFrame),
         order,
-        mixer: index === 1 ? baseline.getMixer() : changedMixer,
+        mixer: referenceMixer(expectedRows[index]!),
       }));
       const capture = masterFile(pcmPath, 48000);
       const renderReference = async (name: string, actions: typeof timeline) => {
@@ -1809,7 +1943,7 @@ it.runIf(requireColdMixer).each([
         const wrong = await renderReference('reset-on-undo', [
           timeline[0]!,
           { ...timeline[1]!, mixer: reset },
-          timeline[2]!,
+          ...timeline.slice(2),
         ]);
         const mismatch = Math.floor(
           capture.samples.findIndex((sample, i) => sample !== wrong[i]) / 2,
