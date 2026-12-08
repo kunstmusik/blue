@@ -125,6 +125,7 @@ import { EngineClient } from '../src/engine-client';
 import {
   BLUE_ENGINE_PROTOCOL_VERSION,
   AUTOMATION_DECIMAL_FEATURE,
+  LIVE_MIXER_REVISION_FEATURE,
   BATCH_AUTOMATIONS_FEATURE,
   RUNTIME_SCORE_FEATURE,
   RUNTIME_SCORE_CLIPS_FEATURE,
@@ -159,6 +160,12 @@ import type {
   RuntimeScoreResultCode,
   RuntimeScoreTransportState,
 } from '../src/runtime-score-protocol';
+
+import {
+  CMD_MIXER_REVISION_INSPECT,
+  CMD_MIXER_REVISION_PUBLISH,
+  type MixerRevisionFence,
+} from '../src/mixer-revision-protocol';
 
 function encodeOkResponse(payload = ''): Buffer {
   const payloadBuffer = Buffer.from(payload, 'utf-8');
@@ -665,6 +672,73 @@ describe('EngineClient', () => {
       CMD_CREATE_ENGINE,
     ]);
     request.responses.push(encodeOkResponse());
+    await client.disconnect();
+  });
+
+  it.each([false, true])(
+    'recovers a lost mixer receipt or retries the same request (seen %s)',
+    async (seen) => {
+      const client = new EngineClient({ endpoint: 'tcp://localhost:5555' });
+      await client.connect();
+      const socket = mockState.requestInstances[0]!;
+      socket.responses.push(
+        encodeOkResponse(
+          capabilities(BLUE_ENGINE_PROTOCOL_VERSION, [
+            AUTOMATION_DECIMAL_FEATURE,
+            LIVE_MIXER_REVISION_FEATURE,
+          ]),
+        ),
+        encodeOkResponse(),
+      );
+      await expect(client.createEngine()).resolves.toMatchObject({ ok: true });
+      const fence: MixerRevisionFence = {
+        documentId: 'doc:music',
+        engineGeneration: 3n,
+        requestId: 7n,
+        baseRevision: 0n,
+        desiredRevision: 10n,
+      };
+      const receipt = (applied: boolean) => {
+        const payload = Buffer.alloc(47);
+        payload.writeUInt8(applied ? 3 : 0, 0);
+        payload.writeBigUInt64LE(fence.engineGeneration, 1);
+        payload.writeBigUInt64LE(applied ? 1n : 0n, 9);
+        payload.writeBigUInt64LE(fence.requestId, 17);
+        payload.writeBigUInt64LE(fence.desiredRevision, 25);
+        payload.writeBigUInt64LE(applied ? 384n : 0n, 33);
+        return encodeOkBinaryResponse(payload);
+      };
+      socket.responses.push(new Error('lost reply'));
+      mockState.onRequestCreated = (next) => {
+        next.responses.push(receipt(seen));
+        if (!seen) next.responses.push(receipt(true));
+      };
+      await expect(client.publishMixerRevision(fence)).resolves.toEqual({
+        ok: true,
+        receipt: { outcome: 'applied', audibleRevision: 1n, sampleFrame: 384n, order: 0 },
+      });
+      const recovered = mockState.requestInstances[1]!;
+      expect(recovered.sent.map((message) => message[0])).toEqual(
+        seen
+          ? [CMD_MIXER_REVISION_INSPECT]
+          : [CMD_MIXER_REVISION_INSPECT, CMD_MIXER_REVISION_PUBLISH],
+      );
+      expect(recovered.sent[0]!.subarray(5)).toEqual(socket.sent[2]!.subarray(5));
+      recovered.responses.push(encodeOkResponse());
+      await client.disconnect();
+    },
+  );
+
+  it('keeps the optional mixer sidecar disabled for an older engine', async () => {
+    const client = new EngineClient({ endpoint: 'tcp://localhost:5555' });
+    await client.connect();
+    const socket = mockState.requestInstances[0]!;
+    socket.responses.push(encodeOkResponse(capabilities()), encodeOkResponse());
+    await expect(client.createEngine()).resolves.toMatchObject({ ok: true });
+    expect(client.supportsLiveMixerRevision()).toBe(false);
+    await expect(client.getMixerRevisionStatus()).resolves.toMatchObject({ ok: false });
+    expect(socket.sent).toHaveLength(2);
+    socket.responses.push(encodeOkResponse());
     await client.disconnect();
   });
 

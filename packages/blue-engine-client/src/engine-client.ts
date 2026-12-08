@@ -14,6 +14,7 @@ import {
   ORDERED_GATE_WRITE_FEATURE,
   BATCH_AUTOMATIONS_FEATURE,
   MIXER_METERING_FEATURE,
+  LIVE_MIXER_REVISION_FEATURE,
   RUNTIME_SCORE_FEATURE,
   RUNTIME_SCORE_CLIPS_FEATURE,
   RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
@@ -115,6 +116,27 @@ import {
   type RuntimeScoreSharedResult,
   type RuntimeScoreSharedSnapshot,
 } from './runtime-score-shared-protocol';
+
+import {
+  CMD_MIXER_REVISION_CANCEL,
+  CMD_MIXER_REVISION_INSPECT,
+  CMD_MIXER_REVISION_PREPARE,
+  CMD_MIXER_REVISION_PUBLISH,
+  CMD_MIXER_REVISION_STATUS,
+  CMD_MIXER_STRING_WRITE,
+  CMD_MIXER_NUMBER_WRITE,
+  decodeMixerRevisionReceipt,
+  decodeMixerRevisionStatus,
+  encodeMixerRevisionCommand,
+  encodeMixerStringWrite,
+  encodeMixerNumberWrite,
+  type MixerRevisionCandidate,
+  type MixerRevisionFence,
+  type MixerRevisionReply,
+  type MixerRevisionStatus,
+  type MixerStringWrite,
+  type MixerNumberWrite,
+} from './mixer-revision-protocol';
 
 // Status codes (from engine protocol)
 const STATUS_OK = 0x00;
@@ -612,6 +634,152 @@ export class EngineClient {
       state: decodeEngineStatePayload(resp.payload),
       message: resp.message,
     };
+  }
+
+  supportsLiveMixerRevision(): boolean {
+    return this.featureGuard(LIVE_MIXER_REVISION_FEATURE, 'Live mixer revisions').ok;
+  }
+
+  async getMixerRevisionStatus(): Promise<
+    { ok: true; status: MixerRevisionStatus } | { ok: false; message: string }
+  > {
+    const guard = this.featureGuard(LIVE_MIXER_REVISION_FEATURE, 'Live mixer revisions');
+    if (!guard.ok) return guard;
+    const response = await this.sendRaw(CMD_MIXER_REVISION_STATUS);
+    if (!response.ok) return { ok: false, message: response.message };
+    try {
+      return { ok: true, status: decodeMixerRevisionStatus(response.payload) };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  prepareMixerRevision(candidate: MixerRevisionCandidate): Promise<MixerRevisionReply> {
+    return this.sendMixerRevision(
+      CMD_MIXER_REVISION_PREPARE,
+      candidate.fence,
+      candidate.chains,
+      undefined,
+      candidate.coldOwners,
+    );
+  }
+
+  publishMixerRevision(
+    fence: MixerRevisionFence,
+    canSend?: () => boolean,
+  ): Promise<MixerRevisionReply> {
+    return this.sendMixerRevision(CMD_MIXER_REVISION_PUBLISH, fence, undefined, canSend);
+  }
+
+  cancelMixerRevision(fence: MixerRevisionFence): Promise<MixerRevisionReply> {
+    return this.sendMixerRevision(CMD_MIXER_REVISION_CANCEL, fence);
+  }
+
+  inspectMixerRevision(fence: MixerRevisionFence): Promise<MixerRevisionReply> {
+    return this.sendMixerRevision(CMD_MIXER_REVISION_INSPECT, fence);
+  }
+
+  writeMixerString(update: MixerStringWrite, canSend?: () => boolean): Promise<MixerRevisionReply> {
+    return this.writeMixerControl(
+      CMD_MIXER_STRING_WRITE,
+      update.fence,
+      () => encodeMixerStringWrite(update),
+      canSend,
+    );
+  }
+
+  writeMixerNumber(update: MixerNumberWrite, canSend?: () => boolean): Promise<MixerRevisionReply> {
+    return this.writeMixerControl(
+      CMD_MIXER_NUMBER_WRITE,
+      update.fence,
+      () => encodeMixerNumberWrite(update),
+      canSend,
+    );
+  }
+
+  private async writeMixerControl(
+    command: number,
+    fence: MixerRevisionFence,
+    encode: () => Buffer,
+    canSend?: () => boolean,
+  ): Promise<MixerRevisionReply> {
+    const guard = this.featureGuard(LIVE_MIXER_REVISION_FEATURE, 'Live mixer revisions');
+    if (!guard.ok) return guard;
+    try {
+      const { response, unreliableReply } = await this.sendRawWithTransport(
+        command,
+        binaryCommand(command, encode()),
+        canSend,
+        'The mixer effect control binding is no longer current.',
+      );
+      if (!response.ok)
+        return {
+          ok: false,
+          message: response.message,
+          ...(unreliableReply ? { uncertain: true } : {}),
+        };
+      return { ok: true, receipt: decodeMixerRevisionReceipt(response.payload, fence) };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  private async sendMixerRevision(
+    command: number,
+    fence: MixerRevisionFence,
+    chains?: MixerRevisionCandidate['chains'],
+    canSend?: () => boolean,
+    coldOwners?: MixerRevisionCandidate['coldOwners'],
+  ): Promise<MixerRevisionReply> {
+    const guard = this.featureGuard(LIVE_MIXER_REVISION_FEATURE, 'Live mixer revisions');
+    if (!guard.ok) return guard;
+    let payload: Buffer;
+    try {
+      payload = encodeMixerRevisionCommand(fence, chains, coldOwners);
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+    const send = async (kind: number, body: Buffer, isCurrent?: () => boolean) => {
+      const { response, unreliableReply } = await this.sendRawWithTransport(
+        kind,
+        binaryCommand(kind, body),
+        isCurrent,
+        'Mixer edit superseded before publication.',
+      );
+      if (!response.ok) {
+        return {
+          ok: false,
+          message: response.message,
+          ...(unreliableReply ? { uncertain: true } : {}),
+        } satisfies MixerRevisionReply;
+      }
+      try {
+        return {
+          ok: true,
+          receipt: decodeMixerRevisionReceipt(response.payload, fence),
+        } satisfies MixerRevisionReply;
+      } catch (error) {
+        return {
+          ok: false,
+          message: error instanceof Error ? error.message : String(error),
+          uncertain: true,
+        } satisfies MixerRevisionReply;
+      }
+    };
+
+    const attempt = await send(command, payload, canSend);
+    if (attempt.ok || !attempt.uncertain || command === CMD_MIXER_REVISION_INSPECT) return attempt;
+    const inspected = await send(CMD_MIXER_REVISION_INSPECT, encodeMixerRevisionCommand(fence));
+    if (!inspected.ok) return attempt;
+    const { outcome } = inspected.receipt;
+    if (
+      outcome === 'unknown' ||
+      (outcome === 'prepared' && command !== CMD_MIXER_REVISION_PREPARE) ||
+      (outcome === 'pending' && command === CMD_MIXER_REVISION_CANCEL)
+    ) {
+      return send(command, payload, canSend);
+    }
+    return inspected;
   }
 
   supportsRuntimeScore(): boolean {
@@ -1284,7 +1452,7 @@ export class EngineClient {
    */
   async setChannels(
     entries: readonly BatchChannelEntry[],
-    options?: { orderedGateWrite?: boolean },
+    options?: { orderedGateWrite?: boolean; canSend?: () => boolean },
   ): Promise<BatchChannelWriteResult> {
     if (!this.socket) {
       return { ok: false, message: 'EngineClient not connected.' };
@@ -1320,6 +1488,8 @@ export class EngineClient {
     const { response, unreliableReply } = await this.sendRawWithTransport(
       CMD_BATCH_SET_CHANNELS,
       data,
+      options?.canSend,
+      'The mixer effect binding is no longer current.',
     );
     if (
       unreliableReply ||
