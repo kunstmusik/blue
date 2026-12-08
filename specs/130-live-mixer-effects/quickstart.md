@@ -263,5 +263,46 @@ the final tail, matched the independent stock performance exactly. Omitting
 the insertion from the reference first diverged at frame 130560. The captured
 64-bit PCM SHA-256 was
 `4d50c5b2daa7671651f4a3fdd92cd9bcf8ee65f2be57c496a366b94110537c33`.
-Complete driver callback coverage and the paired CPU budget remain open in
-T037–T038.
+
+### Mac CoreAudio deadline and continuity measurements
+
+An opt-in [AuHAL observer](../../docs/performance-testing.md#macos-coreaudio-capture)
+recorded the complete callback timeline and stereo float output for the
+packaged 48-effect Score Render on Play workload on December 8, 2026. The
+MacBook Pro Speakers ran on macOS 27.0.1 at 48 kHz with 64-frame Csound
+control blocks and stock double Csound `1a2665f95`. Requested Csound buffers
+were `-b256 -B512` for 256 frames and `-b512 -B1024` for 512 frames.
+The packaged sidecar SHA-256 was
+`eca14326a405f854d59122f05bfc6d9491799e71ec0c005b3fdf43509e2a5f8b`.
+
+| Actual callback | Variant | Performing core | Callback p99 / worst | Physical PCM |
+| --- | --- | ---: | ---: | --- |
+| 256 | Direct | 6.508% | 11.5 / 62.8 µs | All 768064 frames matched |
+| 256 | Five Mixer edits | 6.547% | 12.2 / 154.9 µs | All 768064 frames matched |
+| 512 | Direct | 5.482% | 47.4 / 242.3 µs | All 768064 frames matched |
+| 512 | Five Mixer edits, repeat | 6.336% | 49.7 / 337.8 µs | One inserted 512-frame silent buffer |
+
+The 256-frame pair had 3001 aligned callbacks per run, with zero missed
+deadlines, overloads or timestamp gaps. The paired steady-state CPU difference
+was +0.039 percentage points. The five edits took effect at frames 113664,
+145664, 156672, 159232 and 161024. The native Master matched the stock reference
+through the final tail. Omitting the new effect first diverged at frame 145664.
+The native PCM SHA-256 was
+`a1a0c397c4718e13e3997f416fa2345789619de2f052b8bec132615bbdd2ef54`.
+
+Both 512-frame edited runs met every measured render callback deadline and had
+no HAL overload notifications. The output contained a complete inserted silent
+buffer at native frame 266240 in the first run and at frame 94208 in the
+repeat. The repeat's silence preceded its first Mixer edit. The native Master
+and stock replay still matched in both runs. The 512-frame direct trial and a
+separate live-dispatcher trial with no edits had continuous output. In the
+first edited run, native status at frame 752000 reported 48 active effects, no
+draining effects and one audible retirement. It reported 49 resident
+allocations and an audible ownership high-water count of 49.
+
+The raw local trials are under `/private/tmp/blue130-coreaudio-evidence/`
+with callback PCM, native Master, exact CPU endpoints, edit receipts and
+stock comparison logs. The Mac 512-frame continuity failure remains open.
+The 256 result covers one Score pair. Repeated pairs, other transport/lifetime
+profiles and physical Windows and Linux results are still required for T038
+and SC-004.
