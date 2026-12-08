@@ -2,6 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { expect, it } from 'vite-plus/test';
+import { BlueData as AppProject } from '@blue/data';
+import { reconcileMixerWithArrangement } from '../shared/project-editor';
 import { BlueData } from '../../../blue-data/src/blue-data';
 import { buildLiveMixerReference } from '../../../blue-data/src/blue-data/csd-performed-mixer';
 import {
@@ -9,11 +11,9 @@ import {
   type PerformedTimelineAction,
 } from '../../../blue-data/src/blue-data/shared-playback-reference';
 import { createSharedPlaybackStemWav } from '../../../blue-data/src/test-support/shared-playback-project';
+import { decodeWavFile } from '../../../blue-data/src/test-support/csd-render-fixtures';
 import {
-  assertExactRenderAudio,
-  decodeWavFile,
-} from '../../../blue-data/src/test-support/csd-render-fixtures';
-import {
+  verifyLiveMixerCapture,
   verifyLiveMixerEdits,
   type LiveMixerDeviceEdit,
 } from '../test-support/live-mixer-device-edits';
@@ -96,7 +96,8 @@ function rootDirectory() {
 
 function prepare(directory: string) {
   mkdirSync(directory, { recursive: true });
-  const project = liveMixerWorkload();
+  const project = AppProject.loadFromString(liveMixerWorkload().saveToString());
+  reconcileMixerWithArrangement(project);
   const xml = project.saveToString();
   const stem = createSharedPlaybackStemWav(sampleRate);
   writeFileSync(join(directory, 'fixture.blue'), xml);
@@ -194,7 +195,12 @@ function compareAudio(
     stock.status === 0,
     'Stock Csound replay failed. See ' + join(replay, 'stock.log'),
   );
-  assertExactRenderAudio(decodeWavFile(join(replay, 'performed.wav')), master);
+  verifyLiveMixerCapture(
+    decodeWavFile(join(replay, 'performed.wav')),
+    master,
+    observation.warmupFrames + observation.endFrame,
+    profile === 'score',
+  );
   return {
     frames: master.frames,
     referenceSha256: sha256(readFileSync(join(replay, 'performed.wav'))),
@@ -208,6 +214,10 @@ function verify(
 ) {
   const work = join(root, 'workload');
   const original = readFileSync(attachedEvidence(work, 'fixture.blue'), 'utf8');
+  // Reproduce the application’s source-strip summing order for existing device fixtures, too.
+  const openedProject = AppProject.loadFromString(original);
+  reconcileMixerWithArrangement(openedProject);
+  const loadedXml = openedProject.saveToString();
   const stem = readFileSync(attachedEvidence(work, 'stem.wav'));
   const manifest = readEvidence<{ projectSha256: string; stemSha256: string }>(
     join(work, 'workload.json'),
@@ -293,7 +303,7 @@ function verify(
             : { rows: [], readyMs: [], appliedMs: [], readyToAppliedFrames: [] };
         const capture = compareAudio(
           trial,
-          BlueData.loadFromString(original),
+          BlueData.loadFromString(loadedXml),
           profile,
           o,
           edits.rows,

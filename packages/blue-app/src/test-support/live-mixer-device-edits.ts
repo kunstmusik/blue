@@ -1,6 +1,28 @@
+import { assertExactRenderAudio } from '../../../blue-data/src/test-support/csd-render-fixtures';
 import { decimal, requireEvidence } from './device-performance-evidence';
 
 const expectedActiveEffects = [48, 49, 48, 49, 48];
+
+/** Compare from frame zero through the separately recorded transport stop. */
+export function verifyLiveMixerCapture(
+  stock: Parameters<typeof assertExactRenderAudio>[0],
+  master: Parameters<typeof assertExactRenderAudio>[1],
+  expectedFrames: number,
+  wholeScore: boolean,
+) {
+  requireEvidence(
+    Number.isSafeInteger(expectedFrames) &&
+      expectedFrames > 0 &&
+      master.samples.length === expectedFrames * master.channels,
+    'The native capture must end at the recorded transport endpoint.',
+  );
+  // A stopped whole Score has a longer natural Disk render. Shared replay
+  // already has an explicit exclusive end frame in the performed timeline.
+  const expected = wholeScore
+    ? { ...stock, samples: stock.samples.subarray(0, expectedFrames * stock.channels) }
+    : stock;
+  assertExactRenderAudio(expected, master);
+}
 
 export interface LiveMixerDeviceEdit {
   schemaVersion: number;
