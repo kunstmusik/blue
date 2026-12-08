@@ -80,6 +80,9 @@ const requireColdMixer =
   process.env.BLUE_LIVE_MIXER_COLD_PROBE === '1';
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const options = ['-+rtaudio=null', '-odac', '-d', '-m0'];
+// A synchronous stock compile can wait for the performing thread's API lock.
+// Allow the engine client's reply window. The PCM oracle checks the applied frame.
+const coldReplyTimeout = 5000;
 const window = {
   isDestroyed: () => false,
   webContents: { isDestroyed: () => false, send: vi.fn() },
@@ -119,6 +122,10 @@ it
     const coldCapture = join(directory, 'cold.bluemast');
     if (requireColdMixer) {
       vi.stubEnv('BLUE_LIVE_MIXER_CAPTURE_PATH', coldCapture);
+      if (captureRoot) {
+        vi.stubEnv('BLUE_LIVE_MIXER_EDITS_PATH', join(directory, 'edits.jsonl'));
+        vi.stubEnv('BLUE_LIVE_MIXER_PREP_TIMING', '1');
+      }
     }
     vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
     if (!requireColdMixer) vi.stubEnv('BLUE_LIVE_MIXER_COLD_PROBE', '0');
@@ -522,14 +529,22 @@ it
       expect(bridge.hasLiveMixerRevision()).toBe(true);
       const client = bridge.getClient()!;
       const expectRevision = (audibleRevision: bigint) =>
-        vi.waitFor(async () => {
-          expect(issues).toEqual([]);
-          expect(await client.getMixerRevisionStatus()).toMatchObject({
-            ok: true,
-            status: { ready: true, audibleRevision },
-          });
-          expect(bridge.getActiveSession()).toBe(session);
-        });
+        vi.waitFor(
+          async () => {
+            expect(issues).toEqual([]);
+            const observed = await client.getMixerRevisionStatus();
+            if (!observed.ok) throw new Error(observed.message);
+            expect(observed.status).toMatchObject({ ready: true, audibleRevision });
+            expect(bridge.getActiveSession()).toBe(session);
+            return observed.status;
+          },
+          requireColdMixer
+            ? {
+                timeout: coldReplyTimeout,
+                message: `Awaiting audible Mixer revision ${audibleRevision}`,
+              }
+            : undefined,
+        );
 
       if (requireColdMixer) {
         const makeEffect = (name: string, code: string) => {
@@ -572,11 +587,10 @@ it
         if (!initialStatus.ok) throw new Error(initialStatus.message);
         const { engineGeneration } = initialStatus.status;
         const performedGraph = async (revision: bigint, insertedOwners = Number(revision)) => {
-          await expectRevision(revision);
-          const current = await client.getMixerRevisionStatus();
-          if (!current.ok) throw new Error(current.message);
-          const { snapshot } = current.status;
-          expect(current.status.engineGeneration).toBe(engineGeneration);
+          const current = await expectRevision(revision);
+          const { snapshot } = current;
+          expect(current.engineGeneration).toBe(engineGeneration);
+          expect(current.coldReserved).toBe(0);
           expect(snapshot?.activeOwners).toBe(insertedOwners + startingOwners);
           const receipt = snapshot?.lastApplied;
           if (!receipt) throw new Error('Mixer status omitted the adopted receipt.');
@@ -895,13 +909,25 @@ it
           'initializer-failure',
           makeEffect('Filter that fails initialization', 'aout1 delay ain1, -1\naout2 = ain2'),
         );
-        await vi.waitFor(() => expect(issues.at(-1)?.owners).toContain('initializer-failure'));
+        await vi.waitFor(
+          () =>
+            expect(issues.at(-1)).toMatchObject({
+              owners: expect.arrayContaining(['initializer-failure']),
+              detail: expect.any(String),
+            }),
+          {
+            timeout: coldReplyTimeout,
+            message: 'Awaiting refusal of the invalid Csound initializer',
+          },
+        );
         const status = await client.getMixerRevisionStatus();
         expect(status).toMatchObject({
           ok: true,
           status: {
             engineGeneration,
             audibleRevision: expectedAudibleRevision,
+            coldOwned: insertedOwners,
+            coldReserved: 0,
             snapshot: { activeOwners: startingOwners + insertedOwners },
           },
         });
