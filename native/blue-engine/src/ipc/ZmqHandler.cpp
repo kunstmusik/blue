@@ -554,6 +554,50 @@ bool ZmqHandler::processOne() {
                 break;
             }
 
+            case Command::MIXER_REVISION_STATUS:
+                resp = req.payload.empty()
+                    ? Response::ok(serializeMixerStatus(engine_.mixerRevisionStatus()))
+                    : Response::error("Invalid live mixer status query");
+                break;
+
+            case Command::MIXER_REVISION_PREPARE: {
+                MixerRevisionCandidate candidate;
+                resp = parseMixerCandidate(req.payload, candidate)
+                    ? Response::ok(serializeMixerReceipt(engine_.prepareMixerRevision(std::move(candidate))))
+                    : Response::error("Invalid live mixer candidate");
+                break;
+            }
+
+            case Command::MIXER_REVISION_PUBLISH:
+            case Command::MIXER_REVISION_CANCEL:
+            case Command::MIXER_REVISION_INSPECT: {
+                MixerRevisionFence fence;
+                if (!parseMixerFence(req.payload, fence, req.command == Command::MIXER_REVISION_INSPECT)) {
+                    resp = Response::error("Invalid live mixer revision fence");
+                    break;
+                }
+                MixerRevisionReceipt receipt;
+                if (req.command == Command::MIXER_REVISION_PUBLISH)
+                    receipt = engine_.publishMixerRevision(fence);
+                else if (req.command == Command::MIXER_REVISION_CANCEL)
+                    receipt = engine_.cancelMixerRevision(fence);
+                else
+                    receipt = engine_.inspectMixerRevision(fence);
+                resp = Response::ok(serializeMixerReceipt(receipt));
+                break;
+            }
+
+            case Command::MIXER_REVISION_STRING:
+            case Command::MIXER_REVISION_NUMERIC: {
+                const bool string = req.command == Command::MIXER_REVISION_STRING;
+                MixerScopedWrite write;
+                resp = parseMixerScopedWrite(req.payload, write, string) &&
+                            (!string || isValidUtf8(write.text))
+                    ? Response::ok(serializeMixerReceipt(engine_.writeScopedMixerControl(write)))
+                    : Response::error("Invalid scoped live mixer control");
+                break;
+            }
+
             case Command::SET_CHANNEL: {
                 // payload: name\0 + double value (8 bytes)
                 size_t nameLen = std::strlen(req.payload.c_str());

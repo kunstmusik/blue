@@ -1,6 +1,7 @@
 #include "CsoundEngine.h"
 #include "RuntimeScoreSession.h"
 #include "csound/RuntimeScoreHost.h"
+#include "csound/LiveMixerHost.h"
 #include "../automation/AutomationManager.h"
 #include "../automation/AutomationStore.h"
 #include "../csound/CsoundLoader.h"
@@ -308,13 +309,16 @@ void CsoundEngine::destroy() {
   runtimeScore_.reset();
   runtimeScoreStartupAvailable_ = false;
   runtimeScoreGeneration_ = 0;
+  liveMixerOpcodes_ = 0;
 
   if (csound_) {
     discardScoreHost(csound_);
+    clearLiveMixerHost(csound_);
     CsoundLoader::csoundDestroy(csound_);
     csound_ = nullptr;
   }
 
+  liveMixer_.reset();
   clearControlChannelCache();
   automationManager_.reset();
   automationStore_->clear();
@@ -372,6 +376,16 @@ bool CsoundEngine::compileOrc(const std::string &orc) {
     return false;
   }
   const bool wasRunning = running_.load(std::memory_order_acquire);
+  MixerStartup mixerStartup;
+  const auto mixerDeclaration = readMixerStartup(orc, mixerStartup);
+  if (mixerDeclaration == MixerStartupResult::Invalid) {
+    setLastError("Invalid live mixer startup manifest");
+    return false;
+  }
+  if (wasRunning && (liveMixer_ || mixerDeclaration == MixerStartupResult::Valid)) {
+    setLastError("Live mixer orchestras require a fresh performance");
+    return false;
+  }
   if (performThread_.joinable()) {
     // Csound may replace control-channel storage during compilation. Stop
     // the perform thread at a k-cycle boundary before rebuilding pointers.
@@ -383,8 +397,25 @@ bool CsoundEngine::compileOrc(const std::string &orc) {
   // Even failed compilation can have changed Csound's symbol table.
   runtimeScoreGeneration_ = allocateRuntimeScoreGeneration();
   runtimeScoreStartupAvailable_ = false;
+  if (liveMixer_) {
+    clearLiveMixerHost(csound_);
+    liveMixer_.reset();
+  }
+  if (mixerDeclaration == MixerStartupResult::Valid) {
+    auto mixer = std::make_unique<MixerRevisionPublication>(
+        allocateRuntimeScoreGeneration(), std::move(mixerStartup));
+    if (!installLiveMixerHost(csound_, mixer.get(), liveMixerOpcodes_)) {
+      setLastError("Live mixer requires the stock double-precision Csound 7.0 plugin ABI");
+      return false;
+    }
+    liveMixer_ = std::move(mixer);
+  }
   const int result = compileScoreOrchestra(csound_, orc);
   const bool compiled = result == csound::CSOUND_SUCCESS;
+  if (!compiled && liveMixer_) {
+    clearLiveMixerHost(csound_);
+    liveMixer_.reset();
+  }
   const bool rebuilt = rebuildControlChannelCache();
 
   if (rebuilt) {
@@ -892,6 +923,53 @@ RuntimeScoreSharedSnapshot CsoundEngine::runtimeScoreSharedSnapshot(const Runtim
   return result;
 }
 
+namespace {
+MixerRevisionReceipt missingMixer(const MixerRevisionFence &fence) {
+  return {MixerOutcome::SessionEnded, fence.engineGeneration, 0, fence.requestId,
+          fence.desiredRevision, 0, 0, ""};
+}
+} // namespace
+
+MixerRevisionStatus CsoundEngine::mixerRevisionStatus() const {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  return liveMixer_ ? liveMixer_->status() : MixerRevisionStatus{};
+}
+
+MixerRevisionReceipt CsoundEngine::prepareMixerRevision(MixerRevisionCandidate candidate) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  return liveMixer_ ? liveMixer_->prepare(std::move(candidate)) : missingMixer(candidate.fence);
+}
+
+MixerRevisionReceipt CsoundEngine::publishMixerRevision(const MixerRevisionFence &fence) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  return liveMixer_ ? liveMixer_->publish(fence) : missingMixer(fence);
+}
+
+MixerRevisionReceipt CsoundEngine::cancelMixerRevision(const MixerRevisionFence &fence) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  return liveMixer_ ? liveMixer_->cancel(fence) : missingMixer(fence);
+}
+
+MixerRevisionReceipt CsoundEngine::inspectMixerRevision(const MixerRevisionFence &fence) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  return liveMixer_ ? liveMixer_->inspect(fence) : missingMixer(fence);
+}
+
+MixerRevisionReceipt CsoundEngine::writeScopedMixerControl(const MixerScopedWrite &write) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  if (!liveMixer_)
+    return missingMixer(write.fence);
+  if (!write.string && (hasActiveAutomation(write.channel) ||
+                        (runtimeScore_ && runtimeScore_->isChannelAutomated(write.channel)))) {
+    auto receipt = missingMixer(write.fence);
+    receipt.outcome = MixerOutcome::Unsupported;
+    receipt.audibleRevision = liveMixer_->status().audibleRevision;
+    receipt.detail = "An active automation owns this mixer control";
+    return receipt;
+  }
+  return liveMixer_->writeControl(write);
+}
+
 bool CsoundEngine::observeMaster(size_t maxFrames) {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
   if (!csound_ || running_.load() || performThread_.joinable() ||
@@ -903,6 +981,7 @@ bool CsoundEngine::observeMaster(size_t maxFrames) {
   if (quantum <= 0 || channels == 0 || maxFrames > sampleCapacity / channels ||
       maxFrames < static_cast<size_t>(quantum) || maxFrames % quantum != 0) return false;
   masterCapture_ = std::make_unique<SharedPlaybackCapture>(quantum, channels, maxFrames / quantum);
+  masterCaptureChannels_ = channels;
   return true;
 }
 
@@ -966,11 +1045,19 @@ bool CsoundEngine::start() {
 
   // A qualified verification harness may observe the actual master. Its
   // storage is fixed before the first block, and export follows thread join.
-  if (runtimeScore_ && runtimeScore_->isShared()) {
-    const auto *capturePath = std::getenv("BLUE_SHARED_PLAYBACK_CAPTURE_PATH");
-    if (capturePath && *capturePath && CsoundLoader::csoundGetSpout) {
-      constexpr size_t captureFrames = 2'097'152;
-      masterCapture_ = std::make_unique<SharedPlaybackCapture>(ksmps_, 2, captureFrames / ksmps_);
+  const char *capturePath = nullptr;
+  if (liveMixer_)
+    capturePath = std::getenv("BLUE_LIVE_MIXER_CAPTURE_PATH");
+  if ((!capturePath || !*capturePath) && runtimeScore_ && runtimeScore_->isShared())
+    capturePath = std::getenv("BLUE_SHARED_PLAYBACK_CAPTURE_PATH");
+  if (capturePath && *capturePath && CsoundLoader::csoundGetSpout &&
+      CsoundLoader::csoundGetChannels && ksmps_ != 0) {
+    const auto channels = CsoundLoader::csoundGetChannels(csound_, 0);
+    if (channels != 0 && channels <= 64) {
+      constexpr size_t captureSamples = 2'097'152 * 2;
+      masterCapture_ = std::make_unique<SharedPlaybackCapture>(
+          ksmps_, channels, captureSamples / channels / ksmps_);
+      masterCaptureChannels_ = channels;
       masterCapturePath_ = capturePath;
     }
   }
@@ -989,6 +1076,8 @@ bool CsoundEngine::start() {
     if (CsoundLoader::csoundReset) {
       discardScoreHost(csound_);
       CsoundLoader::csoundReset(csound_);
+      liveMixerOpcodes_ = 0;
+      liveMixer_.reset();
     }
     setLastError(runtimeBindingError.empty()
                      ? "Selected Csound performance could not prepare the Blue Score voice host"
@@ -997,6 +1086,18 @@ bool CsoundEngine::start() {
   }
 
   applyPendingChannelValues();
+  const std::function<char *(const std::string &)> mixerStringResolver =
+      CsoundLoader::csoundSetStringChannel
+          ? std::function<char *(const std::string &)>{[this](const auto &name) {
+              return reserveMixerString(csound_, name);
+            }}
+          : std::function<char *(const std::string &)>{};
+  if (liveMixer_ && !liveMixer_->start(sampleRate_, [this](const auto &name) {
+        return findControlChannelPointer(name);
+      }, mixerStringResolver)) {
+    // The startup mix can still render. Only live publication is declined.
+    liveMixer_->end();
+  }
 
   if (automationManager_) {
     automationManager_->reset();
@@ -1022,7 +1123,7 @@ void CsoundEngine::saveMasterObservationLocked() {
   if (!observed.closed || observed.overflow || observed.samples.empty()) return;
   std::ofstream file(destination, std::ios::binary | std::ios::trunc);
   constexpr char tag[] = "BLUEMAST";
-  const uint32_t format[]{static_cast<uint32_t>(sampleRate_), 2};
+  const uint32_t format[]{static_cast<uint32_t>(sampleRate_), masterCaptureChannels_};
   file.write(tag, sizeof(tag) - 1);
   file.write(reinterpret_cast<const char *>(format), sizeof(format));
   file.write(reinterpret_cast<const char *>(observed.samples.data()), observed.samples.size() * sizeof(double));
@@ -1325,9 +1426,13 @@ void CsoundEngine::performThread() {
     lastLoopStart = loopStart;
 #endif
 
+    if (liveMixer_)
+      liveMixer_->beginBlock(static_cast<uint64_t>(localSample));
     if (runtimeScore_) {
       const auto boundary = runtimeScore_->boundary(channelMailbox_->lastConsumed());
       if (boundary != RuntimeScoreSession::Boundary::Continue) {
+        if (liveMixer_)
+          liveMixer_->completeBlock(false);
         if (boundary == RuntimeScoreSession::Boundary::Failed) {
           stopReason = EngineStopReason::FAILED;
           terminalError = runtimeScore_->isClips()
@@ -1352,7 +1457,10 @@ void CsoundEngine::performThread() {
     const auto afterAutomation = Clock::now();
 #endif
 
+    if (liveMixer_)
+      liveMixer_->prepareControls();
     const int result = CsoundLoader::csoundPerformKsmps(csound_);
+    const auto mixerReceipt = liveMixer_ ? liveMixer_->completeBlock(result == 0) : 0;
 
     // Accepted live channel batches become visible only at this boundary:
     // Csound has completed the previous k-cycle, and the next automation /
@@ -1514,7 +1622,7 @@ void CsoundEngine::performThread() {
       if (runtimeScore_ && runtimeScore_->sharedNaturalCompletion()) masterCapture_->close();
       else {
         masterCapture_->observeBlock(frame, CsoundLoader::csoundGetSpout(csound_));
-        masterCapture_->observeReceipt({frame, 0, 0});
+        masterCapture_->observeReceipt({frame, 0, mixerReceipt});
       }
     }
     localSample += ksmps;
@@ -1542,8 +1650,11 @@ void CsoundEngine::performThread() {
 
   const bool preservePerformanceState =
       preservePerformanceState_.load(std::memory_order_acquire);
+  if (!preservePerformanceState && liveMixer_)
+    liveMixer_->end();
   if (!preservePerformanceState && csound_ && CsoundLoader::csoundReset) {
     CsoundLoader::csoundReset(csound_);
+    liveMixerOpcodes_ = 0;
     resetScoreHost(csound_);
   }
 

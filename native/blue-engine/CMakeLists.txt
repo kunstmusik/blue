@@ -98,6 +98,9 @@ file(COPY "${BLUE_ENGINE_PARITY_FIXTURES_SOURCE_DIR}/" DESTINATION
 # plugin SDK. Static Score and Blue Live build without the headers.
 add_library(blue-score-host OBJECT
     src/csound/RuntimeScoreHost.cpp
+    src/csound/LiveMixerHost.cpp
+    src/engine/MixerRevisionPublication.cpp
+    src/protocol/MixerRevisionProtocol.cpp
     src/csound/RuntimeScorePreparedReader.cpp
 )
 find_path(BLUE_CSOUND_INCLUDE_DIR csdl.h

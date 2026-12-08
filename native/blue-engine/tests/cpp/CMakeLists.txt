@@ -462,3 +462,44 @@ target_compile_definitions(test_runtime_score_protocol PRIVATE
     BLUE_RUNTIME_SCORE_WIRE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/runtime-score-wire.tsv"
     BLUE_SHARED_PLAYBACK_WIRE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/shared-playback-wire.tsv")
 add_test(NAME RuntimeScoreProtocolTests COMMAND test_runtime_score_protocol)
+
+add_executable(test_live_mixer_revision
+    test_live_mixer_revision.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/MixerRevisionPublication.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/MixerRevisionProtocol.cpp
+)
+target_include_directories(test_live_mixer_revision PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME LiveMixerRevisionTests COMMAND test_live_mixer_revision)
+
+add_executable(test_live_mixer_audio
+    test_live_mixer_audio.cpp
+    test_live_mixer_coincident_audio.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
+    ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
+    ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
+)
+target_include_directories(test_live_mixer_audio PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_live_mixer_audio PRIVATE Boost::boost)
+target_compile_definitions(test_live_mixer_audio PRIVATE
+    BLUE_LIVE_MIXER_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/live-mixer")
+if(UNIX AND NOT APPLE)
+    target_link_libraries(test_live_mixer_audio PRIVATE dl)
+endif()
+add_test(NAME LiveMixerAudioTests COMMAND test_live_mixer_audio)
+set_tests_properties(LiveMixerAudioTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+)
+add_test(NAME LiveMixerTailTests COMMAND test_live_mixer_audio --tail)
+set_tests_properties(LiveMixerTailTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+)

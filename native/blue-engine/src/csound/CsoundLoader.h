@@ -103,6 +103,8 @@ public:
   // Configuration
   static csound::csoundGetOutputName_t csoundGetOutputName;
   static csound::csoundQueryGlobalVariable_t csoundQueryGlobalVariable;
+  static int32_t (*csoundCreateGlobalVariable)(csound::CSOUND *, const char *, size_t);
+  static void (*csoundSetStringChannel)(csound::CSOUND *, const char *, const char *);
   static csound::csoundSetOption_t csoundSetOption;
   static void (*csoundSetSndfileCallbacks)(csound::CSOUND *, sndfileCallbacks *);
 

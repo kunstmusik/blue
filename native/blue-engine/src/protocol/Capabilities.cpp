@@ -1,4 +1,5 @@
 #include "Capabilities.h"
+#include "../csound/LiveMixerHost.h"
 #include "revision.h"
 
 #include <string>
@@ -144,7 +145,8 @@ std::string engineCapabilitiesJson() {
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_WIDE_PFIELDS_FEATURE) + "\","
-         "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_FEATURE) + "\"]}";
+         "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_FEATURE) + "\"" +
+         (liveMixerHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_LIVE_MIXER_FEATURE) + "\"" : "") + "]}";
 }
 
 std::string csoundProbeJson(const CsoundLoadReport &report) {

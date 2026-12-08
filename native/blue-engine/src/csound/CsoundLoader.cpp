@@ -30,6 +30,8 @@ csound::csoundDestroy_t CsoundLoader::csoundDestroy = nullptr;
 csound::csoundReset_t CsoundLoader::csoundReset = nullptr;
 csound::csoundGetOutputName_t CsoundLoader::csoundGetOutputName = nullptr;
 csound::csoundQueryGlobalVariable_t CsoundLoader::csoundQueryGlobalVariable = nullptr;
+decltype(CsoundLoader::csoundCreateGlobalVariable) CsoundLoader::csoundCreateGlobalVariable = nullptr;
+decltype(CsoundLoader::csoundSetStringChannel) CsoundLoader::csoundSetStringChannel = nullptr;
 csound::csoundSetOption_t CsoundLoader::csoundSetOption = nullptr;
 decltype(CsoundLoader::csoundSetSndfileCallbacks) CsoundLoader::csoundSetSndfileCallbacks = nullptr;
 csound::csoundCompileOrc_t CsoundLoader::csoundCompileOrc = nullptr;
@@ -173,6 +175,8 @@ void clearSymbols() {
   CsoundLoader::csoundReset = nullptr;
   CsoundLoader::csoundGetOutputName = nullptr;
   CsoundLoader::csoundQueryGlobalVariable = nullptr;
+  CsoundLoader::csoundCreateGlobalVariable = nullptr;
+  CsoundLoader::csoundSetStringChannel = nullptr;
   CsoundLoader::csoundSetOption = nullptr;
   CsoundLoader::csoundSetSndfileCallbacks = nullptr;
   CsoundLoader::csoundCompileOrc = nullptr;
@@ -231,6 +235,10 @@ bool loadAllSymbols(void *handle, std::vector<std::string> &missingSymbols) {
       getSymbol(handle, "csoundGetOutputName"));
   CsoundLoader::csoundQueryGlobalVariable = reinterpret_cast<csound::csoundQueryGlobalVariable_t>(
       getSymbol(handle, "csoundQueryGlobalVariable"));
+  CsoundLoader::csoundCreateGlobalVariable = reinterpret_cast<decltype(CsoundLoader::csoundCreateGlobalVariable)>(
+      getSymbol(handle, "csoundCreateGlobalVariable"));
+  CsoundLoader::csoundSetStringChannel = reinterpret_cast<decltype(CsoundLoader::csoundSetStringChannel)>(
+      getSymbol(handle, "csoundSetStringChannel"));
   loadRequiredSymbol(handle, "csoundSetOption", CsoundLoader::csoundSetOption,
                      missingSymbols);
   CsoundLoader::csoundSetSndfileCallbacks =

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "csound/CsoundTypes.h"
+#include "protocol/MixerRevisionProtocol.h"
 #include "protocol/RuntimeScoreProtocol.h"
 #include "EditorOpenGapDiagnostics.h"
 #include "RealtimeChannelMailbox.h"
@@ -20,6 +21,7 @@ namespace blue {
 
 class SharedMemory;
 class RuntimeScoreSession;
+class MixerRevisionPublication;
 struct ChannelEntry;
 class AutomationStore;
 class AutomationManager;
@@ -180,6 +182,13 @@ public:
   RuntimeScoreSharedResult controlRuntimeScoreShared(const RuntimeScoreSharedControl &request);
   RuntimeScoreSharedSnapshot runtimeScoreSharedSnapshot(const RuntimeScoreSharedRead &request);
 
+  MixerRevisionStatus mixerRevisionStatus() const;
+  MixerRevisionReceipt prepareMixerRevision(MixerRevisionCandidate candidate);
+  MixerRevisionReceipt publishMixerRevision(const MixerRevisionFence &fence);
+  MixerRevisionReceipt cancelMixerRevision(const MixerRevisionFence &fence);
+  MixerRevisionReceipt inspectMixerRevision(const MixerRevisionFence &fence);
+  MixerRevisionReceipt writeScopedMixerControl(const MixerScopedWrite &write);
+
   // Verification only. Arm once, after compilation and before starting performance.
   bool observeMaster(size_t maxFrames);
   SharedPlaybackCapture::Snapshot readMaster(size_t afterBlock, size_t afterReceipt) const;
@@ -266,6 +275,9 @@ private:
   uint64_t runtimeScoreGeneration_ = 0;
   bool runtimeScoreStartupAvailable_ = false;
   std::unique_ptr<RuntimeScoreSession> runtimeScore_;
+  std::unique_ptr<MixerRevisionPublication> liveMixer_;
+  size_t liveMixerOpcodes_ = 0;
+  uint32_t masterCaptureChannels_ = 0;
   std::unique_ptr<SharedPlaybackCapture> masterCapture_;
   std::string masterCapturePath_;
 
