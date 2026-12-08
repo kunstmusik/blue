@@ -187,9 +187,7 @@ std::string_view resolveMacro(const StockMixerMacros &macros, std::string_view n
   return project == macros.values.end() ? stockMathConstant(name) : std::string_view(project->second);
 }
 
-std::string_view nextWord(std::string_view &line) {
-  const auto begin = line.find_first_not_of(" \r\t");
-  line.remove_prefix(std::min(line.size(), begin));
+std::string_view takeIdentifier(std::string_view &line) {
   if (line.empty() || !letter(line.front()))
     return {};
   size_t count = 1;
@@ -198,6 +196,12 @@ std::string_view nextWord(std::string_view &line) {
   const auto word = line.substr(0, count);
   line.remove_prefix(count);
   return word;
+}
+
+std::string_view nextWord(std::string_view &line) {
+  const auto begin = line.find_first_not_of(" \r\t");
+  line.remove_prefix(std::min(line.size(), begin));
+  return takeIdentifier(line);
 }
 
 // Skip comments and literals while keeping byte positions for stock source rewriting.
@@ -233,7 +237,66 @@ bool containsMacro(std::string_view literal) {
   return false;
 }
 
+constexpr std::string_view pannerMacro = "BLUE_MIXER_CALC_PAN_GAINS";
+constexpr std::array<std::string_view, 5> pannerParameters{"POS", "LEFT", "RIGHT", "LAW", "BOOST"};
+
+bool takePannerDefinition(std::string_view &source) {
+  constexpr std::string_view signature = "(POS'LEFT'RIGHT'LAW'BOOST)";
+  if (source.substr(0, signature.size()) != signature)
+    return false;
+  auto body = source.substr(signature.size());
+  const auto start = body.find_first_not_of(" \t");
+  if (start == std::string_view::npos || body[start] != '#')
+    return false;
+  body.remove_prefix(start + 1);
+  const auto end = body.find('#');
+  if (end == std::string_view::npos)
+    return false;
+
+  // Substitutions are identifiers or numeric literals. Neither the body nor
+  // its arguments can introduce another preprocessor directive.
+  auto code = body.substr(0, end);
+  if (code.empty() || code.back() != '\n' ||
+      code.find("//") != std::string_view::npos || code.find("/*") != std::string_view::npos)
+    return false;
+  while (!code.empty()) {
+    const auto ch = code.front();
+    code.remove_prefix(1);
+    if (ch == '$') {
+      const auto parameter = takeIdentifier(code);
+      if (std::find(pannerParameters.begin(), pannerParameters.end(), parameter) ==
+          pannerParameters.end())
+        return false;
+    } else if (!part(ch) && std::string_view(" \t\r\n.+-*/()<>!=&|,:?%").find(ch) ==
+                              std::string_view::npos) {
+      return false;
+    }
+  }
+  source = body.substr(end + 1);
+  return true;
+}
+
+bool takePannerCall(std::string_view &source) {
+  if (source.empty() || source.front() != '(')
+    return false;
+  auto args = source.substr(1);
+  for (size_t position = 0; position < pannerParameters.size(); ++position) {
+    const auto separator = position + 1 == pannerParameters.size() ? ')' : '\'';
+    const auto end = args.find(separator);
+    if (end == std::string_view::npos)
+      return false;
+    const auto argument = trimSpace(args.substr(0, end));
+    auto token = argument;
+    if ((takeIdentifier(token).empty() || !token.empty()) && verifiedNumber(argument).empty())
+      return false;
+    args.remove_prefix(end + 1);
+  }
+  source = args;
+  return true;
+}
+
 void recordSourceMacros(StockMixerMacros &macros, std::string_view source) {
+  bool hasPanner = false;
   while (!source.empty() && macros.verified) {
     bool literal;
     const auto trivia = orchestraTrivia(source, literal);
@@ -249,8 +312,13 @@ void recordSourceMacros(StockMixerMacros &macros, std::string_view source) {
     }
     if (source.front() == '$') {
       source.remove_prefix(1);
-      const auto name = nextWord(source);
-      if (resolveMacro(macros, name).empty())
+      const auto name = takeIdentifier(source);
+      if (hasPanner && name == pannerMacro && takePannerCall(source))
+        continue;
+      auto suffix = source;
+      if (!suffix.empty() && suffix.front() == '.')
+        suffix.remove_prefix(1);
+      if (resolveMacro(macros, name).empty() || (!suffix.empty() && suffix.front() == '('))
         macros.verified = false;
       continue;
     }
@@ -263,6 +331,18 @@ void recordSourceMacros(StockMixerMacros &macros, std::string_view source) {
     auto directive = line.substr(1);
     const auto kind = nextWord(directive);
     const auto name = nextWord(directive);
+    if (name == pannerMacro) {
+      hasPanner = false;
+      if (kind == "define") {
+        auto definition = source.substr(size_t(directive.data() - source.data()));
+        if (takePannerDefinition(definition)) {
+          hasPanner = true;
+          macros.values[std::string(name)].clear();
+          source = definition;
+          continue;
+        }
+      }
+    }
     directive = trimSpace(directive);
     if (kind == "undef" && !name.empty()) {
       macros.values[std::string(name)].clear();
