@@ -111,6 +111,7 @@ function setup(
 ) {
   let isCurrent = true;
   let revision = 0n;
+  const initialA = endpoint.flatMap(({ entries }) => entries).find(({ id }) => id === a.id) ?? a;
   const client = {
     writeMixerString: vi.fn<
       (update: MixerStringWrite, canSend?: () => boolean) => Promise<MixerRevisionReply>
@@ -146,7 +147,7 @@ function setup(
         a.id,
         {
           token: 0,
-          entry: a,
+          entry: initialA,
           bindings: new Map([['gain', 'gk_delay']]),
           strings: new Map([['same-widget-id', 'gS_delay']]),
         },
@@ -273,6 +274,71 @@ describe('live mixer reconciliation', () => {
     expect(issue.mock.lastCall?.[0]).toMatchObject({ owners: ['owner-broken'] });
   });
 
+  it.each([
+    {
+      reason: 'processor-slots',
+      detail: 'All private stock mixer racks are still owned',
+      scoped: false,
+    },
+    {
+      reason: 'compiler-budget',
+      detail: 'The stock Csound compiler allocation budget is full for this performance',
+      scoped: true,
+    },
+    {
+      reason: undefined,
+      detail: 'The stock Csound private definition cache is full for this performance',
+      scoped: false,
+    },
+  ] as const)(
+    'names the affected Paste and gives the right recovery for $detail',
+    async ({ reason, detail, scoped }) => {
+      const { client, issue, reconciliation } = setup(mix([a, b, c]), true, true);
+      const insert = coldCopy(0.2, 'initial.wav');
+      const pair = [
+        { ...insert, name: 'Echo copy' },
+        { ...insert, id: 'other-copy', name: 'Hall copy' },
+      ];
+      const slotExhausted = reason === 'processor-slots';
+      if (slotExhausted) {
+        reconciliation.commit(6, mix([a, b]));
+        await reconciliation.settled();
+      }
+      const active = slotExhausted ? [a, b] : [a, b, c];
+      client.prepareMixerRevision.mockImplementationOnce(async (candidate) => ({
+        ok: true,
+        receipt: {
+          outcome: 'capacity',
+          audibleRevision: candidate.fence.baseRevision,
+          detail,
+          capacityReason: reason,
+          failedColdSlot: scoped ? candidate.coldOwners?.[1]?.slot : undefined,
+        },
+      }));
+      reconciliation.commit(7, mix([...active, ...pair]));
+      await reconciliation.settled();
+      expect(client.publishMixerRevision).toHaveBeenCalledTimes(slotExhausted ? 1 : 0);
+      expect(issue.mock.lastCall?.[0]).toMatchObject({
+        owners: scoped ? [pair[1]!.id] : pair.map(({ id }) => id),
+        detail: expect.stringMatching(
+          slotExhausted ? /tail.*finish.*try the edit again/i : /reopen project audio.*compiler/i,
+        ),
+      });
+      expect(issue.mock.lastCall?.[0]?.detail).toContain('Hall copy');
+      if (slotExhausted) {
+        expect(issue.mock.lastCall?.[0]?.detail).toContain('Echo copy');
+        reconciliation.commit(8, mix(active));
+        await reconciliation.settled();
+        const expired = { ...observed(1n, [[0, 1], []]).status, frame: 480384n, draining: 0 };
+        client.getMixerRevisionStatus.mockResolvedValue({ ok: true, status: expired });
+        reconciliation.commit(9, mix([...active, ...pair]));
+        await reconciliation.settled();
+        expect(client.publishMixerRevision).toHaveBeenCalledTimes(2);
+        expect(issue.mock.lastCall?.[0]).toMatchObject({ revision: 8, detail: null });
+      }
+    },
+  );
+
   it('reports the incompatible effect width and how to correct it before preparation', async () => {
     const { client, issue, reconciliation } = setup(mix([a, b, c]), false, true);
     const wrongWidth = {
@@ -302,6 +368,79 @@ describe('live mixer reconciliation', () => {
     expect(client.prepareMixerRevision).not.toHaveBeenCalled();
     expect(issue.mock.lastCall?.[0]).toMatchObject({ owners: [cold.id, copiedSend.id] });
   });
+
+  it.each([false, true])(
+    'completes a waiting move when its refused anchor is deleted (other refusal: %s)',
+    async (withOtherRefusal) => {
+      const suffix = withOtherRefusal ? [send] : [];
+      const { client, issue, reconciliation } = setup(mix([a, b, c, ...suffix]), false, true);
+      const other = withOtherRefusal ? [effect('unrelated refusal')] : [];
+      reconciliation.commit(6, mix([a, b, c, cold, ...suffix]));
+      await reconciliation.settled();
+      reconciliation.commit(7, mix([a, c, b, cold, ...suffix]), false, [b.id]);
+      await reconciliation.settled();
+      expect(client.prepareMixerRevision).not.toHaveBeenCalled();
+      if (withOtherRefusal) {
+        reconciliation.commit(8, mix([a, c, b, cold, ...suffix], other));
+        await reconciliation.settled();
+      }
+
+      reconciliation.commit(9, mix([a, c, b, ...suffix], other));
+      await reconciliation.settled();
+      expect(client.prepareMixerRevision.mock.calls.map(([candidate]) => candidate.chains)).toEqual(
+        [[withOtherRefusal ? [0, 2, 1, 1025] : [0, 2, 1], []]],
+      );
+      expect(client.publishMixerRevision).toHaveBeenCalledOnce();
+      expect(issue.mock.lastCall?.[0]).toMatchObject(
+        withOtherRefusal
+          ? { revision: 9, owners: [other[0]!.id], detail: expect.any(String) }
+          : { revision: 9, detail: null },
+      );
+    },
+  );
+
+  it.each(['file', 'number'] as const)(
+    'retries only the failed insertion when its %s input is corrected',
+    async (control) => {
+      const { client, issue, reconciliation } = setup(mix([a, b, c]), true, true);
+      const old = coldCopy(0.2, 'missing.wav');
+      const other = effect('unrelated refusal');
+      client.prepareMixerRevision.mockImplementationOnce(async (candidate) => ({
+        ok: true,
+        receipt: {
+          outcome: 'failed',
+          audibleRevision: 0n,
+          failedColdSlot: candidate.coldOwners?.[0]?.slot,
+          detail: control === 'file' ? 'Could not open sound file' : 'illegal delay time',
+        },
+      }));
+      reconciliation.commit(6, mix([a, b, c, old]));
+      await reconciliation.settled();
+      reconciliation.commit(7, mix([a, b, c, { ...old, name: 'Renamed' }], [other]));
+      await reconciliation.settled();
+      expect(client.prepareMixerRevision).toHaveBeenCalledOnce();
+      expect(issue.mock.lastCall?.[0]).toMatchObject({
+        owners: [old.id],
+        detail: expect.any(String),
+      });
+
+      const corrected =
+        control === 'file' ? coldCopy(0.2, 'present.wav') : coldCopy(0.8, 'missing.wav');
+      expect(reconciliation.commit(8, mix([a, b, c, corrected], [other]))).toBe(false);
+      await reconciliation.settled();
+      expect(client.prepareMixerRevision).toHaveBeenCalledTimes(2);
+      expect(client.prepareMixerRevision.mock.lastCall?.[0]).toMatchObject({
+        chains: [[0, 1, 2, 3], []],
+        coldOwners: [{ numeric: corrected.cold?.numeric, strings: corrected.cold?.strings }],
+      });
+      expect(client.publishMixerRevision).toHaveBeenCalledOnce();
+      expect(issue.mock.lastCall?.[0]).toMatchObject({
+        revision: 8,
+        owners: [other.id],
+        detail: expect.any(String),
+      });
+    },
+  );
 
   it.each([false, true])(
     'applies a waiting move after a corrected insertion becomes audible (other refusal: %s)',
@@ -638,6 +777,69 @@ describe('live mixer reconciliation', () => {
       coldOwners: [{ slot: 0, opcode: 'blueRestored' }],
     });
     expect(issue).not.toHaveBeenCalled();
+  });
+
+  it('replays new controls after a late warm Undo receipt and revokes them on the next removal', async () => {
+    const warm = (value: number, path: string) => ({
+      ...a,
+      numericValues: [{ id: 'gain', value }],
+      stringBindings: [{ id: 'same-widget-id', channel: 'gS_delay', value: path }],
+    });
+    const original = warm(0.8, 'new.wav');
+    const staged = warm(0.2, 'old.wav');
+    const { client, reconciliation } = setup(mix([original, b, c]), true, true);
+    reconciliation.commit(6, mix([b, c]));
+    await reconciliation.settled();
+    client.getMixerRevisionStatus.mockResolvedValue({
+      ok: true,
+      status: { ...observed(1n, [[1, 2], []]).status, draining: 1 },
+    });
+    const accepted = createDeferred<MixerRevisionReply>();
+    client.publishMixerRevision.mockReturnValueOnce(accepted.promise);
+    reconciliation.commit(7, mix([staged, b, c]));
+    await vi.waitFor(() => expect(client.publishMixerRevision).toHaveBeenCalledTimes(2));
+    expect(client.writeMixerNumber.mock.lastCall?.[0]).toMatchObject({ token: 0, value: 0.2 });
+    expect(client.writeMixerString.mock.lastCall?.[0]).toMatchObject({
+      token: 0,
+      value: 'old.wav',
+    });
+    reconciliation.commit(8, mix([original, b, c]));
+    accepted.resolve(applied(2n));
+    await reconciliation.settled();
+    expect(
+      client.writeMixerNumber.mock.calls.map(([write]) => [
+        write.token,
+        write.channel,
+        write.value,
+      ]),
+    ).toEqual([
+      [0, 'gk_delay', 0.2],
+      [0, 'gk_delay', 0.8],
+    ]);
+    expect(
+      client.writeMixerString.mock.calls.map(([write]) => [
+        write.token,
+        write.channel,
+        write.value,
+      ]),
+    ).toEqual([
+      [0, 'gS_delay', 'old.wav'],
+      [0, 'gS_delay', 'new.wav'],
+    ]);
+    expect(client.prepareMixerRevision.mock.calls[1]?.[0]).toMatchObject({
+      chains: [[0, 1, 2], []],
+    });
+    expect(client.prepareMixerRevision.mock.calls[1]?.[0].coldOwners).toBeUndefined();
+    const canSend = [
+      client.writeMixerNumber.mock.lastCall?.[1],
+      client.writeMixerString.mock.lastCall?.[1],
+    ];
+    expect(canSend.map((guard) => guard?.())).toEqual([true, true]);
+    reconciliation.commit(9, mix([b, c]));
+    expect(canSend.map((guard) => guard?.())).toEqual([false, false]);
+    await reconciliation.settled();
+    expect(client.writeMixerNumber).toHaveBeenCalledTimes(2);
+    expect(client.writeMixerString).toHaveBeenCalledTimes(2);
   });
 
   it('retries a scoped file write after the same owner moves to a newer audible revision', async () => {

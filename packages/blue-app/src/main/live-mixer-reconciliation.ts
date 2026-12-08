@@ -70,6 +70,7 @@ interface NativeCandidate {
   readonly coldOwners: MixerRevisionColdOwner[];
   readonly coldIds: string[];
   readonly owners: Map<string, StartupOwner>;
+  readonly preparedControls: Map<string, MixerEndpointEntry>;
 }
 
 interface DeferredReceipt {
@@ -87,7 +88,8 @@ interface Gesture {
   readonly touched: ReadonlySet<string>;
   readonly mixed: boolean;
   detail?: string;
-  failedOwner?: string;
+  failedOwners?: readonly string[];
+  rejectedControls?: MixerEndpointEntry;
   waitingOn?: MixerEndpoint;
   retriedUnchangedBase?: bigint;
   retriedAfterRetirement?: boolean;
@@ -123,13 +125,17 @@ interface LiveMixerOptions extends LiveMixerStartup {
   readonly releaseColdAutomation?: (id: string) => Promise<void>;
 }
 
-function effectFailure(entry: MixerEndpointEntry, cause: string, remedy: string): string {
-  const name = entry.name?.trim() || 'Unnamed effect';
+function effectFailure(
+  entries: readonly MixerEndpointEntry[],
+  cause: string,
+  remedy: string,
+): string {
+  const names = entries.map((entry) => `“${entry.name?.trim() || 'Unnamed effect'}”`).join(', ');
   const sentence = cause
     .trim()
     .replace(/[.!?]+$/, '')
     .replace(/^[a-z]/, (letter) => letter.toUpperCase());
-  return `“${name}” could not be applied during playback. ${sentence}. ${remedy}`;
+  return `${names} could not be applied during playback. ${sentence}. ${remedy}`;
 }
 
 function entries(endpoint: MixerEndpoint): Map<string, MixerEndpointEntry> {
@@ -141,6 +147,19 @@ function sameDefinition(left: MixerEndpointEntry, right: MixerEndpointEntry): bo
     left.kind === right.kind &&
     left.enabled === right.enabled &&
     left.definitionKey === right.definitionKey
+  );
+}
+
+function changedControlValues(previous: MixerEndpointEntry, current: MixerEndpointEntry) {
+  return (
+    current.numericValues?.some(
+      ({ id, value }) =>
+        previous.numericValues?.find((parameter) => parameter.id === id)?.value !== value,
+    ) ||
+    current.stringBindings?.some(
+      ({ id, value }) =>
+        previous.stringBindings?.find((widget) => widget.id === id)?.value !== value,
+    )
   );
 }
 
@@ -209,6 +228,7 @@ function touchedEntries(before: MixerEndpoint, after: MixerEndpoint, forced: rea
 
 function applyGesture(
   audible: MixerEndpoint,
+  authored: MixerEndpoint,
   gesture: Gesture,
   owners: LiveMixerStartup['owners'],
 ) {
@@ -216,6 +236,7 @@ function applyGesture(
   const previous = entries(before);
   const heard = entries(audible);
   const desired = entries(after);
+  const current = entries(authored);
   for (const id of touched) {
     const original = previous.get(id);
     const active = heard.get(id);
@@ -235,7 +256,15 @@ function applyGesture(
       const entry = site.entries[position]!;
       if (!touched.has(entry.id)) continue;
       if (!row) return null;
-      const anchor = site.entries[position + 1];
+      // An unavailable entry still in the document is a dependency. A removed
+      // entry that is also absent from audio can no longer anchor the move.
+      let successor = position + 1;
+      while (successor < site.entries.length) {
+        const { id } = site.entries[successor]!;
+        if (current.has(id) || heard.has(id)) break;
+        successor += 1;
+      }
+      const anchor = site.entries[successor];
       const destination = anchor ? row.findIndex(({ id }) => id === anchor.id) : row.length;
       if (destination < 0) return null;
       row.splice(destination, 0, entry);
@@ -435,6 +464,7 @@ export class LiveMixerReconciliation {
     }
     this.authored = endpoint;
     this.revision = revision;
+    for (const gesture of this.gestures) delete gesture.waitingOn;
     this.gestures.push(nextGesture);
     this.drain();
     return true;
@@ -527,12 +557,13 @@ export class LiveMixerReconciliation {
         this.report([], null);
         return;
       }
+      this.retryCorrectedControls();
       const gesture = this.nextGesture();
       if (!gesture) {
         const first = this.gestures[0];
         if (first)
           this.report(
-            first.failedOwner ? [first.failedOwner] : [...first.touched],
+            first.failedOwners ?? [...first.touched],
             first.detail ??
               'A mixer edit is waiting for an effect or insertion position that is not sounding.',
           );
@@ -543,7 +574,7 @@ export class LiveMixerReconciliation {
           ? await this.observeRetirement(gesture.touched)
           : new Set<string>();
       if (!this.current() || !this.gestures.includes(gesture)) continue;
-      const next = applyGesture(this.audible, gesture, this.owners);
+      const next = applyGesture(this.audible, this.authored, gesture, this.owners);
       if (!next) {
         gesture.waitingOn = this.audible;
         continue;
@@ -605,18 +636,69 @@ export class LiveMixerReconciliation {
             : -1;
       const failureId = candidate.coldIds[failureIndex];
       const owner = failureId === undefined ? undefined : candidate.owners.get(failureId)?.entry;
+      if (result.outcome === 'capacity' && candidate.coldIds.length) {
+        const reason =
+          ('capacityReason' in result ? result.capacityReason : undefined) ??
+          (result.detail === 'All private stock mixer racks are still owned'
+            ? 'processor-slots'
+            : /stock Csound (?:compiler allocation budget|private definition cache) is full/.test(
+                  result.detail ?? '',
+                )
+              ? 'compiler-budget'
+              : undefined);
+        if (reason) {
+          const affected = owner
+            ? [owner]
+            : candidate.coldIds.map((id) => candidate.owners.get(id)!.entry);
+          gesture.failedOwners = affected.map(({ id }) => id);
+          gesture.detail =
+            reason === 'compiler-budget'
+              ? effectFailure(
+                  affected,
+                  'The stock Csound compiler budget is full for this performance',
+                  'Reopen project audio to reset the compiler budget, or undo the edit.',
+                )
+              : effectFailure(
+                  affected,
+                  'All live Mixer processor slots are occupied',
+                  'Undo the edit, allow any draining tails to finish or free an active slot, then try the edit again.',
+                );
+          continue;
+        }
+      }
       if (owner) {
-        gesture.failedOwner = owner.id;
+        gesture.failedOwners = [owner.id];
+        if (result.outcome === 'failed') gesture.rejectedControls = owner;
         const cause = result.detail || 'Csound could not prepare the effect';
         const remedy = /illegal delay time/i.test(cause)
           ? 'Check the delay time in the effect editor, or undo the edit.'
-          : 'Check the effect’s Csound code and dependencies in the effect editor, or undo the edit.';
-        gesture.detail = effectFailure(owner, cause, remedy);
+          : /(?:can(?:not|'t)|could not|failed to) open.*file|no such file/i.test(cause)
+            ? 'Choose an existing file in the effect editor, or undo the edit.'
+            : 'Check the effect’s Csound code and dependencies in the effect editor, or undo the edit.';
+        gesture.detail = effectFailure([owner], cause, remedy);
       } else {
         gesture.detail =
           result.detail ||
           'The mixer edit could not be applied. Adjust or undo it to keep editing during playback.';
       }
+    }
+  }
+
+  private retryCorrectedControls() {
+    const authored = entries(this.authored);
+    for (const gesture of this.gestures) {
+      const rejected = gesture.rejectedControls;
+      if (!rejected) continue;
+      const current = authored.get(rejected.id);
+      if (
+        !current ||
+        !sameDefinition(rejected, current) ||
+        !changedControlValues(rejected, current)
+      )
+        continue;
+      delete gesture.detail;
+      delete gesture.failedOwners;
+      delete gesture.rejectedControls;
     }
   }
 
@@ -630,27 +712,24 @@ export class LiveMixerReconciliation {
     this.owners = candidate.owners;
     this.audible = next;
     this.audibleRevision = result.audibleRevision;
-    if (candidate.coldIds.length) {
-      this.reconcileAdoptedControls(candidate.coldIds);
-      this.options.onColdApplied?.(candidate.coldIds);
-    }
+    this.reconcileAdoptedControls(candidate.preparedControls);
+    if (candidate.coldIds.length) this.options.onColdApplied?.(candidate.coldIds);
     this.remove(gesture);
   }
 
-  private reconcileAdoptedControls(ids: readonly string[]) {
+  private reconcileAdoptedControls(prepared: ReadonlyMap<string, MixerEndpointEntry>) {
     // Native may already have applied while main was still awaiting its receipt.
     // A control committed in that interval had no confirmed incarnation to target.
     const failed = (error: unknown) =>
       console.warn('[mixer] Could not update adopted controls', error);
-    for (const id of ids) {
+    for (const [id, initial] of prepared) {
       const owner = this.owners.get(id)!;
       const readCurrent = () =>
         this.owners.get(id) === owner ? entries(this.authored).get(id) : undefined;
       const current = readCurrent();
-      if (!current || !sameDefinition(owner.entry, current)) continue;
+      if (!current || !sameDefinition(initial, current)) continue;
       for (const { id: widgetId, value } of current.stringBindings ?? []) {
-        if (owner.entry.stringBindings?.find(({ id }) => id === widgetId)?.value === value)
-          continue;
+        if (initial.stringBindings?.find(({ id }) => id === widgetId)?.value === value) continue;
         void this.writeEffectString(
           id,
           current.definitionKey,
@@ -660,8 +739,7 @@ export class LiveMixerReconciliation {
         ).catch(failed);
       }
       for (const { id: parameterId, value } of current.numericValues ?? []) {
-        if (owner.entry.numericValues?.find(({ id }) => id === parameterId)?.value === value)
-          continue;
+        if (initial.numericValues?.find(({ id }) => id === parameterId)?.value === value) continue;
         void this.writeEffectNumbers(
           id,
           current.definitionKey,
@@ -716,6 +794,7 @@ export class LiveMixerReconciliation {
     );
     const coldOwners: MixerRevisionColdOwner[] = [];
     const coldIds: string[] = [];
+    const preparedControls = new Map<string, MixerEndpointEntry>();
     const original = entries(gesture.before);
     const desired = entries(gesture.after);
     const authored = entries(this.authored);
@@ -742,9 +821,9 @@ export class LiveMixerReconciliation {
         const controls = latest && sameDefinition(next, latest) ? latest : next;
         if (controls.incompatibleChannels) {
           const { inputs, outputs, mixer } = controls.incompatibleChannels;
-          gesture.failedOwner = id;
+          gesture.failedOwners = [id];
           return effectFailure(
-            controls,
+            [controls],
             `The effect has ${inputs} input and ${outputs} output channels. This mixer uses ${mixer} channels`,
             'Match the input and output channel counts in the effect editor, or undo the edit.',
           );
@@ -761,8 +840,16 @@ export class LiveMixerReconciliation {
         if (!needsFresh || startup?.token == null) {
           while (slot < 1024 && used.has(slot)) slot += 1;
         }
-        if (slot === 1024 || coldOwners.length === 16) {
-          return `${effect} needs an available mixer processor. Allow the current tails to finish or undo the edit.`;
+        if (slot === 1024) {
+          gesture.failedOwners = [id];
+          return effectFailure(
+            [controls],
+            'All live Mixer processor slots are occupied',
+            'Undo the edit, allow any draining tails to finish or free an active slot, then try the edit again.',
+          );
+        }
+        if (coldOwners.length === 16) {
+          return 'This edit needs more processors than a single live Mixer edit supports. Undo the edit and insert smaller groups.';
         }
         used.add(slot);
         const source =
@@ -770,6 +857,7 @@ export class LiveMixerReconciliation {
           controls.cold.source;
         coldOwners.push({ ...controls.cold, source, slot });
         coldIds.push(id);
+        preparedControls.set(id, controls);
         owners.set(id, {
           entry: controls,
           token: slot,
@@ -782,7 +870,7 @@ export class LiveMixerReconciliation {
       }
     }
 
-    return { chains: this.tokens(graph, owners), coldOwners, coldIds, owners };
+    return { chains: this.tokens(graph, owners), coldOwners, coldIds, owners, preparedControls };
   }
 
   private tokens(graph: MixerEndpoint, owners: ReadonlyMap<string, StartupOwner>) {
@@ -895,7 +983,7 @@ export class LiveMixerReconciliation {
 
   private async stageRestoredControls(
     fence: MixerRevisionFence,
-    { coldIds, owners }: NativeCandidate,
+    { coldIds, owners, preparedControls }: NativeCandidate,
     upcoming: MixerEndpoint,
     isCurrent: () => boolean,
   ): Promise<boolean> {
@@ -928,6 +1016,7 @@ export class LiveMixerReconciliation {
         );
         if (!reply?.ok || reply.receipt.outcome !== 'prepared') return false;
       }
+      preparedControls.set(id, target);
     }
     return true;
   }
