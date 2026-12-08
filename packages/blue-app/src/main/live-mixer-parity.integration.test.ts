@@ -294,7 +294,13 @@ it.runIf(Boolean(enabled)).each(profiles)(
         { time: 22, value: detached },
         { time: 24, value: after },
       ];
-      fixture.echo.getParameters()[0]!.setPoints(points(0.125, 0.5, 0.75));
+      const echoWet = fixture.echo.getParameters()[0]!;
+      echoWet.setResolution(-1);
+      echoWet.setPoints([
+        { time: 0, value: 0.125 },
+        { time: 2, value: 0.25 },
+        ...points(0.25, 0.5, 0.75).slice(1),
+      ]);
       const shapeWet = new Parameter();
       shapeWet.setName('shapeWet');
       shapeWet.setUniqueId('owned-shape-wet');
@@ -538,6 +544,10 @@ it.runIf(Boolean(enabled)).each(profiles)(
         mixer: { type: 'removeChainEntry', channelId, chain: 'post', entryId: echoId },
       });
       const detached = await adopted(1);
+      if (verifyRetirement) {
+        // The Score lane is still ramping when the audible echo detaches.
+        expect(BigInt(detached.sampleFrame) - origin).toBeLessThan(48_000n);
+      }
       if (profile === 'whole-CSD Score') {
         // Leave the retired echo ringing across a step in its authored automation.
         expect(Number(detached.sampleFrame)).toBeLessThan(48_000);
