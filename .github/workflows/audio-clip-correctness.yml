@@ -80,6 +80,13 @@ jobs:
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
         shell: bash
         run: pnpm --filter @blue/data test src/score/audio/audio-clip-stretch.integration.test.ts
+      - name: Render AudioClip and mixer history with stock Csound
+        env:
+          BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
+        shell: bash
+        run: |
+          pnpm --filter @blue/app test src/main/clips-placement-history.test.ts src/main/live-mixer-history.integration.test.ts
+
       - name: Build native Clips and mixer test targets
         env:
           TARGET_ID: ${{ matrix.target-id }}
