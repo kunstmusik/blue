@@ -281,7 +281,7 @@ export function parseCsOrc(data: BlueData, orc: string): void {
 
 /**
  * Parses Csound score statements (`f`, `i`, `s`, and `t`) for Blue project import while ignoring
- * single-line (`;`, `//`) and block comments across lines.
+ * single-line (`;`, `//`, `c`) and block comments across lines.
  *
  * Tempo statements (`t`) default to `CurveType.LINEAR` transitions between consecutive beat/BPM
  * pairs and collapse Csound step-tempo sequences (`b T b T2` following a flat segment) into

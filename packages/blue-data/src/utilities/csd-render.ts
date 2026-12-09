@@ -109,6 +109,7 @@ export function scanScoreLineComments(
   let segmentStart = 0;
   let inBlock = inBlockComment;
   let quoted = false;
+  let hasContent = false;
   let i = 0;
 
   while (i < text.length) {
@@ -127,7 +128,7 @@ export function scanScoreLineComments(
     const ch = text[i];
     const next = text[i + 1];
 
-    if (!quoted && (ch === ';' || (ch === '/' && next === '/'))) {
+    if (!quoted && (ch === ';' || (ch === '/' && next === '/') || (!hasContent && ch === 'c'))) {
       out += text.slice(segmentStart, i);
       return { text: out.trim(), inBlockComment: false };
     }
@@ -142,6 +143,10 @@ export function scanScoreLineComments(
       i = closeIdx + 2;
       segmentStart = i;
       continue;
+    }
+
+    if (ch > ' ') {
+      hasContent = true;
     }
 
     if (quoted && ch === '\\' && (next === '"' || next === '\\')) {

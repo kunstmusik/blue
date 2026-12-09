@@ -280,6 +280,35 @@ i1 0 2 3 4 5
         CSDImportMode.IMPORT_GLOBAL,
       );
       expect(manyMarkersData.getScore().getTimeContext().getTempoMap().getTempo(0)).toBe(160);
+
+      const cCommentData = new BlueData();
+      parseCsScore(cCommentData, 'c ignored /*\nt 0 160\ni1 0 4', CSDImportMode.IMPORT_GLOBAL);
+      expect(cCommentData.getScore().getTimeContext().getTempoMap().getTempo(0)).toBe(160);
+      expect(cCommentData.getGlobalOrcSco().getGlobalSco()).toBe('i1 0 4\n');
+
+      const cCommentAfterBlockData = new BlueData();
+      parseCsScore(
+        cCommentAfterBlockData,
+        '  /* lead */ c ignored /*\nt 0 140\ni1 0 4',
+        CSDImportMode.IMPORT_GLOBAL,
+      );
+      expect(cCommentAfterBlockData.getScore().getTimeContext().getTempoMap().getTempo(0)).toBe(
+        140,
+      );
+      expect(cCommentAfterBlockData.getGlobalOrcSco().getGlobalSco()).toBe('i1 0 4\n');
+
+      const namedInstrData = new BlueData();
+      parseCsScore(namedInstrData, 'i clarinet 0 4\nt 0 160', CSDImportMode.IMPORT_GLOBAL);
+      expect(namedInstrData.getScore().getTimeContext().getTempoMap().getTempo(0)).toBe(160);
+      expect(namedInstrData.getGlobalOrcSco().getGlobalSco()).toBe('i clarinet 0 4\n');
+
+      const blockContainingCData = new BlueData();
+      parseCsScore(
+        blockContainingCData,
+        '/*\nc does not swallow closing */\nt 0 150',
+        CSDImportMode.IMPORT_GLOBAL,
+      );
+      expect(blockContainingCData.getScore().getTimeContext().getTempoMap().getTempo(0)).toBe(150);
     });
 
     test('rejects invalid tempo values without mutating existing TempoMap', () => {

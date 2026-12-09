@@ -146,6 +146,10 @@ describe('CSD render helpers', () => {
     );
     expect(manyUnmatchedMarkersMap).not.toBeNull();
     expect(manyUnmatchedMarkersMap!.getTempo(0)).toBe(160);
+
+    const cCommentedMap = getTempoMapFromScoreText('c ignored /*\nt 0 160\ni1 0 4');
+    expect(cCommentedMap).not.toBeNull();
+    expect(cCommentedMap!.getTempo(0)).toBe(160);
   });
 });
 
