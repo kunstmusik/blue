@@ -99,6 +99,9 @@ The shared scheduler measures audible p2 from the start of the musical run. The 
 receives the warped duration as p3. Csound schedules the release at the rounded nominal endpoint,
 including when the onset rounded differently. The parked audio prefix leaves these audible fields
 unchanged. At natural completion the mixer keeps running through its configured tail.
+Pause freezes the shared Score and Clip clocks and releases their sequenced voices while the
+mixer continues. Resume preserves each Clip's cycle position. It enters a spanning supported audio
+reader at the retained frame and waits for the next onset for ordinary instrument notes.
 The compiled orchestra identifies its unscoped automation helpers so their final onsets can
 run at the rounded end of a bounded Score. The selected range's end remains exclusive
 for ordinary notes.

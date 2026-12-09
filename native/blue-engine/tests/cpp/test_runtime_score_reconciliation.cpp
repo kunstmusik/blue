@@ -2464,6 +2464,88 @@ void testSharedMissAndStaleParkedRun() {
           "a delayed ready is stale across warm Stop and Play with the same revision");
 }
 
+void testSharedRejectsVariableTempo() {
+  SharedHarness run(8, 2);
+  auto candidate = SharedHarness::candidate({}, {}, {});
+  candidate.score.tempo.push_back({4, 75, false});
+  require(run.session.publishShared(std::move(candidate)).code == SharedHarness::Result::REJECTED,
+          "fixed-tempo Shared playback rejects variable-tempo native publications");
+}
+
+void testSharedWrapBudgetsOnlyIncomingStarts() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  constexpr auto starts = RUNTIME_SCORE_MAX_DUE_EVENTS;
+  SharedHarness run(8, 2, 2 * starts);
+  run.host.zeroTailRelease = true;
+  std::vector<RuntimeScoreEvent> events;
+  for (uint64_t i = 1; i <= starts; ++i) events.push_back(event(i, 0, 0.125, 1));
+  for (uint64_t i = 1; i <= starts; ++i) events.push_back(event(starts + i, 1.9375, 2.0625, 2));
+  auto candidate = SharedHarness::candidate(std::move(events), std::vector<uint32_t>(2 * starts, 7), {});
+  candidate.score.loop = RuntimeScoreLoop{true, 0, 2.0625};
+  require(run.session.publishShared(std::move(candidate)).code == Result::READY, "stage dense loop edges");
+  run.step();
+  run.session.controlShared(run.command(1, Kind::PLAY));
+  run.before(18);
+  require(run.host.tags.size() == starts, "only the first pass's head has scheduled");
+  run.step();
+  require(run.host.tags.size() == 2 * starts && std::count(run.host.tags.begin(), run.host.tags.end(), 2) == 0,
+          "the discarded outgoing window leaves room for the incoming Score onsets at the wrap");
+}
+
+void testSharedFinishResolvesQueuedControls() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  SharedHarness run(8, 2);
+  require(run.session.publishShared(SharedHarness::candidate({}, {}, {})).code == Result::READY,
+          "stage the candidate before host teardown");
+  run.step();
+  auto play = run.command(1, Kind::PLAY);
+  require(run.session.controlShared(play).code == Result::READY, "queue a control before host teardown");
+  run.session.finish(true);
+  const auto terminal = run.view();
+  require(terminal.readiness == RuntimeScoreSharedReadiness::HOST_FAULT && terminal.results.size() == 1 &&
+          terminal.results.front().identity == play.commandId && terminal.results.front().code == Result::STALE &&
+          run.session.controlShared(play).reason == RuntimeScoreSharedReason::STALE_OWNER,
+          "a shutdown before the next block resolves controls that never took effect");
+}
+
+void testSharedPauseResumesClipAtFrozenPhase() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2);
+  run.host.zeroTailRelease = true;
+  auto reader = event(1, 0, 2, 7);
+  reader.pfields.resize(12, 0);
+  auto candidate = SharedHarness::candidate({}, {}, {{3, 2, true, {reader}, 0, 7, true}});
+  candidate.readerEntries = {{3, 1, 5, 77, 0, 16, 0}};
+  require(run.session.publishShared(std::move(candidate)).code == Result::READY, "stage a Clips-only loop");
+  run.step();
+  auto launch = run.command(1, Kind::RESERVE);
+  launch.prepared = true;
+  launch.changes = {{7, {Source::CLIP, 3}}};
+  run.session.controlShared(launch);
+  run.before(6);
+  run.session.controlShared(run.command(2, Kind::PAUSE));
+  run.step();
+  const auto paused = run.view();
+  require(paused.transport == RuntimeScoreWireTransport::PAUSED && paused.tracks.front().source.instanceId == 3 &&
+          run.host.releases == std::vector<uint32_t>{1}, "Pause releases the voice and retains the Clip source");
+  run.before(24);
+  require(run.view().beat == paused.beat && run.host.tags == std::vector<double>{7},
+          "the paused reader schedules nothing while the mixer keeps running");
+  run.session.controlShared(run.command(3, Kind::RESUME));
+  run.step();
+  require(run.host.tags == std::vector<double>{7, 7} && run.host.lastReaderOffset == 0.5 &&
+          run.host.lastReaderDuration == 1.5, "Resume restarts the reader at the exact frozen offset");
+  run.before(36);
+  require(run.host.tags.size() == 2, "the loop's next wrap is shifted by the paused duration");
+  run.step();
+  require(run.host.tags.size() == 3 && run.host.lastReaderOffset == 0,
+          "the next captured cycle returns to the start of the recording");
+}
+
 void testSharedWholeGroupPreflightAndTerminalFault() {
   using Kind = SharedHarness::Kind;
   using Result = SharedHarness::Result;
@@ -2938,6 +3020,10 @@ int main() {
     testSharedClipRetirementIsBoundedIndependently();
     testSharedClipRetainsTwoMediaRevisionsThroughWrap();
     testSharedMissAndStaleParkedRun();
+    testSharedRejectsVariableTempo();
+    testSharedWrapBudgetsOnlyIncomingStarts();
+    testSharedFinishResolvesQueuedControls();
+    testSharedPauseResumesClipAtFrozenPhase();
     testSharedWholeGroupPreflightAndTerminalFault();
     testSharedClipsFirstJoinSeekAndPartialCancel();
     testSharedScoreReaderEntryUsesHalfOpenRenderedFrames();

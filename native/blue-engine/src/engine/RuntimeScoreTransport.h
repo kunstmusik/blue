@@ -86,6 +86,7 @@ public:
 
   Due boundary(bool hasVoices) noexcept;
   void didPerformBlock() noexcept;
+  RuntimeScoreTransport projectedAtFrame(uint64_t frame) const noexcept;
   void terminate() noexcept;
 
   State state() const noexcept { return state_; }

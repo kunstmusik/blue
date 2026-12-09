@@ -191,8 +191,12 @@ int32_t restoreFields(Instance *, void *data) {
 }
 int32_t readyNote(Instance *cs, void *data) {
   auto &op = *static_cast<Ready *>(data);
-  if (*op.slot >= 0)
-    host(cs)->records[static_cast<size_t>(*op.slot)].outcome = 1;
+  auto *owner = host(cs);
+  const double slot = *op.slot;
+  if (owner && slot >= 0 && slot < owner->records.size() && std::trunc(slot) == slot) {
+    auto &record = owner->records[static_cast<size_t>(slot)];
+    if (record.instance == op.h.insdshead) record.outcome = 1;
+  }
   return restoreFields(cs, data);
 }
 // The performance thread queues arm, the ordinary Csound note, then its

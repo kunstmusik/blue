@@ -20,6 +20,8 @@ constexpr size_t kMembers = RUNTIME_SCORE_MAX_CLIPS;
 constexpr size_t kResults = RUNTIME_SCORE_MAX_CONTROL_RESULTS;
 constexpr size_t kCommands = RUNTIME_SCORE_MAX_PENDING_CONTROLS;
 constexpr size_t kStarts = RUNTIME_SCORE_MAX_DUE_EVENTS;
+// Seal the producer index in the same operation that captures the final queue.
+constexpr uint64_t kQueueClosed = uint64_t{1} << 63;
 // Each Track may own a playing Clip, its next loop revision, and one pending Clip.
 constexpr size_t kRetainedClips = RUNTIME_SCORE_MAX_VOICE_RECORDS + 3 * kMembers;
 
@@ -181,6 +183,7 @@ struct RuntimeScoreSession::SharedState {
   uint64_t nextRecord = 1, evidenceLostThrough = 0, version = 0;
   uint64_t run = 0;
   uint64_t runOrigin = 0;
+  uint64_t pausedAt = 0;
   uint64_t retirementThrough = 0;
   std::optional<uint64_t> faultFrame;
   bool score = false;
@@ -307,7 +310,7 @@ RuntimeScoreSharedResult RuntimeScoreSession::controlShared(const RuntimeScoreSh
   const auto &view = state.read();
   result.run = view.run;
   result.revision = view.revision;
-  if (request.owner != owner_ || isClosed()) {
+  if (request.owner != owner_) {
     result.code = Code::STALE;
     result.reason = Reason::STALE_OWNER;
     return result.wire();
@@ -326,6 +329,11 @@ RuntimeScoreSharedResult RuntimeScoreSession::controlShared(const RuntimeScoreSh
         return value.identity == request.commandId;
       });
       if (retained != view.results.end()) return retained->wire();
+      if (view.finished) {
+        result.code = Code::STALE;
+        result.reason = Reason::STALE_OWNER;
+        return result.wire();
+      }
       result.code = request.kind == Kind::RESERVE ? Code::RESERVED : Code::READY;
       result.crossing = original->crossing;
       if (original->observedRolling && !original->crossing) result.code = Code::MISSED;
@@ -338,7 +346,12 @@ RuntimeScoreSharedResult RuntimeScoreSession::controlShared(const RuntimeScoreSh
     result.reason = Reason::INVALID_TRANSPORT;
     return result.wire();
   }
-  const auto write = state.write.load(std::memory_order_relaxed);
+  auto write = state.write.load(std::memory_order_relaxed);
+  if (isClosed() || (write & kQueueClosed)) {
+    result.code = Code::STALE;
+    result.reason = Reason::STALE_OWNER;
+    return result.wire();
+  }
   if (write - state.processed.load(std::memory_order_acquire) == kCommands) {
     result.code = Code::REJECTED;
     result.reason = Reason::CAPACITY;
@@ -351,18 +364,21 @@ RuntimeScoreSharedResult RuntimeScoreSession::controlShared(const RuntimeScoreSh
   const bool captureCrossing = request.kind == Kind::RESERVE &&
       view.transport == Transport::PLAYING && !preparedImmediate;
   if (captureCrossing && view.timing && view.clock) {
-    auto clock = *view.clock;
-    const auto earliest = state.nextOpen.load(std::memory_order_acquire);
-    if (clock.frame() < earliest) clock.didPerformBlock();
+    auto clock = view.clock->projectedAtFrame(state.nextOpen.load(std::memory_order_acquire));
     if (std::any_of(request.changes.begin(), request.changes.end(),
                    [](const auto &change) { return change.source.kind == Source::CLIP; })) clock.setOpenEnded(true);
     result.crossing = crossingFor(request, clock, view.timing->grid);
   }
   const SharedState::Request submission{request, result.crossing, captureCrossing};
   state.queue[write % kCommands] = submission;
+  if (!state.write.compare_exchange_strong(write, write + 1, std::memory_order_release,
+                                            std::memory_order_relaxed)) {
+    result.code = Code::STALE;
+    result.reason = Reason::STALE_OWNER;
+    return result.wire();
+  }
   state.submitted[state.nextSubmitted++ % kResults] = submission;
   state.highCommand = request.commandId;
-  state.write.store(write + 1, std::memory_order_release);
   result.code = request.kind == Kind::RESERVE ? Code::RESERVED : Code::READY;
   if (submission.observedRolling && !submission.crossing) result.code = Code::MISSED;
   return result.wire();
@@ -627,6 +643,8 @@ void RuntimeScoreSession::sharedDidPerformBlock() noexcept {
 
 void RuntimeScoreSession::finishShared() noexcept {
   auto &state = *sharedState_;
+  const auto write = state.write.fetch_or(kQueueClosed, std::memory_order_acq_rel) & ~kQueueClosed;
+  auto read = state.processed.load(std::memory_order_relaxed);
   state.cancelGroups(Reason::STALE_OWNER);
   state.score = false;
   ++state.run;
@@ -635,6 +653,20 @@ void RuntimeScoreSession::finishShared() noexcept {
     sharedDidPerformBlock();
   }
   if (faulted_ && !state.faultFrame) state.faultFrame = transport_.frame();
+  const auto *active = publication_.active();
+  for (; read != write; ++read) {
+    const auto &request = state.queue[read % kCommands].control;
+    SharedState::Result result;
+    result.identity = request.commandId;
+    result.kind = request.kind;
+    result.code = Code::STALE;
+    result.reason = Reason::STALE_OWNER;
+    result.run = state.run;
+    result.revision = active ? active->revision : 0;
+    result.target = request.targetCommandId;
+    state.remember(result);
+  }
+  state.processed.store(read, std::memory_order_release);
   state.finished = true;
   captureShared();
 }
@@ -701,6 +733,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     if (score) {
       for (size_t i = 0; i < due.size; ++i) {
         const auto &window = due.windows[i];
+        if (window.pass != clock.processedPass()) continue;
         const auto [first, last] = active->dueEvents(window);
         for (auto event = first; event != last; ++event) {
           if (event->trackKey && tracks[trackIndex(event->trackKey)].source.kind != Source::SCORE) continue;
@@ -777,8 +810,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
         for (size_t i = 0; i < state.trackCount; ++i) tracks[i].scoreEntry.reset();
       }
     }
-    if (clock.state() == State::Draining || clock.state() == State::Completed ||
-        clock.state() == State::Stopped) return true;
+    if (clock.state() != State::Playing) return true;
     for (size_t i = 0; i < state.trackCount; ++i) {
       auto &track = tracks[i];
       if (track.source.kind != Source::CLIP) continue;
@@ -1068,7 +1100,22 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
       scoreEntry = clock.positionBeat();
     }
     if (request.kind == Kind::STOP) scoreEntry.reset();
-    const auto problem = request.kind == Kind::STOP ? Reason::NONE : preflight(state.tracks, clock, score, scoreEntry);
+    std::optional<decltype(state.tracks)> resumedTracks;
+    if (request.kind == Kind::RESUME) {
+      resumedTracks = state.tracks;
+      for (size_t i = 0; i < state.trackCount; ++i) {
+        auto &cursor = (*resumedTracks)[i].clip;
+        if (!cursor.playing) continue;
+        cursor.origin += now - state.pausedAt;
+        if (cursor.playing->audioReader) {
+          cursor.entryReference = std::max(0.L, now - (cursor.origin + cursor.cycle * cursor.playing->duration));
+          cursor.nextEvent = 0;
+          cursor.started = false;
+        }
+      }
+    }
+    const auto problem = request.kind == Kind::STOP || request.kind == Kind::PAUSE ? Reason::NONE :
+        preflight(resumedTracks ? *resumedTracks : state.tracks, clock, score, scoreEntry);
     if (problem != Reason::NONE) {
       reject(Code::REJECTED, problem);
       continue;
@@ -1079,19 +1126,22 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     transport_ = clock;
     state.score = score;
     state.scoreEntry = scoreEntry;
+    if (resumedTracks) state.tracks = std::move(*resumedTracks);
+    if (request.kind == Kind::PAUSE) state.pausedAt = now;
     auto &record = effect(result);
     if (request.kind == Kind::SET_LOOP) {
       record.loop = request.loop.value_or(RuntimeScoreLoop{false, 0, 0});
     }
     if (request.kind == Kind::STOP || request.kind == Kind::SEEK || request.kind == Kind::PAUSE) {
       state.cancelGroups(Reason::NONE);
-      releaseWhere([&](const Voice &voice) { return request.kind == Kind::STOP || !voice.clipId; }, &record);
+      releaseWhere([&](const Voice &voice) { return request.kind != Kind::SEEK || !voice.clipId; }, &record);
     }
     if (request.kind == Kind::STOP) {
       state.launcher = false;
       for (size_t i = 0; i < state.trackCount; ++i) {
         state.tracks[i].source = {};
         state.tracks[i].clip = {};
+        state.tracks[i].scoreEntry.reset();
       }
     }
   }
@@ -1145,7 +1195,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
         track.source = member.source;
         track.clip = {};
         member.entryBeat = result.crossing ? result.crossing->position.beat : 0;
-        if (member.source.kind == Source::SCORE) track.scoreEntry = member.entryBeat;
+        track.scoreEntry = member.source.kind == Source::SCORE ? std::optional{member.entryBeat} : std::nullopt;
         continue;
       }
       const auto clipIndex = active->clipIndex(member.source.instanceId);
@@ -1163,6 +1213,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
       }
       member.entryBeat = static_cast<double>(phase / (clip->duration / clip->durationBeats));
       track.source = member.source;
+      track.scoreEntry.reset();
       track.clip = {};
       track.clip.playing = clip;
       track.clip.origin = now - phase;
@@ -1233,7 +1284,6 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     if (!sameSource(state.tracks[i].source, tracks[i].source) ||
         state.tracks[i].clip.playing != tracks[i].clip.playing) ++state.version;
   }
-  state.tracks = std::move(tracks);
   if (state.score && dispatchPass_ != transport_.processedPass()) {
     dispatchPass_ = transport_.processedPass();
     releaseWhere([&](const Voice &voice) { return !voice.clipId && voice.pass != dispatchPass_; }, nullptr);
@@ -1274,6 +1324,8 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
                start.readerOffset, duration, scheduledDuration, start.automationValues);
     }
   }
+  // The previous cursors keep collected events alive across a wrap or One-shot end.
+  state.tracks = std::move(tracks);
   if (state.score && transport_.state() != State::Stopped) {
     active->automation->processAtProjectBeat(transport_.positionBeat());
   }
@@ -1282,6 +1334,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     state.cancelGroups(Reason::NONE);
     state.score = false;
     state.launcher = false;
+    state.scoreEntry.reset();
     ++state.run;
     transport_.park();
     transport_.setOpenEnded(false);
@@ -1289,6 +1342,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     for (size_t i = 0; i < state.trackCount; ++i) {
       state.tracks[i].source = {};
       state.tracks[i].clip = {};
+      state.tracks[i].scoreEntry.reset();
     }
     ++state.version;
   }

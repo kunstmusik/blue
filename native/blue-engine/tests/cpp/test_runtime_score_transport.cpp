@@ -426,6 +426,14 @@ void testSharedExplicitBoundOverridesLauncherClock() {
           "the explicit end still terminates a launcher-enabled run");
 }
 
+void testPausedBoundedEndAdoption() {
+  const auto map = RuntimeScoreTempoMap::prepare({{0, 60, false}});
+  RuntimeScoreTransport clock(8, 2, true);
+  require(clock.adopt(*map, 10, 0) && clock.play(1) && clock.pause(), "pause within a longer Score");
+  require(clock.setBoundedEnd(0.5) && clock.adopt(*map, 8, 0) && clock.positionBeat() == 0.5,
+          "a shorter bounded range clamps a paused transport to the selected end");
+}
+
 void testSharedNaturalMixerTail() {
   const auto map = RuntimeScoreTempoMap::prepare({{0, 60, false}});
   RuntimeScoreTransport shared(8, 2, true);
@@ -472,6 +480,7 @@ int main() {
     testFractionalLoops();
     testTransitionsAndDrain();
     testPositionRolloverAndPendingLoopWraps();
+    testPausedBoundedEndAdoption();
     testSharedNaturalMixerTail();
     testSharedExplicitBoundOverridesLauncherClock();
     return 0;

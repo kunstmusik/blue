@@ -234,7 +234,7 @@ bool RuntimeScoreTransport::adopt(const RuntimeScoreTempoMap &map, double endBea
   }
   // An unrelated edit must leave the exact anchor and the open edge of the
   // last dispatch window intact. A beat round trip can cross a fractional onset.
-  if (sameTiming && (loop_ || (current.projectFrame < oldEnd && current.projectFrame < end_))) {
+  if (sameTiming && (loop_ || (current.projectFrame < oldEnd && current.projectFrame < effectiveEnd()))) {
     return true;
   }
   if (loop_) {
@@ -242,7 +242,7 @@ bool RuntimeScoreTransport::adopt(const RuntimeScoreTempoMap &map, double endBea
     loopEnd_ = projectFrameAt(loop_->endBeat);
   } else if (!openEnded() && current.projectFrame > effectiveEnd()) {
     current.projectFrame = effectiveEnd();
-    if (state_ == State::Paused) pausedBeat_ = endBeat;
+    if (state_ == State::Paused) pausedBeat_ = effectiveEndBeat();
   }
   reanchor(current);
   return true;
@@ -498,6 +498,12 @@ void RuntimeScoreTransport::park() noexcept {
   reanchor(position());
   state_ = State::Stopped;
   crossedLoop_.reset();
+}
+
+RuntimeScoreTransport RuntimeScoreTransport::projectedAtFrame(uint64_t frame) const noexcept {
+  auto clock = *this;
+  clock.frame_ = std::max(frame_, frame);
+  return clock;
 }
 
 void RuntimeScoreTransport::didPerformBlock() noexcept {

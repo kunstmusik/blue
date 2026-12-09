@@ -170,6 +170,7 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
                              RuntimeScoreSharedCandidate *shared,
                              std::optional<RuntimeScoreSharedReaderDiagnostic> &readerDiagnostic) {
   failure.kind = Rejection::INVALID_SCORE;
+  if (shared && (candidate.tempo.size() != 1 || candidate.tempo.front().linear)) return nullptr;
   std::vector<RuntimeScoreTempoMap::Point> points;
   points.reserve(candidate.tempo.size());
   for (const auto &point : candidate.tempo) {
@@ -740,7 +741,8 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::boundary(uint64_t consumedCha
         (next.reanchorBeat && (loop || *next.reanchorBeat > next.endBeat || !staged.seek(*next.reanchorBeat)))) {
       return reject(Rejection::INVALID_TRANSPORT);
     }
-    if (!next.fitsLoop(loop, sampleRate_, quantum_)) return reject(Rejection::STARTS_PER_BLOCK);
+    // The shared scheduler only dispatches the incoming Score pass at a wrap.
+    if (!shared_ && !next.fitsLoop(loop, sampleRate_, quantum_)) return reject(Rejection::STARTS_PER_BLOCK);
     if ((!next.fixedChannels.empty() || !next.automatedChannels.empty()) &&
         next.bindingGeneration != (bindingGeneration_ ? bindingGeneration_() : 0)) {
       return reject(Rejection::STALE_BINDINGS);
