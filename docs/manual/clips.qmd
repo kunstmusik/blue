@@ -5,7 +5,7 @@ is a Track from the root [Score](score.qmd). A **bin** is where a scene and a
 Track meet. The triangle on a clip plays that clip. The triangle beside a
 scene name launches the row.
 
-![Verse launches three clips. Chorus switches the Bass to its fill, lets the drum loop carry on, and stops Cymbal.](images/clips-grid.png){fig-alt="Clips grid with Drums, Bass, and Cymbal Tracks. The Verse row has three clips. Chorus has a blank Drums bin, a Bass fill, and a Stop marker in Cymbal."}
+![Verse launches three clips. Chorus switches the Bass to its fill, lets the drum loop carry on, and stops Cymbal.](images/clips-grid.png){fig-alt="Clips grid with Drums, Bass, and Cymbal Tracks. The Verse row has three clips. Chorus shows an outlined Keep Playing square in Drums, a Bass fill, and a filled Stop square in Cymbal."}
 
 ## Create and edit a clip
 
@@ -26,10 +26,11 @@ duplicate, reorder, or delete the row.
 ![The empty-bin context menu lists available SoundObjects. You can also import an audio file from this menu.](images/clips-new-soundobject.png){width="65%" fig-alt="Context menu opened from the empty Drums bin in the Break scene, with PianoRoll highlighted under New SoundObject."}
 
 Click the square on the left of an empty bin to add or remove a Stop marker.
-The filled square tells that scene to stop the Track. An outlined square lets
-the Track keep playing. Press **Space** on a focused empty bin to toggle the
-marker, or press **Shift+F10** to find the Stop marker action. Each marker edit
-is one undoable action. On a populated bin, **Space** launches or stops the clip.
+A filled square marks **Stop**. An outlined square marks **Keep Playing**,
+so launching the scene leaves that Track’s current clip playing. Press
+**Space** on a focused empty bin to toggle the marker, or press **Shift+F10**
+to find the Stop marker action. Each marker edit is one undoable action. On
+a populated bin, **Space** launches or stops the clip.
 
 Drop a single mono or stereo WAV or AIFF from your operating system or Blue's
 File Manager onto a bin. In the bin's context menu, choose **Import audio
@@ -303,7 +304,7 @@ four-bar bass and a short cymbal in **One-shot**. Use insertion beat 16
 bass and cymbal each starting at 16.
 **Stop** and **Keep Playing** contribute no items.
 
-![The Verse scene preview shows four drum repeats and one item each for Bass and Cymbal. Place in Score inserts all six together.](images/clips-place-in-score.png){width="70%" fig-alt="Place Scene in Score dialog at insertion beat 16, listing four Drums intervals, one Bass interval, and one Cymbal interval before confirmation."}
+![The Verse scene preview shows four drum repeats and one item each for Bass and Cymbal. Place in Score inserts all six together.](images/clips-place-in-score.png){width="70%" fig-alt="Place Scene in Score dialog showing Beats 16 to 32, with four Drums items, one Bass item, and one Cymbal item before confirmation."}
 
 A bounded AudioClip at Original speed keeps its length in seconds. Across
 tempo changes, successive copies can occupy different numbers of Score beats.
