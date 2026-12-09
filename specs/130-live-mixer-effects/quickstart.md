@@ -515,6 +515,14 @@ effect first changed the output at its applied frame. The longer preparation
 remains unexplained. Raw measurements and replays for these runs are under
 `/private/tmp/blue130-final-device.b5sGWQ/` on the reference Mac.
 
+A Shared Render on Play repeat with packaged build `38e79258f` matched
+stock and the 256-frame speaker output for 753,664 baseline frames and
+753,152 edited frames. All 5,886 callbacks met their deadlines with zero
+underruns or timestamp gaps. Steady CPU rose from 4.61% to 5.18% of one
+core. Bass Fill joined Score at beat 4 in both runs. The first Add took
+227 ms to prepare, and omitting it first changed the output at its applied
+frame of 247,040. The captures are in `/private/tmp/blue130-shared-final.Zc1DdC/`.
+
 The canonical verifier output is in
 `/private/tmp/blue130-live-mixer-device/measurements.json` on the reference Mac.
 It records the WAV hashes and physical timing. The raw trials are under the
