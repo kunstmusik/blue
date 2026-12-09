@@ -90,8 +90,9 @@ void RuntimeScorePreparedReader::read(Cursor &cursor, bool wrap, double scale, d
 RuntimeScoreReaderLoad prepareRuntimeScoreReader(
     csound::CSOUND *instance, const char *path, double sampleRate, size_t maxSamples, RuntimeScoreReaderMath arithmetic) {
 #ifdef BLUE_CSOUND_OPCODE_SDK
+  if (!instance || !CsoundLoader::scoreHostApi()) return {};
   auto *cs = reinterpret_cast<::CSOUND *>(instance);
-  if (!cs || !cs->SndfileOpen || !cs->SndfileRead || !cs->SndfileClose) return {};
+  if (!cs->SndfileOpen || !cs->SndfileRead || !cs->SndfileClose) return {};
   SFLIB_INFO info{};
   const auto close = [cs](void *file) { cs->SndfileClose(cs, file); };
   std::unique_ptr<void, decltype(close)> file(cs->SndfileOpen(cs, path, kSndfileRead, &info), close);
@@ -128,8 +129,9 @@ RuntimeScoreReaderMath qualifyRuntimeScoreReaderMath() {
 #ifdef BLUE_CSOUND_OPCODE_SDK
   constexpr uint32_t sourceRate = 48000, projectRate = 44100, frames = 97, quantum = 64, blocks = 2;
   const double startSeconds = 37.375 / sourceRate;
-  if (!CsoundLoader::csoundSetOpenSoundFileCallback || !CsoundLoader::csoundSetSndfileCallbacks ||
-      !CsoundLoader::csoundGetHostData) return RuntimeScoreReaderMath::IntegerOnly;
+  if (!CsoundLoader::scoreHostApi() || !CsoundLoader::csoundSetOpenSoundFileCallback ||
+      !CsoundLoader::csoundSetSndfileCallbacks || !CsoundLoader::csoundGetHostData ||
+      !CsoundLoader::csoundGetSpout) return RuntimeScoreReaderMath::IntegerOnly;
 
   RuntimeScorePreparedReader probe{2, sourceRate, RuntimeScoreReaderMath::IntegerOnly, {}};
   probe.samples.reserve(frames * 2);
@@ -147,6 +149,7 @@ RuntimeScoreReaderMath qualifyRuntimeScoreReaderMath() {
       CsoundLoader::csoundCreate(&input, nullptr), CsoundLoader::csoundDestroy);
   if (!stock) return RuntimeScoreReaderMath::IntegerOnly;
   auto *cs = stock.get();
+  // The Csound 7.0 setter installs no-op stubs for omitted callbacks.
   SNDFILE_CALLBACKS callbacks{};
   callbacks.SndfileClose = [](::CSOUND *, void *) -> int32_t { return 0; };
   callbacks.SndfileSeek = [](::CSOUND *, void *file, int64_t offset, int32_t whence) -> int64_t {
@@ -188,6 +191,8 @@ RuntimeScoreReaderMath qualifyRuntimeScoreReaderMath() {
       CsoundLoader::csoundCompileOrc(cs, orchestra.c_str(), 0) != 0 || CsoundLoader::csoundStart(cs) != 0) {
     return RuntimeScoreReaderMath::IntegerOnly;
   }
+  if (CsoundLoader::csoundGetKsmps(cs) != quantum || CsoundLoader::csoundGetChannels(cs, 0) != 2 ||
+      CsoundLoader::csoundGetSr(cs) != projectRate) return RuntimeScoreReaderMath::IntegerOnly;
   const double note[]{1, 0, 1, startSeconds};
   CsoundLoader::csoundEvent(cs, 0, note, 4, 0);
   std::array<double, blocks * quantum * 2> reference{};

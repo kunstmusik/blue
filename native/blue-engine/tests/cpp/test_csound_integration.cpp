@@ -162,8 +162,8 @@ nchnls = 2
   };
   auto shared = instance();
   const auto sharedOrchestra = globals +
-      ";@blue-score-host-v1\n;@blue-score-clips-v2\n;@blue-clip-targets 1 35 36\n;@blue-score-shared-v1\n"
-      ";@blue-shared-automation-targets 35\n"
+      ";@blue-score-host-v1\r\n;@blue-score-clips-v2\r\n;@blue-clip-targets 1 35 36\r\n;@blue-score-shared-v1\r\n"
+      ";@blue-shared-automation-targets 35\r\n"
       "instr 1\n" +
       wrap(observe) + "endin\ninstr 35\n" + wrap(wet) + "endin\ninstr 36\n" + wrap(reader) + "endin\n";
   {
@@ -1417,8 +1417,8 @@ void checkPreparedSharedReaderAgainstStock() {
     auto common = instance();
     const auto cs = common.get();
     const auto orchestra = globals +
-        ";@blue-score-host-v1\n;@blue-score-clips-v2\n;@blue-clip-targets 1\n;@blue-score-shared-v1\n"
-        ";@blue-shared-prepared-readers 1\n"
+        ";@blue-score-host-v1\r\n;@blue-score-clips-v2\r\n;@blue-clip-targets 1\r\n;@blue-score-shared-v1\r\n"
+        ";@blue-shared-prepared-readers 1\r\n"
         "instr 1\n"
         "  iBlueSharedClock = p2\n"
         "  iBlueSharedDuration = p3\n"
@@ -2688,13 +2688,17 @@ endin
   waitUntil([&] { return read("runtime-product") == 0.25; });
   for (size_t i = 0; i < 80; ++i)
     require(engine.setChannel("runtime-gain", i), engine.getLastError());
-  require(engine.setChannel("runtime-fixed", 0.25), engine.getLastError());
-  const auto receipt = engine.channelWriteReceipt();
-  require(!engine.channelWriteConsumed(receipt), "Expected gain to be queued behind the backlog");
+  blue::CsoundEngine::ChannelWriteReceipt receipt;
+  require(engine.setChannels({{"runtime-fixed", 0.25}}, &receipt), engine.getLastError());
+  const auto drained = [&] {
+    const auto progress = engine.channelWriteProgress().drained;
+    return receipt.generation == progress.generation && receipt.position <= progress.position;
+  };
+  require(receipt.position != 0 && !drained(), "Expected gain to be queued behind the backlog");
   publish(2, 0.5, 0.75, 0.375);
   require(engine.controlRuntimeScore({owner, 2, 2, Command::SET_LOOP}).code == Code::ADMITTED,
           "Dependent transport command was not admitted");
-  waitUntil([&] { return engine.channelWriteConsumed(receipt) &&
+  waitUntil([&] { return drained() &&
       engine.runtimeScoreStatus({owner, 0}).appliedRevision == 2; });
   waitUntil([&] { return read("runtime-product") == 0.375 || read("runtime-wrong-products") > 0; });
   require(read("runtime-product") == 0.375 && read("runtime-wrong-products") == 0,

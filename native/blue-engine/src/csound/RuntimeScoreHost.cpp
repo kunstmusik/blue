@@ -26,9 +26,9 @@ using Clock = std::chrono::steady_clock;
 constexpr uint32_t pending = 4, sounding = 1, releasing = 2, finished = 3,
                    initFailed = 4;
 constexpr std::string_view header = ";@blue-score-host-v1";
-constexpr std::string_view clipsPreamble =
-    "\n;@blue-score-clips-v2\n;@blue-clip-targets";
-constexpr std::string_view sharedDeclaration = "\n;@blue-score-shared-v1\n";
+constexpr std::string_view clipsDeclaration = ";@blue-score-clips-v2";
+constexpr std::string_view clipTargetsDeclaration = ";@blue-clip-targets";
+constexpr std::string_view sharedDeclaration = ";@blue-score-shared-v1";
 constexpr std::string_view sharedAutomationDeclaration = ";@blue-shared-automation-targets";
 constexpr std::string_view sharedPreparedDeclaration = "\n;@blue-shared-prepared-readers";
 constexpr std::string_view begin = ";@blue-score-voice ";
@@ -605,6 +605,14 @@ int32_t acknowledge(Instance *cs, uint64_t id) {
   owner.free.push_back(owner.recent);
   return 0;
 }
+std::string_view takeLine(std::string_view &source) {
+  const auto next = source.find('\n');
+  auto line = source.substr(0, next);
+  source.remove_prefix(next == std::string_view::npos ? source.size() : next + 1);
+  if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+  return line;
+}
+
 template <typename Add>
 bool collectTargets(std::string_view ids, Add add) {
   while (!ids.empty()) {
@@ -624,14 +632,11 @@ bool collectTargets(std::string_view ids, Add add) {
 
 bool buildTimelineVoices(Host &owner, const std::string &source,
                          std::string &orc) {
-  size_t offset = 0, bodyStart = 0;
+  size_t bodyStart = 0;
   bool inside = false, declared = false;
-  while (offset < source.size()) {
-    const auto next = source.find('\n', offset);
-    auto line = std::string_view(source).substr(
-        offset, next == std::string::npos ? next : next - offset);
-    if (!line.empty() && line.back() == '\r')
-      line.remove_suffix(1);
+  std::string_view remaining = source;
+  while (!remaining.empty()) {
+    const auto line = takeLine(remaining);
     if (line == header) {
       if (inside || declared)
         return false;
@@ -664,9 +669,6 @@ bool buildTimelineVoices(Host &owner, const std::string &source,
       orc.append(line);
       orc += '\n';
     }
-    if (next == std::string::npos)
-      break;
-    offset = next + 1;
   }
   return declared && !inside;
 }
@@ -748,13 +750,13 @@ int compileScoreOrchestra(csound::CSOUND *cs, const std::string &source) {
        source[declaration + header.size()] == '\r')) {
     auto owner = std::make_unique<Host>();
     std::string orc;
-    const auto afterHeader = declaration + header.size();
+    auto markers = std::string_view(source).substr(declaration + header.size());
+    if (!takeLine(markers).empty()) return -1;
     std::string_view automationTargets, preparedTargets;
-    if (std::string_view(source).substr(afterHeader, clipsPreamble.size()) ==
-        clipsPreamble) {
-      const auto start = afterHeader + clipsPreamble.size();
-      const auto eol = source.find('\n', start);
-      if (!collectTargets(std::string_view(source).substr(start, eol - start), [&](uint32_t target) {
+    if (takeLine(markers) == clipsDeclaration) {
+      const auto targets = takeLine(markers);
+      if (targets.substr(0, clipTargetsDeclaration.size()) != clipTargetsDeclaration ||
+          !collectTargets(targets.substr(clipTargetsDeclaration.size()), [&](uint32_t target) {
             owner->targets.push_back({target});
             return true;
           }))
@@ -762,23 +764,21 @@ int compileScoreOrchestra(csound::CSOUND *cs, const std::string &source) {
       // Launch directly into the compiled definitions, with their authored
       // instrument order and p1.
       owner->clips = true;
-      owner->shared = eol != std::string::npos &&
-                      std::string_view(source).substr(eol, sharedDeclaration.size()) == sharedDeclaration;
+      owner->shared = takeLine(markers) == sharedDeclaration;
       if (owner->shared) {
-        const auto preparedMarker = source.find(sharedPreparedDeclaration, eol);
-        if (preparedMarker != std::string::npos) {
-          const auto start = preparedMarker + sharedPreparedDeclaration.size();
-          if (source.find(sharedPreparedDeclaration, start) != std::string::npos) return -1;
-          preparedTargets = std::string_view(source).substr(start, source.find('\n', start) - start);
-          if (preparedTargets.empty()) return -1;
-          owner->preparedReaders = true;
-        }
-        const auto marker = eol + sharedDeclaration.size();
-        const auto markerEnd = source.find('\n', marker);
-        const auto line = std::string_view(source).substr(marker, markerEnd - marker);
+        const auto line = takeLine(markers);
         if (line.substr(0, sharedAutomationDeclaration.size()) == sharedAutomationDeclaration) {
           automationTargets = line.substr(sharedAutomationDeclaration.size());
           if (automationTargets.empty()) return -1;
+        }
+        const auto marker = source.find(sharedPreparedDeclaration, declaration);
+        if (marker != std::string::npos) {
+          const auto start = marker + sharedPreparedDeclaration.size();
+          auto remaining = std::string_view(source).substr(start);
+          preparedTargets = takeLine(remaining);
+          if (preparedTargets.empty() || source.find(sharedPreparedDeclaration, start) != std::string::npos)
+            return -1;
+          owner->preparedReaders = true;
         }
       }
       orc = source;
