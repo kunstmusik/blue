@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { Ellipsis, GripVertical, Play, Plus, Square } from 'lucide-react';
+import { Ellipsis, GripVertical, Play, Plus, Square, X } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   CLIP_LAUNCH_QUANTIZATIONS,
@@ -166,7 +166,11 @@ function GridActions({
             if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
               e.preventDefault();
               setContext(captureClipsContext());
-            } else navigate(e);
+            } else {
+              navigate(e);
+              // Keep Radix from opening the menu at the last grid row.
+              if (e.key === 'ArrowDown') e.preventDefault();
+            }
           }}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -1218,6 +1222,8 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   }
 
   function navigate(e: KeyboardEvent<HTMLButtonElement>, row: number, column: number) {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const launchColumn = -2;
     let nextRow = row,
       nextColumn = column;
     switch (e.key) {
@@ -1234,7 +1240,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         nextRow++;
         break;
       case 'Home':
-        nextColumn = -1;
+        nextColumn = launchColumn;
         break;
       case 'End':
         nextColumn = columns.length - 1;
@@ -1242,10 +1248,20 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       default:
         return;
     }
+    const dest = scenes[nextRow];
+    if (
+      !dest ||
+      nextColumn < launchColumn ||
+      nextColumn >= columns.length ||
+      (nextRow === row && nextColumn === column)
+    )
+      return;
     e.preventDefault();
-    const dest = scenes[Math.max(0, Math.min(scenes.length - 1, nextRow))]!;
-    const track = columns[Math.max(-1, Math.min(columns.length - 1, nextColumn))];
-    focusTarget({ sceneId: dest.id, groupId: track?.groupId, trackId: track?.trackId });
+    const track = columns[nextColumn];
+    focusTarget(
+      { sceneId: dest.id, groupId: track?.groupId, trackId: track?.trackId },
+      nextColumn === launchColumn,
+    );
   }
   function actions(
     scene: ClipSceneSnapshot,
@@ -1480,16 +1496,27 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       }}
       className="relative flex h-full min-h-0 flex-col bg-app-bg text-app-text"
     >
-      <div
-        role={dropFeedback?.message || transferStatus ? 'status' : undefined}
-        aria-live="polite"
-        className="pointer-events-none absolute bottom-2 left-2 z-20 max-w-[calc(100%-1rem)] rounded border border-app-border bg-app-overlay px-3 py-1 text-role-callout empty:hidden"
-      >
-        {dropFeedback?.message ?? transferStatus}
-      </div>
-      <div role="alert">
-        {importError && <p className="px-3 py-2 text-role-body text-app-danger">{importError}</p>}
-      </div>
+      {importError && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-app-border px-3 py-2">
+          <p role="alert" className="min-w-0 flex-1 break-words text-role-body text-app-danger">
+            {importError}
+          </p>
+          <button
+            type="button"
+            className={cn(clipButton, 'shrink-0 p-1')}
+            aria-label="Dismiss import error"
+            onClick={() => {
+              setImportError('');
+              const target = section.current?.querySelector<HTMLButtonElement>(
+                '[data-grid-target] button[tabindex="0"]',
+              );
+              (target ?? createButton.current)?.focus();
+            }}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2 border-b border-app-border bg-app-surface-strong px-3 py-2">
         <button
           className={cn(clipButton, 'inline-flex items-center gap-1 aria-disabled:opacity-50')}
@@ -1657,11 +1684,17 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         <table
           role="grid"
           aria-label="Clips"
-          className="border-separate border-spacing-1 text-left"
+          className="w-0 table-fixed border-separate border-spacing-1 text-left"
         >
-          <thead className="sticky top-0 z-10 bg-app-bg">
+          <colgroup>
+            <col className="w-44" />
+            {columns.map((column) => (
+              <col key={JSON.stringify([column.groupId, column.trackId])} className="w-48" />
+            ))}
+          </colgroup>
+          <thead className="sticky top-0 z-20 bg-app-bg">
             <tr>
-              <th scope="col" className="sticky left-0 min-w-32 bg-app-bg px-2 text-role-body">
+              <th scope="col" className="sticky start-0 z-10 bg-app-bg px-2 text-role-body">
                 Scene
               </th>
               {columns.map((c) => {
@@ -1673,12 +1706,50 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                   (stop) => stop.groupId === c.groupId && stop.trackId === c.trackId,
                 );
                 const sharedTrack = shared?.tracks.find((track) => track.trackId === c.trackId);
+                const pending = sharedTrack?.pending;
+                const sourceLabel =
+                  sharedTrack?.source === 'score'
+                    ? 'Follow Score'
+                    : sharedTrack?.source === 'clip'
+                      ? 'Playing Clip'
+                      : sharedTrack?.source === 'stopped'
+                        ? 'Clips stopped'
+                        : '';
+                const pendingLabel = pending
+                  ? pending.source === 'score'
+                    ? 'Return queued'
+                    : pending.source === 'clip'
+                      ? 'Launch queued'
+                      : 'Stop queued'
+                  : '';
+                const pendingScene = pending?.clipId
+                  ? scenes.find(({ id }) => id === pending.sceneId)
+                  : undefined;
+                const pendingCell = pendingScene?.cells.find(
+                  (cell) => cell.kind === 'clip' && cell.clipId === pending?.clipId,
+                );
+                const pendingDetail =
+                  pending?.beat === undefined
+                    ? ''
+                    : [
+                        'Beat ' + pending.beat,
+                        pending.pass && pending.pass !== '0'
+                          ? 'pass ' + (BigInt(pending.pass) + 1n)
+                          : '',
+                        pendingCell ? clipCellName(pendingCell) : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
+                const playbackLabel = [sourceLabel, pendingLabel].filter(Boolean).join(' · ');
+                const playbackDetail = [pendingDetail, sharedTrack?.issue?.reason]
+                  .filter(Boolean)
+                  .join(' · ');
                 return (
                   <th
                     scope="col"
                     aria-label={c.trackName}
                     key={JSON.stringify([c.groupId, c.trackId])}
-                    className="min-w-36 px-2 pb-1 align-top"
+                    className="px-2 pb-1 align-top"
                   >
                     <div className="flex items-start justify-between gap-1.5">
                       <div className="min-w-0">
@@ -1709,95 +1780,78 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                         <span>Stop</span>
                       </button>
                     </div>
-                    {sharedTrack && (
-                      <div className="mt-1 flex flex-wrap items-center gap-1 text-role-callout">
-                        <span>
-                          {sharedTrack.source === 'score'
-                            ? 'Follow Score'
-                            : sharedTrack.source === 'clip'
-                              ? 'Playing Clip'
-                              : 'Clips stopped'}
-                          {sharedTrack.pending &&
-                            (sharedTrack.pending.source === 'score'
-                              ? ' · Return queued'
-                              : sharedTrack.pending.source === 'clip'
-                                ? ' · Launch queued'
-                                : ' · Stop queued')}
-                        </span>
-                        {sharedTrack.pending?.beat !== undefined && (
-                          <span>
-                            Beat {sharedTrack.pending.beat}
-                            {sharedTrack.pending.pass && sharedTrack.pending.pass !== '0'
-                              ? ` · pass ${BigInt(sharedTrack.pending.pass) + 1n}`
-                              : ''}
-                            {sharedTrack.pending.clipId &&
-                              (() => {
-                                const scene = scenes.find(
-                                  ({ id }) => id === sharedTrack.pending?.sceneId,
-                                );
-                                const cell = scene?.cells.find(
-                                  (cell) =>
-                                    cell.kind === 'clip' &&
-                                    cell.clipId === sharedTrack.pending?.clipId,
-                                );
-                                return cell ? ` · ${clipCellName(cell)}` : '';
-                              })()}
-                          </span>
-                        )}
-                        {sharedTrack.issue && (
-                          <span className="text-app-danger">{sharedTrack.issue.reason}</span>
-                        )}
-                        {sharedTrack.source !== 'score' && (
-                          <>
+                    {shared && (
+                      <div className="mt-1 text-role-callout">
+                        <div className="min-h-[1lh] truncate" title={playbackLabel}>
+                          {playbackLabel}
+                        </div>
+                        <div
+                          className={cn(
+                            'min-h-[1lh] truncate',
+                            sharedTrack?.issue && 'text-app-danger',
+                          )}
+                          title={playbackDetail}
+                        >
+                          {playbackDetail}
+                        </div>
+                        <div className="flex h-7 items-center gap-1">
+                          {sharedTrack && sharedTrack.source !== 'score' && (
+                            <>
+                              <button
+                                type="button"
+                                className={cn(
+                                  clipButton,
+                                  'shrink-0 px-1.5 py-0.5 text-role-callout',
+                                )}
+                                aria-label={`Return ${trackLabel} to Score`}
+                                onClick={() =>
+                                  void directSharedPlayback({
+                                    type: 'return-track',
+                                    trackId: c.trackId,
+                                  })
+                                }
+                              >
+                                Return
+                              </button>
+                              <button
+                                type="button"
+                                className={cn(
+                                  clipButton,
+                                  'shrink-0 px-1.5 py-0.5 text-role-callout',
+                                )}
+                                aria-label={`Return ${trackLabel} to Score now`}
+                                onClick={() =>
+                                  void directSharedPlayback({
+                                    type: 'return-now',
+                                    trackId: c.trackId,
+                                  })
+                                }
+                              >
+                                Return Now
+                              </button>
+                            </>
+                          )}
+                          {pending && (
                             <button
                               type="button"
-                              className={clipButton}
-                              aria-label={`Return ${trackLabel} to Score`}
-                              onClick={() =>
-                                void directSharedPlayback({
-                                  type: 'return-track',
-                                  trackId: c.trackId,
-                                })
-                              }
-                            >
-                              Return
-                            </button>
-                            <button
-                              type="button"
-                              className={clipButton}
-                              aria-label={`Return ${trackLabel} to Score now`}
-                              onClick={() =>
-                                void directSharedPlayback({
-                                  type: 'return-now',
-                                  trackId: c.trackId,
-                                })
-                              }
-                            >
-                              Return Now
-                            </button>
-                          </>
-                        )}
-                        {sharedTrack.pending && (
-                          <button
-                            type="button"
-                            className={clipButton}
-                            aria-label={`Cancel queued change on ${trackLabel}`}
-                            onClick={() => {
-                              if (sharedTrack.pending)
+                              className={cn(clipButton, 'shrink-0 px-1.5 py-0.5 text-role-callout')}
+                              aria-label={`Cancel queued change on ${trackLabel}`}
+                              onClick={() => {
                                 void directSharedPlayback({
                                   type: 'cancel-track',
                                   trackId: c.trackId,
-                                  commandId: sharedTrack.pending.commandId,
+                                  commandId: pending.commandId,
                                 });
-                            }}
-                          >
-                            Cancel
-                          </button>
-                        )}
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
                     {trackPendingStop && (
-                      <div className="mt-1 flex items-center justify-between gap-1 text-role-callout text-app-text">
+                      <div className="flex h-7 items-center justify-between gap-1 text-role-callout text-app-text">
                         <span data-track-pending-stop="true" className="truncate">
                           Stopping ({trackPendingStop.quantizationLabel})
                         </span>
@@ -1843,7 +1897,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                     data-clip-transfer-target={
                       (dropFeedback?.key === 'scene:' + s.id && dropFeedback.valid) || undefined
                     }
-                    className="sticky left-0 bg-app-bg data-[clip-transfer-target=true]:shadow-[inset_0_2px_var(--color-app-focus)]"
+                    className="sticky start-0 z-10 bg-app-bg data-[clip-transfer-target=true]:shadow-[inset_0_2px_var(--color-app-focus)]"
                     onDragOver={(event) => handleSceneDrag(event, s.id, false)}
                     onDrop={(event) => handleSceneDrag(event, s.id, true)}
                     onDragLeave={(event) => {
@@ -1874,14 +1928,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                         }
                         onClick={() => void runPlayback({ type: 'launch-scene', sceneId: s.id })}
                         onFocus={() => selectTarget(rowTarget)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'ArrowLeft') {
-                            event.preventDefault();
-                            focusTarget(rowTarget);
-                          } else {
-                            navigate(event, row, -1);
-                          }
-                        }}
+                        onKeyDown={(event) => navigate(event, row, -2)}
                       >
                         <Play size={13} className="shrink-0" aria-hidden="true" />
                         <span className="truncate">{s.name}</span>
@@ -1909,14 +1956,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                         label={s.name + ', scene actions'}
                         actions={actions(s, row)}
                         selected={chosen?.sceneId === s.id && !chosenColumn && sceneActionsFocused}
-                        navigate={(event) => {
-                          if (event.key === 'ArrowLeft') {
-                            event.preventDefault();
-                            focusTarget(rowTarget, true);
-                          } else {
-                            navigate(event, row, -1);
-                          }
-                        }}
+                        navigate={(event) => navigate(event, row, -1)}
                         onFocus={() => selectTarget(rowTarget, true)}
                       />
                     </div>
@@ -2052,6 +2092,14 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
             }}
           />
         )}
+      </div>
+      <div
+        role={dropFeedback?.message || transferStatus ? 'status' : undefined}
+        aria-live="polite"
+        className="h-7 shrink-0 truncate border-t border-app-border bg-app-surface-subtle px-3 py-1 text-role-callout empty:hidden"
+        title={dropFeedback?.message ?? transferStatus}
+      >
+        {dropFeedback?.message ?? transferStatus}
       </div>
       {dialog?.kind === 'place' && (
         <ScenePlacementDialog

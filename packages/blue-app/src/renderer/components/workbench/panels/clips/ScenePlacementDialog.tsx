@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { DraftNumberInput } from '../../../CommitNumberInput';
 import type { ClipPlacementPreviewResponse, TrackRef } from '../../../../../shared/project-editor';
 import {
@@ -8,6 +8,7 @@ import {
 } from '../../../../stores/project-store';
 import { getAddMarkerTargetBeat } from '../../../../stores/workbench-store';
 import { captureClipsContext, commitClipsPatch, type ClipsContext } from './clip-commands';
+import { cn } from '../../../../lib/cn';
 import { useHostDocument } from '../../../../hooks/use-host-document';
 import { clipButton, clipField, ClipsDialog } from './ClipsDialog';
 
@@ -96,7 +97,7 @@ export default function ScenePlacementDialog({
     if (wrongProject) onClose();
   }, [wrongProject, onClose]);
 
-  // Only Refresh submits edited timing. The accepted proposal owns its beat and span.
+  // Refresh submits edited timing. The accepted proposal owns its beat and span.
   const [requestedDuration, setRequestedDuration] = useState<number>();
   useEffect(() => {
     if (wrongProject || !sourceExists) return;
@@ -201,6 +202,13 @@ export default function ScenePlacementDialog({
     setRequestedDuration(nextDuration);
     setRequestNumber((number) => number + 1);
   };
+  const handleTimingKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    if (!loading && !committing && (stale || beatChanged || durationChanged || !result)) {
+      refresh();
+    }
+  };
   const place = async () => {
     if (
       !result ||
@@ -265,6 +273,7 @@ export default function ScenePlacementDialog({
         min={0}
         value={beat}
         disabled={committing}
+        onKeyDown={handleTimingKeyDown}
         onChange={(value) => {
           activeRequest.current = null;
           setBeat(value);
@@ -289,6 +298,7 @@ export default function ScenePlacementDialog({
             value={duration}
             placeholder={proposal?.durationBeats ? String(proposal.durationBeats) : undefined}
             disabled={committing}
+            onKeyDown={handleTimingKeyDown}
             onChange={(value) => {
               activeRequest.current = null;
               setDuration(value);
@@ -300,7 +310,7 @@ export default function ScenePlacementDialog({
           />
           <button
             type="button"
-            className={clipButton + ' shrink-0'}
+            className={cn(clipButton, 'shrink-0')}
             onClick={refresh}
             disabled={(loading && sourceExists) || committing}
             aria-describedby={durationChanged || beatChanged ? statusId : undefined}

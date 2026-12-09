@@ -41,12 +41,19 @@ const PRESET_COLORS = [
   '#111827',
 ];
 
-function PresetPalette({ onChange }: { onChange: (value: string) => void }): ReactElement {
+function PresetPalette({
+  firstPresetRef,
+  onChange,
+}: {
+  firstPresetRef: RefObject<HTMLButtonElement | null>;
+  onChange: (value: string) => void;
+}): ReactElement {
   return (
     <div className="mb-3 grid grid-cols-6 gap-1.5">
-      {PRESET_COLORS.map((preset) => (
+      {PRESET_COLORS.map((preset, index) => (
         <button
           key={preset}
+          ref={index === 0 ? firstPresetRef : undefined}
           type="button"
           aria-label={`Set color ${preset}`}
           className="h-5 rounded border border-app-border hover:ring-1 hover:ring-app-accent"
@@ -136,6 +143,7 @@ interface ColorPickerPopoverProps {
   anchorHitTarget?: HTMLElement | null;
   /** Keep input gestures local until their final value can enter project history. */
   projectEdit?: boolean;
+  focusOnOpen?: boolean;
   onChange: (value: string) => void;
   onClose: () => void;
 }
@@ -147,9 +155,11 @@ export function ColorPickerPopover({
   anchorElement,
   anchorHitTarget,
   projectEdit = false,
+  focusOnOpen = false,
   onChange,
   onClose,
 }: ColorPickerPopoverProps): ReactElement | null {
+  const firstPresetRef = useRef<HTMLButtonElement>(null);
   const normalizedValue = normalizeHex(value);
   const [draftHex, setDraftHex] = useState(normalizedValue);
   const editRef = useRef<ProjectColorDraft | null>(null);
@@ -188,8 +198,11 @@ export function ColorPickerPopover({
     onClose();
   };
 
-  const editActions = useRef({ finishEdit, closePicker });
-  editActions.current = { finishEdit, closePicker };
+  const restoreTriggerFocus = () => {
+    if (anchorHitTarget !== null) anchorElement?.focus({ preventScroll: true });
+  };
+  const editActions = useRef({ finishEdit, closePicker, restoreTriggerFocus });
+  editActions.current = { finishEdit, closePicker, restoreTriggerFocus };
 
   useLayoutEffect(() => {
     if (!projectEdit || !open || !popoverDocument) return;
@@ -203,6 +216,7 @@ export function ColorPickerPopover({
       event.preventDefault();
       event.stopImmediatePropagation();
       editActions.current.closePicker();
+      editActions.current.restoreTriggerFocus();
     };
     window?.addEventListener('keydown', cancelOnEscape, true);
     return () => {
@@ -261,9 +275,15 @@ export function ColorPickerPopover({
     onDismiss: (reason) => {
       if (projectEdit) closePicker(reason === 'outside-pointer' && editRef.current?.kind === 'hex');
       else onClose();
-      if (modal && reason === 'escape') anchorElement?.focus();
+      if (reason === 'escape') restoreTriggerFocus();
     },
   });
+
+  useLayoutEffect(() => {
+    if (focusOnOpen && surface.phase === 'open') {
+      firstPresetRef.current?.focus({ preventScroll: true });
+    }
+  }, [focusOnOpen, surface.phase]);
 
   useEffect(() => {
     if (!editRef.current) setDraftHex(normalizedValue);
@@ -342,6 +362,7 @@ export function ColorPickerPopover({
         style={{ backgroundColor: visibleColor }}
       />
       <PresetPalette
+        firstPresetRef={firstPresetRef}
         onChange={(next) => {
           if (!projectEdit || (!closedRef.current && next !== normalizedValue)) onChange(next);
         }}
@@ -430,6 +451,7 @@ export default function ColorPickerButton({
 }: ColorPickerButtonProps): ReactElement {
   const triggerRef: RefObject<HTMLButtonElement | null> = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  const focusOnOpen = useRef(false);
   const [anchor, setAnchor] = useState<ColorPickerAnchorRect | null>(null);
   const initialValueRef = useRef<string | null>(null);
   const latestValueRef = useRef<string | null>(null);
@@ -472,8 +494,10 @@ export default function ColorPickerButton({
         onClick={(event) => {
           event.stopPropagation();
           if (open) {
+            close();
             return;
           }
+          focusOnOpen.current = event.detail === 0;
           initialValueRef.current = value;
           latestValueRef.current = value;
           const rect = event.currentTarget.getBoundingClientRect();
@@ -487,6 +511,7 @@ export default function ColorPickerButton({
         anchor={anchor}
         anchorElement={triggerRef.current}
         projectEdit={projectEdit}
+        focusOnOpen={focusOnOpen.current}
         onChange={handleChange}
         onClose={close}
       />

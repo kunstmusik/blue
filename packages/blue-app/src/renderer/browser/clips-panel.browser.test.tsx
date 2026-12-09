@@ -1,5 +1,5 @@
 import { useLibraryStore } from '../stores/library-store';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { toast, Toaster } from 'sonner';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
@@ -42,6 +42,7 @@ import { PROJECT_MESSAGES_TAB } from '../../shared/xml-diagnostics';
 import { useWorkbenchStore } from '../stores/workbench-store';
 import { useOutputStore } from '../stores/output-store';
 import ClipsPanel from '../components/workbench/panels/ClipsPanel';
+import { ClipsDialog } from '../components/workbench/panels/clips/ClipsDialog';
 import ScorePanel from '../components/workbench/panels/ScorePanel';
 import ScoreObjectPropertiesPanel from '../components/workbench/panels/ScoreObjectPropertiesPanel';
 import ScoreObjectEditorPanel from '../components/workbench/panels/ScoreObjectEditorPanel';
@@ -218,15 +219,20 @@ it('navigates same-named Tracks and opens their keyboard menus before abandoning
   await expect.element(launch).toHaveAttribute('tabindex', '0');
   await expect.element(row).toHaveAttribute('tabindex', '-1');
   (launch.element() as HTMLElement).focus();
-  await userEvent.keyboard('{ArrowLeft}');
+  await userEvent.keyboard('{ArrowDown}');
+  await expect.element(page.getByRole('button', { name: 'Launch scene Chorus' })).toHaveFocus();
+  await userEvent.keyboard('{ArrowUp}{ArrowRight}');
   await expect.element(row).toHaveFocus();
   await expect.element(row).toHaveAttribute('tabindex', '0');
   await expect.element(launch).toHaveAttribute('tabindex', '-1');
   await userEvent.keyboard('{ArrowRight}');
-  expect(document.activeElement?.getAttribute('aria-label')).toBe(
-    'Verse, Synths / Lead, Keep Playing',
-  );
-  await userEvent.keyboard('{ArrowRight}');
+  const firstBin = page.getByRole('button', { name: 'Verse, Synths / Lead, Keep Playing' });
+  await expect.element(firstBin).toHaveFocus();
+  await userEvent.keyboard('{ArrowLeft}');
+  await expect.element(row).toHaveFocus();
+  await userEvent.keyboard('{ArrowLeft}');
+  await expect.element(launch).toHaveFocus();
+  await userEvent.keyboard('{End}');
   const stop = page.getByRole('button', { name: 'Verse, Basses / Lead, Stop' });
   expect(document.activeElement).toBe(stop.element());
   await userEvent.keyboard('{Shift>}{F10}{/Shift}');
@@ -2594,45 +2600,87 @@ it('lets an imported unnamed clip change color and mode without renaming', async
   expect(patch).not.toHaveProperty('name');
 });
 
-it('keeps the metadata pickers interactive and dismissible in a detached modal', async () => {
-  const { host, press } = keyboardHost('detached', 'clips-metadata-controls');
-  placementFixture([{ name: 'Lead', beats: 2, clipName: 'Lead' }]);
-  mount(host);
-  act(() => rightClickAt(clipGridButton(host, leadBin)));
-  const menuItem = () =>
-    host.querySelector<HTMLElement>('[role="menuitem"][aria-label="Edit clip"]');
-  await vi.waitFor(() => expect(menuItem()).toBeVisible());
-  act(() => menuItem()!.click());
-  const dialog = host.querySelector<HTMLDialogElement>('dialog[open]')!;
-  expect(dialog).toBeTruthy();
+it.each(['main', 'detached'])(
+  'keeps the metadata pickers interactive and dismissible in a %s modal',
+  async (kind) => {
+    const { host, press } = keyboardHost(kind, 'clips-metadata-controls');
+    placementFixture([{ name: 'Lead', beats: 2, clipName: 'Lead' }]);
+    mount(host);
+    act(() => rightClickAt(clipGridButton(host, leadBin)));
+    const menuItem = () =>
+      host.querySelector<HTMLElement>('[role="menuitem"][aria-label="Edit clip"]');
+    await vi.waitFor(() => expect(menuItem()).toBeVisible());
+    act(() => menuItem()!.click());
+    const dialog = host.querySelector<HTMLDialogElement>('dialog[open]')!;
+    expect(dialog).toBeTruthy();
 
-  const mode = dialog.querySelector<HTMLButtonElement>('[role="combobox"]')!;
-  act(() => mode.focus());
-  await press('Enter');
-  await vi.waitFor(() => {
-    const listbox = dialog.querySelector('[role="listbox"]');
-    expect(listbox).toBeVisible();
-    expect(host.activeElement?.closest('[role="listbox"]')).toBe(listbox);
-  });
-  await press('End');
-  expect(host.activeElement?.textContent).toBe('Loop');
-  await press('Enter');
-  expect(mode.textContent).toBe('Loop');
+    const mode = dialog.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+    act(() => mode.focus());
+    await press('Enter');
+    await vi.waitFor(() => {
+      const listbox = dialog.querySelector('[role="listbox"]');
+      expect(listbox).toBeVisible();
+      expect(host.activeElement?.closest('[role="listbox"]')).toBe(listbox);
+    });
+    await press('End');
+    expect(host.activeElement?.textContent).toBe('Loop');
+    await press('Enter');
+    expect(mode.textContent).toBe('Loop');
 
-  const color = dialog.querySelector<HTMLButtonElement>('button[aria-label="Color"]')!;
-  act(() => color.click());
-  const hex = () => dialog.querySelector<HTMLInputElement>('[aria-label="Hex color"]');
-  await vi.waitFor(() => expect(hex()).toBeVisible());
-  expect(document.querySelector('dialog[open]')).toBeNull();
-  act(() => hex()!.focus());
-  await press('Escape');
-  expect(hex()).toBeNull();
-  expect(host.activeElement).toBe(color);
-  expect(dialog.open).toBe(true);
-  await press('Escape');
-  expect(host.querySelector('dialog[open]')).toBeNull();
-  expect(commitProjectHistory).not.toHaveBeenCalled();
-});
+    const color = dialog.querySelector<HTMLButtonElement>('button[aria-label="Color"]')!;
+    act(() => color.focus());
+    await press('Enter');
+    const hex = () => dialog.querySelector<HTMLInputElement>('[aria-label="Hex color"]');
+    await vi.waitFor(() => {
+      expect(hex()).toBeVisible();
+      expect(host.activeElement?.getAttribute('aria-label')).toBe('Set color #ef4444');
+    });
+    if (kind === 'detached') expect(document.querySelector('dialog[open]')).toBeNull();
+    await press('Escape');
+    expect(hex()).toBeNull();
+    expect(host.activeElement).toBe(color);
+    act(() => color.click());
+    await vi.waitFor(() => expect(hex()).toBeVisible());
+    act(() => color.click());
+    expect(hex()).toBeNull();
+    expect(dialog.open).toBe(true);
+    await press('Escape');
+    expect(host.querySelector('dialog[open]')).toBeNull();
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['main', 'detached'])(
+  'keeps the active field focused when a %s Clips dialog rerenders',
+  async (kind) => {
+    const { host, press } = keyboardHost(kind, 'clips-dialog-rerenders');
+    function TestDialog() {
+      const [draft, setDraft] = useState('');
+      return (
+        <ClipsDialog
+          title="Edit clip"
+          action="Apply"
+          onAccept={() => {}}
+          onClose={() => {}}
+          getFallbackFocus={() => host.body}
+        >
+          <input aria-label="Name" />
+          <input
+            aria-label="Draft"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+        </ClipsDialog>
+      );
+    }
+    mount(host, <TestDialog />);
+    const draft = host.querySelector<HTMLInputElement>('[aria-label="Draft"]')!;
+    act(() => draft.focus());
+    await press('x');
+    expect(draft.value).toBe('x');
+    expect(host.activeElement).toBe(draft);
+  },
+);
 
 async function openScenePreview() {
   await page.getByRole('button', { name: 'Verse, scene actions' }).click();
@@ -2653,6 +2701,9 @@ it('explains why a changed duration needs a fresh preview before placement', asy
   const prompt = page.getByText(expectedPrompt);
   await expect.element(place).toBeEnabled();
   expect(dialog.element().textContent).toContain('Beats 16 to 20');
+  act(() => duration.element().focus());
+  await userEvent.keyboard('{Enter}');
+  expect(commitProjectHistory).not.toHaveBeenCalled();
 
   for (const invalid of ['0', '-2']) {
     await duration.fill(invalid);
@@ -2678,8 +2729,7 @@ it('explains why a changed duration needs a fresh preview before placement', asy
       transport: { ...state.transport, renderStartTime: 64 },
     })),
   );
-  await userEvent.tab();
-  await expect.element(refresh).toHaveFocus();
+  await expect.element(duration).toHaveFocus();
   await userEvent.keyboard('{Enter}');
   await expect.element(place).toBeEnabled();
   await expect.element(prompt).not.toBeInTheDocument();
@@ -3768,6 +3818,8 @@ it.each(['docked', 'detached'])(
     try {
       await tabTo(host.querySelector<HTMLElement>('button[aria-label="Launch scene Verse"]')!);
       await press('ArrowRight');
+      expect(host.activeElement?.getAttribute('aria-label')).toBe('Verse, scene actions');
+      await press('ArrowRight');
       expect(host.activeElement).toBe(bin());
       await keyboardImport();
       await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
@@ -3782,10 +3834,15 @@ it.each(['docked', 'detached'])(
       expect(host.activeElement).toBe(bin());
       expect(toastError).not.toHaveBeenCalled();
       if (popout) expect(document.body.textContent).not.toContain('Could not read missing.wav.');
+      const dismiss = host.querySelector<HTMLElement>('[aria-label="Dismiss import error"]')!;
+      act(() => dismiss.focus());
+      await press('Enter');
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+      expect(host.activeElement).toBe(bin());
       expect(open).not.toHaveBeenCalled();
       await keyboardImport();
       await vi.waitFor(() => expect(open).toHaveBeenCalledWith('ScoreObjectEditorTopComponent'));
-      expect(host.querySelector('[role="alert"]')?.textContent).toBe('');
+      expect(host.querySelector('[role="alert"]')).toBeNull();
       expect(submit).toHaveBeenLastCalledWith(
         expect.objectContaining({
           documentId: 'band',
@@ -3863,6 +3920,14 @@ it.each(['docked', 'detached'])(
         invalid.items.add(new view.File(['wav'], 'one.wav'));
         invalid.items.add(new view.File(['aif'], 'two.aif'));
         await emit('dragover', invalid);
+        const table = marker.closest('table')!;
+        const notice = Array.from(host.querySelectorAll('[role="status"]')).find(
+          (node) => node.textContent === 'Choose one audio file for this bin.',
+        )!;
+        expect(notice).toBeVisible();
+        expect(notice.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+          table.parentElement!.getBoundingClientRect().bottom,
+        );
         await rejectDrop(invalid);
         expect(toastError).not.toHaveBeenCalled();
       } finally {
@@ -4038,7 +4103,7 @@ it.each(['main', 'detached'])('explains scene order boundaries in the %s host', 
   const launch = keys.host.querySelector<HTMLElement>('[aria-label="Launch scene Verse"]')!;
   const first = keys.host.querySelector<HTMLElement>('[aria-label="Verse, scene actions"]')!;
   await keys.tabTo(launch);
-  await keys.press('ArrowLeft');
+  await keys.press('ArrowRight');
   expect(keys.host.activeElement).toBe(first);
   await keys.press('Shift+F10');
   await checkDisabledMenuItem(keys, 'Move up', 'This is the first scene.');
@@ -4047,7 +4112,9 @@ it.each(['main', 'detached'])('explains scene order boundaries in the %s host', 
   expect(keys.host.activeElement).toBe(last);
   await keys.press('Shift+F10');
   await checkDisabledMenuItem(keys, 'Move down', 'This is the last scene.');
+  await keys.press('ArrowDown');
   expect(keys.host.activeElement).toBe(last);
+  expect(keys.host.querySelector('[role="menu"]')).toBeNull();
   expect(useProjectStore.getState().clips.scenes.map((scene) => scene.name)).toEqual([
     'Verse',
     'Chorus',

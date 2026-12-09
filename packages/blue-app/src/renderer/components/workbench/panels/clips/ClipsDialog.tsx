@@ -39,16 +39,20 @@ export function ClipsDialog({
   const host = useHostDocument();
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const focusOptions = useRef({ returnFocus, destructive, getFallbackFocus });
+  focusOptions.current = { returnFocus, destructive, getFallbackFocus };
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (!dialog || !host) return;
-    const opener = returnFocus ?? (host.activeElement as HTMLElement | null);
+    const opener = focusOptions.current.returnFocus ?? (host.activeElement as HTMLElement | null);
     dialog.showModal();
-    if (destructive) dialog.querySelector<HTMLButtonElement>('[data-cancel]')?.focus();
+    if (focusOptions.current.destructive)
+      dialog.querySelector<HTMLButtonElement>('[data-cancel]')?.focus();
     return () => {
       const ownsFocus = dialog.contains(host.activeElement) || host.activeElement === host.body;
       dialog.close();
       if (!ownsFocus) return;
+      const getFallbackFocus = focusOptions.current.getFallbackFocus;
       const restoreFocus = () => {
         const target =
           opener?.isConnected && opener.ownerDocument === host ? opener : getFallbackFocus?.();
@@ -67,7 +71,7 @@ export function ClipsDialog({
         }
       });
     };
-  }, [host, destructive, returnFocus, getFallbackFocus]);
+  }, [host]);
   return host
     ? createPortal(
         <dialog
