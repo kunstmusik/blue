@@ -423,8 +423,11 @@ void CsoundEngine::destroy() {
   captureHotPathAllocationCount_.store(0, std::memory_order_relaxed);
 
   {
-    std::lock_guard<std::mutex> lock(stateMutex_);
+    std::lock_guard<std::mutex> lock(channelMutex_);
     terminalChannelWrites_ = {};
+  }
+  {
+    std::lock_guard<std::mutex> lock(stateMutex_);
     sampleRate_ = 0.0;
     ksmps_ = 0;
   }
@@ -567,31 +570,44 @@ bool CsoundEngine::setChannel(const std::string &name, double value) {
 
 CsoundEngine::ChannelWriteProgress CsoundEngine::channelWriteProgress() const {
   std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
-  std::lock_guard<std::mutex> stateLock(stateMutex_);
+  std::lock_guard<std::mutex> channelLock(channelMutex_);
   if (terminalChannelWrites_.generation) return {terminalChannelWrites_, true};
   return {{getChannelBindingGeneration(), channelMailbox_->lastConsumed()}, false};
 }
 
 bool CsoundEngine::setChannels(
-    const std::vector<std::pair<std::string, double>> &entries, ChannelWriteReceipt *receipt,
-    bool requirePerforming) {
-  std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
+    std::vector<std::pair<std::string, double>> entries, ChannelWriteReceipt *receipt) {
+  const auto result = writeChannels(std::move(entries), false);
+  if (result.status != ChannelWriteStatus::Accepted) return false;
+  if (receipt) *receipt = result.receipt;
+  return true;
+}
 
+CsoundEngine::ChannelWriteResult CsoundEngine::writeChannels(
+    std::vector<std::pair<std::string, double>> entries, bool requirePerforming) {
+  std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
+  std::lock_guard<std::mutex> channelLock(channelMutex_);
+
+  const auto reject = [this](std::string error) {
+    setLastError(error);
+    return ChannelWriteResult{ChannelWriteStatus::Rejected, {}, std::move(error)};
+  };
+  const bool running = running_.load(std::memory_order_acquire);
+  const bool closing = terminalChannelWrites_.generation != 0;
+  if (requirePerforming && (!running || closing)) {
+    return {ChannelWriteStatus::Unavailable, {}, {}};
+  }
   if (!csound_) {
-    setLastError("Engine not created");
-    return false;
+    return reject("Engine not created");
+  }
+  if (running && closing) {
+    return reject("Channel writes are unavailable while the performance closes");
   }
   if (entries.empty()) {
-    setLastError("Batch channel set cannot be empty");
-    return false;
+    return reject("Batch channel set cannot be empty");
   }
 
   constexpr size_t kLinearDuplicateLimit = 16;
-  const bool running = running_.load(std::memory_order_acquire);
-  if (requirePerforming && !running) {
-    setLastError("Gate writer performance has ended");
-    return false;
-  }
   const auto automationList =
       (running && automationStore_) ? automationStore_->getList() : nullptr;
   std::unordered_set<std::string_view> seenNames;
@@ -601,74 +617,68 @@ bool CsoundEngine::setChannels(
   for (size_t index = 0; index < entries.size(); ++index) {
     const auto &[name, value] = entries[index];
     if (name.empty()) {
-      setLastError("Channel name cannot be empty");
-      return false;
+      return reject("Channel name cannot be empty");
     }
     if (!std::isfinite(value)) {
-      setLastError("Channel value must be finite");
-      return false;
+      return reject("Channel value must be finite");
     }
     if (entries.size() <= kLinearDuplicateLimit) {
       for (size_t previous = 0; previous < index; ++previous) {
         if (entries[previous].first == name) {
-          setLastError("Batch payload contains duplicate channel name");
-          return false;
+          return reject("Batch payload contains duplicate channel name");
         }
       }
     } else if (!seenNames.insert(name).second) {
-      setLastError("Batch payload contains duplicate channel name");
-      return false;
+      return reject("Batch payload contains duplicate channel name");
     }
     if (automationList) {
       const auto it = automationList->automations.find(name);
       if (it != automationList->automations.end() && it->second->enabled) {
-        setLastError("Cannot set automated channel during playback: " + name);
-        return false;
+        return reject("Cannot set automated channel during playback: " + name);
       }
     }
     if (running && runtimeScore_ && runtimeScore_->isChannelAutomated(name)) {
-      setLastError("Cannot set automated channel during playback: " + name);
-      return false;
+      return reject("Cannot set automated channel during playback: " + name);
     }
   }
 
   // All validation, including live-channel applicability and automation
   // authority, completes before the first value is applied or enqueued.
   const auto bindings = getChannelBindings();
+  settlePendingChannelBatches(!running);
+  ChannelWriteReceipt receipt{getChannelBindingGeneration(), 0};
   if (running) {
     if (!bindings) {
-      setLastError("Runtime channel bindings are unavailable");
-      return false;
+      return reject("Runtime channel bindings are unavailable");
     }
     std::vector<ResolvedChannelValue> resolvedEntries;
     resolvedEntries.reserve(entries.size());
     for (const auto &[name, value] : entries) {
       const auto binding = bindings->controlChannels.find(name);
       if (binding == bindings->controlChannels.end() || !binding->second.pointer) {
-        setLastError("Channel not found: " + name);
-        return false;
+        return reject("Channel not found: " + name);
       }
       resolvedEntries.push_back(ResolvedChannelValue{binding->second.pointer, value});
     }
 
+    pendingChannelBatches_.push_back({std::move(entries), 0, !requirePerforming});
     const auto enqueueResult = channelMailbox_->enqueue(
         bindings->bindingGeneration, resolvedEntries);
-    if (enqueueResult == RealtimeChannelMailbox::EnqueueResult::Full) {
-      setLastError("Channel batch queue is full; retry at the next control boundary");
-      return false;
-    }
     if (enqueueResult != RealtimeChannelMailbox::EnqueueResult::Accepted) {
-      setLastError("Channel batch could not be queued");
-      return false;
+      pendingChannelBatches_.pop_back();
+      if (enqueueResult == RealtimeChannelMailbox::EnqueueResult::Full) {
+        return reject("Channel batch queue is full; retry at the next control boundary");
+      }
+      return reject("Channel batch could not be queued");
     }
     const auto position = channelMailbox_->lastEnqueued();
-    if (receipt) *receipt = {bindings->bindingGeneration, position};
-    for (const auto &[name, value] : entries) {
-      pendingChannelValues_[name] = value;
-      if (runtimeScore_) runtimeChannelReceipts_[name] = position;
+    auto &batch = pendingChannelBatches_.back();
+    batch.position = position;
+    receipt = {bindings->bindingGeneration, position};
+    if (runtimeScore_) {
+      for (const auto &entry : batch.entries) runtimeChannelReceipts_[entry.first] = position;
     }
   } else {
-    if (receipt) *receipt = {getChannelBindingGeneration(), 0};
     for (const auto &[name, value] : entries) {
       pendingChannelValues_[name] = value;
       ChannelEntry *sharedMemoryEntry = nullptr;
@@ -684,7 +694,7 @@ bool CsoundEngine::setChannels(
   }
 
   clearLastError();
-  return true;
+  return {ChannelWriteStatus::Accepted, receipt, {}};
 }
 
 bool CsoundEngine::getChannel(const std::string &name, double &value) {
@@ -699,6 +709,7 @@ bool CsoundEngine::getChannel(const std::string &name, double &value) {
 bool CsoundEngine::getChannels(const std::vector<std::string> &names,
                                std::vector<double> &values) {
   std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
+  std::lock_guard<std::mutex> channelLock(channelMutex_);
 
   if (!csound_) {
     setLastError("Engine not created");
@@ -709,6 +720,7 @@ bool CsoundEngine::getChannels(const std::vector<std::string> &names,
     return false;
   }
 
+  settlePendingChannelBatches(terminalChannelWrites_.generation != 0);
   const auto bindings = getChannelBindings();
   std::vector<double> nextValues;
   nextValues.reserve(names.size());
@@ -1120,6 +1132,7 @@ bool CsoundEngine::start() {
   // process during restart stress.
   if (performThread_.joinable()) {
     performThread_.join();
+    settlePendingChannelBatches(true);
     runtimeChannelReceipts_.clear();
     channelMailbox_->reset();
   }
@@ -1245,7 +1258,7 @@ void CsoundEngine::saveMasterObservationLocked() {
 
 void CsoundEngine::resumePerformThread() {
   {
-    std::lock_guard<std::mutex> stateLock(stateMutex_);
+    std::lock_guard<std::mutex> channelLock(channelMutex_);
     terminalChannelWrites_ = {};
   }
   shouldStop_.store(false, std::memory_order_release);
@@ -1270,10 +1283,8 @@ void CsoundEngine::joinPerformThread(bool preservePerformanceState) {
   meterChannelsPresent_.store(false, std::memory_order_release);
   meterLayout_.clear();
 
-  // A batch accepted immediately before stop may not have reached a perform
-  // boundary. Its latest values remain in pendingChannelValues_ and are
-  // re-applied by start()/compileOrc(); discard stale pointer envelopes only
-  // after the performance thread is quiescent.
+  // Settle staged values before discarding the old mailbox receipts and pointers.
+  settlePendingChannelBatches(true);
   runtimeChannelReceipts_.clear();
   channelMailbox_->reset();
 }
@@ -1775,10 +1786,13 @@ void CsoundEngine::performThread() {
 
   const bool preservePerformanceState =
       preservePerformanceState_.load(std::memory_order_acquire);
-  if (!preservePerformanceState) {
-    std::lock_guard<std::mutex> stateLock(stateMutex_);
-    // Retain the closing FIFO edge before the binding generation advances.
-    terminalChannelWrites_ = {getChannelBindingGeneration(), channelMailbox_->lastConsumed()};
+  {
+    std::lock_guard<std::mutex> channelLock(channelMutex_);
+    if (!preservePerformanceState) {
+      // Close admission at the final FIFO edge before retiring the bindings.
+      terminalChannelWrites_ = {getChannelBindingGeneration(), channelMailbox_->lastConsumed()};
+    }
+    clearControlChannelCache();
   }
   if (!preservePerformanceState && liveMixer_)
     liveMixer_->end();
@@ -1791,8 +1805,7 @@ void CsoundEngine::performThread() {
     resetScoreHost(csound_);
   }
 
-  clearControlChannelCache();
-  running_.store(false, std::memory_order_relaxed);
+  running_.store(false, std::memory_order_release);
   if (!preservePerformanceState) {
     transitionState(EngineLifecycleState::STOPPED, stopReason, terminalError);
   }
@@ -2130,6 +2143,20 @@ void CsoundEngine::clearControlChannelCache() {
       std::memory_order_release);
 
   channelBindingGeneration_.store(nextGen, std::memory_order_release);
+}
+
+void CsoundEngine::settlePendingChannelBatches(bool ended) {
+  if (pendingChannelBatches_.empty()) return;
+  const auto consumed = channelMailbox_->lastConsumed();
+  while (!pendingChannelBatches_.empty()) {
+    const auto &batch = pendingChannelBatches_.front();
+    const bool drained = batch.position <= consumed;
+    if (!drained && !ended) break;
+    if (drained || batch.retainIfUndrained) {
+      for (const auto &[name, value] : batch.entries) pendingChannelValues_[name] = value;
+    }
+    pendingChannelBatches_.pop_front();
+  }
 }
 
 void CsoundEngine::applyPendingChannelValues() {

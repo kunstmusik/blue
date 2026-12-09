@@ -153,9 +153,12 @@ class GatePerformance {
 public:
   explicit GatePerformance(blue::CsoundEngine &engine) : engine_(engine) {
     perform_ = blue::CsoundLoader::csoundPerformKsmps;
+    reset_ = blue::CsoundLoader::csoundReset;
     hold_.store(false);
     blocked_.store(false);
     complete_.store(false);
+    holdReset_.store(false);
+    blockedInReset_.store(false);
     blue::CsoundLoader::csoundPerformKsmps = [](blue::csound::CSOUND *cs) {
       if (hold_.load()) {
         blocked_.store(true);
@@ -164,12 +167,21 @@ public:
       }
       return complete_.load() ? 1 : perform_(cs);
     };
+    blue::CsoundLoader::csoundReset = [](blue::csound::CSOUND *cs) {
+      if (holdReset_.load()) {
+        blockedInReset_.store(true);
+        while (holdReset_.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      reset_(cs);
+    };
   }
 
   ~GatePerformance() {
     hold_.store(false);
+    holdReset_.store(false);
     engine_.stop();
     blue::CsoundLoader::csoundPerformKsmps = perform_;
+    blue::CsoundLoader::csoundReset = reset_;
   }
 
   void hold() {
@@ -182,9 +194,15 @@ public:
     waitFor([] { return !blocked_.load(); });
   }
 
-  void completeWithoutDraining() {
+  void completeAtReset() {
+    holdReset_.store(true);
     complete_.store(true);
     hold_.store(false);
+    waitFor([] { return blockedInReset_.load(); });
+  }
+
+  void finishReset() {
+    holdReset_.store(false);
     waitFor([this] { return engine_.getStateSnapshot().state == blue::EngineLifecycleState::STOPPED; });
   }
 
@@ -199,7 +217,8 @@ private:
 
   blue::CsoundEngine &engine_;
   static inline decltype(blue::CsoundLoader::csoundPerformKsmps) perform_;
-  static inline std::atomic<bool> hold_, blocked_, complete_;
+  static inline decltype(blue::CsoundLoader::csoundReset) reset_;
+  static inline std::atomic<bool> hold_, blocked_, complete_, holdReset_, blockedInReset_;
 };
 
 void testOrderedGateWritesThroughHandler(blue::ZmqHandler& handler,
@@ -246,7 +265,7 @@ void testOrderedGateWritesThroughHandler(blue::ZmqHandler& handler,
   send(blue::Command::CREATE_ENGINE, createdWriter);
   require(engine.setOption("-+rtaudio=null"), engine.getLastError());
   require(engine.setOption("-odac"), engine.getLastError());
-  require(engine.compileOrc(R"(
+  const std::string orchestra = R"(
 sr = 48000
 ksmps = 32
 nchnls = 2
@@ -256,7 +275,8 @@ chn_k "gate-b", 3
 chn_k "gate-commit", 3
 instr 1
 endin
-)"), engine.getLastError());
+)";
+  require(engine.compileOrc(orchestra), engine.getLastError());
   require(engine.readScore("i1 0 5"), engine.getLastError());
   GatePerformance performance(engine);
   send(blue::Command::START, liveWriter);
@@ -296,13 +316,27 @@ endin
   apply(pending, delayed);
   performance.hold();
   const auto abandoned = pending + blue::RealtimeChannelMailbox::kCapacity + 33;
-  require(write(liveWriter, abandoned, delayed) == queued, "another write waits in the stopped block");
-  performance.completeWithoutDraining();
+  require(write(liveWriter, abandoned, makeBatchSetPayload({{"gate-a", 21}, {"gate-b", 22}})) == queued,
+          "another ordered write waits in the stopped block");
+  require(engine.setChannel("gate-b", 12), "an ordinary write also waits in the stopped block");
+  require(!engine.channelWriteProgress().ended, "live progress can precede admission of the next write");
+  performance.completeAtReset();
+  require(engine.channelWriteProgress().ended && engine.isRunning(),
+          "the FIFO must close before Csound finishes resetting");
+  const auto late = engine.writeChannels({{"gate-a", 41}}, true);
+  require(late.status == blue::CsoundEngine::ChannelWriteStatus::Unavailable && late.error.empty(),
+          "a valid live write crossing the terminal FIFO edge must be unavailable");
+  require(!engine.setChannel("gate-b", 42), "ordinary writes cannot queue during reset");
+  require(write(liveWriter, abandoned + 1, delayed) == expired,
+          "new live IDs must expire while the closed performance resets");
+  performance.finishReset();
   require(write(liveWriter, pending) == applied && write(liveWriter, abandoned) == expired,
           "natural completion preserves drained receipts and expires writes left in the FIFO");
   require(write(liveWriter, abandoned + 1, delayed) == expired,
           "a writer bound by START cannot write after natural completion");
 
+  require(engine.compileOrc(orchestra), engine.getLastError());
+  requireValues(9, 12);
   send(blue::Command::STOP, "");
   require(write(liveWriter, firstId + 5, delayed) == expired,
           "a stopped performance must retire its writer");

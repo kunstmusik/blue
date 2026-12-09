@@ -263,19 +263,19 @@ Response responseForAutomationPrepareError(AutomationPrepareError status) {
         std::string("[") + automationPrepareErrorName(status) + "] automation definition rejected");
 }
 
-Response setBatchChannels(CsoundEngine& engine, const std::string& payload,
-                          CsoundEngine::ChannelWriteReceipt *receipt = nullptr, bool requirePerforming = false) {
+CsoundEngine::ChannelWriteResult setBatchChannels(CsoundEngine& engine, const std::string& payload,
+                                                 bool requirePerforming = false) {
     std::vector<BatchChannelEntry> entries;
     std::string errorMessage;
     if (!parseBatchChannelPayload(payload, true, entries, errorMessage)) {
-        return Response::error(errorMessage);
+        return {CsoundEngine::ChannelWriteStatus::Rejected, {}, std::move(errorMessage)};
     }
     std::vector<std::pair<std::string, double>> channelValues;
     channelValues.reserve(entries.size());
-    for (const auto& entry : entries) {
-        channelValues.emplace_back(entry.name, entry.value);
+    for (auto& entry : entries) {
+        channelValues.emplace_back(std::move(entry.name), entry.value);
     }
-    return engine.setChannels(channelValues, receipt, requirePerforming) ? Response::ok() : Response::error(engine.getLastError());
+    return engine.writeChannels(std::move(channelValues), requirePerforming);
 }
 
 }  // namespace
@@ -668,9 +668,12 @@ bool ZmqHandler::processOne() {
                     ? "launch-name-v1:" + launchName_ : shm_.getName());
                 break;
 
-            case Command::BATCH_SET_CHANNELS:
-                resp = setBatchChannels(engine_, req.payload);
+            case Command::BATCH_SET_CHANNELS: {
+                auto write = setBatchChannels(engine_, req.payload);
+                resp = write.status == CsoundEngine::ChannelWriteStatus::Accepted
+                    ? Response::ok() : Response::error(write.error);
                 break;
+            }
 
             case Command::ORDERED_GATE_WRITE: {
                 constexpr size_t identitySize = 24;
@@ -708,11 +711,20 @@ bool ZmqHandler::processOne() {
                     if (record != gateWrites_.end()) {
                         *record = {id};
                         if (req.payload.size() > identitySize) {
-                            auto write = setBatchChannels(engine_, req.payload.substr(identitySize),
-                                                          &record->receipt, gateWriterLive_);
-                            record->outcome = write.status == Status::OK
-                                ? GateWriteOutcome::Drained : GateWriteOutcome::Rejected;
-                            record->error = std::move(write.payload);
+                            auto write = setBatchChannels(engine_, req.payload.substr(identitySize), gateWriterLive_);
+                            switch (write.status) {
+                            case CsoundEngine::ChannelWriteStatus::Accepted:
+                                record->outcome = GateWriteOutcome::Drained;
+                                record->receipt = write.receipt;
+                                break;
+                            case CsoundEngine::ChannelWriteStatus::Rejected:
+                                record->outcome = GateWriteOutcome::Rejected;
+                                record->error = std::move(write.error);
+                                break;
+                            case CsoundEngine::ChannelWriteStatus::Unavailable:
+                                record->outcome = GateWriteOutcome::Unavailable;
+                                break;
+                            }
                             progress = engine_.channelWriteProgress();
                         }
                     }

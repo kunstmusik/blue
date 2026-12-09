@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -168,8 +169,16 @@ public:
     uint64_t generation = 0;
     uint64_t position = 0;
   };
-  bool setChannels(const std::vector<std::pair<std::string, double>> &entries,
-                   ChannelWriteReceipt *receipt = nullptr, bool requirePerforming = false);
+  enum class ChannelWriteStatus { Accepted, Rejected, Unavailable };
+  struct ChannelWriteResult {
+    ChannelWriteStatus status;
+    ChannelWriteReceipt receipt;
+    std::string error;
+  };
+  bool setChannels(std::vector<std::pair<std::string, double>> entries,
+                   ChannelWriteReceipt *receipt = nullptr);
+  ChannelWriteResult writeChannels(std::vector<std::pair<std::string, double>> entries,
+                                  bool requirePerforming);
   // The gate writer compares an individual receipt with FIFO progress from
   // the same binding generation.
   struct ChannelWriteProgress {
@@ -244,6 +253,7 @@ private:
   RuntimeScoreSharedReadiness sharedPlaybackReadinessLocked() const;
   bool rebuildControlChannelCache();
   void clearControlChannelCache();
+  void settlePendingChannelBatches(bool ended);
   void applyPendingChannelValues();
   void consumePendingChannelBatch();
   void syncSharedMemoryFromChannels();
@@ -331,12 +341,21 @@ private:
   int32_t meterLayoutNchnls_ = 0;
   int64_t lastMeterCaptureSampleFrames_ = -1;
   uint64_t lastMeterLayoutGeneration_ = 0;
+  struct PendingChannelBatch {
+    std::vector<std::pair<std::string, double>> entries;
+    uint64_t position = 0;
+    bool retainIfUndrained = false;
+  };
+  // Retire the drained prefix before each enqueue, bounding this queue at mailbox capacity plus one.
+  std::deque<PendingChannelBatch> pendingChannelBatches_;
   std::unordered_map<std::string, double> pendingChannelValues_;
   // Control-thread receipt of the most recent live write to each compiled channel.
   std::unordered_map<std::string, uint64_t> runtimeChannelReceipts_;
   std::unique_ptr<RealtimeChannelMailbox> channelMailbox_;
-  mutable std::mutex stateMutex_;
+  // Serializes control-side channel access with the final FIFO edge and binding invalidation.
+  mutable std::mutex channelMutex_;
   ChannelWriteReceipt terminalChannelWrites_;
+  mutable std::mutex stateMutex_;
   EngineLifecycleState state_ = EngineLifecycleState::EMPTY;
   EngineStopReason stopReason_ = EngineStopReason::NONE;
   double sampleRate_ = 0.0;
