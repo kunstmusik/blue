@@ -61,11 +61,16 @@ it('keeps the initiating project and bin through each import route and serialize
   await expect(api.importAudioClip({ ...pick, sceneId: '' })).resolves.toMatchObject({
     status: 'rejected',
   });
-  await expect(
-    api.importAudioClip({
-      ...target,
-      source: { kind: 'external-os', files: [file, file] },
-    } as unknown as AudioClipImportIntent),
-  ).resolves.toMatchObject({ status: 'rejected' });
+  getPathForFile.mockClear();
+  for (const source of [
+    { kind: 'external-os', path: '/audio/take.wav' },
+    { kind: 'external-os', file, path: '/audio/take.wav' },
+    { kind: 'external-os', files: [file, file] },
+  ]) {
+    await expect(
+      api.importAudioClip({ ...target, source } as unknown as AudioClipImportIntent),
+    ).resolves.toMatchObject({ status: 'rejected' });
+  }
+  expect(getPathForFile).not.toHaveBeenCalled();
   expect(invoke).not.toHaveBeenCalled();
 });

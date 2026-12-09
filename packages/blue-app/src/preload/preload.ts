@@ -1075,12 +1075,20 @@ contextBridge.exposeInMainWorld('blueAPI', {
       request,
     ) as Promise<CommitAudioFileDropResult>,
   importAudioClip: async (intent: AudioClipImportIntent): Promise<AudioClipImportResult> => {
+    const rejected: AudioClipImportResult = {
+      status: 'rejected',
+      message: 'Choose one audio file and a valid Clips bin.',
+    };
     try {
       const source = intent?.source;
-      const request =
-        source?.kind === 'external-os' && Object.keys(source).length === 2
-          ? { ...intent, source: { kind: source.kind, path: webUtils.getPathForFile(source.file) } }
-          : intent;
+      let request: unknown = intent;
+      if (source?.kind === 'external-os') {
+        if (Object.keys(source).length !== 2 || !Object.hasOwn(source, 'file')) return rejected;
+        request = {
+          ...intent,
+          source: { kind: source.kind, path: webUtils.getPathForFile(source.file) },
+        };
+      }
       if (isAudioClipImportRequest(request)) {
         return ipcRenderer.invoke(
           IMPORT_AUDIO_CLIP_CHANNEL,
@@ -1088,9 +1096,9 @@ contextBridge.exposeInMainWorld('blueAPI', {
         ) as Promise<AudioClipImportResult>;
       }
     } catch {
-      // A synthetic File cannot identify an OS file.
+      // Electron throws when the external source is not a File.
     }
-    return { status: 'rejected', message: 'Choose one audio file and a valid Clips bin.' };
+    return rejected;
   },
 
   // About

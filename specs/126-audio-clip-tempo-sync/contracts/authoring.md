@@ -57,6 +57,8 @@ the picker returns and let the panel announce its error without moving focus.
 | Adoption | Follow the existing reference or managed-copy policy. Serialize adoption of a shared managed destination across Score and bin imports. Roll back only an unadopted file the failed operation created. Retain successful media on Undo. Recheck document, destination and occupant after every asynchronous boundary before publication. |
 | Publication | Import/replacement yields a new AudioClip at local beat zero in One-shot mode, with full verified source extent and a native duration. Open the correct editor after the commit. Cancelled picker, stale revision, removed target or failed write yields zero project/history changes. Return structured success, cancellation, stale target or diagnostic. |
 
+For a native file drop into Clips, the isolated preload derives the path with Electron's `webUtils.getPathForFile` from one disk-backed `File`. The bridge rejects caller-provided path strings for this source. Main accepts the request only from a live top-level frame in a registered workbench window and applies the same destination and media checks to docked and detached bins.
+
 Use the existing document service for `Import Audio Clip`, `Replace Audio Clip`, `Fit Audio Clip to Beats`, `Trim Audio Clip` and `Change Audio Clip Speed Mode`. Use the owner’s history scope and normal publication/reconciliation. Undo/Redo restore identities, previous Stop/clip, references, zero local start, dirty state and selection validity. Existing Score-to-Clips and supported clipboard transfers preserve the same source through path rebasing and use fresh destination identities.
 
 ## Placement
