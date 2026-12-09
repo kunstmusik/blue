@@ -8,8 +8,10 @@ import { Effect } from '../mixer/effect';
 import type { Mixer } from '../mixer/mixer';
 import { AudioClip } from '../score/audio/audio-clip';
 import { createAudioLayoutManifest } from '../score/audio/audio-layout';
-import type { TrackLayerGroup } from '../score/track/track-layer-group';
+import { TrackLayerGroup } from '../score/track/track-layer-group';
 import type { PianoRoll } from '../sound-objects/piano-roll';
+import { TimeDuration } from '../time/time-duration';
+import { TimePosition } from '../time/time-position';
 import { assertExactRenderAudio, decodeWavFile } from '../test-support/csd-render-fixtures';
 import {
   createSharedPlaybackProject,
@@ -38,6 +40,51 @@ describe('stock performed Score reference', () => {
   it('reproduces the independent ordinary Disk CSD for an empty action record', () => {
     const { data } = createSharedPlaybackProject();
     expect(buildSharedPlaybackReference(data, []).csdText).toBe(data.toDiskCSD());
+  });
+
+  it('uses Global Score BPM for elapsed-time placements and repeated legacy clips', () => {
+    const stemPath = 'legacy-stem.wav';
+    const { data, groupId, stemTrackId, sceneId } = createSharedPlaybackProject({ stemPath });
+    const score = data.getScore();
+    score.getTimeContext().getTempoMap().setEnabled(false);
+    data.getGlobalOrcSco().setGlobalSco('t 0 120');
+    const group = score.find(
+      (layer) => layer instanceof TrackLayerGroup && layer.getUniqueId() === groupId,
+    ) as TrackLayerGroup;
+    const track = group.find((entry) => entry.getUniqueId() === stemTrackId)!;
+    const stem = track[0] as AudioClip;
+    stem.setStartTime(TimePosition.seconds(0.5));
+    stem.setSubjectiveDuration(TimeDuration.seconds(1));
+    stem.setFadeIn(0);
+    stem.setFadeOut(0);
+    const clip = AudioClip.copyFrom(stem);
+    clip.setStartTime(TimePosition.beats(0));
+    data.getClips().setCell(sceneId, {
+      kind: 'clip',
+      id: 'legacy-stem-loop',
+      groupId,
+      trackId: stemTrackId!,
+      mode: 'loop',
+      item: clip,
+    });
+    const actions: PerformedScoreAction[] = [
+      {
+        frame: 96_000,
+        changes: [
+          { trackId: stemTrackId!, source: { kind: 'clip', sceneId, clipId: 'legacy-stem-loop' } },
+        ],
+      },
+      { frame: 192_000, changes: [{ trackId: stemTrackId!, source: { kind: 'stopped' } }] },
+    ];
+    const reference = buildSharedPlaybackReference(data, actions);
+    expect(reference.notes.filter(({ trackId }) => trackId === stemTrackId)).toMatchObject([
+      { startBeat: 1, duration: 2 },
+      { startBeat: 4, duration: 2 },
+      { startBeat: 6, duration: 2 },
+    ]);
+    expect(reference.csdText.match(/^t /gm)).toHaveLength(1);
+    expect(data.getGlobalOrcSco().getGlobalSco()).toBe('t 0 120');
+    expect(score.getTimeContext().getTempoMap().isEnabled()).toBe(false);
   });
 
   const version = spawnSync('csound', ['--version'], { encoding: 'utf8' });

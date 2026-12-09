@@ -64,8 +64,7 @@ import type { NoteList } from '../sound-objects/note-list';
 import { PianoRoll } from '../sound-objects/piano-roll';
 import { PolyObject } from '../sound-objects/poly-object';
 import type { SoundObject } from '../sound-objects/sound-object';
-import { TempoMap } from '../time/tempo-map';
-import { TimeContext } from '../time/time-context';
+import { createConstantPlaybackContext, type TimeContext } from '../time/time-context';
 import { cloneTrackItem } from './clip-copy';
 import { assertOwnedClip, type SceneCell } from './clips';
 
@@ -262,16 +261,6 @@ function collectProjectProfileDiagnostics(data: BlueData): {
     bpm,
     sampleRate: [44100, 48000].includes(sampleRate) ? sampleRate : undefined,
   };
-}
-
-function createClipPlaybackContext(data: BlueData, bpm: number): TimeContext {
-  const sourceContext = data.getScore().getTimeContext();
-  const context = new TimeContext(sourceContext);
-  const clock = new TempoMap();
-  clock.setTempo(bpm);
-  clock.setEnabled(true);
-  context.setTempoMap(clock);
-  return context;
 }
 
 function collectScoreTrackRegistry(data: BlueData): ScoreTrackRegistry {
@@ -1394,7 +1383,7 @@ export function assessClipPlaybackEligibility(
 
     const context =
       profile.bpm !== undefined
-        ? createClipPlaybackContext(data, profile.bpm)
+        ? createConstantPlaybackContext(score.getTimeContext(), profile.bpm)
         : score.getTimeContext();
     const secondsPerBeat = profile.bpm !== undefined ? 60 / profile.bpm : undefined;
     const arrangementTargets = collectArrangementTargets(data);
@@ -1535,7 +1524,7 @@ function clipPlan(
   snapshot.setRenderStartTime(0);
   snapshot.setRenderEndTime(-1);
   const score = snapshot.getScore();
-  const context = createClipPlaybackContext(data, bpm);
+  const context = createConstantPlaybackContext(sources.getTimeContext(), bpm);
   score.setTimeContext(context);
   qualifyRuntimeScoreProcessors(score.getNoteProcessorChain());
   score.splice(0);

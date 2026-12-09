@@ -16,7 +16,7 @@ import { PianoRoll } from '../sound-objects/piano-roll';
 import { PolyObject } from '../sound-objects/poly-object';
 import { TimeBehavior } from '../sound-objects/time-behavior';
 import { CurveType } from '../time/curve-type';
-import type { TimeContext } from '../time/time-context';
+import { createConstantPlaybackContext, type TimeContext } from '../time/time-context';
 import { getTempoMapFromScoreText, getTempoScore } from '../utilities/csd-render';
 import { AudioClip } from './audio/audio-clip';
 import { getAudioClipRenderedEntry, type AudioClipRenderedEntry } from './audio/audio-clip-timing';
@@ -764,6 +764,7 @@ export function prepareRuntimeScore(
     const endBeat = openEndedRenderRange ? extent : renderEnd;
     const global = snapshot.getGlobalOrcSco().getGlobalSco();
     const projectClock = snapshotScore.getTimeContext().getTempoMap();
+    // Use the emitted tempo table, including the legacy zero end and bounded end splice.
     const clock = getTempoMapFromScoreText(
       global.trim() ||
         (projectClock.isEnabled() ? getTempoScore(projectClock, startBeat, renderEnd) : ''),
@@ -791,10 +792,9 @@ export function prepareRuntimeScore(
   }
 }
 
-function collectSharedPlacements(score: Score) {
+function collectSharedPlacements(score: Score, context: TimeContext) {
   const placements: { item: PianoRoll | GenericScore | AudioClip; trackId: string | null }[] = [];
   const trackIds = new Set<string>();
-  const context = score.getTimeContext();
   const scoreProcessors = score.getNoteProcessorChain();
   qualifyRuntimeScoreProcessors(scoreProcessors);
 
@@ -865,14 +865,14 @@ export function prepareSharedScore(
       throw new Error('Shared playback requires a constant tempo.');
     }
 
-    const original = collectSharedPlacements(score);
+    const context = createConstantPlaybackContext(score.getTimeContext(), bpm);
+    const original = collectSharedPlacements(score, context);
     const snapshot = data.deepCopy('history');
     if (options.liveMixer)
       copyMixerRuntimeIdentities(data.getMixer(), snapshot.getMixer(), options.liveMixer);
     const snapshotScore = snapshot.getScore();
-    const context = snapshotScore.getTimeContext();
-    context.setSampleRate(score.getTimeContext().getSampleRate());
-    const { placements } = collectSharedPlacements(snapshotScore);
+    snapshotScore.setTimeContext(context);
+    const { placements } = collectSharedPlacements(snapshotScore, context);
     const rolls = original.placements.flatMap(({ item }) =>
       item instanceof PianoRoll ? [item] : [],
     );

@@ -11,6 +11,7 @@ import { collectPerformedTrackNotes } from '../score/runtime-score-provenance';
 import { readRuntimeScoreTempo } from '../score/runtime-score';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
 import { Note } from '../sound-objects/note';
+import { createConstantPlaybackContext } from '../time/time-context';
 import { TimePosition } from '../time/time-position';
 import { buildPerformedDiskCSD } from './csd-policy';
 import { PerformedMixerProgram, type PerformedMixerAction } from './csd-performed-mixer';
@@ -228,6 +229,13 @@ function insertStockReleases(
   return orchestra;
 }
 
+function applyReferenceTempo(snapshot: BlueData, bpm: number): void {
+  const score = snapshot.getScore();
+  score.setTimeContext(createConstantPlaybackContext(score.getTimeContext(), bpm));
+  // The sole admitted Global Score statement now comes from the effective project map.
+  snapshot.getGlobalOrcSco().setGlobalSco('');
+}
+
 /** Builds the stock performed Score from authored notes and applied source controls. */
 export function buildSharedPlaybackReference(
   data: BlueData,
@@ -247,6 +255,7 @@ export function buildSharedPlaybackReference(
   const bpm = tempo[0]!.bpm;
   if (tempo.some((point) => point.bpm !== bpm))
     throw new Error('The reference requires constant tempo.');
+  applyReferenceTempo(snapshot, bpm);
   const properties = snapshot.getProjectProperties();
   const quantum = Number(properties.diskKsmps);
   const sampleRate = Number(properties.diskSampleRate);
@@ -778,7 +787,7 @@ function buildTimelineReference(
             cell.kind === 'clip' && cell.id === span.source.clipId && cell.trackId === span.trackId,
         );
       if (!cell) throw new Error('A Clip cycle has no authored source in the accepted revision.');
-      const context = snapshot.getScore().getTimeContext();
+      const context = createConstantPlaybackContext(snapshot.getScore().getTimeContext(), bpm);
       const length =
         cell.item instanceof AudioClip
           ? getAudioClipPlaybackDurationBeats(cell.item, context, secondsPerBeat)
@@ -808,6 +817,7 @@ function buildTimelineReference(
       throw new Error('Performed revisions must preserve the fixed stock synthesis profile.');
     }
     const snapshot = version.deepCopy('history');
+    applyReferenceTempo(snapshot, bpm);
     if (mixerActions.length && version !== data)
       snapshot.setMixer(data.getMixer().deepCopy('history') as Mixer);
     snapshot.setRenderStartTime(0);

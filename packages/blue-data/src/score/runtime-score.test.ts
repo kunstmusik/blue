@@ -106,6 +106,38 @@ describe('shared Score preparation', () => {
     });
   });
 
+  it.each([
+    [TimePosition.seconds(1.5), TimeDuration.seconds(1)],
+    [TimePosition.time(0, 0, 1, 500), TimeDuration.time(0, 0, 1, 0)],
+    [TimePosition.frames(66150), TimeDuration.frames(44100)],
+  ])('converts legacy reader positions and durations at Global Score tempo', (start, duration) => {
+    const { data, track, clip, options } = audioFixture();
+    const legacy = new AudioClip();
+    legacy.setAudioFile(clip.getAudioFile());
+    legacy.setAudioDuration(4);
+    legacy.setStartTime(start);
+    legacy.setSubjectiveDuration(duration);
+    track.splice(0, 1, legacy);
+
+    expect(prepareSharedScore(data, options)).toMatchObject({
+      eligible: true,
+      events: [{ startBeat: 3, endBeat: 5, readerEntry: { remainingFrames: 44100 } }],
+    });
+    expect(data.getScore().getTimeContext().getTempoMap().isEnabled()).toBe(false);
+  });
+
+  it('places a seconds-based PianoRoll at the effective Global Score beat', () => {
+    const { data, roll } = fixture();
+    data.getGlobalOrcSco().setGlobalSco('t 0 120');
+    roll.setStartTime(TimePosition.seconds(1.5));
+    addNote(roll, 0, 1);
+
+    expect(prepareSharedScore(data)).toMatchObject({
+      eligible: true,
+      events: [{ startBeat: 3, endBeat: 4 }],
+    });
+  });
+
   it('rejects invalid reader fades and processors that would change the path or source offset', () => {
     const { data, track, clip, options } = audioFixture();
     clip.setFadeOut(2);
@@ -250,6 +282,27 @@ describe('portable runtime Score preparation', () => {
 
     data.getGlobalOrcSco().setGlobalSco('t 0 60 4 120');
     expect(prepared(data)).toMatchObject({ endBeat: 2, tailSeconds: 1.25 });
+  });
+
+  it('uses the whole-CSD tempo splice for a bounded mixer tail and a legacy zero end', () => {
+    const { data, roll } = fixture();
+    data.getMixer().setEnabled(true);
+    data.getMixer().setExtraRenderTime(2);
+    const tempo = data.getScore().getTimeContext().getTempoMap();
+    tempo.setTempo(120);
+    tempo.setEnabled(true);
+    tempo.setTempoPoint(1, 4, 60, CurveType.CONSTANT);
+    addNote(roll, 0, 4);
+
+    expect(prepared(data)).toMatchObject({ endBeat: 4, tailSeconds: 2 });
+    data.setRenderEndTime(4);
+    expect(prepared(data)).toMatchObject({ endBeat: 4, tailSeconds: 1 });
+
+    const legacy = BlueData.loadFromString(
+      data.saveToString().replace(/<renderEndTime>[^<]+/, '<renderEndTime>0'),
+    );
+    expect(legacy.getRenderEndTime()).toBe(0);
+    expect(prepared(legacy)).toMatchObject({ endBeat: 4, tailSeconds: 1 });
   });
 
   it('keeps qualified note generation and editable taps in the same startup', () => {
