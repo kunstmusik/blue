@@ -6,6 +6,14 @@
 #include <stdexcept>
 #include <vector>
 
+namespace blue {
+struct RuntimeScoreSessionTestAccess {
+  static size_t retainedClipCount(const RuntimeScoreSession &session) {
+    return session.clipStorage_.size();
+  }
+};
+} // namespace blue
+
 namespace {
 
 using namespace blue;
@@ -776,11 +784,15 @@ void testSilentClockRelaunchAfterEmptySet() {
   require(session.publish(clipsRevision(1, {first})).code == Code::ADMITTED, "start initial clip");
   step(); // frame 0 -> 2
   step(); // frame 2 -> 4
+  require(RuntimeScoreSessionTestAccess::retainedClipCount(session) == 1,
+          "the control thread retains the active clip cycle");
 
   require(session.publish(clipsRevision(2, {})).code == Code::ADMITTED, "publish empty desired set");
   step(); // frame 4 -> 6
   require(session.clipsStatus().activeCount == 0 && host.releases == std::vector<uint32_t>{1},
           "empty desired set releases first clip");
+  require(RuntimeScoreSessionTestAccess::retainedClipCount(session) == 0,
+          "status polling reclaims the retired clip without a prepared reader or another publish");
   // Wait two full silent bars (bars 1 and 2 -> past frame 64) on the running clock.
   for (int frame = 6; frame < 70; frame += 2) step();
   require(session.clipsStatus().activeCount == 0 && session.clipsStatus().queuedCount == 0 &&

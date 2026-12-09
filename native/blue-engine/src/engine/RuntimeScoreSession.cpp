@@ -431,7 +431,7 @@ void RuntimeScoreSession::reclaim() noexcept {
       rejectedReaderDiagnostic_.reset();
     }
   }
-  if (!preparedReaderStorage_.empty()) {
+  if (!clipStorage_.empty()) {
     clipStorage_.erase(std::remove_if(clipStorage_.begin(), clipStorage_.end(),
         [](const auto &clip) { return clip.use_count() == 1; }), clipStorage_.end());
   }

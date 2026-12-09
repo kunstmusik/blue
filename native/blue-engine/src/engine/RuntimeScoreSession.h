@@ -58,6 +58,8 @@ public:
   bool isChannelAutomated(const std::string &name) const noexcept;
 
 private:
+  friend struct RuntimeScoreSessionTestAccess;
+
   struct PreparedEvent {
     RuntimeScoreEvent event;
     long double startFrame;
