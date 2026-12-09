@@ -46,6 +46,7 @@ files:
   - dist/shared/**/*
   - release-metadata.json
   - package.json
+  - '!dist/main/**/*-test-support.*'
   - '!**/.DS_Store'
   - '!**/.gitkeep'
 
