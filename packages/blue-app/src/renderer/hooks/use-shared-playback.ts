@@ -3,6 +3,7 @@ import type {
   SharedPlaybackFence,
   SharedPlaybackIntent,
   SharedPlaybackStatus,
+  StandaloneClipLaunchRetry,
 } from '../../shared/clip-playback';
 
 const subscriptions = new Set<() => void>();
@@ -55,12 +56,27 @@ export type SharedPlaybackAction<T = SharedPlaybackIntent> = T extends SharedPla
   ? Omit<T, keyof SharedPlaybackFence>
   : never;
 
+export class StandaloneClipLaunchError extends Error {
+  constructor(
+    message: string,
+    readonly retry: StandaloneClipLaunchRetry,
+  ) {
+    super(message);
+  }
+}
+
 export async function requestSharedPlayback(
   fence: SharedPlaybackFence,
   action: SharedPlaybackAction,
 ): Promise<void> {
   const result = await window.blueAPI.requestSharedPlayback?.({ ...fence, ...action });
-  if (!result?.ok) throw new Error(result?.reason ?? 'Shared project audio is unavailable.');
+  if (!result?.ok) {
+    if (result?.standaloneRetry) {
+      applyStatus?.(result.standaloneRetry.status);
+      throw new StandaloneClipLaunchError(result.reason, result.standaloneRetry);
+    }
+    throw new Error(result?.reason ?? 'Shared project audio is unavailable.');
+  }
   const accept = applyStatus;
   if (accept) void window.blueAPI.getSharedPlaybackStatus?.().then(accept, () => {});
 }

@@ -175,6 +175,8 @@ routed through that strip.
 Shared playback requires a qualified Csound orchestra, audio profile, and device.
 If **Audio On** fails, choose **Show details** in the notification for the reason
 in **Output → Project Messages**. Score and standalone Clips can play separately.
+If a first launch cannot start shared audio, the notification tells you when
+launching again will use standalone Clips. **Show details** explains the refusal.
 
 Every open Clips window shares the engine's confirmed performance state and
 distinguishes queued starts, sounding clips, pending stops, and idle bins with

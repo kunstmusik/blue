@@ -50,7 +50,8 @@ import { useProjectInputSettlement } from '../../../../../hooks/use-project-inpu
 import { useHostDocument } from '../../../../../hooks/use-host-document';
 import { useProjectHistory } from '../../../../../hooks/use-project-history';
 import { captureClipsContext, commitClipsPatch } from '../../clips/clip-commands';
-import { useClipPlayback } from '../../clips/use-clip-playback';
+import { handleStandaloneClipLaunchError } from '../../clips/clip-launch-feedback';
+import { observedClipPerformanceId, useClipPlayback } from '../../clips/use-clip-playback';
 import AudioClipWaveformEditor from './AudioClipWaveformEditor';
 
 const FADE_TYPE_OPTIONS = [
@@ -322,14 +323,56 @@ function AudioClipScoreObjectEditorContent({
   const isPreviewing =
     bin && document.target.clips ? playingClipIds.has(document.target.clips.clipId) : isAuditioning;
 
+  const previewAttempt = useRef(0);
+  const previewTarget = document.target.clips;
+  useLayoutEffect(
+    () => () => {
+      previewAttempt.current++;
+    },
+    [
+      host,
+      sessionId,
+      historyRevision,
+      previewTarget?.sceneId,
+      previewTarget?.groupId,
+      previewTarget?.trackId,
+      previewTarget?.clipId,
+    ],
+  );
+
   const handleTogglePreview = useCallback(() => {
     setError('');
     if (bin && document.target.clips) {
+      const attempt = ++previewAttempt.current;
+      const context = captureClipsContext();
+      const performanceId = context ? observedClipPerformanceId(context) : undefined;
+      const initiatingWindow = rootRef.current?.ownerDocument.defaultView;
       const { sceneId, clipId, trackId } = document.target.clips;
       const op = playingClipIds.has(clipId)
         ? stopClip(sceneId, clipId, trackId, shared)
         : launchClip(sceneId, clipId, trackId, shared);
-      void op.catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
+      void op.catch((error: unknown) => {
+        if (
+          attempt !== previewAttempt.current ||
+          !initiatingWindow ||
+          initiatingWindow.closed ||
+          rootRef.current?.ownerDocument.defaultView !== initiatingWindow
+        )
+          return;
+        const latest = captureClipsContext();
+        if (
+          context &&
+          (!latest ||
+            latest.documentId !== context.documentId ||
+            latest.sessionId !== context.sessionId ||
+            latest.revision !== context.revision ||
+            observedClipPerformanceId(latest) !== performanceId)
+        )
+          return;
+        if (!handleStandaloneClipLaunchError(error)) {
+          setError(error instanceof Error ? error.message : String(error));
+        }
+      });
       return;
     }
     if (isAuditioning) {

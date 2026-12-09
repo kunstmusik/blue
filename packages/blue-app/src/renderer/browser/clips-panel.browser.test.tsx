@@ -30,6 +30,7 @@ import type {
   ClipEligibilityRequest,
   ClipEligibilityResult,
   ClipPlaybackStatus,
+  SharedPlaybackStatus,
 } from '../../shared/clip-playback';
 import {
   BLUE_FILE_MANAGER_DRAG_MIME,
@@ -1211,6 +1212,135 @@ function projectMessages() {
   const tab = useOutputStore.getState().tabs[PROJECT_MESSAGES_TAB];
   return tab ? [...tab.lines.map((line) => line.text), tab.pendingText].join('\n') : '';
 }
+
+it.each(['bin', 'scene', 'superseded bin'] as const)(
+  'reports only a current first shared launch rejection from the %s',
+  async (target) => {
+    const { scene, tracks } = placementFixture([{ name: 'Lead', beats: 4 }]);
+    const trackId = tracks[0]!.getUniqueId();
+    const targetTrackIds =
+      target === 'scene' ? scene.cells.map(({ trackId }) => trackId) : [trackId];
+    const offered = {
+      sequence: '1',
+      available: true,
+      fence: {
+        documentId: 'band',
+        sessionId: 23,
+        documentRevision: 0,
+        generation: '1',
+        runToken: '0',
+        appliedRevision: '0',
+        trackIntents: {},
+      },
+      saved: true,
+      override: null,
+      desired: 'renderOnPlay',
+      effective: 'renderOnPlay',
+      readiness: 'off',
+      transport: 'stopped',
+      scoreParticipating: false,
+      tracks: [],
+    } as const satisfies SharedPlaybackStatus;
+    const reason = 'The orchestra uses setksmps in an effect that needs separate playback.';
+    const rejected = {
+      ...offered,
+      sequence: '4',
+      fence: {
+        ...offered.fence,
+        trackIntents: Object.fromEntries(targetTrackIds.map((id) => [id, '1'])),
+      },
+      readiness: 'failed',
+      reason,
+    } as const satisfies SharedPlaybackStatus;
+    const outcome = {
+      ok: false,
+      reason,
+      standaloneRetry: { status: rejected, trackIds: targetTrackIds },
+    } as const;
+    const terminal = Promise.withResolvers<typeof outcome>();
+    let push: ((status: SharedPlaybackStatus) => void) | undefined;
+    const request = vi.fn(() => terminal.promise);
+    window.blueAPI.getSharedPlaybackStatus = async () => offered;
+    window.blueAPI.onSharedPlaybackStatus = (listener) => {
+      push = listener;
+      return () => {};
+    };
+    window.blueAPI.requestSharedPlayback = request;
+    const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
+    try {
+      await act(async () =>
+        mount(
+          document,
+          <>
+            <ClipsPanel />
+            <Toaster />
+          </>,
+        ),
+      );
+      const launch = page.getByRole('button', {
+        name: target === 'scene' ? 'Launch scene Verse' : 'Launch Lead in Verse on Lead',
+        exact: true,
+      });
+      act(() => (launch.element() as HTMLButtonElement).focus());
+      await userEvent.keyboard('{Enter}');
+      const intent =
+        target === 'scene' ? { sceneId: scene.id } : { sceneId: scene.id, clipId: 'clip-0' };
+      expect(request).toHaveBeenCalledExactlyOnceWith({
+        ...offered.fence,
+        type: 'launch',
+        ...intent,
+      });
+      act(() =>
+        push?.(
+          target === 'scene'
+            ? { ...rejected, sequence: '3', readiness: 'preparing', reason: undefined }
+            : rejected,
+        ),
+      );
+      expect(document.querySelector('[data-sonner-toast]')).toBeNull();
+
+      if (target === 'superseded bin') {
+        act(() =>
+          push?.({
+            ...rejected,
+            sequence: '5',
+            fence: { ...rejected.fence, trackIntents: { [trackId]: '2' } },
+          }),
+        );
+      }
+      await act(async () => terminal.resolve(outcome));
+      expect(requestClipPlayback).not.toHaveBeenCalled();
+      if (target === 'superseded bin') {
+        expect(document.querySelector('[data-sonner-toast]')).toBeNull();
+        expect(projectMessages()).toBe('');
+        return;
+      }
+      await expect.element(page.getByText('Launch again to play Clips separately.')).toBeVisible();
+      expect(document.querySelectorAll('[data-sonner-toast]')).toHaveLength(1);
+      expect(projectMessages()).toContain(reason);
+      expect(open).not.toHaveBeenCalled();
+      const details = page.getByRole('button', { name: 'Show details', exact: true });
+      (details.element() as HTMLButtonElement).focus();
+      await userEvent.keyboard('{Enter}');
+      expect(open).toHaveBeenCalledExactlyOnceWith('OutputTopComponent');
+      expect(useOutputStore.getState().activeTabId).toBe(PROJECT_MESSAGES_TAB);
+
+      await launch.click();
+      expect(request).toHaveBeenCalledOnce();
+      expect(requestClipPlayback).toHaveBeenCalledExactlyOnceWith({
+        documentId: 'band',
+        sessionId: 23,
+        revision: 0,
+        performanceId: null,
+        type: target === 'scene' ? 'launch-scene' : 'launch-clip',
+        ...intent,
+      });
+    } finally {
+      act(() => toast.dismiss());
+      open.mockRestore();
+    }
+  },
+);
 
 function expectQuietClipGrid(host: Document) {
   const panel = host.querySelector('[aria-label="Clips panel"]');

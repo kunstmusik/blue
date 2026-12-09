@@ -2,6 +2,7 @@
 
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   BlueData,
@@ -1908,6 +1909,78 @@ describe('AudioClipScoreObjectEditor — Transient playback head & audible revis
     onPlaybackStatus = undefined;
     container = null;
     root = null;
+  });
+
+  it('offers a separate Clips retry when the bin Preview cannot start shared audio', async () => {
+    const status = {
+      sequence: '1',
+      available: true,
+      fence: {
+        documentId: 'doc-1',
+        sessionId: 7,
+        documentRevision: 0,
+        generation: '9',
+        runToken: '0',
+        appliedRevision: '0',
+        trackIntents: {},
+      },
+      saved: true,
+      override: null,
+      desired: 'renderOnPlay',
+      effective: 'renderOnPlay',
+      readiness: 'off',
+      transport: 'stopped',
+      scoreParticipating: false,
+      tracks: [],
+    } as const satisfies SharedPlaybackStatus;
+    const request = vi.fn(async () => ({
+      ok: false as const,
+      reason: 'This orchestra requires separate Clips playback.',
+      standaloneRetry: {
+        status: {
+          ...status,
+          sequence: '2',
+          readiness: 'failed' as const,
+          fence: { ...status.fence, trackIntents: { 'track-1': '1' } },
+        },
+        trackIds: ['track-1'],
+      },
+    }));
+    const standalone = vi.fn(async () => ({ ok: true }));
+    const notify = vi.spyOn(toast, 'error').mockImplementation(() => 'test-notice');
+    vi.stubGlobal('blueAPI', {
+      getSharedPlaybackStatus: async () => status,
+      requestSharedPlayback: request,
+      requestClipPlayback: standalone,
+    });
+    try {
+      await act(async () =>
+        root!.render(<AudioClipScoreObjectEditor document={makeClipsDoc()} onPatch={() => {}} />),
+      );
+      const preview = container!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Preview Audio Clip"]',
+      )!;
+      await act(async () => preview.click());
+      expect(request).toHaveBeenCalledOnce();
+      expect(standalone).not.toHaveBeenCalled();
+      expect(notify).toHaveBeenCalledExactlyOnceWith(
+        'Clips did not launch',
+        expect.objectContaining({ description: 'Launch again to play Clips separately.' }),
+      );
+      expect(container!.querySelector('[role="alert"]')).toBeNull();
+      await act(async () => preview.click());
+      expect(request).toHaveBeenCalledOnce();
+      expect(standalone).toHaveBeenCalledExactlyOnceWith({
+        documentId: 'doc-1',
+        sessionId: 7,
+        revision: 0,
+        type: 'launch-clip',
+        sceneId: 'scene-1',
+        clipId: 'clip-0',
+      });
+    } finally {
+      notify.mockRestore();
+    }
   });
 
   it.each(['renderOnPlay', 'alwaysOn'] as const)(

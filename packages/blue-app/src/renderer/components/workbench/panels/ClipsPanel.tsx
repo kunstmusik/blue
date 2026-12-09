@@ -51,6 +51,7 @@ import { cn } from '../../../lib/cn';
 import { useOutputStore } from '../../../stores/output-store';
 import { useScoreSelectionStore } from '../../../stores/score-selection-store';
 import { useWorkbenchStore } from '../../../stores/workbench-store';
+import { handleStandaloneClipLaunchError } from './clips/clip-launch-feedback';
 import {
   observedClipPerformanceId,
   requestClipPlayback,
@@ -695,11 +696,9 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       }
     } catch (cause) {
       const current = currentContext();
-      if (
-        current &&
-        (sentRevision === undefined || current.revision === sentRevision) &&
-        stillObservesSharedGesture(sharedFence, affected)
-      ) {
+      if (!current || (sentRevision !== undefined && current.revision !== sentRevision)) return;
+      if (handleStandaloneClipLaunchError(cause)) return;
+      if (stillObservesSharedGesture(sharedFence, affected)) {
         reportPlaybackError(cause instanceof Error ? cause.message : String(cause));
       }
     } finally {

@@ -19,6 +19,8 @@ Main owns policy and device arbitration. Store the default and per-project path 
 
 The typed preload accepts serializable requests and exposes one read/subscribe projection to both workbench windows. Include active project identity, session generation, transport-run token, monotonically increasing publication sequence, effective/desired policy, readiness, transport, Score participation, per-Track applied/pending source, last command result and actionable diagnostics. Controls must have accessible names, visible text/state beyond color and correct focus/dismissal in the hosting document. Renderers may animate between authoritative observations. They cannot declare an action applied, start a second engine, or submit for a different project.
 
+A failed first launch can carry a receipt confirming the stopped state and identifying the standalone route. The initiating view explains that another launch will play Clips separately and records the original reason in **Project Messages**. Only an explicit later launch takes the standalone route. A replaced Track intent, changed project revision, or resumed performance makes an older receipt ineligible for feedback.
+
 A cold start can be slow to generate. Show cancellable preparation before acquiring musical ownership, including during first Clips-first startup. Cancel, timeout, device failure or replacement cleans up candidate/lease resources exactly once. Concurrent first Play/Launch is serialized against the same startup. Detaching a panel only releases its subscriptions. Document closure or Audio Off invalidates pending work even when no panel is open.
 
 [Data ownership](../data-model.md) · [Engine contract](engine.md)
