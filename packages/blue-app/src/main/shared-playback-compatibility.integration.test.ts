@@ -757,6 +757,11 @@ it.runIf(Boolean(requireStock || sidecar)).each([
     /turnon/i,
   ],
   ['clock random seed', 'seed(0)', /fixed positive integer/i],
+  [
+    'private effect with a local control period',
+    'opcode LocalRate, a, a\nsetksmps 1\naInput xin\nxout aInput\nendop',
+    /shared playback.*setksmps.*play Score or Clips separately/i,
+  ],
 ] as const)('declines a %s before starting a shared host', async (_label, orchestra, reason) => {
   const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
   const service = runtime(engine);

@@ -386,7 +386,7 @@ export function qualifySharedPlaybackOrchestra(csd: string): void {
   const autonomous = /\b(alwayson|turnon)\b[ \t]*(?=[^\s=,])/.exec(program)?.[1];
   if (autonomous) {
     throw new Error(
-      `The orchestra starts an instrument with ${autonomous}. Use established Score or Clips playback.`,
+      `The orchestra starts an instrument with ${autonomous}, which prevents shared playback. You can play Score or Clips separately.`,
     );
   }
   for (const match of program.matchAll(/\bseed(?:\s*\(\s*([^)\r\n]*)\)|[ \t]+([^\r\n]*))/g)) {
@@ -395,17 +395,17 @@ export function qualifySharedPlaybackOrchestra(csd: string): void {
     const seed = /^\+?\d+$/.test(literal) ? Number(literal) : NaN;
     if (!Number.isSafeInteger(seed) || seed <= 0 || seed >= 2 ** 32) {
       throw new Error(
-        'The orchestra uses a random seed that is not a fixed positive integer. Use established Score or Clips playback.',
+        'Shared playback requires a fixed positive integer for the orchestra’s random seed. You can play Score or Clips separately.',
       );
     }
   }
-  if (
-    /\b(?:timek|times|date|date_i|rtclock|clockon|clockoff|opentext|printks|fout|fin|sensekey|midiin|inch|inh|ino|inq|ins|in32|in|OSCinit|OSCinitM|OSClisten|event|event_i|schedule|schedulek|schedwhen|schedkwhen|schedkwhennamed|scoreline|scorelinei|scoreline_i|readscore|evalstr|compilestr|compileorc|turnoff2?|reinit|setksmps)\b|\bplay[ \t]*\(|#\s*include\b/.test(
+  const unsupported =
+    /\b(?:timek|times|date|date_i|rtclock|clockon|clockoff|opentext|printks|fout|fin|sensekey|midiin|inch|inh|ino|inq|ins|in32|in|OSCinit|OSCinitM|OSClisten|event|event_i|schedule|schedulek|schedwhen|schedkwhen|schedkwhennamed|scoreline|scorelinei|scoreline_i|readscore|evalstr|compilestr|compileorc|turnoff2?|reinit|setksmps)\b|\bplay(?=[ \t]*\()|#\s*include\b/.exec(
       program,
-    )
-  ) {
+    )?.[0];
+  if (unsupported) {
     throw new Error(
-      'The orchestra uses an independent clock, external state, or untracked event scheduling. Use established Score or Clips playback.',
+      `Shared playback is unavailable because the orchestra uses ${unsupported.replace(/\s/g, '')}. You can play Score or Clips separately.`,
     );
   }
   for (const line of score.split(/\r?\n/)) {
@@ -417,7 +417,7 @@ export function qualifySharedPlaybackOrchestra(csd: string): void {
       )
     ) {
       throw new Error(
-        'Global Score contains musical or finite startup material. Use established Score playback for this project.',
+        'To hear the notes or startup events in this project’s Global Score, start Score playback.',
       );
     }
   }
