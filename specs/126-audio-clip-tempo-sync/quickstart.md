@@ -71,8 +71,7 @@ File export from this project was rendered after the app closed. Stock Linux
 Csound measured 128,000 frames at 48 kHz and 440.000 Hz in both channels.
 Save retained the original
 file and bounded timing. The native Edit menu Undo returned to Original speed
-and Redo restored the fit. The saved project and normal-size screenshot were
-retained under `/private/tmp/blue-126-csound.NeLRhwdg/profile-DETvyX`.
+and Redo restored the fit.
 
 Official stock Csound 7.0.0 x86-64 in a Debian container independently opened
 the generated Score and disk CSDs using only their original recordings. There
@@ -90,8 +89,7 @@ sign opened successfully.
 | 33 phase-continuous Score passes, 44.1 kHz | Final musical boundary 88.000 s. Across 32 seams the largest step was 0.015503 and the minimum 5 ms RMS was 62.9% of steady level. |
 | Same Score passes, 48 kHz | Largest seam step 0.014252. Minimum 5 ms RMS 72.0% of steady level. |
 
-The real fixtures and generated output were retained under
-`/private/tmp/blue-126-csound.NeLRhwdg/guarded`. Focused tests cover a step at
+Focused tests cover a step at
 either window edge, equal points, ramps crossing the audible span, native
 left trim at beat four and 120 BPM, loss of source media and preservation of
 an existing disk export when Csound aborts after opening its staging output.
@@ -107,11 +105,8 @@ browser hosts. In the built docked app, a controlled native picker cancelled
 once and then supplied an actual WAV. The public import replaced Stop, the
 keyboard Fit switched it to Sync, and undo/redo restored Stop and the same
 original file. The saved project contained one One-shot and zero timeline
-items. Its profile was kept under
-`/private/tmp/blue-126-csound.NeLRhwdg/picker-F0QJ3o`. The built app also passed
-this flow after floating the Clips panel in a separate OS window, with the
-native picker bound to that window. The saved project and detached screenshot
-are in `/private/tmp/blue-126-csound.NeLRhwdg/picker-gt7T1F`.
+items. The built app also passed this flow after floating the Clips panel
+in a separate OS window, with the native picker bound to that window.
 
 A Save As test used two recordings of the same relative name.
 The Score received the mono 44.1 kHz recording and Clips received the stereo
@@ -128,14 +123,13 @@ zero output-file seek origin, and the expected duration. The real same-source
 Score render agreed with the dry PCM to within 2% normalized residual over
 the sustained interior. The two actual Csound worker operations shared the
 same engine service and completed concurrently without cross-cancellation.
-These WAVs and their original recordings were
-retained under `/private/tmp/blue-126-real-prepared-pcm`. To reproduce the
-native reader test against the same files:
+To generate fresh fixtures and exercise them with the native reader:
 
 ```sh
-BLUE_PREPARED_CLIP_PCM_ROOT=/private/tmp/blue-126-real-prepared-pcm \
+clip_pcm_root=$(mktemp -d)
+BLUE_PREPARED_CLIP_PCM_ROOT="$clip_pcm_root" \
   pnpm --filter @blue/app test src/main/clip-playback-sync.integration.test.ts
-BLUE_PREPARED_CLIP_PCM_ROOT=/private/tmp/blue-126-real-prepared-pcm \
+BLUE_PREPARED_CLIP_PCM_ROOT="$clip_pcm_root" \
   ctest --test-dir native/blue-engine/build-darwin-arm64-release \
     -R RuntimeScoreClipsCsoundIntegrationTests --output-on-failure
 ```
@@ -149,8 +143,7 @@ steady. The real Electron launcher used a test output tap at 44.1 kHz and
 from Start, 330.000/495.002 Hz for Legato from Clip, and 440.001/660.004 Hz for
 Legato from Project. Another Electron recording captured 32 wraps of a
 0.1-second stereo Loop. Its largest seam step was 0.015503, or 0.998 times
-steady, and minimum 5 ms seam RMS on both channels was 69.46%. The capture
-files were retained in `/private/tmp/blue-126-csound.NeLRhwdg/capture-wMUHkx`.
+steady, and minimum 5 ms seam RMS on both channels was 69.46%.
 
 The hot-edit tests verify source preparation failure retains the old cycle;
 a successful ratio change keeps the existing reader and instance; superseded
@@ -184,9 +177,7 @@ History tests cover Score and bin Fit and fade edits using the same effective
 clock, including a rejected overlap, an exact valid envelope and Undo/Redo.
 For a legacy 2-beat Score event at the same tempo, the audio ends at 1.333 s
 while the historical fade-out starts at 1.500 s. The waveform shows only the
-audible fade-in after Undo from a first fit. Screenshots of the bounded
-example are in `/private/tmp/blue-126-csound.NeLRhwdg/fade-gui-IlSScC`. The
-legacy Undo screenshot is in `/private/tmp/blue-126-csound.NeLRhwdg/fade-gui-o59V3e`.
+audible fade-in after Undo from a first fit.
 
 ### Direct Track outputs
 
@@ -212,8 +203,7 @@ fade-out displays no trailing wedge. With a one-second fade-out, the overlay
 shows the first third of the authored curve up to the 1.333-second gate.
 The existing fade handles retain the original editable values.
 A real Score Fit and Undo hid the inaudible fade in both the timeline bar
-and shared editor while keeping its timeline handle reachable. The final
-legacy screenshot is in `/private/tmp/blue-126-csound.NeLRhwdg/fade-gui-V68gVh`.
+and shared editor while keeping its timeline handle reachable.
 
 ### Unicode originals on stock Windows Csound
 
