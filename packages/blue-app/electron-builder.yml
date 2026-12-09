@@ -46,7 +46,10 @@ files:
   - dist/shared/**/*
   - release-metadata.json
   - package.json
-  - '!dist/main/**/*-test-support.*'
+  - '!dist/{main,shared}/**/*-test-support.*'
+  - '!dist/{main,shared}/**/*.test-support.*'
+  - '!dist/main/**/test-helpers.*'
+  - '!dist/main/mixer-optimization-render-support.*'
   - '!**/.DS_Store'
   - '!**/.gitkeep'
 
