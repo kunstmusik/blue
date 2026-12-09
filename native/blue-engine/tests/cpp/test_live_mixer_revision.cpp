@@ -227,6 +227,37 @@ void testOccupiedColdRacks() {
           "a cold Add could not retry after an occupied processor finished draining");
 }
 
+void testColdBatchFailureLeavesDormantRackReusable() {
+  MixerStartup startup;
+  startup.coldBank = true;
+  startup.chains = {{}};
+  auto mixer = std::make_unique<MixerRevisionPublication>(9, std::move(startup));
+  std::vector<uint16_t> installations;
+  require(mixer->start(48000, {}, {}, [&](auto rack, const auto &effect, auto &, auto &) {
+    installations.push_back(rack);
+    return effect.opcode == "Broken" ? MixerOutcome::Failed : MixerOutcome::Prepared;
+  }) && mixer->bind(), "could not start the cold batch fixture");
+  const auto block = [&](uint64_t frame) {
+    mixer->beginBlock(frame);
+    mixer->markMixerComplete();
+    return mixer->completeBlock(true);
+  };
+  block(0);
+  const MixerRevisionFence failed{"project", 9, 1, 0, 1};
+  auto failure = mixer->prepare({failed, {{0, 1}},
+      {{0, true, "Valid", "first"}, {1, true, "Broken", "second"}}, true, true});
+  auto status = mixer->status();
+  require(failure.outcome == MixerOutcome::Failed && failure.failedColdSlot == 1 &&
+          status.audibleRevision == 0 && status.coldOwned == 0 && status.coldReserved == 0 &&
+          status.residentOwners == 1 && installations == std::vector<uint16_t>{0, 1},
+          "a partial cold failure preserves resident costs and publishes no rack ownership");
+  const MixerRevisionFence retry{"project", 9, 2, 0, 2};
+  require(mixer->prepare({retry, {{2}}, {{2, true, "Valid", "retry"}}}).outcome == MixerOutcome::Prepared &&
+          installations.back() == 0 && mixer->publish(retry).outcome == MixerOutcome::Pending &&
+          block(64) == 2 && mixer->status().activeChains == MixerChains{{2}},
+          "a later owner can reuse the dormant rack left by a partial failure");
+}
+
 template <typename T> void encode(std::string &bytes, T value) {
   for (size_t byte = 0; byte < sizeof(T); ++byte)
     bytes.push_back(static_cast<char>((value >> (8 * byte)) & 255));
@@ -319,4 +350,5 @@ int main() {
   testWire();
   testFencesAndTail();
   testOccupiedColdRacks();
+  testColdBatchFailureLeavesDormantRackReusable();
 }

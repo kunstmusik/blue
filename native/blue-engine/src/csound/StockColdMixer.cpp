@@ -80,6 +80,7 @@ std::string coldFailureReason(std::string_view message) {
 }
 
 void reportCsoundMessage(Instance *cs, int32_t attributes, const char *message) {
+  if (!message) return;
   // Stock Csound can report an init failure while returning success and
   // continuing the remainder of global initialization with csoundErrCnt unchanged.
   constexpr int32_t messageType = 0x7000;
@@ -109,6 +110,13 @@ void reportCsoundMessage(Instance *cs, int32_t attributes, const char *message) 
     }
   }
   std::fputs(message, stderr);
+}
+
+size_t markerLineSize(std::string_view source, std::string_view marker) {
+  if (source.substr(0, marker.size()) != marker) return 0;
+  source.remove_prefix(marker.size());
+  if (source.substr(0, 2) == "\r\n") return marker.size() + 2;
+  return !source.empty() && source.front() == '\n' ? marker.size() + 1 : 0;
 }
 
 bool letter(char ch) {
@@ -519,7 +527,7 @@ bool projectWrite(std::string_view line, const Rename &buses = {}) {
   // An output tuple precedes the opcode or assignment. A typed global in
   // this position is a write even in legacy Csound opcode-call syntax.
   for (auto first = nextWord(line); !first.empty(); first = nextWord(line)) {
-    if (first.size() > 2 && first.front() == 'g' &&
+    if (first.size() >= 2 && first.front() == 'g' &&
         std::string_view("aikSfwt").find(first[1]) != std::string_view::npos &&
         std::none_of(buses.begin(), buses.end(), [first](const auto &bus) { return bus.first == first; }))
       return true;
@@ -693,8 +701,8 @@ public:
       detail = "Invalid stock mixer layout or processor definition size";
       return MixerOutcome::Unsupported;
     }
-    constexpr std::string_view instrumentMarker = ";@blue-live-mixer-instr-v1\n";
-    constexpr std::string_view bodyMarker = ";@blue-live-mixer-body\n";
+    constexpr std::string_view instrumentMarker = ";@blue-live-mixer-instr-v1";
+    constexpr std::string_view bodyMarker = ";@blue-live-mixer-body";
     static const StockMixerMacros unverifiedMacros;
     std::string expanded;
     if (!ColdMacroExpansion(macros_ ? *macros_ : unverifiedMacros).read(effect.definition, expanded, detail)) {
@@ -703,7 +711,8 @@ public:
       return MixerOutcome::Unsupported;
     }
     std::string_view source = expanded;
-    const bool instrument = source.substr(0, instrumentMarker.size()) == instrumentMarker;
+    const auto instrumentMarkerSize = markerLineSize(source, instrumentMarker);
+    const bool instrument = instrumentMarkerSize != 0;
     std::string_view body;
     std::string bodyCode;
     Rename buses;
@@ -712,13 +721,15 @@ public:
         detail = "This performance has no reusable stock instrument rack";
         return MixerOutcome::Unsupported;
       }
-      source.remove_prefix(instrumentMarker.size());
+      source.remove_prefix(instrumentMarkerSize);
       const auto split = source.find(bodyMarker);
-      if (split == std::string_view::npos || (split && source[split - 1] != '\n')) {
+      const auto bodyMarkerSize = split == std::string_view::npos ? 0 :
+          markerLineSize(source.substr(split), bodyMarker);
+      if (!bodyMarkerSize || (split && source[split - 1] != '\n')) {
         detail = "The reusable stock processor body is missing";
         return MixerOutcome::Unsupported;
       }
-      body = source.substr(split + bodyMarker.size());
+      body = source.substr(split + bodyMarkerSize);
       source = source.substr(0, split);
       for (uint32_t channel = 1; channel <= layout; ++channel) {
         for (const auto *direction : {"In", "Out"}) {
@@ -1028,7 +1039,7 @@ void recordStockColdInitialization(csound::CSOUND *cs, uint16_t rack) noexcept {
 
 std::shared_ptr<const StockMixerMacros> readStockMixerMacros(Instance *cs, std::string_view orchestra) {
   auto macros = std::make_shared<StockMixerMacros>();
-  if (!Loader::csoundParseOrc || !Loader::csoundDeleteTree || !Loader::csoundGetMessageLevel ||
+  if (!cs || !Loader::csoundParseOrc || !Loader::csoundDeleteTree || !Loader::csoundGetMessageLevel ||
       !Loader::csoundSetMessageLevel || !Loader::csoundSetMessageStringCallback ||
       !Loader::csoundSetMessageCallback)
     return macros;
@@ -1056,7 +1067,7 @@ std::shared_ptr<const StockMixerMacros> readStockMixerMacros(Instance *cs, std::
 MixerRevisionPublication::PrepareCold openStockColdBank(
     Instance *cs, MixerRevisionPublication *publication, std::shared_ptr<const StockMixerMacros> macros) {
   const auto *profile = std::getenv("BLUE_LIVE_MIXER_COLD_PROBE");
-  if ((profile && std::string_view(profile) == "0") || !Loader::csoundSetMessageStringCallback ||
+  if (!cs || (profile && std::string_view(profile) == "0") || !Loader::csoundSetMessageStringCallback ||
       !Loader::csoundSetStringChannel ||
       !Loader::csoundGetChannels || !Loader::csoundListChannels ||
       !Loader::csoundDeleteChannelList || !Loader::csoundGetChannelPtr ||

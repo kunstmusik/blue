@@ -1032,9 +1032,9 @@ void checkStockInstrumentRecycling() {
     });
     require(mixer->inspect(fence).outcome == MixerOutcome::Applied, "No applied receipt for the reusable body");
   };
-  constexpr std::string_view definition = ";@blue-live-mixer-instr-v1\n"
+  constexpr std::string_view definition = ";@blue-live-mixer-instr-v1\r\n"
       "/* #define IGNORE that text\nopcode also ignored\n*/\n"
-      ";@blue-live-mixer-body\n"
+      ";@blue-live-mixer-body\r\n"
       "aL = gaBlueMixerColdIn1\naR = gaBlueMixerColdIn2\n"
       "SFile = \"capture#take.wav\" // # never a preprocessor inside a comment\n"
       "iLength strlen SFile\n"
@@ -1064,6 +1064,9 @@ void checkStockInstrumentRecycling() {
     const MixerRevisionFence fence{"instrument-recycle", 77, request++, 320, 321};
     return std::pair(fence, mixer->prepare({fence, {{0}}, {{0, true, "StockRack", source}}, true, true}));
   };
+  require(prepare(std::string(definition) + "gk = 1\n").second.outcome == MixerOutcome::Unsupported &&
+              mixer->status().compileBudget.compilerProgramsUsed == budget.compilerProgramsUsed,
+          "Cold preparation must reject a two-character global before compiling");
   const std::string missing = "opcode StockRack, aa, aa\naL, aR xin\n"
       "aWet MissingMixerPlugin aL\nxout aWet, aR\nendop\n";
   require(prepare(missing).second.outcome == MixerOutcome::Failed, "A missing stock effect unexpectedly ran");

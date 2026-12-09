@@ -497,6 +497,8 @@ bool MixerRevisionPublication::reserveCold(
         diagnostic.capacityReason = MixerCapacityReason::CompilerBudget;
       return false;
     }
+    // Stock installations are resident even if a later descriptor fails.
+    // Only the candidate plan assigns rack ownership and makes ports audible.
     auto &ports = coldPorts_[rack];
     ports = {};
     ports.token = token;
