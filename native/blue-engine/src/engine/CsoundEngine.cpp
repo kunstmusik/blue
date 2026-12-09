@@ -424,6 +424,7 @@ void CsoundEngine::destroy() {
 
   {
     std::lock_guard<std::mutex> lock(stateMutex_);
+    terminalChannelWrites_ = {};
     sampleRate_ = 0.0;
     ksmps_ = 0;
   }
@@ -564,8 +565,16 @@ bool CsoundEngine::setChannel(const std::string &name, double value) {
   return setChannels({{name, value}});
 }
 
+CsoundEngine::ChannelWriteProgress CsoundEngine::channelWriteProgress() const {
+  std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
+  std::lock_guard<std::mutex> stateLock(stateMutex_);
+  if (terminalChannelWrites_.generation) return {terminalChannelWrites_, true};
+  return {{getChannelBindingGeneration(), channelMailbox_->lastConsumed()}, false};
+}
+
 bool CsoundEngine::setChannels(
-    const std::vector<std::pair<std::string, double>> &entries) {
+    const std::vector<std::pair<std::string, double>> &entries, ChannelWriteReceipt *receipt,
+    bool requirePerforming) {
   std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
 
   if (!csound_) {
@@ -578,7 +587,11 @@ bool CsoundEngine::setChannels(
   }
 
   constexpr size_t kLinearDuplicateLimit = 16;
-  const bool running = running_.load();
+  const bool running = running_.load(std::memory_order_acquire);
+  if (requirePerforming && !running) {
+    setLastError("Gate writer performance has ended");
+    return false;
+  }
   const auto automationList =
       (running && automationStore_) ? automationStore_->getList() : nullptr;
   std::unordered_set<std::string_view> seenNames;
@@ -648,12 +661,14 @@ bool CsoundEngine::setChannels(
       setLastError("Channel batch could not be queued");
       return false;
     }
-    const auto receipt = channelMailbox_->lastEnqueued();
+    const auto position = channelMailbox_->lastEnqueued();
+    if (receipt) *receipt = {bindings->bindingGeneration, position};
     for (const auto &[name, value] : entries) {
       pendingChannelValues_[name] = value;
-      if (runtimeScore_) runtimeChannelReceipts_[name] = receipt;
+      if (runtimeScore_) runtimeChannelReceipts_[name] = position;
     }
   } else {
+    if (receipt) *receipt = {getChannelBindingGeneration(), 0};
     for (const auto &[name, value] : entries) {
       pendingChannelValues_[name] = value;
       ChannelEntry *sharedMemoryEntry = nullptr;
@@ -1229,6 +1244,10 @@ void CsoundEngine::saveMasterObservationLocked() {
 }
 
 void CsoundEngine::resumePerformThread() {
+  {
+    std::lock_guard<std::mutex> stateLock(stateMutex_);
+    terminalChannelWrites_ = {};
+  }
   shouldStop_.store(false, std::memory_order_release);
   preservePerformanceState_.store(false, std::memory_order_release);
   running_.store(true, std::memory_order_release);
@@ -1756,6 +1775,11 @@ void CsoundEngine::performThread() {
 
   const bool preservePerformanceState =
       preservePerformanceState_.load(std::memory_order_acquire);
+  if (!preservePerformanceState) {
+    std::lock_guard<std::mutex> stateLock(stateMutex_);
+    // Retain the closing FIFO edge before the binding generation advances.
+    terminalChannelWrites_ = {getChannelBindingGeneration(), channelMailbox_->lastConsumed()};
+  }
   if (!preservePerformanceState && liveMixer_)
     liveMixer_->end();
   if (!preservePerformanceState && csound_ && CsoundLoader::csoundReset) {

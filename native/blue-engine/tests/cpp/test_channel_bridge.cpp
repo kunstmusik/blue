@@ -7,6 +7,7 @@
 
 #include <zmq.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -148,6 +149,59 @@ std::string makeBatchGetPayload(const std::vector<std::string>& names) {
   return payload;
 }
 
+class GatePerformance {
+public:
+  explicit GatePerformance(blue::CsoundEngine &engine) : engine_(engine) {
+    perform_ = blue::CsoundLoader::csoundPerformKsmps;
+    hold_.store(false);
+    blocked_.store(false);
+    complete_.store(false);
+    blue::CsoundLoader::csoundPerformKsmps = [](blue::csound::CSOUND *cs) {
+      if (hold_.load()) {
+        blocked_.store(true);
+        while (hold_.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        blocked_.store(false);
+      }
+      return complete_.load() ? 1 : perform_(cs);
+    };
+  }
+
+  ~GatePerformance() {
+    hold_.store(false);
+    engine_.stop();
+    blue::CsoundLoader::csoundPerformKsmps = perform_;
+  }
+
+  void hold() {
+    hold_.store(true);
+    waitFor([] { return blocked_.load(); });
+  }
+
+  void release() {
+    hold_.store(false);
+    waitFor([] { return !blocked_.load(); });
+  }
+
+  void completeWithoutDraining() {
+    complete_.store(true);
+    hold_.store(false);
+    waitFor([this] { return engine_.getStateSnapshot().state == blue::EngineLifecycleState::STOPPED; });
+  }
+
+private:
+  template <typename Condition>
+  void waitFor(const Condition &condition) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!condition() && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    require(condition(), "timed out controlling the gate performance thread");
+  }
+
+  blue::CsoundEngine &engine_;
+  static inline decltype(blue::CsoundLoader::csoundPerformKsmps) perform_;
+  static inline std::atomic<bool> hold_, blocked_, complete_;
+};
+
 void testOrderedGateWritesThroughHandler(blue::ZmqHandler& handler,
                                         const std::string& endpoint,
                                         blue::CsoundEngine& engine) {
@@ -177,7 +231,7 @@ void testOrderedGateWritesThroughHandler(blue::ZmqHandler& handler,
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
       receipt = write(liveWriter, id);
     }
-    require(receipt == applied && engine.channelWriteConsumed(engine.channelWriteReceipt()),
+    require(receipt == applied && engine.channelWriteProgress().drained.position != 0,
             "applied receipt must follow consumption by the audio FIFO");
     require(write(liveWriter, id) == applied,
             "same-ID lookup must retain the drained audio FIFO receipt");
@@ -204,6 +258,7 @@ instr 1
 endin
 )"), engine.getLastError());
   require(engine.readScore("i1 0 5"), engine.getLastError());
+  GatePerformance performance(engine);
   send(blue::Command::START, liveWriter);
 
   const auto delayed = makeBatchSetPayload({{"gate-a", 9}, {"gate-b", 8}});
@@ -229,6 +284,24 @@ endin
   // Drain a later FIFO item without rewriting either staged channel.
   apply(firstId + 4, makeBatchSetPayload({{"gate-commit", 1}}));
   requireValues(0, 1);
+
+  performance.hold();
+  const auto pending = firstId + 5;
+  require(write(liveWriter, pending, delayed) == queued, "an unconsumed write is queued");
+  for (size_t i = 1; i <= blue::RealtimeChannelMailbox::kCapacity + 32; ++i)
+    require(write(liveWriter, pending + i) == fenced, "an unseen lookup records its fence");
+  require(write(liveWriter, pending) == queued,
+          "bounded terminal history must retain a still-queued receipt when its slot comes up for reuse");
+  performance.release();
+  apply(pending, delayed);
+  performance.hold();
+  const auto abandoned = pending + blue::RealtimeChannelMailbox::kCapacity + 33;
+  require(write(liveWriter, abandoned, delayed) == queued, "another write waits in the stopped block");
+  performance.completeWithoutDraining();
+  require(write(liveWriter, pending) == applied && write(liveWriter, abandoned) == expired,
+          "natural completion preserves drained receipts and expires writes left in the FIFO");
+  require(write(liveWriter, abandoned + 1, delayed) == expired,
+          "a writer bound by START cannot write after natural completion");
 
   send(blue::Command::STOP, "");
   require(write(liveWriter, firstId + 5, delayed) == expired,

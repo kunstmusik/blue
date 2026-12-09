@@ -263,7 +263,8 @@ Response responseForAutomationPrepareError(AutomationPrepareError status) {
         std::string("[") + automationPrepareErrorName(status) + "] automation definition rejected");
 }
 
-Response setBatchChannels(CsoundEngine& engine, const std::string& payload) {
+Response setBatchChannels(CsoundEngine& engine, const std::string& payload,
+                          CsoundEngine::ChannelWriteReceipt *receipt = nullptr, bool requirePerforming = false) {
     std::vector<BatchChannelEntry> entries;
     std::string errorMessage;
     if (!parseBatchChannelPayload(payload, true, entries, errorMessage)) {
@@ -274,7 +275,7 @@ Response setBatchChannels(CsoundEngine& engine, const std::string& payload) {
     for (const auto& entry : entries) {
         channelValues.emplace_back(entry.name, entry.value);
     }
-    return engine.setChannels(channelValues) ? Response::ok() : Response::error(engine.getLastError());
+    return engine.setChannels(channelValues, receipt, requirePerforming) ? Response::ok() : Response::error(engine.getLastError());
 }
 
 }  // namespace
@@ -444,8 +445,10 @@ bool ZmqHandler::processOne() {
                 }
                 if (req.command != Command::START ? engine_.create() : engine_.start()) {
                     gateWriter_ = req.payload;
+                    gateWriterLive_ = req.command == Command::START;
                     gateWriteId_ = 0;
                     gateWrites_ = {};
+                    gateWriteCursor_ = 0;
                     resp = Response::ok();
                 } else {
                     resp = Response::error(engine_.getLastError());
@@ -681,32 +684,47 @@ bool ZmqHandler::processOne() {
                     resp = Response::ok(reply + static_cast<char>(GateWriteOutcome::Unavailable));
                     break;
                 }
-                auto &record = gateWrites_[id % gateWrites_.size()];
-                if (id > gateWriteId_) {
-                    gateWriteId_ = id;
-                    record = {id};
-                    if (req.payload.size() > identitySize) {
-                        auto write = setBatchChannels(engine_, req.payload.substr(identitySize));
-                        record.outcome = write.status == Status::OK
-                            ? GateWriteOutcome::Drained : GateWriteOutcome::Rejected;
-                        record.error = std::move(write.payload);
-                        record.receipt = engine_.channelWriteReceipt();
-                        record.generation = engine_.getChannelBindingGeneration();
-                    }
-                }
-                if (record.id != id) {
+                const auto outcomeFor = [](const GateWrite &record, CsoundEngine::ChannelWriteProgress progress) {
+                    if (record.outcome != GateWriteOutcome::Drained) return record.outcome;
+                    if (record.receipt.generation != progress.drained.generation) return GateWriteOutcome::Unavailable;
+                    if (record.receipt.position <= progress.drained.position) return GateWriteOutcome::Drained;
+                    return progress.ended ? GateWriteOutcome::Unavailable : GateWriteOutcome::Queued;
+                };
+                auto progress = engine_.channelWriteProgress();
+                if (gateWriterLive_ && progress.ended && id > gateWriteId_) {
                     resp = Response::ok(reply + static_cast<char>(GateWriteOutcome::Unavailable));
                     break;
                 }
-                auto outcome = record.outcome;
-                if (outcome == GateWriteOutcome::Drained) {
-                    if (record.generation != engine_.getChannelBindingGeneration()) {
-                        outcome = GateWriteOutcome::Unavailable;
-                    } else if (!engine_.channelWriteConsumed(record.receipt)) {
-                        outcome = GateWriteOutcome::Queued;
+                auto record = gateWrites_.end();
+                if (id > gateWriteId_) {
+                    gateWriteId_ = id;
+                    for (size_t i = 0; i < gateWrites_.size(); ++i) {
+                        auto slot = gateWrites_.begin() + gateWriteCursor_++ % gateWrites_.size();
+                        if (outcomeFor(*slot, progress) != GateWriteOutcome::Queued) {
+                            record = slot;
+                            break;
+                        }
                     }
+                    if (record != gateWrites_.end()) {
+                        *record = {id};
+                        if (req.payload.size() > identitySize) {
+                            auto write = setBatchChannels(engine_, req.payload.substr(identitySize),
+                                                          &record->receipt, gateWriterLive_);
+                            record->outcome = write.status == Status::OK
+                                ? GateWriteOutcome::Drained : GateWriteOutcome::Rejected;
+                            record->error = std::move(write.payload);
+                            progress = engine_.channelWriteProgress();
+                        }
+                    }
+                } else {
+                    record = std::find_if(gateWrites_.begin(), gateWrites_.end(),
+                        [id](const auto &slot) { return slot.id == id; });
                 }
-                resp = Response::ok(reply + static_cast<char>(outcome) + record.error);
+                if (record == gateWrites_.end()) {
+                    resp = Response::ok(reply + static_cast<char>(GateWriteOutcome::Unavailable));
+                } else {
+                    resp = Response::ok(reply + static_cast<char>(outcomeFor(*record, progress)) + record->error);
+                }
                 break;
             }
 

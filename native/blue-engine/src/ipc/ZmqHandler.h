@@ -56,15 +56,18 @@ private:
 
     struct GateWrite {
         uint64_t id = 0;
-        uint64_t receipt = 0;
-        uint64_t generation = 0;
+        CsoundEngine::ChannelWriteReceipt receipt;
         GateWriteOutcome outcome = GateWriteOutcome::Fenced;
         std::string error;
     };
 
     std::string gateWriter_;
+    bool gateWriterLive_ = false;
     uint64_t gateWriteId_ = 0;
-    std::array<GateWrite, 32> gateWrites_;
+    // Outstanding writes can occupy the whole mailbox. Keep additional
+    // history for terminal receipts without evicting writes still queued.
+    std::array<GateWrite, RealtimeChannelMailbox::kCapacity + 32> gateWrites_;
+    size_t gateWriteCursor_ = 0;
     int controlPort_ = 0;
     int pubPort_ = 0;
     std::mutex pendingStateMutex_;

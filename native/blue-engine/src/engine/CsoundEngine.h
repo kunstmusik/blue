@@ -164,11 +164,19 @@ public:
   bool readScore(const std::string &sco);
   bool createChannel(const std::string &name, double initialValue);
   bool setChannel(const std::string &name, double value);
-  bool setChannels(const std::vector<std::pair<std::string, double>> &entries);
-  // On the single control producer, capture the FIFO position following a successful gate
-  // write. A later Score revision may install its bank outside this FIFO.
-  uint64_t channelWriteReceipt() const { return channelMailbox_->lastEnqueued(); }
-  bool channelWriteConsumed(uint64_t receipt) const { return channelMailbox_->consumed(receipt); }
+  struct ChannelWriteReceipt {
+    uint64_t generation = 0;
+    uint64_t position = 0;
+  };
+  bool setChannels(const std::vector<std::pair<std::string, double>> &entries,
+                   ChannelWriteReceipt *receipt = nullptr, bool requirePerforming = false);
+  // The gate writer compares an individual receipt with FIFO progress from
+  // the same binding generation.
+  struct ChannelWriteProgress {
+    ChannelWriteReceipt drained;
+    bool ended = false;
+  };
+  ChannelWriteProgress channelWriteProgress() const;
   bool getChannel(const std::string &name, double &value);
   bool getChannels(const std::vector<std::string> &names,
                    std::vector<double> &values);
@@ -328,6 +336,7 @@ private:
   std::unordered_map<std::string, uint64_t> runtimeChannelReceipts_;
   std::unique_ptr<RealtimeChannelMailbox> channelMailbox_;
   mutable std::mutex stateMutex_;
+  ChannelWriteReceipt terminalChannelWrites_;
   EngineLifecycleState state_ = EngineLifecycleState::EMPTY;
   EngineStopReason stopReason_ = EngineStopReason::NONE;
   double sampleRate_ = 0.0;
