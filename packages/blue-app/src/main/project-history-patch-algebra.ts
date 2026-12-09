@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { isScoreObjectLeafPatch } from '../shared/project-editor/patch-score-objects';
 import {
   BSBCheckBox,
+  BSBFileSelector,
   BSBGroup,
   BSBHSliderBank,
   BSBDropdown,
@@ -489,6 +490,8 @@ function previousBsbPropertyValue(widget: BSBWidget, key: string): unknown | und
       return widget instanceof BSBCheckBox ? widget.selected : undefined;
     case 'selectedIndex':
       return widget instanceof BSBDropdown ? widget.selectedIndex : undefined;
+    case 'fileName':
+      return widget instanceof BSBFileSelector ? widget.fileName : undefined;
     case 'xValue':
       return widget instanceof BSBXYController ? widget.xValue : undefined;
     case 'yValue':
@@ -539,6 +542,10 @@ function invertBsbInterfacePatch(
       ];
     }
     case 'applyPreset': {
+      const presetValues =
+        owner instanceof BlueSynthBuilder
+          ? owner.getPresetGroup()?.findPresetByUniqueId(patch.presetUniqueId)?.getValuesMap()
+          : undefined;
       const inverse: BsbInterfacePatch[] = [];
       const visit = (widget: BSBWidget): void => {
         if (widget instanceof BSBGroup) {
@@ -576,6 +583,14 @@ function invertBsbInterfacePatch(
             type: 'updateWidgetProperties',
             widgetId: widget.id,
             properties: { selected: widget.selected },
+          });
+        } else if (widget instanceof BSBFileSelector) {
+          const nextFileName = presetValues?.get(widget.objectName);
+          if (nextFileName === undefined || nextFileName === widget.fileName) return;
+          inverse.push({
+            type: 'updateWidgetProperties',
+            widgetId: widget.id,
+            properties: { fileName: widget.fileName },
           });
         } else {
           inverse.push({

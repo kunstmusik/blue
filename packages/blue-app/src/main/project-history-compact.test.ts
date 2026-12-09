@@ -125,6 +125,12 @@ describe('compact history', () => {
 describe('compact BSB lifecycle and owners', () => {
   it('preserves preset metadata, widget/parameter references and automation through undo/redo', async () => {
     const f = setup();
+    const file = new BSBFileSelector();
+    file.id = 'file-widget';
+    file.objectName = 'file';
+    file.fileName = 'initial.wav';
+    f.instrument.getGraphicInterface().getRootGroup().addChild(file);
+    f.preset.setValue('file', 'selected.wav');
     const parameter = f.instrument.getParameters()[0]!;
     parameter.setAutomationEnabled(true);
     parameter.setPoints(Array.from({ length: 1000 }, (_, time) => ({ time, value: 0.3 })));
@@ -135,17 +141,23 @@ describe('compact BSB lifecycle and owners', () => {
     expect(f.history.getEntries()[0]!.record.kind).toBe('bsb');
     expect(f.history.read().retainedBytes).toBeLessThan(8192);
     expect(f.group.currentPresetUniqueId).toBe(f.preset.getUniqueId());
+    expect(file.fileName).toBe('selected.wav');
     await f.history.undo(
       f.context.nextUndoRequest(f.session.read().documentId!, f.session.read().revision),
     );
     expect(f.data.saveToString()).toBe(before);
     expect(f.instrument.getGraphicInterface().findWidgetById(f.slider.id)).toBe(f.slider);
+    expect(f.instrument.getGraphicInterface().findWidgetById(file.id)).toBe(file);
+    expect(file.fileName).toBe('initial.wav');
+    expect(f.history.isDirty()).toBe(false);
     expect(f.instrument.getParameters()[0]).toBe(parameter);
     expect(getBsbGestureTargetId(f.slider)).toBe(widgetIdentity);
     await f.history.redo(
       f.context.nextRedoRequest(f.session.read().documentId!, f.session.read().revision),
     );
     expect(f.data.saveToString()).toBe(after);
+    expect(file.fileName).toBe('selected.wav');
+    expect(f.history.isDirty()).toBe(true);
     expect(parameter.getPoints()).toHaveLength(1000);
   });
 

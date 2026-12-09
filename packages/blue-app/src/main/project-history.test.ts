@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
+  BSBFileSelector,
   BSBKnob,
   BlueData,
   BlueSynthBuilder,
@@ -7,6 +8,8 @@ import {
   Channel,
   Effect,
   Parameter,
+  Preset,
+  PresetGroup,
   ScoreTrack,
   TrackLayerGroup,
   cloneBlueX7Voice,
@@ -2478,6 +2481,17 @@ describe('ProjectHistory coordinator', () => {
       knob.value = 0.25;
       instrument.setInstrumentText('aout oscili <gain>, 440\nout aout');
       instrument.getGraphicInterface().getRootGroup().addChild(knob);
+      const file = new BSBFileSelector();
+      file.id = 'file-widget';
+      file.objectName = 'file';
+      file.fileName = 'initial.wav';
+      instrument.getGraphicInterface().getRootGroup().addChild(file);
+      const preset = new Preset();
+      preset.setValue('gain', 'ver2:0.8');
+      preset.setValue('file', 'selected.wav');
+      const presets = new PresetGroup();
+      presets.presets.push(preset);
+      instrument.setPresetGroup(presets);
       instrument.getParameters();
       data.getArrangement().addInstrument(instrument, 'instr-bsb');
 
@@ -2514,7 +2528,7 @@ describe('ProjectHistory coordinator', () => {
           orchestra: {
             type: 'updateInstrument',
             assignmentId: 'instr-bsb',
-            patch: { bsbInterface: { type: 'applyPreset', presetUniqueId: 'preset-2' } },
+            patch: { bsbInterface: { type: 'applyPreset', presetUniqueId: preset.getUniqueId() } },
           },
         },
       ]);
@@ -2527,6 +2541,17 @@ describe('ProjectHistory coordinator', () => {
             type: 'updateWidgetProperties',
             widgetId: 'gain-widget',
             properties: { value: 0.25 },
+          },
+        },
+      });
+      expect(presetInverse?.[1]?.orchestra).toEqual({
+        type: 'updateInstrument',
+        assignmentId: 'instr-bsb',
+        patch: {
+          bsbInterface: {
+            type: 'updateWidgetProperties',
+            widgetId: 'file-widget',
+            properties: { fileName: 'initial.wav' },
           },
         },
       });
