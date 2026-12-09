@@ -2404,9 +2404,8 @@ function createWindow(): void {
     'realtime',
     engineRuntimeService,
     {
-      // The packaged app uses the ordinary mixer until physical qualification closes.
-      liveMixerEnabled:
-        !app.isPackaged || process.env.BLUE_LIVE_MIXER_DEVICE_VARIANT === 'interactive',
+      // Physical qualification gates live edits in desktop sessions.
+      liveMixerEnabled: process.env.BLUE_LIVE_MIXER_DEVICE_VARIANT === 'interactive',
     },
   );
   engineBridge.setPlaybackStateChangeCallback(() => publishTrackEditorRuntimeStatus());

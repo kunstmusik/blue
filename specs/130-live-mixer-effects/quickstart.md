@@ -93,7 +93,7 @@ BLUE_ENGINE_DISABLE_SHARED_MEMORY=1 BLUE_REQUIRE_LIVE_MIXER_COLD_TESTS=1 \
 Set `BLUE_ENGINE_PATH` to the matching sidecar and `CSOUND_LIBRARY_PATH` to the
 stock library, and place its matching CLI on `PATH`. The shared-memory setting
 allows the suite to run in a sandbox that denies `shm_open`. The test flag selects
-the cold gesture assertions. The normal playback path negotiates the
+the cold gesture assertions. The integration harness negotiates the playback
 capability automatically. Use `BLUE_REQUIRE_LIVE_MIXER_TESTS=1` instead to also
 exercise the warm-only compatibility path, early edit during startup, and
 whole-CSD fallback when native Runtime Score rejects the selected profile.
@@ -192,8 +192,7 @@ reference Mac. With December stock, 13 passed. The 64-strip metering soak
 exceeded its 72.56 µs budget on both the candidate and the pre-feature Blue
 build (`450662c30`). Running the same metering orchestra directly in Csound
 took 88.49–89.14 µs per control block with December stock and 9.45–9.47 µs
-with October stock. The paired logs and standalone reproduction are in
-`/private/tmp/blue130-metering-paired-912e9f3/`.
+with October stock. The paired logs and standalone reproduction were retained on the reference Mac.
 
 ## Physical device acceptance
 
@@ -204,7 +203,7 @@ Measure paired steady-state CPU difference as percentage points of one performin
 ### Physical mixer workload
 
 The performance runner selects this workload with `BLUE_LIVE_MIXER_DEVICE_PROFILE=1`.
-Until physical device qualification is complete, the packaged app uses the ordinary mixer by default.
+Until physical device qualification is complete, desktop sessions use the ordinary mixer by default.
 The device launcher enables live revisions for the interactive trial in the packaged app.
 The **AudioClip acoustic correctness** workflow publishes the same files in the
 `live-mixer-device-project` artifact. Extract the folder beside a copy of the
@@ -338,9 +337,8 @@ first edited run, native status at frame 752000 reported 48 active effects, no
 draining effects and one audible retirement. It reported 49 resident
 allocations and an audible ownership high-water count of 49.
 
-The raw local trials are under `/private/tmp/blue130-coreaudio-evidence/`
-with callback PCM, native Master, exact CPU endpoints, edit receipts and
-stock comparison logs. The Mac 512-frame continuity failure remains open.
+The local evidence includes callback PCM, the native Master, exact CPU endpoints,
+edit receipts and stock comparison logs. The Mac 512-frame continuity failure remains open.
 The 256 result covers one Score pair. Repeated pairs, other transport/lifetime
 profiles and physical Windows and Linux results are still required for T038
 and SC-004.
@@ -423,8 +421,7 @@ the 751616 reference frames from the project run. The ordinary observer and
 the three diagnostic runs recorded continuous device timestamps. Two further
 diagnostic runs through the project at 256 frames also matched the captured
 Master, including all five edits in the edited run. The earlier gap at frame
-77056 remains unexplained. Raw stock runs are in
-`/private/tmp/blue130-stock-pacing.JZOIGyL1/` on the reference Mac.
+77056 remains unexplained. Raw stock runs were retained on the reference Mac.
 
 Two diagnostic runs also sent the exact captured `performed.csd` through
 the same packaged native project performance loop without Electron. Both
@@ -455,14 +452,12 @@ starve audio in this setup. The trace cannot separate a sleeping thread from
 a runnable thread waiting to be scheduled, and it does not attribute the
 original unsampled gap at frame 77056. A per-thread scheduler trace aligned
 to an unsampled gap would distinguish sleep, runnable delay and lock wait.
-Raw traces, sample reports and replay comparisons are in
-`/private/tmp/blue130-mac-causal.ZwSkjV/`.
+Raw traces, sample reports and replay comparisons were retained on the reference Mac.
 
 A subsequent 12-second System Trace targeted only the Blue Engine process.
 All 752,768 physical output frames matched the native Master and stock replay.
 All 2,941 callbacks met their deadlines. This run had no silent buffer to
-correlate with scheduler activity. Its results are in
-`/private/tmp/blue130-mac-causal.ZwSkjV/system-trace.m4BVkv/RESULT.md`.
+correlate with scheduler activity.
 
 #### Packaged Shared Always On and standalone profiles
 
@@ -514,8 +509,7 @@ native slot cleanup and 5.3 ms for Csound compilation. Both additions took
 effect 256 frames after the prepared receipt's frame. That interval includes
 the application's Publish request. In both stock comparisons, omitting the
 effect first changed the output at its applied frame. The longer preparation
-remains unexplained. Raw measurements and replays for these runs are under
-`/private/tmp/blue130-final-device.b5sGWQ/` on the reference Mac.
+remains unexplained. The raw measurements and replays were retained on the reference Mac.
 
 A Shared Render on Play repeat with packaged build `38e79258f` matched
 stock and the 256-frame speaker output for 753,664 baseline frames and
@@ -523,11 +517,9 @@ stock and the 256-frame speaker output for 753,664 baseline frames and
 underruns or timestamp gaps. Steady CPU rose from 4.61% to 5.18% of one
 core. Bass Fill joined Score at beat 4 in both runs. The first Add took
 227 ms to prepare, and omitting it first changed the output at its applied
-frame of 247,040. The captures are in `/private/tmp/blue130-shared-final.Zc1DdC/`.
+frame of 247,040.
 
-The canonical verifier output is in
-`/private/tmp/blue130-live-mixer-device/measurements.json` on the reference Mac.
-It records the WAV hashes and physical timing. The raw trials are under the
+The local verifier’s `measurements.json` records the WAV hashes and physical timing. The raw trials are under the
 corresponding profile, buffer and `pair-1` directories with native source and
 Stop frames, thread CPU windows and ownership evidence. The additional
 pre-Play Move is under `shared-alwaysOn/512/parked-move`.
