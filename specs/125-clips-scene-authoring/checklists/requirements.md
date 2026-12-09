@@ -19,7 +19,7 @@
 - [x] States outcomes independently of the implementation technology.
 - [x] Gives acceptance scenarios for each story.
 - [x] Covers empty, stale, incompatible, partial and conflicting operations.
-- [x] Defines the Blue 3.1 authoring and playback scope and the deferred Score and Clips transport work.
+- [x] Defines the Blue 3.0.0 authoring and playback scope and the deferred Score and Clips transport work.
 - [x] Identifies project, Track, library and transport dependencies.
 
 ## Feature readiness

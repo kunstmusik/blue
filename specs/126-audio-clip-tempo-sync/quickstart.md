@@ -483,7 +483,7 @@ The PCM SHA-256 prefixes for both exports were `7a759befea0888d2`
 (drums), `7141c09d18f0cc92` (pitched phrase) and `2ce5c41e7e6a70da`
 (stereo excerpt).
 
-### Blue 3.1 release fixes
+### Blue 3.0.0 release fixes
 
 The project-open relink regression exercises Track AudioClips, bin media and legacy Score AudioFiles with the same spelling. It verifies owner-specific resolution, one history action, Undo and Redo, and a retry after a queued Save As changes the project directory.
 
