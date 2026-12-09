@@ -411,8 +411,18 @@ void checkScopedMixerControls() {
   clearLiveMixerHost(cs.get());
 }
 
+std::string repeatedStartupMacroCalls() {
+  // Each panner-style call is small, but together they exceed the work
+  // budget of a single cold edit. They all write only instrument locals.
+  std::string orchestra = "\n#define BLUE_REPEAT_PANNER(POS'LEFT'RIGHT) #\n;" + std::string(1024, '.') +
+      "\n$LEFT = sqrt(1 - $POS)\n$RIGHT = sqrt($POS)\n#\ninstr 9\n";
+  for (unsigned call = 0; call < 300; ++call)
+    orchestra += "$BLUE_REPEAT_PANNER(0.5'kLeft'kRight)\n";
+  return orchestra + "endin\n#undef BLUE_REPEAT_PANNER\n";
+}
+
 void checkColdStockBank(std::string directive = {}, const char *macroOption = nullptr,
-                        uint64_t earliestSecondFrame = 0) {
+                        uint64_t earliestSecondFrame = 0, const std::string &startupSuffix = {}) {
   constexpr size_t captureFrames = 20 * 48000;
   // Two complete pulse periods cover both delay lengths, regardless of the
   // phase at which the processor was added.
@@ -448,7 +458,7 @@ void checkColdStockBank(std::string directive = {}, const char *macroOption = nu
   require(engine.setOption(sampleSearch), engine.getLastError());
   if (macroOption)
     require(engine.setOption(macroOption), engine.getLastError());
-  require(engine.compileOrc(directive + fixture("cold-bank.orc")), engine.getLastError());
+  require(engine.compileOrc(directive + fixture("cold-bank.orc") + startupSuffix), engine.getLastError());
   require(engine.readScore("i1 0 -1\nf0 z"), engine.getLastError());
   // Keep a contiguous capture from frame zero across all negative and
   // positive prepares, even when Csound's compiler takes several seconds.
@@ -627,6 +637,54 @@ void checkColdStockBank(std::string directive = {}, const char *macroOption = nu
     const auto expected = Loader::csoundGetSpout(reference.get());
     require(std::memcmp(expected, capture.samples.data() + sample, quantum * channels * sizeof(double)) == 0,
             "The independent cold effect reference differs at or after frame " + std::to_string(sample / 2));
+  }
+}
+
+void checkUnverifiedProjectMacros() {
+  const auto include = std::string("#include \"") + BLUE_LIVE_MIXER_FIXTURES +
+      "/cold-bank-macro-override.orc\"\n";
+  const std::string conditional =
+      "#define BLUE_USE_OVERRIDE #1#\n#ifdef BLUE_USE_OVERRIDE\n#define M_PI #0.75#\n#end\n";
+  for (const auto &directive : {include, conditional}) {
+    const auto orchestra = directive + fixture("cold-bank.orc") +
+        "\ninstr 9\naSilence = 0\naMacro = $M_PI / 8\noutc aSilence, aMacro\nendin\n";
+    CsoundEngine engine;
+    require(engine.create(), engine.getLastError());
+    require(engine.setOption("-+rtaudio=null -odac -b128 -B256 -d -m0"), engine.getLastError());
+    require(engine.compileOrc(orchestra), engine.getLastError());
+    require(engine.readScore("i1 0 -1\ni9 0 -1\nf0 z"), engine.getLastError());
+    require(engine.observeMaster(48000 * 6), "Could not arm the macro refusal observation");
+    require(engine.start(), engine.getLastError());
+    const auto status = test::waitForMixer([&]() -> std::optional<MixerRevisionStatus> {
+      const auto current = engine.mixerRevisionStatus();
+      return current.flags & MixerReady ? std::optional(current) : std::nullopt;
+    });
+    const MixerRevisionFence unverified{"project-macro", status.engineGeneration, 1, 0, 1};
+    const auto refused = engine.prepareMixerRevision({unverified, {{0}, {}}, {{0, true, "ColdUnverified",
+        "opcode ColdUnverified, aa, aa\naL, aR xin\nxout aL * $M_PI, aR\nendop\n"}}});
+    require(refused.outcome == MixerOutcome::Unsupported &&
+                refused.detail.find("$M_PI") != std::string::npos && engine.isRunning() &&
+                engine.mixerRevisionStatus().audibleRevision == 0,
+            "An unverified project macro was substituted or stopped the prior mix");
+    const MixerRevisionFence known{"project-macro", status.engineGeneration, 2, 0, 2};
+    const auto literal = engine.prepareMixerRevision({known, {{0}, {}}, {{0, true, "ColdKnown",
+        "opcode ColdKnown, aa, aa\naL, aR xin\nxout aL, aR\nendop\n"}}});
+    require(literal.outcome == MixerOutcome::Prepared, "The unrelated literal Add was refused: " + literal.detail);
+    engine.publishMixerRevision(known);
+    const auto applied = test::waitForMixerReceipt(engine, known);
+    require(applied.outcome == MixerOutcome::Applied, "The unrelated literal Add did not apply");
+    engine.stop();
+    const auto capture = engine.readMaster(0, 0);
+    require(capture.closed && !capture.overflow && capture.frame == 0 &&
+                capture.samples.size() / channels >= applied.sampleFrame + quantum,
+            "The unverified project macro check missed live audio");
+    for (size_t offset = 0; offset < capture.samples.size(); offset += channels) {
+      const auto pulse = (offset / channels / quantum + 1) % 17;
+      const double left = (pulse == 1 || pulse == 2) ? 0.125 : 0;
+      const double right = ((pulse == 8 || pulse == 9) ? 0.25 : 0) + 0.75 / 8;
+      require(capture.samples[offset] == left && capture.samples[offset + 1] == right,
+              "The stock project's macro or the preceding mix changed after a refusal");
+    }
   }
 }
 
@@ -1063,10 +1121,11 @@ int main(int argc, char **argv) {
         return 77;
       checkRetirementMixerAudio();
     } else if (argc == 2 && std::string_view(argv[1]) == "--cold") {
-      checkColdStockBank();
+      checkColdStockBank({}, nullptr, 0, repeatedStartupMacroCalls());
       checkColdStockBank("#define M_PI #2#\n#define BLUE_UNSAFE_MIXER #(2 + 3)#\n", "--omacro:M_PI=3");
       // Keep one case beyond the previous 131,072-frame capture limit.
       checkColdStockBank({}, "--omacro:M_PI=2.5", 3 * 48000);
+      checkUnverifiedProjectMacros();
       checkColdStockRestoration();
       checkColdRuntimeAutomation();
       checkColdStandaloneClipAutomation(false);

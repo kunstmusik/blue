@@ -237,141 +237,8 @@ bool containsMacro(std::string_view literal) {
   return false;
 }
 
-constexpr std::string_view pannerMacro = "BLUE_MIXER_CALC_PAN_GAINS";
-constexpr std::array<std::string_view, 5> pannerParameters{"POS", "LEFT", "RIGHT", "LAW", "BOOST"};
-
-bool takePannerDefinition(std::string_view &source) {
-  constexpr std::string_view signature = "(POS'LEFT'RIGHT'LAW'BOOST)";
-  if (source.substr(0, signature.size()) != signature)
-    return false;
-  auto body = source.substr(signature.size());
-  const auto start = body.find_first_not_of(" \t");
-  if (start == std::string_view::npos || body[start] != '#')
-    return false;
-  body.remove_prefix(start + 1);
-  const auto end = body.find('#');
-  if (end == std::string_view::npos)
-    return false;
-
-  // Substitutions are identifiers or numeric literals. Neither the body nor
-  // its arguments can introduce another preprocessor directive.
-  auto code = body.substr(0, end);
-  if (code.empty() || code.back() != '\n' ||
-      code.find("//") != std::string_view::npos || code.find("/*") != std::string_view::npos)
-    return false;
-  while (!code.empty()) {
-    const auto ch = code.front();
-    code.remove_prefix(1);
-    if (ch == '$') {
-      const auto parameter = takeIdentifier(code);
-      if (std::find(pannerParameters.begin(), pannerParameters.end(), parameter) ==
-          pannerParameters.end())
-        return false;
-    } else if (!part(ch) && std::string_view(" \t\r\n.+-*/()<>!=&|,:?%").find(ch) ==
-                              std::string_view::npos) {
-      return false;
-    }
-  }
-  source = body.substr(end + 1);
-  return true;
-}
-
-bool takePannerCall(std::string_view &source) {
-  if (source.empty() || source.front() != '(')
-    return false;
-  auto args = source.substr(1);
-  for (size_t position = 0; position < pannerParameters.size(); ++position) {
-    const auto separator = position + 1 == pannerParameters.size() ? ')' : '\'';
-    const auto end = args.find(separator);
-    if (end == std::string_view::npos)
-      return false;
-    const auto argument = trimSpace(args.substr(0, end));
-    auto token = argument;
-    if ((takeIdentifier(token).empty() || !token.empty()) && verifiedNumber(argument).empty())
-      return false;
-    args.remove_prefix(end + 1);
-  }
-  source = args;
-  return true;
-}
-
-void recordSourceMacros(StockMixerMacros &macros, std::string_view source) {
-  bool hasPanner = false;
-  while (!source.empty() && macros.verified) {
-    bool literal;
-    const auto trivia = orchestraTrivia(source, literal);
-    if (trivia == std::string_view::npos) {
-      macros.verified = false;
-      return;
-    }
-    if (trivia != 0) {
-      if (literal && containsMacro(source.substr(0, trivia)))
-        macros.verified = false;
-      source.remove_prefix(trivia);
-      continue;
-    }
-    if (source.front() == '$') {
-      source.remove_prefix(1);
-      const auto name = takeIdentifier(source);
-      if (hasPanner && name == pannerMacro && takePannerCall(source))
-        continue;
-      auto suffix = source;
-      if (!suffix.empty() && suffix.front() == '.')
-        suffix.remove_prefix(1);
-      if (resolveMacro(macros, name).empty() || (!suffix.empty() && suffix.front() == '('))
-        macros.verified = false;
-      continue;
-    }
-    if (source.front() != '#') {
-      source.remove_prefix(1);
-      continue;
-    }
-
-    const auto line = source.substr(0, source.find('\n'));
-    auto directive = line.substr(1);
-    const auto kind = nextWord(directive);
-    const auto name = nextWord(directive);
-    if (name == pannerMacro) {
-      hasPanner = false;
-      if (kind == "define") {
-        auto definition = source.substr(size_t(directive.data() - source.data()));
-        if (takePannerDefinition(definition)) {
-          hasPanner = true;
-          macros.values[std::string(name)].clear();
-          source = definition;
-          continue;
-        }
-      }
-    }
-    directive = trimSpace(directive);
-    if (kind == "undef" && !name.empty()) {
-      macros.values[std::string(name)].clear();
-      // Stock continues preprocessing the rest of this line.
-      source.remove_prefix(directive.empty() ? line.size() : size_t(directive.data() - source.data()));
-      continue;
-    } else if (kind == "define" && !name.empty() && !directive.empty() && directive.front() == '#') {
-      directive.remove_prefix(1);
-      const auto close = directive.find('#');
-      if (close == std::string_view::npos || directive.find('\\') < close) {
-        macros.verified = false;
-        return;
-      }
-      macros.values[std::string(name)] = verifiedNumber(directive.substr(0, close));
-      // Continue after the delimiter so additional directives cannot be hidden.
-      source.remove_prefix(size_t(directive.data() - source.data()) + close + 1);
-      continue;
-    } else {
-      // Includes, conditional preprocessing and callable or multiline
-      // definitions can replace arbitrary names. Their values need another proof.
-      macros.verified = false;
-      return;
-    }
-  }
-}
-
-// Expand only effect-owned definitions and proven project constants before
-// checking the orchestra for shared writes. No directives reach Csound's
-// compiler, and both the definition stack and work budget belong to this Add.
+// Interpret the supported preprocessor syntax before trusting project numbers
+// or checking a new effect for shared writes. Each scan has its own definitions.
 class ColdMacroExpansion {
 public:
   explicit ColdMacroExpansion(const StockMixerMacros &project) : project_(project) {}
@@ -380,10 +247,28 @@ public:
     if (source.size() > MixerMaxColdSourceBytes || source.find('\0') != std::string_view::npos)
       return false;
     expanded.reserve(source.size());
-    const bool ok = expand(source, expanded, nullptr, 0);
+    output_ = &expanded;
+    const bool ok = expand(source, nullptr, 0);
     if (!ok)
       detail = detail_;
     return ok;
+  }
+
+  bool recordProject(std::string_view source, StockMixerMacros &result) {
+    // Scan the full orchestra without copying it. Bound each independent
+    // startup replacement, while cold edits use one budget for the source.
+    if (!expand(source, nullptr, 0))
+      return false;
+    for (const auto &[name, local] : definitions_) {
+      if (!local.layers.empty()) {
+        const auto &definition = local.layers.back();
+        result.values[std::string(name)] = definition.names.empty()
+            ? verifiedNumber(definition.body) : std::string{};
+      } else if (local.removedAmbient) {
+        result.values[std::string(name)].clear();
+      }
+    }
+    return true;
   }
 
 private:
@@ -392,23 +277,34 @@ private:
     std::string_view body;
   };
 
+  struct DefinitionStack {
+    std::vector<Definition> layers;
+    bool removedAmbient = false;
+  };
+
   struct Arguments {
     const Definition &definition;
     std::vector<std::string_view> values;
     const Arguments *caller;
   };
 
-  bool readDirective(std::string_view &source, std::string &out) {
+  bool readDirective(std::string_view &source) {
     source.remove_prefix(1);
     const auto kind = nextWord(source);
     const auto name = nextWord(source);
     if (name.empty())
       return false;
     if (kind == "undef") {
-      const auto local = definitions_.find(name);
-      if (local == definitions_.end() || local->second.empty())
+      auto &local = definitions_[name];
+      if (!local.layers.empty()) {
+        local.layers.pop_back();
+      } else if (!output_) {
+        // A startup #undef can expose an earlier option or default layer.
+        // Track the name but do not infer that layer's value.
+        local.removedAmbient = true;
+      } else {
         return false;
-      local->second.pop_back();
+      }
       return true;
     }
     if (kind != "define")
@@ -439,9 +335,9 @@ private:
         (delimiter && source[delimiter - 1] == '\\'))
       return false;
     definition.body = source.substr(0, delimiter);
-    if (!append(out, std::string(std::count(definition.body.begin(), definition.body.end(), '\n'), '\n')))
+    if (output_ && !append(std::string(std::count(definition.body.begin(), definition.body.end(), '\n'), '\n')))
       return false;
-    definitions_[name].push_back(std::move(definition));
+    definitions_[name].layers.push_back(std::move(definition));
     source.remove_prefix(delimiter + 1);
     return true;
   }
@@ -474,21 +370,25 @@ private:
     return false;
   }
 
-  bool append(std::string &out, std::string_view text) {
-    if (text.size() > MixerMaxColdSourceBytes - out.size()) {
+  bool append(std::string_view text) {
+    if (!output_)
+      return true;
+    if (text.size() > MixerMaxColdSourceBytes - output_->size()) {
       detail_ = "Csound effect macro expansion exceeds the live source size limit";
       return false;
     }
-    out += text;
+    *output_ += text;
     return true;
   }
 
-  bool expand(std::string_view source, std::string &out, const Arguments *args, unsigned depth) {
-    if (depth > 32 || source.size() > remaining_) {
-      detail_ = "Csound effect macro expansion is recursive or exceeds the live preparation limit";
-      return false;
+  bool expand(std::string_view source, const Arguments *args, unsigned depth) {
+    if (output_ || depth) {
+      if (depth > 32 || source.size() > remaining_) {
+        detail_ = "Csound effect macro expansion is recursive or exceeds the live preparation limit";
+        return false;
+      }
+      remaining_ -= source.size();
     }
-    remaining_ -= source.size();
     while (!source.empty()) {
       bool literal;
       const auto trivia = orchestraTrivia(source, literal);
@@ -502,26 +402,28 @@ private:
         // A line comment at the end of a replacement ends with that
         // replacement. Preserve its newline, when present, in the next pass.
         const bool lineComment = !literal && (source.front() == ';' || source.substr(0, 2) == "//");
-        if ((!depth || !lineComment) && !append(out, source.substr(0, trivia)))
+        if ((!depth || !lineComment) && !append(source.substr(0, trivia)))
           return false;
         source.remove_prefix(trivia);
       } else if (source.front() == '#') {
-        if (depth || !readDirective(source, out)) {
+        if (depth || !readDirective(source)) {
           if (detail_.empty())
             detail_ = "Use standalone #define and #undef directives for local Csound effect macros";
           return false;
         }
       } else if (source.front() == '$') {
+        if (!output_ && !depth)
+          remaining_ = maxExpansionWork;
         source.remove_prefix(1);
         const auto name = takeIdentifier(source);
         if (!source.empty() && source.front() == '`')
           return false;
         if (!source.empty() && source.front() == '.')
           source.remove_prefix(1);
-        if (!expandReference(name, source, out, args, depth))
+        if (!expandReference(name, source, args, depth))
           return false;
       } else {
-        if (!append(out, source.substr(0, 1)))
+        if (!append(source.substr(0, 1)))
           return false;
         source.remove_prefix(1);
       }
@@ -529,37 +431,40 @@ private:
     return true;
   }
 
-  bool expandReference(std::string_view name, std::string_view &source, std::string &out,
+  bool expandReference(std::string_view name, std::string_view &source,
                        const Arguments *args, unsigned depth) {
     const bool called = !source.empty() && source.front() == '(';
-    if (args && !called) {
+    if (args) {
       const auto &names = args->definition.names;
       const auto parameter = std::find(names.begin(), names.end(), name);
       if (parameter != names.end())
-        return expand(args->values[parameter - names.begin()], out, args->caller, depth + 1);
+        return !called && expand(args->values[parameter - names.begin()], args->caller, depth + 1);
     }
     const auto local = definitions_.find(name);
-    if (local != definitions_.end() && !local->second.empty()) {
-      const auto &definition = local->second.back();
+    if (local != definitions_.end() && !local->second.layers.empty()) {
+      const auto &definition = local->second.layers.back();
       Arguments call{definition, {}, args};
       if (called != !definition.names.empty() || (called && !readArguments(source, call))) {
         detail_ = "Csound effect macro $" + std::string(name.substr(0, 128)) + " has invalid arguments";
         return false;
       }
-      return expand(definition.body, out, called ? &call : nullptr, depth + 1);
+      return expand(definition.body, called ? &call : nullptr, depth + 1);
     }
-    const auto value = called ? std::string_view{} : resolveMacro(project_, name);
+    const bool removedAmbient = local != definitions_.end() && local->second.removedAmbient;
+    const auto value = called || removedAmbient ? std::string_view{} : resolveMacro(project_, name);
     if (value.empty()) {
       detail_ = "Could not verify the numeric value of Csound macro $" +
                 std::string(name.substr(0, 128)) + " for this project";
       return false;
     }
-    return append(out, value);
+    return append(value);
   }
 
   const StockMixerMacros &project_;
-  std::map<std::string_view, std::vector<Definition>> definitions_;
-  size_t remaining_ = 4 * MixerMaxColdSourceBytes;
+  std::map<std::string_view, DefinitionStack> definitions_;
+  std::string *output_ = nullptr;
+  static constexpr size_t maxExpansionWork = 4 * MixerMaxColdSourceBytes;
+  size_t remaining_ = maxExpansionWork;
   std::string detail_;
 };
 
@@ -1144,7 +1049,7 @@ std::shared_ptr<const StockMixerMacros> readStockMixerMacros(Instance *cs, std::
     Loader::csoundDeleteTree(cs, tree);
   else
     macros->verified = false;
-  recordSourceMacros(*macros, orchestra);
+  macros->verified = macros->verified && ColdMacroExpansion(*macros).recordProject(orchestra, *macros);
   return macros;
 }
 
