@@ -405,8 +405,11 @@ function AudioClipScoreObjectEditorContent({
     document.target.clips,
   ]);
   const pendingMedia = useRef<{ id: string; cancel: () => void } | null>(null);
+  const modeAttempt = useRef(0);
   useLayoutEffect(() => {
+    setError('');
     return () => {
+      modeAttempt.current++;
       pendingMedia.current?.cancel();
       pendingMedia.current = null;
     };
@@ -871,16 +874,20 @@ function AudioClipScoreObjectEditorContent({
       if (!clip || editor.clipMode === nextClipMode) return;
       const initial = captureClipsContext();
       if (!initial) return;
+      const attempt = ++modeAttempt.current;
+      const isCurrent = () => {
+        const current = captureClipsContext();
+        return (
+          attempt === modeAttempt.current &&
+          current?.documentId === initial.documentId &&
+          current.sessionId === initial.sessionId
+        );
+      };
       setError('');
       try {
         await flushProjectDocumentPatches();
         const context = captureClipsContext();
-        if (
-          !context ||
-          initial.documentId !== context.documentId ||
-          initial.sessionId !== context.sessionId
-        )
-          return;
+        if (!context || !isCurrent()) return;
         await commitClipsPatch(
           context,
           {
@@ -896,9 +903,11 @@ function AudioClipScoreObjectEditorContent({
             mode: nextClipMode,
           },
           'Change Clip Playback Mode',
+          crypto.randomUUID(),
+          isCurrent,
         );
       } catch (error) {
-        setError(error instanceof Error ? error.message : String(error));
+        if (isCurrent()) setError(error instanceof Error ? error.message : String(error));
       }
     },
     [document.target.clips, editor.clipMode],
@@ -1555,11 +1564,11 @@ function AudioClipScoreObjectEditorContent({
                   mode === 'repitch' ? 'Pitch follows tempo in Re-Pitch mode' : 'Fine tune in cents'
                 }
                 disabled={mode === 'repitch'}
-                containerClassName="w-12 shrink-0"
-                className={cn(BLUE_INSPECTOR_INPUT_CLASS, 'w-full pr-4')}
+                containerClassName="w-20 shrink-0"
+                className={cn(BLUE_INSPECTOR_INPUT_CLASS, 'w-full pr-5')}
                 min={AUDIO_CLIP_DETUNE_MIN_CENTS}
                 max={AUDIO_CLIP_DETUNE_MAX_CENTS}
-                step={1}
+                step="any"
                 value={editor.detuneCents}
                 onChange={(detuneCents) =>
                   onPatch(
@@ -1593,7 +1602,7 @@ function AudioClipScoreObjectEditorContent({
           </div>
 
           {error && (
-            <p role="alert" className="text-role-callout text-red-400">
+            <p role="alert" className="text-role-callout text-app-danger">
               {error}
             </p>
           )}

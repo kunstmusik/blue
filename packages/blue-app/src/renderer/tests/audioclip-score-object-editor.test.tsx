@@ -1210,6 +1210,60 @@ describe('AudioClipScoreObjectEditor — Compact UI, TimeUnits, Processing, and 
     }
   });
 
+  it('keeps fractional detune input valid and commits the supplied cents', () => {
+    const onPatch = vi.fn();
+    act(() =>
+      root!.render(<AudioClipScoreObjectEditor document={createDoc()} onPatch={onPatch} />),
+    );
+    const input = container!.querySelector<HTMLInputElement>('input[aria-label="Detune (cents)"]')!;
+    act(() => {
+      input.focus();
+      setInputValue(input, '-25.5');
+    });
+    expect(input.validity.valid).toBe(true);
+    act(() => triggerBlur(input));
+    expect(onPatch).toHaveBeenCalledWith(
+      expect.objectContaining({ patch: { detuneCents: -25.5 } }),
+      { label: 'Edit Audio Clip Pitch' },
+    );
+  });
+
+  it('drops an old mode change error after the Audio Clip editor switches bins', async () => {
+    const previousApi = window.blueAPI;
+    const previousDocumentId = useProjectStore.getState().documentId;
+    const commit = Promise.withResolvers<{ status: 'failed'; error: string }>();
+    const commitProjectHistory = vi.fn().mockReturnValue(commit.promise);
+    window.blueAPI = { ...previousApi, commitProjectHistory };
+    useProjectStore.setState({ documentId: 'clip-mode-test' });
+    const renderClip = (clipId: string) => {
+      const doc = createDoc({ clipMode: 'oneShot' });
+      doc.target = {
+        ...baseTarget,
+        selectionId: clipId,
+        ownerKind: 'clips',
+        displayContext: 'clips',
+        location: undefined,
+        clips: { sceneId: 'scene', groupId: 'group', trackId: 'track', clipId },
+      };
+      act(() => root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={vi.fn()} />));
+    };
+    try {
+      renderClip('first');
+      const loop = Array.from(container!.querySelectorAll('button')).find(
+        (button) => button.textContent === 'Loop',
+      )!;
+      await act(async () => loop.click());
+      expect(commitProjectHistory).toHaveBeenCalledTimes(1);
+
+      renderClip('second');
+      await act(async () => commit.resolve({ status: 'failed', error: 'Previous clip changed.' }));
+      expect(container!.textContent).not.toContain('Previous clip changed.');
+    } finally {
+      useProjectStore.setState({ documentId: previousDocumentId });
+      window.blueAPI = previousApi;
+    }
+  });
+
   it('triggers timeline audition on Preview click', () => {
     const auditionSpy = vi
       .spyOn(usePlaybackStore.getState(), 'auditionScoreObjects')
