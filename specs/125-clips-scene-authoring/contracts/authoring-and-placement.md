@@ -24,12 +24,13 @@ The Clips panel owns keyboard focus for its grid and portaled UI in the hosting 
 
 | Target and gesture | Result |
 | --- | --- |
-| Single click on an empty or marked bin | Toggle its persistent Stop marker. |
-| Double-click on the empty or marked body | Create a PianoRoll, then open that clip's editor after the document accepts the creation. |
+| Single click on the empty or marked body | Focus the bin. |
+| Click the leading Stop control or choose its context menu action | Toggle the persistent Stop marker. |
+| Double-click or keyboard activation of the empty or marked body | Create a PianoRoll, then open that clip's editor after the document accepts the creation. |
 | Right-click on the empty or marked bin | Open the SoundObject chooser at that bin. Dismissal makes no edit. |
 | Single or double-click on an occupied body | Select the clip or open its existing editor. Both leave playback alone. |
 
-The originating panel previews a body click immediately and holds its single-click edit for up to one second. A native second press within that window cancels the toggle and double-click creates the PianoRoll. A late second press after settlement leaves the first edit intact. The narrow control and keyboard activation commit directly. Save, Undo, Redo and launch settle outstanding edits first. Opening a context menu, cancelling the gesture, retiring the bin or switching the project invalidates pending work for it. Resolve the bin against its captured document and Track identities at commit. The creation and editor actions have keyboard equivalents in the host window.
+The selected bin body provides one tab stop. Its context menu exposes the leading action to the keyboard. Explicit marker edits commit through project history. Resolve the bin against its captured document and Track identities at commit. The creation and editor actions have keyboard equivalents in the host window.
 
 | Focus before replacement | Focus in the hosting window afterwards |
 | --- | --- |

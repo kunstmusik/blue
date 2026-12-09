@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { toast } from 'sonner';
 import { expect, it, vi } from 'vite-plus/test';
 import { commands, page, userEvent } from 'vite-plus/test/browser';
-import type { SharedPlaybackStatus } from '../../shared/clip-playback';
+import type { ClipPlaybackStatus, SharedPlaybackStatus } from '../../shared/clip-playback';
 import {
   createEmptyProjectEditorSnapshot,
   type ProjectLoadedPayload,
@@ -11,6 +11,8 @@ import {
 import ClipsPanel from '../components/workbench/panels/ClipsPanel';
 import { HostDocumentContext } from '../hooks/use-host-document';
 import { useProjectStore } from '../stores/project-store';
+import { useOutputStore } from '../stores/output-store';
+import { PROJECT_MESSAGES_TAB } from '../../shared/xml-diagnostics';
 import '../styles/index.css';
 
 it('uses the same confirmed and pending Track source in docked and detached Clips', async () => {
@@ -118,10 +120,22 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
   const request = vi.fn(async () => ({ ok: true as const }));
   const cleanup = vi.fn();
   let publish: ((value: SharedPlaybackStatus) => void) | undefined;
+  let publishStandalone: ((value: ClipPlaybackStatus) => void) | undefined;
   let resolveRead: ((value: SharedPlaybackStatus) => void) | undefined;
   window.blueAPI = {
     ...previousApi,
     requestSharedPlayback: request,
+    readClipEligibility: async (input) => ({
+      ...input,
+      mediaAnchor: null,
+      status: 'passed',
+      reasons: [],
+      deferredChecks: [],
+    }),
+    onClipPlaybackStatus: (listener) => {
+      publishStandalone = listener;
+      return () => {};
+    },
     getSharedPlaybackStatus: () =>
       new Promise((resolve) => {
         resolveRead = resolve;
@@ -153,7 +167,30 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
         </HostDocumentContext.Provider>,
       );
     });
+    act(() =>
+      publishStandalone?.({
+        documentId: fence.documentId,
+        sessionId: fence.sessionId,
+        sequence: 1,
+        performanceId: 'previous-standalone-run',
+        playingClipIds: ['fill'],
+        pendingStops: [
+          {
+            groupId: 'band',
+            trackId: 'bass',
+            clipId: 'fill',
+            instanceId: '10',
+            stopRevision: '1',
+            quantizationLabel: 'the next bar',
+          },
+        ],
+      }),
+    );
+    expect(mainNode.querySelector('[data-stopping="true"]')).not.toBeNull();
+    expect(detachedNode.querySelector('[data-stopping="true"]')).not.toBeNull();
     act(() => publish?.(status));
+    expect(mainNode.querySelector('[data-stopping="true"]')).toBeNull();
+    expect(detachedNode.querySelector('[data-stopping="true"]')).toBeNull();
     expect(mainNode.querySelector('[data-scene-state="playing"]')?.textContent).toContain('Fill');
     expect(detachedNode.querySelector('[data-scene-state="playing"]')?.textContent).toContain(
       'Fill',
@@ -225,6 +262,9 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
     expect(mainNode.textContent).toContain('Follow Score');
     expect(detachedNode.textContent).toContain('Follow Score');
     expect(mainNode.querySelector('[data-scene-state="playing"]')).toBeNull();
+    await expect
+      .element(page.getByRole('button', { name: 'Return All to Score', exact: true }))
+      .toBeDisabled();
     await page.getByRole('button', { name: 'Launch scene Fill', exact: true }).click();
     expect(request).toHaveBeenCalledWith({ ...fence, type: 'launch', sceneId: 'fill-scene' });
     act(() =>
@@ -264,7 +304,7 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
         tracks: [
           {
             trackId: 'bass',
-            source: 'score',
+            source: 'stopped',
             issue: {
               commandId: '19',
               reason:
@@ -356,6 +396,24 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
     expect(mainNode.textContent).not.toContain('Playing Clip');
     expect(detachedNode.textContent).not.toContain('Playing Clip');
     expect(toastError).not.toHaveBeenCalled();
+    act(() =>
+      publish?.({
+        ...status,
+        sequence: '12',
+        fence: { ...fence, documentId: 'replacement', sessionId: 6 },
+        transport: 'stopped',
+        readiness: 'failed',
+        tracks: [],
+        reason: 'The shared audio device became unavailable.',
+      }),
+    );
+    expect(toastError).not.toHaveBeenCalled();
+    expect(useOutputStore.getState().tabs[PROJECT_MESSAGES_TAB]).toBeUndefined();
+    await page.getByRole('button', { name: 'Fill, scene actions' }).click();
+    await page.getByRole('menuitem', { name: 'Check Playback' }).click();
+    await expect
+      .poll(() => JSON.stringify(useOutputStore.getState().tabs[PROJECT_MESSAGES_TAB]))
+      .toContain('The shared audio device became unavailable.');
   } finally {
     act(() => {
       docked.unmount();

@@ -569,6 +569,13 @@ it('uses the named Move to bin and Copy to bin commands and focuses the complete
   press(source, 'F10', { shiftKey: true });
   await menuCommand(document, 'Move to bin');
   await page.getByRole('combobox', { name: 'Scene' }).click();
+  await page.getByRole('option', { name: 'Verse', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Track' }).click();
+  await page.getByRole('option', { name: 'Band / Bass', exact: true }).click();
+  await expect.element(page.getByText('This is the source bin.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Move', exact: true })).toBeDisabled();
+  expect(f.commit).not.toHaveBeenCalled();
+  await page.getByRole('combobox', { name: 'Scene' }).click();
   await page.getByRole('option', { name: 'Chorus', exact: true }).click();
   await page.getByRole('combobox', { name: 'Track' }).click();
   await page.getByRole('option', { name: 'Overdubs / Bass', exact: true }).click();
@@ -692,6 +699,10 @@ it('copies linked and synced material from detached Score by clipboard and by th
 
 it('abandons a hovered scene on source beforeunload and retains a separately claimed preview', async () => {
   const f = setup();
+  act(() => {
+    f.scoreItem.setStartTime(TimePosition.beats(256));
+    f.edit();
+  });
   const host = detachedDocument();
   mount(host, <ClipsPanel />);
   mount(document, <ScorePanel />);
@@ -701,12 +712,21 @@ it('abandons a hovered scene on source beforeunload and retains a separately cla
     `[data-track-layer-group][data-group-id="${f.drumAddress.groupId}"]`,
   );
   const rect = score.getBoundingClientRect();
-  const point = { clientX: rect.x, clientY: rect.y + 5 };
+  const scroller = query(document, '.score-timeline-scroll');
+  act(() => {
+    scroller.scrollLeft = 240;
+    scroller.dispatchEvent(new Event('scroll'));
+  });
+  expect(scroller.scrollLeft).toBe(240);
+  const visibleLeft = scroller.getBoundingClientRect().left;
+  const point = { clientX: visibleLeft + 5, clientY: rect.y + 5 };
 
   const cancelled = new DataTransfer();
   drag(scene, 'dragstart', cancelled);
   drag(score, 'dragover', cancelled, point);
-  expect(score.querySelector('[role="status"]')?.textContent).toContain('Place scene at beat');
+  const feedback = score.querySelector<HTMLElement>('[role="status"]')!;
+  expect(feedback.textContent).toContain('Place scene at beat');
+  expect(feedback.getBoundingClientRect().left).toBeGreaterThanOrEqual(visibleLeft);
   act(() => host.defaultView!.dispatchEvent(new host.defaultView!.Event('beforeunload')));
   drag(score, 'drop', cancelled, point);
   expect(document.querySelector('dialog[open]')).toBeNull();

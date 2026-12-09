@@ -30,7 +30,11 @@ import {
 import type { LegacyBlueLiveTriggerResult } from '../../../../../shared/project-editor';
 import type { ScoreObjectClipboardEntry } from '../../../../stores/score-selection-store';
 import { getLibraryTransferSourceType } from '../../../../../shared/unified-library';
-import { PopoutContextMenuPortal, portalEventIsolationProps } from '../../../../hooks/host-portals';
+import {
+  navigatePopoutMenu,
+  PopoutContextMenuPortal,
+  portalEventIsolationProps,
+} from '../../../../hooks/host-portals';
 import { cn } from '../../../../lib/cn';
 import { readScoreEntryXml } from '../score/layer-groups/score-clipboard-utils';
 import { isNodeLike } from '../../../../utils/cross-realm-dom';
@@ -943,6 +947,7 @@ export default function LiveSpaceTab(): React.ReactElement {
                           <ContextMenu.Content
                             className="editor-context-menu"
                             data-blue-live-cell-menu
+                            onKeyDownCapture={navigatePopoutMenu}
                             {...portalEventIsolationProps}
                           >
                             <ContextMenu.Sub>
@@ -953,6 +958,7 @@ export default function LiveSpaceTab(): React.ReactElement {
                               <PopoutContextMenuPortal>
                                 <ContextMenu.SubContent
                                   className="editor-context-menu"
+                                  onKeyDownCapture={navigatePopoutMenu}
                                   {...portalEventIsolationProps}
                                 >
                                   {BLUE_LIVE_SOUND_OBJECT_TYPES.map((objectType) => (

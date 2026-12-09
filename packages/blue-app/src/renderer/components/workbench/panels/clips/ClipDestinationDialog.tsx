@@ -1,5 +1,5 @@
 import { createClipId } from '@blue/data';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   clipsPatchActionLabel,
   type TrackItemRef,
@@ -11,6 +11,7 @@ import { useHostDocument } from '../../../../hooks/use-host-document';
 import { ClipsDialog } from './ClipsDialog';
 import {
   captureClipsContext,
+  type ClipsContext,
   clipBinTransferTarget,
   clipCellAt,
   clipTrackColumns,
@@ -25,20 +26,23 @@ export type ClipDestinationSource =
 
 export default function ClipDestinationDialog({
   source,
+  context: sourceContext,
   onClose,
   returnFocus,
   getFallbackFocus,
   onCommitted,
 }: {
   source: ClipDestinationSource;
+  context?: ClipsContext;
   onClose: () => void;
   returnFocus?: HTMLElement | null;
   getFallbackFocus?: () => HTMLElement | null;
   onCommitted?: (target: { sceneId: string; groupId: string; trackId: string }) => void;
 }) {
-  const [context] = useState(captureClipsContext);
+  const [context] = useState(() => sourceContext ?? captureClipsContext());
   const documentId = useProjectStore((s) => s.documentId);
   const sessionId = useProjectStore((s) => s.sessionId);
+  const revision = useProjectStore(getProjectDocumentRevision);
   const scenes = useProjectStore((s) => s.clips.scenes);
   const columns = clipTrackColumns(useProjectStore((s) => s.score.layerGroups));
   const live = useProjectStore((s) => s.blueLive);
@@ -50,7 +54,7 @@ export default function ClipDestinationDialog({
   const active = useRef(true);
   const submitting = useRef(false);
   const host = useHostDocument();
-  useEffect(() => {
+  useLayoutEffect(() => {
     active.current = true;
     const close = () => {
       active.current = false;
@@ -112,12 +116,14 @@ export default function ClipDestinationDialog({
                 c.groupId === source.track.rootGroupId &&
                 c.trackId === source.track.trackId,
             );
-  const revision = getProjectDocumentRevision();
+  const sourceTrack =
+    source.kind === 'score' ? source.item.track : source.kind !== 'blueLive' ? source.track : null;
   const stale =
     !context ||
     context.revision !== revision ||
     !sourceExists ||
-    (fixed && (fixed.projectSessionId !== sessionId || fixed.projectRevision !== revision));
+    (sourceTrack &&
+      (sourceTrack.projectSessionId !== sessionId || sourceTrack.projectRevision !== revision));
   const reason = stale
     ? 'The source or project changed. Cancel and choose the source again.'
     : !eligibleScenes.length
@@ -130,7 +136,8 @@ export default function ClipDestinationDialog({
   }, [context, documentId, sessionId, onClose]);
 
   async function accept() {
-    if (submitting.current || reason || !scene || !column || !context) return;
+    if (!active.current || submitting.current || reason || sameBin || !scene || !column || !context)
+      return;
     submitting.current = true;
     setBusy(true);
     const slot = clipBinTransferTarget(context, scene.id, column, cell);
@@ -156,10 +163,6 @@ export default function ClipDestinationDialog({
                     ? { intent: 'move' as const }
                     : { intent: 'copy' as const, newClipId: createClipId() }),
                 };
-      if (sameBin) {
-        onClose();
-        return;
-      }
       await commitClipsPatch(
         context,
         command,
@@ -187,7 +190,7 @@ export default function ClipDestinationDialog({
       returnFocus={returnFocus}
       getFallbackFocus={getFallbackFocus}
       onAccept={() => void accept()}
-      disabled={busy || !!reason || !column || !scene}
+      disabled={busy || !!reason || sameBin || !column || !scene}
       action={action}
       error={reason || error}
     >

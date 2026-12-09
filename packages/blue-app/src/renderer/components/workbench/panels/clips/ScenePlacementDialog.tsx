@@ -32,6 +32,7 @@ export default function ScenePlacementDialog({
   const [beat, setBeat] = useState(() => String(anchor?.beat ?? getAddMarkerTargetBeat()));
   const [requestedBeat, setRequestedBeat] = useState(() => Number(beat));
   const [duration, setDuration] = useState('');
+  const [invalidDuration, setInvalidDuration] = useState(false);
   const [requestNumber, setRequestNumber] = useState(0);
   const [result, setResult] = useState<{
     response: Extract<ClipPlacementPreviewResponse, { ok: true }>;
@@ -49,6 +50,8 @@ export default function ScenePlacementDialog({
   const beatInput = useRef<HTMLInputElement>(null);
   const activeRequest = useRef<symbol | null>(null);
   const durationId = useId();
+  const durationErrorId = useId();
+  const durationInput = useRef<HTMLInputElement>(null);
   const statusId = useId();
   const documentId = useProjectStore((state) => state.documentId);
   const sessionId = useProjectStore((state) => state.sessionId);
@@ -94,12 +97,11 @@ export default function ScenePlacementDialog({
   }, [wrongProject, onClose]);
 
   // Only Refresh submits edited timing. The accepted proposal owns its beat and span.
-  const [requestedDuration, setRequestedDuration] = useState('');
+  const [requestedDuration, setRequestedDuration] = useState<number>();
   useEffect(() => {
     if (wrongProject || !sourceExists) return;
     const token = Symbol();
     activeRequest.current = token;
-    const durationBeats = requestedDuration.trim() ? Number(requestedDuration) : undefined;
     const isPending = () => active.current && activeRequest.current === token;
     const preview = async () => {
       try {
@@ -125,7 +127,7 @@ export default function ScenePlacementDialog({
           sceneId,
           clipId,
           startBeat: requestedBeat,
-          durationBeats,
+          durationBeats: requestedDuration,
         });
         if (!isPending()) return;
         if (!response.ok) {
@@ -179,6 +181,15 @@ export default function ScenePlacementDialog({
       beatInput.current?.focus();
       return;
     }
+    const nextDuration = duration.trim() ? Number(duration) : undefined;
+    if (
+      durationInput.current?.validity.badInput ||
+      (nextDuration !== undefined && (!Number.isFinite(nextDuration) || nextDuration <= 0))
+    ) {
+      setInvalidDuration(true);
+      durationInput.current?.focus();
+      return;
+    }
     setResult(null);
     setError('');
     if (!sourceExists) {
@@ -187,7 +198,7 @@ export default function ScenePlacementDialog({
     }
     setPreviewStatus('loading');
     setRequestedBeat(nextBeat);
-    setRequestedDuration(duration);
+    setRequestedDuration(nextDuration);
     setRequestNumber((number) => number + 1);
   };
   const place = async () => {
@@ -268,16 +279,20 @@ export default function ScenePlacementDialog({
       <div>
         <div className="flex gap-2">
           <DraftNumberInput
+            ref={durationInput}
             className={clipField}
             containerClassName="min-w-0 flex-1"
             id={durationId}
             step="any"
+            aria-invalid={invalidDuration || undefined}
+            aria-describedby={invalidDuration ? durationErrorId : undefined}
             value={duration}
             placeholder={proposal?.durationBeats ? String(proposal.durationBeats) : undefined}
             disabled={committing}
             onChange={(value) => {
               activeRequest.current = null;
               setDuration(value);
+              setInvalidDuration(false);
               setResult(null);
               setError('');
               setPreviewStatus('durationChanged');
@@ -293,6 +308,11 @@ export default function ScenePlacementDialog({
             Refresh Preview
           </button>
         </div>
+        {invalidDuration && (
+          <p id={durationErrorId} className="mt-2 text-app-danger">
+            Enter a duration greater than zero, or leave it blank to use the scene length.
+          </p>
+        )}
         <div id={statusId} role="status">
           {loading && sourceExists ? <p className="mt-3">Calculating placement…</p> : null}
           {beatChanged ? (
@@ -308,7 +328,7 @@ export default function ScenePlacementDialog({
       {!!proposal?.tracks.length && (
         <>
           <p>
-            Beats [{proposal.startBeat}, {proposal.endBeat})
+            Beats {proposal.startBeat} to {proposal.endBeat}
           </p>
           <ul className="max-h-64 space-y-2 overflow-auto">
             {proposal.tracks.map((track) => (
@@ -321,7 +341,7 @@ export default function ScenePlacementDialog({
                 <ul className="ml-3 text-app-text-muted">
                   {track.intervals.map((interval) => (
                     <li key={interval.startBeat}>
-                      [{interval.startBeat}, {interval.endBeat})
+                      Beats {interval.startBeat} to {interval.endBeat}
                       {interval.partial ? ' · Partial' : ''}
                     </li>
                   ))}

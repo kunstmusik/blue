@@ -19,6 +19,18 @@ Main owns policy and device arbitration. Store the default and per-project path 
 
 The typed preload accepts serializable requests and exposes one read/subscribe projection to both workbench windows. Include active project identity, session generation, transport-run token, monotonically increasing publication sequence, effective/desired policy, readiness, transport, Score participation, per-Track applied/pending source, last command result and actionable diagnostics. Controls must have accessible names, visible text/state beyond color and correct focus/dismissal in the hosting document. Renderers may animate between authoritative observations. They cannot declare an action applied, start a second engine, or submit for a different project.
 
+The shared transport owns the Score playhead beat while playing, paused or draining. Score uses the
+applied beat directly and the toolbar formats it through the project tempo map. A newer stopped,
+completed, failed or unavailable status clears shared position authority. The renderer ignores older
+snapshots and releases its legacy display timer when its last active clock consumer leaves. A
+transport control failure is shown only while its document, generation and run still own playback.
+
+Clips projects shared applied and pending Track sources from the same status in both windows.
+Standalone instance IDs, pending stops and phase observations belong to a separate clock and are not
+used for shared playback. The shared protocol supplies queued boundaries but has no active per-Clip
+phase observation. Setup diagnostics are available through an explicit Playback Check when the
+standalone route is in use. A shared control refusal is reported to the view that sent the request.
+
 A failed first launch can carry a receipt confirming the stopped state and identifying the standalone route. The initiating view explains that another launch will play Clips separately and records the original reason in **Project Messages**. Only an explicit later launch takes the standalone route. A replaced Track intent, changed project revision, or resumed shared performance makes an older receipt ineligible for feedback. A standalone retry supersedes the pending notice for the same bin or scene across workbench views. Confirmed standalone playback of the requested bin also suppresses its late notice. An unrelated launch preserves independent notices, and a refused retry reports its own result.
 
 A cold start can be slow to generate. Show cancellable preparation before acquiring musical ownership, including during first Clips-first startup. Cancel, timeout, device failure or replacement cleans up candidate/lease resources exactly once. Concurrent first Play/Launch is serialized against the same startup. Detaching a panel only releases its subscriptions. Document closure or Audio Off invalidates pending work even when no panel is open.

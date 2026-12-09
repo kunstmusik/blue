@@ -13,7 +13,8 @@ scene name launches the row.
    assign an instrument using the musical-note button on the Track header
    in Score.
 2. In Clips, click **Create Scene**, then double-click the empty body of a bin
-   in that row. Blue creates a **PianoRoll** and opens its editor.
+   in that row or focus it and press **Enter**. Blue creates a **PianoRoll**
+   and opens its editor.
 3. In the **Notes** tab, hold **Shift** and drag in the grid to draw a note.
    Add a few notes, then click the triangle to the left of the clip name.
    Double-click the name whenever you want to reopen the editor.
@@ -24,10 +25,11 @@ duplicate, reorder, or delete the row.
 
 ![The empty-bin context menu lists available SoundObjects. You can also import an audio file from this menu.](images/clips-new-soundobject.png){width="65%" fig-alt="Context menu opened from the empty Drums bin in the Break scene, with PianoRoll highlighted under New SoundObject."}
 
-A single click in an empty bin adds a square Stop marker. Click again to
-clear it. A blank bin allows the Track to keep playing when the scene
-launches. A Stop marker tells that scene to stop the Track. Editing the marker
-is one undoable action.
+Click the square on the left of an empty bin to add or remove a Stop marker.
+The filled square tells that scene to stop the Track. An outlined square lets
+the Track keep playing. Press **Space** on a focused empty bin to toggle the
+marker, or press **Shift+F10** to find the Stop marker action. Each marker edit
+is one undoable action. On a populated bin, **Space** launches or stops the clip.
 
 Drop a single mono or stereo WAV or AIFF from your operating system or Blue's
 File Manager onto a bin. In the bin's context menu, choose **Import audio
@@ -56,7 +58,7 @@ At **Original** speed, a forward clip at its recorded pitch can play long files 
 
 ## Launch a clip or scene
 
-With Score playback stopped, click the triangle to the left of a clip's name.
+For standalone Clips playback, stop Score first, then click the triangle to the left of a clip's name.
 Its lit square stops that clip. Click a scene's triangle to launch the whole
 row together. For example, put drums and bass in Verse. Put a bass fill in
 the next scene and leave its drum bin blank. Launching that scene changes
@@ -155,7 +157,7 @@ next first launch.
 
 ## Playback feedback and source playhead
 
-When shared project audio is available, each Track header shows **Follow Score**,
+In builds running the shared playback test profile, each Track header shows **Follow Score**,
 **Playing Clip**, or **Clips stopped**. A launch changes the source of its Track
 and leaves other Tracks and the mixer running. A queued change appears beside
 the current source until the audio engine confirms it. Use **Cancel** on a Track

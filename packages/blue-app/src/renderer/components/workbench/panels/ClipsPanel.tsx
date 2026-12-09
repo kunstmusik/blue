@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from 'react';
+import { createPortal } from 'react-dom';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { Ellipsis, GripVertical, Play, Plus, Square } from 'lucide-react';
 import { toast } from 'sonner';
@@ -19,6 +20,7 @@ import {
   isClipLaunchQuantization,
 } from '@blue/data';
 import { AppSelect } from '../../AppSelect';
+import { ConfirmationDialog } from '../../dialogs/ConfirmationDialog';
 import type { AudioClipImportIntent } from '../../../../shared/file-manager';
 import type {
   LibraryInsertionMode,
@@ -79,7 +81,7 @@ import { registerHistoryEditorSettlement } from '../../../lib/history-scope-rout
 import ClipDestinationDialog from './clips/ClipDestinationDialog';
 import ClipMetadataDialog from './clips/ClipMetadataDialog';
 import ScenePlacementDialog from './clips/ScenePlacementDialog';
-import { ClipsDialog, clipButton } from './clips/ClipsDialog';
+import { clipButton } from './clips/ClipsDialog';
 import { ClipsMenuItem } from './clips/ClipsMenuItem';
 import {
   clearActiveFileManagerDragPayload,
@@ -259,6 +261,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     performanceId,
     preparing,
     error: playbackError,
+    sharedDiagnostic,
   } = useClipPlayback();
   const openPanel = useWorkbenchStore((s) => s.openPanel);
   const clipboard = useScoreSelectionStore((s) => s.clipboard);
@@ -291,11 +294,13 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   const createButton = useRef<HTMLButtonElement>(null);
   const lastFocused = useRef<Element | null>(null);
   const [selection, select] = useState<GridTarget | null>(null);
+  const [sceneActionsFocused, setSceneActionsFocused] = useState(false);
   const focusedTarget = useRef<string | null>(null);
-  function selectTarget(target: GridTarget) {
+  function selectTarget(target: GridTarget, focusSceneActions = false) {
     const key = targetKey(target);
     if (transferNotice.current?.key !== key) clearTransferNotice();
     focusedTarget.current = key;
+    setSceneActionsFocused(focusSceneActions);
     select(target);
   }
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -367,11 +372,15 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   const priorScenes = useRef(scenes);
   const restoreFocus = useRef(false);
   const pendingDestinationFocus = useRef<GridTarget | null>(null);
-  const focusTarget = useCallback((target: GridTarget | null) => {
+  const focusTarget = useCallback((target: GridTarget | null, sceneLaunch = false) => {
     const host = section.current;
     const button =
       target &&
-      Array.from(host?.querySelectorAll<HTMLButtonElement>('[data-grid-focus]') ?? []).find(
+      Array.from(
+        host?.querySelectorAll<HTMLButtonElement>(
+          sceneLaunch ? '[data-scene-launch]' : '[data-grid-focus]',
+        ) ?? [],
+      ).find(
         (b) =>
           b.closest<HTMLElement>('[data-grid-target]')?.dataset.gridTarget === targetKey(target),
       );
@@ -469,9 +478,10 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     }
     if (performanceId !== null && timingMode === 'v5-fallback') {
       lines.push('Update Blue Engine to display clip positions.');
-    } else if (performanceId !== null && timingMode === 'unavailable') {
+    } else if (timingMode === 'unavailable') {
       lines.push('Clip positions are unavailable in this performance.');
     }
+    if (sharedDiagnostic) lines.push(sharedDiagnostic);
     const output = useOutputStore.getState();
     output.appendToTab(PROJECT_MESSAGES_TAB, [label, ...lines, ''].join('\n'));
     output.selectTab(PROJECT_MESSAGES_TAB);
@@ -708,13 +718,16 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   }
 
   async function directSharedPlayback(action: SharedPlaybackAction) {
-    if (!shared?.fence || !active.current) return;
+    const owner = receivingHost.current;
+    if (!shared?.fence || !active.current || !owner || owner.closed || owner.window.closed) return;
     const fence = shared.fence;
     try {
       await requestSharedPlayback(fence, action);
     } catch (error) {
       if (
         active.current &&
+        !owner.closed &&
+        !owner.window.closed &&
         stillObservesSharedGesture(fence, 'trackId' in action ? [action.trackId] : undefined)
       )
         reportPlaybackError(error instanceof Error ? error.message : String(error));
@@ -1435,7 +1448,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     (dialog.kind === 'confirm' ||
       !dialog.clipId ||
       (dialogCell?.kind === 'clip' && dialogCell.clipId === dialog.clipId));
-  const stale = dialog && dialog.context.revision !== getProjectDocumentRevision();
+  const stale = dialog && dialog.context.revision !== documentRevision;
   useLayoutEffect(() => {
     if ((dialog?.kind === 'confirm' || dialog?.kind === 'edit') && (!dialogValid || stale)) {
       restoreFocus.current = true;
@@ -1551,6 +1564,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
             <button
               type="button"
               className={clipButton}
+              disabled={!shared.tracks.some((track) => track.source !== 'score' || track.pending)}
               onClick={() => void directSharedPlayback({ type: 'return-all' })}
             >
               Return All to Score
@@ -1565,6 +1579,21 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       </div>
       <div aria-live="polite" data-clips-playback-status="true" className="sr-only">
         {[
+          shared?.tracks
+            .flatMap(({ trackId, pending }) => {
+              if (!pending) return [];
+              const track =
+                columns.find((column) => column.trackId === trackId)?.trackName ?? 'Track';
+              switch (pending.source) {
+                case 'score':
+                  return [`${track} return queued`];
+                case 'clip':
+                  return [`${track} launch queued`];
+                case 'stopped':
+                  return [`${track} stop queued`];
+              }
+            })
+            .join('. '),
           pendingStops.length > 0
             ? pendingStops
                 .map((stop) => {
@@ -1682,7 +1711,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                     </div>
                     {sharedTrack && (
                       <div className="mt-1 flex flex-wrap items-center gap-1 text-role-callout">
-                        <span role="status">
+                        <span>
                           {sharedTrack.source === 'score'
                             ? 'Follow Score'
                             : sharedTrack.source === 'clip'
@@ -1833,7 +1862,10 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                     >
                       <button
                         type="button"
-                        tabIndex={chosen?.sceneId === s.id && !chosenColumn ? 0 : -1}
+                        data-scene-launch
+                        tabIndex={
+                          chosen?.sceneId === s.id && !chosenColumn && !sceneActionsFocused ? 0 : -1
+                        }
                         className="flex min-w-0 flex-1 items-center gap-2 px-2 text-left text-role-body hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
                         aria-label={
                           sceneState === 'idle'
@@ -1842,7 +1874,14 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                         }
                         onClick={() => void runPlayback({ type: 'launch-scene', sceneId: s.id })}
                         onFocus={() => selectTarget(rowTarget)}
-                        onKeyDown={(event) => navigate(event, row, -1)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'ArrowLeft') {
+                            event.preventDefault();
+                            focusTarget(rowTarget);
+                          } else {
+                            navigate(event, row, -1);
+                          }
+                        }}
                       >
                         <Play size={13} className="shrink-0" aria-hidden="true" />
                         <span className="truncate">{s.name}</span>
@@ -1869,9 +1908,16 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                       <GridActions
                         label={s.name + ', scene actions'}
                         actions={actions(s, row)}
-                        selected={chosen?.sceneId === s.id && !chosenColumn}
-                        navigate={(e) => navigate(e, row, -1)}
-                        onFocus={() => selectTarget(rowTarget)}
+                        selected={chosen?.sceneId === s.id && !chosenColumn && sceneActionsFocused}
+                        navigate={(event) => {
+                          if (event.key === 'ArrowLeft') {
+                            event.preventDefault();
+                            focusTarget(rowTarget, true);
+                          } else {
+                            navigate(event, row, -1);
+                          }
+                        }}
+                        onFocus={() => selectTarget(rowTarget, true)}
                       />
                     </div>
                   </th>
@@ -2019,19 +2065,31 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       {dialog &&
         dialogScene &&
         dialogValid &&
-        (dialog.kind === 'confirm' ? (
-          <ClipsDialog
-            title={dialog.label + '?'}
-            onClose={dismiss}
-            action={dialog.label}
-            destructive
-            onAccept={() => {
-              restoreFocus.current = true;
-              void submit(dialog.context, dialog.command);
-            }}
-          >
-            <p>{dialog.description}</p>
-          </ClipsDialog>
+        (dialog.kind === 'confirm' && host ? (
+          createPortal(
+            <div {...portalEventIsolationProps}>
+              <ConfirmationDialog
+                open
+                role="dialog"
+                title={dialog.label + '?'}
+                description={dialog.description}
+                actions={[
+                  { id: 'cancel', label: 'Cancel', intent: 'cancel' },
+                  { id: 'confirm', label: dialog.label, intent: 'destructive' },
+                ]}
+                cancelActionId="cancel"
+                onDecision={(action) => {
+                  if (action !== 'confirm') {
+                    dismiss();
+                    return;
+                  }
+                  restoreFocus.current = true;
+                  void submit(dialog.context, dialog.command);
+                }}
+              />
+            </div>,
+            host.body,
+          )
         ) : dialog.kind === 'edit' ? (
           <ClipMetadataDialog
             scene={dialogScene}
@@ -2051,6 +2109,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         dialog.target.groupId &&
         dialog.target.trackId && (
           <ClipDestinationDialog
+            context={dialog.context}
             source={{
               kind: dialog.kind,
               sceneId: dialog.target.sceneId,

@@ -54,6 +54,8 @@ export interface HostAnchorRect {
 export type HostSurfaceSide = 'top' | 'bottom' | 'left' | 'right';
 
 export interface HostSurfaceOptions {
+  /** A child popup can own Escape without closing its containing modal. */
+  consumeEscape?: boolean;
   kind: HostSurfaceKind;
   /**
    * Explicit hosting document override. When provided (including `null`),

@@ -251,14 +251,17 @@ export function ColorPickerPopover({
       : open && rectAnchor
         ? rectAnchor
         : null;
+  const modal = anchorElement?.closest<HTMLDialogElement>('dialog[open]');
   const surface = useHostSurface(surfaceAnchor, {
     kind: 'popover',
     gap: COLOR_PICKER_MARGIN,
     align: 'center',
+    consumeEscape: Boolean(modal),
     hostDocument: popoverDocument,
     onDismiss: (reason) => {
       if (projectEdit) closePicker(reason === 'outside-pointer' && editRef.current?.kind === 'hex');
       else onClose();
+      if (modal && reason === 'escape') anchorElement?.focus();
     },
   });
 
@@ -329,6 +332,7 @@ export function ColorPickerPopover({
   return (
     <HostSurfacePortal
       session={surface}
+      container={modal}
       role="dialog"
       ariaLabel="Color picker"
       className="z-[10000] w-60 rounded-md border border-app-border bg-app-menu p-3 text-role-body text-app-text shadow-xl"
@@ -390,7 +394,7 @@ export function ColorPickerPopover({
             else setDraftHex(normalizedValue);
           }}
           onKeyDown={(event) => {
-            if (projectEdit && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+            if ((projectEdit || modal) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
               event.preventDefault();
               if (editRef.current?.kind === 'hex') finishEdit(true);
             }
@@ -407,6 +411,7 @@ interface ColorPickerButtonProps {
   projectEdit?: boolean;
   onGestureComplete?: (context: { initialValue: string; finalValue: string }) => void;
   ariaLabel: string;
+  id?: string;
   title?: string;
   className?: string;
   style?: CSSProperties;
@@ -418,6 +423,7 @@ export default function ColorPickerButton({
   projectEdit,
   onGestureComplete,
   ariaLabel,
+  id,
   title,
   className = 'h-6 w-7 rounded border border-app-border',
   style,
@@ -455,6 +461,7 @@ export default function ColorPickerButton({
       <button
         ref={triggerRef}
         type="button"
+        id={id}
         aria-label={ariaLabel}
         aria-haspopup="dialog"
         aria-expanded={open}

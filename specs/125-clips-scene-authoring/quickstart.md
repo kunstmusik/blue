@@ -233,7 +233,7 @@ at the normal browser viewport size.
 
 ## 2. Build a mixed-length row
 
-With the engine stopped, click an empty bin once to mark a Stop and again to clear it. Double-click the blank bin body and enter a note in the PianoRoll. Undo the note, then the creation. The bin should be clear. Repeat creation from a marked bin and verify Undo restores the square. Right-click another empty bin, dismiss the chooser and check that history is unchanged. Reopen it, choose a compatible SoundObject, then double-click its name to reopen its own editor. Repeat with the Clips panel detached.
+With the engine stopped, click the empty bin body and verify that focus changes without adding a marker. Click the leading square to mark a Stop and again to clear it. With the bin body focused, use Shift+F10 to find the same Stop action in the context menu. Double-click the blank bin body or press Enter while it has focus, then enter a note in the PianoRoll. Undo the note, then the creation. The bin should be clear. Repeat creation from a marked bin and verify Undo restores the filled square. Right-click another empty bin, dismiss the chooser and check that history is unchanged. Reopen it, choose a compatible SoundObject, then double-click its name to reopen its own editor. Repeat with the Clips panel detached.
 
 On separate Tracks prepare a one-bar PianoRoll, a four-bar phrase and a short zero-fade file-backed cymbal. Copy one source at a time through **Copy to Clips**. Set drums to Loop and leave bass and cymbal as One-shot. The ordinary clipboard, source start positions, routing and original content survive. Replace one cell directly, then Undo and Redo. Duplicate it to another scene and edit its name/color/mode. Undo restores the original destination and identities.
 

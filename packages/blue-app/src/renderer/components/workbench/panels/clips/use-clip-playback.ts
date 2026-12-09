@@ -574,9 +574,12 @@ export function useClipPlayback() {
     sharedStatus.fence.sessionId === sessionId
       ? sharedStatus
       : null;
-  const current =
-    status && status.sessionId === sessionId && status.documentId === documentId ? status : null;
   const liveShared = shared?.readiness === 'ready' ? shared : null;
+  // The two transports have different instance identities and clock domains.
+  const current =
+    !liveShared && status && status.sessionId === sessionId && status.documentId === documentId
+      ? status
+      : null;
   const playingClipIds = useMemo(
     () =>
       new Set(
@@ -598,11 +601,13 @@ export function useClipPlayback() {
     [current?.pendingStops],
   );
   const instances = useMemo(() => current?.instances ?? EMPTY_INSTANCES, [current?.instances]);
-  const timingMode: ClipPlaybackTimingMode | undefined = current?.timing
-    ? timedOut && current.timing.mode === 'precise'
+  const timingMode: ClipPlaybackTimingMode | undefined = liveShared
+    ? liveShared.tracks.some((track) => track.source === 'clip')
+      ? 'unavailable'
+      : undefined
+    : current?.timing && timedOut && current.timing.mode === 'precise'
       ? 'stale'
-      : current.timing.mode
-    : undefined;
+      : current?.timing?.mode;
   const timing: ClipPlaybackTimingStatus | undefined = useMemo(
     () =>
       current?.timing
@@ -645,7 +650,8 @@ export function useClipPlayback() {
       ? liveShared.transport === 'playing'
       : (current?.clockRunning ?? false),
     preparing: shared?.readiness === 'preparing' || (current?.preparing ?? false),
-    error: liveShared?.reason ?? current?.error,
+    error: current?.error,
+    sharedDiagnostic: shared?.reason,
     launchClip,
     stopClip,
   };

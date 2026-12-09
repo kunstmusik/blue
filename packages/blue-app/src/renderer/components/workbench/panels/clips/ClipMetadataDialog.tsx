@@ -1,4 +1,6 @@
 import { useId, useState } from 'react';
+import { AppSelect } from '../../../AppSelect';
+import ColorPickerButton from '../../../ColorPicker';
 import type {
   ClipCellSnapshot,
   ClipSceneSnapshot,
@@ -26,7 +28,10 @@ export default function ClipMetadataDialog({
   const [name, setName] = useState(initial.name);
   const [color, setColor] = useState(initial.color);
   const [mode, setMode] = useState(clip?.mode ?? 'oneShot');
+  const nameId = useId();
   const nameErrorId = useId();
+  const modeId = useId();
+  const colorId = useId();
   const unchangedId = useId();
   const invalidName = name !== initial.name && !name.trim();
   const changed = {
@@ -57,38 +62,43 @@ export default function ClipMetadataDialog({
       }}
     >
       <div>
-        <label className="block">
+        <label htmlFor={nameId} className="block">
           Name
-          <input
-            className={clipField}
-            value={name}
-            aria-invalid={invalidName || undefined}
-            aria-describedby={invalidName ? nameErrorId : undefined}
-            onChange={(e) => setName(e.target.value)}
-          />
         </label>
+        <input
+          id={nameId}
+          className={clipField}
+          value={name}
+          aria-invalid={invalidName || undefined}
+          aria-describedby={invalidName ? nameErrorId : undefined}
+          onChange={(e) => setName(e.target.value)}
+        />
         {invalidName && (
           <p id={nameErrorId} className="mt-1 text-role-callout text-app-danger">
             Name cannot be blank.
           </p>
         )}
       </div>
-      <label className="flex items-center gap-3">
-        Color
-        <input type="color" value={color} onChange={(e) => setColor(e.target.value)} />
-      </label>
+      <div className="flex items-center gap-3">
+        <label htmlFor={colorId}>Color</label>
+        <ColorPickerButton id={colorId} ariaLabel="Color" value={color} onChange={setColor} />
+      </div>
       {clip && (
-        <label className="block">
-          Mode
-          <select
-            className={clipField}
+        <div>
+          <label htmlFor={modeId} className="block">
+            Mode
+          </label>
+          <AppSelect
+            id={modeId}
+            className="w-full"
             value={mode}
-            onChange={(e) => setMode(e.target.value === 'loop' ? 'loop' : 'oneShot')}
-          >
-            <option value="oneShot">One-shot</option>
-            <option value="loop">Loop</option>
-          </select>
-        </label>
+            onValueChange={(value) => setMode(value === 'loop' ? 'loop' : 'oneShot')}
+            options={[
+              { value: 'oneShot', label: 'One-shot' },
+              { value: 'loop', label: 'Loop' },
+            ]}
+          />
+        </div>
       )}
       <div id={unchangedId} role="status" className="text-role-callout text-app-text-muted">
         {unchanged ? 'There are no changes to apply.' : null}

@@ -775,9 +775,12 @@ describe('library store', () => {
       actionId: 'cancel',
       outcome: 'dismissed' as const,
     }));
+    useScoreSelectionStore.getState().copySelected([]);
+    const priorIntent = useSoundObjectClipboardIntent.getState().latest;
     expect(await useLibraryStore.getState().captureClipboard(projectSoundObject, 'cut')).toBe(
       false,
     );
+    expect(useSoundObjectClipboardIntent.getState().latest).toBe(priorIntent);
     expect(window.blueAPI.showNativeConfirmation).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 'library-cut-linked-sound-object',
@@ -1613,6 +1616,48 @@ describe('Library clipboard provenance for Clips paste', () => {
   }
 
   const latest = () => useSoundObjectClipboardIntent.getState().latest;
+
+  it('keeps the last clipboard intent when a Library copy is invalid or publication fails', async () => {
+    const store = useLibraryStore.getState();
+    const score = new GenericScore();
+    useScoreSelectionStore.getState().copySelected([
+      {
+        objectId: 'phrase',
+        objectType: 'GenericScore',
+        name: 'Phrase',
+        startBeats: 0,
+        durationBeats: 1,
+        backgroundColor: 0,
+        isContainer: false,
+        layerIndex: 0,
+        groupId: 'track',
+        serializedXml: score.saveAsXML().toXml(),
+      },
+    ]);
+    const previous = latest();
+    expect(await store.captureClipboard({ ...item, nodeKind: 'root' }, 'copy')).toBe(false);
+    expect(latest()).toBe(previous);
+
+    const pending = Promise.withResolvers<boolean>();
+    setLibraryClipboard.mockImplementationOnce(() => pending.promise);
+    const copying = store.captureClipboard(item, 'copy');
+    expect(latest()).toBe(previous);
+    pending.resolve(false);
+    expect(await copying).toBe(false);
+    expect(latest()).toBe(previous);
+  });
+
+  it('keeps a newer Score copy when an earlier Library publication succeeds late', async () => {
+    const store = useLibraryStore.getState();
+    const pending = Promise.withResolvers<boolean>();
+    setLibraryClipboard.mockImplementationOnce(() => pending.promise);
+    const copying = store.captureClipboard(item, 'copy');
+    const generation = useScoreSelectionStore.getState().copySelected([]);
+    pending.resolve(true);
+    expect(await copying).toBe(true);
+    expect(latest()).toEqual({ kind: 'score', generation, pending: false });
+    expect(useLibraryStore.getState().clipboard?.source).toMatchObject({ nodeId: item.nodeId });
+  });
 
   it('keeps explicit Library and Score copies in order when the Score Instance export finishes late', async () => {
     const library = new SoundObjectLibrary();

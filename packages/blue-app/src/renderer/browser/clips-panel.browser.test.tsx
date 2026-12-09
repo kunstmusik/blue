@@ -214,7 +214,14 @@ it('navigates same-named Tracks and opens their keyboard menus before abandoning
   await expect.element(grid).toBeVisible();
   expect(grid.element().getBoundingClientRect().width).toBeLessThanOrEqual(1280);
   const row = page.getByRole('button', { name: 'Verse, scene actions' });
-  (row.element() as HTMLElement).focus();
+  const launch = page.getByRole('button', { name: 'Launch scene Verse', exact: true });
+  await expect.element(launch).toHaveAttribute('tabindex', '0');
+  await expect.element(row).toHaveAttribute('tabindex', '-1');
+  (launch.element() as HTMLElement).focus();
+  await userEvent.keyboard('{ArrowLeft}');
+  await expect.element(row).toHaveFocus();
+  await expect.element(row).toHaveAttribute('tabindex', '0');
+  await expect.element(launch).toHaveAttribute('tabindex', '-1');
   await userEvent.keyboard('{ArrowRight}');
   expect(document.activeElement?.getAttribute('aria-label')).toBe(
     'Verse, Synths / Lead, Keep Playing',
@@ -301,10 +308,24 @@ it.each(['main', 'detached'])(
       (item) => item.textContent === 'Delete scene',
     )!;
     act(() => remove.click());
-    const dialog = host.querySelector<HTMLDialogElement>('dialog[open]')!;
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]')!;
     expect(dialog.contains(host.activeElement)).toBe(true);
+    expect(host.activeElement?.textContent).toBe('Cancel');
+    act(() => dialog.parentElement!.click());
+    expect(host.querySelector('[role="dialog"][aria-modal="true"]')).toBeNull();
+    expect(commitProjectHistory).not.toHaveBeenCalled();
+    act(() =>
+      sceneButton('Bridge').dispatchEvent(
+        new host.defaultView!.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      ),
+    );
+    act(() =>
+      [...host.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+        .find((item) => item.textContent === 'Delete scene')!
+        .click(),
+    );
     replaceProject(23);
-    expect(host.querySelector('dialog')).toBeNull();
+    expect(host.querySelector('[role="dialog"][aria-modal="true"]')).toBeNull();
     expect(host.activeElement?.textContent).toBe('Create Scene');
 
     const elsewhere = host.querySelector<HTMLButtonElement>('#another-panel')!;
@@ -574,7 +595,7 @@ it('opens cell actions and edit dialogs in the detached host document', async ()
   )!;
   act(() => place.click());
   await vi.waitFor(() =>
-    expect(host.querySelector('dialog[open]')?.textContent).toContain('Beats [8, 10)'),
+    expect(host.querySelector('dialog[open]')?.textContent).toContain('Beats 8 to 10'),
   );
   expect(preview.mock.calls[0]![0]).toMatchObject({ clipId: 'clip-0', startBeat: 8 });
   act(() => host.querySelector<HTMLButtonElement>('dialog [data-cancel]')!.click());
@@ -2416,136 +2437,56 @@ it.each(['Keep Playing', 'Stop'])(
   },
 );
 
-it('toggles different bins from rapid primary clicks and removes a marker directly from its rail', async () => {
+it('focuses an empty bin without changing its marker and uses the rail for stop edits', async () => {
   const fixture = placementFixture([]);
   useCanonicalClipCommits(fixture);
   mount();
-  const stop = page.getByRole('button', { name: 'Verse, Band / Stop, Stop' });
   const keep = page.getByRole('button', { name: 'Verse, Band / Keep, Keep Playing' });
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  try {
-    await act(async () => {
-      for (const slot of [stop, keep]) {
-        const button = slot.element() as HTMLButtonElement;
-        button.focus();
-        button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
-      }
-      await vi.advanceTimersByTimeAsync(1000);
-    });
-    expect(
-      commitProjectHistory.mock.calls.map(([request]) => [
-        request.expectedRevision,
-        request.patches[0].clips.type,
-      ]),
-    ).toEqual([
-      [0, 'clearCell'],
-      [1, 'setStop'],
-    ]);
-  } finally {
-    vi.useRealTimers();
-  }
-  const rail = page.getByRole('button', { name: 'Remove stop marker in Verse on Keep' });
+  const rail = page.getByRole('button', { name: 'Add stop marker in Verse on Keep' });
+  await keep.click();
+  expect(document.activeElement).toBe(keep.element());
+  expect((keep.element() as HTMLButtonElement).tabIndex).toBe(0);
+  expect((rail.element() as HTMLButtonElement).tabIndex).toBe(-1);
+  expect(commitProjectHistory).not.toHaveBeenCalled();
+
   await rail.click();
+  const removeRail = page.getByRole('button', { name: 'Remove stop marker in Verse on Keep' });
+  await expect.element(removeRail).toBeVisible();
+  await removeRail.click();
   await expect.element(keep).toBeVisible();
-  expect(commitProjectHistory.mock.calls[2][0].patches[0].clips.type).toBe('clearCell');
+  expect(commitProjectHistory.mock.calls.map(([request]) => request.patches[0].clips.type)).toEqual(
+    ['setStop', 'clearCell'],
+  );
   expect(requestClipPlayback).not.toHaveBeenCalled();
 });
 
-it('keeps the second press authoritative when its release follows the single-click deadline', async () => {
-  const fixture = placementFixture([]);
-  useCanonicalClipCommits(fixture);
-  const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
-  mount();
-  const body = page
-    .getByRole('button', { name: 'Verse, Band / Keep, Keep Playing' })
-    .element() as HTMLButtonElement;
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  try {
-    await act(async () => {
-      body.focus();
-      body.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
-      await vi.advanceTimersByTimeAsync(900);
-      body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, detail: 2 }));
-      await vi.advanceTimersByTimeAsync(300);
-      expect(commitProjectHistory).not.toHaveBeenCalled();
-      body.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
-      body.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
-    });
-    expect(
-      commitProjectHistory.mock.calls.map(([request]) => request.patches[0].clips.type),
-    ).toEqual(['createClip']);
-    expect(open).toHaveBeenCalledWith('ScoreObjectEditorTopComponent');
-  } finally {
-    vi.useRealTimers();
-    open.mockRestore();
-  }
-});
-
-it('does not create from a repeated press after the original single click has committed', async () => {
-  const fixture = placementFixture([]);
-  useCanonicalClipCommits(fixture);
-  mount();
-  const button = page
-    .getByRole('button', { name: 'Verse, Band / Keep, Keep Playing' })
-    .element() as HTMLButtonElement;
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  try {
-    await act(async () => {
-      button.focus();
-      button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
-      await vi.advanceTimersByTimeAsync(1001);
-    });
-    await act(async () => {
-      button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, detail: 2 }));
-      button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
-      button.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
-    });
-    expect(
-      commitProjectHistory.mock.calls.map(([request]) => request.patches[0].clips.type),
-    ).toEqual(['setStop']);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it('settles a visible stop preview before an acknowledged native Save boundary', async () => {
-  const fixture = placementFixture([]);
-  useCanonicalClipCommits(fixture);
-  mount();
-  const button = page
-    .getByRole('button', { name: 'Verse, Band / Keep, Keep Playing' })
-    .element() as HTMLButtonElement;
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  const barrierId = 'save-from-menu';
-  try {
-    act(() => {
-      button.focus();
-      button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
-    });
-    expect(button.parentElement?.dataset.stopPreview).toBe('true');
-    expect(commitProjectHistory).not.toHaveBeenCalled();
-
-    await act(async () => {
-      await handleProjectHistoryBoundary({ barrierId, reason: 'save' }, () =>
-        settleHistoryEditors(document),
-      );
-      handleProjectHistoryRelease({ barrierId });
-      await vi.advanceTimersByTimeAsync(1000);
-    });
-
-    expect(fixture.scene.cells.filter((cell) => cell.kind === 'stop')).toHaveLength(2);
-    expect(commitProjectHistory).toHaveBeenCalledTimes(1);
-    expect(acknowledgeHistoryBoundary).toHaveBeenCalledWith(
-      expect.objectContaining({
-        barrierId,
-        lastAcknowledgedRevision: 1,
-        outstandingPrefixCount: 0,
-      }),
+it.each(['docked', 'detached'])(
+  'reaches the stop action from the focused bin context menu in the %s host',
+  async (kind) => {
+    const { host, press } = keyboardHost(kind, 'clips-stop-rail-keys');
+    const fixture = placementFixture([]);
+    useCanonicalClipCommits(fixture);
+    mount(host);
+    const body = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Verse, Band / Keep, Keep Playing"]',
+    )!;
+    act(() => body.focus());
+    await press('Shift+F10');
+    await press('End');
+    expect(host.activeElement?.textContent?.trim()).toBe('Add stop marker in Verse on Keep');
+    await press('Enter');
+    await vi.waitFor(() => expect(commitProjectHistory).toHaveBeenCalledTimes(1));
+    expect(commitProjectHistory.mock.calls[0][0].patches[0].clips.type).toBe('setStop');
+    const stopped = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Verse, Band / Keep, Stop"]',
     );
-  } finally {
-    vi.useRealTimers();
-  }
-});
+    expect(stopped).toBeTruthy();
+    act(() => stopped!.focus());
+    await press('Space');
+    await vi.waitFor(() => expect(commitProjectHistory).toHaveBeenCalledTimes(2));
+    expect(commitProjectHistory.mock.calls[1][0].patches[0].clips.type).toBe('clearCell');
+  },
+);
 
 it('right-clicks a neutral bin to choose a different registered SoundObject without a stop mutation', async () => {
   const fixture = placementFixture([]);
@@ -2628,21 +2569,69 @@ it('lets an imported unnamed clip change color and mode without renaming', async
   await expect.element(name).toHaveValue('');
   await expect.element(name).not.toHaveAttribute('aria-invalid', 'true');
   await expect.element(apply).toBeDisabled();
-  const color = dialog.getByLabelText('Color', { exact: true });
-  const initialColor = (color.element() as HTMLInputElement).value;
-  await act(() => color.fill('#2468ac'));
+  await act(() => dialog.getByRole('button', { name: 'Color', exact: true }).click());
+  const picker = dialog.getByRole('dialog', { name: 'Color picker', exact: true });
+  const hex = picker.getByRole('textbox', { name: 'Hex color' });
+  await expect.element(hex).toBeVisible();
+  const initialColor = (hex.element() as HTMLInputElement).value;
+  await hex.fill('#2468ac');
   await expect.element(apply).toBeEnabled();
-  await act(() => color.fill(initialColor));
+  await hex.fill(initialColor);
   await expect.element(apply).toBeDisabled();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(picker).not.toBeInTheDocument();
   const mode = dialog.getByRole('combobox', { name: 'Mode', exact: true });
-  await act(() => mode.selectOptions('loop'));
+  await mode.click();
+  await page.getByRole('option', { name: 'Loop', exact: true }).click();
   await expect.element(apply).toBeEnabled();
-  await act(() => color.fill('#2468ac'));
+  await dialog.getByRole('button', { name: 'Color', exact: true }).click();
+  await hex.fill('#2468ac');
+  await userEvent.keyboard('{Escape}');
   await expect.element(apply).toBeEnabled();
   await act(() => apply.click());
   const patch = commitProjectHistory.mock.calls[0]?.[0].patches[0].clips;
   expect(patch).toMatchObject({ type: 'updateClip', mode: 'loop', color: '#2468ac' });
   expect(patch).not.toHaveProperty('name');
+});
+
+it('keeps the metadata pickers interactive and dismissible in a detached modal', async () => {
+  const { host, press } = keyboardHost('detached', 'clips-metadata-controls');
+  placementFixture([{ name: 'Lead', beats: 2, clipName: 'Lead' }]);
+  mount(host);
+  act(() => rightClickAt(clipGridButton(host, leadBin)));
+  const menuItem = () =>
+    host.querySelector<HTMLElement>('[role="menuitem"][aria-label="Edit clip"]');
+  await vi.waitFor(() => expect(menuItem()).toBeVisible());
+  act(() => menuItem()!.click());
+  const dialog = host.querySelector<HTMLDialogElement>('dialog[open]')!;
+  expect(dialog).toBeTruthy();
+
+  const mode = dialog.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+  act(() => mode.focus());
+  await press('Enter');
+  await vi.waitFor(() => {
+    const listbox = dialog.querySelector('[role="listbox"]');
+    expect(listbox).toBeVisible();
+    expect(host.activeElement?.closest('[role="listbox"]')).toBe(listbox);
+  });
+  await press('End');
+  expect(host.activeElement?.textContent).toBe('Loop');
+  await press('Enter');
+  expect(mode.textContent).toBe('Loop');
+
+  const color = dialog.querySelector<HTMLButtonElement>('button[aria-label="Color"]')!;
+  act(() => color.click());
+  const hex = () => dialog.querySelector<HTMLInputElement>('[aria-label="Hex color"]');
+  await vi.waitFor(() => expect(hex()).toBeVisible());
+  expect(document.querySelector('dialog[open]')).toBeNull();
+  act(() => hex()!.focus());
+  await press('Escape');
+  expect(hex()).toBeNull();
+  expect(host.activeElement).toBe(color);
+  expect(dialog.open).toBe(true);
+  await press('Escape');
+  expect(host.querySelector('dialog[open]')).toBeNull();
+  expect(commitProjectHistory).not.toHaveBeenCalled();
 });
 
 async function openScenePreview() {
@@ -2663,8 +2652,20 @@ it('explains why a changed duration needs a fresh preview before placement', asy
   const expectedPrompt = 'Duration changed. Refresh the preview before placing in Score.';
   const prompt = page.getByText(expectedPrompt);
   await expect.element(place).toBeEnabled();
-  expect(dialog.element().textContent).toContain('Beats [16, 20)');
+  expect(dialog.element().textContent).toContain('Beats 16 to 20');
 
+  for (const invalid of ['0', '-2']) {
+    await duration.fill(invalid);
+    await refresh.click();
+    await expect
+      .element(duration)
+      .toHaveAccessibleDescription(
+        'Enter a duration greater than zero, or leave it blank to use the scene length.',
+      );
+    await expect.element(duration).toHaveFocus();
+    await expect.element(place).toBeDisabled();
+    expect(preview).toHaveBeenCalledTimes(1);
+  }
   await duration.fill('8');
   await expect.element(place).toBeDisabled();
   await expect.element(prompt).toBeVisible();
@@ -2682,9 +2683,9 @@ it('explains why a changed duration needs a fresh preview before placement', asy
   await userEvent.keyboard('{Enter}');
   await expect.element(place).toBeEnabled();
   await expect.element(prompt).not.toBeInTheDocument();
-  expect(dialog.element().textContent).toContain('Beats [16, 24)');
-  expect(dialog.element().textContent).toContain('[16, 20)');
-  expect(dialog.element().textContent).toContain('[20, 24)');
+  expect(dialog.element().textContent).toContain('Beats 16 to 24');
+  expect(dialog.element().textContent).toContain('Beats 16 to 20');
+  expect(dialog.element().textContent).toContain('Beats 20 to 24');
   expect(preview).toHaveBeenLastCalledWith(
     expect.objectContaining({ startBeat: 16, durationBeats: 8 }),
   );
@@ -2705,9 +2706,9 @@ it('holds the stopped playhead through refresh and retries the same mixed-scene 
   const dialog = await openScenePreview();
   const place = page.getByRole('button', { name: 'Place in Score', exact: true });
   await expect.element(place).toBeEnabled();
-  expect(dialog.element().textContent).toContain('Beats [16, 32)');
+  expect(dialog.element().textContent).toContain('Beats 16 to 32');
   expect(dialog.element().textContent).toContain('Band / Drums · 4 items');
-  expect(dialog.element().textContent).toContain('[28, 32)');
+  expect(dialog.element().textContent).toContain('Beats 28 to 32');
   expect(dialog.element().textContent).toContain('Band / Bass · 1 item');
   expect(dialog.element().textContent).toContain('Band / Cymbal · 1 item');
   act(() =>
@@ -2747,7 +2748,7 @@ it('shows a true audio prefix and rejects a late proposal after another window p
   const dialog = await openScenePreview();
   const place = page.getByRole('button', { name: 'Place in Score', exact: true });
   await expect.element(place).toBeEnabled();
-  expect(dialog.element().textContent).toContain('[3, 4) · Partial');
+  expect(dialog.element().textContent).toContain('Beats 3 to 4 · Partial');
   let complete!: () => void;
   preview.mockImplementationOnce(
     (request) =>
@@ -4034,8 +4035,11 @@ it.each(['main', 'detached'])('explains scene order boundaries in the %s host', 
   const keys = keyboardHost(kind, 'clips-scene-boundaries');
   load([group('synth', 'Synths')]);
   mount(keys.host);
+  const launch = keys.host.querySelector<HTMLElement>('[aria-label="Launch scene Verse"]')!;
   const first = keys.host.querySelector<HTMLElement>('[aria-label="Verse, scene actions"]')!;
-  await keys.tabTo(first);
+  await keys.tabTo(launch);
+  await keys.press('ArrowLeft');
+  expect(keys.host.activeElement).toBe(first);
   await keys.press('Shift+F10');
   await checkDisabledMenuItem(keys, 'Move up', 'This is the first scene.');
   await keys.press('ArrowDown');
@@ -4350,7 +4354,7 @@ it('reopens a saved sparse grid, counts authored placements, and switches projec
   await expect.element(place).toBeEnabled();
   const dialog = page.getByRole('dialog');
   expect(dialog.element().textContent).toContain('Synths / Accent · 4 items');
-  expect(dialog.element().textContent).toContain('[6, 8)');
+  expect(dialog.element().textContent).toContain('Beats 6 to 8');
   act(() =>
     useProjectStore.getState().setProjectInfo({
       ...createEmptyProjectEditorSnapshot(),

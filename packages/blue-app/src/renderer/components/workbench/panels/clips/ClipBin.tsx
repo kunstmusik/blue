@@ -1,11 +1,4 @@
-import {
-  Fragment,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type DragEvent,
-} from 'react';
+import { Fragment, useRef, useState, type KeyboardEvent, type DragEvent } from 'react';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import { Clock, Play, Square } from 'lucide-react';
 import type {
@@ -21,8 +14,6 @@ import {
 } from '../../../../hooks/host-portals';
 import { useHostDocument } from '../../../../hooks/use-host-document';
 import { cn } from '../../../../lib/cn';
-import { registerHistoryEditorSettlement } from '../../../../lib/history-scope-router';
-import { containsNode } from '../../../../utils/cross-realm-dom';
 import { captureClipsContext, clipCellName, type ClipsContext } from './clip-commands';
 import { ClipsMenuItem } from './ClipsMenuItem';
 import { useClipInstancePhase } from './use-clip-playback';
@@ -35,9 +26,7 @@ export type ClipGridAction = {
   onDisabled?: (reason: string) => void;
 };
 
-// Mouse clicks in the body wait through the double-click window. A press that
-// the host identifies as the second click cancels the timer before mouseup.
-const doubleClickWindowMs = 1000;
+const beatFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
 
 export default function ClipBin({
   label,
@@ -98,15 +87,9 @@ export default function ClipBin({
       ? Math.max(0, Math.min(1, projectedPhaseFrames / activeInstance.cycleFrames))
       : null;
   const body = useRef<HTMLButtonElement>(null);
-  const bin = useRef<HTMLDivElement>(null);
-  const pending = useRef<{ cancel: () => void; settle: () => Promise<void> } | null>(null);
-  const [previewStop, setPreviewStop] = useState<boolean | null>(null);
-  const secondPress = useRef(false);
   const suppressDragClick = useRef(false);
   const [menuContext, setMenuContext] = useState<ClipsContext | null>(null);
-  const kind = cell?.kind ?? 'keep';
-  const markedStop = previewStop ?? kind === 'stop';
-  const clipId = cell?.kind === 'clip' ? cell.clipId : null;
+  const markedStop = cell?.kind === 'stop';
   const mode = cell?.kind === 'clip' ? (cell.mode === 'loop' ? 'Loop' : 'One-shot') : null;
   const name = clipCellName(cell);
   const transportLabel =
@@ -117,44 +100,14 @@ export default function ClipBin({
         address
       : (cell?.kind === 'stop' ? 'Remove' : 'Add') + ' stop marker in ' + address;
 
-  useLayoutEffect(() => {
-    setPreviewStop(null);
-    return () => pending.current?.cancel();
-  }, [kind, clipId]);
+  function activateTransport(context: ClipsContext | null) {
+    if (cell?.kind === 'clip') onTransport();
+    else if (context) void onToggleStop(context).catch(() => {});
+  }
 
-  function deferToggle(context: ClipsContext) {
-    const button = body.current;
-    const host = button?.ownerDocument.defaultView;
-    if (!button || !host) return;
-    setPreviewStop(kind === 'keep');
-    function cancelOnEscape(event: globalThis.KeyboardEvent) {
-      if (event.key !== 'Escape' || button?.ownerDocument.activeElement !== button) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      cancel();
-    }
-    const release = () => {
-      unregister();
-      host.clearTimeout(timer);
-      host.removeEventListener('keydown', cancelOnEscape, true);
-      host.removeEventListener('blur', cancel);
-      pending.current = null;
-    };
-    const cancel = () => {
-      release();
-      setPreviewStop(null);
-    };
-    const settle = () => {
-      release();
-      return onToggleStop(context).finally(() => {
-        if (!pending.current) setPreviewStop(null);
-      });
-    };
-    const unregister = registerHistoryEditorSettlement(button.ownerDocument, settle);
-    const timer = host.setTimeout(() => void settle().catch(() => {}), doubleClickWindowMs);
-    pending.current = { cancel, settle };
-    host.addEventListener('keydown', cancelOnEscape, true);
-    host.addEventListener('blur', cancel);
+  function edit() {
+    const context = captureClipsContext();
+    if (context) onEdit(context);
   }
 
   function handleKey(event: KeyboardEvent<HTMLButtonElement>) {
@@ -163,7 +116,6 @@ export default function ClipBin({
       if (action) {
         event.preventDefault();
         event.stopPropagation();
-        pending.current?.cancel();
         const context = captureClipsContext();
         if (action.disabledReason) action.onDisabled?.(action.disabledReason);
         else if (context) action.run(context);
@@ -202,14 +154,11 @@ export default function ClipBin({
     <ContextMenu.Root
       modal={false}
       onOpenChange={(open) => {
-        pending.current?.cancel();
-        secondPress.current = false;
         setMenuContext(open ? captureClipsContext() : null);
       }}
     >
       <ContextMenu.Trigger asChild>
         <div
-          ref={bin}
           className={cn(
             'grid min-h-10 grid-cols-[2rem_minmax(0,1fr)] rounded border border-app-border bg-app-surface text-role-body focus-within:border-app-focus',
             cell?.kind === 'clip' && 'bg-app-surface-strong',
@@ -218,16 +167,15 @@ export default function ClipBin({
           data-playing={playing || undefined}
           data-queued={queued || undefined}
           data-stopping={Boolean(pendingStop) || undefined}
-          data-stop-preview={previewStop ?? undefined}
           onContextMenu={() => body.current?.focus()}
         >
           <button
             type="button"
             aria-label={transportLabel}
             title={transportLabel}
-            tabIndex={selected ? 0 : -1}
+            tabIndex={-1}
             className={cn(
-              'grid place-items-center rounded-l border-r border-app-border text-app-text-muted hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus',
+              'grid place-items-center rounded-l border-r border-app-border text-app-text-muted hover:bg-app-hover active:bg-app-surface-strong focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus',
               playing && 'bg-app-accent text-app-accent-foreground hover:bg-app-accent-hover',
               queued && !playing && 'text-app-accent',
             )}
@@ -235,24 +183,20 @@ export default function ClipBin({
             onKeyDown={handleKey}
             onClick={(event) => {
               if (menuContext || (event.ctrlKey && event.detail > 0)) return;
-              if (pending.current) {
-                pending.current.cancel();
-                return;
-              }
-              if (cell?.kind === 'clip') onTransport();
-              else {
-                const context = captureClipsContext();
-                if (context) void onToggleStop(context).catch(() => {});
-              }
+              activateTransport(captureClipsContext());
             }}
           >
             {queued ? (
               <Clock size={13} aria-hidden="true" />
             ) : cell?.kind === 'clip' && !playing ? (
               <Play size={13} fill="currentColor" aria-hidden="true" />
-            ) : playing || markedStop ? (
-              <Square size={12} fill={playing ? 'currentColor' : 'none'} aria-hidden="true" />
-            ) : null}
+            ) : (
+              <Square
+                size={12}
+                fill={playing || markedStop ? 'currentColor' : 'none'}
+                aria-hidden="true"
+              />
+            )}
           </button>
           <button
             ref={body}
@@ -260,8 +204,6 @@ export default function ClipBin({
             draggable={onDragStart !== undefined}
             onDragStart={(event) => {
               if (!onDragStart) return;
-              pending.current?.cancel();
-              secondPress.current = false;
               suppressDragClick.current = true;
               onDragStart(event);
             }}
@@ -270,94 +212,75 @@ export default function ClipBin({
             aria-label={bodyLabel}
             aria-keyshortcuts={
               cell?.kind === 'clip'
-                ? 'Shift+F10 Control+C Meta+C Control+X Meta+X Control+V Meta+V'
-                : 'Shift+F10 Control+V Meta+V'
+                ? 'Space Shift+F10 Control+C Meta+C Control+X Meta+X Control+V Meta+V'
+                : 'Space Shift+F10 Control+V Meta+V'
             }
             title={
               cell?.kind === 'clip'
-                ? 'Drag to transfer. Double-click to open the SoundObject'
-                : 'Double-click to create a PianoRoll. Right-click for other SoundObjects.'
+                ? 'Drag to transfer. Double-click or press Enter to open the SoundObject.'
+                : 'Double-click or press Enter to create a PianoRoll. Use the left control to toggle Stop.'
             }
             tabIndex={selected ? 0 : -1}
             className="min-w-0 rounded-r px-2 py-1 text-left hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
             style={cell?.kind === 'clip' ? { boxShadow: 'inset 0 -2px ' + cell.color } : undefined}
             onFocus={onFocus}
-            onKeyDown={handleKey}
-            onBlur={(event) => {
-              if (event.relatedTarget && !containsNode(bin.current, event.relatedTarget)) {
-                void pending.current?.settle().catch(() => {});
+            onKeyDown={(event) => {
+              if (
+                event.key === ' ' &&
+                !event.altKey &&
+                !event.ctrlKey &&
+                !event.metaKey &&
+                !event.shiftKey
+              ) {
+                event.preventDefault();
+                if (!event.repeat) activateTransport(captureClipsContext());
+                return;
               }
+              handleKey(event);
             }}
             onMouseDown={(event) => {
               if (event.detail === 1) suppressDragClick.current = false;
-              if (event.button === 0 && event.detail > 1) {
-                secondPress.current = pending.current !== null;
-                pending.current?.cancel();
-              }
             }}
             onClick={(event) => {
               if (suppressDragClick.current && event.detail > 0) return;
               if (menuContext || (event.ctrlKey && event.detail > 0)) return;
-              if (cell?.kind === 'clip') {
-                onSelect();
-                return;
-              }
-              if (event.detail > 1) return;
-              secondPress.current = false;
-              const context = captureClipsContext();
-              if (!context) return;
-              if (event.detail === 0) {
-                pending.current?.cancel();
-                void onToggleStop(context).catch(() => {});
-              } else {
-                pending.current?.cancel();
-                deferToggle(context);
-              }
+              if (event.detail === 0) edit();
+              else if (cell?.kind === 'clip') onSelect();
             }}
             onDoubleClick={(event) => {
               if (suppressDragClick.current) return;
               if (event.ctrlKey || event.button !== 0) return;
-              const canCreate = secondPress.current || pending.current !== null;
-              secondPress.current = false;
-              pending.current?.cancel();
-              if (cell?.kind !== 'clip' && !canCreate) return;
-              const context = captureClipsContext();
-              if (context) onEdit(context);
+              edit();
             }}
           >
             {cell?.kind === 'clip' && (
               <>
                 <span className="block truncate font-semibold">{name}</span>
                 <small className="block truncate text-role-callout text-app-text-muted">
-                  {mode} · {cell.durationBeats} {cell.durationBeats === 1 ? 'beat' : 'beats'}
+                  {mode} · {beatFormat.format(cell.durationBeats)}{' '}
+                  {cell.durationBeats === 1 ? 'beat' : 'beats'}
                 </small>
-                {playing && queued && (
-                  <small className="block truncate text-role-callout text-app-text">
-                    Playing · Queued
-                  </small>
-                )}
-                {!playing && queued && (
-                  <small className="block truncate text-role-callout text-app-text">Queued</small>
-                )}
-                {pendingStop && (
-                  <small className="block truncate text-role-callout text-app-text">
-                    Stopping · {pendingStop.quantizationLabel}
-                  </small>
-                )}
-                {playing && (
-                  <span aria-hidden="true" className="pointer-events-none mt-0.5 block h-0.5">
-                    {progressRatio !== null && (
-                      <span
-                        data-clip-progress={staleTiming ? 'stale' : 'active'}
-                        className={cn(
-                          'block h-full rounded-full',
-                          staleTiming ? 'bg-app-text-muted/50' : 'bg-app-accent',
-                        )}
-                        style={{ width: `${(progressRatio * 100).toFixed(2)}%` }}
-                      />
-                    )}
-                  </span>
-                )}
+                <small className="block min-h-[1lh] truncate text-role-callout text-app-text">
+                  {pendingStop
+                    ? `Stopping · ${pendingStop.quantizationLabel}`
+                    : queued
+                      ? playing
+                        ? 'Playing · Queued'
+                        : 'Queued'
+                      : ''}
+                </small>
+                <span aria-hidden="true" className="pointer-events-none mt-0.5 block h-0.5">
+                  {playing && progressRatio !== null && (
+                    <span
+                      data-clip-progress={staleTiming ? 'stale' : 'active'}
+                      className={cn(
+                        'block h-full rounded-full',
+                        staleTiming ? 'bg-app-text-muted/50' : 'bg-app-accent',
+                      )}
+                      style={{ width: `${(progressRatio * 100).toFixed(2)}%` }}
+                    />
+                  )}
+                </span>
               </>
             )}
           </button>
@@ -390,6 +313,14 @@ export default function ClipBin({
               />
             </Fragment>
           ))}
+          <ContextMenu.Separator className="editor-context-menu__separator" />
+          <ClipsMenuItem
+            as={ContextMenu.Item}
+            label={transportLabel}
+            onSelect={() => {
+              if (menuContext) activateTransport(menuContext);
+            }}
+          />
         </ContextMenu.Content>
       </PopoutContextMenuPortal>
     </ContextMenu.Root>
