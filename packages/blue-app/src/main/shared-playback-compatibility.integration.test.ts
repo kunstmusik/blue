@@ -205,6 +205,7 @@ it.each(lifetimes)('releases a failed Play attempt according to %s lifetime', as
       code: 'reserved',
       runToken: 0n,
       revision: 1n,
+      targetCommandId: 0n,
       reason: 'none',
       members: [],
     }));
