@@ -339,7 +339,8 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
     revision->launchMode = candidate.clipLaunchMode;
     if (revision->launchMode > ClipLaunchMode::FromProject ||
         candidate.clipLaunchGrid.size() > RUNTIME_SCORE_MAX_TEMPO_POINTS) return nullptr;
-    const long double framesPerBeat = sampleRate_ * 60.0L / candidate.tempo.front().bpm;
+    const auto framesPerBeat = sampleRate_ * 60.0L / candidate.tempo.front().bpm;
+    revision->clipFramesPerBeat = framesPerBeat;
     for (const auto &point : candidate.clipLaunchGrid) {
       const auto start = point.startBeat * framesPerBeat;
       const auto interval = point.intervalBeats * framesPerBeat;
@@ -553,6 +554,15 @@ RuntimeScoreResultCode RuntimeScoreSession::apply(const RuntimeScoreControl &req
     releaseAll();
   }
   return Code::APPLIED;
+}
+
+double RuntimeScoreSession::mixerAutomationBeat() const noexcept {
+  if (!clips_)
+    return transport_.positionBeat();
+  const auto *active = publication_.active();
+  // The standalone launch grid starts at performance frame zero. Stop All
+  // releases sources but leaves that grid running. The Score cursor is parked.
+  return active ? static_cast<double>(transport_.frame() / active->clipFramesPerBeat) : 0;
 }
 
 void RuntimeScoreSession::captureTransport() noexcept {

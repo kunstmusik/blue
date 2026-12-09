@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -766,6 +767,131 @@ void checkColdRuntimeAutomation() {
   }
 }
 
+void checkColdStandaloneClipAutomation(bool addAfterStopAll) {
+  constexpr uint64_t rate = 48000;
+  constexpr uint64_t framesPerBeat = rate / 5; // 300 BPM and the real standalone launch grid.
+  CsoundEngine engine;
+  require(engine.create() && engine.setOption("-+rtaudio=null -odac -b128 -B256 -d -m0"),
+          engine.getLastError());
+  require(engine.compileOrc(fixture("standalone-clip-clock.orc")) &&
+              engine.readScore("i99 0 -1\nf0 z"),
+          engine.getLastError());
+
+  const auto readiness = engine.runtimeScoreClipsStatus({});
+  require(readiness.readiness == RuntimeScoreReadiness::READY, "Standalone Clips fixture is unavailable");
+  const RuntimeScoreOwner owner{73, readiness.owner.generation};
+  const auto candidate = [&](uint64_t revision, RuntimeScoreClip clip) {
+    RuntimeScoreCandidate update;
+    update.owner = owner;
+    update.revision = revision;
+    update.expectedAppliedRevision = revision - 1;
+    update.tempo = {{0, 300, false}};
+    if (revision > 1) update.clipLaunchGrid = {{0, 1}};
+    update.clips = {{std::move(clip)}};
+    return update;
+  };
+  const RuntimeScoreClip first{11, 20, true, {{1, 0, 20, {1, 0, 4, 0.25}}}, 0, 1};
+  const RuntimeScoreClip second{12, 20, true, {{2, 0, 20, {1, 0, 4, 0.5}}}, 0, 1};
+  require(engine.publishRuntimeScore(candidate(1, first)).code == RuntimeScoreResultCode::ADMITTED &&
+              engine.observeMaster(20 * rate) && engine.start(),
+          engine.getLastError());
+
+  const auto initial = test::waitForMixer([&]() -> std::optional<MixerRevisionStatus> {
+    const auto mixer = engine.mixerRevisionStatus();
+    const auto clips = engine.runtimeScoreClipsStatus(owner);
+    return (mixer.flags & MixerReady) && clips.activeCount == 1 && clips.frame >= 2 * framesPerBeat
+        ? std::optional(mixer) : std::nullopt;
+  });
+  const std::string channel = "gk_ClipClock_0";
+  const auto definition = "opcode ClipClock, aa, aa\naLeft, aRight xin\n"
+      "aLevel = aLeft + " + channel + "\nxout aLevel, aRight\nendop\n";
+  require(engine.getAutomationStore()->createAutomations({
+              {channel, AutomationCurve::LINEAR, {{0, 0.125}, {64, 4.125}}, true, "-1"}}) ==
+              AutomationPrepareError::Ok,
+          "Could not stage the standalone mixer's nonflat curve");
+  uint64_t request = 0;
+  const auto apply = [&](MixerChains chains, std::vector<MixerColdDescriptor> cold = {}) {
+    const auto current = ++request;
+    const MixerRevisionFence fence{"clips-clock", initial.engineGeneration, current, current - 1, current};
+    const auto prepared = engine.prepareMixerRevision({fence, std::move(chains), std::move(cold)});
+    require(prepared.outcome == MixerOutcome::Prepared, "Could not prepare a Clips mixer edit: " + prepared.detail);
+    engine.publishMixerRevision(fence);
+    const auto receipt = test::waitForMixerReceipt(engine, fence);
+    require(receipt.outcome == MixerOutcome::Applied && receipt.audibleRevision == current &&
+                receipt.sampleFrame % quantum == 0,
+            "No matching standalone Clips audio receipt");
+    return receipt.sampleFrame;
+  };
+  const auto renderThrough = [&](uint64_t frame) {
+    test::waitForMixer([&]() -> std::optional<bool> {
+      require(engine.isRunning(), "Standalone playback ended before a measured block");
+      return engine.mixerRevisionStatus().currentFrame >= frame ? std::optional(true) : std::nullopt;
+    });
+  };
+  const auto stopAll = [&] {
+    auto stopped = first;
+    stopped.stopRevision = 2;
+    require(engine.publishRuntimeScore(candidate(2, stopped)).code == RuntimeScoreResultCode::ADMITTED,
+            "Could not schedule standalone Stop All");
+    test::waitForMixer([&]() -> std::optional<bool> {
+      const auto status = engine.runtimeScoreClipsStatus(owner);
+      return status.appliedRevision == 2 && status.activeCount == 0 ? std::optional(true) : std::nullopt;
+    });
+  };
+  if (addAfterStopAll) stopAll();
+
+  const auto added = apply({{0}, {}}, {{0, true, "ClipClock", definition, {{channel, 0.125}}, {}}});
+  require(added >= 2 * framesPerBeat, "Cold Add did not exercise a mid-performance beat");
+  renderThrough(added + 1024);
+  const auto moved = apply({{}, {0}});
+  require(moved > added, "The retained owner did not move to another mixer position");
+  renderThrough(moved + 1024);
+
+  if (!addAfterStopAll) stopAll();
+  const auto removed = apply({{}, {}});
+  renderThrough(removed + 1024);
+  const auto restored = apply({{}, {0}});
+  renderThrough(restored + 1024);
+
+  require(engine.publishRuntimeScore(candidate(3, second)).code == RuntimeScoreResultCode::ADMITTED,
+          "Could not relaunch after standalone Stop All");
+  const auto relaunched = test::waitForMixer([&]() -> std::optional<uint64_t> {
+    const auto status = engine.runtimeScoreClipsFeedback(owner);
+    if (status.appliedRevision != 3 || status.count != 1 ||
+        status.rows[0].state != RuntimeScoreClipFeedbackState::ACTIVE)
+      return std::nullopt;
+    require(status.rows[0].instanceId == second.instanceId, "The stopped clip was relaunched");
+    return status.frame - status.rows[0].phaseFrames;
+  });
+  require(relaunched > restored && relaunched % framesPerBeat == 0,
+          "Relaunch lost the original standalone beat grid");
+  renderThrough(relaunched + 1024);
+  engine.stop();
+
+  const auto capture = engine.readMaster(0, 0);
+  require(capture.closed && !capture.overflow && capture.samples.size() / channels >= relaunched + 1024,
+          "Standalone capture missed a Mixer or launch boundary");
+  const auto levelAt = [](uint64_t frame) {
+    return 0.125 + static_cast<double>(frame) / framesPerBeat / 16;
+  };
+  for (size_t firstFrame = 0; firstFrame < capture.samples.size() / channels; firstFrame += quantum) {
+    const auto expected = firstFrame < added ? 0 : levelAt(
+        firstFrame >= removed && firstFrame < restored ? removed - quantum : firstFrame);
+    for (size_t sample = 0; sample < quantum; ++sample) {
+      const auto actual = capture.samples[(firstFrame + sample) * channels];
+      if (std::abs(actual - expected) >= 1e-14)
+        throw std::runtime_error("Standalone automation differs at frame " +
+            std::to_string(firstFrame + sample) + " (actual " + std::to_string(actual) +
+            ", expected " + std::to_string(expected) + ")");
+    }
+  }
+  require(capture.samples[added * channels + 1] == (addAfterStopAll ? 0 : 0.25) &&
+              capture.samples[removed * channels + 1] == 0 &&
+              capture.samples[restored * channels + 1] == 0 &&
+              capture.samples[relaunched * channels + 1] == 0.5,
+          "The native audio did not confirm the Clip source, silence and relaunch");
+}
+
 void checkStockInstrumentRecycling() {
   const auto orchestra = fixture("cold-instrument-bank.orc");
   MixerStartup startup;
@@ -923,6 +1049,8 @@ int main(int argc, char **argv) {
       checkColdStockBank({}, "--omacro:M_PI=2.5", 3 * 48000);
       checkColdStockRestoration();
       checkColdRuntimeAutomation();
+      checkColdStandaloneClipAutomation(false);
+      checkColdStandaloneClipAutomation(true);
     } else if (argc == 2 && std::string_view(argv[1]) == "--cold-expiry") {
       if (!Loader::csoundCompileCSD)
         return 77;

@@ -150,6 +150,23 @@ cutoff lane during playback. The new curve is compared sample for sample
 across its next transition at beat 2, with the previous lane as a negative
 control.
 
+The standalone automation test runs the native cold mixer with a non-flat
+lane at 300 BPM. On October and December stock libraries, it compares every
+sample from frame zero through a cold Add after beat 2, a Move, a frozen
+drain, Undo at the current beat, and a Clip relaunch on the same grid. A
+second run inserts the effect while Stop All has silenced the Clip source.
+The independent right-channel markers confirm that both the Stop All
+silence and the quantized relaunch occurred. The launcher clock starts at
+zero on a fresh performance. Runtime Score keeps its pause and seek
+position, and parked Shared audio holds the Score position across additional
+device blocks. An independent app capture measured a gain of 0.325 at the
+first applied sample in active Clips and 0.525 on a later Add after Stop All.
+The next two beat steps produced 0.425 and 0.525 in the first run and 0.625
+and 0.725 in the second. Whole-CSD and Runtime Score followed the ramp from
+their playheads. Always On held 0.125 while parked and advanced after Play.
+These are null-output checks. The separate physical verdict below still
+applies.
+
 The shared playback fixture also runs an ordinary Score automation ramp on
 the reverb return. Csound assigns named instruments the first available
 number, which determines whether automation runs before or after BlueMixer.

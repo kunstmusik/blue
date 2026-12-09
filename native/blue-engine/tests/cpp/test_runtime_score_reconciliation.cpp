@@ -768,6 +768,8 @@ void testSilentClockRelaunchAfterEmptySet() {
   const auto step = [&] {
     const auto b = session.boundary();
     require(b == RuntimeScoreSession::Boundary::Continue, "silent clock keeps running");
+    require(session.mixerAutomationBeat() == session.clipsStatus().frame / 8.0,
+            "Mixer automation follows the exact standalone launch grid at every boundary");
     session.didPerformBlock();
   };
   const RuntimeScoreClip first{1, 4, true, {event(1, 0, 4, 10)}, 0, 1};
@@ -800,6 +802,23 @@ void testSilentClockRelaunchAfterEmptySet() {
               session.clipsStatus().activeInstanceIds[0] == 2 &&
               host.tags == std::vector<double>{10, 20},
           "relaunched clip attacks at frame 96 aligned to the original running clock");
+
+  FakeHost freshHost;
+  const auto freshApi = freshHost.api();
+  const RuntimeScoreOwner freshOwner{owner.sessionId + 1, owner.generation + 1};
+  RuntimeScoreSession fresh(freshOwner, 8, 2, reinterpret_cast<csound::CSOUND *>(&freshHost),
+                           freshApi, {}, {}, true);
+  auto nextPerformance = clipsRevision(1, {first});
+  nextPerformance.owner = freshOwner;
+  nextPerformance.tempo = {{0, 120, false}};
+  require(fresh.publish(std::move(nextPerformance)).code == Code::ADMITTED &&
+              fresh.boundary() == RuntimeScoreSession::Boundary::Continue &&
+              fresh.mixerAutomationBeat() == 0,
+          "a new standalone performance starts its own grid at beat zero");
+  fresh.didPerformBlock();
+  require(fresh.boundary() == RuntimeScoreSession::Boundary::Continue &&
+              fresh.mixerAutomationBeat() == 0.5,
+          "standalone automation uses the selected performance tempo");
 }
 
 void testClipsFeedbackAudibleRevisionPhaseAndWrap() {
@@ -1335,6 +1354,7 @@ void testQueuedResumeReservation() {
   require(session.status({owner, 2}).result.effectiveFrame == 2 &&
               session.status({owner, 3}).result.effectiveFrame == 2 &&
               paused.transport == RuntimeScoreWireTransport::PAUSED && paused.positionBeat == 4 &&
+              session.mixerAutomationBeat() == 4 &&
               paused.result.code == Code::CAPACITY && session.control(resume).code == Code::CAPACITY &&
               paused.failedDispatchCount == 0, "only Resume is rejected while both release tails remain");
   require(host.releases == std::vector<uint32_t>{1, 2} && host.tags == std::vector<double>{1, 2},
@@ -2161,7 +2181,9 @@ void testSharedRoundedHandoffAndReturn() {
   require(run.session.publishShared(std::move(score)).reason == RuntimeScoreSharedReason::CONFLICT,
           "a reused revision cannot replace the accepted candidate");
   run.step();
-  require(run.view().appliedRevision == 1 && run.host.tags.empty(), "prepared host remains parked");
+  require(run.view().appliedRevision == 1 && run.host.tags.empty() &&
+              run.session.mixerAutomationBeat() == 0,
+          "prepared Shared host keeps the Mixer clock parked while audio frames advance");
   auto play = run.command(1, Kind::PLAY);
   require(run.session.controlShared(play).code == Result::READY, "Score starts from a parked token");
   run.step(); // The warm stream has already advanced one block.
@@ -2428,6 +2450,11 @@ void testSharedMissAndStaleParkedRun() {
   run.step();
   require(run.view().runToken != oldRun && run.view().transport == RuntimeScoreWireTransport::STOPPED,
           "transport Stop retires the old token without closing the host");
+  const auto parkedBeat = run.session.mixerAutomationBeat();
+  const auto parkedFrame = run.view().frame;
+  run.step();
+  require(run.view().frame > parkedFrame && run.session.mixerAutomationBeat() == parkedBeat,
+          "Shared transport Stop holds the Mixer position across continuing audio blocks");
   run.session.controlShared(run.command(5, Kind::PLAY));
   run.step();
   late.commandId = 6;
