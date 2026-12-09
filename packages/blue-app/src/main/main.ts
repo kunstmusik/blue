@@ -993,6 +993,7 @@ const SHUTDOWN_STEP_TIMEOUT_MS = 2_000;
 let playbackStartPromise: Promise<boolean> | null = null;
 const engineRecoveryCoordinator = new EngineRecoveryCoordinator();
 let activeAuditionPlayback = false;
+let auditionAudioOwner: symbol | null = null;
 let timelineStartupOwner: symbol | null = null;
 let javaScriptRuntimeReady: Promise<void> | null = null;
 let javaScriptSession: JavaScriptSession | null = null;
@@ -1591,17 +1592,13 @@ const mcpPlaybackController = createGuardedMcpPlaybackController({
     if (!gateBefore.ok) {
       return gateBefore;
     }
-    const startPromise = (async () => {
-      const shared = await sharedProjectPlayback.play(() => trackedFence.check().ok);
-      if (shared) activePlaybackDocumentId = projectSession.read().documentId;
-      return shared ?? startPlayback(getCurrentData(), false, trackedFence);
-    })().finally(() => {
-      if (playbackStartPromise === startPromise) {
-        playbackStartPromise = null;
-      }
-    });
-    playbackStartPromise = startPromise;
-    const started = await startPromise;
+    const started = await trackPlaybackStart(
+      (async () => {
+        const shared = await sharedProjectPlayback.play(() => trackedFence.check().ok);
+        if (shared) activePlaybackDocumentId = projectSession.read().documentId;
+        return shared ?? startPlayback(getCurrentData(), false, trackedFence);
+      })(),
+    );
     if (fenceFailure) {
       return fenceFailure;
     }
@@ -2425,7 +2422,7 @@ function createWindow(): void {
       activeAuditionPlayback = false;
       mcpPlaybackController.clearMcpPlaybackGrant();
       clearOrFlushTimelineOutputBatch?.(false);
-      sharedProjectPlayback.exclusiveEnded('audition');
+      endAuditionAudio(auditionAudioOwner);
       return;
     }
     if (runtimeCompleted || stopReason !== 'completed') {
@@ -3980,6 +3977,14 @@ async function runProjectOnLoad(data: BlueData, force = false): Promise<JavaRunt
 
 // ─── Playback ───
 
+function trackPlaybackStart(start: Promise<boolean>): Promise<boolean> {
+  const pending = start.finally(() => {
+    if (playbackStartPromise === pending) playbackStartPromise = null;
+  });
+  playbackStartPromise = pending;
+  return pending;
+}
+
 async function togglePlay(): Promise<boolean> {
   if (!engineBridge) return false;
   if (!getCurrentData()) {
@@ -4015,14 +4020,12 @@ async function togglePlay(): Promise<boolean> {
     return false;
   }
 
-  playbackStartPromise = (async () => {
-    const shared = await sharedProjectPlayback.play().catch(() => false);
-    return shared ?? startPlayback();
-  })().finally(() => {
-    playbackStartPromise = null;
-  });
-
-  return playbackStartPromise;
+  return trackPlaybackStart(
+    (async () => {
+      const shared = await sharedProjectPlayback.play().catch(() => false);
+      return shared ?? startPlayback();
+    })(),
+  );
 }
 
 /**
@@ -4056,13 +4059,12 @@ async function restartPlayback(): Promise<boolean> {
     await stopPlayback();
   }
 
-  playbackStartPromise = (async () => {
-    const shared = await sharedProjectPlayback.play().catch(() => false);
-    return shared ?? startPlayback();
-  })().finally(() => {
-    playbackStartPromise = null;
-  });
-  return playbackStartPromise;
+  return trackPlaybackStart(
+    (async () => {
+      const shared = await sharedProjectPlayback.play().catch(() => false);
+      return shared ?? startPlayback();
+    })(),
+  );
 }
 
 function resolveBsbInstrumentByOwnerKey(data: BlueData, ownerKey: string): BlueSynthBuilder | null {
@@ -4873,101 +4875,90 @@ async function presentEngineRecoveryFailure(
   );
 }
 
+function endAuditionAudio(owner: symbol | null): void {
+  if (!owner || auditionAudioOwner !== owner) return;
+  auditionAudioOwner = null;
+  sharedProjectPlayback.exclusiveEnded('audition');
+}
+
 async function auditionScoreObjects(objectIds: unknown): Promise<boolean> {
   const data = getCurrentData();
   const projectSessionAtStart = getCurrentProjectSessionId();
   if (!data || !engineBridge || !mainWindow || isRenderOperationActive()) return false;
-  let acquiredAudio = false;
-  if (
+  const engine = engineBridge;
+  const isCurrentProject = () =>
+    engineBridge === engine &&
+    getCurrentData() === data &&
+    getCurrentProjectSessionId() === projectSessionAtStart;
+  const librarySessionId =
     objectIds &&
     typeof objectIds === 'object' &&
     !Array.isArray(objectIds) &&
     'librarySessionId' in objectIds &&
     typeof objectIds.librarySessionId === 'string'
-  ) {
-    try {
-      if (playbackStartPromise) await playbackStartPromise;
-      if (getCurrentData() !== data || getCurrentProjectSessionId() !== projectSessionAtStart)
-        return false;
-      const preview = prepareLibraryScorePreview(data, objectIds.librarySessionId);
-      if (activeAuditionPlayback) await stopPlayback();
-      acquiredAudio = await sharedProjectPlayback.yieldForExclusive('audition');
-      if (!acquiredAudio) {
-        broadcastPlaybackError('Stop project playback before auditioning score objects.');
-        return false;
-      }
-      if (getCurrentData() !== data || getCurrentProjectSessionId() !== projectSessionAtStart)
-        return false;
-      if (engineBridge.isCurrentlyPlaying()) await stopPlayback();
-      playbackStartPromise = startPlayback(preview.data, true).finally(() => {
-        playbackStartPromise = null;
-      });
-      return await playbackStartPromise;
-    } catch (error) {
-      activeAuditionPlayback = false;
-      broadcastPlaybackError(error);
-      return false;
-    } finally {
-      if (acquiredAudio && !activeAuditionPlayback)
-        sharedProjectPlayback.exclusiveEnded('audition');
-    }
-  }
-  if (
-    !Array.isArray(objectIds) ||
-    objectIds.length === 0 ||
-    objectIds.some((id) => typeof id !== 'string')
-  ) {
+      ? objectIds.librarySessionId
+      : null;
+  const selected =
+    Array.isArray(objectIds) &&
+    objectIds.length > 0 &&
+    objectIds.every((id) => typeof id === 'string')
+      ? resolveTimelineScoreObjects(data, objectIds)
+      : null;
+  if (librarySessionId === null && !selected) {
     setAuditionScoreObjectAvailability(false);
     return false;
   }
 
-  const selected = resolveTimelineScoreObjects(data, objectIds);
-  if (!selected) {
-    setAuditionScoreObjectAvailability(false);
-    return false;
-  }
-
+  const owner = Symbol();
+  let started = false;
   try {
     if (playbackStartPromise) await playbackStartPromise;
-    if (getCurrentData() !== data || getCurrentProjectSessionId() !== projectSessionAtStart)
-      return false;
+    if (!isCurrentProject()) return false;
+    const preview =
+      librarySessionId === null ? null : prepareLibraryScorePreview(data, librarySessionId);
     if (activeAuditionPlayback) await stopPlayback();
-    acquiredAudio = await sharedProjectPlayback.yieldForExclusive('audition');
-    if (!acquiredAudio) {
-      broadcastPlaybackError('Stop project playback before auditioning score objects.');
+    if (!isCurrentProject()) return false;
+    if (!(await sharedProjectPlayback.yieldForExclusive('audition'))) {
+      if (isCurrentProject())
+        broadcastPlaybackError('Stop project playback before auditioning score objects.');
       return false;
     }
-    if (getCurrentData() !== data || getCurrentProjectSessionId() !== projectSessionAtStart)
-      return false;
+    auditionAudioOwner = owner;
+    if (!isCurrentProject()) return false;
 
-    return await auditionSelectedScoreObjects(data, selected, {
-      isRenderOperationActive: isRenderOperationActive(),
-      isRealtimePlaying: () => engineBridge?.isCurrentlyPlaying() ?? false,
-      stopRealtime: stopPlayback,
-      startRealtime: async (auditionData) => {
-        playbackStartPromise = startPlayback(auditionData, true).finally(() => {
-          playbackStartPromise = null;
-        });
-        return playbackStartPromise;
-      },
-    });
-  } catch (err: unknown) {
-    activeAuditionPlayback = false;
-    broadcastPlaybackError(err);
+    const startAudition = async (auditionData: BlueData) =>
+      isCurrentProject() &&
+      auditionAudioOwner === owner &&
+      !isRenderOperationActive() &&
+      trackPlaybackStart(startPlayback(auditionData, true));
+    if (preview) {
+      if (engine.isCurrentlyPlaying()) await stopPlayback();
+      started = await startAudition(preview.data);
+    } else if (selected) {
+      started = await auditionSelectedScoreObjects(data, selected, {
+        isRenderOperationActive: isRenderOperationActive(),
+        isRealtimePlaying: () => engine.isCurrentlyPlaying(),
+        stopRealtime: stopPlayback,
+        startRealtime: startAudition,
+      });
+    }
+    return started;
+  } catch (error) {
+    if (isCurrentProject()) broadcastPlaybackError(error);
     return false;
   } finally {
-    if (acquiredAudio && !activeAuditionPlayback) sharedProjectPlayback.exclusiveEnded('audition');
+    if (!started) endAuditionAudio(owner);
   }
 }
 
 async function stopPlaybackInternal(): Promise<void> {
-  const stoppedAudition = activeAuditionPlayback;
+  const auditionOwner = activeAuditionPlayback ? auditionAudioOwner : null;
   activeAuditionPlayback = false;
   activePlaybackDocumentId = null;
   clipPlayback.reset();
   invalidateTimelinePerformanceGeneration();
   if (!(await sharedProjectPlayback.stop()) && engineBridge) await engineBridge.stopPlayback();
-  if (stoppedAudition) sharedProjectPlayback.exclusiveEnded('audition');
+  endAuditionAudio(auditionOwner);
   clearOrFlushTimelineOutputBatch?.(false);
 }
 

@@ -286,7 +286,9 @@ export class SharedProjectPlayback {
     this.matchingProfile = undefined;
     this.trackIssues.clear();
     this.reason = undefined;
-    await this.coordinator.replaceOutput(fence);
+    const released = this.coordinator.replaceOutput(fence);
+    if (this.exclusive?.parked) this.exclusive.parked = this.audioFence();
+    await released;
   }
 
   onProjectEdit(): void {
@@ -891,12 +893,10 @@ export class SharedProjectPlayback {
         });
       }
       this.publishStatus();
-      if (startupFence && intent.current()) {
-        await this.releaseFailedColdStart(
-          startupFence,
-          () => this.nextTrackIntent.toString() === intent.id,
-          result.reason,
-        );
+      if (startupFence) {
+        await this.releaseFailedColdStart(startupFence, () => {
+          if (intent.current()) this.reason = result.reason;
+        });
         const latest = this.status();
         if (
           targets.length > 0 &&
@@ -916,8 +916,7 @@ export class SharedProjectPlayback {
 
   private async releaseFailedColdStart(
     fence: ProjectAudioFence,
-    isCurrent: () => boolean = () => true,
-    reason?: string,
+    onRelease?: () => void,
   ): Promise<void> {
     const audio = this.coordinator.snapshot();
     if (
@@ -929,12 +928,11 @@ export class SharedProjectPlayback {
     await this.coordinator.refresh(fence);
     await this.coordinator.releaseIfIdle(fence, () => {
       if (
-        !isCurrent() ||
         [...this.playbackStarts].some((start) => start.generation === fence.generation) ||
         this.graph?.preparingClips.size
       )
         return false;
-      if (reason) this.reason = reason;
+      onRelease?.();
       return true;
     });
   }

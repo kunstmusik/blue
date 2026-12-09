@@ -241,6 +241,109 @@ it('releases cold project audio when the Score Play command loses its revision f
   }
 });
 
+it.each(['fixture-bass', 'fixture-drums'])(
+  'releases a failed cold launch after a no-op Stop on %s',
+  async (trackId) => {
+    const bridge = new EngineBridge(window, 'unused-sidecar');
+    const owner = { sessionId: 1n, generation: 1n };
+    const parked = {
+      ...parkedProjectAudio(owner, 1n),
+      retainedClips: [],
+      retirementThroughCommandId: 0n,
+    };
+    const host = makeProjectAudioHost(parked);
+    const reserved = createDeferred<void>();
+    host.control.mockImplementationOnce(async (command) => {
+      reserved.resolve();
+      return {
+        kind: command.kind,
+        identity: command.commandId,
+        code: 'reserved',
+        runToken: 0n,
+        revision: 1n,
+        targetCommandId: command.commandId,
+        reason: 'none',
+        members: [],
+      };
+    });
+    vi.spyOn(bridge, 'startSharedPlayback').mockImplementation(async ({ startup }) => {
+      const candidate = await startup.prepare(parked, owner);
+      host.patch({
+        acceptedRevision: candidate.revision,
+        appliedRevision: candidate.revision,
+        tracks: candidate.trackKeys.map((trackKey) => ({ trackKey, source: { kind: 'score' } })),
+      });
+      return { ...host, publish: vi.fn() };
+    });
+    const app = harness(roundTripFixture(), bridge, null, () => true);
+    try {
+      app.shared.syncProject();
+      vi.useFakeTimers();
+      const launch = app.shared.command({
+        ...app.shared.status().fence!,
+        type: 'launch',
+        sceneId: 'fixture-scene',
+        clipId: 'fixture-bass-fill',
+      });
+      expect(await Promise.race([reserved.promise.then(() => 'reserved'), launch])).toBe(
+        'reserved',
+      );
+      expect(
+        await app.shared.command({ ...app.shared.status().fence!, type: 'stop-track', trackId }),
+      ).toEqual({ ok: true });
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(await launch).toMatchObject({ ok: false, reason: /did not confirm/ });
+      expect(app.shared.status().readiness).toBe('off');
+      expect(host.dispose).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await app.dispose();
+    }
+  },
+);
+
+it.each([false, true])(
+  'uses the current output after an exclusive session ends (Audio Off: %s)',
+  async (turnAudioOff) => {
+    const bridge = new EngineBridge(window, 'unused-sidecar');
+    const first = makeProjectAudioHost(parkedProjectAudio({ sessionId: 1n, generation: 1n }, 1n));
+    const second = makeProjectAudioHost(parkedProjectAudio({ sessionId: 2n, generation: 2n }, 1n));
+    const start = vi
+      .spyOn(bridge, 'startSharedPlayback')
+      .mockResolvedValueOnce({ ...first, publish: vi.fn() })
+      .mockResolvedValueOnce({ ...second, publish: vi.fn() });
+    const app = harness(new BlueData(), bridge, null, () => true);
+    try {
+      await app.selectLifetime('alwaysOn');
+      await vi.waitFor(() => expect(app.shared.status().readiness).toBe('ready'));
+      expect(await app.shared.yieldForExclusive('audition')).toBe(true);
+      expect(first.dispose).toHaveBeenCalledOnce();
+      const parked = app.shared.status().fence!;
+      const output = app.shared.outputChanged();
+      expect(app.shared.status().fence!.generation).not.toBe(parked.generation);
+      expect(start).toHaveBeenCalledOnce();
+      expect(app.shared.status().readiness).toBe('off');
+      if (turnAudioOff) {
+        expect(
+          await app.shared.command({ ...app.shared.status().fence!, type: 'audio-off' }),
+        ).toEqual({ ok: true });
+      }
+      app.shared.exclusiveEnded('audition');
+      await output;
+      if (turnAudioOff) {
+        expect(start).toHaveBeenCalledOnce();
+        expect(app.shared.status().readiness).toBe('off');
+      } else {
+        await vi.waitFor(() => expect(app.shared.status().readiness).toBe('ready'));
+        expect(start).toHaveBeenCalledTimes(2);
+        expect(await app.shared.observe()).toMatchObject({ owner: { sessionId: 2n } });
+      }
+    } finally {
+      await app.dispose();
+    }
+  },
+);
+
 it('does not negotiate live mixer revisions after the packaged app disables them', async () => {
   const service = runtime('unused-sidecar');
   const probe = vi.spyOn(service, 'probe');
