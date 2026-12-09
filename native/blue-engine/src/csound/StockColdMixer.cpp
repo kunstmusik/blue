@@ -369,47 +369,199 @@ void recordSourceMacros(StockMixerMacros &macros, std::string_view source) {
   }
 }
 
-bool expandColdNumbers(std::string_view source, const StockMixerMacros &macros,
-                       std::string &expanded, std::string &detail) {
-  if (source.size() > MixerMaxColdSourceBytes || source.find('\0') != std::string_view::npos)
-    return false;
-  expanded.reserve(source.size());
-  for (size_t i = 0; i < source.size();) {
-    const auto rest = source.substr(i);
-    bool literal;
-    const auto trivia = orchestraTrivia(rest, literal);
-    if (trivia == std::string_view::npos)
+// Expand only effect-owned definitions and proven project constants before
+// checking the orchestra for shared writes. No directives reach Csound's
+// compiler, and both the definition stack and work budget belong to this Add.
+class ColdMacroExpansion {
+public:
+  explicit ColdMacroExpansion(const StockMixerMacros &project) : project_(project) {}
+
+  bool read(std::string_view source, std::string &expanded, std::string &detail) {
+    if (source.size() > MixerMaxColdSourceBytes || source.find('\0') != std::string_view::npos)
       return false;
-    if (trivia != 0) {
-      if (literal && containsMacro(rest.substr(0, trivia))) {
-        detail = "An unescaped Csound macro in a string could change the prepared effect";
-        return false;
-      }
-      expanded += rest.substr(0, trivia);
-      i += trivia;
-    } else if (rest.front() == '$') {
-      auto nameEnd = size_t(1);
-      while (nameEnd < rest.size() && (part(rest[nameEnd]) || rest[nameEnd] == '`'))
-        ++nameEnd;
-      const auto name = rest.substr(1, nameEnd - 1);
-      auto next = nameEnd;
-      if (next < rest.size() && rest[next] == '.')
-        ++next;
-      const auto value = resolveMacro(macros, name);
-      if (value.empty() || (next < rest.size() && rest[next] == '(')) {
-        detail = "Could not verify the numeric value of Csound macro $" +
-                 std::string(name.substr(0, 128)) + " for this project";
-        return false;
-      }
-      expanded += value;
-      i += next;
-    } else {
-      expanded += rest.front();
-      ++i;
-    }
+    expanded.reserve(source.size());
+    const bool ok = expand(source, expanded, nullptr, 0);
+    if (!ok)
+      detail = detail_;
+    return ok;
   }
-  return true;
-}
+
+private:
+  struct Definition {
+    std::vector<std::string_view> names;
+    std::string_view body;
+  };
+
+  struct Arguments {
+    const Definition &definition;
+    std::vector<std::string_view> values;
+    const Arguments *caller;
+  };
+
+  bool readDirective(std::string_view &source, std::string &out) {
+    source.remove_prefix(1);
+    const auto kind = nextWord(source);
+    const auto name = nextWord(source);
+    if (name.empty())
+      return false;
+    if (kind == "undef") {
+      const auto local = definitions_.find(name);
+      if (local == definitions_.end() || local->second.empty())
+        return false;
+      local->second.pop_back();
+      return true;
+    }
+    if (kind != "define")
+      return false;
+    Definition definition;
+    if (!source.empty() && source.front() == '(') {
+      do {
+        source.remove_prefix(1);
+        const auto parameter = nextWord(source);
+        if (parameter.empty() || definition.names.size() == 32 ||
+            std::find(definition.names.begin(), definition.names.end(), parameter) != definition.names.end())
+          return false;
+        definition.names.push_back(parameter);
+        source.remove_prefix(std::min(source.size(), source.find_first_not_of(" \t\r")));
+        if (source.empty())
+          return false;
+      } while (source.front() == '\'' || source.front() == '#');
+      if (source.front() != ')')
+        return false;
+      source.remove_prefix(1);
+    }
+    source.remove_prefix(std::min(source.size(), source.find_first_not_of(" \t\r\n")));
+    if (source.empty() || source.front() != '#')
+      return false;
+    source.remove_prefix(1);
+    const auto delimiter = source.find('#');
+    if (delimiter == std::string_view::npos ||
+        (delimiter && source[delimiter - 1] == '\\'))
+      return false;
+    definition.body = source.substr(0, delimiter);
+    if (!append(out, std::string(std::count(definition.body.begin(), definition.body.end(), '\n'), '\n')))
+      return false;
+    definitions_[name].push_back(std::move(definition));
+    source.remove_prefix(delimiter + 1);
+    return true;
+  }
+
+  bool readArguments(std::string_view &source, Arguments &call) {
+    if (source.empty() || source.front() != '(')
+      return false;
+    source.remove_prefix(1);
+    const auto expected = call.definition.names.size();
+    size_t start = 0;
+    size_t level = 0;
+    for (size_t i = 0; i < source.size(); ++i) {
+      const char ch = source[i];
+      if (ch == '\\')
+        return false;
+      const bool separator = call.values.size() + 1 < expected && (ch == '\'' || ch == '#');
+      if (!level && (ch == ')' || separator)) {
+        call.values.push_back(source.substr(start, i - start));
+        if (ch == ')') {
+          source.remove_prefix(i + 1);
+          return call.values.size() == expected;
+        }
+        start = i + 1;
+      } else if (ch == '(') {
+        ++level;
+      } else if (ch == ')') {
+        --level;
+      }
+    }
+    return false;
+  }
+
+  bool append(std::string &out, std::string_view text) {
+    if (text.size() > MixerMaxColdSourceBytes - out.size()) {
+      detail_ = "Csound effect macro expansion exceeds the live source size limit";
+      return false;
+    }
+    out += text;
+    return true;
+  }
+
+  bool expand(std::string_view source, std::string &out, const Arguments *args, unsigned depth) {
+    if (depth > 32 || source.size() > remaining_) {
+      detail_ = "Csound effect macro expansion is recursive or exceeds the live preparation limit";
+      return false;
+    }
+    remaining_ -= source.size();
+    while (!source.empty()) {
+      bool literal;
+      const auto trivia = orchestraTrivia(source, literal);
+      if (trivia == std::string_view::npos)
+        return false;
+      if (trivia) {
+        if (literal && containsMacro(source.substr(0, trivia))) {
+          detail_ = "An unescaped Csound macro in a string could change the prepared effect";
+          return false;
+        }
+        // A line comment at the end of a replacement ends with that
+        // replacement. Preserve its newline, when present, in the next pass.
+        const bool lineComment = !literal && (source.front() == ';' || source.substr(0, 2) == "//");
+        if ((!depth || !lineComment) && !append(out, source.substr(0, trivia)))
+          return false;
+        source.remove_prefix(trivia);
+      } else if (source.front() == '#') {
+        if (depth || !readDirective(source, out)) {
+          if (detail_.empty())
+            detail_ = "Use standalone #define and #undef directives for local Csound effect macros";
+          return false;
+        }
+      } else if (source.front() == '$') {
+        source.remove_prefix(1);
+        const auto name = takeIdentifier(source);
+        if (!source.empty() && source.front() == '`')
+          return false;
+        if (!source.empty() && source.front() == '.')
+          source.remove_prefix(1);
+        if (!expandReference(name, source, out, args, depth))
+          return false;
+      } else {
+        if (!append(out, source.substr(0, 1)))
+          return false;
+        source.remove_prefix(1);
+      }
+    }
+    return true;
+  }
+
+  bool expandReference(std::string_view name, std::string_view &source, std::string &out,
+                       const Arguments *args, unsigned depth) {
+    const bool called = !source.empty() && source.front() == '(';
+    if (args && !called) {
+      const auto &names = args->definition.names;
+      const auto parameter = std::find(names.begin(), names.end(), name);
+      if (parameter != names.end())
+        return expand(args->values[parameter - names.begin()], out, args->caller, depth + 1);
+    }
+    const auto local = definitions_.find(name);
+    if (local != definitions_.end() && !local->second.empty()) {
+      const auto &definition = local->second.back();
+      Arguments call{definition, {}, args};
+      if (called != !definition.names.empty() || (called && !readArguments(source, call))) {
+        detail_ = "Csound effect macro $" + std::string(name.substr(0, 128)) + " has invalid arguments";
+        return false;
+      }
+      return expand(definition.body, out, called ? &call : nullptr, depth + 1);
+    }
+    const auto value = called ? std::string_view{} : resolveMacro(project_, name);
+    if (value.empty()) {
+      detail_ = "Could not verify the numeric value of Csound macro $" +
+                std::string(name.substr(0, 128)) + " for this project";
+      return false;
+    }
+    return append(out, value);
+  }
+
+  const StockMixerMacros &project_;
+  std::map<std::string_view, std::vector<Definition>> definitions_;
+  size_t remaining_ = 4 * MixerMaxColdSourceBytes;
+  std::string detail_;
+};
 
 bool maskOrchestra(std::string_view source, std::string &code) {
   if (source.empty() || source.size() > MixerMaxColdSourceBytes)
@@ -640,7 +792,7 @@ public:
     constexpr std::string_view bodyMarker = ";@blue-live-mixer-body\n";
     static const StockMixerMacros unverifiedMacros;
     std::string expanded;
-    if (!expandColdNumbers(effect.definition, macros_ ? *macros_ : unverifiedMacros, expanded, detail)) {
+    if (!ColdMacroExpansion(macros_ ? *macros_ : unverifiedMacros).read(effect.definition, expanded, detail)) {
       if (detail.empty())
         detail = "Could not read the effect's Csound source";
       return MixerOutcome::Unsupported;

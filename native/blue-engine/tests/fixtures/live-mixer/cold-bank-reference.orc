@@ -3,12 +3,12 @@ ksmps = 64
 nchnls = 2
 0dbfs = 1
 
-opcode ReferenceCold, aa, aaiS
-  aLeft, aRight, iLeftGain, SFile xin
+opcode ReferenceCold, aa, aaiiS
+  aLeft, aRight, iLeftGain, iFactor, SFile xin
   aDelayL delay aLeft, 0.002
   aDelayR delay aRight, 0.003
   iFileDuration filelen SFile
-  xout aLeft * 0.5 + aDelayL * iLeftGain * ($M_PI / 8), aRight * 0.5 - aDelayR * iFileDuration * sr / 32
+  xout aLeft * 0.5 + (aDelayL * iFactor) * iLeftGain * ($M_PI / 8), aRight * 0.5 - (aDelayR * iFactor) * iFileDuration * sr / 32
 endop
 
 instr 1
@@ -19,10 +19,10 @@ instr 1
   aLeft = aSource
   aRight = aOther
   if kFrame >= @FIRST@ then
-    aLeft, aWet ReferenceCold aSource, aOther, 0.5, "Samples/\$Room.wav"
+    aLeft, aWet ReferenceCold aSource, aOther, 0.5, 2, "Samples/\$Room.wav"
   endif
   if kFrame >= @SECOND@ then
-    aWet, aRight ReferenceCold aSource, aOther, 0.75, "Samples/\$Hall.wav"
+    aWet, aRight ReferenceCold aSource, aOther, 0.75, 3, "Samples/\$Hall.wav"
   endif
   outc aLeft, aRight
 endin

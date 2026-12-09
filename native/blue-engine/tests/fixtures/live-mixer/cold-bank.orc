@@ -3,7 +3,8 @@ ksmps = 64
 nchnls = 2
 0dbfs = 1
 
-gkProjectGain init 0.5
+#define BLUE_EFFECT_FACTOR # 0.5 #
+gkProjectGain init 1
 giProjectTable ftgen 1, 0, 8, -2, 0.5
 blueMixerCold0@global:Opcode = create(opcoderef("abs"))
 blueMixerCold1@global:Opcode = create(opcoderef("abs"))

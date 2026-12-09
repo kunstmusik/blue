@@ -462,8 +462,9 @@ void checkColdStockBank(std::string directive = {}, const char *macroOption = nu
           "The same-instance stock bank and its scoped controls were not admitted");
   uint64_t request = 1;
   for (const auto *statement : {"gkProjectGain init 0", "chnset 0, \"external-effect-level\"", "tableiw 0, 0, giProjectTable"}) {
-    const auto writer = "opcode ColdSharedWriter, aa, aa\naL, aR xin\n" + std::string(statement) +
-        "\naD delay aL, 0.00000001\nxout aD, aR\nendop\n";
+    const auto writer = "#define BLUE_WRITE # " + std::string(statement) + " #\n"
+        "opcode ColdSharedWriter, aa, aa\naL, aR xin\n$BLUE_WRITE\n"
+        "aD delay aL, 0.00000001\nxout aD, aR\nendop\n#undef BLUE_WRITE\n";
     const MixerRevisionFence fence{"cold", status.engineGeneration, request++, 0, 1};
     const auto declined = engine.prepareMixerRevision({fence, {{0}, {}}, {{0, true, "ColdSharedWriter", writer}}});
     require(declined.outcome == MixerOutcome::Unsupported && engine.mixerRevisionStatus().audibleRevision == 0,
@@ -472,13 +473,21 @@ void checkColdStockBank(std::string directive = {}, const char *macroOption = nu
   const auto effect = [](uint16_t slot, const std::string &name, double gain, std::string file) {
     const auto level = "gk_" + name + "_0";
     const auto fileName = "gS_" + name + "_0";
-    auto definition = "opcode PrivateTaps, aa, aa\naL, aR xin\n"
+    auto definition = "#define BLUE_EFFECT_FACTOR # " + std::to_string(slot + 2) + " #\n"
+        "#define BLUE_EFFECT_GAIN(X) # ($X * $BLUE_EFFECT_FACTOR) #\n"
+        "#define BLUE_EFFECT_BOTH(X'Y) #\n"
+        "; $NO_SUCH_MACRO in a comment\n"
+        "aScaledL = $BLUE_EFFECT_GAIN($X)\naScaledR = $BLUE_EFFECT_GAIN($Y)\n#\n"
+        "opcode PrivateTaps, aa, aa\naL, aR xin\n"
         "aDelayL delay aL, 0.002\naDelayR delay aR, 0.003\nxout aDelayL, aDelayR\nendop\n"
         "opcode " + name + ", aa, aa\naL, aR xin\n"
-        "aTapL, aTapR PrivateTaps aL, aR\niFileDuration filelen " + fileName + "\n"
+        "aTapL, aTapR PrivateTaps aL, aR\n$BLUE_EFFECT_BOTH(aTapL'(aTapR))\n"
+        "iFileDuration filelen " + fileName + "\n"
         "iProjectGain table 0, giProjectTable\n"
-        "xout aL * gkProjectGain + aTapL * " + level + " * ($M_PI / 8), "
-        "aR * iProjectGain - aTapR * iFileDuration * sr / 32\nendop\n";
+        "iLiteralLength strlen \"x\\$z\"\n"
+        "#undef BLUE_EFFECT_BOTH\n#undef BLUE_EFFECT_GAIN\n#undef BLUE_EFFECT_FACTOR\n"
+        "xout aL * gkProjectGain * $BLUE_EFFECT_FACTOR + aScaledL * " + level + " * ($M_PI / 8), "
+        "aR * iProjectGain - aScaledR * iFileDuration * sr * (iLiteralLength / 3) / 32\nendop\n";
     return MixerColdDescriptor{slot, true, name, std::move(definition), {{level, gain}},
                                {{fileName, std::move(file)}}};
   };
@@ -504,8 +513,19 @@ void checkColdStockBank(std::string directive = {}, const char *macroOption = nu
                 engine.mixerRevisionStatus().audibleRevision == 0,
             "A project-defined or callable macro bypassed cold source admission");
   }
-  const std::string failing = "opcode ColdFault, aa, aa\naL, aR xin\n"
-      "aD delay aL, 0.00000001\nxout aD, aR\nendop\n";
+  for (const auto *directives : {"#undef BLUE_EFFECT_FACTOR\n", "#include \"blue-no-such-orchestra.orc\"\n",
+                                  "#define BLUE_EFFECT_FACTOR # $BLUE_EFFECT_FACTOR #\n"}) {
+    const MixerRevisionFence fence{"cold", status.engineGeneration, request++, 0, 1};
+    const auto declined = engine.prepareMixerRevision({fence, {{0}, {}}, {{0, true, "ColdMacro",
+        std::string(directives) + "opcode ColdMacro, aa, aa\naL, aR xin\n"
+        "xout aL * $BLUE_EFFECT_FACTOR, aR\nendop\n"}}});
+    require(declined.outcome == MixerOutcome::Unsupported && !declined.detail.empty() &&
+                engine.mixerRevisionStatus().audibleRevision == 0 && engine.isRunning(),
+            "An unsafe macro directive reached the performing orchestra");
+  }
+  const std::string failing = "#define BLUE_EFFECT_FACTOR # 0.00000001 #\n"
+      "opcode ColdFault, aa, aa\naL, aR xin\n"
+      "aD delay aL, $BLUE_EFFECT_FACTOR\nxout aD, aR\nendop\n#undef BLUE_EFFECT_FACTOR\n";
   const MixerRevisionFence refuse{"cold", status.engineGeneration, request++, 0, 1};
   const auto failure = engine.prepareMixerRevision(
       {refuse, {{0}, {1}},
