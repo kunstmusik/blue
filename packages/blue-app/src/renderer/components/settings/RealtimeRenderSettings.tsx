@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   isProjectAudioLifetime,
   type RealtimeRenderSettingsSnapshot,
@@ -41,6 +41,14 @@ export default function RealtimeRenderSettings({
   const effectiveCsoundLibraryPath = csoundLibraryPath ?? '';
   const projectAudio = useSharedPlaybackStatus();
   const [lifetimeError, setLifetimeError] = useState('');
+  const fence = projectAudio?.fence;
+  const lifetimeRequest = useRef(0);
+  useLayoutEffect(() => {
+    setLifetimeError('');
+    return () => {
+      lifetimeRequest.current++;
+    };
+  }, [fence?.documentId, fence?.sessionId]);
   const [probeResult, setProbeResult] = useState<EngineProbeResult | null>(null);
   const [probing, setProbing] = useState(false);
   const [ioResult, setIoResult] = useState<CsoundIoQueryResult | null>(null);
@@ -301,7 +309,7 @@ export default function RealtimeRenderSettings({
           <option value="alwaysOn">Always On</option>
         </SettingsSelectField>
       )}
-      {projectAudio?.available && projectAudio.fence && (
+      {projectAudio?.available && fence && (
         <>
           <SettingsSelectField
             label="This Project’s Audio"
@@ -309,20 +317,29 @@ export default function RealtimeRenderSettings({
             disabled={!projectAudio.saved}
             onChange={(value) => {
               if (value !== 'default' && !isProjectAudioLifetime(value)) return;
+              const attempt = ++lifetimeRequest.current;
               setLifetimeError('');
-              void requestSharedPlayback(projectAudio.fence!, {
+              void requestSharedPlayback(fence, {
                 type: 'set-lifetime',
                 lifetime: value === 'default' ? null : value,
-              }).catch((error: unknown) =>
-                setLifetimeError(error instanceof Error ? error.message : String(error)),
-              );
+              }).catch((error: unknown) => {
+                if (attempt === lifetimeRequest.current) {
+                  setLifetimeError(error instanceof Error ? error.message : String(error));
+                }
+              });
             }}
           >
             <option value="default">Use App Default</option>
             <option value="renderOnPlay">Render on Play</option>
             <option value="alwaysOn">Always On</option>
           </SettingsSelectField>
-          <p role="status" className="mb-4 text-role-callout text-app-text-muted">
+          <p
+            role={lifetimeError ? 'alert' : 'status'}
+            className={cn(
+              'mb-4 text-role-callout',
+              lifetimeError ? 'text-app-danger' : 'text-app-text-muted',
+            )}
+          >
             {lifetimeError ||
               (!projectAudio.saved
                 ? 'Save the project to set an override.'

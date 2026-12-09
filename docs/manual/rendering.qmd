@@ -43,7 +43,7 @@ it off when you want the disk render to follow the Score selection.
 In builds running the shared playback test profile, **Render on Play** opens the device on first
 use and releases it after the performance. **Always On** keeps the graph ready
 while the transport is parked and preserves the mixer across Track source
-changes. **Audio Off** in the toolbar releases the project output.
+changes. Turn off **Project Audio** in the toolbar to release the project output.
 When Realtime and Disk settings differ on an otherwise eligible project,
 **Use Realtime Format** accepts the current Realtime settings for shared
 playback. The project's saved Disk settings continue to apply to exports.

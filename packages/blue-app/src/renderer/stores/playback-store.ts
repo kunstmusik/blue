@@ -7,7 +7,7 @@ import {
   type ToolbarProjectTransportSnapshot,
 } from '../../shared/project-editor';
 import type { ProgramSettingsSnapshot } from '../../shared/program-settings';
-import type { SharedPlaybackStatus } from '../../shared/clip-playback';
+import type { SharedPlaybackFence, SharedPlaybackStatus } from '../../shared/clip-playback';
 import {
   isTerminalRuntimeScoreTransport,
   type RuntimeScorePlaybackStatus,
@@ -813,6 +813,17 @@ const initialLifecycle: PlaybackLifecycleIdle = {
 
 export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, get) => {
   type RuntimeControlOutcome = 'admitted' | 'rejected' | 'unavailable' | 'error' | 'skipped';
+  let sharedSeekAttempt = 0;
+  const isCurrentSharedRun = (fence: SharedPlaybackFence) => {
+    const latest = get().sharedPlaybackStatus;
+    return (
+      latest?.available &&
+      latest.fence?.documentId === fence.documentId &&
+      latest.fence.sessionId === fence.sessionId &&
+      latest.fence.generation === fence.generation &&
+      latest.fence.runToken === fence.runToken
+    );
+  };
 
   const dispatchRuntimeTransportControl = async (
     type: RuntimeTransportAction,
@@ -864,18 +875,17 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       (shared.transport === 'playing' || shared.transport === 'paused')
     ) {
       const fence = shared.fence;
+      const attempt = ++sharedSeekAttempt;
+      const toastId = 'shared-playback-seek-error';
+      if (toast.getToasts().some(({ id }) => id === toastId)) toast.dismiss(toastId);
       try {
-        const reply = await window.blueAPI.requestSharedPlayback?.({
-          ...fence,
-          type: 'seek',
-          positionBeat,
-        });
-        if (reply && !reply.ok && get().sharedPlaybackStatus?.fence?.runToken === fence.runToken) {
-          set({ runtimeControlError: reply.reason });
-        }
+        await requestSharedPlayback(fence, { type: 'seek', positionBeat });
       } catch (error) {
-        if (get().sharedPlaybackStatus?.fence?.runToken === fence.runToken) {
-          set({ runtimeControlError: error instanceof Error ? error.message : String(error) });
+        if (attempt === sharedSeekAttempt && isCurrentSharedRun(fence)) {
+          toast.error('Could not seek playback', {
+            id: toastId,
+            description: error instanceof Error ? error.message : String(error),
+          });
         }
       }
       return;
@@ -1392,14 +1402,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       try {
         await requestSharedPlayback(fence, { type });
       } catch (error) {
-        const latest = get().sharedPlaybackStatus;
-        if (
-          latest?.available &&
-          latest.fence?.documentId === fence.documentId &&
-          latest.fence.sessionId === fence.sessionId &&
-          latest.fence.generation === fence.generation &&
-          latest.fence.runToken === fence.runToken
-        ) {
+        if (isCurrentSharedRun(fence)) {
           const title =
             type === 'join-score'
               ? 'Could not join Score'

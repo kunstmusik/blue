@@ -9,7 +9,7 @@ import {
   type RealtimeRenderSettingsSnapshot,
 } from '../../shared/program-settings';
 import RealtimeRenderSettings from '../components/settings/RealtimeRenderSettings';
-import { getAppSelectOptionLabels } from './app-select-test-utils';
+import { chooseAppSelectOption, getAppSelectOptionLabels } from './app-select-test-utils';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -147,6 +147,40 @@ describe('RealtimeRenderSettings engine controls', () => {
     expect(policy.textContent).toBe('Render on Play');
     expect(await getAppSelectOptionLabels(policy)).toEqual(['Render on Play', 'Always On']);
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('shows only the latest lifetime request error for the current project', async () => {
+    const status = {
+      available: true,
+      saved: true,
+      desired: 'renderOnPlay',
+      effective: 'renderOnPlay',
+      fence: { documentId: 'first', sessionId: 1 },
+    };
+    sharedAudio.status.mockReturnValue(status);
+    const delayed = Promise.withResolvers<{ ok: false; reason: string }>();
+    const request = vi
+      .fn()
+      .mockReturnValueOnce(delayed.promise)
+      .mockResolvedValueOnce({ ok: false, reason: 'Could not save this setting.' });
+    window.blueAPI.requestSharedPlayback = request;
+    render('blue-engine');
+    const field = findSelect('This Project’s Audio');
+    await chooseAppSelectOption(field, 'Always On');
+    await chooseAppSelectOption(field, 'Render on Play');
+    expect(request).toHaveBeenCalledTimes(2);
+    const error = container.querySelector('[role="alert"]');
+    expect(error?.textContent).toBe('Could not save this setting.');
+    expect(error?.classList.contains('text-app-danger')).toBe(true);
+
+    sharedAudio.status.mockReturnValue({
+      ...status,
+      fence: { documentId: 'second', sessionId: 2 },
+    });
+    render('blue-engine');
+    await act(async () => delayed.resolve({ ok: false, reason: 'Obsolete project request.' }));
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).toContain('Effective audio setting: Render on Play.');
   });
 
   it('probes the draft external path and displays a structured mismatch', async () => {

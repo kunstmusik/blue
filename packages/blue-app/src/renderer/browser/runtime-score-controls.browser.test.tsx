@@ -84,8 +84,10 @@ it('keeps the toolbar stable when shared audio is unavailable and exposes action
         </>,
       ),
     );
-    const audioOn = page.getByRole('button', { name: 'Audio On', exact: true });
-    await expect.element(audioOn).toBeVisible();
+    const audioToggle = page.getByRole('button', { name: 'Project Audio', exact: true });
+    await expect.element(audioToggle).toBeVisible();
+    await expect.element(audioToggle).toHaveAttribute('aria-pressed', 'false');
+    expect(audioToggle.element().textContent?.trim()).toBe('Project Audio Off');
     const toolbar = mount.querySelector('header')!;
     const geometry = () => [toolbar.scrollWidth, toolbar.getBoundingClientRect().height];
     const before = geometry();
@@ -103,13 +105,13 @@ it('keeps the toolbar stable when shared audio is unavailable and exposes action
     });
     await expect.element(page.getByText('Another Track could not launch')).toBeVisible();
     dismiss.mockClear();
-    (audioOn.element() as HTMLButtonElement).focus();
+    (audioToggle.element() as HTMLButtonElement).focus();
     await userEvent.keyboard('{Enter}');
     expect(request).toHaveBeenCalledExactlyOnceWith({ ...initial.fence, type: 'audio-on' });
     await expect.element(page.getByText('Could not turn on project audio')).toBeVisible();
     expect(dismiss).not.toHaveBeenCalled();
     expect(geometry()).toEqual(before);
-    expect(document.activeElement).toBe(audioOn.element());
+    expect(document.activeElement).toBe(audioToggle.element());
     expect(open).not.toHaveBeenCalled();
     const showDetails = page
       .getByRole('listitem')
@@ -125,17 +127,38 @@ it('keeps the toolbar stable when shared audio is unavailable and exposes action
 
     const superseded = Promise.withResolvers<{ ok: false; reason: string }>();
     request.mockReturnValueOnce(superseded.promise);
-    await audioOn.click();
+    await audioToggle.click();
     act(() => publish?.({ ...initial, sequence: '3', readiness: 'preparing' }));
-    const audioOff = page.getByRole('button', { name: 'Audio Off', exact: true });
-    await expect.element(audioOff).toBeVisible();
+    await expect.element(audioToggle).toHaveAttribute('aria-pressed', 'true');
+    expect(audioToggle.element().textContent?.trim()).toBe('Project Audio Preparing…');
+    expect(geometry()).toEqual(before);
     request.mockResolvedValueOnce({ ok: true });
-    await audioOff.click();
+    await audioToggle.click();
     expect(request).toHaveBeenLastCalledWith({ ...initial.fence, type: 'audio-off' });
     await act(async () => superseded.resolve({ ok: false, reason: 'Obsolete audio request' }));
     expect(
       useOutputStore.getState().tabs[PROJECT_MESSAGES_TAB]?.lines.map((line) => line.text),
     ).not.toContain('Obsolete audio request');
+
+    act(() =>
+      usePlaybackStore.getState().acceptSharedPlaybackStatus({
+        ...initial,
+        sequence: '4',
+        readiness: 'ready',
+        transport: 'playing',
+      }),
+    );
+    const supersededSeek = Promise.withResolvers<{ ok: false; reason: string }>();
+    request.mockReturnValueOnce(supersededSeek.promise);
+    void usePlaybackStore.getState().seekRuntimeScore(2);
+    request.mockResolvedValueOnce({ ok: false, reason: 'Seek is outside the current score.' });
+    await act(() => usePlaybackStore.getState().seekRuntimeScore(16));
+    expect(request).toHaveBeenLastCalledWith({ ...initial.fence, type: 'seek', positionBeat: 16 });
+    await expect.element(page.getByText('Could not seek playback')).toBeVisible();
+    await expect.element(page.getByText('Seek is outside the current score.')).toBeVisible();
+    expect(toolbar.querySelector('[data-runtime-state]')).toBeNull();
+    await act(async () => supersededSeek.resolve({ ok: false, reason: 'Older seek failed.' }));
+    await expect.element(page.getByText('Older seek failed.')).not.toBeInTheDocument();
   } finally {
     act(() => toast.dismiss());
     act(() => root.unmount());

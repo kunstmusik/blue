@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef } from 'react';
+import { LoaderCircle } from 'lucide-react';
 import { toast } from 'sonner';
+import { cn } from '../../lib/cn';
 import { PROJECT_MESSAGES_TAB } from '../../../shared/xml-diagnostics';
 import ToolbarBlueLive from './ToolbarBlueLive';
 import ToolbarDisplays from './ToolbarDisplays';
@@ -21,7 +23,8 @@ export default function MainToolbar(): React.ReactElement {
       toast.dismiss(id);
     }
   }, []);
-  const on = audio?.readiness === 'ready' || audio?.readiness === 'preparing';
+  const preparing = audio?.readiness === 'preparing';
+  const on = audio?.readiness === 'ready' || preparing;
   useEffect(
     () => () => {
       attempt.current++;
@@ -73,7 +76,14 @@ export default function MainToolbar(): React.ReactElement {
         <div className="flex items-center gap-2 px-2">
           <button
             type="button"
-            className="rounded border border-app-border bg-app-surface px-2 py-1 text-role-callout hover:bg-app-hover focus-visible:outline-2 focus-visible:outline-app-focus"
+            aria-label="Project Audio"
+            aria-pressed={on}
+            className={cn(
+              'inline-flex items-center gap-1 rounded border px-2 py-1 text-role-callout focus-visible:outline-2 focus-visible:outline-app-focus',
+              on
+                ? 'border-app-accent bg-app-accent/15 text-app-text-strong hover:bg-app-accent/25'
+                : 'border-app-border bg-app-surface hover:bg-app-hover',
+            )}
             onClick={() =>
               void runAudioAction(
                 on ? 'audio-off' : 'audio-on',
@@ -81,7 +91,15 @@ export default function MainToolbar(): React.ReactElement {
               )
             }
           >
-            {on ? 'Audio Off' : 'Audio On'}
+            <LoaderCircle
+              size={12}
+              aria-hidden="true"
+              className={preparing ? 'motion-safe:animate-spin' : 'invisible'}
+            />
+            Project Audio{' '}
+            <span aria-hidden="true" className="w-[4.5rem] text-left text-app-text-muted">
+              {preparing ? 'Preparing…' : on ? 'On' : 'Off'}
+            </span>
           </button>
           {audio.matchingProfile && (
             <button
@@ -95,7 +113,7 @@ export default function MainToolbar(): React.ReactElement {
             </button>
           )}
           <span role="status" className="sr-only">
-            {audio.readiness === 'preparing' ? 'Preparing project audio' : ''}
+            {preparing ? 'Preparing project audio' : ''}
           </span>
         </div>
       )}

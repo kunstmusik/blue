@@ -5,7 +5,7 @@ is a Track from the root [Score](score.qmd). A **bin** is where a scene and a
 Track meet. The triangle on a clip plays that clip. The triangle beside a
 scene name launches the row.
 
-![Verse launches three clips. Chorus switches the Bass to its fill, lets the drum loop carry on, and stops Cymbal.](images/clips-grid.png){fig-alt="Clips grid with Drums, Bass, and Cymbal Tracks. The Verse row has three clips. Chorus has a blank Drums bin, a Bass fill, and an outlined square Stop marker in Cymbal."}
+![Verse launches three clips. Chorus switches the Bass to its fill, lets the drum loop carry on, and stops Cymbal.](images/clips-grid.png){fig-alt="Clips grid with Drums, Bass, and Cymbal Tracks. The Verse row has three clips. Chorus has a blank Drums bin, a Bass fill, and a Stop marker in Cymbal."}
 
 ## Create and edit a clip
 
@@ -109,8 +109,9 @@ opcodes. For example, to use `<CUTOFF>` in the instrument code, set the
 knob’s **Object Name** to `CUTOFF`. Its **Label** controls the text displayed
 on the knob.
 
-While a clip loops, you can add, move, or remove an effect in the routed
-strip’s **Pre** or **Post** chain, including when Score and Clips share audio.
+In the live mixer device-test profile, you can add, move, or remove an effect
+in the routed strip’s **Pre** or **Post** chain while a clip loops. Shared
+playback supports the same edits when both test profiles are enabled.
 A compatible addition starts when it is ready and the clip keeps looping. A
 move keeps a ringing effect going. Removing it lets its tail decay while new
 notes pass through. Undo can reconnect the effect during its tail or start a
@@ -155,7 +156,7 @@ running bar and beat. Use the main **Transport Stop** button to end the
 performance and release the clock, restoring immediate start behavior on the
 next first launch.
 
-## Playback feedback and source playhead
+## Shared playback controls (test profile)
 
 In builds running the shared playback test profile, each Track header shows **Follow Score**,
 **Playing Clip**, or **Clips stopped**. A launch changes the source of its Track
@@ -170,15 +171,17 @@ current playhead. **Stop All Clips** leaves the Score and clock running.
 **Transport Stop** ends the performance. The same controls and feedback are
 available in a detached Clips panel.
 
-During shared playback, an effect’s automatable controls follow the effect
-when you move it. The same Mixer edit affects both Score and Clips audio
-routed through that strip.
+With the live mixer device-test profile also enabled, an effect’s automatable
+controls follow the effect when you move it. The edit affects both Score and
+Clips audio routed through that strip.
 
 Shared playback requires a qualified Csound orchestra, audio profile, and device.
-If **Audio On** fails, choose **Show details** in the notification for the reason
+If **Project Audio** fails to turn on, choose **Show details** in the notification for the reason
 in **Output → Project Messages**. Score and standalone Clips can play separately.
 If a first launch cannot start shared audio, the notification tells you when
 launching again will use standalone Clips. **Show details** explains the refusal.
+
+## Standalone playback feedback and source playhead
 
 Every open Clips window shares the engine's confirmed performance state and
 distinguishes queued starts, sounding clips, pending stops, and idle bins with

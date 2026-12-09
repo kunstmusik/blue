@@ -147,6 +147,8 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
   };
   const host = window.open('about:blank', 'shared-playback-pending', 'popup,width=850,height=700');
   expect(host).toBeTruthy();
+  for (const style of document.head.querySelectorAll('style, link[rel="stylesheet"]'))
+    host!.document.head.appendChild(style.cloneNode(true));
   const mainNode = document.createElement('div');
   const detachedNode = host!.document.createElement('div');
   document.body.append(mainNode);
@@ -189,6 +191,26 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
     expect(mainNode.querySelector('[data-stopping="true"]')).not.toBeNull();
     expect(detachedNode.querySelector('[data-stopping="true"]')).not.toBeNull();
     act(() => publish?.(status));
+    function headerGeometry(panel: HTMLElement) {
+      const table = panel.querySelector<HTMLTableElement>('[role="grid"]')!;
+      return [
+        table.getBoundingClientRect().width,
+        table.tHead!.getBoundingClientRect().height,
+        ...Array.from(table.tHead!.rows[0]!.cells, (cell) => cell.getBoundingClientRect().width),
+      ];
+    }
+    const mainHeader = headerGeometry(mainNode);
+    const detachedHeader = headerGeometry(detachedNode);
+    for (const node of [mainNode, detachedNode]) {
+      const view = node.ownerDocument.defaultView!;
+      const header = node.querySelector('thead')!;
+      const column = header.querySelector('th')!;
+      const row = node.querySelector('th[scope="row"]')!;
+      expect(Number(view.getComputedStyle(header).zIndex)).toBeGreaterThan(
+        Number(view.getComputedStyle(row).zIndex),
+      );
+      expect(Number(view.getComputedStyle(column).zIndex)).toBeGreaterThan(0);
+    }
     expect(mainNode.querySelector('[data-stopping="true"]')).toBeNull();
     expect(detachedNode.querySelector('[data-stopping="true"]')).toBeNull();
     expect(mainNode.querySelector('[data-scene-state="playing"]')?.textContent).toContain('Fill');
@@ -222,6 +244,10 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
               pass: '1',
               frame: '18446744073709551614',
             },
+            issue: {
+              commandId: '17',
+              reason: 'A long reason for a rejected Track change. '.repeat(4),
+            },
           },
           status.tracks[1]!,
         ],
@@ -234,6 +260,8 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
     expect(detachedNode.textContent).toContain('Return queued');
     expect(mainNode.textContent).toContain('Beat 24 · pass 2');
     expect(detachedNode.textContent).toContain('Beat 24 · pass 2');
+    expect(headerGeometry(mainNode)).toEqual(mainHeader);
+    expect(headerGeometry(detachedNode)).toEqual(detachedHeader);
 
     const cancel = host!.document.querySelector<HTMLButtonElement>(
       'button[aria-label="Cancel queued change on Bass"]',
@@ -261,6 +289,8 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
     );
     expect(mainNode.textContent).toContain('Follow Score');
     expect(detachedNode.textContent).toContain('Follow Score');
+    expect(headerGeometry(mainNode)).toEqual(mainHeader);
+    expect(headerGeometry(detachedNode)).toEqual(detachedHeader);
     expect(mainNode.querySelector('[data-scene-state="playing"]')).toBeNull();
     await expect
       .element(page.getByRole('button', { name: 'Return All to Score', exact: true }))
