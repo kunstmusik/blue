@@ -445,7 +445,7 @@ bool ZmqHandler::processOne() {
                 if (req.command != Command::START ? engine_.create() : engine_.start()) {
                     gateWriter_ = req.payload;
                     gateWriteId_ = 0;
-                    gateWriteError_.clear();
+                    gateWrites_ = {};
                     resp = Response::ok();
                 } else {
                     resp = Response::error(engine_.getLastError());
@@ -677,33 +677,36 @@ bool ZmqHandler::processOne() {
                 }
                 const auto id = readUint64LE(req.payload.data() + 16);
                 auto reply = req.payload.substr(0, identitySize);
-                if (req.payload.compare(0, 16, gateWriter_) != 0 || id < gateWriteId_) {
+                if (req.payload.compare(0, 16, gateWriter_) != 0) {
                     resp = Response::ok(reply + static_cast<char>(GateWriteOutcome::Unavailable));
                     break;
                 }
+                auto &record = gateWrites_[id % gateWrites_.size()];
                 if (id > gateWriteId_) {
                     gateWriteId_ = id;
-                    gateWriteError_.clear();
-                    if (req.payload.size() == identitySize) {
-                        gateWriteOutcome_ = GateWriteOutcome::Fenced;
-                    } else {
-                        const auto write = setBatchChannels(engine_, req.payload.substr(identitySize));
-                        gateWriteOutcome_ = write.status == Status::OK
+                    record = {id};
+                    if (req.payload.size() > identitySize) {
+                        auto write = setBatchChannels(engine_, req.payload.substr(identitySize));
+                        record.outcome = write.status == Status::OK
                             ? GateWriteOutcome::Drained : GateWriteOutcome::Rejected;
-                        gateWriteError_ = write.payload;
-                        gateWriteReceipt_ = engine_.channelWriteReceipt();
-                        gateWriteGeneration_ = engine_.getChannelBindingGeneration();
+                        record.error = std::move(write.payload);
+                        record.receipt = engine_.channelWriteReceipt();
+                        record.generation = engine_.getChannelBindingGeneration();
                     }
                 }
-                auto outcome = gateWriteOutcome_;
+                if (record.id != id) {
+                    resp = Response::ok(reply + static_cast<char>(GateWriteOutcome::Unavailable));
+                    break;
+                }
+                auto outcome = record.outcome;
                 if (outcome == GateWriteOutcome::Drained) {
-                    if (gateWriteGeneration_ != engine_.getChannelBindingGeneration()) {
+                    if (record.generation != engine_.getChannelBindingGeneration()) {
                         outcome = GateWriteOutcome::Unavailable;
-                    } else if (!engine_.channelWriteConsumed(gateWriteReceipt_)) {
+                    } else if (!engine_.channelWriteConsumed(record.receipt)) {
                         outcome = GateWriteOutcome::Queued;
                     }
                 }
-                resp = Response::ok(reply + static_cast<char>(outcome) + gateWriteError_);
+                resp = Response::ok(reply + static_cast<char>(outcome) + record.error);
                 break;
             }
 

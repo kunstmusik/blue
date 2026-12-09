@@ -1076,17 +1076,27 @@ void checkStockInstrumentRecycling() {
           "Pathological retries consumed more compiler programs or escaped their first compile charge");
 
   const auto valid = std::string(definition) + "gaBlueMixerColdOut1 = aL * iLength / 16\n";
-  for (uint32_t used = rejected.compilerProgramsUsed; used + 2 <= budget.maxCompilerPrograms; used += 2) {
+  const auto badInstrument = std::string(definition) + "aL MissingMixerPlugin aL\n";
+  require(prepare(badInstrument).second.outcome == MixerOutcome::Failed,
+          "A syntax error in a reusable stock instrument was accepted");
+  const auto beforeRecovery = mixer->status().compileBudget.compilerProgramsUsed;
+  const auto [recoveredFence, recovered] = prepare(valid);
+  require(recovered.outcome == MixerOutcome::Prepared &&
+              mixer->status().compileBudget.compilerProgramsUsed == beforeRecovery + 1 &&
+              mixer->cancel(recoveredFence).outcome == MixerOutcome::Cancelled,
+          "A failed stock instrument parse left an empty template marked as installed");
+  for (uint32_t used = mixer->status().compileBudget.compilerProgramsUsed; used + 2 <= budget.maxCompilerPrograms; used += 2) {
     const auto replacement = std::string(definition) + "gaBlueMixerColdOut1 = aL * iLength / " +
                              std::to_string(16 + used) + "\n";
     const auto [fence, prepared] = prepare(replacement);
     require(prepared.outcome == MixerOutcome::Prepared && mixer->cancel(fence).outcome == MixerOutcome::Cancelled,
             "A reserved private template could not be cancelled while the last mix continued");
   }
+  const auto exhaustedAt = mixer->status().compileBudget.compilerProgramsUsed;
   const auto capacity = prepare(valid).second;
   require(capacity.outcome == MixerOutcome::Capacity &&
           capacity.capacityReason == MixerCapacityReason::CompilerBudget && capacity.failedColdSlot == 0 &&
-          mixer->status().compileBudget.compilerProgramsUsed == budget.maxCompilerPrograms - 1 &&
+          mixer->status().compileBudget.compilerProgramsUsed == exhaustedAt &&
           mixer->status().audibleRevision == 320 && mixer->status().activeChains == MixerChains{{}},
           "Exhausting the actual stock compile budget disturbed the previous mix");
   const MixerRevisionFence retain{"instrument-recycle", 77, request, 320, 322};
@@ -1096,7 +1106,7 @@ void checkStockInstrumentRecycling() {
   test::waitForMixer([&]() -> std::optional<bool> {
     return mixer->inspect(retain).outcome == MixerOutcome::Applied ? std::optional(true) : std::nullopt;
   });
-  require(mixer->status().compileBudget.compilerProgramsUsed == budget.maxCompilerPrograms - 1,
+  require(mixer->status().compileBudget.compilerProgramsUsed == exhaustedAt,
           "Publishing without a cold processor changed compiler resource ownership");
 }
 

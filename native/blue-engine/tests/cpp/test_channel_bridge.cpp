@@ -222,8 +222,10 @@ endin
   apply(firstId + 2, makeBatchSetPayload({{"gate-a", 1}, {"gate-b", 0}}));
   requireValues(1, 0);
   apply(firstId + 3, makeBatchSetPayload({{"gate-a", 0}, {"gate-b", 1}}));
-  require(write(liveWriter, firstId, delayed) == expired,
-          "late delivery of the original fenced batch must expire after later staging");
+  require(write(liveWriter, firstId + 2) == applied && write(liveWriter, firstId + 1) == rejection,
+          "a later write must preserve the definitive receipts of earlier writes");
+  require(write(liveWriter, firstId, delayed) == fenced,
+          "a retained fence must still reject delivery of the original batch");
   // Drain a later FIFO item without rewriting either staged channel.
   apply(firstId + 4, makeBatchSetPayload({{"gate-commit", 1}}));
   requireValues(0, 1);

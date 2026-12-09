@@ -556,7 +556,8 @@ std::unique_ptr<MixerRevisionPublication::RenderPlan> MixerRevisionPublication::
     }
   }
 
-  const auto now = observedFrame_.load(std::memory_order_acquire);
+  // A rack can be reused after the audio thread finishes its expiry block.
+  const auto now = boundaryFrame_.load(std::memory_order_acquire);
   auto next = std::make_unique<RenderPlan>();
   next->coldRack = committed_->coldRack;
   next->coldStereo = committed_->coldStereo;
@@ -881,7 +882,7 @@ void MixerRevisionPublication::refreshDrains() noexcept {
 void MixerRevisionPublication::recordBoundary(uint64_t revision) noexcept {
   highWater_ = std::max(highWater_, static_cast<uint16_t>(active_->audibleOwners + draining_));
   boundarySequence_.fetch_add(1, std::memory_order_acq_rel);
-  boundaryFrame_.store(frame_, std::memory_order_relaxed);
+  boundaryFrame_.store(frame_, std::memory_order_release);
   boundaryRevision_.store(revision, std::memory_order_relaxed);
   boundaryReleased_.store(released_, std::memory_order_relaxed);
   boundaryDraining_.store(draining_, std::memory_order_relaxed);

@@ -833,9 +833,6 @@ public:
       return MixerOutcome::Failed;
     }
     const auto cleanupTime = Clock::now() - beforeCleanup;
-    if (instrument)
-      instruments_[rack].hasTemplate = true;
-
     InstallDiagnostics diagnostics{cs_, rack};
     currentInstall = &diagnostics;
     charge(orc);
@@ -843,6 +840,9 @@ public:
     const auto compiled = Loader::csoundCompileOrc(cs_, orc.c_str(), 0);
     const auto afterCompile = Clock::now();
     currentInstall = nullptr;
+    // A stock initializer runs after the new instrument template has merged.
+    if (instrument)
+      instruments_[rack].hasTemplate = compiled == 0 || diagnostics.initializerError;
     if (newDefinition) {
       if (compiled == 0) {
         definitionCount_ += count;

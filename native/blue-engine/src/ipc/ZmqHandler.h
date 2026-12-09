@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <string>
 #include <memory>
 #include <atomic>
@@ -53,13 +54,17 @@ private:
         Queued = 4,
     };
 
-    // One gate publisher serializes writes for the lifetime of the created engine.
+    struct GateWrite {
+        uint64_t id = 0;
+        uint64_t receipt = 0;
+        uint64_t generation = 0;
+        GateWriteOutcome outcome = GateWriteOutcome::Fenced;
+        std::string error;
+    };
+
     std::string gateWriter_;
     uint64_t gateWriteId_ = 0;
-    uint64_t gateWriteReceipt_ = 0;
-    uint64_t gateWriteGeneration_ = 0;
-    GateWriteOutcome gateWriteOutcome_ = GateWriteOutcome::Drained;
-    std::string gateWriteError_;
+    std::array<GateWrite, 32> gateWrites_;
     int controlPort_ = 0;
     int pubPort_ = 0;
     std::mutex pendingStateMutex_;

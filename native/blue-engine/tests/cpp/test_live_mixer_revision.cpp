@@ -213,10 +213,16 @@ void testOccupiedColdRacks() {
           oldReceipt.outcome == MixerOutcome::Capacity && oldReceipt.capacityReason == MixerCapacityReason::None &&
           status.audibleRevision == 2 && status.activeChains == remaining && status.draining == 1,
           "a full draining bank did not report recoverable capacity or changed the current mix");
-  block(128 + 480000);
-  const MixerRevisionFence retry{"project", 9, 5, 2, 3};
+  mixer->beginBlock(128 + 480000);
+  const MixerRevisionFence expiryBlock{"project", 9, 5, 2, 3};
+  require(mixer->prepare({expiryBlock, wanted, insert, true, true}).capacityReason ==
+              MixerCapacityReason::ProcessorSlots,
+          "cold preparation reused a rack before the expiry block completed");
+  mixer->markMixerComplete();
+  mixer->completeBlock(true);
+  const MixerRevisionFence retry{"project", 9, 6, 2, 3};
   require(mixer->prepare({retry, wanted, insert, true, true}).outcome == MixerOutcome::Prepared &&
-          mixer->publish(retry).outcome == MixerOutcome::Pending && block(128 + 480064) == 5 &&
+          mixer->publish(retry).outcome == MixerOutcome::Pending && block(128 + 480064) == 6 &&
           mixer->status().activeChains == wanted,
           "a cold Add could not retry after an occupied processor finished draining");
 }
