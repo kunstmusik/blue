@@ -1,6 +1,6 @@
 # Implementation plan — Clips panel and scene authoring
 
-**Branch** `codex/clip-launcher` · **Date** 2026-12-03 · **Release** 3.1.0 · [Spec 125](spec.md)
+**Branch** `codex/clip-launcher` · **Date** 2026-12-03 · **Release** 3.0.0 · [Spec 125](spec.md)
 
 ## Summary
 

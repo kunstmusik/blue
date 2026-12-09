@@ -1,8 +1,10 @@
 # Shared Score and Clips playback
 
-**Spec 129** · **Release** Blue 3.0.0 · **Branch** `codex/clip-launcher` · **Created** 2026-12-07 · **Status** Planned
+**Spec 129** · **Release** Blue 3.0.0 · **Branch** `codex/clip-launcher` · **Created** 2026-12-07 · **Status** Implemented for device qualification
 
 A composer can improvise on a Track while its arrangement keeps advancing. Launching a Clip selects what feeds that Track. **Return to Score** rejoins the written music at the current playhead. The rest of the project keeps its timing, routing and sound. Both actions must work in **Render on Play** and **Always On**.
+
+Desktop builds expose shared playback under the opt-in device profile. Physical output qualification remains open in [T043 and T046](tasks.md).
 
 ## User Scenarios & Testing
 
@@ -97,4 +99,4 @@ Blue's Java Score and disk render actions establish ordinary playback, project s
 
 - The first shared release qualifies fixed-tempo, supported stereo hardware profiles, instrument events and file-backed Tracks with verifiable timing. Established whole-project rendering covers the wider Csound language. Eligibility is visible at the point of use.
 - Render on Play is the application default. A saved project's machine-local override takes precedence. Modes describe how long audio remains active. Offline render-and-play is available in either.
-- Capture into the Score, unrestricted live instrument/effect graph editing, full Blue Live engine consolidation and stopped-transport external-input expansion are separate work. Existing Blue Live and audition retain exclusive operation where currently required. All four stories are part of the Blue 3.0.0 scope of this spec.
+- Capture into the Score, unrestricted live instrument/effect graph editing, full Blue Live engine consolidation and stopped-transport external-input expansion are separate work. Existing Blue Live and audition retain exclusive operation where currently required. All four stories are covered by this specification. Release availability depends on physical output qualification.

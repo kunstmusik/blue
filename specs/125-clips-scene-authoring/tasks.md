@@ -2,7 +2,7 @@
 
 **Input** [Specification](spec.md) · [Plan](plan.md) · [Data model](data-model.md) · [XML contract](contracts/project-xml.md) · [Authoring contract](contracts/authoring-and-placement.md) · [Quickstart](quickstart.md)
 
-**Target** Blue 3.1.0 on `codex/clip-launcher`. All paths below are relative to the worktree root. New files are named at their planned destinations.
+**Target** Blue 3.0.0 on `codex/clip-launcher`. All paths below are relative to the worktree root. New files are named at their planned destinations.
 
 ## Phase 1 — Setup
 
@@ -78,7 +78,7 @@
 
 ## Implementation strategy
 
-The MVP is US1 plus setup and foundation: a composer can author and reopen scenes in a clean or legacy project. US2 makes those scenes useful with real Score and Blue Live material. US3 completes the offline composing workflow by writing editable Score placements. Keep each increment on the 3.1.0 feature branch and validate its independent test before proceeding.
+The MVP is US1 plus setup and foundation: a composer can author and reopen scenes in a clean or legacy project. US2 makes those scenes useful with real Score and Blue Live material. US3 completes the offline composing workflow by writing editable Score placements. Keep each increment on the 3.0.0 feature branch and validate its independent test before proceeding.
 
 ## Phase 7: Convergence
 

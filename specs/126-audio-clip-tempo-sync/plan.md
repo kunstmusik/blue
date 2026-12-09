@@ -1,6 +1,6 @@
 # Implementation Plan — AudioClip import and tempo sync
 
-**Branch** `codex/clip-launcher` · **Spec** 126 · **Release** 3.1.0 · **Date** 2026-12-04 · [Feature specification](spec.md)
+**Branch** `codex/clip-launcher` · **Spec** 126 · **Release** 3.0.0 · **Date** 2026-12-04 · [Feature specification](spec.md)
 
 ## Summary
 

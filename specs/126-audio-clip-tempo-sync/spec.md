@@ -1,7 +1,7 @@
 # Feature Specification — AudioClip import and tempo sync
 
-**Feature branch** `codex/clip-launcher` · **Spec** 126 · **Release** 3.1.0
-**Created** 2026-12-04 · **Status** Complete for Blue 3.1.0. Verified on macOS, Windows and Linux. [Platform results](quickstart.md#hosted-platform-verification) · [Listening check](quickstart.md#listening-check)
+**Feature branch** `codex/clip-launcher` · **Spec** 126 · **Release** 3.0.0
+**Created** 2026-12-04 · **Status** Complete for Blue 3.0.0. Verified on macOS, Windows and Linux. [Platform results](quickstart.md#hosted-platform-verification) · [Listening check](quickstart.md#listening-check)
 
 A composer can stretch a recorded phrase directly on a Score Track or in a Clips bin while keeping its pitch. A recording used only on the timeline has the full editing workflow. A composer using scenes can also bring an audio file straight into a bin. Both workflows reference the original recording.
 

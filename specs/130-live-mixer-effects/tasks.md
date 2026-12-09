@@ -95,6 +95,8 @@ Run focused tests at each increment. Keep performance qualification opt-in and d
 
 ## Phase 8: Convergence
 
+The trailing review labels record the finding that originally prompted each task. `missing` means the code or evidence was absent, `partial` means some required behavior or coverage already existed, and `contradicts` means the observed behavior conflicted with the specification. The checkbox records the current status.
+
 - [x] T041 Make a previously unused, stock-valid effect audible through ordinary Add and Paste in a running session. Qualify the approved preparation and adoption design with two independent copies, a failed initialization, an untouched continuing voice and an independent PCM reference across advertised playback paths per US2/AC1–2, FR-001–004 and FR-006 (missing).
 - [x] T042 Restore a removed stateful effect with fresh internal state after its ten-second retirement, including Undo racing the final block and repeated removal/restoration beyond the available starting slots. Demonstrate the original project identity, freshly restored controls, a single contribution and bounded resources per US4/AC2, FR-007, FR-009 and FR-011 (partial).
 - [x] T043 Recover the running Mixer after a lost acknowledgement or stale audible base in `live-mixer-reconciliation.ts`. Query the actual adopted revision and owners, reconcile a later independent authored edit, and exercise a delayed receipt with two subsequent commits without replaying a stale graph per FR-010 and FR-011 (partial).

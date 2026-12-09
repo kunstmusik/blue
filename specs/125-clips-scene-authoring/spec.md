@@ -1,8 +1,8 @@
 # Feature Specification — Clips panel and scene authoring
 
-**Feature branch** `codex/clip-launcher` · **Spec** 125 · **Release** 3.1.0
+**Feature branch** `codex/clip-launcher` · **Spec** 125 · **Release** 3.0.0
 
-**Created** 2026-12-03 · **Status** Closed for Blue 3.1.0 on 2026-12-04
+**Created** 2026-12-03 · **Status** Closed for Blue 3.0.0 on 2026-12-04
 
 A composer can create SoundObjects in **Clips**, launch individual clips or whole scenes on a shared musical grid through Runtime Score, and turn a scene into editable Score material. A scene can contain a one-bar drum loop, a four-bar bass phrase and a one-shot cymbal. Each keeps its own length. Choosing a span controls only how much to write into Score. All authoring works with the audio engine stopped.
 
@@ -120,4 +120,4 @@ Scenes are a Blue 3.1 project extension. A legacy project starts with zero scene
 ## Assumptions and release scope
 
 - New copies default to One-shot, preserving a single Score placement. Loop is a per-clip authoring choice, independent of internal file looping or SoundObject repeat. Scene rows impose no global clip length. Placement duration is chosen per operation.
-- Blue 3.1.0 includes direct bin authoring, quantized launching on a Clips performance and Score transfer. Score and Clips each use the realtime transport in their own performance. Stop an active Score or audition before launching Clips. Per-clip grid overrides, simultaneous Score/launcher Track takeover and Return to Score, capture, recording, configurable creation defaults and automatic Set conversion are later work. [Runtime Score scheduling](../124-runtime-score-scheduling/spec.md)
+- Blue 3.0.0 includes direct bin authoring, quantized launching on a Clips performance and Score transfer. Score and Clips each use the realtime transport in their own performance. Stop an active Score or audition before launching Clips. Per-clip grid overrides, simultaneous Score/launcher Track takeover and Return to Score, capture, recording, configurable creation defaults and automatic Set conversion are later work. [Runtime Score scheduling](../124-runtime-score-scheduling/spec.md)
