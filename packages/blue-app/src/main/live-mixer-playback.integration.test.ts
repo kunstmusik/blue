@@ -29,7 +29,10 @@ import {
 } from '@blue/data/test-support';
 import { expect, it, vi } from 'vite-plus/test';
 import { buildWavBytes } from '../../../blue-data/src/test-support/audio-fixtures';
-import { createSharedPlaybackProject } from '../../../blue-data/src/test-support/shared-playback-project';
+import {
+  createSharedPlaybackProject,
+  createSharedPlaybackStemWav,
+} from '../../../blue-data/src/test-support/shared-playback-project';
 import {
   getBsbWidgetSnapshotId,
   getMixerChannelSnapshotId,
@@ -158,7 +161,11 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
       getCsoundLibraryPath: () => process.env.CSOUND_LIBRARY_PATH ?? '',
     });
     const bridge = new EngineBridge(window, enginePath, undefined, undefined, 'realtime', runtime);
-    const fixture = createSharedPlaybackProject();
+    const standaloneClockTrial = profile === 'standalone Clips' && !automationTrial;
+    const standaloneScoreAudio = requireColdMixer && standaloneClockTrial;
+    const stemPath = standaloneScoreAudio ? 'score-audio-stem.wav' : undefined;
+    if (stemPath) await writeFile(join(directory, stemPath), createSharedPlaybackStemWav());
+    const fixture = createSharedPlaybackProject({ stemPath });
     bridge.setOutputCallback((message, stream) => {
       if (stream === 'stderr') process.stderr.write(message);
     });
@@ -175,20 +182,18 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
     const data = exactColdReference
       ? new BlueData()
       : BlueData.loadFromString(fixture.data.saveToString());
-    const standaloneClockTrial = profile === 'standalone Clips' && !automationTrial;
     const libraryOpcode = 'BlueLibraryFixtureFilter';
-    // This Score fixture gives a project macro and private UDO the same authored name.
-    const macroGain = verifyFinalRetirement ? ` * $${libraryOpcode}` : '';
-    const libraryDependency = () => {
+    // The project macro shares its name with the filter's private UDO.
+    const macroGain = verifyFinalRetirement || standaloneScoreAudio ? ` * $${libraryOpcode}` : '';
+    const libraryDependency = (gain = macroGain) => {
       const opcode = new OpcodeDefinition();
       opcode.setName(libraryOpcode);
       opcode.setOutTypes('a');
       opcode.setInTypes('ak');
-      opcode.setCode(`aInput, kCutoff xin\naWet butterlp aInput, kCutoff\nxout aWet${macroGain}`);
+      opcode.setCode(`aInput, kCutoff xin\naWet butterlp aInput, kCutoff\nxout aWet${gain}`);
       return opcode;
     };
-    if (verifyFinalRetirement)
-      data.getGlobalOrcSco().setGlobalOrc(`#define ${libraryOpcode} #0.5#`);
+    if (macroGain) data.getGlobalOrcSco().setGlobalOrc(`#define ${libraryOpcode} #0.5#`);
     if (exactColdReference) {
       const properties = data.getProjectProperties();
       properties.diskKsmps = properties.ksmps;
@@ -346,6 +351,8 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
           liveMixer: bridge.getLiveMixerCompileOptions(),
         }),
       async start(prepared, candidate, owner, isCurrent, onClipsStatus, onClipsReadersClosed) {
+        if (standaloneScoreAudio)
+          expect(prepared.startup.csdText).toContain('#define INVERSE_POWER(');
         const result = await bridge.playCSD(
           prepared.startup.csdText,
           prepared.startup.parameters,
@@ -656,6 +663,7 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
           automate = false,
           normalized = false,
         ) => {
+          const gain = standaloneScoreAudio && automate ? ' * ($M_PI / 4)' : macroGain;
           const authored = makeEffect(
             name,
             `aFiltered ${libraryOpcode} ain1, <cutoff>${normalized ? ' * 4000' : ''}\n` +
@@ -663,7 +671,7 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
                 ? 'kFile strcmpk <filePath>, "new.wav"\n' +
                   'aout1 = aFiltered * (0.25 + abs(kFile) * 0.25)\n'
                 : 'kFileLength strlenk <filePath>\naout1 = aFiltered * (kFileLength / 64)\n') +
-              `aout2 = ain2${macroGain}`,
+              `aout2 = ain2${gain}`,
           );
           if (automationTrial)
             authored.setCode(
@@ -676,7 +684,7 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
                   ].join('\n')
                 : 'aout1 = ain1\naout2 = ain2',
             );
-          authored.getOpcodeList().addOpcode(libraryDependency());
+          authored.getOpcodeList().addOpcode(libraryDependency(gain));
           const slider = new BSBHSlider();
           slider.id = 'cutoff-widget';
           slider.objectName = 'cutoff';
@@ -1402,8 +1410,13 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
             mismatch,
             `first differing sample ${mismatch}: native ${actual[mismatch]}, reference ${correct[mismatch]}; first effect at ${added.frame}, second at ${pasted.frame}`,
           ).toBe(-1);
-          const firstDifferentFrame = (pcm: Float64Array) =>
-            Math.floor(actual.findIndex((sample, index) => sample !== pcm[index]) / channels);
+          const firstDifferentFrame = (pcm: Float64Array, lane?: number) =>
+            Math.floor(
+              actual.findIndex(
+                (sample, index) =>
+                  (lane === undefined || index % channels === lane) && sample !== pcm[index],
+              ) / channels,
+            );
           if (profile === 'Always On parked') {
             expect(firstDifferentFrame(none)).toBeGreaterThanOrEqual(scoreEntry!.frame);
           } else {
@@ -1411,6 +1424,10 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
           }
           expect(firstDifferentFrame(oneCopy)).toBe(pasted.frame);
           if (standaloneClockTrial) {
+            for (const lane of [0, 1]) {
+              expect(firstDifferentFrame(none, lane)).toBe(added.frame);
+              expect(firstDifferentFrame(oneCopy, lane)).toBe(pasted.frame);
+            }
             const pastedEffect = findMixerEffect(
               project.read().data!,
               paste.insertedIdentity,
@@ -1459,15 +1476,11 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
             const withoutUndo = await reference('expired-no-undo', changes.slice(0, -1));
             expect(firstDifferentFrame(withoutUndo)).toBe(changes.at(-1)!.frame);
           }
-          if (monoTrack || macroGain) {
-            const firstRightChange = actual.findIndex(
-              (sample, index) => index % channels === 1 && none[index] !== sample,
-            );
-            expect(Math.floor(firstRightChange / channels)).toBe(added.frame);
-          } else {
-            expect(
-              actual.every((sample, index) => index % channels === 0 || sample === none[index]),
-            ).toBe(true);
+          if (!standaloneScoreAudio) {
+            const firstAffectedFrame = monoTrack || macroGain ? added.frame : -1;
+            for (let lane = 1; lane < channels; lane++) {
+              expect(firstDifferentFrame(none, lane)).toBe(firstAffectedFrame);
+            }
           }
           expect(actual.some((sample, index) => index % channels === 1 && sample !== 0)).toBe(true);
         }
