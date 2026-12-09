@@ -17,7 +17,8 @@ export interface BarRendererProps {
   durationBeats: number;
   startBeats?: number;
   audioClipClock?: TimeConversionContext;
-  audioClipProjectStart?: number;
+  /** Absolute Score position when the bar is placed inside an already-positioned wrapper. */
+  timelineStartBeats?: number;
   audioClipPreview?: {
     fadeInBeats?: number;
     fadeOutBeats?: number;

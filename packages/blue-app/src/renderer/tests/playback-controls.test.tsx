@@ -3,13 +3,16 @@
 import React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createEmptyProjectEditorSnapshot } from '../../shared/project-editor';
+import type { SharedPlaybackStatus } from '../../shared/clip-playback';
 import type { RuntimeScorePlaybackStatus } from '../../shared/runtime-score-playback';
 import PlaybackControls from '../components/menu-bar/PlaybackControls';
 import ToolbarDisplays from '../components/menu-bar/ToolbarDisplays';
 import { buildPlayheadDisplayState } from '../components/menu-bar/toolbar-formatters';
 import { TimeBase } from '../../shared/time-base';
+import { useLiveTimePointerBeats } from '../components/workbench/panels/score/use-live-time-pointer-beats';
 import { __testResetPlaybackSessionWatermark, usePlaybackStore } from '../stores/playback-store';
 import { useProjectStore } from '../stores/project-store';
 
@@ -354,4 +357,107 @@ describe('Runtime Score controls', () => {
 
     act(() => root.unmount());
   });
+});
+
+it('uses the same applied shared beat in the toolbar and Score across seeks, pauses, and disablement', async () => {
+  const snapshot = createEmptyProjectEditorSnapshot();
+  useProjectStore.getState().setProjectInfo({
+    ...snapshot,
+    loaded: true,
+    documentId: 'shared-score',
+    sessionId: 7,
+    transport: {
+      ...snapshot.transport,
+      renderStartTime: 12,
+      tempoMap: {
+        enabled: true,
+        visible: true,
+        points: [
+          { beat: 0, tempo: 60, curveType: 'constant' },
+          { beat: 4, tempo: 120, curveType: 'constant' },
+        ],
+      },
+    },
+  });
+  const running: SharedPlaybackStatus = {
+    sequence: '1',
+    available: true,
+    fence: {
+      documentId: 'shared-score',
+      sessionId: 7,
+      documentRevision: 0,
+      generation: '1',
+      runToken: '1',
+      appliedRevision: '1',
+    },
+    saved: true,
+    override: null,
+    desired: 'alwaysOn',
+    effective: 'alwaysOn',
+    readiness: 'ready',
+    transport: 'playing',
+    scoreParticipating: false,
+    positionBeat: 14,
+    bpm: 60,
+    sampleRate: 48000,
+    tracks: [],
+  };
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  function ScorePointer() {
+    return <output data-score-pointer>{useLiveTimePointerBeats()}</output>;
+  }
+
+  const request = vi.fn().mockResolvedValue({ ok: false, reason: 'Track state changed.' });
+  vi.stubGlobal('blueAPI', { requestSharedPlayback: request });
+  const showError = vi.spyOn(toast, 'error').mockReturnValue('');
+  const accept = usePlaybackStore.getState().acceptSharedPlaybackStatus;
+  try {
+    act(() =>
+      root.render(
+        <>
+          <PlaybackControls />
+          <ToolbarDisplays />
+          <ScorePointer />
+        </>,
+      ),
+    );
+    const beat = () => container.querySelector('.toolbar-display-main--playhead')?.textContent;
+    const time = () => container.querySelector('.toolbar-display-secondary--playhead')?.textContent;
+    const pointer = () => container.querySelector('[data-score-pointer]')?.textContent;
+
+    act(() => accept(running));
+    expect(beat()).toBe('14.00');
+    expect(time()).toContain('0:09.000');
+    expect(pointer()).toBe('14');
+    expect(usePlaybackStore.getState().clock).toBeNull();
+
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Join Score"]')?.click(),
+    );
+    expect(request).toHaveBeenCalledWith({ ...running.fence, type: 'join-score' });
+    expect(showError).toHaveBeenCalledWith('Could not join Score', {
+      description: 'Track state changed.',
+    });
+
+    act(() => accept({ ...running, sequence: '2', transport: 'paused', positionBeat: 6 }));
+    expect(beat()).toBe('6.00');
+    expect(time()).toContain('0:05.000');
+    expect(pointer()).toBe('6');
+    expect(container.querySelector('[aria-label="Resume playback"]')).not.toBeNull();
+
+    act(() => {
+      accept({ ...running, sequence: '3', available: false });
+      accept(running);
+    });
+    expect(beat()).toBe('12.00');
+    expect(pointer()).toBe('');
+    expect(container.querySelector('[aria-label="Pause playback"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Join Score"]')).toBeNull();
+    expect(usePlaybackStore.getState().sharedPlaybackStatus?.available).toBe(false);
+  } finally {
+    act(() => root.unmount());
+    showError.mockRestore();
+  }
 });

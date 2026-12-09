@@ -2351,11 +2351,13 @@ export default function TrackLayerGroupCanvas({
             }
           }}
         >
-          <div
-            role="status"
-            className="pointer-events-none absolute left-1 top-1 z-20 rounded bg-app-overlay px-2 text-app-text empty:hidden"
-          >
-            {placementFeedback}
+          <div className="pointer-events-none absolute inset-x-0 top-1 z-20">
+            <div
+              role="status"
+              className="sticky left-1 w-fit rounded bg-app-overlay px-2 text-app-text empty:hidden"
+            >
+              {placementFeedback}
+            </div>
           </div>
           <ScoreObjectColorPicker ref={colorPickerRef} onSelect={handleColorSelected} />
           {rows.map(({ layer, height }, layerIndex) => {
@@ -2448,7 +2450,7 @@ export default function TrackLayerGroupCanvas({
                           startBeats={0}
                           audioClipPreview={audioPreview}
                           audioClipClock={audioClipClock}
-                          audioClipProjectStart={timing.startBeats}
+                          timelineStartBeats={timing.startBeats}
                           selected={selectedObjectIds.has(item.objectId)}
                           pixelsPerBeat={pixelsPerBeat}
                           pixelsPerSecond={tempo > 0 ? (pixelsPerBeat * tempo) / 60 : pixelsPerBeat}

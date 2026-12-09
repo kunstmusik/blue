@@ -13,6 +13,7 @@ import {
   type RuntimeScorePlaybackStatus,
 } from '../../shared/runtime-score-playback';
 import { getProjectDocumentId, useProjectStore } from './project-store';
+import { requestSharedPlayback } from '../hooks/use-shared-playback';
 
 function showPlaybackError(message?: string): void {
   toast.error('Playback failed', {
@@ -566,6 +567,21 @@ export function transitionPlaybackLifecycle(
 }
 
 type RuntimeTransportAction = 'pause' | 'resume' | 'stop';
+type SharedTransportAction = 'join-score' | 'pause' | 'resume';
+
+function isSharedPlaybackActive(status: SharedPlaybackStatus | null): boolean {
+  return (
+    status?.available === true &&
+    status.readiness === 'ready' &&
+    status.transport !== 'stopped' &&
+    status.transport !== 'completed'
+  );
+}
+
+export function selectSharedPlayheadBeat(state: PlaybackState): number | null {
+  const status = state.sharedPlaybackStatus;
+  return isSharedPlaybackActive(status) ? (status?.positionBeat ?? null) : null;
+}
 
 export interface PlaybackState {
   lifecycle: PlaybackLifecycle;
@@ -617,6 +633,7 @@ export interface PlaybackActions {
     positionBeat?: number,
   ) => Promise<void>;
   seekRuntimeScore: (positionBeat: number) => Promise<void>;
+  controlSharedPlayback: (type: SharedTransportAction) => Promise<void>;
   /** Explicit user toggle (toolbar, native menu, `F`): persists immediately. */
   toggleFollowPlayback: () => void;
   /** Explicit user action: updates active + saved follow and persists it. */
@@ -690,17 +707,18 @@ function syncSharedDisplayTimer(intervalMs: number): void {
  */
 export function usePlaybackDisplayTicker(active: boolean): void {
   const playbackFps = usePlaybackStore((s) => s.playbackFps);
+  const hasClock = usePlaybackStore((s) => s.clock !== null);
   const intervalMs = getPlaybackDisplayTickMs(playbackFps);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || !hasClock) return;
     activeDisplayTickerConsumers += 1;
     syncSharedDisplayTimer(intervalMs);
     return () => {
       activeDisplayTickerConsumers = Math.max(0, activeDisplayTickerConsumers - 1);
       syncSharedDisplayTimer(intervalMs);
     };
-  }, [active, intervalMs]);
+  }, [active, hasClock, intervalMs]);
 }
 
 export const IDLE_PLAYBACK_DISPLAY: Readonly<PlaybackDisplayState> = Object.freeze({
@@ -840,7 +858,11 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       return;
     }
     const shared = get().sharedPlaybackStatus;
-    if (shared?.fence && (shared.transport === 'playing' || shared.transport === 'paused')) {
+    if (
+      shared?.available &&
+      shared.fence &&
+      (shared.transport === 'playing' || shared.transport === 'paused')
+    ) {
       const fence = shared.fence;
       try {
         const reply = await window.blueAPI.requestSharedPlayback?.({
@@ -914,15 +936,12 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       const runtime = get().runtimeScoreStatus;
       const shared = get().sharedPlaybackStatus;
       if (
-        shared?.fence &&
+        shared?.available &&
+        shared.fence &&
         (shared.transport === 'paused' ||
           (shared.transport === 'playing' && !shared.scoreParticipating))
       ) {
-        const result = await window.blueAPI.requestSharedPlayback?.({
-          ...shared.fence,
-          type: shared.transport === 'paused' ? 'resume' : 'join-score',
-        });
-        if (result && !result.ok) set({ runtimeControlError: result.reason });
+        await get().controlSharedPlayback(shared.transport === 'paused' ? 'resume' : 'join-score');
         return;
       }
       if (runtime?.path === 'runtime' && runtime.transport === 'draining') {
@@ -1337,44 +1356,61 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       restoreFollowFromSaved(get(), set);
     },
 
+    // Native shared transport owns its applied beat, including backward seeks and paused
+    // positions. The legacy sample clock remains exclusive to static playback and audition.
     acceptSharedPlaybackStatus: (status) => {
       const project = useProjectStore.getState();
       const state = get();
+      const fence = status.fence;
       if (
-        !status.available ||
-        !status.fence ||
-        status.fence.documentId !== project.documentId ||
-        status.fence.sessionId !== project.sessionId ||
+        (fence
+          ? fence.documentId !== project.documentId || fence.sessionId !== project.sessionId
+          : status.available) ||
         (state.sharedPlaybackStatus &&
           BigInt(state.sharedPlaybackStatus.sequence) >= BigInt(status.sequence))
       )
         return;
-      const active = status.transport !== 'stopped' && status.transport !== 'completed';
-      const previous = state.sharedPlaybackStatus;
-      const wasActive =
-        previous && previous.transport !== 'stopped' && previous.transport !== 'completed';
+
+      const active = isSharedPlaybackActive(status);
+      const wasActive = isSharedPlaybackActive(state.sharedPlaybackStatus);
       if (active && !wasActive) state.setStatus({ status: 'playing', auditioning: false });
       if (!active && wasActive)
         state.setStatus({
           status: status.readiness === 'failed' ? 'error' : 'stopped',
           message: status.reason,
         });
-      const anchor = get().transportAnchor;
-      const elapsed =
-        anchor && status.positionBeat !== undefined && status.bpm && status.sampleRate
-          ? (Math.max(0, status.positionBeat - anchor.renderStartTime) * 60) / status.bpm
-          : undefined;
       set({
         sharedPlaybackStatus: status,
-        ...(active &&
-          elapsed !== undefined && {
-            display: {
-              elapsedSeconds: elapsed,
-              sampleFrames: Math.round(elapsed * status.sampleRate!),
-              source: 'engine-authority',
-            },
-          }),
+        ...(active && { clock: null, display: IDLE_PLAYBACK_DISPLAY }),
       });
+    },
+
+    controlSharedPlayback: async (type) => {
+      const status = get().sharedPlaybackStatus;
+      if (!status?.available || !status.fence || status.readiness !== 'ready') return;
+      const fence = status.fence;
+      try {
+        await requestSharedPlayback(fence, { type });
+      } catch (error) {
+        const latest = get().sharedPlaybackStatus;
+        if (
+          latest?.available &&
+          latest.fence?.documentId === fence.documentId &&
+          latest.fence.sessionId === fence.sessionId &&
+          latest.fence.generation === fence.generation &&
+          latest.fence.runToken === fence.runToken
+        ) {
+          const title =
+            type === 'join-score'
+              ? 'Could not join Score'
+              : type === 'pause'
+                ? 'Could not pause playback'
+                : 'Could not resume playback';
+          toast.error(title, {
+            description: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
     },
 
     acceptRuntimeScoreStatus: (status) => {
@@ -1457,7 +1493,8 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       set((state) => {
         if (
           isPlaybackLifecycleTerminal(state.lifecycle) ||
-          state.runtimeScoreStatus?.path === 'runtime'
+          state.runtimeScoreStatus?.path === 'runtime' ||
+          isSharedPlaybackActive(state.sharedPlaybackStatus)
         ) {
           return state;
         }
@@ -1647,12 +1684,18 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
   Symbol.for('blue.renderer.runtimeScoreSeekHandler')
 ] = (positionBeat) => {
   const { runtimeScoreStatus: status, sharedPlaybackStatus: shared } = usePlaybackStore.getState();
-  if (shared?.fence && (shared.transport === 'playing' || shared.transport === 'paused')) {
+  if (
+    shared?.available &&
+    shared.fence &&
+    (shared.transport === 'playing' || shared.transport === 'paused')
+  ) {
     const expected = shared.fence;
     return () => {
       const playback = usePlaybackStore.getState();
-      const current = playback.sharedPlaybackStatus?.fence;
+      const latest = playback.sharedPlaybackStatus;
+      const current = latest?.fence;
       if (
+        latest?.available &&
         current?.generation === expected.generation &&
         current.runToken === expected.runToken &&
         current.documentId === expected.documentId

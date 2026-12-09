@@ -34,8 +34,8 @@ export default function AudioClipBar({
   item,
   audioClipPreview,
   audioClipClock,
-  audioClipProjectStart = item.startBeats,
   startBeats = item.startBeats,
+  timelineStartBeats = startBeats,
   selected,
   pixelsPerBeat,
   pixelsPerSecond,
@@ -53,9 +53,9 @@ export default function AudioClipBar({
   const sourceSecondsAtPixel = useMemo(() => {
     if (br.kind !== 'audioClip' || sourceStart === undefined) return undefined;
     if (audioClipClock && !isSyncedAudioClipMode(br.excerpt?.mode)) {
-      const firstSecond = beatsToSeconds(audioClipProjectStart, audioClipClock);
+      const firstSecond = beatsToSeconds(timelineStartBeats, audioClipClock);
       const elapsed = (pixel: number) =>
-        beatsToSeconds(audioClipProjectStart + pixel / Math.max(1, pixelsPerBeat), audioClipClock) -
+        beatsToSeconds(timelineStartBeats + pixel / Math.max(1, pixelsPerBeat), audioClipClock) -
         firstSecond;
       if (!br.reverse) return (pixel: number) => Math.max(0, sourceStart) + elapsed(pixel);
       const firstSourceSecond = sourceEnd ?? (br.sourceDurationSeconds ?? 0) - sourceStart;
@@ -65,7 +65,7 @@ export default function AudioClipBar({
       return (pixel: number) => sourceEnd - ((pixel + 0.5) / width) * (sourceEnd - sourceStart);
     }
     return undefined;
-  }, [audioClipClock, audioClipProjectStart, br, pixelsPerBeat, sourceEnd, sourceStart, width]);
+  }, [audioClipClock, timelineStartBeats, br, pixelsPerBeat, sourceEnd, sourceStart, width]);
   if (br.kind !== 'audioClip') return null;
 
   const barHeight = rowHeight;
@@ -169,7 +169,7 @@ export default function AudioClipBar({
             br.excerpt || sourceSecondsAtPixel ? 128 : (pixelsPerSecond ?? pixelsPerBeat)
           }
           pixelsPerBeat={pixelsPerBeat}
-          timelineLeftPx={left}
+          timelineLeftPx={timelineStartBeats * pixelsPerBeat}
           width={Math.max(width - 2, 0)}
           height={Math.max(h, 1)}
           color={waveColor}

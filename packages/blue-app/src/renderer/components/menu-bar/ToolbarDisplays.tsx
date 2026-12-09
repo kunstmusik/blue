@@ -10,6 +10,7 @@ import * as ContextMenu from '@radix-ui/react-context-menu';
 import { Check, ChevronRight } from 'lucide-react';
 import {
   createIdlePlaybackDisplayState,
+  selectSharedPlayheadBeat,
   usePlaybackDisplayTicker,
   usePlaybackStore,
   type PlaybackStatus,
@@ -71,13 +72,14 @@ const PlayheadDisplayCard = memo(
     const clock = usePlaybackStore((state) => state.clock);
     const storeDisplay = usePlaybackStore((state) => state.display);
     const transportAnchor = usePlaybackStore((state) => state.transportAnchor);
+    const sharedBeat = usePlaybackStore(selectSharedPlayheadBeat);
     const runtime = usePlaybackStore((state) =>
       state.runtimeScoreStatus?.path === 'runtime' ? state.runtimeScoreStatus : null,
     );
     const isLive = isLivePlaybackStatus(status);
     const hasActiveRuntime =
       runtime !== null && !isTerminalRuntimeScoreTransport(runtime.transport);
-    usePlaybackDisplayTicker(isLive && !hasActiveRuntime);
+    usePlaybackDisplayTicker(isLive && sharedBeat === null && !hasActiveRuntime);
     const display = clock && isLive ? storeDisplay : createIdlePlaybackDisplayState();
 
     const playhead = useMemo(() => {
@@ -101,9 +103,12 @@ const PlayheadDisplayCard = memo(
           hasClock: clock !== null,
           elapsedSeconds: display.elapsedSeconds,
           source: display.source,
-          appliedPosition: hasActiveRuntime
-            ? { beat: runtime.positionBeat, seconds: runtime.positionSeconds }
-            : undefined,
+          appliedPosition:
+            sharedBeat !== null
+              ? { beat: sharedBeat }
+              : hasActiveRuntime
+                ? { beat: runtime.positionBeat, seconds: runtime.positionSeconds }
+                : undefined,
         },
         {
           primaryMode,
@@ -124,6 +129,7 @@ const PlayheadDisplayCard = memo(
       clock,
       display.elapsedSeconds,
       display.source,
+      sharedBeat,
       runtime,
       primaryMode,
       secondaryMode,

@@ -264,6 +264,27 @@ describe('AudioClip bar renderer', () => {
       expect(geometry?.segments).toEqual([0.5, 0, 20, 0.5, 20, 40]);
     });
 
+    it('draws reversed source samples after leading out-of-range pixels', () => {
+      const geometry = buildWaveformSegments(
+        {
+          key: 'source',
+          filePath: 'source.wav',
+          pixelSecond: 1,
+          loading: false,
+          sourceDurationSeconds: 4,
+          channels: [{ min: [-1, -0.75, -0.5, -0.25], max: [1, 0.75, 0.5, 0.25] }],
+        },
+        {
+          width: 7,
+          height: 20,
+          pixelsPerBeat: 1,
+          sourceSecondsAtPixel: (pixel) => 5 - pixel,
+        },
+      );
+
+      expect(geometry?.segments).toEqual([2.5, 7.5, 12.5, 3.5, 5, 15, 4.5, 2.5, 17.5, 5.5, 0, 20]);
+    });
+
     it('projects each Original-speed pixel through its own elapsed source time', () => {
       const values = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
       const geometry = buildWaveformSegments(

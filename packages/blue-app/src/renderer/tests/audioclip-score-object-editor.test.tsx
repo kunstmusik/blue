@@ -534,7 +534,7 @@ describe('AudioClipScoreObjectEditor — Compact UI, TimeUnits, Processing, and 
         root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={() => {}} />);
       });
       const descriptionId = container!
-        .querySelector('[role="img"]')
+        .querySelector('[role="group"][aria-label="Recording waveform and source beat grid"]')
         ?.getAttribute('aria-describedby');
       expect(document.getElementById(descriptionId!)?.textContent).toBe(description);
     },
@@ -549,7 +549,9 @@ describe('AudioClipScoreObjectEditor — Compact UI, TimeUnits, Processing, and 
       reverse: true,
     });
     act(() => root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={() => {}} />));
-    const description = container!.querySelector('[role="img"]')!.getAttribute('aria-describedby')!;
+    const description = container!
+      .querySelector('[role="group"][aria-label="Recording waveform and source beat grid"]')!
+      .getAttribute('aria-describedby')!;
     expect(document.getElementById(description)?.textContent).toBe(
       'Fade in from 3.250 to 3.500 source seconds. Fade out from 1.500 to 2.000 source seconds.',
     );
@@ -603,7 +605,9 @@ describe('AudioClipScoreObjectEditor — Compact UI, TimeUnits, Processing, and 
       expect([yAt('in', 240), yAt('in', 280), yAt('in', 320)]).toEqual([0, 14, 16]);
       expect([yAt('out', 80), yAt('out', 120), yAt('out', 160)]).toEqual([16, 4, 0]);
 
-      const viewport = container!.querySelector('[role="img"]')!;
+      const viewport = container!.querySelector(
+        '[role="group"][aria-label="Recording waveform and source beat grid"]',
+      )!;
       const zoomInAt = (clientX: number) =>
         act(() =>
           viewport.dispatchEvent(
@@ -701,7 +705,7 @@ describe('AudioClipScoreObjectEditor — Compact UI, TimeUnits, Processing, and 
       root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={() => {}} />);
     });
     const descriptionId = container!
-      .querySelector('[role="img"]')
+      .querySelector('[role="group"][aria-label="Recording waveform and source beat grid"]')
       ?.getAttribute('aria-describedby');
     expect(document.getElementById(descriptionId!)?.textContent).toBe(
       'Fade in from 1.500 to 1.750 source seconds.',
@@ -1414,7 +1418,7 @@ describe('AudioClipScoreObjectEditor — Compact UI, TimeUnits, Processing, and 
       // 5. Alt+drag on waveform body inside active excerpt performs slip edit
       onPatch.mockClear();
       const viewport = container!.querySelector<HTMLElement>(
-        '[role="img"][aria-label="Recording waveform and source beat grid"]',
+        '[role="group"][aria-label="Recording waveform and source beat grid"]',
       )!;
       act(() => {
         viewport.dispatchEvent(

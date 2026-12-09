@@ -1,5 +1,6 @@
 import { useEffect, type RefObject } from 'react';
 import {
+  selectSharedPlayheadBeat,
   usePlaybackStore,
   type PlaybackClockState,
   type PlaybackStatus,
@@ -34,10 +35,11 @@ export function useLiveTimePointerBeats(overrideTimePointerBeats?: number | null
   const clockElapsed = usePlaybackStore((s) => (hasOverride ? 0 : s.display.elapsedSeconds));
   const transportAnchor = usePlaybackStore((s) => (hasOverride ? null : s.transportAnchor));
   const appliedBeat = usePlaybackStore((state) => {
+    if (hasOverride) return null;
+    const sharedBeat = selectSharedPlayheadBeat(state);
+    if (sharedBeat !== null) return sharedBeat;
     const runtime = state.runtimeScoreStatus;
-    return !hasOverride &&
-      runtime?.path === 'runtime' &&
-      !isTerminalRuntimeScoreTransport(runtime.transport)
+    return runtime?.path === 'runtime' && !isTerminalRuntimeScoreTransport(runtime.transport)
       ? runtime.positionBeat
       : null;
   });

@@ -565,6 +565,7 @@ export function buildWaveformSegments(
       if (looping) {
         sampleIndex = ((sampleIndex % sampleCount) + sampleCount) % sampleCount;
       } else if (sampleIndex < 0 || sampleIndex >= sampleCount) {
+        if (options.sourceSecondsAtPixel) continue;
         break;
       }
       const min = channel.min[sampleIndex] ?? 0;

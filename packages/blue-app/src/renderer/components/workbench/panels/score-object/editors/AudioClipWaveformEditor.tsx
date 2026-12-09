@@ -27,6 +27,7 @@ import { registerHistoryEditorSettlement } from '../../../../../lib/history-scop
 import { getProjectDocumentRevision, useProjectStore } from '../../../../../stores/project-store';
 import { cn } from '../../../../../lib/cn';
 import {
+  navigatePopoutMenu,
   PopoutContextMenuPortal,
   portalEventIsolationProps,
 } from '../../../../../hooks/host-portals';
@@ -243,6 +244,21 @@ function AudioClipWaveformEditorContent({
     [document.target, onError, onPatch],
   );
 
+  const commitFade = useCallback(
+    (side: 'fade-in' | 'fade-out', duration: number) => {
+      onError('');
+      onPatch(
+        {
+          type: 'updateTypeSpecificEditor',
+          target: document.target,
+          patch: side === 'fade-in' ? { fadeIn: duration } : { fadeOut: duration },
+        },
+        { label: 'Edit Audio Clip Fades' },
+      );
+    },
+    [document.target, onError, onPatch],
+  );
+
   const outputSecondsPerSourceSecond = useMemo(() => {
     const srcSpan = Math.max(1e-6, canonicalEnd - canonicalStart);
     if (isSyncedAudioClipMode(mode) && authoredBpm && fadeDurationSeconds > 0) {
@@ -400,28 +416,9 @@ function AudioClipWaveformEditorContent({
             return;
           }
           commitTiming({ kind: 'slip', startSeconds: finished.currentStart }, 'Slip Audio Clip');
-        } else if (finished.kind === 'fade-in') {
+        } else if (finished.kind === 'fade-in' || finished.kind === 'fade-out') {
           if (Math.abs(finished.currentFade - finished.initialFade) < 1e-6) return;
-          onError('');
-          onPatch(
-            {
-              type: 'updateTypeSpecificEditor',
-              target: document.target,
-              patch: { fadeIn: finished.currentFade },
-            },
-            { label: 'Edit Audio Clip Fades' },
-          );
-        } else if (finished.kind === 'fade-out') {
-          if (Math.abs(finished.currentFade - finished.initialFade) < 1e-6) return;
-          onError('');
-          onPatch(
-            {
-              type: 'updateTypeSpecificEditor',
-              target: document.target,
-              patch: { fadeOut: finished.currentFade },
-            },
-            { label: 'Edit Audio Clip Fades' },
-          );
+          commitFade(finished.kind, finished.currentFade);
         }
       };
 
@@ -434,6 +431,7 @@ function AudioClipWaveformEditorContent({
     },
     [
       cancelGesture,
+      commitFade,
       commitTiming,
       document.target,
       editor.excerpt,
@@ -687,6 +685,35 @@ function AudioClipWaveformEditorContent({
   const fadeOutHandlePx = secondsToPx(
     editor.reverse ? (fadeOutRange?.to ?? reverseEnd) : (fadeOutRange?.from ?? activeEnd),
   );
+  const maxFadeIn = Math.max(0, fadeDurationSeconds - editor.fadeOut);
+  const maxFadeOut = Math.max(0, fadeDurationSeconds - editor.fadeIn);
+  const handleFadeKey = (event: React.KeyboardEvent, side: 'fade-in' | 'fade-out') => {
+    const value = side === 'fade-in' ? editor.fadeIn : editor.fadeOut;
+    const max = side === 'fade-in' ? maxFadeIn : maxFadeOut;
+    const step = event.shiftKey ? 0.001 : 0.01;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowDown':
+        next = Math.max(0, value - step);
+        break;
+      case 'ArrowRight':
+      case 'ArrowUp':
+        next = Math.min(max, value + step);
+        break;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = max;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    cancelGesture();
+    if (Math.abs(next - value) > 1e-6) commitFade(side, next);
+  };
 
   const statusBadges: string[] = [];
   if (editor.gainDb !== 0) {
@@ -731,7 +758,7 @@ function AudioClipWaveformEditorContent({
         <ContextMenu.Trigger asChild>
           <div
             ref={viewportRef}
-            role="img"
+            role="group"
             tabIndex={0}
             aria-label="Recording waveform and source beat grid"
             aria-describedby={fades.length ? id + '-fades' : undefined}
@@ -971,50 +998,72 @@ function AudioClipWaveformEditorContent({
             )}
 
             {/* Top-corner Fade In handle */}
-            {canDraw && fadeDurationSeconds > 0 && (
-              <div
-                data-handle="fade-in"
-                title="Drag to adjust Fade In (Right-click for curve)"
-                className="absolute top-0.5 z-20 h-3.5 w-3.5 -translate-x-1/2 cursor-ew-resize rounded-sm border border-blue-border bg-app-surface-strong/90 hover:bg-app-accent"
-                style={{ left: Math.max(4, Math.min(size.width - 4, fadeInHandlePx)) }}
-                onPointerDown={(event) => {
-                  if (event.button !== 0) return;
-                  beginGesture(
-                    {
-                      kind: 'fade-in',
-                      startClientX: event.clientX,
-                      moved: false,
-                      initialFade: editor.fadeIn,
-                      currentFade: editor.fadeIn,
-                    },
-                    event,
-                  );
-                }}
-              />
-            )}
+            {canDraw &&
+              fadeDurationSeconds > 0 &&
+              fadeInHandlePx >= 0 &&
+              fadeInHandlePx <= size.width && (
+                <div
+                  role="slider"
+                  tabIndex={0}
+                  data-handle="fade-in"
+                  aria-label="Fade in handle"
+                  aria-valuemin={0}
+                  aria-valuemax={maxFadeIn}
+                  aria-valuenow={activeFadeIn}
+                  aria-valuetext={`${activeFadeIn.toFixed(3)} seconds`}
+                  title="Adjust Fade In (Arrow keys to nudge, right-click for curve)"
+                  className="absolute top-0.5 z-20 h-3.5 w-3.5 -translate-x-1/2 cursor-ew-resize rounded-sm border border-blue-border bg-app-surface-strong/90 hover:bg-app-accent focus-visible:outline-2 focus-visible:outline-app-focus"
+                  style={{ left: fadeInHandlePx }}
+                  onKeyDown={(event) => handleFadeKey(event, 'fade-in')}
+                  onPointerDown={(event) => {
+                    if (event.button !== 0) return;
+                    beginGesture(
+                      {
+                        kind: 'fade-in',
+                        startClientX: event.clientX,
+                        moved: false,
+                        initialFade: editor.fadeIn,
+                        currentFade: editor.fadeIn,
+                      },
+                      event,
+                    );
+                  }}
+                />
+              )}
 
             {/* Top-corner Fade Out handle */}
-            {canDraw && fadeDurationSeconds > 0 && (
-              <div
-                data-handle="fade-out"
-                title="Drag to adjust Fade Out (Right-click for curve)"
-                className="absolute top-0.5 z-20 h-3.5 w-3.5 -translate-x-1/2 cursor-ew-resize rounded-sm border border-blue-border bg-app-surface-strong/90 hover:bg-app-accent"
-                style={{ left: Math.max(4, Math.min(size.width - 4, fadeOutHandlePx)) }}
-                onPointerDown={(event) => {
-                  if (event.button !== 0) return;
-                  beginGesture(
-                    {
-                      kind: 'fade-out',
-                      startClientX: event.clientX,
-                      moved: false,
-                      initialFade: editor.fadeOut,
-                      currentFade: editor.fadeOut,
-                    },
-                    event,
-                  );
-                }}
-              />
-            )}
+            {canDraw &&
+              fadeDurationSeconds > 0 &&
+              fadeOutHandlePx >= 0 &&
+              fadeOutHandlePx <= size.width && (
+                <div
+                  role="slider"
+                  tabIndex={0}
+                  data-handle="fade-out"
+                  aria-label="Fade out handle"
+                  aria-valuemin={0}
+                  aria-valuemax={maxFadeOut}
+                  aria-valuenow={activeFadeOut}
+                  aria-valuetext={`${activeFadeOut.toFixed(3)} seconds`}
+                  title="Adjust Fade Out (Arrow keys to nudge, right-click for curve)"
+                  className="absolute top-0.5 z-20 h-3.5 w-3.5 -translate-x-1/2 cursor-ew-resize rounded-sm border border-blue-border bg-app-surface-strong/90 hover:bg-app-accent focus-visible:outline-2 focus-visible:outline-app-focus"
+                  style={{ left: fadeOutHandlePx }}
+                  onKeyDown={(event) => handleFadeKey(event, 'fade-out')}
+                  onPointerDown={(event) => {
+                    if (event.button !== 0) return;
+                    beginGesture(
+                      {
+                        kind: 'fade-out',
+                        startClientX: event.clientX,
+                        moved: false,
+                        initialFade: editor.fadeOut,
+                        currentFade: editor.fadeOut,
+                      },
+                      event,
+                    );
+                  }}
+                />
+              )}
 
             {/* Status badges */}
             {statusBadges.length > 0 && (
@@ -1040,7 +1089,11 @@ function AudioClipWaveformEditorContent({
         </ContextMenu.Trigger>
 
         <PopoutContextMenuPortal>
-          <ContextMenu.Content className="editor-context-menu" {...portalEventIsolationProps}>
+          <ContextMenu.Content
+            className="editor-context-menu"
+            onKeyDownCapture={navigatePopoutMenu}
+            {...portalEventIsolationProps}
+          >
             <ContextMenu.Item
               className="editor-context-menu__item"
               disabled={sourceLength <= 0}
@@ -1065,6 +1118,7 @@ function AudioClipWaveformEditorContent({
                 <PopoutContextMenuPortal>
                   <ContextMenu.SubContent
                     className="editor-context-menu"
+                    onKeyDownCapture={navigatePopoutMenu}
                     {...portalEventIsolationProps}
                   >
                     {FADE_TYPE_OPTIONS.map((opt) => (
@@ -1100,6 +1154,7 @@ function AudioClipWaveformEditorContent({
                 <PopoutContextMenuPortal>
                   <ContextMenu.SubContent
                     className="editor-context-menu"
+                    onKeyDownCapture={navigatePopoutMenu}
                     {...portalEventIsolationProps}
                   >
                     {FADE_TYPE_OPTIONS.map((opt) => (

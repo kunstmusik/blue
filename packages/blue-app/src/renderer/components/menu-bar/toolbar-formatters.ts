@@ -59,7 +59,7 @@ export interface ToolbarPlaybackSnapshot {
   hasClock: boolean;
   elapsedSeconds: number;
   source: ToolbarDisplaySource;
-  appliedPosition?: { beat: number; seconds: number };
+  appliedPosition?: { beat: number; seconds?: number };
 }
 
 export interface ToolbarPlayheadDisplayPreferences {
@@ -466,7 +466,10 @@ export function buildPlayheadDisplayState(
     preferences.syncSecondaryFormat ?? DEFAULT_SECONDARY_FORMAT,
   );
   if (playback.appliedPosition) {
-    const { beat, seconds } = playback.appliedPosition;
+    const { beat } = playback.appliedPosition;
+    const seconds =
+      playback.appliedPosition.seconds ??
+      createTempoMapAdapter(transport.tempoMap).beatsToSeconds(beat);
     return {
       primaryText: formatToolbarPosition(beat, primaryFormat, transport, seconds),
       secondaryText: secondaryFormat

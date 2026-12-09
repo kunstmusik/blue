@@ -12,7 +12,7 @@ import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vite-plus/test';
-import { page } from 'vite-plus/test/browser';
+import { page, userEvent } from 'vite-plus/test/browser';
 import { assignScoreObjectId, createScoreObjectEditorDocument } from '../../shared/project-editor';
 import AudioClipScoreObjectEditor from '../components/workbench/panels/score-object/editors/AudioClipScoreObjectEditor';
 import WaveformBody from '../components/workbench/panels/score/bar-renderers/WaveformBody';
@@ -247,7 +247,7 @@ it.each(['timeline', 'clips'] as const)(
               <AudioClipScoreObjectEditor document={editorDocument!} onPatch={onPatch} />,
             ),
           );
-          const waveform = page.getByRole('img', {
+          const waveform = page.getByRole('group', {
             name: 'Recording waveform and source beat grid',
           });
           await expect
@@ -306,6 +306,17 @@ it.each(['timeline', 'clips'] as const)(
         }
       }
       expect(onPatch).not.toHaveBeenCalled();
+      const fadeInHandle = page.getByRole('slider', { name: 'Fade in handle', exact: true });
+      await expect.element(fadeInHandle).toBeVisible();
+      (fadeInHandle.element() as HTMLElement).focus();
+      await userEvent.keyboard('{ArrowUp}');
+      expect(onPatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'updateTypeSpecificEditor',
+          patch: { fadeIn: expect.closeTo(0.41) },
+        }),
+        { label: 'Edit Audio Clip Fades' },
+      );
     } finally {
       await act(async () => root.unmount());
       window.blueAPI = original;

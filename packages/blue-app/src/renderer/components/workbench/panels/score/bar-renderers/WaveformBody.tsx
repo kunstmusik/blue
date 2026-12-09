@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ProjectAudioOwner } from '../../../../../../shared/audio-player-formats';
+import { useHostDocument } from '../../../../../hooks/use-host-document';
 import { useProjectStore } from '../../../../../stores/project-store';
 import { useScoreViewportBounds } from '../score-viewport-scroll';
 import {
@@ -127,7 +128,8 @@ export default function WaveformBody({
       ? width
       : Math.min(width, visibleEndBeats * pixelsPerBeat - waveformLeft);
 
-  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const hostDocument = useHostDocument();
+  const dpr = hostDocument?.defaultView?.devicePixelRatio || 1;
   const samplesPerPixel =
     renderStyle === 'envelope' ? Math.max(1, Math.min(2, Math.round(dpr))) : 1;
 
@@ -260,7 +262,7 @@ export default function WaveformBody({
       context.lineTo(x, segments[index + 2]!);
     }
     context.stroke();
-  }, [color, geometry, renderStyle]);
+  }, [color, geometry, hostDocument, renderStyle]);
 
   if (!geometry) return null;
 
