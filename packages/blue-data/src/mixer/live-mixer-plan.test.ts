@@ -35,6 +35,11 @@ describe('interactive mixer identity and binding projection', () => {
     expect(compileLiveMixerEffect(echo, { beat: 0 }).instrumentDefinition).toBeUndefined();
     echo.setCode('aout1,aout2 Color ain1,ain2');
     expect(compileLiveMixerEffect(echo, { beat: 0 }).instrumentDefinition).toBeUndefined();
+    echo.setCode('aout1 = ain1 * Color:i(1)\naout2 = ain2');
+    expect(compileLiveMixerEffect(echo, { beat: 0 }).instrumentDefinition).toBeUndefined();
+    echo.setCode('aout1 = ain1 * abs:i(-1)\naout2 = ain2');
+    expect(compileLiveMixerEffect(echo, { beat: 0 }).instrumentDefinition).toBeDefined();
+    echo.setCode('aout1,aout2 Color ain1,ain2');
     const dependency = new OpcodeDefinition();
     dependency.setName('Color');
     dependency.setStyle(UDOStyle.CLASSIC);
@@ -45,6 +50,12 @@ describe('interactive mixer identity and binding projection', () => {
     const dependent = compileLiveMixerEffect(echo, { beat: 0 });
     expect(dependent.instrumentDefinition).toBeUndefined();
     expect(dependent.definition).toContain(`opcode ${opcode}_dependency_0,aa,aa`);
+
+    echo.setCode('# ifdef Color\naout1,aout2 Color ain1,ain2\n# endif\n# undef Color');
+    const macros = compileLiveMixerEffect(echo, { beat: 0 }).definition;
+    expect(macros).toContain('# ifdef Color');
+    expect(macros).toContain('# undef Color');
+    expect(macros).toContain(`aout1,aout2 ${opcode}_dependency_0 ain1,ain2`);
   });
   it('preserves an injected effect identity across detached rendering and preserves ordinary XML', () => {
     const { data, shape } = makeLiveMixerFixture();
@@ -200,5 +211,25 @@ describe('interactive mixer identity and binding projection', () => {
     expect(
       disabled.toRealtimePlaybackCSD(undefined, false, undefined, {}).liveMixer,
     ).toBeUndefined();
+  });
+
+  it('keeps a disabled effect in the catalog without exporting its inactive bindings', () => {
+    const { data, shape } = makeLiveMixerFixture();
+    const file = new BSBFileSelector();
+    file.objectName = 'sample';
+    file.id = 'file-widget';
+    file.setPresetValue('é'.repeat(2049));
+    shape.getGraphicInterface().rootGroup.addChild(file);
+    shape.setCode('SPath = <sample>\naout1 = ain1\naout2 = ain2');
+    shape.setEnabled(false);
+
+    const render = data.toRealtimePlaybackCSD(undefined, false, undefined, {});
+    const effect = render.liveMixer?.sites
+      .flatMap((site) => site.entries)
+      .find(({ id }) => id === shape.getRuntimeIdentity());
+    expect(effect).toMatchObject({ kind: 'effect', enabled: false, slot: null });
+    if (!effect || effect.kind !== 'effect') throw new Error('Missing disabled effect');
+    expect(effect.stringBindings).toHaveLength(1);
+    expect(render.csdText).not.toContain(effect.stringBindings[0]!.channel);
   });
 });

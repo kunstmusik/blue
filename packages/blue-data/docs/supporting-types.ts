@@ -51,13 +51,3 @@ export type {
   SoundObjectFactory,
   SoundObjectLoader,
 } from '../src/sound-objects/sound-object-registry';
-export type {
-  AudioClipStretchBounds,
-  AudioClipStretchSource,
-} from '../src/score/audio/audio-clip-stretch';
-
-export type { AudioClipExcerptEditResult } from '../src/score/audio/audio-clip-timing';
-
-export type { ClipPlaybackProfile } from '../src/clips/clip-playback';
-
-export type { ScoreAudioClipReaderUse } from '../src/blue-data/csd-audio-clip-score';

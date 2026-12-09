@@ -5,6 +5,7 @@ import { cloneTrackItem } from '../clips/clip-copy';
 import type { SceneCell } from '../clips/clips';
 import type { Mixer } from '../mixer/mixer';
 import { AudioClip } from '../score/audio/audio-clip';
+import { getAudioClipPlaybackDurationBeats } from '../score/audio/audio-clip-timing';
 import type { AudioLayoutManifest } from '../score/audio/audio-layout';
 import { collectPerformedTrackNotes } from '../score/runtime-score-provenance';
 import { readRuntimeScoreTempo } from '../score/runtime-score';
@@ -338,7 +339,7 @@ export function buildSharedPlaybackReference(
       if (!cell) throw new Error('The applied Clip is missing from the authored revision.');
       const duration =
         cell.item instanceof AudioClip
-          ? cell.item.getTimelineDurationBeats(context)
+          ? getAudioClipPlaybackDurationBeats(cell.item, context, secondsPerBeat)
           : cell.item.getSubjectiveDuration().toBeats(context);
       if (
         !(duration > 0) ||
@@ -780,7 +781,7 @@ function buildTimelineReference(
       const context = snapshot.getScore().getTimeContext();
       const length =
         cell.item instanceof AudioClip
-          ? cell.item.getTimelineDurationBeats(context)
+          ? getAudioClipPlaybackDurationBeats(cell.item, context, secondsPerBeat)
           : cell.item.getSubjectiveDuration().toBeats(context);
       if (
         !Number.isFinite(length) ||

@@ -21,6 +21,7 @@ import {
   getScoreTempoLines,
   readAudioClipScoreTempo,
   rebaseAudioClipTempoStatement,
+  removeAudioClipScoreTempo,
 } from '../utilities/csd-render';
 import { getEffectiveTrackLayerMuteSoloMode } from './csd-disk-pruning';
 import { buildBlueMixerGateContext } from './csd-mixer-codegen';
@@ -249,10 +250,7 @@ export function planScoreAudioExcerpts(
   }
   const ownsClock = !!authored && !(projectClock.isEnabled() && authored.statement !== undefined);
   if (events.size && ownsClock && authored.statement !== undefined)
-    globalScore = globalScore
-      .split(/\r?\n/)
-      .filter((line) => line !== authored.statement)
-      .join('\n');
+    globalScore = removeAudioClipScoreTempo(globalScore);
   scoreAudioExcerptPlans.set(compileData, { clock, events, globalScore, syncedClip, ownsClock });
 }
 

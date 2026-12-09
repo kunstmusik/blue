@@ -212,6 +212,7 @@ e
     panning: boolean,
     channels: 1 | 2,
     playback: 'native' | 'excerpt' | 'sync' | 'repitch' | 'reverse' | 'gain' = 'native',
+    fadeOut = 0.05,
   ): [Int16Array, Int16Array] {
     const rate = 48000;
     const source = fixture(fixtureName, rate);
@@ -245,7 +246,7 @@ e
     clip.setAudioDuration(duration);
     clip.setSubjectiveDuration(TimeDuration.seconds(2));
     clip.setFadeIn(0.025);
-    clip.setFadeOut(0.05);
+    clip.setFadeOut(fadeOut);
     const context = data.getScore().getTimeContext();
     const range = { startSeconds: 0, endSeconds: duration };
     if (playback === 'sync' || playback === 'repitch') {
@@ -313,6 +314,13 @@ e
     expect(run.status, run.stdout + run.stderr).toBe(0);
     return readPcmWav(readFileSync(wav), channels);
   }
+
+  it('renders a sub-sample fade-out like a zero-length fade', () => {
+    const [noFade] = renderDirectTrack('continuous-tone', 'disk', false, 1, 'excerpt', 0);
+    const [subsample] = renderDirectTrack('continuous-tone', 'disk', false, 1, 'excerpt', 0.00001);
+    expect(subsample.length).toBe(noFade.length);
+    expect(subsample.every((sample, index) => sample === noFade[index])).toBe(true);
+  });
 
   it.each([
     ['standard', false],

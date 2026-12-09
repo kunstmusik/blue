@@ -384,7 +384,7 @@ function compileInstrumentDefinition(effect: Effect): string | undefined {
         if (/\b(?:p\d+|this_instr|this|self|(?:gaBlueMixerCold|blueMixerCold)\w*)\b/.test(line))
           return false;
         if (
-          [...line.matchAll(/\b([A-Za-z_]\w*)\s*\(/g)].some(
+          [...line.matchAll(/\b([A-Za-z_]\w*)(?::[A-Za-z_]\w*)?\s*\(/g)].some(
             ([, name]) => !instrumentOpcodes.has(name!) && name !== 'if' && name !== 'elseif',
           )
         )

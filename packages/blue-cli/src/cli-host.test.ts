@@ -11,6 +11,7 @@ import {
   Element,
   AudioClip,
   TimeDuration,
+  TimePosition,
   TrackLayerGroup,
   prepareClipPlacement,
   External,
@@ -18,6 +19,7 @@ import {
   ObjectBuilder,
   SoundLayer,
 } from '@blue/data';
+import { prepareCliAudioLayout } from './audio-layout';
 
 const binary = path.resolve('dist/blue-cli.cjs');
 const directories: string[] = [];
@@ -35,6 +37,35 @@ afterEach(() => {
 // CLI startup on the shared Windows runner can exceed the default test timeout.
 const cliTestTimeout = process.platform === 'win32' ? 20_000 : undefined;
 describe('CLI host preparation', { timeout: cliTestTimeout }, () => {
+  it('observes an out-of-range bounded mono clip for Track panning', () => {
+    const data = new BlueData();
+    const { directory, output } = fixture(data);
+    data.getMixer().setPanningEnabled(true);
+    data.getProjectProperties().diskAlwaysRenderEntireProject = false;
+    data.setRenderEndTime(1);
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    data.getScore().push(group);
+    const clip = new AudioClip();
+    const filename = 'mono-outside-window.wav';
+    clip.setAudioFile(filename);
+    clip.setAudioDuration(1);
+    clip.setStartTime(TimePosition.beats(4));
+    clip.editTiming(data.getScore().getTimeContext(), {
+      kind: 'excerpt',
+      startSeconds: 0,
+      endSeconds: 0.5,
+    });
+    track.push(clip);
+    writeClipSample(path.join(directory, filename));
+
+    const layout = prepareCliAudioLayout(data, directory, 'disk', output);
+    expect(layout?.observations.get(filename)).toMatchObject({ channels: 1, status: 'verified' });
+    fs.unlinkSync(path.join(directory, filename));
+    expect(prepareCliAudioLayout(data, directory, 'disk', output)?.observations.has(filename)).toBe(
+      false,
+    );
+  });
   it('resolves Scala scale references and preserves output when a scale disappears', () => {
     const { directory, project, output } = fixture();
     const scale = path.join(directory, 'scale.scl');

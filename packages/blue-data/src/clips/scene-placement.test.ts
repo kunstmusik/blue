@@ -66,6 +66,17 @@ function fixture() {
 }
 
 describe('finite scene placement', () => {
+  it('blocks placement when later Score edits make a destination address ambiguous', () => {
+    const { data, tracks, put, scene } = fixture();
+    put(0, 2, 'oneShot');
+    const group = data.getScore()[1] as TrackLayerGroup;
+    group.newLayerAt(group.length).setUniqueId(tracks[0]!.getUniqueId());
+    const result = prepareClipPlacement(data, { sceneId: scene.id, startBeat: 4 });
+    expect(result.preview.blockers).toEqual(
+      expect.arrayContaining([expect.stringContaining('ambiguous')]),
+    );
+    expect(result.placements).toEqual([]);
+  });
   it('places beat and second durations on their own Tracks from the explicit scene beat', () => {
     const { data, preview, put, setAudio } = fixture();
     put(0, 4, 'loop');

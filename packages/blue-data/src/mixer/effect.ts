@@ -27,7 +27,7 @@ const PRIVATE_EFFECT_TOKENS = new RegExp(
   [
     /"(?:\\.|[^"\\])*"|\{\{[\s\S]*?\}\}|\/\*[\s\S]*?\*\/|\/\/[^\n]*|;[^\n]*/.source,
     /#[ \t]*define[ \t]+[A-Za-z_][A-Za-z0-9_]*(?:\([^#)]*\))?/.source,
-    /#(?:undef|ifn?def)[ \t]+[A-Za-z_][A-Za-z0-9_]*/.source,
+    /#[ \t]*(?:undef|ifn?def)[ \t]+[A-Za-z_][A-Za-z0-9_]*/.source,
     /\$`?[A-Za-z_][A-Za-z0-9_`]*/.source,
     /[A-Za-z_][A-Za-z0-9_]*/.source,
   ].join('|'),

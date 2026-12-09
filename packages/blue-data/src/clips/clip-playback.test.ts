@@ -104,6 +104,34 @@ function prepared(data: ReturnType<typeof fixture>['data'], clips: ClipPlaybackS
 }
 
 describe('portable Clips playback', () => {
+  it('reports the prepared AudioClip table limit before launch', () => {
+    const { data, track, audioSelection } = fixture();
+    const audioCell = data.getClips().getCell(audioSelection.sceneId, 'g1', track.getUniqueId());
+    if (audioCell?.kind !== 'clip' || !(audioCell.item instanceof AudioClip))
+      throw new Error('Expected an AudioClip.');
+    audioCell.item.setReverse(true);
+    const frameCount = 2 ** 24;
+    const sampleRate = 44100;
+    const layoutManifest = {
+      observations: new Map([
+        [
+          'samples/pulse.wav',
+          {
+            filePath: 'samples/pulse.wav',
+            status: 'verified' as const,
+            channels: 2 as const,
+            sampleRate,
+            frameCount,
+            duration: frameCount / sampleRate,
+          },
+        ],
+      ]),
+    };
+    expect(assessClipPlaybackEligibility(data, audioSelection, { layoutManifest })).toMatchObject({
+      status: 'blocked',
+      reasons: [expect.objectContaining({ code: 'audio-preparation-bounds' })],
+    });
+  });
   it('compiles the authored PianoRoll through its Track processors at local zero without Score playback', () => {
     const { data, track, rollSelection } = fixture();
     const add = new AddProcessor();

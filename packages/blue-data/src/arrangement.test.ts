@@ -20,6 +20,19 @@ class FtableInstrument extends GenericInstrument {
 }
 
 describe('Arrangement', () => {
+  it('keeps display names on one orchestra comment line and rejects multiline target labels', () => {
+    const arrangement = new Arrangement();
+    const instrument = new GenericInstrument();
+    instrument.setName('Sine\r\nLead');
+    instrument.setText('aTone oscili 0.2, 440');
+    arrangement.addInstrument(instrument, '1');
+    const compileData = new CompileData(arrangement, new Tables());
+    expect(arrangement.generateOrchestra(compileData)).toContain('instr 1\t;Sine Lead\n');
+    expect(instrument.getName()).toBe('Sine\r\nLead');
+
+    arrangement.getArrangement()[0]!.arrangementId = 'Lead\nOne';
+    expect(() => arrangement.generateOrchestra(compileData)).toThrow(/must occupy one line/);
+  });
   it('round-trips Java-style instrument assignments with embedded instruments', () => {
     const xml = `<arrangement>
       <instrumentAssignment arrangementId="1" isEnabled="true">

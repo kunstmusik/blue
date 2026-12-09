@@ -68,6 +68,88 @@ function numericEvents(csdText: string): number[][] {
 }
 
 describe('shared Score preparation', () => {
+  function audioFixture() {
+    const { data } = fixture();
+    const group = new TrackLayerGroup();
+    const track = new Track();
+    const clip = new AudioClip();
+    const filename = 'original.wav';
+    clip.setAudioFile(filename);
+    clip.setAudioDuration(4);
+    clip.setStartTime(TimePosition.beats(3));
+    clip.editTiming(data.getScore().getTimeContext(), {
+      kind: 'excerpt',
+      startSeconds: 0.25,
+      endSeconds: 1.25,
+    });
+    data.getGlobalOrcSco().setGlobalSco('t 0 120');
+    data.getScore().push(group);
+    group.push(track);
+    track.push(clip);
+    const options = {
+      layoutManifest: {
+        observations: new Map([
+          [filename, { filePath: filename, channels: 1 as const, status: 'verified' as const }],
+        ]),
+        playbackPaths: new Map([[filename, filename]]),
+      },
+    };
+    return { data, track, clip, options };
+  }
+
+  it('uses the effective Global Score clock for a bounded Original reader', () => {
+    const { data, options } = audioFixture();
+    expect(prepareSharedScore(data, options)).toMatchObject({
+      eligible: true,
+      endBeat: 5,
+      events: [{ startBeat: 3, endBeat: 5, readerEntry: { remainingFrames: 44100 } }],
+    });
+  });
+
+  it('rejects invalid reader fades and processors that would change the path or source offset', () => {
+    const { data, track, clip, options } = audioFixture();
+    clip.setFadeOut(2);
+    expect(prepareSharedScore(data, options)).toMatchObject({
+      eligible: false,
+      reason: expect.stringContaining('fit within the AudioClip pass'),
+    });
+    clip.setFadeOut(0);
+    for (const chain of [track.getNoteProcessorChain(), data.getScore().getNoteProcessorChain()]) {
+      const add = new AddProcessor();
+      add.setPfield('4');
+      add.setVal('1');
+      chain.addProcessor(add);
+      expect(prepareSharedScore(data, options)).toMatchObject({
+        eligible: false,
+        reason: expect.stringContaining('Track and Score note processors'),
+      });
+      chain.clear();
+    }
+  });
+
+  it('keeps open-ended automation available after the authored notes', () => {
+    const { data, roll } = fixture();
+    data.getMixer().setEnabled(true);
+    data.setRenderStartTime(1);
+    data.setRenderEndTime(-1);
+    addNote(roll, 1, 1);
+    const level = data.getMixer().getMaster().getLevelParameter();
+    level.setPoints([
+      { time: 0, value: -2 },
+      { time: 8, value: 0 },
+    ]);
+    level.setAutomationEnabled(true);
+    const open = prepareSharedScore(data);
+    if (!open.eligible) throw new Error(open.reason);
+    expect(open.events.some(({ endBeat }) => endBeat >= 8)).toBe(true);
+    expect(open.endBeat).toBe(2);
+
+    data.setRenderEndTime(3);
+    const bounded = prepareSharedScore(data);
+    if (!bounded.eligible) throw new Error(bounded.reason);
+    expect(bounded.events.every(({ startBeat }) => startBeat <= 3)).toBe(true);
+  });
+
   it('keeps stock effect automation bound to its original owner through a move, removal and restore', () => {
     const { data } = createSharedPlaybackProject();
     const source = data.getMixer().getSubChannels()[0]!.getPreEffects();
@@ -158,6 +240,18 @@ describe('shared Score preparation', () => {
 });
 
 describe('portable runtime Score preparation', () => {
+  it('converts the mixer tail from score beats using the effective playback tempo', () => {
+    const { data, roll } = fixture();
+    data.getMixer().setEnabled(true);
+    data.getMixer().setExtraRenderTime(2);
+    data.getGlobalOrcSco().setGlobalSco('t 0 120');
+    addNote(roll, 0, 2);
+    expect(prepared(data)).toMatchObject({ endBeat: 2, tailSeconds: 1 });
+
+    data.getGlobalOrcSco().setGlobalSco('t 0 60 4 120');
+    expect(prepared(data)).toMatchObject({ endBeat: 2, tailSeconds: 1.25 });
+  });
+
   it('keeps qualified note generation and editable taps in the same startup', () => {
     const { data, instrument, roll } = fixture();
     const mixer = data.getMixer();

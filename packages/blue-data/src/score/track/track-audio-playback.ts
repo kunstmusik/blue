@@ -27,6 +27,7 @@ import {
   dbToLinearGain,
 } from '../audio/audio-clip-stretch';
 import {
+  getAudioClipPlaybackDurationBeats,
   getAudioClipScoreInterval,
   getConstantTempo,
   isSyncedAudioClipMode,
@@ -254,7 +255,16 @@ export function generateTrackAudioPlaybackNotes(
       else if (sourceSampleRate)
         clipFileStart = Math.round(clipFileStart * sourceSampleRate) / sourceSampleRate;
     }
-    const clipDur = clip.getTimelineDurationBeats(context);
+    const clipDur =
+      secondsPerBeat === undefined
+        ? clip.getTimelineDurationBeats(context)
+        : getAudioClipPlaybackDurationBeats(clip, context, secondsPerBeat);
+    const clipSeconds = clipDur * (secondsPerBeat ?? 1);
+    if (secondsPerBeat !== undefined) {
+      if (!Number.isFinite(clipSeconds) || clipSeconds <= 0)
+        throw new Error('Set a finite positive duration for the AudioClip.');
+      validateAudioClipFades(clip.getFadeIn(), clip.getFadeOut(), clipSeconds);
+    }
     const clipEnd = clipStart + clipDur;
     if (clipEnd <= startTime || (usesEndTime && clipStart >= endTime)) continue;
 
@@ -320,7 +330,7 @@ export function generateTrackAudioPlaybackNotes(
     }
     note.setPField(String(clipFileStart), 5);
     note.setPField(String(startOffset * (secondsPerBeat ?? 1)), 6);
-    note.setPField(String(clipDur * (secondsPerBeat ?? 1)), 7);
+    note.setPField(String(clipSeconds), 7);
     note.setPField(fadeTypeToCsound(clip.getFadeInType()).toString(), 8);
     note.setPField(String(clip.getFadeIn()), 9);
     note.setPField(fadeTypeToCsound(clip.getFadeOutType()).toString(), 10);

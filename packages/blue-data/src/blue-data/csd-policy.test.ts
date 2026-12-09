@@ -8,6 +8,7 @@ import { CurveType } from '../time/curve-type';
 import { BlueData } from '../blue-data';
 import { Channel } from '../mixer/channel';
 import { GenericInstrument } from '../instruments/generic-instrument';
+import { readAudioClipScoreTempo } from '../utilities/csd-render';
 
 function createProjectWithMixer(): BlueData {
   const data = new BlueData();
@@ -247,6 +248,20 @@ describe('ordinary Score playback with a standalone Global Score tempo', () => {
 });
 
 describe('bounded AudioClip effective Score clock', () => {
+  it('ignores commented tempo and preserves comments when rebasing the actual statement', () => {
+    const { data, manifest } = fittedScore();
+    data.getGlobalOrcSco().setGlobalSco('/* documentation\nt 0 240\n*/ t 0 120 // active');
+    const scoreText = data.toDiskCSD(undefined, manifest).split('<CsScore>')[1]!;
+    expect(scoreText).toContain('/* documentation\nt 0 240\n*/');
+    expect(scoreText).toMatch(/^t 0 120\.0/m);
+    expect(scoreText).not.toContain('*/ t 0 120');
+  });
+
+  it.each(['a 0 1', 'b2', 'v 2'])('declines dynamic Score clock control %s', (control) => {
+    expect(readAudioClipScoreTempo(`t 0 60\n${control}`)).toBeNull();
+    expect(readAudioClipScoreTempo(`// ${control}\nt 0 60`)?.clock.getTempo()).toBe(60);
+  });
+
   function fittedScore() {
     const data = new BlueData();
     data.getMixer().setEnabled(false);

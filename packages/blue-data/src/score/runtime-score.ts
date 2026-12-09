@@ -17,6 +17,7 @@ import { PolyObject } from '../sound-objects/poly-object';
 import { TimeBehavior } from '../sound-objects/time-behavior';
 import { CurveType } from '../time/curve-type';
 import type { TimeContext } from '../time/time-context';
+import { getTempoMapFromScoreText, getTempoScore } from '../utilities/csd-render';
 import { AudioClip } from './audio/audio-clip';
 import { getAudioClipRenderedEntry, type AudioClipRenderedEntry } from './audio/audio-clip-timing';
 import type { AudioLayoutManifest } from './audio/audio-layout';
@@ -705,15 +706,14 @@ export function prepareRuntimeScore(
     const renderEnd = snapshot.getRenderEndTime();
     const openEndedRenderRange = renderEnd < 0 || (startBeat === 0 && renderEnd === 0);
     const mixer = snapshot.getMixer();
-    const tailSeconds = mixer.isEnabled() ? mixer.getExtraRenderTime() : 0;
+    const tailBeats = mixer.isEnabled() ? mixer.getExtraRenderTime() : 0;
     if (
       !Number.isFinite(startBeat) ||
       startBeat < 0 ||
       !Number.isFinite(renderEnd) ||
       (!openEndedRenderRange && renderEnd < startBeat) ||
-      !Number.isFinite(tailSeconds) ||
-      tailSeconds < 0 ||
-      tailSeconds > 60
+      !Number.isFinite(tailBeats) ||
+      tailBeats < 0
     ) {
       throw new Error(
         'Runtime Score requires a finite render range and a mixer tail between 0 and 60 seconds.',
@@ -761,12 +761,27 @@ export function prepareRuntimeScore(
       events.push({ key, startBeat: onset, endBeat: end, pfields });
     }
     events.sort((first, second) => first.startBeat - second.startBeat);
+    const endBeat = openEndedRenderRange ? extent : renderEnd;
+    const global = snapshot.getGlobalOrcSco().getGlobalSco();
+    const projectClock = snapshotScore.getTimeContext().getTempoMap();
+    const clock = getTempoMapFromScoreText(
+      global.trim() ||
+        (projectClock.isEnabled() ? getTempoScore(projectClock, startBeat, renderEnd) : ''),
+    );
+    const relativeEnd = endBeat - startBeat;
+    const tailSeconds =
+      clock && tailBeats > 0
+        ? clock.beatsToSeconds(relativeEnd + tailBeats) - clock.beatsToSeconds(relativeEnd)
+        : tailBeats;
+    if (!Number.isFinite(tailSeconds) || tailSeconds < 0 || tailSeconds > 60) {
+      throw new Error('Runtime Score requires a mixer tail between 0 and 60 seconds.');
+    }
     return {
       eligible: true,
       startup: compiled.startup,
       startupDependencySignature: compiled.startupDependencySignature,
       startBeat,
-      endBeat: openEndedRenderRange ? extent : renderEnd,
+      endBeat,
       tailSeconds,
       tempo,
       events,
@@ -780,7 +795,8 @@ function collectSharedPlacements(score: Score) {
   const placements: { item: PianoRoll | GenericScore | AudioClip; trackId: string | null }[] = [];
   const trackIds = new Set<string>();
   const context = score.getTimeContext();
-  qualifyRuntimeScoreProcessors(score.getNoteProcessorChain());
+  const scoreProcessors = score.getNoteProcessorChain();
+  qualifyRuntimeScoreProcessors(scoreProcessors);
 
   function add(item: unknown, trackId: string | null): void {
     if (item instanceof AudioClip && trackId !== null) {
@@ -801,8 +817,19 @@ function collectSharedPlacements(score: Score) {
         const trackId = track.getUniqueId();
         if (trackIds.has(trackId)) throw new Error('Shared playback requires unique Track IDs.');
         trackIds.add(trackId);
-        qualifyRuntimeScoreProcessors(track.getNoteProcessorChain());
-        for (const item of track) add(item, trackId);
+        const trackProcessors = track.getNoteProcessorChain();
+        qualifyRuntimeScoreProcessors(trackProcessors);
+        for (const item of track) {
+          if (
+            item instanceof AudioClip &&
+            (trackProcessors.getProcessors().length || scoreProcessors.getProcessors().length)
+          ) {
+            throw new Error(
+              'Remove the Track and Score note processors before using shared AudioClip playback.',
+            );
+          }
+          add(item, trackId);
+        }
       }
     } else if (group instanceof PolyObject && group.getTimeBehavior() === TimeBehavior.NONE) {
       qualifyPlacement(group, context);

@@ -73,17 +73,17 @@ export function prepareCliAudioLayout(
       bounded.set(filename, list);
     }
   }
-  const names = new Set(bounded.keys());
+  const required = new Set(bounded.keys());
+  const pannerSources = new Set<string>();
   for (const group of project.getScore()) {
     if (!(group instanceof TrackLayerGroup)) continue;
     for (const track of group)
-      for (const item of track)
-        if (
-          item instanceof AudioClip &&
-          !item.getExcerpt() &&
-          (mode === 'bluelive' || !usesScoreAudioClipTable(item))
-        )
-          names.add(item.getAudioFile());
+      for (const item of track) {
+        if (!(item instanceof AudioClip)) continue;
+        if (!item.getExcerpt() && (mode === 'bluelive' || !usesScoreAudioClipTable(item)))
+          required.add(item.getAudioFile());
+        if (panning) pannerSources.add(item.getAudioFile());
+      }
   }
 
   const observations = new Map<string, AudioFileLayoutObservation>();
@@ -93,7 +93,7 @@ export function prepareCliAudioLayout(
   const output = bounded.size
     ? fs.statSync(outputPath, { throwIfNoEntry: false, bigint: true })
     : undefined;
-  for (const filename of names) {
+  for (const filename of new Set([...required, ...pannerSources])) {
     const first = bounded.get(filename)?.[0]?.clip;
     const inspect = panning || !!first;
     const fileUrl = /^file:/i.test(filename);
@@ -101,6 +101,7 @@ export function prepareCliAudioLayout(
     try {
       native = fileUrl ? decodeFileUrl(filename) : filename;
     } catch (error) {
+      if (!required.has(filename)) continue;
       throw first ? clipError(first, error) : error;
     }
     try {
@@ -126,6 +127,7 @@ export function prepareCliAudioLayout(
       }
       aliases.set(filename, { native, fileKey });
     } catch (error) {
+      if (!required.has(filename)) continue;
       if (first) throw clipError(first, error);
       throw new Error('Cannot inspect audio file ' + filename + ': ' + String(error));
     }
@@ -144,10 +146,12 @@ export function prepareCliAudioLayout(
         : readLegacyHeader(native);
       headers.set(fileKey, metadata);
     } catch (error) {
+      if (!required.has(filename)) continue;
       if (clips) throw clipError(clips[0]!.clip, error);
       throw new Error('Cannot inspect audio file ' + filename + ': ' + String(error));
     }
     if (metadata.channels !== 1 && metadata.channels !== 2) {
+      if (!required.has(filename)) continue;
       const reason = 'Unsupported audio channel count for ' + filename + ': ' + metadata.channels;
       throw clips ? clipError(clips[0]!.clip, reason) : new Error(reason);
     }

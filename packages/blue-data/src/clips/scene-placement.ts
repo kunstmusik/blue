@@ -153,19 +153,28 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
       inSeconds: boolean;
     }
   >();
-  const columns = new Map<string, { group: TrackLayerGroup; track: Track }>();
+  const columns = new Map<string, { group: TrackLayerGroup; track: Track } | null>();
+  const groupIds = new Set<string>();
+  const ambiguousGroupIds = new Set<string>();
   // Score order is the display order even if XML or earlier edits ordered the cells differently.
   for (const group of score) {
     if (!(group instanceof TrackLayerGroup)) continue;
+    const groupId = group.getUniqueId();
+    if (groupIds.has(groupId)) ambiguousGroupIds.add(groupId);
+    groupIds.add(groupId);
     for (const track of group) {
-      const key = JSON.stringify([group.getUniqueId(), track.getUniqueId()]);
-      columns.set(key, { group, track });
+      const key = JSON.stringify([groupId, track.getUniqueId()]);
+      columns.set(key, columns.has(key) ? null : { group, track });
     }
   }
   for (const cell of cells) {
     if (cell.kind !== 'clip') continue;
     const target = columns.get(JSON.stringify([cell.groupId, cell.trackId]));
-    if (!target) {
+    if (target === null || ambiguousGroupIds.has(cell.groupId)) {
+      blockers.push(`The clip's Track address is ambiguous (${cell.groupId} / ${cell.trackId}).`);
+      continue;
+    }
+    if (target === undefined) {
       blockers.push(`The clip's Track could not be found (${cell.groupId} / ${cell.trackId}).`);
       continue;
     }
@@ -199,7 +208,9 @@ function buildPlacement(data: BlueData, request: ClipPlacementSelection) {
     return result();
   }
 
-  for (const { track } of columns.values()) {
+  for (const column of columns.values()) {
+    if (!column) continue;
+    const { track } = column;
     const source = sources.get(track);
     if (!source) continue;
     const { group, item, loop, period, inSeconds } = source;

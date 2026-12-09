@@ -464,7 +464,9 @@ function prepareStandardCSDOrchestraInputs(
   clonedArrangement.generateUserDefinedOpcodes(udos);
   const scoreParameters = compileData.getOriginalParameters();
   const scoreStringChannels = compileData.getStringChannels();
-  const effects = [...(state.effectBindings?.entries() ?? [])];
+  const effects = [...(state.effectBindings?.entries() ?? [])].filter(
+    ([effect]) => effect.isEnabled() && effect.getCode(),
+  );
   const effectParameters = effects.flatMap(([effect]) => effect.getParameters());
   const effectStrings = effects.flatMap(([, bindings]) =>
     bindings.strings.map(({ objectName, value, channel }) => ({
@@ -911,15 +913,18 @@ function appendSharedAutomation(state: StandardCSDState, notes: NoteList): void 
   const { blueData, compileData, clonedArrangement, clonedMixer } = state;
   const start = blueData.getRenderStartTime();
   const tail = clonedMixer.isEnabled() ? clonedMixer.getExtraRenderTime() : 0;
-  const end = Math.max(getNoteListDuration(blueData, notes), blueData.getRenderEndTime()) + tail;
+  const declaredEnd = blueData.getRenderEndTime();
+  const end = declaredEnd > start ? declaredEnd + tail : -1;
   const automated = (parameter: Parameter) =>
     parameter.isAutomationEnabled() && parameter.getPointCount() >= 2;
   const effectParameters = new Map(
-    [...(state.effectBindings?.keys() ?? [])].flatMap((effect) =>
-      effect
-        .getParameters()
-        .map((parameter) => [parameter.getCompilationVarName()!, parameter] as const),
-    ),
+    [...(state.effectBindings?.keys() ?? [])]
+      .filter((effect) => effect.isEnabled() && effect.getCode())
+      .flatMap((effect) =>
+        effect
+          .getParameters()
+          .map((parameter) => [parameter.getCompilationVarName()!, parameter] as const),
+      ),
   );
   if (state.liveMixer) {
     state.sharedEffectAutomation =

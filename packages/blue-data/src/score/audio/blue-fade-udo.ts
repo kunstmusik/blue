@@ -34,9 +34,9 @@ kfadeStep   init 0
 ktime       init itime
 
 istate = 0
-if (ifadeInTime == 0 && ifadeOutTime == 0) then
+if (ifadeInSamps <= 0 && ifadeOutSamps <= 0) then
   ;; pass
-elseif (ifadeInTime > 0 && itime < ifadeInSamps) then
+elseif (ifadeInSamps > 0 && itime < ifadeInSamps) then
   istate init 1
 elseif (itime < ifadeOutStartSamps) then
   istate init 2
@@ -68,7 +68,7 @@ if (istate == 1) then
   endif
 endif
 
-if (ifadeOutTime > 0) then
+if (ifadeOutSamps > 0) then
   imidStart = 0
   if(itime > ifadeOutStartSamps) then
     ifadeStep init (itime - ifadeOutStartSamps)
@@ -149,7 +149,7 @@ until (kcount >= ksmps) do
 
   elseif (kstate == 2) then
     if(ktime >= ifadeOutStartSamps) then
-      kstate = (ifadeOutTime > 0) ? 3 : 4
+      kstate = (ifadeOutSamps > 0) ? 3 : 4
       kval = $GAIN_COEF_UNITY
       kval2 = $GAIN_COEF_UNITY
       kfadeStep = 0

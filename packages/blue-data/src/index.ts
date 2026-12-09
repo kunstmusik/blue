@@ -86,6 +86,7 @@ export {
 } from './clips/clip-playback';
 export type {
   ClipPlaybackPreparation,
+  ClipPlaybackProfile,
   ClipPlaybackSelection,
   PreparedPlaybackClip,
 } from './clips/clip-playback';
@@ -374,6 +375,8 @@ export {
   audioClipChannelModeToNumber,
   dbToLinearGain,
   getAudioClipStretchBounds,
+  type AudioClipStretchBounds,
+  type AudioClipStretchSource,
 } from './score/audio/audio-clip-stretch';
 export {
   editExcerpt,
@@ -382,6 +385,7 @@ export {
 } from './score/audio/audio-clip-timing';
 export type {
   AudioClipExcerpt,
+  AudioClipExcerptEditResult,
   AudioClipRenderedEntry,
   AudioClipSpeedMode,
   AudioClipTimingEdit,
@@ -793,5 +797,6 @@ export {
   collectAudibleScoreAudioReaderUses,
   getScoreAudioClipSourceBounds,
   usesScoreAudioClipTable,
+  type ScoreAudioClipReaderUse,
 } from './blue-data/csd-audio-clip-score';
 export { readAudioClipScoreTempo } from './utilities/csd-render';

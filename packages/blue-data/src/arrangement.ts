@@ -197,6 +197,10 @@ export class Arrangement {
     ia: InstrumentAssignment,
     transformed: string,
   ): string {
+    if (/[\r\n]/.test(ia.arrangementId)) {
+      throw new Error('Arrangement instrument IDs must occupy one line.');
+    }
+    const name = ia.instr!.getName().replace(/\r\n?|\n/g, ' ');
     // Keep Java's intervening blank line before endin.
     if (!transformed.endsWith('\n')) transformed += '\n';
     if (!transformed.endsWith('\n\n')) transformed += '\n';
@@ -221,7 +225,7 @@ export class Arrangement {
       entry = `;@blue-score-voice ${ia.arrangementId}\n`;
       exit = ';@blue-score-end\n';
     }
-    return `\tinstr ${ia.arrangementId}\t;${ia.instr!.getName()}\n${entry}${transformed}${exit}\tendin\n\n`;
+    return `\tinstr ${ia.arrangementId}\t;${name}\n${entry}${transformed}${exit}\tendin\n\n`;
   }
 
   /**

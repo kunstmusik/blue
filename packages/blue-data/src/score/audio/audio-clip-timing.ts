@@ -172,10 +172,14 @@ export function edgeForSourceDelta(
     : context.secondsToBeats(Math.max(0, context.beatsToSeconds(fromBeat) + seconds));
 }
 
+export function audioClipFadesFit(fadeIn: number, fadeOut: number, seconds: number): boolean {
+  return fadeIn + fadeOut <= seconds + Math.max(1e-9, 8 * Number.EPSILON * Math.abs(seconds));
+}
+
 export function validateAudioClipFades(fadeIn: number, fadeOut: number, seconds: number): void {
   if (
     ![fadeIn, fadeOut].every((fade) => Number.isFinite(fade) && fade >= 0) ||
-    fadeIn + fadeOut > seconds + Math.max(1e-9, 8 * Number.EPSILON * Math.abs(seconds))
+    !audioClipFadesFit(fadeIn, fadeOut, seconds)
   ) {
     throw new RangeError('The fades must be nonnegative and fit within the AudioClip pass.');
   }
@@ -198,6 +202,17 @@ export function getConstantTempo(clock: TempoMap, start: number, end: number): n
       return null;
   }
   return tempo;
+}
+
+export function getAudioClipPlaybackDurationBeats(
+  clip: AudioClip,
+  context: TimeContext,
+  secondsPerBeat: number,
+): number {
+  const excerpt = clip.getExcerpt();
+  return excerpt?.mode === 'original'
+    ? (excerpt.endSeconds - clip.getFileStartTime()) / secondsPerBeat
+    : clip.getTimelineDurationBeats(context);
 }
 
 export interface AudioClipScoreInterval {

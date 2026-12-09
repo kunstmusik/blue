@@ -24,7 +24,9 @@ import { JavaScriptInstrument } from '../instruments/javascript-instrument';
 import { PythonInstrument } from '../instruments/python-instrument';
 import { NoteProcessorChain } from '../note-processors/note-processor-chain';
 import { AudioClip } from '../score/audio/audio-clip';
+import { getAudioClipStretchBounds } from '../score/audio/audio-clip-stretch';
 import {
+  audioClipFadesFit,
   getAudioClipRenderedEntry,
   isSyncedAudioClipMode,
   type AudioClipRenderedEntry,
@@ -731,6 +733,22 @@ function assessAudioClipManifest(
         'The excerpt bounds could not be verified against this recording.',
         'Trim the excerpt within the verified recording duration or relink the file.',
       );
+    } else if (needsPrepared && typeof media.channels === 'number') {
+      try {
+        getAudioClipStretchBounds({
+          sourceInSeconds,
+          sourceOutSeconds,
+          sourceSampleRate: sampleRate,
+          sourceFrames: frameCount,
+          channels: media.channels,
+        });
+      } catch (error) {
+        addBinBlocker(
+          'audio-preparation-bounds',
+          error instanceof Error ? error.message : String(error),
+          'Select a shorter excerpt closer to the start of the recording.',
+        );
+      }
     }
   }
 
@@ -803,7 +821,10 @@ function assessAudioClipCell(
       clipId: cell.id,
     });
   }
-  if (![audio.getFadeIn(), audio.getFadeOut()].every((v) => Number.isFinite(v) && v >= 0)) {
+  const validFades = [audio.getFadeIn(), audio.getFadeOut()].every(
+    (value) => Number.isFinite(value) && value >= 0,
+  );
+  if (!validFades) {
     addReason({
       kind: 'bin',
       status: 'blocked',
@@ -830,8 +851,9 @@ function assessAudioClipCell(
       clipId: cell.id,
     });
   } else if (
+    validFades &&
     secondsPerBeat !== undefined &&
-    audio.getFadeIn() + audio.getFadeOut() > durationBeats * secondsPerBeat
+    !audioClipFadesFit(audio.getFadeIn(), audio.getFadeOut(), durationBeats * secondsPerBeat)
   ) {
     addReason({
       kind: 'bin',
@@ -1553,13 +1575,16 @@ function clipPlan(
   const configure = (compileData: CompileData) => {
     // The catalog precedes the generated audio readers and always-on instruments.
     arrangementTargets = new Set(
-      compileData
-        .getCompiledMidiInstrumentTargets()
-        .flatMap((target) =>
-          target.kind === 'orchestra'
-            ? String(target.runtimeInstrumentId).split(',').map(Number).filter(Number.isSafeInteger)
-            : [],
-        ),
+      compileData.getCompiledMidiInstrumentTargets().flatMap((target) =>
+        target.kind === 'orchestra'
+          ? String(target.runtimeInstrumentId)
+              .split(',')
+              .map((segment) => segment.trim())
+              .filter((segment) => /^\d+$/.test(segment))
+              .map(Number)
+              .filter((id) => Number.isSafeInteger(id) && id > 0)
+          : [],
+      ),
     );
     emittedTargets = compiledClipTargets.get(compileData);
 
@@ -1600,7 +1625,7 @@ function clipPlan(
         throw new Error('Set a finite positive clip duration.');
       if (
         item instanceof AudioClip &&
-        item.getFadeIn() + item.getFadeOut() > durationBeats * secondsPerBeat
+        !audioClipFadesFit(item.getFadeIn(), item.getFadeOut(), durationBeats * secondsPerBeat)
       ) {
         throw new Error('Shorten the audio fades to fit within the clip duration.');
       }
