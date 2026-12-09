@@ -3,19 +3,13 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
 #include <string>
 #include <string_view>
 
 #ifdef BLUE_CSOUND_OPCODE_SDK
 #include <csdl.h>
-#ifdef _WIN32
-#include <io.h>
-#endif
 #endif
 
 namespace blue {
@@ -134,74 +128,56 @@ RuntimeScoreReaderMath qualifyRuntimeScoreReaderMath() {
 #ifdef BLUE_CSOUND_OPCODE_SDK
   constexpr uint32_t sourceRate = 48000, projectRate = 44100, frames = 97, quantum = 64, blocks = 2;
   const double startSeconds = 37.375 / sourceRate;
-  std::error_code error;
-  const auto tmp = std::filesystem::temp_directory_path(error);
-  if (error) return RuntimeScoreReaderMath::IntegerOnly;
-  const auto key = std::chrono::steady_clock::now().time_since_epoch().count();
-  const auto name = "blue-stock-reader-" + std::to_string(key);
-  auto directory = tmp / name;
-  for (unsigned retry = 1; !std::filesystem::create_directory(directory, error); ++retry) {
-    if (retry == 8 || (error && error != std::errc::file_exists)) return RuntimeScoreReaderMath::IntegerOnly;
-    directory = tmp / (name + "-" + std::to_string(retry));
-  }
-  struct Cleanup {
-    const std::filesystem::path &directory;
-    ~Cleanup() {
-      std::error_code error;
-      std::filesystem::remove_all(directory, error);
-    }
-  } cleanup{directory};
+  if (!CsoundLoader::csoundSetOpenSoundFileCallback || !CsoundLoader::csoundSetSndfileCallbacks ||
+      !CsoundLoader::csoundGetHostData) return RuntimeScoreReaderMath::IntegerOnly;
 
-  const auto file = directory / "reader.wav";
   RuntimeScorePreparedReader probe{2, sourceRate, RuntimeScoreReaderMath::IntegerOnly, {}};
-  {
-    std::ofstream out(file, std::ios::binary);
-    const auto write = [&](uint32_t value, int bytes) {
-      for (int i = 0; i < bytes; ++i) out.put(static_cast<char>((value >> (8 * i)) & 255u));
-    };
-    out.write("RIFF", 4);
-    write(36 + frames * 4, 4);
-    out.write("WAVEfmt ", 8);
-    for (const auto value : {16u, 1u | 2u << 16, sourceRate, sourceRate * 4, 4u | 16u << 16}) write(value, 4);
-    out.write("data", 4);
-    write(frames * 4, 4);
-    for (uint32_t index = 0; index < frames * 2; ++index) {
-      const auto sample = static_cast<int32_t>((index * index * 521 + index * 29) % 29381) - 14690;
-      write(static_cast<uint16_t>(sample), 2);
-      probe.samples.push_back(sample / 32768.0);
-    }
-    out.close();
-    if (!out) return RuntimeScoreReaderMath::IntegerOnly;
+  probe.samples.reserve(frames * 2);
+  for (uint32_t index = 0; index < frames * 2; ++index) {
+    const auto sample = static_cast<int32_t>((index * index * 521 + index * 29) % 29381) - 14690;
+    probe.samples.push_back(sample / 32768.0);
   }
+  struct ProbeInput {
+    const RuntimeScorePreparedReader &pcm;
+    size_t position = 0;
+  } input{probe};
 
-  if (!CsoundLoader::csoundSetOpenSoundFileCallback || !CsoundLoader::csoundGetHostData)
-    return RuntimeScoreReaderMath::IntegerOnly;
-
-  // Stock diskin2 can use the descriptor without reopening a Unicode or long
-  // temporary-directory path through its narrow filename API on Windows.
-  std::unique_ptr<std::FILE, decltype(&std::fclose)> input(
-#ifdef _WIN32
-      _wfopen(file.c_str(), L"rb"), std::fclose);
-#else
-      std::fopen(file.c_str(), "rb"), std::fclose);
-#endif
-  if (!input) return RuntimeScoreReaderMath::IntegerOnly;
+  // Feed stock diskin2 decoded PCM without exchanging descriptors between C runtimes.
   std::unique_ptr<csound::CSOUND, csound::csoundDestroy_t> stock(
-      CsoundLoader::csoundCreate(input.get(), nullptr), CsoundLoader::csoundDestroy);
+      CsoundLoader::csoundCreate(&input, nullptr), CsoundLoader::csoundDestroy);
   if (!stock) return RuntimeScoreReaderMath::IntegerOnly;
   auto *cs = stock.get();
+  SNDFILE_CALLBACKS callbacks{};
+  callbacks.SndfileClose = [](::CSOUND *, void *) -> int32_t { return 0; };
+  callbacks.SndfileSeek = [](::CSOUND *, void *file, int64_t offset, int32_t whence) -> int64_t {
+    auto &source = *static_cast<ProbeInput *>(file);
+    if (whence != SEEK_SET || offset < 0 ||
+        static_cast<uint64_t>(offset) > source.pcm.samples.size() / source.pcm.channels) return -1;
+    source.position = static_cast<size_t>(offset) * source.pcm.channels;
+    return offset;
+  };
+  callbacks.SndfileReadSamples = [](::CSOUND *, void *file, cs_float *output, int64_t count) -> int64_t {
+    auto &source = *static_cast<ProbeInput *>(file);
+    if (count <= 0) return 0;
+    const auto &samples = source.pcm.samples;
+    const auto size = std::min<uint64_t>(count, samples.size() - source.position);
+    std::copy_n(samples.data() + source.position, size, output);
+    source.position += size;
+    return static_cast<int64_t>(size);
+  };
+  CsoundLoader::csoundSetSndfileCallbacks(cs, &callbacks);
   CsoundLoader::csoundSetOpenSoundFileCallback(cs,
       [](csound::CSOUND *instance, const char *name, int32_t mode, void *info) -> void * {
-        if (!name || std::string_view(name) != "reader.wav" || mode != kSndfileRead) return nullptr;
-        auto *sdk = reinterpret_cast<::CSOUND *>(instance);
-        auto *file = static_cast<std::FILE *>(CsoundLoader::csoundGetHostData(instance));
-        if (!file || !sdk->SndfileOpenFd) return nullptr;
-#ifdef _WIN32
-        const int fd = _fileno(file);
-#else
-        const int fd = fileno(file);
-#endif
-        return fd >= 0 ? sdk->SndfileOpenFd(sdk, fd, mode, static_cast<SFLIB_INFO *>(info), 0) : nullptr;
+        if (!name || std::string_view(name) != "reader.wav" || mode != kSndfileRead || !info) return nullptr;
+        auto *source = static_cast<ProbeInput *>(CsoundLoader::csoundGetHostData(instance));
+        if (!source) return nullptr;
+        constexpr int32_t pcm16Wave = 0x010002; // libsndfile's WAV | PCM_16.
+        *static_cast<SFLIB_INFO *>(info) = {
+          static_cast<long>(source->pcm.samples.size() / source->pcm.channels),
+          static_cast<int32_t>(source->pcm.sourceRate), static_cast<int32_t>(source->pcm.channels), pcm16Wave
+        };
+        source->position = 0;
+        return source;
       });
   if (CsoundLoader::csoundSetMessageStringCallback) {
     CsoundLoader::csoundSetMessageStringCallback(cs, [](csound::CSOUND *, int, const char *) {});

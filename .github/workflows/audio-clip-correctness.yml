@@ -80,7 +80,29 @@ jobs:
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
         shell: bash
         run: pnpm --filter @blue/data test src/score/audio/audio-clip-stretch.integration.test.ts
-      - name: Build and test native Clips and mixer audio
+      - name: Build native Clips and mixer test targets
+        env:
+          TARGET_ID: ${{ matrix.target-id }}
+        shell: bash
+        run: |
+          export CSOUND_LIBRARY_PATH="$LIBCSOUND_PATH"
+          node native/blue-engine/scripts/build.mjs
+          build="native/blue-engine/build-$TARGET_ID-release"
+          cmake --build "$build" --target test_csound_integration test_live_mixer_revision test_live_mixer_audio --config Release
+      - name: Test native Windows readers with a Unicode temp directory
+        if: matrix.target-id == 'win32-x64'
+        shell: pwsh
+        run: |
+          $readerTemp = Join-Path $env:RUNNER_TEMP 'Blue-reader-测试'
+          New-Item -ItemType Directory -Path $readerTemp | Out-Null
+          $env:TEMP = $readerTemp
+          $env:TMP = $readerTemp
+          $env:TMPDIR = $readerTemp
+          $env:CSOUND_LIBRARY_PATH = $env:LIBCSOUND_PATH
+          & '.\native\blue-engine\build-win32-x64-release\tests\cpp\Release\test_csound_integration.exe' --prepared-reader-probe-only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test native Clips and mixer audio
         env:
           BLUE_KEEP_CLIP_AUDIO_FIXTURES: '1'
           BLUE_REQUIRE_SHARED_PLAYBACK_TESTS: '1'
@@ -97,9 +119,7 @@ jobs:
         shell: bash
         run: |
           export CSOUND_LIBRARY_PATH="$LIBCSOUND_PATH"
-          node native/blue-engine/scripts/build.mjs
           build="native/blue-engine/build-$TARGET_ID-release"
-          cmake --build "$build" --target test_csound_integration test_live_mixer_revision test_live_mixer_audio --config Release
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS=1 pnpm --filter @blue/app test src/main/clip-stretch-preparation.test.ts
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS=1 pnpm --filter @blue/app test src/main/clip-playback-sync.integration.test.ts
           export BLUE_ENGINE_PATH
@@ -138,19 +158,6 @@ jobs:
           for scenario in --tail --retirement --cold-expiry --cold-instrument; do
             "$fixture_dir/test_live_mixer_audio$executable_suffix" "$scenario"
           done
-
-      - name: Test native Windows readers with a Unicode temp directory
-        if: matrix.target-id == 'win32-x64'
-        shell: pwsh
-        run: |
-          $readerTemp = Join-Path $env:RUNNER_TEMP 'Blue-reader-测试'
-          New-Item -ItemType Directory -Path $readerTemp | Out-Null
-          $env:TEMP = $readerTemp
-          $env:TMP = $readerTemp
-          $env:TMPDIR = $readerTemp
-          $env:CSOUND_LIBRARY_PATH = $env:LIBCSOUND_PATH
-          & '.\native\blue-engine\build-win32-x64-release\tests\cpp\Release\test_csound_integration.exe' --prepared-reader-probe-only
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Retain synthetic audio captures
         if: always()
