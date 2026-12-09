@@ -888,8 +888,17 @@ describe('global history engine integration (T040, US3)', () => {
       );
     }
 
-    const outputDirectory = await mkdtemp(path.join(tmpdir(), 'blue-history-t111-'));
-    let engine: { session: EngineSession; channelName: string } | null = null;
+    const transport = process.platform === 'win32' ? 'tcp' : 'ipc';
+    const endpointPair =
+      transport === 'tcp' ? await allocateTcpEndpointPair({ basePort: 46000 }) : null;
+    const gateSession = new EngineSession({
+      kind: 'realtime',
+      enginePath,
+      transport,
+      port: endpointPair?.controlPort,
+      pubPort: endpointPair?.pubPort,
+      extraArgs: ['--disable-shared-memory', '--disable-thread-priority-elevation'],
+    });
     try {
       const gateCount = 300;
       const catalog: CompiledMixerGateBindings = createTestGateCatalog(gateCount);
@@ -905,18 +914,6 @@ describe('global history engine integration (T040, US3)', () => {
       bankLines.push(`${catalog.appliedChannel} init 0`);
       bankLines.push(`${catalog.appliedChannel} chnexport "${catalog.appliedChannel}", 3`);
 
-      const transport = process.platform === 'win32' ? 'tcp' : 'ipc';
-      const endpointPair =
-        transport === 'tcp' ? await allocateTcpEndpointPair({ basePort: 46000 }) : null;
-      const gateSession = new EngineSession({
-        kind: 'realtime',
-        enginePath,
-        transport,
-        port: endpointPair?.controlPort,
-        pubPort: endpointPair?.pubPort,
-        extraArgs: ['--disable-shared-memory', '--disable-thread-priority-elevation'],
-      });
-      engine = { session: gateSession, channelName: 't111_gates' };
       await gateSession.spawn();
       const ready = await gateSession.awaitReady();
       if (ready.status !== 'ready') {
@@ -925,7 +922,7 @@ describe('global history engine integration (T040, US3)', () => {
       const client = gateSession.getClient();
       if (!client) throw new Error('gate engine client unavailable');
 
-      const output = await client.setOption(`-o${path.join(outputDirectory, 't111-gates.wav')}`);
+      const output = await client.setOption('-n');
       const compiled = await client.compileOrc(
         [
           'sr = 44100',
@@ -935,11 +932,6 @@ describe('global history engine integration (T040, US3)', () => {
           '',
           ...bankLines,
           '',
-          'instr 1',
-          '  a0 init 0',
-          '  out(a0, a0)',
-          'endin',
-          '',
           // BlueMixer's protocol tail: echo the sampled commit token so the
           // publisher can observe audible bank selection.
           `instr blueGateEcho`,
@@ -948,7 +940,8 @@ describe('global history engine integration (T040, US3)', () => {
           '',
         ].join('\n'),
       );
-      const score = await client.readScore('i1 0 60\ni"blueGateEcho" 0 60');
+      // The unpaced engine keeps echoing tokens until the test shuts it down.
+      const score = await client.readScore('f 0 z\ni"blueGateEcho" 0 -1');
       const started = await client.start();
       if (!output.ok) throw new Error(`setOption failed: ${output.message}`);
       if (!compiled.ok) throw new Error(`compileOrc failed: ${compiled.message}`);
@@ -970,7 +963,7 @@ describe('global history engine integration (T040, US3)', () => {
       const startedAt = performance.now();
       const result = await publisher.publish('timeline', TEST_GATE_SIGNATURE, values);
       const elapsedMs = performance.now() - startedAt;
-      expect(result.ok).toBe(true);
+      expect(result.ok, result.message).toBe(true);
       expect(result.commitToken).toBe(1);
 
       // The applied echo proves the engine selected the staged bank.
@@ -992,7 +985,7 @@ describe('global history engine integration (T040, US3)', () => {
         TEST_GATE_SIGNATURE,
         Array.from({ length: gateCount }, () => 1),
       );
-      expect(second.ok).toBe(true);
+      expect(second.ok, second.message).toBe(true);
       expect(second.commitToken).toBe(2);
 
       // Publication of a 300-gate vector (2 stage batches + commit + echo)
@@ -1016,10 +1009,7 @@ describe('global history engine integration (T040, US3)', () => {
         expect(write.length).toBeLessThanOrEqual(256);
       }
     } finally {
-      if (engine) {
-        await engine.session.shutdown('t111-complete');
-      }
-      await rm(outputDirectory, { recursive: true, force: true });
+      await gateSession.shutdown('t111-complete');
     }
   }
 
