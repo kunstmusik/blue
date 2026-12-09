@@ -550,8 +550,14 @@ endin`;
     expect(samples.length, `PCM SHA-256 ${rawHash}`).toBe(751872);
     if (exactReferences.includes(rawHash)) return;
 
-    // Hash every sample on the same signed, little-endian grid. Matching the
-    // quantized reference bounds each sample difference to one step (2^-29 FS).
+    // Reproduce with the macOS arm64 release CLI installed by
+    // .github/actions/setup-stock-csound (Csound 7.0.0, commit 67fc4649e57396bebae029249e789911b6483981):
+    // pnpm --filter @blue/data test modern-render.integration.test.ts -t 'matches the accepted modern reference waveform' --reporter=verbose
+    // Its exact PCM SHA-256 is 5e427ac6372313a15a313b65f21be6303f025df5b681a4ad92d769fe53935f31.
+    // Compared with be96402d for identical orc/sco inputs, 74,816 samples differ
+    // by at most 7.78e-16 FS (RMS 1.65e-17). Both yield the same quantized digest.
+    // The signed little-endian grid accommodates stock build rounding while
+    // matching every sample to within one grid step (2^-29 FS).
     const scale = 2 ** 29;
     const quantized = Buffer.alloc(samples.length * 4);
     for (let i = 0; i < samples.length; i++) {
@@ -565,6 +571,8 @@ endin`;
     expect(waveformHash, `PCM SHA-256 ${rawHash}`).toBe(
       '817daa0b4c995b1659b1ed6e52576755c481078a31117b182b123959d297a441',
     );
-    console.info(`BlueX7 waveform reference matched. Exact PCM SHA-256 ${rawHash}`);
+    console.info(
+      `BlueX7 waveform reference matched. PCM SHA-256 ${rawHash}; grid SHA-256 ${waveformHash}`,
+    );
   }, 60_000);
 });
