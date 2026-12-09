@@ -107,7 +107,7 @@ function setup(
   cold = false,
   options: Pick<
     ConstructorParameters<typeof LiveMixerReconciliation>[0],
-    'stageColdAutomation' | 'supportsColdInstruments'
+    'stageColdAutomation' | 'supportsColdInstruments' | 'onOwnershipConfirmed'
   > = {},
 ) {
   let isCurrent = true;
@@ -577,6 +577,119 @@ describe('live mixer reconciliation', () => {
     ]);
     expect(client.prepareMixerRevision).toHaveBeenCalledOnce();
   });
+
+  it.each(['gain', 'file', 'removed', 'replaced'] as const)(
+    'handles a cold owner’s pending control after a %s change',
+    async (outcome) => {
+      const { client, end, issue, reconciliation } = setup(mix([a, b, c]), true, true);
+      const receipt = createDeferred<MixerRevisionReply>();
+      client.publishMixerRevision
+        .mockReturnValueOnce(receipt.promise)
+        .mockResolvedValueOnce(applied(2n));
+      const refused = { ok: false as const, message: 'temporary refusal' };
+      if (outcome === 'file') client.writeMixerString.mockResolvedValueOnce(refused);
+      else client.writeMixerNumber.mockResolvedValueOnce(refused);
+      reconciliation.commit(6, mix([a, b, c, coldCopy(0.2, 'old.wav')]));
+      await vi.waitFor(() => expect(client.publishMixerRevision).toHaveBeenCalledOnce());
+      reconciliation.commit(7, mix([a, b, c, coldCopy(0.8, 'new.wav')]));
+      receipt.resolve(applied(1n));
+      await reconciliation.settled();
+      expect(issue.mock.lastCall?.[0]).toMatchObject({
+        owners: ['copy'],
+        detail: expect.stringContaining('could not send'),
+      });
+      expect(client.writeMixerString.mock.lastCall?.[0]).toMatchObject({
+        token: 3,
+        value: 'new.wav',
+      });
+      if (outcome === 'replaced') {
+        end();
+        reconciliation.close();
+        const replacement = setup(mix([a, b, c, coldCopy(0.3, 'replacement.wav')]), true, true);
+        expect(replacement.client.writeMixerNumber).not.toHaveBeenCalled();
+      } else {
+        const revised = coldCopy(
+          outcome === 'gain' ? 0.9 : 0.8,
+          outcome === 'file' ? 'final.wav' : 'new.wav',
+        );
+        reconciliation.commit(8, mix(outcome === 'removed' ? [a, b, c] : [a, b, c, revised]));
+      }
+      await reconciliation.settled();
+      expect(
+        client.writeMixerNumber.mock.calls.map(([write]) => [write.token, write.value]),
+      ).toEqual(
+        outcome === 'gain'
+          ? [
+              [3, 0.8],
+              [3, 0.9],
+            ]
+          : [[3, 0.8]],
+      );
+      expect(
+        client.writeMixerString.mock.calls.map(([write]) => [write.token, write.value]),
+      ).toEqual(
+        outcome === 'file'
+          ? [
+              [3, 'new.wav'],
+              [3, 'final.wav'],
+            ]
+          : [[3, 'new.wav']],
+      );
+      expect(issue.mock.lastCall?.[0].detail).toBeNull();
+    },
+  );
+
+  it.each(['move', 'remove'] as const)(
+    'keeps the warm Score alias only if both possible graphs retain it during a %s',
+    async (gesture) => {
+      const { client, reconciliation } = setup(mix([a, b, c]), true, true);
+      const receipt = createDeferred<MixerRevisionReply>();
+      client.publishMixerRevision.mockReturnValueOnce(receipt.promise);
+      reconciliation.commit(6, gesture === 'move' ? mix([b, c], [a]) : mix([b, c]), false, [a.id]);
+      await vi.waitFor(() => expect(client.publishMixerRevision).toHaveBeenCalledOnce());
+      if (gesture === 'remove') {
+        // Authored Undo already restores the identity while the possible native
+        // result still has a detached tail for this startup slot.
+        reconciliation.commit(7, mix([a, b, c]), false, [a.id]);
+      }
+      expect(reconciliation.hasStartupBindings(a.id, a.definitionKey)).toBe(gesture === 'move');
+      expect(reconciliation.getEffectBindings(a.id, a.definitionKey) !== undefined).toBe(
+        gesture === 'move',
+      );
+      receipt.resolve({ ok: true, receipt: { outcome: 'unknown', audibleRevision: 1n } });
+      await reconciliation.settled();
+      expect(reconciliation.getEffectBindings(a.id, a.definitionKey)).toBeUndefined();
+      expect(reconciliation.hasStartupBindings(a.id, a.definitionKey)).toBe(gesture === 'move');
+    },
+  );
+
+  it.each(['applied', 'unchanged'] as const)(
+    'signals automation work when a lost receipt confirms the %s graph',
+    async (result) => {
+      const confirmed = vi.fn();
+      const { client, reconciliation } = setup(mix([a, b, c]), true, true, {
+        onOwnershipConfirmed: confirmed,
+      });
+      client.publishMixerRevision.mockResolvedValueOnce({
+        ok: true,
+        receipt: { outcome: 'unknown', audibleRevision: 1n },
+      });
+      reconciliation.commit(6, mix([a, b], [c]), false, [c.id]);
+      await reconciliation.settled();
+      expect(confirmed).not.toHaveBeenCalled();
+      const applied = result === 'applied';
+      client.getMixerRevisionStatus.mockResolvedValue(
+        applied ? observed(1n, [[0, 1], [2]]) : observed(0n, [[0, 1, 2], []]),
+      );
+      reconciliation.retryOwnershipConfirmation();
+      await reconciliation.settled();
+      expect(confirmed).toHaveBeenCalledTimes(applied ? 1 : 2);
+      if (!applied)
+        expect(confirmed.mock.invocationCallOrder[0]).toBeLessThan(
+          client.publishMixerRevision.mock.invocationCallOrder[1]!,
+        );
+    },
+  );
 
   it('cancels a superseded prepare before an Undo can publish obsolete work', async () => {
     const { client, reconciliation } = setup();

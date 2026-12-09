@@ -961,6 +961,27 @@ describe('EngineClient', () => {
       CMD_BATCH_UPDATE_AUTOMATIONS,
     ]);
 
+    const obsolete = () => false;
+    expect(
+      await batchClient.createAutomations(
+        [
+          {
+            name: 'a1',
+            curve: AutomationCurveCode.LINEAR,
+            enabled: true,
+            resolutionDecimal: '-1',
+            points: [{ time: 0, value: 0.9 }],
+          },
+        ],
+        obsolete,
+      ),
+    ).toMatchObject({ ok: false, message: 'The automation owner is no longer current.' });
+    expect(await batchClient.deleteAutomation('a1', obsolete)).toMatchObject({
+      ok: false,
+      message: 'The automation owner is no longer current.',
+    });
+    expect(batchRequest.sent).toHaveLength(4);
+
     // Reject response frames whose payload length mismatches msgLen or request count.
     const truncatedFrame = Buffer.alloc(7);
     truncatedFrame.writeUInt8(0x00, 0);

@@ -159,6 +159,8 @@ interface LiveMixerOptions extends LiveMixerStartup {
   readonly wait?: () => Promise<void>;
   readonly capture?: (record: LiveMixerEditCapture) => void;
   readonly onColdApplied?: (ids: readonly string[]) => void;
+  readonly onOwnershipConfirmed?: () => void;
+  readonly isAutomated?: (id: string, parameterId: string) => boolean;
   readonly stageColdAutomation?: (
     owners: readonly { id: string; bindings?: StartupOwner['bindings'] }[],
     isCurrent: () => boolean,
@@ -399,9 +401,11 @@ export class LiveMixerReconciliation {
   private retainedHistoryStates = new Set<string>();
   private wasReportingIssue = false;
   private deferredReceipt: DeferredReceipt | null = null;
+  private publishingGraph: Pick<DeferredReceipt, 'candidate' | 'next'> | null = null;
   private publicationControls: Map<string, PublicationControlChanges> | null = null;
   private readonly recoveredControls = new Map<string, PublicationControlChanges>();
   private checkedControlRecovery?: { revision: number; audibleRevision: bigint };
+  private automationIssue?: { owners: readonly string[]; detail: string };
 
   constructor(private readonly options: LiveMixerOptions) {
     this.startupOrder = options.endpoint;
@@ -421,7 +425,17 @@ export class LiveMixerReconciliation {
   }
 
   getEffectBindings(id: string, definitionKey: string): ReadonlyMap<string, string> | undefined {
-    if (!this.current() || this.deferredReceipt) return undefined;
+    if (!this.hasConfirmedOwnership()) return undefined;
+    const owner = this.owners.get(id);
+    if (!owner || !this.publicationRetainsEffect(id, definitionKey, owner)) return undefined;
+    return this.currentEffectBindings(id, definitionKey);
+  }
+
+  hasConfirmedOwnership(): boolean {
+    return this.current() && !this.deferredReceipt;
+  }
+
+  private currentEffectBindings(id: string, definitionKey: string) {
     const live = entries(this.audible).get(id);
     const desired = entries(this.authored).get(id);
     if (
@@ -435,10 +449,43 @@ export class LiveMixerReconciliation {
   }
 
   hasStartupBindings(id: string, definitionKey: string): boolean {
+    const startup = this.options.owners.get(id);
+    // Score can keep the startup alias only when both possible graphs retain it.
     return (
-      this.owners.get(id) === this.options.owners.get(id) &&
-      this.getEffectBindings(id, definitionKey) !== undefined
+      this.current() &&
+      startup !== undefined &&
+      startup === this.owners.get(id) &&
+      this.publicationRetainsEffect(id, definitionKey, startup) &&
+      this.currentEffectBindings(id, definitionKey) !== undefined
     );
+  }
+
+  private publicationRetainsEffect(
+    id: string,
+    definitionKey: string,
+    owner: StartupOwner,
+  ): boolean {
+    const possible = this.deferredReceipt ?? this.publishingGraph;
+    if (!possible) return true;
+    const pending = entries(possible.next).get(id);
+    return (
+      pending?.enabled === true &&
+      pending.definitionKey === definitionKey &&
+      possible.candidate.owners.get(id) === owner
+    );
+  }
+
+  retryOwnershipConfirmation() {
+    if (!this.deferredReceipt || !this.current()) return;
+    this.deferredReceipt.checkedRevision = -1;
+    this.drain();
+  }
+
+  reportAutomationIssue(owners: readonly string[], detail: string | null) {
+    if (!this.current()) return;
+    this.automationIssue = detail ? { owners, detail } : undefined;
+    if (!this.gestures.length && !this.deferredReceipt && !this.publishingGraph)
+      this.reportRecoveredControls();
   }
 
   supportsScopedControls(): boolean {
@@ -486,6 +533,36 @@ export class LiveMixerReconciliation {
       );
     }
     return true;
+  }
+
+  async restoreAutomationFixedValue(
+    id: string,
+    definition: string,
+    parameterId: string,
+    value: number,
+    canSend: () => boolean,
+  ): Promise<boolean> {
+    if (this.supportsScopedControls() && this.options.client.writeMixerNumber) {
+      const reply = await this.writeEffectControl(
+        id,
+        definition,
+        { kind: 'number', id: parameterId, value },
+        canSend,
+        true,
+      );
+      return (
+        reply?.ok === true && ['prepared', 'pending', 'applied'].includes(reply.receipt.outcome)
+      );
+    }
+    const bindings = this.getEffectBindings(id, definition);
+    const name = bindings?.get(parameterId);
+    const stillBound = () => canSend() && this.getEffectBindings(id, definition) === bindings;
+    return (
+      !!name &&
+      stillBound() &&
+      (await this.options.client.setChannels?.([{ name, value }], { canSend: stillBound }))?.ok ===
+        true
+    );
   }
 
   private async writeEffectControl(
@@ -682,6 +759,7 @@ export class LiveMixerReconciliation {
     this.closed = true;
     this.gestures = [];
     this.deferredReceipt = null;
+    this.publishingGraph = null;
     this.publicationControls = null;
     this.recoveredControls.clear();
     this.heardHistory.clear();
@@ -796,8 +874,9 @@ export class LiveMixerReconciliation {
         this.pending = null;
         if (
           this.current() &&
-          this.nextGesture() &&
-          (!this.deferredReceipt || this.deferredReceipt.checkedRevision < this.revision)
+          (this.deferredReceipt
+            ? this.deferredReceipt.checkedRevision < this.revision
+            : this.nextGesture())
         ) {
           this.drain();
         }
@@ -828,42 +907,53 @@ export class LiveMixerReconciliation {
     const audible = entries(this.audible);
     for (const { entries: row } of endpoint) {
       for (const entry of row) {
-        const active = audible.get(entry.id);
-        const owner = this.owners.get(entry.id);
-        if (
-          entry.kind !== 'effect' ||
-          !entry.enabled ||
-          !owner ||
-          !active ||
-          !sameDefinition(active, entry)
-        )
-          continue;
-        const old = previous.get(entry.id);
-        const numbers = entry.numericValues?.filter(
-          ({ id, value }) =>
-            owner.bindings?.has(id) &&
-            Number.isFinite(value) &&
-            !old?.numericValues?.some((prior) => prior.id === id && prior.value === value),
-        );
-        const strings = this.supportsScopedControls()
-          ? entry.stringBindings?.filter(
-              ({ id, value }) =>
-                owner.strings?.has(id) &&
-                !old?.stringBindings?.some((prior) => prior.id === id && prior.value === value),
-            )
-          : undefined;
-        if (!numbers?.length && !strings?.length) continue;
-        const dirty = changes.get(entry.id) ?? {
-          owner,
-          definitionKey: entry.definitionKey,
-          numbers: new Set<string>(),
-          strings: new Set<string>(),
-        };
-        for (const { id } of numbers ?? []) dirty.numbers.add(id);
-        for (const { id } of strings ?? []) dirty.strings.add(id);
-        changes.set(entry.id, dirty);
+        this.queueChangedControls(changes, previous.get(entry.id), entry, audible.get(entry.id));
       }
     }
+  }
+
+  private queueChangedControls(
+    changes: Map<string, PublicationControlChanges>,
+    previous: MixerEndpointEntry | undefined,
+    entry: MixerEndpointEntry,
+    active: MixerEndpointEntry | undefined,
+  ) {
+    const owner = this.owners.get(entry.id);
+    if (
+      entry.kind !== 'effect' ||
+      !entry.enabled ||
+      !owner ||
+      !active ||
+      !sameDefinition(active, entry)
+    )
+      return;
+    const numbers = entry.numericValues?.filter(
+      ({ id, value }) =>
+        owner.bindings?.has(id) &&
+        Number.isFinite(value) &&
+        !previous?.numericValues?.some((prior) => prior.id === id && prior.value === value),
+    );
+    const strings = this.supportsScopedControls()
+      ? entry.stringBindings?.filter(
+          ({ id, value }) =>
+            owner.strings?.has(id) &&
+            !previous?.stringBindings?.some((prior) => prior.id === id && prior.value === value),
+        )
+      : undefined;
+    if (!numbers?.length && !strings?.length) return;
+    const queued = changes.get(entry.id);
+    const dirty =
+      queued?.owner === owner && queued.definitionKey === entry.definitionKey
+        ? queued
+        : {
+            owner,
+            definitionKey: entry.definitionKey,
+            numbers: new Set<string>(),
+            strings: new Set<string>(),
+          };
+    for (const { id } of numbers ?? []) dirty.numbers.add(id);
+    for (const { id } of strings ?? []) dirty.strings.add(id);
+    changes.set(entry.id, dirty);
   }
 
   private queueRecoveredControls() {
@@ -895,7 +985,11 @@ export class LiveMixerReconciliation {
         continue;
       }
       for (const field of numbers)
-        if (!current.numericValues?.some(({ id }) => id === field)) numbers.delete(field);
+        if (
+          this.options.isAutomated?.(id, field) ||
+          !current.numericValues?.some(({ id }) => id === field)
+        )
+          numbers.delete(field);
       for (const field of strings)
         if (!current.stringBindings?.some(({ id }) => id === field)) strings.delete(field);
       const controls: EffectControl[] = [
@@ -917,7 +1011,8 @@ export class LiveMixerReconciliation {
             return false;
           const values = control.kind === 'number' ? latest.numericValues : latest.stringBindings;
           return (
-            values?.some(({ id, value }) => id === control.id && value === control.value) ?? false
+            (control.kind !== 'number' || !this.options.isAutomated?.(id, control.id)) &&
+            (values?.some(({ id, value }) => id === control.id && value === control.value) ?? false)
           );
         };
         let accepted = false;
@@ -963,6 +1058,10 @@ export class LiveMixerReconciliation {
   }
 
   private reportRecoveredControls() {
+    if (!this.recoveredControls.size && this.automationIssue) {
+      this.report(this.automationIssue.owners, this.automationIssue.detail);
+      return;
+    }
     this.report(
       [...this.recoveredControls.keys()],
       this.recoveredControls.size
@@ -990,7 +1089,7 @@ export class LiveMixerReconciliation {
         }
         if (typeof result !== 'string' && result.outcome === 'applied') {
           this.accept(deferred.gesture, deferred.candidate, deferred.next, result);
-        }
+        } else this.options.onOwnershipConfirmed?.();
         this.queueRecoveredControls();
       }
       const checkedControls = this.checkedControlRecovery;
@@ -1071,10 +1170,12 @@ export class LiveMixerReconciliation {
       // Record canonical deltas from the start of the request. Writes can race
       // publication before a lost receipt is detected.
       this.publicationControls = new Map();
+      this.publishingGraph = { candidate, next };
       let result: MixerRevisionReceipt | string;
       try {
         result = await this.publish(gesture, candidate, next);
       } finally {
+        this.publishingGraph = null;
         if (!this.deferredReceipt) this.publicationControls = null;
       }
       if (!this.current()) return;
@@ -1194,40 +1295,21 @@ export class LiveMixerReconciliation {
     this.audible = next;
     this.audibleRevision = result.audibleRevision;
     this.finishGesture(gesture);
-    this.reconcileAdoptedControls(candidate.preparedControls);
+    this.queueAdoptedControls(candidate.preparedControls);
     if (candidate.coldIds.length) this.options.onColdApplied?.(candidate.coldIds);
+    this.options.onOwnershipConfirmed?.();
   }
 
-  private reconcileAdoptedControls(prepared: ReadonlyMap<string, MixerEndpointEntry>) {
+  private queueAdoptedControls(prepared: ReadonlyMap<string, MixerEndpointEntry>) {
     // Native may already have applied while main was still awaiting its receipt.
     // A control committed in that interval had no confirmed incarnation to target.
-    const failed = (error: unknown) =>
-      console.warn('[mixer] Could not update adopted controls', error);
+    if (!prepared.size) return;
+    const authored = entries(this.authored);
+    const audible = entries(this.audible);
     for (const [id, initial] of prepared) {
-      const owner = this.owners.get(id)!;
-      const readCurrent = () =>
-        this.owners.get(id) === owner ? entries(this.authored).get(id) : undefined;
-      const current = readCurrent();
-      if (!current || !sameDefinition(initial, current)) continue;
-      for (const { id: widgetId, value } of current.stringBindings ?? []) {
-        if (initial.stringBindings?.find(({ id }) => id === widgetId)?.value === value) continue;
-        void this.writeEffectString(
-          id,
-          current.definitionKey,
-          widgetId,
-          value,
-          () => readCurrent()?.stringBindings?.find(({ id }) => id === widgetId)?.value === value,
-        ).catch(failed);
-      }
-      for (const { id: parameterId, value } of current.numericValues ?? []) {
-        if (initial.numericValues?.find(({ id }) => id === parameterId)?.value === value) continue;
-        void this.writeEffectNumbers(
-          id,
-          current.definitionKey,
-          [{ parameterId, value }],
-          () => readCurrent()?.numericValues?.find(({ id }) => id === parameterId)?.value === value,
-        ).catch(failed);
-      }
+      const current = authored.get(id);
+      if (current)
+        this.queueChangedControls(this.recoveredControls, initial, current, audible.get(id));
     }
   }
 

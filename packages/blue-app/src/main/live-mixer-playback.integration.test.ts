@@ -64,6 +64,10 @@ import { makeRuntimeScoreCandidate } from './runtime-score-candidate';
 import { runtimeScoreProfileReason } from './runtime-score-publication';
 import { createSecondaryEditorCoordinator } from './secondary-editor-coordinator';
 import { SharedProjectPlayback } from './shared-project-playback';
+import {
+  buildAutomationRuntimeTimingContext,
+  syncScoreAutomationParametersToEngine,
+} from './score-automation-runtime-sync';
 import { createHistoryLibraryAdapter } from './unified-library/project-history-test-support';
 
 vi.mock('electron', () => ({
@@ -99,20 +103,33 @@ const profiles = [
   'shared Score/Clips',
   'Always On parked',
 ] as const;
+type MixerProfile = (typeof profiles)[number];
+type AutomationTrial = 'normal' | 'lost' | 'refused' | 'unchanged' | 'legacy' | 'removed';
+const automationTrials: readonly [MixerProfile, AutomationTrial][] = [
+  ['Runtime Score', 'normal'],
+  ['Runtime Score', 'lost'],
+  ['Runtime Score', 'removed'],
+  ['shared Score/Clips', 'refused'],
+  ['standalone Clips', 'unchanged'],
+  ['standalone Clips', 'normal'],
+  ['whole-CSD Score', 'legacy'],
+];
+const playbackTrials: [string, MixerProfile, AutomationTrial | undefined][] = profiles
+  .filter((profile) =>
+    requireColdMixer
+      ? profile !== 'Runtime Score with native fallback'
+      : profile !== 'four-channel whole-CSD Score' && profile !== 'mono-track whole-CSD Score',
+  )
+  .map((profile) => [profile, profile, undefined]);
+if (requireColdMixer)
+  for (const [profile, trial] of automationTrials)
+    playbackTrials.push([`${profile} (${trial} automation delivery)`, profile, trial]);
 
-it
-  .runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath))
-  .each(
-    profiles.filter((profile) =>
-      requireColdMixer
-        ? profile !== 'Runtime Score with native fallback'
-        : profile !== 'four-channel whole-CSD Score' && profile !== 'mono-track whole-CSD Score',
-    ),
-  )(
+it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playbackTrials)(
   requireColdMixer
     ? 'publishes first-time Add and Library Paste in %s without replacing the engine'
     : 'publishes a live move and reattaches a removal in %s without replacing the engine',
-  async (profile) => {
+  async (_label, profile, automationTrial) => {
     if (!enginePath || !existsSync(enginePath))
       throw new Error('Set BLUE_ENGINE_PATH to a live-mixer sidecar.');
     const captureRoot = process.env.BLUE_LIVE_MIXER_TEST_CAPTURE_ROOT;
@@ -153,7 +170,8 @@ it
     const widerPassthrough = fourChannel ? '\naout3 = ain3\naout4 = ain4' : '';
     const exactColdReference =
       requireColdMixer && (profile === 'whole-CSD Score' || fourChannel || monoTrack);
-    const verifyFinalRetirement = requireColdMixer && profile === 'whole-CSD Score';
+    const verifyFinalRetirement =
+      requireColdMixer && profile === 'whole-CSD Score' && !automationTrial;
     const data = exactColdReference
       ? new BlueData()
       : BlueData.loadFromString(fixture.data.saveToString());
@@ -275,7 +293,10 @@ it
     );
     effect.setNumIns(channels);
     effect.setNumOuts(channels);
-    (exactColdReference ? master.getPostEffects() : master.getPreEffects()).push(effect);
+    (exactColdReference && !automationTrial
+      ? master.getPostEffects()
+      : master.getPreEffects()
+    ).push(effect);
     const effectId = getMixerEntrySnapshotId(effect);
     ensureMixerEditorIdentities(data);
     const original = requireColdMixer ? data.historyCopy() : null;
@@ -625,6 +646,17 @@ it
                 : 'kFileLength strlenk <filePath>\naout1 = aFiltered * (kFileLength / 64)\n') +
               'aout2 = ain2',
           );
+          if (automationTrial)
+            authored.setCode(
+              automate
+                ? [
+                    'kGroup strcmpk <filePath>, "grouped.wav"',
+                    'kScale = (kGroup == 0 ? 1 : 0.5)',
+                    'aout1 = ain2 * (<cutoff> / 2000) * kScale',
+                    'aout2 = ain2',
+                  ].join('\n')
+                : 'aout1 = ain1\naout2 = ain2',
+            );
           const embedded = new OpcodeDefinition();
           embedded.setName('BlueLibraryFixtureFilter');
           embedded.setOutTypes('a');
@@ -793,6 +825,303 @@ it
         expect(paste.insertedIdentity).not.toBe('cold-filter');
         expect(history.read().undoLabel).toBe('Paste Mixer Effect');
         const pasted = await performedGraph(2n);
+        if (automationTrial) {
+          const nativeStatus = client.getMixerRevisionStatus.bind(client);
+          const publish = client.publishMixerRevision.bind(client);
+          const createAutomation = client.createAutomations.bind(client);
+          const installed: Array<readonly { time: number; value: number }[]> = [];
+          let refuseUpdate = automationTrial === 'refused';
+          const installs = vi
+            .spyOn(client, 'createAutomations')
+            .mockImplementation(async (...args) => {
+              if (refuseUpdate)
+                return { ok: false, message: 'Test transport refused the automation update' };
+              const reply = await createAutomation(...args);
+              if (reply.ok) installed.push(...args[0].map(({ points }) => points));
+              return reply;
+            });
+          const lost = automationTrial !== 'normal';
+          const unchanged = automationTrial === 'unchanged';
+          let fenced = false;
+          const readStatus = async () => {
+            const reply = await nativeStatus();
+            if (!reply.ok) throw new Error(reply.message);
+            return reply.status;
+          };
+          const waitRevision = (revision: bigint) =>
+            vi.waitFor(
+              async () => {
+                expect((await readStatus()).audibleRevision).toBe(revision);
+              },
+              { timeout: coldReplyTimeout },
+            );
+          if (lost) {
+            vi.spyOn(client, 'getMixerRevisionStatus').mockImplementation(() =>
+              fenced
+                ? Promise.resolve({ ok: false, message: 'Test transport omitted the status reply' })
+                : nativeStatus(),
+            );
+            vi.spyOn(client, 'publishMixerRevision').mockImplementationOnce(async (...args) => {
+              if (unchanged) {
+                expect(await client.cancelMixerRevision(args[0])).toMatchObject({
+                  receipt: { outcome: 'cancelled' },
+                });
+              } else {
+                expect(await publish(...args)).toMatchObject({ ok: true });
+              }
+              await waitRevision(unchanged ? 2n : 3n);
+              fenced = true;
+              return {
+                ok: true,
+                receipt: { outcome: 'unknown', audibleRevision: unchanged ? 2n : 3n },
+              };
+            });
+          }
+          expect(await moveToPost()).toMatchObject({ status: 'committed' });
+          await waitRevision(unchanged ? 2n : 3n);
+          if (lost)
+            await vi.waitFor(() => expect(issues.at(-1)?.detail).toContain('could not confirm'));
+
+          const entryId = paste.insertedIdentity;
+          const pastedEffect = findMixerEffect(project.read().data!, entryId)!.entry;
+          const parameterId = pastedEffect.getParameters()[0]!.getUniqueId();
+          const widgetId = getBsbWidgetSnapshotId(
+            pastedEffect.getGraphicInterface().getRootGroup().getChildren()[1]!,
+          )!;
+          if (automationTrial === 'lost') {
+            expect(
+              await history.commit(
+                context.nextCommitRequest(
+                  documentId,
+                  project.read().revision,
+                  'Draft Mixer Automation',
+                  [
+                    {
+                      score: {
+                        type: 'setAutomationPoints',
+                        parameterId,
+                        points: [
+                          { time: 0, value: 200 },
+                          { time: 1, value: 350 },
+                        ],
+                      },
+                    },
+                  ],
+                ),
+              ),
+            ).toMatchObject({ status: 'committed' });
+          }
+          const points = [1900, 800, 1200, 1900].map((value, i) => ({ time: i * 0.05, value }));
+          expect(
+            await history.commit(
+              context.nextCommitRequest(
+                documentId,
+                project.read().revision,
+                'Edit Mixer Automation and File',
+                [
+                  { score: { type: 'setAutomationPoints', parameterId, points } },
+                  {
+                    mixer: {
+                      type: 'updateEffect',
+                      channelId: masterId,
+                      chain: 'pre',
+                      entryId,
+                      patch: {
+                        bsbInterface: {
+                          type: 'updateWidgetProperties',
+                          widgetId,
+                          properties: { fileName: 'grouped.wav' },
+                        },
+                      },
+                    },
+                  },
+                ],
+              ),
+            ),
+          ).toMatchObject({ status: 'committed' });
+          if (automationTrial === 'legacy') {
+            const canonical = project.read().data!;
+            await syncScoreAutomationParametersToEngine(
+              canonical,
+              [parameterId],
+              bridge,
+              buildAutomationRuntimeTimingContext(canonical),
+            );
+          }
+          if (automationTrial === 'removed') {
+            expect(
+              await history.commit(
+                context.nextCommitRequest(
+                  documentId,
+                  project.read().revision,
+                  'Remove Mixer Effect',
+                  [
+                    {
+                      mixer: {
+                        type: 'removeChainEntry',
+                        channelId: masterId,
+                        chain: 'pre',
+                        entryId,
+                      },
+                    },
+                  ],
+                ),
+              ),
+            ).toMatchObject({ status: 'committed' });
+          }
+          if (lost) expect(installs).not.toHaveBeenCalled();
+          fenced = false;
+          if (automationTrial === 'refused') {
+            // This edit confirms ownership without changing the audible graph.
+            expect(
+              await history.commit(
+                context.nextCommitRequest(
+                  documentId,
+                  project.read().revision,
+                  'Comment on Mixer Effect',
+                  [
+                    {
+                      mixer: {
+                        type: 'updateEffect',
+                        channelId: masterId,
+                        chain: 'pre',
+                        entryId,
+                        patch: { comments: 'Retry the current lane' },
+                      },
+                    },
+                  ],
+                ),
+              ),
+            ).toMatchObject({ status: 'committed' });
+            await vi.waitFor(
+              () =>
+                expect(issues.at(-1)).toMatchObject({
+                  owners: [entryId],
+                  detail: expect.stringContaining('could not update'),
+                }),
+              { timeout: coldReplyTimeout },
+            );
+            expect(installed).toEqual([]);
+            expect((await readStatus()).audibleRevision).toBe(3n);
+            refuseUpdate = false;
+          }
+          expect(
+            await history.commit(
+              context.nextCommitRequest(
+                documentId,
+                project.read().revision,
+                'Move Mixer Effect Back',
+                [
+                  {
+                    mixer: {
+                      type: 'moveChainEntryAcrossChains',
+                      fromChannelId: masterId,
+                      fromChain: 'post',
+                      entryId: effectId,
+                      toChannelId: masterId,
+                      toChain: 'pre',
+                      index: 0,
+                    },
+                  },
+                ],
+              ),
+            ),
+          ).toMatchObject({ status: 'committed' });
+          await waitRevision(unchanged ? 2n : automationTrial === 'removed' ? 5n : 4n);
+          if (automationTrial === 'removed') {
+            await vi.waitFor(() => expect(issues.at(-1)?.detail).toBeNull());
+            expect(installed).toEqual([]);
+            expect((await readStatus()).draining).toBe(1);
+            expect(bridge.getActiveSession()).toBe(session);
+            return;
+          }
+
+          const waitForLane = (nPoints: number) =>
+            vi.waitFor(
+              async () => {
+                const listed = await client.listAutomations();
+                if (!listed.ok)
+                  throw new Error('Blue Engine could not list the active automation lanes.');
+                const channel = findMixerEffect(project.read().data!, entryId)!
+                  .entry.getParameters()[0]!
+                  .getCompilationVarName();
+                expect(
+                  listed.entries.find(({ channel: name }) => name === channel)?.nPoints ?? 0,
+                ).toBe(nPoints);
+              },
+              { timeout: coldReplyTimeout },
+            );
+          const ranges: { end: number; gain: number }[] = [];
+          const observePhase = async (nPoints: number, gain: number) => {
+            await waitForLane(nPoints);
+            const start = (await readStatus()).frame!;
+            const end = await vi.waitFor(async () => {
+              const current = (await readStatus()).frame!;
+              expect(current).toBeGreaterThanOrEqual(start + 8192n);
+              return Number(current);
+            });
+            ranges.push({ end, gain });
+          };
+          await observePhase(4, 0.95);
+          if (automationTrial === 'lost') {
+            const score = project.read().data!.getScore();
+            const rootGroupIndex = score.findIndex((group) => group instanceof TrackLayerGroup);
+            const group = score[rootGroupIndex] as TrackLayerGroup;
+            const layer = {
+              rootGroupIndex,
+              groupId: group.getUniqueId(),
+              layerIndex: 0,
+              layerId: group[0]!.getUniqueId(),
+              layerKind: 'track' as const,
+            };
+            expect(
+              await history.commit(
+                context.nextCommitRequest(
+                  documentId,
+                  project.read().revision,
+                  'Disable Mixer Automation',
+                  [{ score: { type: 'removeAutomationFromLayer', parameterId, layer } }],
+                ),
+              ),
+            ).toMatchObject({ status: 'committed' });
+            const fixedGain = () =>
+              findMixerEffect(project.read().data!, entryId)!
+                .entry.getParameters()[0]!
+                .getFixedValue() / 2000;
+            await observePhase(0, fixedGain());
+            expect(
+              await history.undo(context.nextUndoRequest(documentId, project.read().revision)),
+            ).toMatchObject({ status: 'committed' });
+            await observePhase(4, 0.95);
+            expect(
+              await history.redo(context.nextRedoRequest(documentId, project.read().revision)),
+            ).toMatchObject({ status: 'committed' });
+            await observePhase(0, fixedGain());
+          }
+          expect(installed).toEqual(
+            automationTrial === 'legacy'
+              ? []
+              : automationTrial === 'lost'
+                ? [points, points]
+                : [points],
+          );
+          if (automationTrial === 'refused')
+            expect(installs.mock.calls.length).toBeGreaterThanOrEqual(2);
+          expect(issues.at(-1)?.detail ?? null).toBeNull();
+          expect(bridge.getActiveSession()).toBe(session);
+          await bridge.stopEngine(false);
+          const { samples } = masterFile(coldCapture, initialStatus.status.sampleRate!);
+          for (const { end, gain } of ranges) {
+            let nonzero = 0;
+            for (let frame = end - 1024; frame < end; frame += 1) {
+              const right = samples[frame * 2 + 1]!;
+              if (Math.abs(right) > 1e-5) nonzero += 1;
+              expect(samples[frame * 2]).toBeCloseTo(right * gain, 13);
+            }
+            expect(nonzero).toBeGreaterThan(128);
+          }
+          return;
+        }
         let updatedLane = pasted;
         let automationCrossing: number | undefined;
         if (profile === 'Runtime Score' || profile === 'shared Score/Clips') {
@@ -2353,11 +2682,15 @@ it.runIf(requireColdMixer).each([
   15_000,
 );
 
-it
-  .runIf(requireColdMixer)
-  .each(['normal delivery', 'a lost receipt', 'a lost receipt and refused control write'] as const)(
-  'keeps a surviving processor’s numeric and file controls through %s',
-  async (delivery) => {
+it.runIf(requireColdMixer).each([
+  ['normal delivery', 'survivor', null],
+  ['a lost receipt', 'survivor', null],
+  ['a lost receipt and refused control write', 'survivor', 'transport'],
+  ['a cold Add with a full control queue', 'cold', 'capacity'],
+  ['a warm Undo with a refused control write', 'warm', 'transport'],
+] as const)(
+  'keeps a live processor’s numeric and file controls through %s',
+  async (delivery, owner, refusal) => {
     if (!enginePath || !existsSync(enginePath))
       throw new Error('Set BLUE_ENGINE_PATH to a live-mixer sidecar.');
     const directory = await mkdtemp(join(tmpdir(), 'blue-mixer-control-recovery-'));
@@ -2375,6 +2708,9 @@ it
     const bridge = new EngineBridge(window, enginePath, undefined, undefined, 'realtime', runtime);
     const { data, master } = makeRingingMixerProject(true);
     const channelId = getMixerChannelSnapshotId(master);
+    const controlId = owner === 'cold' ? 'X' : 'A';
+    const controlSlot = owner === 'cold' ? 5 : 0;
+    const firstRevision = owner === 'warm' ? 2n : 1n;
     const effectA = master.getPreEffects()[0] as Effect;
     for (const effect of [...master.getPreEffects(), ...master.getPostEffects()]) {
       if (effect instanceof Effect && effect !== effectA)
@@ -2382,12 +2718,12 @@ it
     }
     effectA.setCode(
       [
-        'aMemory init 0',
-        'aFeed = ain2 + 0.95 * aMemory',
-        'aMemory delay aFeed, 0.031',
+        ...(owner !== 'cold'
+          ? ['aMemory init 0', 'aFeed = ain2 + 0.95 * aMemory', 'aMemory delay aFeed, 0.031']
+          : []),
         'kDiff strcmpk <filePath>, "new.wav"',
         'kFile = (kDiff == 0 ? 0.5 : 1)',
-        'aout1 = aMemory * <gain> * kFile',
+        `aout1 = ${owner === 'cold' ? 'ain2' : 'aMemory'} * <gain> * kFile`,
         'aout2 = ain2',
       ].join('\n'),
     );
@@ -2440,13 +2776,13 @@ it
         index: 0,
       });
     const update = (index: number, properties: { value: number } | { fileName: string }) => {
-      const effect = findMixerEffect(project.read().data!, 'A')!.entry;
+      const effect = findMixerEffect(project.read().data!, controlId)!.entry;
       const widget = effect.getGraphicInterface().getRootGroup().getChildren()[index]!;
       return commit('Update Effect', {
         type: 'updateEffect',
         channelId,
         chain: 'pre',
-        entryId: 'A',
+        entryId: controlId,
         patch: {
           bsbInterface: {
             type: 'updateWidgetProperties',
@@ -2488,12 +2824,27 @@ it
       const numeric = vi.spyOn(client, 'writeMixerNumber');
       const strings = vi.spyOn(client, 'writeMixerString');
       const recovering = delivery !== 'normal delivery';
-      const retryControl = delivery === 'a lost receipt and refused control write';
-      if (retryControl)
-        numeric.mockResolvedValueOnce({
-          ok: false,
-          message: 'Test transport refused the first control write',
+      const stateAt = (revision: bigint) =>
+        vi.waitFor(
+          async () => {
+            const result = await readNative();
+            if (!result.ok) throw new Error(result.message);
+            expect(result.status.audibleRevision).toBe(revision);
+            return result.status.snapshot!.lastApplied!;
+          },
+          { timeout: coldReplyTimeout },
+        );
+      let removedAt = 0;
+      let restoredAt = 0;
+      if (owner === 'warm') {
+        await commit('Remove Mixer Effect', {
+          type: 'removeChainEntry',
+          channelId,
+          chain: 'pre',
+          entryId: 'A',
         });
+        removedAt = Number((await stateAt(1n)).sampleFrame);
+      }
       let fenced = false;
       const status = vi
         .spyOn(client, 'getMixerRevisionStatus')
@@ -2506,24 +2857,45 @@ it
         vi.spyOn(client, 'publishMixerRevision').mockImplementationOnce(async (...args) => {
           const actual = await publish(...args);
           expect(actual).toMatchObject({ ok: true });
-          await vi.waitFor(async () =>
-            expect(await readNative()).toMatchObject({ status: { audibleRevision: 1n } }),
-          );
+          restoredAt = Number((await stateAt(firstRevision)).sampleFrame);
           fenced = true;
-          return { ok: true, receipt: { outcome: 'unknown', audibleRevision: 1n } };
+          return { ok: true, receipt: { outcome: 'unknown', audibleRevision: firstRevision } };
         });
       }
-      await move('C', 'pre', 'post');
+      if (owner === 'cold') {
+        await commit('Add Mixer Effect', {
+          type: 'addEffectFromLibrary',
+          channelId,
+          chain: 'pre',
+          entryId: controlId,
+          insertIndex: 3,
+          libraryEffectId: '__new__',
+          effectXml: effectA.saveAsXML().toXml(),
+        });
+      } else if (owner === 'warm') {
+        expect(
+          await history.undo(context.nextUndoRequest(documentId, project.read().revision)),
+        ).toMatchObject({ status: 'committed' });
+      } else await move('C', 'pre', 'post');
       if (recovering) {
         await vi.waitFor(() => expect(issues.at(-1)?.detail).toContain('could not confirm'), {
           timeout: coldReplyTimeout,
         });
       } else {
-        await vi.waitFor(
-          async () => expect(await readNative()).toMatchObject({ status: { audibleRevision: 1n } }),
-          { timeout: coldReplyTimeout },
-        );
+        await stateAt(firstRevision);
       }
+      numeric.mockClear();
+      strings.mockClear();
+      if (refusal === 'transport')
+        numeric.mockResolvedValueOnce({
+          ok: false,
+          message: 'Test transport refused the first control write',
+        });
+      if (refusal === 'capacity')
+        numeric.mockResolvedValueOnce({
+          ok: true,
+          receipt: { outcome: 'capacity', audibleRevision: firstRevision },
+        });
       await update(0, { value: 0.8 });
       await update(1, { fileName: 'new.wav' });
       expect(
@@ -2539,30 +2911,35 @@ it
       }
       fenced = false;
       await move('D', 'post', 'pre');
+      await stateAt(firstRevision + 1n);
+      await move('D', 'pre', 'post');
       const comparisonEnd = await vi.waitFor(
         async () => {
           const observed = await readNative();
           if (!observed.ok) throw new Error(observed.message);
-          expect(observed.status.audibleRevision).toBe(2n);
+          expect(observed.status.audibleRevision).toBe(firstRevision + 2n);
           const { frame, snapshot } = observed.status;
           expect(frame).toBeGreaterThan(snapshot!.lastApplied!.sampleFrame + 2048n);
-          expect(numeric.mock.calls.at(-1)?.[0]).toMatchObject({ token: 0, value: 0.8 });
-          expect(strings.mock.calls.at(-1)?.[0]).toMatchObject({ token: 0, value: 'new.wav' });
+          expect(numeric.mock.calls.at(-1)?.[0]).toMatchObject({ token: controlSlot, value: 0.8 });
+          expect(strings.mock.calls.at(-1)?.[0]).toMatchObject({
+            token: controlSlot,
+            value: 'new.wav',
+          });
           if (recovering) {
             expect(issues.at(-1)?.detail).toBeNull();
             expect(
               numeric.mock.calls.map(([write]) => [write.fence.baseRevision, write.value]),
             ).toEqual(
-              retryControl
+              refusal
                 ? [
-                    [1n, 0.8],
-                    [2n, 0.8],
+                    [firstRevision, 0.8],
+                    [refusal === 'capacity' ? firstRevision : firstRevision + 1n, 0.8],
                   ]
-                : [[1n, 0.8]],
+                : [[firstRevision, 0.8]],
             );
             expect(
               strings.mock.calls.map(([write]) => [write.fence.baseRevision, write.value]),
-            ).toEqual([[1n, 'new.wav']]);
+            ).toEqual([[firstRevision, 'new.wav']]);
           }
           return Number(frame);
         },
@@ -2579,7 +2956,17 @@ it
       (widgets[1] as BSBFileSelector).fileName = 'new.wav';
       const csd = join(directory, 'reference.csd');
       const wave = join(directory, 'reference.wav');
-      await writeFile(csd, buildLiveMixerReference(confirmed, []));
+      if (owner === 'warm') {
+        const removed = baseline.historyCopy().getMixer();
+        removed.getMaster().getPreEffects().shift();
+        await writeFile(
+          csd,
+          buildLiveMixerReference(baseline, [
+            { frame: removedAt, order: 0, mixer: removed },
+            { frame: restoredAt, order: 0, mixer: confirmed.getMixer() },
+          ]),
+        );
+      } else await writeFile(csd, buildLiveMixerReference(confirmed, []));
       expect(
         await runtime.executeCsound({
           kind: 'performance',

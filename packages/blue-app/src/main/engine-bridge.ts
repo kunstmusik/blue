@@ -707,6 +707,19 @@ export class EngineBridge {
     const mixer = this.liveMixer;
     if (!mixer || mixer.documentId !== documentId) return false;
     this.liveMixerData = data;
+    const handled =
+      mixer.commit(
+        revision,
+        mixerEndpoint(data, mixer.siteOrder, this.currentMixerBeat(data)),
+        !mixerOnly,
+        moved,
+        history,
+      ) || valuesOnly;
+    if (handled && mixerOnly) this.mixerHandledRevision = revision;
+    return handled && mixerOnly;
+  }
+
+  private currentMixerBeat(data: BlueData): number {
     const tempo = data.getScore().getTimeContext().getTempoMap();
     const clip = this.runtimeScoreSession?.lastClipObservation;
     const clock = this.liveMixerClock;
@@ -716,19 +729,10 @@ export class EngineBridge {
       : clock
         ? tempo.secondsToBeats(tempo.beatsToSeconds(start) + clock.frame / clock.sampleRate)
         : start;
-    const beat =
+    return (
       this.sharedPositionBeat ??
-      (clip ? frameBeat : (this.runtimeScoreSession?.status?.positionBeat ?? frameBeat));
-    const handled =
-      mixer.commit(
-        revision,
-        mixerEndpoint(data, mixer.siteOrder, beat),
-        !mixerOnly,
-        moved,
-        history,
-      ) || valuesOnly;
-    if (handled && mixerOnly) this.mixerHandledRevision = revision;
-    return handled && mixerOnly;
+      (clip ? frameBeat : (this.runtimeScoreSession?.status?.positionBeat ?? frameBeat))
+    );
   }
 
   beginMixerPreparation(documentId: string): () => void {
@@ -871,7 +875,9 @@ export class EngineBridge {
 
     const isCurrent = () => isSessionActive(session, this.activeSession);
     const coldOwners = new Set<string>();
-    const coldAutomations = new Map<string, Map<string, string>>();
+    // A null entry has released its lane and still needs its fixed value.
+    const coldAutomations = new Map<string, Map<string, string | null>>();
+    let retryLatestAutomation: (() => void) | undefined;
     const automationEntry = (
       data: BlueData,
       parameter: Parameter,
@@ -898,7 +904,10 @@ export class EngineBridge {
     ) => {
       for (let i = 0; i < lanes.length && canSend(); i += MAX_BATCH_AUTOMATIONS) {
         const batch = lanes.slice(i, i + MAX_BATCH_AUTOMATIONS);
-        const result = await client.createAutomations(batch.map(({ entry }) => entry));
+        const result = await client.createAutomations(
+          batch.map(({ entry }) => entry),
+          canSend,
+        );
         if (!result.ok) return false;
         for (const { id, entry } of batch) {
           const names = coldAutomations.get(id) ?? new Map();
@@ -919,8 +928,11 @@ export class EngineBridge {
       if (!names) return;
       for (const name of names.keys()) {
         if (!isCurrent()) return;
-        if (startupAliases.has(name) || (await client.deleteAutomation(name)).ok)
-          names.delete(name);
+        const result =
+          names.get(name) === null || startupAliases.has(name)
+            ? undefined
+            : await client.deleteAutomation(name, isCurrent);
+        if (!result || result.ok || isAutomationNotFoundMessage(result.message)) names.delete(name);
       }
       if (names.size === 0) coldAutomations.delete(id);
     };
@@ -979,13 +991,18 @@ export class EngineBridge {
           onColdApplied: (ids) => {
             for (const id of ids) coldOwners.add(id);
             this.bindAdoptedMixerParameters(ids);
+          },
+          onOwnershipConfirmed: () => retryLatestAutomation?.(),
+          isAutomated: (id, parameterId) => {
             const data = this.liveMixerData;
-            if (data) {
-              void this.refreshColdAutomation?.(data, () => this.liveMixerData === data)?.catch(
-                (error: unknown) =>
-                  console.warn('[mixer] Could not refresh newly adopted automation', error),
-              );
-            }
+            return (
+              data !== null &&
+              (findMixerEffect(data, id)
+                ?.entry.getParameters()
+                .find((parameter) => parameter.getUniqueId() === parameterId)
+                ?.isAutomationEnabled() ??
+                false)
+            );
           },
           releaseColdAutomation: async (id) => {
             coldOwners.delete(id);
@@ -1020,45 +1037,89 @@ export class EngineBridge {
         this.liveMixer = mixer;
         if (usesProjectBeat) {
           let automationUpdates = Promise.resolve();
-          this.refreshColdAutomation = (data, isCommitCurrent) => {
-            if (!coldOwners.size) return Promise.resolve();
-            const canSend = () => isCurrent() && this.liveMixer === mixer && isCommitCurrent();
+          let latest: { data: BlueData; isCommitCurrent: () => boolean } | undefined;
+          const scheduleRefresh = ({ data, isCommitCurrent }: NonNullable<typeof latest>) => {
+            const canSend = () =>
+              isCurrent() &&
+              this.liveMixer === mixer &&
+              mixer.hasConfirmedOwnership() &&
+              isCommitCurrent();
             const refresh = async () => {
               if (!canSend()) return;
-              const changes: { id: string; entry: BatchAutomationEntry }[] = [];
+              const failed = new Set<string>();
               for (const id of coldOwners) {
                 const effect = findMixerEffect(data, id)?.entry;
                 if (!effect) continue;
                 const definition = describeLiveMixerEffect(effect);
                 const bindings = mixer.getEffectBindings(id, definition);
                 if (!bindings) continue;
+                const ownerCurrent = () =>
+                  canSend() && mixer.getEffectBindings(id, definition) === bindings;
                 const installed = coldAutomations.get(id);
-                for (const parameter of effect.getParameters()) {
-                  const parameterId = parameter.getUniqueId();
-                  const name = bindings.get(parameterId);
-                  if (!name || !canSend()) continue;
-                  const entry = automationEntry(data, parameter, name);
-                  if (entry) {
-                    if (installed?.get(name) !== JSON.stringify(entry)) changes.push({ id, entry });
-                  } else if (installed?.has(name)) {
-                    if (!(await client.deleteAutomation(name)).ok) continue;
-                    installed.delete(name);
-                    await mixer.writeEffectNumbers(
-                      id,
-                      definition,
-                      [{ parameterId, value: parameter.getFixedValue() }],
-                      canSend,
-                    );
+                const changes: { id: string; entry: BatchAutomationEntry }[] = [];
+                try {
+                  for (const parameter of effect.getParameters()) {
+                    const parameterId = parameter.getUniqueId();
+                    const name = bindings.get(parameterId);
+                    if (!name || !ownerCurrent()) continue;
+                    const entry = automationEntry(data, parameter, name);
+                    const previous = installed?.get(name);
+                    if (entry) {
+                      if (previous !== JSON.stringify(entry)) changes.push({ id, entry });
+                      continue;
+                    }
+                    if (previous === undefined) continue;
+                    if (previous !== null) {
+                      const removed = await client.deleteAutomation(name, ownerCurrent);
+                      if (!removed.ok && !isAutomationNotFoundMessage(removed.message)) {
+                        if (ownerCurrent()) failed.add(id);
+                        continue;
+                      }
+                      installed!.set(name, null);
+                    }
+                    if (!ownerCurrent()) continue;
+                    const fixed = parameter.getValue(this.currentMixerBeat(data));
+                    if (
+                      await mixer.restoreAutomationFixedValue(
+                        id,
+                        definition,
+                        parameterId,
+                        fixed,
+                        ownerCurrent,
+                      )
+                    ) {
+                      installed!.delete(name);
+                    } else if (ownerCurrent()) failed.add(id);
                   }
+                  if (
+                    ownerCurrent() &&
+                    !(await installAutomations(changes, ownerCurrent)) &&
+                    ownerCurrent()
+                  )
+                    failed.add(id);
+                } catch {
+                  if (ownerCurrent()) failed.add(id);
                 }
               }
-              if (!(await installAutomations(changes, canSend))) {
-                throw new Error('Blue Engine refused the updated mixer automation.');
-              }
+              if (canSend())
+                mixer.reportAutomationIssue(
+                  [...failed],
+                  failed.size
+                    ? 'Blue could not update the current Mixer automation. Blue will retry on the next edit.'
+                    : null,
+                );
             };
             const updated = automationUpdates.then(refresh);
             automationUpdates = updated.catch(() => undefined);
             return updated;
+          };
+          this.refreshColdAutomation = (data, isCommitCurrent) => {
+            latest = { data, isCommitCurrent };
+            mixer.retryOwnershipConfirmation();
+            return scheduleRefresh(latest);
+          };
+          retryLatestAutomation = () => {
+            if (latest) void scheduleRefresh(latest);
           };
         }
         const staged = this.startingMixer;

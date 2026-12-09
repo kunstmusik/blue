@@ -1675,6 +1675,7 @@ export class EngineClient {
    */
   async createAutomations(
     entries: readonly BatchAutomationEntry[],
+    canSend?: () => boolean,
   ): Promise<{ ok: true; ids: number[] } | { ok: false; message: string }> {
     if (!this.socket) {
       throw new Error('EngineClient not connected.');
@@ -1684,7 +1685,12 @@ export class EngineClient {
       return guard;
     }
     const data = encodeBatchCreateAutomations(entries);
-    const resp = await this.sendRaw(CMD_BATCH_CREATE_AUTOMATIONS, data);
+    const { response: resp } = await this.sendRawWithTransport(
+      CMD_BATCH_CREATE_AUTOMATIONS,
+      data,
+      canSend,
+      'The automation owner is no longer current.',
+    );
     if (!resp.ok) {
       return { ok: false, message: resp.message };
     }
@@ -1722,9 +1728,18 @@ export class EngineClient {
   /**
    * Delete an automation definition by channel name.
    */
-  async deleteAutomation(name: string): Promise<{ ok: boolean; message: string }> {
+  async deleteAutomation(
+    name: string,
+    canSend?: () => boolean,
+  ): Promise<{ ok: boolean; message: string }> {
     const data = encodeNameCommand(CMD_DELETE_AUTOMATION, name);
-    return this.sendRaw(CMD_DELETE_AUTOMATION, data);
+    const { response } = await this.sendRawWithTransport(
+      CMD_DELETE_AUTOMATION,
+      data,
+      canSend,
+      'The automation owner is no longer current.',
+    );
+    return response;
   }
 
   /**
