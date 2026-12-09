@@ -878,6 +878,18 @@ export class SharedProjectPlayback {
       this.publishStatus();
       if (request.type === 'launch' && intent.current()) {
         await this.releaseFailedColdLaunch(intent.id, result.reason);
+        const latest = this.status();
+        if (
+          targets.length > 0 &&
+          intent.current() &&
+          !this.exclusive &&
+          latest.readiness === 'failed' &&
+          latest.transport === 'stopped' &&
+          !latest.scoreParticipating &&
+          !latest.tracks.some((track) => track.source === 'clip' || track.pending)
+        ) {
+          return { ...result, standaloneRetry: { status: latest, trackIds: targets } };
+        }
       }
     }
     return result;

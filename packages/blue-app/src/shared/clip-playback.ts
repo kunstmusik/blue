@@ -189,7 +189,14 @@ export type ClipPlaybackRequest = {
     }
 );
 
-export type ClipPlaybackResult = { ok: true } | { ok: false; reason: string };
+export interface StandaloneClipLaunchRetry {
+  readonly status: SharedPlaybackStatus;
+  readonly trackIds: readonly string[];
+}
+
+export type ClipPlaybackResult =
+  | { ok: true }
+  | { ok: false; reason: string; standaloneRetry?: StandaloneClipLaunchRetry };
 
 export interface ClipPendingStopStatus {
   groupId: string;

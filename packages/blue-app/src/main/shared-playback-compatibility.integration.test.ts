@@ -803,6 +803,42 @@ it.runIf(Boolean(requireStock || sidecar))('qualifies a fixed literal Csound see
   }
 });
 
+it('offers a standalone retry only to the current failed launch on an idle project', async () => {
+  const fixture = createSharedPlaybackProject();
+  const app = harness(fixture.data, null, null, () => true);
+  try {
+    app.shared.syncProject();
+    const initial = app.shared.status().fence!;
+    const request = {
+      ...initial,
+      type: 'launch' as const,
+      sceneId: fixture.sceneId,
+      clipId: fixture.bassFillClipId,
+    };
+    const clip = app.shared.command(request, true);
+    const scene = app.shared.command(
+      { ...app.shared.status().fence!, type: 'launch', sceneId: fixture.sceneId },
+      true,
+    );
+    const [superseded, current] = await Promise.all([clip, scene]);
+    expect(superseded).toMatchObject({ ok: false });
+    expect(superseded).not.toHaveProperty('standaloneRetry');
+    const status = app.shared.status();
+    expect(status).toMatchObject({ readiness: 'failed', transport: 'stopped' });
+    expect(status.fence!.trackIntents?.[fixture.bassTrackId]).toBeDefined();
+    expect(status.fence!.trackIntents).not.toEqual(initial.trackIntents);
+    expect(current).toMatchObject({
+      ok: false,
+      standaloneRetry: { status, trackIds: [fixture.bassTrackId] },
+    });
+    const stale = await app.shared.command(request, true);
+    expect(stale).toMatchObject({ ok: false });
+    expect(stale).not.toHaveProperty('standaloneRetry');
+  } finally {
+    await app.dispose();
+  }
+});
+
 it.runIf(Boolean(requireStock || sidecar)).each(lifetimes)(
   'treats a standalone Track Stop as idle in %s',
   async (lifetime) => {
