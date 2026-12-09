@@ -31,13 +31,12 @@ import { canonicalAudioFileIdentity, type AudioFileIdentityOptions } from './aud
 import { readAudioFileMetadataBytes, readAudioFileMetadataHeaderSync } from './audio-file-metadata';
 import { resolveAudioPath } from './audio-path';
 import {
+  DISKIN2_FILENAME_LIMIT,
+  needsWindowsReaderSpelling,
   resolveStockWindowsAudioPaths,
   resolveWindowsUtf8AudioPaths,
   STOCK_CSOUND_FILENAME_LIMIT,
-  WINDOWS_AUDIO_PATH_CHARACTER_LIMIT,
 } from './csound-windows-filename';
-
-const DISKIN2_FILENAME_LIMIT = 1023;
 
 export interface PreflightAudioLayoutOptions {
   readonly isDiskRender?: boolean;
@@ -50,6 +49,8 @@ export interface PreflightAudioLayoutOptions {
   readonly clipAudioFiles?: ReadonlySet<string>;
   /** Selected bin sources with an explicit excerpt require a complete sample payload. */
   readonly boundedClipAudioFiles?: ReadonlySet<string>;
+  /** Selected Clips sources read directly by Csound, excluding private preparation inputs. */
+  readonly windowsReaderFiles?: ReadonlySet<string>;
   readonly includeScoreExcerpts?: boolean;
 }
 
@@ -187,7 +188,7 @@ function preflight(
     }
     playbackPaths.set(filePath, playbackFilename(nativePath));
   }
-  if (!inspectHeaders) {
+  if (!inspectHeaders && (!windows || options?.inspectHeaders === false)) {
     return {
       success: true,
       manifest: playbackPaths.size ? { ...createAudioLayoutManifest(), playbackPaths } : null,
@@ -200,7 +201,7 @@ function preflight(
   const nchnlsStr = options?.isDiskRender ? props.diskChannels || props.channels : props.channels;
   const nchnls = parseInt(nchnlsStr || '2', 10);
 
-  if (nchnls > 2) {
+  if (inspectHeaders && nchnls > 2) {
     diagnostics.push({
       code: 'UNSUPPORTED_OUTPUT_CHANNELS',
       message: `Unsupported project output channel count (${nchnls})`,
@@ -225,7 +226,14 @@ function preflight(
   const fileGroups = new Map<string, { aliases: string[]; resolvedPath: string | null }>();
 
   for (const rawPath of clipFilePaths) {
-    if (!inspectLegacy && !byFile.has(rawPath)) continue;
+    const inspectFile = inspectLegacy || byFile.has(rawPath);
+    if (!inspectFile && !windows) continue;
+    if (
+      !inspectFile &&
+      !needsWindowsReaderSpelling(playbackPaths.get(rawPath) ?? rawPath) &&
+      !(stockWindowsPaths && /[^\x20-\x7e]/.test(playbackPaths.get(rawPath) ?? rawPath))
+    )
+      continue;
     const resolvedPath = findClipAudioFile(rawPath, resolutionContext, probe, nativePathApi);
     if (resolvedPath) {
       // Keep this alias's filename for playback after its header is verified below.
@@ -238,6 +246,7 @@ function preflight(
       }
       playbackPaths.set(rawPath, playbackFilename(absolutePath));
     }
+    if (!inspectFile) continue;
     const identity = canonicalAudioFileIdentity(resolvedPath ?? rawPath, identityOptions);
     const key = `${resolvedPath ? 'file' : 'missing'}:${identity}`;
     const group = fileGroups.get(key) ?? { aliases: [], resolvedPath };
@@ -360,23 +369,17 @@ function preflight(
     ? deps?.resolveWindowsAudioPaths
     : deps?.resolveWindowsUtf8AudioPaths;
   if (windows && (!stockWindowsPaths || process.platform === 'win32' || windowsResolver)) {
-    const candidatesByLimit = new Map<
-      number,
-      Map<string, { nativePath: string; clip: AudioClip }>
-    >();
-    for (const [filePath, clip] of byFile) {
-      const playbackPath = playbackPaths.get(filePath);
+    const candidatesByLimit = new Map<number, Map<string, string>>();
+    for (const filePath of options?.windowsReaderFiles ?? clipFilePaths) {
+      const playbackPath = playbackPaths.get(filePath) ?? filePath;
       const limit = tableFiles.has(filePath) ? STOCK_CSOUND_FILENAME_LIMIT : DISKIN2_FILENAME_LIMIT;
       if (
-        playbackPath &&
-        (playbackPath.length > WINDOWS_AUDIO_PATH_CHARACTER_LIMIT ||
-          playbackPath.startsWith('//?/') ||
-          Buffer.byteLength(playbackPath, 'utf8') > limit ||
+        (needsWindowsReaderSpelling(playbackPath, limit) ||
           (stockWindowsPaths && /[^\x20-\x7e]/.test(playbackPath))) &&
-        observations.get(filePath)?.status === 'verified'
+        (observations.get(filePath)?.status ?? 'verified') === 'verified'
       ) {
-        const candidates = candidatesByLimit.get(limit) ?? new Map();
-        candidates.set(filePath, { nativePath: path.win32.normalize(playbackPath), clip });
+        const candidates = candidatesByLimit.get(limit) ?? new Map<string, string>();
+        candidates.set(filePath, playbackPath.replaceAll('/', '\\'));
         candidatesByLimit.set(limit, candidates);
       }
     }
@@ -387,14 +390,11 @@ function preflight(
       let resolved: ReadonlyMap<string, readonly number[] | null> = new Map();
       let failure: string | undefined;
       try {
-        resolved = resolver(
-          [...candidates.values()].map(({ nativePath }) => nativePath),
-          limit,
-        );
+        resolved = resolver([...candidates.values()], limit);
       } catch (error) {
         failure = error instanceof Error ? error.message : String(error);
       }
-      for (const [filePath, { nativePath, clip }] of candidates) {
+      for (const [filePath, nativePath] of candidates) {
         const bytes = resolved.get(nativePath);
         if (bytes && bytes.length <= limit) {
           windowsPlaybackPathBytes.set(filePath, bytes);
@@ -407,11 +407,13 @@ function preflight(
         diagnostics.unshift({
           code: 'UNREADABLE_AUDIO_FILE',
           filePath,
-          message: `AudioClip "${clip.getName() || filePath}": ${failure ?? reason}`,
+          message: `AudioClip "${byFile.get(filePath)?.getName() || filePath}": ${failure ?? reason}`,
         });
       }
     }
   }
+  if (!inspectHeaders && !playbackPaths.size && !windowsPlaybackPathBytes.size)
+    return { success: true, manifest: null, diagnostics };
   const manifest = createAudioLayoutManifest(observations);
 
   return {

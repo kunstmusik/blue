@@ -103,6 +103,27 @@ it('requests an identity-checked short spelling for paths over MAX_PATH', () => 
   );
 });
 
+it('normalizes ordinary paths before the wide lookup while keeping the caller’s keys', () => {
+  const direct = 'C:\\Recordings\\Room\\..\\.\\Töm.wav';
+  const canonical = 'C:\\Recordings\\Töm.wav';
+  const share = '\\\\Studio\\Shared\\Room\\\\..\\Töm.wav';
+  const bytes = Buffer.from('C:/Recordings/TOM~1.WAV');
+  const shareBytes = Buffer.from('//Studio/Shared/TOM~1.WAV');
+  const runner = vi
+    .spyOn(childProcess, 'spawnSync')
+    .mockReturnValueOnce(
+      hostResult([bytes, shareBytes].map((value) => value.toString('base64')).join('\n')),
+    );
+  const resolved = resolveStockWindowsAudioPaths([direct, canonical, share]);
+  expect(resolved.get(direct)).toEqual([...bytes]);
+  expect(resolved.get(canonical)).toEqual([...bytes]);
+  expect(resolved.get(share)).toEqual([...shareBytes]);
+  expect(JSON.parse(String(runner.mock.calls[0]?.[2]?.input)).paths).toEqual([
+    canonical,
+    '\\\\Studio\\Shared\\Töm.wav',
+  ]);
+});
+
 it('resolves only ordinary drive and UNC files in the extended namespace', () => {
   const drive = '\\\\?\\C:\\Recordings\\take.wav';
   const share = '\\\\?\\UNC\\Studio\\Recordings\\take.wav';

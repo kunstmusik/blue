@@ -33,6 +33,7 @@ import type {
 import { preflightBlueEngineScoreAudioLayout } from './audio-layout-preflight';
 import { fingerprintAudioFileExcerpt } from './audio-file-metadata';
 import { launchGrid, prepareProjectClips } from './clip-playback';
+import { blueEngineReaderFilename } from './csound-windows-filename';
 import { clipMediaBasePath } from './clip-media-paths';
 import type { ClipStretchPreparation } from './clip-stretch-preparation';
 import type { EngineBridge, SharedPlaybackEngineHandle } from './engine-bridge';
@@ -171,10 +172,6 @@ function scoreMediaKey(media: Pick<SharedScoreMedia, 'mediaId' | 'mediaRevision'
   return `${media.mediaId}:${media.mediaRevision}`;
 }
 
-function embeddedScorePath(path: string): string {
-  return process.platform === 'win32' ? path.replaceAll('\\', '/') : path;
-}
-
 function publicationRejection(
   result: RuntimeScoreSharedResult,
   candidate: RuntimeScoreSharedCandidate,
@@ -217,6 +214,7 @@ export class SharedProjectPlayback {
   private projected: string | undefined;
   private matchingProfile: { documentId: string; revision: number; approved: boolean } | undefined;
   private editQueue = Promise.resolve();
+  private readonly scoreLeasePaths = new WeakMap<Lease, string>();
   private readonly playbackStarts = new Set<ProjectAudioFence>();
   private nextTrackIntent = 0n;
   private readonly trackIntents = new Map<string, string>();
@@ -1462,7 +1460,7 @@ export class SharedProjectPlayback {
     for (const media of prepared.scoreMedia.values()) {
       const key = scoreMediaKey(media);
       if (graph.scoreLeases.has(key)) continue;
-      const index = leases.findIndex(({ path }) => embeddedScorePath(path) === media.path);
+      const index = leases.findIndex((lease) => this.scoreLeasePaths.get(lease) === media.path);
       if (index >= 0) graph.scoreLeases.set(key, leases.splice(index, 1)[0]!);
     }
   }
@@ -1593,6 +1591,9 @@ export class SharedProjectPlayback {
       sfDir,
       clipAudioFiles: new Set(readers.map((clip) => clip.getAudioFile())),
       boundedClipAudioFiles: bounded,
+      windowsReaderFiles: new Set(
+        readers.filter((clip) => !needsPreparedClipAudio(clip)).map((clip) => clip.getAudioFile()),
+      ),
     });
     if (!layout.success)
       throw new Error(
@@ -1614,7 +1615,9 @@ export class SharedProjectPlayback {
         signal,
       );
       leases.push(lease);
-      paths.set(key, embeddedScorePath(lease.path));
+      const playablePath = blueEngineReaderFilename(lease.path);
+      this.scoreLeasePaths.set(lease, playablePath);
+      paths.set(key, playablePath);
     }
     if (liveMixer) ensureMixerEditorIdentities(data);
     const prepared = prepareSharedScore(data, {
@@ -1633,7 +1636,10 @@ export class SharedProjectPlayback {
       const file = clip.getAudioFile();
       const name = clip.getName() || file;
       const workerPath = paths.get(event.key);
-      const path = workerPath ?? layout.manifest?.playbackPaths?.get(file);
+      const originalPath = layout.manifest?.playbackPaths?.get(file);
+      const windowsBytes = layout.manifest?.windowsPlaybackPathBytes?.get(file);
+      const path =
+        workerPath ?? (windowsBytes ? Buffer.from(windowsBytes).toString('utf8') : originalPath);
       if (!path) throw new Error(`Relink the original Score recording “${name}”.`);
       let binding = byPath.get(path);
       if (!binding) {
@@ -1643,7 +1649,10 @@ export class SharedProjectPlayback {
         let mediaRevision = 1n;
         if (!workerPath) {
           const frames = layout.manifest?.observations.get(file)?.frameCount;
-          const verified = frames && (await fingerprintAudioFileExcerpt(path, 0, frames, signal));
+          const verified =
+            frames &&
+            originalPath &&
+            (await fingerprintAudioFileExcerpt(originalPath, 0, frames, signal));
           if (!verified) throw new Error(`Verify the original Score recording “${name}”.`);
           mediaRevision = BigInt(`0x${verified.digest.slice(0, 16)}`) || 1n;
         }

@@ -29,7 +29,7 @@ import type {
   CsoundPerformanceExecutionRequest,
 } from '../shared/csound-runtime';
 import { fingerprintAudioFileExcerpt, readAudioFileMetadataHeader } from './audio-file-metadata';
-import { STOCK_CSOUND_FILENAME_LIMIT } from './csound-windows-filename';
+import { needsWindowsReaderSpelling, STOCK_CSOUND_FILENAME_LIMIT } from './csound-windows-filename';
 
 const prefix = 'blue-audio-clip-stretch-';
 const maxPrivateBytes = 512 * 1024 * 1024;
@@ -179,7 +179,11 @@ async function verify(
   return {
     ...revision,
     path,
-    bytes: bytes.length > STOCK_CSOUND_FILENAME_LIMIT ? null : bytes,
+    bytes:
+      bytes.length > STOCK_CSOUND_FILENAME_LIMIT ||
+      (sep === '\\' && needsWindowsReaderSpelling(embeddedPath, STOCK_CSOUND_FILENAME_LIMIT))
+        ? null
+        : bytes,
     input,
     outputFrames,
     outputBytes,

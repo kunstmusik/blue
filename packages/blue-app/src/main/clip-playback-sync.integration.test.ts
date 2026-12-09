@@ -2,7 +2,7 @@ import { execFile, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BrowserWindow } from 'electron';
@@ -150,6 +150,65 @@ function fixtureWave(sampleRate: number, seconds: number, hz: readonly [number, 
   }
   return wav;
 }
+
+it.runIf(platform === 'win32' && (required || nativeProbe?.ok))(
+  'opens an extended-path legacy recording in Score and the Clips reader',
+  async () => {
+    requireAcousticRuntime();
+    const directory = await mkdtemp(join(tmpdir(), 'blue-wide-reader-'));
+    try {
+      const file = join(directory, 'wide.wav');
+      await writeFile(file, fixtureWave(44100, 0.5, [220, 330]));
+      const source = win32.toNamespacedPath(file);
+      const data = new BlueData();
+      data.getMixer().setEnabled(false);
+      data.getMixer().setPanningEnabled(false);
+      const properties = data.getProjectProperties();
+      properties.useZeroDbFS = properties.diskUseZeroDbFS = true;
+      properties.zeroDbFS = properties.diskZeroDbFS = '1';
+      properties.sampleRate = properties.diskSampleRate = '44100';
+      properties.ksmps = properties.diskKsmps = '64';
+      const group = new TrackLayerGroup();
+      const track = group.newLayerAt(0);
+      data.getScore().push(group);
+      const clip = new AudioClip();
+      clip.setAudioFile(source);
+      clip.setAudioDuration(0.5);
+      clip.setSubjectiveDuration(TimeDuration.beats(0.5));
+      track.push(clip);
+      const scene = data.getClips().addScene();
+      data.getClips().setCell(scene.id, {
+        kind: 'clip',
+        id: 'wide',
+        trackId: track.getUniqueId(),
+        groupId: group.getUniqueId(),
+        item: AudioClip.copyFrom(clip),
+        mode: 'oneShot',
+      });
+      const score = await renderScore(data, directory, 'wide-score');
+      for (const wav of score)
+        expect(wav.samples.some((value) => Math.abs(value) > 0.02)).toBe(true);
+      const prepared = await prepareProjectClips(
+        data,
+        [{ sceneId: scene.id, clipId: 'wide' }],
+        directory,
+      );
+      if (!prepared.eligible) throw new Error(prepared.reason);
+      const fields = prepared.clips[0]!.events[0]!.pfields;
+      const filename = Buffer.from(fields.slice(12, -2)).toString('utf8');
+      expect(filename.startsWith('//?/')).toBe(false);
+      expect(await readFile(filename)).toEqual(await readFile(source));
+      const launcher = prepared.startup.csdText
+        .replace(/^blueClipVoice p1\r?\n/gm, '')
+        .replace('f 0 z', 'i ' + fields.join(' '));
+      await renderWithBlueEngine(directory, 'wide-clips', launcher, 'wide-clips.wav');
+      const wav = decodeWavFile(join(directory, 'wide-clips.wav'));
+      expect(wav.samples.some((value) => Math.abs(value) > 0.02)).toBe(true);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 it.skipIf(!required && !nativeProbe?.ok)(
   'streams a four-minute processed Original excerpt with Score-equivalent loop and legato audio',

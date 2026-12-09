@@ -140,7 +140,7 @@ export function prepareCliAudioLayout(
   const headers = new Map<string, AudioFileMetadata>();
   const tables = new Set<string>();
   let allocatedTableBytes = 0;
-  const windowsCandidates = new Map<number, Map<string, string>>();
+  const windowsTableFiles = new Set<string>();
   for (const [filename, { native, fileKey }] of aliases) {
     const clips = bounded.get(filename);
     let metadata = headers.get(fileKey);
@@ -202,16 +202,27 @@ export function prepareCliAudioLayout(
         tableClip,
         'Relink the original recording from a shorter path for stock Csound GEN01.',
       );
-    if (
-      windows &&
-      (tooLong ||
+    if (tableClip) windowsTableFiles.add(filename);
+  }
+
+  const windowsCandidates = new Map<number, Map<string, string>>();
+  if (windows) {
+    for (const filename of required) {
+      const playback = playbackPaths.get(filename);
+      if (!playback) continue;
+      const limit = windowsTableFiles.has(filename) ? STOCK_CSOUND_FILENAME_LIMIT : 1023;
+      if (
+        Buffer.byteLength(playback, 'utf8') > limit ||
         playback.length > WINDOWS_AUDIO_PATH_CHARACTER_LIMIT ||
         playback.startsWith('//?/') ||
-        /[^\x20-\x7e]/.test(playback))
-    ) {
-      const candidates = windowsCandidates.get(limit) ?? new Map<string, string>();
-      candidates.set(filename, native);
-      windowsCandidates.set(limit, candidates);
+        /[^\x20-\x7e]/.test(playback)
+      ) {
+        const native =
+          aliases.get(filename)?.native ?? resolveRecording(filename, projectDirectory, false);
+        const candidates = windowsCandidates.get(limit) ?? new Map<string, string>();
+        candidates.set(filename, native);
+        windowsCandidates.set(limit, candidates);
+      }
     }
   }
 
@@ -221,15 +232,16 @@ export function prepareCliAudioLayout(
     try {
       resolved = resolveStockWindowsAudioPaths(candidates.values(), limit);
     } catch (error) {
-      throw clipError(bounded.get(candidates.keys().next().value!)![0]!.clip, error);
+      const clip = bounded.get(candidates.keys().next().value!)?.[0]?.clip;
+      throw clip ? clipError(clip, error) : error;
     }
     for (const [filename, native] of candidates) {
       const bytes = resolved.get(native);
-      if (!bytes?.length || bytes.length > limit)
-        throw clipError(
-          bounded.get(filename)![0]!.clip,
-          'Relink the recording from a path stock Windows Csound can open.',
-        );
+      if (!bytes?.length || bytes.length > limit) {
+        const reason = 'Relink the recording from a path stock Windows Csound can open.';
+        const clip = bounded.get(filename)?.[0]?.clip;
+        throw clip ? clipError(clip, reason) : new Error(filename + ': ' + reason);
+      }
       windowsPlaybackPathBytes.set(filename, bytes);
     }
   }

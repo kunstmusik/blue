@@ -667,6 +667,32 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
     expect(data.toDiskCSD(undefined, result.manifest)).toContain('"C:/Projects/Audio/clip.wav"');
   });
 
+  it.each([preflightAudioLayout, preflightBlueEngineScoreAudioLayout])(
+    'resolves a Windows legacy reader even when Score does not inspect its header',
+    (preflight) => {
+      const source = 'C:\\Projects\\' + 'room\\'.repeat(52) + 'take.wav';
+      const bytes = [...Buffer.from('C:/Projects/room/take.wav')];
+      const resolvePath = vi.fn(() => new Map([[source, bytes]]));
+      const readFileBytes = vi.fn();
+      const result = preflight(
+        placeLoop(source, false),
+        {},
+        {
+          platform: 'win32',
+          probe: { isFile: (file) => file === source },
+          readFileBytes,
+          resolveWindowsAudioPaths: resolvePath,
+          resolveWindowsUtf8AudioPaths: resolvePath,
+        },
+      );
+      expect(result.success).toBe(true);
+      expect(resolvePath).toHaveBeenCalledExactlyOnceWith([source], 1023);
+      expect(result.manifest?.windowsPlaybackPathBytes?.get(source)).toEqual(bytes);
+      expect(result.manifest?.playbackPaths?.get(source)).toBe(source.replaceAll('\\', '/'));
+      expect(readFileBytes).not.toHaveBeenCalled();
+    },
+  );
+
   it('retains the original Unicode filename and rejects missing lossless Windows representations', () => {
     const source = path.win32.join('C:\\Projects', 'Töm $1 Room.wav');
     const data = placeLoop(source, false);

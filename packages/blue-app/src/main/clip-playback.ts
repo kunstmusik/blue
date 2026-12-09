@@ -44,7 +44,8 @@ import {
   findClipAudioFile,
   type MissingAudioFileProbe,
 } from './missing-audio-assets';
-import { preflightAudioLayout } from './audio-layout-preflight';
+import { preflightBlueEngineScoreAudioLayout } from './audio-layout-preflight';
+import { blueEngineReaderFilename } from './csound-windows-filename';
 import type {
   RuntimeScoreClipObservationRow,
   RuntimeScoreClipsObservation,
@@ -417,10 +418,15 @@ export async function prepareProjectClips(
       selectedAudio.set(clipId, cell.item);
     }
   }
-  const layout = preflightAudioLayout(data, {
+  const layout = preflightBlueEngineScoreAudioLayout(data, {
     projectDirectory: mediaDirectory,
     sfDir: options.sfDir,
     clipAudioFiles: files,
+    windowsReaderFiles: new Set(
+      [...selectedAudio.values()]
+        .filter((clip) => !needsPreparedClipAudio(clip))
+        .map((clip) => clip.getAudioFile()),
+    ),
     boundedClipAudioFiles: new Set(
       [...selectedAudio.values()]
         .filter(clipRequiresVerifiedAudioSamples)
@@ -508,10 +514,7 @@ export async function prepareProjectClips(
         );
         options.scope.retain(lease, clipId);
         preparedOutputFrames = lease.frames > 0 ? lease.frames : undefined;
-        preparedAudioByClipId.set(
-          clipId,
-          process.platform === 'win32' ? lease.path.replaceAll('\\', '/') : lease.path,
-        );
+        preparedAudioByClipId.set(clipId, blueEngineReaderFilename(lease.path));
       }
       if (
         source?.status === 'verified' &&

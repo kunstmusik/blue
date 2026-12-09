@@ -142,16 +142,19 @@ function resolveWindowsAudioPaths(paths, byteLimit, utf8) {
   if (process.platform !== 'win32') return result;
 
   const validLimit = Number.isInteger(byteLimit) && byteLimit > 0 && byteLimit <= 0x7fffffff;
-  const unresolved = [];
+  const unresolved = new Map();
   for (const path of new Set(paths)) {
     result.set(path, null);
     if (!validLimit || path.includes('\0') || !path.isWellFormed()) continue;
-    const normalized = path.replaceAll('\\', '/');
-    const namespaced = normalized.startsWith('//?/');
-    if (namespaced && !/^\/\/\?\/(?:[a-z]:\/|UNC\/[^/]+\/[^/]+\/)/i.test(normalized)) continue;
-    const { root } = win32.parse(normalized);
-    if (!root || root === '/' || normalized.startsWith('//./') || !win32.isAbsolute(normalized))
+    const portable = path.replaceAll('\\', '/');
+    const namespaced = portable.startsWith('//?/');
+    if (namespaced && !/^\/\/\?\/(?:[a-z]:\/|UNC\/[^/]+\/[^/]+\/)/i.test(portable)) continue;
+    const { root } = win32.parse(portable);
+    if (!root || root === '/' || portable.startsWith('//./') || !win32.isAbsolute(portable))
       continue;
+    // Ordinary paths have Win32 traversal semantics. Normalize before adding a wide prefix.
+    const native = namespaced ? portable.replaceAll('/', '\\') : win32.normalize(path);
+    const normalized = native.replaceAll('\\', '/');
     const byteLength = Buffer.byteLength(normalized, 'utf8');
     if (
       !namespaced &&
@@ -161,10 +164,13 @@ function resolveWindowsAudioPaths(paths, byteLimit, utf8) {
     ) {
       result.set(path, Array.from(Buffer.from(normalized, 'utf8')));
     } else {
-      unresolved.push(path);
+      const originalPaths = unresolved.get(native) ?? [];
+      originalPaths.push(path);
+      unresolved.set(native, originalPaths);
     }
   }
-  if (!unresolved.length) return result;
+  if (!unresolved.size) return result;
+  const nativePaths = [...unresolved.keys()];
 
   const { SystemRoot } = process.env;
   const powershell = SystemRoot
@@ -175,7 +181,7 @@ function resolveWindowsAudioPaths(paths, byteLimit, utf8) {
     powershell,
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encodedCommand],
     {
-      input: JSON.stringify({ paths: unresolved, byteLimit, ...(utf8 && { utf8 }) }),
+      input: JSON.stringify({ paths: nativePaths, byteLimit, ...(utf8 && { utf8 }) }),
       encoding: 'utf8',
       timeout: 30_000,
       windowsHide: true,
@@ -191,7 +197,7 @@ function resolveWindowsAudioPaths(paths, byteLimit, utf8) {
     );
   }
   const rows = stdout?.trim().split(/\r?\n/) ?? [];
-  if (rows.length !== unresolved.length) {
+  if (rows.length !== nativePaths.length) {
     throw new Error(`PowerShell returned the wrong number of ${filename}s.`);
   }
   for (const [index, row] of rows.entries()) {
@@ -209,7 +215,8 @@ function resolveWindowsAudioPaths(paths, byteLimit, utf8) {
     ) {
       throw new Error(`PowerShell returned an invalid ${filename}.`);
     }
-    result.set(unresolved[index], Array.from(bytes));
+    const spelling = Array.from(bytes);
+    for (const path of unresolved.get(nativePaths[index])) result.set(path, spelling);
   }
   return result;
 }

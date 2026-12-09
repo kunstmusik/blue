@@ -64,16 +64,24 @@ const MAX_CLIP_PLAYBACK_PATH_BYTES = 4096;
 
 // Runtime voice dispatch accepts only numeric p-fields. p4 is the byte count,
 // followed by the host-verified path at p13 and then the channel mode and signed gain.
-const CLIP_PATH_DECODE_ORC = `iField = 13
-while iField < 13 + iPathLength do
+const clipPathDecodeOrc = (firstField: number) => `iField = ${firstField}
+while iField < ${firstField} + iPathLength do
     iByte pindex iField
     Sbyte sprintf "%c", iByte
     Saudio_file strcat Saudio_file, Sbyte
     iField += 1
 od`;
+const LEGACY_WINDOWS_FILENAME_ORC = `Saudio_file = p4
+SPlatform getcfg 6
+iWindows strcmp SPlatform, "Win32"
+iPathLength = p13
+if iWindows == 0 && iPathLength > 0 then
+    Saudio_file strcpy ""
+    ${clipPathDecodeOrc(14).replaceAll('\n', '\n    ')}
+endif`;
 const CLIP_PLAYBACK_FILENAME_ORC = `iPathLength = p4
 Saudio_file init ""
-${CLIP_PATH_DECODE_ORC}
+${clipPathDecodeOrc(13)}
 iClipChannelMode pindex iField
 iClipGain pindex iField + 1`;
 const SHARED_READER_SETUP_ORC = `ichannels blueSharedReaderInfo ifileStart, iwrap
@@ -114,12 +122,14 @@ function readClipPlaybackFilename(clip: AudioClip, compileData: CompileData): Ui
       `Resolve or relink the audio file "${authoredPath}" before launching this clip.`,
     );
   }
-  const bytes = filenameEncoder.encode(path);
+  const windowsBytes = prepared ? undefined : manifest?.windowsPlaybackPathBytes?.get(authoredPath);
+  const playbackPath = windowsBytes ? filenameDecoder.decode(Uint8Array.from(windowsBytes)) : path;
+  const bytes = filenameEncoder.encode(playbackPath);
   if (
     bytes.length === 0 ||
     bytes.length > MAX_CLIP_PLAYBACK_PATH_BYTES ||
-    path.includes('\0') ||
-    filenameDecoder.decode(bytes) !== path
+    playbackPath.includes('\0') ||
+    filenameDecoder.decode(bytes) !== playbackPath
   ) {
     throw new Error(`Relink "${authoredPath}" to an audio file with a supported UTF-8 path.`);
   }
@@ -276,7 +286,12 @@ export function generateTrackAudioPlaybackNotes(
 
     const filename =
       secondsPerBeat === undefined ? undefined : readClipPlaybackFilename(clip, compileData);
-    const note = Note.createNote(filename ? 14 + filename.length : 12);
+    const filePath = clip.getAudioFile();
+    const windowsBytes = filename ? undefined : manifest?.windowsPlaybackPathBytes?.get(filePath);
+    const windowsScorePaths = !!manifest?.windowsPlaybackPathBytes?.size;
+    const note = Note.createNote(
+      filename ? 14 + filename.length : windowsScorePaths ? 13 + (windowsBytes?.length ?? 0) : 12,
+    );
     const legacyProcessing =
       !prepared &&
       secondsPerBeat === undefined &&
@@ -300,7 +315,6 @@ export function generateTrackAudioPlaybackNotes(
     }
     note.setStartTime(newStart);
     note.setSubjectiveDuration(newDuration);
-    const filePath = clip.getAudioFile();
     const playbackPath = manifest?.playbackPaths?.get(filePath) ?? filePath;
     if (!filename && playbackPath.includes('\\')) {
       throw new AudioLayoutCompileError(
@@ -327,6 +341,8 @@ export function generateTrackAudioPlaybackNotes(
         .replaceAll('\r', '\\r')
         .replaceAll('\n', '\\n');
       note.setPField(`"${scoreFile}"`, 4);
+      if (windowsScorePaths) note.setPField(String(windowsBytes?.length ?? 0), 13);
+      windowsBytes?.forEach((byte, index) => note.setPField(String(byte), 14 + index));
     }
     note.setPField(String(clipFileStart), 5);
     note.setPField(String(startOffset * (secondsPerBeat ?? 1)), 6);
@@ -624,6 +640,9 @@ function ensureProcessedLegacyAudioInstrument(
         ? `a0, a1  diskin2 Saudio_file, 1, ifileStart, iwrap\n    ${stereoPatch}`
         : 'a0, a1  diskin2 Saudio_file, 1, ifileStart, iwrap',
     );
+  if (compileData.getAudioLayoutManifest()?.windowsPlaybackPathBytes?.size) {
+    body = body.replace('Saudio_file = p4', LEGACY_WINDOWS_FILENAME_ORC);
+  }
   instrument.setText(body);
   instrument.setName(`Track Audio Playback (${trackId})`);
   const instrId = compileData.addInstrument(instrument);
@@ -690,6 +709,9 @@ export function ensureTrackAudioPlaybackInstrument(
         return `    ${read}\n    ${condition}`;
       },
     );
+  }
+  if (!launcher && compileData.getAudioLayoutManifest()?.windowsPlaybackPathBytes?.size) {
+    body = body.replace('Saudio_file = p4', LEGACY_WINDOWS_FILENAME_ORC);
   }
   instrument.setText(body);
   instrument.setName(launcher ? 'Track Audio Playback' : `Track Audio Playback (${trackId})`);
