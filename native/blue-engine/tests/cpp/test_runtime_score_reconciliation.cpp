@@ -2546,6 +2546,35 @@ void testSharedPauseResumesClipAtFrozenPhase() {
           "the next captured cycle returns to the start of the recording");
 }
 
+void testSharedResumeAtRoundedClipWrap() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2, 2);
+  auto reader = event(1, 0, 2.0625, 7);
+  reader.pfields.resize(12, 0);
+  auto candidate = SharedHarness::candidate({}, {}, {{3, 2.0625, true, {reader}, 0, 7, true}});
+  candidate.readerEntries = {{3, 1, 5, 77, 0, 17, 0}};
+  require(run.session.publishShared(std::move(candidate)).code == Result::READY, "stage a fractional Clip wrap");
+  run.step();
+  auto launch = run.command(1, Kind::RESERVE);
+  launch.prepared = true;
+  launch.changes = {{7, {Source::CLIP, 3}}};
+  run.session.controlShared(launch);
+  run.before(18);
+  run.session.controlShared(run.command(2, Kind::PAUSE));
+  run.step();
+  require(run.host.releases == std::vector<uint32_t>{1} && run.host.states[1] == 2,
+          "the outgoing activation remains held for release");
+  run.before(24);
+  const auto resume = run.command(3, Kind::RESUME);
+  run.session.controlShared(resume);
+  run.step();
+  require(run.session.controlShared(resume).code == Result::APPLIED &&
+          run.host.tags == std::vector<double>{7, 7} && run.host.lastReaderOffset == 0,
+          "a wrap sharing the resume block starts only the incoming Clip and fits capacity");
+}
+
 void testSharedWholeGroupPreflightAndTerminalFault() {
   using Kind = SharedHarness::Kind;
   using Result = SharedHarness::Result;
@@ -2888,6 +2917,41 @@ void testSharedClipReaderLateEntryAndOwnership() {
   }
 }
 
+void testSharedPlayBoundedWhileClipsAreRolling() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2);
+  auto score = SharedHarness::candidate({event(1, 0, 8, 1), event(2, 0.75, 8, 2)}, {8, 8},
+      {{3, 4, true, {event(1, 0, 4, 3)}, 0, 7}});
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage a bounded Clips-first run");
+  run.step();
+  auto launch = run.command(1, Kind::RESERVE);
+  launch.prepared = true;
+  launch.changes = {{7, {Source::CLIP, 3}}};
+  run.session.controlShared(launch);
+  run.step();
+  auto pastEnd = run.command(2, Kind::PLAY);
+  pastEnd.boundedEndBeat = 0.125;
+  run.session.controlShared(pastEnd);
+  run.step();
+  require(run.session.controlShared(pastEnd).reason == RuntimeScoreSharedReason::INVALID_TRANSPORT &&
+          !run.view().scoreParticipating, "a bound behind the playhead cannot join Score or rewind Clips");
+  auto play = run.command(3, Kind::PLAY);
+  play.positionBeat = 0.125;
+  play.boundedEndBeat = 1;
+  run.session.controlShared(play);
+  run.step();
+  require(run.session.controlShared(play).code == Result::APPLIED && run.view().scoreParticipating &&
+          run.host.tags == std::vector<double>{3}, "Score joins the current beat without restarting Clips");
+  run.before(10);
+  require(run.host.tags == std::vector<double>{3, 2}, "the current Score reaches its next onset");
+  run.step();
+  require(run.view().transport == RuntimeScoreWireTransport::DRAINING && run.view().beat == 1 &&
+              run.host.releases == std::vector<uint32_t>{1},
+          "the explicit end still retires the Clip while the Score tail drains");
+}
+
 void testSharedBoundedEndReleasesScoreReaderThroughTail() {
   using Kind = SharedHarness::Kind;
   using Result = SharedHarness::Result;
@@ -3024,6 +3088,7 @@ int main() {
     testSharedWrapBudgetsOnlyIncomingStarts();
     testSharedFinishResolvesQueuedControls();
     testSharedPauseResumesClipAtFrozenPhase();
+    testSharedResumeAtRoundedClipWrap();
     testSharedWholeGroupPreflightAndTerminalFault();
     testSharedClipsFirstJoinSeekAndPartialCancel();
     testSharedScoreReaderEntryUsesHalfOpenRenderedFrames();
@@ -3033,6 +3098,7 @@ int main() {
     testSharedFinalAutomationAtBoundedEnd();
     testSharedAutomationReentersAtJoinSeekAndWrap();
     testSharedClipReaderLateEntryAndOwnership();
+    testSharedPlayBoundedWhileClipsAreRolling();
     testSharedBoundedEndReleasesScoreReaderThroughTail();
     testSharedMeterSeekAndSameBlockGroups();
     testCancelledSeekCannotArriveAfterCoveringEdit();

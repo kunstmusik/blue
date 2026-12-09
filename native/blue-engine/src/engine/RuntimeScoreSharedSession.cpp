@@ -838,11 +838,14 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
               duration = 0;
             }
           }
-          if (readerOffset >= 0 && duration > 0) {
+          const auto onset = start + eventStart;
+          const bool enteredPartway = eventStart != event.startFrame;
+          // A partial entry whose end rounds to this block has no audible
+          // period left. Starting it would overlap the incoming cycle.
+          if (readerOffset >= 0 && duration > 0 && (!enteredPartway || onset + duration >= through)) {
             if (count == limit) return false;
-            const auto onset = start + eventStart;
             const bool partialReader = clip.audioReader &&
-                (eventStart != event.startFrame || duration < event.endFrame - event.startFrame);
+                (enteredPartway || duration < event.endFrame - event.startFrame);
             starts[count++] = {&event, cursor.cycle, clip.id, onset, duration, onset + duration,
                                readerOffset, partialReader};
           }
@@ -1063,7 +1066,9 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     switch (request.kind) {
     case Kind::PLAY:
       if (clock.state() == State::Playing && !score) {
-        score = valid = true;
+        valid = !request.boundedEndBeat ||
+            (*request.boundedEndBeat > clock.positionBeat() && clock.setBoundedEnd(request.boundedEndBeat));
+        if (valid) score = true;
       } else {
         valid = clock.setBoundedEnd(request.boundedEndBeat) && clock.play(request.positionBeat);
         if (valid) score = true;
