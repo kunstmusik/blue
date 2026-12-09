@@ -13,6 +13,7 @@ import { TrackLayerGroup } from '../score/track/track-layer-group';
 import { Note } from '../sound-objects/note';
 import { createConstantPlaybackContext } from '../time/time-context';
 import { TimePosition } from '../time/time-position';
+import { readAudioClipScoreTempo } from '../utilities/csd-render';
 import { buildPerformedDiskCSD } from './csd-policy';
 import { PerformedMixerProgram, type PerformedMixerAction } from './csd-performed-mixer';
 import { buildParameterInits, getRenderWindow } from './csd-parameter-score';
@@ -247,8 +248,22 @@ export function buildSharedPlaybackReference(
   if ('actions' in actions) {
     return buildTimelineReference(data, actions, layoutManifest, warmupFrames, priorInput);
   }
-  if (!actions.length && !warmupFrames && !priorInput.length)
+  if (!actions.length && !warmupFrames && !priorInput.length) {
+    const global = data.getGlobalOrcSco().getGlobalSco().trim();
+    const clock = /^t[ \t]+[+\d.eE \t-]+$/.test(global)
+      ? readAudioClipScoreTempo(global)?.clock
+      : undefined;
+    if (
+      clock &&
+      !data.getScore().getTimeContext().getTempoMap().isEnabled() &&
+      clock.getTempoPoints().every(({ tempo }) => tempo === clock.getTempo())
+    ) {
+      const snapshot = data.deepCopy('history');
+      applyReferenceTempo(snapshot, clock.getTempo());
+      return { csdText: snapshot.toDiskCSD(undefined, layoutManifest), notes: [] };
+    }
     return { csdText: data.toDiskCSD(undefined, layoutManifest), notes: [] };
+  }
 
   const snapshot = data.deepCopy('history');
   const tempo = readRuntimeScoreTempo(snapshot);

@@ -76,6 +76,9 @@ describe('stock performed Score reference', () => {
       },
       { frame: 192_000, changes: [{ trackId: stemTrackId!, source: { kind: 'stopped' } }] },
     ];
+    const untouched = buildSharedPlaybackReference(data, []).csdText;
+    const originalRow = untouched.split('\n').find((line) => /^i.*legacy-stem\.wav/.test(line));
+    expect(originalRow?.trim().split(/\s+/).slice(1, 3).map(Number)).toEqual([1, 2]);
     const reference = buildSharedPlaybackReference(data, actions);
     expect(reference.notes.filter(({ trackId }) => trackId === stemTrackId)).toMatchObject([
       { startBeat: 1, duration: 2 },
