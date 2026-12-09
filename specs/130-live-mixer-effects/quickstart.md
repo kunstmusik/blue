@@ -499,6 +499,22 @@ therefore cover their ordinary per-performance lifetimes. Standalone Bass
 Fill launched at frame 0 in both runs. Omitting the new effect changed the
 first sample at its applied frame 180736 in Clips and 143616 in Score.
 
+After the standalone Clips automation-clock fix in `17e577e4b`, a fresh
+48 kHz, 256-frame Mac speaker pair ran the edited mixer first. All 803,072
+edited frames and 802,560 baseline frames matched their independent stock
+renders and the device capture. All 6,272 callbacks met their deadlines,
+with zero timestamp gaps and underruns. Steady performing-thread CPU was
+4.72% of one core with the five edits and 4.16% in the baseline.
+
+The first **Cold crossfeed** Add took 945 ms from request to prepared in that
+pair. A separate instrumented run measured 18.4 ms, including 10.8 ms for
+native slot cleanup and 5.3 ms for Csound compilation. Both additions took
+effect 256 frames after the prepared receipt's frame. That interval includes
+the application's Publish request. In both stock comparisons, omitting the
+effect first changed the output at its applied frame. The longer preparation
+remains unexplained. Raw measurements and replays for these runs are under
+`/private/tmp/blue130-final-device.b5sGWQ/` on the reference Mac.
+
 The canonical verifier output is in
 `/private/tmp/blue130-live-mixer-device/measurements.json` on the reference Mac.
 It records the WAV hashes and physical timing. The raw trials are under the
