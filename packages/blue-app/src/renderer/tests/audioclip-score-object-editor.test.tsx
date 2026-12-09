@@ -1947,7 +1947,8 @@ describe('AudioClipScoreObjectEditor — Transient playback head & audible revis
       },
     }));
     const standalone = vi.fn(async () => ({ ok: true }));
-    const notify = vi.spyOn(toast, 'error').mockImplementation(() => 'test-notice');
+    const notify = vi.spyOn(toast, 'error');
+    const dismiss = vi.spyOn(toast, 'dismiss');
     vi.stubGlobal('blueAPI', {
       getSharedPlaybackStatus: async () => status,
       requestSharedPlayback: request,
@@ -1978,8 +1979,10 @@ describe('AudioClipScoreObjectEditor — Transient playback head & audible revis
         sceneId: 'scene-1',
         clipId: 'clip-0',
       });
+      expect(dismiss).toHaveBeenCalledExactlyOnceWith(notify.mock.results[0]!.value);
     } finally {
       notify.mockRestore();
+      dismiss.mockRestore();
     }
   });
 

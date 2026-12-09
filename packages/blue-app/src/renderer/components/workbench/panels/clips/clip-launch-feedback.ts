@@ -6,7 +6,25 @@ import {
 } from '../../../../hooks/use-shared-playback';
 import { useOutputStore } from '../../../../stores/output-store';
 import { useWorkbenchStore } from '../../../../stores/workbench-store';
-import { captureClipsContext } from './clip-commands';
+import { captureClipsContext, type ClipsContext } from './clip-commands';
+
+interface LaunchTarget {
+  sceneId: string;
+  clipId?: string;
+}
+
+function retryNoticeId(context: ClipsContext, target: LaunchTarget): string {
+  return (
+    'standalone-clip-retry:' +
+    JSON.stringify([context.documentId, context.sessionId, target.sceneId, target.clipId])
+  );
+}
+
+/** Withdraws only the old instruction to retry this bin or scene. */
+export function dismissStandaloneClipRetry(context: ClipsContext, target: LaunchTarget): void {
+  const id = retryNoticeId(context, target);
+  if (toast.getToasts().some((item) => item.id === id)) toast.dismiss(id);
+}
 
 /** Consumes a rejected first shared launch, including replies superseded in another view. */
 export function handleStandaloneClipLaunchError(error: unknown): boolean {
@@ -45,7 +63,7 @@ export function handleStandaloneClipLaunchError(error: unknown): boolean {
     .getState()
     .appendToTab(PROJECT_MESSAGES_TAB, `${title}\n${error.message}\n`, 'stderr');
   toast.error(title, {
-    id: 'playback-error',
+    id: retryNoticeId(context, error.launch),
     description: 'Launch again to play Clips separately.',
     action: {
       label: 'Show details',

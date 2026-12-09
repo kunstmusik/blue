@@ -1213,7 +1213,7 @@ function projectMessages() {
   return tab ? [...tab.lines.map((line) => line.text), tab.pendingText].join('\n') : '';
 }
 
-it.each(['bin', 'scene', 'superseded bin'] as const)(
+it.each(['bin', 'scene', 'superseded bin', 'newer retry', 'bin details'] as const)(
   'reports only a current first shared launch rejection from the %s',
   async (target) => {
     const { scene, tracks } = placementFixture([{ name: 'Lead', beats: 4 }]);
@@ -1319,12 +1319,18 @@ it.each(['bin', 'scene', 'superseded bin'] as const)(
       expect(document.querySelectorAll('[data-sonner-toast]')).toHaveLength(1);
       expect(projectMessages()).toContain(reason);
       expect(open).not.toHaveBeenCalled();
-      const details = page.getByRole('button', { name: 'Show details', exact: true });
-      (details.element() as HTMLButtonElement).focus();
-      await userEvent.keyboard('{Enter}');
-      expect(open).toHaveBeenCalledExactlyOnceWith('OutputTopComponent');
-      expect(useOutputStore.getState().activeTabId).toBe(PROJECT_MESSAGES_TAB);
+      if (target === 'bin details') {
+        const details = page.getByRole('button', { name: 'Show details', exact: true });
+        (details.element() as HTMLButtonElement).focus();
+        await userEvent.keyboard('{Enter}');
+        expect(open).toHaveBeenCalledExactlyOnceWith('OutputTopComponent');
+        expect(useOutputStore.getState().activeTabId).toBe(PROJECT_MESSAGES_TAB);
+        return;
+      }
 
+      act(() => toast.error('Another Track needs attention'));
+      const standalone = Promise.withResolvers<{ ok: true }>();
+      requestClipPlayback.mockReturnValueOnce(standalone.promise);
       await launch.click();
       expect(request).toHaveBeenCalledOnce();
       expect(requestClipPlayback).toHaveBeenCalledExactlyOnceWith({
@@ -1335,6 +1341,33 @@ it.each(['bin', 'scene', 'superseded bin'] as const)(
         type: target === 'scene' ? 'launch-scene' : 'launch-clip',
         ...intent,
       });
+
+      const notice = page.getByText('Launch again to play Clips separately.');
+      await expect.element(notice).not.toBeInTheDocument();
+      if (target === 'newer retry') {
+        requestClipPlayback.mockResolvedValueOnce({
+          ok: false,
+          reason: 'The newer launch failed.',
+        });
+        await launch.click();
+        await expect.element(page.getByText('The newer launch failed.')).toBeVisible();
+      }
+      await act(async () => standalone.resolve({ ok: true }));
+      act(() =>
+        onPlaybackStatus?.({
+          documentId: 'band',
+          sessionId: 23,
+          performanceId: 'standalone-retry',
+          sequence: 2,
+          playingClipIds: ['clip-0'],
+        }),
+      );
+      await expect.element(notice).not.toBeInTheDocument();
+      await expect.element(page.getByText('Another Track needs attention')).toBeVisible();
+      if (target === 'newer retry') {
+        await expect.element(page.getByText('The newer launch failed.')).toBeVisible();
+      }
+      expect(projectMessages()).toContain(reason);
     } finally {
       act(() => toast.dismiss());
       open.mockRestore();

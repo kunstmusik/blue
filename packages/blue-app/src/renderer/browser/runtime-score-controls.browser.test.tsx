@@ -1,6 +1,6 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Toaster } from 'sonner';
+import { toast, Toaster } from 'sonner';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { page, userEvent } from 'vite-plus/test/browser';
 import type { SharedPlaybackStatus } from '../../shared/clip-playback';
@@ -9,6 +9,7 @@ import { createEmptyProjectEditorSnapshot } from '../../shared/project-editor';
 import { PROJECT_MESSAGES_TAB } from '../../shared/xml-diagnostics';
 import { useKeyboardShortcuts } from '../hooks/use-keyboard-shortcuts';
 import MainToolbar from '../components/menu-bar/MainToolbar';
+import { rendererToastOptions } from '../lib/toast-styles';
 import { useOutputStore } from '../stores/output-store';
 import { __testResetPlaybackSessionWatermark, usePlaybackStore } from '../stores/playback-store';
 import { useProjectStore } from '../stores/project-store';
@@ -66,6 +67,7 @@ it('keeps the toolbar stable when shared audio is unavailable and exposes action
     requestSharedPlayback: request,
   });
   const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
+  const dismiss = vi.spyOn(toast, 'dismiss');
   useOutputStore.getState().resetTab(PROJECT_MESSAGES_TAB);
   try {
     useProjectStore.getState().setProjectInfo({
@@ -78,7 +80,7 @@ it('keeps the toolbar stable when shared audio is unavailable and exposes action
       root.render(
         <>
           <MainToolbar />
-          <Toaster />
+          <Toaster toastOptions={rendererToastOptions} />
         </>,
       ),
     );
@@ -94,16 +96,26 @@ it('keeps the toolbar stable when shared audio is unavailable and exposes action
     expect(document.querySelector('[data-sonner-toast]')).toBeNull();
     expect(request).not.toHaveBeenCalled();
 
+    act(() => {
+      toast.error('Another Track could not launch', {
+        action: { label: 'Show details', onClick: () => {} },
+      });
+    });
+    await expect.element(page.getByText('Another Track could not launch')).toBeVisible();
+    dismiss.mockClear();
     (audioOn.element() as HTMLButtonElement).focus();
     await userEvent.keyboard('{Enter}');
     expect(request).toHaveBeenCalledExactlyOnceWith({ ...initial.fence, type: 'audio-on' });
     await expect.element(page.getByText('Could not turn on project audio')).toBeVisible();
+    expect(dismiss).not.toHaveBeenCalled();
     expect(geometry()).toEqual(before);
     expect(document.activeElement).toBe(audioOn.element());
     expect(open).not.toHaveBeenCalled();
-    const showDetails = page.getByRole('button', { name: 'Show details' });
-    (showDetails.element() as HTMLButtonElement).focus();
-    await userEvent.keyboard('{Enter}');
+    const showDetails = page
+      .getByRole('listitem')
+      .filter({ hasText: 'Could not turn on project audio' })
+      .getByRole('button', { name: 'Show details' });
+    await showDetails.click();
     expect(open).toHaveBeenCalledExactlyOnceWith('OutputTopComponent');
     expect(useOutputStore.getState().activeTabId).toBe(PROJECT_MESSAGES_TAB);
     expect(
@@ -125,9 +137,11 @@ it('keeps the toolbar stable when shared audio is unavailable and exposes action
       useOutputStore.getState().tabs[PROJECT_MESSAGES_TAB]?.lines.map((line) => line.text),
     ).not.toContain('Obsolete audio request');
   } finally {
+    act(() => toast.dismiss());
     act(() => root.unmount());
     mount.remove();
     open.mockRestore();
+    dismiss.mockRestore();
     useOutputStore.getState().resetTab(PROJECT_MESSAGES_TAB);
   }
 });

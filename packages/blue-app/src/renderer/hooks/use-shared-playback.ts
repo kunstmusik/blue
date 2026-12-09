@@ -60,6 +60,7 @@ export class StandaloneClipLaunchError extends Error {
   constructor(
     message: string,
     readonly retry: StandaloneClipLaunchRetry,
+    readonly launch: Extract<SharedPlaybackAction, { type: 'launch' }>,
   ) {
     super(message);
   }
@@ -71,9 +72,9 @@ export async function requestSharedPlayback(
 ): Promise<void> {
   const result = await window.blueAPI.requestSharedPlayback?.({ ...fence, ...action });
   if (!result?.ok) {
-    if (result?.standaloneRetry) {
+    if (result?.standaloneRetry && action.type === 'launch') {
       applyStatus?.(result.standaloneRetry.status);
-      throw new StandaloneClipLaunchError(result.reason, result.standaloneRetry);
+      throw new StandaloneClipLaunchError(result.reason, result.standaloneRetry, action);
     }
     throw new Error(result?.reason ?? 'Shared project audio is unavailable.');
   }

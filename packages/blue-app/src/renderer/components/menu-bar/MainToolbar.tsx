@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 import { PROJECT_MESSAGES_TAB } from '../../../shared/xml-diagnostics';
 import ToolbarBlueLive from './ToolbarBlueLive';
@@ -9,19 +9,25 @@ import { useOutputStore } from '../../stores/output-store';
 import { useProjectStore } from '../../stores/project-store';
 import { useWorkbenchStore } from '../../stores/workbench-store';
 
-const projectAudioError = 'project-audio-error';
-
 export default function MainToolbar(): React.ReactElement {
   const audio = useSharedPlaybackStatus();
   const fence = audio?.fence;
   const attempt = useRef(0);
+  const errorToast = useRef<ReturnType<typeof toast.error> | null>(null);
+  const dismissAudioError = useCallback(() => {
+    const id = errorToast.current;
+    errorToast.current = null;
+    if (id !== null && toast.getToasts().some((item) => item.id === id)) {
+      toast.dismiss(id);
+    }
+  }, []);
   const on = audio?.readiness === 'ready' || audio?.readiness === 'preparing';
   useEffect(
     () => () => {
       attempt.current++;
-      toast.dismiss(projectAudioError);
+      dismissAudioError();
     },
-    [fence?.documentId, fence?.sessionId],
+    [dismissAudioError, fence?.documentId, fence?.sessionId],
   );
 
   async function runAudioAction(
@@ -30,7 +36,7 @@ export default function MainToolbar(): React.ReactElement {
   ): Promise<void> {
     if (!fence) return;
     const request = ++attempt.current;
-    toast.dismiss(projectAudioError);
+    dismissAudioError();
     const stillCurrent = () => {
       const project = useProjectStore.getState();
       return (
@@ -47,8 +53,7 @@ export default function MainToolbar(): React.ReactElement {
       useOutputStore
         .getState()
         .appendToTab(PROJECT_MESSAGES_TAB, [failureTitle, reason, ''].join('\n'), 'stderr');
-      toast.error(failureTitle, {
-        id: projectAudioError,
+      errorToast.current = toast.error(failureTitle, {
         action: {
           label: 'Show details',
           onClick: () => {
