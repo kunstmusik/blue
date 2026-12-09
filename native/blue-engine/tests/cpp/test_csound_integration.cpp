@@ -1381,6 +1381,13 @@ void checkPreparedSharedReaderAgainstStock() {
     require(csound && Loader::csoundSetOption(csound.get(), "-n -d -m0") == 0, "Could not create prepared-file fixture");
     return csound;
   };
+  {
+    auto csound = instance();
+    const auto rejected = blue::prepareRuntimeScoreReader(
+        csound.get(), nullptr, 48000, 1024, blue::RuntimeScoreReaderMath::IntegerOnly);
+    require(!rejected.reader && rejected.issue == blue::RuntimeScoreReaderIssue::INVALID_BINDING,
+            "The prepared reader must reject a missing filename binding");
+  }
   struct Profile {
     int rate, sourceRate;
     double wrapStart, finiteStart;

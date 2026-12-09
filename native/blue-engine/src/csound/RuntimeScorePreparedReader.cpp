@@ -91,6 +91,7 @@ RuntimeScoreReaderLoad prepareRuntimeScoreReader(
     csound::CSOUND *instance, const char *path, double sampleRate, size_t maxSamples, RuntimeScoreReaderMath arithmetic) {
 #ifdef BLUE_CSOUND_OPCODE_SDK
   if (!instance || !CsoundLoader::scoreHostApi()) return {};
+  if (!path) return {nullptr, RuntimeScoreReaderIssue::INVALID_BINDING};
   auto *cs = reinterpret_cast<::CSOUND *>(instance);
   if (!cs->SndfileOpen || !cs->SndfileRead || !cs->SndfileClose) return {};
   SFLIB_INFO info{};
