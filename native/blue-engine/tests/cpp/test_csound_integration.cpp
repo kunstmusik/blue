@@ -2947,6 +2947,12 @@ int main(int argc, char **argv) {
     }
 
     const std::string_view mode = argc == 2 ? argv[1] : "";
+    if (mode == "--prepared-reader-probe-only") {
+      require(blue::qualifyRuntimeScoreReaderMath() != blue::RuntimeScoreReaderMath::IntegerOnly,
+              "The stock fractional reader did not qualify in the configured temporary directory");
+      std::cout << "Stock fractional reader qualified in the configured temporary directory\n";
+      return 0;
+    }
     if (mode == "--shared-playback-host-only") {
       if (!Loader::scoreHostApi() || !Loader::csoundGetSpout) return kCtestSkipReturnCode;
       checkSharedPlaybackOriginalHost();

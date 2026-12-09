@@ -139,6 +139,19 @@ jobs:
             "$fixture_dir/test_live_mixer_audio$executable_suffix" "$scenario"
           done
 
+      - name: Test native Windows readers with a Unicode temp directory
+        if: matrix.target-id == 'win32-x64'
+        shell: pwsh
+        run: |
+          $readerTemp = Join-Path $env:RUNNER_TEMP 'Blue-reader-测试'
+          New-Item -ItemType Directory -Path $readerTemp | Out-Null
+          $env:TEMP = $readerTemp
+          $env:TMP = $readerTemp
+          $env:TMPDIR = $readerTemp
+          $env:CSOUND_LIBRARY_PATH = $env:LIBCSOUND_PATH
+          & '.\native\blue-engine\build-win32-x64-release\tests\cpp\Release\test_csound_integration.exe' --prepared-reader-probe-only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Retain synthetic audio captures
         if: always()
         uses: actions/upload-artifact@v7

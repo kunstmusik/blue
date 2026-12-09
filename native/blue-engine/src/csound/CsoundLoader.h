@@ -109,6 +109,8 @@ public:
   static void (*csoundSetStringChannel)(csound::CSOUND *, const char *, const char *);
   static csound::csoundSetOption_t csoundSetOption;
   static void (*csoundSetSndfileCallbacks)(csound::CSOUND *, sndfileCallbacks *);
+  using OpenSoundFile = void *(*)(csound::CSOUND *, const char *, int32_t, void *);
+  static void (*csoundSetOpenSoundFileCallback)(csound::CSOUND *, OpenSoundFile);
 
   // Compilation and performance
   static csound::csoundCompileOrc_t csoundCompileOrc;

@@ -5,17 +5,26 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 
 #ifdef BLUE_CSOUND_OPCODE_SDK
 #include <csdl.h>
+#ifdef _WIN32
+#include <io.h>
+#endif
 #endif
 
 namespace blue {
 
 namespace {
+
+#ifdef BLUE_CSOUND_OPCODE_SDK
+constexpr int32_t kSndfileRead = 0x10; // libsndfile's SFM_READ.
+#endif
 
 int64_t positiveRemainder(int64_t number, int64_t length) noexcept {
   const auto remainder = number % length;
@@ -89,7 +98,6 @@ RuntimeScoreReaderLoad prepareRuntimeScoreReader(
 #ifdef BLUE_CSOUND_OPCODE_SDK
   auto *cs = reinterpret_cast<::CSOUND *>(instance);
   if (!cs || !cs->SndfileOpen || !cs->SndfileRead || !cs->SndfileClose) return {};
-  constexpr int32_t kSndfileRead = 0x10; // libsndfile's SFM_READ.
   SFLIB_INFO info{};
   const auto close = [cs](void *file) { cs->SndfileClose(cs, file); };
   std::unique_ptr<void, decltype(close)> file(cs->SndfileOpen(cs, path, kSndfileRead, &info), close);
@@ -130,8 +138,12 @@ RuntimeScoreReaderMath qualifyRuntimeScoreReaderMath() {
   const auto tmp = std::filesystem::temp_directory_path(error);
   if (error) return RuntimeScoreReaderMath::IntegerOnly;
   const auto key = std::chrono::steady_clock::now().time_since_epoch().count();
-  const auto directory = tmp / ("blue-stock-reader-" + std::to_string(key));
-  if (!std::filesystem::create_directory(directory, error)) return RuntimeScoreReaderMath::IntegerOnly;
+  const auto name = "blue-stock-reader-" + std::to_string(key);
+  auto directory = tmp / name;
+  for (unsigned retry = 1; !std::filesystem::create_directory(directory, error); ++retry) {
+    if (retry == 8 || (error && error != std::errc::file_exists)) return RuntimeScoreReaderMath::IntegerOnly;
+    directory = tmp / (name + "-" + std::to_string(retry));
+  }
   struct Cleanup {
     const std::filesystem::path &directory;
     ~Cleanup() {
@@ -162,20 +174,40 @@ RuntimeScoreReaderMath qualifyRuntimeScoreReaderMath() {
     if (!out) return RuntimeScoreReaderMath::IntegerOnly;
   }
 
+  if (!CsoundLoader::csoundSetOpenSoundFileCallback || !CsoundLoader::csoundGetHostData)
+    return RuntimeScoreReaderMath::IntegerOnly;
+
+  // Stock diskin2 can use the descriptor without reopening a Unicode or long
+  // temporary-directory path through its narrow filename API on Windows.
+  std::unique_ptr<std::FILE, decltype(&std::fclose)> input(
+#ifdef _WIN32
+      _wfopen(file.c_str(), L"rb"), std::fclose);
+#else
+      std::fopen(file.c_str(), "rb"), std::fclose);
+#endif
+  if (!input) return RuntimeScoreReaderMath::IntegerOnly;
   std::unique_ptr<csound::CSOUND, csound::csoundDestroy_t> stock(
-      CsoundLoader::csoundCreate(nullptr, nullptr), CsoundLoader::csoundDestroy);
+      CsoundLoader::csoundCreate(input.get(), nullptr), CsoundLoader::csoundDestroy);
   if (!stock) return RuntimeScoreReaderMath::IntegerOnly;
   auto *cs = stock.get();
+  CsoundLoader::csoundSetOpenSoundFileCallback(cs,
+      [](csound::CSOUND *instance, const char *name, int32_t mode, void *info) -> void * {
+        if (!name || std::string_view(name) != "reader.wav" || mode != kSndfileRead) return nullptr;
+        auto *sdk = reinterpret_cast<::CSOUND *>(instance);
+        auto *file = static_cast<std::FILE *>(CsoundLoader::csoundGetHostData(instance));
+        if (!file || !sdk->SndfileOpenFd) return nullptr;
+#ifdef _WIN32
+        const int fd = _fileno(file);
+#else
+        const int fd = fileno(file);
+#endif
+        return fd >= 0 ? sdk->SndfileOpenFd(sdk, fd, mode, static_cast<SFLIB_INFO *>(info), 0) : nullptr;
+      });
   if (CsoundLoader::csoundSetMessageStringCallback) {
     CsoundLoader::csoundSetMessageStringCallback(cs, [](csound::CSOUND *, int, const char *) {});
   }
-  std::string path;
-  for (char byte : file.generic_u8string()) {
-    if (byte == '"' || byte == '\\') path += '\\';
-    path += byte;
-  }
-  const auto orchestra = std::string("sr = 44100\nksmps = 64\nnchnls = 2\n0dbfs = 1\n"
-      "instr 1\n  aL, aR diskin2 \"") + path + "\", 1, p4, 1\n  outs aL, aR\nendin\n";
+  const std::string orchestra = "sr = 44100\nksmps = 64\nnchnls = 2\n0dbfs = 1\n"
+      "instr 1\n  aL, aR diskin2 \"reader.wav\", 1, p4, 1\n  outs aL, aR\nendin\n";
   if (CsoundLoader::csoundSetOption(cs, "-n -d -m0") != 0 ||
       CsoundLoader::csoundCompileOrc(cs, orchestra.c_str(), 0) != 0 || CsoundLoader::csoundStart(cs) != 0) {
     return RuntimeScoreReaderMath::IntegerOnly;
