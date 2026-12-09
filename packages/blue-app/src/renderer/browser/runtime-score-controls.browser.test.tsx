@@ -127,18 +127,44 @@ it('keeps the toolbar stable when shared audio is unavailable and exposes action
 
     const superseded = Promise.withResolvers<{ ok: false; reason: string }>();
     request.mockReturnValueOnce(superseded.promise);
-    await audioToggle.click();
+    await audioToggle.dblClick();
+    expect(request).toHaveBeenCalledTimes(2);
+    await expect.element(audioToggle).toHaveAttribute('aria-disabled', 'true');
+    expect(document.activeElement).toBe(audioToggle.element());
+    await userEvent.keyboard('{Enter}');
+    expect(request).toHaveBeenCalledTimes(2);
     act(() => publish?.({ ...initial, sequence: '3', readiness: 'preparing' }));
     await expect.element(audioToggle).toHaveAttribute('aria-pressed', 'true');
     expect(audioToggle.element().textContent?.trim()).toBe('Project Audio Preparing…');
     expect(geometry()).toEqual(before);
-    request.mockResolvedValueOnce({ ok: true });
+    act(() =>
+      audioToggle.element().dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })),
+    );
+    expect(request).toHaveBeenCalledTimes(2);
+    const retirement = Promise.withResolvers<{ ok: true }>();
+    request.mockReturnValueOnce(retirement.promise);
     await audioToggle.click();
     expect(request).toHaveBeenLastCalledWith({ ...initial.fence, type: 'audio-off' });
     await act(async () => superseded.resolve({ ok: false, reason: 'Obsolete audio request' }));
+    await expect.element(audioToggle).toHaveAttribute('aria-disabled', 'true');
     expect(
       useOutputStore.getState().tabs[PROJECT_MESSAGES_TAB]?.lines.map((line) => line.text),
     ).not.toContain('Obsolete audio request');
+    await act(async () => retirement.resolve({ ok: true }));
+
+    act(() => publish?.({ ...initial, sequence: '4', matchingProfile: true }));
+    const profile = page.getByRole('button', { name: 'Use Realtime Format' });
+    const profileRequest = Promise.withResolvers<{ ok: true }>();
+    request.mockReturnValueOnce(profileRequest.promise);
+    await profile.dblClick();
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(request).toHaveBeenLastCalledWith({ ...initial.fence, type: 'use-realtime-profile' });
+    await expect.element(profile).toHaveAttribute('aria-disabled', 'true');
+    expect(document.activeElement).toBe(profile.element());
+    await userEvent.keyboard('{Enter}');
+    expect(request).toHaveBeenCalledTimes(4);
+    await act(async () => profileRequest.resolve({ ok: true }));
+    await expect.element(profile).not.toHaveAttribute('aria-disabled');
 
     act(() =>
       usePlaybackStore.getState().acceptSharedPlaybackStatus({

@@ -183,6 +183,47 @@ describe('RealtimeRenderSettings engine controls', () => {
     expect(container.textContent).toContain('Effective audio setting: Render on Play.');
   });
 
+  it('clears lifetime errors when the current project audio policy changes', async () => {
+    const status = {
+      available: true,
+      saved: true,
+      override: null,
+      desired: 'alwaysOn',
+      effective: 'renderOnPlay',
+      fence: { documentId: 'first', sessionId: 1 },
+    };
+    const delayed = Promise.withResolvers<{ ok: false; reason: string }>();
+    window.blueAPI.requestSharedPlayback = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, reason: 'Could not save this setting.' })
+      .mockReturnValueOnce(delayed.promise);
+    sharedAudio.status.mockReturnValue(status);
+    render('blue-engine');
+    const field = findSelect('This Project’s Audio');
+    await chooseAppSelectOption(field, 'Always On');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'Could not save this setting.',
+    );
+
+    sharedAudio.status.mockReturnValue({ ...status, positionBeat: 8 });
+    render('blue-engine');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'Could not save this setting.',
+    );
+
+    const effective = { ...status, effective: 'alwaysOn' };
+    sharedAudio.status.mockReturnValue(effective);
+    render('blue-engine');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).toContain('Effective audio setting: Always On.');
+
+    await chooseAppSelectOption(field, 'Render on Play');
+    sharedAudio.status.mockReturnValue({ ...effective, override: 'renderOnPlay' });
+    render('blue-engine');
+    await act(async () => delayed.resolve({ ok: false, reason: 'Obsolete lifetime request.' }));
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it('probes the draft external path and displays a structured mismatch', async () => {
     probeEngineRuntime.mockResolvedValue({
       ok: false,

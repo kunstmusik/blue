@@ -48,7 +48,15 @@ export default function RealtimeRenderSettings({
     return () => {
       lifetimeRequest.current++;
     };
-  }, [fence?.documentId, fence?.sessionId]);
+  }, [
+    fence?.documentId,
+    fence?.sessionId,
+    projectAudio?.available,
+    projectAudio?.saved,
+    projectAudio?.override,
+    projectAudio?.desired,
+    projectAudio?.effective,
+  ]);
   const [probeResult, setProbeResult] = useState<EngineProbeResult | null>(null);
   const [probing, setProbing] = useState(false);
   const [ioResult, setIoResult] = useState<CsoundIoQueryResult | null>(null);

@@ -1794,14 +1794,14 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                         >
                           {playbackDetail}
                         </div>
-                        <div className="flex h-7 items-center gap-1">
+                        <div className="flex min-h-13 flex-wrap content-start items-center gap-1">
                           {sharedTrack && sharedTrack.source !== 'score' && (
                             <>
                               <button
                                 type="button"
                                 className={cn(
                                   clipButton,
-                                  'shrink-0 px-1.5 py-0.5 text-role-callout',
+                                  'min-h-6 shrink-0 px-1.5 py-0.5 text-role-callout',
                                 )}
                                 aria-label={`Return ${trackLabel} to Score`}
                                 onClick={() =>
@@ -1817,7 +1817,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                                 type="button"
                                 className={cn(
                                   clipButton,
-                                  'shrink-0 px-1.5 py-0.5 text-role-callout',
+                                  'min-h-6 shrink-0 px-1.5 py-0.5 text-role-callout',
                                 )}
                                 aria-label={`Return ${trackLabel} to Score now`}
                                 onClick={() =>
@@ -1834,7 +1834,10 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                           {pending && (
                             <button
                               type="button"
-                              className={cn(clipButton, 'shrink-0 px-1.5 py-0.5 text-role-callout')}
+                              className={cn(
+                                clipButton,
+                                'min-h-6 shrink-0 px-1.5 py-0.5 text-role-callout',
+                              )}
                               aria-label={`Cancel queued change on ${trackLabel}`}
                               onClick={() => {
                                 void directSharedPlayback({

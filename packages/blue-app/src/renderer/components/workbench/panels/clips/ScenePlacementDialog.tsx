@@ -320,7 +320,8 @@ export default function ScenePlacementDialog({
         </div>
         {invalidDuration && (
           <p id={durationErrorId} className="mt-2 text-app-danger">
-            Enter a duration greater than zero, or leave it blank to use the scene length.
+            Enter a duration greater than zero, or leave it blank to use the{' '}
+            {clipId ? 'clip' : 'scene'} length.
           </p>
         )}
         <div id={statusId} role="status">

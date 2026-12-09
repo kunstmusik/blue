@@ -262,6 +262,23 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
     expect(detachedNode.textContent).toContain('Beat 24 · pass 2');
     expect(headerGeometry(mainNode)).toEqual(mainHeader);
     expect(headerGeometry(detachedNode)).toEqual(detachedHeader);
+    for (const node of [mainNode, detachedNode]) {
+      const trackHeader = node.querySelector('th[aria-label="Bass"]')!;
+      const bounds = trackHeader.getBoundingClientRect();
+      for (const label of [
+        'Return Bass to Score',
+        'Return Bass to Score now',
+        'Cancel queued change on Bass',
+      ]) {
+        const button = trackHeader.querySelector<HTMLButtonElement>(
+          `button[aria-label="${label}"]`,
+        )!;
+        const buttonBounds = button.getBoundingClientRect();
+        expect(buttonBounds.left, label).toBeGreaterThanOrEqual(bounds.left);
+        expect(buttonBounds.right, label).toBeLessThanOrEqual(bounds.right);
+        expect(buttonBounds.bottom, label).toBeLessThanOrEqual(bounds.bottom);
+      }
+    }
 
     const cancel = host!.document.querySelector<HTMLButtonElement>(
       'button[aria-label="Cancel queued change on Bass"]',

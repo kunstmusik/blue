@@ -2900,6 +2900,23 @@ async function choosePlacementWithKeyboard(clip = false) {
   await userEvent.keyboard('{Enter}');
 }
 
+it('names the clip length as the default for single-clip placement', async () => {
+  placementFixture([{ name: 'Lead', beats: 2 }]);
+  mount();
+  const source = page.getByRole('button', { name: /Verse, Band \/ Lead/ });
+  act(() => (source.element() as HTMLButtonElement).focus());
+  await choosePlacementWithKeyboard(true);
+  const dialog = page.getByRole('dialog', { name: 'Place Clip in Score' });
+  const duration = dialog.getByRole('spinbutton', { name: 'Duration in beats' });
+  await duration.fill('0');
+  await dialog.getByRole('button', { name: 'Refresh Preview' }).click();
+  await expect
+    .element(duration)
+    .toHaveAccessibleDescription(
+      'Enter a duration greater than zero, or leave it blank to use the clip length.',
+    );
+});
+
 it.each(['clip', 'scene'] as const)(
   'reports when the selected %s disappears while its preview is open',
   async (kind) => {
