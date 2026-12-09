@@ -40,7 +40,7 @@ export default function ScenePlacementDialog({
     operationId: string;
   } | null>(null);
   const [previewStatus, setPreviewStatus] = useState<
-    'loading' | 'durationChanged' | 'beatChanged' | 'settled'
+    'loading' | 'durationChanged' | 'beatChanged' | 'settled' | 'failed'
   >('loading');
   const [committing, setCommitting] = useState(false);
   const [error, setError] = useState('');
@@ -105,6 +105,7 @@ export default function ScenePlacementDialog({
     activeRequest.current = token;
     const isPending = () => active.current && activeRequest.current === token;
     const preview = async () => {
+      let succeeded = false;
       try {
         await flushProjectDocumentPatches();
         const current = captureClipsContext();
@@ -146,12 +147,13 @@ export default function ScenePlacementDialog({
             setError('The project changed. Refresh the preview.');
           } else {
             setResult({ response, operationId: crypto.randomUUID() });
+            succeeded = true;
           }
         }
       } catch (cause) {
         if (isPending()) setError(cause instanceof Error ? cause.message : String(cause));
       } finally {
-        if (isPending()) setPreviewStatus('settled');
+        if (isPending()) setPreviewStatus(succeeded ? 'settled' : 'failed');
       }
     };
     void preview();
@@ -175,6 +177,7 @@ export default function ScenePlacementDialog({
   const loading = previewStatus === 'loading';
   const durationChanged = previewStatus === 'durationChanged';
   const beatChanged = previewStatus === 'beatChanged';
+  const canPlace = previewStatus === 'settled' && !stale && sourceExists;
   const refresh = () => {
     const nextBeat = Number(beat);
     if (!beat.trim() || !Number.isFinite(nextBeat) || nextBeat < 0) {
@@ -191,10 +194,9 @@ export default function ScenePlacementDialog({
       durationInput.current?.focus();
       return;
     }
-    setResult(null);
     setError('');
     if (!sourceExists) {
-      setPreviewStatus('settled');
+      setPreviewStatus('failed');
       return;
     }
     setPreviewStatus('loading');
@@ -203,20 +205,14 @@ export default function ScenePlacementDialog({
     setRequestNumber((number) => number + 1);
   };
   const handleTimingKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== 'Enter') return;
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
     event.preventDefault();
-    if (!loading && !committing && (stale || beatChanged || durationChanged || !result)) {
+    if (!event.repeat && !loading && !committing && !canPlace) {
       refresh();
     }
   };
   const place = async () => {
-    if (
-      !result ||
-      !sourceExists ||
-      stale ||
-      result.response.preview.blockers.length ||
-      accepting.current
-    )
+    if (!result || !canPlace || result.response.preview.blockers.length || accepting.current)
       return;
     accepting.current = true;
     const { documentId, sessionId, revision, preview } = result.response;
@@ -257,9 +253,7 @@ export default function ScenePlacementDialog({
       onAccept={() => {
         void place();
       }}
-      disabled={
-        loading || committing || stale || !sourceExists || !proposal || proposal.blockers.length > 0
-      }
+      disabled={committing || !canPlace || !proposal || proposal.blockers.length > 0}
       error={stale ? 'The project changed. Refresh the preview.' : error}
     >
       <label htmlFor={beatId} className="block">
@@ -277,7 +271,6 @@ export default function ScenePlacementDialog({
         onChange={(value) => {
           activeRequest.current = null;
           setBeat(value);
-          setResult(null);
           setError('');
           setPreviewStatus('beatChanged');
         }}
@@ -303,7 +296,6 @@ export default function ScenePlacementDialog({
               activeRequest.current = null;
               setDuration(value);
               setInvalidDuration(false);
-              setResult(null);
               setError('');
               setPreviewStatus('durationChanged');
             }}
@@ -339,6 +331,7 @@ export default function ScenePlacementDialog({
       {!!proposal?.tracks.length && (
         <>
           <p>
+            {!canPlace && 'Previous preview · '}
             Beats {proposal.startBeat} to {proposal.endBeat}
           </p>
           <ul className="max-h-64 space-y-2 overflow-auto">
@@ -362,7 +355,7 @@ export default function ScenePlacementDialog({
           </ul>
         </>
       )}
-      {(!sourceExists || !!proposal?.blockers.length) && (
+      {(!sourceExists || (canPlace && !!proposal?.blockers.length)) && (
         <ul aria-label="Placement blockers" className="space-y-1 text-app-error">
           {(!sourceExists
             ? [`The selected ${clipId ? 'clip' : 'scene'} is no longer available.`]

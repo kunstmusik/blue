@@ -734,7 +734,18 @@ it('selects an occupied body and launches or stops only through the runtime tran
     expect(useScoreSelectionStore.getState().selectedObjectTarget?.clips?.clipId).toBe('clip-0');
     expect(open).not.toHaveBeenCalled();
     const launch = page.getByRole('button', { name: 'Launch Lead in Verse on Lead' });
-    await launch.click();
+    const button = launch.element() as HTMLButtonElement;
+    act(() => button.focus());
+    await userEvent.keyboard('{Enter}');
+    const repeated = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => button.dispatchEvent(repeated));
+    expect(repeated.defaultPrevented).toBe(true);
+    expect(requestClipPlayback).toHaveBeenCalledTimes(1);
     expect(requestClipPlayback).toHaveBeenCalledWith({
       documentId: 'band',
       revision: 0,
@@ -2443,6 +2454,60 @@ it.each(['Keep Playing', 'Stop'])(
   },
 );
 
+it('keeps a scene draft through an unrelated revision and a refused commit', async () => {
+  const fixture = placementFixture([]);
+  useCanonicalClipCommits(fixture);
+  commitProjectHistory.mockResolvedValueOnce({
+    status: 'failed',
+    error: 'Rename could not be saved.',
+  });
+  mount();
+  await page.getByRole('button', { name: 'Verse, scene actions' }).click();
+  await page.getByRole('menuitem', { name: 'Edit scene' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit scene' });
+  const name = editor.getByRole('textbox', { name: 'Name' });
+  const apply = editor.getByRole('button', { name: 'Apply' });
+  await name.fill('New verse');
+
+  act(() => fixture.publish(1));
+  await expect.element(name).toHaveValue('New verse');
+  await apply.click();
+  await expect.element(editor.getByRole('alert')).toHaveTextContent('Rename could not be saved.');
+  await expect.element(name).toHaveValue('New verse');
+  expect(commitProjectHistory).toHaveBeenLastCalledWith(
+    expect.objectContaining({ expectedRevision: 1 }),
+  );
+
+  await apply.click();
+  await expect.element(editor).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole('button', { name: 'New verse, scene actions' }))
+    .toBeVisible();
+});
+
+it('serializes two quick stop-marker toggles against the current bin', async () => {
+  const fixture = placementFixture([]);
+  useCanonicalClipCommits(fixture);
+  const commit = commitProjectHistory.getMockImplementation()!;
+  const pause = Promise.withResolvers<void>();
+  commitProjectHistory.mockImplementationOnce(async (request) => {
+    await pause.promise;
+    return commit(request);
+  });
+  mount();
+  const add = page.getByRole('button', { name: 'Add stop marker in Verse on Keep' });
+  await add.click();
+  await add.click();
+  expect(commitProjectHistory).toHaveBeenCalledTimes(1);
+  await act(async () => pause.resolve());
+  await vi.waitFor(() => expect(commitProjectHistory).toHaveBeenCalledTimes(2));
+  await expect.element(add).toBeVisible();
+  expect(commitProjectHistory.mock.calls.map(([request]) => request.patches[0].clips)).toEqual([
+    expect.objectContaining({ type: 'setStop', expected: { kind: 'keep' } }),
+    expect.objectContaining({ type: 'clearCell', expected: { kind: 'stop' } }),
+  ]);
+});
+
 it('focuses an empty bin without changing its marker and uses the rail for stop edits', async () => {
   const fixture = placementFixture([]);
   useCanonicalClipCommits(fixture);
@@ -2719,6 +2784,7 @@ it('explains why a changed duration needs a fresh preview before placement', asy
   }
   await duration.fill('8');
   await expect.element(place).toBeDisabled();
+  await expect.element(page.getByText('Previous preview · Beats 16 to 20')).toBeVisible();
   await expect.element(prompt).toBeVisible();
   await expect.element(page.getByRole('status')).toHaveTextContent(expectedPrompt);
   await expect.element(refresh).toHaveAccessibleDescription(expectedPrompt);
@@ -4451,7 +4517,7 @@ it('reopens a saved sparse grid, counts authored placements, and switches projec
   expect(grid.element().querySelectorAll('tbody tr')).toHaveLength(0);
   await expect
     .element(
-      page.getByText('Projects saved with scenes require Blue 3.1 or later for editing.', {
+      page.getByText('Projects saved with scenes require Blue 3.0 or later for editing.', {
         exact: false,
       }),
     )

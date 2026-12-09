@@ -302,7 +302,6 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   const focusedTarget = useRef<string | null>(null);
   function selectTarget(target: GridTarget, focusSceneActions = false) {
     const key = targetKey(target);
-    if (transferNotice.current?.key !== key) clearTransferNotice();
     focusedTarget.current = key;
     setSceneActionsFocused(focusSceneActions);
     select(target);
@@ -315,7 +314,6 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   } | null>(null);
   const [transferStatus, setTransferStatus] = useState('');
   const transferNotice = useRef<{
-    key: string;
     revision: number | null;
     libraryDragId?: string;
   } | null>(null);
@@ -331,10 +329,9 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     if (revision != null && revision !== documentRevision) clearTransferNotice();
   }, [clearTransferNotice, documentRevision]);
 
-  function announceTransfer(key: string, message: string, libraryDragId?: string, pending = false) {
+  function announceTransfer(message: string, libraryDragId?: string, pending = false) {
     clearTransferNotice();
     const notice = {
-      key,
       revision: pending ? null : getProjectDocumentRevision(),
       libraryDragId,
     };
@@ -836,28 +833,26 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     }
   }
 
-  function toggleStop(
-    context: ClipsContext,
-    sceneId: string,
-    column: ClipColumn,
-    cell?: ClipCellSnapshot,
-  ) {
-    // A second bin can settle while the first history commit is in flight.
-    // Re-read its own slot and revision at the head of the queue.
+  function toggleStop(context: ClipsContext, sceneId: string, column: ClipColumn) {
+    // Resolve each toggle after earlier bin edits have settled.
+    const owner = receivingHost.current;
+    const stillOpen = () => active.current && (!owner || (!owner.closed && !owner.window.closed));
     const submission = slotCommands.current
       .catch(() => {})
       .then(async () => {
         await flushProjectDocumentPatches({ allowDuringSettlement: true });
         const current = captureClipsContext();
         if (
-          !active.current ||
+          !stillOpen() ||
           !current ||
           current.documentId !== context.documentId ||
           current.sessionId !== context.sessionId
         )
           return;
         const scene = useProjectStore.getState().clips.scenes.find((entry) => entry.id === sceneId);
-        if (!scene || clipCellAt(scene, column)?.kind !== cell?.kind) return;
+        if (!scene) return;
+        const cell = clipCellAt(scene, column);
+        if (cell?.kind === 'clip') throw new Error('This bin now contains a clip.');
         const patch = {
           type: cell?.kind === 'stop' ? ('clearCell' as const) : ('setStop' as const),
           sceneId,
@@ -869,14 +864,14 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
           patch,
           clipsPatchActionLabel(patch),
           undefined,
-          () => active.current,
+          stillOpen,
           true,
         );
       });
     slotCommands.current = submission;
     void submission
       .catch((cause) => {
-        if (active.current) reportClipError(cause instanceof Error ? cause.message : String(cause));
+        if (stillOpen()) reportClipError(cause instanceof Error ? cause.message : String(cause));
       })
       .finally(() => {
         if (slotCommands.current === submission) slotCommands.current = Promise.resolve();
@@ -988,10 +983,9 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     column: ClipColumn,
     cell: ClipCellSnapshot | undefined,
     dragSessionId: string,
-    targetKey: string,
     message: string,
   ) {
-    const notice = announceTransfer(targetKey, message, dragSessionId, true);
+    const notice = announceTransfer(message, dragSessionId, true);
     let outcome: string;
     try {
       await slotCommands.current;
@@ -1131,8 +1125,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       const rejectedLibraryId = data.types.includes(BLUE_LIBRARY_DRAG_MIME)
         ? clipTransferGesture.rejectLibraryDrop(data, reason)
         : undefined;
-      if (reason !== 'This is the source bin.')
-        announceTransfer(targetKey, reason, rejectedLibraryId);
+      if (reason !== 'This is the source bin.') announceTransfer(reason, rejectedLibraryId);
       return;
     }
     if (
@@ -1141,7 +1134,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         : !clipTransferGesture.claimExternal(data)
     )
       return;
-    if (source?.kind !== 'library') announceTransfer(targetKey, message);
+    if (source?.kind !== 'library') announceTransfer(message);
     const slot = clipBinTransferTarget(context, scene.id, column, observedCell);
     const target = { sceneId: scene.id, groupId: column.groupId, trackId: column.trackId };
     if (source?.kind === 'library') {
@@ -1151,7 +1144,6 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         column,
         observedCell,
         source.descriptor.dragSessionId,
-        targetKey,
         message,
       );
     } else if (source?.kind === 'bin') {
@@ -1214,7 +1206,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     }
     clearDropFeedback();
     if (!clipTransferGesture.claim(event.dataTransfer, context) || !changesOrder) return;
-    announceTransfer(targetKey({ sceneId }), message);
+    announceTransfer(message);
     void runAction(async () => {
       if (await submit(context, { type: 'moveScene', sceneId, beforeSceneId }))
         focusDestination({ sceneId });
@@ -1340,7 +1332,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         clipboardLinksProjectDefinition(library) && !independent
           ? 'Link Project SoundObject'
           : 'Paste copy';
-      announceTransfer(targetKey(target), describeClipBinTransfer(verb, scene, column, cell));
+      announceTransfer(describeClipBinTransfer(verb, scene, column, cell));
       void runAction(async () => {
         if (
           useSoundObjectClipboardIntent.getState().latest?.generation !==
@@ -1389,7 +1381,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         label: 'Paste',
         shortcut: 'v',
         disabledReason: pasteReason,
-        onDisabled: (reason) => announceTransfer(targetKey(target), reason),
+        onDisabled: (reason) => announceTransfer(reason),
         run: (context) => pasteEntry(context),
       },
     ];
@@ -1466,7 +1458,10 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       (dialogCell?.kind === 'clip' && dialogCell.clipId === dialog.clipId));
   const stale = dialog && dialog.context.revision !== documentRevision;
   useLayoutEffect(() => {
-    if ((dialog?.kind === 'confirm' || dialog?.kind === 'edit') && (!dialogValid || stale)) {
+    if (
+      (dialog?.kind === 'confirm' && (!dialogValid || stale)) ||
+      (dialog?.kind === 'edit' && !dialogValid)
+    ) {
       restoreFocus.current = true;
       setDialog(null);
       reportClipError('The project changed. Reopen the action to use the current scene and Track.');
@@ -1677,7 +1672,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       {!scenes.length && (
         <p className="px-3 py-2 text-role-body text-app-text-muted">
           Create a scene to organize clips across Tracks. Projects saved with scenes require Blue
-          3.1 or later for editing.
+          3.0 or later for editing.
         </p>
       )}
       <div className="min-h-0 flex-1 overflow-auto p-2">
@@ -2047,7 +2042,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                             if (cell?.kind === 'clip') selectClip(cell, true);
                             else void createClip(context, s.id, c, cell, 'PianoRoll');
                           }}
-                          onToggleStop={(context) => toggleStop(context, s.id, c, cell)}
+                          onToggleStop={(context) => toggleStop(context, s.id, c)}
                           onDragStart={
                             cell?.kind === 'clip'
                               ? (event) =>
@@ -2146,12 +2141,8 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
             scene={dialogScene}
             column={dialogColumn}
             clip={dialogCell?.kind === 'clip' ? dialogCell : undefined}
-            context={dialog.context}
+            context={{ ...dialog.context, revision: documentRevision }}
             onClose={dismiss}
-            onApply={(cmd) => {
-              restoreFocus.current = true;
-              void submit(dialog.context, cmd);
-            }}
           />
         ) : null)}
       {dialog &&

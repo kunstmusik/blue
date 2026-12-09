@@ -180,7 +180,13 @@ export default function ClipBin({
               queued && !playing && 'text-app-accent',
             )}
             onFocus={onFocus}
-            onKeyDown={handleKey}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && event.repeat) {
+                event.preventDefault();
+                return;
+              }
+              handleKey(event);
+            }}
             onClick={(event) => {
               if (menuContext || (event.ctrlKey && event.detail > 0)) return;
               activateTransport(captureClipsContext());
@@ -225,6 +231,10 @@ export default function ClipBin({
             style={cell?.kind === 'clip' ? { boxShadow: 'inset 0 -2px ' + cell.color } : undefined}
             onFocus={onFocus}
             onKeyDown={(event) => {
+              if (event.key === 'Enter' && event.repeat) {
+                event.preventDefault();
+                return;
+              }
               if (
                 event.key === ' ' &&
                 !event.altKey &&

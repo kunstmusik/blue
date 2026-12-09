@@ -474,7 +474,7 @@ it('uses both detached Library Copy menus and reports the actual outcome of each
   expect(f.libraryApply).toHaveBeenCalledTimes(4);
 
   act(() => f.body(document, f.verse, f.hitAddress).focus());
-  expect(feedback(trees[0]!)).toBe('');
+  expect(feedback(trees[0]!)).toContain('The dragged item is unavailable.');
   const refused = new DataTransfer();
   f.libraryPreview.mockResolvedValueOnce({
     ok: true,
@@ -497,10 +497,10 @@ it('uses both detached Library Copy menus and reports the actual outcome of each
   );
   expect(f.libraryApply).toHaveBeenCalledTimes(4);
   act(() => bin.focus());
-  await vi.waitFor(() =>
-    expect(document.querySelector('[role="status"]')?.textContent ?? '').toBe(''),
+  expect(document.querySelector('[role="status"]')?.textContent).toBe(
+    'The Library recording is unavailable.',
   );
-  expect(feedback(trees[0]!)).toBe('');
+  expect(feedback(trees[0]!)).toBe('The Library recording is unavailable.');
 
   const cancelled = new DataTransfer();
   prepare(source);
