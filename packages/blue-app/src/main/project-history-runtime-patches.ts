@@ -68,41 +68,35 @@ function stringMixerIntent(
   return { historyMixerStringControls: controls.flat() };
 }
 
-/** Presets can change compiled file paths in addition to live numeric controls. */
-export function bsbPresetFileRestartHint(
+/** Carry the restart intent for compiled widget values alongside the live preset operation. */
+export function bsbPresetRestartHint(
   data: BlueData,
   patches: readonly ProjectDocumentPatch[],
 ): HistoryRuntimeWorkPatch | null {
   const owners = new Set<string>();
+  const collectRestartOwners = (preset: ProjectDocumentPatch) => {
+    for (const inverse of computeStructuralInversePatches(data, [preset]) ?? []) {
+      for (const owner of extractPatchRuntimeWork(inverse).restartRequiredOwnerIds) {
+        owners.add(owner);
+      }
+    }
+  };
   for (const { orchestra, score } of patches) {
-    let preset: ProjectDocumentPatch;
     if (
       orchestra?.type === 'updateInstrument' &&
       orchestra.patch.bsbInterface?.type === 'applyPreset'
     ) {
-      preset = {
+      collectRestartOwners({
         orchestra: { ...orchestra, patch: { bsbInterface: orchestra.patch.bsbInterface } },
-      };
-    } else if (
+      });
+    }
+    if (
       score?.type === 'updateTrackInstrument' &&
       score.patch.bsbInterface?.type === 'applyPreset'
     ) {
-      preset = { score: { ...score, patch: { bsbInterface: score.patch.bsbInterface } } };
-    } else continue;
-
-    // The inverse contains a file-name edit only when the preset changes that widget.
-    for (const inverse of computeStructuralInversePatches(data, [preset]) ?? []) {
-      const edit =
-        inverse.orchestra?.type === 'updateInstrument'
-          ? inverse.orchestra.patch.bsbInterface
-          : inverse.score?.type === 'updateTrackInstrument'
-            ? inverse.score.patch.bsbInterface
-            : undefined;
-      if (edit?.type === 'updateWidgetProperties' && 'fileName' in edit.properties) {
-        for (const owner of extractPatchRuntimeWork(inverse).restartRequiredOwnerIds) {
-          owners.add(owner);
-        }
-      }
+      collectRestartOwners({
+        score: { ...score, patch: { bsbInterface: score.patch.bsbInterface } },
+      });
     }
   }
   return owners.size

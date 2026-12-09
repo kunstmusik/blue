@@ -6,6 +6,7 @@ import {
   BSBGroup,
   BSBHSliderBank,
   BSBDropdown,
+  BSBTextField,
   BSBVSliderBank,
   BSBWidget,
   BSBXYController,
@@ -591,6 +592,26 @@ function invertBsbInterfacePatch(
             type: 'updateWidgetProperties',
             widgetId: widget.id,
             properties: { fileName: widget.fileName },
+          });
+        } else if (widget instanceof BSBTextField) {
+          const nextText = presetValues?.get(widget.objectName);
+          if (nextText === undefined || nextText === widget.textValue) return;
+          inverse.push({
+            type: 'updateWidgetProperties',
+            widgetId: widget.id,
+            properties: { textValue: widget.textValue },
+          });
+        } else if ('lines' in widget) {
+          const nextValue = presetValues?.get(widget.objectName);
+          if (nextValue === undefined) return;
+          // Compare the actual points after applying the preset's line encoding.
+          const nextWidget = widget.deepCopy('history');
+          nextWidget.setPresetValue(nextValue);
+          if (nextWidget.getPresetValue() === widget.getPresetValue()) return;
+          inverse.push({
+            type: 'updateWidgetProperties',
+            widgetId: widget.id,
+            properties: { lines: structuredClone(widget.lines) },
           });
         } else {
           inverse.push({

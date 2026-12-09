@@ -17,7 +17,7 @@ import {
   TrackLayerGroup,
 } from '@blue/data';
 import { ProjectSession } from './project-session';
-import { ProjectHistory } from './project-history';
+import { ProjectHistory, computeStructuralInversePatches } from './project-history';
 import {
   ProjectRuntimeReconciliation,
   type RuntimeWorkOperation,
@@ -185,6 +185,132 @@ describe('compact BSB lifecycle and owners', () => {
     expect(f.history.isDirty()).toBe(true);
     expect(parameter.getPoints()).toHaveLength(1000);
   });
+
+  it.each([
+    ['arrangement', 'text'],
+    ['track', 'line'],
+    ['arrangement', 'neither'],
+  ] as const)(
+    'reconciles a %s preset changing %s through commit, undo and redo',
+    async (owner, changed) => {
+      const f = setup();
+      const reconciliation = new ProjectRuntimeReconciliation();
+      const applyOperation = vi.fn(async () => ({ status: 'applied' as const }));
+      f.reconciliation.reconcileCommit.mockImplementation(
+        reconciliation.reconcileCommit.bind(reconciliation),
+      );
+      const text = new BSBTextField();
+      text.id = 'text-widget';
+      text.objectName = 'text';
+      text.textValue = 'original';
+      const graphicInterface = f.instrument.getGraphicInterface();
+      const line = graphicInterface.createWidgetByType('BSBLineObject')!;
+      line.id = 'line-widget';
+      line.objectName = 'curve';
+      const root = graphicInterface.getRootGroup();
+      root.addChild(text);
+      root.addChild(line);
+      f.instrument.updateWidgetProperties(line.id, { lines: [{ varName: 'line0' }] });
+      // Either widget must require a restart by itself. The other preset entry is unchanged.
+      const nextText = changed === 'text' ? '' : text.textValue;
+      const nextLine = changed === 'line' ? 'line0:0:0:1:1' : 'line0:0:0.5:1:0.5';
+      f.preset.setValue('text', nextText);
+      f.preset.setValue('curve', nextLine);
+      const bsbInterface = { type: 'applyPreset', presetUniqueId: f.preset.getUniqueId() } as const;
+      let patch = f.bsb(bsbInterface);
+      let ownerId = 'arrangement:6';
+      let instrument = f.instrument;
+      if (owner === 'track') {
+        const group = new TrackLayerGroup();
+        const track = new ScoreTrack();
+        instrument = f.instrument.deepCopy('history');
+        track.setOwnedInstrument(instrument);
+        group.push(track);
+        f.data.getScore().push(group);
+        ownerId = `track:${group.getUniqueId()}:${track.getUniqueId()}`;
+        patch = {
+          score: {
+            type: 'updateTrackInstrument',
+            track: {
+              rootGroupId: group.getUniqueId(),
+              trackId: track.getUniqueId(),
+              projectSessionId: f.session.read().sessionId,
+              projectRevision: f.session.read().revision,
+            },
+            patch: { bsbInterface },
+          },
+        };
+      }
+      const registerPerformance = (generation: number) =>
+        reconciliation.registerPerformance(
+          'timeline',
+          generation,
+          { applyOperation },
+          new Map([[`${ownerId}::bsb:gain-widget`, { kind: 'channel', channel: 'gk_gain' }]]),
+        );
+      const outcome = {
+        status: 'committed',
+        runtimeOutcomes: [
+          {
+            status: changed === 'neither' ? 'applied' : 'restart-required',
+            affectedOwnerIds: [ownerId],
+          },
+        ],
+      };
+      const ownedInterface = instrument.getGraphicInterface();
+      const beforeText = ownedInterface.findWidgetById(text.id)!;
+      const beforeLine = ownedInterface.findWidgetById(line.id)!;
+      const inverse = computeStructuralInversePatches(f.data, [patch])!.flatMap(
+        ({ orchestra, score }) => {
+          const edit =
+            orchestra?.type === 'updateInstrument'
+              ? orchestra.patch.bsbInterface
+              : score?.type === 'updateTrackInstrument'
+                ? score.patch.bsbInterface
+                : undefined;
+          return edit?.type === 'updateWidgetProperties' && edit.widgetId !== f.slider.id
+            ? [edit.properties]
+            : [];
+        },
+      );
+      expect(inverse).toEqual(
+        changed === 'text'
+          ? [{ textValue: 'original' }]
+          : changed === 'line'
+            ? [{ lines: 'lines' in beforeLine ? beforeLine.lines : undefined }]
+            : [],
+      );
+      const before = f.data.saveToString();
+      registerPerformance(1);
+      expect(await f.commit([patch])).toMatchObject(outcome);
+      expect(applyOperation).toHaveBeenCalledWith(expect.objectContaining({ kind: 'preset' }));
+      expect(beforeText.getPresetValue()).toBe(nextText);
+      expect(beforeLine.getPresetValue()).toBe(`version=2@_@${nextLine}`);
+      const after = f.data.saveToString();
+      expect(after).not.toBe(before);
+      expect(f.history.isDirty()).toBe(true);
+
+      registerPerformance(2);
+      expect(
+        await f.history.undo(
+          f.context.nextUndoRequest(f.session.read().documentId!, f.session.read().revision),
+        ),
+      ).toMatchObject(outcome);
+      expect(f.data.saveToString()).toBe(before);
+      expect(f.history.isDirty()).toBe(false);
+
+      registerPerformance(3);
+      expect(
+        await f.history.redo(
+          f.context.nextRedoRequest(f.session.read().documentId!, f.session.read().revision),
+        ),
+      ).toMatchObject(outcome);
+      expect(f.data.saveToString()).toBe(after);
+      expect(ownedInterface.findWidgetById(text.id)).toBe(beforeText);
+      expect(ownedInterface.findWidgetById(line.id)).toBe(beforeLine);
+      expect(f.history.isDirty()).toBe(true);
+    },
+  );
 
   it('keeps one bounded record and bounded replay patches for hundreds of drag updates', async () => {
     const f = setup();
