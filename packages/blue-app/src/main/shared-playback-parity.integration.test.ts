@@ -973,7 +973,18 @@ it.runIf(Boolean(enabled)).each(scenarios)(
                   : { kind: source.kind },
             })),
           }));
-        expect(actions).toHaveLength(2);
+        // Playback starts at beat 14 with 120 BPM and 64-frame control blocks.
+        // Anchor the stock comparison to the authored quantization crossings.
+        const musicalFrame = (beat: number) => Math.round(((beat - 14) * sampleRate) / 128) * 64;
+        expect(actions).toMatchObject([
+          { beat: fixture.launchBeat, frame: musicalFrame(fixture.launchBeat) },
+          { beat: fixture.returnBeat, frame: musicalFrame(fixture.returnBeat) },
+        ]);
+        const launch = observed!.records.find(
+          ({ result }) => result.kind === 'reserve' && result.code === 'applied',
+        );
+        const bassKey = observed!.tracks[0]!.trackKey;
+        expect(launch?.releases).toContainEqual(expect.objectContaining({ trackKey: bassKey }));
         const originalOnly = join(directory, 'stock');
         await mkdir(originalOnly);
         if (stemPath && stem) await writeFile(join(originalOnly, stemPath), stem);

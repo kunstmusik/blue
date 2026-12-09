@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import { Parameter } from '../automation/parameter';
 import { Effect } from '../mixer/effect';
 import type { Mixer } from '../mixer/mixer';
@@ -17,6 +17,7 @@ import {
   createSharedPlaybackProject,
   createSharedPlaybackStemWav,
 } from '../test-support/shared-playback-project';
+import * as csdPolicy from './csd-policy';
 import {
   buildSharedPlaybackReference,
   type PerformedScoreAction,
@@ -37,6 +38,48 @@ function renderStock(text: string, name: string, dir: string) {
 }
 
 describe('stock performed Score reference', () => {
+  it.each([
+    ['reader phase', 'kOutputFrame init 0', 'kOutputFrame = 0'],
+    [
+      'reader activation',
+      'aBlueClipRight BlueAudioClipRead ',
+      'aBlueClipRight  BlueAudioClipRead ',
+    ],
+    ['reader gain', '* (aBlueClipFade * ', '* (aBlueClipFade  * '],
+  ])('rejects a changed stock %s template during reference construction', (_case, from, to) => {
+    const stemPath = 'original.wav';
+    const { data, stemTrackId } = createSharedPlaybackProject({ stemPath });
+    const clip = (data.getScore()[1] as TrackLayerGroup)[2]![0] as AudioClip;
+    clip.setTransposeSemitones(2);
+    clip.setGainDb(-3);
+    const original = csdPolicy.buildPerformedDiskCSD;
+    const mocked = vi.spyOn(csdPolicy, 'buildPerformedDiskCSD').mockImplementation((...args) => {
+      const result = original(...args);
+      const csdText = result.csdText.replace(from, to);
+      expect(csdText).not.toBe(result.csdText);
+      return { ...result, csdText };
+    });
+    try {
+      expect(() =>
+        buildSharedPlaybackReference(
+          data,
+          [{ frame: 48_000, changes: [{ trackId: stemTrackId!, source: { kind: 'stopped' } }] }],
+          createAudioLayoutManifest({
+            [stemPath]: {
+              filePath: stemPath,
+              channels: 2,
+              status: 'verified',
+              sampleRate: 48_000,
+              frameCount: 16 * 48_000,
+            },
+          }),
+        ),
+      ).toThrow(/unexpected stock .* template/i);
+    } finally {
+      mocked.mockRestore();
+    }
+  });
+
   it('reproduces the independent ordinary Disk CSD for an empty action record', () => {
     const { data } = createSharedPlaybackProject();
     expect(buildSharedPlaybackReference(data, []).csdText).toBe(data.toDiskCSD());

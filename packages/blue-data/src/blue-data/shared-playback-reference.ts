@@ -94,28 +94,58 @@ function alignStockBeat(
   return distance < 2 * margin ? beat + Math.sign(center - beat) * (margin - distance / 2) : beat;
 }
 
+function replaceStockReaderPhase(body: string, from: string, to: string): string {
+  const index = body.indexOf(from);
+  if (index === -1 || index !== body.lastIndexOf(from)) {
+    throw new Error(`Unexpected stock reader phase template. Expected one occurrence of ${from}.`);
+  }
+  return body.replace(from, to);
+}
+
 /** Evaluate the original-media reader from the first frame of its authored pass. */
 function preserveProcessedPassPhase(csd: string): string {
+  const readerHeaders = csd.match(/^[ \t]*opcode[ \t]+BlueAudioClip(?:Repitch)?Read\b/gm);
+  let readersRewritten = 0;
   const withPhase = csd.replace(
-    /^(opcode BlueAudioClip(?:Repitch)?Read\b[^\n]*\n)([\s\S]*?)(^endop\b)/gm,
-    (_match, label: string, body: string, end: string) => {
+    /^([ \t]*opcode[ \t]+(BlueAudioClip(?:Repitch)?Read)\b[^\n]*\n)([\s\S]*?)(^[ \t]*endop\b)/gm,
+    (_match, label: string, name: string, body: string, end: string) => {
+      readersRewritten++;
       // Disk can reconstruct the phase from every earlier frame. The realtime
       // graph has the same full-pass history in its prepared reader.
-      const phase = body
-        .replace('kOutputFrame init 0', 'kOutputFrame init round(iEntrySeconds * sr)')
-        .replace('iEntrySeconds + kOutputFrame / sr', 'kOutputFrame / sr')
-        .replace('iEntrySeconds + kAnalysisFrame / sr', 'kAnalysisFrame / sr');
-      return label + phase + end;
+      const clock = name === 'BlueAudioClipRepitchRead' ? 'kOutputFrame' : 'kAnalysisFrame';
+      const phase = replaceStockReaderPhase(
+        body,
+        'kOutputFrame init 0',
+        'kOutputFrame init round(iEntrySeconds * sr)',
+      );
+      return (
+        label +
+        replaceStockReaderPhase(phase, `iEntrySeconds + ${clock} / sr`, `${clock} / sr`) +
+        end
+      );
     },
   );
+  if (readersRewritten !== (readerHeaders?.length ?? 0)) {
+    throw new Error('Unexpected stock reader phase template. The reader definition is incomplete.');
+  }
+
+  const condition = (line: string) => {
+    const match = line.match(
+      /^([ \t]*aBlueClipOut[LR]) = (.+) \* (?:aBlueClipFade|\(aBlueClipFade \* ([^\r\n)]+)\))(\r?\n)$/,
+    );
+    if (!match) throw new Error('Unexpected stock reader gain template.');
+    const [, output, input, gain, newline] = match;
+    if (gain === undefined) return line;
+    // Match the rounding of source conditioning before the authored fade.
+    const signal = input!;
+    const raw = signal.endsWith(' / sqrt(2)') ? signal.slice(0, -10) : signal;
+    const conditioned = raw === signal ? `(${raw} * ${gain})` : `((${raw} * ${gain}) / sqrt(2))`;
+    return `${output} = ${conditioned} * aBlueClipFade${newline}`;
+  };
   return withPhase.replace(
-    /^(aBlueClipOut[LR]) = (.+) \* \(aBlueClipFade \* ([^\r\n)]+)\)$/gm,
-    (_match, output: string, signal: string, gain: string) => {
-      // An original-media replay conditions each source sample before the
-      // authored fade, including the rounding of the intermediate product.
-      const raw = signal.endsWith(' / sqrt(2)') ? signal.slice(0, -10) : signal;
-      const conditioned = raw === signal ? `(${raw} * ${gain})` : `((${raw} * ${gain}) / sqrt(2))`;
-      return `${output} = ${conditioned} * aBlueClipFade`;
+    /^([ \t]*aBlueClipFade,[ \t]*aBlueClipInverse[ \t]+blue_fade\b[^\r\n]*\r?\n)([^\r\n]*\r?\n)([ \t]*aBlueClipOutR\b[^\r\n]*\r?\n)?/gm,
+    (_match, fade: string, left: string, right?: string) => {
+      return fade + condition(left) + (right ? condition(right) : '');
     },
   );
 }
@@ -135,8 +165,12 @@ function isolateStockStretchReaders(csd: string, notes: readonly ReferenceNote[]
     /^([ \t]*instr[ \t]+(\d+)\b[^\n]*\n)([\s\S]*?)(^[ \t]*endin\b)/gm,
     (instrument, header: string, target: string, body: string, end: string) => {
       const entries = ordinals.get(Number(target));
-      const read = body.match(/^([ \t]*)aBlueClipLeft, aBlueClipRight BlueAudioClipRead [^\n]*$/m);
-      if (!entries?.length || !read) return instrument;
+      const calls = body.match(/\bBlueAudioClipRead\b/g);
+      if (!entries?.length || !calls) return instrument;
+      const read = body.match(/^[ \t]*aBlueClipLeft, aBlueClipRight BlueAudioClipRead [^\n]*$/m);
+      if (calls.length !== 1 || !read) {
+        throw new Error(`Unexpected stock reader activation template for instrument ${target}.`);
+      }
       const counter = `giBlueReferenceReader${target}`;
       // An earlier stock mincer can retain analysis state across activations of
       // its compiled UDO. Give each performed reader its own compiled opcode.
