@@ -101,6 +101,28 @@ export function getTempoScore(tempoMap: TempoMap, renderStart: number, renderEnd
   return `${buffer.join(' ')}\n`;
 }
 
+export function stripInlineScoreComments(text: string): string {
+  let withoutBlockComments = text.replace(/\/\*[\s\S]*?\*\//g, ' ');
+  const unclosedBlockIdx = withoutBlockComments.indexOf('/*');
+  if (unclosedBlockIdx !== -1) {
+    withoutBlockComments = withoutBlockComments.substring(0, unclosedBlockIdx);
+  }
+  const semiIdx = withoutBlockComments.indexOf(';');
+  const slashIdx = withoutBlockComments.indexOf('//');
+  let lineCommentIdx = -1;
+  if (semiIdx !== -1 && slashIdx !== -1) {
+    lineCommentIdx = Math.min(semiIdx, slashIdx);
+  } else if (semiIdx !== -1) {
+    lineCommentIdx = semiIdx;
+  } else if (slashIdx !== -1) {
+    lineCommentIdx = slashIdx;
+  }
+  if (lineCommentIdx !== -1) {
+    withoutBlockComments = withoutBlockComments.substring(0, lineCommentIdx);
+  }
+  return withoutBlockComments.trim();
+}
+
 export function getTempoMapFromScoreText(globalSco: string): TempoMap | null {
   const lines = globalSco.split(/\r?\n/);
 
@@ -110,7 +132,12 @@ export function getTempoMapFromScoreText(globalSco: string): TempoMap | null {
       continue;
     }
 
-    const mapper = TempoMap.createTempoMap(line.substring(1).trim());
+    const tempoText = stripInlineScoreComments(line.substring(1));
+    if (!tempoText) {
+      continue;
+    }
+
+    const mapper = TempoMap.createTempoMap(tempoText);
     if (mapper) {
       return mapper;
     }

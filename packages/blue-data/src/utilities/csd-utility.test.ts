@@ -11,6 +11,7 @@ import { BlueData } from '../blue-data';
 import { GenericInstrument } from '../instruments/generic-instrument';
 import { PolyObject } from '../sound-objects/poly-object';
 import { GenericScore } from '../sound-objects/generic-score';
+import { CurveType } from '../time/curve-type';
 
 describe('CSDUtility', () => {
   describe('getTextBetweenTags', () => {
@@ -163,25 +164,112 @@ i1 0 2 3 4 5
       expect(data.getTableSet().getTables()).toBe(score2);
     });
 
-    test('parses tempo t statements into TempoMap', () => {
+    test('parses tempo t statements into TempoMap with linear curves by default', () => {
       const data = new BlueData();
       const sco = 't 0 60 4 120\ni1 0 2';
 
       parseCsScore(data, sco, CSDImportMode.IMPORT_GLOBAL);
 
       const tempoMap = data.getScore().getTimeContext().getTempoMap();
+      expect(tempoMap.isEnabled()).toBe(true);
       expect(tempoMap.size()).toBe(2);
       expect(tempoMap.getTempoPoint(0).tempo).toBe(60);
+      expect(tempoMap.getTempoPoint(0).curveType).toBe(CurveType.LINEAR);
       expect(tempoMap.getTempoPoint(1).tempo).toBe(120);
       expect(tempoMap.getTempoPoint(1).beat).toBe(4);
+      expect(tempoMap.getTempoPoint(1).curveType).toBe(CurveType.LINEAR);
+
+      const scoreSection = data.toDiskCSD().match(/<CsScore>([\s\S]*?)<\/CsScore>/)?.[1] ?? '';
+      expect(scoreSection).toContain('t 0 60.0 4.0 120.0');
     });
 
-    test('rejects invalid tempo values', () => {
+    test('parses Csound step tempo changes as constant segments and round-trips XML', () => {
       const data = new BlueData();
+      const sco = 't 0 60 4 60 4 120 8 120 8 90\ni1 0 10';
 
-      expect(() => parseCsScore(data, 't bad 120\ni1 0 2', CSDImportMode.IMPORT_GLOBAL)).toThrow(
-        'Invalid tempo statement found',
+      parseCsScore(data, sco, CSDImportMode.IMPORT_SINGLE_SOUNDOBJECT);
+
+      const tempoMap = data.getScore().getTimeContext().getTempoMap();
+      expect(tempoMap.size()).toBe(3);
+      expect(tempoMap.getTempoPoint(0)).toMatchObject({
+        beat: 0,
+        tempo: 60,
+        curveType: CurveType.CONSTANT,
+      });
+      expect(tempoMap.getTempoPoint(1)).toMatchObject({
+        beat: 4,
+        tempo: 120,
+        curveType: CurveType.CONSTANT,
+      });
+      expect(tempoMap.getTempoPoint(2)).toMatchObject({
+        beat: 8,
+        tempo: 90,
+        curveType: CurveType.LINEAR,
+      });
+
+      expect(tempoMap.beatsToSeconds(4)).toBeCloseTo(4, 10);
+      expect(tempoMap.beatsToSeconds(8)).toBeCloseTo(6, 10);
+      expect(tempoMap.beatsToSeconds(10)).toBeCloseTo(6 + 2 * (60 / 90), 10);
+
+      const scoreSection = data.toDiskCSD().match(/<CsScore>([\s\S]*?)<\/CsScore>/)?.[1] ?? '';
+      expect(scoreSection).toContain('t 0 60.0 4.0 60.0 4.0 120.0 8.0 120.0 8.0 90.0');
+
+      const reloaded = BlueData.loadFromString(data.saveAsXML().toXml());
+      expect(reloaded.getScore().getTimeContext().getTempoMap().equals(tempoMap)).toBe(true);
+    });
+
+    test('strips inline comments from tempo t statements', () => {
+      const semiData = new BlueData();
+      parseCsScore(semiData, 't 0 160 ; 160 bpm\ni1 0 2', CSDImportMode.IMPORT_GLOBAL);
+      const semiTempoMap = semiData.getScore().getTimeContext().getTempoMap();
+      expect(semiTempoMap.isEnabled()).toBe(true);
+      expect(semiTempoMap.getTempo(0)).toBe(160);
+
+      const slashData = new BlueData();
+      parseCsScore(slashData, 't 0 60 4 120 // ramp\ni1 0 2', CSDImportMode.IMPORT_GLOBAL);
+      const slashTempoMap = slashData.getScore().getTimeContext().getTempoMap();
+      expect(slashTempoMap.isEnabled()).toBe(true);
+      expect(slashTempoMap.size()).toBe(2);
+      expect(slashTempoMap.getTempoPoint(1)).toMatchObject({ beat: 4, tempo: 120 });
+
+      const blockData = new BlueData();
+      parseCsScore(
+        blockData,
+        't 0 /* start */ 60 4 120 /* end */\ni1 0 2',
+        CSDImportMode.IMPORT_GLOBAL,
       );
+      const blockTempoMap = blockData.getScore().getTimeContext().getTempoMap();
+      expect(blockTempoMap.isEnabled()).toBe(true);
+      expect(blockTempoMap.size()).toBe(2);
+
+      const commentOnlyData = new BlueData();
+      parseCsScore(commentOnlyData, 't ; ignore\ni1 0 2', CSDImportMode.IMPORT_GLOBAL);
+      expect(commentOnlyData.getScore().getTimeContext().getTempoMap().isEnabled()).toBe(false);
+    });
+
+    test('rejects invalid tempo values without mutating existing TempoMap', () => {
+      const invalidCases = [
+        't bad 120\ni1 0 2',
+        't 0 120 4\ni1 0 2',
+        't -1 120\ni1 0 2',
+        't 0 0\ni1 0 2',
+        't 0 -60\ni1 0 2',
+        't 4 120 2 90\ni1 0 2',
+      ];
+
+      for (const sco of invalidCases) {
+        const data = new BlueData();
+        const tempoMap = data.getScore().getTimeContext().getTempoMap();
+        tempoMap.setTempo(90);
+        tempoMap.setEnabled(true);
+
+        expect(() => parseCsScore(data, sco, CSDImportMode.IMPORT_GLOBAL)).toThrow(
+          'Invalid tempo statement found',
+        );
+        expect(tempoMap.isEnabled()).toBe(true);
+        expect(tempoMap.size()).toBe(1);
+        expect(tempoMap.getTempo(0)).toBe(90);
+      }
     });
 
     test('importMode: IMPORT_GLOBAL', () => {
@@ -258,6 +346,39 @@ i1 0 5
       expect(data.getArrangement().size()).toBe(1);
       expect(data.getTableSet().getTables()).toBe('f1 0 1024 10 1\n');
       expect(data.getGlobalOrcSco().getGlobalSco()).toBe('i1 0 5\n');
+    });
+
+    test('preserves beat-based score times at imported tempo in Single Sound Object mode', () => {
+      const csd = `
+<CsoundSynthesizer>
+<CsInstruments>
+sr     = 44100
+ksmps  = 32
+nchnls = 1
+0dbfs  = 1
+
+instr 1
+  aenv  linsegr 0, 0.005, 1, 1.5, 1, 0.005, 0
+  asig  oscil   0.3, p4
+        out     asig * aenv
+endin
+</CsInstruments>
+<CsScore>
+t 0 160
+
+i1 0  4 440
+i1 16 4 550
+i1 32 4 660
+</CsScore>
+</CsoundSynthesizer>
+`;
+      const data = convertCSDtoBlue(csd, CSDImportMode.IMPORT_SINGLE_SOUNDOBJECT);
+      const scoreSection = data.toDiskCSD().match(/<CsScore>([\s\S]*?)<\/CsScore>/)?.[1] ?? '';
+
+      expect(scoreSection).toContain('t 0 160.0');
+      expect(scoreSection).toContain('i1\t0.0\t4\t440');
+      expect(scoreSection).toContain('i1\t16.0\t4\t550');
+      expect(scoreSection).toContain('i1\t32.0\t4\t660');
     });
   });
 

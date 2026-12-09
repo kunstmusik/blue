@@ -9,12 +9,14 @@ import { PolyObject } from '../sound-objects/poly-object';
 import { Note } from '../sound-objects/note';
 import { TimePosition } from '../time/time-position';
 import { TimeDuration } from '../time/time-duration';
+import { TempoMap } from '../time/tempo-map';
 import { TempoPoint } from '../time/tempo-point';
 import { CurveType } from '../time/curve-type';
 import { TimeContext } from '../time/time-context';
 import { parseUDODeclaration } from '../opcodes/udo-utilities';
 import { OpcodeDefinition } from '../opcodes/opcode-definition';
 import { getNotes, getTotalDuration } from './score';
+import { stripInlineScoreComments } from './csd-render';
 
 /** Controls where imported Csound score statements are stored in a Blue project. */
 export enum CSDImportMode {
@@ -325,32 +327,7 @@ export function parseCsScore(data: BlueData, scoreText: string, importMode: CSDI
       iStatements += line + '\n';
     } else if (line.startsWith('t')) {
       if (line.length > 1) {
-        const tLine = line.substring(1).trim();
-        const tempoMap = data.getScore().getTimeContext().getTempoMap();
-        const parts = tLine.split(/\s+/);
-
-        if (parts.length % 2 === 0) {
-          try {
-            tempoMap.reset();
-            for (let j = 0; j < parts.length; j += 2) {
-              const beat = Number(parts[j]);
-              const tempo = Number(parts[j + 1]);
-              if (!Number.isFinite(beat) || !Number.isFinite(tempo)) {
-                throw new Error('Invalid tempo statement found');
-              }
-              if (j === 0) {
-                tempoMap.setTempoPoint(0, beat, tempo, CurveType.CONSTANT);
-              } else {
-                tempoMap.addTempoPoint(new TempoPoint(beat, tempo, CurveType.CONSTANT));
-              }
-            }
-            tempoMap.setEnabled(true);
-          } catch {
-            throw new Error('Invalid tempo statement found');
-          }
-        } else {
-          throw new Error('Invalid tempo statement found');
-        }
+        parseTempoStatement(line.substring(1), data.getScore().getTimeContext().getTempoMap());
       }
     }
   }
@@ -392,6 +369,58 @@ export function parseCsScore(data: BlueData, scoreText: string, importMode: CSDI
   }
 
   data.getTableSet().setTables(tables);
+}
+
+function parseTempoStatement(tText: string, tempoMap: TempoMap): void {
+  const tLine = stripInlineScoreComments(tText);
+  if (tLine.length === 0) {
+    return;
+  }
+
+  const parts = tLine.split(/\s+/);
+  if (parts.length % 2 !== 0) {
+    throw new Error('Invalid tempo statement found');
+  }
+
+  const points: Array<{ beat: number; tempo: number; curveType: CurveType }> = [];
+  let prevBeat: number | null = null;
+
+  for (let j = 0; j < parts.length; j += 2) {
+    const beat = Number(parts[j]);
+    const tempo = Number(parts[j + 1]);
+    if (!Number.isFinite(beat) || !Number.isFinite(tempo) || beat < 0 || tempo <= 0) {
+      throw new Error('Invalid tempo statement found');
+    }
+    if (prevBeat !== null && beat < prevBeat) {
+      throw new Error('Invalid tempo statement found');
+    }
+
+    const last = points[points.length - 1];
+    const prev = points[points.length - 2];
+    if (
+      points.length >= 2 &&
+      last !== undefined &&
+      prev !== undefined &&
+      beat === last.beat &&
+      last.tempo === prev.tempo
+    ) {
+      prev.curveType = CurveType.CONSTANT;
+      last.tempo = tempo;
+      last.curveType = CurveType.LINEAR;
+    } else {
+      points.push({ beat, tempo, curveType: CurveType.LINEAR });
+    }
+
+    prevBeat = beat;
+  }
+
+  tempoMap.reset();
+  tempoMap.setTempoPoint(0, points[0].beat, points[0].tempo, points[0].curveType);
+  for (let idx = 1; idx < points.length; idx++) {
+    const pt = points[idx];
+    tempoMap.addTempoPoint(new TempoPoint(pt.beat, pt.tempo, pt.curveType));
+  }
+  tempoMap.setEnabled(true);
 }
 
 function isInstrOrUDODeclarationBoundary(trimmedLine: string): boolean {
