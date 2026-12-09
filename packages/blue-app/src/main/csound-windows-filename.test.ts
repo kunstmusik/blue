@@ -1,4 +1,6 @@
 import childProcess from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { win32 } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import {
@@ -69,29 +71,74 @@ it('batches only the necessary names as data and preserves returned narrow bytes
   expect(command).not.toContain(latin);
 });
 
-it('requests an existing short spelling for a path that only exceeds the GEN01 limit', () => {
+it('requests an identity-checked short spelling for paths over MAX_PATH', () => {
   const segment = 'Recordings'.repeat(20);
   const longPath = `C:\\${segment}\\${segment}\\${segment}\\take.wav`;
   const original = Buffer.from(longPath.replaceAll('\\', '/'));
   const shortPath = Buffer.from('C:/RECORD~1/RECORD~1/RECORD~1/take.wav');
   const runner = vi.spyOn(childProcess, 'spawnSync');
-  expect(resolveStockWindowsAudioPaths([longPath]).get(longPath)).toEqual([...original]);
-  expect(runner).not.toHaveBeenCalled();
+  runner.mockReturnValueOnce(hostResult(shortPath.toString('base64')));
+  expect(resolveStockWindowsAudioPaths([longPath]).get(longPath)).toEqual([...shortPath]);
+  expect(runner).toHaveBeenCalledOnce();
 
   runner.mockReturnValueOnce(hostResult(shortPath.toString('base64')));
   expect(
     resolveStockWindowsAudioPaths([longPath], STOCK_CSOUND_FILENAME_LIMIT).get(longPath),
   ).toEqual([...shortPath]);
-  expect(JSON.parse(String(runner.mock.calls[0]?.[2]?.input))).toEqual({
+  expect(JSON.parse(String(runner.mock.calls[1]?.[2]?.input))).toEqual({
     paths: [longPath],
     byteLimit: STOCK_CSOUND_FILENAME_LIMIT,
   });
 
+  const command = Buffer.from(
+    (runner.mock.calls[0]![1] as readonly string[]).at(-1)!,
+    'base64',
+  ).toString('utf16le');
+  expect(command).toContain('GetShortPathNameW(widePath');
+  expect(command).toContain('CreateFileW(Extended(original)');
+  expect(command).toContain('CreateFileW(alias');
   runner.mockReturnValueOnce(hostResult(original.toString('base64')));
   expect(() => resolveStockWindowsAudioPaths([longPath], STOCK_CSOUND_FILENAME_LIMIT)).toThrow(
     /returned.*stock Csound Windows audio path/i,
   );
 });
+
+it('resolves only ordinary drive and UNC files in the extended namespace', () => {
+  const drive = '\\\\?\\C:\\Recordings\\take.wav';
+  const share = '\\\\?\\UNC\\Studio\\Recordings\\take.wav';
+  const device = '\\\\?\\GLOBALROOT\\Device\\file.wav';
+  const driveBytes = Buffer.from('C:/Recordings/take.wav');
+  const shareBytes = Buffer.from('//Studio/Recordings/take.wav');
+  const runner = vi
+    .spyOn(childProcess, 'spawnSync')
+    .mockReturnValueOnce(
+      hostResult([driveBytes, shareBytes].map((row) => row.toString('base64')).join('\n')),
+    );
+
+  const resolved = resolveWindowsUtf8AudioPaths([drive, share, device]);
+  expect(resolved.get(drive)).toEqual([...driveBytes]);
+  expect(resolved.get(share)).toEqual([...shareBytes]);
+  expect(resolved.get(device)).toBeNull();
+  expect(JSON.parse(String(runner.mock.calls[0]?.[2]?.input)).paths).toEqual([drive, share]);
+});
+
+it.runIf(realPlatform.value === 'win32')(
+  'opens a real extended Windows file through a verified narrow spelling',
+  () => {
+    const directory = mkdtempSync(win32.join(tmpdir(), 'blue-path-'));
+    const file = win32.join(directory, 'take.wav');
+    const extended = win32.toNamespacedPath(file);
+    try {
+      const content = Buffer.from([4, 2]);
+      writeFileSync(extended, content);
+      const bytes = resolveWindowsUtf8AudioPaths([extended]).get(extended);
+      expect(bytes).toBeTruthy();
+      expect(readFileSync(Buffer.from(bytes!).toString('utf8'))).toEqual(content);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 it('uses UTF-8 directly or requests an identity-verified short spelling within the UTF-8 limit', () => {
   const original = win32.join('C:\\Recordings', 'Töm.wav');

@@ -14,7 +14,11 @@ import {
   type AudioFileMetadata,
   type BlueData,
 } from '@blue/data';
-import { resolveStockWindowsAudioPaths, STOCK_CSOUND_FILENAME_LIMIT } from '@blue/score-host';
+import {
+  resolveStockWindowsAudioPaths,
+  STOCK_CSOUND_FILENAME_LIMIT,
+  WINDOWS_AUDIO_PATH_CHARACTER_LIMIT,
+} from '@blue/score-host';
 import { readBoundedAudioHeader } from './bounded-audio-header';
 import type { CompileMode } from './cli';
 
@@ -198,7 +202,13 @@ export function prepareCliAudioLayout(
         tableClip,
         'Relink the original recording from a shorter path for stock Csound GEN01.',
       );
-    if (windows && (tooLong || /[^\x20-\x7e]/.test(playback))) {
+    if (
+      windows &&
+      (tooLong ||
+        playback.length > WINDOWS_AUDIO_PATH_CHARACTER_LIMIT ||
+        playback.startsWith('//?/') ||
+        /[^\x20-\x7e]/.test(playback))
+    ) {
       const candidates = windowsCandidates.get(limit) ?? new Map<string, string>();
       candidates.set(filename, native);
       windowsCandidates.set(limit, candidates);

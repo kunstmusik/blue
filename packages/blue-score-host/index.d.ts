@@ -20,6 +20,9 @@ export function shouldUseOutFile(commandLine: string): boolean;
 /** Maximum filename bytes accepted by the stock Csound GEN01 loader. */
 export const STOCK_CSOUND_FILENAME_LIMIT: 511;
 
+/** Maximum characters for a portable unprefixed Windows Csound path (excluding the terminator). */
+export const WINDOWS_AUDIO_PATH_CHARACTER_LIMIT: 259;
+
 /**
  * Resolve verified, absolute native Windows paths to their forward-slash ANSI playback bytes.
  * The map preserves each input key and gives it `null` if a lossless spelling within `byteLimit`

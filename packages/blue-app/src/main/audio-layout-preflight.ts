@@ -34,6 +34,7 @@ import {
   resolveStockWindowsAudioPaths,
   resolveWindowsUtf8AudioPaths,
   STOCK_CSOUND_FILENAME_LIMIT,
+  WINDOWS_AUDIO_PATH_CHARACTER_LIMIT,
 } from './csound-windows-filename';
 
 const DISKIN2_FILENAME_LIMIT = 1023;
@@ -368,7 +369,9 @@ function preflight(
       const limit = tableFiles.has(filePath) ? STOCK_CSOUND_FILENAME_LIMIT : DISKIN2_FILENAME_LIMIT;
       if (
         playbackPath &&
-        (Buffer.byteLength(playbackPath, 'utf8') > limit ||
+        (playbackPath.length > WINDOWS_AUDIO_PATH_CHARACTER_LIMIT ||
+          playbackPath.startsWith('//?/') ||
+          Buffer.byteLength(playbackPath, 'utf8') > limit ||
           (stockWindowsPaths && /[^\x20-\x7e]/.test(playbackPath))) &&
         observations.get(filePath)?.status === 'verified'
       ) {
@@ -400,7 +403,7 @@ function preflight(
         const reader = limit === STOCK_CSOUND_FILENAME_LIMIT ? 'GEN01' : 'diskin2';
         const reason = stockWindowsPaths
           ? 'the original path has no lossless spelling for stock Windows Csound. Relink the recording from a path Windows Csound can open.'
-          : `the UTF-8 filename is too long for Csound ${reader} (${limit} bytes) and has no verified shorter spelling. Relink the recording from a shorter path.`;
+          : `the filename exceeds the Windows path limit or the Csound ${reader} limit (${limit} bytes) and has no verified shorter spelling. Relink the recording from a shorter path.`;
         diagnostics.unshift({
           code: 'UNREADABLE_AUDIO_FILE',
           filePath,

@@ -4,10 +4,13 @@ const childProcess = require('node:child_process');
 const { win32 } = require('node:path');
 
 const STOCK_CSOUND_FILENAME_LIMIT = 511;
+const WINDOWS_AUDIO_PATH_CHARACTER_LIMIT = 259;
 
 // Win32 contracts used by this original adapter:
 // https://learn.microsoft.com/windows/win32/api/winnls/nf-winnls-getacp
 // https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getshortpathnamew
+// https://learn.microsoft.com/windows/win32/fileio/maximum-file-path-limitation
+// https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-createfilew
 // https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_id_info
 // https://learn.microsoft.com/windows/win32/api/minwinbase/ne-minwinbase-file_info_by_handle_class
 // https://learn.microsoft.com/dotnet/api/system.text.encoding.getencoding
@@ -15,7 +18,6 @@ const encoder = String.raw`
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
-using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -26,6 +28,10 @@ public static class BlueAudioPath {
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern uint GetShortPathNameW(string input, StringBuilder output, uint size);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
+        IntPtr security, uint disposition, uint flags, IntPtr template);
 
     // FILE_ID_INFO is a volume serial number followed by a 128-bit file ID.
     [StructLayout(LayoutKind.Sequential)]
@@ -45,7 +51,8 @@ public static class BlueAudioPath {
             EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
     }
 
-    private static string Encode(string path, int limit, Encoding encoding) {
+    private static string Encode(string path, int limit, int maxCharacters, Encoding encoding) {
+        if (path.Length > maxCharacters || path.StartsWith(@"\\?\")) return null;
         string playbackPath = path.Replace('\\', '/');
         try {
             byte[] bytes = encoding.GetBytes(playbackPath);
@@ -60,43 +67,50 @@ public static class BlueAudioPath {
         return null;
     }
 
+    private static string Extended(string path) {
+        path = path.Replace('/', '\\');
+        if (path.StartsWith(@"\\?\")) return path;
+        return path.StartsWith(@"\\") ? @"\\?\UNC\" + path.Substring(2) : @"\\?\" + path;
+    }
+
     private static string ShortName(string path) {
-        uint required = GetShortPathNameW(path, null, 0);
+        string widePath = Extended(path);
+        uint required = GetShortPathNameW(widePath, null, 0);
         if (required == 0) return null;
         var buffer = new StringBuilder((int)required);
-        uint written = GetShortPathNameW(path, buffer, required);
-        return written != 0 && written < required ? buffer.ToString() : null;
+        uint written = GetShortPathNameW(widePath, buffer, required);
+        if (written == 0 || written >= required) return null;
+        string name = buffer.ToString();
+        if (name.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+            return @"\\" + name.Substring(8);
+        return name.StartsWith(@"\\?\") ? name.Substring(4) : name;
     }
 
     private static bool SameFile(string original, string alias) {
         const int fileIdInfo = 18;
-        const FileShare share = FileShare.ReadWrite | FileShare.Delete;
+        const uint readAttributes = 0x80;
+        const uint shareReadWriteDelete = 7;
+        const uint openExisting = 3;
         uint size = (uint)Marshal.SizeOf(typeof(FileIdentity));
-        try {
-            using (var source = File.Open(original, FileMode.Open, FileAccess.Read, share))
-            using (var candidate = File.Open(alias, FileMode.Open, FileAccess.Read, share)) {
-                FileIdentity left, right;
-                return GetFileInformationByHandleEx(source.SafeFileHandle, fileIdInfo, out left, size)
-                    && GetFileInformationByHandleEx(candidate.SafeFileHandle, fileIdInfo, out right, size)
-                    && left.Volume == right.Volume && left.Low == right.Low && left.High == right.High;
-            }
-        } catch (IOException) {
-            return false;
-        } catch (UnauthorizedAccessException) {
-            return false;
-        } catch (ArgumentException) {
-            return false;
-        } catch (NotSupportedException) {
-            return false;
+        using (var source = CreateFileW(Extended(original), readAttributes, shareReadWriteDelete,
+            IntPtr.Zero, openExisting, 0, IntPtr.Zero))
+        using (var candidate = CreateFileW(alias, readAttributes, shareReadWriteDelete,
+            IntPtr.Zero, openExisting, 0, IntPtr.Zero)) {
+            FileIdentity left, right;
+            return !source.IsInvalid && !candidate.IsInvalid
+                && GetFileInformationByHandleEx(source, fileIdInfo, out left, size)
+                && GetFileInformationByHandleEx(candidate, fileIdInfo, out right, size)
+                && left.Volume == right.Volume && left.Low == right.Low && left.High == right.High;
         }
     }
 
-    public static string Resolve(string path, int limit, Encoding encoding) {
-        string direct = Encode(path, limit, encoding);
+    public static string Resolve(string path, int limit, int maxCharacters, Encoding encoding) {
+        path = path.Replace('/', '\\');
+        string direct = Encode(path, limit, maxCharacters, encoding);
         if (direct != null) return direct;
         string alias = ShortName(path);
         if (alias == null) return "-";
-        string encodedAlias = Encode(alias, limit, encoding);
+        string encodedAlias = Encode(alias, limit, maxCharacters, encoding);
         return encodedAlias != null && SameFile(path, alias) ? encodedAlias : "-";
     }
 }
@@ -109,7 +123,7 @@ $encoding = if ($request.utf8) {
     [BlueAudioPath]::GetAnsiEncoding()
 }
 foreach ($path in $request.paths) {
-    [Console]::WriteLine([BlueAudioPath]::Resolve($path, $request.byteLimit, $encoding))
+    [Console]::WriteLine([BlueAudioPath]::Resolve($path, $request.byteLimit, ${WINDOWS_AUDIO_PATH_CHARACTER_LIMIT}, $encoding))
 }
 `;
 
@@ -133,12 +147,18 @@ function resolveWindowsAudioPaths(paths, byteLimit, utf8) {
     result.set(path, null);
     if (!validLimit || path.includes('\0') || !path.isWellFormed()) continue;
     const normalized = path.replaceAll('\\', '/');
+    const namespaced = normalized.startsWith('//?/');
+    if (namespaced && !/^\/\/\?\/(?:[a-z]:\/|UNC\/[^/]+\/[^/]+\/)/i.test(normalized)) continue;
     const { root } = win32.parse(normalized);
-    if (!root || root === '/' || normalized.startsWith('//?/') || normalized.startsWith('//./'))
+    if (!root || root === '/' || normalized.startsWith('//./') || !win32.isAbsolute(normalized))
       continue;
-    if (!win32.isAbsolute(normalized)) continue;
     const byteLength = Buffer.byteLength(normalized, 'utf8');
-    if (byteLength <= byteLimit && (utf8 || byteLength === normalized.length)) {
+    if (
+      !namespaced &&
+      normalized.length <= WINDOWS_AUDIO_PATH_CHARACTER_LIMIT &&
+      byteLength <= byteLimit &&
+      (utf8 || byteLength === normalized.length)
+    ) {
       result.set(path, Array.from(Buffer.from(normalized, 'utf8')));
     } else {
       unresolved.push(path);
@@ -178,6 +198,8 @@ function resolveWindowsAudioPaths(paths, byteLimit, utf8) {
     if (row === '-') continue;
     const bytes = Buffer.from(row, 'base64');
     if (
+      bytes.subarray(0, 4).equals(Buffer.from('//?/')) ||
+      bytes.subarray(0, 4).equals(Buffer.from('//./')) ||
       !bytes.length ||
       bytes.length > byteLimit ||
       bytes.includes(0) ||
@@ -194,6 +216,7 @@ function resolveWindowsAudioPaths(paths, byteLimit, utf8) {
 
 module.exports = {
   STOCK_CSOUND_FILENAME_LIMIT,
+  WINDOWS_AUDIO_PATH_CHARACTER_LIMIT,
   resolveStockWindowsAudioPaths,
   resolveWindowsUtf8AudioPaths,
 };
