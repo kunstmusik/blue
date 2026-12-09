@@ -173,8 +173,8 @@ when you move it. The same Mixer edit affects both Score and Clips audio
 routed through that strip.
 
 Shared playback requires a qualified Csound orchestra, audio profile, and device.
-An unavailable shared operation shows its reason. Use the established Score or
-standalone Clips path for projects or devices that require it.
+If **Audio On** fails, choose **Show details** in the notification for the reason
+in **Output → Project Messages**. Score and standalone Clips can play separately.
 
 Every open Clips window shares the engine's confirmed performance state and
 distinguishes queued starts, sounding clips, pending stops, and idle bins with
@@ -184,7 +184,9 @@ is both sounding and queued).
 - **Per-clip cycle phase** tracks each sounding clip's own cycle length and
   actual entry phase across **Trigger from Start**, **Legato from Clip**, and
   **Legato from Project**. One-shots clear on completion, and loop edits take
-  effect visually at the wrap where the new pass becomes audible.
+  effect visually at the wrap where the new pass becomes audible. If timing
+  pauses, the bar holds the last confirmed position until a fresh position
+  arrives. Playing and queued controls stay available.
 - **Playing-scene indication** reflects which scenes actually have sounding
   clips: silence when nothing is sounding, one row when all sounding clips
   originated there, or a mixed indicator identifying every contributing row
@@ -197,9 +199,8 @@ is both sounding and queued).
   selection, and zoom unchanged. The playhead hides when the clip is silent
   past end-of-file, media identity changes, or timing data becomes stale.
 - **Older Clips v5 engines** continue to support quantized **Track Stop**,
-  **Stop All Clips**, **Cancel queued stop**, and queued/active bin states,
-  while reporting that per-clip phase, exact stop-frame boundaries, and the
-  AudioClip source playhead require an updated engine.
+  **Stop All Clips**, **Cancel queued stop**, and queued/active bin states.
+  **Check Playback** explains when they need an update to show clip positions.
 
 ## Check a clip before a performance
 

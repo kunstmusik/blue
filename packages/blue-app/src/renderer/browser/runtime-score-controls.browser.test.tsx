@@ -1,13 +1,18 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Toaster } from 'sonner';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { page, userEvent } from 'vite-plus/test/browser';
+import type { SharedPlaybackStatus } from '../../shared/clip-playback';
 import type { RuntimeScorePlaybackStatus } from '../../shared/runtime-score-playback';
 import { createEmptyProjectEditorSnapshot } from '../../shared/project-editor';
+import { PROJECT_MESSAGES_TAB } from '../../shared/xml-diagnostics';
 import { useKeyboardShortcuts } from '../hooks/use-keyboard-shortcuts';
 import MainToolbar from '../components/menu-bar/MainToolbar';
+import { useOutputStore } from '../stores/output-store';
 import { __testResetPlaybackSessionWatermark, usePlaybackStore } from '../stores/playback-store';
 import { useProjectStore } from '../stores/project-store';
+import { useWorkbenchStore } from '../stores/workbench-store';
 import '../styles/index.css';
 
 beforeEach(() => {
@@ -22,6 +27,109 @@ afterEach(() => {
   __testResetPlaybackSessionWatermark();
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
+});
+
+it('keeps the toolbar stable when shared audio is unavailable and exposes action details on demand', async () => {
+  const mount = document.createElement('div');
+  mount.style.width = '1280px';
+  document.body.appendChild(mount);
+  const root = createRoot(mount);
+  const initial = {
+    sequence: '1',
+    available: true,
+    fence: {
+      documentId: 'audio-test',
+      sessionId: 1,
+      documentRevision: 0,
+      generation: '0',
+      runToken: '0',
+      appliedRevision: '0',
+    },
+    saved: false,
+    override: null,
+    desired: 'renderOnPlay',
+    effective: 'renderOnPlay',
+    readiness: 'off',
+    transport: 'stopped',
+    scoreParticipating: false,
+    tracks: [],
+  } as const satisfies SharedPlaybackStatus;
+  const reason = 'This orchestra uses an opcode that needs separate playback. '.repeat(30);
+  let publish: ((status: SharedPlaybackStatus) => void) | undefined;
+  const request = vi.fn().mockResolvedValue({ ok: false, reason });
+  vi.stubGlobal('blueAPI', {
+    getSharedPlaybackStatus: async () => initial,
+    onSharedPlaybackStatus: (listener: typeof publish) => {
+      publish = listener;
+      return () => {};
+    },
+    requestSharedPlayback: request,
+  });
+  const open = vi.spyOn(useWorkbenchStore.getState(), 'openPanel').mockImplementation(() => {});
+  useOutputStore.getState().resetTab(PROJECT_MESSAGES_TAB);
+  try {
+    useProjectStore.getState().setProjectInfo({
+      ...createEmptyProjectEditorSnapshot(),
+      documentId: initial.fence.documentId,
+      sessionId: initial.fence.sessionId,
+      loaded: true,
+    });
+    act(() =>
+      root.render(
+        <>
+          <MainToolbar />
+          <Toaster />
+        </>,
+      ),
+    );
+    const audioOn = page.getByRole('button', { name: 'Audio On', exact: true });
+    await expect.element(audioOn).toBeVisible();
+    const toolbar = mount.querySelector('header')!;
+    const geometry = () => [toolbar.scrollWidth, toolbar.getBoundingClientRect().height];
+    const before = geometry();
+    act(() => publish?.({ ...initial, sequence: '2', readiness: 'failed', reason }));
+    expect(geometry()).toEqual(before);
+    expect(toolbar.scrollWidth).toBeLessThanOrEqual(1280);
+    expect(toolbar).not.toHaveTextContent(reason.trim());
+    expect(document.querySelector('[data-sonner-toast]')).toBeNull();
+    expect(request).not.toHaveBeenCalled();
+
+    (audioOn.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard('{Enter}');
+    expect(request).toHaveBeenCalledExactlyOnceWith({ ...initial.fence, type: 'audio-on' });
+    await expect.element(page.getByText('Could not turn on project audio')).toBeVisible();
+    expect(geometry()).toEqual(before);
+    expect(document.activeElement).toBe(audioOn.element());
+    expect(open).not.toHaveBeenCalled();
+    const showDetails = page.getByRole('button', { name: 'Show details' });
+    (showDetails.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard('{Enter}');
+    expect(open).toHaveBeenCalledExactlyOnceWith('OutputTopComponent');
+    expect(useOutputStore.getState().activeTabId).toBe(PROJECT_MESSAGES_TAB);
+    expect(
+      useOutputStore.getState().tabs[PROJECT_MESSAGES_TAB]?.lines.map((line) => line.text),
+    ).toContain(reason);
+    expect(geometry()).toEqual(before);
+
+    const superseded = Promise.withResolvers<{ ok: false; reason: string }>();
+    request.mockReturnValueOnce(superseded.promise);
+    await audioOn.click();
+    act(() => publish?.({ ...initial, sequence: '3', readiness: 'preparing' }));
+    const audioOff = page.getByRole('button', { name: 'Audio Off', exact: true });
+    await expect.element(audioOff).toBeVisible();
+    request.mockResolvedValueOnce({ ok: true });
+    await audioOff.click();
+    expect(request).toHaveBeenLastCalledWith({ ...initial.fence, type: 'audio-off' });
+    await act(async () => superseded.resolve({ ok: false, reason: 'Obsolete audio request' }));
+    expect(
+      useOutputStore.getState().tabs[PROJECT_MESSAGES_TAB]?.lines.map((line) => line.text),
+    ).not.toContain('Obsolete audio request');
+  } finally {
+    act(() => root.unmount());
+    mount.remove();
+    open.mockRestore();
+    useOutputStore.getState().resetTab(PROJECT_MESSAGES_TAB);
+  }
 });
 
 it('displays Runtime Score transport, diagnostics, Pause/Resume, and Rewind seek within the default desktop viewport', async () => {

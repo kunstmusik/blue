@@ -465,6 +465,11 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     } finally {
       if (pendingCheck.current === controller) pendingCheck.current = null;
     }
+    if (performanceId !== null && timingMode === 'v5-fallback') {
+      lines.push('Update Blue Engine to display clip positions.');
+    } else if (performanceId !== null && timingMode === 'unavailable') {
+      lines.push('Clip positions are unavailable in this performance.');
+    }
     const output = useOutputStore.getState();
     output.appendToTab(PROJECT_MESSAGES_TAB, [label, ...lines, ''].join('\n'));
     output.selectTab(PROJECT_MESSAGES_TAB);
@@ -1578,48 +1583,23 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
             : sceneFeedback?.mode === 'single'
               ? `Playing ${scenes.find((s) => s.id === sceneFeedback.contributingSceneIds[0])?.name ?? sceneFeedback.contributingSceneIds[0]}`
               : '',
-          performanceId !== null && timingMode === 'v5-fallback'
-            ? (timing?.reason ??
-              'Enhanced clip phase and waveform playhead require an updated Blue Engine.')
-            : performanceId !== null && timingMode === 'stale'
-              ? 'Playback timing stale.'
-              : '',
           preparing ? 'Preparing clips' : '',
         ]
           .filter(Boolean)
           .join('. ')}
       </div>
-      {performanceId !== null &&
-        (timingMode === 'v5-fallback' ||
-          timingMode === 'stale' ||
-          (timingMode === 'unavailable' && timing?.reason) ||
-          sceneFeedback?.mode === 'mixed') && (
-          <div
-            role="status"
-            aria-live="polite"
-            data-clips-feedback-banner="true"
-            className="flex flex-wrap items-center gap-2 border-b border-app-border bg-app-surface px-3 py-1 text-role-callout text-app-text-muted"
-          >
-            {sceneFeedback?.mode === 'mixed' && (
-              <span className="font-semibold text-app-text">
-                Mixed performance:{' '}
-                {sceneFeedback.contributingSceneIds
-                  .map((id) => scenes.find((s) => s.id === id)?.name ?? id)
-                  .join(', ')}
-              </span>
-            )}
-            {timingMode === 'v5-fallback' && (
-              <span>
-                {timing?.reason ??
-                  'Enhanced clip phase and waveform playhead require an updated Blue Engine; basic Clips playback remains active.'}
-              </span>
-            )}
-            {timingMode === 'stale' && (
-              <span>Timing stale — waiting for fresh engine observation.</span>
-            )}
-            {timingMode === 'unavailable' && timing?.reason && <span>{timing.reason}</span>}
-          </div>
-        )}
+      {sceneFeedback?.mode === 'mixed' && (
+        <div
+          aria-hidden="true"
+          data-clips-feedback-banner="true"
+          className="truncate border-b border-app-border bg-app-surface px-3 py-1 text-role-callout font-semibold text-app-text"
+        >
+          Mixed performance:{' '}
+          {sceneFeedback.contributingSceneIds
+            .map((id) => scenes.find((s) => s.id === id)?.name ?? id)
+            .join(', ')}
+        </div>
+      )}
       {shared && (
         <span role="status" className="sr-only">
           {shared.tracks

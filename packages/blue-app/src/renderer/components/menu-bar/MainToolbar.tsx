@@ -1,29 +1,80 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef } from 'react';
+import { toast } from 'sonner';
+import { PROJECT_MESSAGES_TAB } from '../../../shared/xml-diagnostics';
 import ToolbarBlueLive from './ToolbarBlueLive';
 import ToolbarDisplays from './ToolbarDisplays';
 import PlaybackControls from './PlaybackControls';
 import { requestSharedPlayback, useSharedPlaybackStatus } from '../../hooks/use-shared-playback';
+import { useOutputStore } from '../../stores/output-store';
+import { useProjectStore } from '../../stores/project-store';
+import { useWorkbenchStore } from '../../stores/workbench-store';
+
+const projectAudioError = 'project-audio-error';
 
 export default function MainToolbar(): React.ReactElement {
   const audio = useSharedPlaybackStatus();
-  const [failure, setFailure] = useState('');
+  const fence = audio?.fence;
+  const attempt = useRef(0);
   const on = audio?.readiness === 'ready' || audio?.readiness === 'preparing';
+  useEffect(
+    () => () => {
+      attempt.current++;
+      toast.dismiss(projectAudioError);
+    },
+    [fence?.documentId, fence?.sessionId],
+  );
+
+  async function runAudioAction(
+    type: 'audio-on' | 'audio-off' | 'use-realtime-profile',
+    failureTitle: string,
+  ): Promise<void> {
+    if (!fence) return;
+    const request = ++attempt.current;
+    toast.dismiss(projectAudioError);
+    const stillCurrent = () => {
+      const project = useProjectStore.getState();
+      return (
+        request === attempt.current &&
+        project.documentId === fence.documentId &&
+        project.sessionId === fence.sessionId
+      );
+    };
+    try {
+      await requestSharedPlayback(fence, { type });
+    } catch (error) {
+      if (!stillCurrent()) return;
+      const reason = error instanceof Error ? error.message : String(error);
+      useOutputStore
+        .getState()
+        .appendToTab(PROJECT_MESSAGES_TAB, [failureTitle, reason, ''].join('\n'), 'stderr');
+      toast.error(failureTitle, {
+        id: projectAudioError,
+        action: {
+          label: 'Show details',
+          onClick: () => {
+            if (!stillCurrent()) return;
+            useOutputStore.getState().selectTab(PROJECT_MESSAGES_TAB);
+            useWorkbenchStore.getState().openPanel('OutputTopComponent');
+          },
+        },
+      });
+    }
+  }
+
   return (
     <header className="toolbar-shell">
       <PlaybackControls />
-      {audio?.available && audio.fence && (
+      {audio?.available && fence && (
         <div className="flex items-center gap-2 px-2">
           <button
             type="button"
             className="rounded border border-app-border bg-app-surface px-2 py-1 text-role-callout hover:bg-app-hover focus-visible:outline-2 focus-visible:outline-app-focus"
-            onClick={() => {
-              setFailure('');
-              void requestSharedPlayback(audio.fence!, {
-                type: on ? 'audio-off' : 'audio-on',
-              }).catch((error: unknown) =>
-                setFailure(error instanceof Error ? error.message : String(error)),
-              );
-            }}
+            onClick={() =>
+              void runAudioAction(
+                on ? 'audio-off' : 'audio-on',
+                on ? 'Could not turn off project audio' : 'Could not turn on project audio',
+              )
+            }
           >
             {on ? 'Audio Off' : 'Audio On'}
           </button>
@@ -31,26 +82,15 @@ export default function MainToolbar(): React.ReactElement {
             <button
               type="button"
               className="rounded border border-app-border bg-app-surface px-2 py-1 text-role-callout hover:bg-app-hover focus-visible:outline-2 focus-visible:outline-app-focus"
-              onClick={() => {
-                setFailure('');
-                void requestSharedPlayback(audio.fence!, { type: 'use-realtime-profile' }).catch(
-                  (error: unknown) =>
-                    setFailure(error instanceof Error ? error.message : String(error)),
-                );
-              }}
+              onClick={() =>
+                void runAudioAction('use-realtime-profile', 'Could not use the realtime format')
+              }
             >
               Use Realtime Format
             </button>
           )}
-          <span role="status" className="text-role-callout text-app-text-muted">
-            {failure ||
-              (audio.readiness === 'ready'
-                ? audio.transport === 'stopped'
-                  ? 'Audio ready'
-                  : ''
-                : audio.readiness === 'preparing'
-                  ? 'Preparing audio…'
-                  : audio.reason)}
+          <span role="status" className="sr-only">
+            {audio.readiness === 'preparing' ? 'Preparing project audio' : ''}
           </span>
         </div>
       )}

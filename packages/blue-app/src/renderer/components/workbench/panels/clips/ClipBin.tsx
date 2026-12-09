@@ -194,7 +194,6 @@ export default function ClipBin({
     playing && 'Playing',
     queued && 'Queued',
     pendingStop && `Stopping at ${pendingStop.quantizationLabel}`,
-    staleTiming && 'Timing stale',
   ]
     .filter(Boolean)
     .join(', ');
@@ -345,21 +344,19 @@ export default function ClipBin({
                     Stopping · {pendingStop.quantizationLabel}
                   </small>
                 )}
-                {staleTiming && (
-                  <small className="block truncate text-role-callout text-app-text-muted">
-                    Timing stale
-                  </small>
-                )}
-                {progressRatio !== null && (
-                  <div
-                    aria-hidden="true"
-                    data-clip-progress={staleTiming ? 'stale' : 'active'}
-                    className={cn(
-                      'pointer-events-none mt-0.5 h-0.5 rounded-full',
-                      staleTiming ? 'bg-app-text-muted/50' : 'bg-app-accent',
+                {playing && (
+                  <span aria-hidden="true" className="pointer-events-none mt-0.5 block h-0.5">
+                    {progressRatio !== null && (
+                      <span
+                        data-clip-progress={staleTiming ? 'stale' : 'active'}
+                        className={cn(
+                          'block h-full rounded-full',
+                          staleTiming ? 'bg-app-text-muted/50' : 'bg-app-accent',
+                        )}
+                        style={{ width: `${(progressRatio * 100).toFixed(2)}%` }}
+                      />
                     )}
-                    style={{ width: `${(progressRatio * 100).toFixed(2)}%` }}
-                  />
+                  </span>
                 )}
               </>
             )}

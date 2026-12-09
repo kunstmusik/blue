@@ -57,7 +57,7 @@ Select a PianoRoll, numeric GenericScore, linked Instance, unsupported generator
 
 ## Compatibility and acceptance
 
-Open a legacy project with Blue Live and a project with standalone Clips. Run the current app with a v5-only engine, then an older v5 client with the new engine. Check original launch/stop, fallback membership, scoped controls with the new app, and an explanation where timing is unavailable. Compare serialized project, clean/dirty flag and history count before and after transient operations. A real authored edit must still commit, undo and redo. Use fake scheduler ticks to check poll/animation counts under 128 instances. Record any timed reference-machine results separately using the [performance guide](../../docs/performance-testing.md).
+Open a legacy project with Blue Live and a project with standalone Clips. Run the current app with a v5-only engine, then an older v5 client with the new engine. Check original launch/stop, fallback membership and scoped controls. Confirm missing timing leaves the grid in place and use **Check Playback** to see the playback-position explanation. Compare serialized project, clean/dirty flag and history count before and after transient operations. A real authored edit must still commit, undo and redo. Use fake scheduler ticks to check poll/animation counts under 128 instances. Record any timed reference-machine results separately using the [performance guide](../../docs/performance-testing.md).
 
 ## Initial implementation checks (T035)
 

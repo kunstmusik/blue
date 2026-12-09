@@ -1584,6 +1584,7 @@ it('syncs docked and detached views for same-bin retrigger, mixed/single/silent 
   const drumsCell = verseCells[0] as Extract<(typeof verseCells)[number], { kind: 'clip' }>;
   const bassCell = verseCells[1] as Extract<(typeof verseCells)[number], { kind: 'clip' }>;
 
+  const { read, finish } = mockPendingPlaybackChecks();
   mount();
   popout = window.open('about:blank', 'clips-feedback-sync-popout', 'popup,width=850,height=700');
   expect(popout).toBeTruthy();
@@ -1711,6 +1712,13 @@ it('syncs docked and detached views for same-bin retrigger, mixed/single/silent 
     expect(popout!.document.querySelector('[data-clips-feedback-banner]')?.textContent).toContain(
       'Mixed performance',
     );
+    expect(document.querySelector('[data-clips-playback-status]')?.textContent).toContain(
+      'Mixed performance (Verse, Chorus)',
+    );
+    expect(document.querySelector('[data-clips-feedback-banner]')).toHaveAttribute(
+      'aria-hidden',
+      'true',
+    );
 
     // 3. Silent clock: clears playing-scene markers
     act(() =>
@@ -1738,7 +1746,7 @@ it('syncs docked and detached views for same-bin retrigger, mixed/single/silent 
     expect(document.querySelector('[data-clips-feedback-banner]')).toBeNull();
     expect(popout!.document.querySelector('[data-clips-feedback-banner]')).toBeNull();
 
-    // 4. v5-fallback: exposes diagnostic without fabricating a progress bar
+    // Older-engine feedback preserves controls without showing or inventing a position.
     act(() =>
       onPlaybackStatus?.({
         documentId: 'band',
@@ -1759,10 +1767,26 @@ it('syncs docked and detached views for same-bin retrigger, mixed/single/silent 
     );
 
     expect(document.querySelector('[data-clip-progress]')).toBeNull();
-    expect(document.querySelector('[data-clips-feedback-banner]')?.textContent).toContain(
+    expect(document.querySelector('[data-clips-feedback-banner]')).toBeNull();
+    expect(popout!.document.querySelector('[data-clips-feedback-banner]')).toBeNull();
+    expect(document.querySelector('[role="alert"]:not(:empty)')).toBeNull();
+    expect(document.querySelector('[data-clips-playback-status]')).not.toHaveTextContent(
       'runtime-score-clips-feedback-v1',
     );
-    expect(document.querySelector('[role="alert"]:not(:empty)')).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    expect(projectMessages()).toBe('');
+
+    const body = drumsBin!.querySelector<HTMLButtonElement>('button[aria-keyshortcuts]')!;
+    expect(body.getAttribute('aria-label')).toContain('Playing');
+    act(() => body.focus());
+    await userEvent.keyboard('{Shift>}{F10}{/Shift}');
+    await vi.waitFor(() => expect(playbackCheckItem(document)).toBeVisible());
+    act(() => playbackCheckItem(document)!.focus());
+    await userEvent.keyboard('{Enter}');
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    await finish(0);
+    expect(projectMessages()).toContain('Update Blue Engine to display clip positions.');
+    expect(projectMessages()).not.toContain('runtime-score-clips-feedback-v1');
   } finally {
     act(() => popoutRoot.unmount());
   }
@@ -1878,18 +1902,34 @@ it('runs at most one rAF loop per visible window, clamps at stopFrame, rejects r
     expect(document.querySelectorAll('[data-clip-progress]')).toHaveLength(2);
 
     // Advance past 500 ms total without a fresh observation -> marks stale and stops rAF loop.
+    const grid = document.querySelector('table[aria-label="Clips"]')!;
+    const firstBin = progressBars[0]!.closest<HTMLElement>('[data-playing]')!;
+    const geometry = () => [
+      grid.getBoundingClientRect().top,
+      firstBin.getBoundingClientRect().height,
+    ];
+    const before = geometry();
+    const stop = firstBin.querySelector<HTMLButtonElement>('button[aria-label^="Stop "]')!;
+    act(() => stop.focus());
     await act(async () => {
       vi.advanceTimersByTime(450);
     });
-    expect(document.querySelector('[data-clip-progress="stale"]')).toBeTruthy();
-    expect(document.querySelector('[data-clips-feedback-banner]')?.textContent).toContain(
-      'Timing stale',
+    const held = [...document.querySelectorAll<HTMLElement>('[data-clip-progress="stale"]')];
+    expect(held).toHaveLength(2);
+    expect(geometry()).toEqual(before);
+    expect(document.activeElement).toBe(stop);
+    expect(firstBin).toHaveAttribute('data-playing', 'true');
+    expect(document.querySelector('[data-clips-feedback-banner]')).toBeNull();
+    expect(document.querySelector('[aria-label="Clips panel"]')).not.toHaveTextContent(
+      /timing stale/i,
     );
+    const heldWidths = held.map((bar) => bar.style.width);
     const rafCountAtStale = mainRafSpy.mock.calls.length;
     await act(async () => {
       vi.advanceTimersByTime(100);
     });
     expect(mainRafSpy).toHaveBeenCalledTimes(rafCountAtStale);
+    expect(held.map((bar) => bar.style.width)).toEqual(heldWidths);
 
     // Fresh observation clears stale and resumes rAF.
     act(() =>
