@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
+import { Parameter } from '../automation/parameter';
 import { Effect } from '../mixer/effect';
 import type { Mixer } from '../mixer/mixer';
 import { AudioClip } from '../score/audio/audio-clip';
@@ -117,6 +118,81 @@ describe('stock performed Score reference', () => {
         expect(() => assertExactRenderAudio(expected, held)).toThrow(/frame \d+/);
       } finally {
         rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(stock || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'samples an inserted standalone Clips effect on the first block at the running grid beat',
+    () => {
+      expect(stock).toBe(true);
+      const { data, sceneId, bassTrackId, bassFillClipId } = createSharedPlaybackProject();
+      const returnEffect = data.getMixer().getSubChannels()[0]!.getPreEffects()[0] as Effect;
+      returnEffect.getParameters()[0]!.setAutomationEnabled(false);
+      const addFrame = 4_096;
+      const pasteFrame = 10_752;
+      const quantum = 64;
+      const framesPerBeat = 24_000;
+      const endFrame = pasteFrame + 1_024;
+      const addedMixer = data.getMixer().deepCopy('history') as Mixer;
+      const first = new Effect();
+      first.setCode('aout1 = ain1 * 0.5\naout2 = ain2');
+      addedMixer.getMaster().getPreEffects().push(first);
+      const pastedMixer = addedMixer.deepCopy('history') as Mixer;
+      const pasted = new Effect();
+      pasted.setCode('aout1 = ain1 * <gain>\naout2 = ain2');
+      const gain = new Parameter();
+      gain.setName('gain');
+      gain.setPoints([
+        { time: 0, value: 0.25 },
+        { time: 1, value: 0.75 },
+      ]);
+      gain.setAutomationEnabled(true);
+      pasted.addParameter(gain);
+      pastedMixer.getMaster().getPreEffects().push(pasted);
+      const clock: PerformedScoreTimeline = {
+        initialBeat: 0,
+        scoreParticipating: false,
+        clipTiming: 'standalone',
+        endFrame,
+        actions: [
+          {
+            kind: 'source',
+            frame: 0,
+            order: 0,
+            changes: [
+              { trackId: bassTrackId, source: { kind: 'clip', sceneId, clipId: bassFillClipId } },
+            ],
+          },
+          { kind: 'mixer', frame: addFrame, order: 0, mixer: addedMixer },
+        ],
+      };
+      const timeline = (frame: number): PerformedScoreTimeline => ({
+        ...clock,
+        actions: [...clock.actions, { kind: 'mixer', frame, order: 0, mixer: pastedMixer }],
+      });
+      const render = (record: PerformedScoreTimeline, name: string, directory: string) =>
+        renderStock(
+          buildSharedPlaybackReference(data, record).csdText,
+          name,
+          directory,
+        ).samples.subarray(0, endFrame * 2);
+      const directory = mkdtempSync(join(tmpdir(), 'blue-reference-standalone-'));
+      try {
+        const beforePaste = render(clock, 'omitted-paste', directory);
+        const actual = render(timeline(pasteFrame), 'adopted-paste', directory);
+        const late = render(timeline(pasteFrame + quantum), 'late-paste', directory);
+        expect(actual).toHaveLength(endFrame * 2);
+        const expected = beforePaste.map((sample, index) => {
+          const frame = Math.floor(index / 2 / quantum) * quantum;
+          return index % 2 === 0 && frame >= pasteFrame
+            ? sample * (0.25 + (frame / framesPerBeat) * 0.5)
+            : sample;
+        });
+        expect(actual).toEqual(expected);
+        expect(actual.findIndex((sample, index) => sample !== late[index])).toBe(pasteFrame * 2);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
       }
     },
   );

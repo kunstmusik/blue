@@ -175,6 +175,7 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
     const data = exactColdReference
       ? new BlueData()
       : BlueData.loadFromString(fixture.data.saveToString());
+    const standaloneClockTrial = profile === 'standalone Clips' && !automationTrial;
     if (exactColdReference) {
       const properties = data.getProjectProperties();
       properties.diskKsmps = properties.ksmps;
@@ -685,7 +686,7 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
             frequency.setAutomationEnabled(true);
             frequency.setPoints([
               { time: 0, value: cutoff / 3 },
-              { time: 0.01, value: cutoff },
+              { time: standaloneClockTrial ? 24 : 0.01, value: cutoff },
             ]);
           }
           authored.setParameters([frequency]);
@@ -1358,6 +1359,9 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
                     scoreParticipating: false,
                     endFrame: actual.length / channels,
                     actions: timeline,
+                    ...(profile === 'standalone Clips'
+                      ? { clipTiming: 'standalone' as const }
+                      : {}),
                   }).csdText;
             await writeFile(csdPath, csd);
             expect(
@@ -1393,6 +1397,37 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
             expect(firstDifferentFrame(none)).toBe(added.frame);
           }
           expect(firstDifferentFrame(oneCopy)).toBe(pasted.frame);
+          if (standaloneClockTrial) {
+            const pastedEffect = findMixerEffect(
+              project.read().data!,
+              paste.insertedIdentity,
+            )!.entry;
+            const parkedMixer = pasted.mixer.deepCopy('history') as typeof pasted.mixer;
+            const parkedCopy = parkedMixer
+              .getMaster()
+              .getPreEffects()
+              .find(
+                (entry): entry is Effect =>
+                  entry instanceof Effect &&
+                  entry.getRuntimeIdentity() === pastedEffect.getRuntimeIdentity(),
+              );
+            if (!parkedCopy) throw new Error('Missing the pasted filter in the rendered graph.');
+            const cutoff = parkedCopy.getParameters()[0]!;
+            cutoff.setFixedValue(cutoff.getValue(0));
+            cutoff.setAutomationEnabled(false);
+            const parked = await reference('parked-clip-clock', [
+              added,
+              { ...pasted, mixer: parkedMixer },
+              ...changes.slice(2),
+            ]);
+            expect(firstDifferentFrame(parked)).toBe(pasted.frame);
+            const late = await reference('one-block-late-paste', [
+              added,
+              { ...pasted, frame: pasted.frame + Number(data.getProjectProperties().ksmps) },
+              ...changes.slice(2),
+            ]);
+            expect(firstDifferentFrame(late)).toBe(pasted.frame);
+          }
           for (const { label, mixer } of staleControls) {
             const wrong = await reference(label, [{ ...added, mixer }, ...changes.slice(1)]);
             expect(firstDifferentFrame(wrong)).toBe(added.frame);

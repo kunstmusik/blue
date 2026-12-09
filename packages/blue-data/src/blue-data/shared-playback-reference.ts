@@ -55,7 +55,7 @@ export type PerformedTimelineAction = {
 export interface PerformedScoreTimeline {
   readonly initialBeat: number;
   readonly scoreParticipating: boolean;
-  /** Standalone Clips uses immediate Csound events at the next control block. */
+  /** Standalone Clips schedules immediate Csound events and uses its own running beat grid. */
   readonly clipTiming?: 'standalone';
   /** Exclusive musical end before the configured mixer tail. */
   readonly endFrame: number;
@@ -729,6 +729,7 @@ function buildTimelineReference(
   const mixerAutomationClock = {
     endFrame: timeline.endFrame,
     beatAtFrame(frame: number) {
+      if (standaloneClips) return Math.max(0, frame) / framesPerBeat;
       const index = frame < 0 ? -1 : windows.findIndex(({ to }) => frame < to);
       const window = windows[index];
       if (!window) return data.getRenderStartTime();
