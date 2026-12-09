@@ -806,6 +806,51 @@ describe('EngineClient', () => {
     await client.disconnect();
   });
 
+  it('distinguishes a malformed mixer control receipt from a rejected write', async () => {
+    const client = new EngineClient({ endpoint: 'tcp://localhost:5555' });
+    await client.connect();
+    const request = mockState.requestInstances[0];
+    request.responses.push(
+      encodeOkResponse(
+        capabilities(BLUE_ENGINE_PROTOCOL_VERSION, [
+          AUTOMATION_DECIMAL_FEATURE,
+          LIVE_MIXER_REVISION_FEATURE,
+        ]),
+      ),
+      encodeOkResponse(),
+      encodeOkBinaryResponse(Buffer.alloc(1)),
+      encodeErrorResponse('Write rejected'),
+    );
+    await expect(client.createEngine()).resolves.toMatchObject({ ok: true });
+    const update = {
+      fence: {
+        documentId: 'doc:music',
+        engineGeneration: 3n,
+        requestId: 7n,
+        baseRevision: 0n,
+        desiredRevision: 10n,
+      },
+      token: 1,
+      channel: 'gain',
+      value: 0.5,
+    };
+
+    await expect(client.writeMixerNumber(update)).resolves.toEqual({
+      ok: false,
+      message: 'Incomplete mixer revision receipt',
+      uncertain: true,
+    });
+    await expect(client.writeMixerNumber(update)).resolves.toEqual({
+      ok: false,
+      message: 'Write rejected',
+    });
+    await expect(client.writeMixerNumber({ ...update, value: NaN })).resolves.toEqual({
+      ok: false,
+      message: 'Invalid live mixer numeric value',
+    });
+    expect(request.sent).toHaveLength(4);
+  });
+
   it('rejects malformed capabilities and closes sockets', async () => {
     const client = new EngineClient({ endpoint: 'tcp://localhost:5555' });
     await client.connect();
@@ -1027,6 +1072,44 @@ describe('EngineClient', () => {
     expect(countMismatch).toEqual({
       ok: false,
       message: 'Batch automation response count mismatch',
+      uncertain: true,
+    });
+  });
+
+  it('distinguishes a lost batch automation receipt from a rejected install', async () => {
+    const client = new EngineClient({ endpoint: 'tcp://localhost:5555' });
+    await client.connect();
+    const request = mockState.requestInstances[0];
+    request.responses.push(
+      encodeOkResponse(
+        capabilities(BLUE_ENGINE_PROTOCOL_VERSION, [
+          AUTOMATION_DECIMAL_FEATURE,
+          BATCH_AUTOMATIONS_FEATURE,
+        ]),
+      ),
+      encodeOkResponse(),
+      encodeErrorResponse('Install rejected'),
+      new Error('Lost install receipt'),
+    );
+    await expect(client.createEngine()).resolves.toMatchObject({ ok: true });
+    const entries = [
+      {
+        name: 'gain',
+        curve: AutomationCurveCode.LINEAR,
+        enabled: true,
+        resolutionDecimal: '-1',
+        points: [{ time: 0, value: 0.5 }],
+      },
+    ];
+
+    await expect(client.createAutomations(entries)).resolves.toEqual({
+      ok: false,
+      message: 'Install rejected',
+    });
+    await expect(client.createAutomations(entries)).resolves.toEqual({
+      ok: false,
+      message: 'Lost install receipt',
+      uncertain: true,
     });
   });
 

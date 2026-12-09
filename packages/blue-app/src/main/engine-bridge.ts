@@ -880,8 +880,12 @@ export class EngineBridge {
 
     const isCurrent = () => isSessionActive(session, this.activeSession);
     const coldOwners = new Set<string>();
+    const unconfirmedAutomation = Symbol('unconfirmed Mixer automation');
     // A null entry has released its lane and still needs its fixed value.
-    const coldAutomations = new Map<string, Map<string, string | null>>();
+    const coldAutomations = new Map<
+      string,
+      Map<string, string | typeof unconfirmedAutomation | null>
+    >();
     let retryLatestAutomation: (() => void) | undefined;
     const automationEntry = (
       data: BlueData,
@@ -913,12 +917,14 @@ export class EngineBridge {
           batch.map(({ entry }) => entry),
           canSend,
         );
-        if (!result.ok) return false;
+        if (!result.ok && !result.uncertain) return false;
+        // Keep possible native writes eligible for both rollback and later updates.
         for (const { id, entry } of batch) {
           const names = coldAutomations.get(id) ?? new Map();
-          names.set(entry.name, JSON.stringify(entry));
+          names.set(entry.name, result.ok ? JSON.stringify(entry) : unconfirmedAutomation);
           coldAutomations.set(id, names);
         }
+        if (!result.ok) return false;
       }
       return true;
     };

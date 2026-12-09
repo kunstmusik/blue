@@ -34,6 +34,8 @@ import * as renderCommand from './render-command';
 import { applyRuntimeChannelValuesBatch } from './project-runtime-reconciliation';
 import type { EngineRuntimeService } from './engine-runtime';
 import { EngineSession, type EngineSessionCreationRequest } from './engine-session';
+import { mixerEffectIdentity } from './live-mixer-project';
+import type { LiveMixerStartup } from './live-mixer-reconciliation';
 import * as workbenchWindowHost from './workbench-window-host';
 import { RUNTIME_SCORE_STATUS_CHANNEL } from '../shared/runtime-score-playback';
 import {
@@ -1716,6 +1718,85 @@ i1 0 1
     documentId: 'runtime-test',
     isCurrent: () => true,
   };
+
+  it.each([true, false])(
+    'cleans up an unconfirmed staged Mixer automation only after an uncertain reply (%s)',
+    async (uncertain) => {
+      const status: MixerRevisionStatus = {
+        configured: true,
+        ready: true,
+        tail: false,
+        cold: false,
+        engineGeneration: 1n,
+        audibleRevision: 0n,
+        maxSites: 4,
+        maxEntries: 4,
+        maxReceipts: 4,
+      };
+      const createAutomations = vi.fn(async () => ({
+        ok: false,
+        message: 'Automation install failed',
+        ...(uncertain ? { uncertain: true as const } : {}),
+      }));
+      const deleteAutomation = vi.fn(async () => ({ ok: true }));
+      const { bridge, fakeClient, session } = createRuntimeBridge({
+        supportsLiveMixerRevision: () => true,
+        getMixerRevisionStatus: async () => ({ ok: true, status }),
+        createAutomations,
+        deleteAutomation,
+      });
+      const data = new BlueData();
+      const effect = new Effect();
+      const parameter = new Parameter();
+      parameter.setPoints([
+        { time: 0, value: 0.25 },
+        { time: 1, value: 0.75 },
+      ]);
+      parameter.setAutomationEnabled(true);
+      effect.addParameter(parameter);
+      data.getMixer().getMaster().getPreEffects().push(effect);
+      Object.assign(bridge, { activeSession: session, liveMixerData: data });
+      const internals = bridge as unknown as {
+        startLiveMixer(
+          startup: LiveMixerStartup,
+          client: typeof fakeClient,
+          session: EngineSession,
+          usesProjectBeat: boolean,
+        ): Promise<void>;
+        liveMixer: {
+          options: {
+            stageColdAutomation(
+              owners: readonly { id: string; bindings: ReadonlyMap<string, string> }[],
+              stillDesired: () => boolean,
+            ): Promise<unknown>;
+          };
+        };
+      };
+
+      await internals.startLiveMixer(
+        { documentId: 'doc', revision: 0, endpoint: [], owners: new Map() },
+        fakeClient,
+        session,
+        true,
+      );
+      const owner = {
+        id: mixerEffectIdentity(effect),
+        bindings: new Map([[parameter.getUniqueId(), 'effect_gain']]),
+      };
+      await expect(
+        internals.liveMixer.options.stageColdAutomation([owner], () => true),
+      ).resolves.toBe(false);
+      expect(createAutomations).toHaveBeenCalledOnce();
+      if (uncertain) {
+        expect(deleteAutomation).toHaveBeenCalledExactlyOnceWith(
+          'effect_gain',
+          expect.any(Function),
+        );
+      } else {
+        expect(deleteAutomation).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it.each(['ready', 'timeout'])(
     'retains staged Mixer controls past 250 ms until startup is %s',

@@ -746,22 +746,32 @@ export class EngineClient {
   ): Promise<MixerRevisionReply> {
     const guard = this.featureGuard(LIVE_MIXER_REVISION_FEATURE, 'Live mixer revisions');
     if (!guard.ok) return guard;
+    let payload: Buffer;
     try {
-      const { response, unreliableReply } = await this.sendRawWithTransport(
-        command,
-        binaryCommand(command, encode()),
-        canSend,
-        'The mixer effect control binding is no longer current.',
-      );
-      if (!response.ok)
-        return {
-          ok: false,
-          message: response.message,
-          ...(unreliableReply ? { uncertain: true } : {}),
-        };
-      return { ok: true, receipt: decodeMixerRevisionReceipt(response.payload, fence) };
+      payload = binaryCommand(command, encode());
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+    const { response, unreliableReply } = await this.sendRawWithTransport(
+      command,
+      payload,
+      canSend,
+      'The mixer effect control binding is no longer current.',
+    );
+    if (!response.ok)
+      return {
+        ok: false,
+        message: response.message,
+        ...(unreliableReply ? { uncertain: true } : {}),
+      };
+    try {
+      return { ok: true, receipt: decodeMixerRevisionReceipt(response.payload, fence) };
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+        uncertain: true,
+      };
     }
   }
 
@@ -1671,12 +1681,12 @@ export class EngineClient {
   }
 
   /**
-   * Create multiple automation definitions in one all-or-error round trip.
+   * Create multiple automation definitions atomically. An uncertain reply leaves the outcome unknown.
    */
   async createAutomations(
     entries: readonly BatchAutomationEntry[],
     canSend?: () => boolean,
-  ): Promise<{ ok: true; ids: number[] } | { ok: false; message: string }> {
+  ): Promise<{ ok: true; ids: number[] } | { ok: false; message: string; uncertain?: true }> {
     if (!this.socket) {
       throw new Error('EngineClient not connected.');
     }
@@ -1685,25 +1695,30 @@ export class EngineClient {
       return guard;
     }
     const data = encodeBatchCreateAutomations(entries);
-    const { response: resp } = await this.sendRawWithTransport(
+    const { response, unreliableReply } = await this.sendRawWithTransport(
       CMD_BATCH_CREATE_AUTOMATIONS,
       data,
       canSend,
       'The automation owner is no longer current.',
     );
-    if (!resp.ok) {
-      return { ok: false, message: resp.message };
+    if (!response.ok) {
+      return {
+        ok: false,
+        message: response.message,
+        ...(unreliableReply ? { uncertain: true } : {}),
+      };
     }
     try {
-      const ids = decodeBatchAutomationIds(resp.payload);
+      const ids = decodeBatchAutomationIds(response.payload);
       if (ids.length !== entries.length) {
-        return { ok: false, message: 'Batch automation response count mismatch' };
+        return { ok: false, message: 'Batch automation response count mismatch', uncertain: true };
       }
       return { ok: true, ids };
     } catch (error) {
       return {
         ok: false,
         message: error instanceof Error ? error.message : String(error),
+        uncertain: true,
       };
     }
   }
