@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import * as scoreHost from '@blue/score-host';
 import {
   BlueData,
   GenericScore,
@@ -37,6 +38,38 @@ afterEach(() => {
 // CLI startup on the shared Windows runner can exceed the default test timeout.
 const cliTestTimeout = process.platform === 'win32' ? 20_000 : undefined;
 describe('CLI host preparation', { timeout: cliTestTimeout }, () => {
+  it('passes the decoded native path for a legacy file URL to the Windows reader', () => {
+    const data = new BlueData();
+    const { directory, output } = fixture(data);
+    data.getMixer().setPanningEnabled(false);
+    const sample = path.join(directory, 'Töm Room.wav');
+    const filename = pathToFileURL(sample).href;
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    data.getScore().push(group);
+    const clip = new AudioClip();
+    clip.setAudioFile(filename);
+    track.push(clip);
+
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const bytes = [...Buffer.from('C:/Recordings/Take.wav')];
+    const resolve = vi
+      .spyOn(scoreHost, 'resolveStockWindowsAudioPaths')
+      .mockImplementation((paths) => {
+        expect([...paths]).toEqual([sample]);
+        return new Map([[sample, bytes]]);
+      });
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+      const layout = prepareCliAudioLayout(data, directory, 'disk', output);
+      expect(layout?.windowsPlaybackPathBytes?.get(filename)).toEqual(bytes);
+      expect(layout?.observations.has(filename)).toBe(false);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      resolve.mockRestore();
+    }
+  });
+
   it('observes an out-of-range bounded mono clip for Track panning', () => {
     const data = new BlueData();
     const { directory, output } = fixture(data);

@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { link, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   AudioClip,
   BlueData,
@@ -223,7 +224,8 @@ it.runIf(process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1').each([false, true]
   'renders left-only mono with mixer and panning off (realtime=%s)',
   async (realtime) => {
     const files = await fixture(false);
-    const name = 'Mono recording.wav';
+    const name = 'Töm mono recording.wav';
+    const sample = join(files.directory, name);
     const pcm = Buffer.from(buildWavBytes(1, rate, 16, frames));
     for (let frame = 0; frame < frames; frame++) {
       const pitch = frame < rate ? 440 : 660;
@@ -232,7 +234,7 @@ it.runIf(process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1').each([false, true]
         44 + 2 * frame,
       );
     }
-    await writeFile(join(files.directory, name), pcm);
+    await writeFile(sample, pcm);
 
     const data = BlueData.loadFromString(await readFile(files.project, 'utf8'));
     const score = data.getScore();
@@ -242,7 +244,7 @@ it.runIf(process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1').each([false, true]
     for (const [index, mode] of variants.entries()) {
       const clip = new AudioClip();
       clip.setName(mode);
-      clip.setAudioFile(name);
+      clip.setAudioFile(mode === 'native' ? pathToFileURL(sample).href : name);
       clip.setAudioDuration(2);
       clip.setStartTime(TimePosition.beats(6 * index));
       clip.setSubjectiveDuration(TimeDuration.seconds(2));

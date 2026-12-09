@@ -218,7 +218,10 @@ export function prepareCliAudioLayout(
         /[^\x20-\x7e]/.test(playback)
       ) {
         const native =
-          aliases.get(filename)?.native ?? resolveRecording(filename, projectDirectory, false);
+          aliases.get(filename)?.native ??
+          (/^file:/i.test(filename)
+            ? decodeFileUrl(filename)
+            : resolveRecording(filename, projectDirectory, false));
         const candidates = windowsCandidates.get(limit) ?? new Map<string, string>();
         candidates.set(filename, native);
         windowsCandidates.set(limit, candidates);
