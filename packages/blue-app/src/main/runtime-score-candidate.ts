@@ -400,7 +400,7 @@ export function qualifySharedPlaybackOrchestra(csd: string): void {
     }
   }
   const unsupported =
-    /\b(?:timek|times|date|date_i|rtclock|clockon|clockoff|opentext|printks|fout|fin|sensekey|midiin|inch|inh|ino|inq|ins|in32|in|OSCinit|OSCinitM|OSClisten|event|event_i|schedule|schedulek|schedwhen|schedkwhen|schedkwhennamed|scoreline|scorelinei|scoreline_i|readscore|evalstr|compilestr|compileorc|turnoff2?|reinit|setksmps)\b|\bplay(?=[ \t]*\()|#\s*include\b/.exec(
+    /\b(?:timek|times|date|date_i|rtclock|clockon|clockoff|opentext|printks|fout|fin|sensekey|midiin|inch|inh|ino|inq|ins|in32|in|OSCinit|OSCinitM|OSClisten|event|event_i|schedule|schedulek|schedwhen|schedkwhen|schedkwhennamed|scoreline|scorelinei|scoreline_i|readscore|evalstr|compilestr|compileorc|turnoff2?|reinit)\b|\bplay(?=[ \t]*\()|#\s*include\b/.exec(
       program,
     )?.[0];
   if (unsupported) {

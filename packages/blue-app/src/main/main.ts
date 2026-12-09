@@ -2403,6 +2403,11 @@ function createWindow(): void {
     undefined,
     'realtime',
     engineRuntimeService,
+    {
+      // The packaged app uses the ordinary mixer until physical qualification closes.
+      liveMixerEnabled:
+        !app.isPackaged || process.env.BLUE_LIVE_MIXER_DEVICE_VARIANT === 'interactive',
+    },
   );
   engineBridge.setPlaybackStateChangeCallback(() => publishTrackEditorRuntimeStatus());
   engineBridge.setPlaybackErrorWarningCallback((message) => {
@@ -4041,6 +4046,7 @@ async function restartPlayback(): Promise<boolean> {
   if (joined) return joined;
   const sharedTransport = shared.transport;
   if (
+    clipPlayback.ownsPerformance ||
     engineBridge.isCurrentlyPlaying() ||
     sharedTransport === 'playing' ||
     sharedTransport === 'paused' ||
@@ -4340,7 +4346,9 @@ async function startPlayback(
   const canonicalDataAtStart = getCurrentData();
   const projectSessionAtStart = getCurrentProjectSessionId();
   const attemptGeneration = timelinePerformanceGeneration;
-  activeAuditionPlayback = data !== getCurrentData();
+  const audition = data !== canonicalDataAtStart;
+  activeAuditionPlayback = audition;
+  let registeredPerformance = false;
 
   const isSessionCurrent = (): boolean =>
     timelinePerformanceGeneration === attemptGeneration &&
@@ -4642,6 +4650,7 @@ async function startPlayback(
       return false;
     }
     registerRealtimePerformance(data, preparedRender, engineBridge, fixedForPerformance);
+    registeredPerformance = true;
     beginPublication?.();
     broadcastRuntimePerformanceCleared('timeline');
 
@@ -4652,6 +4661,7 @@ async function startPlayback(
     broadcastPlaybackError(err);
     return false;
   } finally {
+    if (audition && !registeredPerformance) activeAuditionPlayback = false;
     endMixerPreparation?.();
   }
 }

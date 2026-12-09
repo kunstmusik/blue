@@ -117,14 +117,14 @@ export class ProjectAudioCoordinator {
     return () => this.listeners.delete(listener);
   }
 
-  setProject(documentId: string | null, lifetime: ProjectAudioLifetime): void {
+  setProject(documentId: string | null, lifetime: ProjectAudioLifetime, enable = true): void {
     if (this.documentId === documentId) {
       if (documentId !== null) this.setDesiredLifetime(documentId, lifetime);
       return;
     }
     this.retire();
     this.documentId = documentId;
-    this.enabled = documentId !== null;
+    this.enabled = documentId !== null && enable;
     this.desiredLifetime = lifetime;
     this.effectiveLifetime = lifetime;
     this.publish();
@@ -255,17 +255,17 @@ export class ProjectAudioCoordinator {
       return Promise.resolve(null);
     }
     if (this.host && command) return this.control(fence, command);
-    if (this.host && inUse(this.native)) {
-      return Promise.resolve({
-        status: 'unavailable',
-        reason: 'A current native Stop is required.',
-      });
-    }
-    if (this.host && this.effectiveLifetime === 'renderOnPlay') {
-      this.retire();
-      this.publish();
-    }
-    return Promise.resolve(null);
+    return this.enqueue(async () => {
+      if (!this.matches(fence)) return stale('Project audio generation changed.');
+      if (this.host && inUse(this.native)) {
+        return { status: 'unavailable', reason: 'A current native Stop is required.' };
+      }
+      if (this.host && this.effectiveLifetime === 'renderOnPlay') {
+        this.retire();
+        this.publish();
+      }
+      return null;
+    });
   }
 
   /** Refreshes authoritative runtime state, including a natural completed run. */

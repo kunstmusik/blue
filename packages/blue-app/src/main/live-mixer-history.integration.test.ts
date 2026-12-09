@@ -129,6 +129,44 @@ function fixture(onLiveMixerCommit?: (request: CommittedRuntimeRevision) => bool
 }
 
 describe('live Mixer effect edits in project history', () => {
+  it('reconciles structural effect edits through Undo and Redo', async () => {
+    const reconcile = vi.fn(() => true);
+    const f = fixture(reconcile);
+    await f.add();
+    f.history.checkpointSave();
+    const enabled = () => (f.mixer().getChannels()[0]!.getPreEffects()[0] as Effect).isEnabled();
+
+    expect(
+      await f.commit('Bypass Effect', {
+        type: 'updateEffect',
+        channelId: '1',
+        chain: 'pre',
+        entryId: 'echo',
+        patch: { enabled: false },
+      }),
+    ).toMatchObject({ status: 'committed' });
+    expect(enabled()).toBe(false);
+    expect(f.history.isDirty()).toBe(true);
+    await f.undo();
+    expect(enabled()).toBe(true);
+    expect(f.state().source[0]).toBe('echo');
+    expect(f.history.isDirty()).toBe(false);
+    expect(reconcile).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        patches: [{ historyMixerTopology: true }],
+      }),
+    );
+    await f.redo();
+    expect(enabled()).toBe(false);
+    expect(f.state().source[0]).toBe('echo');
+    expect(f.history.isDirty()).toBe(true);
+    expect(reconcile).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        patches: [{ historyMixerTopology: true }],
+      }),
+    );
+  });
+
   it('an open effect editor updates numeric and file values after a move and replays both', async () => {
     const requests: CommittedRuntimeRevision[] = [];
     const f = fixture((request) => {

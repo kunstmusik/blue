@@ -115,6 +115,20 @@ export function isSharedPlaybackIntent(value: unknown): value is SharedPlaybackI
         )))
   )
     return false;
+  const keys = (...payload: string[]) =>
+    Object.keys(request).every((key) =>
+      [
+        'type',
+        'documentId',
+        'sessionId',
+        'documentRevision',
+        'generation',
+        'runToken',
+        'appliedRevision',
+        'trackIntents',
+        ...payload,
+      ].includes(key),
+    );
   switch (request.type) {
     case 'audio-on':
     case 'audio-off':
@@ -124,9 +138,10 @@ export function isSharedPlaybackIntent(value: unknown): value is SharedPlaybackI
     case 'stop-all-clips':
     case 'pause':
     case 'resume':
-      return true;
+      return keys();
     case 'seek':
       return (
+        keys('positionBeat') &&
         typeof request.positionBeat === 'number' &&
         Number.isFinite(request.positionBeat) &&
         request.positionBeat >= 0
@@ -134,23 +149,31 @@ export function isSharedPlaybackIntent(value: unknown): value is SharedPlaybackI
     case 'return-track':
     case 'return-now':
     case 'stop-track':
-      return nonempty(request.trackId);
+      return keys('trackId') && nonempty(request.trackId);
     case 'cancel-track':
       return (
-        nonempty(request.trackId) && isWireCounter(request.commandId) && request.commandId !== '0'
+        keys('trackId', 'commandId') &&
+        nonempty(request.trackId) &&
+        isWireCounter(request.commandId) &&
+        request.commandId !== '0'
       );
     case 'stop-clip':
       return (
+        keys('trackId', 'clipId', 'instanceId') &&
         nonempty(request.trackId) &&
         nonempty(request.clipId) &&
         isWireCounter(request.instanceId) &&
         request.instanceId !== '0'
       );
     case 'set-lifetime':
-      return request.lifetime === null || isProjectAudioLifetime(request.lifetime);
+      return (
+        keys('lifetime') && (request.lifetime === null || isProjectAudioLifetime(request.lifetime))
+      );
     case 'launch':
       return (
-        nonempty(request.sceneId) && (request.clipId === undefined || nonempty(request.clipId))
+        keys('sceneId', 'clipId') &&
+        nonempty(request.sceneId) &&
+        (request.clipId === undefined || nonempty(request.clipId))
       );
     default:
       return false;

@@ -32,12 +32,19 @@ import {
 import { EngineRuntimeService } from './engine-runtime';
 
 const blockedRemovals = vi.hoisted(() => new Set<string>());
-const staging = vi.hoisted(() => ({ crossVolume: false }));
+const staging = vi.hoisted(() => ({ crossVolume: false, failScan: false }));
 const unchangedStats = vi.hoisted(() => new Map<string, BigIntStats>());
 vi.mock('node:fs/promises', async (load) => {
   const actual = await load<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      if (staging.failScan) {
+        staging.failScan = false;
+        throw Object.assign(new Error('Temporary directory is unavailable'), { code: 'EACCES' });
+      }
+      return actual.readdir(...args);
+    },
     link: async (...args: Parameters<typeof actual.link>) => {
       if (staging.crossVolume)
         throw Object.assign(new Error('Different volume'), { code: 'EXDEV' });
@@ -156,11 +163,24 @@ beforeEach(async () => {
 
 afterEach(async () => {
   staging.crossVolume = false;
+  staging.failScan = false;
   unchangedStats.clear();
   blockedRemovals.clear();
   for (const lease of held.splice(0)) lease.release();
   await Promise.all(coordinators.splice(0).map((coordinator) => coordinator.dispose()));
   await rm(directory, { recursive: true, force: true });
+});
+
+it('retries preparation after the temporary directory scan fails', async () => {
+  const worker = vi.fn(async (operation: CsoundPerformanceExecutionRequest) => {
+    await writeFile(output(operation), wave(frames));
+    return completed(operation);
+  });
+  const coordinator = setup(worker);
+  staging.failScan = true;
+  await expect(coordinator.prepare(request)).rejects.toThrow(/temporary directory is unavailable/i);
+  held.push(await coordinator.prepare(request));
+  expect(worker).toHaveBeenCalledOnce();
 });
 
 it('deduplicates equal requests before publishing a verified file and retains independent leases', async () => {

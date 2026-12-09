@@ -9,6 +9,7 @@ import {
   isClipPlaybackStatus,
   isClipPlaybackTimingStatus,
   isClipSceneFeedbackStatus,
+  isSharedPlaybackIntent,
   type ClipEligibilityRequest,
   type ClipEligibilityResult,
   type ClipPlaybackRequest,
@@ -16,6 +17,20 @@ import {
 } from './clip-playback';
 
 describe('clip-playback shared contract validators', () => {
+  it('keeps track-specific fields out of scene and transport commands', () => {
+    const fence = {
+      documentId: 'project',
+      sessionId: 1,
+      documentRevision: 2,
+      generation: '3',
+      runToken: '4',
+      appliedRevision: '5',
+    };
+    const launch = { ...fence, type: 'launch', sceneId: 'fill' };
+    expect(isSharedPlaybackIntent(launch)).toBe(true);
+    expect(isSharedPlaybackIntent({ ...launch, trackId: 'bass' })).toBe(false);
+    expect(isSharedPlaybackIntent({ ...fence, type: 'return-now', trackId: 'bass' })).toBe(true);
+  });
   const baseRequest: ClipPlaybackRequest = {
     documentId: 'doc-1',
     sessionId: 1,

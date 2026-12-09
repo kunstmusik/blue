@@ -38,7 +38,11 @@ import { EngineBridge } from './engine-bridge';
 import { EngineRuntimeService } from './engine-runtime';
 import { ProjectHistory } from './project-history';
 import { createDeferred, MockHistoryContext } from './project-history-test-support';
-import { clearSettingsCache, setSettingsFilePathForTesting } from './program-settings-store';
+import {
+  clearSettingsCache,
+  setSettingsFilePathForTesting,
+  updateProjectAudioLifetimeOverride,
+} from './program-settings-store';
 import { ProjectSession } from './project-session';
 import { createRenderFreezeCoordinator } from './render-freeze-coordinator';
 import { SharedProjectPlayback } from './shared-project-playback';
@@ -171,6 +175,71 @@ function fixtureStem(data: BlueData, groupId: string, trackId: string) {
   return { groupIndex, group, layerIndex, track, clip };
 }
 
+it('declines lifetime overrides when shared playback is disabled', async () => {
+  const app = harness(roundTripFixture(), null, null, () => false);
+  try {
+    const status = app.shared.status();
+    expect(status.available).toBe(false);
+    expect(
+      await app.shared.command({ ...status.fence!, type: 'set-lifetime', lifetime: 'alwaysOn' }),
+    ).toMatchObject({ ok: false, reason: /unavailable/i });
+    expect(app.shared.status().override).toBe(status.override);
+  } finally {
+    await app.dispose();
+  }
+});
+
+it('does not negotiate live mixer revisions after the packaged app disables them', async () => {
+  const service = runtime('unused-sidecar');
+  const probe = vi.spyOn(service, 'probe');
+  const bridge = new EngineBridge(window, undefined, undefined, undefined, 'realtime', service, {
+    liveMixerEnabled: false,
+  });
+  expect(await bridge.probeLiveMixerRevisionSupport()).toBe(false);
+  expect(probe).not.toHaveBeenCalled();
+});
+
+it.runIf(Boolean(requireStock || sidecar))(
+  'keeps both concurrent immediate launches on different Tracks',
+  async () => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const fixture = createSharedPlaybackProject();
+    const data = BlueData.loadFromString(fixture.data.saveToString());
+    const scene = data.getClips().getScene(fixture.sceneId)!;
+    const bass = scene.cells.find(({ trackId }) => trackId === fixture.bassTrackId);
+    if (bass?.kind !== 'clip') throw new Error('Missing Bass Fill fixture');
+    data.getClips().setCell(scene.id, {
+      ...bass,
+      id: 'drums-fill',
+      trackId: fixture.drumsTrackId,
+      item: bass.item.deepCopy(),
+    });
+    data.getClips().launchQuantization = 'None';
+    const app = harness(data, bridge, service, () => true);
+    try {
+      expect(await app.shared.play()).toBe(true);
+      await vi.waitFor(() => expect(app.shared.status().scoreParticipating).toBe(true));
+      const fence = app.shared.status().fence!;
+      const results = await Promise.all(
+        [bass.id, 'drums-fill'].map((clipId) =>
+          app.shared.command({ ...fence, type: 'launch', sceneId: scene.id, clipId }),
+        ),
+      );
+      expect(results).toEqual([{ ok: true }, { ok: true }]);
+      await vi.waitFor(() =>
+        expect(app.shared.status().tracks.map(({ clipId }) => clipId)).toEqual(
+          expect.arrayContaining([bass.id, 'drums-fill']),
+        ),
+      );
+    } finally {
+      await app.dispose();
+    }
+  },
+  15_000,
+);
+
 function fixtureStemTarget(
   data: BlueData,
   groupId: string,
@@ -291,6 +360,28 @@ it.runIf(Boolean(requireStock || sidecar))(
       ).toMatchObject({ status: 'committed' });
       expect(getMixerEntrySnapshotId(addedEffect()!)).toBe('test-attenuator');
       expect(await app.shared.play()).toBe(false);
+      const current = app.project.read();
+      expect(
+        await history.commit(
+          context.nextCommitRequest(documentId!, current.revision, 'Clear Bass Clip', [
+            {
+              clips: {
+                type: 'clearCell',
+                sceneId: fixture.sceneId,
+                track: {
+                  rootGroupId: fixture.groupId,
+                  trackId: fixture.bassTrackId,
+                  projectRevision: current.revision,
+                  projectSessionId: current.sessionId,
+                },
+                expected: { kind: 'clip', clipId: fixture.bassFillClipId },
+              },
+            },
+          ]),
+        ),
+      ).toMatchObject({ status: 'committed' });
+      await vi.waitFor(() => expect(bass()?.source).toBe('stopped'));
+      expect(bridge.getActiveSession()).toBe(engineSession);
       expect(
         await app.shared.command({ ...app.shared.status().fence!, type: 'audio-off' }),
       ).toEqual({ ok: true });
@@ -570,7 +661,10 @@ it('honors shared playback opt-out and leaves machine-local lifetime changes out
   const { documentId, revision } = app.project.read();
   try {
     for (const lifetime of lifetimes) {
-      await app.selectLifetime(lifetime);
+      expect(updateProjectAudioLifetimeOverride(app.filename, lifetime)).toMatchObject({
+        ok: true,
+      });
+      app.shared.syncProject();
       expect(await app.shared.play()).toBeNull();
       expect(app.shared.status()).toMatchObject({
         available: false,
@@ -637,6 +731,13 @@ it.runIf(Boolean(requireStock || sidecar))(
       expect(await app.shared.yieldForExclusive('blueLive')).toBe(true);
       expect(bridge.getActiveSession()).toBeNull();
       expect(await app.shared.yieldForExclusive('audition')).toBe(false);
+      const previousDocument = app.shared.status().fence!.documentId;
+      app.project.replace(roundTripFixture(), app.filename);
+      app.shared.syncProject();
+      expect(app.shared.status().fence!.documentId).not.toBe(previousDocument);
+      expect(app.shared.status().desired).toBe('alwaysOn');
+      expect(app.shared.status().readiness).toBe('off');
+      expect(bridge.getActiveSession()).toBeNull();
       app.shared.exclusiveEnded('audition');
       expect(app.shared.status().readiness).toBe('off');
       app.shared.exclusiveEnded('blueLive');
@@ -757,11 +858,6 @@ it.runIf(Boolean(requireStock || sidecar)).each([
     /turnon/i,
   ],
   ['clock random seed', 'seed(0)', /fixed positive integer/i],
-  [
-    'private effect with a local control period',
-    'opcode LocalRate, a, a\nsetksmps 1\naInput xin\nxout aInput\nendop',
-    /shared playback.*setksmps.*play Score or Clips separately/i,
-  ],
 ] as const)('declines a %s before starting a shared host', async (_label, orchestra, reason) => {
   const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
   const service = runtime(engine);
@@ -1044,7 +1140,10 @@ it.runIf(Boolean(requireStock || sidecar)).each(['default', 'stdin', 'spaced fil
         );
       }
       for (const lifetime of lifetimes) {
-        await app.selectLifetime(lifetime);
+        expect(updateProjectAudioLifetimeOverride(app.filename, lifetime)).toMatchObject({
+          ok: true,
+        });
+        app.shared.syncProject();
         expect(blueLive.isRunning()).toBe(true);
       }
       expect(await trigger.trigger({ mode: 'enabled' })).toMatchObject({

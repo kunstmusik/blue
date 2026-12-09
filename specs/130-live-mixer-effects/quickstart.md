@@ -204,6 +204,8 @@ Measure paired steady-state CPU difference as percentage points of one performin
 ### Physical mixer workload
 
 The performance runner selects this workload with `BLUE_LIVE_MIXER_DEVICE_PROFILE=1`.
+Until physical device qualification is complete, the packaged app uses the ordinary mixer by default.
+The device launcher enables live revisions for the interactive trial in the packaged app.
 The **AudioClip acoustic correctness** workflow publishes the same files in the
 `live-mixer-device-project` artifact. Extract the folder beside a copy of the
 matching PR installer. Open `fixture.blue` with `stem.wav` still beside it.

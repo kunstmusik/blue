@@ -289,17 +289,19 @@ export default function RealtimeRenderSettings({
 
       <SettingsSubsectionTitle>Audio</SettingsSubsectionTitle>
 
-      <SettingsSelectField
-        label="Default Project Audio"
-        value={settings.projectAudioLifetime}
-        onChange={(value) => {
-          if (isProjectAudioLifetime(value)) set('projectAudioLifetime', value);
-        }}
-      >
-        <option value="renderOnPlay">Render on Play</option>
-        <option value="alwaysOn">Always On</option>
-      </SettingsSelectField>
-      {projectAudio?.fence && (
+      {projectAudio?.available && (
+        <SettingsSelectField
+          label="Default Project Audio"
+          value={settings.projectAudioLifetime}
+          onChange={(value) => {
+            if (isProjectAudioLifetime(value)) set('projectAudioLifetime', value);
+          }}
+        >
+          <option value="renderOnPlay">Render on Play</option>
+          <option value="alwaysOn">Always On</option>
+        </SettingsSelectField>
+      )}
+      {projectAudio?.available && projectAudio.fence && (
         <>
           <SettingsSelectField
             label="This Project’s Audio"

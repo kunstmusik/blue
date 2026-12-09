@@ -492,6 +492,7 @@ interface EngineTransportStartResult extends EngineOperationResult {
 }
 
 export interface EngineBridgeDependencies {
+  liveMixerEnabled?: boolean;
   /** Creates the captured session for each engine launch. Injectable for tests. */
   createSession?: (request: EngineSessionCreationRequest) => EngineSession;
   /** Selects isolated TCP endpoint pairs. Injectable for tests. */
@@ -662,7 +663,11 @@ export class EngineBridge {
 
   async probeLiveMixerRevisionSupport(): Promise<boolean> {
     // The paired device trial runs this same transport with ordinary stock mixer calls.
-    if (process.env.BLUE_LIVE_MIXER_DEVICE_VARIANT === 'direct') return false;
+    if (
+      this.bridgeDependencies.liveMixerEnabled === false ||
+      process.env.BLUE_LIVE_MIXER_DEVICE_VARIANT === 'direct'
+    )
+      return false;
     if (!this.engineRuntime) return false;
     const result = await this.engineRuntime.probe(undefined, { useConfiguredLibrary: true });
     const report = result.ok ? result.report : undefined;

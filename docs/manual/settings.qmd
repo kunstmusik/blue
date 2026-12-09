@@ -41,7 +41,7 @@ not select the current Blue Engine runtime.
 
 ## Realtime Render
 
-**Default Project Audio** selects **Render on Play** or **Always On** for shared
+In builds with the shared playback test profile enabled, **Default Project Audio** selects **Render on Play** or **Always On** for shared
 project audio. A saved project can use its own setting or **Use App Default**.
 The override follows the saved path on this computer. After Save As, the new
 path determines which setting applies. Unsaved projects inherit the app default.

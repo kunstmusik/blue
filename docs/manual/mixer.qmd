@@ -71,6 +71,9 @@ reaches the reverb bus.
 
 ### Edit an effect during playback {#edit-effects-during-playback}
 
+Live changes to the effect chain are available in the device-test profile.
+In a standard packaged build, chain edits are heard the next time you start playback.
+
 During Score or Clips playback, use **Push Up** or **Push Down** to move a
 running effect in its chain. Drag its row to move it across a send, between
 Pre and Post, or to another compatible strip. A moving echo keeps its repeats.

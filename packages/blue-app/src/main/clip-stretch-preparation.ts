@@ -315,7 +315,10 @@ export class ClipStretchPreparation {
     signal?: AbortSignal,
   ): Promise<ClipStretchLease> {
     this.checkActive(signal);
-    this.recovery ??= recoverAbandonedJobs(tmpdir());
+    this.recovery ??= recoverAbandonedJobs(tmpdir()).catch((error: unknown) => {
+      this.recovery = undefined;
+      throw error;
+    });
     await this.recovery;
     await this.retryDeferredCleanup();
     const source = await verify(request, signal);

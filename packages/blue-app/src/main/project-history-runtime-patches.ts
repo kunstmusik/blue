@@ -35,7 +35,14 @@ function compactMixerIntent(
   patches: readonly ProjectDocumentPatch[],
 ): HistoryMixerTopologyPatch | null {
   if (patches.length === 0 || !patches.every(isMixerTopologyRuntimePatch)) return null;
-  if (!patches.some(({ mixer }) => mixer && mixer.type !== 'updateEffect')) {
+  if (
+    !patches.some(
+      (patch) =>
+        patch.mixer &&
+        (patch.mixer.type !== 'updateEffect' ||
+          extractPatchRuntimeWork(patch).capability === 'restart-required'),
+    )
+  ) {
     const retained = patches.find((patch) => 'historyMixerTopology' in patch);
     return (retained as HistoryMixerTopologyPatch | undefined) ?? null;
   }

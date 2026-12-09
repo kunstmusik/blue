@@ -15,6 +15,12 @@ let container: HTMLDivElement;
 let root: Root;
 const probeEngineRuntime = vi.fn();
 const queryCsoundIo = vi.fn();
+const sharedAudio = vi.hoisted(() => ({ status: vi.fn() }));
+
+vi.mock('../hooks/use-shared-playback', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../hooks/use-shared-playback')>()),
+  useSharedPlaybackStatus: sharedAudio.status,
+}));
 
 beforeEach(() => {
   container = document.createElement('div');
@@ -23,6 +29,7 @@ beforeEach(() => {
   (window as any).blueAPI = { probeEngineRuntime, queryCsoundIo };
   probeEngineRuntime.mockReset();
   queryCsoundIo.mockReset();
+  sharedAudio.status.mockReturnValue(null);
 });
 
 afterEach(() => {
@@ -125,7 +132,15 @@ describe('RealtimeRenderSettings engine controls', () => {
     expect(onEnginePathChange).toHaveBeenCalledWith('blue-engine');
   });
 
+  it('hides project audio settings when the build cannot use shared playback', () => {
+    sharedAudio.status.mockReturnValue({ available: false, fence: {} });
+    render('blue-engine');
+    expect(container.textContent).not.toContain('Default Project Audio');
+    expect(container.textContent).not.toContain('This Project’s Audio');
+  });
+
   it('offers both project audio lifetimes without changing the draft on load', async () => {
+    sharedAudio.status.mockReturnValue({ available: true });
     const onChange = vi.fn();
     render('blue-engine', vi.fn(), onChange);
     const policy = findSelect('Default Project Audio');

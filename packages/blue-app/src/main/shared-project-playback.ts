@@ -265,12 +265,17 @@ export class SharedProjectPlayback {
     const project = this.deps.readProject();
     const { desiredLifetime } = getProjectAudioLifetimePreference(project.filePath);
     if (this.deps.enabled()) {
-      if (this.coordinator.snapshot().documentId !== project.documentId) {
+      const changed = this.coordinator.snapshot().documentId !== project.documentId;
+      if (changed) {
         this.reason = undefined;
         this.trackIntents.clear();
         this.trackIssues.clear();
       }
-      this.coordinator.setProject(project.documentId, desiredLifetime);
+      this.coordinator.setProject(project.documentId, desiredLifetime, !this.exclusive);
+      if (changed && this.exclusive) {
+        this.exclusive.parked = this.audioFence();
+        this.exclusive.rearm = this.exclusive.parked !== null;
+      }
     }
     this.publishStatus();
   }
@@ -365,10 +370,6 @@ export class SharedProjectPlayback {
           requested.startupDependencySignature !== graph.prepared.startupDependencySignature;
         const keptTracks = new Set(requested.trackIds);
         const removedTracks = graph.prepared.trackIds.filter((id) => !keptTracks.has(id));
-        if (needsReopen && removedTracks.length === 0) {
-          scoreIssue = { kind: 'restart-required', revision };
-          return;
-        }
         // A removed source must stop even when the new mixer or instrument
         // layout cannot be installed in this graph. Keep the existing
         // orchestra and bindings for the surviving sources.
@@ -384,7 +385,8 @@ export class SharedProjectPlayback {
         const snapshot = await graph.handle.read();
         if (!current()) return;
         const keptTrackKeys = new Set(prepared.trackIds.map((id) => graph.keys.tracks.get(id)));
-        const retained = neededClips(graph, snapshot).filter(
+        const needed = neededClips(graph, snapshot);
+        const retained = needed.filter(
           ({ id, sceneId, wire }) =>
             keptTrackKeys.has(wire.trackKey) &&
             data
@@ -392,6 +394,11 @@ export class SharedProjectPlayback {
               .getScene(sceneId)
               ?.cells.some((cell) => cell.kind === 'clip' && cell.id === id),
         );
+        if (needsReopen && removedTracks.length === 0 && retained.length === needed.length) {
+          graph.documentRevision = revision;
+          scoreIssue = { kind: 'restart-required', revision };
+          return;
+        }
         if (needsReopen) for (const lease of leases.splice(0)) lease.release();
         const distinct = new Map(retained.map((clip) => [clip.id, clip]));
         const refreshed = needsReopen
@@ -587,7 +594,7 @@ export class SharedProjectPlayback {
       return false;
     }
     if (fence && !(await this.coordinator.audioOff(fence))) {
-      this.exclusive = undefined;
+      if (this.exclusive === exclusive) this.exclusiveEnded(owner);
       return false;
     }
     if (this.exclusive !== exclusive) return false;
@@ -718,7 +725,10 @@ export class SharedProjectPlayback {
       this.graph === graph &&
       !graph.signal.aborted &&
       this.deps.readProject().revision === graph.scoreDocumentRevision;
-    if (!current()) return false;
+    if (!current()) {
+      await this.coordinator.stop(fence);
+      return false;
+    }
     if (native.transport === 'playing' && native.scoreParticipating) return true;
     const { prepared } = graph;
     if (native.transport === 'stopped' && this.deps.readProject().data?.isLoopRendering()) {
@@ -728,7 +738,10 @@ export class SharedProjectPlayback {
       });
       if (!admitted(loop)) return false;
     }
-    if (!current()) return false;
+    if (!current()) {
+      await this.coordinator.stop(fence);
+      return false;
+    }
     const result = await this.musical(
       fence,
       native,
@@ -922,7 +935,14 @@ export class SharedProjectPlayback {
       Array.from(data?.getScore() ?? []).flatMap((group) =>
         group instanceof TrackLayerGroup ? group.map((track) => track.getUniqueId()) : [],
       );
-    if ('trackId' in request) return trackIds().includes(request.trackId) ? [request.trackId] : [];
+    if (
+      request.type === 'return-track' ||
+      request.type === 'return-now' ||
+      request.type === 'cancel-track' ||
+      request.type === 'stop-track' ||
+      request.type === 'stop-clip'
+    )
+      return trackIds().includes(request.trackId) ? [request.trackId] : [];
     if (request.type === 'launch') {
       const scene = data?.getClips().getScene(request.sceneId);
       return (scene?.cells ?? [])
@@ -946,6 +966,7 @@ export class SharedProjectPlayback {
   ): Promise<ClipPlaybackResult> {
     const status = this.status();
     if (request.type === 'set-lifetime') {
+      if (!status.available) return failed('Shared project audio is unavailable in this session.');
       const saved = updateProjectAudioLifetimeOverride(
         this.deps.readProject().filePath,
         request.lifetime,
@@ -1735,6 +1756,7 @@ export class SharedProjectPlayback {
         if (!admitted(reservation)) return failed(resultReason(reservation));
         const retained = await this.awaitControl(graph, reservation.identity);
         if (!admitted(retained)) return failed(resultReason(retained));
+        reservation = retained;
       }
       const clips = await this.prepareClipBindings(
         data,
@@ -1744,98 +1766,108 @@ export class SharedProjectPlayback {
         instances,
         leases,
       );
-      if (this.deps.readProject().revision !== request.documentRevision || this.graph !== graph) {
-        throw new Error('The project changed before the Clip was ready.');
-      }
-      const latest = await graph.handle.read();
-      if (latest.runToken !== native.runToken)
-        throw new Error('The musical run changed before the Clip was ready.');
-      const survives = (trackKey: number) => intent.current(trackIds.get(trackKey)!);
-      const surviving = changes.filter(({ trackKey }) => survives(trackKey));
-      if (!surviving.length) throw new Error('A newer playback request replaced this launch.');
-      if (reservation) {
-        const reservationId = reservation.identity;
-        const reserved = latest.results.find(({ identity }) => identity === reservationId);
-        if (
-          (reserved && !['reserved', 'ready'].includes(reserved.code)) ||
-          (reservation.crossing && latest.frame > reservation.crossing.frame)
-        ) {
+      // Keep preparation concurrent, but publish and admit against one native revision
+      // at a time so an immediate launch becomes visible before the next inventory.
+      const publish = async () => {
+        if (this.deps.readProject().revision !== request.documentRevision || this.graph !== graph) {
+          throw new Error('The project changed before the Clip was ready.');
+        }
+        const latest = await graph.handle.read();
+        if (latest.runToken !== native.runToken)
+          throw new Error('The musical run changed before the Clip was ready.');
+        const survives = (trackKey: number) => intent.current(trackIds.get(trackKey)!);
+        const surviving = changes.filter(({ trackKey }) => survives(trackKey));
+        if (!surviving.length) throw new Error('A newer playback request replaced this launch.');
+        if (reservation) {
+          const reservationId = reservation.identity;
+          const reserved = latest.results.find(({ identity }) => identity === reservationId);
+          if (
+            (reserved && !['reserved', 'ready'].includes(reserved.code)) ||
+            (reservation.crossing && latest.frame > reservation.crossing.frame)
+          ) {
+            throw new Error(
+              reserved && !admitted(reserved)
+                ? resultReason(reserved)
+                : 'The reserved playback boundary passed before the source was ready.',
+            );
+          }
+          const replaced = changes
+            .filter(({ trackKey }) => !survives(trackKey))
+            .map(({ trackKey }) => trackKey);
+          if (replaced.length)
+            await this.musical(fence, latest, {
+              kind: 'cancel',
+              targetCommandId: reservation.identity,
+              trackKeys: replaced,
+            });
+        }
+        const preparedClips = clips.filter(({ wire }) => survives(wire.trackKey!));
+        const publishedClips = [...neededClips(graph, latest), ...preparedClips];
+        const prepared = graph.prepared;
+        const candidate = makeSharedPlaybackCandidate(
+          prepared,
+          {
+            owner: latest.owner,
+            revision: ++graph.revision,
+            expectedAppliedRevision: latest.appliedRevision,
+          },
+          graph.keys,
+          latest.limits,
+          publishedClips.map(({ wire }) => wire),
+          launchGrid(data),
+          clipReaderEntries(publishedClips),
+          (entry) => this.deps.bridge()?.isMixerEffectAudible?.(entry) ?? true,
+        );
+        const publication = await this.publishScoreCandidate(graph, prepared, candidate);
+        if (!admitted(publication)) {
           throw new Error(
-            reserved && !admitted(reserved)
-              ? resultReason(reserved)
-              : 'The reserved playback boundary passed before the source was ready.',
+            publicationRejection(
+              publication,
+              candidate,
+              prepared,
+              graph.keys,
+              data,
+              publishedClips,
+            ) ?? resultReason(publication),
           );
         }
-        const replaced = changes
-          .filter(({ trackKey }) => !survives(trackKey))
-          .map(({ trackKey }) => trackKey);
-        if (replaced.length)
-          await this.musical(fence, latest, {
-            kind: 'cancel',
-            targetCommandId: reservation.identity,
-            trackKeys: replaced,
-          });
-      }
-      const preparedClips = clips.filter(({ wire }) => survives(wire.trackKey!));
-      const publishedClips = [...neededClips(graph, latest), ...preparedClips];
-      const prepared = graph.prepared;
-      const candidate = makeSharedPlaybackCandidate(
-        prepared,
-        {
-          owner: latest.owner,
-          revision: ++graph.revision,
-          expectedAppliedRevision: latest.appliedRevision,
-        },
-        graph.keys,
-        latest.limits,
-        publishedClips.map(({ wire }) => wire),
-        launchGrid(data),
-        clipReaderEntries(publishedClips),
-        (entry) => this.deps.bridge()?.isMixerEffectAudible?.(entry) ?? true,
-      );
-      const publication = await this.publishScoreCandidate(graph, prepared, candidate);
-      if (!admitted(publication)) {
-        throw new Error(
-          publicationRejection(
-            publication,
-            candidate,
-            prepared,
-            graph.keys,
-            data,
-            publishedClips,
-          ) ?? resultReason(publication),
+        this.retainClips(
+          graph,
+          preparedClips,
+          candidate.revision,
+          latest.limits.appliedRecords,
+          leases,
         );
-      }
-      this.retainClips(
-        graph,
-        preparedClips,
-        candidate.revision,
-        latest.limits.appliedRecords,
-        leases,
+        const readySnapshot = await this.awaitRevision(graph, candidate.revision, native.runToken);
+        const readyChanges = surviving.filter(({ trackKey }) => survives(trackKey));
+        if (!readyChanges.length) throw new Error('A newer playback request replaced this launch.');
+        if (reservation) {
+          const replaced = surviving
+            .filter(({ trackKey }) => !survives(trackKey))
+            .map(({ trackKey }) => trackKey);
+          if (replaced.length)
+            await this.musical(fence, readySnapshot, {
+              kind: 'cancel',
+              targetCommandId: reservation.identity,
+              trackKeys: replaced,
+            });
+        }
+        const ready = reservation
+          ? await this.musical(fence, readySnapshot, {
+              kind: 'ready',
+              targetCommandId: reservation.identity,
+            })
+          : await reserve(readySnapshot, true, readyChanges);
+        if (!admitted(ready)) return failed(resultReason(ready));
+        const confirmed = await this.awaitControl(graph, ready.identity);
+        return admitted(confirmed) ? succeeded : failed(resultReason(confirmed));
+      };
+      const published = this.editQueue.then(publish);
+      this.editQueue = published.then(
+        () => {},
+        () => {},
       );
-      const readySnapshot = await this.awaitRevision(graph, candidate.revision, native.runToken);
-      const readyChanges = surviving.filter(({ trackKey }) => survives(trackKey));
-      if (!readyChanges.length) throw new Error('A newer playback request replaced this launch.');
-      if (reservation) {
-        const replaced = surviving
-          .filter(({ trackKey }) => !survives(trackKey))
-          .map(({ trackKey }) => trackKey);
-        if (replaced.length)
-          await this.musical(fence, readySnapshot, {
-            kind: 'cancel',
-            targetCommandId: reservation.identity,
-            trackKeys: replaced,
-          });
-      }
-      const ready = reservation
-        ? await this.musical(fence, readySnapshot, {
-            kind: 'ready',
-            targetCommandId: reservation.identity,
-          })
-        : await reserve(readySnapshot, true, readyChanges);
-      if (!admitted(ready)) return failed(resultReason(ready));
-      const confirmed = await this.awaitControl(graph, ready.identity);
-      return admitted(confirmed) ? succeeded : failed(resultReason(confirmed));
+      return await published;
     } catch (error) {
       const current = reservation && (await graph.handle.read().catch(() => null));
       if (reservation && current?.runToken === native.runToken) {
@@ -1945,7 +1977,7 @@ export class SharedProjectPlayback {
       const snapshot = await graph.handle.read();
       if (snapshot.runToken !== runToken)
         throw new Error('The musical run changed before the Clip was ready.');
-      if (snapshot.appliedRevision === revision) return snapshot;
+      if (snapshot.appliedRevision >= revision) return snapshot;
       await new Promise((resolve) => setTimeout(resolve, 5));
     } while (Date.now() < deadline);
     throw new Error('Blue Engine did not confirm the prepared source revision.');

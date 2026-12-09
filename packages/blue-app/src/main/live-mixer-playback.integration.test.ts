@@ -163,6 +163,9 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
     const bridge = new EngineBridge(window, enginePath, undefined, undefined, 'realtime', runtime);
     const standaloneClockTrial = profile === 'standalone Clips' && !automationTrial;
     const standaloneScoreAudio = requireColdMixer && standaloneClockTrial;
+    const launchWhileMixing = requireColdMixer && profile === 'shared Score/Clips';
+    // Exercise a local control period both at startup and on the first live Add.
+    const localControlPeriod = (standaloneScoreAudio || launchWhileMixing) && !automationTrial;
     const stemPath = standaloneScoreAudio ? 'score-audio-stem.wav' : undefined;
     if (stemPath) await writeFile(join(directory, stemPath), createSharedPlaybackStemWav());
     const fixture = createSharedPlaybackProject({ stemPath });
@@ -190,7 +193,15 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
       opcode.setName(libraryOpcode);
       opcode.setOutTypes('a');
       opcode.setInTypes('ak');
-      opcode.setCode(`aInput, kCutoff xin\naWet butterlp aInput, kCutoff\nxout aWet${gain}`);
+      const filter = localControlPeriod
+        ? `setksmps 1
+aInput, kCutoff xin
+kInput downsamp aInput
+kPrevious init 0
+kPrevious += (kInput - kPrevious) * (kCutoff / 4000)
+aWet = kPrevious`
+        : 'aInput, kCutoff xin\naWet butterlp aInput, kCutoff';
+      opcode.setCode(`${filter}\nxout aWet${gain}`);
       return opcode;
     };
     if (macroGain) data.getGlobalOrcSco().setGlobalOrc(`#define ${libraryOpcode} #0.5#`);
@@ -245,7 +256,6 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
       }
     }
     reconcileMixerWithArrangement(data);
-    const launchWhileMixing = requireColdMixer && profile === 'shared Score/Clips';
     data.getClips().launchQuantization = launchWhileMixing ? '1/4' : 'None';
     if (
       profile === 'Runtime Score' ||
@@ -305,7 +315,11 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
     const coldTargetId = monoStrip ? getMixerChannelSnapshotId(monoStrip) : masterId;
     const effect = new Effect();
     effect.setName('Attenuated delay');
-    if (verifyFinalRetirement) {
+    if (localControlPeriod) {
+      effect.setName('Sample-by-sample filter');
+      effect.getOpcodeList().addOpcode(libraryDependency(''));
+      effect.setCode(`aout1 ${libraryOpcode} ain1, 1000\naout2 ${libraryOpcode} ain2, 1500`);
+    } else if (verifyFinalRetirement) {
       effect.getOpcodeList().addOpcode(libraryDependency());
       effect.setCode(`aout1 ${libraryOpcode} ain1, 1500\naout2 = ain2${macroGain}`);
     } else {
@@ -449,7 +463,8 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
           await vi.waitFor(() => expect(bridge.hasLiveMixerRevision()).toBe(true));
         } else {
           if (requireColdMixer) {
-            expect(await shared.play()).toBe(true);
+            const started = await shared.play();
+            expect(started, shared.status().reason).toBe(true);
             await vi.waitFor(() => expect(shared.status().scoreParticipating).toBe(true));
             await vi.waitFor(async () => {
               scoreEntry = { ...(await readSharedEntry('play')), kind: 'join-score', beat: 0 };
@@ -1362,7 +1377,11 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
           const actual = Float64Array.from({ length: (bytes.length - 16) / 8 }, (_, index) =>
             bytes.readDoubleLE(16 + index * 8),
           );
-          const reference = async (label: string, actions: (typeof added)[]) => {
+          const reference = async (
+            label: string,
+            actions: (typeof added)[],
+            includeClip = true,
+          ) => {
             const csdPath = join(directory, label + '.csd');
             const audioPath = join(directory, label + '.wav');
             const timeline: PerformedTimelineAction[] = actions.map((action) => ({
@@ -1370,7 +1389,7 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
               kind: 'mixer',
             }));
             if (scoreEntry) timeline.push(scoreEntry);
-            if (clipEntry) timeline.push(clipEntry);
+            if (clipEntry && includeClip) timeline.push(clipEntry);
             timeline.sort((left, right) => left.frame - right.frame || left.order - right.order);
             const csd =
               exactColdReference || profile === 'Runtime Score'
@@ -1423,6 +1442,15 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
             expect(firstDifferentFrame(none)).toBe(added.frame);
           }
           expect(firstDifferentFrame(oneCopy)).toBe(pasted.frame);
+          if (localControlPeriod && launchWhileMixing) {
+            const scoreOnly = await reference('without-clip-switch', changes, false);
+            const switchFrame = clipEntry!.frame;
+            const firstChanged = firstDifferentFrame(scoreOnly);
+            expect(firstChanged).toBeGreaterThanOrEqual(switchFrame);
+            expect(firstChanged).toBeLessThan(
+              switchFrame + Number(data.getProjectProperties().ksmps),
+            );
+          }
           if (standaloneClockTrial) {
             for (const lane of [0, 1]) {
               expect(firstDifferentFrame(none, lane)).toBe(added.frame);
