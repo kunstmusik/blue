@@ -871,8 +871,8 @@ void checkColdStandaloneClipAutomation(bool addAfterStopAll) {
   const auto capture = engine.readMaster(0, 0);
   require(capture.closed && !capture.overflow && capture.samples.size() / channels >= relaunched + 1024,
           "Standalone capture missed a Mixer or launch boundary");
-  const auto levelAt = [](uint64_t frame) {
-    return 0.125 + static_cast<double>(frame) / framesPerBeat / 16;
+  const auto levelAt = [beatFrames = framesPerBeat](uint64_t frame) {
+    return 0.125 + static_cast<double>(frame) / beatFrames / 16;
   };
   for (size_t firstFrame = 0; firstFrame < capture.samples.size() / channels; firstFrame += quantum) {
     const auto expected = firstFrame < added ? 0 : levelAt(
