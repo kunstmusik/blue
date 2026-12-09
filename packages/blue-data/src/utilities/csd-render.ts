@@ -101,16 +101,93 @@ export function getTempoScore(tempoMap: TempoMap, renderStart: number, renderEnd
   return `${buffer.join(' ')}\n`;
 }
 
+export function scanScoreLineComments(
+  text: string,
+  inBlockComment = false,
+): { text: string; inBlockComment: boolean } {
+  let out = '';
+  let segmentStart = 0;
+  let inBlock = inBlockComment;
+  let quoted = false;
+  let hasContent = false;
+  let i = 0;
+
+  while (i < text.length) {
+    if (inBlock) {
+      const closeIdx = text.indexOf('*/', i);
+      if (closeIdx === -1) {
+        return { text: out.trim(), inBlockComment: true };
+      }
+      inBlock = false;
+      out += ' ';
+      i = closeIdx + 2;
+      segmentStart = i;
+      continue;
+    }
+
+    const ch = text[i];
+    const next = text[i + 1];
+
+    if (!quoted && (ch === ';' || (ch === '/' && next === '/') || (!hasContent && ch === 'c'))) {
+      out += text.slice(segmentStart, i);
+      return { text: out.trim(), inBlockComment: false };
+    }
+
+    if (!quoted && ch === '/' && next === '*') {
+      out += text.slice(segmentStart, i);
+      const closeIdx = text.indexOf('*/', i + 2);
+      if (closeIdx === -1) {
+        return { text: out.trim(), inBlockComment: true };
+      }
+      out += ' ';
+      i = closeIdx + 2;
+      segmentStart = i;
+      continue;
+    }
+
+    if (ch > ' ') {
+      hasContent = true;
+    }
+
+    if (quoted && ch === '\\' && (next === '"' || next === '\\')) {
+      i += 2;
+      continue;
+    }
+    if (ch === '"') {
+      quoted = !quoted;
+    }
+
+    i++;
+  }
+
+  if (!inBlock && segmentStart < text.length) {
+    out += text.slice(segmentStart);
+  }
+  return { text: out.trim(), inBlockComment: inBlock };
+}
+
+export function stripInlineScoreComments(text: string): string {
+  return scanScoreLineComments(text, false).text;
+}
+
 export function getTempoMapFromScoreText(globalSco: string): TempoMap | null {
   const lines = globalSco.split(/\r?\n/);
+  let inBlockComment = false;
 
   for (const rawLine of lines) {
-    const line = rawLine.trim();
+    const scanned = scanScoreLineComments(rawLine, inBlockComment);
+    inBlockComment = scanned.inBlockComment;
+    const line = scanned.text;
     if (!line.startsWith('t')) {
       continue;
     }
 
-    const mapper = TempoMap.createTempoMap(line.substring(1).trim());
+    const tempoText = line.substring(1).trim();
+    if (!tempoText) {
+      continue;
+    }
+
+    const mapper = TempoMap.createTempoMap(tempoText);
     if (mapper) {
       return mapper;
     }

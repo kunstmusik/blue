@@ -10,7 +10,12 @@ import { UDOStyle } from './opcodes/udo-style';
 import { Tables } from './tables';
 import { CurveType } from './time/curve-type';
 import { TempoMap } from './time/tempo-map';
-import { getTempoScore, preprocessSco, processCommandBlocks } from './utilities/csd-render';
+import {
+  getTempoMapFromScoreText,
+  getTempoScore,
+  preprocessSco,
+  processCommandBlocks,
+} from './utilities/csd-render';
 import { initializeJavaScriptRuntime } from './javascript-runtime';
 
 beforeAll(async () => {
@@ -123,6 +128,28 @@ describe('CSD render helpers', () => {
     tempoMap.setTempoPoint(1, 4, 90, CurveType.CONSTANT);
 
     expect(getTempoScore(tempoMap, 0, 6)).toBe('t 0 120.0 4.0 120.0 4.0 90.0 6.0 90.0\n');
+  });
+
+  it('strips inline comments when extracting a TempoMap from score text', () => {
+    const tempoMap = getTempoMapFromScoreText('t 0 160 ; 160 bpm\ni1 0 4');
+
+    expect(tempoMap).not.toBeNull();
+    expect(tempoMap!.isEnabled()).toBe(true);
+    expect(tempoMap!.getTempo(0)).toBe(160);
+
+    const blockCommentedMap = getTempoMapFromScoreText('/*\nt 0 120\n*/\nt 0 160');
+    expect(blockCommentedMap).not.toBeNull();
+    expect(blockCommentedMap!.getTempo(0)).toBe(160);
+
+    const manyUnmatchedMarkersMap = getTempoMapFromScoreText(
+      `t 0 160 ; ${'/* '.repeat(10000)}\ni1 0 4`,
+    );
+    expect(manyUnmatchedMarkersMap).not.toBeNull();
+    expect(manyUnmatchedMarkersMap!.getTempo(0)).toBe(160);
+
+    const cCommentedMap = getTempoMapFromScoreText('c ignored /*\nt 0 160\ni1 0 4');
+    expect(cCommentedMap).not.toBeNull();
+    expect(cCommentedMap!.getTempo(0)).toBe(160);
   });
 });
 
