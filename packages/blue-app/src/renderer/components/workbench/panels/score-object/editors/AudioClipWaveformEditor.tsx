@@ -711,6 +711,7 @@ function AudioClipWaveformEditorContent({
         return;
     }
     event.preventDefault();
+    if (event.repeat) return;
     cancelGesture();
     if (Math.abs(next - value) > 1e-6) commitFade(side, next);
   };
@@ -940,10 +941,10 @@ function AudioClipWaveformEditorContent({
                   const step = event.shiftKey ? 0.001 : 0.01;
                   if (event.key === 'ArrowLeft') {
                     event.preventDefault();
-                    nudgeHandle('start', -step);
+                    if (!event.repeat) nudgeHandle('start', -step);
                   } else if (event.key === 'ArrowRight') {
                     event.preventDefault();
-                    nudgeHandle('start', step);
+                    if (!event.repeat) nudgeHandle('start', step);
                   }
                 }}
               >
@@ -985,10 +986,10 @@ function AudioClipWaveformEditorContent({
                   const step = event.shiftKey ? 0.001 : 0.01;
                   if (event.key === 'ArrowLeft') {
                     event.preventDefault();
-                    nudgeHandle('end', -step);
+                    if (!event.repeat) nudgeHandle('end', -step);
                   } else if (event.key === 'ArrowRight') {
                     event.preventDefault();
-                    nudgeHandle('end', step);
+                    if (!event.repeat) nudgeHandle('end', step);
                   }
                 }}
               >

@@ -1444,8 +1444,31 @@ describe('AudioClipScoreObjectEditor — Compact UI, TimeUnits, Processing, and 
         act(() => setProjectHistoryProjection(oldProjection));
       }
 
-      // 4. Dragging fade-in handle (+20px out of 400px over 10s = +0.5s => 0.75s)
+      // Holding an arrow keeps one edit per deliberate key press.
       const fadeInHandle = container!.querySelector<HTMLElement>('[data-handle="fade-in"]')!;
+      act(() => {
+        for (const repeat of [false, true, true]) {
+          fadeInHandle.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 'ArrowRight',
+              bubbles: true,
+              cancelable: true,
+              repeat,
+            }),
+          );
+        }
+      });
+      expect(onPatch).toHaveBeenCalledExactlyOnceWith(
+        {
+          type: 'updateTypeSpecificEditor',
+          target: baseTarget,
+          patch: { fadeIn: 0.26 },
+        },
+        { label: 'Edit Audio Clip Fades' },
+      );
+      onPatch.mockClear();
+
+      // 4. Dragging fade-in handle (+20px out of 400px over 10s = +0.5s => 0.75s)
       act(() => {
         fadeInHandle.dispatchEvent(
           new PointerCtor('pointerdown', {
@@ -1533,15 +1556,19 @@ describe('AudioClipScoreObjectEditor — Compact UI, TimeUnits, Processing, and 
       });
       act(() => root!.render(<AudioClipScoreObjectEditor document={native} onPatch={onPatch} />));
       const nativeStart = container!.querySelector<HTMLElement>('[data-handle="excerpt-start"]')!;
-      act(() =>
-        nativeStart.dispatchEvent(
-          new KeyboardEvent('keydown', {
-            key: 'ArrowRight',
-            bubbles: true,
-          }),
-        ),
-      );
-      expect(onPatch).toHaveBeenLastCalledWith(
+      act(() => {
+        for (const repeat of [false, true, true]) {
+          nativeStart.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 'ArrowRight',
+              bubbles: true,
+              cancelable: true,
+              repeat,
+            }),
+          );
+        }
+      });
+      expect(onPatch).toHaveBeenCalledExactlyOnceWith(
         {
           type: 'editAudioClipTiming',
           target: baseTarget,
