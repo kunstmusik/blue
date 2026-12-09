@@ -101,38 +101,83 @@ export function getTempoScore(tempoMap: TempoMap, renderStart: number, renderEnd
   return `${buffer.join(' ')}\n`;
 }
 
+export function scanScoreLineComments(
+  text: string,
+  inBlockComment = false,
+): { text: string; inBlockComment: boolean } {
+  let out = '';
+  let segmentStart = 0;
+  let inBlock = inBlockComment;
+  let quoted = false;
+  let i = 0;
+
+  while (i < text.length) {
+    if (inBlock) {
+      const closeIdx = text.indexOf('*/', i);
+      if (closeIdx === -1) {
+        return { text: out.trim(), inBlockComment: true };
+      }
+      inBlock = false;
+      out += ' ';
+      i = closeIdx + 2;
+      segmentStart = i;
+      continue;
+    }
+
+    const ch = text[i];
+    const next = text[i + 1];
+
+    if (!quoted && (ch === ';' || (ch === '/' && next === '/'))) {
+      out += text.slice(segmentStart, i);
+      return { text: out.trim(), inBlockComment: false };
+    }
+
+    if (!quoted && ch === '/' && next === '*') {
+      out += text.slice(segmentStart, i);
+      const closeIdx = text.indexOf('*/', i + 2);
+      if (closeIdx === -1) {
+        return { text: out.trim(), inBlockComment: true };
+      }
+      out += ' ';
+      i = closeIdx + 2;
+      segmentStart = i;
+      continue;
+    }
+
+    if (quoted && ch === '\\' && (next === '"' || next === '\\')) {
+      i += 2;
+      continue;
+    }
+    if (ch === '"') {
+      quoted = !quoted;
+    }
+
+    i++;
+  }
+
+  if (!inBlock && segmentStart < text.length) {
+    out += text.slice(segmentStart);
+  }
+  return { text: out.trim(), inBlockComment: inBlock };
+}
+
 export function stripInlineScoreComments(text: string): string {
-  let withoutBlockComments = text.replace(/\/\*[\s\S]*?\*\//g, ' ');
-  const unclosedBlockIdx = withoutBlockComments.indexOf('/*');
-  if (unclosedBlockIdx !== -1) {
-    withoutBlockComments = withoutBlockComments.substring(0, unclosedBlockIdx);
-  }
-  const semiIdx = withoutBlockComments.indexOf(';');
-  const slashIdx = withoutBlockComments.indexOf('//');
-  let lineCommentIdx = -1;
-  if (semiIdx !== -1 && slashIdx !== -1) {
-    lineCommentIdx = Math.min(semiIdx, slashIdx);
-  } else if (semiIdx !== -1) {
-    lineCommentIdx = semiIdx;
-  } else if (slashIdx !== -1) {
-    lineCommentIdx = slashIdx;
-  }
-  if (lineCommentIdx !== -1) {
-    withoutBlockComments = withoutBlockComments.substring(0, lineCommentIdx);
-  }
-  return withoutBlockComments.trim();
+  return scanScoreLineComments(text, false).text;
 }
 
 export function getTempoMapFromScoreText(globalSco: string): TempoMap | null {
   const lines = globalSco.split(/\r?\n/);
+  let inBlockComment = false;
 
   for (const rawLine of lines) {
-    const line = rawLine.trim();
+    const scanned = scanScoreLineComments(rawLine, inBlockComment);
+    inBlockComment = scanned.inBlockComment;
+    const line = scanned.text;
     if (!line.startsWith('t')) {
       continue;
     }
 
-    const tempoText = stripInlineScoreComments(line.substring(1));
+    const tempoText = line.substring(1).trim();
     if (!tempoText) {
       continue;
     }

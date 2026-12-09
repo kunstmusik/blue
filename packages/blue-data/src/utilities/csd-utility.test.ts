@@ -247,6 +247,41 @@ i1 0 2 3 4 5
       expect(commentOnlyData.getScore().getTimeContext().getTempoMap().isEnabled()).toBe(false);
     });
 
+    test('retains block-comment state across score lines and ignores quoted markers', () => {
+      const multilineOpenData = new BlueData();
+      parseCsScore(
+        multilineOpenData,
+        't 0 60 /*\nt 0 120\n*/\ni1 0 4',
+        CSDImportMode.IMPORT_GLOBAL,
+      );
+      const multilineTempoMap = multilineOpenData.getScore().getTimeContext().getTempoMap();
+      expect(multilineTempoMap.isEnabled()).toBe(true);
+      expect(multilineTempoMap.getTempo(0)).toBe(60);
+      expect(multilineOpenData.getGlobalOrcSco().getGlobalSco()).toBe('i1 0 4\n');
+
+      const headerBlockData = new BlueData();
+      parseCsScore(
+        headerBlockData,
+        '/* header\nt 0 120\n*/ t 0 140\ni1 0 4',
+        CSDImportMode.IMPORT_GLOBAL,
+      );
+      expect(headerBlockData.getScore().getTimeContext().getTempoMap().getTempo(0)).toBe(140);
+      expect(headerBlockData.getGlobalOrcSco().getGlobalSco()).toBe('i1 0 4\n');
+
+      const quotedMarkerData = new BlueData();
+      parseCsScore(quotedMarkerData, 'i1 0 4 "foo /* bar"\nt 0 140', CSDImportMode.IMPORT_GLOBAL);
+      expect(quotedMarkerData.getScore().getTimeContext().getTempoMap().getTempo(0)).toBe(140);
+      expect(quotedMarkerData.getGlobalOrcSco().getGlobalSco()).toBe('i1 0 4 "foo /* bar"\n');
+
+      const manyMarkersData = new BlueData();
+      parseCsScore(
+        manyMarkersData,
+        `t 0 160 ; ${'/* '.repeat(10000)}\ni1 0 4`,
+        CSDImportMode.IMPORT_GLOBAL,
+      );
+      expect(manyMarkersData.getScore().getTimeContext().getTempoMap().getTempo(0)).toBe(160);
+    });
+
     test('rejects invalid tempo values without mutating existing TempoMap', () => {
       const invalidCases = [
         't bad 120\ni1 0 2',

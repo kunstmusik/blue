@@ -16,7 +16,7 @@ import { TimeContext } from '../time/time-context';
 import { parseUDODeclaration } from '../opcodes/udo-utilities';
 import { OpcodeDefinition } from '../opcodes/opcode-definition';
 import { getNotes, getTotalDuration } from './score';
-import { stripInlineScoreComments } from './csd-render';
+import { scanScoreLineComments } from './csd-render';
 
 /** Controls where imported Csound score statements are stored in a Blue project. */
 export enum CSDImportMode {
@@ -279,49 +279,72 @@ export function parseCsOrc(data: BlueData, orc: string): void {
   data.getGlobalOrcSco().setGlobalOrc(globalOrch);
 }
 
-/** Parses Csound score statements for Blue project import. */
+/**
+ * Parses Csound score statements (`f`, `i`, `s`, and `t`) for Blue project import while ignoring
+ * single-line (`;`, `//`) and block comments across lines.
+ *
+ * Tempo statements (`t`) default to `CurveType.LINEAR` transitions between consecutive beat/BPM
+ * pairs and collapse Csound step-tempo sequences (`b T b T2` following a flat segment) into
+ * `CurveType.CONSTANT` transitions. Each `t` statement is validated before replacing the project's
+ * `TempoMap`, so an invalid `t` statement leaves the previous `TempoMap` intact; earlier score
+ * statements already processed are not rolled back.
+ *
+ * @param data - Target project whose tables, tempo map, and score or global score are populated.
+ * @param scoreText - Raw Csound `<CsScore>` text to import.
+ * @param importMode - Destination mode controlling where parsed `i` statements are stored.
+ * @throws {Error} When a `t` statement has an odd token count, non-finite values, a negative
+ *   beat, a non-positive tempo, or decreasing beat positions.
+ */
 export function parseCsScore(data: BlueData, scoreText: string, importMode: CSDImportMode): void {
   let tables = '';
   let iStatements = '';
 
   const lines = scoreText.split('\n');
+  let inBlockComment = false;
 
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
+    const rawLine = lines[i];
+    const startedInBlockComment = inBlockComment;
+    const scanned = scanScoreLineComments(rawLine, inBlockComment);
+    inBlockComment = scanned.inBlockComment;
+    const line = scanned.text;
+    if (line.length === 0) continue;
 
     if (line.startsWith('f')) {
-      tables += lines[i] + '\n';
+      tables += (startedInBlockComment || inBlockComment ? line : rawLine) + '\n';
 
-      if (i < lines.length - 1) {
-        do {
-          const nextLine = lines[i + 1].trim();
-          if (nextLine.length === 0) break;
+      while (!inBlockComment && i < lines.length - 1) {
+        const nextRaw = lines[i + 1];
+        const nextScanned = scanScoreLineComments(nextRaw, false);
+        const nextLine = nextScanned.text;
+        if (nextLine.length === 0) break;
 
-          const c = nextLine.charAt(0);
-          if ((c >= '0' && c <= '9') || c === '"' || c === '.') {
-            tables += lines[i + 1] + '\n';
-            i++;
-          } else {
-            break;
-          }
-        } while (i < lines.length - 1);
+        const c = nextLine.charAt(0);
+        if ((c >= '0' && c <= '9') || c === '"' || c === '.') {
+          tables += (nextScanned.inBlockComment ? nextLine : nextRaw) + '\n';
+          inBlockComment = nextScanned.inBlockComment;
+          i++;
+        } else {
+          break;
+        }
       }
     } else if (line.startsWith('i')) {
-      iStatements += line + '\n';
+      iStatements += (startedInBlockComment || inBlockComment ? line : rawLine.trim()) + '\n';
 
-      if (i < lines.length - 1) {
-        do {
-          const nextLine = lines[i + 1].trim();
-          if (nextLine.length === 0) break;
+      while (!inBlockComment && i < lines.length - 1) {
+        const nextRaw = lines[i + 1];
+        const nextScanned = scanScoreLineComments(nextRaw, false);
+        const nextLine = nextScanned.text;
+        if (nextLine.length === 0) break;
 
-          const c = nextLine.charAt(0);
-          if ((c >= '0' && c <= '9') || c === '"' || c === '.') {
-            iStatements += lines[i + 1] + '\n';
-            i++;
-          } else {
-            break;
-          }
-        } while (i < lines.length - 1);
+        const c = nextLine.charAt(0);
+        if ((c >= '0' && c <= '9') || c === '"' || c === '.') {
+          iStatements += (nextScanned.inBlockComment ? nextLine : nextRaw) + '\n';
+          inBlockComment = nextScanned.inBlockComment;
+          i++;
+        } else {
+          break;
+        }
       }
     } else if (line.startsWith('s')) {
       iStatements += line + '\n';
@@ -372,7 +395,7 @@ export function parseCsScore(data: BlueData, scoreText: string, importMode: CSDI
 }
 
 function parseTempoStatement(tText: string, tempoMap: TempoMap): void {
-  const tLine = stripInlineScoreComments(tText);
+  const tLine = tText.trim();
   if (tLine.length === 0) {
     return;
   }

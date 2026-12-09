@@ -136,6 +136,16 @@ describe('CSD render helpers', () => {
     expect(tempoMap).not.toBeNull();
     expect(tempoMap!.isEnabled()).toBe(true);
     expect(tempoMap!.getTempo(0)).toBe(160);
+
+    const blockCommentedMap = getTempoMapFromScoreText('/*\nt 0 120\n*/\nt 0 160');
+    expect(blockCommentedMap).not.toBeNull();
+    expect(blockCommentedMap!.getTempo(0)).toBe(160);
+
+    const manyUnmatchedMarkersMap = getTempoMapFromScoreText(
+      `t 0 160 ; ${'/* '.repeat(10000)}\ni1 0 4`,
+    );
+    expect(manyUnmatchedMarkersMap).not.toBeNull();
+    expect(manyUnmatchedMarkersMap!.getTempo(0)).toBe(160);
   });
 });
 
