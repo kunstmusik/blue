@@ -650,14 +650,19 @@ bool existingChannels(Instance *cs, const Rename &ports, std::vector<bool> &exis
   const auto count = Loader::csoundListChannels(cs, &channels);
   if (count < 0)
     return false;
+  if (!channels)
+    return count == 0;
   for (int32_t channel = 0; channel < count; ++channel) {
+    if (!channels[channel].name) {
+      Loader::csoundDeleteChannelList(cs, channels);
+      return false;
+    }
     for (size_t index = 0; index < ports.size(); ++index) {
       if (ports[index].second == channels[channel].name)
         existing[index] = true;
     }
   }
-  if (channels)
-    Loader::csoundDeleteChannelList(cs, channels);
+  Loader::csoundDeleteChannelList(cs, channels);
   return true;
 }
 
@@ -666,8 +671,14 @@ size_t failedRegistrations(Instance *cs, const Rename &names, size_t count) {
   const auto length = Loader::csoundNewOpcodeList(cs, &entries);
   if (length < 0)
     return count;
+  if (!entries)
+    return length == 0 ? 0 : count;
   size_t retained = 0;
   for (int32_t index = 0; index < length; ++index) {
+    if (!entries[index].name) {
+      Loader::csoundDisposeOpcodeList(cs, entries);
+      return count;
+    }
     if (std::any_of(names.begin(), names.begin() + count, [&](const auto &name) {
           return name.second == entries[index].name;
         }))

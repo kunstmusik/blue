@@ -153,6 +153,7 @@ RuntimeScoreReaderMath qualifyRuntimeScoreReaderMath() {
   SNDFILE_CALLBACKS callbacks{};
   callbacks.SndfileClose = [](::CSOUND *, void *) -> int32_t { return 0; };
   callbacks.SndfileSeek = [](::CSOUND *, void *file, int64_t offset, int32_t whence) -> int64_t {
+    if (!file) return -1;
     auto &source = *static_cast<ProbeInput *>(file);
     if (whence != SEEK_SET || offset < 0 ||
         static_cast<uint64_t>(offset) > source.pcm.samples.size() / source.pcm.channels) return -1;
@@ -160,8 +161,8 @@ RuntimeScoreReaderMath qualifyRuntimeScoreReaderMath() {
     return offset;
   };
   callbacks.SndfileReadSamples = [](::CSOUND *, void *file, cs_float *output, int64_t count) -> int64_t {
+    if (!file || !output || count <= 0) return 0;
     auto &source = *static_cast<ProbeInput *>(file);
-    if (count <= 0) return 0;
     const auto &samples = source.pcm.samples;
     const auto size = std::min<uint64_t>(count, samples.size() - source.position);
     std::copy_n(samples.data() + source.position, size, output);
