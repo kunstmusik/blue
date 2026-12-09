@@ -97,6 +97,9 @@ export default function MainToolbar(): React.ReactElement {
                 ? 'border-app-accent bg-app-accent/15 text-app-text-strong hover:bg-app-accent/25'
                 : 'border-app-border bg-app-surface hover:bg-app-hover',
             )}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && event.repeat) event.preventDefault();
+            }}
             onClick={(event) => {
               // Preparing can arrive between the two clicks and turn the second into Cancel.
               if (event.detail > 1) return;

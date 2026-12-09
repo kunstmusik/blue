@@ -137,6 +137,14 @@ it('keeps the toolbar stable when shared audio is unavailable and exposes action
     await expect.element(audioToggle).toHaveAttribute('aria-pressed', 'true');
     expect(audioToggle.element().textContent?.trim()).toBe('Project Audio Preparing…');
     expect(geometry()).toEqual(before);
+    const repeatedEnter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => audioToggle.element().dispatchEvent(repeatedEnter));
+    expect(repeatedEnter.defaultPrevented).toBe(true);
     act(() =>
       audioToggle.element().dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })),
     );
