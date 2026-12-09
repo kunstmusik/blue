@@ -805,7 +805,8 @@ it.runIf(Boolean(requireStock || sidecar))('qualifies a fixed literal Csound see
 
 it('offers a standalone retry only to the current failed launch on an idle project', async () => {
   const fixture = createSharedPlaybackProject();
-  const app = harness(fixture.data, null, null, () => true);
+  const data = BlueData.loadFromString(fixture.data.saveToString());
+  const app = harness(data, null, null, () => true);
   try {
     app.shared.syncProject();
     const initial = app.shared.status().fence!;
