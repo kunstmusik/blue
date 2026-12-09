@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   AudioClip,
   BlueData,
+  copyClipItem,
   Effect,
   GenericInstrument,
   GenericScore,
@@ -214,7 +215,7 @@ it.runIf(Boolean(requireStock || sidecar))(
       ...bass,
       id: 'drums-fill',
       trackId: fixture.drumsTrackId,
-      item: bass.item.deepCopy(),
+      item: copyClipItem(data, bass.item),
     });
     data.getClips().launchQuantization = 'None';
     const app = harness(data, bridge, service, () => true);
