@@ -18,8 +18,7 @@ import {
 import { TrackLayerGroup } from '../score/track/track-layer-group';
 import type { TempoMap } from '../time/tempo-map';
 import {
-  getScoreTempoLines,
-  readAudioClipScoreTempo,
+  readFinalAudioClipScoreTempo,
   rebaseAudioClipTempoStatement,
   removeAudioClipScoreTempo,
 } from '../utilities/csd-render';
@@ -38,6 +37,7 @@ export const scoreAudioExcerptPlans = new WeakMap<
     clock: TempoMap;
     events: ReadonlyMap<AudioClip, ScoreAudioEvent>;
     globalScore: string;
+    sectioned: boolean;
     syncedClip?: AudioClip;
     ownsClock: boolean;
   }
@@ -193,7 +193,8 @@ export function collectAudibleScoreAudioReaderUses(
   const projectClock = context.getTempoMap();
   const clock = projectClock.isEnabled()
     ? projectClock
-    : (readAudioClipScoreTempo(data.getGlobalOrcSco().getGlobalSco())?.clock ?? projectClock);
+    : (readFinalAudioClipScoreTempo(data.getGlobalOrcSco().getGlobalSco()).tempo?.clock ??
+      projectClock);
   const { startTime, endTime } = getRenderWindow(data, isDiskRender ? 'disk' : 'realtime');
   return collectAudioExcerpts(data, startTime, endTime, clock).map(({ clip, interval }) => {
     const startSeconds = clock.beatsToSeconds(interval.start);
@@ -214,16 +215,24 @@ export function planScoreAudioExcerpts(
 ): void {
   const score = data.getScore();
   const projectClock = score.getTimeContext().getTempoMap();
-  const authored = readAudioClipScoreTempo(globalScore);
+  const { firstLine, tempo: authored } = readFinalAudioClipScoreTempo(globalScore);
+  const sectioned = firstLine > 0;
+  const ownsClock = !!authored && !(projectClock.isEnabled() && authored.statement !== undefined);
   const clock = projectClock.isEnabled() ? projectClock : (authored?.clock ?? projectClock);
   const events = new Map<AudioClip, ScoreAudioEvent>();
   let syncedClip: AudioClip | undefined;
   for (const { clip, track, interval } of collectAudioExcerpts(data, start, end, clock)) {
+    if (sectioned && !ownsClock)
+      throw namedClipCompileError(
+        clip,
+        'could not determine the tempo of the final Global Score section. Use one literal tempo there or use the project tempo map by itself.',
+        'UNSUPPORTED_AUDIO_CLIP_TEMPO',
+      );
     const sync = isSyncedAudioClipMode(clip.getExcerpt()?.mode);
     let tempo: number | null = null;
     if (sync) {
       syncedClip ??= clip;
-      if (!authored || (projectClock.isEnabled() && authored.statement !== undefined))
+      if (!ownsClock)
         throw namedClipCompileError(
           clip,
           'use one literal effective Score tempo or switch to Original speed.',
@@ -248,10 +257,16 @@ export function planScoreAudioExcerpts(
     }
     events.set(clip, { interval, tempo });
   }
-  const ownsClock = !!authored && !(projectClock.isEnabled() && authored.statement !== undefined);
   if (events.size && ownsClock && authored.statement !== undefined)
-    globalScore = removeAudioClipScoreTempo(globalScore);
-  scoreAudioExcerptPlans.set(compileData, { clock, events, globalScore, syncedClip, ownsClock });
+    globalScore = removeAudioClipScoreTempo(globalScore, firstLine);
+  scoreAudioExcerptPlans.set(compileData, {
+    clock,
+    events,
+    globalScore,
+    syncedClip,
+    ownsClock,
+    sectioned,
+  });
 }
 
 export function getBoundedScoreGlobalScore(
@@ -259,18 +274,27 @@ export function getBoundedScoreGlobalScore(
   arrangementScore: string,
   start: number,
   end: number,
-): string | undefined {
+): { globalScore: string; clock: TempoMap } | undefined {
   const plan = scoreAudioExcerptPlans.get(compileData);
-  if (!plan?.ownsClock || !plan.events.size) return undefined;
-  if (getScoreTempoLines(arrangementScore).length || !readAudioClipScoreTempo(arrangementScore)) {
-    if (!plan.syncedClip) return undefined;
+  if (!plan?.events.size) return undefined;
+  const { firstLine, tempo } = readFinalAudioClipScoreTempo(arrangementScore);
+  if (firstLine > 0 || tempo?.statement !== undefined || !tempo) {
+    const sectioned = plan.sectioned || firstLine > 0;
+    const clip = sectioned ? plan.events.keys().next().value : plan.syncedClip;
+    if (!clip) return undefined;
     throw namedClipCompileError(
-      plan.syncedClip,
-      'remove competing tempo or score sections from instrument Global Score, or switch to Original speed.',
+      clip,
+      sectioned
+        ? 'move tempo and section controls from instrument Global Score to the project Global Score.'
+        : 'remove competing tempo or score sections from instrument Global Score, or switch to Original speed.',
       'UNSUPPORTED_AUDIO_CLIP_TEMPO',
     );
   }
-  return [plan.globalScore, rebaseAudioClipTempoStatement(plan.clock, start, end)]
-    .filter(Boolean)
-    .join('\n');
+  if (!plan.ownsClock) return undefined;
+  return {
+    globalScore: [plan.globalScore, rebaseAudioClipTempoStatement(plan.clock, start, end)]
+      .filter(Boolean)
+      .join('\n'),
+    clock: plan.clock,
+  };
 }

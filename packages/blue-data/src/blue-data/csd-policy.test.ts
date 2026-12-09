@@ -8,7 +8,8 @@ import { CurveType } from '../time/curve-type';
 import { BlueData } from '../blue-data';
 import { Channel } from '../mixer/channel';
 import { GenericInstrument } from '../instruments/generic-instrument';
-import { readAudioClipScoreTempo } from '../utilities/csd-render';
+import { readAudioClipScoreTempo, readFinalAudioClipScoreTempo } from '../utilities/csd-render';
+import { collectAudibleScoreAudioReaderUses } from './csd-audio-clip-score';
 
 function createProjectWithMixer(): BlueData {
   const data = new BlueData();
@@ -260,6 +261,52 @@ describe('bounded AudioClip effective Score clock', () => {
   it.each(['a 0 1', 'b2', 'v 2'])('declines dynamic Score clock control %s', (control) => {
     expect(readAudioClipScoreTempo(`t 0 60\n${control}`)).toBeNull();
     expect(readAudioClipScoreTempo(`// ${control}\nt 0 60`)?.clock.getTempo()).toBe(60);
+  });
+
+  it('uses only the clock of the section that receives generated AudioClip notes', async () => {
+    const { data, score, clip, manifest } = fittedScore();
+    clip.editTiming(score.getTimeContext(), { kind: 'excerpt', startSeconds: 0, endSeconds: 2 });
+    const global = 't 0 90\nf0 1.5\ns /* previous section ends\n  t 0 240\n*/ t 0 120';
+    data.getGlobalOrcSco().setGlobalSco(global);
+    const expected = ['t 0 90', '  t 0 240', 't 0 120.0'];
+    const text = data.toDiskCSD(undefined, manifest);
+    expect(text.match(/^[ \t]*t .*$/gm)).toEqual(expected);
+    expect(await data.toDiskCSDAsync(undefined, undefined, manifest)).toBe(text);
+    expect(readAudioClipScoreTempo(global)).toBeNull();
+    const final = readFinalAudioClipScoreTempo(global);
+    expect(final.tempo?.clock.getTempo()).toBe(120);
+    expect(data.getGlobalOrcSco().getGlobalSco()).toBe(global);
+    data.getProjectProperties().diskAlwaysRenderEntireProject = false;
+    data.setRenderStartTime(6);
+    expect(collectAudibleScoreAudioReaderUses(data, true)).toMatchObject([
+      { clip, outputSeconds: 2, entrySeconds: 1 },
+    ]);
+  });
+
+  it.each([
+    's\nt 0 $BPM',
+    's[1+2]\nt 0 120',
+    's\nt 0 120\nt 0 60',
+    's\nt 0 120\nB 1',
+    's\nt 0 120\ne',
+  ])('names the Original-speed clip when the final section is ambiguous (%s)', (text) => {
+    const { data, score, clip, manifest } = fittedScore();
+    clip.editTiming(score.getTimeContext(), { kind: 'excerpt', startSeconds: 0, endSeconds: 2 });
+    data.getGlobalOrcSco().setGlobalSco(text);
+    expect(() => data.toDiskCSD(undefined, manifest)).toThrow(
+      /Four beats.*final Global Score section/,
+    );
+  });
+
+  it('names the Original-speed clip when instrument Global Score contributes a later section', () => {
+    const { data, score, clip, manifest } = fittedScore();
+    clip.editTiming(score.getTimeContext(), { kind: 'excerpt', startSeconds: 0, endSeconds: 2 });
+    const instrument = new GenericInstrument();
+    instrument.setGlobalSco('s\nt 0 120');
+    data.getArrangement().addInstrument(instrument, '60');
+    expect(() => data.toDiskCSD(undefined, manifest)).toThrow(
+      /Four beats.*instrument Global Score/,
+    );
   });
 
   function fittedScore() {

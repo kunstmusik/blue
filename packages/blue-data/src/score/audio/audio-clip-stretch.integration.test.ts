@@ -596,6 +596,32 @@ e
     return { data, context, group, track, clip, rate, renderScore };
   }
 
+  it.each([
+    { clock: 'one section at 120 BPM', globalScore: 't 0 120', onset: 0 },
+    { clock: '120 BPM after an empty section', globalScore: 's\nt 0 120', onset: 0 },
+    {
+      clock: '120 BPM after a section at 90 BPM',
+      globalScore: 't 0 90\nf0 1.5\ns\nt 0 120',
+      onset: 1,
+    },
+    {
+      clock: 'default tempo after a section at 90 BPM',
+      globalScore: 't 0 90\nf0 1.5\ns',
+      onset: 1,
+    },
+  ])('plays the full Original excerpt with $clock', ({ globalScore, onset }) => {
+    const { data, context, track, clip, rate, renderScore } = twoToneScore();
+    clip.editTiming(context, { kind: 'excerpt', startSeconds: 0, endSeconds: 2 });
+    track.push(clip);
+    data.getGlobalOrcSco().setGlobalSco(globalScore);
+
+    const output = renderScore('original-excerpt-tempo');
+    expect(output.length).toBe((onset + 2) * rate);
+    expect(peak(output, 0, onset * rate)).toBe(0);
+    expect(measurePitch(output, rate, onset + 0.25, onset + 0.75)).toBeCloseTo(240, 0);
+    expect(measurePitch(output, rate, onset + 1.25, onset + 1.75)).toBeCloseTo(720, 0);
+  });
+
   it('renders the same reversed passage from either retained timeline edge', () => {
     const { context, track, clip, rate, renderScore } = twoToneScore();
     clip.setStartTime(TimePosition.beats(0.25));

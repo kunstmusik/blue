@@ -152,6 +152,8 @@ function getTempoAtSegmentEnd(tempoMap: TempoMap, beat: number): number {
 }
 
 const SCORE_TEMPO_LINE = /^t(?:\s|[+\-.0-9]|$)/;
+const SCORE_SECTION_LINE = /^s(?:\s|[+\-.0-9$\[]|$)/;
+const LITERAL_SCORE_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
 function maskScoreNonCode(text: string): string {
   return text.replace(
@@ -167,17 +169,13 @@ function isTempoLine(line: string): boolean {
   return SCORE_TEMPO_LINE.test(line.trimStart());
 }
 
-export function getScoreTempoLines(text: string): string[] {
-  return maskScoreNonCode(text).split(/\r?\n/).filter(isTempoLine);
-}
-
-export function removeAudioClipScoreTempo(text: string): string {
+export function removeAudioClipScoreTempo(text: string, firstLine = 0): string {
   const code = maskScoreNonCode(text).split(/\r?\n/);
   return text
     .split(/\r?\n/)
     .flatMap((line, index) => {
       const statement = code[index]!;
-      if (!isTempoLine(statement)) return [line];
+      if (index < firstLine || !isTempoLine(statement)) return [line];
       const first = statement.length - statement.trimStart().length;
       const remaining = line.slice(0, first) + line.slice(statement.trimEnd().length);
       return remaining.trim() ? [remaining] : [];
@@ -195,12 +193,48 @@ export function readAudioClipScoreTempo(text: string): {
   /** Verbatim text of the authored statement when present. */
   statement?: string;
 } | null {
-  const code = maskScoreNonCode(text);
-  const lines = code.split(/\r?\n/);
+  return readAudioClipTempoLines(maskScoreNonCode(text).split(/\r?\n/), text.split(/\r?\n/));
+}
+
+type AudioClipScoreTempo = NonNullable<ReturnType<typeof readAudioClipScoreTempo>>;
+
+/** Read the clock for generated Score notes, which are appended to the final section. */
+export function readFinalAudioClipScoreTempo(text: string): {
+  firstLine: number;
+  tempo: AudioClipScoreTempo | null;
+} {
+  const lines = maskScoreNonCode(text).split(/\r?\n/);
+  let firstLine = lines.length;
+  while (firstLine > 0 && !SCORE_SECTION_LINE.test(lines[firstLine - 1]!.trimStart())) {
+    firstLine--;
+  }
+  if (
+    firstLine > 0 &&
+    lines.some((rawLine) => {
+      const line = rawLine.trim();
+      if (/^(?:[#$]|[{}]|[emnrwx](?:\s|[+\-.0-9]|$))/.test(line)) return true;
+      if (!SCORE_SECTION_LINE.test(line)) return false;
+      const end = line.slice(1).trim();
+      return (
+        end !== '' &&
+        (!LITERAL_SCORE_NUMBER.test(end) || !Number.isFinite(Number(end)) || Number(end) < 0)
+      );
+    })
+  ) {
+    // Expansion, loops and jumps can change which section receives the generated notes.
+    return { firstLine, tempo: null };
+  }
+  return {
+    firstLine,
+    tempo: readAudioClipTempoLines(lines.slice(firstLine), text.split(/\r?\n/).slice(firstLine)),
+  };
+}
+
+function readAudioClipTempoLines(lines: string[], source: string[]): AudioClipScoreTempo | null {
   const tempoIndex = lines.findIndex(isTempoLine);
   if (
     (tempoIndex >= 0 && lines.slice(tempoIndex + 1).some(isTempoLine)) ||
-    /(^|\n)[ \t]*(?:[#$]|[abmnrsv](?:\s|[+\-.0-9]|$))/.test(code)
+    lines.some((line) => /^(?:[#$]|[aBbmnrsv](?:\s|[+\-.0-9]|$))/.test(line.trimStart()))
   )
     return null;
   if (tempoIndex < 0) return { clock: new TempoMap() };
@@ -209,7 +243,7 @@ export function readAudioClipScoreTempo(text: string): {
     tokens.length < 2 ||
     tokens.length % 2 ||
     Number(tokens[0]) !== 0 ||
-    tokens.some((token) => !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(token))
+    tokens.some((token) => !LITERAL_SCORE_NUMBER.test(token))
   )
     return null;
   let previousBeat = -1;
@@ -221,7 +255,7 @@ export function readAudioClipScoreTempo(text: string): {
     previousBeat = beat;
   }
   const clock = TempoMap.createTempoMap(tokens.join(' '));
-  return clock ? { clock, statement: text.split(/\r?\n/)[tempoIndex] } : null;
+  return clock ? { clock, statement: source[tempoIndex] } : null;
 }
 
 function audioClipTempoAt(clock: TempoMap, beat: number, left: boolean): number {

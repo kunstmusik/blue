@@ -523,9 +523,16 @@ function prepareStandardCSDOrchestraInputs(
     tempoMap = getTempoMapFromScoreText(baseGlobalSco);
   }
 
-  scoreGlobalPrefix =
-    getBoundedScoreGlobalScore(compileData, arrangementGlobalSco, startTime, endTime) ??
-    scoreGlobalPrefix;
+  const boundedScore = getBoundedScoreGlobalScore(
+    compileData,
+    arrangementGlobalSco,
+    startTime,
+    endTime,
+  );
+  if (boundedScore) {
+    scoreGlobalPrefix = boundedScore.globalScore;
+    tempoMap = boundedScore.clock;
+  }
   // Pruned tracks still hold their scheduling share of the render length.
   const totalDur = Math.max(getNoteListDuration(blueData, noteList), prunedDurationSink.value);
   const processingStart = startTime;
