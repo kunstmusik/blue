@@ -14,6 +14,11 @@ import { AddProcessor } from '../note-processors/add-processor';
 import { MultiplyProcessor } from '../note-processors/multiply-processor';
 import { RandomAddProcessor } from '../note-processors/random-add-processor';
 import { prepareSharedScore } from '../score/runtime-score';
+import {
+  MAX_RUNTIME_SCORE_EVENTS,
+  MAX_RUNTIME_SCORE_PFIELDS,
+  MAX_RUNTIME_SCORE_TOTAL_PFIELDS,
+} from '../score/runtime-score-provenance';
 import { Track } from '../score/track/track';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
 import { GenericScore } from '../sound-objects/generic-score';
@@ -104,6 +109,64 @@ function prepared(data: ReturnType<typeof fixture>['data'], clips: ClipPlaybackS
 }
 
 describe('portable Clips playback', () => {
+  it.each(['events', 'p-fields'] as const)(
+    'counts the AudioClip reader toward the scene-wide %s limit',
+    (limit) => {
+      const { data, group, other, audio, definition } = clipFixture();
+      const instrument = new GenericInstrument();
+      instrument.setText('out 0');
+      data.getArrangement().addInstrument(instrument, '1');
+      definition.setSubjectiveDuration(TimeDuration.beats(1));
+      definition.setTimeBehavior(TimeBehavior.NONE);
+      const scene = data.getClips().addScene();
+      const sound = new Instance();
+      sound.setSoundObject(definition);
+      sound.setSubjectiveDuration(TimeDuration.beats(1));
+      sound.setTimeBehavior(TimeBehavior.NONE);
+      data.getClips().setCell(scene.id, {
+        kind: 'clip',
+        id: 'score',
+        groupId: group.getUniqueId(),
+        trackId: group[0]!.getUniqueId(),
+        mode: 'oneShot',
+        item: sound,
+      });
+      data.getClips().setCell(scene.id, {
+        kind: 'clip',
+        id: 'reader',
+        groupId: other.getUniqueId(),
+        trackId: other[0]!.getUniqueId(),
+        mode: 'oneShot',
+        item: audio,
+      });
+      const baseRow = 'i1 0 1';
+      // The non-ASCII filename contributes its UTF-8 byte count to the reader.
+      const readerFields = 14 + new TextEncoder().encode(playbackPath).length;
+      const fullRows = Math.floor(
+        (MAX_RUNTIME_SCORE_TOTAL_PFIELDS - readerFields) / MAX_RUNTIME_SCORE_PFIELDS,
+      );
+      const lastRow =
+        MAX_RUNTIME_SCORE_TOTAL_PFIELDS - readerFields - fullRows * MAX_RUNTIME_SCORE_PFIELDS;
+      const scoreText = (extra: number) =>
+        limit === 'events'
+          ? `${baseRow}\n`.repeat(MAX_RUNTIME_SCORE_EVENTS - 1 + extra)
+          : `${baseRow}${' 1'.repeat(lastRow - 3 + extra)}\n` +
+            `${baseRow}${' 1'.repeat(MAX_RUNTIME_SCORE_PFIELDS - 3)}\n`.repeat(fullRows);
+      definition.setScoreText(scoreText(0));
+      const sceneTarget = { sceneId: scene.id };
+      const options = { layoutManifest: manifest };
+      expect(assessClipPlaybackEligibility(data, sceneTarget, options)).toMatchObject({
+        status: 'passed',
+        reasons: [],
+      });
+      definition.setScoreText(scoreText(1));
+      expect(assessClipPlaybackEligibility(data, sceneTarget, options)).toMatchObject({
+        status: 'blocked',
+        reasons: [expect.objectContaining({ code: 'scene-event-limit-exceeded' })],
+      });
+    },
+  );
+
   it('reports the prepared AudioClip table limit before launch', () => {
     const { data, track, audioSelection } = fixture();
     const audioCell = data.getClips().getCell(audioSelection.sceneId, 'g1', track.getUniqueId());

@@ -61,6 +61,8 @@ export function registerPreparedClipAudio(
 const filenameEncoder = new TextEncoder();
 const filenameDecoder = new TextDecoder();
 const MAX_CLIP_PLAYBACK_PATH_BYTES = 4096;
+/** Fixed numeric p-fields in a Clip reader event, excluding its UTF-8 filename. */
+export const CLIP_AUDIO_READER_FIXED_FIELDS = 14;
 
 // Runtime voice dispatch accepts only numeric p-fields. p4 is the byte count,
 // followed by the host-verified path at p13 and then the channel mode and signed gain.
@@ -290,7 +292,11 @@ export function generateTrackAudioPlaybackNotes(
     const windowsBytes = filename ? undefined : manifest?.windowsPlaybackPathBytes?.get(filePath);
     const windowsScorePaths = !!manifest?.windowsPlaybackPathBytes?.size;
     const note = Note.createNote(
-      filename ? 14 + filename.length : windowsScorePaths ? 13 + (windowsBytes?.length ?? 0) : 12,
+      filename
+        ? CLIP_AUDIO_READER_FIXED_FIELDS + filename.length
+        : windowsScorePaths
+          ? 13 + (windowsBytes?.length ?? 0)
+          : 12,
     );
     const legacyProcessing =
       !prepared &&

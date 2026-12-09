@@ -52,6 +52,7 @@ import {
 } from '../score/runtime-score-provenance';
 import { Track, type TrackItem } from '../score/track/track';
 import {
+  CLIP_AUDIO_READER_FIXED_FIELDS,
   prepareClipAudioReaders,
   registerPreparedClipAudio,
 } from '../score/track/track-audio-playback';
@@ -638,7 +639,7 @@ function assessAudioClipManifest(
   groupId: string,
   trackId: string,
   clipId: string,
-): ClipPlaybackEligibilityReason[] {
+): { reasons: ClipPlaybackEligibilityReason[]; filenameLength?: number } {
   const reasons: ClipPlaybackEligibilityReason[] = [];
   const authoredPath = clip.getAudioFile();
   const media = manifest.observations.get(authoredPath);
@@ -662,7 +663,7 @@ function assessAudioClipManifest(
       'Blue could not read this recording.',
       'Check file permissions or relink to a readable WAV or AIFF recording.',
     );
-    return reasons;
+    return { reasons };
   }
   if (
     media?.status === 'unsupported' ||
@@ -673,7 +674,7 @@ function assessAudioClipManifest(
       'Clips playback requires a mono or stereo recording.',
       'Replace or convert the audio file to 1 or 2 channels.',
     );
-    return reasons;
+    return { reasons };
   }
   if (!media || media.status !== 'verified') {
     addBinBlocker(
@@ -681,7 +682,7 @@ function assessAudioClipManifest(
       'This clip’s recording could not be found.',
       'Relink the AudioClip to an existing mono or stereo audio file.',
     );
-    return reasons;
+    return { reasons };
   }
 
   const fileStartTime = clip.getFileStartTime();
@@ -750,23 +751,29 @@ function assessAudioClipManifest(
         'Relink the AudioClip to a playable local audio file.',
       );
     } else {
-      const bytes = CLIP_FILENAME_ENCODER.encode(path);
+      const windowsBytes = manifest.windowsPlaybackPathBytes?.get(authoredPath);
+      const playbackPath = windowsBytes
+        ? CLIP_FILENAME_DECODER.decode(Uint8Array.from(windowsBytes))
+        : path;
+      const bytes = CLIP_FILENAME_ENCODER.encode(playbackPath);
       if (
         bytes.length === 0 ||
         bytes.length > MAX_CLIP_PLAYBACK_PATH_BYTES ||
-        path.includes('\0') ||
-        CLIP_FILENAME_DECODER.decode(bytes) !== path
+        playbackPath.includes('\0') ||
+        CLIP_FILENAME_DECODER.decode(bytes) !== playbackPath
       ) {
         addBinBlocker(
           'invalid-audio-path',
           'The recording path is invalid or too long for playback.',
           'Move or relink the audio file to a valid UTF-8 path under 4,096 bytes.',
         );
+      } else {
+        return { reasons, filenameLength: bytes.length };
       }
     }
   }
 
-  return reasons;
+  return { reasons };
 }
 
 function assessAudioClipCell(
@@ -780,7 +787,7 @@ function assessAudioClipCell(
   options: ClipPlaybackEligibilityOptions,
   addReason: (reason: ClipPlaybackEligibilityReason) => void,
   deferredChecks: Set<string>,
-): void {
+): number {
   if (!audio.getAudioFile().trim()) {
     addReason({
       kind: 'bin',
@@ -897,9 +904,12 @@ function assessAudioClipCell(
   }
   if (needsPreparedClipAudio(audio)) {
     deferredChecks.add('Time-stretched or reversed audio derivative rendering runs at launch.');
+    deferredChecks.add('Prepared audio reader filename p-fields are counted at launch.');
   }
 
-  if (!audio.getAudioFile().trim()) return;
+  if (!audio.getAudioFile().trim()) return 0;
+  // Even an unresolved playback filename requires at least one encoded byte.
+  const minimumFields = CLIP_AUDIO_READER_FIXED_FIELDS + 1;
   if (options.layoutManifest == null) {
     deferredChecks.add(
       'Host audio file existence, channel layout, and excerpt bounds are verified by the host or at launch.',
@@ -914,18 +924,20 @@ function assessAudioClipCell(
       trackId: cell.trackId,
       clipId: cell.id,
     });
-    return;
+    return minimumFields;
   }
-  for (const mediaReason of assessAudioClipManifest(
+  const { reasons, filenameLength } = assessAudioClipManifest(
     audio,
     options.layoutManifest,
     sceneId,
     cell.groupId,
     cell.trackId,
     cell.id,
-  )) {
-    addReason(mediaReason);
-  }
+  );
+  for (const reason of reasons) addReason(reason);
+  return filenameLength === undefined
+    ? minimumFields
+    : CLIP_AUDIO_READER_FIXED_FIELDS + filenameLength;
 }
 
 function assessSoundObjectCell(
@@ -1273,6 +1285,7 @@ function assessSoundObjectCell(
  *
  * Shares the project profile, Track ownership, `NoteProcessorChain`, `Instance` chain, `AudioClip`,
  * `PianoRoll`, `GenericScore`, and Track/Arrangement instrument resolution rules with launch preparation.
+ * Counts audio readers toward scene event and p-field limits, using the resolved playback filename when available.
  * Never calls `buildRuntimeScoreCSD`, `buildRuntimeClipCSDAsync`, `Arrangement.generateOrchestraAsync`,
  * or any JS/Python/Clojure runtime.
  *
@@ -1440,7 +1453,8 @@ export function assessClipPlaybackEligibility(
       }
 
       if (cell.item instanceof AudioClip) {
-        assessAudioClipCell(
+        totalSceneEvents += 1;
+        totalSceneFields += assessAudioClipCell(
           cell,
           cell.item,
           scene.id,
