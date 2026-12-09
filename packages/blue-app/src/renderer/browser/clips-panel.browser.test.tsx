@@ -2469,7 +2469,8 @@ it('keeps a scene draft through an unrelated revision and a refused commit', asy
   const apply = editor.getByRole('button', { name: 'Apply' });
   await name.fill('New verse');
 
-  act(() => fixture.publish(1));
+  // An optimistic edit can acknowledge its revision without publishing a renderer snapshot.
+  act(() => acceptProjectDocumentRevision(23, 1));
   await expect.element(name).toHaveValue('New verse');
   await apply.click();
   await expect.element(editor.getByRole('alert')).toHaveTextContent('Rename could not be saved.');
@@ -2478,10 +2479,12 @@ it('keeps a scene draft through an unrelated revision and a refused commit', asy
     expect.objectContaining({ expectedRevision: 1 }),
   );
 
+  await name.fill('Revised verse');
+  await expect.element(editor.getByRole('alert')).not.toBeInTheDocument();
   await apply.click();
   await expect.element(editor).not.toBeInTheDocument();
   await expect
-    .element(page.getByRole('button', { name: 'New verse, scene actions' }))
+    .element(page.getByRole('button', { name: 'Revised verse, scene actions' }))
     .toBeVisible();
 });
 
@@ -2506,6 +2509,63 @@ it('serializes two quick stop-marker toggles against the current bin', async () 
     expect.objectContaining({ type: 'setStop', expected: { kind: 'keep' } }),
     expect.objectContaining({ type: 'clearCell', expected: { kind: 'stop' } }),
   ]);
+});
+
+it('keeps the opened menu stop-marker intent when someone else adds it', async () => {
+  const fixture = placementFixture([]);
+  useCanonicalClipCommits(fixture);
+  mount();
+  await page.getByRole('button', { name: 'Verse, Band / Keep, Keep Playing' }).click({
+    button: 'right',
+  });
+  const add = page.getByRole('menuitem', { name: 'Add stop marker in Verse on Keep' });
+  await expect.element(add).toBeVisible();
+
+  act(() => {
+    const group = fixture.data.getScore().find((group) => group instanceof TrackLayerGroup)!;
+    fixture.data.getClips().setCell(fixture.scene.id, {
+      kind: 'stop',
+      groupId: group.getUniqueId(),
+      trackId: group[1]!.getUniqueId(),
+    });
+    fixture.publish(1);
+  });
+  await expect.element(add).toBeVisible();
+  await add.click();
+  await expect
+    .element(page.getByRole('button', { name: 'Remove stop marker in Verse on Keep' }))
+    .toBeVisible();
+  expect(commitProjectHistory).not.toHaveBeenCalled();
+});
+
+it('queues a stop-marker edit behind a clip creation using the new revision', async () => {
+  const fixture = placementFixture([]);
+  useCanonicalClipCommits(fixture);
+  const commit = commitProjectHistory.getMockImplementation()!;
+  const pause = Promise.withResolvers<void>();
+  commitProjectHistory.mockImplementationOnce(async (request) => {
+    await pause.promise;
+    return commit(request);
+  });
+  mount();
+  await page.getByRole('button', { name: 'Verse, Band / Keep, Keep Playing' }).dblClick();
+  await vi.waitFor(() => expect(commitProjectHistory).toHaveBeenCalledTimes(1));
+  await page.getByRole('button', { name: 'Remove stop marker in Verse on Stop' }).click();
+  expect(commitProjectHistory).toHaveBeenCalledTimes(1);
+  await act(async () => pause.resolve());
+  await vi.waitFor(() => expect(commitProjectHistory).toHaveBeenCalledTimes(2));
+  expect(
+    commitProjectHistory.mock.calls.map(([request]) => [
+      request.expectedRevision,
+      request.patches[0].clips.type,
+    ]),
+  ).toEqual([
+    [0, 'createClip'],
+    [1, 'clearCell'],
+  ]);
+  await expect
+    .element(page.getByRole('button', { name: 'Add stop marker in Verse on Stop' }))
+    .toBeVisible();
 });
 
 it('focuses an empty bin without changing its marker and uses the rail for stop edits', async () => {
@@ -2754,6 +2814,30 @@ async function openScenePreview() {
   await expect.element(dialog).toBeVisible();
   return dialog;
 }
+
+it('shows the current placement error when a previous preview is stale', async () => {
+  const fixture = placementFixture([{ name: 'Drums', beats: 4, loop: true }], 16);
+  mount();
+  const dialog = await openScenePreview();
+  const beat = dialog.getByRole('spinbutton', { name: 'Insertion beat' });
+  const refresh = dialog.getByRole('button', { name: 'Refresh Preview' });
+  const place = dialog.getByRole('button', { name: 'Place in Score', exact: true });
+  await expect.element(place).toBeEnabled();
+
+  act(() => fixture.publish(1));
+  const alert = dialog.getByRole('alert');
+  await expect.element(alert).toHaveTextContent('The project changed. Refresh the preview.');
+  await beat.fill('-5');
+  await refresh.click();
+  await expect.element(alert).toHaveTextContent('Enter a finite insertion beat at or after zero.');
+
+  preview.mockResolvedValueOnce({ ok: false, reason: 'Could not calculate the new preview.' });
+  await beat.fill('12');
+  await refresh.click();
+  await expect.element(alert).toHaveTextContent('Could not calculate the new preview.');
+  await expect.element(place).toBeDisabled();
+  expect(commitProjectHistory).not.toHaveBeenCalled();
+});
 
 it('explains why a changed duration needs a fresh preview before placement', async () => {
   const { tracks } = placementFixture([{ name: 'Drums', beats: 4, loop: true }], 16);

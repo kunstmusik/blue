@@ -63,7 +63,7 @@ export default function ClipBin({
   onFocus: () => void;
   onSelect: () => void;
   onEdit: (context: ClipsContext) => void;
-  onToggleStop: (context: ClipsContext) => Promise<void>;
+  onToggleStop: (context: ClipsContext, menuIntent?: boolean) => Promise<void>;
   onTransport: () => void;
   onDragStart?: (event: DragEvent<HTMLButtonElement>) => void;
   onDragEnd?: (event: DragEvent<HTMLButtonElement>) => void;
@@ -88,7 +88,11 @@ export default function ClipBin({
       : null;
   const body = useRef<HTMLButtonElement>(null);
   const suppressDragClick = useRef(false);
-  const [menuContext, setMenuContext] = useState<ClipsContext | null>(null);
+  const [menu, setMenu] = useState<{
+    context: ClipsContext;
+    stopIntent?: boolean;
+    stopLabel?: string;
+  } | null>(null);
   const markedStop = cell?.kind === 'stop';
   const mode = cell?.kind === 'clip' ? (cell.mode === 'loop' ? 'Loop' : 'One-shot') : null;
   const name = clipCellName(cell);
@@ -154,7 +158,13 @@ export default function ClipBin({
     <ContextMenu.Root
       modal={false}
       onOpenChange={(open) => {
-        setMenuContext(open ? captureClipsContext() : null);
+        const context = open ? captureClipsContext() : null;
+        setMenu(
+          context && {
+            context,
+            ...(cell?.kind !== 'clip' && { stopIntent: !markedStop, stopLabel: transportLabel }),
+          },
+        );
       }}
     >
       <ContextMenu.Trigger asChild>
@@ -188,7 +198,7 @@ export default function ClipBin({
               handleKey(event);
             }}
             onClick={(event) => {
-              if (menuContext || (event.ctrlKey && event.detail > 0)) return;
+              if (menu || (event.ctrlKey && event.detail > 0)) return;
               activateTransport(captureClipsContext());
             }}
           >
@@ -253,7 +263,7 @@ export default function ClipBin({
             }}
             onClick={(event) => {
               if (suppressDragClick.current && event.detail > 0) return;
-              if (menuContext || (event.ctrlKey && event.detail > 0)) return;
+              if (menu || (event.ctrlKey && event.detail > 0)) return;
               if (event.detail === 0) edit();
               else if (cell?.kind === 'clip') onSelect();
             }}
@@ -318,7 +328,7 @@ export default function ClipBin({
                 label={action.label}
                 disabledReason={action.disabledReason}
                 onSelect={() => {
-                  if (menuContext) action.run(menuContext);
+                  if (menu) action.run(menu.context);
                 }}
               />
             </Fragment>
@@ -326,9 +336,12 @@ export default function ClipBin({
           <ContextMenu.Separator className="editor-context-menu__separator" />
           <ClipsMenuItem
             as={ContextMenu.Item}
-            label={transportLabel}
+            label={menu?.stopLabel ?? transportLabel}
             onSelect={() => {
-              if (menuContext) activateTransport(menuContext);
+              if (!menu) return;
+              if (menu.stopIntent !== undefined)
+                void onToggleStop(menu.context, menu.stopIntent).catch(() => {});
+              else if (cell?.kind === 'clip') onTransport();
             }}
           />
         </ContextMenu.Content>

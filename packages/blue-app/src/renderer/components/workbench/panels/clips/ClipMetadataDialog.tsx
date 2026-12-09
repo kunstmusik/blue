@@ -9,7 +9,10 @@ import {
 } from '../../../../../shared/project-editor';
 import { ClipsDialog, clipField } from './ClipsDialog';
 import { useHostDocument } from '../../../../hooks/use-host-document';
+import { flushProjectDocumentPatches, useProjectStore } from '../../../../stores/project-store';
 import {
+  captureClipsContext,
+  clipCellAt,
   clipTrackRef,
   commitClipsPatch,
   type ClipColumn,
@@ -64,32 +67,52 @@ export default function ClipMetadataDialog({
     ...(clip && mode !== initial.mode ? { mode } : {}),
   };
   const unchanged = Object.keys(changed).length === 0;
-  const current = clip ?? scene;
-  const conflict =
-    current.name !== initial.name || current.color !== initial.color || clip?.mode !== initial.mode;
   const conflictMessage =
     'This item changed while you were editing it. Reopen the editor to use its current values.';
+  const metadataChanged = (candidate: ClipSceneSnapshot | typeof clip) =>
+    !candidate ||
+    candidate.name !== initial.name ||
+    candidate.color !== initial.color ||
+    ('mode' in candidate ? candidate.mode : undefined) !== initial.mode;
+  const conflict = metadataChanged(clip ?? scene);
 
   async function apply() {
     if (submission.current || conflict || unchanged || invalidName) return;
-    const command: ClipsPatch =
-      clip && column
-        ? {
-            type: 'updateClip',
-            sceneId: scene.id,
-            track: clipTrackRef(column, context),
-            clipId: clip.clipId,
-            ...changed,
-          }
-        : { type: 'updateScene', sceneId: scene.id, ...changed };
     const owner = Symbol();
     submission.current = owner;
     const ownsSubmission = () => submission.current === owner;
     setPending(true);
     setError('');
     try {
+      await flushProjectDocumentPatches();
+      if (!ownsSubmission()) return;
+      const current = captureClipsContext();
+      if (current?.documentId !== context.documentId || current.sessionId !== context.sessionId) {
+        throw new Error('The project changed. Reopen the editor to use the current project.');
+      }
+      const liveScene = useProjectStore
+        .getState()
+        .clips.scenes.find((item) => item.id === scene.id);
+      const cell = liveScene && column ? clipCellAt(liveScene, column) : undefined;
+      if (
+        clip
+          ? cell?.kind !== 'clip' || cell.clipId !== clip.clipId || metadataChanged(cell)
+          : metadataChanged(liveScene)
+      ) {
+        throw new Error(conflictMessage);
+      }
+      const command: ClipsPatch =
+        clip && column
+          ? {
+              type: 'updateClip',
+              sceneId: scene.id,
+              track: clipTrackRef(column, current),
+              clipId: clip.clipId,
+              ...changed,
+            }
+          : { type: 'updateScene', sceneId: scene.id, ...changed };
       await commitClipsPatch(
-        context,
+        current,
         command,
         clipsPatchActionLabel(command),
         undefined,
@@ -126,7 +149,10 @@ export default function ClipMetadataDialog({
             value={name}
             aria-invalid={invalidName || undefined}
             aria-describedby={invalidName ? nameErrorId : undefined}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setName(e.target.value);
+              setError('');
+            }}
           />
           {invalidName && (
             <p id={nameErrorId} className="mt-1 text-role-callout text-app-danger">
@@ -136,7 +162,15 @@ export default function ClipMetadataDialog({
         </div>
         <div className="flex items-center gap-3">
           <label htmlFor={colorId}>Color</label>
-          <ColorPickerButton id={colorId} ariaLabel="Color" value={color} onChange={setColor} />
+          <ColorPickerButton
+            id={colorId}
+            ariaLabel="Color"
+            value={color}
+            onChange={(value) => {
+              setColor(value);
+              setError('');
+            }}
+          />
         </div>
         {clip && (
           <div>
@@ -147,7 +181,10 @@ export default function ClipMetadataDialog({
               id={modeId}
               className="w-full"
               value={mode}
-              onValueChange={(value) => setMode(value === 'loop' ? 'loop' : 'oneShot')}
+              onValueChange={(value) => {
+                setMode(value === 'loop' ? 'loop' : 'oneShot');
+                setError('');
+              }}
               options={[
                 { value: 'oneShot', label: 'One-shot' },
                 { value: 'loop', label: 'Loop' },

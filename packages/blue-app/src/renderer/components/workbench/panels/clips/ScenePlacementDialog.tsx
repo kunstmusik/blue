@@ -254,7 +254,7 @@ export default function ScenePlacementDialog({
         void place();
       }}
       disabled={committing || !canPlace || !proposal || proposal.blockers.length > 0}
-      error={stale ? 'The project changed. Refresh the preview.' : error}
+      error={error || (stale ? 'The project changed. Refresh the preview.' : '')}
     >
       <label htmlFor={beatId} className="block">
         Insertion beat

@@ -273,6 +273,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   const dragByElement = useRef(new WeakMap<HTMLElement, string>());
   const ownedDragId = useRef<string | null>(null);
   const slotCommands = useRef(Promise.resolve());
+  const queuedStopMarkers = useRef(new Map<string, { marked: boolean }>());
   const host = useHostDocument();
   const receivingHost = useRef<{ window: Window; closed: boolean } | null>(null);
   useLayoutEffect(() => {
@@ -833,8 +834,10 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     }
   }
 
-  function toggleStop(context: ClipsContext, sceneId: string, column: ClipColumn) {
-    // Resolve each toggle after earlier bin edits have settled.
+  function enqueueSlotCommand(
+    context: ClipsContext,
+    command: (current: ClipsContext, stillOpen: () => boolean) => Promise<void>,
+  ) {
     const owner = receivingHost.current;
     const stillOpen = () => active.current && (!owner || (!owner.closed && !owner.window.closed));
     const submission = slotCommands.current
@@ -843,30 +846,12 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         await flushProjectDocumentPatches({ allowDuringSettlement: true });
         const current = captureClipsContext();
         if (
-          !stillOpen() ||
-          !current ||
-          current.documentId !== context.documentId ||
-          current.sessionId !== context.sessionId
-        )
-          return;
-        const scene = useProjectStore.getState().clips.scenes.find((entry) => entry.id === sceneId);
-        if (!scene) return;
-        const cell = clipCellAt(scene, column);
-        if (cell?.kind === 'clip') throw new Error('This bin now contains a clip.');
-        const patch = {
-          type: cell?.kind === 'stop' ? ('clearCell' as const) : ('setStop' as const),
-          sceneId,
-          track: clipTrackRef(column, current),
-          expected: expectedClipCell(cell),
-        };
-        await commitClipsPatch(
-          current,
-          patch,
-          clipsPatchActionLabel(patch),
-          undefined,
-          stillOpen,
-          true,
-        );
+          stillOpen() &&
+          current?.documentId === context.documentId &&
+          current.sessionId === context.sessionId
+        ) {
+          await command(current, stillOpen);
+        }
       });
     slotCommands.current = submission;
     void submission
@@ -879,7 +864,44 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     return submission;
   }
 
-  async function createClip(
+  function toggleStop(
+    context: ClipsContext,
+    sceneId: string,
+    column: ClipColumn,
+    observedStop: boolean,
+    menuIntent?: boolean,
+  ) {
+    const key = targetKey({ sceneId, groupId: column.groupId, trackId: column.trackId });
+    const queue = queuedStopMarkers.current;
+    // Rapid rail presses alternate earlier local intents. Menu actions keep their displayed intent.
+    const request = { marked: menuIntent ?? !(queue.get(key)?.marked ?? observedStop) };
+    queue.set(key, request);
+    return enqueueSlotCommand(context, async (current, stillOpen) => {
+      const scene = useProjectStore.getState().clips.scenes.find((entry) => entry.id === sceneId);
+      if (!scene) return;
+      const cell = clipCellAt(scene, column);
+      if (cell?.kind === 'clip') throw new Error('This bin now contains a clip.');
+      if ((cell?.kind === 'stop') === request.marked) return;
+      const patch: ClipsPatch = {
+        type: request.marked ? 'setStop' : 'clearCell',
+        sceneId,
+        track: clipTrackRef(column, current),
+        expected: expectedClipCell(cell),
+      };
+      await commitClipsPatch(
+        current,
+        patch,
+        clipsPatchActionLabel(patch),
+        undefined,
+        stillOpen,
+        true,
+      );
+    }).finally(() => {
+      if (queue.get(key) === request) queue.delete(key);
+    });
+  }
+
+  function createClip(
     context: ClipsContext,
     sceneId: string,
     column: ClipColumn,
@@ -887,38 +909,34 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     objectType: string,
   ) {
     if (cell?.kind === 'clip') return;
-    await slotCommands.current.catch(() => {});
-    const current = captureClipsContext();
-    if (
-      !active.current ||
-      !current ||
-      current.documentId !== context.documentId ||
-      current.sessionId !== context.sessionId
-    )
-      return;
-    const currentScene = useProjectStore
-      .getState()
-      .clips.scenes.find((entry) => entry.id === sceneId);
-    if (!currentScene || clipCellAt(currentScene, column)?.kind !== cell?.kind) return;
-    const target = targetKey({ sceneId, groupId: column.groupId, trackId: column.trackId });
-    const clipId = createClipId();
-    if (
-      !(await submit(current, {
+    void enqueueSlotCommand(context, async (current, stillOpen) => {
+      const scene = useProjectStore.getState().clips.scenes.find((entry) => entry.id === sceneId);
+      if (!scene || clipCellAt(scene, column)?.kind !== cell?.kind) {
+        throw new Error('The bin changed. Choose a bin to create the clip.');
+      }
+      const target = targetKey({ sceneId, groupId: column.groupId, trackId: column.trackId });
+      const clipId = createClipId();
+      const patch: ClipsPatch = {
         type: 'createClip',
         sceneId,
         track: clipTrackRef(column, current),
         expected: { kind: cell?.kind ?? 'keep' },
         clipId,
         objectType,
-      })) ||
-      !active.current ||
-      focusedTarget.current !== target
-    )
-      return;
-
-    const scene = useProjectStore.getState().clips.scenes.find((entry) => entry.id === sceneId);
-    const created = scene && clipCellAt(scene, column);
-    if (created?.kind === 'clip' && created.clipId === clipId) selectClip(created, true);
+      };
+      await commitClipsPatch(
+        current,
+        patch,
+        clipsPatchActionLabel(patch),
+        undefined,
+        stillOpen,
+        true,
+      );
+      if (!stillOpen() || focusedTarget.current !== target) return;
+      const updated = useProjectStore.getState().clips.scenes.find((entry) => entry.id === sceneId);
+      const created = updated && clipCellAt(updated, column);
+      if (created?.kind === 'clip' && created.clipId === clipId) selectClip(created, true);
+    });
   }
 
   function focusDestination(target: GridTarget) {
@@ -2042,7 +2060,9 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                             if (cell?.kind === 'clip') selectClip(cell, true);
                             else void createClip(context, s.id, c, cell, 'PianoRoll');
                           }}
-                          onToggleStop={(context) => toggleStop(context, s.id, c)}
+                          onToggleStop={(context, menuIntent) =>
+                            toggleStop(context, s.id, c, cell?.kind === 'stop', menuIntent)
+                          }
                           onDragStart={
                             cell?.kind === 'clip'
                               ? (event) =>
@@ -2141,7 +2161,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
             scene={dialogScene}
             column={dialogColumn}
             clip={dialogCell?.kind === 'clip' ? dialogCell : undefined}
-            context={{ ...dialog.context, revision: documentRevision }}
+            context={dialog.context}
             onClose={dismiss}
           />
         ) : null)}
