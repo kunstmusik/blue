@@ -24,6 +24,7 @@ import {
   createSharedPlaybackStemWav,
 } from '../../../blue-data/src/test-support/shared-playback-project';
 import { decodeWavFile } from '../../../blue-data/src/test-support/csd-render-fixtures';
+import { makeProjectAudioHost, parkedProjectAudio } from '../test-support/project-audio';
 import {
   createDefaultProgramSettings,
   type ProjectAudioLifetime,
@@ -185,6 +186,55 @@ it('declines lifetime overrides when shared playback is disabled', async () => {
       await app.shared.command({ ...status.fence!, type: 'set-lifetime', lifetime: 'alwaysOn' }),
     ).toMatchObject({ ok: false, reason: /unavailable/i });
     expect(app.shared.status().override).toBe(status.override);
+  } finally {
+    await app.dispose();
+  }
+});
+
+it.each(lifetimes)('releases a failed Play attempt according to %s lifetime', async (lifetime) => {
+  const bridge = new EngineBridge(window, 'unused-sidecar');
+  const host = makeProjectAudioHost(parkedProjectAudio({ sessionId: 1n, generation: 1n }, 1n));
+  vi.spyOn(bridge, 'startSharedPlayback').mockResolvedValue({ ...host, publish: vi.fn() });
+  const app = harness(new BlueData(), bridge, null, () => true);
+  try {
+    app.shared.syncProject();
+    await app.selectLifetime(lifetime);
+    host.control.mockImplementationOnce(async (command) => ({
+      kind: command.kind,
+      identity: command.commandId,
+      code: 'reserved',
+      runToken: 0n,
+      revision: 1n,
+      reason: 'none',
+      members: [],
+    }));
+    vi.useFakeTimers();
+    const failedPlay = expect(app.shared.play()).rejects.toThrow(/did not confirm/);
+    await vi.advanceTimersByTimeAsync(1100);
+    await failedPlay;
+    expect(app.shared.status().readiness).toBe(lifetime === 'renderOnPlay' ? 'off' : 'ready');
+    expect(host.dispose).toHaveBeenCalledTimes(lifetime === 'renderOnPlay' ? 1 : 0);
+  } finally {
+    vi.useRealTimers();
+    await app.dispose();
+  }
+});
+
+it('releases cold project audio when the Score Play command loses its revision fence', async () => {
+  const bridge = new EngineBridge(window, 'unused-sidecar');
+  const parked = parkedProjectAudio({ sessionId: 1n, generation: 1n }, 1n);
+  const host = makeProjectAudioHost(parked);
+  host.read
+    .mockResolvedValueOnce(parked)
+    .mockResolvedValueOnce(parked)
+    .mockResolvedValueOnce({ ...parked, appliedRevision: 2n });
+  vi.spyOn(bridge, 'startSharedPlayback').mockResolvedValue({ ...host, publish: vi.fn() });
+  const app = harness(new BlueData(), bridge, null, () => true);
+  try {
+    await expect(app.shared.play()).rejects.toThrow(/applied revision changed/);
+    expect(app.shared.status().readiness).toBe('off');
+    expect(host.control).not.toHaveBeenCalled();
+    expect(host.dispose).toHaveBeenCalledOnce();
   } finally {
     await app.dispose();
   }

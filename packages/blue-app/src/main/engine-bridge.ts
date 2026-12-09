@@ -941,9 +941,12 @@ export class EngineBridge {
       }
       if (names.size === 0) coldAutomations.delete(id);
     };
-    for (let attempt = 0; attempt < 25 && isCurrent(); attempt += 1) {
+    const deadline = Date.now() + 1500;
+    while (isCurrent()) {
       const result = await client.getMixerRevisionStatus();
-      if (!result.ok || !result.status.configured || !isCurrent()) return;
+      if (!isCurrent()) return;
+      if (!result.ok) throw new Error(`Live Mixer readiness check failed: ${result.message}`);
+      if (!result.status.configured) throw new Error('Blue Engine did not configure Live Mixer.');
       if (result.status.ready) {
         const { status } = result;
         const capture = capturePath
@@ -1143,6 +1146,8 @@ export class EngineBridge {
         }
         return;
       }
+      if (Date.now() >= deadline)
+        throw new Error('Blue Engine did not confirm Live Mixer readiness.');
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
   }
@@ -2974,14 +2979,8 @@ export class EngineBridge {
 
       if (liveMixer) {
         await this.startLiveMixer(liveMixer, client, capturedSession, Boolean(runtime));
-        if (this.activeSession !== capturedSession) {
-          return {
-            ok: false,
-            fenced: true,
-            failureKind: 'project',
-            errorMessage: 'Playback session is no longer current.',
-          };
-        }
+        const afterMixerFenced = await abortIfFenced();
+        if (afterMixerFenced) return afterMixerFenced;
       }
 
       this.setPlayingState(true);

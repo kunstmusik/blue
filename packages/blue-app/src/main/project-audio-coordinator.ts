@@ -255,12 +255,20 @@ export class ProjectAudioCoordinator {
       return Promise.resolve(null);
     }
     if (this.host && command) return this.control(fence, command);
+    return this.releaseIfIdle(fence);
+  }
+
+  /** Failed requests can release their parked cold host without stopping another use. */
+  releaseIfIdle(
+    fence: ProjectAudioFence,
+    canRelease: () => boolean = () => true,
+  ): Promise<ProjectAudioControlOutcome | null> {
     return this.enqueue(async () => {
       if (!this.matches(fence)) return stale('Project audio generation changed.');
       if (this.host && inUse(this.native)) {
         return { status: 'unavailable', reason: 'A current native Stop is required.' };
       }
-      if (this.host && this.effectiveLifetime === 'renderOnPlay') {
+      if (this.host && this.effectiveLifetime === 'renderOnPlay' && canRelease()) {
         this.retire();
         this.publish();
       }

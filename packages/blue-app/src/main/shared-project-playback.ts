@@ -217,6 +217,7 @@ export class SharedProjectPlayback {
   private projected: string | undefined;
   private matchingProfile: { documentId: string; revision: number; approved: boolean } | undefined;
   private editQueue = Promise.resolve();
+  private readonly playbackStarts = new Set<ProjectAudioFence>();
   private nextTrackIntent = 0n;
   private readonly trackIntents = new Map<string, string>();
   private readonly trackIssues = new Map<string, NonNullable<SharedPlaybackTrackStatus['issue']>>();
@@ -710,51 +711,50 @@ export class SharedProjectPlayback {
     const fence = this.audioFence();
     if (!fence || !this.deps.enabled()) return null;
     if (this.exclusive) return false;
-    const state = await this.coordinator.acquire(fence);
-    if (!state) return false;
-    if (!canStart()) {
-      await this.coordinator.stop(fence);
-      return false;
+    this.playbackStarts.add(fence);
+    let playing = false;
+    try {
+      const state = await this.coordinator.acquire(fence);
+      if (!state || !canStart()) return false;
+      await this.editQueue;
+      const graph = this.graph;
+      if (state.readiness !== 'ready' || !state.native || !graph) return null;
+      const native = await graph.handle.read();
+      const current = () =>
+        canStart() &&
+        this.graph === graph &&
+        !graph.signal.aborted &&
+        this.deps.readProject().revision === graph.scoreDocumentRevision;
+      if (!current()) return false;
+      playing = native.transport === 'playing' && native.scoreParticipating;
+      if (playing) return true;
+      const { prepared } = graph;
+      if (native.transport === 'stopped' && this.deps.readProject().data?.isLoopRendering()) {
+        const loop = await this.musical(fence, native, {
+          kind: 'set-loop',
+          loop: { startBeat: prepared.startBeat, endBeat: prepared.endBeat },
+        });
+        if (!admitted(loop)) return false;
+      }
+      if (!current()) return false;
+      const result = await this.musical(
+        fence,
+        native,
+        native.transport === 'playing'
+          ? { kind: 'join-score' }
+          : {
+              kind: 'play',
+              positionBeat: prepared.startBeat,
+              boundedEndBeat: prepared.bounded ? prepared.endBeat : undefined,
+            },
+      );
+      if (!admitted(result)) return false;
+      playing = (await this.awaitControl(graph, result.identity)).code === 'applied';
+      return playing;
+    } finally {
+      this.playbackStarts.delete(fence);
+      if (!playing) await this.releaseFailedColdStart(fence);
     }
-    await this.editQueue;
-    const graph = this.graph;
-    if (state.readiness !== 'ready' || !state.native || !graph) return null;
-    const native = await graph.handle.read();
-    const current = () =>
-      canStart() &&
-      this.graph === graph &&
-      !graph.signal.aborted &&
-      this.deps.readProject().revision === graph.scoreDocumentRevision;
-    if (!current()) {
-      await this.coordinator.stop(fence);
-      return false;
-    }
-    if (native.transport === 'playing' && native.scoreParticipating) return true;
-    const { prepared } = graph;
-    if (native.transport === 'stopped' && this.deps.readProject().data?.isLoopRendering()) {
-      const loop = await this.musical(fence, native, {
-        kind: 'set-loop',
-        loop: { startBeat: prepared.startBeat, endBeat: prepared.endBeat },
-      });
-      if (!admitted(loop)) return false;
-    }
-    if (!current()) {
-      await this.coordinator.stop(fence);
-      return false;
-    }
-    const result = await this.musical(
-      fence,
-      native,
-      native.transport === 'playing'
-        ? { kind: 'join-score' }
-        : {
-            kind: 'play',
-            positionBeat: prepared.startBeat,
-            boundedEndBeat: prepared.bounded ? prepared.endBeat : undefined,
-          },
-    );
-    if (!admitted(result)) return false;
-    return (await this.awaitControl(graph, result.identity)).code === 'applied';
   }
 
   async stop(): Promise<boolean> {
@@ -879,7 +879,11 @@ export class SharedProjectPlayback {
           : targets.every((target) => this.trackIntents.get(target) === id);
       },
     };
-    const result = await this.performCommand(request, intent);
+    const startupFence = request.type === 'launch' ? this.audioFence() : null;
+    if (startupFence) this.playbackStarts.add(startupFence);
+    const result = await this.performCommand(request, intent).finally(() => {
+      if (startupFence) this.playbackStarts.delete(startupFence);
+    });
     if (!result.ok) {
       for (const trackId of targets.filter((target) => intent.current(target))) {
         this.trackIssues.set(trackId, {
@@ -889,8 +893,12 @@ export class SharedProjectPlayback {
         });
       }
       this.publishStatus();
-      if (request.type === 'launch' && intent.current()) {
-        await this.releaseFailedColdLaunch(intent.id, result.reason);
+      if (startupFence && intent.current()) {
+        await this.releaseFailedColdStart(
+          startupFence,
+          () => this.nextTrackIntent.toString() === intent.id,
+          result.reason,
+        );
         const latest = this.status();
         if (
           targets.length > 0 &&
@@ -908,25 +916,29 @@ export class SharedProjectPlayback {
     return result;
   }
 
-  private async releaseFailedColdLaunch(intentId: string, reason: string): Promise<void> {
-    const fence = this.audioFence();
+  private async releaseFailedColdStart(
+    fence: ProjectAudioFence,
+    isCurrent: () => boolean = () => true,
+    reason?: string,
+  ): Promise<void> {
     const audio = this.coordinator.snapshot();
     if (
-      !fence ||
+      audio.generation !== fence.generation ||
       audio.effectiveLifetime !== 'renderOnPlay' ||
       audio.native?.transport !== 'stopped'
     )
       return;
-    const current = await this.coordinator.refresh(fence);
-    if (
-      this.nextTrackIntent.toString() !== intentId ||
-      this.graph?.preparingClips.size ||
-      current?.native?.transport !== 'stopped' ||
-      current.native.tracks.some(({ pending }) => pending)
-    )
-      return;
-    this.reason = reason;
-    await this.coordinator.stop(fence);
+    await this.coordinator.refresh(fence);
+    await this.coordinator.releaseIfIdle(fence, () => {
+      if (
+        !isCurrent() ||
+        [...this.playbackStarts].some((start) => start.generation === fence.generation) ||
+        this.graph?.preparingClips.size
+      )
+        return false;
+      if (reason) this.reason = reason;
+      return true;
+    });
   }
 
   private intentTargets(request: SharedPlaybackIntent, status: SharedPlaybackStatus): string[] {

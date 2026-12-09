@@ -993,6 +993,7 @@ const SHUTDOWN_STEP_TIMEOUT_MS = 2_000;
 let playbackStartPromise: Promise<boolean> | null = null;
 const engineRecoveryCoordinator = new EngineRecoveryCoordinator();
 let activeAuditionPlayback = false;
+let timelineStartupOwner: symbol | null = null;
 let javaScriptRuntimeReady: Promise<void> | null = null;
 let javaScriptSession: JavaScriptSession | null = null;
 let javaRuntimeSessionManager: JavaRuntimeSessionManager | null = null;
@@ -1362,6 +1363,7 @@ const clipPlayback = new ClipPlaybackController({
         prepared.startup.meterBindingMap &&
         buildMeterBindingMapPayload(data, prepared.startup.meterBindingMap);
       mcpPlaybackController.clearMcpPlaybackGrant();
+      timelineStartupOwner = null;
       activeAuditionPlayback = true;
       broadcastToWorkbenchWindows('playback-status', {
         status: 'starting',
@@ -4345,15 +4347,17 @@ async function startPlayback(
   const canonicalDataAtStart = getCurrentData();
   const projectSessionAtStart = getCurrentProjectSessionId();
   const attemptGeneration = timelinePerformanceGeneration;
+  const owner = Symbol();
+  timelineStartupOwner = owner;
   const audition = data !== canonicalDataAtStart;
   activeAuditionPlayback = audition;
   let registeredPerformance = false;
 
   const isSessionCurrent = (): boolean =>
+    timelineStartupOwner === owner &&
     timelinePerformanceGeneration === attemptGeneration &&
     getCurrentProjectSessionId() === projectSessionAtStart &&
-    getCurrentData() === canonicalDataAtStart &&
-    !(data !== getCurrentData() && !activeAuditionPlayback);
+    getCurrentData() === canonicalDataAtStart;
 
   const attemptFence: McpPlaybackFence = {
     check: () =>
@@ -4364,7 +4368,7 @@ async function startPlayback(
 
   const documentAtStart = projectSession.read();
   const endMixerPreparation =
-    !activeAuditionPlayback && documentAtStart.documentId
+    !audition && documentAtStart.documentId
       ? engineBridge.beginMixerPreparation(documentAtStart.documentId)
       : undefined;
 
@@ -4400,7 +4404,7 @@ async function startPlayback(
           });
 
           clearOrFlushTimelineOutputBatch?.(true);
-          if (!activeAuditionPlayback) {
+          if (!audition) {
             mcpConsoleTail.clear();
           }
           mainWindow!.webContents.send('engine-output-reset', { tabName: 'Csound' });
@@ -4428,7 +4432,7 @@ async function startPlayback(
             engineBridge?.probeLiveMixerRevisionSupport(),
           ]);
           emitMetering = meters ?? false;
-          if (mixerSupported && !activeAuditionPlayback && documentAtStart.documentId) {
+          if (mixerSupported && !audition && documentAtStart.documentId) {
             ensureMixerEditorIdentities(data);
             liveMixer = engineBridge?.getLiveMixerCompileOptions();
           }
@@ -4458,7 +4462,7 @@ async function startPlayback(
                 );
           };
           extraRealtimeOptions = buildRealtimeEngineOptions(data, getCurrentProjectDirectory());
-          const timeline = !activeAuditionPlayback && documentAtStart.documentId !== null;
+          const timeline = !audition && documentAtStart.documentId !== null;
           const properties = data.getProjectProperties();
           if (timeline) {
             runtimeFallbackReason = runtimeScoreProfileReason({
@@ -4660,7 +4664,11 @@ async function startPlayback(
     broadcastPlaybackError(err);
     return false;
   } finally {
-    if (audition && !registeredPerformance) activeAuditionPlayback = false;
+    if (timelineStartupOwner === owner) {
+      if (audition && !registeredPerformance && timelinePerformanceGeneration === attemptGeneration)
+        activeAuditionPlayback = false;
+      timelineStartupOwner = null;
+    }
     endMixerPreparation?.();
   }
 }

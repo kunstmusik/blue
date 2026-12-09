@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type {
   EngineStateSnapshot,
+  MixerRevisionStatus,
   RuntimeScoreCandidate,
   RuntimeScoreControl,
   RuntimeScoreOwner,
@@ -12,6 +13,7 @@ import {
   AudioClip,
   BlueData,
   CurveType,
+  Effect,
   GenericInstrument,
   GenericScore,
   Parameter,
@@ -22,6 +24,7 @@ import {
   TimeDuration,
   TimePosition,
   TrackLayerGroup,
+  describeLiveMixerEffect,
   prepareRuntimeScore,
 } from '@blue/data';
 import { EngineBridge, type RuntimeScoreClipsObservation } from './engine-bridge';
@@ -1713,6 +1716,93 @@ i1 0 1
     documentId: 'runtime-test',
     isCurrent: () => true,
   };
+
+  it.each(['ready', 'timeout'])(
+    'retains staged Mixer controls past 250 ms until startup is %s',
+    async (outcome) => {
+      const status: MixerRevisionStatus = {
+        configured: true,
+        ready: false,
+        tail: false,
+        cold: false,
+        engineGeneration: 1n,
+        audibleRevision: 0n,
+        maxSites: 4,
+        maxEntries: 4,
+        maxReceipts: 4,
+      };
+      const getMixerRevisionStatus = vi.fn(async () => ({ ok: true, status }));
+      const setChannels = vi.fn(async () => ({ ok: true }));
+      const { bridge, session } = createRuntimeBridge({
+        getMixerRevisionStatus,
+        setChannels,
+        supportsLiveMixerRevision: () => true,
+        supportsLiveMixerInstruments: () => false,
+      });
+      await session.spawn();
+      await session.awaitReady();
+      vi.spyOn(bridge, 'startEngine').mockImplementation(async () => {
+        Object.assign(bridge, { activeSession: session });
+        return { ok: true };
+      });
+      const effect = new Effect();
+      const id = effect.getRuntimeIdentity();
+      const entry = {
+        id,
+        kind: 'effect' as const,
+        enabled: true,
+        definitionKey: describeLiveMixerEffect(effect),
+      };
+      const endPreparation = bridge.beginMixerPreparation('doc');
+      vi.useFakeTimers();
+      try {
+        const started = bridge.playCSD(
+          runtimeCsd,
+          undefined,
+          undefined,
+          undefined,
+          [],
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {
+            documentId: 'doc',
+            revision: 0,
+            endpoint: [{ key: 'master:pre', entries: [entry] }],
+            owners: new Map([[id, { entry, token: 0, bindings: new Map([['gain', 'channel']]) }]]),
+          },
+        );
+        await vi.waitFor(() => expect(getMixerRevisionStatus).toHaveBeenCalled());
+        await bridge.writeLiveMixerEffectValues(effect, [{ parameterId: 'gain', value: 0.75 }]);
+        await vi.advanceTimersByTimeAsync(400);
+        expect(bridge.hasLiveMixerRevision()).toBe(false);
+        expect(bridge.acceptsLiveMixerEdits('doc')).toBe(true);
+        if (outcome === 'ready') {
+          getMixerRevisionStatus.mockResolvedValue({
+            ok: true,
+            status: { ...status, ready: true },
+          });
+          await vi.advanceTimersByTimeAsync(20);
+          await expect(started).resolves.toMatchObject({ ok: true });
+          expect(setChannels).toHaveBeenCalledWith(
+            [{ name: 'channel', value: 0.75 }],
+            expect.objectContaining({ canSend: expect.any(Function) }),
+          );
+        } else {
+          const rejected = expect(started).rejects.toThrow(/did not confirm Live Mixer readiness/);
+          await vi.advanceTimersByTimeAsync(1200);
+          await rejected;
+          expect(bridge.getActiveSession()).toBeNull();
+          expect(setChannels).not.toHaveBeenCalled();
+        }
+      } finally {
+        endPreparation();
+        vi.useRealTimers();
+        await bridge.killAndWait();
+      }
+    },
+  );
 
   it.each(['Score', 'Clips'])(
     'keeps replacement %s playback when discarding an old Clips startup',
