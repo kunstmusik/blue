@@ -1,6 +1,6 @@
 import { execFile, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +15,7 @@ import {
   TrackLayerGroup,
 } from '@blue/data';
 import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
-import { decodeWavFile } from '@blue/data/test-support';
+import { decodeWavBuffer, decodeWavFile } from '@blue/data/test-support';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import type { ClipPlaybackStatus } from '../shared/clip-playback';
 import { mapClipOutputPhaseToSourcePosition } from '../shared/project-editor/audio-clip-playback-clock';
@@ -626,7 +626,7 @@ describe('real Clips runtime feedback acoustic sync (T017)', () => {
             join(directory, sourceName),
             markerFixtureWave(sourceRate, 4.5, Object.values(sourceMarkers)),
           );
-          const renderedWav = join(directory, `rendered-${outputRate}.wav`).replaceAll('\\', '/');
+          const renderedWav = join(directory, `rendered-${outputRate}.wav`);
 
           const data = new BlueData();
           const props = data.getProjectProperties();
@@ -717,7 +717,21 @@ describe('real Clips runtime feedback acoustic sync (T017)', () => {
               });
               if (!result.eligible) return result;
               if (!compiled) {
-                const recorder = `\ninstr 99\n  aL, aR monitor\n  fout "${renderedWav}", 14, aL, aR\nendin\nalwayson 99\n`;
+                const recorder = `
+chn_k "testRecorderStop", 1
+chn_k "testRecorderFrames", 2
+instr 99
+  kFrames init 0
+  aL, aR monitor
+  fout ${JSON.stringify(renderedWav.replaceAll('\\', '/'))}, 14, aL, aR
+  kFrames += ksmps
+  if chnget:k("testRecorderStop") == 1 then
+    chnset kFrames, "testRecorderFrames"
+    turnoff
+  endif
+endin
+alwayson 99
+`;
                 return {
                   ...result,
                   startup: {
@@ -879,7 +893,7 @@ describe('real Clips runtime feedback acoustic sync (T017)', () => {
               clipId: 'direct-4bar',
             }),
           ).toEqual({ ok: true });
-          await vi.waitFor(
+          const endObservationFrame = await vi.waitFor(
             () => {
               const snap4 = snapshots
                 .filter(
@@ -889,14 +903,42 @@ describe('real Clips runtime feedback acoustic sync (T017)', () => {
               expect(snap4?.timing?.observationFrame).toBeGreaterThan(
                 before4BarFrame + Math.round(outputRate * 1.75),
               );
+              return snap4!.timing!.observationFrame;
             },
             { timeout: 6000 },
           );
 
-          await bridge.stopEngine();
+          // Close the stock recorder independently of the engine's Stop handshake.
+          expect(await bridge.setChannel('testRecorderStop', 1)).toMatchObject({ ok: true });
+          const recording = await vi.waitFor(
+            async () => {
+              const frames = await bridge.getChannel('testRecorderFrames');
+              expect(frames, 'Recorder reached its final block').toBeGreaterThanOrEqual(
+                endObservationFrame,
+              );
+              const bytes = await readFile(renderedWav);
+              expect(bytes.readUInt32LE(4) + 8, 'Finalized RIFF length').toBe(bytes.length);
+              const wav = decodeWavBuffer(bytes);
+              expect(wav.sampleRate).toBe(outputRate);
+              expect(wav.channels).toBe(2);
+              expect(wav.samples.length / wav.channels).toBe(frames);
+              return { bytes, wav };
+            },
+            { timeout: 3000 },
+          );
+
+          if (outputRate === 44100) {
+            // A forced child exit cannot finalize a Csound file. The recorded PCM must already exist.
+            const running = bridge.getActiveSession();
+            expect(running?.getChildProcess()?.kill('SIGKILL')).toBe(true);
+            await running!.awaitExit();
+          } else {
+            await bridge.stopEngine();
+          }
           controller.reset();
 
-          const rendered = decodeWavFile(join(directory, `rendered-${outputRate}.wav`));
+          expect((await readFile(renderedWav)).equals(recording.bytes)).toBe(true);
+          const rendered = recording.wav;
           const peaks = detectMarkerFrames(rendered.samples, rendered.channels, outputRate);
           expect(peaks.length).toBeGreaterThanOrEqual(4);
 
@@ -905,7 +947,9 @@ describe('real Clips runtime feedback acoustic sync (T017)', () => {
             predicate: (s: ClipPlaybackStatus) => boolean,
             expectedSourceSec: number,
           ) => {
-            const matches = snapshots.filter(predicate);
+            const matches = snapshots.filter(
+              (s) => s.timing && s.timing.observationFrame <= endObservationFrame && predicate(s),
+            );
             expect(matches.length, `Missing precise feedback for ${label}`).toBeGreaterThan(0);
             const snap = matches.at(-1)!;
             const inst = snap.instances![0]!;
