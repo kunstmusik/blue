@@ -176,6 +176,19 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
       ? new BlueData()
       : BlueData.loadFromString(fixture.data.saveToString());
     const standaloneClockTrial = profile === 'standalone Clips' && !automationTrial;
+    const libraryOpcode = 'BlueLibraryFixtureFilter';
+    // This Score fixture gives a project macro and private UDO the same authored name.
+    const macroGain = verifyFinalRetirement ? ` * $${libraryOpcode}` : '';
+    const libraryDependency = () => {
+      const opcode = new OpcodeDefinition();
+      opcode.setName(libraryOpcode);
+      opcode.setOutTypes('a');
+      opcode.setInTypes('ak');
+      opcode.setCode(`aInput, kCutoff xin\naWet butterlp aInput, kCutoff\nxout aWet${macroGain}`);
+      return opcode;
+    };
+    if (verifyFinalRetirement)
+      data.getGlobalOrcSco().setGlobalOrc(`#define ${libraryOpcode} #0.5#`);
     if (exactColdReference) {
       const properties = data.getProjectProperties();
       properties.diskKsmps = properties.ksmps;
@@ -287,11 +300,16 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
     const coldTargetId = monoStrip ? getMixerChannelSnapshotId(monoStrip) : masterId;
     const effect = new Effect();
     effect.setName('Attenuated delay');
-    effect.setCode(
-      requireColdMixer
-        ? 'aout1 = ain1 * 0.5\naout2 = ain2 * 0.5' + widerPassthrough
-        : 'aout1 delay ain1 * 0.5, 0.1\naout2 delay ain2 * 0.5, 0.1',
-    );
+    if (verifyFinalRetirement) {
+      effect.getOpcodeList().addOpcode(libraryDependency());
+      effect.setCode(`aout1 ${libraryOpcode} ain1, 1500\naout2 = ain2${macroGain}`);
+    } else {
+      effect.setCode(
+        requireColdMixer
+          ? 'aout1 = ain1 * 0.5\naout2 = ain2 * 0.5' + widerPassthrough
+          : 'aout1 delay ain1 * 0.5, 0.1\naout2 delay ain2 * 0.5, 0.1',
+      );
+    }
     effect.setNumIns(channels);
     effect.setNumOuts(channels);
     (exactColdReference && !automationTrial
@@ -640,12 +658,12 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
         ) => {
           const authored = makeEffect(
             name,
-            `aFiltered BlueLibraryFixtureFilter ain1, <cutoff>${normalized ? ' * 4000' : ''}\n` +
+            `aFiltered ${libraryOpcode} ain1, <cutoff>${normalized ? ' * 4000' : ''}\n` +
               (normalized
                 ? 'kFile strcmpk <filePath>, "new.wav"\n' +
                   'aout1 = aFiltered * (0.25 + abs(kFile) * 0.25)\n'
                 : 'kFileLength strlenk <filePath>\naout1 = aFiltered * (kFileLength / 64)\n') +
-              'aout2 = ain2',
+              `aout2 = ain2${macroGain}`,
           );
           if (automationTrial)
             authored.setCode(
@@ -658,12 +676,7 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
                   ].join('\n')
                 : 'aout1 = ain1\naout2 = ain2',
             );
-          const embedded = new OpcodeDefinition();
-          embedded.setName('BlueLibraryFixtureFilter');
-          embedded.setOutTypes('a');
-          embedded.setInTypes('ak');
-          embedded.setCode('aInput, kCutoff xin\naWet butterlp aInput, kCutoff\nxout aWet');
-          authored.getOpcodeList().addOpcode(embedded);
+          authored.getOpcodeList().addOpcode(libraryDependency());
           const slider = new BSBHSlider();
           slider.id = 'cutoff-widget';
           slider.objectName = 'cutoff';
@@ -1446,7 +1459,7 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
             const withoutUndo = await reference('expired-no-undo', changes.slice(0, -1));
             expect(firstDifferentFrame(withoutUndo)).toBe(changes.at(-1)!.frame);
           }
-          if (monoTrack) {
+          if (monoTrack || macroGain) {
             const firstRightChange = actual.findIndex(
               (sample, index) => index % channels === 1 && none[index] !== sample,
             );

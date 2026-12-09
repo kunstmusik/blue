@@ -23,6 +23,17 @@ import { replaceOpcodeNames } from '../utilities/text';
 
 let nextEffectRuntimeIdentity = 1;
 
+const PRIVATE_EFFECT_TOKENS = new RegExp(
+  [
+    /"(?:\\.|[^"\\])*"|\{\{[\s\S]*?\}\}|\/\*[\s\S]*?\*\/|\/\/[^\n]*|;[^\n]*/.source,
+    /#[ \t]*define[ \t]+[A-Za-z_][A-Za-z0-9_]*(?:\([^#)]*\))?/.source,
+    /#(?:undef|ifn?def)[ \t]+[A-Za-z_][A-Za-z0-9_]*/.source,
+    /\$`?[A-Za-z_][A-Za-z0-9_`]*/.source,
+    /[A-Za-z_][A-Za-z0-9_]*/.source,
+  ].join('|'),
+  'g',
+);
+
 export class Effect implements BlueDataObject {
   private _runtimeIdentity = `effect-${nextEffectRuntimeIdentity++}`;
   private _name = 'New Effect';
@@ -375,7 +386,7 @@ export class Effect implements BlueDataObject {
 
 function replacePrivateEffectOpcodeNames(code: string, names: ReadonlyMap<string, string>): string {
   if (names.size === 0) return code;
-  const token =
-    /"(?:\\.|[^"\\])*"|\{\{[\s\S]*?\}\}|\/\*[\s\S]*?\*\/|\/\/[^\n]*|;[^\n]*|[A-Za-z_][A-Za-z0-9_]*/g;
-  return code.replace(token, (word) => names.get(word) ?? word);
+  // Macro names and formal arguments have their own namespace. Literal UDO
+  // calls in macro bodies still need to follow the private declaration.
+  return code.replace(PRIVATE_EFFECT_TOKENS, (token) => names.get(token) ?? token);
 }

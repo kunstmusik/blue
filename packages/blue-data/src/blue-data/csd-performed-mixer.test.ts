@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vite-plus/test';
 import { Parameter } from '../automation/parameter';
 import { BSBFileSelector } from '../instruments/blue-synth-builder/bsb-file-selector';
 import { GenericInstrument } from '../instruments/generic-instrument';
+import { OpcodeDefinition } from '../opcodes/opcode-definition';
 import { decodeWavFile } from '../test-support/csd-render-fixtures';
 import { createSharedPlaybackProject } from '../test-support/shared-playback-project';
 import { buildLiveMixerReference } from './csd-performed-mixer';
@@ -31,6 +32,71 @@ function render(csd: string, directory: string, name: string) {
 }
 
 describe('stock performed mixer reference', () => {
+  it.runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'preserves Csound macro names while privatizing a dependency of the same name',
+    () => {
+      expect(supportsReference).toBe(true);
+      const { data, shape } = makeLiveMixerFixture();
+      data.getGlobalOrcSco().setGlobalOrc('#define FixtureShade #0.5#');
+      const dependency = new OpcodeDefinition();
+      dependency.setName('FixtureShade');
+      dependency.setInTypes('a');
+      dependency.setOutTypes('a');
+      dependency.setCode(
+        [
+          'aInput xin',
+          '#define FIXTURE_SHAPE(FixtureShade) #($FixtureShade * 0.5)#',
+          '#ifdef FixtureShade',
+          'aWet = $FIXTURE_SHAPE(aInput) * $FixtureShade',
+          '#else',
+          'aWet = 0',
+          '#endif',
+          '#undef FIXTURE_SHAPE',
+          'xout aWet',
+        ].join('\n'),
+      );
+      shape.getOpcodeList().addOpcode(dependency);
+      shape.setCode(
+        [
+          '#define FIXTURE_APPLY(SIGNAL) #FixtureShade($SIGNAL)#',
+          'aout1 = $FIXTURE_APPLY(ain1)',
+          '#undef FIXTURE_APPLY',
+          'aout2 FixtureShade ain2',
+        ].join('\n'),
+      );
+
+      const performed = buildLiveMixerReference(data, [
+        { frame: 384, order: 0, mixer: data.getMixer() },
+      ]);
+      const directory = mkdtempSync(join(tmpdir(), 'blue-mixer-macro-'));
+      try {
+        const flat = render(data.toDiskCSD(), directory, 'flat');
+        const interactive = render(performed, directory, 'performed');
+        expect(flat.some((sample) => sample !== 0)).toBe(true);
+        const firstDifference = flat.findIndex((sample, index) => sample !== interactive[index]);
+        expect(interactive.length).toBe(flat.length);
+        expect(firstDifference).toBe(-1);
+
+        shape.setCode(shape.getCode().replace('FixtureShade ain2', 'FixtureShdae ain2'));
+        const typo = join(directory, 'misspelled.csd');
+        writeFileSync(
+          typo,
+          buildLiveMixerReference(data, [{ frame: 384, order: 0, mixer: data.getMixer() }]),
+        );
+        const syntax = spawnSync('csound', ['-d', '-m0', '--syntax-check-only', typo], {
+          cwd: directory,
+          encoding: 'utf8',
+        });
+        expect(syntax.status).not.toBe(0);
+        expect(syntax.stdout + syntax.stderr).toContain(
+          'unable to find opcode with name: FixtureShdae',
+        );
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
     'adopts known order at the boundary and initializes an initially absent effect when it enters',
     () => {
