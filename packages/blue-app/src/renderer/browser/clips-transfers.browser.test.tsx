@@ -403,9 +403,9 @@ it('uses both detached Library Copy menus and reports the actual outcome of each
       (item) => item.textContent === 'Copy',
     )!;
     act(() => copy.focus());
-    await commands.pressPopoutKey('clip-transfers-test', 'ArrowDown');
+    await vi.waitFor(() => commands.pressPopoutKey('clip-transfers-test', 'ArrowDown'));
     act(() => copy.focus());
-    await commands.pressPopoutKey('clip-transfers-test', 'Enter');
+    await vi.waitFor(() => commands.pressPopoutKey('clip-transfers-test', 'Enter'));
     expect(selectUser).not.toHaveBeenCalled();
     expect(openProjectItem).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(f.api.setLibraryClipboard).toHaveBeenCalledTimes(index + 1));
