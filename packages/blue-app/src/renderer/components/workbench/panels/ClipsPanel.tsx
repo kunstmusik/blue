@@ -45,14 +45,15 @@ import {
 import {
   requestSharedPlayback,
   getSharedPlaybackStatusSnapshot,
+  StandaloneClipLaunchError,
   type SharedPlaybackAction,
 } from '../../../hooks/use-shared-playback';
 import { cn } from '../../../lib/cn';
 import { useOutputStore } from '../../../stores/output-store';
 import { useScoreSelectionStore } from '../../../stores/score-selection-store';
 import { useWorkbenchStore } from '../../../stores/workbench-store';
-import { handleStandaloneClipLaunchError } from './clips/clip-launch-feedback';
 import {
+  handleClipLaunchFailure,
   observedClipPerformanceId,
   requestClipPlayback,
   useClipPlayback,
@@ -610,7 +611,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     const onPageHide = () => {
       windowClosed = true;
     };
-    const currentContext = () => {
+    const currentContext = (samePerformance = true) => {
       const current = captureClipsContext();
       if (
         !active.current ||
@@ -619,7 +620,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         section.current?.ownerDocument.defaultView !== initiatingWindow ||
         current?.documentId !== captured.documentId ||
         current.sessionId !== captured.sessionId ||
-        (observedClipPerformanceId(current) ?? null) !== observedPerformance
+        (samePerformance && (observedClipPerformanceId(current) ?? null) !== observedPerformance)
       )
         return null;
 
@@ -695,9 +696,9 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         }
       }
     } catch (cause) {
-      const current = currentContext();
+      const current = currentContext(!(cause instanceof StandaloneClipLaunchError));
       if (!current || (sentRevision !== undefined && current.revision !== sentRevision)) return;
-      if (handleStandaloneClipLaunchError(cause)) return;
+      if (handleClipLaunchFailure(cause)) return;
       if (stillObservesSharedGesture(sharedFence, affected)) {
         reportPlaybackError(cause instanceof Error ? cause.message : String(cause));
       }

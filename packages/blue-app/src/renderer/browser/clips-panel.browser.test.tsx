@@ -1213,6 +1213,30 @@ function projectMessages() {
   return tab ? [...tab.lines.map((line) => line.text), tab.pendingText].join('\n') : '';
 }
 
+function stoppedSharedPlayback() {
+  return {
+    sequence: '1',
+    available: true,
+    fence: {
+      documentId: 'band',
+      sessionId: 23,
+      documentRevision: 0,
+      generation: '1',
+      runToken: '0',
+      appliedRevision: '0',
+      trackIntents: {},
+    },
+    saved: true,
+    override: null,
+    desired: 'renderOnPlay',
+    effective: 'renderOnPlay',
+    readiness: 'off',
+    transport: 'stopped',
+    scoreParticipating: false,
+    tracks: [],
+  } as const satisfies SharedPlaybackStatus;
+}
+
 it.each(['bin', 'scene', 'superseded bin', 'newer retry', 'bin details'] as const)(
   'reports only a current first shared launch rejection from the %s',
   async (target) => {
@@ -1220,27 +1244,7 @@ it.each(['bin', 'scene', 'superseded bin', 'newer retry', 'bin details'] as cons
     const trackId = tracks[0]!.getUniqueId();
     const targetTrackIds =
       target === 'scene' ? scene.cells.map(({ trackId }) => trackId) : [trackId];
-    const offered = {
-      sequence: '1',
-      available: true,
-      fence: {
-        documentId: 'band',
-        sessionId: 23,
-        documentRevision: 0,
-        generation: '1',
-        runToken: '0',
-        appliedRevision: '0',
-        trackIntents: {},
-      },
-      saved: true,
-      override: null,
-      desired: 'renderOnPlay',
-      effective: 'renderOnPlay',
-      readiness: 'off',
-      transport: 'stopped',
-      scoreParticipating: false,
-      tracks: [],
-    } as const satisfies SharedPlaybackStatus;
+    const offered = stoppedSharedPlayback();
     const reason = 'The orchestra uses setksmps in an effect that needs separate playback.';
     const rejected = {
       ...offered,
@@ -1371,6 +1375,136 @@ it.each(['bin', 'scene', 'superseded bin', 'newer retry', 'bin details'] as cons
     } finally {
       act(() => toast.dismiss());
       open.mockRestore();
+    }
+  },
+);
+
+it.each([
+  { original: 'bin', next: 'bin', keepsNotice: false },
+  { original: 'scene', next: 'scene', keepsNotice: false },
+  { original: 'bin', next: 'detached bin', keepsNotice: false },
+  { original: 'bin', next: 'another bin', keepsNotice: true },
+  { original: 'scene', next: 'bin', keepsNotice: true },
+  { original: 'bin', next: 'observed bin', keepsNotice: false },
+  { original: 'bin', next: 'refused bin', keepsNotice: false },
+] as const)(
+  'scopes a late shared $original refusal when $next comes first',
+  async ({ original, next, keepsNotice }) => {
+    const { scene, tracks } = placementFixture([
+      { name: 'Lead', beats: 4 },
+      { name: 'Second', beats: 4 },
+    ]);
+    const trackIds =
+      original === 'scene' ? scene.cells.map(({ trackId }) => trackId) : [tracks[0]!.getUniqueId()];
+    const offered = stoppedSharedPlayback();
+    const reason = 'This orchestra requires separate playback.';
+    const rejected = {
+      ...offered,
+      sequence: '4',
+      fence: {
+        ...offered.fence,
+        trackIntents: Object.fromEntries(trackIds.map((id) => [id, '1'])),
+      },
+      readiness: 'failed',
+      reason,
+    } as const satisfies SharedPlaybackStatus;
+    const outcome = { ok: false, reason, standaloneRetry: { status: rejected, trackIds } } as const;
+    const shared = Promise.withResolvers<typeof outcome>();
+    const standalone = Promise.withResolvers<{ ok: true } | { ok: false; reason: string }>();
+    requestClipPlayback.mockReturnValueOnce(standalone.promise);
+    let push: ((status: SharedPlaybackStatus) => void) | undefined;
+    const request = vi.fn(() => shared.promise);
+    window.blueAPI.getSharedPlaybackStatus = async () => offered;
+    window.blueAPI.onSharedPlaybackStatus = (listener) => {
+      push = listener;
+      return () => {};
+    };
+    window.blueAPI.requestSharedPlayback = request;
+    let detached: Root | undefined;
+    const launchBin = 'Launch Lead in Verse on Lead';
+    const launchScene = 'Launch scene Verse';
+    try {
+      await act(async () =>
+        mount(
+          document,
+          <>
+            <ClipsPanel />
+            <Toaster />
+          </>,
+        ),
+      );
+      await page
+        .getByRole('button', { name: original === 'scene' ? launchScene : launchBin, exact: true })
+        .click();
+      await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+      act(() => push?.(rejected));
+      expect(projectMessages()).toBe('');
+
+      if (next === 'detached bin') {
+        const { host } = keyboardHost('detached', 'clips-late-retry');
+        const node = host.createElement('div');
+        host.body.append(node);
+        detached = createRoot(node);
+        await act(async () =>
+          detached!.render(
+            <HostDocumentContext.Provider value={host}>
+              <ClipsPanel />
+            </HostDocumentContext.Provider>,
+          ),
+        );
+        act(() => clipGridButton(host, launchBin).click());
+      } else if (next !== 'observed bin') {
+        const name =
+          next === 'scene'
+            ? launchScene
+            : next === 'another bin'
+              ? 'Launch Second in Verse on Second'
+              : launchBin;
+        await page.getByRole('button', { name, exact: true }).click();
+      }
+      if (next === 'observed bin') expect(requestClipPlayback).not.toHaveBeenCalled();
+      else await vi.waitFor(() => expect(requestClipPlayback).toHaveBeenCalledOnce());
+
+      const observed = {
+        documentId: 'band',
+        sessionId: 23,
+        performanceId: 'standalone-retry',
+        sequence: 2,
+        playingClipIds: [next === 'another bin' ? 'clip-1' : 'clip-0'],
+      };
+      if (
+        next === 'observed bin' ||
+        next === 'another bin' ||
+        (original === 'scene' && next === 'bin')
+      )
+        act(() => onPlaybackStatus?.(observed));
+      if (next === 'refused bin') {
+        await act(async () =>
+          standalone.resolve({ ok: false, reason: 'The standalone launch was refused.' }),
+        );
+        await expect.element(page.getByText('The standalone launch was refused.')).toBeVisible();
+      }
+      await act(async () => shared.resolve(outcome));
+      const notices = () =>
+        toast
+          .getToasts()
+          .filter((item) => 'title' in item && item.title === 'Clips did not launch');
+      expect(notices()).toHaveLength(keepsNotice ? 1 : 0);
+      if (keepsNotice) expect(projectMessages()).toContain(reason);
+      else expect(projectMessages()).toBe('');
+
+      if (next === 'refused bin') {
+        await expect.element(page.getByText('The standalone launch was refused.')).toBeVisible();
+      } else {
+        await act(async () => standalone.resolve({ ok: true }));
+        act(() => onPlaybackStatus?.(observed));
+      }
+      expect(notices()).toHaveLength(keepsNotice ? 1 : 0);
+    } finally {
+      act(() => {
+        detached?.unmount();
+        toast.dismiss();
+      });
     }
   },
 );

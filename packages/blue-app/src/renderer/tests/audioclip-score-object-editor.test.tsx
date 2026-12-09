@@ -1911,7 +1911,8 @@ describe('AudioClipScoreObjectEditor — Transient playback head & audible revis
     root = null;
   });
 
-  it('offers a separate Clips retry when the bin Preview cannot start shared audio', async () => {
+  it.each(['after', 'before'])('retries Preview %s the shared refusal', async (order) => {
+    const early = order === 'before';
     const status = {
       sequence: '1',
       available: true,
@@ -1933,7 +1934,7 @@ describe('AudioClipScoreObjectEditor — Transient playback head & audible revis
       scoreParticipating: false,
       tracks: [],
     } as const satisfies SharedPlaybackStatus;
-    const request = vi.fn(async () => ({
+    const rejected = {
       ok: false as const,
       reason: 'This orchestra requires separate Clips playback.',
       standaloneRetry: {
@@ -1945,12 +1946,19 @@ describe('AudioClipScoreObjectEditor — Transient playback head & audible revis
         },
         trackIds: ['track-1'],
       },
-    }));
+    };
+    const reply = Promise.withResolvers<typeof rejected>();
+    const request = vi.fn(async () => (early ? reply.promise : rejected));
+    let push: ((status: SharedPlaybackStatus) => void) | undefined;
     const standalone = vi.fn(async () => ({ ok: true }));
     const notify = vi.spyOn(toast, 'error');
     const dismiss = vi.spyOn(toast, 'dismiss');
     vi.stubGlobal('blueAPI', {
       getSharedPlaybackStatus: async () => status,
+      onSharedPlaybackStatus: (listener: typeof push) => {
+        push = listener;
+        return () => {};
+      },
       requestSharedPlayback: request,
       requestClipPlayback: standalone,
     });
@@ -1964,10 +1972,14 @@ describe('AudioClipScoreObjectEditor — Transient playback head & audible revis
       await act(async () => preview.click());
       expect(request).toHaveBeenCalledOnce();
       expect(standalone).not.toHaveBeenCalled();
-      expect(notify).toHaveBeenCalledExactlyOnceWith(
-        'Clips did not launch',
-        expect.objectContaining({ description: 'Launch again to play Clips separately.' }),
-      );
+      if (early) {
+        act(() => push?.(rejected.standaloneRetry.status));
+      } else {
+        expect(notify).toHaveBeenCalledExactlyOnceWith(
+          'Clips did not launch',
+          expect.objectContaining({ description: 'Launch again to play Clips separately.' }),
+        );
+      }
       expect(container!.querySelector('[role="alert"]')).toBeNull();
       await act(async () => preview.click());
       expect(request).toHaveBeenCalledOnce();
@@ -1979,7 +1991,12 @@ describe('AudioClipScoreObjectEditor — Transient playback head & audible revis
         sceneId: 'scene-1',
         clipId: 'clip-0',
       });
-      expect(dismiss).toHaveBeenCalledExactlyOnceWith(notify.mock.results[0]!.value);
+      if (early) {
+        await act(async () => reply.resolve(rejected));
+        expect(notify).not.toHaveBeenCalled();
+      } else {
+        expect(dismiss).toHaveBeenCalledExactlyOnceWith(notify.mock.results[0]!.value);
+      }
     } finally {
       notify.mockRestore();
       dismiss.mockRestore();

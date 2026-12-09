@@ -178,3 +178,8 @@ The MVP closes SC-001 for the qualified note workflow in both policy settings. S
 - [X] T070 Preserve the running Score or audition when a standalone Clip launch is refused. A failed or superseded launch may clean up only its own playback session. Verify that the transport continues after refusal and that the next valid launch can succeed, per FR-009 and US4.
 - [X] T071 Clear all mixer readings when shared audio closes. Verify Render on Play Stop, Always On tail metering, Audio Off and a fresh start. Fence meter frames and cleanup to their originating session, per FR-002/011 and US4.
 - [X] T072 Keep a committed mixer effect insertion silent in the Clips UI while the previous chain plays. Verify uninterrupted playback, Undo and Redo, actionable refusal for commands that need the edited Score, genuine engine error reporting, and adoption of the effect after reopening project audio, per FR-002/008 and the Spec 103 reconciliation contract.
+
+## Phase 12: Convergence
+
+- [x] T073 Suppress a late shared-launch retry notice once the user has launched the same bin or scene in standalone Clips. In Chromium, deliver the failed shared status, issue the standalone launch, then deliver the original shared refusal before standalone playback reports its result. Verify that an accepted retry stays quiet, a refused retry shows its own reason, and an unrelated bin or scene retains its notice, per FR-007 and the workbench launch contract (partial).
+  - Chromium covers bin and scene retries, a retry from a detached panel, confirmed standalone playback, an unrelated launch, and a refused retry. The AudioClip editor tests cover both reply orders for Preview.

@@ -11,10 +11,14 @@ import type {
 } from '../../../../../shared/clip-playback';
 import { useProjectStore } from '../../../../stores/project-store';
 import { captureClipsContext, type ClipsContext } from './clip-commands';
-import { dismissStandaloneClipRetry } from './clip-launch-feedback';
+import {
+  dismissStandaloneClipRetry,
+  handleStandaloneClipLaunchError,
+} from './clip-launch-feedback';
 import {
   getSharedPlaybackStatusSnapshot,
   requestSharedPlayback,
+  supersedeSharedClipLaunch,
   useSharedPlaybackStatus,
 } from '../../../../hooks/use-shared-playback';
 
@@ -353,6 +357,10 @@ export function observedClipPerformanceId(context: ClipsContext) {
     : undefined;
 }
 
+export function handleClipLaunchFailure(error: unknown): boolean {
+  return handleStandaloneClipLaunchError(error, statusSnapshot);
+}
+
 export async function requestClipPlayback(
   action: ClipPlaybackAction,
   context: ClipsContext,
@@ -372,6 +380,7 @@ export async function requestClipPlayback(
     };
   }
   if (command.type === 'launch-clip' || command.type === 'launch-scene') {
+    supersedeSharedClipLaunch(context, command);
     dismissStandaloneClipRetry(context, command);
   }
   const result = await window.blueAPI.requestClipPlayback(command);

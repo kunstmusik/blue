@@ -49,9 +49,13 @@ import { usePlaybackStore } from '../../../../../stores/playback-store';
 import { useProjectInputSettlement } from '../../../../../hooks/use-project-input-settlement';
 import { useHostDocument } from '../../../../../hooks/use-host-document';
 import { useProjectHistory } from '../../../../../hooks/use-project-history';
+import { StandaloneClipLaunchError } from '../../../../../hooks/use-shared-playback';
 import { captureClipsContext, commitClipsPatch } from '../../clips/clip-commands';
-import { handleStandaloneClipLaunchError } from '../../clips/clip-launch-feedback';
-import { observedClipPerformanceId, useClipPlayback } from '../../clips/use-clip-playback';
+import {
+  handleClipLaunchFailure,
+  observedClipPerformanceId,
+  useClipPlayback,
+} from '../../clips/use-clip-playback';
 import AudioClipWaveformEditor from './AudioClipWaveformEditor';
 
 const FADE_TYPE_OPTIONS = [
@@ -366,10 +370,11 @@ function AudioClipScoreObjectEditorContent({
             latest.documentId !== context.documentId ||
             latest.sessionId !== context.sessionId ||
             latest.revision !== context.revision ||
-            observedClipPerformanceId(latest) !== performanceId)
+            (!(error instanceof StandaloneClipLaunchError) &&
+              observedClipPerformanceId(latest) !== performanceId))
         )
           return;
-        if (!handleStandaloneClipLaunchError(error)) {
+        if (!handleClipLaunchFailure(error)) {
           setError(error instanceof Error ? error.message : String(error));
         }
       });

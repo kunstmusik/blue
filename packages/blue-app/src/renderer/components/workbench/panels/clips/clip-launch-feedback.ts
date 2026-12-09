@@ -1,37 +1,44 @@
 import { toast } from 'sonner';
+import type { ClipPlaybackStatus } from '../../../../../shared/clip-playback';
 import { PROJECT_MESSAGES_TAB } from '../../../../../shared/xml-diagnostics';
 import {
+  clipLaunchAddress,
   getSharedPlaybackStatusSnapshot,
   StandaloneClipLaunchError,
+  type ClipLaunchTarget,
 } from '../../../../hooks/use-shared-playback';
 import { useOutputStore } from '../../../../stores/output-store';
 import { useWorkbenchStore } from '../../../../stores/workbench-store';
 import { captureClipsContext, type ClipsContext } from './clip-commands';
 
-interface LaunchTarget {
-  sceneId: string;
-  clipId?: string;
-}
-
-function retryNoticeId(context: ClipsContext, target: LaunchTarget): string {
-  return (
-    'standalone-clip-retry:' +
-    JSON.stringify([context.documentId, context.sessionId, target.sceneId, target.clipId])
-  );
+function retryNoticeId(context: ClipsContext, target: ClipLaunchTarget): string {
+  return 'standalone-clip-retry:' + clipLaunchAddress(context, target);
 }
 
 /** Withdraws only the old instruction to retry this bin or scene. */
-export function dismissStandaloneClipRetry(context: ClipsContext, target: LaunchTarget): void {
+export function dismissStandaloneClipRetry(context: ClipsContext, target: ClipLaunchTarget): void {
   const id = retryNoticeId(context, target);
   if (toast.getToasts().some((item) => item.id === id)) toast.dismiss(id);
 }
 
 /** Consumes a rejected first shared launch, including replies superseded in another view. */
-export function handleStandaloneClipLaunchError(error: unknown): boolean {
+export function handleStandaloneClipLaunchError(
+  error: unknown,
+  standalone: ClipPlaybackStatus | null,
+): boolean {
   if (!(error instanceof StandaloneClipLaunchError)) return false;
   const { trackIds, status } = error.retry;
   const fence = status.fence;
-  if (!fence) return true;
+  if (!fence || error.superseded) return true;
+  const { clipId } = error.launch;
+  if (
+    clipId &&
+    standalone?.performanceId &&
+    standalone.documentId === fence.documentId &&
+    standalone.sessionId === fence.sessionId &&
+    standalone.playingClipIds.includes(clipId)
+  )
+    return true;
 
   const context = captureClipsContext();
   const observed = getSharedPlaybackStatusSnapshot();
