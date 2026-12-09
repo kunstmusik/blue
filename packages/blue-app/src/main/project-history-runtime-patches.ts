@@ -1,3 +1,5 @@
+import type { BlueData } from '@blue/data';
+import { computeStructuralInversePatches } from './project-history-patch-algebra';
 import type { ProjectDocumentPatch } from '../shared/project-editor/contract';
 import {
   extractPatchRuntimeWork,
@@ -64,6 +66,54 @@ function stringMixerIntent(
   const controls = patches.map(mixerStringControlTargets);
   if (controls.length === 0 || controls.some((group) => group.length === 0)) return null;
   return { historyMixerStringControls: controls.flat() };
+}
+
+/** Presets can change compiled file paths in addition to live numeric controls. */
+export function bsbPresetFileRestartHint(
+  data: BlueData,
+  patches: readonly ProjectDocumentPatch[],
+): HistoryRuntimeWorkPatch | null {
+  const owners = new Set<string>();
+  for (const { orchestra, score } of patches) {
+    let preset: ProjectDocumentPatch;
+    if (
+      orchestra?.type === 'updateInstrument' &&
+      orchestra.patch.bsbInterface?.type === 'applyPreset'
+    ) {
+      preset = {
+        orchestra: { ...orchestra, patch: { bsbInterface: orchestra.patch.bsbInterface } },
+      };
+    } else if (
+      score?.type === 'updateTrackInstrument' &&
+      score.patch.bsbInterface?.type === 'applyPreset'
+    ) {
+      preset = { score: { ...score, patch: { bsbInterface: score.patch.bsbInterface } } };
+    } else continue;
+
+    // The inverse contains a file-name edit only when the preset changes that widget.
+    for (const inverse of computeStructuralInversePatches(data, [preset]) ?? []) {
+      const edit =
+        inverse.orchestra?.type === 'updateInstrument'
+          ? inverse.orchestra.patch.bsbInterface
+          : inverse.score?.type === 'updateTrackInstrument'
+            ? inverse.score.patch.bsbInterface
+            : undefined;
+      if (edit?.type === 'updateWidgetProperties' && 'fileName' in edit.properties) {
+        for (const owner of extractPatchRuntimeWork(inverse).restartRequiredOwnerIds) {
+          owners.add(owner);
+        }
+      }
+    }
+  }
+  return owners.size
+    ? {
+        historyRuntimeWork: {
+          capability: 'restart-required',
+          operations: [],
+          restartRequiredOwnerIds: [...owners],
+        },
+      }
+    : null;
 }
 
 /** A structural fallback rebuilds the Score. Gate reconciliation reads restored canonical flags. */

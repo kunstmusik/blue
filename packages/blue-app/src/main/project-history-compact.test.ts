@@ -47,7 +47,7 @@ function setup(bytesLimit = 64 * 1024 * 1024) {
   session.replace(data);
   const reconciliation = {
     drainPreviews: vi.fn(async () => {}),
-    reconcileCommit: vi.fn(async () => []),
+    reconcileCommit: vi.fn<ProjectRuntimeReconciliation['reconcileCommit']>(async () => []),
   };
   const history = new ProjectHistory({
     session,
@@ -125,6 +125,13 @@ describe('compact history', () => {
 describe('compact BSB lifecycle and owners', () => {
   it('preserves preset metadata, widget/parameter references and automation through undo/redo', async () => {
     const f = setup();
+    const reconciliation = new ProjectRuntimeReconciliation();
+    const applyOperation = vi.fn(async () => ({ status: 'applied' as const }));
+    const registerPerformance = (generation: number) =>
+      reconciliation.registerPerformance('timeline', generation, { applyOperation }, new Map());
+    f.reconciliation.reconcileCommit.mockImplementation(
+      reconciliation.reconcileCommit.bind(reconciliation),
+    );
     const file = new BSBFileSelector();
     file.id = 'file-widget';
     file.objectName = 'file';
@@ -136,15 +143,28 @@ describe('compact BSB lifecycle and owners', () => {
     parameter.setPoints(Array.from({ length: 1000 }, (_, time) => ({ time, value: 0.3 })));
     const widgetIdentity = getBsbGestureTargetId(f.slider);
     const before = f.data.saveToString();
-    await f.commit([f.bsb({ type: 'applyPreset', presetUniqueId: f.preset.getUniqueId() })]);
+    registerPerformance(1);
+    const committed = await f.commit([
+      f.bsb({ type: 'applyPreset', presetUniqueId: f.preset.getUniqueId() }),
+    ]);
+    expect(committed).toMatchObject({
+      status: 'committed',
+      runtimeOutcomes: [{ status: 'restart-required', affectedOwnerIds: ['arrangement:6'] }],
+    });
+    expect(applyOperation).toHaveBeenCalledWith(expect.objectContaining({ kind: 'preset' }));
     const after = f.data.saveToString();
     expect(f.history.getEntries()[0]!.record.kind).toBe('bsb');
     expect(f.history.read().retainedBytes).toBeLessThan(8192);
     expect(f.group.currentPresetUniqueId).toBe(f.preset.getUniqueId());
     expect(file.fileName).toBe('selected.wav');
-    await f.history.undo(
+    registerPerformance(2);
+    const undone = await f.history.undo(
       f.context.nextUndoRequest(f.session.read().documentId!, f.session.read().revision),
     );
+    expect(undone).toMatchObject({
+      status: 'committed',
+      runtimeOutcomes: [{ status: 'restart-required', affectedOwnerIds: ['arrangement:6'] }],
+    });
     expect(f.data.saveToString()).toBe(before);
     expect(f.instrument.getGraphicInterface().findWidgetById(f.slider.id)).toBe(f.slider);
     expect(f.instrument.getGraphicInterface().findWidgetById(file.id)).toBe(file);
@@ -152,9 +172,14 @@ describe('compact BSB lifecycle and owners', () => {
     expect(f.history.isDirty()).toBe(false);
     expect(f.instrument.getParameters()[0]).toBe(parameter);
     expect(getBsbGestureTargetId(f.slider)).toBe(widgetIdentity);
-    await f.history.redo(
+    registerPerformance(3);
+    const redone = await f.history.redo(
       f.context.nextRedoRequest(f.session.read().documentId!, f.session.read().revision),
     );
+    expect(redone).toMatchObject({
+      status: 'committed',
+      runtimeOutcomes: [{ status: 'restart-required', affectedOwnerIds: ['arrangement:6'] }],
+    });
     expect(f.data.saveToString()).toBe(after);
     expect(file.fileName).toBe('selected.wav');
     expect(f.history.isDirty()).toBe(true);

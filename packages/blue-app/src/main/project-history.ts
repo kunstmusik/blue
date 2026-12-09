@@ -6,6 +6,7 @@ import {
 } from './project-runtime-reconciliation';
 import type { MixerHistoryTransition } from './live-mixer-reconciliation';
 import {
+  bsbPresetFileRestartHint,
   compactHistoryRuntimePatches,
   dormantClipsHint,
   structuralRuntimeInverse,
@@ -1624,11 +1625,14 @@ export class ProjectHistory {
     const shouldCompactScalarRuntimePatches =
       transaction.kind === 'scalar' && transaction.records.some(isLargeScalarTextRecord);
     const forwardPatches = request.patches ? [...request.patches] : [];
+    const presetFileRestart = bsbPresetFileRestartHint(current.data, forwardPatches);
+    if (presetFileRestart) forwardPatches.push(presetFileRestart);
     const rawComputedInverses =
       transaction.kind === 'scalar'
         ? scalarRecordsToInversePatches(transaction.records)
         : (computeStructuralInversePatches(current.data, request.patches) ??
           structuralRuntimeInverse(forwardPatches));
+    if (presetFileRestart) rawComputedInverses.push(presetFileRestart);
 
     const computedInverses =
       historyRecord.kind !== 'values' || shouldCompactScalarRuntimePatches
@@ -1982,7 +1986,7 @@ export class ProjectHistory {
       ? this.reconciliation.reconcileCommit({
           documentId: updatedSnap.documentId!,
           revision: updatedSnap.revision,
-          patches: request.patches ?? [],
+          patches: forwardPatches,
           mixerHistory: this.mixerHistoryTransition(
             request.patches ?? [],
             current.stateId,
