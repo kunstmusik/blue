@@ -5,6 +5,7 @@ import type {
   ClipInstanceFeedbackStatus,
   ClipPlaybackTimingMode,
   ClipPlaybackTimingStatus,
+  SharedPlaybackTrackStatus,
 } from '../../../../../shared/clip-playback';
 import type { ClipCellSnapshot } from '../../../../../shared/project-editor';
 import {
@@ -34,6 +35,7 @@ export default function ClipBin({
   cell,
   playing,
   queued,
+  sharedPhase,
   stopBoundary,
   activeInstance,
   timing,
@@ -54,6 +56,7 @@ export default function ClipBin({
   cell?: ClipCellSnapshot;
   playing: boolean;
   queued: boolean;
+  sharedPhase?: SharedPlaybackTrackStatus['clipPhase'];
   stopBoundary?: string | null;
   activeInstance?: ClipInstanceFeedbackStatus | null;
   timing?: ClipPlaybackTimingStatus;
@@ -78,7 +81,7 @@ export default function ClipBin({
     true,
   );
   const staleTiming = playing && timingMode === 'stale';
-  const progressRatio =
+  const standaloneProgress =
     playing &&
     activeInstance?.cycleFrames &&
     projectedPhaseFrames !== null &&
@@ -86,6 +89,9 @@ export default function ClipBin({
     timingMode !== 'unavailable'
       ? Math.max(0, Math.min(1, projectedPhaseFrames / activeInstance.cycleFrames))
       : null;
+  const progressRatio = sharedPhase
+    ? sharedPhase.phaseFrames / sharedPhase.cycleFrames
+    : standaloneProgress;
   const body = useRef<HTMLButtonElement>(null);
   const suppressDragClick = useRef(false);
   const [menu, setMenu] = useState<{

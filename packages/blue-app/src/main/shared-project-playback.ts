@@ -676,6 +676,7 @@ export class SharedProjectPlayback {
               clipId: clip(track.source.instanceId)?.id,
               instanceId: track.source.instanceId?.toString(),
               sceneId: clip(track.source.instanceId)?.sceneId,
+              clipPhase: track.clipPhase,
               pending: track.pending && {
                 commandId: track.pending.commandId.toString(),
                 source: track.pending.source.kind,

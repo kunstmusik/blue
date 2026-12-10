@@ -12,6 +12,15 @@ Use the existing protocol v2 envelope. Add the independently advertised feature 
 
 Extend TypeScript and native codecs together. Use the existing little-endian integer, float and length conventions. A new schema fixture defines valid byte examples and rejected boundaries for all three commands before either side dispatches them. Base envelope, legacy byte fixtures and old-engine fallback remain regression cases. Preserve frame/ID precision with native unsigned 64-bit and TypeScript bigint inside the engine client. Across renderer IPC use validated lossless decimal strings for these values. Session Track keys join to durable project IDs in main. Never infer a Track from its name, instrument index, channel or scene column.
 
+When the engine advertises `runtime-score-shared-clip-phase-v1`, a Shared read
+may append byte `0x01` to its existing payload to request clip phase. After each
+Track's pending source fields, the reply then includes a presence byte and, when
+present, two little-endian binary64 frame distances for the clip's current phase
+and cycle length. The values come from the sounding cursor in the same
+post-perform snapshot. Pause holds that cursor and a loop edit changes its
+reported cycle length when the edit takes effect. Reads without the request byte
+retain the original reply layout.
+
 Shared read reports `host-fault` readiness for a permanently failed native owner. Its `frame` is the first failed control block, even if the host advances or closes before the next read. The terminal snapshot retains available command results and applied records. The terminal readiness and frame remain authoritative when no command was pending or retained evidence overflowed. A healthy musical Stop or natural Score ending can park a ready host. Main retires a failed owner's audio generation, shows the fault frame and recovery action, and waits for device release before admitting a fresh Play or Audio On.
 
 Reuse the current negotiated candidate, event, voice, result and command limits. Count Score plus Clips contributions together, including near-simultaneous releases that still occupy slots. A caller can discover limits through Shared read. Invalid values, unknown tags, duplicate targets, oversized messages, trailing bytes, stale owners/revisions and missing bindings fail without replacing the active graph. Assign a new transport-run token on start and invalidate it on retirement even if the warm audio generation and document revision remain identical. Starting from rest validates the last observed parked token and returns the new run. A late command, ready signal or cancel for a prior run is stale. Idempotent retry of the same command/payload returns the retained result. Conflicting reuse is rejected. Following expiration or feedback loss, rehydrate from the authoritative snapshot and mark an incomplete evidence run inconclusive.

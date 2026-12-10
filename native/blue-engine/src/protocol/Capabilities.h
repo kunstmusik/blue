@@ -26,6 +26,7 @@ constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_WIDE_PFIELDS_FEATURE = "runtime-
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEATURE = "runtime-score-clips-v5";
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE = "runtime-score-clips-feedback-v1";
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_FEATURE = "runtime-score-shared-v1";
+constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE = "runtime-score-shared-clip-phase-v1";
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_FEATURE = "runtime-score-v6";
 constexpr const char* BLUE_ENGINE_LIVE_MIXER_FEATURE = "live-mixer-v1";
 constexpr const char* BLUE_ENGINE_LIVE_MIXER_INSTR_FEATURE = "live-mixer-instr-v1";

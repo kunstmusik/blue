@@ -285,6 +285,7 @@ struct RuntimeScoreSharedControl {
 struct RuntimeScoreSharedRead {
     RuntimeScoreOwner owner;
     uint64_t afterRecord = 0;
+    bool includeClipPhase = false;
 };
 
 enum class RuntimeScoreSharedReadiness : uint8_t {
@@ -332,10 +333,15 @@ struct RuntimeScoreSharedPending {
     RuntimeScoreSharedSource source;
     std::optional<RuntimeScoreSharedCrossing> crossing;
 };
+struct RuntimeScoreSharedClipPhase {
+    double phaseFrames;
+    double cycleFrames;
+};
 struct RuntimeScoreSharedTrack {
     uint32_t trackKey = 0;
     RuntimeScoreSharedSource source;
     std::optional<RuntimeScoreSharedPending> pending;
+    std::optional<RuntimeScoreSharedClipPhase> clipPhase;
 };
 struct RuntimeScoreSharedRelease {
     uint32_t trackKey = 0;
@@ -388,7 +394,7 @@ bool parseRuntimeScoreSharedCandidate(const std::string& payload, RuntimeScoreSh
 bool parseRuntimeScoreSharedControl(const std::string& payload, RuntimeScoreSharedControl& output);
 bool parseRuntimeScoreSharedRead(const std::string& payload, RuntimeScoreSharedRead& output);
 std::string serializeRuntimeScoreSharedResult(const RuntimeScoreSharedResult& result);
-std::string serializeRuntimeScoreSharedSnapshot(const RuntimeScoreSharedSnapshot& snapshot);
+std::string serializeRuntimeScoreSharedSnapshot(const RuntimeScoreSharedSnapshot& snapshot, bool includeClipPhase = false);
 
 struct AutomationWireLimits {
     size_t nameBytes = SIZE_MAX;

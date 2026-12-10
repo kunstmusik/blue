@@ -1284,7 +1284,7 @@ it.each([1280, 700])('keeps the transport and Clips geometry stable at %i px', a
   await page.viewport(width, 960);
   try {
     const clipName = 'A long Clip name that must stay inside its Track';
-    const { scene, tracks } = placementFixture([{ name: 'Lead', clipName, beats: 4 }]);
+    const { scene, tracks } = placementFixture([{ name: 'Lead', clipName, beats: 4, loop: true }]);
     const initial = stoppedSharedPlayback();
     const playback = usePlaybackStore.getState();
     let publish: (status: SharedPlaybackStatus) => void;
@@ -1309,10 +1309,9 @@ it.each([1280, 700])('keeps the transport and Clips geometry stable at %i px', a
     await expect.element(stop).toBeDisabled();
     await document.fonts.ready;
 
-    const filled = clipGridButton(
-      document,
-      `Verse, Band / Lead, Clip ${clipName}, One-shot`,
-    ).closest('[data-clip-bin]')!;
+    const filled = clipGridButton(document, `Verse, Band / Lead, Clip ${clipName}, Loop`).closest(
+      '[data-clip-bin]',
+    )!;
     const empty = clipGridButton(document, 'Verse, Band / Keep, Keep Playing').closest(
       '[data-clip-bin]',
     )!;
@@ -1343,6 +1342,8 @@ it.each([1280, 700])('keeps the transport and Clips geometry stable at %i px', a
       empty: rect(empty),
     });
     const baseline = geometry();
+    const progress = () => filled.querySelector<HTMLElement>('[data-clip-progress]');
+    expect(progress()).toBeNull();
     expect(cards.map((card) => card.querySelector('.toolbar-display-label')?.textContent)).toEqual([
       'Playhead',
       'Selection',
@@ -1373,6 +1374,7 @@ it.each([1280, 700])('keeps the transport and Clips geometry stable at %i px', a
       source: 'clip',
       clipId: 'clip-0',
       sceneId: scene.id,
+      clipPhase: { phaseFrames: 24000, cycleFrames: 96000 },
     } as const;
     const playing = {
       ...initial,
@@ -1391,6 +1393,12 @@ it.each([1280, 700])('keeps the transport and Clips geometry stable at %i px', a
     const elapsed = cards[0]!.querySelector('.toolbar-display-secondary--playhead')!;
     expect(elapsed.scrollWidth).toBeLessThanOrEqual(elapsed.clientWidth);
     expect(filled).toHaveAttribute('data-playing', 'true');
+    expect(progress()).toBeVisible();
+    expect(progress()?.style.width).toBe('25%');
+    const phaseBounds = progress()!.getBoundingClientRect();
+    expect(phaseBounds.bottom).toBeLessThan(baseline.filled.y + baseline.filled.height);
+    expect(phaseBounds.top).toBeGreaterThan(baseline.filled.y + baseline.filled.height - 12);
+    expect(empty.querySelector('[data-clip-progress]')).toBeNull();
     expect(geometry(), 'playing').toEqual(baseline);
 
     const queued = {
@@ -1399,6 +1407,7 @@ it.each([1280, 700])('keeps the transport and Clips geometry stable at %i px', a
       tracks: [
         {
           ...track,
+          clipPhase: { ...track.clipPhase, phaseFrames: 72000 },
           pending: {
             source: 'clip',
             clipId: track.clipId,
@@ -1411,20 +1420,31 @@ it.each([1280, 700])('keeps the transport and Clips geometry stable at %i px', a
     };
     update(queued);
     expect(filled).toHaveAttribute('data-queued', 'true');
+    expect(progress()?.style.width).toBe('75%');
     expect(geometry(), 'queued').toEqual(baseline);
 
     update({ ...queued, sequence: '5', transport: 'paused' });
     await expect.element(play).toHaveAccessibleName('Resume playback');
+    expect(progress()?.style.width).toBe('75%');
     expect(geometry(), 'paused').toEqual(baseline);
+
+    update({
+      ...playing,
+      sequence: '6',
+      tracks: [{ ...track, clipPhase: { ...track.clipPhase, phaseFrames: 6000 } }],
+    });
+    expect(progress()?.style.width).toBe('6.25%');
+    expect(geometry(), 'loop wrap').toEqual(baseline);
 
     act(() => playback.setStatus({ status: 'stopping' }));
     await expect.element(stop).toBeDisabled();
     expect(geometry(), 'stopping').toEqual(baseline);
 
-    update({ ...initial, sequence: '6' });
+    update({ ...initial, sequence: '7' });
     await expect.element(play).toHaveAccessibleName('Play');
     expect(filled).not.toHaveAttribute('data-playing');
     expect(filled).not.toHaveAttribute('data-queued');
+    expect(progress()).toBeNull();
     expect(geometry(), 'stopped').toEqual(baseline);
   } finally {
     await page.viewport(1280, 960);

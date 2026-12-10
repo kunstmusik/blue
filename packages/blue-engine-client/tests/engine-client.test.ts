@@ -133,6 +133,7 @@ import {
   RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
   RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
   RUNTIME_SCORE_SHARED_FEATURE,
+  RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE,
 } from '../src/capabilities';
 import {
   AutomationCurveCode,
@@ -1267,6 +1268,36 @@ describe('EngineClient', () => {
         CMD_RUNTIME_SCORE_SHARED_READ,
         CMD_RUNTIME_SCORE_SHARED_CONTROL,
       ]);
+      expect(socket.sent[0]).toEqual(Buffer.from('3800000000', 'hex'));
+      await shared.disconnect(false);
+    });
+
+    it('requests and decodes shared clip phase when the engine supports it', async () => {
+      const shared = await createRuntimeScoreClient([
+        RUNTIME_SCORE_SHARED_FEATURE,
+        RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE,
+      ]);
+      const socket = mockState.requestInstances[0]!;
+      const fixture = readFileSync(
+        new URL(
+          '../../../native/blue-engine/tests/fixtures/shared-playback-wire.tsv',
+          import.meta.url,
+        ),
+        'utf8',
+      )
+        .split('\n')
+        .find((row) => row.startsWith('snapshot-clip-phase\t'))!;
+      socket.responses.push(encodeOkBinaryResponse(Buffer.from(fixture.split('\t')[3]!, 'hex')));
+
+      const response = await shared.getRuntimeScoreSharedSnapshot();
+      expect(response).toMatchObject({ ok: true });
+      if (response.ok) {
+        expect(response.snapshot.tracks[1]?.clipPhase).toEqual({
+          phaseFrames: 1024.25,
+          cycleFrames: 16384.5,
+        });
+      }
+      expect(socket.sent).toEqual([Buffer.from('380100000001', 'hex')]);
       await shared.disconnect(false);
     });
 

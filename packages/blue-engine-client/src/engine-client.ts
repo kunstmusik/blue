@@ -24,6 +24,7 @@ import {
   RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
   RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
   RUNTIME_SCORE_SHARED_FEATURE,
+  RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE,
   decodeEngineCapabilitiesJson,
   EngineCapabilities,
   hasEngineFeature,
@@ -869,13 +870,17 @@ export class EngineClient {
   ): Promise<RuntimeScoreSharedSnapshotReply> {
     const guard = this.featureGuard(RUNTIME_SCORE_SHARED_FEATURE, 'Shared Score commands');
     if (!guard.ok) return { ...guard, unsupported: true };
+    const includeClipPhase = this.featureGuard(
+      RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE,
+      'Shared clip phase',
+    ).ok;
     try {
       const { response } = await this.sendRawWithTransport(
         CMD_RUNTIME_SCORE_SHARED_READ,
-        encodeRuntimeScoreSharedRead(query),
+        encodeRuntimeScoreSharedRead(query, includeClipPhase),
       );
       if (!response.ok) return { ok: false, message: response.message };
-      const snapshot = decodeRuntimeScoreSharedSnapshot(response.payload);
+      const snapshot = decodeRuntimeScoreSharedSnapshot(response.payload, includeClipPhase);
       if (
         query?.owner &&
         snapshot.readiness === 'ready' &&

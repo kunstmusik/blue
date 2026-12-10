@@ -566,7 +566,8 @@ bool ZmqHandler::processOne() {
             case Command::RUNTIME_SCORE_SHARED_READ: {
                 RuntimeScoreSharedRead query;
                 resp = parseRuntimeScoreSharedRead(req.payload, query)
-                    ? Response::ok(serializeRuntimeScoreSharedSnapshot(engine_.runtimeScoreSharedSnapshot(query)))
+                    ? Response::ok(serializeRuntimeScoreSharedSnapshot(
+                        engine_.runtimeScoreSharedSnapshot(query), query.includeClipPhase))
                     : Response::error("Invalid shared Score snapshot query");
                 break;
             }

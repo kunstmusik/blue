@@ -778,10 +778,14 @@ bool parseRuntimeScoreSharedControl(const std::string& payload, RuntimeScoreShar
 
 bool parseRuntimeScoreSharedRead(const std::string& payload, RuntimeScoreSharedRead& output) {
     RuntimeScoreSharedRead query;
-    if (!payload.empty()) {
-        Reader reader(payload);
-        if (payload.size() != 24 || !reader.owner(query.owner)) return false;
+    Reader reader(payload);
+    if (reader.remaining() == 24 || reader.remaining() == 25) {
+        if (!reader.owner(query.owner)) return false;
         query.afterRecord = reader.u64();
+    }
+    if (reader.remaining()) {
+        if (reader.remaining() != 1 || reader.byte() != 1) return false;
+        query.includeClipPhase = true;
     }
     output = query;
     return true;
@@ -801,7 +805,7 @@ std::string serializeRuntimeScoreSharedResult(const RuntimeScoreSharedResult& re
     return output;
 }
 
-std::string serializeRuntimeScoreSharedSnapshot(const RuntimeScoreSharedSnapshot& snapshot) {
+std::string serializeRuntimeScoreSharedSnapshot(const RuntimeScoreSharedSnapshot& snapshot, bool includeClipPhase) {
     std::string output;
     output.push_back(static_cast<char>(snapshot.readiness));
     appendU64(output, snapshot.owner.sessionId);
@@ -840,6 +844,13 @@ std::string serializeRuntimeScoreSharedSnapshot(const RuntimeScoreSharedSnapshot
             appendU64(output, track.pending->commandId);
             appendSharedSource(output, track.pending->source);
             appendSharedCrossing(output, track.pending->crossing);
+        }
+        if (includeClipPhase) {
+            output.push_back(track.clipPhase.has_value());
+            if (track.clipPhase) {
+                appendF64(output, track.clipPhase->phaseFrames);
+                appendF64(output, track.clipPhase->cycleFrames);
+            }
         }
     }
     appendU16(output, static_cast<uint16_t>(snapshot.results.size()));

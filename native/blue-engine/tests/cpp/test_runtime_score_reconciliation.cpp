@@ -2271,6 +2271,9 @@ void testSharedLegatoIncludesRoundedEntryBlock() {
     run.step();
     require(run.host.tags == std::vector<double>{10, 30, 41, 42, 43},
             "both legato modes admit the complete nearest entry block exactly once");
+    const auto phase = run.view().tracks.front().clipPhase;
+    require(phase && phase->phaseFrames == step * 8 + 2 && phase->cycleFrames == 32,
+            "post-perform phase includes the legato entry and the first rendered block");
     run.step();
     require(run.host.tags == std::vector<double>{10, 30, 41, 42, 43, 44},
             "the upper half-period tie belongs to the next block");
@@ -2423,13 +2426,25 @@ void testSharedClipRetainsTwoMediaRevisionsThroughWrap() {
   score.score.revision = 2;
   score.score.expectedAppliedRevision = 1;
   score.readerEntries[0].mediaRevision = 78;
+  score.readerEntries[0].renderedEnd = 24;
+  auto &edited = score.score.clips->front();
+  edited.durationBeats = 3;
+  edited.events.front().endBeat = 3;
+  edited.events.front().pfields[2] = 3;
   require(run.session.publishShared(std::move(score)).code == Result::READY, "stage next loop's media revision");
   run.step();
-  const auto held = run.view().retirement->clips;
+  const auto published = run.view();
+  const auto &held = published.retirement->clips;
   require(held.size() == 2 && held[0].mediaRevision == 77 && held[1].mediaRevision == 78,
           "one instance pins both the playing and next loop media");
+  const auto oldPhase = published.tracks.front().clipPhase;
+  require(published.appliedRevision == 2 && oldPhase && oldPhase->phaseFrames == 4 && oldPhase->cycleFrames == 16,
+          "the phase keeps the sounding cycle length after publishing a duration edit");
   run.before(18);
   run.step();
+  const auto newPhase = run.view().tracks.front().clipPhase;
+  require(newPhase && newPhase->phaseFrames == 2 && newPhase->cycleFrames == 24,
+          "the edited duration appears when the new cycle actually performs");
   require(run.host.states[1] == 2 && run.host.states[2] == 1 && run.view().retirement->clips.size() == 2,
           "after wrap, separate old releasing and new playing revisions remain pinned");
   run.host.states[1] = 3;
@@ -2539,23 +2554,41 @@ void testSharedPauseResumesClipAtFrozenPhase() {
   launch.changes = {{7, {Source::CLIP, 3}}};
   run.session.controlShared(launch);
   run.before(6);
+  const auto playing = run.view().tracks.front().clipPhase;
+  require(playing && playing->phaseFrames == 4 && playing->cycleFrames == 16,
+          "the loop reports elapsed frames from its launch after Csound performs");
   run.session.controlShared(run.command(2, Kind::PAUSE));
   run.step();
   const auto paused = run.view();
   require(paused.transport == RuntimeScoreWireTransport::PAUSED && paused.tracks.front().source.instanceId == 3 &&
           run.host.releases == std::vector<uint32_t>{1}, "Pause releases the voice and retains the Clip source");
+  const auto pausedPhase = paused.tracks.front().clipPhase;
+  require(pausedPhase && pausedPhase->phaseFrames == playing->phaseFrames && pausedPhase->cycleFrames == 16,
+          "Pause keeps the current cycle phase");
   run.before(24);
-  require(run.view().beat == paused.beat && run.host.tags == std::vector<double>{7},
+  const auto held = run.view();
+  require(held.beat == paused.beat && run.host.tags == std::vector<double>{7},
           "the paused reader schedules nothing while the mixer keeps running");
+  require(held.tracks.front().clipPhase && held.tracks.front().clipPhase->phaseFrames == pausedPhase->phaseFrames,
+          "post-perform snapshots keep the phase frozen as device frames advance");
   run.session.controlShared(run.command(3, Kind::RESUME));
   run.step();
   require(run.host.tags == std::vector<double>{7, 7} && run.host.lastReaderOffset == 0.5 &&
           run.host.lastReaderDuration == 1.5, "Resume restarts the reader at the exact frozen offset");
+  const auto resumed = run.view().tracks.front().clipPhase;
+  require(resumed && resumed->phaseFrames == 6 && resumed->cycleFrames == 16,
+          "Resume advances by the newly performed block");
   run.before(36);
   require(run.host.tags.size() == 2, "the loop's next wrap is shifted by the paused duration");
   run.step();
   require(run.host.tags.size() == 3 && run.host.lastReaderOffset == 0,
           "the next captured cycle returns to the start of the recording");
+  const auto wrapped = run.view().tracks.front().clipPhase;
+  require(wrapped && wrapped->phaseFrames == 2 && wrapped->cycleFrames == 16,
+          "the performed wrap resets the phase before counting the new block");
+  run.session.controlShared(run.command(4, Kind::STOP));
+  run.step();
+  require(!run.view().tracks.front().clipPhase, "Stop clears the phase");
 }
 
 void testSharedResumeAtRoundedClipWrap() {

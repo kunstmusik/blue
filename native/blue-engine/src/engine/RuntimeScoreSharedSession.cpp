@@ -497,6 +497,22 @@ void RuntimeScoreSession::captureShared() noexcept {
     view.results = state.results;
     view.records = state.records;
   }
+  const bool showClipPhase = !view.faultFrame && !view.finished &&
+      (view.transport == Transport::PLAYING || view.transport == Transport::PAUSED);
+  const long double phaseFrame = view.transport == Transport::PAUSED ? state.pausedAt : view.frame;
+  for (size_t index = 0; index < view.trackCount; ++index) {
+    auto &row = view.tracks[index];
+    const auto &cursor = state.tracks[index].clip;
+    row.clipPhase.reset();
+    if (showClipPhase && row.source.kind == Source::CLIP && cursor.playing) {
+      const double duration = static_cast<double>(cursor.playing->duration);
+      const long double cycleStart = cursor.origin + cursor.cycle * cursor.playing->duration;
+      const double elapsed = static_cast<double>(std::max(0.L, phaseFrame - cycleStart));
+      // Hold at the end until the scheduler actually reaches the next cycle.
+      const double phase = elapsed < duration ? elapsed : std::nextafter(duration, 0.0);
+      row.clipPhase = RuntimeScoreSharedClipPhase{phase, duration};
+    }
+  }
   if (stateChanged || view.nextTrigger != nextTrigger_ || view.voiceCount != voices_.size()) {
     view.nextTrigger = nextTrigger_;
     view.voiceCount = voices_.size();

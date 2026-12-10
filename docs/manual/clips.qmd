@@ -162,6 +162,8 @@ next first launch.
 In builds running the shared playback test profile, launching a clip changes
 the source of its Track and leaves other Tracks and the mixer running. The
 Track header shows the source or a queued change without moving the clip grid.
+The bar along the bottom of a playing clip shows its position in the current
+loop or one-shot. It holds its position when playback is paused.
 
 Open a Track's **⋯** menu to **Return to Score** at the launch grid,
 **Return to Score Now** at the next audio block, or **Cancel queued change**.

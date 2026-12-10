@@ -47,6 +47,10 @@ export interface SharedPlaybackTrackStatus {
   readonly clipId?: string;
   readonly sceneId?: string;
   readonly instanceId?: string;
+  readonly clipPhase?: {
+    readonly phaseFrames: number;
+    readonly cycleFrames: number;
+  };
   readonly pending?: {
     readonly commandId: string;
     readonly source: 'score' | 'clip' | 'stopped';

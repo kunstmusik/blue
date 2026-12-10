@@ -179,6 +179,8 @@ describe('Shared Score wire format', () => {
       ],
       ['read-current', encodeRuntimeScoreSharedRead()],
       ['read-after', encodeRuntimeScoreSharedRead({ owner, afterRecord: frame })],
+      ['read-current-phase', encodeRuntimeScoreSharedRead(undefined, true)],
+      ['read-after-phase', encodeRuntimeScoreSharedRead({ owner, afterRecord: frame }, true)],
     ]);
     for (const row of fixtures.filter((entry) => entry.valid && entry.type === 'request')) {
       expect(requests.get(row.name), row.name).toEqual(row.bytes);
@@ -269,6 +271,18 @@ describe('Shared Score wire format', () => {
     if (result.code === 'applied') expect(result.effective?.frame).toBe(result.crossing?.frame);
   });
 
+  it('rejects phase without negotiated layout and rejects out-of-range timing', () => {
+    const phase = fixtures.find((row) => row.name === 'snapshot-clip-phase')!.bytes;
+    expect(() => decodeRuntimeScoreSharedSnapshot(phase)).toThrow();
+
+    const timing = Buffer.alloc(16);
+    timing.writeDoubleLE(1024.25);
+    timing.writeDoubleLE(16384.5, 8);
+    const invalid = Buffer.from(phase);
+    invalid.writeDoubleLE(16384.5, invalid.indexOf(timing));
+    expect(() => decodeRuntimeScoreSharedSnapshot(invalid, true)).toThrow();
+  });
+
   it.each(fixtures.filter((entry) => entry.type === 'snapshot'))(
     'decodes snapshot $name',
     (row) => {
@@ -276,12 +290,14 @@ describe('Shared Score wire format', () => {
         expect(() => decodeRuntimeScoreSharedSnapshot(row.bytes)).toThrow();
         return;
       }
-      const snapshot = decodeRuntimeScoreSharedSnapshot(row.bytes);
+      const includeClipPhase = row.name === 'snapshot-clip-phase';
+      const snapshot = decodeRuntimeScoreSharedSnapshot(row.bytes, includeClipPhase);
       expect(snapshot.owner).toEqual(owner);
       expect(snapshot.runToken).toBe(runToken);
       expect(snapshot.frame).toBe(frame);
       expect(snapshot.overflow).toBe(row.name === 'snapshot-overflow');
-      if (row.name === 'snapshot-retirement' || row.name === 'snapshot-score-readers') {
+      const includeReaders = row.name === 'snapshot-score-readers' || includeClipPhase;
+      if (row.name === 'snapshot-retirement' || includeReaders) {
         expect(snapshot.retirementThroughCommandId).toBe(commandId);
         expect(snapshot.retainedClips).toEqual([
           { instanceId, mediaRevision: 0n },
@@ -291,7 +307,7 @@ describe('Shared Score wire format', () => {
         expect(snapshot.retainedClips).toBeUndefined();
         expect(snapshot.retirementThroughCommandId).toBeUndefined();
       }
-      if (row.name === 'snapshot-score-readers') {
+      if (includeReaders) {
         expect(snapshot.retainedScoreReaders).toEqual([
           { mediaId: instanceId, mediaRevision: revision },
           { mediaId: instanceId, mediaRevision: revision + 1n },
@@ -303,12 +319,14 @@ describe('Shared Score wire format', () => {
       expect(snapshot.tracks[1]).toEqual({
         trackKey: 8,
         source: { kind: 'clip', instanceId },
+        ...(includeClipPhase && { clipPhase: { phaseFrames: 1024.25, cycleFrames: 16384.5 } }),
         pending: {
           commandId: commandId - 1n,
           source: { kind: 'stopped' },
           crossing: { beat: 24, pass: 4n, frame: frame + 64n },
         },
       });
+      expect(snapshot.tracks[0]).not.toHaveProperty('clipPhase');
       expect(snapshot.results[0]?.identity).toBe(commandId);
       expect(snapshot.records[0]).toMatchObject({
         sequence: frame,

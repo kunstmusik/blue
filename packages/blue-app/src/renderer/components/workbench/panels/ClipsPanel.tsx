@@ -2060,11 +2060,16 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                           : 'One-shot'
                         : undefined;
                     const track = sharedReady ? sharedTracks.get(c.trackId) : undefined;
-                    const sharedStop =
+                    const sharedPlaying =
                       cell?.kind === 'clip' &&
-                      track?.clipId === cell.clipId &&
-                      track.pending?.source === 'stopped'
-                        ? track.pending
+                      track?.source === 'clip' &&
+                      track.clipId === cell.clipId &&
+                      track.sceneId === s.id
+                        ? track
+                        : undefined;
+                    const sharedStop =
+                      sharedPlaying?.pending?.source === 'stopped'
+                        ? sharedPlaying.pending
                         : undefined;
                     const standaloneStop =
                       cell?.kind === 'clip'
@@ -2115,6 +2120,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                           cell={cell}
                           playing={cell?.kind === 'clip' && playingClipIds.has(cell.clipId)}
                           queued={cell?.kind === 'clip' && queuedClipIds.has(cell.clipId)}
+                          sharedPhase={sharedPlaying?.clipPhase}
                           activeInstance={
                             cell?.kind === 'clip'
                               ? (instances.find(

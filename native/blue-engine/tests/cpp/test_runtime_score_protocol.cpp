@@ -234,8 +234,12 @@ bool decodeSharedRequest(const std::string& name, const std::string& bytes) {
     case Command::RUNTIME_SCORE_SHARED_READ: {
         RuntimeScoreSharedRead query;
         if (!parseRuntimeScoreSharedRead(request.payload, query)) return false;
-        if (name == "read-current") assert(query.owner == RuntimeScoreOwner{} && query.afterRecord == 0);
-        else assert(name == "read-after" && query.owner == owner && query.afterRecord == boundary);
+        if (name == "read-current" || name == "read-current-phase") {
+            assert(query.owner == RuntimeScoreOwner{} && query.afterRecord == 0);
+        } else {
+            assert((name == "read-after" || name == "read-after-phase") && query.owner == owner && query.afterRecord == boundary);
+        }
+        assert(query.includeClipPhase == (name == "read-current-phase" || name == "read-after-phase"));
         return true;
     }
     default:
@@ -335,18 +339,21 @@ void checkSharedFixtures() {
             status.results = {result};
             status.overflow = name == "snapshot-overflow";
             status.records = {{boundary, result, {{7, boundary - 1, sharedRun}}, {}}};
-            if (name == "snapshot-retirement" || name == "snapshot-score-readers") {
+            const bool includeClipPhase = name == "snapshot-clip-phase";
+            const bool includeReaders = name == "snapshot-score-readers" || includeClipPhase;
+            if (name == "snapshot-retirement" || includeReaders) {
                 status.retirement = RuntimeScoreSharedRetirement{command, {{sharedClip, 0}, {sharedClip, revision}}};
             }
-            if (name == "snapshot-score-readers") {
+            if (includeReaders) {
                 status.retirement->scoreReaders = std::vector<RuntimeScoreSharedScoreReaderRetention>{
                     {sharedClip, revision}, {sharedClip, revision + 1}};
             }
-            assert(serializeRuntimeScoreSharedSnapshot(status) == bytes);
+            if (includeClipPhase) status.tracks.back().clipPhase = RuntimeScoreSharedClipPhase{1024.25, 16384.5};
+            assert(serializeRuntimeScoreSharedSnapshot(status, includeClipPhase) == bytes);
         }
         ++responses;
     }
-    assert(requests >= 25 && responses == 10);
+    assert(requests >= 28 && responses == 11);
     RuntimeScoreSharedCandidate candidate;
     assert(!parseRuntimeScoreSharedCandidate(std::string(RUNTIME_SCORE_MAX_BYTES + 1, '\0'), candidate));
 }

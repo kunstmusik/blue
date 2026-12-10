@@ -171,6 +171,8 @@ export interface RuntimeScoreSharedTrack {
     source: RuntimeScoreSharedSource;
     crossing?: RuntimeScoreSharedCrossing;
   };
+  /** Position in the active clip cycle at the snapshot frame, frozen during pause. */
+  clipPhase?: { phaseFrames: number; cycleFrames: number };
 }
 
 export interface RuntimeScoreSharedRelease {
@@ -265,13 +267,18 @@ function sharedRequest(op: number, bytes: number, owner?: RuntimeScoreOwner): Bu
   return buffer;
 }
 
-export function encodeRuntimeScoreSharedRead({
-  owner,
-  afterRecord = 0n,
-}: RuntimeScoreSharedRead = {}): Buffer {
+export function encodeRuntimeScoreSharedRead(
+  { owner, afterRecord = 0n }: RuntimeScoreSharedRead = {},
+  includeClipPhase = false,
+): Buffer {
   assertWire(owner || afterRecord === 0n);
-  const buffer = sharedRequest(CMD_RUNTIME_SCORE_SHARED_READ, owner ? 24 : 0, owner);
+  const buffer = sharedRequest(
+    CMD_RUNTIME_SCORE_SHARED_READ,
+    (owner ? 24 : 0) + (includeClipPhase ? 1 : 0),
+    owner,
+  );
   if (owner) buffer.writeBigUInt64LE(afterRecord, 21);
+  if (includeClipPhase) buffer.writeUInt8(1, buffer.length - 1);
   return buffer;
 }
 
@@ -519,7 +526,10 @@ export function decodeRuntimeScoreSharedResult(payload: Buffer): RuntimeScoreSha
   return result;
 }
 
-export function decodeRuntimeScoreSharedSnapshot(payload: Buffer): RuntimeScoreSharedSnapshot {
+export function decodeRuntimeScoreSharedSnapshot(
+  payload: Buffer,
+  includeClipPhase = false,
+): RuntimeScoreSharedSnapshot {
   const reader = new SharedReader(payload);
   const status = reader.code(readiness);
   const owner = { sessionId: reader.u64(), generation: reader.u64() };
@@ -578,7 +588,21 @@ export function decodeRuntimeScoreSharedSnapshot(payload: Buffer): RuntimeScoreS
       ? { commandId: reader.u64(), source: readSource(reader), crossing: readCrossing(reader) }
       : undefined;
     if (pending) assertPositive(pending.commandId);
-    tracks.push({ trackKey, source, pending });
+    const track: RuntimeScoreSharedTrack = { trackKey, source, pending };
+    if (includeClipPhase && reader.flag()) {
+      const phaseFrames = reader.f64();
+      const cycleFrames = reader.f64();
+      assertWire(
+        status === 'ready' &&
+          source.kind === 'clip' &&
+          (transport === 'playing' || transport === 'paused') &&
+          cycleFrames <= 2 ** 52 &&
+          phaseFrames >= 0 &&
+          phaseFrames < cycleFrames,
+      );
+      track.clipPhase = { phaseFrames, cycleFrames };
+    }
+    tracks.push(track);
   }
   assertTrackKeys(tracks.map((track) => track.trackKey));
 

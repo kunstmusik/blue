@@ -383,11 +383,18 @@ it.runIf(Boolean(requireStock || sidecar))(
         ),
       );
       expect(results).toEqual([{ ok: true }, { ok: true }]);
-      await vi.waitFor(() =>
-        expect(app.shared.status().tracks.map(({ clipId }) => clipId)).toEqual(
+      await vi.waitFor(() => {
+        const tracks = app.shared.status().tracks;
+        expect(tracks.map(({ clipId }) => clipId)).toEqual(
           expect.arrayContaining([bass.id, 'drums-fill']),
-        ),
-      );
+        );
+        for (const clipId of [bass.id, 'drums-fill']) {
+          const phase = tracks.find((track) => track.clipId === clipId)?.clipPhase;
+          expect(phase).toBeDefined();
+          expect(phase!.phaseFrames).toBeGreaterThanOrEqual(0);
+          expect(phase!.phaseFrames).toBeLessThan(phase!.cycleFrames);
+        }
+      });
     } finally {
       await app.dispose();
     }
