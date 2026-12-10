@@ -372,7 +372,8 @@ bool CsoundEngine::create() {
         // Runtime Score owns its existing project curves. The host store may
         // stage new mixer owners before their structural receipt arrives.
         auto *cold = liveMixer_ ? liveMixer_->findColdControl(name) : nullptr;
-        return (cold || runtimeScore_) ? cold : findControlChannelPointer(name);
+        const bool detachedScore = runtimeScore_ && !runtimeScore_->isStockScore();
+        return (cold || detachedScore) ? cold : findControlChannelPointer(name);
       },
       [this]() {
         return getChannelBindingGeneration() + (liveMixer_ ? liveMixer_->bindingEpoch() : 0);
@@ -973,7 +974,8 @@ RuntimeScoreSharedResult CsoundEngine::publishRuntimeScoreShared(RuntimeScoreSha
       owner, CsoundLoader::csoundGetSr(csound_), CsoundLoader::csoundGetKsmps(csound_),
       csound_, *CsoundLoader::scoreHostApi(),
       [this](const std::string &name) { return findControlChannelPointer(name); },
-      [this] { return getChannelBindingGeneration(); }, false, true);
+      [this] { return getChannelBindingGeneration(); }, false, true,
+      hasSharedStockScore(csound_));
   auto result = session->publishShared(std::move(candidate));
   if (result.code == RuntimeScoreSharedResultCode::READY || result.code == RuntimeScoreSharedResultCode::RESERVED) {
     runtimeScore_ = std::move(session);
@@ -1001,8 +1003,10 @@ RuntimeScoreSharedReadiness CsoundEngine::sharedPlaybackReadinessLocked() const 
       !CsoundLoader::csoundGetSpout) return Ready::INCOMPATIBLE_RUNTIME;
   if (!runtimeScoreStartupAvailable_ || !hasSharedPlaybackHost(csound_)) return Ready::UNSUPPORTED_PROGRAM;
   const auto rate = CsoundLoader::csoundGetSr(csound_);
-  if ((rate != 44100 && rate != 48000) || CsoundLoader::csoundGetChannels(csound_, 0) != 2 ||
-      CsoundLoader::csoundGetKsmps(csound_) != 64) return Ready::PROFILE_MISMATCH;
+  const auto channels = CsoundLoader::csoundGetChannels(csound_, 0);
+  const auto quantum = CsoundLoader::csoundGetKsmps(csound_);
+  if (!std::isfinite(rate) || rate <= 0 || channels == 0 || channels > 64 ||
+      quantum == 0) return Ready::PROFILE_MISMATCH;
   const auto *backend = CsoundLoader::csoundQueryGlobalVariable
       ? static_cast<const char *>(CsoundLoader::csoundQueryGlobalVariable(csound_, "_RTAUDIO")) : nullptr;
   const auto *output = CsoundLoader::csoundGetOutputName ? CsoundLoader::csoundGetOutputName(csound_) : nullptr;
@@ -1010,14 +1014,11 @@ RuntimeScoreSharedReadiness CsoundEngine::sharedPlaybackReadinessLocked() const 
       std::strncmp(output, "dac:", 4) == 0 ||
       (std::strncmp(output, "dac", 3) == 0 && output[3] >= '0' && output[3] <= '9'));
   if (!backend || !*backend || !dac) return Ready::UNAVAILABLE_DEVICE;
-  // The null harness can run functional comparisons. Physical profiles are
-  // admitted only after their packaged build and backend have release evidence.
+  // Native owns device admission. The null backend is reserved for qualification.
   const auto *testing = std::getenv("BLUE_SHARED_PLAYBACK_TEST_PROFILE");
-  const auto *deviceHarness = std::getenv("BLUE_SHARED_PLAYBACK_DEVICE_PROFILE");
   const bool nullOutput = std::strcmp(backend, "null") == 0;
-  return ((nullOutput && testing && std::strcmp(testing, "1") == 0) ||
-          (!nullOutput && deviceHarness && std::strcmp(deviceHarness, "1") == 0))
-      ? Ready::READY : Ready::UNAVAILABLE_DEVICE;
+  return !nullOutput || (testing && std::strcmp(testing, "1") == 0)
+             ? Ready::READY : Ready::UNAVAILABLE_DEVICE;
 }
 
 RuntimeScoreSharedSnapshot CsoundEngine::runtimeScoreSharedSnapshot(const RuntimeScoreSharedRead &request) {
@@ -1141,6 +1142,25 @@ bool CsoundEngine::start() {
     setLastError("Runtime Score requires a new performance");
     return false;
   }
+
+  const auto *examplePath = std::getenv("BLUE_EXAMPLE_MASTER_CAPTURE_PATH");
+  const auto *testProfile = std::getenv("BLUE_SHARED_PLAYBACK_TEST_PROFILE");
+  if (examplePath && *examplePath && testProfile && std::strcmp(testProfile, "1") == 0 &&
+      (!runtimeScore_ || runtimeScore_->isShared()) && CsoundLoader::csoundQueryGlobalVariable &&
+      CsoundLoader::csoundGetSpout && CsoundLoader::csoundGetChannels &&
+      CsoundLoader::csoundGetSizeOfMYFLT && CsoundLoader::csoundGetSizeOfMYFLT() == sizeof(double)) {
+    const auto *backend = static_cast<const char *>(
+        CsoundLoader::csoundQueryGlobalVariable(csound_, "_RTAUDIO"));
+    if (!backend || std::strcmp(backend, "null") != 0) examplePath = nullptr;
+  } else {
+    examplePath = nullptr;
+  }
+  // The null verification harness captures spout directly, with no DAC clock.
+  if (examplePath && CsoundLoader::csoundSetOption(csound_, "-n") != csound::CSOUND_SUCCESS) {
+    setLastError("Could not disable device output for example master verification");
+    return false;
+  }
+
   runtimeScoreStartupAvailable_ = false;
   int result = CsoundLoader::csoundStart(csound_);
   if (result != csound::CSOUND_SUCCESS) {
@@ -1179,6 +1199,22 @@ bool CsoundEngine::start() {
       masterCaptureChannels_ = channels;
       masterCapturePath_ = capturePath;
     }
+  }
+
+  if (examplePath) {
+    auto stream = std::make_unique<std::ofstream>(
+        std::filesystem::u8path(examplePath), std::ios::binary | std::ios::trunc);
+    if (!*stream) {
+      setLastError("Could not open the example master verification capture");
+      return false;
+    }
+    constexpr char tag[] = "BLUEMAST";
+    const uint32_t format[]{static_cast<uint32_t>(sampleRate_),
+                            CsoundLoader::csoundGetChannels(csound_, 0)};
+    stream->write(tag, sizeof(tag) - 1);
+    stream->write(reinterpret_cast<const char *>(format), sizeof(format));
+    masterCaptureChannels_ = format[1];
+    exampleMasterCapture_ = std::move(stream);
   }
 
   if (!rebuildControlChannelCache()) {
@@ -1238,6 +1274,7 @@ void CsoundEngine::stop() {
 }
 
 void CsoundEngine::saveMasterObservationLocked() {
+  exampleMasterCapture_.reset();
   if (performThreadCpuObservation_) {
     performThreadCpuObservation_->save(sampleRate_, ksmps_);
     performThreadCpuObservation_.reset();
@@ -1560,10 +1597,18 @@ void CsoundEngine::performThread() {
     lastLoopStart = loopStart;
 #endif
 
+    const bool stockScore = runtimeScore_ && runtimeScore_->isStockScore();
+    const auto stockBoundary = stockScore ? runtimeScore_->boundary(channelMailbox_->lastConsumed())
+                                          : RuntimeScoreSession::Boundary::Continue;
+    if (stockBoundary == RuntimeScoreSession::Boundary::WaitForScore) {
+      consumePendingChannelBatch();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      continue;
+    }
     if (liveMixer_)
       liveMixer_->beginBlock(static_cast<uint64_t>(localSample));
     if (runtimeScore_) {
-      const auto boundary = runtimeScore_->boundary(channelMailbox_->lastConsumed());
+      const auto boundary = stockScore ? stockBoundary : runtimeScore_->boundary(channelMailbox_->lastConsumed());
       if (boundary != RuntimeScoreSession::Boundary::Continue) {
         if (liveMixer_)
           liveMixer_->completeBlock(false);
@@ -1579,8 +1624,11 @@ void CsoundEngine::performThread() {
         }
         break;
       }
-      if (automationManager_ && liveMixer_ && liveMixer_->hasColdControls())
-        automationManager_->processAtProjectBeat(runtimeScore_->mixerAutomationBeat());
+      if (automationManager_) {
+        if (stockScore) automationManager_->process(localSample, sampleRate);
+        else if (liveMixer_ && liveMixer_->hasColdControls())
+          automationManager_->processAtProjectBeat(runtimeScore_->mixerAutomationBeat());
+      }
     } else if (automationManager_) {
       automationManager_->process(localSample, sampleRate);
     }
@@ -1759,6 +1807,11 @@ void CsoundEngine::performThread() {
         masterCapture_->observeReceipt({frame, 0, mixerReceipt});
       }
     }
+    if (exampleMasterCapture_ && (!runtimeScore_ || !runtimeScore_->sharedNaturalCompletion())) {
+      exampleMasterCapture_->write(
+          reinterpret_cast<const char *>(CsoundLoader::csoundGetSpout(csound_)),
+          static_cast<std::streamsize>(ksmps * masterCaptureChannels_ * sizeof(double)));
+    }
     localSample += ksmps;
     if (localSample == nextCpuFrame)
       nextCpuFrame = cpuObservation->sample();
@@ -1770,7 +1823,8 @@ void CsoundEngine::performThread() {
   }
 
   if (runtimeScore_) {
-    runtimeScore_->finish(stopReason == EngineStopReason::FAILED);
+    runtimeScore_->finish(stopReason == EngineStopReason::FAILED,
+                          stopReason == EngineStopReason::COMPLETED);
   }
   if (masterCapture_) masterCapture_->close();
 

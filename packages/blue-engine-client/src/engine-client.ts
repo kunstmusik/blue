@@ -24,6 +24,7 @@ import {
   RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
   RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
   RUNTIME_SCORE_SHARED_FEATURE,
+  RUNTIME_SCORE_SHARED_STOCK_FEATURE,
   RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE,
   decodeEngineCapabilitiesJson,
   EngineCapabilities,
@@ -863,6 +864,10 @@ export class EngineClient {
 
   supportsRuntimeScoreShared(): boolean {
     return this.featureGuard(RUNTIME_SCORE_SHARED_FEATURE, 'Shared Score commands').ok;
+  }
+
+  supportsRuntimeScoreSharedStock(): boolean {
+    return this.featureGuard(RUNTIME_SCORE_SHARED_STOCK_FEATURE, 'Shared Csound Score playback').ok;
   }
 
   async getRuntimeScoreSharedSnapshot(

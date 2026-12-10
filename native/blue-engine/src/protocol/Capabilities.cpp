@@ -146,6 +146,7 @@ std::string engineCapabilitiesJson() {
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_WIDE_PFIELDS_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_FEATURE) + "\","
+         "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_STOCK_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE) + "\"" +
          (liveMixerHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_LIVE_MIXER_FEATURE) + "\"" : "") +
          (liveMixerHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_LIVE_MIXER_FAILURE_FEATURE) + "\"" : "") +

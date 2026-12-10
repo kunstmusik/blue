@@ -43,7 +43,7 @@ import { createDeferred, MockHistoryContext } from './project-history-test-suppo
 import {
   clearSettingsCache,
   setSettingsFilePathForTesting,
-  updateProjectAudioLifetimeOverride,
+  updateProjectAudioLifetime,
 } from './program-settings-store';
 import { ProjectSession } from './project-session';
 import { createRenderFreezeCoordinator } from './render-freeze-coordinator';
@@ -177,7 +177,7 @@ function fixtureStem(data: BlueData, groupId: string, trackId: string) {
   return { groupIndex, group, layerIndex, track, clip };
 }
 
-it('declines lifetime overrides when shared playback is disabled', async () => {
+it('leaves the global lifetime unchanged when the toolbar is unavailable', async () => {
   const app = harness(roundTripFixture(), null, null, () => false);
   try {
     const status = app.shared.status();
@@ -185,7 +185,7 @@ it('declines lifetime overrides when shared playback is disabled', async () => {
     expect(
       await app.shared.command({ ...status.fence!, type: 'set-lifetime', lifetime: 'alwaysOn' }),
     ).toMatchObject({ ok: false, reason: /unavailable/i });
-    expect(app.shared.status().override).toBe(status.override);
+    expect(app.shared.status().desired).toBe(status.desired);
   } finally {
     await app.dispose();
   }
@@ -823,7 +823,7 @@ it('honors shared playback opt-out and leaves machine-local lifetime changes out
   const { documentId, revision } = app.project.read();
   try {
     for (const lifetime of lifetimes) {
-      expect(updateProjectAudioLifetimeOverride(app.filename, lifetime)).toMatchObject({
+      expect(updateProjectAudioLifetime(lifetime)).toMatchObject({
         ok: true,
       });
       app.shared.syncProject();
@@ -914,7 +914,7 @@ it.runIf(Boolean(requireStock || sidecar))(
 );
 
 it.runIf(Boolean(requireStock || sidecar)).each(lifetimes)(
-  'offers a transient realtime profile after a Disk mismatch in %s',
+  'uses the realtime format independently of Disk settings in %s',
   async (lifetime) => {
     const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
     const service = runtime(engine);
@@ -927,29 +927,6 @@ it.runIf(Boolean(requireStock || sidecar)).each(lifetimes)(
     const { documentId, revision } = app.project.read();
     try {
       await app.selectLifetime(lifetime);
-      expect(await app.shared.play()).toBeNull();
-      const offer = app.shared.status();
-      expect(offer).toMatchObject({
-        matchingProfile: true,
-        readiness: 'failed',
-        transport: 'stopped',
-        reason: expect.stringMatching(/Realtime and Disk synthesis settings differ/i),
-      });
-      expect(bridge.getActiveSession()).toBeNull();
-
-      const fence = offer.fence!;
-      expect(
-        await app.shared.command({
-          ...fence,
-          documentRevision: fence.documentRevision + 1,
-          type: 'use-realtime-profile',
-        }),
-      ).toMatchObject({ ok: false });
-      expect(app.shared.status().matchingProfile).toBe(true);
-      expect(await app.shared.command({ ...fence, type: 'use-realtime-profile' })).toEqual({
-        ok: true,
-      });
-      expect(app.shared.status()).toMatchObject({ matchingProfile: false, transport: 'stopped' });
       expect(await app.shared.play(), app.shared.status().reason).toBe(true);
       await vi.waitFor(() =>
         expect(app.shared.status()).toMatchObject({
@@ -1302,7 +1279,7 @@ it.runIf(Boolean(requireStock || sidecar)).each(['default', 'stdin', 'spaced fil
         );
       }
       for (const lifetime of lifetimes) {
-        expect(updateProjectAudioLifetimeOverride(app.filename, lifetime)).toMatchObject({
+        expect(updateProjectAudioLifetime(lifetime)).toMatchObject({
           ok: true,
         });
         app.shared.syncProject();

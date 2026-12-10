@@ -68,7 +68,11 @@ export type {
   MixerRouteNode,
 } from './mixer/mute-solo-policy';
 export { buildStandardCSD, buildStandardCSDAsync } from './blue-data/csd-policy';
-export { prepareRuntimeScore, prepareSharedScore } from './score/runtime-score';
+export {
+  prepareRuntimeScore,
+  prepareSharedScore,
+  prepareSharedStockScore,
+} from './score/runtime-score';
 export {
   assessClipPlaybackEligibility,
   getClipPlaybackProfile,

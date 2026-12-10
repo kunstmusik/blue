@@ -25,7 +25,6 @@ export type SharedPlaybackIntent = SharedPlaybackFence &
         type:
           | 'audio-on'
           | 'audio-off'
-          | 'use-realtime-profile'
           | 'join-score'
           | 'return-all'
           | 'stop-all-clips'
@@ -34,7 +33,7 @@ export type SharedPlaybackIntent = SharedPlaybackFence &
       }
     | { type: 'return-track' | 'return-now'; trackId: string }
     | { type: 'cancel-track'; trackId: string; commandId: string }
-    | { type: 'set-lifetime'; lifetime: ProjectAudioLifetime | null }
+    | { type: 'set-lifetime'; lifetime: ProjectAudioLifetime }
     | { type: 'launch'; sceneId: string; clipId?: string }
     | { type: 'stop-track'; trackId: string }
     | { type: 'stop-clip'; trackId: string; clipId: string; instanceId: string }
@@ -71,8 +70,6 @@ export interface SharedPlaybackStatus {
   readonly sequence: string;
   readonly available: boolean;
   readonly fence: SharedPlaybackFence | null;
-  readonly saved: boolean;
-  readonly override: ProjectAudioLifetime | null;
   readonly desired: ProjectAudioLifetime;
   readonly effective: ProjectAudioLifetime;
   readonly readiness: 'off' | 'preparing' | 'ready' | 'failed';
@@ -83,7 +80,6 @@ export interface SharedPlaybackStatus {
   readonly sampleRate?: number;
   readonly tracks: readonly SharedPlaybackTrackStatus[];
   readonly reason?: string;
-  readonly matchingProfile?: boolean;
 }
 
 function isWireCounter(value: unknown): value is string {
@@ -136,7 +132,6 @@ export function isSharedPlaybackIntent(value: unknown): value is SharedPlaybackI
   switch (request.type) {
     case 'audio-on':
     case 'audio-off':
-    case 'use-realtime-profile':
     case 'join-score':
     case 'return-all':
     case 'stop-all-clips':
@@ -170,9 +165,7 @@ export function isSharedPlaybackIntent(value: unknown): value is SharedPlaybackI
         request.instanceId !== '0'
       );
     case 'set-lifetime':
-      return (
-        keys('lifetime') && (request.lifetime === null || isProjectAudioLifetime(request.lifetime))
-      );
+      return keys('lifetime') && isProjectAudioLifetime(request.lifetime);
     case 'launch':
       return (
         keys('sceneId', 'clipId') &&

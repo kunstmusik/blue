@@ -353,7 +353,7 @@ cdur	= 32
 csta	= 0.0
 
 # Snare drum part
-snarei	= 34
+snarei	= 25
 snares  = csta+.5
 snarer = List([1, 1, 1, 1,  1, 1, .25, .75, 1],&apos;cycle&apos;)
 snsdec = List([.2, .3, .5, 1,  1.3, 1],&apos;cycle&apos;)

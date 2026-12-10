@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import {
   createDefaultRealtimeRenderSettings,
   type RealtimeRenderSettingsSnapshot,
+  type ProjectAudioLifetime,
 } from '../../shared/program-settings';
 import RealtimeRenderSettings from '../components/settings/RealtimeRenderSettings';
 import { chooseAppSelectOption, getAppSelectOptionLabels } from './app-select-test-utils';
@@ -42,6 +43,8 @@ function render(
   onEnginePathChange = vi.fn(),
   onChange = vi.fn(),
   settingsOverrides: Partial<RealtimeRenderSettingsSnapshot> = {},
+  projectAudioLifetimeDraft: ProjectAudioLifetime | null = null,
+  onProjectAudioLifetimeChange = vi.fn(),
 ) {
   const settings = {
     ...createDefaultRealtimeRenderSettings('darwin'),
@@ -52,6 +55,8 @@ function render(
       <RealtimeRenderSettings
         settings={settings}
         enginePath={enginePath}
+        projectAudioLifetimeDraft={projectAudioLifetimeDraft}
+        onProjectAudioLifetimeChange={onProjectAudioLifetimeChange}
         onChange={onChange}
         onEnginePathChange={onEnginePathChange}
       />,
@@ -132,96 +137,33 @@ describe('RealtimeRenderSettings engine controls', () => {
     expect(onEnginePathChange).toHaveBeenCalledWith('blue-engine');
   });
 
-  it('hides project audio settings when the build cannot use shared playback', () => {
-    sharedAudio.status.mockReturnValue({ available: false, fence: {} });
-    render('blue-engine');
-    expect(container.textContent).not.toContain('Default Project Audio');
-    expect(container.textContent).not.toContain('This Project’s Audio');
-  });
-
-  it('offers both project audio lifetimes without changing the draft on load', async () => {
-    sharedAudio.status.mockReturnValue({ available: true });
-    const onChange = vi.fn();
-    render('blue-engine', vi.fn(), onChange);
-    const policy = findSelect('Default Project Audio');
+  it('offers both global lifetimes even when shared audio is unavailable', async () => {
+    sharedAudio.status.mockReturnValue({ available: false, fence: null });
+    const onProjectAudioLifetimeChange = vi.fn();
+    render('blue-engine', vi.fn(), vi.fn(), {}, null, onProjectAudioLifetimeChange);
+    const policy = findSelect('Project Audio Mode');
     expect(policy.textContent).toBe('Render on Play');
     expect(await getAppSelectOptionLabels(policy)).toEqual(['Render on Play', 'Always On']);
-    expect(onChange).not.toHaveBeenCalled();
+    expect(onProjectAudioLifetimeChange).not.toHaveBeenCalled();
+    await chooseAppSelectOption(policy, 'Always On');
+    expect(onProjectAudioLifetimeChange).toHaveBeenCalledExactlyOnceWith('alwaysOn');
   });
 
-  it('shows only the latest lifetime request error for the current project', async () => {
-    const status = {
-      available: true,
-      saved: true,
-      desired: 'renderOnPlay',
-      effective: 'renderOnPlay',
-      fence: { documentId: 'first', sessionId: 1 },
-    };
-    sharedAudio.status.mockReturnValue(status);
-    const delayed = Promise.withResolvers<{ ok: false; reason: string }>();
-    const request = vi
-      .fn()
-      .mockReturnValueOnce(delayed.promise)
-      .mockResolvedValueOnce({ ok: false, reason: 'Could not save this setting.' });
-    window.blueAPI.requestSharedPlayback = request;
+  it('reflects a toolbar selection and preserves an explicit draft choice', async () => {
     render('blue-engine');
-    const field = findSelect('This Project’s Audio');
-    await chooseAppSelectOption(field, 'Always On');
-    await chooseAppSelectOption(field, 'Render on Play');
-    expect(request).toHaveBeenCalledTimes(2);
-    const error = container.querySelector('[role="alert"]');
-    expect(error?.textContent).toBe('Could not save this setting.');
-    expect(error?.classList.contains('text-app-danger')).toBe(true);
-
-    sharedAudio.status.mockReturnValue({
-      ...status,
-      fence: { documentId: 'second', sessionId: 2 },
-    });
+    const policy = findSelect('Project Audio Mode');
+    const pending = { available: true, desired: 'alwaysOn', effective: 'renderOnPlay' };
+    sharedAudio.status.mockReturnValue(pending);
     render('blue-engine');
-    await act(async () => delayed.resolve({ ok: false, reason: 'Obsolete project request.' }));
-    expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(container.textContent).toContain('Effective audio setting: Render on Play.');
-  });
-
-  it('clears lifetime errors when the current project audio policy changes', async () => {
-    const status = {
-      available: true,
-      saved: true,
-      override: null,
-      desired: 'alwaysOn',
-      effective: 'renderOnPlay',
-      fence: { documentId: 'first', sessionId: 1 },
-    };
-    const delayed = Promise.withResolvers<{ ok: false; reason: string }>();
-    window.blueAPI.requestSharedPlayback = vi
-      .fn()
-      .mockResolvedValueOnce({ ok: false, reason: 'Could not save this setting.' })
-      .mockReturnValueOnce(delayed.promise);
-    sharedAudio.status.mockReturnValue(status);
-    render('blue-engine');
-    const field = findSelect('This Project’s Audio');
-    await chooseAppSelectOption(field, 'Always On');
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-      'Could not save this setting.',
+    expect(policy.textContent).toBe('Always On');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Render on Play is active until Stop.',
     );
-
-    sharedAudio.status.mockReturnValue({ ...status, positionBeat: 8 });
-    render('blue-engine');
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-      'Could not save this setting.',
-    );
-
-    const effective = { ...status, effective: 'alwaysOn' };
-    sharedAudio.status.mockReturnValue(effective);
-    render('blue-engine');
-    expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(container.textContent).toContain('Effective audio setting: Always On.');
-
-    await chooseAppSelectOption(field, 'Render on Play');
-    sharedAudio.status.mockReturnValue({ ...effective, override: 'renderOnPlay' });
-    render('blue-engine');
-    await act(async () => delayed.resolve({ ok: false, reason: 'Obsolete lifetime request.' }));
-    expect(container.querySelector('[role="alert"]')).toBeNull();
+    sharedAudio.status.mockReturnValue({ ...pending, effective: 'alwaysOn' });
+    render('blue-engine', vi.fn(), vi.fn(), {}, 'renderOnPlay');
+    expect(policy.textContent).toBe('Render on Play');
+    expect(container.textContent).not.toContain('is active until Stop.');
+    await act(async () => {});
   });
 
   it('probes the draft external path and displays a structured mismatch', async () => {
@@ -469,6 +411,8 @@ describe('RealtimeRenderSettings engine controls', () => {
           <RealtimeRenderSettings
             settings={settings}
             enginePath="blue-engine"
+            projectAudioLifetimeDraft={null}
+            onProjectAudioLifetimeChange={vi.fn()}
             onChange={onChange}
             onEnginePathChange={onEnginePathChange}
           />,

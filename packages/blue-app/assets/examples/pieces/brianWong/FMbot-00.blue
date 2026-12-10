@@ -51,9 +51,9 @@ irnd random 1,5
 irnd = round(irnd)*2
 ibeat = p3/irnd
 iter = 1
-start:    timout    0, ibeat, continue    ; BRANCH TO CONTINUE FOR ibeat seconds, THEN...
+start:    timout    0, ibeat, continue_note    ; BRANCH TO CONTINUE FOR ibeat seconds, THEN...
           reinit    start               ; REINIT ALL, BEGINNING WITH THE TIMOUT
-continue:           
+continue_note:
 iamp random 7000,9500				; random amplitude
 imf random 1,7					
 imf = round(imf)				; random modulation frequency (harmonics 1 to 7)	

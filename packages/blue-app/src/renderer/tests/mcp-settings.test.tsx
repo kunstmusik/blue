@@ -189,6 +189,7 @@ describe('MCP settings panel (T012, T037)', () => {
           accessMode: 'read-write',
         },
       }),
+      false,
     );
   });
 
@@ -229,6 +230,7 @@ describe('MCP settings panel (T012, T037)', () => {
       expect.objectContaining({
         mcp: expect.objectContaining({ preferredPort: 9876 }),
       }),
+      false,
     );
   });
 

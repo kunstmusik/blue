@@ -4,6 +4,16 @@
 
 Use the existing protocol v2 envelope. Add the independently advertised feature `runtime-score-shared-v1`. Require its session readiness for the actually compiled orchestra, device, runtime ABI and settings. Keep the legacy Score v6, Clips v5 and feedback v1 opcodes and encodings intact. Missing support, incompatible runtime, unsupported program, unavailable device and profile mismatch produce distinct results. A build version or two existing capabilities cannot substitute for shared readiness.
 
+Track-free projects also require `runtime-score-shared-stock-v1`. Their generated
+orchestra declares `;@blue-score-shared-stock-v1`, and the original score text
+remains in the CSD. The empty Shared event revision carries the transport clock
+and ownership. Csound schedules the embedded events and determines completion.
+The parked and paused native states do not consume a Csound block. After Stop
+or completion the project audio coordinator retires that performer and prepares
+another when the lifetime calls for it. Live mixer processing uses the same
+Csound instance throughout an active run. The tracked control behavior below
+applies to the scheduler that can switch individual Track sources.
+
 | New command | Request and response contract |
 | --- | --- |
 | Shared publish, `0x36` | Publish a complete immutable Score/Clip/Track revision with session and generation, expected applied revision, original event fields, source ownership, ranges, tempo/meter grid, channel automation, target bindings and available reader entries. Validate while the last accepted revision plays. |

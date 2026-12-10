@@ -29,6 +29,7 @@ constexpr std::string_view header = ";@blue-score-host-v1";
 constexpr std::string_view clipsDeclaration = ";@blue-score-clips-v2";
 constexpr std::string_view clipTargetsDeclaration = ";@blue-clip-targets";
 constexpr std::string_view sharedDeclaration = ";@blue-score-shared-v1";
+constexpr std::string_view sharedStockDeclaration = ";@blue-score-shared-stock-v1";
 constexpr std::string_view sharedAutomationDeclaration = ";@blue-shared-automation-targets";
 constexpr std::string_view sharedPreparedDeclaration = "\n;@blue-shared-prepared-readers";
 constexpr std::string_view begin = ";@blue-score-voice ";
@@ -72,6 +73,7 @@ struct Host {
   size_t registeredOpcodes = 0;
   bool clips = false;
   bool shared = false;
+  bool sharedStock = false;
   bool preparedReaders = false;
   std::optional<RuntimeScoreReaderMath> readerArithmetic;
   Record *armedClip = nullptr;
@@ -737,6 +739,14 @@ bool hasSharedPlaybackHost(csound::CSOUND *cs) noexcept {
 #endif
 }
 
+bool hasSharedStockScore(csound::CSOUND *cs) noexcept {
+#ifdef BLUE_CSOUND_OPCODE_SDK
+  return hasSharedPlaybackHost(cs) && host(cs)->sharedStock;
+#else
+  return false;
+#endif
+}
+
 int compileScoreOrchestra(csound::CSOUND *cs, const std::string &source) {
 #ifdef BLUE_CSOUND_OPCODE_SDK
   Host *previous = cs && CsoundLoader::csoundGetHostData ? host(cs) : nullptr;
@@ -767,6 +777,8 @@ int compileScoreOrchestra(csound::CSOUND *cs, const std::string &source) {
       owner->shared = takeLine(markers) == sharedDeclaration;
       if (owner->shared) {
         const auto line = takeLine(markers);
+        owner->sharedStock = line == sharedStockDeclaration;
+        if (owner->sharedStock && !owner->targets.empty()) return -1;
         if (line.substr(0, sharedAutomationDeclaration.size()) == sharedAutomationDeclaration) {
           automationTargets = line.substr(sharedAutomationDeclaration.size());
           if (automationTargets.empty()) return -1;
@@ -807,7 +819,7 @@ int compileScoreOrchestra(csound::CSOUND *cs, const std::string &source) {
           target->preparedReader = true;
           return true;
         })) return -1;
-    orc += releaseCode;
+    if (!owner->sharedStock) orc += releaseCode;
     // Opcode registration survives even when Csound rejects this orchestra.
     // A retry on the same instance resumes after the last installed opcode.
     auto &installed =

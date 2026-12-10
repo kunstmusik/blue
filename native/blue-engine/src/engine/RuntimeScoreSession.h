@@ -22,13 +22,13 @@ namespace blue {
 // reads status or destroys the session, and teardown joins performance first.
 class RuntimeScoreSession {
 public:
-  enum class Boundary { Continue, Complete, Stopped, Failed };
+  enum class Boundary { Continue, WaitForScore, Complete, Stopped, Failed };
 
   RuntimeScoreSession(RuntimeScoreOwner owner, double sampleRate, uint32_t quantum,
                       csound::CSOUND *csound, const csound::ScoreVoiceApi &host,
                       AutomationManager::ChannelResolver channelResolver,
                       AutomationManager::BindingGenerationProvider bindingGeneration,
-                      bool clips = false, bool shared = false);
+                      bool clips = false, bool shared = false, bool stockScore = false);
 
   ~RuntimeScoreSession();
 
@@ -45,11 +45,12 @@ public:
 
   Boundary boundary(uint64_t consumedChannelWrites = 0) noexcept;
   void didPerformBlock() noexcept;
-  void finish(bool hostFailed = false) noexcept;
+  void finish(bool hostFailed = false, bool naturalCompletion = false) noexcept;
 
   RuntimeScoreOwner owner() const noexcept { return owner_; }
   bool isClips() const noexcept { return clips_; }
   bool isShared() const noexcept { return shared_; }
+  bool isStockScore() const noexcept { return stockScore_; }
   // Sampled by the mixer after the transport reconciles this block.
   double mixerAutomationBeat() const noexcept;
   // Valid on the perform thread until the next boundary.
@@ -259,6 +260,9 @@ private:
   const uint32_t capacity_;
   const bool clips_;
   const bool shared_;
+  const bool stockScore_;
+  bool stockScoreStarted_ = false;
+  bool stockScoreCompleted_ = false;
   csound::CSOUND *const csound_;
   const csound::ScoreVoiceApi &host_;
   const AutomationManager::ChannelResolver channelResolver_;

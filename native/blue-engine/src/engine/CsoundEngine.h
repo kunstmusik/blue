@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <iosfwd>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -304,6 +305,7 @@ private:
   uint32_t masterCaptureChannels_ = 0;
   std::unique_ptr<SharedPlaybackCapture> masterCapture_;
   std::string masterCapturePath_;
+  std::unique_ptr<std::ofstream> exampleMasterCapture_;
   struct PerformThreadCpuObservation;
   std::unique_ptr<PerformThreadCpuObservation> performThreadCpuObservation_;
 

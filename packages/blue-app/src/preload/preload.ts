@@ -1388,8 +1388,12 @@ contextBridge.exposeInMainWorld('blueAPI', {
   },
   getProgramSettings: () =>
     ipcRenderer.invoke('program-settings:get') as Promise<ProgramSettingsSnapshot>,
-  saveProgramSettings: (snapshot: ProgramSettingsSnapshot) =>
-    ipcRenderer.invoke('program-settings:save', snapshot) as Promise<ProgramSettingsSaveResult>,
+  saveProgramSettings: (snapshot: ProgramSettingsSnapshot, saveProjectAudioLifetime?: boolean) =>
+    ipcRenderer.invoke(
+      'program-settings:save',
+      snapshot,
+      saveProjectAudioLifetime,
+    ) as Promise<ProgramSettingsSaveResult>,
   resetProgramSettingsPanel: (panel: ProgramSettingsPanelId) =>
     ipcRenderer.invoke('program-settings:reset-panel', panel) as Promise<ProgramSettingsSnapshot>,
   getProgramSettingsUsageMatrix: () =>

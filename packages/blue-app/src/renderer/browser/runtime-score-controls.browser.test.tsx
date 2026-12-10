@@ -46,8 +46,6 @@ it('keeps the toolbar stable when shared audio is unavailable and exposes action
       runToken: '0',
       appliedRevision: '0',
     },
-    saved: false,
-    override: null,
     desired: 'renderOnPlay',
     effective: 'renderOnPlay',
     readiness: 'off',
@@ -79,7 +77,7 @@ it('keeps the toolbar stable when shared audio is unavailable and exposes action
     act(() =>
       root.render(
         <>
-          <MainToolbar />
+          <TransportWithShortcuts />
           <Toaster toastOptions={rendererToastOptions} />
         </>,
       ),
@@ -162,19 +160,45 @@ it('keeps the toolbar stable when shared audio is unavailable and exposes action
     ).not.toContain('Obsolete audio request');
     await act(async () => retirement.resolve({ ok: true }));
 
-    act(() => publish?.({ ...initial, sequence: '4', matchingProfile: true }));
-    const profile = page.getByRole('button', { name: 'Use Realtime Format' });
-    const profileRequest = Promise.withResolvers<{ ok: true }>();
-    request.mockReturnValueOnce(profileRequest.promise);
-    await profile.dblClick();
+    const active = { ...initial, sequence: '4', readiness: 'ready', transport: 'playing' } as const;
+    act(() => publish?.(active));
+    (audioToggle.element() as HTMLButtonElement).focus();
+    const menu = page.getByRole('menu', { name: 'Project Audio mode' });
+    await userEvent.keyboard('{Shift>}{F10}{/Shift}');
+    await expect.element(menu).not.toBeInTheDocument();
+    await userEvent.keyboard('{ContextMenu}');
+    await expect.element(menu).not.toBeInTheDocument();
+    await audioToggle.click({ button: 'right' });
+    await expect
+      .element(menu.getByRole('menuitemradio', { name: 'Render on Play' }))
+      .toHaveAttribute('aria-checked', 'true');
+    await userEvent.keyboard('{Escape}');
+    await expect.element(menu).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledTimes(3);
+
+    request.mockResolvedValueOnce({ ok: true });
+    await audioToggle.click({ button: 'right' });
+    await menu.getByRole('menuitemradio', { name: 'Always On' }).click();
     expect(request).toHaveBeenCalledTimes(4);
-    expect(request).toHaveBeenLastCalledWith({ ...initial.fence, type: 'use-realtime-profile' });
-    await expect.element(profile).toHaveAttribute('aria-disabled', 'true');
-    expect(document.activeElement).toBe(profile.element());
-    await userEvent.keyboard('{Enter}');
-    expect(request).toHaveBeenCalledTimes(4);
-    await act(async () => profileRequest.resolve({ ok: true }));
-    await expect.element(profile).not.toHaveAttribute('aria-disabled');
+    expect(request).toHaveBeenLastCalledWith({
+      ...initial.fence,
+      type: 'set-lifetime',
+      lifetime: 'alwaysOn',
+    });
+    act(() => publish?.({ ...active, sequence: '5', desired: 'alwaysOn' }));
+    await audioToggle.click({ button: 'right' });
+    await expect
+      .element(menu.getByRole('menuitemradio', { name: 'Always On' }))
+      .toHaveAttribute('aria-checked', 'true');
+    await expect.element(menu.getByText('Applies after Stop')).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    await expect.element(menu).not.toBeInTheDocument();
+
+    request.mockResolvedValueOnce({ ok: true });
+    (audioToggle.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard(' ');
+    expect(request).toHaveBeenCalledTimes(5);
+    expect(request).toHaveBeenLastCalledWith({ ...initial.fence, type: 'audio-off' });
 
     act(() =>
       usePlaybackStore.getState().acceptSharedPlaybackStatus({

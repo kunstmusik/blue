@@ -41,11 +41,11 @@ not select the current Blue Engine runtime.
 
 ## Realtime Render
 
-In builds with the shared playback test profile enabled, **Default Project Audio** selects **Render on Play** or **Always On** for shared
-project audio. A saved project can use its own setting or **Use App Default**.
-The override follows the saved path on this computer. After Save As, the new
-path determines which setting applies. Unsaved projects inherit the app default.
-During playback a pending lifetime change takes effect after Transport Stop.
+**Project Audio Mode** applies across the app. Choose **Render on Play** to
+open audio when you start playback, or **Always On** to prepare it when you
+open a project. You can also right-click the toolbar's **Project Audio**
+power button to change the mode. During playback the new mode takes effect
+when the transport stops.
 
 The **Blue Engine** section normally uses the engine bundled with Blue. Leave
 **External Engine Path** empty, or click **Use Bundled Blue Engine**, unless

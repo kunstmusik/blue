@@ -6,7 +6,6 @@ import {
   type ProgramSettingsPanelId,
   type ProgramSettingsSaveResult,
   type ProjectAudioLifetime,
-  type ProjectAudioLifetimePreference,
   type PlaybackPreferencePatch,
   isProjectAudioLifetime,
   isValidPlaybackPreferencePatch,
@@ -15,7 +14,13 @@ import {
   mergeWithDefaults,
   PROGRAM_SETTINGS_VERSION,
 } from '../shared/program-settings';
-import { canonicalSavedProjectPathIdentity } from './project-path';
+
+type StoredProgramSettings = Partial<ProgramSettingsSnapshot> & {
+  appSpecific?: LegacyAppSettings;
+};
+type LegacyAppSettings = ProgramSettingsSnapshot['appSpecific'] & {
+  projectAudioLifetimeOverrides?: unknown;
+};
 
 let cachedSettings: ProgramSettingsSnapshot | null = null;
 let settingsFilePath: string | null = null;
@@ -35,13 +40,13 @@ export function clearSettingsCache(): void {
   cachedSettings = null;
 }
 
-function readFromFile(filePath: string): Partial<ProgramSettingsSnapshot> | null {
+function readFromFile(filePath: string): StoredProgramSettings | null {
   try {
     if (!fs.existsSync(filePath)) {
       return null;
     }
     const raw = fs.readFileSync(filePath, 'utf-8');
-    return JSON.parse(raw) as Partial<ProgramSettingsSnapshot>;
+    return JSON.parse(raw) as StoredProgramSettings;
   } catch {
     return null;
   }
@@ -57,27 +62,6 @@ function writeToFile(filePath: string, snapshot: ProgramSettingsSnapshot): void 
   fs.renameSync(tmpPath, filePath);
 }
 
-function readProjectAudioLifetimeOverrides(
-  value: unknown,
-  platform: string,
-): Record<string, ProjectAudioLifetime> {
-  const overrides: Record<string, ProjectAudioLifetime> = {};
-  if (value === undefined) return overrides;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    console.warn('Ignoring malformed appSpecific.projectAudioLifetimeOverrides settings.');
-    return overrides;
-  }
-  for (const [savedPath, lifetime] of Object.entries(value)) {
-    const key = canonicalSavedProjectPathIdentity(savedPath, platform);
-    if (!key || !isProjectAudioLifetime(lifetime)) {
-      console.warn('Ignoring a malformed appSpecific.projectAudioLifetimeOverrides entry.');
-      continue;
-    }
-    overrides[key] = lifetime;
-  }
-  return overrides;
-}
-
 export function loadProgramSettings(platform: string = process.platform): ProgramSettingsSnapshot {
   if (cachedSettings) {
     return cachedSettings;
@@ -85,21 +69,25 @@ export function loadProgramSettings(platform: string = process.platform): Progra
 
   const filePath = getSettingsFilePath();
   const saved = readFromFile(filePath);
+  const containsRemovedAudioOverrides =
+    saved?.appSpecific && Object.hasOwn(saved.appSpecific, 'projectAudioLifetimeOverrides');
+  if (containsRemovedAudioOverrides) delete saved.appSpecific?.projectAudioLifetimeOverrides;
   const merged = mergeWithDefaults(saved ?? {}, platform);
   const savedLifetime = saved?.realtimeRender?.projectAudioLifetime;
   if (savedLifetime !== undefined && !isProjectAudioLifetime(savedLifetime)) {
     console.warn('Ignoring malformed realtimeRender.projectAudioLifetime setting.');
   }
-  merged.appSpecific.projectAudioLifetimeOverrides = readProjectAudioLifetimeOverrides(
-    saved?.appSpecific?.projectAudioLifetimeOverrides,
-    platform,
-  );
   const containsRemovedAlphaMarqueeSetting = Boolean(
     saved?.general &&
     Object.prototype.hasOwnProperty.call(saved.general, 'drawAlphaBackgroundOnMarquee'),
   );
 
-  if (saved && (saved.version !== PROGRAM_SETTINGS_VERSION || containsRemovedAlphaMarqueeSetting)) {
+  if (
+    saved &&
+    (saved.version !== PROGRAM_SETTINGS_VERSION ||
+      containsRemovedAlphaMarqueeSetting ||
+      containsRemovedAudioOverrides)
+  ) {
     merged.version = PROGRAM_SETTINGS_VERSION;
     try {
       writeToFile(filePath, merged);
@@ -112,31 +100,18 @@ export function loadProgramSettings(platform: string = process.platform): Progra
   return cachedSettings;
 }
 
-export function saveProgramSettings(
-  snapshot: ProgramSettingsSnapshot,
-  platform: string = process.platform,
-): ProgramSettingsSaveResult {
-  const projectAudioLifetimeOverrides =
-    cachedSettings?.appSpecific.projectAudioLifetimeOverrides ??
-    readProjectAudioLifetimeOverrides(
-      readFromFile(getSettingsFilePath())?.appSpecific?.projectAudioLifetimeOverrides,
-      platform,
-    );
-  return persistProgramSettings({
-    ...snapshot,
-    appSpecific: { ...snapshot.appSpecific, projectAudioLifetimeOverrides },
-  });
-}
-
-function persistProgramSettings(snapshot: ProgramSettingsSnapshot): ProgramSettingsSaveResult {
+export function saveProgramSettings(snapshot: ProgramSettingsSnapshot): ProgramSettingsSaveResult {
   const issues = validateProgramSettings(snapshot);
   const errors = issues.filter((i) => i.severity === 'error');
   if (errors.length > 0) {
     return { ok: false, validationIssues: issues };
   }
 
+  const appSpecific: LegacyAppSettings = { ...snapshot.appSpecific };
+  delete appSpecific.projectAudioLifetimeOverrides;
   const toSave: ProgramSettingsSnapshot = {
     ...snapshot,
+    appSpecific,
     version: PROGRAM_SETTINGS_VERSION,
     lastSavedAt: new Date().toISOString(),
   };
@@ -161,47 +136,15 @@ function persistProgramSettings(snapshot: ProgramSettingsSnapshot): ProgramSetti
   return { ok: true, snapshot: toSave, validationIssues: issues.length > 0 ? issues : undefined };
 }
 
-/** Resolves the desired policy for a saved path or the application default for an unsaved project. */
-export function getProjectAudioLifetimePreference(
-  filePath: string | null,
-  platform: string = process.platform,
-): ProjectAudioLifetimePreference {
-  const settings = loadProgramSettings(platform);
-  const defaultLifetime = settings.realtimeRender.projectAudioLifetime;
-  const key = canonicalSavedProjectPathIdentity(filePath, platform);
-  const override = key ? (settings.appSpecific.projectAudioLifetimeOverrides[key] ?? null) : null;
-  return { defaultLifetime, override, desiredLifetime: override ?? defaultLifetime };
-}
-
-/** Writes one saved-project override. A null lifetime restores inheritance. */
-export function updateProjectAudioLifetimeOverride(
-  filePath: string | null,
-  lifetime: ProjectAudioLifetime | null,
+/** Updates the global lifetime without overwriting unrelated settings. */
+export function updateProjectAudioLifetime(
+  lifetime: ProjectAudioLifetime,
   platform: string = process.platform,
 ): ProgramSettingsSaveResult {
-  const key = canonicalSavedProjectPathIdentity(filePath, platform);
-  if (!key || (lifetime !== null && !isProjectAudioLifetime(lifetime))) {
-    return {
-      ok: false,
-      validationIssues: [
-        {
-          path: 'appSpecific.projectAudioLifetimeOverrides',
-          message: key
-            ? 'Select Render on Play, Always On, or Inherit'
-            : 'Save the project before setting an audio lifetime override',
-          severity: 'error',
-        },
-      ],
-    };
-  }
-
   const current = loadProgramSettings(platform);
-  const projectAudioLifetimeOverrides = { ...current.appSpecific.projectAudioLifetimeOverrides };
-  if (lifetime === null) delete projectAudioLifetimeOverrides[key];
-  else projectAudioLifetimeOverrides[key] = lifetime;
-  return persistProgramSettings({
+  return saveProgramSettings({
     ...current,
-    appSpecific: { ...current.appSpecific, projectAudioLifetimeOverrides },
+    realtimeRender: { ...current.realtimeRender, projectAudioLifetime: lifetime },
   });
 }
 
@@ -211,7 +154,7 @@ export function resetPanel(
 ): ProgramSettingsSnapshot {
   const current = loadProgramSettings(platform);
   const reset = resetProgramSettingsPanel(current, panel, platform);
-  const result = saveProgramSettings(reset, platform);
+  const result = saveProgramSettings(reset);
   if (!result.ok || !result.snapshot) {
     throw new Error('Failed to save reset settings');
   }
@@ -238,7 +181,7 @@ export function syncLegacyRendererSettings(
     ...legacy,
   };
 
-  const result = saveProgramSettings(current, platform);
+  const result = saveProgramSettings(current);
   if (!result.ok || !result.snapshot) {
     throw new Error('Failed to sync legacy settings');
   }
@@ -280,5 +223,5 @@ export function updatePlaybackPreferences(
     },
   };
 
-  return saveProgramSettings(merged, platform);
+  return saveProgramSettings(merged);
 }

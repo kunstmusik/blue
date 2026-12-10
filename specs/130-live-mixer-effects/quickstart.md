@@ -84,6 +84,9 @@ quarter-note boundary during cold Add and matches both transitions exactly.
 While the standalone Clip plays, the app also exercises a Library drop,
 Duplicate and a two-effect Paste in one adoption. A mono
 insert into that stereo chain is refused while the prior audio keeps playing.
+The Track-free **shared Csound Score** case prepares the mixer in the shared
+owner and checks the new effect, a library paste and a refused initializer
+against the independent stock reference while the same engine keeps playing.
 
 ```sh
 BLUE_ENGINE_DISABLE_SHARED_MEMORY=1 BLUE_REQUIRE_LIVE_MIXER_COLD_TESTS=1 \
@@ -196,15 +199,16 @@ with October stock. The paired logs and standalone reproduction were retained on
 
 ## Physical device acceptance
 
-Use the packaged Blue application with its matching shipping engine on macOS, Windows and Linux and a real output device. After T037, run `pnpm --filter @blue/app test:performance:engine` with `BLUE_ENGINE_PATH` selecting the same engine and `LIBCSOUND_PATH` selecting the tested stock library. Exercise actual Mixer gestures through the packaged app as well. Run device-capable ordinary whole-CSD Score, standalone Clips and opted-in shared Score/Clips where admitted. Cover active Render on Play, active Always On and an edit while Always On is parked followed by Play. Record each path's negotiated capability. Exercise a null-only Runtime Score profile in deterministic native acceptance and label it as such. Measure callback entry/exit at the actual device boundary; timing the internal Csound control-block loop alone cannot establish SC-004. Use the same machine and device settings for each paired direct/interactive measurement. Record native backend, buffer sizes actually opened, CPU, OS, library build, project revision and run order. Pair 48 active stateful inserts with the direct mixer at 48 kHz/`ksmps=64`. Replay a fixed add/reorder/remove/Undo/Redo sequence with another reverb ringing. Repeat at a 512-frame callback and the smallest supported buffer in the declared configuration. Include the historically measured 44.1-kHz/512-frame configuration for comparison where supported.
+Use the packaged Blue application with its matching shipping engine on macOS, Windows and Linux and a real output device. After T037, run `pnpm --filter @blue/app test:performance:engine` with `BLUE_ENGINE_PATH` selecting the same engine and `LIBCSOUND_PATH` selecting the tested stock library. Exercise actual Mixer gestures through the packaged app as well. Run Score only, Clips only and a combined Score and Clips performance through project audio. Include an ordinary whole-CSD Score from the baseline build in the matched comparison. Cover active Render on Play, active Always On and an edit while Always On is parked followed by Play. Record each path's negotiated capability. Exercise a null-only Runtime Score profile in deterministic native acceptance and label it as such. Measure callback entry/exit at the actual device boundary; timing the internal Csound control-block loop alone cannot establish SC-004. Use the same machine and device settings for each paired direct/interactive measurement. Record native backend, buffer sizes actually opened, CPU, OS, library build, project revision and run order. Pair 48 active stateful inserts with the direct mixer at 48 kHz/`ksmps=64`. Replay a fixed add/reorder/remove/Undo/Redo sequence with another reverb ringing. Repeat at a 512-frame callback and the smallest supported buffer in the declared configuration. Include the historically measured 44.1-kHz/512-frame configuration for comparison where supported.
 
 Measure paired steady-state CPU difference as percentage points of one performing core. Separately log request-to-ready and ready-to-applied frame delay, callback p99 and worst elapsed time, device overload/dropout counters, output timestamp continuity, native memory high-water and live-versus-reference PCM. Warm up, run alternating paired trials on the controlled host and archive raw observations. Require the [specification's acceptance thresholds](spec.md#success-criteria), including zero missed deadlines through the active edits. Hosted CI can verify correctness and package builds. An absent device, inadequate workload, unmatched profile or inconclusive timing leaves that platform's physical check open.
 
 ### Physical mixer workload
 
 The performance runner selects this workload with `BLUE_LIVE_MIXER_DEVICE_PROFILE=1`.
-Until physical device qualification is complete, desktop sessions use the ordinary mixer by default.
-The device launcher enables live revisions for the interactive trial in the packaged app.
+Normal desktop project audio uses the dynamic mixer when the project mixer is enabled.
+The device harness selects a direct stock-mixer baseline only for an explicit paired capture.
+Physical qualification remains open.
 The **AudioClip acoustic correctness** workflow publishes the same files in the
 `live-mixer-device-project` artifact. Extract the folder beside a copy of the
 matching PR installer. Open `fixture.blue` with `stem.wav` still beside it.

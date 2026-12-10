@@ -11,6 +11,8 @@ export interface ProjectAudioFence {
 }
 
 export interface ProjectAudioHost {
+  /** The Csound Score performer must be recompiled after a terminal run. */
+  readonly singleRun?: boolean;
   read(): Promise<RuntimeScoreSharedSnapshot>;
   control(command: RuntimeScoreSharedControl): Promise<RuntimeScoreSharedResult>;
   /** Resolves after the host has relinquished its device. */
@@ -276,6 +278,16 @@ export class ProjectAudioCoordinator {
     });
   }
 
+  replaceCompletedHost(fence: ProjectAudioFence, prepare: boolean): Promise<boolean> {
+    return this.enqueue(async () => {
+      if (!this.matches(fence) || !this.host?.singleRun || inUse(this.native)) return false;
+      this.retire();
+      this.publish();
+      if (prepare) this.prepareWarm();
+      return true;
+    });
+  }
+
   /** Refreshes authoritative runtime state, including a natural completed run. */
   refresh(fence: ProjectAudioFence): Promise<ProjectAudioSnapshot | null> {
     return this.enqueue(async () => {
@@ -424,7 +436,8 @@ export class ProjectAudioCoordinator {
   private publishNative(next: RuntimeScoreSharedSnapshot, settled = false): void {
     const previous = this.native;
     this.native = next;
-    if (!inUse(next)) this.applyStoppedLifetime(settled || inUse(previous));
+    if (!inUse(next) && !this.host?.singleRun)
+      this.applyStoppedLifetime(settled || inUse(previous));
     this.publish();
   }
 

@@ -42,6 +42,7 @@ import {
 import { preflightAudioLayout } from './audio-layout-preflight';
 import { ClipPlaybackController, prepareProjectClips } from './clip-playback';
 import { ClipStretchPreparation } from './clip-stretch-preparation';
+import { generateRealtimePlaybackCsd } from './csd-generation';
 import { masterFile } from '../test-support/device-performance-evidence';
 import type { LiveMixerDeviceEdit } from '../test-support/live-mixer-device-edits';
 import { EngineBridge } from './engine-bridge';
@@ -98,6 +99,7 @@ const window = {
 
 const profiles = [
   'whole-CSD Score',
+  'shared Csound Score',
   'four-channel whole-CSD Score',
   'mono-track whole-CSD Score',
   'Runtime Score',
@@ -121,7 +123,9 @@ const playbackTrials: [string, MixerProfile, AutomationTrial | undefined][] = pr
   .filter((profile) =>
     requireColdMixer
       ? profile !== 'Runtime Score with native fallback'
-      : profile !== 'four-channel whole-CSD Score' && profile !== 'mono-track whole-CSD Score',
+      : profile !== 'four-channel whole-CSD Score' &&
+        profile !== 'mono-track whole-CSD Score' &&
+        profile !== 'shared Csound Score',
   )
   .map((profile) => [profile, profile, undefined]);
 if (requireColdMixer)
@@ -173,13 +177,14 @@ it.runIf(Boolean(requireLiveMixer || requireColdMixer || enginePath)).each(playb
       if (stream === 'stderr') process.stderr.write(message);
     });
     const { sceneId, bassTrackId } = fixture;
+    const stockScore = profile === 'shared Csound Score';
     const fourChannel = profile === 'four-channel whole-CSD Score';
     const monoTrack = profile === 'mono-track whole-CSD Score';
     let audioLayout: AudioLayoutManifest | undefined;
     const channels = fourChannel ? 4 : 2;
     const widerPassthrough = fourChannel ? '\naout3 = ain3\naout4 = ain4' : '';
     const exactColdReference =
-      requireColdMixer && (profile === 'whole-CSD Score' || fourChannel || monoTrack);
+      requireColdMixer && (profile === 'whole-CSD Score' || stockScore || fourChannel || monoTrack);
     const verifyFinalRetirement =
       requireColdMixer && profile === 'whole-CSD Score' && !automationTrial;
     const data = exactColdReference
@@ -347,7 +352,11 @@ aWet = kPrevious`
       executeCsound: (request, hooks) => runtime.executeCsound(request, hooks),
     });
     const shared = new SharedProjectPlayback({
-      enabled: () => profile === 'shared Score/Clips' || profile === 'Always On parked',
+      enabled: () =>
+        stockScore || profile === 'shared Score/Clips' || profile === 'Always On parked',
+      requireLiveMixer: stockScore,
+      prepareStockScore: stockScore ? generateRealtimePlaybackCsd : undefined,
+      automationTiming: stockScore ? buildAutomationRuntimeTimingContext : undefined,
       readProject: () => project.read(),
       bridge: () => bridge,
       projectDirectory: () => directory,
@@ -450,7 +459,11 @@ aWet = kPrevious`
 
     try {
       expect(await bridge.probeLiveMixerRevisionSupport()).toBe(true);
-      if (profile === 'shared Score/Clips' || profile === 'Always On parked') {
+      if (stockScore) {
+        const started = await shared.play();
+        expect(started, shared.status().reason).toBe(true);
+        await vi.waitFor(() => expect(bridge.hasLiveMixerRevision()).toBe(true));
+      } else if (profile === 'shared Score/Clips' || profile === 'Always On parked') {
         shared.syncProject();
         if (profile === 'Always On parked') {
           expect(

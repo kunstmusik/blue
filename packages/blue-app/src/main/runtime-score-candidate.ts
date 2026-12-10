@@ -299,7 +299,7 @@ export function makeSharedPlaybackCandidate(
   readerEntries: RuntimeScoreSharedCandidate['readerEntries'] = [],
   isMixerEffectAudible?: AudibleMixerEffect,
 ): RuntimeScoreSharedCandidate {
-  qualifySharedPlaybackOrchestra(prepared.startup.csdText);
+  if (prepared.scoreSource !== 'csound') qualifySharedPlaybackOrchestra(prepared.startup.csdText);
   const trackKeys = new Map(keys.tracks);
   const eventKeys = new Map(keys.events);
   const inventory = prepared.trackIds.map((id) => {

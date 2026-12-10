@@ -59,8 +59,9 @@ At **Original** speed, a forward clip at its recorded pitch can play long files 
 
 ## Launch a clip or scene
 
-For standalone Clips playback, stop Score first, then click the triangle to the left of a clip's name.
-Its lit square stops that clip. Click a scene's triangle to launch the whole
+Click the triangle to the left of a clip's name to launch it from rest or
+while Score is playing. Its lit square stops that clip. Click a scene's
+triangle to launch the whole
 row together. For example, put drums and bass in Verse. Put a bass fill in
 the next scene and leave its drum bin blank. Launching that scene changes
 the bass while the drums carry on from their current beat.
@@ -98,9 +99,9 @@ You can drag, add, or delete PianoRoll notes while a loop plays. The current
 pass finishes, then the next pass plays the latest committed edit. Other
 Tracks keep their place. Deleting all the notes leaves a silent loop. Add
 notes again to hear them on its next pass. Undo and Redo use the same timing.
-The transport's Stop button ends the Clips performance. Use a Clips-capable
-Blue Engine, a constant tempo, stereo output at 44.1 or 48 kHz, and
-`ksmps` 64 in Project Properties.
+The transport's Stop button ends the performance. Score and Clips share
+the project's **Realtime** format. Projects with Tracks use a constant tempo
+for shared playback.
 
 For notes, add a note to a PianoRoll and assign an instrument to its Track.
 Clips plays the Track’s compiled instrument with its usual mixer routing.
@@ -110,9 +111,8 @@ opcodes. For example, to use `<CUTOFF>` in the instrument code, set the
 knob’s **Object Name** to `CUTOFF`. Its **Label** controls the text displayed
 on the knob.
 
-In the live mixer device-test profile, you can add, move, or remove an effect
-in the routed strip’s **Pre** or **Post** chain while a clip loops. Shared
-playback supports the same edits when both test profiles are enabled.
+You can add, move, or remove an effect in the routed strip’s **Pre** or
+**Post** chain while a clip loops.
 A compatible addition starts when it is ready and the clip keeps looping. A
 move keeps a ringing effect going. Removing it lets its tail decay while new
 notes pass through. Undo can reconnect the effect during its tail or start a
@@ -121,9 +121,8 @@ fresh processor afterward. [Edit an effect during playback](mixer.qmd#edit-effec
 A numeric GenericScore can address an enabled Arrangement instrument by
 number. Library Instances of playable PianoRolls and numeric GenericScores
 can also play. Instruments receive the note's numeric p-fields in their
-authored order. Global Score runs when the Clips performance starts, so a
-long-running effect there can process clip audio. For audio clips, use a
-readable mono or stereo file.
+authored order. Use the Mixer for effects that should process both Score
+and Clips. For audio clips, use a readable mono or stereo file.
 
 If Csound reports an orchestra error, open **Output** for the full compiler
 diagnostic. Clip and scene launches leave the project and undo history intact.
@@ -157,11 +156,11 @@ running bar and beat. Use the main **Transport Stop** button to end the
 performance and release the clock, restoring immediate start behavior on the
 next first launch.
 
-## Shared playback controls (test profile)
+## Score and Clips playback
 
-In builds running the shared playback test profile, launching a clip changes
-the source of its Track and leaves other Tracks and the mixer running. The
-Track header shows the source or a queued change without moving the clip grid.
+Launching a clip changes the source of its Track and leaves other Tracks and
+the mixer running. The Track header shows the source or a queued change
+without moving the clip grid.
 The bar along the bottom of a playing clip shows its position in the current
 loop or one-shot. It holds its position when playback is paused.
 
@@ -173,17 +172,13 @@ restore affected Tracks together. If Clips started the clock, choose
 **Stop All Clips** leaves Score and the clock running. **Transport Stop** ends
 the performance. The same controls work in a detached Clips panel.
 
-With the live mixer device-test profile also enabled, an effect’s automatable
-controls follow the effect when you move it. The edit affects both Score and
-Clips audio routed through that strip.
+An effect’s automatable controls follow it when you move it. The change applies
+to Score and Clips audio routed through that strip.
 
-Shared playback requires a qualified Csound orchestra, audio profile, and device.
-If the **Project Audio** power button fails to turn audio on, choose **Show details** in the notification for the reason
-in **Output → Project Messages**. Score and standalone Clips can play separately.
-If a first launch cannot start shared audio, the notification tells you when
-launching again will use standalone Clips. **Show details** explains the refusal.
+If Blue cannot start **Project Audio**, choose **Show details** in the
+notification to see the cause in **Output → Project Messages**.
 
-## Standalone playback feedback and source playhead
+## Playback feedback
 
 Every open Clips window shares the engine's confirmed performance state and
 distinguishes queued starts, sounding clips, pending stops, and idle bins with
@@ -201,20 +196,9 @@ is both sounding and queued).
   originated there, or a mixed indicator identifying every contributing row
   when Tracks carry over via **Keep Playing**. Waiting starts and empty or
   Stop cells alone do not mark a playing scene.
-- **AudioClip source playhead** appears in the bin's AudioClip waveform editor
-  as a separate transient indicator over the verified recording for
-  **Original**, **Sync**, **Re-Pitch**, and reverse playback—tracking the
-  sounding revision across loop trims until wrap—while leaving your edit cursor,
-  selection, and zoom unchanged. The playhead hides when the clip is silent
-  past end-of-file, media identity changes, or timing data becomes stale.
-- **Older Clips v5 engines** continue to support quantized **Track Stop**,
-  **Stop All Clips**, **Cancel queued stop** in the Track's **⋯** menu,
-  and queued/active bin states.
-  **Check Playback** explains when they need an update to show clip positions.
-
 ## Check a clip before a performance
 
-For standalone Clips, right-click an occupied bin or open a scene’s **…** menu
+Right-click an occupied bin or open a scene’s **…** menu
 and choose **Check Playback**. Blue opens **Output → Project Messages** with the
 result. For a scene, the report names the Track and clip for each problem. If a
 recording is missing, relink it and run **Check Playback** again.

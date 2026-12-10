@@ -37,7 +37,7 @@ import { EngineRuntimeService } from './engine-runtime';
 import {
   clearSettingsCache,
   setSettingsFilePathForTesting,
-  updateProjectAudioLifetimeOverride,
+  updateProjectAudioLifetime,
 } from './program-settings-store';
 import { ProjectSession } from './project-session';
 import { SharedProjectPlayback } from './shared-project-playback';
@@ -365,7 +365,7 @@ it.runIf(Boolean(enabled)).each(scenarios)(
     if (checkTransport || compareTimeline) project.setLoopRendering(true);
     const filename = join(directory, 'test.blue');
     session.replace(project, filename);
-    expect(updateProjectAudioLifetimeOverride(filename, lifetime).ok).toBe(true);
+    expect(updateProjectAudioLifetime(lifetime).ok).toBe(true);
     const waitingForBoundary = createDeferred<void>();
     const startedMedia = createDeferred<void>();
     class FixtureMedia extends ClipStretchPreparation {

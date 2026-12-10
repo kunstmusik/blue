@@ -291,6 +291,7 @@ export interface RuntimeScoreStartup {
 export interface SharedPlaybackStartup {
   readonly sessionId: bigint;
   readonly isCurrent: () => boolean;
+  readonly stockScore?: boolean;
   describePublicationRejection?(
     candidate: RuntimeScoreSharedCandidate,
     result: RuntimeScoreSharedResult,
@@ -302,6 +303,7 @@ export interface SharedPlaybackStartup {
 }
 
 export interface SharedPlaybackEngineHandle {
+  readonly singleRun?: boolean;
   read(): Promise<RuntimeScoreSharedSnapshot>;
   control(command: RuntimeScoreSharedControl): Promise<RuntimeScoreSharedResult>;
   publish(candidate: RuntimeScoreSharedCandidate): Promise<RuntimeScoreSharedResult>;
@@ -663,11 +665,7 @@ export class EngineBridge {
 
   async probeLiveMixerRevisionSupport(): Promise<boolean> {
     // The paired device trial runs this same transport with ordinary stock mixer calls.
-    if (
-      this.bridgeDependencies.liveMixerEnabled === false ||
-      process.env.BLUE_LIVE_MIXER_DEVICE_VARIANT === 'direct'
-    )
-      return false;
+    if (this.bridgeDependencies.liveMixerEnabled === false) return false;
     if (!this.engineRuntime) return false;
     const result = await this.engineRuntime.probe(undefined, { useConfiguredLibrary: true });
     const report = result.ok ? result.report : undefined;
@@ -2164,7 +2162,7 @@ export class EngineBridge {
         return {
           ok: false,
           runtimeFallbackReason:
-            'Clips requires a Blue Engine built with the stock Csound 7 plugin SDK. Update Blue or select a compatible Blue Engine and Csound 7 library in Realtime Render Settings.',
+            'Project audio requires a Blue Engine built with the Csound 7.0 plugin SDK. Select a compatible double-precision Csound 7.0 library in Realtime Render Settings.',
         };
       }
       enginePath = probeResult.selection.executablePath;
@@ -2554,6 +2552,7 @@ export class EngineBridge {
     let runtimeSession: RuntimeScoreSession | null = null;
     let pendingStartupCommand: bigint | undefined;
     let observingReaderExit = false;
+    let keepParkedMixer = false;
 
     const abortIfFenced = async (): Promise<EngineOperationResult | null> => {
       const gate = fence?.check();
@@ -2655,6 +2654,12 @@ export class EngineBridge {
         );
       }
 
+      if (shared?.stockScore && !client.supportsRuntimeScoreSharedStock()) {
+        return await runtimeFallback(
+          'Select a Blue Engine that supports Csound Score statements in Project Audio.',
+        );
+      }
+
       if (!orchestra && !score) {
         console.warn('[EngineBridge] Empty CSD — no orchestra or score to play');
         this.sendPlaybackStatus('error', 'No instruments or score events to play');
@@ -2716,7 +2721,7 @@ export class EngineBridge {
 
       // The shared graph's globals already hold the compiled cursor values.
       // Seeding them from beat zero would change a parked effect's audible state.
-      if (!shared && parameters && parameters.length > 0) {
+      if ((!shared || shared.stockScore) && parameters && parameters.length > 0) {
         const preAutoFenced = await abortIfFenced();
         if (preAutoFenced) return preAutoFenced;
         if (runtime) {
@@ -2913,11 +2918,15 @@ export class EngineBridge {
           return await runtimeFallback(
             'Blue Engine could not confirm its initial shared Score revision.',
           );
-        await this.startLiveMixer(liveMixer, client, capturedSession, true);
+        if (liveMixer && !client.supportsLiveMixerRevision())
+          return await runtimeFallback('The engine could not enable live mixer effects.');
+        if (!shared.stockScore) await this.startLiveMixer(liveMixer, client, capturedSession, true);
         const afterSharedStartFenced = await abortIfFenced();
         if (afterSharedStartFenced) return afterSharedStartFenced;
         const session = capturedSession;
         const owner = sharedOwner;
+        keepParkedMixer = Boolean(shared.stockScore && liveMixer);
+        let stockMixerStarted = false;
         this.sharedPlaybackSession = session;
         const isCurrent = () => shared.isCurrent() && this.activeSession === session;
         this.subscribeToMeters(session, client, meterBindingMap, isCurrent);
@@ -2943,6 +2952,21 @@ export class EngineBridge {
             const response = await client.controlRuntimeScoreShared(command, isCurrent);
             requireCurrent();
             if (!response.ok) throw new Error(response.message);
+            if (
+              shared.stockScore &&
+              liveMixer &&
+              command.kind === 'play' &&
+              !stockMixerStarted &&
+              ['applied', 'reserved', 'ready'].includes(response.result.code)
+            ) {
+              stockMixerStarted = true;
+              void this.startLiveMixer(liveMixer, client, session).catch((error: unknown) => {
+                if (isCurrent()) {
+                  void this.stopEngine(false);
+                  this.sendPlaybackError(error instanceof Error ? error.message : String(error));
+                }
+              });
+            }
             return response.result;
           },
           publish: async (candidate) => {
@@ -2953,6 +2977,7 @@ export class EngineBridge {
             return response.result;
           },
           dispose: async () => {
+            if (this.startingMixer?.lock === playbackLock) this.startingMixer = null;
             if (this.activeSession === session) await this.stopEngine(false);
           },
         });
@@ -3025,7 +3050,7 @@ export class EngineBridge {
       throw error;
     } finally {
       if (!observingReaderExit) runtime?.onClipsReadersClosed?.();
-      if (this.startingMixer?.lock === playbackLock) this.startingMixer = null;
+      if (!keepParkedMixer && this.startingMixer?.lock === playbackLock) this.startingMixer = null;
       if (this.playbackLock === playbackLock) this.playbackLock = null;
     }
   }
@@ -3034,6 +3059,7 @@ export class EngineBridge {
     startup: SharedPlaybackStartup;
     csd: string;
     parameters?: Parameter[];
+    automationTiming?: AutomationTimingContext;
     workingDirectory?: string | null;
     engineOptions?: string[];
     meterBindingMap?: MeterBindingMapPayload;
@@ -3045,7 +3071,7 @@ export class EngineBridge {
     const result = await this.playCSD(
       options.csd,
       options.parameters,
-      undefined,
+      options.automationTiming,
       options.workingDirectory,
       options.engineOptions,
       options.meterBindingMap,
@@ -3735,8 +3761,11 @@ export function parseCSD(csd: string): { orchestra: string; score: string; optio
   const options: string[] = [];
   let orchestra = '';
   let score = '';
+  // Factory projects can include literal CSD tags in preamble comments.
+  const root = /^[ \t]*<CsoundSynthesizer>/m.exec(csd);
+  const content = root ? csd.slice(root.index) : csd;
 
-  const optsMatch = csd.match(/<CsOptions>([\s\S]*?)<\/CsOptions>/);
+  const optsMatch = content.match(/<CsOptions>([\s\S]*?)<\/CsOptions>/);
   if (optsMatch) {
     const optsText = optsMatch[1].trim();
     for (const line of optsText.split('\n')) {
@@ -3747,12 +3776,12 @@ export function parseCSD(csd: string): { orchestra: string; score: string; optio
     }
   }
 
-  const orcMatch = csd.match(/<CsInstruments>([\s\S]*?)<\/CsInstruments>/);
+  const orcMatch = content.match(/<CsInstruments>([\s\S]*?)<\/CsInstruments>/);
   if (orcMatch) {
     orchestra = orcMatch[1].trim();
   }
 
-  const scoMatch = csd.match(/<CsScore>([\s\S]*?)<\/CsScore>/);
+  const scoMatch = content.match(/<CsScore>([\s\S]*?)<\/CsScore>/);
   if (scoMatch) {
     score = scoMatch[1].trim();
   }

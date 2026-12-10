@@ -40,13 +40,11 @@ it off when you want the disk render to follow the Score selection.
 
 ## Choose project and application render options
 
-In builds running the shared playback test profile, **Render on Play** opens the device on first
-use and releases it after the performance. **Always On** keeps the graph ready
-while the transport is parked and preserves the mixer across Track source
-changes. Use the **Project Audio** power button in the toolbar to release the project output.
-When Realtime and Disk settings differ on an otherwise eligible project,
-**Use Realtime Format** accepts the current Realtime settings for shared
-playback. The project's saved Disk settings continue to apply to exports.
+**Render on Play** opens the device on first use and releases it after the
+performance. **Always On** prepares project audio while the transport is
+parked. Use the toolbar's **Project Audio** power button to release the device
+or right-click it to change the app-wide mode. Playback uses the project's
+**Realtime** settings. Exports use its **Disk Render** settings.
 
 The **Project Properties** panel stores settings with the `.blue` project.
 Its **Realtime** tab has sample rate, `ksmps`, channel count, audio and MIDI

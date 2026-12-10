@@ -105,8 +105,6 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
     fence,
     sequence: '1',
     available: true,
-    saved: true,
-    override: null,
     desired: 'alwaysOn',
     effective: 'alwaysOn',
     readiness: 'ready',

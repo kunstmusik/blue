@@ -85,18 +85,17 @@ export interface UtilitySettingsSnapshot {
 
 export type ProjectAudioLifetime = 'renderOnPlay' | 'alwaysOn';
 
-export interface ProjectAudioLifetimePreference {
-  defaultLifetime: ProjectAudioLifetime;
-  override: ProjectAudioLifetime | null;
-  desiredLifetime: ProjectAudioLifetime;
-}
+export const PROJECT_AUDIO_LIFETIME_LABELS: Readonly<Record<ProjectAudioLifetime, string>> = {
+  renderOnPlay: 'Render on Play',
+  alwaysOn: 'Always On',
+};
 
 export function isProjectAudioLifetime(value: unknown): value is ProjectAudioLifetime {
   return value === 'renderOnPlay' || value === 'alwaysOn';
 }
 
 export interface RealtimeRenderSettingsSnapshot {
-  /** Application default for new, unsaved, and inheriting saved projects. */
+  /** Application-wide lifetime for project audio. */
   projectAudioLifetime: ProjectAudioLifetime;
   csoundExecutable: string;
   defaultSr: string;
@@ -185,8 +184,6 @@ export interface CurrentAppSettingsSnapshot {
    * unrenamed roots omit their entry or map to empty string to keep defaults.
    */
   fileManagerRootLabels: Record<string, string>;
-  /** Main-owned overrides keyed by canonical saved-project path. Missing paths inherit. */
-  projectAudioLifetimeOverrides: Readonly<Record<string, ProjectAudioLifetime>>;
 }
 
 export interface ProgramSettingsSnapshot {
@@ -592,7 +589,6 @@ export function createDefaultCurrentAppSettings(): CurrentAppSettingsSnapshot {
     appZoomPercent: APP_ZOOM_DEFAULT_PERCENT,
     fileManagerFavorites: [],
     fileManagerRootLabels: {},
-    projectAudioLifetimeOverrides: {},
   };
 }
 

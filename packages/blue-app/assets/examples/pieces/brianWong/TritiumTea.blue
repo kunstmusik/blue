@@ -250,9 +250,9 @@ kndx transeg p11,p3,p13,p11*p12
 knv	expon	1,p3,.33333333
 kphrase	linen	1, p3*.5, p3, p3*.5	; gradual rise&amp;fall in amp over p3
 kdur	line	.1, p3, 1		; kdur changes from .1 to 1 over p3
-start:	timout	0, i(kdur), continue	; branch to continue for kdur secs,
+start:	timout	0, i(kdur), continue_note	; branch to continue for kdur secs,
  	reinit	start			; then reinit all, beginning with
-continue:				; ... the timout
+continue_note:				; ... the timout
 kgate	poscil3	 .3, p4, itriwav	; envshape; dur fixed at .1, p4 = vib freq in Hz
 asig 	foscili	 kgate, p6*knv, kcar, kmod, kndx, isinwav
 ;asig	poscil3	 kgate, p6*knv, isinwav	; make a 1 kHz beep tone, using f1 p6 = fundamental frequency

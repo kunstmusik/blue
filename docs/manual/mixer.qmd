@@ -71,7 +71,7 @@ reaches the reverb bus.
 
 ### Edit an effect during playback {#edit-effects-during-playback}
 
-Live changes to the effect chain are available in the device-test profile.
+You can edit the effect chain while Score or Clips plays.
 In a standard packaged build, chain edits are heard the next time you start playback.
 
 During Score or Clips playback, use **Push Up** or **Push Down** to move a

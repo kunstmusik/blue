@@ -43,9 +43,10 @@ RuntimeScoreSession::RuntimeScoreSession(
     RuntimeScoreOwner owner, double sampleRate, uint32_t quantum,
     csound::CSOUND *csound, const csound::ScoreVoiceApi &host,
     AutomationManager::ChannelResolver channelResolver,
-    AutomationManager::BindingGenerationProvider bindingGeneration, bool clips, bool shared)
+    AutomationManager::BindingGenerationProvider bindingGeneration, bool clips, bool shared, bool stockScore)
     : owner_(owner), sampleRate_(sampleRate), quantum_(quantum),
-      capacity_(host.info.maxRecords), clips_(clips), shared_(shared), csound_(csound), host_(host),
+      capacity_(host.info.maxRecords), clips_(clips), shared_(shared), stockScore_(stockScore),
+      csound_(csound), host_(host),
       channelResolver_(std::move(channelResolver)), bindingGeneration_(std::move(bindingGeneration)),
       transport_(sampleRate, quantum, shared),
       sharedState_(shared ? makeSharedState() : nullptr, destroySharedState),
@@ -73,6 +74,7 @@ RuntimeScoreSession::~RuntimeScoreSession() {
 }
 
 bool RuntimeScoreSession::prepareHost() {
+  if (stockScore_) return true;
   if (capacity_ == 0 || capacity_ > RUNTIME_SCORE_MAX_VOICE_RECORDS) {
     return false;
   }
@@ -170,7 +172,7 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
                              RuntimeScoreSharedCandidate *shared,
                              std::optional<RuntimeScoreSharedReaderDiagnostic> &readerDiagnostic) {
   failure.kind = Rejection::INVALID_SCORE;
-  if (shared && (candidate.tempo.size() != 1 || candidate.tempo.front().linear)) return nullptr;
+  if (shared && !stockScore_ && (candidate.tempo.size() != 1 || candidate.tempo.front().linear)) return nullptr;
   std::vector<RuntimeScoreTempoMap::Point> points;
   points.reserve(candidate.tempo.size());
   for (const auto &point : candidate.tempo) {
@@ -857,7 +859,8 @@ void RuntimeScoreSession::didPerformBlock() noexcept {
   if (shared_) captureShared();
 }
 
-void RuntimeScoreSession::finish(bool hostFailed) noexcept {
+void RuntimeScoreSession::finish(bool hostFailed, bool naturalCompletion) noexcept {
+  stockScoreCompleted_ = stockScore_ && naturalCompletion;
   closed_.store(true, std::memory_order_release);
   activeRevision_.store(nullptr, std::memory_order_release);
   clipsStopped_ = true;

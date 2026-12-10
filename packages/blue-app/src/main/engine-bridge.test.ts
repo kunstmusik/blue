@@ -27,7 +27,7 @@ import {
   describeLiveMixerEffect,
   prepareRuntimeScore,
 } from '@blue/data';
-import { EngineBridge, type RuntimeScoreClipsObservation } from './engine-bridge';
+import { EngineBridge, parseCSD, type RuntimeScoreClipsObservation } from './engine-bridge';
 import { RuntimeScoreFixedChannels } from './runtime-score-candidate';
 import { preflightSharedPlayback, RuntimeScorePublisher } from './runtime-score-publication';
 import * as renderCommand from './render-command';
@@ -59,14 +59,11 @@ describe('shared playback preflight', () => {
   const format = { sampleRate: 48_000, ksmps: 64, channels: 2, zeroDbFS: 1 };
   const options = {
     handshake: true,
-    engine: { readiness: 'ready' as const, backend: 'null' as const, format },
+    engine: { readiness: 'ready' as const, format },
     realtime: format,
-    disk: format,
-    testing: true,
-    packaged: false,
   };
 
-  it('reports old sidecars, missing hardware, and unqualified release builds distinctly', () => {
+  it('reports old sidecars and unavailable output distinctly', () => {
     expect(preflightSharedPlayback({ ...options, handshake: false })).toMatchObject({
       code: 'protocol',
     });
@@ -76,19 +73,21 @@ describe('shared playback preflight', () => {
         engine: { ...options.engine, readiness: 'unavailable-device' },
       }),
     ).toMatchObject({ code: 'device' });
-    expect(preflightSharedPlayback({ ...options, packaged: true })).toMatchObject({
-      code: 'qualification',
-    });
     expect(preflightSharedPlayback(options)).toEqual({ eligible: true });
   });
 
-  it('offers the realtime synthesis format explicitly when Disk settings differ', () => {
-    const disk = { ...format, sampleRate: 44_100 };
-    expect(preflightSharedPlayback({ ...options, disk })).toMatchObject({
+  it('accepts other realtime formats and detects a different compiled format', () => {
+    const alternate = { ...format, sampleRate: 96_000, ksmps: 1 };
+    expect(
+      preflightSharedPlayback({
+        ...options,
+        realtime: alternate,
+        engine: { ...options.engine, format: alternate },
+      }),
+    ).toEqual({ eligible: true });
+    expect(preflightSharedPlayback({ ...options, realtime: alternate })).toMatchObject({
       code: 'profile',
-      matchingProfile: format,
     });
-    expect(disk.sampleRate).toBe(44_100);
   });
 
   it('preserves ordinary playback on an unsupported compiled program or ABI', () => {
@@ -105,6 +104,25 @@ describe('shared playback preflight', () => {
       }),
     ).toMatchObject({ code: 'program' });
   });
+});
+
+it('ignores CSD tag examples in a generated file header', () => {
+  const result = parseCSD(
+    [
+      '; Add flags before <CsInstruments> in the generated file.',
+      '; <CsOptions>',
+      '; -n',
+      '; </CsOptions>',
+      '<CsoundSynthesizer>',
+      '<CsOptions>-odac</CsOptions>',
+      '<CsInstruments>',
+      'sr = 44100',
+      '</CsInstruments>',
+      '<CsScore>f 0 1</CsScore>',
+      '</CsoundSynthesizer>',
+    ].join('\n'),
+  );
+  expect(result).toEqual({ orchestra: 'sr = 44100', score: 'f 0 1', options: ['-odac'] });
 });
 
 describe('EngineBridge runtime selection and lifecycle', () => {
@@ -1382,15 +1400,18 @@ describe('EngineBridge runtime selection and lifecycle', () => {
       'realtime',
       runtime,
     );
-    try {
-      vi.stubEnv('BLUE_LIVE_MIXER_DEVICE_VARIANT', 'direct');
-      expect(await bridge.probeLiveMixerRevisionSupport()).toBe(false);
-      expect(await bridge.probeMixerMeteringSupport()).toBe(true);
-      vi.stubEnv('BLUE_LIVE_MIXER_DEVICE_VARIANT', 'interactive');
-      expect(await bridge.probeLiveMixerRevisionSupport()).toBe(true);
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    const reference = new EngineBridge(
+      windowStub(),
+      undefined,
+      undefined,
+      undefined,
+      'realtime',
+      runtime,
+      { liveMixerEnabled: false },
+    );
+    expect(await reference.probeLiveMixerRevisionSupport()).toBe(false);
+    expect(await reference.probeMixerMeteringSupport()).toBe(true);
+    expect(await bridge.probeLiveMixerRevisionSupport()).toBe(true);
   });
 
   it('probes mixer-metering-v1 capability and falls back gracefully when unsupported', async () => {
@@ -2018,7 +2039,9 @@ i1 0 1
       } else {
         expect(result).toMatchObject({
           ok: false,
-          runtimeFallbackReason: expect.stringMatching(/Clips.*Csound 7.*Settings/),
+          runtimeFallbackReason: expect.stringMatching(
+            /Project audio.*Csound 7\.0.*Realtime Render Settings/,
+          ),
         });
         expect(fakeClient.createEngineCallCount).toBe(0);
         expect(fakeClient.compiledOrcs).toEqual([]);

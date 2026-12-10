@@ -631,6 +631,7 @@ declare global {
       >;
       saveProgramSettings: (
         snapshot: import('../../shared/program-settings').ProgramSettingsSnapshot,
+        saveProjectAudioLifetime?: boolean,
       ) => Promise<import('../../shared/program-settings').ProgramSettingsSaveResult>;
       resetProgramSettingsPanel: (
         panel: import('../../shared/program-settings').ProgramSettingsPanelId,

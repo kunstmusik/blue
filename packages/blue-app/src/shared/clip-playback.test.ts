@@ -30,6 +30,10 @@ describe('clip-playback shared contract validators', () => {
     expect(isSharedPlaybackIntent(launch)).toBe(true);
     expect(isSharedPlaybackIntent({ ...launch, trackId: 'bass' })).toBe(false);
     expect(isSharedPlaybackIntent({ ...fence, type: 'return-now', trackId: 'bass' })).toBe(true);
+    expect(isSharedPlaybackIntent({ ...fence, type: 'set-lifetime', lifetime: 'alwaysOn' })).toBe(
+      true,
+    );
+    expect(isSharedPlaybackIntent({ ...fence, type: 'set-lifetime', lifetime: null })).toBe(false);
   });
   const baseRequest: ClipPlaybackRequest = {
     documentId: 'doc-1',

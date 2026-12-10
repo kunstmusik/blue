@@ -60,6 +60,30 @@ function fixture(lifetime: 'alwaysOn' | 'renderOnPlay') {
 }
 
 describe('project audio coordinator', () => {
+  it('retires a completed Csound Score before arming the next Always On host', async () => {
+    const first = makeHost(1n);
+    const second = makeHost(2n);
+    const closed = deferred<void>();
+    first.dispose.mockReturnValueOnce(closed.promise);
+    const start = vi
+      .fn<ProjectAudioCoordinatorDeps['start']>()
+      .mockResolvedValueOnce({ ...first, singleRun: true })
+      .mockResolvedValueOnce({ ...second, singleRun: true });
+    const coordinator = new ProjectAudioCoordinator({ start });
+    coordinator.setProject(documentId, 'alwaysOn');
+    const initial = fence(coordinator);
+    await coordinator.acquire(initial);
+    first.read.mockResolvedValueOnce({ ...runtime(1n), transport: 'completed' });
+    await coordinator.refresh(initial);
+    expect(await coordinator.replaceCompletedHost(initial, true)).toBe(true);
+    expect(await coordinator.replaceCompletedHost(initial, true)).toBe(false);
+    expect(start).toHaveBeenCalledTimes(1);
+    closed.resolve();
+    await vi.waitFor(() => expect(coordinator.snapshot().readiness).toBe('ready'));
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(coordinator.snapshot().native?.transport).toBe('stopped');
+    await coordinator.audioOff(fence(coordinator));
+  });
   it('rearms cold audio after a preparation failure without opening a graph', async () => {
     const { coordinator, start } = fixture('renderOnPlay');
     const owner = fence(coordinator);

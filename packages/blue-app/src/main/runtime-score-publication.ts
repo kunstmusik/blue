@@ -576,9 +576,8 @@ interface SharedPlaybackFormat {
 
 type SharedPlaybackUnavailable = {
   eligible: false;
-  code: 'protocol' | 'engine' | 'runtime' | 'program' | 'device' | 'profile' | 'qualification';
+  code: 'protocol' | 'engine' | 'runtime' | 'program' | 'device' | 'profile';
   reason: string;
-  matchingProfile?: SharedPlaybackFormat;
 };
 
 const sharedReadinessFailure = {
@@ -592,10 +591,9 @@ const sharedReadinessFailure = {
   },
   'unsupported-program': {
     code: 'program',
-    reason:
-      'This orchestra cannot preserve its timing in shared playback. Use the established Score or Clips controls.',
+    reason: 'This orchestra could not initialize the project audio host.',
   },
-  'unavailable-device': { code: 'device', reason: 'Select an available stereo output device.' },
+  'unavailable-device': { code: 'device', reason: 'Select an available realtime output device.' },
   'profile-mismatch': {
     code: 'profile',
     reason: 'The compiled audio format does not match the requested settings.',
@@ -606,20 +604,14 @@ const sharedReadinessFailure = {
   },
 } as const;
 
-/** Checks the negotiated engine, compiled format and release qualification before taking project output. */
+/** Checks the engine and the actual realtime format independently of Disk render settings. */
 export function preflightSharedPlayback(options: {
   handshake: boolean;
   engine?: {
     readiness: keyof typeof sharedReadinessFailure | 'ready';
-    backend: 'null' | 'hardware';
-    format: SharedPlaybackFormat;
+    format: Pick<SharedPlaybackFormat, 'sampleRate' | 'ksmps'>;
   };
   realtime: SharedPlaybackFormat;
-  disk: SharedPlaybackFormat;
-  testing: boolean;
-  packaged: boolean;
-  deviceHarness?: boolean;
-  useMatchingRunProfile?: boolean;
 }): SharedPlaybackUnavailable | { eligible: true } {
   if (!options.handshake)
     return {
@@ -627,43 +619,28 @@ export function preflightSharedPlayback(options: {
       code: 'protocol',
       reason: 'This Blue Engine does not support shared Score and Clips playback.',
     };
-  const { engine, realtime, disk } = options;
+  const { engine, realtime } = options;
   if (!engine) return { eligible: false, ...sharedReadinessFailure['no-engine'] };
   if (engine.readiness !== 'ready')
     return { eligible: false, ...sharedReadinessFailure[engine.readiness] };
 
-  const sameFormat = (left: SharedPlaybackFormat, right: SharedPlaybackFormat) =>
-    left.sampleRate === right.sampleRate &&
-    left.channels === right.channels &&
-    left.ksmps === right.ksmps &&
-    left.zeroDbFS === right.zeroDbFS;
   if (
-    (realtime.sampleRate !== 44_100 && realtime.sampleRate !== 48_000) ||
-    realtime.channels !== 2 ||
-    realtime.ksmps !== 64 ||
+    !Number.isFinite(realtime.sampleRate) ||
+    realtime.sampleRate <= 0 ||
+    !Number.isSafeInteger(realtime.channels) ||
+    realtime.channels < 1 ||
+    realtime.channels > 64 ||
+    !Number.isSafeInteger(realtime.ksmps) ||
+    realtime.ksmps < 1 ||
     !Number.isFinite(realtime.zeroDbFS) ||
     realtime.zeroDbFS <= 0 ||
-    !sameFormat(engine.format, realtime)
+    engine.format.sampleRate !== realtime.sampleRate ||
+    engine.format.ksmps !== realtime.ksmps
   )
     return {
       eligible: false,
       code: 'profile',
-      reason:
-        'Shared playback requires an actual stereo 44.1 or 48 kHz output with 64-frame control blocks.',
-    };
-  if (!sameFormat(realtime, disk) && !options.useMatchingRunProfile)
-    return {
-      eligible: false,
-      code: 'profile',
-      reason:
-        'Realtime and Disk synthesis settings differ. Use the realtime format for this run or continue established playback.',
-      matchingProfile: { ...realtime },
-    };
-  if (engine.backend === 'hardware' ? !options.deviceHarness : options.packaged || !options.testing)
-    return {
-      eligible: false,
-      code: 'qualification',
-      reason: 'Shared playback requires packaged audio-device qualification for this profile.',
+      reason: sharedReadinessFailure['profile-mismatch'].reason,
     };
   return { eligible: true };
 }

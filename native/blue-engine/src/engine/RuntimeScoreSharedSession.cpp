@@ -179,6 +179,16 @@ struct RuntimeScoreSession::SharedState {
   std::array<Record, kResults> records;
   std::array<Record, kResults + 1> pendingRecords;
   size_t pendingCount = 0;
+  uint64_t recordFrame = 0;
+  uint32_t recordOrder = 0;
+
+  uint32_t nextOrderAt(uint64_t frame) noexcept {
+    if (recordFrame != frame) {
+      recordFrame = frame;
+      recordOrder = 0;
+    }
+    return recordOrder++;
+  }
   Record *releaseEvidence = nullptr;
   uint64_t nextRecord = 1, evidenceLostThrough = 0, version = 0;
   uint64_t run = 0;
@@ -396,7 +406,7 @@ RuntimeScoreSharedSnapshot RuntimeScoreSession::sharedSnapshot(const RuntimeScor
   auto &state = *sharedState_;
   const auto &view = state.read();
   if (view.faultFrame) result.readiness = RuntimeScoreSharedReadiness::HOST_FAULT;
-  else if (!view.finished) result.readiness = RuntimeScoreSharedReadiness::READY;
+  else if (!view.finished || stockScore_) result.readiness = RuntimeScoreSharedReadiness::READY;
   result.owner = owner_;
   result.sampleRate = sampleRate_;
   result.ksmps = quantum_;
@@ -462,7 +472,7 @@ void RuntimeScoreSession::captureShared() noexcept {
   view.finished = state.finished;
   view.beat = transport_.positionBeat();
   view.pass = transport_.pass();
-  view.transport = wireState(transport_.state());
+  view.transport = stockScoreCompleted_ ? Transport::COMPLETED : wireState(transport_.state());
   view.score = state.score;
   view.retirementThrough = state.retirementThrough;
   if (active) {
@@ -632,8 +642,9 @@ void RuntimeScoreSession::recordSharedPublication(const PreparedRevision &next) 
   record.result.reason = Reason::NONE;
   record.result.memberCount = 0;
   record.result.crossing.reset();
-  record.result.effective = RuntimeScoreSharedEffective{transport_.frame(),
-      static_cast<uint32_t>(state.pendingCount++)};
+  const auto frame = transport_.frame();
+  record.result.effective = RuntimeScoreSharedEffective{frame, state.nextOrderAt(frame)};
+  ++state.pendingCount;
   record.releaseCount = 0;
   record.loop.reset();
   state.releaseEvidence = &record;
@@ -716,7 +727,8 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     result.code = Code::APPLIED;
     result.run = state.run;
     result.revision = revision;
-    result.effective = RuntimeScoreSharedEffective{now, static_cast<uint32_t>(state.pendingCount++)};
+    result.effective = RuntimeScoreSharedEffective{now, state.nextOrderAt(now)};
+    ++state.pendingCount;
     if (!result.crossing) result.crossing = Crossing{{transport_.positionBeat(), transport_.pass()}, now};
     record.result = result;
     record.releaseCount = 0;
@@ -1076,6 +1088,11 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
       continue;
     }
 
+    if (stockScore_ && (request.kind == Kind::JOIN_SCORE || request.kind == Kind::SEEK ||
+                        request.kind == Kind::SET_LOOP)) {
+      reject(Code::REJECTED, Reason::INVALID_TRANSPORT);
+      continue;
+    }
     auto clock = transport_;
     bool score = state.score;
     bool valid = false;
@@ -1167,6 +1184,19 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     }
   }
   state.processed.store(read, std::memory_order_release);
+
+  if (stockScore_) {
+    // Csound owns Score time, structural statements and natural completion.
+    // Park without consuming a score event or advancing the orchestra clock.
+    if (state.score && transport_.state() == State::Playing) {
+      stockScoreStarted_ = true;
+      return Boundary::Continue;
+    }
+    sharedDidPerformBlock();
+    captureShared();
+    if (stockScoreStarted_ && transport_.state() == State::Stopped) return Boundary::Stopped;
+    return Boundary::WaitForScore;
+  }
 
   if (!active) return Boundary::Continue;
   releaseDueVoices();

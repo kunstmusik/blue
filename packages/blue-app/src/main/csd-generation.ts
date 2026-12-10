@@ -39,8 +39,10 @@ import {
   type JavaDecimal,
   type JavaRuntimeClientContract,
   type JavaScriptSession,
+  type LiveMixerCompileOptions,
   type NoteProcessorChain,
 } from '@blue/data';
+import { transferProjectEditorIdentities } from '../shared/project-editor/identity';
 import { preflightAudioLayout } from './audio-layout-preflight';
 import { prepareProjectTuningDependencies } from './tuning-scale-dependencies';
 
@@ -714,4 +716,34 @@ export async function generateRealtimeCsdForScreen(
   return javaRuntimeClient
     ? compileData.toCSDAsync(javaScriptSession, javaRuntimeClient, layoutManifest)
     : compileData.toCSD(javaScriptSession, layoutManifest);
+}
+
+/** Materializes the ordinary realtime Score and its native engine bindings. */
+export function generateRealtimePlaybackCsd(
+  data: BlueData,
+  {
+    session,
+    runtimeClient,
+    emitMetering,
+    layoutManifest,
+    liveMixer,
+  }: {
+    session?: JavaScriptSession;
+    runtimeClient?: JavaRuntimeClientContract | null;
+    emitMetering?: boolean;
+    layoutManifest?: AudioLayoutManifest | null;
+    liveMixer?: LiveMixerCompileOptions;
+  },
+) {
+  const prepared = prepareProjectTuningDependencies(data);
+  if (liveMixer && prepared !== data) transferProjectEditorIdentities(data, prepared);
+  return runtimeClient
+    ? prepared.toRealtimePlaybackCSDAsync(
+        session,
+        runtimeClient,
+        emitMetering,
+        layoutManifest,
+        liveMixer,
+      )
+    : prepared.toRealtimePlaybackCSD(session, emitMetering, layoutManifest, liveMixer);
 }

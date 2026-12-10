@@ -11,8 +11,7 @@ import {
   clearSettingsCache,
   setSettingsFilePathForTesting,
   updatePlaybackPreferences,
-  getProjectAudioLifetimePreference,
-  updateProjectAudioLifetimeOverride,
+  updateProjectAudioLifetime,
 } from './program-settings-store';
 import { applyProgramSettingsToNewProject } from './program-settings-application';
 import { createDefaultProgramSettings } from '../shared/program-settings';
@@ -41,7 +40,7 @@ describe('program-settings-store', () => {
   it('persists and reloads settings', () => {
     const settings = loadProgramSettings('darwin');
     settings.general.workDirectory = '/test-dir';
-    const result = saveProgramSettings(settings, 'darwin');
+    const result = saveProgramSettings(settings);
     expect(result.ok).toBe(true);
 
     clearSettingsCache();
@@ -52,7 +51,7 @@ describe('program-settings-store', () => {
   it('rejects invalid settings', () => {
     const settings = loadProgramSettings('darwin');
     settings.general.directoryTempFileLimit = -1;
-    const result = saveProgramSettings(settings, 'darwin');
+    const result = saveProgramSettings(settings);
     expect(result.ok).toBe(false);
     expect(result.validationIssues?.length).toBeGreaterThan(0);
   });
@@ -60,7 +59,7 @@ describe('program-settings-store', () => {
   it('resets a panel to defaults', () => {
     let settings = loadProgramSettings('darwin');
     settings.general.workDirectory = '/changed';
-    saveProgramSettings(settings, 'darwin');
+    saveProgramSettings(settings);
 
     const reset = resetPanel('general', 'darwin');
     expect(reset.general.workDirectory).toBe('');
@@ -157,138 +156,102 @@ describe('program-settings-store', () => {
   });
 
   describe('project audio lifetime preferences', () => {
-    const firstPath = 'C:\\Projects\\étude.blue';
-    const samePath = 'c:/PROJECTS/./ÉTUDE.blue';
-    const newPath = 'C:\\Projects\\étude-copy.blue';
     const platform = 'win32';
 
-    it('inherits for old preferences, unsaved projects, and a Save As destination', () => {
+    it.each([
+      {
+        overrides: { 'C:\\Projects\\song.blue': 'alwaysOn' },
+        lifetime: undefined,
+        expected: 'renderOnPlay',
+      },
+      {
+        overrides: { 'C:\\Projects\\song.blue': 'renderOnPlay' },
+        lifetime: 'alwaysOn',
+        expected: 'alwaysOn',
+      },
+    ])(
+      'retires path overrides and keeps the global choice $expected',
+      ({ overrides, lifetime, expected }) => {
+        const file = path.join(tempDir, 'program-settings.json');
+        fs.writeFileSync(
+          file,
+          JSON.stringify({
+            version: 3,
+            general: { messageColorsEnabled: true },
+            realtimeRender: { projectAudioLifetime: lifetime },
+            appSpecific: { projectAudioLifetimeOverrides: overrides },
+          }),
+        );
+
+        const settings = loadProgramSettings(platform);
+        expect(settings.realtimeRender.projectAudioLifetime).toBe(expected);
+        expect(settings.general.messageColorsEnabled).toBe(true);
+        expect(settings.appSpecific).not.toHaveProperty('projectAudioLifetimeOverrides');
+        expect(JSON.parse(fs.readFileSync(file, 'utf8')).appSpecific).not.toHaveProperty(
+          'projectAudioLifetimeOverrides',
+        );
+        expect(updateProjectAudioLifetime('alwaysOn', platform).ok).toBe(true);
+        clearSettingsCache();
+        expect(loadProgramSettings(platform).realtimeRender.projectAudioLifetime).toBe('alwaysOn');
+        expect(loadProgramSettings(platform).general.messageColorsEnabled).toBe(true);
+      },
+    );
+
+    it('diagnoses a malformed global preference and uses Render on Play', () => {
       const file = path.join(tempDir, 'program-settings.json');
       fs.writeFileSync(
         file,
-        JSON.stringify({ version: 3, general: { messageColorsEnabled: true } }),
-      );
-      const read = (filePath: string | null) =>
-        getProjectAudioLifetimePreference(filePath, platform);
-      expect(read(null)).toEqual({
-        defaultLifetime: 'renderOnPlay',
-        override: null,
-        desiredLifetime: 'renderOnPlay',
-      });
-      expect(updateProjectAudioLifetimeOverride(firstPath, 'alwaysOn', platform).ok).toBe(true);
-      expect(read(samePath)).toMatchObject({ override: 'alwaysOn', desiredLifetime: 'alwaysOn' });
-      expect(read(newPath)).toMatchObject({ override: null, desiredLifetime: 'renderOnPlay' });
-      expect(updateProjectAudioLifetimeOverride(newPath, 'renderOnPlay', platform).ok).toBe(true);
-      clearSettingsCache();
-      expect(read(firstPath).override).toBe('alwaysOn');
-      expect(read(newPath).override).toBe('renderOnPlay');
-      expect(read(null).desiredLifetime).toBe('renderOnPlay');
-      expect(loadProgramSettings(platform).general.messageColorsEnabled).toBe(true);
-    });
-
-    it('merges updates and preserves a newer override against a stale full draft', () => {
-      const staleDraft = structuredClone(loadProgramSettings(platform));
-      expect(updateProjectAudioLifetimeOverride(firstPath, 'renderOnPlay', platform).ok).toBe(true);
-      staleDraft.realtimeRender.projectAudioLifetime = 'alwaysOn';
-      expect(saveProgramSettings(staleDraft, platform).ok).toBe(true);
-      expect(getProjectAudioLifetimePreference(samePath, platform)).toEqual({
-        defaultLifetime: 'alwaysOn',
-        override: 'renderOnPlay',
-        desiredLifetime: 'renderOnPlay',
-      });
-      expect(getProjectAudioLifetimePreference(null, platform).desiredLifetime).toBe('alwaysOn');
-      expect(updateProjectAudioLifetimeOverride(samePath, null, platform).ok).toBe(true);
-      clearSettingsCache();
-      expect(getProjectAudioLifetimePreference(firstPath, platform)).toEqual({
-        defaultLifetime: 'alwaysOn',
-        override: null,
-        desiredLifetime: 'alwaysOn',
-      });
-      expect(loadProgramSettings(platform).appSpecific.projectAudioLifetimeOverrides).toEqual({});
-    });
-
-    it('normalizes and diagnoses malformed stored preferences while retaining usable values', () => {
-      const file = path.join(tempDir, 'program-settings.json');
-      fs.writeFileSync(
-        file,
-        JSON.stringify({
-          version: 3,
-          realtimeRender: { projectAudioLifetime: 'Always' },
-          appSpecific: {
-            projectAudioLifetimeOverrides: {
-              [firstPath]: 'alwaysOn',
-              [newPath]: true,
-              'relative.blue': 'alwaysOn',
-            },
-          },
-        }),
+        JSON.stringify({ version: 3, realtimeRender: { projectAudioLifetime: 'Always' } }),
       );
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        expect(getProjectAudioLifetimePreference(samePath, platform)).toMatchObject({
-          defaultLifetime: 'renderOnPlay',
-          override: 'alwaysOn',
-        });
-        expect(getProjectAudioLifetimePreference(newPath, platform).override).toBeNull();
-        expect(
-          Object.keys(loadProgramSettings(platform).appSpecific.projectAudioLifetimeOverrides),
-        ).toHaveLength(1);
+        expect(loadProgramSettings(platform).realtimeRender.projectAudioLifetime).toBe(
+          'renderOnPlay',
+        );
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('projectAudioLifetime'));
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining('projectAudioLifetimeOverrides'));
       } finally {
         warn.mockRestore();
       }
     });
 
-    it('rejects malformed writes and unsaved overrides without altering the persisted file', () => {
-      expect(updateProjectAudioLifetimeOverride(firstPath, 'alwaysOn', platform).ok).toBe(true);
+    it('rejects a malformed write without altering the persisted file', () => {
+      expect(updateProjectAudioLifetime('alwaysOn', platform).ok).toBe(true);
       const file = path.join(tempDir, 'program-settings.json');
       const before = fs.readFileSync(file, 'utf8');
       const malformed = 'Always' as 'alwaysOn';
-      expect(updateProjectAudioLifetimeOverride(firstPath, malformed, platform).ok).toBe(false);
-      expect(updateProjectAudioLifetimeOverride(null, 'alwaysOn', platform).ok).toBe(false);
-      expect(updateProjectAudioLifetimeOverride('relative.blue', 'alwaysOn', platform).ok).toBe(
-        false,
-      );
+      expect(updateProjectAudioLifetime(malformed, platform).ok).toBe(false);
       const draft = structuredClone(loadProgramSettings(platform));
       draft.realtimeRender.projectAudioLifetime = malformed;
-      expect(saveProgramSettings(draft, platform).ok).toBe(false);
+      expect(saveProgramSettings(draft).ok).toBe(false);
       expect(fs.readFileSync(file, 'utf8')).toBe(before);
     });
 
     it('preserves disk and effective preferences when a save fails', () => {
-      expect(updateProjectAudioLifetimeOverride(firstPath, 'alwaysOn', platform).ok).toBe(true);
+      expect(updateProjectAudioLifetime('alwaysOn', platform).ok).toBe(true);
       const file = path.join(tempDir, 'program-settings.json');
       const before = fs.readFileSync(file, 'utf8');
       fs.mkdirSync(`${file}.tmp`);
-      expect(updateProjectAudioLifetimeOverride(firstPath, 'renderOnPlay', platform).ok).toBe(
-        false,
-      );
+      expect(updateProjectAudioLifetime('renderOnPlay', platform).ok).toBe(false);
       const draft = structuredClone(loadProgramSettings(platform));
-      draft.realtimeRender.projectAudioLifetime = 'alwaysOn';
-      expect(saveProgramSettings(draft, platform).ok).toBe(false);
-      expect(getProjectAudioLifetimePreference(firstPath, platform).desiredLifetime).toBe(
-        'alwaysOn',
-      );
-      expect(getProjectAudioLifetimePreference(null, platform).desiredLifetime).toBe(
-        'renderOnPlay',
-      );
+      draft.realtimeRender.projectAudioLifetime = 'renderOnPlay';
+      expect(saveProgramSettings(draft).ok).toBe(false);
+      expect(loadProgramSettings(platform).realtimeRender.projectAudioLifetime).toBe('alwaysOn');
       expect(fs.readFileSync(file, 'utf8')).toBe(before);
     });
 
-    it('can read old preferences when their settings file cannot be upgraded', () => {
+    it('can read preferences when their settings file cannot be normalized', () => {
       const file = path.join(tempDir, 'program-settings.json');
       const before = JSON.stringify({ version: 2, general: { messageColorsEnabled: true } });
       fs.writeFileSync(file, before);
       fs.mkdirSync(`${file}.tmp`);
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        expect(getProjectAudioLifetimePreference(null, platform).desiredLifetime).toBe(
+        expect(loadProgramSettings(platform).realtimeRender.projectAudioLifetime).toBe(
           'renderOnPlay',
         );
         expect(loadProgramSettings(platform).general.messageColorsEnabled).toBe(true);
-        expect(updateProjectAudioLifetimeOverride(firstPath, 'alwaysOn', platform).ok).toBe(false);
-        expect(getProjectAudioLifetimePreference(firstPath, platform).desiredLifetime).toBe(
+        expect(updateProjectAudioLifetime('alwaysOn', platform).ok).toBe(false);
+        expect(loadProgramSettings(platform).realtimeRender.projectAudioLifetime).toBe(
           'renderOnPlay',
         );
         expect(fs.readFileSync(file, 'utf8')).toBe(before);
@@ -307,10 +270,9 @@ describe('program-settings-store', () => {
       const defaults = createDefaultProgramSettings(platform);
       defaults.projectDefaults.defaultLayerGroupType = 'SOUND_OBJECT';
       applyProgramSettingsToNewProject(baseline, defaults);
-      expect(updateProjectAudioLifetimeOverride(firstPath, 'renderOnPlay', platform).ok).toBe(true);
+      expect(updateProjectAudioLifetime('alwaysOn', platform).ok).toBe(true);
       const settings = structuredClone(loadProgramSettings(platform));
       settings.projectDefaults.defaultLayerGroupType = 'SOUND_OBJECT';
-      settings.realtimeRender.projectAudioLifetime = 'alwaysOn';
       applyProgramSettingsToNewProject(data, settings);
       expect(data.saveToString()).toBe(baseline.saveToString());
     });
@@ -367,7 +329,7 @@ describe('program-settings-store', () => {
     settings.midiInput = {
       devices: [{ id: 'dev-1', name: 'Dev 1', manufacturer: 'M', version: '1', enabled: true }],
     };
-    const result = saveProgramSettings(settings, 'darwin');
+    const result = saveProgramSettings(settings);
     expect(result.ok).toBe(true);
 
     clearSettingsCache();
@@ -383,7 +345,7 @@ describe('program-settings-store', () => {
     settings.midiInput = {
       devices: [{ id: 'x', name: 'X', manufacturer: '', version: '', enabled: true }],
     };
-    saveProgramSettings(settings, 'darwin');
+    saveProgramSettings(settings);
     clearSettingsCache();
 
     const reloaded = loadProgramSettings('darwin');
@@ -397,7 +359,7 @@ describe('program-settings-store appZoomPercent (SPEC 061)', () => {
   it('round-trips a valid appZoomPercent through save/load', () => {
     const settings = loadProgramSettings('darwin');
     settings.appSpecific.appZoomPercent = 170;
-    const result = saveProgramSettings(settings, 'darwin');
+    const result = saveProgramSettings(settings);
     expect(result.ok).toBe(true);
 
     clearSettingsCache();
@@ -478,7 +440,7 @@ describe('program-settings-store appZoomPercent (SPEC 061)', () => {
   it('rejects a save with an unsupported appZoomPercent via validation', () => {
     const settings = loadProgramSettings('darwin');
     settings.appSpecific.appZoomPercent = 105;
-    const result = saveProgramSettings(settings, 'darwin');
+    const result = saveProgramSettings(settings);
     expect(result.ok).toBe(false);
     expect(result.validationIssues?.some((i) => i.path === 'appSpecific.appZoomPercent')).toBe(
       true,
@@ -538,7 +500,7 @@ describe('updatePlaybackPreferences', () => {
   it('preserves unrelated settings', () => {
     let settings = loadProgramSettings('darwin');
     settings.general.workDirectory = '/my/work/dir';
-    saveProgramSettings(settings, 'darwin');
+    saveProgramSettings(settings);
     clearSettingsCache();
 
     updatePlaybackPreferences({ followPlayback: false }, 'darwin');
@@ -550,12 +512,12 @@ describe('updatePlaybackPreferences', () => {
   it('preserves existing unrelated fields when a previous save failed', () => {
     let settings = loadProgramSettings('darwin');
     settings.general.workDirectory = '/my/valid/dir';
-    saveProgramSettings(settings, 'darwin');
+    saveProgramSettings(settings);
     clearSettingsCache();
 
     settings = loadProgramSettings('darwin');
     settings.general.directoryTempFileLimit = -1;
-    saveProgramSettings(settings, 'darwin');
+    saveProgramSettings(settings);
     clearSettingsCache();
 
     updatePlaybackPreferences({ followPlayback: false }, 'darwin');
@@ -569,7 +531,7 @@ describe('updatePlaybackPreferences', () => {
     expect(settings.general.csoundManualUrl).toBe('https://csound.com/manual');
 
     settings.general.csoundManualUrl = 'file:///opt/csound/manual';
-    const result = saveProgramSettings(settings, 'darwin');
+    const result = saveProgramSettings(settings);
     expect(result.ok).toBe(true);
 
     clearSettingsCache();
@@ -580,7 +542,7 @@ describe('updatePlaybackPreferences', () => {
   it('rejects invalid csoundManualUrl and preserves last valid snapshot on disk and in cache', () => {
     let settings = loadProgramSettings('darwin');
     settings.general.csoundManualUrl = 'https://valid.csound.org/manual';
-    saveProgramSettings(settings, 'darwin');
+    saveProgramSettings(settings);
 
     const invalidRoots = [
       'http://insecure.url',
@@ -594,7 +556,7 @@ describe('updatePlaybackPreferences', () => {
 
     for (const invalidRoot of invalidRoots) {
       settings.general.csoundManualUrl = invalidRoot;
-      const result = saveProgramSettings(settings, 'darwin');
+      const result = saveProgramSettings(settings);
       expect(result.ok, `Expected rejection for: ${invalidRoot}`).toBe(false);
       expect(
         result.validationIssues?.some((issue) => issue.path === 'general.csoundManualUrl'),
@@ -609,7 +571,7 @@ describe('updatePlaybackPreferences', () => {
   it('persists valid file URLs with encoded spaces and platform formats', () => {
     let settings = loadProgramSettings('darwin');
     settings.general.csoundManualUrl = 'file:///opt/my%20csound%20manual';
-    const result = saveProgramSettings(settings, 'darwin');
+    const result = saveProgramSettings(settings);
     expect(result.ok).toBe(true);
 
     clearSettingsCache();
@@ -620,7 +582,7 @@ describe('updatePlaybackPreferences', () => {
   it('resetting the general panel restores default csoundManualUrl', () => {
     let settings = loadProgramSettings('darwin');
     settings.general.csoundManualUrl = 'file:///my/custom/manual';
-    saveProgramSettings(settings, 'darwin');
+    saveProgramSettings(settings);
 
     const reset = resetPanel('general', 'darwin');
     expect(reset.general.csoundManualUrl).toBe('https://csound.com/manual');
@@ -654,7 +616,7 @@ describe('updatePlaybackPreferences', () => {
     it('persists and reloads explicit preferences', () => {
       const settings = loadProgramSettings('darwin');
       settings.mcp = MCP_EXPLICIT;
-      expect(saveProgramSettings(settings, 'darwin').ok).toBe(true);
+      expect(saveProgramSettings(settings).ok).toBe(true);
 
       clearSettingsCache();
       expect(loadProgramSettings('darwin').mcp).toEqual(MCP_EXPLICIT);
@@ -705,7 +667,7 @@ describe('updatePlaybackPreferences', () => {
     it('rejects invalid renderer payloads without changing the file', () => {
       const settings = loadProgramSettings('darwin');
       settings.mcp = MCP_EXPLICIT;
-      saveProgramSettings(settings, 'darwin');
+      saveProgramSettings(settings);
       const filePath = path.join(tempDir, 'program-settings.json');
       const before = fs.readFileSync(filePath, 'utf8');
 
@@ -716,7 +678,7 @@ describe('updatePlaybackPreferences', () => {
       ];
 
       for (const [mcp, expectedPath] of cases) {
-        const result = saveProgramSettings({ ...settings, mcp } as typeof settings, 'darwin');
+        const result = saveProgramSettings({ ...settings, mcp } as typeof settings);
         expect(result.ok).toBe(false);
         expect(result.validationIssues?.map((issue) => issue.path)).toContain(expectedPath);
         expect(fs.readFileSync(filePath, 'utf8')).toBe(before);
@@ -726,7 +688,7 @@ describe('updatePlaybackPreferences', () => {
     it('keeps MCP preferences through narrow partial saves', () => {
       const settings = loadProgramSettings('darwin');
       settings.mcp = MCP_EXPLICIT;
-      saveProgramSettings(settings, 'darwin');
+      saveProgramSettings(settings);
 
       updatePlaybackPreferences({ followPlayback: false }, 'darwin');
       syncLegacyRendererSettings({ recentFiles: ['/a.blue'] }, 'darwin');
@@ -738,7 +700,7 @@ describe('updatePlaybackPreferences', () => {
     it('resets the MCP panel to disabled and read-only', () => {
       const settings = loadProgramSettings('darwin');
       settings.mcp = MCP_EXPLICIT;
-      saveProgramSettings(settings, 'darwin');
+      saveProgramSettings(settings);
 
       expect(resetPanel('mcp', 'darwin').mcp).toEqual(MCP_DEFAULTS);
     });
@@ -760,7 +722,7 @@ describe('updatePlaybackPreferences', () => {
       expect(settings.mcp).toEqual({ enabled: true, preferredPort: 9000, accessMode: 'read-only' });
 
       settings.general.workDirectory = '/changed';
-      saveProgramSettings(settings, 'darwin');
+      saveProgramSettings(settings);
       expect(fs.readFileSync(filePath, 'utf8')).not.toContain('not-a-preference');
     });
 

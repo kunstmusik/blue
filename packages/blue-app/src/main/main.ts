@@ -8,7 +8,6 @@ import {
   relocateClipMediaPath,
   visitClipItemMedia,
 } from './clip-media-paths';
-import { prepareProjectTuningDependencies } from './tuning-scale-dependencies';
 import { AUDIO_FILE_PLAYER_EXTENSIONS } from '../shared/audio-player-formats';
 /**
  * Electron main process — manages app window, file dialogs, and engine lifecycle.
@@ -55,6 +54,7 @@ import {
   openSettingsWindow,
   requestSettingsWindowCloseForQuit,
   resolveSettingsWindowClose,
+  sendProjectAudioStatusToSettings,
 } from './settings-window';
 import { closeAboutWindow, openAboutWindow, syncAboutWindowZoom } from './about-window';
 import { resolveAppMetadata } from './app-metadata';
@@ -439,7 +439,11 @@ import {
   isFreezeScoreObjectsRequest,
   isRenderToDiskRequest,
 } from '../shared/render-freeze-contract';
-import { generateDiskCsdForScreen, generateRealtimeCsdForScreen } from './csd-generation';
+import {
+  generateDiskCsdForScreen,
+  generateRealtimeCsdForScreen,
+  generateRealtimePlaybackCsd,
+} from './csd-generation';
 import {
   audioLayoutDiagnosticFromError,
   preflightAudioLayout,
@@ -1279,12 +1283,12 @@ const clipStretchPreparation = new ClipStretchPreparation({
     return engineRuntimeService.executeCsound(request, hooks);
   },
 });
+const directMixerDeviceBaseline =
+  Boolean(process.env.BLUE_LIVE_MIXER_CAPTURE_PATH) &&
+  process.env.BLUE_LIVE_MIXER_DEVICE_VARIANT === 'direct';
 const sharedProjectPlayback = new SharedProjectPlayback({
-  enabled: () =>
-    process.env.BLUE_SHARED_PLAYBACK_DEVICE_PROFILE === '1' ||
-    (!app.isPackaged && process.env.BLUE_SHARED_PLAYBACK_TEST_PROFILE === '1'),
-  deviceHarness: () => process.env.BLUE_SHARED_PLAYBACK_DEVICE_PROFILE === '1',
-  packaged: () => app.isPackaged,
+  enabled: () => true,
+  requireLiveMixer: !directMixerDeviceBaseline,
   readProject: () => projectSession.read(),
   bridge: () => engineBridge,
   projectDirectory: getCurrentProjectDirectory,
@@ -1292,9 +1296,29 @@ const sharedProjectPlayback = new SharedProjectPlayback({
     const media = getProjectMediaDirectory(data, directory);
     return media && fs.existsSync(media) ? media : null;
   },
+  prepareStockScore: async (data, options) => {
+    await ensureJavaScriptEngine();
+    if (getCurrentData() !== data) throw new Error('The project changed during Score preparation.');
+    const runtimeClient = await runProjectOnLoad(data);
+    if (getCurrentData() !== data) throw new Error('The project changed during Score preparation.');
+    return generateRealtimePlaybackCsd(data, {
+      ...options,
+      session: javaScriptSession ?? undefined,
+      runtimeClient,
+    });
+  },
+  automationTiming: buildAutomationRuntimeTimingContext,
+  restartStockLoop: () => {
+    if (!mcpPlaybackController.canRestartLoopPlayback()) return;
+    const fence = mcpPlaybackController.createLoopRestartFence();
+    void trackPlaybackStart(startSharedScore(() => fence?.check().ok ?? true));
+  },
   engineOptions: buildRealtimeEngineOptions,
   prepareMedia: clipStretchPreparation,
-  notify: (status) => broadcastToWorkbenchWindows(SHARED_PLAYBACK_STATUS, status),
+  notify: (status) => {
+    broadcastToWorkbenchWindows(SHARED_PLAYBACK_STATUS, status);
+    sendProjectAudioStatusToSettings(status);
+  },
   onMixerIssue: broadcastLiveMixerIssue,
 });
 const clipPlayback = new ClipPlaybackController({
@@ -1592,13 +1616,8 @@ const mcpPlaybackController = createGuardedMcpPlaybackController({
     if (!gateBefore.ok) {
       return gateBefore;
     }
-    const started = await trackPlaybackStart(
-      (async () => {
-        const shared = await sharedProjectPlayback.play(() => trackedFence.check().ok);
-        if (shared) activePlaybackDocumentId = projectSession.read().documentId;
-        return shared ?? startPlayback(getCurrentData(), false, trackedFence);
-      })(),
-    );
+    const started = await trackPlaybackStart(startSharedScore(() => trackedFence.check().ok));
+    if (started) activePlaybackDocumentId = projectSession.read().documentId;
     if (fenceFailure) {
       return fenceFailure;
     }
@@ -1606,7 +1625,9 @@ const mcpPlaybackController = createGuardedMcpPlaybackController({
       return {
         ok: false,
         code: 'ENGINE_UNAVAILABLE',
-        message: 'Timeline playback failed to start in the Blue Csound engine.',
+        message:
+          sharedProjectPlayback.status().reason ??
+          'Timeline playback failed to start in the Blue Csound engine.',
       };
     }
     return { ok: true, value: undefined };
@@ -2403,8 +2424,7 @@ function createWindow(): void {
     'realtime',
     engineRuntimeService,
     {
-      // Physical qualification gates live edits in desktop sessions.
-      liveMixerEnabled: process.env.BLUE_LIVE_MIXER_DEVICE_VARIANT === 'interactive',
+      liveMixerEnabled: !directMixerDeviceBaseline,
     },
   );
   engineBridge.setPlaybackStateChangeCallback(() => publishTrackEditorRuntimeStatus());
@@ -2442,7 +2462,7 @@ function createWindow(): void {
       return;
     }
     const loopFence = mcpPlaybackController.createLoopRestartFence();
-    void startPlayback(getCurrentData(), false, loopFence);
+    void startSharedScore(() => loopFence?.check().ok ?? true);
   });
 
   let outputBatch: EngineOutputChunk[] = [];
@@ -4020,12 +4040,7 @@ async function togglePlay(): Promise<boolean> {
     return false;
   }
 
-  return trackPlaybackStart(
-    (async () => {
-      const shared = await sharedProjectPlayback.play().catch(() => false);
-      return shared ?? startPlayback();
-    })(),
-  );
+  return trackPlaybackStart(startSharedScore());
 }
 
 /**
@@ -4059,12 +4074,23 @@ async function restartPlayback(): Promise<boolean> {
     await stopPlayback();
   }
 
-  return trackPlaybackStart(
-    (async () => {
-      const shared = await sharedProjectPlayback.play().catch(() => false);
-      return shared ?? startPlayback();
-    })(),
-  );
+  return trackPlaybackStart(startSharedScore());
+}
+
+async function startSharedScore(canStart: () => boolean = () => true): Promise<boolean> {
+  const documentId = projectSession.read().documentId;
+  try {
+    const started = await sharedProjectPlayback.play(canStart);
+    if (started) return true;
+    if (canStart() && projectSession.read().documentId === documentId) {
+      const { reason } = sharedProjectPlayback.status();
+      broadcastPlaybackError(reason ?? 'Blue could not start Score playback.');
+    }
+  } catch (error) {
+    if (canStart() && projectSession.read().documentId === documentId)
+      broadcastPlaybackError(error);
+  }
+  return false;
 }
 
 function resolveBsbInstrumentByOwnerKey(data: BlueData, ownerKey: string): BlueSynthBuilder | null {
@@ -4444,24 +4470,13 @@ async function startPlayback(
         generateRealtimeCsd: async (javaRuntimeClient) => {
           renderWholeCsd = () => {
             renderMixerRevision = projectSession.read().revision;
-            const preparedProject = prepareProjectTuningDependencies(data);
-            if (liveMixer && preparedProject !== data) {
-              transferProjectEditorIdentities(data, preparedProject);
-            }
-            return javaRuntimeClient
-              ? preparedProject.toRealtimePlaybackCSDAsync(
-                  javaScriptSession ?? undefined,
-                  javaRuntimeClient,
-                  emitMetering,
-                  preflight.manifest,
-                  liveMixer,
-                )
-              : preparedProject.toRealtimePlaybackCSD(
-                  javaScriptSession ?? undefined,
-                  emitMetering,
-                  preflight.manifest,
-                  liveMixer,
-                );
+            return generateRealtimePlaybackCsd(data, {
+              session: javaScriptSession ?? undefined,
+              runtimeClient: javaRuntimeClient,
+              emitMetering,
+              layoutManifest: preflight.manifest,
+              liveMixer,
+            });
           };
           extraRealtimeOptions = buildRealtimeEngineOptions(data, getCurrentProjectDirectory());
           const timeline = !audition && documentAtStart.documentId !== null;
@@ -5562,9 +5577,7 @@ ipcRegistration.handle(
   async (_event, request: unknown): Promise<ClipPlaybackResult> => {
     if (!isClipPlaybackRequest(request))
       return { ok: false, reason: 'The clip playback request is invalid.' };
-    const conflict = sharedProjectPlayback.standaloneClipsConflict();
-    if (conflict) return { ok: false, reason: conflict };
-    return clipPlayback.command(request);
+    return sharedProjectPlayback.commandFromClipControls(request);
   },
 );
 ipcRegistration.handle(CLIP_PLAYBACK_READ, () => clipPlayback.readStatus());
@@ -6059,37 +6072,50 @@ function applySharedOutputSettings(
   }
 }
 
-ipcRegistration.handle('program-settings:save', (_event, snapshot: ProgramSettingsSnapshot) => {
-  const previous = loadProgramSettings();
-  // SPEC 061: prevent a stale full-Settings renderer draft from reverting a
-  // later main-owned View-menu zoom change. The Settings renderer does not
-  // expose app zoom, so the controller's current value always wins.
-  const preserved = appZoomController.preserveCurrentZoom(snapshot);
-  const result = saveProgramSettings(preserved);
-  if (result.ok) {
-    engineRuntimeService?.invalidate();
-  }
-  if (result.ok && result.snapshot && midiInputCoordinator) {
-    midiInputCoordinator.onProgramSettingsSaved(result.snapshot);
-  }
-  if (
-    result.ok &&
-    result.snapshot &&
-    oscControlService &&
-    previous.osc.preferredPort !== result.snapshot.osc.preferredPort
-  ) {
-    void oscControlService.restart(result.snapshot.osc);
-  }
-  if (result.ok && result.snapshot && mcpServerService) {
-    void mcpServerService.applyPreferences(result.snapshot.mcp);
-  }
-  // Broadcast changed playback preferences after the full Settings save.
-  if (result.ok && result.snapshot) {
-    syncPlaybackPreferencesFromSnapshot(result.snapshot);
-    applySharedOutputSettings(previous, result.snapshot);
-  }
-  return result;
-});
+ipcRegistration.handle(
+  'program-settings:save',
+  (_event, snapshot: ProgramSettingsSnapshot, saveProjectAudioLifetime?: boolean) => {
+    const previous = loadProgramSettings();
+    // SPEC 061: prevent a stale full-Settings renderer draft from reverting a
+    // later main-owned View-menu zoom change. The Settings renderer does not
+    // expose app zoom, so the controller's current value always wins.
+    const preserved = appZoomController.preserveCurrentZoom(snapshot);
+    const result = saveProgramSettings(
+      saveProjectAudioLifetime === true
+        ? preserved
+        : {
+            ...preserved,
+            realtimeRender: {
+              ...preserved.realtimeRender,
+              projectAudioLifetime: previous.realtimeRender.projectAudioLifetime,
+            },
+          },
+    );
+    if (result.ok) {
+      engineRuntimeService?.invalidate();
+    }
+    if (result.ok && result.snapshot && midiInputCoordinator) {
+      midiInputCoordinator.onProgramSettingsSaved(result.snapshot);
+    }
+    if (
+      result.ok &&
+      result.snapshot &&
+      oscControlService &&
+      previous.osc.preferredPort !== result.snapshot.osc.preferredPort
+    ) {
+      void oscControlService.restart(result.snapshot.osc);
+    }
+    if (result.ok && result.snapshot && mcpServerService) {
+      void mcpServerService.applyPreferences(result.snapshot.mcp);
+    }
+    // Broadcast changed playback preferences after the full Settings save.
+    if (result.ok && result.snapshot) {
+      syncPlaybackPreferencesFromSnapshot(result.snapshot);
+      applySharedOutputSettings(previous, result.snapshot);
+    }
+    return result;
+  },
+);
 
 ipcRegistration.handle(
   'engine-runtime:probe',

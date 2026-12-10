@@ -1269,8 +1269,6 @@ function stoppedSharedPlayback() {
       appliedRevision: '0',
       trackIntents: {},
     },
-    saved: true,
-    override: null,
     desired: 'renderOnPlay',
     effective: 'renderOnPlay',
     readiness: 'off',
@@ -1382,13 +1380,11 @@ it.each([1280, 700])('keeps the transport and Clips geometry stable at %i px', a
       readiness: 'ready',
       transport: 'playing',
       positionBeat: 1024,
-      matchingProfile: true,
       tracks: [track],
     } as const satisfies SharedPlaybackStatus;
     update(playing);
     await expect.element(play).toHaveAccessibleName('Pause playback');
     await expect.element(stop).toBeEnabled();
-    await expect.element(page.getByRole('button', { name: 'Use Realtime Format' })).toBeVisible();
     expect(cards[0]!.textContent).not.toBe(initialPlayhead);
     const elapsed = cards[0]!.querySelector('.toolbar-display-secondary--playhead')!;
     expect(elapsed.scrollWidth).toBeLessThanOrEqual(elapsed.clientWidth);
@@ -1937,8 +1933,6 @@ it.each([
         runToken: '1',
         appliedRevision: '0',
       },
-      saved: true,
-      override: null,
       desired: 'alwaysOn',
       effective: 'alwaysOn',
       readiness: 'ready',

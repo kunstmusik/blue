@@ -17,7 +17,11 @@ import { PolyObject } from '../sound-objects/poly-object';
 import { TimeBehavior } from '../sound-objects/time-behavior';
 import { CurveType } from '../time/curve-type';
 import { createConstantPlaybackContext, type TimeContext } from '../time/time-context';
-import { getTempoMapFromScoreText, getTempoScore } from '../utilities/csd-render';
+import {
+  getTempoMapFromScoreText,
+  getTempoScore,
+  readAudioClipScoreTempo,
+} from '../utilities/csd-render';
 import { AudioClip } from './audio/audio-clip';
 import { getAudioClipRenderedEntry, type AudioClipRenderedEntry } from './audio/audio-clip-timing';
 import type { AudioLayoutManifest } from './audio/audio-layout';
@@ -120,15 +124,17 @@ export type SharedScorePreparation =
       readonly eligible: true;
       /** Realtime CSD and bindings for the compiled orchestra and startup infrastructure. */
       readonly startup: RenderCsdResult;
+      /** Csound performs the complete embedded Score when this mode is present. */
+      readonly scoreSource?: 'csound';
       /** Structural startup dependencies, including mixer routes and excluding mutable values. */
       readonly startupDependencySignature: string;
       /** Selected playback start in project beats. */
       readonly startBeat: number;
-      /** Explicit render end or the effective Score extent in project beats. */
+      /** Explicit render end or effective tracked extent in beats. Stock playback ends in Csound. */
       readonly endBeat: number;
       /** Finite duration in seconds after Score dispatch ends. */
       readonly tailSeconds: number;
-      /** Effective playback tempo in increasing project beat order. */
+      /** Effective tracked tempo or the stock Score's clock when expressible as one tempo map. */
       readonly tempo: readonly RuntimeScoreTempoPoint[];
       /** Scheduled events in onset order, including masked audio-mode Tracks. */
       readonly events: readonly SharedScoreEvent[];
@@ -1018,4 +1024,81 @@ export function prepareSharedScore(
   } catch (error) {
     return { eligible: false, reason: error instanceof Error ? error.message : String(error) };
   }
+}
+
+const STOCK_SCORE_HOST_DECLARATION = [
+  ';@blue-score-host-v1',
+  ';@blue-score-clips-v2',
+  ';@blue-clip-targets',
+  ';@blue-score-shared-v1',
+  ';@blue-score-shared-stock-v1',
+].join('\n');
+
+/**
+ * Prepares a Track-free Score for stock Csound playback in the shared project audio owner.
+ * The original score text schedules all events and determines completion, including when the
+ * duration of an open-ended range cannot be known until Csound parses and performs it.
+ * @param data - Project whose selected render range and Track inventory were compiled.
+ * @param startup - Result from ordinary realtime playback compilation for the same project and range.
+ * @returns A stock Score graph preserving engine bindings, or a reason it cannot be adopted.
+ */
+export function prepareSharedStockScore(
+  data: BlueData,
+  startup: RenderCsdResult,
+): SharedScorePreparation {
+  if (data.getScore().some((group) => group instanceof TrackLayerGroup && group.length > 0)) {
+    return {
+      eligible: false,
+      reason: 'Shared stock Score playback requires a project without Tracks.',
+    };
+  }
+  const startBeat = data.getRenderStartTime();
+  const renderEnd = data.getRenderEndTime();
+  const bounded = renderEnd >= 0 && (startBeat !== 0 || renderEnd !== 0);
+  if (
+    !Number.isFinite(startBeat) ||
+    startBeat < 0 ||
+    !Number.isFinite(renderEnd) ||
+    (bounded && renderEnd <= startBeat)
+  ) {
+    return { eligible: false, reason: 'Shared playback requires a valid finite render range.' };
+  }
+
+  const instruments = /^<CsInstruments>\r?\n(?=[\s\S]*?^<\/CsInstruments>)/m.exec(startup.csdText);
+  const score = /^<CsScore>\r?\n([\s\S]*?)^<\/CsScore>/m.exec(startup.csdText)?.[1];
+  if (!instruments || score === undefined) {
+    return { eligible: false, reason: 'The compiled Score or orchestra is missing.' };
+  }
+
+  // The candidate clock tracks position for a literal single section. Csound still owns all
+  // timing, including tempo inside multiple sections or score preprocessor expansions.
+  const points = readAudioClipScoreTempo(score)?.clock.getTempoPoints();
+  const tempo =
+    points &&
+    points.length <= (startBeat > 0 ? 1023 : 1024) &&
+    points.every(({ beat }, index) => index === 0 || beat > points[index - 1]!.beat)
+      ? points.map(({ beat, tempo: bpm, curveType }) => ({
+          beat: beat + startBeat,
+          bpm,
+          linear: curveType === CurveType.LINEAR,
+        }))
+      : [{ beat: startBeat, bpm: 60, linear: false }];
+  if (startBeat > 0) tempo.unshift({ beat: 0, bpm: tempo[0]!.bpm, linear: false });
+
+  const insertAt = instruments.index + instruments[0].length;
+  const csdText = `${startup.csdText.slice(0, insertAt)}${STOCK_SCORE_HOST_DECLARATION}\n${startup.csdText.slice(insertAt)}`;
+  return {
+    eligible: true,
+    scoreSource: 'csound',
+    startup: { ...startup, csdText },
+    startupDependencySignature: startup.startupDependencySignature ?? startup.csdText,
+    startBeat,
+    endBeat: bounded ? renderEnd : startBeat,
+    bounded,
+    tailSeconds: 0,
+    tempo,
+    events: [],
+    trackIds: [],
+    instrumentNumbers: new Set(),
+  };
 }

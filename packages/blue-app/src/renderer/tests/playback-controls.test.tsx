@@ -396,8 +396,6 @@ it('uses the same applied shared beat in the toolbar and Score across seeks, pau
       runToken: '1',
       appliedRevision: '1',
     },
-    saved: true,
-    override: null,
     desired: 'alwaysOn',
     effective: 'alwaysOn',
     readiness: 'ready',

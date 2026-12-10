@@ -19,7 +19,7 @@ import { Meter } from '../time/meter';
 import { TimeDuration } from '../time/time-duration';
 import { TimePosition } from '../time/time-position';
 import { AudioClip } from './audio/audio-clip';
-import { prepareRuntimeScore, prepareSharedScore } from './runtime-score';
+import { prepareRuntimeScore, prepareSharedScore, prepareSharedStockScore } from './runtime-score';
 import { Track } from './track/track';
 import { TrackLayerGroup } from './track/track-layer-group';
 import { createSharedPlaybackProject } from '../test-support/shared-playback-project';
@@ -68,6 +68,54 @@ function numericEvents(csdText: string): number[][] {
 }
 
 describe('shared Score preparation', () => {
+  it('leaves stock Score sections, tables, string fields and tied notes intact', () => {
+    const { data, instrument } = fixture();
+    instrument.setText('Smessage = p4\nprints Smessage');
+    data
+      .getGlobalOrcSco()
+      .setGlobalSco('f 2 0 16 10 1\nt0 90 12 60\ni1 1 -2 "first"\ns\ni1 0 1 "second"');
+    const startup = data.toRealtimePlaybackCSD();
+    const prepared = prepareSharedStockScore(data, startup);
+    if (!prepared.eligible) throw new Error(prepared.reason);
+    expect(prepared).toMatchObject({ scoreSource: 'csound', events: [], trackIds: [] });
+    expect(prepared.startup.csdText.replace(/^;@blue-.*\n/gm, '')).toBe(startup.csdText);
+    expect(prepared.startup.parameters).toBe(startup.parameters);
+    expect(prepared.tempo).toEqual([{ beat: 0, bpm: 60, linear: false }]);
+    expect(
+      prepareSharedStockScore(data, {
+        ...startup,
+        csdText: startup.csdText.replace('</CsInstruments>', ''),
+      }),
+    ).toMatchObject({ eligible: false, reason: expect.stringContaining('orchestra is missing') });
+  });
+
+  it('maps emitted stock tempo for the selected range without changing the Score', () => {
+    const { data } = fixture();
+    data.setRenderStartTime(2);
+    data.setRenderEndTime(8);
+    data.getGlobalOrcSco().setGlobalSco('t 0 90 2 60');
+    const startup = data.toRealtimePlaybackCSD();
+    const prepared = prepareSharedStockScore(data, startup);
+    expect(prepared).toMatchObject({
+      eligible: true,
+      startBeat: 2,
+      endBeat: 8,
+      bounded: true,
+      tempo: [
+        { beat: 0, bpm: 90, linear: false },
+        { beat: 2, bpm: 90, linear: true },
+        { beat: 4, bpm: 60, linear: true },
+      ],
+    });
+    const group = new TrackLayerGroup();
+    group.push(new Track());
+    data.getScore().push(group);
+    expect(prepareSharedStockScore(data, startup)).toMatchObject({
+      eligible: false,
+      reason: expect.stringContaining('without Tracks'),
+    });
+  });
+
   function audioFixture() {
     const { data } = fixture();
     const group = new TrackLayerGroup();

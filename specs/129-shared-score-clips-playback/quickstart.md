@@ -1,19 +1,10 @@
 # Validate shared Score and Clips playback
 
-**Release target** Blue 3.0.0. These scenarios are the acceptance procedure for Spec 129. Packaged shared playback stays off by default while device qualification is open.
+**Release target** Blue 3.0.0. These scenarios are the acceptance procedure for Spec 129. Physical device qualification remains open.
 
 ## Try a clip while Score is playing
 
-Save your edits and quit Blue. On macOS or Linux, start the app from the
-clip-launcher worktree with the device profile enabled for that launch.
-
-```sh
-BLUE_SHARED_PLAYBACK_DEVICE_PROFILE=1 pnpm --filter @blue/app dev
-```
-
-For an installed draft build, launch its executable with the same environment
-variable. In PowerShell, set `$env:BLUE_SHARED_PLAYBACK_DEVICE_PROFILE = '1'`
-in the terminal that starts Blue. Open `fixture.blue` and press the main transport
+Start Blue from the clip-launcher worktree with `pnpm --filter @blue/app dev` or open an installed build. Open `fixture.blue` and press the main transport
 **Play** button. In Clips, click the play triangle in the **Fill** row under
 **Bass**. Bass switches on the next bar while Drums follows Score. Click
 **Return Bass to Score** to rejoin the arrangement at the current playhead.
@@ -93,6 +84,72 @@ to a prior sidecar and run
 
 Use the existing test fixtures for source generation and collect the actual native master for the new tests. During release acceptance invoke the new shared case directly with stock Csound required, as in the acoustic workflow. A local mock, null output or older standalone launch cannot substitute for the physical runs below.
 
+### Factory example generators
+
+The [factory example playback report](example-playback-verification.md) records both 67-project inventories.
+
+The full example check runs the generators authored in the projects. Put `cmask`, `ngen`, and
+`sbcl` on `PATH`. The AthenaCL examples use the `python` executable and need Python 3.12 or earlier
+because this AthenaCL version still imports `sndhdr`. The Common Music examples use the Common Music
+2 Common Lisp implementation. The following POSIX setup keeps both generator libraries outside the
+Blue checkout and the distributed app. The revisions identify the dependencies used for verification.
+[AthenaCL Python 3 release](https://github.com/ales-tsurko/athenaCL/releases/tag/pregui) ·
+[Common Music 2](https://codeberg.org/ormf/cm) ·
+[Alexandria](https://gitlab.common-lisp.net/alexandria/alexandria)
+
+The macOS example run used Python 3.9.6 and the Linux x86-64 nGen 2.1.1 executable
+in an offline container. The downloaded `nGen211Linux64_041012.tar` had SHA-256
+`b63e2ca5bb4a3e461d46138b905009ba318c13e8316fc146774e36a0d6f20008`. When
+wrapping nGen, pass the authored input and destination score arguments through
+to the executable. [nGen downloads](https://mikelkuehn.com/index.php/ng)
+
+```sh
+blue_example_tools=$(mktemp -d)
+git clone --branch pregui --depth 1 https://github.com/ales-tsurko/athenaCL.git "$blue_example_tools/athenacl"
+test "$(git -C "$blue_example_tools/athenacl" rev-parse HEAD)" = 35b98690e320292ba67a5ffa4e90a428ea64d73b
+python3.12 -m venv --without-pip "$blue_example_tools/python"
+"$blue_example_tools/python/bin/python" - "$blue_example_tools/athenacl" <<'PY'
+import sys
+import sysconfig
+from pathlib import Path
+
+(Path(sysconfig.get_path('purelib')) / 'athenacl.pth').write_text(sys.argv[1] + '\n')
+PY
+git clone https://codeberg.org/ormf/cm.git "$blue_example_tools/cm"
+git -C "$blue_example_tools/cm" checkout --detach fbb325a33c8b263df845d422e23d4706b1795e89
+git clone https://gitlab.common-lisp.net/alexandria/alexandria.git "$blue_example_tools/alexandria"
+git -C "$blue_example_tools/alexandria" checkout --detach f283e25efbe9f4323419a138b22ad2fc027f6641
+
+env PATH="$blue_example_tools/python/bin:$PATH" \
+  CL_SOURCE_REGISTRY="$blue_example_tools/cm//:$blue_example_tools/alexandria//" \
+  ASDF_OUTPUT_TRANSLATIONS="(:output-translations (t \"$blue_example_tools/fasl/\") :ignore-inherited-configuration)" \
+  BLUE_ENGINE_PATH="$blue_example_engine" \
+  CSOUND_LIBRARY_PATH="$blue_example_csound_library" \
+  BLUE_EXAMPLE_AUDIO_EVIDENCE="$blue_example_tools/results.json" \
+  pnpm --filter @blue/app test src/main/shared-example-projects.integration.test.ts
+```
+
+Set `blue_example_engine` and `blue_example_csound_library` to the absolute paths of the built
+sidecar and its compatible stock double Csound 7.0 library. The verifier checks the 67 source and
+67 bundled paths independently. It opens each project with the normal loader and compares the
+ordinary realtime CSD and host automation against the actual Shared project-audio session. It
+captures both masters through natural completion at the authored rate and `ksmps` with a digital
+test backend. Loop-enabled examples contribute one traversal and the report records their original
+loop setting. Comparisons require the same frame count and every channel sample. Controlled seeds
+make randomized examples reproducible. Csound and AthenaCL cases with time-based seeds also run
+with their original seeds to verify audible playback through both paths. Unexplained silence is a
+gate failure.
+
+On macOS or Linux, use `BLUE_EXAMPLE_SHARD=1/6` through `6/6` with a different
+`BLUE_EXAMPLE_AUDIO_EVIDENCE` path for each run. The complete gate requires one `passed` row for
+every project in each inventory. Set `BLUE_EXAMPLE_DIAGNOSTIC_FILE` to a relative example path to
+reproduce that project wherever the path appears and retain the generated CSDs beside the report. For a
+standalone stock Csound diagnostic, set `BLUE_EXAMPLE_REFERENCE_ONLY=1` and `CSOUND_EXECUTABLE` to
+the stock CLI.
+
+The [macOS arm64 qualification record](example-playback-verification.md) contains the counts for
+both complete inventories.
+
 ## 1. One handoff, two real engine lifetimes
 
 1. Build or open the deterministic reference project. It has a fixed 120 BPM four-four Score, drums and bass with onsets on bars 5 and 7, another Track using the same instrument target, a shared automated reverb, an eight-bar stereo stem and a two-bar bass fill. For the independent US1 synth comparison use the fixture variant without the stem. Enable the stem for US2 and the full release workload. Set 1 Bar launch quantization, `ksmps=64` and matched effective profiles. Include two seconds of capture after the arrangement.
@@ -108,10 +165,10 @@ Overlay a file-backed Track with the fill, then return in the middle of the stem
 
 In both modes, launch a Clip from rest. Other Tracks are quiet. Join Score at the current beat. Launch the Clip/Stop/Keep Playing test scene, cancel a queued change from a detached panel, and use Return All with quantization enabled and with None. Verify one effective boundary for each surviving group. Test a missing file before the boundary, a pending change at wrap, an explicit seek and a Score ending while Clips run. Stop All Clips leaves Score-following Tracks and the clock running. Transport Stop ends the performance. Send a late launch/cancel from the preceding transport run after Stop→Play on the same warm graph and revision. Delay audio preparation across an already reserved bar line. Neither can switch a Track in the wrong run or on the following bar. A late response from a replaced project changes neither panel.
 
-## 4. Slow work, fallback and project history
+## 4. Slow work, failure recovery and project history
 
 - Open a legacy Score and a zero-Track Blue Live Set. Use the established F9 and Blue Live controls. Exercise old sidecar, unavailable output and unsupported orchestra/profile while a source sounds. The rejected shared operation gives a reason and preserves the healthy performance. A terminal device failure gives a recovery action.
-- While cold, edit and Undo. Cancel a deliberately delayed preparation, switch projects and close the detached panel. Verify the abandoned document never starts. Save, Save As, relaunch and reopen to check app default, separate saved-project override, stale settings writers and clean normalized XML.
+- While cold, edit and Undo. Cancel a deliberately delayed preparation, switch projects and close the detached panel. Verify the abandoned document never starts. Change Project Audio Mode from the Power context menu, then Save, Save As, relaunch and reopen to verify application-wide persistence and clean normalized XML. Apply an unrelated change from a Settings window opened before the toolbar change and verify the audio mode persists.
 - While Bass is overridden, edit the written phrase and commit, undo and redo. Score stays silent on Bass until Return. Queue Return, then make one more edit or Undo before the bar. Return uses the latest ready accepted revision at the original crossing, or visibly rejects if that revision is unready. Delete the playing Clip and undo. The bin is restored for a future launch and no old gesture fires.
 - With project audio off, use **Render to Disk and Play** (Shift+F9) on a project whose DSP exceeds realtime, or a deterministic deliberately paced equivalent for CI. Verify requested duration, whole-project versus selected range and tail in the completed file, which plays at normal speed. Repeat with an idle resident graph. Compare the ordinary generated CSD with the existing control. Keep a real heavy offline example in manual acceptance.
 
@@ -240,9 +297,9 @@ and `BLUE_SHARED_PLAYBACK_DEVICE_EVIDENCE_DIR` to an absolute evidence directory
 outside the workspace. Run `pnpm --filter @blue/app test:performance:engine`.
 This creates each authored `fixture.blue`, its sibling `stem.wav`, and a
 `manifest.json` with both source hashes in `workload/<sample-rate>/`. Preserve
-these three files for the verifier. Launch the installed
-application binary with the same device profile flag and a unique
-`BLUE_SHARED_PLAYBACK_CAPTURE_PATH` under `<sample-rate>-<lifetime>/pass-01/master.bluemast`
+these three files for the verifier. Launch the installed application binary
+with a unique `BLUE_SHARED_PLAYBACK_CAPTURE_PATH` under
+`<sample-rate>-<lifetime>/pass-01/master.bluemast`
 through `pass-08`. Use **Render on Play** or **Always On** as named by the
 profile directory (`renderOnPlay` or `alwaysOn`). Keep that host from Play
 through natural completion. Use **Audio Off** after completion in Always On to
