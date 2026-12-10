@@ -1,5 +1,17 @@
 import React from 'react';
-import { SkipBack, SkipForward, Rewind, Play, Pause, Square, Repeat } from 'lucide-react';
+import * as Tooltip from '@radix-ui/react-tooltip';
+import {
+  CircleAlert,
+  CircleCheck,
+  Clock,
+  Pause,
+  Play,
+  Repeat,
+  Rewind,
+  SkipBack,
+  SkipForward,
+  Square,
+} from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { usePlaybackStore } from '../../stores/playback-store';
 import { useProjectStore } from '../../stores/project-store';
@@ -7,6 +19,7 @@ import { isTerminalRuntimeScoreTransport } from '../../../shared/runtime-score-p
 
 function ToolbarIconButton({
   active,
+  pressed,
   disabled,
   pending,
   title,
@@ -14,6 +27,7 @@ function ToolbarIconButton({
   onClick,
 }: {
   active?: boolean;
+  pressed?: boolean;
   disabled?: boolean;
   pending?: boolean;
   title: string;
@@ -24,15 +38,18 @@ function ToolbarIconButton({
     <button
       type="button"
       className={cn(
-        'toolbar-icon-button',
-        active && 'is-active',
+        'toolbar-icon-button shrink-0',
+        (active || pressed) && 'is-active',
         pending && 'cursor-not-allowed opacity-40',
       )}
       disabled={disabled}
       title={title}
       aria-label={title}
-      aria-pressed={active}
+      aria-pressed={pressed}
       aria-disabled={pending || undefined}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' && event.repeat) event.preventDefault();
+      }}
       onClick={() => {
         if (!pending) void onClick?.();
       }}
@@ -59,11 +76,11 @@ const RUNTIME_SCORE_STATUS_STYLES: Record<RuntimeScoreStatusState, string> = {
   unavailable: 'border-app-warning/50 bg-app-warning/10 text-app-warning',
 };
 
-const RUNTIME_SCORE_BADGE_STYLES: Record<RuntimeScoreStatusState, string> = {
-  applied: 'text-app-success',
-  pending: 'text-app-accent',
-  failed: 'text-app-error',
-  unavailable: 'text-app-warning',
+const RUNTIME_SCORE_STATUS_ICONS = {
+  applied: CircleCheck,
+  pending: Clock,
+  failed: CircleAlert,
+  unavailable: CircleAlert,
 };
 
 function buildRuntimeScoreStatusView(
@@ -113,33 +130,48 @@ function RuntimeScoreStatus(): React.ReactElement {
   const view = buildRuntimeScoreStatusView(status, runtimeControlError);
 
   if (!view) {
-    return <span role="status" className="sr-only" />;
+    return <span className="size-9 shrink-0" />;
   }
 
+  const Icon = RUNTIME_SCORE_STATUS_ICONS[view.state];
   return (
-    <div
-      role="status"
-      data-runtime-state={view.state}
-      className={cn(
-        'inline-flex min-w-0 max-w-52 flex-col justify-center rounded-md border px-2 py-0.5 text-role-subheadline',
-        RUNTIME_SCORE_STATUS_STYLES[view.state],
-      )}
-      title={view.fullText}
-    >
-      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-        <span className={cn('font-semibold', RUNTIME_SCORE_BADGE_STYLES[view.state])}>
-          Runtime · {view.stateLabel}
-        </span>
-        <span className="text-app-text-soft">{view.revisionLabel}</span>
-      </div>
-      {view.detailText ? (
-        <div className="whitespace-normal break-words text-app-text">{view.detailText}</div>
-      ) : null}
-    </div>
+    <Tooltip.Provider>
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <span
+            role="status"
+            tabIndex={0}
+            data-runtime-state={view.state}
+            className={cn(
+              'inline-grid size-9 shrink-0 place-items-center rounded-lg border focus-visible:outline-2 focus-visible:outline-app-focus',
+              RUNTIME_SCORE_STATUS_STYLES[view.state],
+            )}
+          >
+            <Icon size={16} aria-hidden="true" />
+            <span className="sr-only">{view.fullText}</span>
+          </span>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content
+            className="z-120 max-w-72 rounded-md border border-app-border bg-app-surface-strong px-3 py-2 text-role-callout text-app-text shadow-lg"
+            side="bottom"
+            sideOffset={4}
+          >
+            <div className="font-semibold">Runtime Score · {view.stateLabel}</div>
+            <div className="text-app-text-muted">{view.revisionLabel}</div>
+            {view.detailText && <div className="wrap-break-word">{view.detailText}</div>}
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </Tooltip.Provider>
   );
 }
 
-export default function PlaybackControls(): React.ReactElement {
+export default function PlaybackControls({
+  children,
+}: {
+  children?: React.ReactNode;
+}): React.ReactElement {
   const hasProject = useProjectStore((s) => s.loaded);
   const isLoading = useProjectStore((s) => s.isLoading);
   const loopRendering = useProjectStore((s) => s.transport.loopRendering);
@@ -167,18 +199,25 @@ export default function PlaybackControls(): React.ReactElement {
 
   const isBusy = status === 'starting' || status === 'stopping';
   const canControl = hasProject && !isLoading;
-  const showStop =
+  const canStop =
     isPlaying ||
     status === 'starting' ||
     status === 'stopping' ||
     (runtimeTransport !== null && !isTerminalRuntimeScoreTransport(runtimeTransport));
   const activeTransport = shared?.readiness === 'ready' ? shared.transport : runtimeTransport;
-  const canPauseResume = activeTransport === 'playing' || activeTransport === 'paused';
-  const paused = activeTransport === 'paused';
-  const canJoin =
-    shared?.readiness === 'ready' && shared.transport === 'playing' && !shared.scoreParticipating;
+  const runtimeAction =
+    activeTransport === 'playing' ? 'pause' : activeTransport === 'paused' ? 'resume' : null;
+  const canStart = !canStop || runtimeTransport === 'draining';
 
-  const handlePlay = async () => {
+  const handlePrimaryTransport = async () => {
+    if (runtimeAction) {
+      if (shared?.readiness === 'ready' && shared.fence) {
+        await controlSharedPlayback(runtimeAction);
+      } else {
+        await controlRuntimeScore(runtimeAction);
+      }
+      return;
+    }
     await flushPatches();
     await togglePlay();
   };
@@ -187,7 +226,7 @@ export default function PlaybackControls(): React.ReactElement {
   const followPlaybackShortcut = isMac ? 'Command+Shift+F' : 'Control+Shift+F';
 
   return (
-    <div className="toolbar-group" role="group" aria-label="Transport controls">
+    <div className="toolbar-group flex-wrap gap-1.5" role="group" aria-label="Transport controls">
       <ToolbarIconButton
         title="Previous Marker"
         disabled={!canControl}
@@ -201,51 +240,41 @@ export default function PlaybackControls(): React.ReactElement {
       <ToolbarIconButton title="Rewind to Start" disabled={!canControl} onClick={rewindToStart}>
         <Rewind className="h-4 w-4" aria-hidden="true" />
       </ToolbarIconButton>
-      {(!showStop || runtimeTransport === 'draining') && (
-        <ToolbarIconButton title="Play" disabled={!canControl || isBusy} onClick={handlePlay}>
+      <ToolbarIconButton
+        title={
+          runtimeAction === 'pause'
+            ? 'Pause playback'
+            : runtimeAction === 'resume'
+              ? 'Resume playback'
+              : 'Play'
+        }
+        active={runtimeAction === 'pause'}
+        disabled={!canControl || isBusy || (!runtimeAction && !canStart)}
+        pending={pendingRuntimeControl !== null}
+        onClick={handlePrimaryTransport}
+      >
+        {runtimeAction === 'pause' ? (
+          <Pause className="h-4 w-4" aria-hidden="true" />
+        ) : (
           <Play className="h-4 w-4" aria-hidden="true" />
-        </ToolbarIconButton>
-      )}
-      {canJoin && shared.fence && (
-        <ToolbarIconButton title="Join Score" onClick={() => controlSharedPlayback('join-score')}>
-          <Play className="h-4 w-4" aria-hidden="true" />
-        </ToolbarIconButton>
-      )}
-      {showStop && (
-        <ToolbarIconButton
-          title={
-            status === 'stopping' || pendingRuntimeControl === 'stop'
-              ? 'Stopping playback...'
-              : 'Stop playback'
-          }
-          active
-          disabled={!canControl || status === 'stopping' || pendingRuntimeControl === 'stop'}
-          onClick={stopPlayback}
-        >
-          <Square className="h-4 w-4" aria-hidden="true" />
-        </ToolbarIconButton>
-      )}
-      {canPauseResume ? (
-        <ToolbarIconButton
-          title={paused ? 'Resume playback' : 'Pause playback'}
-          disabled={!canControl || isBusy}
-          pending={pendingRuntimeControl !== null}
-          onClick={() =>
-            shared?.readiness === 'ready' && shared.fence
-              ? controlSharedPlayback(paused ? 'resume' : 'pause')
-              : controlRuntimeScore(paused ? 'resume' : 'pause')
-          }
-        >
-          {paused ? (
-            <Play className="h-4 w-4" aria-hidden="true" />
-          ) : (
-            <Pause className="h-4 w-4" aria-hidden="true" />
-          )}
-        </ToolbarIconButton>
-      ) : null}
+        )}
+      </ToolbarIconButton>
+      <ToolbarIconButton
+        title={
+          status === 'stopping' || pendingRuntimeControl === 'stop'
+            ? 'Stopping playback...'
+            : 'Stop playback'
+        }
+        disabled={
+          !canControl || !canStop || status === 'stopping' || pendingRuntimeControl === 'stop'
+        }
+        onClick={stopPlayback}
+      >
+        <Square className="h-4 w-4" fill="currentColor" aria-hidden="true" />
+      </ToolbarIconButton>
       <ToolbarIconButton
         title={`${followPlayback ? 'Follow playback on' : 'Follow playback off'} (${followPlaybackShortcut})`}
-        active={followPlayback}
+        pressed={followPlayback}
         disabled={!hasProject}
         onClick={toggleFollowPlayback}
       >
@@ -253,12 +282,13 @@ export default function PlaybackControls(): React.ReactElement {
       </ToolbarIconButton>
       <ToolbarIconButton
         title={loopRendering ? 'Loop rendering on' : 'Loop rendering off'}
-        active={loopRendering}
+        pressed={loopRendering}
         disabled={!hasProject || isLoading}
         onClick={() => setLoopRendering(!loopRendering)}
       >
         <Repeat className="h-4 w-4" aria-hidden="true" />
       </ToolbarIconButton>
+      {children}
       <RuntimeScoreStatus />
     </div>
   );

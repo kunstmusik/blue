@@ -1,5 +1,5 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { LoaderCircle } from 'lucide-react';
+import { AudioLines, LoaderCircle, Power } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../../lib/cn';
 import { PROJECT_MESSAGES_TAB } from '../../../shared/xml-diagnostics';
@@ -82,63 +82,77 @@ export default function MainToolbar(): React.ReactElement {
   }
 
   return (
-    <header className="toolbar-shell">
-      <PlaybackControls />
-      {audio?.available && fence && (
-        <div className="flex items-center gap-2 px-2">
-          <button
-            type="button"
-            aria-label="Project Audio"
-            aria-pressed={on}
-            aria-disabled={audioDisabled || undefined}
-            className={cn(
-              'inline-flex items-center gap-1 rounded border px-2 py-1 text-role-callout focus-visible:outline-2 focus-visible:outline-app-focus aria-disabled:cursor-not-allowed aria-disabled:opacity-60',
-              on
-                ? 'border-app-accent bg-app-accent/15 text-app-text-strong hover:bg-app-accent/25'
-                : 'border-app-border bg-app-surface hover:bg-app-hover',
+    <header className="toolbar-shell grid items-center gap-2.5 min-[700px]:grid-cols-[3fr_2fr] min-[1190px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+      <div className="col-start-1 row-start-2 min-w-0 min-[1190px]:row-start-1">
+        <PlaybackControls>
+          <span className="inline-grid size-9 shrink-0">
+            {audio?.available && fence && (
+              <button
+                type="button"
+                aria-label="Project Audio"
+                aria-pressed={on}
+                aria-disabled={audioDisabled || undefined}
+                title={
+                  preparing
+                    ? 'Preparing project audio'
+                    : on
+                      ? 'Project Audio on'
+                      : 'Project Audio off'
+                }
+                className={cn(
+                  'toolbar-icon-button focus-visible:outline-2 focus-visible:outline-app-focus aria-disabled:cursor-not-allowed aria-disabled:opacity-60',
+                  on && 'is-active',
+                )}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && event.repeat) event.preventDefault();
+                }}
+                onClick={(event) => {
+                  // Preparing can arrive between the two clicks and turn the second into Cancel.
+                  if (event.detail > 1) return;
+                  void runAudioAction(
+                    audioAction,
+                    on ? 'Could not turn off project audio' : 'Could not turn on project audio',
+                  );
+                }}
+              >
+                {preparing ? (
+                  <LoaderCircle size={16} className="motion-safe:animate-spin" aria-hidden="true" />
+                ) : (
+                  <Power size={16} aria-hidden="true" />
+                )}
+              </button>
             )}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && event.repeat) event.preventDefault();
-            }}
-            onClick={(event) => {
-              // Preparing can arrive between the two clicks and turn the second into Cancel.
-              if (event.detail > 1) return;
-              void runAudioAction(
-                audioAction,
-                on ? 'Could not turn off project audio' : 'Could not turn on project audio',
-              );
-            }}
-          >
-            <LoaderCircle
-              size={12}
-              aria-hidden="true"
-              className={preparing ? 'motion-safe:animate-spin' : 'invisible'}
-            />
-            Project Audio{' '}
-            <span aria-hidden="true" className="w-[4.5rem] text-left text-app-text-muted">
-              {preparing ? 'Preparing…' : on ? 'On' : 'Off'}
-            </span>
-          </button>
-          {audio.matchingProfile && (
-            <button
-              type="button"
-              aria-disabled={pendingAction !== null || undefined}
-              className="rounded border border-app-border bg-app-surface px-2 py-1 text-role-callout hover:bg-app-hover focus-visible:outline-2 focus-visible:outline-app-focus aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
-              onClick={(event) => {
-                if (event.detail > 1) return;
-                void runAudioAction('use-realtime-profile', 'Could not use the realtime format');
-              }}
-            >
-              Use Realtime Format
-            </button>
-          )}
-          <span role="status" className="sr-only">
-            {preparing ? 'Preparing project audio' : ''}
           </span>
-        </div>
-      )}
-      <ToolbarDisplays />
-      <ToolbarBlueLive />
+          <span className="inline-grid size-9 shrink-0">
+            {audio?.available && fence && audio.matchingProfile && (
+              <button
+                type="button"
+                aria-label="Use Realtime Format"
+                title="Use Realtime Format"
+                aria-disabled={pendingAction !== null || undefined}
+                className="toolbar-icon-button focus-visible:outline-2 focus-visible:outline-app-focus aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+                onClick={(event) => {
+                  if (event.detail > 1) return;
+                  void runAudioAction('use-realtime-profile', 'Could not use the realtime format');
+                }}
+              >
+                <AudioLines size={16} aria-hidden="true" />
+              </button>
+            )}
+          </span>
+          {audio?.available && fence && (
+            <span role="status" className="sr-only">
+              {preparing ? 'Preparing project audio' : ''}
+            </span>
+          )}
+        </PlaybackControls>
+      </div>
+      <div className="col-span-full row-start-1 min-w-0 min-[1190px]:col-span-1 min-[1190px]:col-start-2">
+        <ToolbarDisplays />
+      </div>
+      <div className="row-start-3 min-w-0 justify-self-end min-[700px]:col-start-2 min-[700px]:row-start-2 min-[1190px]:col-start-3 min-[1190px]:row-start-1">
+        <ToolbarBlueLive />
+      </div>
     </header>
   );
 }

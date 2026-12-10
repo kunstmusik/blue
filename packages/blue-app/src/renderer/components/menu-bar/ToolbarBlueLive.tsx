@@ -76,7 +76,7 @@ export default function ToolbarBlueLive(): React.ReactElement {
   };
 
   return (
-    <div className="toolbar-group" aria-label="Blue Live controls">
+    <div className="toolbar-group flex-wrap justify-end" aria-label="Blue Live controls">
       <ToolbarTextButton
         title={isActive ? 'Stop Blue Live' : 'Start Blue Live'}
         active={isActive}

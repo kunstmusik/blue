@@ -87,7 +87,7 @@ it('keeps the toolbar stable when shared audio is unavailable and exposes action
     const audioToggle = page.getByRole('button', { name: 'Project Audio', exact: true });
     await expect.element(audioToggle).toBeVisible();
     await expect.element(audioToggle).toHaveAttribute('aria-pressed', 'false');
-    expect(audioToggle.element().textContent?.trim()).toBe('Project Audio Off');
+    expect(audioToggle.element().querySelector('svg.lucide-power')).toBeVisible();
     const toolbar = mount.querySelector('header')!;
     const geometry = () => [toolbar.scrollWidth, toolbar.getBoundingClientRect().height];
     const before = geometry();
@@ -135,7 +135,9 @@ it('keeps the toolbar stable when shared audio is unavailable and exposes action
     expect(request).toHaveBeenCalledTimes(2);
     act(() => publish?.({ ...initial, sequence: '3', readiness: 'preparing' }));
     await expect.element(audioToggle).toHaveAttribute('aria-pressed', 'true');
-    expect(audioToggle.element().textContent?.trim()).toBe('Project Audio Preparing…');
+    await expect
+      .element(page.getByText('Preparing project audio', { exact: true }))
+      .toBeInTheDocument();
     expect(geometry()).toEqual(before);
     const repeatedEnter = new KeyboardEvent('keydown', {
       key: 'Enter',

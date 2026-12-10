@@ -106,9 +106,13 @@ describe('Runtime Score controls', () => {
 
     const button = (name: string) =>
       container.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`);
+    const primary = button('Play');
+    const stop = button('Stop playback');
+    expect(primary?.disabled).toBe(true);
     expect(button('Pause playback')).toBeNull();
     act(() => usePlaybackStore.getState().acceptRuntimeScoreStatus(status));
-    expect(button('Stop playback')).not.toBeNull();
+    expect(button('Pause playback')).toBe(primary);
+    expect(button('Stop playback')).toBe(stop);
     await act(async () => button('Pause playback')?.click());
     expect(request).toHaveBeenCalledWith({ type: 'pause', sessionId: 10 });
     expect(button('Resume playback')).toBeNull();
@@ -130,7 +134,8 @@ describe('Runtime Score controls', () => {
       }),
     );
     expect(button('Resume playback')?.hasAttribute('aria-disabled')).toBe(false);
-    expect(button('Stop playback')).not.toBeNull();
+    expect(button('Resume playback')).toBe(primary);
+    expect(button('Stop playback')).toBe(stop);
 
     await act(async () => button('Resume playback')?.click());
     expect(request).toHaveBeenLastCalledWith({ type: 'resume', sessionId: 10 });
@@ -141,6 +146,7 @@ describe('Runtime Score controls', () => {
         transport: 'completed',
       }),
     );
+    expect(button('Play')).toBe(primary);
     expect(button('Play')?.disabled).toBe(false);
     expect(button('Resume playback')).toBeNull();
 
@@ -433,13 +439,15 @@ it('uses the same applied shared beat in the toolbar and Score across seeks, pau
     expect(pointer()).toBe('14');
     expect(usePlaybackStore.getState().clock).toBeNull();
 
-    await act(async () =>
-      container.querySelector<HTMLButtonElement>('[aria-label="Join Score"]')?.click(),
-    );
+    await act(async () => usePlaybackStore.getState().togglePlay());
     expect(request).toHaveBeenCalledWith({ ...running.fence, type: 'join-score' });
     expect(showError).toHaveBeenCalledWith('Could not join Score', {
       description: 'Track state changed.',
     });
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Pause playback"]')?.click(),
+    );
+    expect(request).toHaveBeenLastCalledWith({ ...running.fence, type: 'pause' });
 
     act(() => accept({ ...running, sequence: '2', transport: 'paused', positionBeat: 6 }));
     expect(beat()).toBe('6.00');
@@ -454,7 +462,6 @@ it('uses the same applied shared beat in the toolbar and Score across seeks, pau
     expect(beat()).toBe('12.00');
     expect(pointer()).toBe('');
     expect(container.querySelector('[aria-label="Pause playback"]')).toBeNull();
-    expect(container.querySelector('[aria-label="Join Score"]')).toBeNull();
     expect(usePlaybackStore.getState().sharedPlaybackStatus?.available).toBe(false);
   } finally {
     act(() => root.unmount());

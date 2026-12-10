@@ -223,11 +223,17 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
     expect(
       detachedNode.querySelector('[aria-label="Fill, Band / Drums, Keep Playing"]'),
     ).toBeTruthy();
-    await expect
-      .element(page.getByRole('button', { name: 'Return Bass to Score', exact: true }))
-      .toBeVisible();
-    await page.getByRole('button', { name: 'Return Bass to Score', exact: true }).element().focus();
+    const trackActions = page.getByRole('button', { name: 'Bass actions', exact: true });
+    const scoreActions = page.getByRole('button', { name: 'Score actions', exact: true });
+    trackActions.element().focus();
     await userEvent.keyboard('{Enter}');
+    const returnToScore = page.getByRole('menuitem', { name: 'Return to Score', exact: true });
+    await expect.element(returnToScore).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    await expect.element(returnToScore).not.toBeInTheDocument();
+    await expect.element(trackActions).toHaveFocus();
+    await trackActions.click();
+    await returnToScore.click();
     expect(request).toHaveBeenCalledWith({ ...fence, type: 'return-track', trackId: 'bass' });
 
     act(() =>
@@ -265,27 +271,52 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
     for (const node of [mainNode, detachedNode]) {
       const trackHeader = node.querySelector('th[aria-label="Bass"]')!;
       const bounds = trackHeader.getBoundingClientRect();
-      for (const label of [
-        'Return Bass to Score',
-        'Return Bass to Score now',
-        'Cancel queued change on Bass',
-      ]) {
-        const button = trackHeader.querySelector<HTMLButtonElement>(
-          `button[aria-label="${label}"]`,
-        )!;
-        const buttonBounds = button.getBoundingClientRect();
-        expect(buttonBounds.left, label).toBeGreaterThanOrEqual(bounds.left);
-        expect(buttonBounds.right, label).toBeLessThanOrEqual(bounds.right);
-        expect(buttonBounds.bottom, label).toBeLessThanOrEqual(bounds.bottom);
-      }
+      const button = trackHeader.querySelector('button[aria-label="Bass actions"]')!;
+      const buttonBounds = button.getBoundingClientRect();
+      expect(buttonBounds.left).toBeGreaterThanOrEqual(bounds.left);
+      expect(buttonBounds.right).toBeLessThanOrEqual(bounds.right);
+      expect(buttonBounds.bottom).toBeLessThanOrEqual(bounds.bottom);
     }
 
-    const cancel = host!.document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Cancel queued change on Bass"]',
-    );
-    expect(cancel).toBeTruthy();
+    const popoutDocument = host!.document;
+    const detachedTrackActions = popoutDocument.querySelector<HTMLButtonElement>(
+      'button[aria-label="Bass actions"]',
+    )!;
+    const detachedScoreActions = popoutDocument.querySelector<HTMLButtonElement>(
+      'button[aria-label="Score actions"]',
+    )!;
+    const detachedMenu = () => popoutDocument.querySelector('[role="menu"]');
+    const pressPopoutKey = (key: string) => commands.pressPopoutKey('shared-playback-pending', key);
+    for (const trigger of [detachedTrackActions, detachedScoreActions]) {
+      trigger.focus();
+      await pressPopoutKey('Enter');
+      await vi.waitFor(() => expect(detachedMenu()).toBeVisible());
+      expect(document.querySelector('[role="menu"]')).toBeNull();
+      await pressPopoutKey('Escape');
+      await vi.waitFor(() => expect(detachedMenu()).toBeNull());
+      expect(popoutDocument.activeElement).toBe(trigger);
+    }
+    detachedScoreActions.focus();
+    await pressPopoutKey('Enter');
+    await vi.waitFor(() => expect(detachedMenu()).toBeVisible());
+    act(() => {
+      mainNode.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    });
+    expect(detachedMenu()).toBeVisible();
+    act(() => {
+      detachedNode.dispatchEvent(
+        new host!.document.defaultView!.PointerEvent('pointerdown', { bubbles: true }),
+      );
+    });
+    await vi.waitFor(() => expect(detachedMenu()).toBeNull());
+    detachedTrackActions.focus();
+    await pressPopoutKey('Enter');
+    const cancel = Array.from(
+      popoutDocument.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent === 'Cancel queued change');
+    expect(cancel).toBeVisible();
     cancel!.focus();
-    await commands.pressPopoutKey('shared-playback-pending', 'Enter');
+    await pressPopoutKey('Enter');
     expect(request).toHaveBeenCalledWith({
       ...fence,
       type: 'cancel-track',
@@ -295,7 +326,8 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
     act(() => publish?.({ ...status, sequence: '3' }));
     expect(detachedNode.textContent).not.toContain('Return queued');
 
-    await page.getByRole('button', { name: 'Return Bass to Score now' }).click();
+    await trackActions.click();
+    await page.getByRole('menuitem', { name: 'Return to Score Now', exact: true }).click();
     expect(request).toHaveBeenCalledWith({ ...fence, type: 'return-now', trackId: 'bass' });
     act(() =>
       publish?.({
@@ -309,9 +341,11 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
     expect(headerGeometry(mainNode)).toEqual(mainHeader);
     expect(headerGeometry(detachedNode)).toEqual(detachedHeader);
     expect(mainNode.querySelector('[data-scene-state="playing"]')).toBeNull();
-    await expect
-      .element(page.getByRole('button', { name: 'Return All to Score', exact: true }))
-      .toBeDisabled();
+    await scoreActions.click();
+    const returnAll = page.getByRole('menuitem', { name: 'Return All to Score', exact: true });
+    await expect.element(returnAll).toHaveAttribute('aria-disabled', 'true');
+    await page.getByRole('columnheader', { name: 'Scene', exact: true }).click();
+    await expect.element(returnAll).not.toBeInTheDocument();
     await page.getByRole('button', { name: 'Launch scene Fill', exact: true }).click();
     expect(request).toHaveBeenCalledWith({ ...fence, type: 'launch', sceneId: 'fill-scene' });
     act(() =>
@@ -364,11 +398,13 @@ it('uses the same confirmed and pending Track source in docked and detached Clip
     );
     expect(mainNode.textContent).toContain('Relink the asset and launch again.');
     expect(detachedNode.textContent).toContain('Relink the asset and launch again.');
-    await page.getByRole('button', { name: 'Return All to Score', exact: true }).click();
+    await scoreActions.click();
+    await returnAll.click();
     expect(request).toHaveBeenCalledWith({ ...fence, type: 'return-all' });
 
     act(() => publish?.({ ...status, sequence: '7', scoreParticipating: false }));
-    await page.getByRole('button', { name: 'Join Score', exact: true }).click();
+    await scoreActions.click();
+    await page.getByRole('menuitem', { name: 'Join Score', exact: true }).click();
     expect(request).toHaveBeenCalledWith({ ...fence, type: 'join-score' });
     await page.getByRole('button', { name: 'Stop Bass', exact: true }).click();
     expect(request).toHaveBeenCalledWith({ ...fence, type: 'stop-track', trackId: 'bass' });

@@ -34,7 +34,7 @@ export default function ClipBin({
   cell,
   playing,
   queued,
-  pendingStop,
+  stopBoundary,
   activeInstance,
   timing,
   timingMode,
@@ -54,7 +54,7 @@ export default function ClipBin({
   cell?: ClipCellSnapshot;
   playing: boolean;
   queued: boolean;
-  pendingStop?: { quantizationLabel: string };
+  stopBoundary?: string | null;
   activeInstance?: ClipInstanceFeedbackStatus | null;
   timing?: ClipPlaybackTimingStatus;
   timingMode?: ClipPlaybackTimingMode;
@@ -94,7 +94,20 @@ export default function ClipBin({
     stopLabel?: string;
   } | null>(null);
   const markedStop = cell?.kind === 'stop';
-  const mode = cell?.kind === 'clip' ? (cell.mode === 'loop' ? 'Loop' : 'One-shot') : null;
+  const stopping = stopBoundary !== undefined;
+  const metadata =
+    cell?.kind === 'clip'
+      ? `${cell.mode === 'loop' ? 'Loop' : 'One-shot'} · ${beatFormat.format(cell.durationBeats)} ${cell.durationBeats === 1 ? 'beat' : 'beats'}`
+      : undefined;
+  const feedback = stopping
+    ? stopBoundary
+      ? `Stopping · ${stopBoundary}`
+      : 'Stopping'
+    : queued
+      ? playing
+        ? 'Playing · Queued'
+        : 'Queued'
+      : undefined;
   const name = clipCellName(cell);
   const transportLabel =
     cell?.kind === 'clip'
@@ -149,7 +162,7 @@ export default function ClipBin({
     label,
     playing && 'Playing',
     queued && 'Queued',
-    pendingStop && `Stopping at ${pendingStop.quantizationLabel}`,
+    stopping && (stopBoundary ? `Stopping at ${stopBoundary}` : 'Stopping'),
   ]
     .filter(Boolean)
     .join(', ');
@@ -169,14 +182,16 @@ export default function ClipBin({
     >
       <ContextMenu.Trigger asChild>
         <div
+          data-clip-bin
           className={cn(
-            'grid min-h-10 grid-cols-[2rem_minmax(0,1fr)] rounded border border-app-border bg-app-surface text-role-body focus-within:border-app-focus',
+            'grid h-12 grid-cols-[2rem_minmax(0,1fr)] rounded border border-app-border bg-app-surface text-role-body focus-within:border-app-focus',
             cell?.kind === 'clip' && 'bg-app-surface-strong',
             playing && 'border-app-accent',
+            queued && !playing && 'border-app-warning',
           )}
           data-playing={playing || undefined}
           data-queued={queued || undefined}
-          data-stopping={Boolean(pendingStop) || undefined}
+          data-stopping={stopping || undefined}
           onContextMenu={() => body.current?.focus()}
         >
           <button
@@ -187,7 +202,7 @@ export default function ClipBin({
             className={cn(
               'grid place-items-center rounded-l border-r border-app-border text-app-text-muted hover:bg-app-hover active:bg-app-surface-strong focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus',
               playing && 'bg-app-accent text-app-accent-foreground hover:bg-app-accent-hover',
-              queued && !playing && 'text-app-accent',
+              queued && !playing && 'text-app-warning',
             )}
             onFocus={onFocus}
             onKeyDown={(event) => {
@@ -226,6 +241,7 @@ export default function ClipBin({
             onDragEnd={onDragEnd}
             type="button"
             aria-label={bodyLabel}
+            aria-description={metadata}
             aria-keyshortcuts={
               cell?.kind === 'clip'
                 ? 'Space Shift+F10 Control+C Meta+C Control+X Meta+X Control+V Meta+V'
@@ -237,7 +253,7 @@ export default function ClipBin({
                 : 'Double-click or press Enter to create a PianoRoll. Use the left control to toggle Stop.'
             }
             tabIndex={selected ? 0 : -1}
-            className="min-w-0 rounded-r px-2 py-1 text-left hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
+            className="relative grid min-w-0 content-center rounded-r px-2 pb-1 text-left hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
             style={cell?.kind === 'clip' ? { boxShadow: 'inset 0 -2px ' + cell.color } : undefined}
             onFocus={onFocus}
             onKeyDown={(event) => {
@@ -275,22 +291,23 @@ export default function ClipBin({
           >
             {cell?.kind === 'clip' && (
               <>
-                <span className="block truncate font-semibold">{name}</span>
-                <small className="block truncate text-role-callout text-app-text-muted">
-                  {mode} · {beatFormat.format(cell.durationBeats)}{' '}
-                  {cell.durationBeats === 1 ? 'beat' : 'beats'}
+                <span className="truncate font-semibold" title={name}>
+                  {name}
+                </span>
+                <small
+                  className={cn(
+                    'truncate text-role-callout text-app-text-muted',
+                    feedback && 'text-app-warning',
+                  )}
+                  title={feedback ? `${feedback} · ${metadata}` : metadata}
+                >
+                  {feedback ?? metadata}
                 </small>
-                <small className="block min-h-[1lh] truncate text-role-callout text-app-text">
-                  {pendingStop
-                    ? `Stopping · ${pendingStop.quantizationLabel}`
-                    : queued
-                      ? playing
-                        ? 'Playing · Queued'
-                        : 'Queued'
-                      : ''}
-                </small>
-                <span aria-hidden="true" className="pointer-events-none mt-0.5 block h-0.5">
-                  {playing && progressRatio !== null && (
+                {progressRatio !== null && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-2 bottom-1.5 h-0.5"
+                  >
                     <span
                       data-clip-progress={staleTiming ? 'stale' : 'active'}
                       className={cn(
@@ -299,8 +316,8 @@ export default function ClipBin({
                       )}
                       style={{ width: `${(progressRatio * 100).toFixed(2)}%` }}
                     />
-                  )}
-                </span>
+                  </span>
+                )}
               </>
             )}
           </button>

@@ -159,25 +159,24 @@ next first launch.
 
 ## Shared playback controls (test profile)
 
-In builds running the shared playback test profile, each Track header shows **Follow Score**,
-**Playing Clip**, or **Clips stopped**. A launch changes the source of its Track
-and leaves other Tracks and the mixer running. A queued change appears beside
-the current source until the audio engine confirms it. Use **Cancel** on a Track
-header to remove its queued change.
+In builds running the shared playback test profile, launching a clip changes
+the source of its Track and leaves other Tracks and the mixer running. The
+Track header shows the source or a queued change without moving the clip grid.
 
-**Return** restores Score on that Track at the launch grid. **Return Now** uses
-the next audio block. **Return All to Score** restores affected Tracks together.
-If Clips started the clock, **Join Score** brings in the arrangement at the
-current playhead. **Stop All Clips** leaves the Score and clock running.
-**Transport Stop** ends the performance. The same controls and feedback are
-available in a detached Clips panel.
+Open a Track's **⋯** menu to **Return to Score** at the launch grid,
+**Return to Score Now** at the next audio block, or **Cancel queued change**.
+In the Clips toolbar, the **Score** menu offers **Return All to Score** to
+restore affected Tracks together. If Clips started the clock, choose
+**Join Score** from that menu to bring in the arrangement at the current playhead.
+**Stop All Clips** leaves Score and the clock running. **Transport Stop** ends
+the performance. The same controls work in a detached Clips panel.
 
 With the live mixer device-test profile also enabled, an effect’s automatable
 controls follow the effect when you move it. The edit affects both Score and
 Clips audio routed through that strip.
 
 Shared playback requires a qualified Csound orchestra, audio profile, and device.
-If **Project Audio** fails to turn on, choose **Show details** in the notification for the reason
+If the **Project Audio** power button fails to turn audio on, choose **Show details** in the notification for the reason
 in **Output → Project Messages**. Score and standalone Clips can play separately.
 If a first launch cannot start shared audio, the notification tells you when
 launching again will use standalone Clips. **Show details** explains the refusal.
@@ -207,7 +206,8 @@ is both sounding and queued).
   selection, and zoom unchanged. The playhead hides when the clip is silent
   past end-of-file, media identity changes, or timing data becomes stale.
 - **Older Clips v5 engines** continue to support quantized **Track Stop**,
-  **Stop All Clips**, **Cancel queued stop**, and queued/active bin states.
+  **Stop All Clips**, **Cancel queued stop** in the Track's **⋯** menu,
+  and queued/active bin states.
   **Check Playback** explains when they need an update to show clip positions.
 
 ## Check a clip before a performance

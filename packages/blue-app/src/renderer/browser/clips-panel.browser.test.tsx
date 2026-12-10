@@ -41,6 +41,7 @@ import {
 import { PROJECT_MESSAGES_TAB } from '../../shared/xml-diagnostics';
 import { useWorkbenchStore } from '../stores/workbench-store';
 import { useOutputStore } from '../stores/output-store';
+import MainToolbar from '../components/menu-bar/MainToolbar';
 import ClipsPanel from '../components/workbench/panels/ClipsPanel';
 import { ClipsDialog } from '../components/workbench/panels/clips/ClipsDialog';
 import ScorePanel from '../components/workbench/panels/ScorePanel';
@@ -1163,17 +1164,21 @@ it.each(['main', 'detached'])(
       ?.closest('[data-playing]') as HTMLElement | null;
     expect(drumsBin?.dataset.playing).toBe('true');
     expect(drumsBin?.dataset.stopping).toBe('true');
-    expect(drumsHeader.textContent).toContain('Stopping (1 bar)');
+    expect(drumsHeader.querySelector('[data-track-pending-stop]')).toHaveTextContent('Queued');
     expect(drumsBin?.textContent).toContain('Stopping');
     expect(host.querySelector('[data-clips-playback-status]')?.textContent).toContain('1 bar');
     expect(host.querySelector('[role="alert"]:not(:empty)')).toBeNull();
 
-    // Keyboard-focus Cancel queued stop on Drums.
-    const cancelDrums = host.querySelector<HTMLButtonElement>(
-      'button[aria-label="Cancel queued stop on Drums"]',
+    const drumsActions = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Drums actions"]',
     )!;
-    expect(cancelDrums).toBeTruthy();
-    await tabTo(cancelDrums);
+    await tabTo(drumsActions);
+    await press('Enter');
+    const cancelDrums = Array.from(host.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+      (item) => item.textContent === 'Cancel queued stop',
+    );
+    expect(cancelDrums).toBeVisible();
+    cancelDrums!.focus();
     await press('Enter');
     expect(requestClipPlayback).toHaveBeenLastCalledWith({
       documentId: 'band',
@@ -1274,6 +1279,157 @@ function stoppedSharedPlayback() {
     tracks: [],
   } as const satisfies SharedPlaybackStatus;
 }
+
+it.each([1280, 700])('keeps the transport and Clips geometry stable at %i px', async (width) => {
+  await page.viewport(width, 960);
+  try {
+    const clipName = 'A long Clip name that must stay inside its Track';
+    const { scene, tracks } = placementFixture([{ name: 'Lead', clipName, beats: 4 }]);
+    const initial = stoppedSharedPlayback();
+    const playback = usePlaybackStore.getState();
+    let publish: (status: SharedPlaybackStatus) => void;
+    window.blueAPI.getSharedPlaybackStatus = async () => initial;
+    window.blueAPI.onSharedPlaybackStatus = (listener) => {
+      publish = listener;
+      return () => {};
+    };
+    await act(async () =>
+      mount(
+        document,
+        <div className="flex h-full flex-col">
+          <MainToolbar />
+          <ClipsPanel />
+        </div>,
+      ),
+    );
+    const audio = page.getByRole('button', { name: 'Project Audio', exact: true });
+    const play = page.getByRole('button', { name: /^(Play|Pause playback|Resume playback)$/ });
+    const stop = page.getByRole('button', { name: /^(?:Stop|Stopping) playback(?:\.\.\.)?$/ });
+    await expect.element(audio).toHaveAttribute('aria-pressed', 'false');
+    await expect.element(stop).toBeDisabled();
+    await document.fonts.ready;
+
+    const filled = clipGridButton(
+      document,
+      `Verse, Band / Lead, Clip ${clipName}, One-shot`,
+    ).closest('[data-clip-bin]')!;
+    const empty = clipGridButton(document, 'Verse, Band / Keep, Keep Playing').closest(
+      '[data-clip-bin]',
+    )!;
+    const header = document.querySelector('header')!;
+    const display = header.querySelector('.toolbar-displays__inner')!;
+    const cards = Array.from(display.querySelectorAll('section.toolbar-display-card'));
+    const clipsToolbar = document.querySelector('[data-clips-toolbar]')!;
+    const trackHeaders = Array.from(document.querySelectorAll('th[scope="col"][aria-label]'));
+    const rect = (element: Element) => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return { x, y, width, height };
+    };
+    const geometry = () => ({
+      header: rect(header),
+      play: rect(play.element()),
+      stop: rect(stop.element()),
+      power: rect(audio.element()),
+      display: rect(display),
+      cards: cards.map(rect),
+      clipsToolbar: rect(clipsToolbar),
+      clipsControls: Array.from(clipsToolbar.querySelectorAll('button')).map(rect),
+      gridHeader: rect(document.querySelector('[role="grid"] thead')!),
+      trackHeaders: trackHeaders.map(rect),
+      trackControls: trackHeaders.map((track) =>
+        Array.from(track.querySelectorAll('button')).map(rect),
+      ),
+      filled: rect(filled),
+      empty: rect(empty),
+    });
+    const baseline = geometry();
+    expect(cards.map((card) => card.querySelector('.toolbar-display-label')?.textContent)).toEqual([
+      'Playhead',
+      'Selection',
+    ]);
+    const left = Math.min(...baseline.cards.map((card) => card.x));
+    const right = Math.max(...baseline.cards.map((card) => card.x + card.width));
+    expect((left + right) / 2).toBeCloseTo(baseline.header.x + baseline.header.width / 2, 0);
+    expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+    expect(baseline.filled.height).toBeGreaterThan(0);
+    expect(baseline.empty.height).toBe(baseline.filled.height);
+    expect(baseline.trackHeaders.map(({ width }) => width)).toEqual(
+      Array(trackHeaders.length).fill(baseline.trackHeaders[0]!.width),
+    );
+
+    const initialPlayhead = cards[0]!.textContent;
+    const update = (status: SharedPlaybackStatus) =>
+      act(() => {
+        publish(status);
+        playback.acceptSharedPlaybackStatus(status);
+      });
+    act(() => playback.setStatus({ status: 'starting' }));
+    update({ ...initial, sequence: '2', readiness: 'preparing' });
+    await expect.element(audio).toHaveAttribute('aria-pressed', 'true');
+    expect(geometry(), 'starting').toEqual(baseline);
+
+    const track = {
+      trackId: tracks[0]!.getUniqueId(),
+      source: 'clip',
+      clipId: 'clip-0',
+      sceneId: scene.id,
+    } as const;
+    const playing = {
+      ...initial,
+      sequence: '3',
+      readiness: 'ready',
+      transport: 'playing',
+      positionBeat: 1024,
+      matchingProfile: true,
+      tracks: [track],
+    } as const satisfies SharedPlaybackStatus;
+    update(playing);
+    await expect.element(play).toHaveAccessibleName('Pause playback');
+    await expect.element(stop).toBeEnabled();
+    await expect.element(page.getByRole('button', { name: 'Use Realtime Format' })).toBeVisible();
+    expect(cards[0]!.textContent).not.toBe(initialPlayhead);
+    const elapsed = cards[0]!.querySelector('.toolbar-display-secondary--playhead')!;
+    expect(elapsed.scrollWidth).toBeLessThanOrEqual(elapsed.clientWidth);
+    expect(filled).toHaveAttribute('data-playing', 'true');
+    expect(geometry(), 'playing').toEqual(baseline);
+
+    const queued = {
+      ...playing,
+      sequence: '4',
+      tracks: [
+        {
+          ...track,
+          pending: {
+            source: 'clip',
+            clipId: track.clipId,
+            sceneId: scene.id,
+            commandId: '1',
+            beat: 1028,
+          },
+        },
+      ],
+    };
+    update(queued);
+    expect(filled).toHaveAttribute('data-queued', 'true');
+    expect(geometry(), 'queued').toEqual(baseline);
+
+    update({ ...queued, sequence: '5', transport: 'paused' });
+    await expect.element(play).toHaveAccessibleName('Resume playback');
+    expect(geometry(), 'paused').toEqual(baseline);
+
+    act(() => playback.setStatus({ status: 'stopping' }));
+    await expect.element(stop).toBeDisabled();
+    expect(geometry(), 'stopping').toEqual(baseline);
+
+    update({ ...initial, sequence: '6' });
+    await expect.element(play).toHaveAccessibleName('Play');
+    expect(filled).not.toHaveAttribute('data-playing');
+    expect(filled).not.toHaveAttribute('data-queued');
+    expect(geometry(), 'stopped').toEqual(baseline);
+  } finally {
+    await page.viewport(1280, 960);
+  }
+});
 
 it.each(['bin', 'scene', 'superseded bin', 'newer retry', 'bin details'] as const)(
   'reports only a current first shared launch rejection from the %s',
@@ -1772,9 +1928,6 @@ it.each([
     });
   }
   await act(async () => mount());
-  if (shared) {
-    await expect.element(page.getByRole('button', { name: 'Return All to Score' })).toBeVisible();
-  }
   rightClickAt(clipGridButton(document, label));
   await expect.element(page.getByRole('menu')).toBeVisible();
   expect(playbackCheckItem(document)).toBeNull();
@@ -1923,6 +2076,8 @@ it('syncs docked and detached views for same-bin retrigger, mixed/single/silent 
   mount();
   popout = window.open('about:blank', 'clips-feedback-sync-popout', 'popup,width=850,height=700');
   expect(popout).toBeTruthy();
+  for (const style of document.head.querySelectorAll('style, link[rel="stylesheet"]'))
+    popout!.document.head.appendChild(style.cloneNode(true));
   const popoutNode = popout!.document.createElement('div');
   popout!.document.body.appendChild(popoutNode);
   const popoutRoot = createRoot(popoutNode);
@@ -1935,6 +2090,7 @@ it('syncs docked and detached views for same-bin retrigger, mixed/single/silent 
       ),
     );
     expect(playbackStatusSubscribeCount).toBe(1);
+    await popout!.document.fonts.ready;
 
     // 1. Single scene + same-bin retrigger (simultaneous active + queued)
     act(() =>
@@ -1995,6 +2151,10 @@ it('syncs docked and detached views for same-bin retrigger, mixed/single/silent 
     expect(popout!.document.querySelector(`[data-scene-state="playing"]`)?.textContent).toContain(
       'Playing',
     );
+    const views = [document, popout!.document];
+    const gridTops = () =>
+      views.map((view) => view.querySelector('[role="grid"]')!.getBoundingClientRect().top);
+    const initialGridTops = gridTops();
 
     // 2. Mixed performance across two scenes
     act(() =>
@@ -2040,20 +2200,15 @@ it('syncs docked and detached views for same-bin retrigger, mixed/single/silent 
       }),
     );
 
-    expect(document.querySelectorAll('[data-scene-state="mixed"]')).toHaveLength(2);
-    expect(document.querySelector('[data-clips-feedback-banner]')?.textContent).toContain(
-      'Mixed performance',
-    );
-    expect(popout!.document.querySelector('[data-clips-feedback-banner]')?.textContent).toContain(
-      'Mixed performance',
-    );
-    expect(document.querySelector('[data-clips-playback-status]')?.textContent).toContain(
-      'Mixed performance (Verse, Chorus)',
-    );
-    expect(document.querySelector('[data-clips-feedback-banner]')).toHaveAttribute(
-      'aria-hidden',
-      'true',
-    );
+    expect(gridTops()).toEqual(initialGridTops);
+    for (const view of views) {
+      const mixedScenes = view.querySelectorAll('[data-scene-state="mixed"]');
+      expect(mixedScenes).toHaveLength(2);
+      for (const row of mixedScenes) expect(row.textContent).toContain('Mixed');
+      expect(view.querySelector('[data-clips-playback-status]')).toHaveTextContent(
+        'Mixed performance (Verse, Chorus)',
+      );
+    }
 
     // 3. Silent clock: clears playing-scene markers
     act(() =>
@@ -2076,10 +2231,11 @@ it('syncs docked and detached views for same-bin retrigger, mixed/single/silent 
       }),
     );
 
-    expect(document.querySelectorAll('[data-scene-state="playing"]')).toHaveLength(0);
-    expect(document.querySelectorAll('[data-scene-state="mixed"]')).toHaveLength(0);
-    expect(document.querySelector('[data-clips-feedback-banner]')).toBeNull();
-    expect(popout!.document.querySelector('[data-clips-feedback-banner]')).toBeNull();
+    expect(gridTops()).toEqual(initialGridTops);
+    for (const view of views)
+      expect(
+        view.querySelector('[data-scene-state="playing"], [data-scene-state="mixed"]'),
+      ).toBeNull();
 
     // Older-engine feedback preserves controls without showing or inventing a position.
     act(() =>
@@ -2102,8 +2258,7 @@ it('syncs docked and detached views for same-bin retrigger, mixed/single/silent 
     );
 
     expect(document.querySelector('[data-clip-progress]')).toBeNull();
-    expect(document.querySelector('[data-clips-feedback-banner]')).toBeNull();
-    expect(popout!.document.querySelector('[data-clips-feedback-banner]')).toBeNull();
+    expect(gridTops()).toEqual(initialGridTops);
     expect(document.querySelector('[role="alert"]:not(:empty)')).toBeNull();
     expect(document.querySelector('[data-clips-playback-status]')).not.toHaveTextContent(
       'runtime-score-clips-feedback-v1',
@@ -2254,7 +2409,7 @@ it('runs at most one rAF loop per visible window, clamps at stopFrame, rejects r
     expect(geometry()).toEqual(before);
     expect(document.activeElement).toBe(stop);
     expect(firstBin).toHaveAttribute('data-playing', 'true');
-    expect(document.querySelector('[data-clips-feedback-banner]')).toBeNull();
+    expect(document.querySelector('[data-scene-state="mixed"]')).toBeNull();
     expect(document.querySelector('[aria-label="Clips panel"]')).not.toHaveTextContent(
       /timing stale/i,
     );

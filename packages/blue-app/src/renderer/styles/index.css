@@ -123,7 +123,7 @@
 
 @layer components {
   .toolbar-shell {
-    @apply flex items-center gap-2.5 px-3 py-2.5 bg-app-surface border-b border-app-border shrink-0;
+    @apply px-3 py-2.5 bg-app-surface border-b border-app-border shrink-0;
   }
 
   .toolbar-group {
