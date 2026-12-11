@@ -9,12 +9,14 @@ import { PolyObject } from '../sound-objects/poly-object';
 import { Note } from '../sound-objects/note';
 import { TimePosition } from '../time/time-position';
 import { TimeDuration } from '../time/time-duration';
+import { TempoMap } from '../time/tempo-map';
 import { TempoPoint } from '../time/tempo-point';
 import { CurveType } from '../time/curve-type';
 import { TimeContext } from '../time/time-context';
 import { parseUDODeclaration } from '../opcodes/udo-utilities';
 import { OpcodeDefinition } from '../opcodes/opcode-definition';
 import { getNotes, getTotalDuration } from './score';
+import { scanScoreLineComments } from './csd-render';
 
 /** Controls where imported Csound score statements are stored in a Blue project. */
 export enum CSDImportMode {
@@ -277,80 +279,78 @@ export function parseCsOrc(data: BlueData, orc: string): void {
   data.getGlobalOrcSco().setGlobalOrc(globalOrch);
 }
 
-/** Parses Csound score statements for Blue project import. */
+/**
+ * Parses Csound score statements (`f`, `i`, `s`, and `t`) for Blue project import while ignoring
+ * single-line (`;`, `//`, `c`) and block comments across lines.
+ *
+ * Tempo statements (`t`) default to `CurveType.LINEAR` transitions between consecutive beat/BPM
+ * pairs and collapse Csound step-tempo sequences (`b T b T2` following a flat segment) into
+ * `CurveType.CONSTANT` transitions. Each `t` statement is validated before replacing the project's
+ * `TempoMap`, so an invalid `t` statement leaves the previous `TempoMap` intact; earlier score
+ * statements already processed are not rolled back.
+ *
+ * @param data - Target project whose tables, tempo map, and score or global score are populated.
+ * @param scoreText - Raw Csound `<CsScore>` text to import.
+ * @param importMode - Destination mode controlling where parsed `i` statements are stored.
+ * @throws {Error} When a `t` statement has an odd token count, non-finite values, a negative
+ *   beat, a non-positive tempo, or decreasing beat positions.
+ */
 export function parseCsScore(data: BlueData, scoreText: string, importMode: CSDImportMode): void {
   let tables = '';
   let iStatements = '';
 
   const lines = scoreText.split('\n');
+  let inBlockComment = false;
 
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
+    const rawLine = lines[i];
+    const startedInBlockComment = inBlockComment;
+    const scanned = scanScoreLineComments(rawLine, inBlockComment);
+    inBlockComment = scanned.inBlockComment;
+    const line = scanned.text;
+    if (line.length === 0) continue;
 
     if (line.startsWith('f')) {
-      tables += lines[i] + '\n';
+      tables += (startedInBlockComment || inBlockComment ? line : rawLine) + '\n';
 
-      if (i < lines.length - 1) {
-        do {
-          const nextLine = lines[i + 1].trim();
-          if (nextLine.length === 0) break;
+      while (!inBlockComment && i < lines.length - 1) {
+        const nextRaw = lines[i + 1];
+        const nextScanned = scanScoreLineComments(nextRaw, false);
+        const nextLine = nextScanned.text;
+        if (nextLine.length === 0) break;
 
-          const c = nextLine.charAt(0);
-          if ((c >= '0' && c <= '9') || c === '"' || c === '.') {
-            tables += lines[i + 1] + '\n';
-            i++;
-          } else {
-            break;
-          }
-        } while (i < lines.length - 1);
+        const c = nextLine.charAt(0);
+        if ((c >= '0' && c <= '9') || c === '"' || c === '.') {
+          tables += (nextScanned.inBlockComment ? nextLine : nextRaw) + '\n';
+          inBlockComment = nextScanned.inBlockComment;
+          i++;
+        } else {
+          break;
+        }
       }
     } else if (line.startsWith('i')) {
-      iStatements += line + '\n';
+      iStatements += (startedInBlockComment || inBlockComment ? line : rawLine.trim()) + '\n';
 
-      if (i < lines.length - 1) {
-        do {
-          const nextLine = lines[i + 1].trim();
-          if (nextLine.length === 0) break;
+      while (!inBlockComment && i < lines.length - 1) {
+        const nextRaw = lines[i + 1];
+        const nextScanned = scanScoreLineComments(nextRaw, false);
+        const nextLine = nextScanned.text;
+        if (nextLine.length === 0) break;
 
-          const c = nextLine.charAt(0);
-          if ((c >= '0' && c <= '9') || c === '"' || c === '.') {
-            iStatements += lines[i + 1] + '\n';
-            i++;
-          } else {
-            break;
-          }
-        } while (i < lines.length - 1);
+        const c = nextLine.charAt(0);
+        if ((c >= '0' && c <= '9') || c === '"' || c === '.') {
+          iStatements += (nextScanned.inBlockComment ? nextLine : nextRaw) + '\n';
+          inBlockComment = nextScanned.inBlockComment;
+          i++;
+        } else {
+          break;
+        }
       }
     } else if (line.startsWith('s')) {
       iStatements += line + '\n';
     } else if (line.startsWith('t')) {
       if (line.length > 1) {
-        const tLine = line.substring(1).trim();
-        const tempoMap = data.getScore().getTimeContext().getTempoMap();
-        const parts = tLine.split(/\s+/);
-
-        if (parts.length % 2 === 0) {
-          try {
-            tempoMap.reset();
-            for (let j = 0; j < parts.length; j += 2) {
-              const beat = Number(parts[j]);
-              const tempo = Number(parts[j + 1]);
-              if (!Number.isFinite(beat) || !Number.isFinite(tempo)) {
-                throw new Error('Invalid tempo statement found');
-              }
-              if (j === 0) {
-                tempoMap.setTempoPoint(0, beat, tempo, CurveType.CONSTANT);
-              } else {
-                tempoMap.addTempoPoint(new TempoPoint(beat, tempo, CurveType.CONSTANT));
-              }
-            }
-            tempoMap.setEnabled(true);
-          } catch {
-            throw new Error('Invalid tempo statement found');
-          }
-        } else {
-          throw new Error('Invalid tempo statement found');
-        }
+        parseTempoStatement(line.substring(1), data.getScore().getTimeContext().getTempoMap());
       }
     }
   }
@@ -392,6 +392,58 @@ export function parseCsScore(data: BlueData, scoreText: string, importMode: CSDI
   }
 
   data.getTableSet().setTables(tables);
+}
+
+function parseTempoStatement(tText: string, tempoMap: TempoMap): void {
+  const tLine = tText.trim();
+  if (tLine.length === 0) {
+    return;
+  }
+
+  const parts = tLine.split(/\s+/);
+  if (parts.length % 2 !== 0) {
+    throw new Error('Invalid tempo statement found');
+  }
+
+  const points: Array<{ beat: number; tempo: number; curveType: CurveType }> = [];
+  let prevBeat: number | null = null;
+
+  for (let j = 0; j < parts.length; j += 2) {
+    const beat = Number(parts[j]);
+    const tempo = Number(parts[j + 1]);
+    if (!Number.isFinite(beat) || !Number.isFinite(tempo) || beat < 0 || tempo <= 0) {
+      throw new Error('Invalid tempo statement found');
+    }
+    if (prevBeat !== null && beat < prevBeat) {
+      throw new Error('Invalid tempo statement found');
+    }
+
+    const last = points[points.length - 1];
+    const prev = points[points.length - 2];
+    if (
+      points.length >= 2 &&
+      last !== undefined &&
+      prev !== undefined &&
+      beat === last.beat &&
+      last.tempo === prev.tempo
+    ) {
+      prev.curveType = CurveType.CONSTANT;
+      last.tempo = tempo;
+      last.curveType = CurveType.LINEAR;
+    } else {
+      points.push({ beat, tempo, curveType: CurveType.LINEAR });
+    }
+
+    prevBeat = beat;
+  }
+
+  tempoMap.reset();
+  tempoMap.setTempoPoint(0, points[0].beat, points[0].tempo, points[0].curveType);
+  for (let idx = 1; idx < points.length; idx++) {
+    const pt = points[idx];
+    tempoMap.addTempoPoint(new TempoPoint(pt.beat, pt.tempo, pt.curveType));
+  }
+  tempoMap.setEnabled(true);
 }
 
 function isInstrOrUDODeclarationBoundary(trimmedLine: string): boolean {

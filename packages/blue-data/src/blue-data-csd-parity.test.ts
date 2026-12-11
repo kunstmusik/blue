@@ -10,7 +10,12 @@ import { UDOStyle } from './opcodes/udo-style';
 import { Tables } from './tables';
 import { CurveType } from './time/curve-type';
 import { TempoMap } from './time/tempo-map';
-import { getTempoScore, preprocessSco, processCommandBlocks } from './utilities/csd-render';
+import {
+  getTempoMapFromScoreText,
+  getTempoScore,
+  preprocessSco,
+  processCommandBlocks,
+} from './utilities/csd-render';
 import { initializeJavaScriptRuntime } from './javascript-runtime';
 import { prepareRuntimeScore } from './score/runtime-score';
 import { GenericScore } from './sound-objects/generic-score';
@@ -129,6 +134,55 @@ describe('CSD render helpers', () => {
     tempoMap.setTempoPoint(1, 4, 90, CurveType.CONSTANT);
 
     expect(getTempoScore(tempoMap, 0, 6)).toBe('t 0 120.0 4.0 120.0 4.0 90.0 6.0 90.0\n');
+    expect(getTempoScore(tempoMap, 2, 6)).toBe('t 0 120.0 2.0 120.0 2.0 90.0 4.0 90.0\n');
+  });
+
+  it('preserves beat-duration interpolation at clipped linear ramp boundaries', () => {
+    const tempoMap = new TempoMap();
+    tempoMap.setEnabled(true);
+    tempoMap.setTempoPoint(0, 0, 60, CurveType.LINEAR);
+    tempoMap.setTempoPoint(1, 4, 120, CurveType.LINEAR);
+
+    expect(getTempoScore(tempoMap, 0, 4)).toBe('t 0 60.0 4.0 120.0\n');
+
+    const startClipped = getTempoScore(tempoMap, 2, -1);
+    expect(startClipped).toBe('t 0 80.0 2.0 120.0\n');
+    const startClippedMap = getTempoMapFromScoreText(startClipped)!;
+    expect(startClippedMap.beatsToSeconds(2)).toBeCloseTo(
+      tempoMap.beatsToSeconds(4) - tempoMap.beatsToSeconds(2),
+      10,
+    );
+
+    const bothClipped = getTempoScore(tempoMap, 1, 3);
+    const bothClippedMap = getTempoMapFromScoreText(bothClipped)!;
+    expect(bothClippedMap.getTempo(0)).toBeCloseTo(60 / 0.875, 10);
+    expect(bothClippedMap.getTempo(1)).toBe(96);
+    expect(bothClippedMap.beatsToSeconds(2)).toBeCloseTo(
+      tempoMap.beatsToSeconds(3) - tempoMap.beatsToSeconds(1),
+      10,
+    );
+  });
+
+  it('strips inline comments when extracting a TempoMap from score text', () => {
+    const tempoMap = getTempoMapFromScoreText('t 0 160 ; 160 bpm\ni1 0 4');
+
+    expect(tempoMap).not.toBeNull();
+    expect(tempoMap!.isEnabled()).toBe(true);
+    expect(tempoMap!.getTempo(0)).toBe(160);
+
+    const blockCommentedMap = getTempoMapFromScoreText('/*\nt 0 120\n*/\nt 0 160');
+    expect(blockCommentedMap).not.toBeNull();
+    expect(blockCommentedMap!.getTempo(0)).toBe(160);
+
+    const manyUnmatchedMarkersMap = getTempoMapFromScoreText(
+      `t 0 160 ; ${'/* '.repeat(10000)}\ni1 0 4`,
+    );
+    expect(manyUnmatchedMarkersMap).not.toBeNull();
+    expect(manyUnmatchedMarkersMap!.getTempo(0)).toBe(160);
+
+    const cCommentedMap = getTempoMapFromScoreText('c ignored /*\nt 0 160\ni1 0 4');
+    expect(cCommentedMap).not.toBeNull();
+    expect(cCommentedMap!.getTempo(0)).toBe(160);
   });
 });
 

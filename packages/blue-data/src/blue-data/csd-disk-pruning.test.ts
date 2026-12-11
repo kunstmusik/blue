@@ -411,7 +411,7 @@ describe('disk pruning scheduling and parity (Spec 111 T069)', () => {
 
     const mixerNote = mixerNoteOf(pruned.csdText);
     expect(mixerNote).toBeTruthy();
-    expect(pruned.csdText).toContain('t 0 105.0 2.0 90.0 4.0 90.0');
+    expect(pruned.csdText).toContain('t 0 102.85714285714288 2.0 90.0 4.0 90.0');
     expect(audioLineOf(pruned.csdText, 'muted-window.wav')).toHaveLength(0);
     expect(audioLineOf(pruned.csdText, 'surviving-window.wav')).toHaveLength(1);
 
