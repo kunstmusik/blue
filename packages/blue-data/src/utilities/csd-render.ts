@@ -80,7 +80,7 @@ export function getTempoScore(tempoMap: TempoMap, renderStart: number, renderEnd
   }
 
   const buffer: string[] = [];
-  buffer.push(`t 0 ${formatJavaDouble(tempoMap.getTempoAt(renderStart))}`);
+  buffer.push(`t 0 ${formatJavaDouble(getBoundaryTempoForScore(tempoMap, renderStart))}`);
 
   for (let i = 0; i < tempoMap.size(); i++) {
     const pointBeat = tempoMap.getBeat(i);
@@ -225,5 +225,55 @@ function getTempoAtSegmentEnd(tempoMap: TempoMap, beat: number): number {
     }
   }
 
-  return tempoMap.getTempoAt(beat);
+  return getBoundaryTempoForScore(tempoMap, beat);
+}
+
+/**
+ * Computes the instantaneous Csound tempo at a partial-render boundary.
+ *
+ * Intentional divergence from Java CSDRender.getTempoScore (which calls TempoMap.getTempoAt):
+ * Csound `t` ramps interpolate beat duration (60 / BPM) linearly rather than BPM, matching
+ * TempoMap.beatsToSeconds. Interpolating beat duration at clipped LINEAR ramp boundaries keeps
+ * partial renders in sync with full-project timing, audio seeks, and automation.
+ */
+function getBoundaryTempoForScore(tempoMap: TempoMap, beat: number): number {
+  if (!tempoMap.isEnabled() || tempoMap.size() === 0) {
+    return 60;
+  }
+
+  if (beat <= tempoMap.getBeat(0)) {
+    return tempoMap.getTempo(0);
+  }
+
+  let segIndex = 0;
+  for (let i = 0; i < tempoMap.size(); i++) {
+    if (tempoMap.getBeat(i) <= beat) {
+      segIndex = i;
+    } else {
+      break;
+    }
+  }
+
+  const currBeat = tempoMap.getBeat(segIndex);
+  const currTempo = tempoMap.getTempo(segIndex);
+  if (segIndex >= tempoMap.size() - 1 || beat === currBeat) {
+    return currTempo;
+  }
+
+  if (tempoMap.getCurveType(segIndex) === CurveType.CONSTANT) {
+    return currTempo;
+  }
+
+  const nextBeat = tempoMap.getBeat(segIndex + 1);
+  const nextTempo = tempoMap.getTempo(segIndex + 1);
+  const segmentLength = nextBeat - currBeat;
+  if (segmentLength <= 0 || currTempo === nextTempo) {
+    return currTempo;
+  }
+
+  const fraction = (beat - currBeat) / segmentLength;
+  const startBeatDuration = 60.0 / currTempo;
+  const endBeatDuration = 60.0 / nextTempo;
+  const boundaryBeatDuration = startBeatDuration + fraction * (endBeatDuration - startBeatDuration);
+  return 60.0 / boundaryBeatDuration;
 }

@@ -128,6 +128,33 @@ describe('CSD render helpers', () => {
     tempoMap.setTempoPoint(1, 4, 90, CurveType.CONSTANT);
 
     expect(getTempoScore(tempoMap, 0, 6)).toBe('t 0 120.0 4.0 120.0 4.0 90.0 6.0 90.0\n');
+    expect(getTempoScore(tempoMap, 2, 6)).toBe('t 0 120.0 2.0 120.0 2.0 90.0 4.0 90.0\n');
+  });
+
+  it('preserves beat-duration interpolation at clipped linear ramp boundaries', () => {
+    const tempoMap = new TempoMap();
+    tempoMap.setEnabled(true);
+    tempoMap.setTempoPoint(0, 0, 60, CurveType.LINEAR);
+    tempoMap.setTempoPoint(1, 4, 120, CurveType.LINEAR);
+
+    expect(getTempoScore(tempoMap, 0, 4)).toBe('t 0 60.0 4.0 120.0\n');
+
+    const startClipped = getTempoScore(tempoMap, 2, -1);
+    expect(startClipped).toBe('t 0 80.0 2.0 120.0\n');
+    const startClippedMap = getTempoMapFromScoreText(startClipped)!;
+    expect(startClippedMap.beatsToSeconds(2)).toBeCloseTo(
+      tempoMap.beatsToSeconds(4) - tempoMap.beatsToSeconds(2),
+      10,
+    );
+
+    const bothClipped = getTempoScore(tempoMap, 1, 3);
+    const bothClippedMap = getTempoMapFromScoreText(bothClipped)!;
+    expect(bothClippedMap.getTempo(0)).toBeCloseTo(60 / 0.875, 10);
+    expect(bothClippedMap.getTempo(1)).toBe(96);
+    expect(bothClippedMap.beatsToSeconds(2)).toBeCloseTo(
+      tempoMap.beatsToSeconds(3) - tempoMap.beatsToSeconds(1),
+      10,
+    );
   });
 
   it('strips inline comments when extracting a TempoMap from score text', () => {
