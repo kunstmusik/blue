@@ -1121,7 +1121,7 @@ void checkExactExpiryMixerAudio();
 
 int main(int argc, char **argv) {
   if (!Loader::initialize() || !Loader::scoreHostApi() || !Loader::csoundGetSpout) {
-    std::cerr << "Stock double-precision Csound 7.0 SDK and runtime are required\n";
+    std::cerr << "A compatible Csound 7 SDK and double-precision Csound 7 runtime are required\n";
     return 77;
   }
   try {

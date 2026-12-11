@@ -73,7 +73,7 @@ void *openWinConfinedWav(CSOUND *csound, const char *name, int32_t mode,
 }
 
 bool setWinSoundfileCallback(csound::CSOUND *instance) {
-  // The loader qualifies the public 7.0 plugin table's version and precision.
+  // The loader qualifies the public plugin table's version and precision.
   if (CsoundLoader::getReport().scoreHostStatus != RuntimeScoreHostStatus::AVAILABLE ||
       !CsoundLoader::csoundGetOutputName || !CsoundLoader::csoundSetSndfileCallbacks ||
       !CsoundLoader::csoundSetMessageStringCallback) {
@@ -139,7 +139,7 @@ int runStagedCsound(const std::string &csdText,
       if (result != 0 && std::strcmp(outputName, "stdout") == 0) {
         std::fprintf(stderr,
                      "Could not bind the confined WAV handle. Use a Blue Engine built with "
-                     "the Csound 7.0 SDK and the stock Windows runtime.\n");
+                     "a compatible Csound 7 SDK and the stock Windows runtime.\n");
       }
 #endif
     }

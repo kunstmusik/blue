@@ -38,7 +38,7 @@ import { revisionLoop, type RuntimeScoreSeekRecovery } from './runtime-score-pub
 import type { EngineSessionKind } from './engine-process-registry';
 import { broadcastToWorkbenchWindows } from './workbench-window-host';
 import type { EngineRuntimeService } from './engine-runtime';
-import type { EngineProbeErrorCode } from '../shared/engine-runtime';
+import type { CsoundCompatibility, EngineProbeErrorCode } from '../shared/engine-runtime';
 import type { EngineRecoveryFailureCategory } from '../shared/engine-recovery';
 import {
   RUNTIME_SCORE_STATUS_CHANNEL,
@@ -170,6 +170,14 @@ function classifyEngineProbeFailure(
     default:
       return 'unexpected';
   }
+}
+
+function projectAudioRuntimeRequirement(csound: CsoundCompatibility): string {
+  const version = [csound.major, csound.minor, csound.patch]
+    .filter((part) => part != null)
+    .join('.');
+  const detected = version ? `Blue found Csound ${version}. ` : '';
+  return `${detected}Project audio requires a compatible Blue Engine and a double-precision Csound 7 library. Choose the library in Settings → Realtime Render → Csound Library Override.`;
 }
 
 function isExpectedCsoundSourceError(message: string): boolean {
@@ -663,10 +671,12 @@ export class EngineBridge {
     return this.mixerMeteringSupported;
   }
 
-  async probeLiveMixerRevisionSupport(): Promise<boolean> {
+  async probeLiveMixerRevisionSupport(required = false): Promise<boolean> {
     // The paired device trial runs this same transport with ordinary stock mixer calls.
-    if (this.bridgeDependencies.liveMixerEnabled === false) return false;
-    if (!this.engineRuntime) return false;
+    if (this.bridgeDependencies.liveMixerEnabled === false || !this.engineRuntime) {
+      if (required) throw new Error('Live mixer effects are unavailable in this Blue session.');
+      return false;
+    }
     const result = await this.engineRuntime.probe(undefined, { useConfiguredLibrary: true });
     const report = result.ok ? result.report : undefined;
     const available = Boolean(
@@ -677,6 +687,15 @@ export class EngineBridge {
     this.reusableMixerInstruments = Boolean(
       report && available && hasEngineFeature(report.engine, LIVE_MIXER_INSTRUMENT_FEATURE),
     );
+    if (required) {
+      if (!result.ok) throw new Error(result.message);
+      if (report && report.csound.runtimeScoreHost !== 'available')
+        throw new Error(projectAudioRuntimeRequirement(report.csound));
+      if (!this.reusableMixerInstruments)
+        throw new Error(
+          'This Blue Engine lacks live mixer effects support. Select Use Bundled Blue Engine in Realtime Render Settings or update Blue.',
+        );
+    }
     return available;
   }
 
@@ -2157,13 +2176,13 @@ export class EngineBridge {
           errorMessage: probeResult.message,
         };
       }
-      const voiceHost = probeResult.report?.csound.runtimeScoreHost;
-      if (requiresClipsVoiceHost && voiceHost !== undefined && voiceHost !== 'available') {
-        return {
-          ok: false,
-          runtimeFallbackReason:
-            'Project audio requires a Blue Engine built with the Csound 7.0 plugin SDK. Select a compatible double-precision Csound 7.0 library in Realtime Render Settings.',
-        };
+      const csound = probeResult.report?.csound;
+      if (
+        requiresClipsVoiceHost &&
+        csound?.runtimeScoreHost &&
+        csound.runtimeScoreHost !== 'available'
+      ) {
+        return { ok: false, runtimeFallbackReason: projectAudioRuntimeRequirement(csound) };
       }
       enginePath = probeResult.selection.executablePath;
       csoundLibraryPath = probeResult.report?.csound.loadedPath || undefined;

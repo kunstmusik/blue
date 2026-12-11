@@ -161,7 +161,7 @@ RuntimeScoreHostStatus loadScoreHost(void *handle,
       bind("csoundSetHostData", CsoundLoader::csoundSetHostData);
   if (!available) return RuntimeScoreHostStatus::NOT_PRESENT;
   if (sampleBytes() != sizeof(double) || calculationBytes() != sizeof(double)) return RuntimeScoreHostStatus::INCOMPATIBLE_ABI;
-  if (!runtimeScoreHostBuilt() || state().report.versionRaw != 7000)
+  if (!runtimeScoreHostBuilt())
     return RuntimeScoreHostStatus::UNSUPPORTED_MODE;
   destination = runtimeScoreHostApi();
   return RuntimeScoreHostStatus::AVAILABLE;

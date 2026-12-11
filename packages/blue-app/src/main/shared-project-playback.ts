@@ -58,11 +58,7 @@ import {
 import { preflightSharedPlayback } from './runtime-score-publication';
 import { buildMeterBindingMapPayload } from './meter-binding';
 import { MixerGatePublisher } from './mixer-mute-solo-runtime';
-import {
-  compileLiveMixer,
-  ensureMixerEditorIdentities,
-  liveMixerStartup,
-} from './live-mixer-project';
+import { ensureMixerEditorIdentities, liveMixerStartup } from './live-mixer-project';
 import type { LiveMixerIssue } from './live-mixer-reconciliation';
 import { findClipAudioFile } from './missing-audio-assets';
 import { getRuntimeScoreSourceIdentity } from '../shared/project-editor/identity';
@@ -1367,20 +1363,16 @@ export class SharedProjectPlayback {
     const dir = this.deps.projectDirectory();
     const leases: Lease[] = [];
     try {
+      const requiresMixer = this.deps.requireLiveMixer === true && data.getMixer().isEnabled();
       const [emitMetering, mixerSupported] = await Promise.all([
         bridge.probeMixerMeteringSupport(),
-        bridge.probeLiveMixerRevisionSupport?.(),
+        bridge.probeLiveMixerRevisionSupport(requiresMixer),
       ]);
       const liveMixer =
         mixerSupported && data.getMixer().isEnabled()
-          ? (bridge.getLiveMixerCompileOptions?.() ?? compileLiveMixer)
+          ? bridge.getLiveMixerCompileOptions()
           : undefined;
       if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
-      const requiresMixer = this.deps.requireLiveMixer && data.getMixer().isEnabled();
-      if (requiresMixer && !liveMixer?.coldInstrumentBank)
-        throw new Error(
-          'Select a Blue Engine and double-precision Csound 7.0 library that support live mixer effects.',
-        );
       const prepared = await this.prepareScore(data, dir, signal, leases, emitMetering, liveMixer);
       if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
       if (requiresMixer && !prepared.startup.liveMixer)

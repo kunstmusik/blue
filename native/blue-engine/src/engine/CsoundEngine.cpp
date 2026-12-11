@@ -500,7 +500,7 @@ bool CsoundEngine::compileOrc(const std::string &orc) {
     auto mixer = std::make_unique<MixerRevisionPublication>(
         allocateRuntimeScoreGeneration(), std::move(mixerStartup));
     if (!installLiveMixerHost(csound_, mixer.get(), liveMixerOpcodes_)) {
-      setLastError("Live mixer requires the stock double-precision Csound 7.0 plugin ABI");
+      setLastError("Live mixer requires a compatible double-precision Csound 7 runtime");
       return false;
     }
     if (mixer->hasColdBank() && !compiledOrchestra_)
@@ -830,7 +830,7 @@ RuntimeScoreReadiness CsoundEngine::runtimeScoreReadinessLocked(bool clips) cons
                                 output[3] >= '0' && output[3] <= '9'));
     if ((rate != 44100 && rate != 48000) || CsoundLoader::csoundGetKsmps(csound_) != 64 ||
         !stereo || !dac) return RuntimeScoreReadiness::UNQUALIFIED;
-  } else if (!profileQualified || CsoundLoader::getReport().versionRaw != 7000 ||
+  } else if (!profileQualified ||
              rate != 48000 || CsoundLoader::csoundGetKsmps(csound_) != 64 || !stereo ||
              !backend || std::strcmp(backend, "null") != 0 || !output || std::strcmp(output, "dac") != 0) {
     return RuntimeScoreReadiness::UNQUALIFIED;
@@ -996,9 +996,8 @@ RuntimeScoreSharedResult CsoundEngine::controlRuntimeScoreShared(const RuntimeSc
 RuntimeScoreSharedReadiness CsoundEngine::sharedPlaybackReadinessLocked() const {
   using Ready = RuntimeScoreSharedReadiness;
   if (!csound_) return Ready::NO_ENGINE;
-  const auto &report = CsoundLoader::getReport();
   const auto *api = CsoundLoader::scoreHostApi();
-  if (report.versionRaw != 7000 || !api || !api->dispatchWithTiming ||
+  if (!api || !api->dispatchWithTiming ||
       !CsoundLoader::csoundGetSizeOfMYFLT || CsoundLoader::csoundGetSizeOfMYFLT() != sizeof(double) ||
       !CsoundLoader::csoundGetSpout) return Ready::INCOMPATIBLE_RUNTIME;
   if (!runtimeScoreStartupAvailable_ || !hasSharedPlaybackHost(csound_)) return Ready::UNSUPPORTED_PROGRAM;

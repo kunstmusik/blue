@@ -122,7 +122,9 @@ int main(int argc, char **argv) {
 
   using Status = blue::RuntimeScoreHostStatus;
   const Status supported = blue::runtimeScoreHostBuilt() ? Status::AVAILABLE : Status::UNSUPPORTED_MODE;
-  const Status profiles[] = {Status::NOT_PRESENT, supported, Status::NOT_PRESENT, Status::INCOMPATIBLE_ABI};
+  const Status profiles[] = {Status::NOT_PRESENT, supported, Status::NOT_PRESENT,
+                             Status::INCOMPATIBLE_ABI, supported, supported,
+                             supported, supported};
   assert(argc == 1 + static_cast<int>(sizeof(profiles) / sizeof(profiles[0])));
   for (int index = 1; index < argc; ++index) {
     assert(blue::CsoundLoader::load(argv[index]));

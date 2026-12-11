@@ -680,7 +680,7 @@ bool buildTimelineVoices(Host &owner, const std::string &source,
 
 bool runtimeScoreHostBuilt() noexcept {
 #ifdef BLUE_CSOUND_OPCODE_SDK
-  return CS_VERSION == 7 && CS_SUBVER == 0 &&
+  return CS_VERSION == 7 &&
          sizeof(cs_float) == sizeof(double) &&
          sizeof(cs_double) == sizeof(double);
 #else

@@ -10,7 +10,15 @@ using namespace blue::csound;
 
 extern "C" {
 
-PROBE_TEST_EXPORT int csoundGetVersion() { return 7000; }
+PROBE_TEST_EXPORT int csoundGetVersion() {
+  switch (BLUE_VOICE_HOST_TEST_PROFILE) {
+  case 4: return 7010;
+  case 5: return 7011;
+  case 6: return 7020;
+  case 7: return 7030;
+  default: return 7000;
+  }
+}
 
 // The probe calls only the version and numeric-size queries.
 // Keep the rest as symbol-only fixtures so no test can accidentally use them.

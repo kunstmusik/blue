@@ -174,6 +174,18 @@ In both modes, launch a Clip from rest. Other Tracks are quiet. Join Score at th
 
 ## 5. Release evidence
 
+### Csound 7.0 and 7.1 compatibility
+
+On macOS arm64, the Release engine built against the Csound 7.0 SDK passed four
+sample-exact Score/Clips handoff cases and three live mixer cases on each of
+Csound 7.0.0 (`67fc4649e`) and 7.1.0 (`af9c7fcb`). The corrected Tube Warmth
+fixture played Score and launched Clips in Render on Play and Always On with
+both libraries. The loader accepts any Csound 7 minor version and checks for
+double precision and the required voice-host symbols. The physical device
+acceptance matrix remains open.
+
+### Earlier qualification runs
+
 Local candidate evidence was collected on macOS arm64 from the Spec 129 worktree
 based on `94ca9b45884de412a0cf4811bdbff34afbcbd9a7`, with stock double Csound 7.0
 `1a2665f95a96996a24049d18a6bc7e8a24914693`. The null-backend PCM matrix passed

@@ -110,9 +110,7 @@ find_path(BLUE_CSOUND_INCLUDE_DIR csdl.h
 if(BLUE_CSOUND_INCLUDE_DIR AND EXISTS "${BLUE_CSOUND_INCLUDE_DIR}/version.h")
     file(STRINGS "${BLUE_CSOUND_INCLUDE_DIR}/version.h" blue_csound_major
          REGEX "^#define CS_VERSION +\\(7\\)")
-    file(STRINGS "${BLUE_CSOUND_INCLUDE_DIR}/version.h" blue_csound_minor
-         REGEX "^#define CS_SUBVER +\\(0\\)")
-    if(blue_csound_major AND blue_csound_minor)
+    if(blue_csound_major)
         target_compile_definitions(blue-score-host PRIVATE BLUE_CSOUND_OPCODE_SDK=1)
         target_include_directories(blue-score-host PRIVATE "${BLUE_CSOUND_INCLUDE_DIR}")
     endif()
@@ -167,7 +165,7 @@ target_include_directories(blue-engine PRIVATE
 target_link_libraries(blue-engine PRIVATE libzmq-static Boost::boost)
 if(WIN32)
     target_link_libraries(blue-engine PRIVATE advapi32)
-    if(blue_csound_major AND blue_csound_minor)
+    if(blue_csound_major)
         target_compile_definitions(blue-engine PRIVATE BLUE_CSOUND_CONFINED_RENDER_SDK=1)
         target_include_directories(blue-engine PRIVATE "${BLUE_CSOUND_INCLUDE_DIR}")
     endif()

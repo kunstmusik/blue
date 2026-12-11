@@ -315,7 +315,7 @@ MixerStartupResult readMixerStartup(std::string_view orchestra, MixerStartup &st
 }
 
 bool liveMixerHostBuilt() noexcept {
-  // Use the same stock double Csound 7.0 plugin ABI as the Score host.
+  // Use the Score host's plugin SDK and precision requirements.
   return runtimeScoreHostBuilt();
 }
 

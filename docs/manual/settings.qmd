@@ -50,9 +50,10 @@ when the transport stops.
 The **Blue Engine** section normally uses the engine bundled with Blue. Leave
 **External Engine Path** empty, or click **Use Bundled Blue Engine**, unless
 you have a separate compatible engine to run. **Check Engine and Csound**
-reports whether Blue can load the selected engine and Csound library. Leave
-**Csound Library Override** empty for automatic discovery; an absolute path
-can select a supported shared library when necessary.
+reports whether Blue can load the selected engine and Csound library. Shared
+playback and live mixer effects use a compatible Blue Engine and a
+double-precision Csound 7 library. Leave **Csound Library Override** empty for
+automatic discovery, or enter the absolute path to a specific shared library.
 
 **Project Settings** supplies defaults for sample rate (`sr`), control period
 (`ksmps`), channel count (`nchnls`), and `0dbfs`. The **Audio** and **MIDI**

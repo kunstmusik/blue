@@ -1414,6 +1414,30 @@ describe('EngineBridge runtime selection and lifecycle', () => {
     expect(await bridge.probeLiveMixerRevisionSupport()).toBe(true);
   });
 
+  it('names the installed Csound version when required live mixer playback is incompatible', async () => {
+    const runtime = {
+      probe: vi.fn(async () => ({
+        ok: true,
+        report: {
+          engine: { features: ['live-mixer-v1', 'live-mixer-instr-v1'] },
+          csound: { runtimeScoreHost: 'incompatible-abi', major: 7, minor: 2, patch: 0 },
+        },
+      })),
+    } as unknown as EngineRuntimeService;
+    const bridge = new EngineBridge(
+      windowStub(),
+      undefined,
+      undefined,
+      undefined,
+      'realtime',
+      runtime,
+    );
+    await expect(bridge.probeLiveMixerRevisionSupport()).resolves.toBe(false);
+    await expect(bridge.probeLiveMixerRevisionSupport(true)).rejects.toThrow(
+      /found Csound 7\.2\.0.*double-precision Csound 7.*Csound Library Override/,
+    );
+  });
+
   it('probes mixer-metering-v1 capability and falls back gracefully when unsupported', async () => {
     // 1. Engine without mixer-metering-v1 feature
     const runtimeWithoutMetering = {
@@ -2040,7 +2064,7 @@ i1 0 1
         expect(result).toMatchObject({
           ok: false,
           runtimeFallbackReason: expect.stringMatching(
-            /Project audio.*Csound 7\.0.*Realtime Render Settings/,
+            /Project audio.*Csound 7.*Csound Library Override/,
           ),
         });
         expect(fakeClient.createEngineCallCount).toBe(0);
