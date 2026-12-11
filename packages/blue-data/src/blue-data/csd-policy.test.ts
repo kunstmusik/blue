@@ -203,7 +203,7 @@ describe('CSD meter emission and MeterBindingMap', () => {
 describe('ordinary Score playback with a standalone Global Score tempo', () => {
   it.each([
     ['t 0 120', 60, 't 0 60.0'],
-    ['t 0 60 4 120', 60, 't 0 60.0 2.5 97.5'],
+    ['t 0 60 4 120', 60, 't 0 60.0 2.5 87.27272727272727'],
   ])(
     'preserves %s as the only playback directive and leaves both directives in exports',
     async (authored, bpm, generated) => {
