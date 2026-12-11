@@ -51,7 +51,7 @@ const authoredSeed = /^([ \t]*seed[ \t]+)0(?=[ \t;\r]|$)/gm;
 const defaultPinkNoiseSeed = /^([ \t]*\w+[ \t]+pinkish[ \t]+\d+)([ \t]*(?:;[^\r\n]*)?)$/gm;
 const timeRandomOpcodeSeed =
   /^([ \t]*\w+[ \t]+rand[hi][ \t]+[^,\r\n]+,[^,\r\n]+,[ \t]*)2(?=[ \t,;\r]|$)/gm;
-const settings = createDefaultProgramSettings();
+const settings = createDefaultProgramSettings(process.platform);
 const window = {
   isDestroyed: () => false,
   webContents: { isDestroyed: () => false, send: vi.fn() },

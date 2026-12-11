@@ -355,7 +355,9 @@ aWet = kPrevious`
       enabled: () =>
         stockScore || profile === 'shared Score/Clips' || profile === 'Always On parked',
       requireLiveMixer: stockScore,
-      prepareStockScore: stockScore ? generateRealtimePlaybackCsd : undefined,
+      prepareStockScore: stockScore
+        ? async (data, options) => generateRealtimePlaybackCsd(data, options)
+        : undefined,
       automationTiming: stockScore ? buildAutomationRuntimeTimingContext : undefined,
       readProject: () => project.read(),
       bridge: () => bridge,
