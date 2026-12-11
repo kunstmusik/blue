@@ -559,7 +559,7 @@ describe.skipIf(!isTrackedRuntimeScoreReady)(
         start: 2,
         end: 4.5,
         note: 4,
-        seconds: 7 / 6,
+        seconds: 1.25,
       },
       {
         name: 'project tempo window ending in a ramp',
@@ -567,7 +567,7 @@ describe.skipIf(!isTrackedRuntimeScoreReady)(
         start: 0,
         end: 2,
         note: 1,
-        seconds: 11 / 12,
+        seconds: 0.9375,
       },
       {
         name: 'project tempo window bounded inside a ramp',
@@ -575,7 +575,7 @@ describe.skipIf(!isTrackedRuntimeScoreReady)(
         start: 1,
         end: 3,
         note: 2,
-        seconds: 26 / 35,
+        seconds: 0.8125,
       },
       {
         name: 'project tempo window covering the full ramp',

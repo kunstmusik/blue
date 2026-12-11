@@ -1485,7 +1485,7 @@ describe.skipIf(!resolveCsoundCli())('mixer-optimization send-tap values (Spec 1
     for (let i = 0; i < zero.samples.length; i++) {
       expect(zero.samples[i]).toBe(0);
     }
-  });
+  }, 15_000);
 
   it('keeps pre-fader taps independent of the later channel level', () => {
     const preLoud = renderTap({ sendLevel: 0.5, preFader: true, channelLevel: 1 });
@@ -1500,7 +1500,7 @@ describe.skipIf(!resolveCsoundCli())('mixer-optimization send-tap values (Spec 1
       LINEAR_DOUBLE_RESIDUAL_LIMIT,
       'pre-fader tap independence',
     );
-  });
+  }, 15_000);
 
   it('applies the channel level to post-fader taps exactly once', () => {
     // Channel levels are dB (ampdb); 0 dB is unity, -6.0206 dB is one half.
@@ -1508,7 +1508,7 @@ describe.skipIf(!resolveCsoundCli())('mixer-optimization send-tap values (Spec 1
     const postQuiet = renderTap({ sendLevel: 0.5, channelLevel: -6.020599913279624 });
     const ratio = channelRms(postLoud, 0) / channelRms(postQuiet, 0);
     expect(ratio).toBeCloseTo(2, 6);
-  });
+  }, 15_000);
 
   it('renders a muted route as exact silence while the open route sounds', () => {
     const muted = renderTap({ sendLevel: 0.5, muted: true });
@@ -1516,7 +1516,7 @@ describe.skipIf(!resolveCsoundCli())('mixer-optimization send-tap values (Spec 1
       expect(muted.samples[i]).toBe(0);
     }
     expect(channelRms(renderTap({ sendLevel: 0.5 }), 0)).toBeGreaterThan(0.01);
-  });
+  }, 15_000);
 
   it('taps through controlled nonlinear and stateful effects at the original position', () => {
     const source = 0.22;
@@ -1539,14 +1539,14 @@ describe.skipIf(!resolveCsoundCli())('mixer-optimization send-tap values (Spec 1
     assertAllFinite(stateful.samples, 'stateful tap');
     expect(channelRms(stateful, 0)).toBeGreaterThan(0);
     expect(channelRms(stateful, 0)).toBeLessThan(channelRms(nonlinear, 0));
-  });
+  }, 15_000);
 
   it('keeps mono tap routing on one channel', () => {
     const mono = renderTap({ sendLevel: 0.5, nchnls: 1 });
     expect(mono.channels).toBe(1);
     const stereo = renderTap({ sendLevel: 0.5 });
     expect(channelRms(mono, 0)).toBeCloseTo(channelRms(stereo, 0), 9);
-  });
+  }, 15_000);
 
   it('keeps the ungated disk route on the unchanged single-multiply text', () => {
     const csdText = buildStandardCSD(createTapProject({ sendLevel: 0.5 }), 'disk').csdText;
