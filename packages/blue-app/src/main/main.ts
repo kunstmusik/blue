@@ -618,7 +618,7 @@ function broadcastLiveMixerIssue(issue: LiveMixerIssue): void {
         performanceKind: 'mixer',
         generation: timelinePerformanceGeneration,
         desiredRevision: issue.revision,
-        status: 'failed',
+        status: issue.restartRequired ? 'restart-required' : 'failed',
         affectedOwnerIds: [...issue.owners],
         message: issue.detail,
       },

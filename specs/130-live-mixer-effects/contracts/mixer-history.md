@@ -49,6 +49,15 @@ an insertion while it has no adopted owner. A mixed paste or batch containing a 
 may commit to the document, but live audio keeps the prior graph for the entire batch. Keep a deferred gesture atomic. A later independent edit with resolvable audible owners and anchors can sound immediately while the rejected gesture remains authored. A dependent edit waits until its parent is corrected or undone. An acknowledgement for another edit must not clear that status or activate excluded topology or definitions. An effect moving past an existing Send changes the point where that unchanged Send sees
 the signal.
 
+Record subchannel and Send topology changes on their own commit, Undo and
+Redo, including an empty subchannel with no effect owner. Compare authored
+insertion sites with the running mixer. A new site or Send is pending until
+Project Audio starts with the new routing. Keep the existing graph active.
+Do not attribute the routing difference to a subsequent effect or instrument
+edit. Independent live channel writes continue through the runtime writer.
+They must not trigger a Score rebuild or block Apply for an unchanged source
+route. Mixed edits that change Score dependencies retain the normal checks.
+
 The project Library may use its approved prepared structural mutation adapter. Both that adapter
 and typed Mixer patches must report mixer intent on commit, Undo, and Redo. Derive the necessary work
 from the committed or restored mixer endpoint and the adopted graph. Keep only compact replay intent

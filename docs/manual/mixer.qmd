@@ -69,10 +69,18 @@ subchannel. Put the reverb effect on the subchannel and route the subchannel
 to Master. Adjust the send amount to change how much of the instrument
 reaches the reverb bus.
 
+Blue sets up subchannels and Send destinations when Project Audio starts.
+If you add a subchannel, put a reverb on it and add Sends during playback,
+the Mixer shows the new routing as pending. The current mix keeps playing.
+You can still apply compatible instrument edits and change effects on
+existing strips. To hear the new routing, turn **Project Audio** off with
+the power button, then press **Play**. This starts a new audio session
+using the current project, including any unapplied instrument edits.
+
 ### Edit an effect during playback {#edit-effects-during-playback}
 
-You can edit the effect chain while Score or Clips plays.
-In a standard packaged build, chain edits are heard the next time you start playback.
+You can edit the effect chain on an existing strip while Score or Clips
+plays in a session with live Mixer support.
 
 During Score or Clips playback, use **Push Up** or **Push Down** to move a
 running effect in its chain. Drag its row to move it across a send, between

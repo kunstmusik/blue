@@ -35,6 +35,13 @@ import {
 } from '../../../blue-data/src/blue-data/live-orchestra-fixtures';
 import { EngineRuntimeService } from './engine-runtime';
 import { EngineBridge } from './engine-bridge';
+import type { MixerPatch } from '../shared/project-editor/contract';
+import {
+  getMixerChannelSnapshotId,
+  getMixerEntrySnapshotId,
+} from '../shared/project-editor/identity';
+import { reconcileLiveMixerCommit } from './live-mixer-commit';
+import type { LiveMixerIssue } from './live-mixer-reconciliation';
 import { ProjectSession } from './project-session';
 import { ProjectHistory } from './project-history';
 import { MockHistoryContext } from './project-history-test-support';
@@ -91,11 +98,13 @@ async function session(data: BlueData, leadId: string, capture = false) {
   );
   const restart = vi.fn();
   const notifyOrchestra = vi.fn();
+  const mixerIssue = vi.fn<(issue: LiveMixerIssue) => void>();
   let diagnostics = '';
   bridge.setOutputCallback((message) => {
     diagnostics = (diagnostics + message).slice(-4096);
   });
   const shared = new SharedProjectPlayback({
+    onMixerIssue: mixerIssue,
     prepareStockScore: stock,
     restartStockLoop: restart,
     notifyOrchestra,
@@ -110,6 +119,7 @@ async function session(data: BlueData, leadId: string, capture = false) {
   const history = new ProjectHistory({
     session: project,
     reconciliation: new ProjectRuntimeReconciliation({
+      onLiveMixerCommit: (commit) => reconcileLiveMixerCommit(bridge, () => project.read(), commit),
       onLiveOrchestraCommit: (commit) => shared.onOrchestraCommit(commit),
     }),
     publishUpdated: () => shared.onProjectEdit(),
@@ -170,6 +180,7 @@ async function session(data: BlueData, leadId: string, capture = false) {
     stock,
     restart,
     notifyOrchestra,
+    mixerIssue,
     master,
     dir,
     diagnostics: () => diagnostics,
@@ -436,6 +447,123 @@ staged('undoes and redoes applied BSB code on the same rolling transport', async
 });
 
 const lifetimes = ['alwaysOn', 'renderOnPlay'] as const;
+staged.each(lifetimes)(
+  'keeps Apply and looping independent of pending subchannel and Send edits (%s)',
+  async (lifetime) => {
+    const data = await traditionalProject();
+    const {
+      project,
+      shared,
+      history,
+      ctx,
+      request,
+      mixerIssue,
+      edit,
+      row,
+      apply,
+      accepted,
+      restart,
+      stock,
+      dispose,
+    } = await session(data, '2');
+    const mixer = () => project.read().data!.getMixer();
+    const commit = async (patch: MixerPatch) => {
+      const result = await history.commit(
+        ctx.nextCommitRequest(...request(), 'Edit mixer', [{ mixer: patch }]),
+      );
+      expect(result.status).toBe('committed');
+    };
+    try {
+      expect(updateProjectAudioLifetime(lifetime).ok).toBe(true);
+      shared.syncProject();
+      expect(await shared.play()).toBe(true);
+      await accepted();
+      const first = (await shared.observe())!;
+      // A late control write from another project cannot advance this Score.
+      shared.onOrchestraCommit({
+        documentId: 'different-project',
+        revision: project.read().revision + 1,
+        patches: [{ mixer: { type: 'updateChannel', channelId: '1', patch: { level: -3 } } }],
+      });
+      expect(apply().status).toBe('unchanged');
+      await accepted();
+      await commit({ type: 'addSubChannel', name: 'Room' });
+      await vi.waitFor(() =>
+        expect(mixerIssue.mock.lastCall?.[0].detail).toMatch(/routing is pending/),
+      );
+      await history.undo(ctx.nextUndoRequest(...request()));
+      await vi.waitFor(() => expect(mixerIssue.mock.lastCall?.[0].detail).toBeNull());
+      await history.redo(ctx.nextRedoRequest(...request()));
+      await vi.waitFor(() =>
+        expect(mixerIssue.mock.lastCall?.[0].detail).toMatch(/routing is pending/),
+      );
+      const channelId = getMixerChannelSnapshotId(mixer().getSubChannels()[0]!);
+      const effect = new Effect();
+      effect.setName('ReverbSC');
+      effect.setStyle(UDOStyle.CLASSIC);
+      effect.setCode('aout1, aout2 reverbsc ain1, ain2, 0.8, 9000');
+      await commit({
+        type: 'addEffectFromLibrary',
+        channelId,
+        chain: 'pre',
+        libraryEffectId: '__new__',
+        effectXml: effect.saveAsXML().toXml(),
+      });
+      for (const source of ['1', '2']) {
+        await commit({ type: 'addSend', channelId: source, chain: 'post', sendChannel: 'Room' });
+      }
+      const sendId = getMixerEntrySnapshotId(mixer().getChannels()[1]!.getPostEffects()[0]!);
+      await commit({
+        type: 'updateSend',
+        channelId: '2',
+        chain: 'post',
+        entryId: sendId,
+        patch: { level: 0.3 },
+      });
+      await vi.waitFor(async () =>
+        expect((await shared.observe())!.pass).toBeGreaterThan(first.pass),
+      );
+      expect(mixerIssue.mock.lastCall?.[0].detail).toMatch(/routing is pending/);
+      await edit(revision);
+      expect(row().state, row().reason?.message).toBe('edited');
+      expect(apply().status).toBe('accepted');
+      await accepted();
+      expect(await shared.observe()).toMatchObject({
+        owner: first.owner,
+        runToken: first.runToken,
+        transport: 'playing',
+      });
+      expect(restart).not.toHaveBeenCalled();
+      expect(stock).not.toHaveBeenCalled();
+      expect(await shared.command({ ...shared.status().fence!, type: 'audio-off' }, true)).toEqual({
+        ok: true,
+      });
+      expect(await shared.play()).toBe(true);
+      await accepted();
+      expect(mixerIssue.mock.lastCall?.[0].detail).toBeNull();
+      expect(mixer().getSubChannels()[0]!.getPreEffects()).toHaveLength(1);
+      expect(mixer().getChannels()[1]!.getPostEffects()).toHaveLength(1);
+      await commit({
+        type: 'updateSend',
+        channelId: '2',
+        chain: 'post',
+        entryId: sendId,
+        patch: { enabled: false },
+      });
+      await vi.waitFor(() =>
+        expect(mixerIssue.mock.lastCall?.[0]).toMatchObject({
+          restartRequired: true,
+          detail: expect.stringMatching(/Send routing is pending/),
+        }),
+      );
+      await history.undo(ctx.nextUndoRequest(...request()));
+      await vi.waitFor(() => expect(mixerIssue.mock.lastCall?.[0].detail).toBeNull());
+      await accepted();
+    } finally {
+      await dispose();
+    }
+  },
+);
 staged.each(
   lifetimes.flatMap((lifetime) => [
     { lifetime, source: undefined, scenario: 'Generic' },

@@ -75,6 +75,7 @@ import {
   type AppliedOrchestraAction,
 } from './live-orchestra-reconciliation';
 import {
+  areIndependentChannelWrites,
   extractPatchRuntimeWork,
   type CommittedRuntimeRevision,
 } from './project-runtime-reconciliation';
@@ -467,7 +468,20 @@ export class SharedProjectPlayback {
       this.publishOrchestra();
     if (!graph?.orchestra || graph.signal.aborted) return false;
     const handled = graph.orchestra.reconcile(commit);
-    if (handled && graph.documentRevision === commit.revision - 1) {
+    // Live channel writes (including Send levels and BSB knobs) still go to
+    // the normal runtime writer. Rebuilding the Score for one would pick up
+    // any pending mixer routes and incorrectly disable unrelated Apply actions.
+    const controlsOnly =
+      !handled &&
+      commit.documentId === this.coordinator.snapshot().documentId &&
+      commit.revision === this.deps.readProject().revision &&
+      commit.patches.every(
+        (patch) =>
+          Object.keys(patch).length === 1 &&
+          (patch.orchestra || patch.mixer || 'historyRuntimeWork' in patch),
+      ) &&
+      areIndependentChannelWrites(commit.patches.map((patch) => extractPatchRuntimeWork(patch)));
+    if ((handled || controlsOnly) && graph.documentRevision === commit.revision - 1) {
       graph.documentRevision = commit.revision;
       if (!graph.scoreIssue) graph.scoreDocumentRevision = commit.revision;
     }

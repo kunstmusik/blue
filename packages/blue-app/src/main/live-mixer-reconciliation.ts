@@ -98,6 +98,7 @@ export interface LiveMixerIssue {
   readonly revision: number;
   readonly owners: readonly string[];
   readonly detail: string | null;
+  readonly restartRequired?: boolean;
 }
 
 interface NativeCandidate {
@@ -127,7 +128,7 @@ interface Gesture {
     readonly unsettledBefore: ReadonlySet<string>;
     readonly movingBefore: ReadonlySet<string>;
   };
-  detail?: string;
+  detail?: string | PendingMixerEdit;
   failedOwners?: readonly string[];
   rejectedControls?: MixerEndpointEntry;
   waitingOn?: MixerEndpoint;
@@ -205,6 +206,21 @@ function changedControlValues(previous: MixerEndpointEntry, current: MixerEndpoi
     )
   );
 }
+
+interface PendingMixerEdit {
+  readonly restartRequired: true;
+  readonly detail: string;
+}
+
+const pendingSend: PendingMixerEdit = {
+  restartRequired: true,
+  detail: 'Send routing is pending. Turn Project Audio off, then press Play to hear it.',
+};
+const pendingStrips: PendingMixerEdit = {
+  restartRequired: true,
+  detail:
+    'Subchannel routing is pending. Turn Project Audio off, then press Play to load the updated mix.',
+};
 
 function sameEndpoint(left: MixerEndpoint, right: MixerEndpoint): boolean {
   return (
@@ -889,14 +905,14 @@ export class LiveMixerReconciliation {
     );
   }
 
-  private report(owners: readonly string[], detail: string | null) {
+  private report(owners: readonly string[], detail: string | PendingMixerEdit | null) {
     if (!this.current() || (!this.wasReportingIssue && detail === null)) return;
     this.wasReportingIssue = detail !== null;
     this.options.onIssue?.({
       documentId: this.documentId,
       revision: this.revision,
       owners,
-      detail,
+      ...(detail && typeof detail === 'object' ? detail : { detail }),
     });
   }
 
@@ -1057,6 +1073,15 @@ export class LiveMixerReconciliation {
     }
   }
 
+  // A new, empty strip has no effect owners. Its gesture can finish as a
+  // no-op, but its insertion sites still don't exist in the running CSD.
+  private pendingRouting(): PendingMixerEdit | null {
+    return this.authored.length !== this.startupOrder.length ||
+      this.authored.some((site, index) => site.key !== this.startupOrder[index]?.key)
+      ? pendingStrips
+      : null;
+  }
+
   private reportRecoveredControls() {
     if (!this.recoveredControls.size && this.automationIssue) {
       this.report(this.automationIssue.owners, this.automationIssue.detail);
@@ -1066,7 +1091,7 @@ export class LiveMixerReconciliation {
       [...this.recoveredControls.keys()],
       this.recoveredControls.size
         ? 'Blue could not send the current Mixer effect controls. Blue will retry them on the next edit.'
-        : null,
+        : this.pendingRouting(),
     );
   }
 
@@ -1114,6 +1139,7 @@ export class LiveMixerReconciliation {
           this.report(
             first.failedOwners ?? [...first.touched],
             first.detail ??
+              this.pendingRouting() ??
               'A mixer edit is waiting for an effect or insertion position that is not sounding.',
           );
         else this.reportRecoveredControls();
@@ -1154,7 +1180,7 @@ export class LiveMixerReconciliation {
         continue;
       }
       const candidate = this.plan(gesture, next, expired);
-      if (typeof candidate === 'string') {
+      if (typeof candidate === 'string' || 'restartRequired' in candidate) {
         gesture.detail = candidate;
         continue;
       }
@@ -1370,10 +1396,11 @@ export class LiveMixerReconciliation {
     gesture: Gesture,
     graph: MixerEndpoint,
     expired: ReadonlySet<string>,
-  ): NativeCandidate | string {
-    if (gesture.mixed || gesture.before.length !== gesture.after.length) {
+  ): NativeCandidate | PendingMixerEdit | string {
+    if (gesture.mixed) {
       return 'This edit changes mixer routing or other playback dependencies. Reopen project audio to hear it.';
     }
+    if (gesture.before.length !== gesture.after.length) return pendingStrips;
     const owners = new Map(this.owners);
     const used = new Set(
       [...owners.values()].flatMap(({ token }) => (token === null ? [] : [token])),
@@ -1389,12 +1416,13 @@ export class LiveMixerReconciliation {
     for (const id of gesture.touched) {
       const old = original.get(id);
       const next = desired.get(id);
-      if (
-        old?.kind === 'send' ||
-        next?.kind === 'send' ||
-        (old && next && !sameDefinition(old, next))
-      ) {
-        return 'This edit changes an existing definition or Send. Reopen project audio to hear it.';
+      if (old?.kind === 'send' || next?.kind === 'send') return pendingSend;
+      if (old && next && !sameDefinition(old, next)) {
+        return {
+          restartRequired: true,
+          detail:
+            'This edit changes an existing effect definition. Turn Project Audio off, then press Play to hear it.',
+        };
       }
       const startup = owners.get(id);
       const needsFresh = expired.has(id) && !startup?.reactivatable;

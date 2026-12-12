@@ -189,6 +189,36 @@ function setup(
 }
 
 describe('live mixer reconciliation', () => {
+  it('keeps new routing pending while adopting independent edits on running strips', async () => {
+    const { client, issue, reconciliation } = setup(mix([a, b, c]));
+    const room = { key: 'room:pre', entries: [cold] };
+    const commit = async (revision: number, endpoint: MixerEndpoint) => {
+      reconciliation.commit(revision, endpoint);
+      await reconciliation.settled();
+      return issue.mock.lastCall?.[0].detail;
+    };
+    const pending = await commit(6, [...mix([a, b, c]), { ...room, entries: [] }]);
+    expect(pending).toMatch(/routing is pending/);
+    expect(issue.mock.lastCall?.[0].restartRequired).toBe(true);
+    expect(await commit(7, [...mix([a, b, c]), room])).toBe(pending);
+    expect(await commit(8, [...mix([a, b, c, send]), room])).toBe(pending);
+    expect(client.prepareMixerRevision).not.toHaveBeenCalled();
+    expect(await commit(9, [...mix([a, b, send], [c]), room])).toBe(pending);
+    expect(client.prepareMixerRevision.mock.calls[0]?.[0].chains).toEqual([[0, 1], [2]]);
+    expect(await commit(10, mix([a, b], [c]))).toBeNull();
+    expect(client.prepareMixerRevision).toHaveBeenCalledTimes(1);
+  });
+
+  it('distinguishes an added Send from an effect definition change and clears it on Undo', async () => {
+    const { client, issue, reconciliation } = setup(mix([a, b, c]));
+    reconciliation.commit(6, mix([a, b, c, send]));
+    await reconciliation.settled();
+    expect(issue.mock.lastCall?.[0].detail).toMatch(/Send routing is pending/);
+    reconciliation.commit(7, mix([a, b, c]));
+    await reconciliation.settled();
+    expect(issue.mock.lastCall?.[0].detail).toBeNull();
+    expect(client.prepareMixerRevision).not.toHaveBeenCalled();
+  });
   it('keeps an excluded insert authored while adopting an independent move and drops only the undone failure', async () => {
     const { client, issue, reconciliation } = setup();
     expect(reconciliation.commit(6, mix([a, send, b, c, cold]))).toBe(true);
@@ -1364,7 +1394,7 @@ describe('live mixer reconciliation', () => {
       );
       expect(issue.mock.lastCall?.[0].detail).toBe(
         outcome === 'changed-definition'
-          ? 'This edit changes an existing definition or Send. Reopen project audio to hear it.'
+          ? 'This edit changes an existing effect definition. Turn Project Audio off, then press Play to hear it.'
           : null,
       );
     },

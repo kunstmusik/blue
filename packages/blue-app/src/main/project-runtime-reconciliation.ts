@@ -478,7 +478,7 @@ function isMixerGatesMarker(
   return operation.kind === 'mixer-gates';
 }
 
-function areIndependentChannelWrites(works: readonly PatchRuntimeWork[]): boolean {
+export function areIndependentChannelWrites(works: readonly PatchRuntimeWork[]): boolean {
   return (
     works.some((work) => work.operations.length > 0) &&
     works.every(
@@ -791,6 +791,15 @@ export function isMixerTopologyRuntimePatch(patch: ProjectDocumentPatch): boolea
   if ('historyMixerTopology' in patch) return true;
   if (Object.keys(patch).some((key) => key !== 'mixer')) return false;
   switch (patch.mixer?.type) {
+    // Routing is compiled at startup. Record these edits immediately so the
+    // next effect edit is compared to the correct authored mixer, including
+    // when a routing change is undone or redone.
+    case 'addSubChannel':
+    case 'removeSubChannel':
+    case 'addSend':
+      return true;
+    case 'updateSend':
+      return patch.mixer.patch.sendChannel !== undefined || patch.mixer.patch.enabled !== undefined;
     case 'addEffectFromLibrary':
     case 'updateEffect':
     case 'removeChainEntry':
