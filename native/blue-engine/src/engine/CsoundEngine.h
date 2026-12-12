@@ -157,19 +157,22 @@ public:
   CsoundEngine(const CsoundEngine &) = delete;
   CsoundEngine &operator=(const CsoundEngine &) = delete;
 
+  struct ChannelWriteReceipt {
+    uint64_t generation = 0;
+    uint64_t position = 0;
+  };
+
   // Core API
   bool create();
   void destroy();
 
   bool setOption(const std::string &option);
-  bool compileOrc(const std::string &orc);
+  // Report the final FIFO position when a running orchestra is quiesced, even
+  // if compilation fails. The caller can settle its old write receipts.
+  bool compileOrc(const std::string &orc, ChannelWriteReceipt *recompiledWrites = nullptr);
   bool readScore(const std::string &sco);
   bool createChannel(const std::string &name, double initialValue);
   bool setChannel(const std::string &name, double value);
-  struct ChannelWriteReceipt {
-    uint64_t generation = 0;
-    uint64_t position = 0;
-  };
   enum class ChannelWriteStatus { Accepted, Rejected, Unavailable };
   struct ChannelWriteResult {
     ChannelWriteStatus status;
@@ -244,6 +247,9 @@ public:
 #ifdef BLUE_ENGINE_TESTING
   bool prepareStoppedBoundChannelsForTesting();
   bool readCsoundControlChannelForTesting(const std::string &name, double &value) const;
+  bool isPerformStopRequestedForTesting() const {
+    return shouldStop_.load(std::memory_order_acquire);
+  }
 #endif
 
 private:

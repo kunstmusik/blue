@@ -455,13 +455,26 @@ bool ZmqHandler::processOne() {
                 }
                 break;
 
-            case Command::COMPILE_ORC:
-                if (engine_.compileOrc(req.payload)) {
+            case Command::COMPILE_ORC: {
+                CsoundEngine::ChannelWriteReceipt retired;
+                const bool compiled = engine_.compileOrc(req.payload, &retired);
+                if (retired.generation) {
+                    // Keep the writer and its bounded history across a live compile.
+                    // These batches cannot reach the rebuilt orchestra through the FIFO.
+                    for (auto &write : gateWrites_) {
+                        if (write.receipt.generation != retired.generation) continue;
+                        write.outcome = write.receipt.position <= retired.position
+                            ? GateWriteOutcome::Drained : GateWriteOutcome::Fenced;
+                        write.receipt = {};
+                    }
+                }
+                if (compiled) {
                     resp = Response::ok();
                 } else {
                     resp = Response::error(engine_.getLastError());
                 }
                 break;
+            }
 
             case Command::READ_SCORE:
                 if (engine_.readScore(req.payload)) {
@@ -689,7 +702,7 @@ bool ZmqHandler::processOne() {
                     break;
                 }
                 const auto outcomeFor = [](const GateWrite &record, CsoundEngine::ChannelWriteProgress progress) {
-                    if (record.outcome != GateWriteOutcome::Drained) return record.outcome;
+                    if (record.outcome != GateWriteOutcome::Queued) return record.outcome;
                     if (record.receipt.generation != progress.drained.generation) return GateWriteOutcome::Unavailable;
                     if (record.receipt.position <= progress.drained.position) return GateWriteOutcome::Drained;
                     return progress.ended ? GateWriteOutcome::Unavailable : GateWriteOutcome::Queued;
@@ -715,8 +728,12 @@ bool ZmqHandler::processOne() {
                             auto write = setBatchChannels(engine_, req.payload.substr(identitySize), gateWriterLive_);
                             switch (write.status) {
                             case CsoundEngine::ChannelWriteStatus::Accepted:
-                                record->outcome = GateWriteOutcome::Drained;
-                                record->receipt = write.receipt;
+                                if (write.receipt.position == 0) {
+                                    record->outcome = GateWriteOutcome::Drained;
+                                } else {
+                                    record->outcome = GateWriteOutcome::Queued;
+                                    record->receipt = write.receipt;
+                                }
                                 break;
                             case CsoundEngine::ChannelWriteStatus::Rejected:
                                 record->outcome = GateWriteOutcome::Rejected;

@@ -457,8 +457,10 @@ bool CsoundEngine::setOption(const std::string &option) {
   return true;
 }
 
-bool CsoundEngine::compileOrc(const std::string &orc) {
+bool CsoundEngine::compileOrc(const std::string &orc, ChannelWriteReceipt *recompiledWrites) {
   std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
+  if (recompiledWrites)
+    *recompiledWrites = {};
 
   if (!csound_) {
     setLastError("Engine not created");
@@ -486,6 +488,8 @@ bool CsoundEngine::compileOrc(const std::string &orc) {
     // A naturally completed thread can still be joinable after publishing
     // STOPPED, so join it even when running_ is already false.
     joinPerformThread(wasRunning);
+    if (recompiledWrites && wasRunning)
+      *recompiledWrites = terminalChannelWrites_;
   }
 
   // Even failed compilation can have changed Csound's symbol table.
@@ -1841,10 +1845,9 @@ void CsoundEngine::performThread() {
       preservePerformanceState_.load(std::memory_order_acquire);
   {
     std::lock_guard<std::mutex> channelLock(channelMutex_);
-    if (!preservePerformanceState) {
-      // Close admission at the final FIFO edge before retiring the bindings.
-      terminalChannelWrites_ = {getChannelBindingGeneration(), channelMailbox_->lastConsumed()};
-    }
+    // Close admission and retain the final FIFO edge before retiring the
+    // bindings. A live orchestra compile settles that generation before resume.
+    terminalChannelWrites_ = {getChannelBindingGeneration(), channelMailbox_->lastConsumed()};
     clearControlChannelCache();
   }
   if (!preservePerformanceState && liveMixer_)

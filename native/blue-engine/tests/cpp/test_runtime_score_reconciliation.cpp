@@ -2119,9 +2119,9 @@ struct SharedHarness {
   uint64_t now = 0;
   const uint32_t quantum;
 
-  SharedHarness(double rate, uint32_t block, uint32_t capacity = 32)
+  SharedHarness(double rate, uint32_t block, uint32_t capacity = 32, bool stockScore = false)
       : session(owner, rate, block, reinterpret_cast<csound::CSOUND *>(&host),
-                [&]() -> const auto & { api.info.maxRecords = capacity; return api; }(), {}, {}, false, true),
+                [&]() -> const auto & { api.info.maxRecords = capacity; return api; }(), {}, {}, false, true, stockScore),
         quantum(block) {}
 
   RuntimeScoreSharedSnapshot view() { return session.sharedSnapshot({owner, 0}); }
@@ -2518,6 +2518,91 @@ void testSharedWrapBudgetsOnlyIncomingStarts() {
   run.step();
   require(run.host.tags.size() == 2 * starts && std::count(run.host.tags.begin(), run.host.tags.end(), 2) == 0,
           "the discarded outgoing window leaves room for the incoming Score onsets at the wrap");
+}
+
+void testSharedEditedClipWrapBudget() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  constexpr auto maxStarts = RUNTIME_SCORE_MAX_DUE_EVENTS;
+
+  const auto check = [](uint32_t outgoingSize, uint32_t incomingSize, uint32_t capacity, bool accept) {
+    SharedHarness run(48000, 64, capacity);
+    run.host.zeroTailRelease = true;
+    constexpr uint64_t wrap = 24064; // Clip launches at frame 64 and lasts 24,000 frames.
+    const double lastOnset = 23984.0 / 24000.0;
+    RuntimeScoreClip clip{3, 1, true, {}, 0, 7};
+    for (uint32_t i = 0; i < outgoingSize; ++i)
+      clip.events.push_back(event(i + 1, lastOnset, 1, 1));
+    auto score = SharedHarness::candidate({}, {}, {clip}, 120);
+    require(run.session.publishShared(score).code == Result::READY, "stage old Clip with late onsets");
+    run.step();
+    auto launch = run.command(1, Kind::RESERVE);
+    launch.prepared = true;
+    launch.changes = {{7, {Source::CLIP, 3}}};
+    require(run.session.controlShared(launch).code == Result::RESERVED, "launch the old Clip");
+    run.step();
+
+    auto &edited = score.score.clips->front();
+    edited.events.clear();
+    for (uint32_t i = 0; i < incomingSize; ++i)
+      edited.events.push_back(event(i + 1, 0, 0.25, 2));
+    score.score.revision = 2;
+    score.score.expectedAppliedRevision = 1;
+    require(run.session.publishShared(score).code == Result::READY, "stage the loop transition");
+    run.step();
+    if (!accept) {
+      const auto rejected = run.session.publishShared(score);
+      require(rejected.code == Result::REJECTED && rejected.reason == RuntimeScoreSharedReason::CAPACITY,
+              "reject excess old and new starts or held voices before changing the audible revision");
+    }
+    require(run.view().appliedRevision == (accept ? 2u : 1u), "the rejected edit never replaces the old revision");
+    run.before(wrap);
+    require(run.host.tags.empty(), "the old late onsets round into the transition block");
+    run.step();
+    std::vector<double> expected(outgoingSize, 1);
+    if (accept) expected.insert(expected.end(), incomingSize, 2);
+    require(run.host.tags == expected,
+            "the loop continues, with the edited head sounding only when its transition fits");
+    if (!accept) {
+      run.before(wrap + 24000);
+      run.step();
+      require(run.host.tags == std::vector<double>(2 * outgoingSize, 1), "the original Clip keeps looping");
+    }
+  };
+  check(40, 40, 256, false);
+  check(maxStarts / 2, maxStarts / 2, 256, true);
+  check(4, 4, 6, false); // Both cycles fit alone. Old voice records still count at the wrap.
+}
+
+void testSharedStockScoreClock() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Boundary = RuntimeScoreSession::Boundary;
+  for (const bool bounded : {false, true}) {
+    SharedHarness run(48000, 64, 32, true);
+    auto score = SharedHarness::candidate({}, {}, {}, 120);
+    score.trackKeys.clear();
+    score.score.endBeat = bounded ? 3 : 2;
+    require(run.session.publishShared(std::move(score)).code == Result::READY, "stage an intact stock Score");
+    require(run.session.boundary() == Boundary::WaitForScore, "a parked stock Score waits for Play");
+    auto play = run.command(1, Kind::PLAY);
+    play.positionBeat = 2;
+    require(run.session.controlShared(play).code == Result::READY, "play at a nonzero stock Score beat");
+    run.before(24000);
+    require(run.view().beat == 3, "the cursor tracks the open-ended or bounded stock Score");
+
+    require(run.session.controlShared(run.command(2, Kind::PAUSE)).code == Result::READY &&
+                run.session.boundary() == Boundary::WaitForScore &&
+                run.view().transport == RuntimeScoreWireTransport::PAUSED &&
+                run.view().beat == 3 && run.view().frame == 24000,
+            "Pause leaves Csound and the cursor at the same position");
+    require(run.session.controlShared(run.command(3, Kind::RESUME)).code == Result::READY,
+            "resume the stock Score");
+    run.before(48000);
+    require(run.view().beat == (bounded ? 3 : 4) && run.view().transport == RuntimeScoreWireTransport::PLAYING,
+            "Resume advances an open-ended cursor while Csound owns natural completion");
+  }
 }
 
 void testSharedFinishResolvesQueuedControls() {
@@ -3131,6 +3216,8 @@ int main() {
     testSharedMissAndStaleParkedRun();
     testSharedRejectsVariableTempo();
     testSharedWrapBudgetsOnlyIncomingStarts();
+    testSharedEditedClipWrapBudget();
+    testSharedStockScoreClock();
     testSharedFinishResolvesQueuedControls();
     testSharedPauseResumesClipAtFrozenPhase();
     testSharedResumeAtRoundedClipWrap();

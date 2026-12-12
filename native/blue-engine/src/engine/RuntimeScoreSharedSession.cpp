@@ -603,8 +603,8 @@ RuntimeScoreRejectionKind RuntimeScoreSession::sharedPublicationBudget(const Pre
     } else if (current->source.kind == Source::CLIP) {
       const auto clip = next.clipIndex(current->source.instanceId);
       if (clip < next.clips.size()) {
-        budget.starts += std::max(current->clip.playing->startsPerBlock, next.clips[clip]->startsPerBlock);
-        budget.voices += std::max(current->clip.playing->peakVoices, next.clips[clip]->peakVoices);
+        budget.starts += current->clip.playing->peakStartsThroughWrapTo(*next.clips[clip]);
+        budget.voices += current->clip.playing->peakVoicesThroughWrapTo(*next.clips[clip]);
       }
     }
   }
@@ -1103,6 +1103,10 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
             (*request.boundedEndBeat > clock.positionBeat() && clock.setBoundedEnd(request.boundedEndBeat));
         if (valid) score = true;
       } else {
+        // An intact unbounded Score declares its start beat as the candidate
+        // end. Csound still owns the run's natural completion.
+        if (stockScore_ && active && active->endBeat == request.positionBeat)
+          clock.setOpenEnded(true);
         valid = clock.setBoundedEnd(request.boundedEndBeat) && clock.play(request.positionBeat);
         if (valid) score = true;
       }

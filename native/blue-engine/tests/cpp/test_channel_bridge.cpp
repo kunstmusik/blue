@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -194,6 +195,16 @@ public:
     waitFor([] { return !blocked_.load(); });
   }
 
+  void releaseForRecompile() {
+    try {
+      waitFor([this] { return engine_.isPerformStopRequestedForTesting(); });
+      release();
+    } catch (...) {
+      hold_.store(false);
+      throw;
+    }
+  }
+
   void completeAtReset() {
     holdReset_.store(true);
     complete_.store(true);
@@ -305,8 +316,38 @@ endin
   apply(firstId + 4, makeBatchSetPayload({{"gate-commit", 1}}));
   requireValues(0, 1);
 
+  const auto recompileWhileHeld = [&](const std::string& orc) {
+    // Hold the last k-cycle until the control thread commits to joining it.
+    // The successful block drains exactly one of two queued writes.
+    auto release = std::async(std::launch::async, [&] { performance.releaseForRecompile(); });
+    auto reply = batchRoundTrip(
+        handler, endpoint, makeProtocolRequest(blue::Command::COMPILE_ORC, orc));
+    release.get();
+    require(reply.transportOk, "live recompile did not return a reply");
+    return reply.status;
+  };
+  for (bool valid : {true, false}) {
+    const auto first = firstId + (valid ? 5 : 7);
+    performance.hold();
+    require(write(liveWriter, first, delayed) == queued &&
+                write(liveWriter, first + 1, makeBatchSetPayload({{"gate-a", 21}})) == queued,
+            "both ordered writes must wait for the held audio block");
+    const auto status = recompileWhileHeld(valid ? "instr 2\nendin\n" : "instr");
+    require((status == static_cast<uint8_t>(blue::Status::OK)) == valid,
+            "recompile result must match validity of the orchestra");
+    require(write(liveWriter, first) == applied && write(liveWriter, first + 1) == fenced,
+            "recompile must distinguish drained and discarded gate writes");
+    require(write(liveWriter, first + 1, delayed) == fenced,
+            "retrying a discarded request must not apply it to new bindings");
+    requireValues(9, 8);
+  }
+  require(write(liveWriter, firstId + 5) == applied && write(liveWriter, firstId + 6) == fenced,
+          "another recompile must preserve the previous final outcomes");
+  apply(firstId + 9, makeBatchSetPayload({{"gate-a", 0}, {"gate-b", 1}}));
+  requireValues(0, 1);
+
   performance.hold();
-  const auto pending = firstId + 5;
+  const auto pending = firstId + 10;
   require(write(liveWriter, pending, delayed) == queued, "an unconsumed write is queued");
   for (size_t i = 1; i <= blue::RealtimeChannelMailbox::kCapacity + 32; ++i)
     require(write(liveWriter, pending + i) == fenced, "an unseen lookup records its fence");

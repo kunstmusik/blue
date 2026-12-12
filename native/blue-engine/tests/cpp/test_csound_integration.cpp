@@ -106,6 +106,90 @@ endin
   blue::discardScoreHost(csound);
 }
 
+void checkSharedAllocationSuppression() {
+  using Boundary = blue::RuntimeScoreSession::Boundary;
+  using Result = blue::RuntimeScoreSharedResultCode;
+  using Instance = std::unique_ptr<blue::csound::CSOUND, blue::csound::csoundDestroy_t>;
+  const auto instance = [] {
+    Instance cs(Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
+    require(cs && Loader::csoundSetOption(cs.get(), "-n -d -m0") == 0,
+            "Could not create the allocation fixture");
+    return cs;
+  };
+  const std::string globals = R"(sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+)";
+  const std::string signal = R"(  aSignal = p4
+  outs aSignal, aSignal
+)";
+  // Choose exact control boundaries for onset and duration.
+  constexpr double period = 64.0 / 48000.0;
+  const auto note = [](uint64_t id, int start, int end, int target, double amplitude) {
+    return blue::RuntimeScoreEvent{id, start * period, end * period,
+                                   {double(target), start * period, (end - start) * period, amplitude}};
+  };
+  const std::vector notes{note(1, 0, 16, 1, .25), note(2, 8, 32, 1, .125), note(3, 36, 44, 1, .5)};
+  std::ostringstream score;
+  score << std::setprecision(17);
+  for (const auto &row : notes)
+    score << "i 1 " << row.pfields[1] << ' ' << row.pfields[2] << ' ' << row.pfields[3] << '\n';
+  for (const char *limit : {"maxalloc 1, 1\n", "cpuprc 1, 60\n"}) {
+    auto stock = instance();
+    const std::string stockCsd = "<CsoundSynthesizer>\n<CsInstruments>\n" + globals + limit +
+        "instr 1\n" + signal + "endin\n</CsInstruments>\n<CsScore>\n" + score.str() +
+        "f 0 1\n</CsScore>\n</CsoundSynthesizer>\n";
+    require(Loader::csoundCompileCSD(stock.get(), stockCsd.c_str(), 1, 0) == 0 &&
+                Loader::csoundStart(stock.get()) == 0, "Could not start the stock allocation fixture");
+
+    auto shared = instance();
+    const std::string wrap = R"(  iStart = p2
+  iDuration = p3
+  p2, p3 blueSharedVoice p1, iStart, iDuration
+)";
+    const std::string end = "  p2, p3 blueSharedTime iStart, iDuration\nendin\n";
+    const std::string sharedOrchestra = globals + limit +
+        ";@blue-score-host-v1\n;@blue-score-clips-v2\n;@blue-clip-targets 1 2\n;@blue-score-shared-v1\n" +
+        "instr 1\n" + wrap + signal + end + "instr 2\n" + wrap +
+        "  iInvalid table 0, 9999\n" + end;
+    require(blue::compileScoreOrchestra(shared.get(), sharedOrchestra) == 0 &&
+                Loader::csoundStart(shared.get()) == 0, "Could not start the shared allocation fixture");
+    const blue::RuntimeScoreOwner owner{1, 1};
+    blue::RuntimeScoreSession session(owner, 48000, 64, shared.get(), *Loader::scoreHostApi(), {}, {}, false, true);
+    blue::RuntimeScoreSharedCandidate candidate;
+    candidate.score = {owner, 1, 0, 1, 0, {{0, 60, false}}, notes, {}};
+    candidate.score.events.push_back(note(4, 48, 56, 2, 0));
+    candidate.trackKeys = {1};
+    candidate.scoreTrackKeys = {1, 1, 1, 1};
+    candidate.scoreOrder = {0, 1, 2, 3};
+    std::string error;
+    require(session.publishShared(std::move(candidate)).code == Result::READY &&
+                session.prepareHost() && session.bindInitialChannels(error) &&
+                session.boundary() == Boundary::Continue, "Could not prepare the shared allocation fixture");
+    require(session.controlShared({owner, 1, 1, 0, blue::RuntimeScoreSharedKind::PLAY}).code == Result::READY,
+            "Could not play the shared allocation fixture");
+    for (int i = 0; i < 48; ++i) {
+      require(session.boundary() == Boundary::Continue && Loader::csoundPerformKsmps(shared.get()) == 0 &&
+                  Loader::csoundPerformKsmps(stock.get()) == 0, "A suppressed voice stopped shared playback");
+      session.didPerformBlock();
+      const auto *reference = Loader::csoundGetSpout(stock.get());
+      require(reference && std::equal(reference, reference + 128, Loader::csoundGetSpout(shared.get())),
+              "Shared output differs from stock at an allocation limit");
+      if (i == 8) require(reference[0] == .25, "The first note must sound alone at the rejected onset");
+      if (i == 36) require(reference[0] == .5, "A later allocation must succeed");
+    }
+    require(session.boundary() == Boundary::Continue && Loader::csoundPerformKsmps(shared.get()) == 0,
+            "Could not execute the genuine initialization error");
+    session.didPerformBlock();
+    require(session.boundary() == Boundary::Failed &&
+                session.sharedSnapshot({owner, 0}).readiness == blue::RuntimeScoreSharedReadiness::HOST_FAULT,
+            "A real initialization error must still close shared playback");
+    session.finish();
+    blue::discardScoreHost(shared.get());
+  }
+}
+
 void checkSharedPlaybackAudibleFieldTime() {
   using blue::RuntimeScoreSharedKind;
   using blue::RuntimeScoreSharedResultCode;
@@ -2967,6 +3051,7 @@ int main(int argc, char **argv) {
     if (mode == "--shared-playback-host-only") {
       if (!Loader::scoreHostApi() || !Loader::csoundGetSpout) return kCtestSkipReturnCode;
       checkSharedPlaybackOriginalHost();
+      checkSharedAllocationSuppression();
       checkSharedPlaybackAudibleFieldTime();
       checkSharedLegatoEntryAgainstStock();
       checkPreparedSharedReaderAgainstStock();

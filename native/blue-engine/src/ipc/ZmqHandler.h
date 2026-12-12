@@ -56,6 +56,7 @@ private:
 
     struct GateWrite {
         uint64_t id = 0;
+        // A nonzero generation identifies an accepted, unresolved FIFO write.
         CsoundEngine::ChannelWriteReceipt receipt;
         GateWriteOutcome outcome = GateWriteOutcome::Fenced;
         std::string error;

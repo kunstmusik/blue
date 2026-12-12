@@ -98,6 +98,16 @@ size_t RuntimeScoreSession::PreparedClip::peakStarts(uint32_t quantum) const noe
   return maximum;
 }
 
+size_t RuntimeScoreSession::PreparedClip::peakStartsThroughWrapTo(const PreparedClip &next) const noexcept {
+  // The outgoing tail and incoming head can round to the same control block.
+  return this == &next ? startsPerBlock
+      : std::max({startsPerBlock, next.startsPerBlock, lastBlockStarts + next.firstBlockStarts});
+}
+
+size_t RuntimeScoreSession::PreparedClip::peakVoicesThroughWrapTo(const PreparedClip &next) const noexcept {
+  return this == &next ? peakVoices : std::max(peakVoices, voicesAtWrap + next.peakVoices);
+}
+
 bool RuntimeScoreSession::hasSharedReaderFields(const RuntimeScoreEvent &event) noexcept {
   const auto &fields = event.pfields;
   const bool fixedReader = fields.size() == 12 || fields.size() == 14;
@@ -320,14 +330,8 @@ RuntimeScoreRejectionKind RuntimeScoreSession::adoptClips(const PreparedRevision
     if (!cursor.started) cursor.playing = next.clips[index];
     if (staged[index].complete) continue;
     const auto &current = *staged[index].playing;
-    auto peakStarts = clip.startsPerBlock;
-    if (&current == &clip) {
-      remainingVoices += clip.peakVoices;
-    } else {
-      // Account for both sides of a wrap in the same control block.
-      peakStarts = std::max({current.startsPerBlock, clip.startsPerBlock, current.lastBlockStarts + clip.firstBlockStarts});
-      remainingVoices += std::max(current.peakVoices, current.voicesAtWrap + clip.peakVoices);
-    }
+    const auto peakStarts = current.peakStartsThroughWrapTo(clip);
+    remainingVoices += current.peakVoicesThroughWrapTo(clip);
     // A block dispatches either side of the launch. Instrument release tails
     // still reserve voice records, but never consume another note start.
     if (cursor.origin < launchFrame) startsBeforeLaunch += peakStarts;

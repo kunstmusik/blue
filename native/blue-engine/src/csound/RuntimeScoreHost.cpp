@@ -351,20 +351,23 @@ int32_t controlNote(Instance *cs, void *data) {
   if (!record.trigger || record.generation != *op.generation)
     return 0;
   if (owner->clips && *op.release == 2) {
+    record.errorsAtInit = CsoundLoader::csoundErrCnt(cs);
     owner->armedClip = &record;
     return 0;
   }
   if (*op.release == 0) {
+    const bool skipped = owner->armedClip == &record && record.outcome == pending;
     owner->armedClip = nullptr;
     owner->boundShared = nullptr;
-    // The synchronous init has returned. An early self-turnoff and an init
-    // error can both skip the epilogue and run deinit before this receipt.
+    // Csound can skip initialization for a valid event, such as when
+    // maxalloc refuses another voice. A skipped event or an early
+    // self-turnoff is terminal if Csound reported no performance error.
     if (record.outcome == pending || record.state == finished) {
-      const bool stopped =
-          record.state == finished &&
+      const bool completed =
+          (skipped || record.state == finished) &&
           record.errorsAtInit == CsoundLoader::csoundErrCnt(cs);
-      record.outcome = stopped ? 3 : 2;
-      record.state = stopped ? finished : initFailed;
+      record.outcome = completed ? 3 : 2;
+      record.state = completed ? finished : initFailed;
     }
     if (owner->profileInit && ++owner->receipts == owner->submitted.size() &&
         owner->firstInit != Clock::time_point{}) {

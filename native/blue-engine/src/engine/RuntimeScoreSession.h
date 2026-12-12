@@ -93,6 +93,8 @@ private:
 
     size_t peakStarts(uint32_t quantum) const noexcept;
     size_t peakVoiceRecords(uint32_t quantum) const;
+    size_t peakStartsThroughWrapTo(const PreparedClip &next) const noexcept;
+    size_t peakVoicesThroughWrapTo(const PreparedClip &next) const noexcept;
   };
 
   struct ClipCursor {
