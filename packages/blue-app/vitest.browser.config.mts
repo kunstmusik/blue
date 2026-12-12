@@ -4,9 +4,26 @@ import tailwindcss from '@tailwindcss/vite';
 import { playwright } from 'vite-plus/test/browser-playwright';
 import { testTags } from './test-tags.mts';
 
+declare module 'vitest/browser' {
+  interface BrowserCommands {
+    pressPopoutKey(windowName: string, key: string): Promise<void>;
+  }
+}
+
 export default defineConfig({
   plugins: [tailwindcss()],
-  optimizeDeps: { include: ['dockview', '@tanstack/react-table'] },
+  optimizeDeps: {
+    include: [
+      'dockview',
+      '@tanstack/react-table',
+      '@radix-ui/react-dropdown-menu',
+      '@radix-ui/react-select',
+      '@radix-ui/react-tooltip',
+      'react-dom',
+      'dnd-core',
+      'react-dnd-html5-backend',
+    ],
+  },
   test: {
     // Vitest v4 compatibility: preserve mock call history.
     // Remove after tests no longer rely on calls from setup or earlier tests.
@@ -27,6 +44,17 @@ export default defineConfig({
         exact: false,
       },
       enabled: true,
+      commands: {
+        async pressPopoutKey({ context, page }, windowName: string, key: string) {
+          for (const popout of context.pages()) {
+            if (popout !== page && (await popout.evaluate(() => window.name)) === windowName) {
+              await popout.keyboard.press(key);
+              return;
+            }
+          }
+          throw new Error(`Missing test popout "${windowName}"`);
+        },
+      },
       provider: playwright({
         launchOptions: {
           channel: process.env.BLUE_TEST_BROWSER_CHANNEL ?? 'chrome',

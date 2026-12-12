@@ -17,6 +17,12 @@ import {
   processCommandBlocks,
 } from './utilities/csd-render';
 import { initializeJavaScriptRuntime } from './javascript-runtime';
+import { prepareRuntimeScore } from './score/runtime-score';
+import { GenericScore } from './sound-objects/generic-score';
+import { PianoRoll } from './sound-objects/piano-roll';
+import { PianoNote } from './sound-objects/piano-roll/piano-note';
+import { PolyObject } from './sound-objects/poly-object';
+import { TimeBehavior } from './sound-objects/time-behavior';
 
 beforeAll(async () => {
   await initializeJavaScriptRuntime();
@@ -521,11 +527,75 @@ describe('mixer optimization Java parity (Spec 118 T022)', () => {
     );
   });
 
-  it('preserves legacy XML byte-for-byte across optimized generation', () => {
+  it('preserves historical project XML and whole-CSD output across runtime eligibility checks', () => {
     const data = BlueData.loadFromString(legacyProjectXml);
     const before = data.saveToString();
-    data.toCSD();
-    data.toDiskCSD();
+    const realtime = data.toCSD();
+    const disk = data.toDiskCSD();
+
+    expect(prepareRuntimeScore(data)).toHaveProperty('eligible');
     expect(data.saveToString()).toBe(before);
+    expect(data.toCSD()).toBe(realtime);
+    expect(data.toDiskCSD()).toBe(disk);
+
+    const reloaded = BlueData.loadFromString(before);
+    expect(reloaded.saveToString()).toBe(before);
+    expect(reloaded.toCSD()).toBe(realtime);
+    expect(reloaded.toDiskCSD()).toBe(disk);
+  });
+
+  it('preserves current/historical whole-CSD, standalone instrument resources, and XML round-trips without runtime metadata', () => {
+    // 1. Standalone instrument XML loads and saves identically before/after runtime Score preparation
+    const standalone = new GenericInstrument();
+    standalone.setName('StandaloneSine');
+    standalone.setText('aout oscili p5, p4\nouts aout, aout');
+    const standaloneXml = standalone.saveAsXML();
+    const reloadedStandalone = GenericInstrument.loadFromXML(standaloneXml);
+    expect(reloadedStandalone.saveAsXML().toString()).toBe(standaloneXml.toString());
+
+    // 2. Qualified current project keeps canonical XML, historyCopy, toCSD, and toDiskCSD unchanged
+    const eligibleProject = new BlueData();
+    eligibleProject.getMixer().setEnabled(false);
+    eligibleProject.getArrangement().addInstrument(reloadedStandalone, '1');
+    const roll = new PianoRoll();
+    roll.setTimeBehavior(TimeBehavior.NONE);
+    const note = new PianoNote();
+    note.start = 0;
+    note.duration = 1;
+    note.initFields(roll.getFieldDefinitions());
+    roll.addNote(note);
+    (eligibleProject.getScore()[0] as PolyObject)[0]!.push(roll);
+
+    const eligibleXml = eligibleProject.saveToString();
+    const eligibleHistoryXml = eligibleProject.historyCopy().saveToString();
+    const eligibleCsd = eligibleProject.toCSD();
+    const eligibleDisk = eligibleProject.toDiskCSD();
+
+    const prepared = prepareRuntimeScore(eligibleProject);
+    expect(prepared.eligible).toBe(true);
+    expect(eligibleProject.saveToString()).toBe(eligibleXml);
+    expect(eligibleProject.historyCopy().saveToString()).toBe(eligibleHistoryXml);
+    expect(eligibleProject.toCSD()).toBe(eligibleCsd);
+    expect(eligibleProject.toDiskCSD()).toBe(eligibleDisk);
+
+    // 3. Ineligible held/tied & named-event historical project rejects without altering XML, history, or static renders
+    const historicalWithScore = BlueData.loadFromString(legacyProjectXml);
+    const scoreObj = new GenericScore();
+    scoreObj.setScoreText('i 1 0 -1\ni "Pad" 1 2');
+    (historicalWithScore.getScore()[0] as PolyObject)[0]!.push(scoreObj);
+    const histXml = historicalWithScore.saveToString();
+    const histHistoryXml = historicalWithScore.historyCopy().saveToString();
+    const histCsd = historicalWithScore.toCSD();
+    const histDisk = historicalWithScore.toDiskCSD();
+
+    expect(prepareRuntimeScore(historicalWithScore)).toMatchObject({ eligible: false });
+    expect(historicalWithScore.saveToString()).toBe(histXml);
+    expect(historicalWithScore.historyCopy().saveToString()).toBe(histHistoryXml);
+    expect(historicalWithScore.toCSD()).toBe(histCsd);
+    expect(historicalWithScore.toDiskCSD()).toBe(histDisk);
+    for (const marker of ['runtimeScore', 'preparedRevision', 'trigger', 'runtimeStatus']) {
+      expect(eligibleXml).not.toContain(marker);
+      expect(histXml).not.toContain(marker);
+    }
   });
 });

@@ -30,11 +30,19 @@ import {
 import type { LegacyBlueLiveTriggerResult } from '../../../../../shared/project-editor';
 import type { ScoreObjectClipboardEntry } from '../../../../stores/score-selection-store';
 import { getLibraryTransferSourceType } from '../../../../../shared/unified-library';
-import { PopoutContextMenuPortal } from '../../../../hooks/host-portals';
+import {
+  navigatePopoutMenu,
+  PopoutContextMenuPortal,
+  portalEventIsolationProps,
+} from '../../../../hooks/host-portals';
+import { cn } from '../../../../lib/cn';
 import { readScoreEntryXml } from '../score/layer-groups/score-clipboard-utils';
 import { isNodeLike } from '../../../../utils/cross-realm-dom';
+import { isContextMenuKey, openKeyboardContextMenu } from '../../../../utils/keyboard-context-menu';
 import { useHostDocument } from '../../../../hooks/use-host-document';
 import CommitNumberInput from '../../../CommitNumberInput';
+import ClipDestinationDialog, { type ClipDestinationSource } from '../clips/ClipDestinationDialog';
+import { ClipsMenuItem } from '../clips/ClipsMenuItem';
 
 export default function LiveSpaceTab(): React.ReactElement {
   const loaded = useProjectStore((state) => state.loaded);
@@ -50,10 +58,18 @@ export default function LiveSpaceTab(): React.ReactElement {
   const clearTrigger = useBlueLiveStore((s) => s.clearTrigger);
 
   const [selectedCol, setSelectedCol] = useState(-1);
+  const [clipDestination, setClipDestination] = useState<ClipDestinationSource | null>(null);
   const [selectedRow, setSelectedRow] = useState(-1);
   const [selectedSetIndex, setSelectedSetIndex] = useState(-1);
   const [hoveredSetIndex, setHoveredSetIndex] = useState(-1);
   const rootRef = useRef<HTMLDivElement>(null);
+  const copySourceFocus = useRef<HTMLDivElement>(null);
+  const getCopyFocusFallback = useCallback(
+    () =>
+      rootRef.current?.querySelector<HTMLElement>('[data-blue-live-cell][tabindex="0"]') ??
+      rootRef.current,
+    [],
+  );
   const scoreObjectClipboard = useScoreSelectionStore((state) => state.clipboard);
   const copyScoreObjects = useScoreSelectionStore((state) => state.copySelected);
   const libraryClipboard = useLibraryStore((state) => state.clipboard);
@@ -133,6 +149,7 @@ export default function LiveSpaceTab(): React.ReactElement {
     async (cell: LiveObjectCellSnapshot | null): Promise<boolean> => {
       if (!cell || !cell.hasSoundObject) return false;
       const copySessionId = useProjectStore.getState().sessionId;
+      const generation = useScoreSelectionStore.getState().beginClipboardAction();
       let serializedXml = cell.serializedXml;
       if (serializedXml === undefined && window.blueAPI?.readScoreObjectXml) {
         serializedXml =
@@ -163,7 +180,7 @@ export default function LiveSpaceTab(): React.ReactElement {
         liveObjectId: cell.uniqueId,
       });
       if (!captured || useProjectStore.getState().sessionId !== copySessionId) return false;
-      copyScoreObjects([entry]);
+      copyScoreObjects([entry], generation);
       return true;
     },
     [captureBlueLiveSoundObject, copyScoreObjects, projectSessionId],
@@ -861,16 +878,34 @@ export default function LiveSpaceTab(): React.ReactElement {
                         <ContextMenu.Trigger asChild>
                           <div
                             data-blue-live-cell
+                            role="button"
+                            tabIndex={cell?.hasSoundObject ? 0 : -1}
+                            aria-label={cell?.displayName || `Live cell ${ci + 1}, ${ri + 1}`}
+                            aria-current={isSelected || undefined}
+                            aria-haspopup="menu"
                             data-column={ci}
                             data-row={ri}
                             data-flashing={flashingCellPhase === undefined ? undefined : 'true'}
-                            className={
+                            className={cn(
+                              'focus-visible:outline-2 focus-visible:outline-app-focus focus-visible:-outline-offset-2',
                               flashingCellPhase === undefined
                                 ? undefined
-                                : `blue-live-cell--flashing blue-live-cell--flashing-${flashingCellPhase}`
-                            }
+                                : `blue-live-cell--flashing blue-live-cell--flashing-${flashingCellPhase}`,
+                            )}
                             onClick={() => selectCellForEditing(ci, ri, cell)}
-                            onContextMenu={() => setTargetCell(ci, ri)}
+                            onContextMenu={(event) => {
+                              copySourceFocus.current = event.currentTarget;
+                              event.currentTarget.focus();
+                            }}
+                            onKeyDown={(event) => {
+                              if (isContextMenuKey(event)) {
+                                openKeyboardContextMenu(event);
+                              } else if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault();
+                                selectCellForEditing(ci, ri, cell);
+                                event.currentTarget.focus();
+                              }
+                            }}
                             onDoubleClick={() => handleToggleEnabled(ci, ri, cell)}
                             style={{
                               height: '24px',
@@ -912,6 +947,8 @@ export default function LiveSpaceTab(): React.ReactElement {
                           <ContextMenu.Content
                             className="editor-context-menu"
                             data-blue-live-cell-menu
+                            onKeyDownCapture={navigatePopoutMenu}
+                            {...portalEventIsolationProps}
                           >
                             <ContextMenu.Sub>
                               <ContextMenu.SubTrigger className="editor-context-menu__item editor-context-menu__subtrigger">
@@ -919,7 +956,11 @@ export default function LiveSpaceTab(): React.ReactElement {
                                 <ChevronRight className="w-3.5 h-3.5 opacity-60" />
                               </ContextMenu.SubTrigger>
                               <PopoutContextMenuPortal>
-                                <ContextMenu.SubContent className="editor-context-menu">
+                                <ContextMenu.SubContent
+                                  className="editor-context-menu"
+                                  onKeyDownCapture={navigatePopoutMenu}
+                                  {...portalEventIsolationProps}
+                                >
                                   {BLUE_LIVE_SOUND_OBJECT_TYPES.map((objectType) => (
                                     <ContextMenu.Item
                                       key={objectType}
@@ -966,6 +1007,22 @@ export default function LiveSpaceTab(): React.ReactElement {
                             >
                               Copy
                             </ContextMenu.Item>
+                            <ClipsMenuItem
+                              as={ContextMenu.Item}
+                              label="Copy to Clips…"
+                              disabledReason={
+                                cell?.hasSoundObject
+                                  ? undefined
+                                  : 'This Live cell has no SoundObject to copy.'
+                              }
+                              onSelect={() => {
+                                if (cell?.hasSoundObject)
+                                  setClipDestination({
+                                    kind: 'blueLive',
+                                    liveObjectId: cell.uniqueId,
+                                  });
+                              }}
+                            />
                             <ContextMenu.Item
                               className="editor-context-menu__item"
                               disabled={!canPasteCell}
@@ -1032,6 +1089,14 @@ export default function LiveSpaceTab(): React.ReactElement {
           </div>
         </div>
       </div>
+      {clipDestination && (
+        <ClipDestinationDialog
+          source={clipDestination}
+          onClose={() => setClipDestination(null)}
+          returnFocus={copySourceFocus.current}
+          getFallbackFocus={getCopyFocusFallback}
+        />
+      )}
     </div>
   );
 }

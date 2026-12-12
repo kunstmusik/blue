@@ -16,10 +16,23 @@ constexpr int BLUE_ENGINE_CAPABILITIES_SCHEMA_VERSION = 1;
 constexpr const char* BLUE_ENGINE_AUTOMATION_DECIMAL_FEATURE = "automation-decimal-v1";
 constexpr const char* BLUE_ENGINE_OWNER_LIVENESS_FEATURE = "owner-liveness-v1";
 // Batch channel set/get commands (Protocol.h BATCH_SET/BATCH_GET_CHANNELS).
+constexpr const char* BLUE_ENGINE_GATE_WRITE_FEATURE = "batch-gate-writes-v1";
 constexpr const char* BLUE_ENGINE_BATCH_CHANNELS_FEATURE = "batch-channels-v1";
 // Batch automation create/update commands (Protocol.h BATCH_CREATE/BATCH_UPDATE_AUTOMATIONS).
 constexpr const char* BLUE_ENGINE_BATCH_AUTOMATIONS_FEATURE = "batch-automations-v1";
 constexpr const char* BLUE_ENGINE_MIXER_METERING_FEATURE = "mixer-metering-v1";
+constexpr const char* BLUE_ENGINE_RUNTIME_CHANNEL_ORDER_FEATURE = "runtime-score-channel-order-v1";
+constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_WIDE_PFIELDS_FEATURE = "runtime-score-wide-pfields-v1";
+constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEATURE = "runtime-score-clips-v5";
+constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE = "runtime-score-clips-feedback-v1";
+constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_FEATURE = "runtime-score-shared-v1";
+constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_STOCK_FEATURE = "runtime-score-shared-stock-v1";
+constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE = "runtime-score-shared-clip-phase-v1";
+constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_FEATURE = "runtime-score-v6";
+constexpr const char* BLUE_ENGINE_LIVE_MIXER_FEATURE = "live-mixer-v1";
+constexpr const char* BLUE_ENGINE_LIVE_MIXER_INSTR_FEATURE = "live-mixer-instr-v1";
+constexpr const char* BLUE_ENGINE_LIVE_MIXER_FAILURE_FEATURE = "live-mixer-failure-v1";
+constexpr const char* BLUE_ENGINE_LIVE_MIXER_CAPACITY_FEATURE = "live-mixer-capacity-v1";
 
 std::string engineCapabilitiesJson();
 std::string csoundProbeJson(const CsoundLoadReport &report);

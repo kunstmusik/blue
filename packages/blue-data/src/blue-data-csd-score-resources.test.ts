@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { BlueX7 } from './instruments/blue-x7';
 import { BlueSynthBuilder } from './instruments/blue-synth-builder';
+import { AudioClip } from './score/audio/audio-clip';
+import { TrackLayerGroup } from './score/track/track-layer-group';
+import { JavaScriptObject } from './sound-objects/javascript-object';
+import type { TrackItem } from './score/track/track';
 import { Channel } from './mixer/channel';
 import { OpcodeDefinition } from './opcodes/opcode-definition';
 import { createTrackFixture } from './score/track/track-test-fixtures';
@@ -11,6 +15,33 @@ import { TimeBehavior } from './sound-objects/time-behavior';
 import { TimeDuration } from './time/time-duration';
 
 describe('score-generated CSD resources', () => {
+  it('compiles the same realtime and disk CSD with dormant scripts and offline media', async () => {
+    const { data, track } = createTrackFixture({ includeClip: false });
+    const group = data
+      .getScore()
+      .find((entry): entry is TrackLayerGroup => entry instanceof TrackLayerGroup)!;
+    const before = data.toCSD();
+    const realtime = data.toRealtimePlaybackCSD().csdText;
+    const js = new JavaScriptObject();
+    js.setJavaScriptCode('throw new Error("Do not execute a dormant clip")');
+    const offline = new AudioClip();
+    offline.setAudioFile('missing-dormant-audio.wav');
+    for (const [index, item] of ([js, offline] satisfies TrackItem[]).entries()) {
+      item.setSubjectiveDuration(TimeDuration.beats(2));
+      const row = data.getClips().addScene();
+      data.getClips().setCell(row.id, {
+        kind: 'clip',
+        id: `dormant-${index}`,
+        groupId: group.getUniqueId(),
+        trackId: track.getUniqueId(),
+        mode: 'oneShot',
+        item,
+      });
+    }
+    expect(data.toCSD()).toBe(before);
+    expect(await data.toCSDAsync()).toBe(before);
+    expect(data.toRealtimePlaybackCSD().csdText).toBe(realtime);
+  });
   it('collects conflicting hybrid UDOs and late tables while preserving Track, named send and direct outputs', async () => {
     const { data, track } = createTrackFixture({ includeClip: false, includeSoundObject: false });
     data.getMixer().setPanningEnabled(false);

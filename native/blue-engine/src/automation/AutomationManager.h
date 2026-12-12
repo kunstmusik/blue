@@ -49,6 +49,13 @@ public:
     // Called once per k-cycle, before csoundPerformKsmps()
     void process(int64_t currentSample, double sampleRate);
 
+    // Runtime Score definitions use project beats as their time coordinate.
+    void processAtProjectBeat(double beat);
+
+    // Control thread, before publishing a detached Runtime Score manager.
+    // A missing channel name belongs to the prepared snapshot.
+    const std::string* bindProjectChannels(uint64_t bindingGeneration);
+
 #ifdef BLUE_ENGINE_TESTING
     // Test-only seam for the Java parity corpus. Runtime callers enter through
     // the integer sample boundary above; fixture times are arbitrary binary64
@@ -87,6 +94,7 @@ private:
                     bool& valid);
 
     void processElapsed(double elapsed);
+    void resolveChannel(ActiveAutomation& active, uint64_t generation);
 
     void rebuildActiveAutomations(const std::shared_ptr<const AutomationList>& list);
 

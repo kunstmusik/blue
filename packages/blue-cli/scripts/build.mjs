@@ -13,6 +13,8 @@ fs.mkdirSync(path.dirname(outFile), { recursive: true });
 await build({
   entryPoints: [path.join(rootDir, 'src', 'cli.ts')],
   bundle: true,
+  // Track placement metadata is keyed by registered SoundObject class names.
+  keepNames: true,
   platform: 'node',
   target: ['node22'],
   format: 'cjs',

@@ -32,6 +32,8 @@ export interface McpPlaybackControllerDeps {
   readonly getCurrentReceipt: () => McpDocumentReceipt | null;
   readonly isEngineAvailable: () => boolean;
   readonly isCurrentlyPlaying: () => boolean;
+  /** Includes Clips-first playback even before Score participates. */
+  readonly isTransportActive?: () => boolean;
   /** Document ID currently playing in the engine, or null if stopped/unknown. */
   readonly getPlayingDocumentId: () => string | null;
   /**
@@ -286,7 +288,7 @@ export function createGuardedMcpPlaybackController(
     const admission = checkAccessAndReceipt(auth, expectedReceipt);
     if (!admission.ok) return admission;
 
-    if (!deps.isCurrentlyPlaying()) {
+    if (!(deps.isTransportActive?.() ?? deps.isCurrentlyPlaying())) {
       activePerformance = null;
       return ok({
         receipt: admission.value,

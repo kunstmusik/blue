@@ -11,3 +11,5 @@ These Creative Commons notices apply to the named Dave Seidel compositions and t
 | Triune [disquiet0062-lifeofsine] | [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/) |
 
 The original project files carry the copyright and attribution details. BY-NC works are licensed for noncommercial use only. Examples without a separate notice were distributed under the original Java Blue repository's GPL-2.0-or-later grant; those prior permissions remain. Current Blue3-authored code follows the GPL-3.0-or-later default unless a file states otherwise.
+
+Blue's copy of Aurora corrects a missing comma in the Fibonacci wavetable's GEN09 argument list.

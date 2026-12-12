@@ -2,6 +2,7 @@ import type { PanelDescriptor } from './panel-registry';
 import { getPanel } from './panel-registry';
 import PlaceholderPanel from './panels/PlaceholderPanel';
 import BlueLivePanel from './panels/BlueLivePanel';
+import ClipsPanel from './panels/ClipsPanel';
 import MidiInputPanel from './panels/MidiInputPanel';
 import GlobalOrchestraPanel from './panels/GlobalOrchestraPanel';
 import GlobalScorePanel from './panels/GlobalScorePanel';
@@ -63,6 +64,8 @@ export default function WorkbenchPanelContent({
       return <UserDefinedOpcodePanel />;
     case 'BlueLiveTopComponent':
       return <BlueLivePanel />;
+    case 'ClipsTopComponent':
+      return <ClipsPanel />;
     case 'MidiInputPanelTopComponent':
       return <MidiInputPanel />;
     case 'VirtualKeyboardTopComponent':

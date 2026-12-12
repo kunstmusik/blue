@@ -14,6 +14,55 @@ import {
 } from './engine-session.test-support';
 
 describe('EngineSession lifecycle and ordering', () => {
+  it.each([
+    { kind: 'realtime', stdin: 'pipe' },
+    { kind: 'blue-live', stdin: 'ignore' },
+  ] as const)('starts $kind with $stdin for stdin', async ({ kind, stdin }) => {
+    const child = new FakeChildProcess(200);
+    const spawn = vi.fn(() => child as never);
+    const session = new EngineSession(
+      { kind, enginePath: 'blue-engine' },
+      { spawn, registerManifest: async () => 'test', removeManifest: async () => {} },
+    );
+    await session.spawn();
+    expect(spawn).toHaveBeenCalledWith(
+      'blue-engine',
+      expect.any(Array),
+      expect.objectContaining({
+        stdio: [stdin, 'pipe', 'pipe'],
+      }),
+    );
+    child.emitExit(0, null);
+    await session.shutdown('test-complete');
+  });
+
+  it('starts the realtime child with the verified library in its private environment', async () => {
+    const registry = new FakeProcessRegistry();
+    const child = new FakeChildProcess(200);
+    const library = '/configured/stock/csound';
+    const spawn = vi.fn(() => child as never);
+    const session = new EngineSession(
+      { kind: 'realtime', enginePath: 'blue-engine', csoundLibraryPath: library },
+      {
+        spawn,
+        registerManifest: (record) => registry.registerEngineProcess(record),
+        removeManifest: (file) => registry.removeEngineProcessRecord(file),
+      },
+    );
+    const initial = process.env.LIBCSOUND_PATH;
+    await session.spawn();
+    expect(spawn).toHaveBeenCalledWith(
+      'blue-engine',
+      expect.not.arrayContaining(['--csound-library']),
+      expect.objectContaining({
+        env: expect.objectContaining({ LIBCSOUND_PATH: library, PATH: process.env.PATH }),
+      }),
+    );
+    expect(process.env.LIBCSOUND_PATH).toBe(initial);
+    child.emitExit(0, null);
+    await session.shutdown('test-complete');
+  });
+
   it('passes the local client endpoints explicitly to the TCP listener', () => {
     const session = new EngineSession({
       kind: 'realtime',
@@ -325,6 +374,16 @@ describe('EngineSession lifecycle and ordering', () => {
       'engine-unavailable',
     );
     expect(classifyProcessError(null, '', 127)).toBe('engine-unavailable');
+  });
+
+  it('classifies bind collisions with or without the Windows stderr line', () => {
+    expect(classifyProcessError(null, '', 73)).toBe('address-contention');
+    expect(
+      classifyProcessError(
+        null,
+        'Failed to bind control socket to tcp://127.0.0.1:5555: Address in use',
+      ),
+    ).toBe('address-contention');
   });
 
   it('completes shutdown cleanly when called before spawn instead of reporting cleanup failure', async () => {

@@ -1317,16 +1317,12 @@ export default function ScoreTimeCanvas({
     const target = entries.length === 1 ? entries[0]!.editorTarget : undefined;
     const location = target?.location ?? target?.sourceInstanceLocation;
     const selectionId = target?.selectionId;
-    copySelected(entries);
+    const generation = copySelected(entries);
     if (canHydrateClipboardEntries(entries)) {
       void hydrateClipboardEntriesXml(entries).then((hydrated) => {
         if (useProjectStore?.getState?.()?.sessionId !== copySessionId) return;
-        const current = useScoreSelectionStore.getState().clipboard;
-        if (
-          current.length === entries.length &&
-          current.every((item, idx) => item.objectId === entries[idx]?.objectId)
-        ) {
-          copySelected(hydrated);
+        if (useScoreSelectionStore.getState().clipboardGeneration === generation) {
+          copySelected(hydrated, generation);
           if (location && !clipboardNeedsXmlHydration(hydrated)) {
             void captureScoreSoundObject({
               projectSessionId,
@@ -1358,6 +1354,7 @@ export default function ScoreTimeCanvas({
     const entries = getSelectedEntries();
     if (entries.length > 0) {
       const cutSessionId = useProjectStore?.getState?.()?.sessionId;
+      const generation = useScoreSelectionStore.getState().beginClipboardAction();
       const getEffectiveRevision = (): number =>
         getEffectiveProjectDocumentRevision(projectSessionId, projectRevision);
       const targets = entries
@@ -1382,7 +1379,7 @@ export default function ScoreTimeCanvas({
       const location = singleTarget?.location ?? singleTarget?.sourceInstanceLocation;
       const selectionId = singleTarget?.selectionId;
       if (!needsXml && !location) {
-        copySelected(entries);
+        copySelected(entries, generation);
         removeTargets();
         return;
       }
@@ -1403,7 +1400,7 @@ export default function ScoreTimeCanvas({
           : true;
         if (useProjectStore?.getState?.()?.sessionId !== cutSessionId) return;
         if (!captured) return;
-        copySelected(hydrated);
+        copySelected(hydrated, generation);
         removeTargets();
       })();
     }

@@ -1,4 +1,7 @@
 import type { BarRendererProps } from './renderer-registry';
+import { useMemo } from 'react';
+import { isSyncedAudioClipMode } from '@blue/data';
+import { beatsToSeconds } from '../../../../../time/time-unit-logic';
 import {
   argbToRGB,
   brighten,
@@ -30,7 +33,9 @@ function alphaGradientStyle(rgb: number, alpha: number): string {
 export default function AudioClipBar({
   item,
   audioClipPreview,
+  audioClipClock,
   startBeats = item.startBeats,
+  timelineStartBeats = startBeats,
   selected,
   pixelsPerBeat,
   pixelsPerSecond,
@@ -38,6 +43,29 @@ export default function AudioClipBar({
   durationBeats,
 }: BarRendererProps) {
   const br = item.barRenderer;
+  const width = Math.max(durationBeats * pixelsPerBeat, 4);
+  const sourceStart =
+    audioClipPreview?.sourceStartSeconds ??
+    (br.kind === 'audioClip' ? br.sourceStartSeconds : undefined);
+  const sourceEnd =
+    audioClipPreview?.sourceEndSeconds ??
+    (br.kind === 'audioClip' ? br.excerpt?.endSeconds : undefined);
+  const sourceSecondsAtPixel = useMemo(() => {
+    if (br.kind !== 'audioClip' || sourceStart === undefined) return undefined;
+    if (audioClipClock && !isSyncedAudioClipMode(br.excerpt?.mode)) {
+      const firstSecond = beatsToSeconds(timelineStartBeats, audioClipClock);
+      const elapsed = (pixel: number) =>
+        beatsToSeconds(timelineStartBeats + pixel / Math.max(1, pixelsPerBeat), audioClipClock) -
+        firstSecond;
+      if (!br.reverse) return (pixel: number) => Math.max(0, sourceStart) + elapsed(pixel);
+      const firstSourceSecond = sourceEnd ?? (br.sourceDurationSeconds ?? 0) - sourceStart;
+      return (pixel: number) => firstSourceSecond - elapsed(pixel + 0.5);
+    }
+    if (br.reverse && sourceEnd !== undefined) {
+      return (pixel: number) => sourceEnd - ((pixel + 0.5) / width) * (sourceEnd - sourceStart);
+    }
+    return undefined;
+  }, [audioClipClock, timelineStartBeats, br, pixelsPerBeat, sourceEnd, sourceStart, width]);
   if (br.kind !== 'audioClip') return null;
 
   const barHeight = rowHeight;
@@ -71,31 +99,46 @@ export default function AudioClipBar({
   }
 
   const left = startBeats * pixelsPerBeat;
-  const width = Math.max(durationBeats * pixelsPerBeat, 4);
   const h = barHeight - 4;
+  const excerptLength =
+    sourceEnd === undefined || sourceStart === undefined ? undefined : sourceEnd - sourceStart;
   const fadeOverlayTop = 2;
   const fadeOverlayLeft = 1;
   const fadeOverlayHeight = Math.max(h, 1);
 
   const fadeInBeats = audioClipPreview?.fadeInBeats ?? br.fadeInBeats;
   const fadeOutBeats = audioClipPreview?.fadeOutBeats ?? br.fadeOutBeats;
-  const fadeInPoly =
-    fadeInBeats > 0
-      ? buildFadePolygon(fadeInBeats, pixelsPerBeat, barHeight, br.fadeInType, true, 0)
-      : null;
-
+  const legacy = br.legacyFadeOverlay;
+  const legacyGate = legacy ? Math.min(width, legacy.audibleEndBeats * pixelsPerBeat) : undefined;
+  const fadeInPoly = buildFadePolygon(
+    audioClipPreview?.fadeInBeats ?? legacy?.fadeInEndBeats ?? fadeInBeats,
+    pixelsPerBeat,
+    barHeight,
+    br.fadeInType,
+    true,
+    0,
+    audioClipPreview?.fadeInBeats === undefined ? legacyGate : undefined,
+  );
   const fadeOutOffset = width - Math.round(fadeOutBeats * pixelsPerBeat);
   const fadeOutPoly =
-    fadeOutBeats > 0
+    legacy && audioClipPreview?.fadeOutBeats === undefined
       ? buildFadePolygon(
+          legacy.fadeOutEndBeats - legacy.fadeOutStartBeats,
+          pixelsPerBeat,
+          barHeight,
+          br.fadeOutType,
+          false,
+          Math.round(legacy.fadeOutStartBeats * pixelsPerBeat),
+          legacyGate,
+        )
+      : buildFadePolygon(
           fadeOutBeats,
           pixelsPerBeat,
           barHeight,
           br.fadeOutType,
           false,
           Math.max(0, fadeOutOffset),
-        )
-      : null;
+        );
 
   return (
     <div
@@ -118,18 +161,25 @@ export default function AudioClipBar({
         <WaveformBody
           waveformKey={br.waveformKey}
           filePath={br.audioFilePath}
-          pixelSecond={pixelsPerSecond ?? pixelsPerBeat}
+          owner="score"
+          sourceStartSeconds={sourceStart}
+          sourceSecondsAtPixel={sourceSecondsAtPixel}
+          sourceSecondsPerPixel={excerptLength === undefined ? undefined : excerptLength / width}
+          pixelSecond={
+            br.excerpt || sourceSecondsAtPixel ? 128 : (pixelsPerSecond ?? pixelsPerBeat)
+          }
           pixelsPerBeat={pixelsPerBeat}
-          timelineLeftPx={left}
+          timelineLeftPx={timelineStartBeats * pixelsPerBeat}
           width={Math.max(width - 2, 0)}
           height={Math.max(h, 1)}
           color={waveColor}
           startOffsetBeats={audioClipPreview?.fileStartTimeBeats ?? br.fileStartTimeBeats}
-          looping={br.looping}
+          looping={!br.excerpt && br.looping}
         />
       )}
       {fadeInPoly && (
         <svg
+          data-audio-fade="in"
           style={{
             position: 'absolute',
             top: fadeOverlayTop,
@@ -146,6 +196,7 @@ export default function AudioClipBar({
       )}
       {fadeOutPoly && (
         <svg
+          data-audio-fade="out"
           style={{
             position: 'absolute',
             top: fadeOverlayTop,

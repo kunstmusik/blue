@@ -74,7 +74,7 @@ describe('Track mixer routing', () => {
       withoutMixer,
     );
     const directText = instrumentText(withoutMixer, String(directInstrument));
-    expect(directText).toContain('outc a1, a2');
+    expect(directText).toContain('outc aDirectL, aDirectR');
     expect(directText).not.toContain('ga_bluemix_');
   });
 
@@ -92,7 +92,7 @@ describe('Track mixer routing', () => {
       compileData,
     );
     const text = instrumentText(compileData, String(instrumentId));
-    expect(text).toContain('outc a1, a2');
+    expect(text).toContain('outc aDirectL, aDirectR');
     expect(text).not.toContain('ga_bluemix_');
     expect(text).not.toContain('ga_bluesub_');
   });

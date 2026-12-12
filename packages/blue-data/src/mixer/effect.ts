@@ -21,7 +21,21 @@ import { UDOStyle } from '../opcodes/udo-style';
 import { appendUserDefinedOpcodes } from '../opcodes/udo-utilities';
 import { replaceOpcodeNames } from '../utilities/text';
 
+let nextEffectRuntimeIdentity = 1;
+
+const PRIVATE_EFFECT_TOKENS = new RegExp(
+  [
+    /"(?:\\.|[^"\\])*"|\{\{[\s\S]*?\}\}|\/\*[\s\S]*?\*\/|\/\/[^\n]*|;[^\n]*/.source,
+    /#[ \t]*define[ \t]+[A-Za-z_][A-Za-z0-9_]*(?:\([^#)]*\))?/.source,
+    /#[ \t]*(?:undef|ifn?def)[ \t]+[A-Za-z_][A-Za-z0-9_]*/.source,
+    /\$`?[A-Za-z_][A-Za-z0-9_`]*/.source,
+    /[A-Za-z_][A-Za-z0-9_]*/.source,
+  ].join('|'),
+  'g',
+);
+
 export class Effect implements BlueDataObject {
+  private _runtimeIdentity = `effect-${nextEffectRuntimeIdentity++}`;
   private _name = 'New Effect';
   private _enabled = true;
   private _numIns = 2;
@@ -32,6 +46,16 @@ export class Effect implements BlueDataObject {
   private _parameters: Parameter[] = [];
   private _opcodeList = new OpcodeList();
   private _comments = '';
+
+  /** Returns the session-local owner ID used by an interactive mixer. It is never saved to XML. */
+  getRuntimeIdentity(): string {
+    return this._runtimeIdentity;
+  }
+
+  /** Sets the editor's session-local owner ID. Moves and history preserve this ID. */
+  setRuntimeIdentity(identity: string): void {
+    this._runtimeIdentity = identity;
+  }
 
   /** Returns the name stored on the effect. */
   getName(): string {
@@ -124,32 +148,20 @@ export class Effect implements BlueDataObject {
   /**
    * Generate a UDO from this effect's code.
    * Returns the UDO as a CSD string, using classic or modern style.
+   * @param privateName - Optional generated opcode name. Dependencies are also private to this name.
    */
-  generateUDO(effectId: number, parameters?: Parameter[], udoList?: OpcodeList): string {
+  generateUDO(
+    effectId: number,
+    parameters?: Parameter[],
+    udoList?: OpcodeList,
+    privateName?: string,
+  ): string {
     if (!this._code) return '';
 
-    const replacementParameters = parameters ?? this._parameters;
-    const udoReplacementValues = udoList
-      ? appendUserDefinedOpcodes(this._opcodeList, udoList)
-      : null;
-
-    // Compile BSB widget replacements
-    const unit = new BSBCompilationUnit();
-    this._graphicInterface.collectReplacements(unit, replacementParameters);
-    let compiledCode = unit.replaceBSBValues(this._code);
-
-    // If GI didn't load (async), fall back to parameter-based replacement
-    if (compiledCode.includes('<')) {
-      compiledCode = this.compileWithParameters(compiledCode, replacementParameters);
-    }
-
-    if (udoReplacementValues && udoReplacementValues.size > 0) {
-      compiledCode = replaceOpcodeNames(udoReplacementValues, compiledCode);
-    }
-
+    const compiledCode = this.compileProcessingCode(parameters, udoList, privateName);
     const udo = new OpcodeDefinition();
-    udo.setName(`blueEffect${effectId}`);
-    udo.setCommentText(this._name);
+    udo.setName(privateName ?? `blueEffect${effectId}`);
+    if (!privateName) udo.setCommentText(this._name);
     udo.setStyle(this._style);
 
     const inArgs = [];
@@ -165,7 +177,6 @@ export class Effect implements BlueDataObject {
       udo.setInputArguments('');
       udo.setCode(`${inArgs.join(',')}\txin\n\n${compiledCode}\n\nxout\t${outArgs.join(',')}\n\n`);
     } else {
-      // Modern style
       const outTypes = this._getCommaSeparatedSigTypes(this._numOuts);
       udo.setInputArguments(inArgs.join(', '));
       udo.setOutTypes(outTypes);
@@ -174,6 +185,49 @@ export class Effect implements BlueDataObject {
     }
 
     return udo.generateCode();
+  }
+
+  /** Compiles the authored processing statements and appends their dependencies without wrapping audio I/O. */
+  compileProcessingCode(
+    parameters?: Parameter[],
+    udoList?: OpcodeList,
+    privateName?: string,
+  ): string {
+    const replacementParameters = parameters ?? this._parameters;
+    const udoReplacementValues =
+      udoList && !privateName ? appendUserDefinedOpcodes(this._opcodeList, udoList) : null;
+
+    // Compile BSB widget replacements
+    const unit = new BSBCompilationUnit();
+    this._graphicInterface.collectReplacements(unit, replacementParameters);
+    let compiledCode = unit.replaceBSBValues(this._code);
+
+    // If GI didn't load (async), fall back to parameter-based replacement
+    if (compiledCode.includes('<')) {
+      compiledCode = this.compileWithParameters(compiledCode, replacementParameters);
+    }
+
+    if (udoReplacementValues && udoReplacementValues.size > 0) {
+      compiledCode = replaceOpcodeNames(udoReplacementValues, compiledCode);
+    }
+
+    if (privateName && udoList) {
+      const dependencies = new OpcodeList(this._opcodeList).getOpcodes();
+      const names = new Map(
+        dependencies.map((dependency, index) => [
+          dependency.getName(),
+          `${privateName}_dependency_${index}`,
+        ]),
+      );
+      for (const dependency of dependencies) {
+        dependency.setName(names.get(dependency.getName())!);
+        dependency.setCode(replacePrivateEffectOpcodeNames(dependency.getCode(), names));
+        udoList.addOpcode(dependency);
+      }
+      compiledCode = replacePrivateEffectOpcodeNames(compiledCode, names);
+    }
+
+    return compiledCode;
   }
 
   private _getSigTypes(num: number): string {
@@ -315,6 +369,7 @@ export class Effect implements BlueDataObject {
 
   deepCopy(mode: CopyMode = 'duplication'): BlueDataObject {
     const copy = new Effect();
+    if (mode === 'history') copy._runtimeIdentity = this._runtimeIdentity;
     copy._name = this._name;
     copy._enabled = this._enabled;
     copy._numIns = this._numIns;
@@ -327,4 +382,11 @@ export class Effect implements BlueDataObject {
     copy._opcodeList = OpcodeList.loadFromXML(this._opcodeList.saveAsXML());
     return copy;
   }
+}
+
+function replacePrivateEffectOpcodeNames(code: string, names: ReadonlyMap<string, string>): string {
+  if (names.size === 0) return code;
+  // Macro names and formal arguments have their own namespace. Literal UDO
+  // calls in macro bodies still need to follow the private declaration.
+  return code.replace(PRIVATE_EFFECT_TOKENS, (token) => names.get(token) ?? token);
 }

@@ -16,9 +16,16 @@ import {
   PROJECT_HISTORY_BOUNDARY_ACK_CHANNEL,
   PROJECT_HISTORY_CANCEL_OVERSIZE_CHANNEL,
 } from '../../shared/project-history';
+import { previewClipPlacement } from '@blue/data';
+import type {
+  ClipPlacementPreviewRequest,
+  ClipPlacementPreviewResponse,
+} from '../../shared/project-editor';
+import type { ProjectSessionSnapshot } from '../project-session';
 
 export const PROJECT_DOCUMENT_IPC_CHANNELS = [
   'get-project-document',
+  'preview-clip-placement',
   'commit-project-document-patches',
   'blue-x7-effective-values',
   'update-project-document',
@@ -31,6 +38,7 @@ export const PROJECT_DOCUMENT_IPC_CHANNELS = [
   'get-score-object-editor-document',
   'read-score-object-xml',
   'select-score-object-audio-file',
+  'edit-audio-clip-media',
   'save-frozen-sound-object-copy',
   'get-named-chain-names',
   'get-named-chain',
@@ -83,4 +91,65 @@ export function registerProjectDocumentIpc(options: ProjectDocumentIpcOptions): 
       if (listener) scope.on(channel, listener);
     }
   });
+}
+
+const CLIP_PREVIEW_FIELDS = new Set([
+  'documentId',
+  'sessionId',
+  'revision',
+  'sceneId',
+  'clipId',
+  'startBeat',
+  'durationBeats',
+]);
+
+export function getClipPlacementPreview(
+  project: Readonly<ProjectSessionSnapshot>,
+  input: unknown,
+): ClipPlacementPreviewResponse {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, reason: 'Invalid placement preview request.' };
+  }
+  const request = input as Partial<ClipPlacementPreviewRequest>;
+  if (
+    Object.keys(request).some((key) => !CLIP_PREVIEW_FIELDS.has(key)) ||
+    typeof request.documentId !== 'string' ||
+    !request.documentId.trim() ||
+    !Number.isSafeInteger(request.sessionId) ||
+    !Number.isSafeInteger(request.revision) ||
+    typeof request.sceneId !== 'string' ||
+    !request.sceneId.trim() ||
+    (request.clipId !== undefined &&
+      (typeof request.clipId !== 'string' || !request.clipId.trim())) ||
+    typeof request.startBeat !== 'number' ||
+    !Number.isFinite(request.startBeat) ||
+    request.startBeat < 0 ||
+    (request.durationBeats !== undefined &&
+      (typeof request.durationBeats !== 'number' ||
+        !Number.isFinite(request.durationBeats) ||
+        request.durationBeats <= 0))
+  ) {
+    return { ok: false, reason: 'Invalid placement preview request.' };
+  }
+  const { documentId, sessionId, revision, data } = project;
+  if (
+    !data ||
+    documentId !== request.documentId ||
+    sessionId !== request.sessionId ||
+    revision !== request.revision
+  ) {
+    return { ok: false, reason: 'The project changed. Refresh the preview.' };
+  }
+  return {
+    ok: true,
+    documentId,
+    sessionId,
+    revision,
+    preview: previewClipPlacement(data, {
+      sceneId: request.sceneId,
+      clipId: request.clipId,
+      startBeat: request.startBeat,
+      durationBeats: request.durationBeats,
+    }),
+  };
 }

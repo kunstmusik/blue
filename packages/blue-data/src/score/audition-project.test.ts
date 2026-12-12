@@ -144,7 +144,7 @@ describe('createAuditionProjectCopy', () => {
     const csd = audition.toRealtimePlaybackCSD().csdText;
 
     expect(csd).toMatch(/i\d+\s+0(?:\.0)?\s+2\s+"\/fixtures\/audition\.wav"/);
-    expect(csd).toContain('outc a1, a2');
+    expect(csd).toContain('outc aDirectL, aDirectR');
     expect(csd).not.toContain('ga_bluemix_');
     expect(csd).not.toContain('ga_bluesub_');
     expect(csd).not.toContain('BlueMixer');

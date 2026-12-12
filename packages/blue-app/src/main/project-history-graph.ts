@@ -498,6 +498,7 @@ export type ProjectMutationRoot =
   | 'mixer'
   | 'score'
   | 'sObjLib'
+  | 'clips'
   | 'liveData'
   | 'opcodeList'
   | 'projectProperties'

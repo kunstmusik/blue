@@ -1,7 +1,7 @@
 import * as Select from '@radix-ui/react-select';
 import { Check, ChevronDown, ChevronUp } from 'lucide-react';
-import type { ReactNode } from 'react';
-import { useState } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
+import { useRef, useState } from 'react';
 import { PopoutSelectPortal, portalEventIsolationProps } from '../hooks/host-portals';
 import { cn } from '../lib/cn';
 
@@ -39,6 +39,22 @@ function encodeValue(value: string | number): string {
   return value === '' ? EMPTY_OPTION_VALUE : String(value);
 }
 
+function navigateHostOptions(event: KeyboardEvent<HTMLDivElement>): void {
+  const { key, currentTarget: listbox } = event;
+  if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End') return;
+  // Radix checks the main document's focus, even when the list lives in a popout.
+  const options = [
+    ...listbox.querySelectorAll<HTMLElement>('[role="option"]:not([data-disabled])'),
+  ];
+  const current = options.findIndex((option) => option === listbox.ownerDocument.activeElement);
+  const last = options.length - 1;
+  const previous = current === -1 ? last : Math.max(0, current - 1);
+  const next = Math.min(current + 1, last);
+  const indices = { Home: 0, End: last, ArrowDown: next, ArrowUp: previous };
+  event.preventDefault();
+  options[indices[key]]?.focus();
+}
+
 /**
  * Blue's application-owned select control. Radix owns native-equivalent
  * keyboard, typeahead, focus, and selection semantics; this module owns the
@@ -58,7 +74,9 @@ export function AppSelect({
   ...triggerProps
 }: AppSelectProps): React.ReactElement {
   const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const selectedOption = options.find((option) => String(option.value) === String(value));
+  const modal = open ? triggerRef.current?.closest<HTMLDialogElement>('dialog[open]') : null;
 
   return (
     <Select.Root
@@ -75,6 +93,7 @@ export function AppSelect({
     >
       <Select.Trigger
         {...triggerProps}
+        ref={triggerRef}
         disabled={disabled}
         className={cn(TRIGGER_CLASS, className)}
       >
@@ -84,11 +103,16 @@ export function AppSelect({
         </Select.Icon>
       </Select.Trigger>
       {open ? (
-        <PopoutSelectPortal>
+        <PopoutSelectPortal container={modal}>
           <Select.Content
             position="popper"
             sideOffset={4}
             collisionPadding={8}
+            onKeyDown={
+              modal || triggerRef.current?.ownerDocument !== document
+                ? navigateHostOptions
+                : undefined
+            }
             className={cn(
               'z-[1000] min-w-[var(--radix-select-trigger-width)] max-w-[var(--radix-select-content-available-width)] overflow-hidden rounded border border-app-border bg-app-menu shadow-lg',
               contentClassName,

@@ -1,0 +1,310 @@
+# Clips and scenes
+
+Open **Window → Editors → Clips**. Each row is a **scene** and each column
+is a Track from the root [Score](score.qmd). A **bin** is where a scene and a
+Track meet. The triangle on a clip plays that clip. The triangle beside a
+scene name launches the row.
+
+![Verse launches three clips. Chorus switches the Bass to its fill, lets the drum loop carry on, and stops Cymbal.](images/clips-grid.png){fig-alt="Clips grid with Drums, Bass, and Cymbal Tracks. The Verse row has three clips. Chorus shows an outlined Keep Playing square in Drums, a Bass fill, and a filled Stop square in Cymbal."}
+
+## Create and edit a clip
+
+1. If you have no Track columns, click **Add Track Layer**. To play notes,
+   assign an instrument using the musical-note button on the Track header
+   in Score.
+2. In Clips, click **Create Scene**, then double-click the empty body of a bin
+   in that row or focus it and press **Enter**. Blue creates a **PianoRoll**
+   and opens its editor.
+3. In the **Notes** tab, hold **Shift** and drag in the grid to draw a note.
+   Add a few notes, then click the triangle to the left of the clip name.
+   Double-click the name whenever you want to reopen the editor.
+
+To choose a different [SoundObject](soundobjects.qmd), right-click an empty
+bin and select a type. The scene's **…** menu lets you rename, color,
+duplicate, reorder, or delete the row.
+
+![The empty-bin context menu lists available SoundObjects. You can also import an audio file from this menu.](images/clips-new-soundobject.png){width="65%" fig-alt="Context menu opened from the empty Drums bin in the Break scene, with PianoRoll highlighted under New SoundObject."}
+
+Click the square on the left of an empty bin to add or remove a Stop marker.
+A filled square marks **Stop**. An outlined square marks **Keep Playing**,
+so launching the scene leaves that Track’s current clip playing. Press
+**Space** on a focused empty bin to toggle the marker, or press **Shift+F10**
+to find the Stop marker action. Each marker edit is one undoable action. On
+a populated bin, **Space** launches or stops the clip.
+
+Drop a single mono or stereo WAV or AIFF from your operating system or Blue's
+File Manager onto a bin. In the bin's context menu, choose **Import audio
+file…** or **Replace with audio file…**. Open that menu from the keyboard
+with **Shift+F10**. You can import into an empty bin or replace a Stop marker
+or an occupied bin. Blue uses the project's reference or managed-copy policy
+and opens the AudioClip editor with a One-shot at
+Original speed. Undo restores the preceding bin. Managed media stays
+available for Redo and for other references.
+
+The AudioClip editor uses the same [waveform and fit controls as
+Score](score.qmd#fit-an-audioclip-to-beats). Set Source Start and Source
+End in seconds. Use **Set Downbeat** to move Source Start to the waveform
+cursor. Tab to **Beats** or **BPM**, type the source beat count or tempo,
+then press Enter or Tab to apply it. Choose **Original**, **Sync** or
+**Re-Pitch** under **Speed**. With a valid edit still focused, **File >
+Save** saves it. **Edit > Undo** restores the preceding value.
+
+A bin starts at local beat zero. The editor's **One-shot** and **Loop**
+controls choose whether the launcher repeats the bin. Either choice
+keeps the clip's source range and fit. Use **Relink…** to
+locate a moved recording. Blue verifies that the recording contains the
+authored passage before replacing the reference.
+
+At **Original** speed, a forward clip at its recorded pitch can play long files with gain, Normalize, polarity and channel edits. **Sync**, **Re-Pitch**, reverse and independent pitch shifts use a prepared excerpt.
+
+## Launch a clip or scene
+
+Click the triangle to the left of a clip's name to launch it from rest or
+while Score is playing. Its lit square stops that clip. Click a scene's
+triangle to launch the whole
+row together. For example, put drums and bass in Verse. Put a bass fill in
+the next scene and leave its drum bin blank. Launching that scene changes
+the bass while the drums carry on from their current beat.
+
+**Launch Quantization** defaults to **1 Bar**. During playback, a clip you
+launch shows a clock until the next bar line. Click the clock to cancel it,
+or launch another clip on that Track to change your choice. Scene launches
+use the same grid for incoming clips and Stop markers. Choose a note division
+for a shorter wait, or **None** for immediate switches. Blue saves this
+setting with the project. The first launch from a stopped transport starts
+immediately.
+
+**Launch Mode** chooses where the incoming clip begins. Blue saves it with
+the project independently of **Launch Quantization**.
+
+- **Trigger from Start** begins at the clip’s first beat. This is the default.
+- **Legato from Clip** takes the outgoing clip’s current beat on the same
+  Track, wrapping it into the new clip’s length. If no clip is playing on
+  that Track at the switch, the new clip starts at its beginning.
+- **Legato from Project** uses the Clips transport position wrapped to the
+  new clip’s length. With a four-bar loop launched on project bar 3, you hear
+  clip bar 3.
+
+A file-backed clip seeks into its recording. A note clip plays note attacks
+from the entry beat onward. Changing Launch Mode affects the next launch
+you request. A queued clip keeps the mode you chose when launching it.
+
+**One-shot** plays from the entry beat to the end. **Loop** continues from
+the beginning after its first pass. A synced audio Loop repeats after its
+own fitted beat length. Blue prepares audio before a launch enters the
+quantization queue. An accepted One-shot keeps the version it launched
+with. A loop keeps the current version until the updated audio is ready
+for a wrap.
+You can drag, add, or delete PianoRoll notes while a loop plays. The current
+pass finishes, then the next pass plays the latest committed edit. Other
+Tracks keep their place. Deleting all the notes leaves a silent loop. Add
+notes again to hear them on its next pass. Undo and Redo use the same timing.
+The transport's Stop button ends the performance. Score and Clips share
+the project's **Realtime** format. Projects with Tracks use a constant tempo
+for shared playback.
+
+For notes, add a note to a PianoRoll and assign an instrument to its Track.
+Clips plays the Track’s compiled instrument with its usual mixer routing.
+Open **Mixer** to see levels on the routed Track, buses and Master. A
+BlueSynthBuilder can use its interface controls, filters and user-defined
+opcodes. For example, to use `<CUTOFF>` in the instrument code, set the
+knob’s **Object Name** to `CUTOFF`. Its **Label** controls the text displayed
+on the knob.
+
+You can add, move, or remove an effect in the routed strip’s **Pre** or
+**Post** chain while a clip loops.
+A compatible addition starts when it is ready and the clip keeps looping. A
+move keeps a ringing effect going. Removing it lets its tail decay while new
+notes pass through. Undo can reconnect the effect during its tail or start a
+fresh processor afterward. [Edit an effect during playback](mixer.qmd#edit-effects-during-playback).
+
+A numeric GenericScore can address an enabled Arrangement instrument by
+number. Library Instances of playable PianoRolls and numeric GenericScores
+can also play. Instruments receive the note's numeric p-fields in their
+authored order. Use the Mixer for effects that should process both Score
+and Clips. For audio clips, use a readable mono or stereo file.
+
+If Csound reports an orchestra error, open **Output** for the full compiler
+diagnostic. Clip and scene launches leave the project and undo history intact.
+
+## Stop Tracks and keep the clock
+
+Each Track header has a **Stop** button (`Stop <track name>`). The toolbar has
+**Stop All Clips**. Both use a filled square and work by pointer or keyboard
+in docked and detached windows, independently of the selected grid cell.
+
+- **Track Stop** cancels any queued replacement on that Track and schedules its
+  sounding clip to stop at the active **Launch Quantization** boundary (using
+  the project meter for **1 Bar**, or the earliest available audio boundary when
+  set to **None**). Other Tracks stay in phase.
+- **Cancel queued stop** appears next to the Track's **Stopping** indicator
+  while a quantized stop is still waiting. Activating **Cancel** before the
+  boundary arrives keeps the outgoing clip playing at its current phase;
+  launching a new clip on that Track also supersedes its pending stop. Once the
+  stop boundary is reached, the Track remains stopped.
+- **Stop All Clips** cancels queued starts and schedules every sounding Track
+  to stop at the current grid boundary. If you change **Launch Quantization**
+  after an individual Track Stop and then choose **Stop All Clips**, all
+  still-sounding Tracks adopt the new common boundary.
+- **Direct bin Stop** on a sounding bin retains its immediate stop behavior on
+  every grid. Invoking **Track Stop** or **Stop All Clips** while the transport
+  is idle performs no project, transport, or history action.
+
+After **Stop All Clips** silences the grid, the Clips performance and musical
+clock continue advancing silently so a subsequent quantized launch locks to the
+running bar and beat. Use the main **Transport Stop** button to end the
+performance and release the clock, restoring immediate start behavior on the
+next first launch.
+
+## Score and Clips playback
+
+Launching a clip changes the source of its Track and leaves other Tracks and
+the mixer running. The Track header shows the source or a queued change
+without moving the clip grid.
+The bar along the bottom of a playing clip shows its position in the current
+loop or one-shot. It holds its position when playback is paused.
+
+Open a Track's **⋯** menu to **Return to Score** at the launch grid,
+**Return to Score Now** at the next audio block, or **Cancel queued change**.
+In the Clips toolbar, the **Score** menu offers **Return All to Score** to
+restore affected Tracks together. If Clips started the clock, choose
+**Join Score** from that menu to bring in the arrangement at the current playhead.
+**Stop All Clips** leaves Score and the clock running. **Transport Stop** ends
+the performance. The same controls work in a detached Clips panel.
+
+An effect’s automatable controls follow it when you move it. The change applies
+to Score and Clips audio routed through that strip.
+
+If Blue cannot start **Project Audio**, choose **Show details** in the
+notification to see the cause in **Output → Project Messages**.
+
+## Playback feedback
+
+Every open Clips window shares the engine's confirmed performance state and
+distinguishes queued starts, sounding clips, pending stops, and idle bins with
+accessible labels as well as visual indicators (including when a retriggered bin
+is both sounding and queued).
+
+- **Per-clip cycle phase** tracks each sounding clip's own cycle length and
+  actual entry phase across **Trigger from Start**, **Legato from Clip**, and
+  **Legato from Project**. One-shots clear on completion, and loop edits take
+  effect visually at the wrap where the new pass becomes audible. If timing
+  pauses, the bar holds the last confirmed position until a fresh position
+  arrives. Playing and queued controls stay available.
+- **Playing-scene indication** reflects which scenes actually have sounding
+  clips: silence when nothing is sounding, one row when all sounding clips
+  originated there, or a mixed indicator identifying every contributing row
+  when Tracks carry over via **Keep Playing**. Waiting starts and empty or
+  Stop cells alone do not mark a playing scene.
+## Check a clip before a performance
+
+Right-click an occupied bin or open a scene’s **…** menu
+and choose **Check Playback**. Blue opens **Output → Project Messages** with the
+result. For a scene, the report names the Track and clip for each problem. If a
+recording is missing, relink it and run **Check Playback** again.
+
+Selecting or editing a bin keeps the grid quiet. You can launch a clip directly.
+Blue checks the requested clips together when you press Play.
+
+## Cut, copy, and paste
+
+Right-click a clip or Score object and choose **Cut** or **Copy**. Right-click
+the destination and choose **Paste**. With a bin focused, use **Shift+F10** to
+open its context menu. The bin also accepts **⌘X**, **⌘C**, and **⌘V** on
+macOS, or **Ctrl+X**, **Ctrl+C**, and **Ctrl+V** on Windows and Linux.
+
+A bin holds one Track-compatible item. Pasting over a clip or Stop marker
+replaces it immediately. **Undo** restores the previous bin. A pasted Score
+item starts at the beginning of the bin as a One-shot. Pasting a clip keeps
+its Loop or One-shot setting. Cut and Paste each have their own Undo step.
+
+### Bring in a Library SoundObject
+
+Drag an entry from **User Libraries → SoundObjects** or **Project
+SoundObjects** to a bin. You can also copy the entry and choose **Paste**
+from the bin menu or press the Paste shortcut. Both sources create a
+One-shot at the beginning of the bin.
+
+A User Libraries entry creates an independent editable copy. A Project
+SoundObjects entry creates a linked [Instance](instance.qmd) of the exact
+definition in this project. Choose **Paste Independent Copy** from the bin
+menu to make a variation with its own source material. See [SoundObject
+Library](soundobject-library.qmd) for details on shared definitions.
+
+Paste uses your latest Copy or Cut from Score, Clips, or the Library. If
+that selection is unavailable or incompatible, pick a valid source and
+copy again.
+
+## Move or copy bins and scenes
+
+Drag a populated bin by its name to another scene or Track. A move leaves
+the old bin blank, where the Track will Keep Playing at the next launch.
+Hold **Option** on macOS or **Ctrl** on Windows and Linux when dropping to
+keep a copy in both bins. The drop preview identifies the destination and
+any clip or Stop marker it will replace. Either action takes one Undo step.
+Moving or replacing a clip retires any launch at its former bin. Launch the
+new bin when you want it to play.
+
+For keyboard editing, focus a populated bin and open its context menu with
+**Shift+F10**. Choose **Move to bin** or **Copy to bin**, then choose the
+destination scene and Track. The same menu lets you edit the clip's name,
+color, and placement mode or duplicate it within its Track.
+
+Drag a scene header above another scene or below the last scene to reorder
+the rows. From the focused scene's context menu, choose **Move up** or
+**Move down**.
+
+## Copy directly from Score or Blue Live
+
+To choose any compatible bin, **Copy** one Score item and **Paste** into the
+bin. To keep a root Score Track item on its own Track, choose **Copy to
+Clips…** from the item's context menu and select a scene. With the item
+focused, press **Shift+F10** to open the menu. This command leaves the
+clipboard available for your next paste.
+
+You can also copy one cell from [Blue Live's Live Space](blue-live.qmd) and
+choose its Track and scene. Each new One-shot owns an editable item, and the
+original stays where it was. A linked [Instance](instance.qmd) keeps its
+library reference. An AudioClip keeps its recording, excerpt and playback
+settings.
+
+## Place material in Score
+
+Drag a populated bin onto its own root Score Track. For a whole scene, drag
+its header to any root Score Track. The pointer selects the insertion beat
+using Score's snap setting. Each populated bin in the scene goes to its own
+Track. The initial span is the full length of the selected clip or the
+longest clip in the selected scene.
+
+To use the keyboard, focus a bin or scene header, press **Shift+F10**, and
+choose **Place in Score**. The preview starts at the current Score playhead.
+You can enter a different **Insertion beat** or **Duration in beats**.
+Choose **Refresh Preview** after changing either value, then select
+**Place in Score** to insert editable copies in one Undo step. Existing
+Score material can touch either end of a placement. Any overlap blocks the
+whole insertion.
+
+For a four-bar scene in 4/4, set a one-bar drum clip to **Loop**. Leave
+four-bar bass and a short cymbal in **One-shot**. Use insertion beat 16
+(bar five) and a 16-beat span to place drums at 16, 20, 24, and 28, with
+bass and cymbal each starting at 16.
+**Stop** and **Keep Playing** contribute no items.
+
+![The Verse scene preview shows four drum repeats and one item each for Bass and Cymbal. Place in Score inserts all six together.](images/clips-place-in-score.png){width="70%" fig-alt="Place Scene in Score dialog showing Beats 16 to 32, with four Drums items, one Bass item, and one Cymbal item before confirmation."}
+
+A bounded AudioClip at Original speed keeps its length in seconds. Across
+tempo changes, successive copies can occupy different numbers of Score beats.
+
+If the span would cut a clip, the preview identifies the clip, its Track,
+and the cut beat.
+Blue can place the prefix of a zero-fade file-backed clip. For other clips,
+use the suggested full boundary or change the clip's mode or duration before
+previewing again.
+
+## Save and reopen
+
+Blue stores scenes and both launch settings together. Use a Clips-aware version
+of Blue to edit a project saved with scenes or a custom launch setting. Blue
+3.0 prerelease builds from before Clips was introduced can reject those files.
+Older Java versions can discard the Clips data on save. Opening Clips in a
+project with zero scenes leaves the file clean.

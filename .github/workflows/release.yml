@@ -94,6 +94,8 @@ jobs:
 
       - name: Bootstrap workspace
         uses: ./.github/actions/setup-blue-build
+        with:
+          require-runtime-score-host: 'true'
 
       - name: Verify revision-matched native artifact
         run: |
@@ -143,6 +145,8 @@ jobs:
 
       - name: Bootstrap workspace
         uses: ./.github/actions/setup-blue-build
+        with:
+          require-runtime-score-host: 'true'
 
       - name: Verify revision-matched native artifact
         run: |
@@ -191,6 +195,8 @@ jobs:
 
       - name: Bootstrap workspace
         uses: ./.github/actions/setup-blue-build
+        with:
+          require-runtime-score-host: 'true'
 
       - name: Verify revision-matched native artifact
         run: |

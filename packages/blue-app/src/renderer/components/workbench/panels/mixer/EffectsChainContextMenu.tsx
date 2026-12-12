@@ -94,6 +94,7 @@ export default function EffectsChainContextMenu({
                 type: 'reorderChainEntry',
                 channelId,
                 chain,
+                entryId: selected?.entryId,
                 from: selectedIndex,
                 to: selectedIndex - 1,
               });
@@ -108,6 +109,7 @@ export default function EffectsChainContextMenu({
                 type: 'reorderChainEntry',
                 channelId,
                 chain,
+                entryId: selected?.entryId,
                 from: selectedIndex,
                 to: selectedIndex + 1,
               });

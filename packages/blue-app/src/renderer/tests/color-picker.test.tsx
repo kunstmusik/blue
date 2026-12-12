@@ -17,7 +17,7 @@ describe('ColorPicker', () => {
     document.body.innerHTML = '';
   });
 
-  it('stays open through edits and closes only on outside interaction or Escape', () => {
+  it('stays open through edits and closes from the trigger, outside interaction, or Escape', () => {
     const onChange = vi.fn();
     host = document.createElement('div');
     document.body.appendChild(host);
@@ -77,8 +77,9 @@ describe('ColorPicker', () => {
     expect(document.querySelector('[role="dialog"]')).toBeTruthy();
 
     act(() => trigger.click());
-    expect(document.querySelector('[role="dialog"]')).toBeTruthy();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
 
+    act(() => trigger.click());
     act(() => document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
 

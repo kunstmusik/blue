@@ -70,6 +70,7 @@ type IsolatedSectionKey =
   | 'tables'
   | 'score'
   | 'soundObjectLibrary'
+  | 'clips'
   | 'liveData'
   | 'scratchPad'
   | 'noteProcessorChainMap'
@@ -387,8 +388,11 @@ function tryPrepareLeafOwnerTransaction(
         continue;
       }
       const scorePatch = patch.score;
+      if (scorePatch.target.ownerKind === 'clips') return null;
       const resolved = resolveEditorTarget(data, scorePatch.target);
       if (!resolved) {
+        if (scorePatch.type === 'editAudioClipTiming')
+          throw new Error('The selected AudioClip has changed.');
         patchChanged.push(false);
         continue;
       }
@@ -507,6 +511,14 @@ function addIsolatedSectionsForPatch(
   if (patch.midiInput !== undefined) {
     sections.add('midiInputProcessor');
   }
+  if (patch.clips !== undefined) {
+    sections.add(patch.clips.type === 'place' ? 'score' : 'clips');
+    // Model copies may share typed timing values and library targets with the source.
+    // Keep the source reachable during graph capture and replay without cloning it.
+    if (patch.clips.type === 'copyScore') rootFields.add('score');
+    if (patch.clips.type === 'copyLive') rootFields.add('liveData');
+    if (patch.clips.type === 'place') rootFields.add('clips');
+  }
   if (patch.blueLive !== undefined) {
     sections.add('liveData');
   }
@@ -560,13 +572,25 @@ function addIsolatedSectionsForPatch(
     ) {
       sections.add('soundObjectLibrary');
     }
+    if (
+      sp.type === 'removeLayer' ||
+      sp.type === 'removeLayerRanges' ||
+      sp.type === 'removeLayerGroup'
+    )
+      sections.add('clips');
     const targets = getScorePatchTargets(sp);
+    if (isScoreObjectLeafPatch(sp) && sp.target.ownerKind === 'clips') {
+      sections.add('clips');
+      rootFields.add('score');
+      return;
+    }
     if (writesLibraryDefinition(sp)) {
       // A definition can be reached through any of these owners. Capture
       // their alias graph together when a batch may mutate a definition.
       sections.add('soundObjectLibrary');
       sections.add('score');
       sections.add('liveData');
+      sections.add('clips');
     }
     if (
       targets.some(
@@ -613,6 +637,8 @@ function cloneProjectSection(data: BlueData, key: IsolatedSectionKey): object {
       return new Score(data.getScore(), 'history', true);
     case 'soundObjectLibrary':
       return data.getSoundObjectLibrary().forkForInstanceRegistration();
+    case 'clips':
+      return data.getClips().deepCopy('history');
     case 'liveData':
       return data.getLiveData().deepCopy('history');
     case 'scratchPad':
@@ -644,6 +670,8 @@ function getProjectSection(data: BlueData, key: IsolatedSectionKey): object {
       return data.getScore();
     case 'soundObjectLibrary':
       return data.getSoundObjectLibrary();
+    case 'clips':
+      return data.getClips();
     case 'liveData':
       return data.getLiveData();
     case 'scratchPad':
@@ -676,7 +704,9 @@ function getProjectPatchScope(data: BlueData, patches: readonly ProjectDocumentP
     (patch) => patch.score && writesLibraryDefinition(patch.score),
   );
   if (
-    (requiredSections.has('score') || requiredSections.has('liveData')) &&
+    (requiredSections.has('score') ||
+      requiredSections.has('liveData') ||
+      requiredSections.has('clips')) &&
     data.getSoundObjectLibrary().size() > 0
   ) {
     // Replay must find definitions even if the last placement was removed.

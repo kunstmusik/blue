@@ -895,7 +895,9 @@ function applyMixerPatchToChain(
         patch.to < 0 ||
         patch.from >= chain.length ||
         patch.to >= chain.length ||
-        patch.from === patch.to
+        patch.from === patch.to ||
+        (patch.entryId !== undefined &&
+          getMixerEntrySnapshotId(chain[patch.from]!) !== patch.entryId)
       ) {
         return false;
       }
@@ -909,7 +911,7 @@ function applyMixerPatchToChain(
       if (dupIndex < 0) return false;
       const original = chain[dupIndex];
       if (original instanceof Effect) {
-        const clone = createEffectFromXml(original.saveAsXML().toXml());
+        const clone = original.deepCopy() as Effect;
         getMixerEntrySnapshotId(clone, patch.newEntryId ?? crypto.randomUUID());
         chain.splice(dupIndex + 1, 0, clone);
       } else if (original instanceof Send) {
@@ -937,7 +939,7 @@ function applyMixerPatchToChain(
         const entry = patch.payload.entries[i];
         const newEntryId = patch.newEntryIds?.[i] ?? crypto.randomUUID();
         if (entry.kind === 'effect' && entry.effectXml) {
-          const effect = createEffectFromXml(entry.effectXml);
+          const effect = createEffectFromXml(entry.effectXml).deepCopy() as Effect;
           getMixerEntrySnapshotId(effect, newEntryId);
           chain.splice(Math.min(insertIndex + i, chain.length), 0, effect);
         } else if (entry.kind === 'send') {
@@ -1145,14 +1147,14 @@ export function applyMixerPatchToData(data: BlueData, patch: MixerPatch): boolea
         (entry) => getMixerEntrySnapshotId(entry) === patch.entryId,
       );
       if (fromIndex < 0) return false;
-      const [removed] = fromChain.splice(fromIndex, 1);
       const toChain = findMixerChainForChannel(mixer, patch.toChannelId, patch.toChain);
-      if (!toChain) {
-        fromChain.splice(fromIndex, 0, removed);
-        return false;
-      }
-      const insertIndex = patch.index ?? toChain.length;
-      toChain.splice(Math.min(Math.max(insertIndex, 0), toChain.length), 0, removed);
+      if (!toChain) return false;
+      const sameChain = toChain === fromChain;
+      const last = toChain.length - (sameChain ? 1 : 0);
+      const insertIndex = Math.min(Math.max(patch.index ?? last, 0), last);
+      if (sameChain && insertIndex === fromIndex) return false;
+      const [removed] = fromChain.splice(fromIndex, 1);
+      toChain.splice(insertIndex, 0, removed);
       return true;
     }
   }
@@ -1283,7 +1285,7 @@ export function createNestedPolyObjectSnapshot(
  * variant has an explicit label so mixer edits enter project history as
  * meaningful actions instead of a generic edit label.
  */
-export function mixerPatchActionLabel(patch: MixerPatch): string {
+export function mixerPatchActionLabel(patch: MixerPatch, effectGesture = false): string {
   switch (patch.type) {
     case 'setMixerEnabled':
       return patch.value ? 'Enable Mixer' : 'Disable Mixer';
@@ -1344,17 +1346,20 @@ export function mixerPatchActionLabel(patch: MixerPatch): string {
     case 'updateEffect':
       return 'Update Mixer Effect';
     case 'removeChainEntry':
-      return 'Remove Mixer Chain Entry';
+      return effectGesture ? 'Remove Mixer Effect' : 'Remove Mixer Chain Entry';
     case 'reorderChainEntry':
-      return 'Reorder Mixer Chain Entry';
+      return effectGesture ? 'Reorder Mixer Effect' : 'Reorder Mixer Chain Entry';
     case 'duplicateChainEntry':
-      return 'Duplicate Mixer Chain Entry';
+      return effectGesture ? 'Duplicate Mixer Effect' : 'Duplicate Mixer Chain Entry';
     case 'copyChainEntry':
       return 'Copy Mixer Chain Entry';
     case 'pasteChainEntries':
-      return 'Paste Mixer Chain Entries';
+      return effectGesture ? 'Paste Mixer Effect' : 'Paste Mixer Chain Entries';
     case 'moveChainEntryAcrossChains':
-      return 'Move Mixer Chain Entry';
+      if (!effectGesture) return 'Move Mixer Chain Entry';
+      return patch.fromChannelId === patch.toChannelId && patch.fromChain === patch.toChain
+        ? 'Reorder Mixer Effect'
+        : 'Move Mixer Effect';
   }
 }
 

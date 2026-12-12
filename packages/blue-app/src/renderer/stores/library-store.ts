@@ -1,3 +1,8 @@
+import {
+  beginSoundObjectClipboardAction,
+  clearLibraryClipboardIntent,
+  finishLibraryClipboardAction,
+} from './sound-object-clipboard-intent';
 import { formatLibraryError, formatXmlDiagnostics } from '../../shared/xml-diagnostics';
 import { create } from 'zustand';
 import {
@@ -489,29 +494,22 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
             revision: node.revision,
           };
     if (operation === 'copy') {
+      const generation = beginSoundObjectClipboardAction('library');
       const clipboard: LibraryInteractionClipboard = {
         operation,
         source,
         capturedAt: Date.now(),
         objectType: node.objectType,
       };
-      const previousClipboard = get().clipboard;
-      set({
-        clipboard,
-        error: null,
-      });
       const publishClipboard = window.blueAPI.setLibraryClipboard;
       if (typeof publishClipboard === 'function') {
         try {
-          if (!(await publishClipboard(clipboard))) {
-            if (get().clipboard === clipboard) set({ clipboard: previousClipboard });
-            return false;
-          }
+          if (!(await publishClipboard(clipboard))) return false;
         } catch {
-          if (get().clipboard === clipboard) set({ clipboard: previousClipboard });
           return false;
         }
       }
+      if (finishLibraryClipboardAction(generation, clipboard)) set({ clipboard, error: null });
       return true;
     }
 
@@ -594,6 +592,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       }
     }
 
+    const generation = beginSoundObjectClipboardAction('library');
     const result = await window.blueAPI.cutLibraryToClipboard({ source, confirmationToken });
     if (!result.ok) {
       set({ error: formatLibraryError(result.error) });
@@ -608,8 +607,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       });
       useWorkbenchStore.getState().closePanel(libraryEditorPanelId(sessionId));
     }
+    const isLatest = finishLibraryClipboardAction(generation, result.value.clipboard);
     set({
-      clipboard: result.value.clipboard,
+      ...(isLatest && { clipboard: result.value.clipboard }),
       selectedKey:
         node.key && JSON.stringify(get().selectedKey) === JSON.stringify(node.key)
           ? null
@@ -677,6 +677,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   cancelClipboard: () => {
+    clearLibraryClipboardIntent();
     set({ clipboard: null });
     void window.blueAPI.setLibraryClipboard(null);
   },

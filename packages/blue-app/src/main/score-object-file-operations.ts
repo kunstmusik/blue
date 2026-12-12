@@ -233,6 +233,24 @@ export interface MediaFolderCopySuccess {
   createdMediaPath: string | null;
 }
 
+let pendingMediaAdoption: Promise<unknown> = Promise.resolve();
+
+/** Keep an unadopted copy private until the owning operation commits or rolls back. */
+export function withProjectMediaAdoption<T>(operation: () => Promise<T>): Promise<T> {
+  const result = pendingMediaAdoption.then(operation);
+  pendingMediaAdoption = result.catch(() => {});
+  return result;
+}
+
+export function discardUnadoptedMedia(filePath: string | null): string | undefined {
+  if (!filePath) return;
+  try {
+    fs.rmSync(filePath, { force: true });
+  } catch {
+    return `Could not remove the unused media copy at ${filePath}.`;
+  }
+}
+
 /**
  * Collision-safe copy of an audio source into the configured project media
  * folder (SPEC 076 preparation step, shared by AudioFile selection and the
@@ -256,7 +274,11 @@ export function copySourceToProjectMediaFolder(
     : path.resolve(projectDirectory, mediaFolder.length > 0 ? mediaFolder : 'media');
 
   const ensureDir = deps.ensureDir ?? defaultOperationDeps.ensureDir!;
-  const copyFile = deps.copyFile ?? defaultOperationDeps.copyFile!;
+  const copyFile =
+    deps === defaultOperationDeps || !deps.copyFile
+      ? (source: string, target: string) =>
+          fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL)
+      : deps.copyFile;
   const compareFiles = deps.compareFiles ?? defaultOperationDeps.compareFiles!;
 
   try {
@@ -337,63 +359,69 @@ export async function selectScoreObjectAudioFile(
     };
   }
 
-  let finalPath = selectedPath;
-  let copiedToMedia = false;
+  return withProjectMediaAdoption(async () => {
+    let finalPath = selectedPath;
+    let copiedToMedia = false;
+    let createdMediaPath: string | null = null;
 
-  if (projectProps?.copyToMediaFileOnImport && context.projectDirectory) {
-    const copyResult = copySourceToProjectMediaFolder(
-      {
-        sourcePath: selectedPath,
-        projectDirectory: context.projectDirectory,
-        mediaFolder: projectProps.mediaFolder,
-      },
-      deps,
-    );
-    if (copyResult.status === 'error') {
+    if (projectProps?.copyToMediaFileOnImport && context.projectDirectory) {
+      const copyResult = copySourceToProjectMediaFolder(
+        {
+          sourcePath: selectedPath,
+          projectDirectory: context.projectDirectory,
+          mediaFolder: projectProps.mediaFolder,
+        },
+        deps,
+      );
+      if (copyResult.status === 'error') {
+        return {
+          status: 'error',
+          code: copyResult.code,
+          message: copyResult.message,
+          path: selectedPath,
+        };
+      }
+      finalPath = copyResult.finalPath;
+      copiedToMedia = copyResult.copiedToMedia;
+      createdMediaPath = copyResult.createdMediaPath;
+    }
+
+    const storedPath = normalizeReplacementPath(finalPath, context.projectDirectory);
+
+    const readBytes = deps.readFileBytes ?? defaultOperationDeps.readFileBytes!;
+    let bytes: Uint8Array;
+    try {
+      bytes = readBytes(finalPath);
+    } catch {
+      discardUnadoptedMedia(createdMediaPath);
       return {
         status: 'error',
-        code: copyResult.code,
-        message: copyResult.message,
-        path: selectedPath,
+        code: 'unreadable',
+        message: `Could not read file: ${finalPath}`,
+        path: finalPath,
       };
     }
-    finalPath = copyResult.finalPath;
-    copiedToMedia = copyResult.copiedToMedia;
-  }
 
-  const storedPath = normalizeReplacementPath(finalPath, context.projectDirectory);
-
-  const readBytes = deps.readFileBytes ?? defaultOperationDeps.readFileBytes!;
-  let bytes: Uint8Array;
-  try {
-    bytes = readBytes(finalPath);
-  } catch {
-    return {
-      status: 'error',
-      code: 'unreadable',
-      message: `Could not read file: ${finalPath}`,
-      path: finalPath,
-    };
-  }
-
-  try {
-    const meta = parseAudioFileMetadata(bytes);
-    return {
-      status: 'selected',
-      storedPath,
-      objectName: path.basename(finalPath),
-      metadata: toAudioFileMetadataSnapshot(meta),
-      copiedToMedia,
-    };
-  } catch (err) {
-    const message = err instanceof AudioFileMetadataError ? err.message : String(err);
-    return {
-      status: 'error',
-      code: 'unsupported',
-      message,
-      path: finalPath,
-    };
-  }
+    try {
+      const meta = parseAudioFileMetadata(bytes);
+      return {
+        status: 'selected',
+        storedPath,
+        objectName: path.basename(finalPath),
+        metadata: toAudioFileMetadataSnapshot(meta),
+        copiedToMedia,
+      };
+    } catch (err) {
+      discardUnadoptedMedia(createdMediaPath);
+      const message = err instanceof AudioFileMetadataError ? err.message : String(err);
+      return {
+        status: 'error',
+        code: 'unsupported',
+        message,
+        path: finalPath,
+      };
+    }
+  });
 }
 
 export interface SaveFrozenSoundObjectCopyOptions {

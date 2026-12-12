@@ -37,6 +37,7 @@ export const APPLICATION_IPC_CHANNELS = [
   'file-manager:list-directory',
   'file-manager:validate-directory',
   'commit-audio-file-drop',
+  'clips:import-audio-file',
   'window-layout:get',
   'window-layout:get-display-work-areas',
   'window-layout:update',

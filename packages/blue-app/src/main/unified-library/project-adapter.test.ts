@@ -16,9 +16,12 @@ import {
   ScoreTrack,
   TimeContext,
   TrackLayerGroup,
+  TimeDuration,
   UDOStyle,
 } from '@blue/data';
 import { describe, expect, it, vi } from 'vite-plus/test';
+import { clipsHistory } from '../clips-history-test-support';
+import { createHistoryLibraryAdapter } from './project-history-test-support';
 import { UnifiedLibraryProjectAdapter } from './project-adapter';
 
 function projectData(): BlueData {
@@ -49,6 +52,122 @@ function projectData(): BlueData {
 }
 
 describe('UnifiedLibraryProjectAdapter', () => {
+  it('validates a library definition used only by a clip and restores the cell on undo', async () => {
+    const { data, group, session, history, undo, redo } = clipsHistory();
+    const source = new GenericScore();
+    source.setName('Clip phrase');
+    const id = data.getSoundObjectLibrary().addObject(source);
+    const instance = new Instance();
+    instance.setSoundObject(source);
+    instance.setLibraryId(id);
+    instance.setSubjectiveDuration(TimeDuration.beats(1));
+    const scene = data.getClips().addScene();
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      groupId: group.getUniqueId(),
+      trackId: group[0]!.getUniqueId(),
+      id: 'library-clip',
+      mode: 'loop',
+      item: instance,
+    });
+    const adapter = createHistoryLibraryAdapter({ session, history });
+    const key = adapter.list('soundObject')[0]!.key;
+    const editor = adapter.getEditorSource(key)!;
+    const incompatible = new PolyObject();
+    incompatible.newLayerAt(0);
+    const before = data.saveToString();
+    expect(() =>
+      adapter.saveEditorSource(key, editor.revision, incompatible.saveAsXML().toXml()),
+    ).toThrow(/Track/i);
+    expect(session.read().data!.saveToString()).toBe(before);
+    const edited = GenericScore.loadFromXML(source.saveAsXML());
+    edited.setScoreText('i1 0 1 220');
+    expect(
+      await adapter.saveEditorSource(key, editor.revision, edited.saveAsXML().toXml()),
+    ).not.toBeNull();
+    const updated = session.read().data!;
+    const updatedCell = updated.getClips().getScene(scene.id)!.cells[0]!;
+    if (updatedCell.kind !== 'clip' || !(updatedCell.item instanceof Instance))
+      throw new Error('Instance missing');
+    expect(updatedCell.item.getSoundObject()).toBe(
+      updated.getSoundObjectLibrary().getObjectById(id),
+    );
+    expect((updatedCell.item.getSoundObject() as GenericScore).getScoreText()).toBe('i1 0 1 220');
+    const usage = adapter.previewDelete(key);
+    expect(usage.linkedInstanceCount).toBe(1);
+    expect(usage.locations).toEqual([expect.stringContaining('clips/')]);
+    await adapter.deleteProjectItem(key, usage.confirmationToken);
+    const state = () => session.read().data!;
+    expect(state().getClips().scenes[0]?.cells).toEqual([]);
+    expect((await undo()).status).toBe('committed');
+    const restored = state().getClips().scenes[0]!.cells[0]!;
+    expect(restored).toMatchObject({ id: 'library-clip', kind: 'clip' });
+    if (restored.kind !== 'clip' || !(restored.item instanceof Instance))
+      throw new Error('Instance missing');
+    expect(restored.item.getSoundObject()).toBe(state().getSoundObjectLibrary().getObjectById(id));
+    expect((await redo()).status).toBe('committed');
+    expect(state().getClips().scenes[0]?.cells).toEqual([]);
+  });
+
+  it('clears the whole frozen clip on dependent removal and restores its binding on undo', async () => {
+    const fixture = clipsHistory();
+    const { data, group, session, history, undo, redo } = fixture;
+    const source = new GenericScore();
+    const libraryId = data.getSoundObjectLibrary().addObject(source);
+    const instance = new Instance();
+    instance.setLibraryId(libraryId);
+    instance.setSoundObject(source);
+    const frozen = new FrozenSoundObject();
+    frozen.setFrozenSoundObject(instance);
+    frozen.setFrozenWaveFileName('freeze0.wav');
+    frozen.setNumChannels(1);
+    frozen.setSubjectiveDuration(TimeDuration.beats(1));
+    const { id: sceneId } = data.getClips().addScene();
+    const groupId = group.getUniqueId();
+    const trackId = group[0]!.getUniqueId();
+    data.getClips().setCell(sceneId, {
+      groupId,
+      trackId,
+      id: 'frozen-clip',
+      kind: 'clip',
+      mode: 'loop',
+      item: frozen,
+    });
+
+    const adapter = createHistoryLibraryAdapter(fixture);
+    const current = () => session.read().data!;
+    const cell = () => current().getClips().getCell(sceneId, groupId, trackId);
+    const definition = () => current().getSoundObjectLibrary().getObjectById(libraryId);
+    const key = adapter.list('soundObject')[0]!.key;
+    const usage = adapter.previewDelete(key);
+    expect(usage.linkedInstanceCount).toBe(1);
+    expect(usage.locations).toEqual([`clips/${sceneId}/${groupId}/${trackId}/frozen-source`]);
+    expect(cell()).toMatchObject({ id: 'frozen-clip' });
+    expect(history.isDirty()).toBe(false);
+
+    await adapter.deleteProjectItem(key, usage.confirmationToken);
+    expect(cell()).toBeUndefined();
+    expect(definition()).toBeUndefined();
+    expect(history.read().undoLabel).toBe('Delete Project Library Item');
+    expect(history.isDirty()).toBe(true);
+
+    expect((await undo()).status).toBe('committed');
+    const restored = cell();
+    expect(restored).toMatchObject({ id: 'frozen-clip', kind: 'clip' });
+    if (restored?.kind !== 'clip' || !(restored.item instanceof FrozenSoundObject))
+      throw new Error('Frozen clip missing');
+    const restoredInstance = restored.item.getFrozenSoundObject();
+    if (!(restoredInstance instanceof Instance)) throw new Error('Frozen Instance missing');
+    expect(restoredInstance.getLibraryId()).toBe(libraryId);
+    expect(restoredInstance.getSoundObject()).toBe(definition());
+    expect(history.isDirty()).toBe(false);
+
+    expect((await redo()).status).toBe('committed');
+    expect(cell()).toBeUndefined();
+    expect(definition()).toBeUndefined();
+    expect(history.isDirty()).toBe(true);
+  });
+
   it('reuses effect browse hashes only while the committed project revision is current', () => {
     const data = projectData();
     const effect = new Effect();
@@ -353,7 +472,7 @@ describe('UnifiedLibraryProjectAdapter', () => {
     );
     const beforeDelete = data.saveToString();
     expect(() => adapter.deleteProjectItem(key, usage.confirmationToken)).toThrow(
-      /patterns, frozen originals or library definitions/,
+      /score\/group-0\/layer-0\/object-0\/frozen-source/,
     );
     expect(data.saveToString()).toBe(beforeDelete);
     const source = adapter.getEditorSource(key)!;

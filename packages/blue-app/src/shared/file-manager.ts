@@ -6,7 +6,7 @@
  * built-ins; host paths are opaque strings here and are only interpreted by
  * the main process.
  */
-import type { ProjectDocumentCommitReceipt, TrackRef } from './project-editor';
+import type { ClipCellExpected, ProjectDocumentCommitReceipt, TrackRef } from './project-editor';
 
 // ─── IPC channels ───
 
@@ -14,6 +14,7 @@ export const FILE_MANAGER_GET_ROOTS_CHANNEL = 'file-manager:get-roots';
 export const FILE_MANAGER_LIST_DIRECTORY_CHANNEL = 'file-manager:list-directory';
 export const FILE_MANAGER_VALIDATE_DIRECTORY_CHANNEL = 'file-manager:validate-directory';
 export const COMMIT_AUDIO_FILE_DROP_CHANNEL = 'commit-audio-file-drop';
+export const IMPORT_AUDIO_CLIP_CHANNEL = 'clips:import-audio-file';
 
 // ─── Roots ───
 
@@ -343,3 +344,62 @@ export type CommitAudioFileDropResult =
       code: AudioDropRejectionCode;
       message: string;
     };
+
+export interface AudioClipImportTarget {
+  documentId: string;
+  sceneId: string;
+  track: TrackRef;
+  expected: ClipCellExpected;
+}
+
+export type AudioClipImportRequest = AudioClipImportTarget & {
+  source: { kind: 'picker' } | { kind: AudioDropSourceKind; path: string };
+};
+
+export type AudioClipImportIntent = AudioClipImportTarget & {
+  source:
+    | { kind: 'picker' }
+    | { kind: 'file-manager'; path: string }
+    | { kind: 'external-os'; file: File };
+};
+
+export type AudioClipImportResult =
+  | { status: 'created'; clipId: string; receipt: ProjectDocumentCommitReceipt }
+  | { status: 'cancelled' }
+  | { status: 'stale'; message: string }
+  | { status: 'rejected'; message: string };
+
+export function isAudioClipImportRequest(value: unknown): value is AudioClipImportRequest {
+  const record = (entry: unknown): entry is Record<string, unknown> =>
+    typeof entry === 'object' && entry !== null && !Array.isArray(entry);
+  const keys = (entry: Record<string, unknown>, allowed: string[]) =>
+    Object.keys(entry).length === allowed.length &&
+    Object.keys(entry).every((key) => allowed.includes(key));
+  const text = (entry: unknown): entry is string =>
+    typeof entry === 'string' && entry.trim().length !== 0 && !entry.includes('\0');
+  const revision = (entry: unknown) =>
+    typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 0;
+  if (!record(value) || !keys(value, ['documentId', 'sceneId', 'track', 'expected', 'source']))
+    return false;
+  const { documentId, sceneId, track, expected, source } = value;
+  return (
+    text(documentId) &&
+    text(sceneId) &&
+    record(track) &&
+    keys(track, ['rootGroupId', 'trackId', 'projectSessionId', 'projectRevision']) &&
+    text(track.rootGroupId) &&
+    text(track.trackId) &&
+    revision(track.projectSessionId) &&
+    revision(track.projectRevision) &&
+    record(expected) &&
+    (expected.kind === 'clip'
+      ? keys(expected, ['kind', 'clipId']) && text(expected.clipId)
+      : keys(expected, ['kind']) && (expected.kind === 'keep' || expected.kind === 'stop')) &&
+    record(source) &&
+    (source.kind === 'picker'
+      ? keys(source, ['kind'])
+      : keys(source, ['kind', 'path']) &&
+        (source.kind === 'file-manager' || source.kind === 'external-os') &&
+        text(source.path))
+  );
+}

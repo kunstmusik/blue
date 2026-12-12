@@ -1,3 +1,6 @@
+import type { AudioClipChannelMode } from './audio-clip';
+import { dbToLinearGain } from './audio-clip-stretch';
+
 /**
  * Playback instrument template for audio clip playback.
  * Mirrors the Java playback_instrument.orc resource.
@@ -161,4 +164,81 @@ export function getPlaybackInstrumentOrc(panningEnabled = false, nchnls = 2): st
     return PLAYBACK_INSTRUMENT_ORC_MONO;
   }
   return PLAYBACK_INSTRUMENT_ORC_PANNING;
+}
+
+/** Renders the legacy reader into local audio signals when the Blue Mixer is disabled. */
+export function directPlaybackInstrumentOrc(panningEnabled: boolean, nchnls: number): string {
+  // The reader adds to buses the mixer normally clears every control block.
+  if (nchnls === 1) {
+    const body = PLAYBACK_INSTRUMENT_ORC_MONO.replaceAll('{0}', 'aDirectL');
+    return `aDirectL = 0\n${body}\noutc aDirectL\n`;
+  }
+  const body = getPlaybackInstrumentOrc(panningEnabled, nchnls)
+    .replaceAll('{0}', 'aDirectL')
+    .replaceAll('{1}', 'aDirectR');
+  return `aDirectL = 0\naDirectR = 0\n${body}\noutc aDirectL, aDirectR\n`;
+}
+
+export function boundedPlaybackInstrumentOrc(options: {
+  readonly reader: string;
+  readonly channels: 1 | 2;
+  readonly nchnls: number;
+  readonly panning: boolean;
+  readonly outputs?: readonly [string, string];
+  readonly processing?: {
+    readonly gainDb: number;
+    readonly invertPolarity: boolean;
+    readonly channelMode: AudioClipChannelMode;
+  };
+}): string {
+  const { reader, channels, nchnls, panning, outputs, processing } = options;
+  const sourceMono = channels === 1;
+  const routeRight = nchnls !== 1 && (!sourceMono || panning);
+  const width = sourceMono && panning && nchnls !== 1 ? ' / sqrt(2)' : '';
+  const channelMode = processing?.channelMode ?? 'stereo';
+  let leftRaw = `aBlueClipLeft${width}`;
+  let rightRaw = sourceMono ? `aBlueClipLeft${width}` : 'aBlueClipRight';
+  if (!sourceMono) {
+    if (channelMode === 'mono') {
+      leftRaw = '(aBlueClipLeft + aBlueClipRight) * 0.5';
+      rightRaw = leftRaw;
+    } else if (channelMode === 'left') {
+      leftRaw = 'aBlueClipLeft';
+      rightRaw = 'aBlueClipLeft';
+    } else if (channelMode === 'right') {
+      leftRaw = 'aBlueClipRight';
+      rightRaw = 'aBlueClipRight';
+    } else if (channelMode === 'swap') {
+      leftRaw = 'aBlueClipRight';
+      rightRaw = 'aBlueClipLeft';
+    }
+  }
+  const left =
+    nchnls === 1 && !sourceMono
+      ? channelMode === 'left'
+        ? 'aBlueClipLeft'
+        : channelMode === 'right'
+          ? 'aBlueClipRight'
+          : '(aBlueClipLeft + aBlueClipRight) * 0.5'
+      : leftRaw;
+  const right = rightRaw;
+  const gainScale =
+    (processing?.invertPolarity ? -1 : 1) *
+    (processing && processing.gainDb !== 0 ? dbToLinearGain(processing.gainDb) : 1);
+  const envExpr = gainScale === 1 ? 'aBlueClipFade' : `(aBlueClipFade * ${gainScale})`;
+  const lines = [
+    reader,
+    'aBlueClipFade, aBlueClipInverse blue_fade p6, p7, p9, p8, p11, p10',
+    `aBlueClipOutL = ${left} * ${envExpr}`,
+  ];
+  if (routeRight) lines.push(`aBlueClipOutR = ${right} * ${envExpr}`);
+  if (outputs) {
+    lines.push(`${outputs[0]} += aBlueClipOutL`);
+    if (routeRight) lines.push(`${outputs[1]} += aBlueClipOutR`);
+  } else if (nchnls === 1) {
+    lines.push('outc aBlueClipOutL');
+  } else {
+    lines.push(routeRight ? 'outc aBlueClipOutL, aBlueClipOutR' : 'outch 1, aBlueClipOutL');
+  }
+  return lines.join('\n') + '\n';
 }

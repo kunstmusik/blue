@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { useScoreSelectionStore } from '../../../stores/score-selection-store';
-import { useProjectStore } from '../../../stores/project-store';
+import { flushProjectDocumentPatches, useProjectStore } from '../../../stores/project-store';
+import { useProjectHistory } from '../../../hooks/use-project-history';
 import type {
   ScoreObjectEditorDocumentSnapshot,
   ScoreObjectEditorTargetSnapshot,
@@ -9,6 +10,7 @@ import type {
 import type { ProjectDocumentCommitMetadata } from '../../../../shared/project-history';
 import { createScoreObjectPropertiesTarget } from '../../../../shared/project-editor';
 import ScoreObjectPropertiesForm from './score-object/ScoreObjectPropertiesForm';
+import { applyPatchToDocument as applyEditorPatchToDocument } from './score-object/score-object-document-reducer';
 
 function EmptyState({ message }: { message: string }): React.ReactElement {
   return (
@@ -65,6 +67,12 @@ function applyPatchToDocument(
     const shared = { ...doc.shared, noteProcessorChain: patch.chain };
     return { ...doc, shared };
   }
+  if (
+    patch.type === 'editAudioClipTiming' ||
+    (patch.type === 'updateTypeSpecificEditor' && doc.editor.kind === 'audioClip')
+  ) {
+    return applyEditorPatchToDocument(doc, patch);
+  }
   return doc;
 }
 
@@ -96,6 +104,10 @@ function sameTarget(
   if (!a || !b) return false;
   if (a.ownerKind !== b.ownerKind) return false;
   if (a.displayContext !== b.displayContext) return false;
+  if (a.editorObjectType === 'AudioClip' || b.editorObjectType === 'AudioClip') {
+    if (a.editorObjectType !== b.editorObjectType || a.selectionId !== b.selectionId) return false;
+  }
+  if (a.clips || b.clips) return a.clips?.clipId === b.clips?.clipId;
   if (a.blueLive || b.blueLive) {
     return a.blueLive?.liveObjectId === b.blueLive?.liveObjectId;
   }
@@ -112,8 +124,10 @@ function sameTarget(
 
 export default function ScoreObjectPropertiesPanel(): React.ReactElement {
   const loaded = useProjectStore((s) => s.loaded);
+  const sessionId = useProjectStore((s) => s.sessionId);
   const score = useProjectStore((s) => s.score);
   const meterMap = useProjectStore((s) => s.transport?.meterMap);
+  const clips = useProjectStore((s) => s.clips);
   const lastScorePatch = useProjectStore((s) => s.lastScorePatch);
   const applyProjectDocumentPatch = useProjectStore((s) => s.applyProjectDocumentPatch);
   const flushPendingPatches = useProjectStore((s) => s.flushPendingPatches);
@@ -122,8 +136,10 @@ export default function ScoreObjectPropertiesPanel(): React.ReactElement {
   const liveSharedProperties = useScoreSelectionStore((s) => s.liveSharedProperties) ?? {};
   const [document, setDocument] = useState<ScoreObjectEditorDocumentSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
+  const { revision: historyRevision } = useProjectHistory();
   const documentRef = useRef<ScoreObjectEditorDocumentSnapshot | null>(null);
   documentRef.current = document;
+  const snapshotSessionId = useRef(sessionId);
 
   const selectedObjectId = useMemo(() => {
     if (selectedObjectIds.size !== 1) return null;
@@ -151,6 +167,11 @@ export default function ScoreObjectPropertiesPanel(): React.ReactElement {
   );
   const propertiesTargetKey = propertiesTarget ? JSON.stringify(propertiesTarget) : null;
 
+  const clipPublication = propertiesTarget?.clips ? clips : null;
+  const propertiesRevision =
+    propertiesTarget?.clips || propertiesTarget?.editorObjectType === 'AudioClip'
+      ? historyRevision
+      : null;
   const primaryTimeDisplay = score.timeState.primaryTimeDisplay;
   const selectedLiveShared = selectedObjectId ? liveSharedProperties[selectedObjectId] : undefined;
 
@@ -165,12 +186,20 @@ export default function ScoreObjectPropertiesPanel(): React.ReactElement {
     }
     let cancelled = false;
     const retainCurrentDocument =
-      documentRef.current !== null && sameTarget(documentRef.current.target, propertiesTarget);
+      documentRef.current !== null &&
+      sameTarget(documentRef.current.target, propertiesTarget) &&
+      (documentRef.current.editor.kind !== 'audioClip' || snapshotSessionId.current === sessionId);
     if (!retainCurrentDocument) setLoading(true);
-    void flushPendingPatches()
+    // Main may publish a canonical AudioClip replay before releasing the write barrier.
+    const ready =
+      retainCurrentDocument && propertiesTarget.editorObjectType === 'AudioClip'
+        ? flushProjectDocumentPatches({ allowDuringSettlement: true })
+        : flushPendingPatches();
+    void ready
       .then(() => window.blueAPI.getScoreObjectEditorDocument({ target: propertiesTarget }))
       .then((doc) => {
         if (!cancelled) {
+          snapshotSessionId.current = sessionId;
           setDocument(doc);
           setLoading(false);
         }
@@ -190,8 +219,11 @@ export default function ScoreObjectPropertiesPanel(): React.ReactElement {
     };
   }, [
     loaded,
+    sessionId,
     selectedObjectId,
     propertiesTargetKey,
+    propertiesRevision,
+    clipPublication,
     primaryTimeDisplay,
     meterMap,
     flushPendingPatches,
@@ -202,7 +234,9 @@ export default function ScoreObjectPropertiesPanel(): React.ReactElement {
     if (
       (lastScorePatch.type === 'updateSharedProperties' ||
         lastScorePatch.type === 'updateSoundObjectBehavior' ||
-        lastScorePatch.type === 'replaceNoteProcessorChain') &&
+        lastScorePatch.type === 'replaceNoteProcessorChain' ||
+        lastScorePatch.type === 'editAudioClipTiming' ||
+        lastScorePatch.type === 'updateTypeSpecificEditor') &&
       sameTarget(lastScorePatch.target, propertiesTarget)
     ) {
       setDocument((prev) => (prev ? applyPatchToDocument(prev, lastScorePatch) : prev));
@@ -255,7 +289,13 @@ export default function ScoreObjectPropertiesPanel(): React.ReactElement {
     return <EmptyState message="Multiple objects selected" />;
   }
 
-  if (loading) {
+  const audioClip = document?.editor.kind === 'audioClip';
+  if (
+    loading ||
+    (document &&
+      (audioClip || propertiesTarget?.editorObjectType === 'AudioClip') &&
+      (snapshotSessionId.current !== sessionId || !sameTarget(document.target, propertiesTarget)))
+  ) {
     return <EmptyState message="Loading..." />;
   }
 
@@ -266,7 +306,11 @@ export default function ScoreObjectPropertiesPanel(): React.ReactElement {
   return (
     <div className="flex flex-col h-full bg-blue-bg">
       <div className="flex-1 overflow-y-auto">
-        <ScoreObjectPropertiesForm document={document} onPatch={handlePatch} />
+        <ScoreObjectPropertiesForm
+          key={audioClip ? `${sessionId}:${propertiesTargetKey}` : undefined}
+          document={document}
+          onPatch={handlePatch}
+        />
       </div>
     </div>
   );

@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
 import { BlueData } from '../blue-data';
+import { AudioClip } from '../score/audio/audio-clip';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
 
 const packageRelativeFixtureDirectory = resolve(
@@ -29,6 +30,18 @@ describe('Track layer migration integration', () => {
         source.replace('<audioLayer name=', '<audioLayer futureTrackAttribute="enabled" name='),
       ),
     ).toThrow();
+  });
+  it('normalizes old unsigned AudioClip colors after migrating Audio Layers to Tracks', () => {
+    const source = readFileSync(resolve(fixtureDirectory, fixtureNames[1]), 'utf8').replace(
+      '</audioClip>',
+      '<backgroundColor>4293870660</backgroundColor></audioClip>',
+    );
+    const data = BlueData.loadFromString(source);
+    const track = (data.getScore()[0] as TrackLayerGroup)[0]!;
+    expect((track[0] as AudioClip).getBackgroundColor()).toBe(-1096636);
+    const canonical = data.saveToString();
+    expect(canonical).toContain('<backgroundColor>-1096636</backgroundColor>');
+    expect(BlueData.loadFromString(canonical).saveToString()).toBe(canonical);
   });
   for (const fixtureName of fixtureNames) {
     it(`loads, compiles, and reopens ${fixtureName} as canonical Track XML`, () => {

@@ -1,5 +1,6 @@
 import { BrowserWindow } from 'electron';
 import * as path from 'path';
+import { SHARED_PLAYBACK_STATUS, type SharedPlaybackStatus } from '../shared/clip-playback';
 import { attachWindowStateHandlers, restoreWindowState } from './window-state-manager';
 import {
   SETTINGS_CLOSE_REQUEST_CHANNEL,
@@ -11,6 +12,12 @@ let disposeStateHandlers: (() => void) | null = null;
 let closeRequestPending = false;
 let allowNextClose = false;
 let resolveQuitClose: ((allowed: boolean) => void) | null = null;
+
+export function sendProjectAudioStatusToSettings(status: SharedPlaybackStatus): void {
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.webContents.send(SHARED_PLAYBACK_STATUS, status);
+  }
+}
 
 export interface OpenSettingsWindowOptions {
   /**

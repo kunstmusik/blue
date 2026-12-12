@@ -17,10 +17,28 @@ export const AUTOMATION_DECIMAL_FEATURE = 'automation-decimal-v1';
 export const OWNER_LIVENESS_FEATURE = 'owner-liveness-v1';
 /** Declared by engines supporting bounded batch channel set/get commands. */
 export const BATCH_CHANNELS_FEATURE = 'batch-channels-v1';
+export const ORDERED_GATE_WRITE_FEATURE = 'batch-gate-writes-v1';
 /** Declared by engines supporting bounded batch automation create/update commands. */
 export const BATCH_AUTOMATIONS_FEATURE = 'batch-automations-v1';
+/** Declared by engines supporting realtime mixer revision publication. */
+export const LIVE_MIXER_REVISION_FEATURE = 'live-mixer-v1';
+/** Declared by engines accepting reusable processor instrument definitions. */
+export const LIVE_MIXER_INSTRUMENT_FEATURE = 'live-mixer-instr-v1';
+/** Declared by engines accepting opt-in failed cold owner information. */
+export const LIVE_MIXER_FAILURE_FEATURE = 'live-mixer-failure-v1';
+export const LIVE_MIXER_CAPACITY_FEATURE = 'live-mixer-capacity-v1';
 /** Declared by engines supporting realtime mixer audio metering publication. */
 export const MIXER_METERING_FEATURE = 'mixer-metering-v1';
+/** Declares the sidecar protocol. The selected session has a separate readiness check. */
+export const RUNTIME_SCORE_CHANNEL_ORDER_FEATURE = 'runtime-score-channel-order-v1';
+export const RUNTIME_SCORE_SHARED_FEATURE = 'runtime-score-shared-v1';
+/** Declares support for parking and playing an intact Csound Score in the shared host. */
+export const RUNTIME_SCORE_SHARED_STOCK_FEATURE = 'runtime-score-shared-stock-v1';
+export const RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE = 'runtime-score-shared-clip-phase-v1';
+export const RUNTIME_SCORE_FEATURE = 'runtime-score-v6';
+export const RUNTIME_SCORE_CLIPS_FEATURE = 'runtime-score-clips-v5';
+export const RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE = 'runtime-score-clips-feedback-v1';
+export const RUNTIME_SCORE_WIDE_PFIELDS_FEATURE = 'runtime-score-wide-pfields-v1';
 
 export interface EngineCapabilities {
   schemaVersion: 1;

@@ -21,6 +21,7 @@ import type {
   CompiledPannerBindings,
   EffectsChain,
   Mixer,
+  LiveMixerManifest,
   Parameter,
   Score,
 } from '@blue/data';
@@ -41,6 +42,7 @@ export function syncCompiledRuntimeParameterNames(
   mixer: Mixer,
   compiledParameters?: Parameter[],
   score?: Score,
+  liveMixer?: LiveMixerManifest,
 ): RuntimeParameterSyncResult {
   const liveParameters = [
     ...getArrangementOwnerParameters(arrangement).map((entry) => entry.parameter),
@@ -72,8 +74,45 @@ export function syncCompiledRuntimeParameterNames(
     }
   }
 
+  const ownedEffectParameters = new Set<Parameter>();
+  if (liveMixer) {
+    const effectBindings = new Map(
+      liveMixer.sites.flatMap(({ entries }) =>
+        entries.flatMap((entry) =>
+          entry.kind === 'effect' && entry.slot !== null
+            ? [
+                [
+                  entry.id,
+                  new Map(entry.numericBindings.map(({ id, channel }) => [id, channel])),
+                ] as const,
+              ]
+            : [],
+        ),
+      ),
+    );
+    const channels = [
+      ...mixer.getAllSourceChannels(),
+      ...mixer.getSubChannels(),
+      mixer.getMaster(),
+    ];
+    for (const channel of channels) {
+      for (const effect of [...channel.getPreEffects(), ...channel.getPostEffects()]) {
+        if (!(effect instanceof Effect)) continue;
+        const bindings = effectBindings.get(
+          getKnownMixerEntrySnapshotId(effect) ?? effect.getRuntimeIdentity(),
+        );
+        for (const parameter of effect.getParameters()) {
+          ownedEffectParameters.add(parameter);
+          const name = bindings?.get(parameter.getUniqueId());
+          if (name) parameter.setCompilationVarName(name);
+        }
+      }
+    }
+  }
+
   let matchedAny = false;
   for (const lp of liveParameters) {
+    if (ownedEffectParameters.has(lp)) continue;
     const varName = compiledById.get(lp.getUniqueId());
     if (varName) {
       lp.setCompilationVarName(varName);
@@ -82,7 +121,7 @@ export function syncCompiledRuntimeParameterNames(
   }
 
   // Fall back to positional copying if unique IDs did not match (e.g. synthetic test fixtures)
-  if (!matchedAny) {
+  if (!matchedAny && !liveMixer) {
     const count = Math.min(liveParameters.length, compiledParameters.length);
     for (let index = 0; index < count; index += 1) {
       liveParameters[index]!.setCompilationVarName(
@@ -227,10 +266,9 @@ export function buildRuntimeBindingRegistry(
               const pVar = resolveVarName(param);
               if (pVar) {
                 if (entrySnapshotId) {
-                  registry.set(`${channelId}:${entrySnapshotId}::bsb:${param.getName()}`, {
-                    kind: 'channel',
-                    channel: pVar,
-                  });
+                  const binding = { kind: 'channel' as const, channel: pVar };
+                  registry.set(`${channelId}:${entrySnapshotId}::bsb:${param.getName()}`, binding);
+                  registry.set(`effect:${entrySnapshotId}::bsb:${param.getName()}`, binding);
                 }
                 if (entryUniqueId && entryUniqueId !== entrySnapshotId) {
                   registry.set(`${channelId}:${entryUniqueId}::bsb:${param.getName()}`, {
@@ -240,7 +278,9 @@ export function buildRuntimeBindingRegistry(
                 }
               }
             }
-            const ownerKeys = entrySnapshotId ? [`${channelId}:${entrySnapshotId}`] : [];
+            const ownerKeys = entrySnapshotId
+              ? [`${channelId}:${entrySnapshotId}`, `effect:${entrySnapshotId}`]
+              : [];
             if (entryUniqueId && entryUniqueId !== entrySnapshotId) {
               ownerKeys.push(`${channelId}:${entryUniqueId}`);
             }

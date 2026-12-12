@@ -48,9 +48,12 @@ add_executable(test_automation_protocol
     test_automation_protocol.cpp
     java_parity_fixtures.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
@@ -58,7 +61,7 @@ add_executable(test_automation_protocol
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_automation_protocol PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_automation_protocol PRIVATE libzmq-static Boost::boost)
+target_link_libraries(test_automation_protocol PRIVATE blue-audio-scheduling libzmq-static Boost::boost)
 target_compile_definitions(test_automation_protocol PRIVATE
     BLUE_ENGINE_PARITY_FIXTURES_DIR="${BLUE_ENGINE_PARITY_FIXTURES_DIR}")
 set_target_properties(test_automation_protocol PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -85,10 +88,19 @@ target_compile_definitions(test_automation_manager PRIVATE BLUE_ENGINE_TESTING=1
 set_target_properties(test_automation_manager PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME AutomationManagerTests COMMAND test_automation_manager)
 
+if(blue_csound_major)
+    add_executable(test_audio_thread_scheduling test_audio_thread_scheduling.cpp)
+    target_include_directories(test_audio_thread_scheduling PRIVATE
+        ${CMAKE_SOURCE_DIR}/src "${BLUE_CSOUND_INCLUDE_DIR}")
+    target_link_libraries(test_audio_thread_scheduling PRIVATE blue-audio-scheduling)
+    add_test(NAME AudioThreadSchedulingTests COMMAND test_audio_thread_scheduling)
+endif()
+
 # Csound loader/probe tests do not require an installed Csound library.
 add_executable(test_csound_probe
     test_csound_probe.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_csound_probe PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -96,7 +108,17 @@ set_target_properties(test_csound_probe PROPERTIES CXX_STANDARD 17 CXX_STANDARD_
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_csound_probe PRIVATE dl)
 endif()
-add_test(NAME CsoundProbeTests COMMAND test_csound_probe)
+set(runtime_score_mock_libraries)
+foreach(profile RANGE 0 7)
+    set(mock_target test_csound_voice_host_library_${profile})
+    add_library(${mock_target} SHARED test_csound_voice_host_library.cpp)
+    target_include_directories(${mock_target} PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_compile_definitions(${mock_target} PRIVATE BLUE_VOICE_HOST_TEST_PROFILE=${profile})
+    set_target_properties(${mock_target} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    add_dependencies(test_csound_probe ${mock_target})
+    list(APPEND runtime_score_mock_libraries $<TARGET_FILE:${mock_target}>)
+endforeach()
+add_test(NAME CsoundProbeTests COMMAND test_csound_probe ${runtime_score_mock_libraries})
 
 add_executable(test_realtime_channel_mailbox
     test_realtime_channel_mailbox.cpp
@@ -110,6 +132,7 @@ add_executable(test_csound_runtime_services
     test_csound_runtime_services.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundRuntimeServices.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
 )
 target_include_directories(test_csound_runtime_services PRIVATE ${CMAKE_SOURCE_DIR}/src)
 set_target_properties(test_csound_runtime_services PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -122,6 +145,7 @@ add_executable(test_engine_capabilities
     test_engine_capabilities.cpp
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
 )
 target_include_directories(test_engine_capabilities PRIVATE ${CMAKE_SOURCE_DIR}/src)
 set_target_properties(test_engine_capabilities PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -147,17 +171,20 @@ endif()
 add_executable(test_channel_bridge
     test_channel_bridge.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
 )
 target_include_directories(test_channel_bridge PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_channel_bridge PRIVATE Boost::boost libzmq-static)
+target_link_libraries(test_channel_bridge PRIVATE blue-audio-scheduling Boost::boost libzmq-static)
 target_compile_definitions(test_channel_bridge PRIVATE BLUE_ENGINE_TESTING=1)
 set_target_properties(test_channel_bridge PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(UNIX AND NOT APPLE)
@@ -172,8 +199,10 @@ set_tests_properties(ChannelBridgeTests PROPERTIES
 add_executable(test_csound_integration
     test_csound_integration.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundRuntimeServices.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
@@ -181,7 +210,7 @@ add_executable(test_csound_integration
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
 )
 target_include_directories(test_csound_integration PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_csound_integration PRIVATE Boost::boost)
+target_link_libraries(test_csound_integration PRIVATE blue-audio-scheduling Boost::boost)
 set_target_properties(test_csound_integration PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_csound_integration PRIVATE dl)
@@ -192,21 +221,38 @@ set_tests_properties(CsoundIntegrationTests PROPERTIES
     SKIP_RETURN_CODE 77
 )
 
+add_test(NAME RuntimeScoreCsoundIntegrationTests
+    COMMAND test_csound_integration --runtime-score-only)
+set_tests_properties(RuntimeScoreCsoundIntegrationTests PROPERTIES
+    LABELS "integration;requires-csound"
+    ENVIRONMENT "BLUE_RUNTIME_SCORE_TEST_PROFILE=1"
+    SKIP_RETURN_CODE 77
+)
+
+add_test(NAME RuntimeScoreClipsCsoundIntegrationTests
+    COMMAND test_csound_integration --runtime-score-clips-only)
+set_tests_properties(RuntimeScoreClipsCsoundIntegrationTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+)
+
 # Lifecycle stress target used by AddressSanitizer/ThreadSanitizer runs. The
 # default CTest invocation keeps it short; the documented stress command
 # passes --duration-seconds 600 for the full soak.
 add_executable(test_csound_stress
     test_csound_stress.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
 )
 target_include_directories(test_csound_stress PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_csound_stress PRIVATE Boost::boost)
+target_link_libraries(test_csound_stress PRIVATE blue-audio-scheduling Boost::boost)
 set_target_properties(test_csound_stress PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_csound_stress PRIVATE dl)
@@ -235,9 +281,12 @@ set_tests_properties(CsoundLifecycleStress PROPERTIES
 add_executable(test_meter_sampling
     test_meter_sampling.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
@@ -245,7 +294,7 @@ add_executable(test_meter_sampling
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_meter_sampling PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_meter_sampling PRIVATE Boost::boost libzmq-static)
+target_link_libraries(test_meter_sampling PRIVATE blue-audio-scheduling Boost::boost libzmq-static)
 set_target_properties(test_meter_sampling PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_meter_sampling PRIVATE dl)
@@ -272,9 +321,12 @@ set_tests_properties(MeterSamplingTests PROPERTIES
 add_executable(test_metering_benchmark
     test_metering_benchmark.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
@@ -282,7 +334,7 @@ add_executable(test_metering_benchmark
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_metering_benchmark PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_metering_benchmark PRIVATE Boost::boost libzmq-static)
+target_link_libraries(test_metering_benchmark PRIVATE blue-audio-scheduling Boost::boost libzmq-static)
 target_compile_definitions(test_metering_benchmark PRIVATE
     BLUE_ENGINE_USE_PERFORMANCE_TRACKING=1)
 set_target_properties(test_metering_benchmark PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -300,9 +352,12 @@ set_tests_properties(MeteringBenchmarkSoak PROPERTIES
 add_executable(test_zmq_idle_wakeup
     test_zmq_idle_wakeup.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
@@ -310,7 +365,7 @@ add_executable(test_zmq_idle_wakeup
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_zmq_idle_wakeup PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_zmq_idle_wakeup PRIVATE Boost::boost)
+target_link_libraries(test_zmq_idle_wakeup PRIVATE blue-audio-scheduling Boost::boost)
 set_target_properties(test_zmq_idle_wakeup PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(test_zmq_idle_wakeup PRIVATE libzmq-static)
 if(UNIX AND NOT APPLE)
@@ -334,9 +389,12 @@ add_test(NAME OwnerMonitorTests COMMAND test_owner_monitor)
 add_executable(test_engine_concurrency
     test_engine_concurrency.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
@@ -344,7 +402,7 @@ add_executable(test_engine_concurrency
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_engine_concurrency PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_engine_concurrency PRIVATE Boost::boost libzmq-static)
+target_link_libraries(test_engine_concurrency PRIVATE blue-audio-scheduling Boost::boost libzmq-static)
 set_target_properties(test_engine_concurrency PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_engine_concurrency PRIVATE dl pthread)
@@ -369,3 +427,113 @@ if(WIN32)
     add_executable(test_windows_confined_render_lock test_windows_confined_render_lock.cpp)
     add_test(NAME WindowsConfinedRenderLockTests COMMAND test_windows_confined_render_lock)
 endif()
+
+add_executable(test_runtime_score_transport
+    test_runtime_score_transport.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreTransport.cpp
+)
+target_include_directories(test_runtime_score_transport PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME RuntimeScoreTransportTests COMMAND test_runtime_score_transport)
+
+add_executable(test_runtime_score_publication test_runtime_score_publication.cpp)
+target_include_directories(test_runtime_score_publication PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME RuntimeScorePublicationTests COMMAND test_runtime_score_publication)
+
+add_executable(test_runtime_score_reconciliation
+    test_runtime_score_reconciliation.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
+)
+target_include_directories(test_runtime_score_reconciliation PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_runtime_score_reconciliation PRIVATE Boost::boost)
+add_test(NAME RuntimeScoreReconciliationTests COMMAND test_runtime_score_reconciliation)
+
+add_executable(test_shared_playback_capture test_shared_playback_capture.cpp)
+target_include_directories(test_shared_playback_capture PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME SharedPlaybackCaptureTests COMMAND test_shared_playback_capture)
+add_test(NAME SharedPlaybackOriginalHostTests COMMAND test_csound_integration --shared-playback-host-only)
+set_tests_properties(SharedPlaybackOriginalHostTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77)
+
+add_executable(test_runtime_score_protocol
+    test_runtime_score_protocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
+)
+target_include_directories(test_runtime_score_protocol PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_runtime_score_protocol PRIVATE Boost::boost)
+target_compile_definitions(test_runtime_score_protocol PRIVATE
+    BLUE_RUNTIME_SCORE_WIRE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/runtime-score-wire.tsv"
+    BLUE_SHARED_PLAYBACK_WIRE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/shared-playback-wire.tsv")
+add_test(NAME RuntimeScoreProtocolTests COMMAND test_runtime_score_protocol)
+
+add_executable(test_live_mixer_revision
+    test_live_mixer_revision.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/MixerRevisionPublication.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/MixerRevisionProtocol.cpp
+)
+target_include_directories(test_live_mixer_revision PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME LiveMixerRevisionTests COMMAND test_live_mixer_revision)
+
+add_executable(test_live_mixer_audio
+    test_live_mixer_audio.cpp
+    test_live_mixer_coincident_audio.cpp
+    test_live_mixer_retirement_audio.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
+    ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
+    ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
+)
+target_include_directories(test_live_mixer_audio PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_live_mixer_audio PRIVATE blue-audio-scheduling Boost::boost)
+target_compile_definitions(test_live_mixer_audio PRIVATE
+    BLUE_LIVE_MIXER_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/live-mixer")
+if(UNIX AND NOT APPLE)
+    target_link_libraries(test_live_mixer_audio PRIVATE dl)
+endif()
+add_test(NAME LiveMixerAudioTests COMMAND test_live_mixer_audio)
+set_tests_properties(LiveMixerAudioTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+)
+add_test(NAME LiveMixerTailTests COMMAND test_live_mixer_audio --tail)
+set_tests_properties(LiveMixerTailTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+)
+add_test(NAME LiveMixerRetirementTests COMMAND test_live_mixer_audio --retirement)
+set_tests_properties(LiveMixerRetirementTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+)
+add_test(NAME LiveMixerColdBankTests COMMAND test_live_mixer_audio --cold)
+set_tests_properties(LiveMixerColdBankTests PROPERTIES
+    LABELS "integration;requires-csound"
+    ENVIRONMENT "BLUE_RUNTIME_SCORE_TEST_PROFILE=1"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 20
+)
+add_test(NAME LiveMixerColdExpiryTests COMMAND test_live_mixer_audio --cold-expiry)
+set_tests_properties(LiveMixerColdExpiryTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+)
+add_test(NAME LiveMixerColdInstrumentTests COMMAND test_live_mixer_audio --cold-instrument)
+set_tests_properties(LiveMixerColdInstrumentTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+)

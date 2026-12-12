@@ -40,6 +40,12 @@ it off when you want the disk render to follow the Score selection.
 
 ## Choose project and application render options
 
+**Render on Play** opens the device on first use and releases it after the
+performance. **Always On** prepares project audio while the transport is
+parked. Use the toolbar's **Project Audio** power button to release the device
+or right-click it to change the app-wide mode. Playback uses the project's
+**Realtime** settings. Exports use its **Disk Render** settings.
+
 The **Project Properties** panel stores settings with the `.blue` project.
 Its **Realtime** tab has sample rate, `ksmps`, channel count, audio and MIDI
 input/output switches, message flags, `0dbfs`, and advanced flags. Its

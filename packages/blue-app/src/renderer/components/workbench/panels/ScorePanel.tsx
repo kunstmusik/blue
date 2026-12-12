@@ -276,6 +276,12 @@ export default function ScorePanel() {
   }, []);
 
   const leftHeaderRef = useRef<HTMLDivElement>(null);
+  const getCopyFocusFallback = useCallback(
+    () =>
+      scrollContainerRef.current?.querySelector<HTMLElement>('[data-track-item-actions]') ??
+      leftHeaderRef.current,
+    [scrollContainerRef],
+  );
   const timelineHeaderRef = useRef<HTMLDivElement>(null);
   const [nestedSnapshot, setNestedSnapshot] = useState<PolyObjectLayerGroupSnapshot | null>(null);
   const [viewportScrollStore] = useState(() => createScoreViewportScrollStore());
@@ -941,6 +947,7 @@ export default function ScorePanel() {
                   >
                     <LayerPanel
                       layerGroups={displayLayerGroups}
+                      getCopyFocusFallback={getCopyFocusFallback}
                       onOpenNested={navigateToGroup}
                       projectSessionId={sessionId}
                       projectRevision={getProjectDocumentRevision()}

@@ -1,4 +1,9 @@
 /**
+ * Identifies the project graph that owns a requested audio file reference.
+ */
+export type ProjectAudioOwner = 'score' | 'clip';
+
+/**
  * Audio File Player supported source formats (SPEC 076 double-click open).
  *
  * Mirrors the browser-decodable extension list used by the main-process

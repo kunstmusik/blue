@@ -8,11 +8,10 @@ import type {
   CompiledPannerBindings,
 } from '@blue/data';
 import { LiveData, mapMidiTrigger } from '@blue/data';
-import type { EngineStateSnapshot } from '@blue/engine-client';
+import type { BatchChannelWriteResult, EngineStateSnapshot } from '@blue/engine-client';
 import { formatRenderCommandLine, writeTempCsdSnapshot } from './render-command';
 import { syncCompiledRuntimeParameterNames } from './runtime-parameter-sync';
 import { preflightAudioLayout } from './audio-layout-preflight';
-import { prepareProjectTuningDependencies } from './tuning-scale-dependencies';
 import type { AudioLayoutDiagnostic } from '../shared/audio-layout';
 import type { BlueLiveStatusSnapshot } from '../shared/blue-live-status';
 export type { BlueLiveStatusSnapshot } from '../shared/blue-live-status';
@@ -369,6 +368,7 @@ export class BlueLiveEngineSession {
 
     try {
       const preflightResult = preflightAudioLayout(data, {
+        includeScoreExcerpts: false,
         projectDirectory: this.projectDirectory,
       });
       if (!preflightResult.success) {
@@ -380,8 +380,7 @@ export class BlueLiveEngineSession {
       }
 
       const liveData = data.getLiveData();
-      const compileData = prepareProjectTuningDependencies(data);
-      const csd = await compileData.toBlueLiveCSDAsync(
+      const csd = await data.toBlueLiveCSDAsync(
         session,
         runtimeClient,
         false,
@@ -700,11 +699,12 @@ export class BlueLiveEngineSession {
 
   async setChannels(
     entries: readonly { name: string; value: number }[],
-  ): Promise<{ ok: boolean; message: string }> {
+    options?: { orderedGateWrite?: boolean },
+  ): Promise<BatchChannelWriteResult> {
     if (this.status !== 'running' || !this.bridge) {
       return { ok: false, message: 'no-active-blue-live-session' };
     }
-    return this.bridge.setChannels(entries);
+    return this.bridge.setChannels(entries, options);
   }
 
   async getChannels(
@@ -823,7 +823,7 @@ export class BlueLiveEngineSession {
     const client = this.bridge?.getClient();
     if (!client) return null;
     return {
-      setChannels: (entries) => client.setChannels(entries),
+      setChannels: (entries) => client.setChannels(entries, { orderedGateWrite: true }),
       getChannels: (names) => client.getChannels(names),
     };
   }
@@ -980,26 +980,22 @@ export class BlueLiveEngineSession {
   }
 
   private buildLiveOptions(liveData: LiveData, csdOptions: string[]): string[] {
+    // Managed Blue Live submits score batches over IPC. A stdin score reader
+    // can block Csound's performance thread on the open Windows child pipe.
     const options = [...csdOptions];
 
-    if (liveData.isCommandLineEnabled()) {
-      if (liveData.isCommandLineOverride()) {
-        const cmdLine = liveData.getCommandLine().trim();
-        if (cmdLine) {
-          options.length = 0;
-          options.push(...cmdLine.split(/\s+/));
-        }
-      } else {
-        const cmdLine = liveData.getCommandLine().trim();
-        if (cmdLine) {
-          options.push(...cmdLine.split(/\s+/));
-        }
-      }
+    const cmdLine = liveData.getCommandLine().trim();
+    if (liveData.isCommandLineEnabled() && cmdLine) {
+      if (liveData.isCommandLineOverride()) options.length = 0;
+      // Csound needs the filename attached to -L when the path contains spaces.
+      const authored = cmdLine.match(/-L\s*(?:"[^"]*"|'[^']*'|(?!-)\S+)|\S+/g) ?? [];
+      options.push(
+        ...authored.map((option) =>
+          option.replace(/^-L\s+/, '-L').replace(/^-L'([^']*)'$/, '-L"$1"'),
+        ),
+      );
     }
 
-    if (!options.includes('-Lstdin')) {
-      options.push('-Lstdin');
-    }
     if (!options.includes('--omacro:BLUE_LIVE=1')) {
       options.push('--omacro:BLUE_LIVE=1');
     }

@@ -13,6 +13,8 @@ import {
   type JavaScriptSession,
 } from '@blue/data';
 
+import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
+import { joinPosixAudioPath } from './audio-path';
 import type { DiskRenderSettingsSnapshot } from '../shared/program-settings';
 import type { RenderOperationStatus } from '../shared/render-freeze-contract';
 import {
@@ -124,6 +126,126 @@ describe('executeRenderToDisk', () => {
     expect(result).toMatchObject({ ok: true, outputPath: expectedOutput });
     expect(statuses.at(-1)).toMatchObject({ phase: 'completed', outputPath: expectedOutput });
   });
+
+  it('retains an existing output when a synced source fails after Csound opens staged output', async () => {
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-bounded-render-'));
+    temporaryDirectories.push(projectDirectory);
+    const data = new BlueData();
+    data.getMixer().setEnabled(false);
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    data.getScore().push(group);
+    const source = path.join(projectDirectory, 'source.wav');
+    fs.writeFileSync(source, buildWavBytes(1, 44100, 16, 44100));
+    const clip = new AudioClip();
+    clip.setAudioFile(source);
+    clip.setAudioDuration(1);
+    clip.editTiming(data.getScore().getTimeContext(), {
+      kind: 'fitBeats',
+      beats: 2,
+      startSeconds: 0,
+      endSeconds: 1,
+    });
+    track.push(clip);
+    const destination = path.join(projectDirectory, 'result.wav');
+    fs.writeFileSync(destination, 'old output');
+    const runCsound = vi.fn(async (args: string[]) => {
+      const output = args[args.indexOf('-o') + 1]!;
+      expect(output).not.toBe(destination);
+      fs.writeFileSync(output, 'partial');
+      return { exitCode: 1, stderr: 'AudioClip source layout changed' };
+    });
+    const result = await executeRenderToDisk(
+      {
+        data,
+        projectDirectory,
+        diskRender: diskRenderSettings(),
+        general: { messageColorsEnabled: true },
+        outputFile: destination,
+      },
+      'render',
+      'disk-bounded-rollback',
+      () => {},
+      { runCsound },
+    );
+    expect(runCsound).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('AudioClip source layout changed'),
+    });
+    expect(fs.readFileSync(destination, 'utf8')).toBe('old output');
+    expect(fs.readdirSync(projectDirectory)).not.toContainEqual(
+      expect.stringMatching(/^\.blue-render-/),
+    );
+  });
+
+  it.runIf(process.platform !== 'win32').each(['source alias', 'output alias', 'separate output'])(
+    'uses native parent traversal for %s',
+    async (placement) => {
+      const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-render-link-'));
+      temporaryDirectories.push(projectDirectory);
+      const media = path.join(projectDirectory, 'media');
+      const nested = path.join(media, 'nested');
+      fs.mkdirSync(nested, { recursive: true });
+      const link = path.join(projectDirectory, 'link');
+      fs.symlinkSync(nested, link, 'dir');
+      const recording = path.join(media, 'take.wav');
+      const samples = buildWavBytes(1, 44100, 16, 44100);
+      fs.writeFileSync(recording, samples);
+      const source =
+        placement === 'source alias' ? joinPosixAudioPath(link, '../take.wav') : recording;
+      const data = new BlueData();
+      data.getMixer().setEnabled(false);
+      const group = new TrackLayerGroup();
+      const track = group.newLayerAt(0);
+      data.getScore().push(group);
+      const clip = new AudioClip();
+      clip.setAudioFile(source);
+      clip.setAudioDuration(1);
+      clip.editTiming(data.getScore().getTimeContext(), {
+        kind: 'fitBeats',
+        beats: 2,
+        startSeconds: 0,
+        endSeconds: 1,
+      });
+      track.push(clip);
+      const filename = placement === 'separate output' ? 'render.wav' : 'take.wav';
+      const outputFile =
+        placement === 'source alias' ? recording : joinPosixAudioPath('link', '../' + filename);
+      const runCsound = vi.fn(async (args: string[]) => {
+        const staged = args[args.indexOf('-o') + 1]!;
+        expect(path.dirname(path.dirname(staged))).toBe(fs.realpathSync.native(media));
+        fs.writeFileSync(staged, 'rendered audio');
+        return { exitCode: 0, stderr: '' };
+      });
+      const result = await executeRenderToDisk(
+        {
+          data,
+          projectDirectory,
+          diskRender: diskRenderSettings(),
+          general: { messageColorsEnabled: true },
+          outputFile,
+        },
+        'render',
+        'disk-linked-source',
+        () => {},
+        { runCsound },
+      );
+
+      if (placement === 'separate output') {
+        expect(runCsound).toHaveBeenCalledOnce();
+        expect(result.ok).toBe(true);
+        expect(fs.readFileSync(path.join(media, filename), 'utf8')).toBe('rendered audio');
+      } else {
+        expect(runCsound).not.toHaveBeenCalled();
+        expect(result).toMatchObject({
+          ok: false,
+          error: expect.stringContaining('original AudioClip recording'),
+        });
+      }
+      expect(fs.readFileSync(recording)).toEqual(Buffer.from(samples));
+    },
+  );
 
   it('blocks render before Csound execution when layout preflight fails (T056, T058, T061)', async () => {
     const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-render-'));

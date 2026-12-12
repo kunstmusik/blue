@@ -2,15 +2,22 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AudioClip, Element, TimeBase } from '@blue/data';
-import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
+import { AudioClip, Element, TimeBase, TimeDuration } from '@blue/data';
+import { buildAiffBytes, buildWavBytes } from '@blue/data/test-support/audio-fixtures';
+import type { AudioClipImportRequest } from '../shared/file-manager';
+import { createProjectEditorSnapshot } from '../shared/project-editor';
+import { clipsHistory } from './clips-history-test-support';
+import { clipMediaBasePath, prepareProjectForSave } from './clip-media-paths';
+import { createDeferred } from './project-history-test-support';
 import {
   commitAudioFileDrop,
+  importAudioClip,
   getFileManagerRoots,
   listFileManagerDirectory,
   normalizeFileManagerHostIdentity,
   validateFileManagerDirectory,
   type AudioFileDropCommitContext,
+  type AudioClipImportContext,
 } from './file-manager-service';
 
 let tempDirs: string[] = [];
@@ -26,6 +33,314 @@ afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
   tempDirs = [];
+});
+
+describe('direct audio import into Clips', () => {
+  function fixture(copy = false) {
+    const project = clipsHistory();
+    const directory = makeTempDir();
+    const filePath = path.join(directory, 'project.blue');
+    project.session.replace(project.data, filePath, { documentId: project.documentId });
+    project.data.getProjectProperties().copyToMediaFileOnImport = copy;
+    const scene = project.data.getClips().addScene();
+    createProjectEditorSnapshot(project.data, filePath);
+    const readProject = () => project.session.read();
+    const commit = vi.fn<AudioClipImportContext['commit']>(async (patch, label, isCurrent) => {
+      const state = readProject();
+      const result = await project.history.commitGuarded(
+        project.context.nextCommitRequest(project.documentId, state.revision, label, [patch]),
+        {
+          expectedDocumentId: project.documentId,
+          expectedRevision: state.revision,
+          expectedStateId: state.stateId!,
+          authorizeBeforeCommit: () =>
+            isCurrent()
+              ? { ok: true }
+              : {
+                  ok: false,
+                  code: 'CONFLICT',
+                  reason: 'Target changed',
+                },
+        },
+      );
+      return result.status === 'committed' ? result.receipt! : null;
+    });
+    const context: AudioClipImportContext = {
+      readProject,
+      isOwnerCurrent: () => true,
+      pickAudioFile: vi.fn(async () => null),
+      authorizeListedFile: vi.fn(async () => true),
+      commit,
+    };
+    const request = (
+      source: AudioClipImportRequest['source'],
+      expected: AudioClipImportRequest['expected'] = { kind: 'keep' },
+    ): AudioClipImportRequest => ({
+      documentId: project.documentId,
+      sceneId: scene.id,
+      track: project.track(),
+      expected,
+      source,
+    });
+    const cell = () =>
+      project.data
+        .getClips()
+        .getCell(scene.id, project.track().rootGroupId, project.track().trackId);
+    return {
+      ...project,
+      scene,
+      directory,
+      filePath,
+      readProject,
+      call: commit,
+      context,
+      request,
+      cell,
+    };
+  }
+
+  function recording(name: string, bytes: Uint8Array = buildWavBytes(2, 48000, 16, 4800)) {
+    const file = path.join(makeTempDir(), name);
+    fs.writeFileSync(file, bytes);
+    return file;
+  }
+
+  function monoAiff(): Uint8Array {
+    const header = Buffer.from(buildAiffBytes(1, 44100, 16, 4410));
+    const samples = Buffer.alloc(16 + 4410 * 2);
+    samples.write('SSND');
+    samples.writeUInt32BE(samples.length - 8, 4);
+    header.writeUInt32BE(header.length + samples.length - 8, 4);
+    return Buffer.concat([header, samples]);
+  }
+
+  it.each(['keep', 'stop', 'clip'] as const)(
+    'imports verified audio over %s in one undoable edit',
+    async (kind) => {
+      const setup = fixture(kind !== 'keep');
+      const { track, scene, data, context, request, cell, history } = setup;
+      const original = { groupId: track().rootGroupId, trackId: track().trackId };
+      if (kind === 'stop') data.getClips().setCell(scene.id, { ...original, kind });
+      if (kind === 'clip') {
+        const former = new AudioClip();
+        former.setAudioFile('previous.wav');
+        former.setAudioDuration(1);
+        former.setSubjectiveDuration(TimeDuration.beats(1));
+        data
+          .getClips()
+          .setCell(scene.id, { ...original, kind, id: 'original', mode: 'loop', item: former });
+      }
+      history.markClean();
+      const before = data.saveToString();
+      const source = kind === 'stop' ? recording('room.aiff', monoAiff()) : recording('room.wav');
+      const expected = kind === 'clip' ? ({ kind, clipId: 'original' } as const) : { kind };
+      const result = await importAudioClip(
+        request({ kind: 'file-manager', path: source }, expected),
+        context,
+      );
+      expect(result.status).toBe('created');
+      if (result.status !== 'created') throw new Error(JSON.stringify(result));
+      const created = cell();
+      expect(created).toMatchObject({ kind: 'clip', id: result.clipId, mode: 'oneShot' });
+      if (created?.kind !== 'clip' || !(created.item instanceof AudioClip))
+        throw new Error('Missing audio clip');
+      expect(created.item.getName()).toBe(path.basename(source));
+      expect(created.item.getStartTime().toBeats(data.getScore().getTimeContext())).toBe(0);
+      expect(created.item.getExcerpt()).toEqual({ mode: 'original', endSeconds: 0.1 });
+      expect(created.item.getNumChannels()).toBe(kind === 'stop' ? 1 : 2);
+      expect(created.item.isLooping()).toBe(false);
+      const adoptedPath = path.resolve(setup.directory, created.item.getAudioFile());
+      expect(adoptedPath).toBe(
+        kind === 'keep' ? source : path.join(setup.directory, 'media', path.basename(source)),
+      );
+      expect(setup.group[0]).toHaveLength(0);
+      expect(history.read().undoLabel).toBe(
+        kind === 'clip' ? 'Replace Audio Clip' : 'Import Audio Clip',
+      );
+      expect(history.isDirty()).toBe(true);
+      expect((await setup.undo()).status).toBe('committed');
+      expect(data.saveToString()).toBe(before);
+      expect(history.isDirty()).toBe(false);
+      expect(fs.existsSync(adoptedPath)).toBe(true);
+      expect((await setup.redo()).status).toBe('committed');
+      expect(cell()).toMatchObject({ id: result.clipId });
+      if (kind === 'clip') {
+        const bin = createProjectEditorSnapshot(data, setup.filePath).clips?.scenes[0]?.cells[0];
+        if (bin?.kind !== 'clip') throw new Error('No audio editor target');
+        expect(
+          await setup.commit({
+            score: {
+              type: 'editAudioClipTiming',
+              target: bin.editorTarget,
+              edit: {
+                kind: 'excerpt',
+                startSeconds: 0.01,
+                endSeconds: 0.08,
+              },
+            },
+          }),
+        ).toMatchObject({ status: 'committed' });
+        const edited = cell();
+        if (edited?.kind !== 'clip' || !(edited.item instanceof AudioClip))
+          throw new Error('Missing edited clip');
+        expect(edited.item.getFileStartTime()).toBe(0.01);
+        expect(fs.readFileSync(adoptedPath)).toEqual(fs.readFileSync(source));
+        expect((await setup.undo()).status).toBe('committed');
+        expect((await setup.undo()).status).toBe('committed');
+        expect(data.saveToString()).toBe(before);
+        expect(fs.existsSync(adoptedPath)).toBe(true);
+      }
+    },
+  );
+
+  it('rejects invalid input, missing samples, multiple channels and cancelled or stale owners before copying', async () => {
+    const { filePath, directory, request, context, call, scene, data, track, session } =
+      fixture(true);
+    const good = recording('good.wav');
+    expect(
+      (await importAudioClip({ ...request({ kind: 'picker' }), sceneId: [] }, context)).status,
+    ).toBe('rejected');
+    expect((await importAudioClip(request({ kind: 'picker' }), context)).status).toBe('cancelled');
+    const invalidSources = [
+      recording('misnamed.wav', Uint8Array.of(1, 2, 3)),
+      recording('truncated.wav', buildWavBytes(2, 48000, 16, 4800).subarray(0, 44)),
+      recording('no-samples.aif', buildAiffBytes(1, 44100, 16, 4410)),
+      recording('surround.wav', buildWavBytes(3, 48000, 16, 100)),
+      makeTempDir(),
+    ];
+    for (const path of invalidSources) {
+      expect((await importAudioClip(request({ kind: 'external-os', path }), context)).status).toBe(
+        'rejected',
+      );
+    }
+    context.pickAudioFile = async () => {
+      data.getClips().setCell(scene.id, {
+        kind: 'stop',
+        groupId: track().rootGroupId,
+        trackId: track().trackId,
+      });
+      return good;
+    };
+    expect((await importAudioClip(request({ kind: 'picker' }), context)).status).toBe('stale');
+    context.pickAudioFile = async () => {
+      session.publishPath(path.join(directory, 'after-save-as.blue'));
+      return good;
+    };
+    expect(
+      (await importAudioClip(request({ kind: 'picker' }, { kind: 'stop' }), context)).status,
+    ).toBe('stale');
+    session.publishPath(filePath);
+    let windowOpen = true;
+    context.isOwnerCurrent = () => windowOpen;
+    context.pickAudioFile = async () => {
+      windowOpen = false;
+      return good;
+    };
+    expect(
+      (await importAudioClip(request({ kind: 'picker' }, { kind: 'stop' }), context)).status,
+    ).toBe('stale');
+    expect(call).not.toHaveBeenCalled();
+    expect(fs.readdirSync(directory)).toEqual([]);
+  });
+
+  it('supersedes an older picker when the same bin starts a new import', async () => {
+    const { context, request, call, cell } = fixture(true);
+    const earlier = createDeferred<string>();
+    const later = createDeferred<string>();
+    const older = recording('older.wav');
+    const newer = recording('newer.wav');
+    context.pickAudioFile = vi
+      .fn()
+      .mockReturnValueOnce(earlier.promise)
+      .mockReturnValueOnce(later.promise);
+    const first = importAudioClip(request({ kind: 'picker' }), context);
+    const second = importAudioClip(request({ kind: 'picker' }), context);
+
+    earlier.resolve(older);
+    expect(await first).toMatchObject({ status: 'stale' });
+    expect(call).not.toHaveBeenCalled();
+    expect(cell()).toBeUndefined();
+    later.resolve(newer);
+    expect(await second).toMatchObject({ status: 'created' });
+    expect(call).toHaveBeenCalledOnce();
+    const imported = cell();
+    expect(imported?.kind === 'clip' && imported.item.getName()).toBe('newer.wav');
+  });
+
+  it('serializes copy rollback with a competing Score import of the same recording', async () => {
+    const { context, request, directory, readProject, track } = fixture(true);
+    const source = recording('shared.wav');
+    const copy = path.join(directory, 'media', 'shared.wav');
+    let releaseFirst!: () => void;
+    const firstMayFinish = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let signalFirstEntered!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      signalFirstEntered = resolve;
+    });
+    context.commit = async () => {
+      expect(fs.existsSync(copy)).toBe(true);
+      signalFirstEntered();
+      await firstMayFinish;
+      return null;
+    };
+    const first = importAudioClip(request({ kind: 'external-os', path: source }), context);
+    await firstEntered;
+    const current = readProject();
+    const publish = vi.fn(async () => ({
+      changed: true,
+      revision: 1,
+      sessionId: current.sessionId,
+    }));
+    const competing = commitAudioFileDrop(
+      { sourceKind: 'file-manager', sourcePath: source, startBeats: 1, track: track() },
+      {
+        getCurrentProject: () => ({
+          sessionId: current.sessionId,
+          revision: current.revision,
+          projectDirectory: directory,
+          copyToMediaFileOnImport: true,
+        }),
+        commitProjectDocumentPatch: publish,
+      },
+    );
+    expect(publish).not.toHaveBeenCalled();
+    releaseFirst();
+    expect((await first).status).toBe('stale');
+    expect((await competing).status).toBe('created');
+    expect(fs.existsSync(copy)).toBe(true);
+    expect(fs.readdirSync(path.dirname(copy))).toEqual(['shared.wav']);
+  });
+
+  it('stores a managed copy from the current project directory after Save As using the original Clips anchor', async () => {
+    const { cell, context, request, directory, session, readProject, data } = fixture(true);
+    const newDir = makeTempDir();
+    const newProject = path.join(newDir, 'new.blue');
+    const oldMedia = path.join(directory, 'media');
+    fs.mkdirSync(oldMedia);
+    fs.writeFileSync(path.join(oldMedia, 'same.wav'), 'different original project recording');
+    session.publishPath(newProject);
+    expect(
+      (
+        await importAudioClip(
+          request({ kind: 'external-os', path: recording('same.wav') }),
+          context,
+        )
+      ).status,
+    ).toBe('created');
+    const imported = cell();
+    if (imported?.kind !== 'clip' || !(imported.item instanceof AudioClip))
+      throw new Error('Missing AudioClip');
+    expect(path.resolve(directory, imported.item.getAudioFile())).toBe(
+      path.join(newDir, 'media', 'same.wav'),
+    );
+    const saved = prepareProjectForSave(data, clipMediaBasePath(readProject()), newProject);
+    expect(saved.saveToString()).toContain(path.join('media', 'same.wav'));
+    expect(fs.readFileSync(path.join(oldMedia, 'same.wav'), 'utf8')).toBe(
+      'different original project recording',
+    );
+  });
 });
 
 function makeListingFixture(): string {

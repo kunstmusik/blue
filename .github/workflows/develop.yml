@@ -46,6 +46,8 @@ jobs:
 
       - name: Bootstrap workspace
         uses: ./.github/actions/setup-blue-build
+        with:
+          require-runtime-score-host: 'true'
 
       - name: Read app version and short SHA
         id: meta

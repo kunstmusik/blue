@@ -308,7 +308,7 @@ describe('BlueShare Project Isolation and Downstream Insertion (T021)', () => {
 
       expect(effectReceipt.projectRevision).toBe(beforeEffectRev + 1);
       expect(project.history.isDirty()).toBe(true);
-      expect(project.history.read().undoLabel).toBe('Insert Library Item');
+      expect(project.history.read().undoLabel).toBe('Add Mixer Effect');
 
       const preEffects = project.live().getMixer().getChannels()[0].getPreEffects();
       expect(preEffects.length).toBe(2);

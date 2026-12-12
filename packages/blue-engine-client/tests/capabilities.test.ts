@@ -8,6 +8,10 @@ import {
   CSOUND_UTILITY_FEATURE,
   OWNER_LIVENESS_FEATURE,
   BATCH_CHANNELS_FEATURE,
+  RUNTIME_SCORE_CLIPS_FEATURE,
+  RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
+  RUNTIME_SCORE_FEATURE,
+  RUNTIME_SCORE_SHARED_FEATURE,
   decodeEngineCapabilities,
   decodeEngineCapabilitiesJson,
   hasEngineFeature,
@@ -54,6 +58,41 @@ describe('engine capabilities decoder', () => {
     // an old engine without the feature must not negotiate batch commands
     const legacyEngine = { ...validCapabilities, features: ['engine-state-v1'] };
     expect(hasEngineFeature(legacyEngine, BATCH_CHANNELS_FEATURE)).toBe(false);
+  });
+
+  it('recognizes runtime-score-clips-feedback-v1 and excludes it from v5-only capability sets', () => {
+    const enhanced = {
+      ...validCapabilities,
+      features: [RUNTIME_SCORE_CLIPS_FEATURE, RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE],
+    };
+    expect(hasEngineFeature(enhanced, RUNTIME_SCORE_CLIPS_FEATURE)).toBe(true);
+    expect(hasEngineFeature(enhanced, RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE)).toBe(true);
+
+    const v5Only = {
+      ...validCapabilities,
+      features: [RUNTIME_SCORE_CLIPS_FEATURE],
+    };
+    expect(hasEngineFeature(v5Only, RUNTIME_SCORE_CLIPS_FEATURE)).toBe(true);
+    expect(hasEngineFeature(v5Only, RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE)).toBe(false);
+  });
+
+  it('negotiates shared Score independently of legacy Score and Clips', () => {
+    const legacyEngine = {
+      ...validCapabilities,
+      features: [
+        RUNTIME_SCORE_FEATURE,
+        RUNTIME_SCORE_CLIPS_FEATURE,
+        RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
+      ],
+    };
+    const shared = decodeEngineCapabilities({
+      ...validCapabilities,
+      features: [RUNTIME_SCORE_SHARED_FEATURE],
+    });
+    expect(hasEngineFeature(legacyEngine, RUNTIME_SCORE_SHARED_FEATURE)).toBe(false);
+    expect(shared.protocolVersion).toBe(2);
+    expect(hasEngineFeature(shared, RUNTIME_SCORE_SHARED_FEATURE)).toBe(true);
+    expect(hasEngineFeature(shared, RUNTIME_SCORE_FEATURE)).toBe(false);
   });
 
   it.each([

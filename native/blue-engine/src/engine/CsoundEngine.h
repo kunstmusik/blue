@@ -1,12 +1,17 @@
 #pragma once
 
 #include "csound/CsoundTypes.h"
+#include "protocol/MixerRevisionProtocol.h"
+#include "protocol/RuntimeScoreProtocol.h"
 #include "EditorOpenGapDiagnostics.h"
 #include "RealtimeChannelMailbox.h"
+#include "SharedPlaybackCapture.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <iosfwd>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -17,6 +22,9 @@
 namespace blue {
 
 class SharedMemory;
+class RuntimeScoreSession;
+class MixerRevisionPublication;
+struct StockMixerMacros;
 struct ChannelEntry;
 class AutomationStore;
 class AutomationManager;
@@ -149,19 +157,63 @@ public:
   CsoundEngine(const CsoundEngine &) = delete;
   CsoundEngine &operator=(const CsoundEngine &) = delete;
 
+  struct ChannelWriteReceipt {
+    uint64_t generation = 0;
+    uint64_t position = 0;
+  };
+
   // Core API
   bool create();
   void destroy();
 
   bool setOption(const std::string &option);
-  bool compileOrc(const std::string &orc);
+  // Report the final FIFO position when a running orchestra is quiesced, even
+  // if compilation fails. The caller can settle its old write receipts.
+  bool compileOrc(const std::string &orc, ChannelWriteReceipt *recompiledWrites = nullptr);
   bool readScore(const std::string &sco);
   bool createChannel(const std::string &name, double initialValue);
   bool setChannel(const std::string &name, double value);
-  bool setChannels(const std::vector<std::pair<std::string, double>> &entries);
+  enum class ChannelWriteStatus { Accepted, Rejected, Unavailable };
+  struct ChannelWriteResult {
+    ChannelWriteStatus status;
+    ChannelWriteReceipt receipt;
+    std::string error;
+  };
+  bool setChannels(std::vector<std::pair<std::string, double>> entries,
+                   ChannelWriteReceipt *receipt = nullptr);
+  ChannelWriteResult writeChannels(std::vector<std::pair<std::string, double>> entries,
+                                  bool requirePerforming);
+  // The gate writer compares an individual receipt with FIFO progress from
+  // the same binding generation.
+  struct ChannelWriteProgress {
+    ChannelWriteReceipt drained;
+    bool ended = false;
+  };
+  ChannelWriteProgress channelWriteProgress() const;
   bool getChannel(const std::string &name, double &value);
   bool getChannels(const std::vector<std::string> &names,
                    std::vector<double> &values);
+
+  RuntimeScoreStatus runtimeScoreStatus(const RuntimeScoreStatusQuery &query);
+  RuntimeScoreClipsStatus runtimeScoreClipsStatus(const RuntimeScoreOwner &owner);
+  RuntimeScoreClipsFeedback runtimeScoreClipsFeedback(const RuntimeScoreOwner &owner);
+  RuntimeScoreResult publishRuntimeScore(RuntimeScoreCandidate candidate);
+  RuntimeScoreResult controlRuntimeScore(const RuntimeScoreControl &request);
+  RuntimeScoreResult retireRuntimeScore(const RuntimeScoreOwner &owner);
+  RuntimeScoreSharedResult publishRuntimeScoreShared(RuntimeScoreSharedCandidate candidate);
+  RuntimeScoreSharedResult controlRuntimeScoreShared(const RuntimeScoreSharedControl &request);
+  RuntimeScoreSharedSnapshot runtimeScoreSharedSnapshot(const RuntimeScoreSharedRead &request);
+
+  MixerRevisionStatus mixerRevisionStatus() const;
+  MixerRevisionReceipt prepareMixerRevision(MixerRevisionCandidate candidate);
+  MixerRevisionReceipt publishMixerRevision(const MixerRevisionFence &fence);
+  MixerRevisionReceipt cancelMixerRevision(const MixerRevisionFence &fence);
+  MixerRevisionReceipt inspectMixerRevision(const MixerRevisionFence &fence);
+  MixerRevisionReceipt writeScopedMixerControl(const MixerScopedWrite &write);
+
+  // Verification only. Arm once, after compilation and before starting performance.
+  bool observeMaster(size_t maxFrames);
+  SharedPlaybackCapture::Snapshot readMaster(size_t afterBlock, size_t afterReceipt) const;
 
   bool start();
   void stop();
@@ -195,13 +247,20 @@ public:
 #ifdef BLUE_ENGINE_TESTING
   bool prepareStoppedBoundChannelsForTesting();
   bool readCsoundControlChannelForTesting(const std::string &name, double &value) const;
+  bool isPerformStopRequestedForTesting() const {
+    return shouldStop_.load(std::memory_order_acquire);
+  }
 #endif
 
 private:
   std::atomic<uint64_t> captureHotPathAllocationCount_{0};
   void performThread();
+  void saveMasterObservationLocked();
+  RuntimeScoreReadiness runtimeScoreReadinessLocked(bool clips = false) const;
+  RuntimeScoreSharedReadiness sharedPlaybackReadinessLocked() const;
   bool rebuildControlChannelCache();
   void clearControlChannelCache();
+  void settlePendingChannelBatches(bool ended);
   void applyPendingChannelValues();
   void consumePendingChannelBatch();
   void syncSharedMemoryFromChannels();
@@ -237,6 +296,26 @@ private:
   std::atomic<int64_t> sampleNumber_{0};
   bool threadPriorityElevationEnabled_ = true;
 
+  // Control-side ownership is serialized by lifecycleMutex_. The performance
+  // thread uses the captured session until join, never creating or freeing it.
+  uint64_t runtimeScoreGeneration_ = 0;
+  bool runtimeScoreStartupAvailable_ = false;
+  std::unique_ptr<RuntimeScoreSession> runtimeScore_;
+  std::unique_ptr<MixerRevisionPublication> liveMixer_;
+  std::shared_ptr<const StockMixerMacros> liveMixerMacros_;
+  bool compiledOrchestra_ = false;
+  size_t liveMixerOpcodes_ = 0;
+  // This lock serializes only the stopped/reset boundary with cold preparation.
+  // Ordinary performing blocks do not acquire it.
+  std::mutex coldInstallMutex_;
+  uint32_t masterCaptureChannels_ = 0;
+  std::unique_ptr<SharedPlaybackCapture> masterCapture_;
+  std::string masterCapturePath_;
+  std::unique_ptr<std::ofstream> exampleMasterCapture_;
+  struct PerformThreadCpuObservation;
+  std::unique_ptr<PerformThreadCpuObservation> performThreadCpuObservation_;
+
+
   // Automation system
   std::shared_ptr<AutomationStore> automationStore_;
   std::unique_ptr<AutomationManager> automationManager_;
@@ -270,8 +349,20 @@ private:
   int32_t meterLayoutNchnls_ = 0;
   int64_t lastMeterCaptureSampleFrames_ = -1;
   uint64_t lastMeterLayoutGeneration_ = 0;
+  struct PendingChannelBatch {
+    std::vector<std::pair<std::string, double>> entries;
+    uint64_t position = 0;
+    bool retainIfUndrained = false;
+  };
+  // Retire the drained prefix before each enqueue, bounding this queue at mailbox capacity plus one.
+  std::deque<PendingChannelBatch> pendingChannelBatches_;
   std::unordered_map<std::string, double> pendingChannelValues_;
+  // Control-thread receipt of the most recent live write to each compiled channel.
+  std::unordered_map<std::string, uint64_t> runtimeChannelReceipts_;
   std::unique_ptr<RealtimeChannelMailbox> channelMailbox_;
+  // Serializes control-side channel access with the final FIFO edge and binding invalidation.
+  mutable std::mutex channelMutex_;
+  ChannelWriteReceipt terminalChannelWrites_;
   mutable std::mutex stateMutex_;
   EngineLifecycleState state_ = EngineLifecycleState::EMPTY;
   EngineStopReason stopReason_ = EngineStopReason::NONE;

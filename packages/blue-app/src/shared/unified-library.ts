@@ -2,6 +2,7 @@ import type { XmlDiagnostic } from '@blue/data';
 import type { LibraryEditorDocument, LibraryEditorDocumentPatch } from './library-editor-document';
 import { isLibraryEditorDocument, isLibraryEditorDocumentPatch } from './library-editor-document';
 import type { BsbWidgetNodeSnapshot } from './project-editor';
+import type { ClipCellExpected, TrackRef } from './project-editor/contract';
 
 export const LIBRARY_TYPES = ['instrument', 'udo', 'soundObject', 'effect'] as const;
 
@@ -345,13 +346,15 @@ export interface InsertionTargetSnapshot {
     readonly expectedColumns?: number;
     readonly expectedRows?: number;
   };
+  readonly clipsBin?: LibraryClipBinAddress;
   readonly location?: ScoreInsertionLocation;
   readonly destinationKind?:
     | 'score'
     | 'scoreBsbSound'
     | 'projectSoundObjectLibrary'
     | 'trackInstrument'
-    | 'blueLive';
+    | 'blueLive'
+    | 'clipsBin';
 }
 
 export interface LibraryContextSnapshot {
@@ -457,6 +460,12 @@ interface ExactProjectTargetBase {
   readonly projectRevision: number;
 }
 
+export interface LibraryClipBinAddress {
+  readonly sceneId: string;
+  readonly track: TrackRef;
+  readonly expected: ClipCellExpected;
+}
+
 export type LibraryExactTransferTarget =
   | (ExactProjectTargetBase & {
       readonly kind: 'orchestra';
@@ -476,6 +485,7 @@ export type LibraryExactTransferTarget =
         readonly expectedRows?: number;
       };
     })
+  | (ExactProjectTargetBase & LibraryClipBinAddress & { readonly kind: 'clipsBin' })
   | (ExactProjectTargetBase & {
       readonly kind: 'projectUdo';
       readonly insertIndex: number;
@@ -935,6 +945,37 @@ export function isLibraryExactTransferTarget(value: unknown): value is LibraryEx
     typeof value.kind !== 'string'
   )
     return false;
+  if (value.kind === 'clipsBin') {
+    const { track, expected, sceneId, projectSessionId, projectRevision } = value;
+    const isId = (id: unknown): id is string => isNonEmptyString(id) && id.trim().length > 0;
+    const hasOnlyKeys = (record: Record<string, unknown>, ...keys: string[]) =>
+      Object.keys(record).every((key) => keys.includes(key));
+    return (
+      hasOnlyKeys(
+        value,
+        'kind',
+        'projectSessionId',
+        'projectRevision',
+        'sceneId',
+        'track',
+        'expected',
+      ) &&
+      Number.isSafeInteger(projectSessionId) &&
+      Number.isSafeInteger(projectRevision) &&
+      isId(sceneId) &&
+      isRecord(track) &&
+      hasOnlyKeys(track, 'rootGroupId', 'trackId', 'projectSessionId', 'projectRevision') &&
+      isId(track.rootGroupId) &&
+      isId(track.trackId) &&
+      track.projectSessionId === projectSessionId &&
+      track.projectRevision === projectRevision &&
+      isRecord(expected) &&
+      (expected.kind === 'clip'
+        ? hasOnlyKeys(expected, 'kind', 'clipId') && isId(expected.clipId)
+        : hasOnlyKeys(expected, 'kind') && (expected.kind === 'keep' || expected.kind === 'stop'))
+    );
+  }
+  if ('sceneId' in value || 'expected' in value) return false;
   if (value.kind === 'orchestra') {
     return isNonNegativeInteger(value.insertIndex);
   }

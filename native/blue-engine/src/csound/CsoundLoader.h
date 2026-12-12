@@ -1,8 +1,12 @@
 #pragma once
 
+#include <cstdarg>
+
 #include "CsoundTypes.h"
 #include <string>
 #include <vector>
+
+struct sndfileCallbacks;
 
 // ============================================================================
 // Csound Dynamic Loader
@@ -21,6 +25,13 @@ enum class CsoundLoadStatus {
   INTERNAL_ERROR,
 };
 
+enum class RuntimeScoreHostStatus {
+  NOT_PRESENT,
+  INCOMPATIBLE_ABI,
+  UNSUPPORTED_MODE,
+  AVAILABLE,
+};
+
 struct CsoundLoadReport {
   CsoundLoadStatus status = CsoundLoadStatus::NOT_FOUND;
   std::string requestedPath;
@@ -32,6 +43,7 @@ struct CsoundLoadReport {
   std::vector<int> supportedMajors{7};
   std::vector<std::string> missingSymbols;
   std::string message;
+  RuntimeScoreHostStatus scoreHostStatus = RuntimeScoreHostStatus::NOT_PRESENT;
 
   bool ready() const { return status == CsoundLoadStatus::READY; }
 };
@@ -53,6 +65,8 @@ public:
                          const std::string &programFilesDirectory = "");
   static bool isSupportedVersion(int versionRaw);
   static const char *statusName(CsoundLoadStatus status);
+  static const char *scoreHostStatusName(RuntimeScoreHostStatus status);
+  static const csound::ScoreVoiceApi *scoreHostApi();
 
   // Check if library is loaded
   static bool isLoaded();
@@ -72,6 +86,16 @@ public:
   // ========================================================================
 
   // Core lifecycle
+  static int32_t (*csoundErrCnt)(csound::CSOUND *);
+  static uint32_t (*csoundGetChannels)(csound::CSOUND *, int32_t);
+  static const void *(*csoundGetParams)(csound::CSOUND *);
+  static void (*csoundEvent)(csound::CSOUND *, int32_t, const double *, int32_t, int32_t);
+  static void *(*csoundGetHostData)(csound::CSOUND *);
+  static void (*csoundSetHostData)(csound::CSOUND *, void *);
+  static int32_t (*csoundGetInstrNumber)(csound::CSOUND *, const char *);
+  using OpcodeCallback = int32_t (*)(csound::CSOUND *, void *);
+  static int32_t (*csoundAppendOpcode)(csound::CSOUND *, const char *, size_t, int32_t,
+      const char *, const char *, OpcodeCallback, OpcodeCallback, OpcodeCallback);
   static csound::csoundGetVersion_t csoundGetVersion;
   static csound::csoundInitialize_t csoundInitialize;
   static csound::csoundCreate_t csoundCreate;
@@ -79,7 +103,16 @@ public:
   static csound::csoundReset_t csoundReset;
 
   // Configuration
+  static csound::csoundGetOutputName_t csoundGetOutputName;
+  static void **(*csoundGetRtPlayUserData)(csound::CSOUND *);
+  static void **(*csoundGetRtRecordUserData)(csound::CSOUND *);
+  static csound::csoundQueryGlobalVariable_t csoundQueryGlobalVariable;
+  static int32_t (*csoundCreateGlobalVariable)(csound::CSOUND *, const char *, size_t);
+  static void (*csoundSetStringChannel)(csound::CSOUND *, const char *, const char *);
   static csound::csoundSetOption_t csoundSetOption;
+  static void (*csoundSetSndfileCallbacks)(csound::CSOUND *, sndfileCallbacks *);
+  using OpenSoundFile = void *(*)(csound::CSOUND *, const char *, int32_t, void *);
+  static void (*csoundSetOpenSoundFileCallback)(csound::CSOUND *, OpenSoundFile);
 
   // Compilation and performance
   static csound::csoundCompileOrc_t csoundCompileOrc;
@@ -87,6 +120,8 @@ public:
   static csound::csoundCompile_t csoundCompile;
   static csound::csoundStart_t csoundStart;
   static csound::csoundPerformKsmps_t csoundPerformKsmps;
+  static csound::csoundGetSizeOfMYFLT_t csoundGetSizeOfMYFLT;
+  static csound::csoundGetSpout_t csoundGetSpout;
   static csound::csoundEventString_t csoundEventString;
 
   // Runtime modules, devices, utilities, and messages
@@ -103,6 +138,17 @@ public:
   static csound::csoundPopFirstMessage_t csoundPopFirstMessage;
   static csound::csoundGetMessageCnt_t csoundGetMessageCnt;
   static csound::csoundDestroyMessageBuffer_t csoundDestroyMessageBuffer;
+  static int32_t (*csoundNewOpcodeList)(csound::CSOUND *, csound::OpcodeListEntry **);
+  static void (*csoundDisposeOpcodeList)(csound::CSOUND *, csound::OpcodeListEntry *);
+  static void (*csoundSetMessageStringCallback)(
+      csound::CSOUND *, void (*)(csound::CSOUND *, int32_t, const char *));
+
+  static int32_t (*csoundGetMessageLevel)(csound::CSOUND *);
+  static void (*csoundSetMessageLevel)(csound::CSOUND *, int32_t);
+  static void (*csoundSetMessageCallback)(
+      csound::CSOUND *, void (*)(csound::CSOUND *, int32_t, const char *, va_list));
+  static void *(*csoundParseOrc)(csound::CSOUND *, const char *);
+  static void (*csoundDeleteTree)(csound::CSOUND *, void *);
 
   // Audio parameters
   static csound::csoundGetSr_t csoundGetSr;

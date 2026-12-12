@@ -17,6 +17,17 @@ These are actual rendered UI captures, with no Java-era images reused.
 | `blue-live.png`           | Live Space with two sample cells, a saved set, tempo and repeat controls.                       |
 | `settings-realtime.png`   | Settings sidebar and the top of Realtime Render, with empty engine/library overrides.           |
 
+The following Clips images were captured on 2026-12-09 from the macOS arm64
+Blue build at `e20013684`. Playwright Electron opened a disposable user
+profile and an original sample project. Each image is a crop of the rendered
+application.
+
+| Asset                       | View and sample data                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------ |
+| `clips-grid.png`            | Launcher toolbar, three scenes, and outlined Keep Playing and filled Stop squares.   |
+| `clips-new-soundobject.png` | Context menu for an empty bin, with PianoRoll highlighted.                           |
+| `clips-place-in-score.png`  | Verse placement preview for beats 16 to 32, with four drum repeats, bass and cymbal. |
+
 Only sample musical content and factory/default settings are shown. Views are
 cropped to useful controls or maximized through the normal workbench commands;
 no controls or text have been drawn into the captures. Panel dimensions and

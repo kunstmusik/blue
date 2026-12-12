@@ -79,23 +79,36 @@ dependency. Install it with `pnpm --filter @blue/app exec playwright install chr
 Engine performance requires a built Blue Engine and a loadable **Csound 7** runtime.
 Build the engine with `pnpm --filter @blue/engine-native build`. `BLUE_ENGINE_PATH`
 may select an explicit engine binary and `LIBCSOUND_PATH` an explicit Csound library.
-The dedicated suite enables `BLUE_RUN_REAL_ENGINE=1`, probes prerequisites, and
-fails collection/setup if they are unavailable. Ordinary engine integration tests
-retain their existing availability rules.
+The dedicated suite sets `BLUE_RUN_REAL_ENGINE=1`. If the stock Csound probe
+reports `csound.runtimeScoreHost=available`, the runner includes the Runtime Score
+suite and requires six engine cases. When the build lacks the Csound 7 plugin
+SDK or the selected library lacks a compatible public API, it runs the five
+core cases and records `excluded-unavailable-host` in `measurements.json`.
+Set `BLUE_REQUIRE_TRACKED_PERFORMANCE_ENGINE=1` to require all six cases.
 
 ## Measurement inventory
 
 The runner checks that each round selects exactly eight app Node, four browser,
-five engine, or four data cases. Update the inventory and expected counts together when adding/removing
+six engine (or five core engine when the Blue voice host is unavailable), or four data cases.
+Update the inventory and expected counts together when adding/removing
 a case. A Node timing check must carry `performance`; an engine timing check must
 carry both `performance` and `real-engine`.
 
-| Suite       | Cases and preserved budgets                                                                                                                                                                                                                                                                                                                                 |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node (8)    | Opcode menu: every warm sample <50 ms; 500-node Custom menu <1 s; 500-node Code Repository React/JSDOM commit <2 s; 1,000-target score color patch <1 s; 600-UDO completion requests p95 <100 ms; 1,000-clip history coordinator commit/undo/redo p95 ≤200 ms; 10,000-item library browse/search/preview limits; 600 direct BlueX7 model edits p95 <100 ms. |
-| Browser (4) | 64-strip meter FPS/interaction regression ≤20%; component-only history publication-to-paint p95 ≤200 ms; renderer history routing through two views p95 ≤200 ms plus injected-error handler ≤1 s; dense 64×256 pattern grid React commit <5 s.                                                                                                              |
-| Engine (5)  | 300-gate publication through applied echo <100 ms; real undo/redo with positive timeline and Blue Live readback p95 ≤250 ms; meter delivery ≥30 Hz with no gap ≥200 ms; stop request to meter reset <1 s; short-score startup/playback/natural reset <5 s.                                                                                                  |
-| Data (4)    | Load 100 clips <500 ms; generate their CSD <200 ms; save 100 clips <100 ms; build/clone/save/load the 1,000-clip, 32-instrument, 128-parameter fixture <1,000 / <500 / <1,000 / <2,000 ms respectively.                                                                                                                                                     |
+| Suite       | Cases and preserved budgets                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node (8)    | Opcode menu: every warm sample <50 ms; 500-node Custom menu <1 s; 500-node Code Repository React/JSDOM commit <2 s; 1,000-target score color patch <1 s; 600-UDO completion requests p95 <100 ms; 1,000-clip history coordinator commit/undo/redo p95 ≤200 ms; 10,000-item library browse/search/preview limits; 600 direct BlueX7 model edits p95 <100 ms.                                                                                                                                                 |
+| Browser (4) | 64-strip meter FPS/interaction regression ≤20%; component-only history publication-to-paint p95 ≤200 ms; renderer history routing through two views p95 ≤200 ms plus injected-error handler ≤1 s; dense 64×256 pattern grid React commit <5 s.                                                                                                                                                                                                                                                              |
+| Engine (6)  | 300-gate publication through applied echo <100 ms; real undo/redo with positive timeline and Blue Live readback p95 ≤250 ms; meter delivery ≥30 Hz with no gap ≥200 ms; stop request to meter reset <1 s; short-score startup/playback/natural reset <5 s; Runtime Score 48 kHz/64-frame native revision adoption, native 64-start submission, Csound initialization of those 64 voices, IPC publication through applied observation, off-thread preparation-to-application and edit-to-audio observations. |
+| Data (4)    | Load 100 clips <500 ms; generate their CSD <200 ms; save 100 clips <100 ms; build/clone/save/load the 1,000-clip, 32-instrument, 128-parameter fixture <1,000 / <500 / <1,000 / <2,000 ms respectively.                                                                                                                                                                                                                                                                                                     |
+
+The opt-in shared playback device workload has two fixture preparation cases
+and four verification profiles, one for each rate and lifetime. Run eight
+physical passes per profile. The verifier uses the negotiated device period,
+physical callback timestamps and xruns, and native-frame anchors. Keep the
+raw driver trace, native capture and stock render. Missing or unreliable
+physical observations leave the profile inconclusive. [Shared playback device procedure](../specs/129-shared-score-clips-playback/quickstart.md#prepare-and-verify-the-packaged-workload)
+
+The Runtime Score measurement enables `BLUE_RUNTIME_SCORE_PROFILE_BLOCKS=1` in its sidecar. The audio thread samples a monotonic clock around revision adoption and event submission. A separate timer runs from the first Blue instrument entry through the final initialization receipt in the same rendered block. The control thread emits the bounded records after playback joins. Each burst is scheduled 100 ms ahead and an init-rate Csound channel counts the actual starts. The ordinary correctness case runs the same count assertion.
 
 All these budgets remain separate from ordinary test timeouts, which prevent hangs.
 Deterministic work-count/render-count guards, fake-clock debounce/grouping tests,
@@ -104,6 +117,94 @@ and audio sample/duration/output equivalence remain in correctness testing.
 Keep engine failure outcomes and canonical commit preservation in correctness
 tests. For reporting latency, measure from failure determination to the relevant
 renderer reporting boundary and state whether the measurement includes painting.
+
+### Measure edits to a running mixer
+
+The live mixer profile pairs the direct mixer with 48 active stereo effects
+against the editable mixer with the same effects, project, and audio device.
+Start from the repository root. The first command writes the original project,
+stem, cold effect and direct CSD. The second checks a recorded device session.
+
+```sh
+export BLUE_LIVE_MIXER_DEVICE_PROFILE=1
+export BLUE_LIVE_MIXER_DEVICE_EVIDENCE_DIR=/absolute/path/to/mixer-device-run
+BLUE_LIVE_MIXER_DEVICE_MODE=prepare pnpm --filter @blue/app test:performance:engine
+BLUE_LIVE_MIXER_DEVICE_MODE=verify pnpm --filter @blue/app test:performance:engine
+```
+
+The verifier reports steady-state performing-thread CPU separately from
+physical callback p99, worst duration, missed deadlines, output gaps, and
+edit timing. Preparing a project produces a **prepared** result. A passing
+profile requires a complete device capture and stock-reference PCM comparison.
+[Device workload and evidence format](../specs/130-live-mixer-effects/quickstart.md#physical-mixer-workload)
+
+#### macOS CoreAudio capture
+
+Use an isolated Mac test session with built-in stereo output at 48 kHz. This
+fixture observes stock Csound's AuHAL through Blue's own test sidecar. Build
+the recorder separately with Xcode. It has no application or installer
+dependency. Use a locally built or already ad-hoc development sidecar. Keep
+the release app and binaries signed as distributed.
+
+```sh
+xcrun clang -std=c17 -D_DARWIN_C_SOURCE -O2 -Wall -Wextra -Werror -dynamiclib \
+  scripts/performance/coreaudio-auhal-observer.c -framework AudioToolbox \
+  -framework CoreAudio -o /absolute/path/to/coreaudio-fixture.dylib
+```
+
+Create a temporary executable wrapper for the sidecar. Only the wrapper sets
+the dyld environment variable. Launch the app with `BLUE_ENGINE_PATH` pointing
+to the absolute wrapper path. Close other playback and leave the device in the
+intended configuration for both trials.
+
+```sh
+#!/bin/sh
+export DYLD_INSERT_LIBRARIES=/absolute/path/to/coreaudio-fixture.dylib
+exec /absolute/path/to/blue-engine "$@"
+```
+
+Set the following variables for each fresh app process. Use a new trial
+directory each time. Wait until after the steady CPU interval before making
+the first Mixer edit, then keep playback running through the final tail. Let
+the fixture finish and close the audio output before converting its capture.
+
+```sh
+export BLUE_COREAUDIO_FIXTURE_CAPTURE_PATH="$trial/coreaudio.trace"
+export BLUE_LIVE_MIXER_CAPTURE_PATH="$trial/master.bluemast"
+export BLUE_LIVE_MIXER_CPU_PATH="$trial/perform-cpu.json"
+export BLUE_LIVE_MIXER_CPU_WINDOW=24576:73728
+```
+
+Convert the closed trial with this command.
+
+```sh
+node scripts/performance/convert-coreaudio-fixture.mjs "$trial"
+```
+
+The converter checks the callback clock against the measured output period and
+hardware safety offset. It anchors the device's first and final covered
+frames with independently matched float32 PCM windows and compares every
+Master sample in between. The callback duration includes the observer's
+bounded memory copy. At close, recent stock AuHAL fades queued output from
+unity to zero. The converter verifies this curve sample for sample only at the
+end of the final two render periods, and the deadline test still covers those
+periods. Raw capture details separately record stock callback
+duration and the added observer time. The calculated callback deadline is
+the AUHAL output sample time minus the reported hardware safety offset. A
+missed deadline, HAL overload, callback gap or confirmed PCM mismatch fails
+the trial. A wrong device format or incomplete capture is inconclusive.
+
+The observation's `rawThreadTrace` is `perform-cpu.json`, `cpuClock` is
+`CLOCK_THREAD_CPUTIME_ID`, and `steadyThreadCpuNs` is the decimal difference
+between the two captured CPU samples. Use their actual frame positions for
+the steady interval. The performance verifier checks both raw files again.
+Retain device/backend metadata, edit receipts, the source event trace and
+resource observations with the trial. An instrumented trial identifies the
+exact sidecar build used for measurement. Apply the packaged desktop and
+cross-platform checks separately. [Apple AUHAL guide](https://developer.apple.com/library/archive/technotes/tn2091/)
+· [Apple IO time semantics](https://developer.apple.com/documentation/coreaudio/audiodeviceioproc)
+· [Apple overload notifications](https://developer.apple.com/documentation/coreaudio/audioobjectaddpropertylistenerblock)
+· [Stock Csound close ramp](https://github.com/csound/csound/blob/1a2665f95a96996a24049d18a6bc7e8a24914693/InOut/rt_audio_fade.h)
 
 ## Results and interpretation
 
@@ -198,8 +299,10 @@ including when invoked by root `pnpm test`.
 `.github/workflows/performance.yml` supports **manual dispatch only**. Use it for
 targeted cross-platform investigation when useful. It collects serial app Node/data/browser
 measurements on Windows, macOS, and Linux, plus real-engine measurements on Linux
-with Csound 7.0.0, and uploads observations and job summaries. Node failure does not
-suppress browser observations. There is no scheduled performance collection.
+with stock Csound 7.0.0. The runtime-only CI install follows the SDK-free build, so
+the job collects five core cases and records `excluded-unavailable-host`. The workflow
+uploads observations and job summaries. Node failure does not suppress browser observations.
+There is no scheduled performance collection.
 
 Hosted-runner measurements are diagnostic evidence, not the reference for release
 performance acceptance. Shared hosted runners can remain noisy despite serial

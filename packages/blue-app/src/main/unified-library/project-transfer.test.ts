@@ -1,5 +1,6 @@
 import {
   BlueData,
+  assessClipPlaybackEligibility,
   BlueX7,
   AutomationCurve,
   BSBKnob,
@@ -8,6 +9,8 @@ import {
   Effect,
   GenericInstrument,
   GenericScore,
+  FrozenSoundObject,
+  Instance,
   LiveObject,
   Element,
   NoteProcessorChain,
@@ -15,6 +18,9 @@ import {
   OpcodeDefinition,
   PolyObject,
   Machine,
+  ScoreTrack,
+  TrackLayerGroup,
+  TimePosition,
 } from '@blue/data';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
@@ -23,6 +29,7 @@ import {
   createProjectEditorSnapshot,
 } from '../../shared/project-editor';
 import type { InsertionTargetSnapshot, LibraryItemKey } from '../../shared/unified-library';
+import { relocateClipMediaPath, visitClipItemMedia } from '../clip-media-paths';
 import { UnifiedLibraryProjectAdapter } from './project-adapter';
 
 function activeProject() {
@@ -62,6 +69,160 @@ function target(
 }
 
 describe('project library transfer', () => {
+  it('copies a user Machine to Clips with the engine stopped and leaves the library and Blue Live unchanged', () => {
+    const project = activeProject();
+    const tracks = new TrackLayerGroup();
+    const track = new ScoreTrack();
+    tracks.push(track);
+    project.data.getScore().push(tracks);
+    const sceneId = project.data.getClips().addScene().id;
+    const groupId = tracks.getUniqueId();
+    const trackId = track.getUniqueId();
+    project.data.getClips().setCell(sceneId, { groupId, trackId, kind: 'stop' });
+    const machine = new Machine();
+    machine.setName('Silent while editing');
+    machine.setOutputMode('AUDIO');
+    machine.setStartTime(TimePosition.beats(16));
+    const adapter = new UnifiedLibraryProjectAdapter(project.provider);
+
+    const receipt = adapter.applyInsertion({
+      key: { scope: 'user', libraryType: 'soundObject', nodeId: 'machine' },
+      payloadXml: machine.saveAsXML().toXml(),
+      target: {
+        ...target('soundObject', project.revision),
+        destinationKind: 'clipsBin',
+        clipsBin: {
+          sceneId,
+          track: { rootGroupId: groupId, trackId, projectSessionId: 11, projectRevision: 4 },
+          expected: { kind: 'stop' },
+        },
+      },
+      mode: 'independent',
+    });
+    const cell = project.data.getClips().getCell(sceneId, groupId, trackId);
+    expect(cell).toMatchObject({ kind: 'clip', id: receipt.insertedIdentity, mode: 'oneShot' });
+    if (cell?.kind !== 'clip') throw new Error('Expected the copied clip');
+    expect(cell.item).toBeInstanceOf(Machine);
+    expect(cell.item.getName()).toBe('Silent while editing');
+    expect(cell.item.getStartTime()).toEqual(TimePosition.beats(0));
+    expect(assessClipPlaybackEligibility(project.data, { sceneId, clipId: cell.id })).toMatchObject(
+      {
+        status: 'blocked',
+        reasons: expect.arrayContaining([
+          expect.objectContaining({ code: 'unsupported-sound-object' }),
+        ]),
+      },
+    );
+    cell.item.setName('Local Machine');
+    expect(machine.getName()).toBe('Silent while editing');
+    expect(project.data.getSoundObjectLibrary().size()).toBe(1);
+    expect(project.data.getLiveData().getLiveObjectBins().getLiveObject(0, 0)).toBeNull();
+    expect(project.commit).toHaveBeenCalledExactlyOnceWith(
+      'Copy Library SoundObject to Clips',
+      true,
+    );
+  });
+
+  it('explains a missing root Track in a project with only legacy Score layers', () => {
+    const project = activeProject();
+    const sceneId = project.data.getClips().addScene().id;
+    const adapter = new UnifiedLibraryProjectAdapter(project.provider);
+    expect(
+      adapter.validateTransferTarget(
+        {
+          kind: 'clipsBin',
+          projectSessionId: 11,
+          projectRevision: 4,
+          sceneId,
+          track: {
+            rootGroupId: 'missing-group',
+            trackId: 'missing-track',
+            projectSessionId: 11,
+            projectRevision: 4,
+          },
+          expected: { kind: 'keep' },
+        },
+        'soundObject',
+      ),
+    ).toMatch(/destination Track/i);
+    expect(project.commit).not.toHaveBeenCalled();
+  });
+
+  it('rejects an Instrument before attempting a Clips-scoped project mutation', () => {
+    const project = activeProject();
+    const adapter = new UnifiedLibraryProjectAdapter(project.provider);
+    expect(() =>
+      adapter.applyInsertion({
+        key: { scope: 'user', libraryType: 'instrument', nodeId: 'instrument' },
+        payloadXml: new GenericInstrument().saveAsXML().toXml(),
+        mode: 'independent',
+        target: { ...target('instrument', project.revision), destinationKind: 'clipsBin' },
+      }),
+    ).toThrow('Clips accepts SoundObject Library items only.');
+    expect(project.data.getArrangement().size()).toBe(0);
+    expect(project.commit).not.toHaveBeenCalled();
+  });
+
+  it('relocates media owned by an independent copy and retains its nested project reference', () => {
+    const project = activeProject();
+    const library = project.data.getSoundObjectLibrary();
+    const { libraryId, object: definition } = library.getEntries()[0]!;
+    const nested = new Instance();
+    nested.setLibraryId(libraryId);
+    nested.setSoundObject(definition);
+    const frozen = new FrozenSoundObject();
+    frozen.setName('Frozen Phrase');
+    frozen.setFrozenSoundObject(nested);
+    frozen.setFrozenWaveFileName('media\\phrase.wav');
+    library.addObject(frozen);
+    const tracks = new TrackLayerGroup();
+    const track = new ScoreTrack();
+    tracks.push(track);
+    project.data.getScore().push(tracks);
+    const sceneId = project.data.getClips().addScene().id;
+    const groupId = tracks.getUniqueId();
+    const trackId = track.getUniqueId();
+    const adapter = new UnifiedLibraryProjectAdapter(() => ({
+      ...project.provider(),
+      relocateClipMedia: (item) =>
+        visitClipItemMedia(item, (file, setPath) =>
+          setPath(
+            relocateClipMediaPath(
+              file,
+              'C:\\Projects\\Current\\score.blue',
+              'C:\\Projects\\Original\\score.blue',
+              'win32',
+            ),
+          ),
+        ),
+    }));
+    const key = adapter
+      .list('soundObject')
+      .find((item) => item.displayName === 'Frozen Phrase')!.key;
+    adapter.applyInsertion({
+      key,
+      mode: 'independent',
+      target: {
+        ...target('soundObject', project.revision),
+        destinationKind: 'clipsBin',
+        clipsBin: {
+          sceneId,
+          track: { rootGroupId: groupId, trackId, projectSessionId: 11, projectRevision: 4 },
+          expected: { kind: 'keep' },
+        },
+      },
+    });
+    const cell = project.data.getClips().getCell(sceneId, groupId, trackId);
+    if (cell?.kind !== 'clip' || !(cell.item instanceof FrozenSoundObject))
+      throw new Error('Expected an independent Frozen SoundObject');
+    expect(cell.item.getFrozenWaveFileName()).toBe('..\\Current\\media\\phrase.wav');
+    expect(frozen.getFrozenWaveFileName()).toBe('media\\phrase.wav');
+    const nestedCopy = cell.item.getFrozenSoundObject();
+    expect(nestedCopy).not.toBe(nested);
+    expect(nestedCopy).toBeInstanceOf(Instance);
+    expect((nestedCopy as Instance).getSoundObject()).toBe(definition);
+  });
+
   it('rejects cached supported resources with invalid nested members before any project commit', () => {
     const project = activeProject();
     const adapter = new UnifiedLibraryProjectAdapter(project.provider);

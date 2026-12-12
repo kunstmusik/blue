@@ -19,6 +19,7 @@ const ROOT_CONTAINER_PATH: ScoreInsertionLocation['containerPath'] = [];
 
 interface Props {
   layerGroups: ScoreLayerGroupSnapshot[];
+  getCopyFocusFallback?: () => HTMLElement | null;
   visibleStartBeats?: number;
   visibleEndBeats?: number;
   onOpenNested: (
@@ -44,6 +45,7 @@ interface Props {
 
 export default memo(function LayerPanel({
   layerGroups,
+  getCopyFocusFallback,
   visibleStartBeats,
   visibleEndBeats,
   onOpenNested,
@@ -160,6 +162,7 @@ export default memo(function LayerPanel({
               <div key={group.groupId} className="not-last:border-b border-app-border/40">
                 <TrackLayerGroupCanvas
                   group={group}
+                  getCopyFocusFallback={getCopyFocusFallback}
                   visibleStartBeats={visibleStartBeats}
                   visibleEndBeats={visibleEndBeats}
                   allLayerGroups={visibleGroups}

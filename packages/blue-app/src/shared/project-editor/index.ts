@@ -1,4 +1,5 @@
 export * from './contract';
+export { CLIP_SOUND_OBJECT_TYPES, clipsPatchActionLabel } from './patch-clips';
 
 export {
   assignExplicitScoreObjectId,

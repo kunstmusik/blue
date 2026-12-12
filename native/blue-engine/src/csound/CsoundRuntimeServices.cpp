@@ -246,6 +246,26 @@ int CsoundRuntimeServices::runUtility(
     return csound::CSOUND_ERROR;
   }
 
+  std::vector<std::string> argvStorage;
+  argvStorage.reserve(arguments.size() + 1);
+  argvStorage.push_back(utilityName);
+  argvStorage.insert(argvStorage.end(), arguments.begin(), arguments.end());
+  std::vector<char *> argv;
+  argv.reserve(argvStorage.size());
+  for (auto &argument : argvStorage) {
+    argv.push_back(argument.data());
+  }
+
+  // Stock Csound loads the default utility modules on this call. A fresh
+  // instance's inventory cannot distinguish a lazy utility from a missing one.
+  const int result = CsoundLoader::csoundRunUtility(
+      csound, utilityName.c_str(), static_cast<int32_t>(argv.size()), argv.data());
+  while (CsoundLoader::csoundGetMessageCnt &&
+         CsoundLoader::csoundGetMessageCnt(csound) > 0) {
+    drainMessages(csound, onMessage);
+  }
+  if (result == csound::CSOUND_SUCCESS) return result;
+
   bool available = false;
   char **utilities = CsoundLoader::csoundListUtilities(csound);
   if (utilities) {
@@ -257,30 +277,11 @@ int CsoundRuntimeServices::runUtility(
     }
     CsoundLoader::csoundDeleteUtilityList(csound, utilities);
   }
-  if (!available) {
-    if (onMessage) {
-      onMessage("Csound utility is unavailable: " + utilityName + "\n");
-    }
-    return 65;
+  if (available) return result;
+  if (onMessage) {
+    onMessage("Csound utility is unavailable: " + utilityName + "\n");
   }
-
-  std::vector<std::string> argvStorage;
-  argvStorage.reserve(arguments.size() + 1);
-  argvStorage.push_back(utilityName);
-  argvStorage.insert(argvStorage.end(), arguments.begin(), arguments.end());
-  std::vector<char *> argv;
-  argv.reserve(argvStorage.size());
-  for (auto &argument : argvStorage) {
-    argv.push_back(argument.data());
-  }
-
-  const int result = CsoundLoader::csoundRunUtility(
-      csound, utilityName.c_str(), static_cast<int32_t>(argv.size()), argv.data());
-  while (CsoundLoader::csoundGetMessageCnt &&
-         CsoundLoader::csoundGetMessageCnt(csound) > 0) {
-    drainMessages(csound, onMessage);
-  }
-  return result;
+  return 65;
 }
 
 int CsoundRuntimeServices::runPerformance(

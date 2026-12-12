@@ -44,6 +44,10 @@ describe('cross-realm DOM utilities', () => {
 
     expect(isEventInsidePortalPopup(menuItem)).toBe(true);
     expect(isEventInsidePortalPopup(content)).toBe(true);
+    const dialog = popoutDoc.createElement('dialog');
+    const field = popoutDoc.createElement('input');
+    dialog.appendChild(field);
+    expect(isEventInsidePortalPopup(field)).toBe(true);
     expect(isEventInsidePortalPopup(outside)).toBe(false);
     expect(isEventInsidePortalPopup(null)).toBe(false);
   });

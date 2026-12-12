@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
+import { isScoreObjectLeafPatch } from '../shared/project-editor/patch-score-objects';
 import {
   BSBCheckBox,
+  BSBFileSelector,
   BSBGroup,
   BSBHSliderBank,
   BSBDropdown,
+  BSBTextField,
   BSBVSliderBank,
   BSBWidget,
   BSBXYController,
@@ -66,6 +69,13 @@ export function collectChangedTargets(patches: readonly ProjectDocumentPatch[]):
     }
     if (patch.projectUdo !== undefined) targets.add('udo');
     if (patch.midiInput !== undefined) targets.add('midiInput');
+    if (patch.clips !== undefined) targets.add(patch.clips.type === 'place' ? 'score' : 'clips');
+    if (
+      patch.score?.type === 'removeLayer' ||
+      patch.score?.type === 'removeLayerGroup' ||
+      patch.score?.type === 'removeLayerRanges'
+    )
+      targets.add('clips');
     if (patch.blueLive !== undefined) targets.add('blueLive');
     if (patch.mixer !== undefined) {
       const m = patch.mixer;
@@ -126,7 +136,13 @@ export function collectChangedTargets(patches: readonly ProjectDocumentPatch[]):
     }
     if (patch.score !== undefined) {
       const sp = patch.score;
-      if (sp.type === 'updateSharedProperties' || sp.type === 'updateSoundObjectBehavior') {
+      if (isScoreObjectLeafPatch(sp) && sp.target.ownerKind === 'clips') {
+        targets.add('clips');
+      } else if (
+        sp.type === 'editAudioClipTiming' ||
+        sp.type === 'updateSharedProperties' ||
+        sp.type === 'updateSoundObjectBehavior'
+      ) {
         targets.add(`scoreObject:${sp.target.selectionId}`);
       } else if (sp.type === 'updateLayerState') {
         targets.add(`layer:${sp.groupId}:${sp.layerIndex}`);
@@ -475,6 +491,8 @@ function previousBsbPropertyValue(widget: BSBWidget, key: string): unknown | und
       return widget instanceof BSBCheckBox ? widget.selected : undefined;
     case 'selectedIndex':
       return widget instanceof BSBDropdown ? widget.selectedIndex : undefined;
+    case 'fileName':
+      return widget instanceof BSBFileSelector ? widget.fileName : undefined;
     case 'xValue':
       return widget instanceof BSBXYController ? widget.xValue : undefined;
     case 'yValue':
@@ -525,6 +543,10 @@ function invertBsbInterfacePatch(
       ];
     }
     case 'applyPreset': {
+      const presetValues =
+        owner instanceof BlueSynthBuilder
+          ? owner.getPresetGroup()?.findPresetByUniqueId(patch.presetUniqueId)?.getValuesMap()
+          : undefined;
       const inverse: BsbInterfacePatch[] = [];
       const visit = (widget: BSBWidget): void => {
         if (widget instanceof BSBGroup) {
@@ -562,6 +584,34 @@ function invertBsbInterfacePatch(
             type: 'updateWidgetProperties',
             widgetId: widget.id,
             properties: { selected: widget.selected },
+          });
+        } else if (widget instanceof BSBFileSelector) {
+          const nextFileName = presetValues?.get(widget.objectName);
+          if (nextFileName === undefined || nextFileName === widget.fileName) return;
+          inverse.push({
+            type: 'updateWidgetProperties',
+            widgetId: widget.id,
+            properties: { fileName: widget.fileName },
+          });
+        } else if (widget instanceof BSBTextField) {
+          const nextText = presetValues?.get(widget.objectName);
+          if (nextText === undefined || nextText === widget.textValue) return;
+          inverse.push({
+            type: 'updateWidgetProperties',
+            widgetId: widget.id,
+            properties: { textValue: widget.textValue },
+          });
+        } else if ('lines' in widget) {
+          const nextValue = presetValues?.get(widget.objectName);
+          if (nextValue === undefined) return;
+          // Compare the actual points after applying the preset's line encoding.
+          const nextWidget = widget.deepCopy('history');
+          nextWidget.setPresetValue(nextValue);
+          if (nextWidget.getPresetValue() === widget.getPresetValue()) return;
+          inverse.push({
+            type: 'updateWidgetProperties',
+            widgetId: widget.id,
+            properties: { lines: structuredClone(widget.lines) },
           });
         } else {
           inverse.push({

@@ -1,3 +1,9 @@
+import {
+  deriveRuntimeScoreEvent,
+  getRuntimeScoreEventKey,
+  releaseRuntimeScoreFields,
+  MAX_RUNTIME_SCORE_EVENTS,
+} from '../score/runtime-score-provenance';
 import type { CompileData } from '../compile-data';
 import { NoteList } from '../sound-objects/note-list';
 import { NoteProcessorChain } from '../note-processors/note-processor-chain';
@@ -113,11 +119,18 @@ export function applyTimeBehavior(
     const repeatDur = objDur > 0 && repeatPointBeats > 0 ? repeatPointBeats : objDur;
     if (repeatDur <= 0) return;
 
+    if (getRuntimeScoreEventKey(notes.getNote(0)) !== undefined) {
+      if (Math.ceil(subjectiveDuration / repeatDur) * notes.length > MAX_RUNTIME_SCORE_EVENTS) {
+        throw new Error('Runtime Score repetition exceeds the available event capacity.');
+      }
+      releaseRuntimeScoreFields(notes);
+    }
     const sourceNotes = Array.from(notes).sort((a, b) => a.getStartTime() - b.getStartTime());
     notes.clear();
 
     if (timeBehavior === TimeBehavior.REPEAT) {
       let windowStart = 0;
+      let repetition = 0;
       let windowEnd = Math.min(repeatDur, subjectiveDuration);
 
       while (windowStart < subjectiveDuration) {
@@ -127,6 +140,7 @@ export function applyTimeBehavior(
           const shiftedStart = origNote.getStartTime() + windowStart;
           if (shiftedStart >= windowEnd) break;
           const note = Note.fromOther(origNote);
+          deriveRuntimeScoreEvent(origNote, note, repetition);
           note.shiftForPlacement(windowStart);
           if (shiftedStart + note.getSubjectiveDuration() > windowEnd) {
             note.setSubjectiveDuration(windowEnd - shiftedStart);
@@ -134,6 +148,7 @@ export function applyTimeBehavior(
           forkNoteSoundOccurrence(note, groups);
           notes.add(note);
         }
+        repetition++;
         windowStart += repeatDur;
         windowEnd = Math.min(windowStart + repeatDur, subjectiveDuration);
       }
@@ -141,15 +156,18 @@ export function applyTimeBehavior(
     }
 
     let startVal = 0;
+    let repetition = 0;
     while (startVal + repeatDur < subjectiveDuration) {
       const groups = new Map<object, object>();
       for (let i = 0; i < sourceNotes.length; i++) {
         const origNote = sourceNotes[i]!;
         const note = Note.fromOther(origNote);
+        deriveRuntimeScoreEvent(origNote, note, repetition);
         note.shiftForPlacement(startVal);
         forkNoteSoundOccurrence(note, groups);
         notes.add(note);
       }
+      repetition++;
       startVal += repeatDur;
     }
 
@@ -159,6 +177,7 @@ export function applyTimeBehavior(
       const origNote = sourceNotes[i]!;
       if (origNote.getStartTime() + origNote.getSubjectiveDuration() <= remainingDur) {
         const note = Note.fromOther(origNote);
+        deriveRuntimeScoreEvent(origNote, note, repetition);
         note.shiftForPlacement(startVal);
         forkNoteSoundOccurrence(note, groups);
         notes.add(note);

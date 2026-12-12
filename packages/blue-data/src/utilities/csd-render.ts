@@ -277,3 +277,140 @@ function getBoundaryTempoForScore(tempoMap: TempoMap, beat: number): number {
   const boundaryBeatDuration = startBeatDuration + fraction * (endBeatDuration - startBeatDuration);
   return 60.0 / boundaryBeatDuration;
 }
+
+const SCORE_TEMPO_LINE = /^t(?:\s|[+\-.0-9]|$)/;
+const SCORE_SECTION_LINE = /^s(?:\s|[+\-.0-9$\[]|$)/;
+const LITERAL_SCORE_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function maskScoreNonCode(text: string): string {
+  return text.replace(
+    /"(?:\\[\s\S]|[^"\\])*"|\{\{[\s\S]*?\}\}|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\r\n]*|;[^\r\n]*/g,
+    (token) =>
+      /^["{]/.test(token)
+        ? token[0] + token.slice(1).replace(/[^\r\n]/g, ' ')
+        : token.replace(/[^\r\n]/g, ' '),
+  );
+}
+
+function isTempoLine(line: string): boolean {
+  return SCORE_TEMPO_LINE.test(line.trimStart());
+}
+
+export function removeAudioClipScoreTempo(text: string, firstLine = 0): string {
+  const code = maskScoreNonCode(text).split(/\r?\n/);
+  return text
+    .split(/\r?\n/)
+    .flatMap((line, index) => {
+      const statement = code[index]!;
+      if (index < firstLine || !isTempoLine(statement)) return [line];
+      const first = statement.length - statement.trimStart().length;
+      const remaining = line.slice(0, first) + line.slice(statement.trimEnd().length);
+      return remaining.trim() ? [remaining] : [];
+    })
+    .join('\n');
+}
+
+/**
+ * Read a literal Global Score tempo statement when its ordering and scope are provable.
+ * Returns null when Score playback cannot establish a single supported clock from the text.
+ */
+export function readAudioClipScoreTempo(text: string): {
+  /** The parsed clock, or a disabled 60 BPM map when the text has no tempo statement. */
+  clock: TempoMap;
+  /** Verbatim text of the authored statement when present. */
+  statement?: string;
+} | null {
+  return readAudioClipTempoLines(maskScoreNonCode(text).split(/\r?\n/), text.split(/\r?\n/));
+}
+
+type AudioClipScoreTempo = NonNullable<ReturnType<typeof readAudioClipScoreTempo>>;
+
+/** Read the clock for generated Score notes, which are appended to the final section. */
+export function readFinalAudioClipScoreTempo(text: string): {
+  firstLine: number;
+  tempo: AudioClipScoreTempo | null;
+} {
+  const lines = maskScoreNonCode(text).split(/\r?\n/);
+  let firstLine = lines.length;
+  while (firstLine > 0 && !SCORE_SECTION_LINE.test(lines[firstLine - 1]!.trimStart())) {
+    firstLine--;
+  }
+  if (
+    firstLine > 0 &&
+    lines.some((rawLine) => {
+      const line = rawLine.trim();
+      if (/^(?:[#$]|[{}]|[emnrwx](?:\s|[+\-.0-9]|$))/.test(line)) return true;
+      if (!SCORE_SECTION_LINE.test(line)) return false;
+      const end = line.slice(1).trim();
+      return (
+        end !== '' &&
+        (!LITERAL_SCORE_NUMBER.test(end) || !Number.isFinite(Number(end)) || Number(end) < 0)
+      );
+    })
+  ) {
+    // Expansion, loops and jumps can change which section receives the generated notes.
+    return { firstLine, tempo: null };
+  }
+  return {
+    firstLine,
+    tempo: readAudioClipTempoLines(lines.slice(firstLine), text.split(/\r?\n/).slice(firstLine)),
+  };
+}
+
+function readAudioClipTempoLines(lines: string[], source: string[]): AudioClipScoreTempo | null {
+  const tempoIndex = lines.findIndex(isTempoLine);
+  if (
+    (tempoIndex >= 0 && lines.slice(tempoIndex + 1).some(isTempoLine)) ||
+    lines.some((line) => /^(?:[#$]|[aBbmnrsv](?:\s|[+\-.0-9]|$))/.test(line.trimStart()))
+  )
+    return null;
+  if (tempoIndex < 0) return { clock: new TempoMap() };
+  const tokens = lines[tempoIndex]!.trim().slice(1).trim().split(/\s+/);
+  if (
+    tokens.length < 2 ||
+    tokens.length % 2 ||
+    Number(tokens[0]) !== 0 ||
+    tokens.some((token) => !LITERAL_SCORE_NUMBER.test(token))
+  )
+    return null;
+  let previousBeat = -1;
+  for (let i = 0; i < tokens.length; i += 2) {
+    const beat = Number(tokens[i]);
+    const tempo = Number(tokens[i + 1]);
+    if (!Number.isFinite(beat) || beat < previousBeat || !Number.isFinite(tempo) || tempo <= 0)
+      return null;
+    previousBeat = beat;
+  }
+  const clock = TempoMap.createTempoMap(tokens.join(' '));
+  return clock ? { clock, statement: source[tempoIndex] } : null;
+}
+
+function audioClipTempoAt(clock: TempoMap, beat: number, left: boolean): number {
+  for (let i = 0; i + 1 < clock.size(); i++) {
+    const from = clock.getBeat(i);
+    const to = clock.getBeat(i + 1);
+    if (beat < from || (left ? beat > to : beat >= to) || from === to) continue;
+    const tempo = clock.getTempo(i);
+    if (clock.getCurveType(i) === CurveType.CONSTANT) return tempo;
+    // Csound interpolates seconds per beat, so a truncated ramp needs the same period.
+    const fraction = (beat - from) / (to - from);
+    return 1 / ((1 - fraction) / tempo + fraction / clock.getTempo(i + 1));
+  }
+  return clock.getTempoAt(beat);
+}
+
+export function rebaseAudioClipTempoStatement(clock: TempoMap, start: number, end: number): string {
+  if (!clock.isEnabled()) return '';
+  const points = [`t 0 ${formatJavaDouble(audioClipTempoAt(clock, start, false))}`];
+  for (let i = 0; i < clock.size(); i++) {
+    const beat = clock.getBeat(i);
+    if (beat > start && (end <= start || beat < end)) appendTempoPoint(points, clock, i, start);
+  }
+  if (end > start) {
+    points.push(
+      formatJavaDouble(end - start),
+      formatJavaDouble(audioClipTempoAt(clock, end, true)),
+    );
+  }
+  return points.join(' ');
+}

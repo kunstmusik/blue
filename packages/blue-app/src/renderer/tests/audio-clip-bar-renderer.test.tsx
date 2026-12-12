@@ -17,6 +17,8 @@ import {
   summarizeAiffPcmBytes,
 } from '../components/workbench/panels/score/bar-renderers/waveform-cache';
 import type { AudioFadeType } from '../../shared/project-editor';
+import { AudioClip, CurveType, TempoMap, TimeContext, TimeDuration } from '@blue/data';
+import { createBarRendererForAudioClip } from '../../shared/project-editor/snapshot-score';
 import { buildAiffBytes } from '@blue/data/test-support/audio-fixtures';
 
 afterEach(() => {
@@ -24,6 +26,46 @@ afterEach(() => {
 });
 
 describe('AudioClip bar renderer', () => {
+  it('hides an inaudible legacy fade and keeps the full phase of a clipped legacy fade', () => {
+    const context = new TimeContext();
+    const playback = new TempoMap();
+    playback.setTempoPoint(0, 0, 90, CurveType.CONSTANT);
+    playback.setEnabled(true);
+    const clip = new AudioClip();
+    clip.setAudioFile('room.wav');
+    clip.setAudioDuration(2);
+    clip.setSubjectiveDuration(TimeDuration.seconds(2));
+    clip.setFadeOut(0.5);
+    const render = () => {
+      const geometry = createBarRendererForAudioClip(clip, context, playback);
+      const { legacyFadeOverlay } = geometry;
+      if (!legacyFadeOverlay) throw new Error('Expected a historical envelope projection');
+      return {
+        geometry,
+        polygon: buildFadePolygon(
+          legacyFadeOverlay.fadeOutEndBeats - legacyFadeOverlay.fadeOutStartBeats,
+          100,
+          44,
+          'LINEAR',
+          false,
+          Math.round(legacyFadeOverlay.fadeOutStartBeats * 100),
+          legacyFadeOverlay.audibleEndBeats * 100,
+        ),
+      };
+    };
+    expect(render()).toMatchObject({
+      geometry: {
+        legacyFadeOverlay: { fadeOutStartBeats: 2.25, fadeOutEndBeats: 3, audibleEndBeats: 2 },
+      },
+      polygon: null,
+    });
+    clip.setFadeOut(1);
+    const partial = render();
+    expect(partial.geometry).toMatchObject({
+      legacyFadeOverlay: { fadeOutStartBeats: 1.5, fadeOutEndBeats: 3, audibleEndBeats: 2 },
+    });
+    expect(partial.polygon?.endsWith('200,13,200,0,150,0')).toBe(true);
+  });
   describe('fade curves', () => {
     const fadeTypes: AudioFadeType[] = ['LINEAR', 'CONSTANT_POWER', 'S_CURVE', 'FAST', 'SLOW'];
     const tolerance = 0.02;
@@ -221,9 +263,51 @@ describe('AudioClip bar renderer', () => {
 
       expect(geometry?.segments).toEqual([0.5, 0, 20, 0.5, 20, 40]);
     });
+
+    it('draws reversed source samples after leading out-of-range pixels', () => {
+      const geometry = buildWaveformSegments(
+        {
+          key: 'source',
+          filePath: 'source.wav',
+          pixelSecond: 1,
+          loading: false,
+          sourceDurationSeconds: 4,
+          channels: [{ min: [-1, -0.75, -0.5, -0.25], max: [1, 0.75, 0.5, 0.25] }],
+        },
+        {
+          width: 7,
+          height: 20,
+          pixelsPerBeat: 1,
+          sourceSecondsAtPixel: (pixel) => 5 - pixel,
+        },
+      );
+
+      expect(geometry?.segments).toEqual([2.5, 7.5, 12.5, 3.5, 5, 15, 4.5, 2.5, 17.5, 5.5, 0, 20]);
+    });
+
+    it('projects each Original-speed pixel through its own elapsed source time', () => {
+      const values = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
+      const geometry = buildWaveformSegments(
+        {
+          key: 'source',
+          filePath: 'source.wav',
+          pixelSecond: 2,
+          loading: false,
+          sourceDurationSeconds: 4,
+          channels: [{ min: values.map((value) => -value), max: values }],
+        },
+        {
+          width: 4,
+          height: 20,
+          pixelsPerBeat: 1,
+          sourceSecondsAtPixel: (pixel) => [0.5, 1.5, 2, 2.5][pixel]!,
+        },
+      );
+      expect(geometry?.segments).toEqual([0.5, 8, 12, 1.5, 6, 14, 2.5, 5, 15, 3.5, 4, 16]);
+    });
   });
 
-  it('renders a waveform canvas when cached waveform data is available', () => {
+  it('waits for the Score media identity before displaying cached peaks', () => {
     const cacheKey = buildWaveformCacheKey('aclp:clip.wav', 100);
     setWaveformCacheEntry({
       key: cacheKey,
@@ -271,28 +355,14 @@ describe('AudioClip bar renderer', () => {
       />,
     );
 
-    expect(html).toContain('data-waveform-key="aclp:clip.wav"');
+    expect(html).not.toContain('data-waveform-key="aclp:clip.wav"');
     expect(html).toContain(
       'background:linear-gradient(180deg, rgba(145,218,145,0.761) 0%, rgba(102,153,102,0.761) 6px)',
     );
-    expect(html).toContain('<canvas');
+    expect(html).not.toContain('<canvas');
   });
 
-  it('renders selected audio clips with Java-style translucent white fill and waveform', () => {
-    const cacheKey = buildWaveformCacheKey('aclp:selected.wav', 100);
-    setWaveformCacheEntry({
-      key: cacheKey,
-      filePath: 'selected.wav',
-      pixelSecond: 100,
-      loading: false,
-      channels: [
-        {
-          min: [-1, -0.25, -0.5, -0.1],
-          max: [1, 0.25, 0.5, 0.1],
-        },
-      ],
-    });
-
+  it('renders selected audio clips with Java-style translucent white fill', () => {
     const html = renderToStaticMarkup(
       <AudioClipBar
         item={{
@@ -330,7 +400,6 @@ describe('AudioClip bar renderer', () => {
       'background:linear-gradient(180deg, rgba(255,255,255,0.502) 0%, rgba(255,255,255,0.502) 6px)',
     );
     expect(html).toContain('background-color:#000000');
-    expect(html).toContain('data-waveform-key="aclp:selected.wav"');
   });
 
   it('renders fade polygons with Java-style translucency and inner offsets', () => {
@@ -356,7 +425,7 @@ describe('AudioClip bar renderer', () => {
             looping: false,
             fadeInBeats: 1,
             fadeInType: 'SLOW',
-            fadeOutBeats: 0,
+            fadeOutBeats: 0.5,
             fadeOutType: 'LINEAR',
           },
         }}
@@ -371,6 +440,11 @@ describe('AudioClip bar renderer', () => {
     expect(html).toContain('top:2px');
     expect(html).toContain('left:1px');
     expect(html).toContain('height:40px');
+    const [fadeIn, fadeOut] = Array.from(html.matchAll(/<polygon points="([^"]+)"/g), (match) =>
+      match[1]!.split(',').map(Number),
+    );
+    expect(fadeIn!.slice(100, 102)).toEqual([50, 36]);
+    expect(fadeOut!.slice(50, 52)).toEqual([175, 20]);
   });
 
   it('renders AudioFile labels across multiple lines', () => {
@@ -482,5 +556,63 @@ describe('AudioClip bar renderer', () => {
     expect(html).toContain('data-waveform-key="fso:frozen5.aif"');
     expect(html).toContain('height="40"');
     expect(html.match(/<canvas/g)).toHaveLength(1);
+  });
+
+  it('aggregates min/max buckets when over-sampled and linearly interpolates when under-sampled', () => {
+    // 1. Over-sampled: 10 buckets across 4s (2.5 buckets/sec) projected onto 2 pixels (2s/px)
+    // Bucket index 2 has a narrow transient spike (-0.9 / +0.9) in the middle of pixel 0
+    const over = buildWaveformSegments(
+      {
+        key: 'over',
+        filePath: 'over.wav',
+        pixelSecond: 2.5,
+        sourceDurationSeconds: 4,
+        loading: false,
+        channels: [
+          {
+            min: [-0.1, -0.1, -0.9, -0.1, -0.1, -0.2, -0.2, -0.2, -0.2, -0.2],
+            max: [0.1, 0.1, 0.9, 0.1, 0.1, 0.2, 0.2, 0.2, 0.2, 0.2],
+          },
+        ],
+      },
+      {
+        width: 2,
+        height: 20,
+        pixelsPerBeat: 1,
+        sourceStartSeconds: 0,
+        sourceSecondsPerPixel: 2,
+      },
+    )!;
+    // Pixel 0 covers 0..2s (buckets 0..5), capturing the -0.9/+0.9 peak -> yTop=1, yBottom=19
+    expect(over.segments[1]).toBeCloseTo(1);
+    expect(over.segments[2]).toBeCloseTo(19);
+
+    // 2. Under-sampled: 2 buckets across 2s projected onto 4 pixels (0.5s/px)
+    // Interpolates smoothly across columns instead of repeating identical staircase heights
+    const under = buildWaveformSegments(
+      {
+        key: 'under',
+        filePath: 'under.wav',
+        pixelSecond: 1,
+        sourceDurationSeconds: 2,
+        loading: false,
+        channels: [{ min: [-0.2, -0.8], max: [0.2, 0.8] }],
+      },
+      {
+        width: 4,
+        height: 20,
+        pixelsPerBeat: 1,
+        sourceStartSeconds: 0,
+        sourceSecondsPerPixel: 0.5,
+        samplesPerPixel: 2,
+      },
+    )!;
+    // 4 px * 2 samplesPerPixel = 8 points * 3 numbers = 24
+    expect(under.segments).toHaveLength(24);
+    expect(under.segments[0]).toBeCloseTo(0.25);
+    expect(under.segments[3]).toBeCloseTo(0.75);
+    // Monotonically growing top peak toward center (decreasing yTop) across the first half
+    expect(under.segments[4]!).toBeLessThan(under.segments[1]!);
+    expect(under.segments[7]!).toBeLessThan(under.segments[4]!);
   });
 });

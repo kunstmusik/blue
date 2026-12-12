@@ -53,7 +53,11 @@ export function usePortalContainer(): HTMLElement | null {
  * panel api's location-change event and on first interaction within the shell
  * (capture phase — ahead of bubble-phase popup handlers in the same gesture).
  */
-import { registerHostDocument } from '../lib/history-scope-router';
+import { getProjectHistoryProjection } from './use-project-history';
+import {
+  publishFocusedHistoryAvailability,
+  registerHostDocument,
+} from '../lib/history-scope-router';
 
 export function useShellHostDocument(
   ref: { current: HTMLElement | null },
@@ -70,18 +74,30 @@ export function useShellHostDocument(
         unregisterDoc = registerHostDocument(doc);
       }
     };
+    const syncFocus = () => {
+      resolve();
+      const host = ref.current?.ownerDocument;
+      if (host && host !== document)
+        publishFocusedHistoryAvailability(getProjectHistoryProjection(), host);
+    };
+    const syncAfterBlur = () =>
+      queueMicrotask(() => {
+        if (ref.current) syncFocus();
+      });
     resolve();
     const disposable = subscribeLocationChange?.(() => resolve());
     const shell = ref.current;
     shell?.addEventListener('pointerdown', resolve, true);
     shell?.addEventListener('contextmenu', resolve, true);
-    shell?.addEventListener('focusin', resolve, true);
+    shell?.addEventListener('focusin', syncFocus, true);
+    shell?.addEventListener('focusout', syncAfterBlur, true);
     return () => {
       unregisterDoc?.();
       disposable?.dispose();
       shell?.removeEventListener('pointerdown', resolve, true);
       shell?.removeEventListener('contextmenu', resolve, true);
-      shell?.removeEventListener('focusin', resolve, true);
+      shell?.removeEventListener('focusin', syncFocus, true);
+      shell?.removeEventListener('focusout', syncAfterBlur, true);
     };
   }, [ref, subscribeLocationChange]);
   return hostDocument;

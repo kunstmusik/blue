@@ -29,6 +29,7 @@ import type {
 } from '../shared/project-editor';
 import { validateLegacyBlueLiveTriggerRequest } from '../shared/project-editor';
 import type { BlueLiveEngineSession, BlueLiveStatusSnapshot } from './blue-live-engine';
+import { resolveTuningDependencies } from './tuning-scale-dependencies';
 
 export interface BlueLiveJavaRuntimeSession {
   ensureReady(
@@ -445,7 +446,10 @@ export class BlueLiveTriggerController {
     project: BlueData,
     projectSessionId: number,
   ): Promise<TriggerRuntimeContext> {
-    const context: TriggerRuntimeContext = {};
+    const context: TriggerRuntimeContext = {
+      resolveTuningDependencies: (soundObject) =>
+        resolveTuningDependencies(soundObject, { scope: 'performance' }),
+    };
 
     const jsSession = this.accessors.getJavaScriptSession();
     if (jsSession) {

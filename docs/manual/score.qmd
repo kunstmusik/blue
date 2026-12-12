@@ -5,6 +5,9 @@ SoundObject layer; [First project](first-project.qmd) uses it to place a
 GenericScore event. Each layer group has controls on the left and a timeline
 on the right. The ruler above the timeline shows positions and snap divisions.
 
+Use [Clips and scenes](clips.qmd) to collect Track items and place editable
+copies at the Score playhead.
+
 ![The Score toolbar separates transport, editing views, ruler display, and snap. This example uses one SoundObject layer with three phrases.](images/score-timeline.png){fig-alt="Blue 3 Score with transport controls, root navigation, ruler and snap controls, and three GenericScore phrases."}
 
 ## Choose a view and navigate the score
@@ -53,10 +56,47 @@ what an object produces and how its position and duration affect the result.
 An AudioClip can be moved and trimmed on a Track layer. Its fade handles
 adjust fade-in and fade-out duration; right-click a fade area to select its
 fade type. **Alt-drag** an AudioClip's body to slide the source audio within
-its existing Score interval without moving the clip. The File Start field
+its existing Score interval without moving the clip. The **Source Start** field
 in its editor shows that source offset. Blue 3 has no dedicated split-clip
 command in the current Track-layer canvas; make two clips and trim them for
 separate segments. Track layers can route audio through the [Mixer](mixer.qmd).
+
+
+### Fit an AudioClip to Beats
+
+On a Track, open the recording's context menu and choose **Fit to Beats…**
+to open the AudioClip editor. With the recording focused, you can use the
+Menu key or Shift+F10. The waveform shows elapsed seconds from the beginning
+of the file. Edit **Source Start** and **Source End** to select a passage,
+or move the waveform cursor and choose **Set Downbeat**. The markers above
+the waveform show each fade’s position and selected curve. **Fade In** and **Fade Out** set
+their lengths in playback seconds.
+
+For a two-second, four-beat recording, type **4** into **Beats** or **120**
+into the BPM field labeled **Source BPM** for assistive technology. Press
+Enter or Tab to apply the fit. **Sync** preserves pitch. At 90 BPM the
+passage lasts about 2.667 seconds. **Re-Pitch** uses the same beat length
+and lets the pitch follow playback speed. **Original** returns a bounded
+clip to one pass in source seconds and retains its calibration for later.
+The editor works in a project with zero scenes.
+
+Timeline edge trims preserve playback rate. A timeline move changes the
+position. Alt-drag slips the selected passage through the recording
+without moving the item. Use **File > Save** while a field is focused to
+apply a valid edit and save it, or press Escape to discard the draft.
+Use **Edit > Undo** to reverse a completed edit.
+
+The editor also offers **Gain (dB)**, **Norm** to normalize the selected
+passage, **Ø** to invert polarity, **Rev** for Reverse, **Pitch**, detune
+in cents and **Channel Mode**. Reverse changes playback direction and
+keeps the selected source coordinates. Pitch and detune remain stored in
+Re-Pitch and take effect again when you choose Original or Sync.
+
+A fitted clip needs a verified mono or stereo WAV or AIFF and a constant
+effective tempo while it is audible. If a tempo change or note processor makes
+that interval ambiguous, Blue identifies the clip. Shorten or move the clip,
+adjust the tempo, or use Original speed. Disk renders and exported CSDs use
+the original recording. When you reopen a project, the missing-audio dialog can repair a moved file used by timeline AudioClips and Clips bins in one undoable edit. Use **Relink…** to locate a recording for an individual clip.
 
 Patterns layers use cells to place repeated triggers. Open the source
 SoundObject from the layer header to change the material those cells play.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <string>
 #include <memory>
 #include <atomic>
@@ -14,7 +15,7 @@ class SharedMemory;
 
 class ZmqHandler {
 public:
-    explicit ZmqHandler(CsoundEngine& engine, SharedMemory& shm);
+    explicit ZmqHandler(CsoundEngine& engine, SharedMemory& shm, std::string launchName = {});
     ~ZmqHandler();
 
     // Non-copyable
@@ -24,6 +25,7 @@ public:
     // Initialize and bind to control and pubsub endpoints.
     bool bind(int port, int pubPort);
     bool bind(const std::string& controlEndpoint, const std::string& pubEndpoint);
+    bool bindAddressInUse() const { return bindAddressInUse_; }
 
     // Process one request, using a bounded poll so other threads can request
     // shutdown without touching ZeroMQ sockets they do not own.
@@ -38,10 +40,35 @@ public:
 private:
     CsoundEngine& engine_;
     SharedMemory& shm_;
+    const std::string launchName_;
     void* context_ = nullptr;
     void* controlSocket_ = nullptr;
     void* pubSocket_ = nullptr;
+    bool bindAddressInUse_ = false;
     std::atomic<bool> shutdownRequested_{false};
+    enum class GateWriteOutcome : char {
+        Drained = 0,
+        Rejected = 1,
+        Fenced = 2,
+        Unavailable = 3,
+        Queued = 4,
+    };
+
+    struct GateWrite {
+        uint64_t id = 0;
+        // A nonzero generation identifies an accepted, unresolved FIFO write.
+        CsoundEngine::ChannelWriteReceipt receipt;
+        GateWriteOutcome outcome = GateWriteOutcome::Fenced;
+        std::string error;
+    };
+
+    std::string gateWriter_;
+    bool gateWriterLive_ = false;
+    uint64_t gateWriteId_ = 0;
+    // Outstanding writes can occupy the whole mailbox. Keep additional
+    // history for terminal receipts without evicting writes still queued.
+    std::array<GateWrite, RealtimeChannelMailbox::kCapacity + 32> gateWrites_;
+    size_t gateWriteCursor_ = 0;
     int controlPort_ = 0;
     int pubPort_ = 0;
     std::mutex pendingStateMutex_;

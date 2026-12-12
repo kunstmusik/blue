@@ -56,11 +56,11 @@ endif()
 # free after control-thread preparation.
 find_package(Boost CONFIG REQUIRED)
 
-# Floating-point parity controls: the Java-linear automation translation unit
-# must not use fused multiply-add contraction or algebraic reassociation.
-# Only the parity unit is restricted; unrelated DSP/host code is untouched.
+# Match the separate operations in Java-linear automation and Csound mixer
+# ramps by disabling contraction and reassociation in their translation units.
 set(BLUE_ENGINE_PARITY_SOURCES
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/MixerRevisionPublication.cpp
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     foreach(parity_source ${BLUE_ENGINE_PARITY_SOURCES})
@@ -94,13 +94,47 @@ endif()
 file(COPY "${BLUE_ENGINE_PARITY_FIXTURES_SOURCE_DIR}/" DESTINATION
     "${BLUE_ENGINE_PARITY_FIXTURES_DIR}")
 
+# The Blue voice opcode, audio device scheduling checks and Windows confined
+# WAV callback use the stock plugin SDK. Static Score and Blue Live also build
+# without the headers, with device scheduling disabled.
+add_library(blue-score-host OBJECT
+    src/csound/RuntimeScoreHost.cpp
+    src/csound/LiveMixerHost.cpp
+    src/csound/StockColdMixer.cpp
+    src/engine/MixerRevisionPublication.cpp
+    src/protocol/MixerRevisionProtocol.cpp
+    src/csound/RuntimeScorePreparedReader.cpp
+)
+add_library(blue-audio-scheduling STATIC src/engine/AudioThreadScheduling.cpp)
+if(WIN32)
+    target_link_libraries(blue-audio-scheduling PRIVATE avrt)
+endif()
+include(cmake/CsoundSdk.cmake)
+if(blue_csound_major)
+    target_compile_definitions(blue-audio-scheduling PRIVATE BLUE_CSOUND_OPCODE_SDK=1)
+    target_include_directories(blue-audio-scheduling PRIVATE "${BLUE_CSOUND_INCLUDE_DIR}")
+    target_compile_definitions(blue-score-host PRIVATE BLUE_CSOUND_OPCODE_SDK=1)
+    target_include_directories(blue-score-host PRIVATE "${BLUE_CSOUND_INCLUDE_DIR}")
+endif()
+
+set(BLUE_RUNTIME_SCORE_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreTransport.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreSession.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreSharedSession.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreReconciliation.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreClips.cpp
+)
+
 # Main executable
 add_executable(blue-engine
     src/main.cpp
     src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     src/ipc/ZmqHandler.cpp
+    src/protocol/RuntimeScoreProtocol.cpp
     src/ipc/SharedMemory.cpp
     src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     src/csound/CsoundRuntimeServices.cpp
     src/csound/ConfinedRender.cpp
     src/automation/AutomationStore.cpp
@@ -129,9 +163,13 @@ target_include_directories(blue-engine PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
 
-target_link_libraries(blue-engine PRIVATE libzmq-static Boost::boost)
+target_link_libraries(blue-engine PRIVATE blue-audio-scheduling libzmq-static Boost::boost)
 if(WIN32)
     target_link_libraries(blue-engine PRIVATE advapi32)
+    if(blue_csound_major)
+        target_compile_definitions(blue-engine PRIVATE BLUE_CSOUND_CONFINED_RENDER_SDK=1)
+        target_include_directories(blue-engine PRIVATE "${BLUE_CSOUND_INCLUDE_DIR}")
+    endif()
 endif()
 if(MSVC)
     # Keep UTF-8 command-line paths lossless when opening native directory handles.
@@ -142,7 +180,9 @@ endif()
 add_executable(benchmark_engine
     src/benchmark_main.cpp
     src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
     src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     src/ipc/SharedMemory.cpp
     src/automation/AutomationStore.cpp
     src/automation/AutomationManager.cpp
@@ -152,7 +192,7 @@ add_executable(benchmark_engine
 target_include_directories(benchmark_engine PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
-target_link_libraries(benchmark_engine PRIVATE libzmq-static Boost::boost)
+target_link_libraries(benchmark_engine PRIVATE blue-audio-scheduling libzmq-static Boost::boost)
 target_compile_definitions(benchmark_engine PRIVATE
     BLUE_ENGINE_USE_PERFORMANCE_TRACKING=1
 )

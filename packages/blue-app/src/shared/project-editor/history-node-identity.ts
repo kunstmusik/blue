@@ -1,4 +1,5 @@
-// App-only identities for model graph nodes; never serialized in project XML or IPC.
+// App-only identities for model graph nodes, including PianoRoll placements and notes.
+// History and runtime Score share this identity across detached copies.
 const NODE_IDS = new WeakMap<object, number>();
 let nextNodeId = 1;
 
@@ -42,6 +43,7 @@ export function assignHistoryNodeId(value: object, id: number): void {
   NODE_IDS.set(value, id);
 }
 
+/** Transfer node IDs between corresponding copies of the same project state. */
 export function transferHistoryNodeIds(
   source: object,
   target: object,

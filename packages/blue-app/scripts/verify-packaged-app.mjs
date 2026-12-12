@@ -10,12 +10,13 @@
  * then uses Playwright when available to load a representative .blue file
  * through the normal main-process project path. All modes exit deterministically.
  *
- * The driver does not render windows or play audio.
+ * The optional --mixer-editor check opens the packaged workbench and exercises
+ * effect serialization in its optimized renderer.
  *
  * Usage:
  *   node packages/blue-app/scripts/verify-packaged-app.mjs \
  *       [--package-dir <path>] [--binary <path>] [--blue-file <path>]
- *       [--no-playwright]
+ *       [--no-playwright | --mixer-editor]
  *
  * --package-dir: directory produced by `electron-builder --dir`
  *   (defaults to packages/blue-app/release/{mac-arm64,mac,win-unpacked,linux-unpacked}
@@ -416,10 +417,57 @@ async function runSmokeChecks(binary, blueFile, usePlaywright) {
   }
 }
 
+async function verifyMixerEditor(binary) {
+  const profile = mkdtempSync(join(tmpdir(), 'blue-packaged-mixer-'));
+  let app;
+  try {
+    app = await require('playwright')._electron.launch({
+      executablePath: binary,
+      args: ['--user-data-dir=' + profile],
+      env: buildMinimalEnv({ BLUE_VERIFY_USER_DATA_PATH: profile }),
+      timeout: verifierTimeoutMs,
+    });
+    const page = await app.firstWindow();
+    await page.getByText('Project Properties', { exact: true }).first().waitFor();
+    await page.evaluate(() => window.blueAPI.newFile());
+    const command = (value) =>
+      app.evaluate(({ BrowserWindow }, input) => {
+        BrowserWindow.getAllWindows()
+          .find((window) => !window.getParentWindow())
+          .webContents.send('native-menu-command', input);
+      }, value);
+    await command({ type: 'focus-panel', panelId: 'MixerTopComponent' });
+    await page.getByRole('checkbox', { name: 'Enabled', exact: true }).check();
+    const chain = page.getByRole('listbox', { name: 'Pre chain for Master' });
+    await chain.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Add New Effect', exact: true }).click();
+    const name = 'Packaged mixer check';
+    await page.getByRole('textbox', { name: 'Effect name' }).fill(name);
+    await page.getByRole('button', { name: 'OK', exact: true }).click();
+    const effect = chain.getByRole('option', { name, exact: true });
+    await effect.waitFor();
+    await command({ type: 'undo' });
+    await effect.waitFor({ state: 'detached' });
+    await command({ type: 'redo' });
+    await effect.waitFor();
+    process.stdout.write('[ok] Packaged Mixer Add, Undo and Redo passed.\n');
+    return 0;
+  } finally {
+    if (app) {
+      await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
+      await app.close().catch(() => {});
+    }
+    rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const flags = parseFlags(process.argv.slice(2));
+  const mixerEditor = flags['mixer-editor'] === 'true';
   const blueFile = flags['blue-file'] ? resolve(flags['blue-file']) : defaultSmokeProject;
   const usePlaywright = flags['no-playwright'] !== 'true';
+  const verify = (binary) =>
+    mixerEditor ? verifyMixerEditor(binary) : runSmokeChecks(binary, blueFile, usePlaywright);
 
   if (!existsSync(blueFile)) {
     process.stderr.write(`--blue-file not found: ${blueFile}\n`);
@@ -439,7 +487,7 @@ async function main() {
       );
       process.exit(1);
     }
-    const code = await runSmokeChecks(binary, blueFile, usePlaywright);
+    const code = await verify(binary);
     process.exit(code);
   }
 
@@ -452,7 +500,7 @@ async function main() {
     process.exit(1);
   }
 
-  const code = await runSmokeChecks(binary, blueFile, usePlaywright);
+  const code = await verify(binary);
   process.exit(code);
 }
 

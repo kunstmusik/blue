@@ -7,14 +7,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import {
   createDefaultRealtimeRenderSettings,
   type RealtimeRenderSettingsSnapshot,
+  type ProjectAudioLifetime,
 } from '../../shared/program-settings';
 import RealtimeRenderSettings from '../components/settings/RealtimeRenderSettings';
-import { getAppSelectOptionLabels } from './app-select-test-utils';
+import { chooseAppSelectOption, getAppSelectOptionLabels } from './app-select-test-utils';
 
 let container: HTMLDivElement;
 let root: Root;
 const probeEngineRuntime = vi.fn();
 const queryCsoundIo = vi.fn();
+const sharedAudio = vi.hoisted(() => ({ status: vi.fn() }));
+
+vi.mock('../hooks/use-shared-playback', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../hooks/use-shared-playback')>()),
+  useSharedPlaybackStatus: sharedAudio.status,
+}));
 
 beforeEach(() => {
   container = document.createElement('div');
@@ -23,6 +30,7 @@ beforeEach(() => {
   (window as any).blueAPI = { probeEngineRuntime, queryCsoundIo };
   probeEngineRuntime.mockReset();
   queryCsoundIo.mockReset();
+  sharedAudio.status.mockReturnValue(null);
 });
 
 afterEach(() => {
@@ -35,6 +43,8 @@ function render(
   onEnginePathChange = vi.fn(),
   onChange = vi.fn(),
   settingsOverrides: Partial<RealtimeRenderSettingsSnapshot> = {},
+  projectAudioLifetimeDraft: ProjectAudioLifetime | null = null,
+  onProjectAudioLifetimeChange = vi.fn(),
 ) {
   const settings = {
     ...createDefaultRealtimeRenderSettings('darwin'),
@@ -45,12 +55,23 @@ function render(
       <RealtimeRenderSettings
         settings={settings}
         enginePath={enginePath}
+        projectAudioLifetimeDraft={projectAudioLifetimeDraft}
+        onProjectAudioLifetimeChange={onProjectAudioLifetimeChange}
         onChange={onChange}
         onEnginePathChange={onEnginePathChange}
       />,
     );
   });
   return onEnginePathChange;
+}
+
+function findSelect(label: string): HTMLElement {
+  const labelNode = Array.from(container.querySelectorAll('label')).find(
+    (element) => element.textContent === label,
+  );
+  const select = document.getElementById(labelNode?.htmlFor ?? '');
+  expect(select?.getAttribute('role')).toBe('combobox');
+  return select!;
 }
 
 describe('RealtimeRenderSettings engine controls', () => {
@@ -114,6 +135,35 @@ describe('RealtimeRenderSettings engine controls', () => {
     );
     act(() => reset?.click());
     expect(onEnginePathChange).toHaveBeenCalledWith('blue-engine');
+  });
+
+  it('offers both global lifetimes even when shared audio is unavailable', async () => {
+    sharedAudio.status.mockReturnValue({ available: false, fence: null });
+    const onProjectAudioLifetimeChange = vi.fn();
+    render('blue-engine', vi.fn(), vi.fn(), {}, null, onProjectAudioLifetimeChange);
+    const policy = findSelect('Project Audio Mode');
+    expect(policy.textContent).toBe('Render on Play');
+    expect(await getAppSelectOptionLabels(policy)).toEqual(['Render on Play', 'Always On']);
+    expect(onProjectAudioLifetimeChange).not.toHaveBeenCalled();
+    await chooseAppSelectOption(policy, 'Always On');
+    expect(onProjectAudioLifetimeChange).toHaveBeenCalledExactlyOnceWith('alwaysOn');
+  });
+
+  it('reflects a toolbar selection and preserves an explicit draft choice', async () => {
+    render('blue-engine');
+    const policy = findSelect('Project Audio Mode');
+    const pending = { available: true, desired: 'alwaysOn', effective: 'renderOnPlay' };
+    sharedAudio.status.mockReturnValue(pending);
+    render('blue-engine');
+    expect(policy.textContent).toBe('Always On');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Render on Play is active until Stop.',
+    );
+    sharedAudio.status.mockReturnValue({ ...pending, effective: 'alwaysOn' });
+    render('blue-engine', vi.fn(), vi.fn(), {}, 'renderOnPlay');
+    expect(policy.textContent).toBe('Render on Play');
+    expect(container.textContent).not.toContain('is active until Stop.');
+    await act(async () => {});
   });
 
   it('probes the draft external path and displays a structured mismatch', async () => {
@@ -277,8 +327,7 @@ describe('RealtimeRenderSettings engine controls', () => {
       csoundLibraryPath: null,
       midiModule: 'portmidi',
     });
-    const moduleTriggers = container.querySelectorAll<HTMLElement>('[role="combobox"]');
-    expect(await getAppSelectOptionLabels(moduleTriggers[0]!)).toContain(
+    expect(await getAppSelectOptionLabels(findSelect('Audio Module'))).toContain(
       'PortAudio - Blocking (pa_bl)',
     );
     expect(
@@ -320,13 +369,12 @@ describe('RealtimeRenderSettings engine controls', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    const selects = container.querySelectorAll<HTMLElement>('[role="combobox"]');
-    expect(await getAppSelectOptionLabels(selects[0]!)).toEqual([
+    expect(await getAppSelectOptionLabels(findSelect('Audio Module'))).toEqual([
       'CoreAudio (auhal)',
       'PortAudio - Blocking (pa_bl)',
       'third-party-backend',
     ]);
-    expect(await getAppSelectOptionLabels(selects[1]!)).toEqual([
+    expect(await getAppSelectOptionLabels(findSelect('MIDI Module'))).toEqual([
       'CoreMIDI (coremidi)',
       'PortMIDI (portmidi)',
     ]);
@@ -363,6 +411,8 @@ describe('RealtimeRenderSettings engine controls', () => {
           <RealtimeRenderSettings
             settings={settings}
             enginePath="blue-engine"
+            projectAudioLifetimeDraft={null}
+            onProjectAudioLifetimeChange={vi.fn()}
             onChange={onChange}
             onEnginePathChange={onEnginePathChange}
           />,
@@ -408,9 +458,7 @@ describe('RealtimeRenderSettings engine controls', () => {
     });
     expect(container.textContent).toContain('saved audio module is currently unavailable');
     expect(container.textContent).toContain('Audio module is unavailable');
-    expect(container.querySelector<HTMLElement>('[role="combobox"]')?.textContent).toContain(
-      'CoreAudio (auhal)',
-    );
+    expect(findSelect('Audio Module').textContent).toContain('CoreAudio (auhal)');
   });
 
   it('keeps device fields editable when defaults are disabled and exposes default entries', () => {

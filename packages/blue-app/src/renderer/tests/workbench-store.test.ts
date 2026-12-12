@@ -424,7 +424,7 @@ function createAuxiliaryFloatingDockApiStub() {
   };
 }
 
-function createFloatPanelApiStub() {
+function createFloatPanelApiStub(editorId = 'ScoreTopComponent') {
   const popoutWindow = {
     closed: false,
     innerWidth: 640,
@@ -490,7 +490,7 @@ function createFloatPanelApiStub() {
 
   const sourceGroup = createGroup('group-1', 'grid');
   const popoutGroup = createGroup('generated-popout-1', 'popout');
-  const scorePanel = createPanel('ScoreTopComponent', sourceGroup);
+  const scorePanel = createPanel(editorId, sourceGroup);
   const orchestraPanel = createPanel('OrchestraTopComponent', sourceGroup);
   sourceGroup.panels.push(scorePanel, orchestraPanel);
   sourceGroup.activePanel = scorePanel;
@@ -604,14 +604,16 @@ describe('restored workbench validation', () => {
     ).toBe(true);
   });
 
-  it('accepts a restored layout with an editor that is not open by default', () => {
-    expect(
-      hasRestoredEditorPanel({
-        getPanel: (panelId: string) =>
-          panelId === 'OrchestraTopComponent' ? ({} as never) : undefined,
-      }),
-    ).toBe(true);
-  });
+  it.each(['OrchestraTopComponent', 'ClipsTopComponent'])(
+    'accepts a restored layout with %s',
+    (editorId) => {
+      expect(
+        hasRestoredEditorPanel({
+          getPanel: (panelId: string) => (panelId === editorId ? ({} as never) : undefined),
+        }),
+      ).toBe(true);
+    },
+  );
 });
 
 afterEach(() => {
@@ -687,6 +689,11 @@ describe('workbench store layout persistence', () => {
     expect(api.getPanel('ScoreTopComponent')).toBeDefined();
     expect(api.getPanel('ProjectPropertiesTopComponent')).toBeDefined();
     expect(api.getPanel('BlueLiveTopComponent')).toBeUndefined();
+    expect(api.getPanel('ClipsTopComponent')).toBeUndefined();
+    const project = useProjectStore.getState();
+    useWorkbenchStore.getState().openPanel('ClipsTopComponent');
+    expect(api.getPanel('ClipsTopComponent')?.title).toBe('Clips');
+    expect(useProjectStore.getState()).toBe(project);
     const output = useWorkbenchStore
       .getState()
       .auxiliary.groups.find(
@@ -794,33 +801,36 @@ describe('workbench store move and reset actions', () => {
 });
 
 describe('workbench store float/dock actions', () => {
-  it('floats one tab from a multi-tab group without creating a temporary split group', async () => {
-    const { api, popoutGroup, scorePanel, sourceGroup } = createFloatPanelApiStub();
+  it.each(['ScoreTopComponent', 'ClipsTopComponent'])(
+    'floats %s from a multi-tab group without creating a temporary split group',
+    async (editorId) => {
+      const { api, popoutGroup, scorePanel, sourceGroup } = createFloatPanelApiStub(editorId);
 
-    useWorkbenchStore.setState({
-      api,
-      auxiliary: createDefaultAuxiliaryLayoutState(),
-    });
+      useWorkbenchStore.setState({
+        api,
+        auxiliary: createDefaultAuxiliaryLayoutState(),
+      });
 
-    useWorkbenchStore.getState().floatPanel(scorePanel.id);
-    await Promise.resolve();
-    await Promise.resolve();
+      useWorkbenchStore.getState().floatPanel(scorePanel.id);
+      await Promise.resolve();
+      await Promise.resolve();
 
-    expect(api.addGroup).not.toHaveBeenCalled();
-    expect(api.addPopoutGroup).toHaveBeenCalledWith(
-      scorePanel,
-      expect.objectContaining({
-        popoutUrl: 'popout.html',
-      }),
-    );
-    expect(scorePanel.group).toBe(popoutGroup);
-    expect(sourceGroup.panels.map((entry) => entry.id)).toEqual(['OrchestraTopComponent']);
-    expect(useWorkbenchStore.getState().floatingOrigins[popoutGroup.id]).toMatchObject({
-      originGroupId: sourceGroup.id,
-      originPanelOrder: [scorePanel.id],
-      originIndex: 0,
-    });
-  });
+      expect(api.addGroup).not.toHaveBeenCalled();
+      expect(api.addPopoutGroup).toHaveBeenCalledWith(
+        scorePanel,
+        expect.objectContaining({
+          popoutUrl: 'popout.html',
+        }),
+      );
+      expect(scorePanel.group).toBe(popoutGroup);
+      expect(sourceGroup.panels.map((entry) => entry.id)).toEqual(['OrchestraTopComponent']);
+      expect(useWorkbenchStore.getState().floatingOrigins[popoutGroup.id]).toMatchObject({
+        originGroupId: sourceGroup.id,
+        originPanelOrder: [scorePanel.id],
+        originIndex: 0,
+      });
+    },
+  );
 
   it('floats a group into a distinct popout while retaining the original group as its dock target', async () => {
     const { api, popoutGroup, popoutWindow, scorePanel, sourceGroup } = createFloatPanelApiStub();

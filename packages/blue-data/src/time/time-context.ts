@@ -241,3 +241,13 @@ export class TimeContext {
     return context ? ctx : requireXmlValue(operation.result(ctx), sink);
   }
 }
+
+/** Copies the conversion context with the constant clock heard during playback. */
+export function createConstantPlaybackContext(source: TimeContext, bpm: number): TimeContext {
+  const context = new TimeContext(source);
+  const clock = new TempoMap();
+  clock.setTempo(bpm);
+  clock.setEnabled(true);
+  context.setTempoMap(clock);
+  return context;
+}

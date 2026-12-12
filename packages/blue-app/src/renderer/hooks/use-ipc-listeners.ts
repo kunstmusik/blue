@@ -1,3 +1,4 @@
+import { isTerminalRuntimeScoreTransport } from '../../shared/runtime-score-playback';
 import { clearWaveformCache } from '../components/workbench/panels/score/bar-renderers/waveform-cache';
 import { clearAudioFileDurationCache } from '../components/workbench/panels/score/layer-groups/audio-file-duration-cache';
 import { useEffect } from 'react';
@@ -20,6 +21,7 @@ import {
   handleProjectHistoryBoundary,
   handleProjectHistoryRelease,
   ownsProjectDocumentOperationIds,
+  publishCanonicalClipsSnapshot,
   useProjectStore,
 } from '../stores/project-store';
 import { usePlaybackStore } from '../stores/playback-store';
@@ -45,6 +47,7 @@ import {
 import type { EngineOutputPayload } from '../../shared/io-provider';
 import { formatAudioLayoutDiagnostic } from '../../shared/audio-layout';
 import type { ProgramSettingsSnapshot } from '../../shared/program-settings';
+import type { ProjectLoadedPayload } from '../../shared/project-editor';
 import type { ProjectRuntimeOutcomeEvent } from '../../shared/project-history';
 import { formatProjectMessages, PROJECT_MESSAGES_TAB } from '../../shared/xml-diagnostics';
 
@@ -55,6 +58,8 @@ export function useIPCListeners(): void {
   const setStatus = usePlaybackStore((s) => s.setStatus);
   const setError = usePlaybackStore((s) => s.setError);
   const acceptPlaybackClock = usePlaybackStore((s) => s.acceptPlaybackClock);
+  const acceptRuntimeScoreStatus = usePlaybackStore((s) => s.acceptRuntimeScoreStatus);
+  const acceptSharedPlaybackStatus = usePlaybackStore((s) => s.acceptSharedPlaybackStatus);
   const resetPlayback = usePlaybackStore((s) => s.reset);
   const handleNativeMenuCommand = useWorkbenchStore((s) => s.handleNativeMenuCommand);
   const appendToTab = useOutputStore((s) => s.appendToTab);
@@ -190,7 +195,18 @@ export function useIPCListeners(): void {
     const runtimeKey = (documentId: string, revision: number) => `${documentId}:${revision}`;
     const applyRuntimeOutcomeEvent = (event: ProjectRuntimeOutcomeEvent) => {
       if (event.clearPerformanceKind) {
-        pendingRuntimeOutcomes.delete(runtimeKey(event.documentId, event.revision));
+        const key = runtimeKey(event.documentId, event.revision);
+        const pending = pendingRuntimeOutcomes.get(key);
+        if (pending) {
+          const otherOutcomes = pending.flatMap((item) => {
+            const outcomes = item.outcomes.filter(
+              ({ performanceKind }) => performanceKind !== event.clearPerformanceKind,
+            );
+            return outcomes.length ? [{ ...item, outcomes }] : [];
+          });
+          if (otherOutcomes.length) pendingRuntimeOutcomes.set(key, otherOutcomes);
+          else pendingRuntimeOutcomes.delete(key);
+        }
       }
       const store = useProjectStore.getState();
       store.handleRuntimeOutcomes(event.outcomes, {
@@ -302,6 +318,21 @@ export function useIPCListeners(): void {
       }
     });
 
+    const unsubRuntimeScoreStatus = window.blueAPI.onRuntimeScoreStatus?.((status) => {
+      acceptRuntimeScoreStatus(status);
+      if (
+        usePlaybackStore.getState().runtimeScoreStatus === status &&
+        status.path === 'runtime' &&
+        isTerminalRuntimeScoreTransport(status.transport)
+      ) {
+        meterStore.reset();
+      }
+    });
+    const unsubSharedPlaybackStatus = window.blueAPI.onSharedPlaybackStatus?.(
+      acceptSharedPlaybackStatus,
+    );
+    void window.blueAPI.getSharedPlaybackStatus?.().then(acceptSharedPlaybackStatus, () => {});
+
     const unsubPlaybackClock = window.blueAPI.onPlaybackClock((clock) => {
       acceptPlaybackClock(clock);
     });
@@ -412,6 +443,9 @@ export function useIPCListeners(): void {
       const currentRevision = getProjectDocumentRevision();
       const isInitialRegistration = currentRevision === 0 && !useProjectStore.getState().loaded;
       const ownsOperation = ownsProjectDocumentOperationIds(event.acceptedOperationIds);
+      const snapshot = event.snapshot as ProjectLoadedPayload | null | undefined;
+      const clipsPublicationPending =
+        snapshot?.clips && event.revision > (getProjectHistoryProjection()?.revision ?? -1);
 
       // A publication can only update projections after its document/revision
       // fence is accepted. This prevents an out-of-order history projection
@@ -423,6 +457,7 @@ export function useIPCListeners(): void {
       if (
         event.revision === currentRevision &&
         !ownsOperation &&
+        !clipsPublicationPending &&
         !isInitialRegistration &&
         event.publicationKind !== 'checkpoint'
       ) {
@@ -434,6 +469,8 @@ export function useIPCListeners(): void {
       // here would clobber fresher local state and never creates a second
       // history entry. Only the revision fence and dirty projection advance.
       if (ownsOperation) {
+        // Clip-owned editor patches keep their grid metadata canonical.
+        if (snapshot?.clips) publishCanonicalClipsSnapshot(snapshot.clips);
         setProjectHistoryProjection(event.history);
         publishFocusedHistoryAvailability(event.history);
         acceptProjectDocumentRevision(event.sessionId, event.revision);
@@ -455,13 +492,13 @@ export function useIPCListeners(): void {
       // snapshot is authoritative state from the canonical main-process
       // document. Older or equal revisions carry nothing new, except the
       // initial registration snapshot which is accepted even at revision zero.
-      if (event.snapshot) {
+      if (snapshot) {
         acceptProjectDocumentRevision(event.sessionId, event.revision);
         setProjectHistoryProjection(event.history);
         publishFocusedHistoryAvailability(event.history);
         // Canonical refresh keeps pending local overlays and takes the dirty
         // projection straight from the publication's saved checkpoint.
-        useProjectStore.getState().refreshFromCanonical(event.snapshot as never, event.isDirty);
+        useProjectStore.getState().refreshFromCanonical(snapshot, event.isDirty);
         reconcileSelectionWithCanonicalScore(useProjectStore.getState().score);
         // Restorations from other views reveal the origin selection here;
         // hints whose targets no longer exist reconcile to a clear state.
@@ -517,11 +554,11 @@ export function useIPCListeners(): void {
     // captured prefix, and acknowledge zero outstanding work so main-owned
     // undo/redo/save execute at a settled boundary.
     const unsubPrepareBoundary = window.blueAPI.onPrepareHistoryBoundary?.((event) => {
-      void handleProjectHistoryBoundary(event, () => settleHistoryEditors()).catch(
-        (error: unknown) => {
-          console.error('[use-ipc-listeners] Failed to settle editor history boundary:', error);
-        },
-      );
+      void handleProjectHistoryBoundary(event, () =>
+        settleHistoryEditors(undefined, event.reason),
+      ).catch((error: unknown) => {
+        console.error('[use-ipc-listeners] Failed to settle editor history boundary:', error);
+      });
     });
     const unsubReleaseBoundary = window.blueAPI.onReleaseHistoryBoundary?.((event) => {
       handleProjectHistoryRelease(event);
@@ -547,6 +584,8 @@ export function useIPCListeners(): void {
       unsubProjectLoaded();
       unsubProjectClosed();
       unsubPlaybackStatus();
+      unsubRuntimeScoreStatus?.();
+      unsubSharedPlaybackStatus?.();
       unsubPlaybackClock();
       unsubPlaybackError();
       unsubNativeMenuCommand();
@@ -573,6 +612,8 @@ export function useIPCListeners(): void {
   }, [
     addRecentFile,
     acceptPlaybackClock,
+    acceptRuntimeScoreStatus,
+    acceptSharedPlaybackStatus,
     appendChunksToTab,
     appendToTab,
     getOrCreateTab,

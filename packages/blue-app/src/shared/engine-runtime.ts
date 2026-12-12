@@ -22,6 +22,7 @@ export interface CsoundCompatibility {
   patch: number | null;
   supportedMajors: number[];
   missingSymbols: string[];
+  runtimeScoreHost?: string;
   message: string;
 }
 
@@ -104,6 +105,13 @@ export function decodeEngineCompatibilityReport(value: unknown): EngineCompatibi
   if (!csoundStatuses.has(csound.status as CsoundProbeStatus)) {
     throw new Error('Unknown Csound probe status');
   }
+  const runtimeScoreHost = csound.runtimeScoreHost;
+  if (
+    runtimeScoreHost !== undefined &&
+    (typeof runtimeScoreHost !== 'string' || runtimeScoreHost.trim().length === 0)
+  ) {
+    throw new Error('runtimeScoreHost must be a non-empty string when supplied');
+  }
   if (
     !Array.isArray(csound.supportedMajors) ||
     csound.supportedMajors.some((major) => !Number.isInteger(major))
@@ -135,6 +143,7 @@ export function decodeEngineCompatibilityReport(value: unknown): EngineCompatibi
       patch: nullableInteger(csound.patch, 'patch'),
       supportedMajors: csound.supportedMajors.map(Number),
       missingSymbols: [...csound.missingSymbols] as string[],
+      ...(runtimeScoreHost !== undefined && { runtimeScoreHost }),
       message: csound.message,
     },
     ready: value.ready,

@@ -218,7 +218,7 @@ function collectedDomainHandlers(): {
 }
 
 describe('main-process IPC inventory oracle', () => {
-  it('executes the full 217-endpoint composition in startup order with exact teardown', async () => {
+  it('executes the full 227-endpoint composition in startup order with exact teardown', async () => {
     const ipcMain = new CapturingIpcMain();
     const collected = collectedDomainHandlers();
     const expected = expectedProcessWideRegistrations(collected);
@@ -226,9 +226,17 @@ describe('main-process IPC inventory oracle', () => {
 
     try {
       expect(ipcMain.registrations).toEqual(expected);
-      expect(ipcMain.registrations).toHaveLength(217);
-      expect(new Set(ipcMain.registrations).size).toBe(217);
-      expect(ipcMain.handlers.size).toBe(210);
+      expect(ipcMain.registrations).toHaveLength(227);
+      expect(new Set(ipcMain.registrations).size).toBe(227);
+      expect(ipcMain.handlers.size).toBe(220);
+      expect(ipcMain.handlers.has('clips:playback')).toBe(true);
+      expect(ipcMain.handlers.has('clips:import-audio-file')).toBe(true);
+      expect(ipcMain.handlers.has('edit-audio-clip-media')).toBe(true);
+      expect(ipcMain.handlers.has('clips:read-playback')).toBe(true);
+      expect(ipcMain.handlers.has('project-audio:read')).toBe(true);
+      expect(ipcMain.handlers.has('project-audio:intent')).toBe(true);
+      expect(ipcMain.handlers.has('clips:read-eligibility')).toBe(true);
+      expect(ipcMain.handlers.has('clips:cancel-eligibility')).toBe(true);
       expect(ipcMain.listeners.size).toBe(7);
 
       expect(ipcMain.handlers.get('open-file')?.({ sender: {} })).toEqual({
@@ -269,7 +277,7 @@ describe('main-process IPC inventory oracle', () => {
     expect(ipcMain.listeners.size).toBe(0);
   });
 
-  it('executes all 136 domain registrations in the documented baseline order and tears them down exactly', () => {
+  it('executes all 146 domain registrations in startup order and tears them down exactly', () => {
     const ipcMain = new CapturingIpcMain();
     const collected = collectedDomainHandlers();
     const dispose = registerMainProcessDomainIpc({ ipcMain, ...collected });
@@ -279,7 +287,7 @@ describe('main-process IPC inventory oracle', () => {
         collected.listeners.has(channel) ? `on:${channel}` : `handle:${channel}`,
       ),
     );
-    expect(ipcMain.handlers.size).toBe(132);
+    expect(ipcMain.handlers.size).toBe(142);
     expect(ipcMain.listeners.size).toBe(4);
 
     dispose();
@@ -302,7 +310,7 @@ describe('main-process IPC inventory oracle', () => {
     expect(ipcMain.listeners.size).toBe(0);
   });
 
-  it('captures the current 217 inbound endpoint surface and registration modes', async () => {
+  it('captures the current 227 inbound endpoint surface and registration modes', async () => {
     const directMain = await registrations('main.ts', 'ipcMain');
     const collected = await registrations('main.ts', 'ipcRegistration');
     const unified = await registrations('unified-library/ipc.ts', 'scope');
@@ -322,19 +330,19 @@ describe('main-process IPC inventory oracle', () => {
     const domainChannels = DOMAIN_CHANNELS;
 
     expect(directMain).toHaveLength(0);
-    expect(collected).toHaveLength(134);
-    expect(collectedInvoke).toHaveLength(130);
+    expect(collected).toHaveLength(144);
+    expect(collectedInvoke).toHaveLength(140);
     expect(collectedListeners).toHaveLength(4);
-    expect(collectedExpandedCount).toBe(136);
-    expect(domainChannels).toHaveLength(136);
-    expect(new Set(domainChannels).size).toBe(136);
+    expect(collectedExpandedCount).toBe(146);
+    expect(domainChannels).toHaveLength(146);
+    expect(new Set(domainChannels).size).toBe(146);
     expect(unified).toHaveLength(44);
     expect(code).toHaveLength(11);
     expect(blueshare).toHaveLength(16);
     expect(workbench).toHaveLength(5);
     expect(midi).toHaveLength(5);
     expect(existing).toHaveLength(81);
-    expect(domainChannels.length + existing.length).toBe(217);
+    expect(domainChannels.length + existing.length).toBe(227);
   });
 
   it('keeps registration expressions unique by mode', async () => {

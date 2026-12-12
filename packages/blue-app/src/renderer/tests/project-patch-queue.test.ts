@@ -1861,4 +1861,70 @@ describe('ProjectPatchQueue settlement boundary participant (T016)', () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(dependencies.commit).not.toHaveBeenCalled();
   });
+
+  it('refreshes canonical snapshot after AudioClip visual/timing patches but skips non-visual processing patches', async () => {
+    const canonical = {} as ProjectEditorSnapshot;
+    const dependencies = makeDependencies({
+      fetchCanonicalSnapshot: vi.fn().mockResolvedValue(canonical),
+    });
+    const queue = createProjectPatchQueue(dependencies);
+    const audioClipTarget = {
+      selectionId: 'aclp-0-0',
+      selectedObjectType: 'AudioClip',
+      editorObjectType: 'AudioClip',
+      ownerKind: 'timeline' as const,
+      displayContext: 'timeline' as const,
+      location: { rootGroupIndex: 0, containerPath: [], layerIndex: 0, objectIndex: 0 },
+      supportsTimeBehavior: false,
+      supportsRepeatPoint: false,
+      supportsNoteProcessorChain: false,
+    };
+
+    // Audio processing patch (gainDb) does not affect timeline bar geometry/fades -> no refresh
+    queue.enqueue(
+      {
+        score: {
+          type: 'updateTypeSpecificEditor',
+          target: audioClipTarget,
+          patch: { gainDb: 3 },
+        },
+      },
+      true,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    expect(dependencies.fetchCanonicalSnapshot).not.toHaveBeenCalled();
+
+    // Non-AudioClip editor patch does not refresh
+    queue.enqueue(
+      {
+        score: {
+          type: 'updateTypeSpecificEditor',
+          target: {
+            ...audioClipTarget,
+            selectedObjectType: 'GenericScore',
+            editorObjectType: 'GenericScore',
+          },
+          patch: { fadeIn: 0.25 },
+        },
+      },
+      true,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    expect(dependencies.fetchCanonicalSnapshot).not.toHaveBeenCalled();
+
+    // AudioClip fade patch refreshes canonical snapshot so timeline bars update fadeInBeats
+    queue.enqueue(
+      {
+        score: {
+          type: 'updateTypeSpecificEditor',
+          target: audioClipTarget,
+          patch: { fadeIn: 0.25 },
+        },
+      },
+      true,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    expect(dependencies.fetchCanonicalSnapshot).toHaveBeenCalledTimes(1);
+    expect(dependencies.applyCanonicalSnapshot).toHaveBeenCalledWith(canonical, true);
+  });
 });

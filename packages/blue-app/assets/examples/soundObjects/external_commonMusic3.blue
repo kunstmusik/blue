@@ -127,12 +127,9 @@ f12 0 4097 5 .001 2048 1 2049 .001 ;(quick ramp)</tables>
         <backgroundColor>-12566464</backgroundColor>
         <timeBehavior>0</timeBehavior>
         <noteProcessorChain/>
-        <text>(load &quot;c:/cm/src/cm.lisp&quot;)
+        <text>(require :asdf)
+(asdf:load-system :cm)
 (in-package :cm)
-
-
-(defparameter *buflen* 4096); used to store file in print-stream function
-
 
 (defobject i1 (i)
   ((amp :initform 32000)
@@ -151,42 +148,17 @@ f12 0 4097 5 .001 2048 1 2049 .001 ;(quick ramp)</tables>
            for p = (pick -1 0 1)
            for e = (pick 10 11 12)
            for ry = (pick .25 .5 )
-           output (new i1 :time (now) 
-                       :amp a	
+           output (new i1 :time (now)
+                       :amp a
                        :cps f
                        :ratio ra
                        :pos p
                        :env e
                        :dur ry)
            wait ry))
-                       
 
-
-(events (notes 10 ) &quot;tata.sco&quot;)
-
-                       
-
-
-(defun print-stream (filename)
-       (let ((buffer (make-array *buflen*)))
-       (with-open-file (f filename :direction :input
-                     :if-does-not-exist :error
-                     )
-       (do ((j 0))((= j (file-length f)))
-       (setf myline (read-line f t &quot;eofeof&quot;))
-       (if (string-equal myline &quot;eofeof&quot;)(return))
-       (princ myline)
-       (write-char #\Newline)
-       (setf j (+ j ))
-       )
-  ))
-)
-;
-;
-
-;
-(print-stream  &quot;tata.sco&quot;)</text>
-        <commandLine>clisp</commandLine>
+(events (notes 10 ) (second sb-ext:*posix-argv*))</text>
+        <commandLine>sbcl --script $infile $outfile</commandLine>
         <syntaxType>Python</syntaxType>
       </soundObject>
     </soundLayer>

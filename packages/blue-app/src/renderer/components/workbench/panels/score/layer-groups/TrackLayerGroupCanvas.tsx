@@ -1,17 +1,38 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import ScenePlacementDialog from '../../clips/ScenePlacementDialog';
+import {
+  captureClipsContext,
+  clipTrackColumns,
+  type ClipsContext,
+} from '../../clips/clip-commands';
+import { clipTransferFamily, clipTransferGesture } from '../../clips/clip-transfers';
+import { containsNode } from '../../../../../utils/cross-realm-dom';
+import { beatsToSeconds as projectBeatsToSeconds } from '../../../../../time/time-unit-logic';
+import { AudioClipFitMenuItem } from './ScoreTimeCanvasContextMenus';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import ShiftObjectsDialog from '../ShiftObjectsDialog';
+import ClipDestinationDialog, {
+  type ClipDestinationSource,
+} from '../../clips/ClipDestinationDialog';
+import { ClipsMenuItem } from '../../clips/ClipsMenuItem';
 import { ChevronRight } from 'lucide-react';
 import { toast } from 'sonner';
-import { getAllSoundObjectTypeDescriptors, snapValueToBeats, type SnapValueName } from '@blue/data';
+import {
+  getAllSoundObjectTypeDescriptors,
+  isSyncedAudioClipMode,
+  snapValueToBeats,
+  type SnapValueName,
+} from '@blue/data';
 import type {
   AudioFadeType,
+  AudioClipBarRendererSnapshot,
   MeterMapSnapshot,
   ScoreLayerGroupSnapshot,
   ScoreObjectEditorTargetSnapshot,
   TempoMapSnapshot,
   TrackLayerGroupSnapshot,
   TrackItemTransfer,
+  TrackRef,
 } from '../../../../../../shared/project-editor';
 import type { ScoreObjectClipboardEntry } from '../../../../../stores/score-selection-store';
 import { useScoreSelectionStore } from '../../../../../stores/score-selection-store';
@@ -51,6 +72,7 @@ import {
   collectTimelineLayerSelection,
   findTimelineGlobalLayerAtY,
   findTimelineHit,
+  findTimelineItemAtX,
   findTimelineLayerAtY,
   getTimelineLayerAdjustBounds,
   selectionIntersectsTimelineItem,
@@ -71,8 +93,13 @@ import ScoreObjectColorPicker, {
 import type { ColorPickerAnchorRect } from '../../../../ColorPicker';
 import {
   PopoutContextMenuPortal,
+  navigatePopoutMenu,
   portalEventIsolationProps,
 } from '../../../../../hooks/host-portals';
+import {
+  isContextMenuKey,
+  openKeyboardContextMenu,
+} from '../../../../../utils/keyboard-context-menu';
 
 interface Props {
   group: TrackLayerGroupSnapshot;
@@ -93,6 +120,7 @@ interface Props {
   smpteFrameRate: number;
   meterMap: MeterMapSnapshot;
   onDoubleClickObject?: ScoreObjectDoubleClick;
+  getCopyFocusFallback?: () => HTMLElement | null;
 }
 
 type GestureMode =
@@ -121,6 +149,7 @@ interface OriginalTrackItem {
   durationTimeBase: string;
   fadeInBeats: number;
   fadeOutBeats: number;
+  audio?: AudioClipBarRendererSnapshot;
   editorTarget?: ScoreObjectEditorTargetSnapshot;
 }
 
@@ -129,6 +158,7 @@ interface GestureState {
   gestureId: string;
   documentId?: string;
   sessionId?: number;
+  documentRevision?: number;
   startClientX: number;
   startClientY: number;
   startBeats: number;
@@ -141,6 +171,7 @@ interface GestureState {
   activeObjectId?: string;
   startFadeBeats?: number;
   startFileStartBeats?: number;
+  boundedSourceSeconds?: number;
   audioDurationBeats?: number;
   looping?: boolean;
   resizeReferenceStartBeats?: number;
@@ -153,6 +184,8 @@ interface AudioClipPreview {
   fadeInBeats?: number;
   fadeOutBeats?: number;
   fileStartTimeBeats?: number;
+  sourceStartSeconds?: number;
+  sourceEndSeconds?: number;
 }
 
 interface FadeContextMenuState {
@@ -232,6 +265,7 @@ export default function TrackLayerGroupCanvas({
   smpteFrameRate,
   meterMap,
   onDoubleClickObject,
+  getCopyFocusFallback,
 }: Props) {
   const { visibleStartBeats, visibleEndBeats } = useScoreViewportBounds(
     pixelsPerBeat,
@@ -242,7 +276,24 @@ export default function TrackLayerGroupCanvas({
     () => createFrameSnapContext(tempoMap, smpteFrameRate, tempo),
     [tempoMap, smpteFrameRate, tempo],
   );
+  const audioClipClock = useMemo(
+    () =>
+      group.audioClipTempoMap
+        ? createFrameSnapContext(group.audioClipTempoMap, smpteFrameRate)
+        : frameSnapContext,
+    [frameSnapContext, group.audioClipTempoMap, smpteFrameRate],
+  );
+  const audioOutputSeconds = useCallback(
+    (from: number, to: number) =>
+      projectBeatsToSeconds(to, audioClipClock) - projectBeatsToSeconds(from, audioClipClock),
+    [audioClipClock],
+  );
   const containerRef = useRef<HTMLDivElement>(null);
+  const getLocalCopyFocusFallback = useCallback(
+    () => containerRef.current ?? getCopyFocusFallback?.() ?? null,
+    [getCopyFocusFallback],
+  );
+  const copySourceFocus = useRef<HTMLElement>(null);
   const colorPickerRef = useRef<ScoreObjectColorPickerHandle>(null);
   const colorPickerAnchorRef = useRef<ColorPickerAnchorRect | null>(null);
   const colorPickerAnchorElementRef = useRef<HTMLElement | null>(null);
@@ -261,6 +312,21 @@ export default function TrackLayerGroupCanvas({
   } | null>(null);
   const [showShiftDialog, setShowShiftDialog] = useState(false);
   const [contextMenuObjectId, setContextMenuObjectId] = useState<string | null>(null);
+  const [clipDestination, setClipDestination] = useState<ClipDestinationSource | null>(null);
+  const [clipPlacement, setClipPlacement] = useState<{
+    sceneId: string;
+    clipId?: string;
+    sourceTrack?: TrackRef;
+    anchor: { context: ClipsContext; beat: number };
+  } | null>(null);
+  const [placementFeedback, setPlacementFeedback] = useState('');
+  const clearPlacementFeedback = useCallback(() => setPlacementFeedback(''), []);
+  useEffect(
+    () => () => {
+      clipTransferGesture.unwatch(clearPlacementFeedback);
+    },
+    [clearPlacementFeedback],
+  );
   const [previewByObjectId, setPreviewByObjectId] = useState<Record<string, TrackPreview>>({});
   const [audioPreviewByObjectId, setAudioPreviewByObjectId] = useState<
     Record<string, AudioClipPreview>
@@ -289,7 +355,9 @@ export default function TrackLayerGroupCanvas({
   const pendingFadePatchRef = useRef<Map<string, { fadeInBeats?: number; fadeOutBeats?: number }>>(
     new Map(),
   );
-  const pendingFileStartPatchRef = useRef<Map<string, { fileStartTimeBeats: number }>>(new Map());
+  const pendingFileStartPatchRef = useRef<
+    Map<string, { fileStartTimeBeats: number; sourceStartSeconds?: number }>
+  >(new Map());
 
   const selectedObjectIds = useScoreSelectionStore((state) => state.selectedObjectIds);
   const clipboard = useScoreSelectionStore((state) => state.clipboard);
@@ -403,6 +471,7 @@ export default function TrackLayerGroupCanvas({
                 display.barRenderer.kind === 'audioClip' ? display.barRenderer.fadeInBeats : 0,
               fadeOutBeats:
                 display.barRenderer.kind === 'audioClip' ? display.barRenderer.fadeOutBeats : 0,
+              audio: display.barRenderer.kind === 'audioClip' ? display.barRenderer : undefined,
               editorTarget: candidate.editorTarget,
             });
           }
@@ -426,6 +495,7 @@ export default function TrackLayerGroupCanvas({
     gestureDisposerRef.current?.();
     gestureDisposerRef.current = null;
     if (gestureRef.current) {
+      for (const item of gestureRef.current.originals) clearAudioClipEditorPreview(item.objectId);
       clearGestureProjection(gestureRef.current.gestureId);
     } else {
       clearGestureProjection();
@@ -440,7 +510,18 @@ export default function TrackLayerGroupCanvas({
     gestureRef.current = null;
     setMarquee(null);
     setCursorOverride(null);
-  }, [clearGestureProjection, clearLiveSharedProperties, clearPreview]);
+  }, [
+    clearAudioClipEditorPreview,
+    clearGestureProjection,
+    clearLiveSharedProperties,
+    clearPreview,
+  ]);
+
+  useEffect(() => {
+    const gesture = gestureRef.current;
+    if (!gesture || gesture.mode === 'marquee') return;
+    if (gesture.originals.some((item) => !selectedObjectIds.has(item.objectId))) handleCancel();
+  }, [handleCancel, selectedObjectIds]);
 
   const handleCancelRef = useRef(handleCancel);
   handleCancelRef.current = handleCancel;
@@ -448,6 +529,7 @@ export default function TrackLayerGroupCanvas({
   const beginGesture = useCallback((gesture: GestureState, targetElement?: HTMLElement | null) => {
     gesture.documentId = getProjectDocumentId() ?? '';
     gesture.sessionId = useProjectStore?.getState?.()?.sessionId;
+    gesture.documentRevision = getProjectDocumentRevision();
     gestureRef.current = gesture;
     gestureDisposerRef.current?.();
     const host = targetElement?.ownerDocument ?? containerRef.current?.ownerDocument ?? document;
@@ -570,16 +652,12 @@ export default function TrackLayerGroupCanvas({
       ? (target?.location ?? target?.sourceInstanceLocation)
       : undefined;
     const selectionId = canCaptureSingle ? target?.selectionId : undefined;
-    copySelected(entries);
+    const generation = copySelected(entries);
     if (canHydrateClipboardEntries(entries)) {
       void hydrateClipboardEntriesXml(entries).then((hydrated) => {
         if (useProjectStore?.getState?.()?.sessionId !== copySessionId) return;
-        const current = useScoreSelectionStore.getState().clipboard;
-        if (
-          current.length === entries.length &&
-          current.every((item, idx) => item.objectId === entries[idx]?.objectId)
-        ) {
-          copySelected(hydrated);
+        if (useScoreSelectionStore.getState().clipboardGeneration === generation) {
+          copySelected(hydrated, generation);
           if (location && !clipboardNeedsXmlHydration(hydrated)) {
             void captureScoreSoundObject({
               projectSessionId,
@@ -611,6 +689,7 @@ export default function TrackLayerGroupCanvas({
     const entries = getSelectedEntries();
     if (entries.length === 0) return;
     const cutSessionId = useProjectStore?.getState?.()?.sessionId;
+    const generation = useScoreSelectionStore.getState().beginClipboardAction();
     const getEffectiveRevision = (): number =>
       getEffectiveProjectDocumentRevision(projectSessionId, projectRevision);
     const targets = entries
@@ -628,7 +707,7 @@ export default function TrackLayerGroupCanvas({
     const singleLocation = singleTarget?.location ?? singleTarget?.sourceInstanceLocation;
     const selectionId = singleTarget?.selectionId;
     if (!needsXml && !singleLocation) {
-      copySelected(entries);
+      copySelected(entries, generation);
       removeTargets();
       return;
     }
@@ -649,7 +728,7 @@ export default function TrackLayerGroupCanvas({
         : true;
       if (useProjectStore?.getState?.()?.sessionId !== cutSessionId) return;
       if (!captured) return;
-      copySelected(hydrated);
+      copySelected(hydrated, generation);
       removeTargets();
     })();
   }, [
@@ -1180,6 +1259,7 @@ export default function TrackLayerGroupCanvas({
                 durationTimeBase: hit.item.durationTimeBase,
                 fadeInBeats: displayItem.barRenderer.fadeInBeats,
                 fadeOutBeats: displayItem.barRenderer.fadeOutBeats,
+                audio: displayItem.barRenderer,
                 editorTarget: hit.item.editorTarget,
               },
             ],
@@ -1314,6 +1394,7 @@ export default function TrackLayerGroupCanvas({
               durationTimeBase: item.durationTimeBase,
               fadeInBeats: displayItem.barRenderer.fadeInBeats,
               fadeOutBeats: displayItem.barRenderer.fadeOutBeats,
+              audio: displayItem.barRenderer,
               editorTarget: item.editorTarget,
             },
           ],
@@ -1474,19 +1555,26 @@ export default function TrackLayerGroupCanvas({
             gesture.resizeReferenceDurationBeats ?? gesture.originals[0]!.durationBeats;
           const referenceEnd = referenceStart + referenceDuration;
           const snappedDelta = snapBeat(referenceEnd + rawDelta, 'nearest') - referenceEnd;
+          const maxDelta = Math.min(
+            ...gesture.originals.map((item) => item.audio?.edgeOffsets?.right ?? Infinity),
+          );
           resizes = gesture.originals.map((original) => ({
             objectId: original.objectId,
             targetStartBeats: original.startBeats,
             targetDurationBeats: Math.max(
               MIN_TRACK_ITEM_DURATION,
-              original.durationBeats + snappedDelta,
+              original.durationBeats + Math.min(maxDelta, snappedDelta),
             ),
           }));
         } else {
           const referenceStart =
             gesture.resizeReferenceStartBeats ?? gesture.originals[0]!.startBeats;
           const snappedDelta = snapBeat(referenceStart + rawDelta, 'nearest') - referenceStart;
-          const minDelta = Math.max(...gesture.originals.map((original) => -original.startBeats));
+          const minDelta = Math.max(
+            ...gesture.originals.map(
+              (original) => original.audio?.edgeOffsets?.left ?? -original.startBeats,
+            ),
+          );
           const maxDelta = Math.max(
             0,
             Math.min(
@@ -1526,6 +1614,28 @@ export default function TrackLayerGroupCanvas({
             ]),
           ),
         });
+        setAudioPreviewByObjectId(
+          Object.fromEntries(
+            resizes.flatMap((resize, index) => {
+              const original = gesture.originals[index]!;
+              const audio = original.audio;
+              if (!audio?.excerpt || audio.sourceStartSeconds === undefined) return [];
+              const left = gesture.mode === 'resizeLeft';
+              const from = original.startBeats + (left ? 0 : original.durationBeats);
+              const to = resize.targetStartBeats + (left ? 0 : resize.targetDurationBeats);
+              const seconds =
+                isSyncedAudioClipMode(audio.excerpt.mode) && audio.excerpt.sourceBpm
+                  ? ((to - from) * 60) / audio.excerpt.sourceBpm
+                  : audioOutputSeconds(from, to);
+              const sourceDelta = audio.reverse ? -seconds : seconds;
+              const source =
+                left !== !!audio.reverse
+                  ? { sourceStartSeconds: Math.max(0, audio.sourceStartSeconds + sourceDelta) }
+                  : { sourceEndSeconds: audio.excerpt.endSeconds + sourceDelta };
+              return [[resize.objectId, source]];
+            }),
+          ),
+        );
         resizes.forEach((resize) =>
           pendingSharedPropertyPatchRef.current.set(resize.objectId, {
             startBeats: resize.targetStartBeats,
@@ -1539,6 +1649,30 @@ export default function TrackLayerGroupCanvas({
       if (!active || !gesture.activeObjectId) return;
       const delta = (event.clientX - gesture.startClientX) / Math.max(pixelsPerBeat, 1);
       if (gesture.mode === 'slideFileStart') {
+        const audio = active.audio;
+        if (audio?.excerpt && audio.sourceStartSeconds !== undefined) {
+          const { sourceStartSeconds, excerpt } = audio;
+          const sourceLength = excerpt.endSeconds - sourceStartSeconds;
+          const offset =
+            isSyncedAudioClipMode(excerpt.mode) && excerpt.sourceBpm
+              ? (delta * 60) / excerpt.sourceBpm
+              : audioOutputSeconds(active.startBeats, Math.max(0, active.startBeats + delta));
+          const lastStart = audio.sourceDurationSeconds
+            ? audio.sourceDurationSeconds - sourceLength
+            : Infinity;
+          const next = Math.max(
+            0,
+            Math.min(lastStart, sourceStartSeconds + (audio.reverse ? offset : -offset)),
+          );
+          setAudioPreviewByObjectId({
+            [active.objectId]: { sourceStartSeconds: next, sourceEndSeconds: next + sourceLength },
+          });
+          pendingFileStartPatchRef.current.set(active.objectId, {
+            fileStartTimeBeats: 0,
+            sourceStartSeconds: next,
+          });
+          return;
+        }
         let next = (gesture.startFileStartBeats ?? 0) - delta;
         const audioDuration = gesture.audioDurationBeats ?? 0;
         if (gesture.looping && audioDuration > 0) {
@@ -1591,6 +1725,7 @@ export default function TrackLayerGroupCanvas({
     },
     [
       allLayerGroups,
+      audioOutputSeconds,
       beatsToSeconds,
       getDisplayItem,
       group.layers,
@@ -1599,6 +1734,7 @@ export default function TrackLayerGroupCanvas({
       resizeScoreObjects,
       selectedObjectIds,
       setAudioClipEditorPreview,
+      frameSnapContext,
       snapBeat,
       toLocalXY,
     ],
@@ -1611,6 +1747,10 @@ export default function TrackLayerGroupCanvas({
     gestureDisposerRef.current = null;
     const gesture = gestureRef.current;
     if (!gesture) return;
+    const mode = gesture.mode;
+    if (mode === 'resizeLeft' || mode === 'resizeRight' || mode === 'slideFileStart')
+      setAudioPreviewByObjectId({});
+    for (const item of gesture.originals) clearAudioClipEditorPreview(item.objectId);
     clearGestureProjection(gesture.gestureId);
     clearPreview();
     clearLiveSharedProperties();
@@ -1619,6 +1759,8 @@ export default function TrackLayerGroupCanvas({
     const currentSessionId = useProjectStore?.getState?.()?.sessionId;
     if (
       (gesture.documentId && currentDocId && currentDocId !== gesture.documentId) ||
+      ((mode === 'resizeLeft' || mode === 'resizeRight' || mode === 'slideFileStart') &&
+        getProjectDocumentRevision() !== gesture.documentRevision) ||
       (gesture.sessionId !== undefined &&
         currentSessionId !== undefined &&
         currentSessionId !== gesture.sessionId)
@@ -1689,7 +1831,7 @@ export default function TrackLayerGroupCanvas({
     ) {
       const pending = Array.from(pendingSharedPropertyPatchRef.current.entries());
       const total = pending.length;
-      const label = total > 1 ? `Resize ${total} Audio Clips` : 'Resize Audio Clip';
+      const label = total > 1 ? `Trim ${total} Score Items` : 'Trim Audio Clip';
       void (async () => {
         for (let i = 0; i < total; i++) {
           const [objectId, values] = pending[i]!;
@@ -1699,20 +1841,35 @@ export default function TrackLayerGroupCanvas({
             total === 1 ? 'single' : i === 0 ? 'begin' : i === total - 1 ? 'end' : 'update';
           await applyProjectDocumentPatch(
             {
-              score: {
-                type: 'updateSharedProperties',
-                target: original.editorTarget,
-                patch: {
-                  startTime: {
-                    value: values.startBeats ?? original.startBeats,
-                    timeBase: original.startTimeBase,
-                  },
-                  subjectiveDuration: {
-                    value: values.durationBeats ?? original.durationBeats,
-                    timeBase: original.durationTimeBase,
-                  },
-                },
-              },
+              score:
+                original.objectType === 'AudioClip'
+                  ? {
+                      type: 'editAudioClipTiming',
+                      target: original.editorTarget,
+                      edit:
+                        mode === 'resizeLeft'
+                          ? { kind: 'leftEdge', beat: values.startBeats ?? original.startBeats }
+                          : {
+                              kind: 'rightEdge',
+                              beat:
+                                original.startBeats +
+                                (values.durationBeats ?? original.durationBeats),
+                            },
+                    }
+                  : {
+                      type: 'updateSharedProperties',
+                      target: original.editorTarget,
+                      patch: {
+                        startTime: {
+                          value: values.startBeats ?? original.startBeats,
+                          timeBase: original.startTimeBase,
+                        },
+                        subjectiveDuration: {
+                          value: values.durationBeats ?? original.durationBeats,
+                          timeBase: original.durationTimeBase,
+                        },
+                      },
+                    },
             },
             { label, gestureId: gesture.gestureId, phase },
           );
@@ -1728,23 +1885,33 @@ export default function TrackLayerGroupCanvas({
       void (async () => {
         for (let i = 0; i < total; i++) {
           const [objectId, values] = pending[i]!;
-          const target = gesture.originals.find(
-            (entry) => entry.objectId === objectId,
-          )?.editorTarget;
-          if (!target) continue;
+          const item = gesture.originals.find((entry) => entry.objectId === objectId);
+          if (!item?.editorTarget) continue;
+          const end = item.startBeats + item.durationBeats;
           const phase =
             total === 1 ? 'single' : i === 0 ? 'begin' : i === total - 1 ? 'end' : 'update';
           await applyProjectDocumentPatch(
             {
               score: {
                 type: 'updateTypeSpecificEditor',
-                target,
+                target: item.editorTarget,
                 patch: {
                   ...(values.fadeInBeats !== undefined
-                    ? { fadeIn: beatsToSeconds(values.fadeInBeats) }
+                    ? {
+                        fadeIn: item.audio?.excerpt
+                          ? audioOutputSeconds(
+                              item.startBeats,
+                              item.startBeats + values.fadeInBeats,
+                            )
+                          : beatsToSeconds(values.fadeInBeats),
+                      }
                     : {}),
                   ...(values.fadeOutBeats !== undefined
-                    ? { fadeOut: beatsToSeconds(values.fadeOutBeats) }
+                    ? {
+                        fadeOut: item.audio?.excerpt
+                          ? audioOutputSeconds(end - values.fadeOutBeats, end)
+                          : beatsToSeconds(values.fadeOutBeats),
+                      }
                     : {}),
                 },
               },
@@ -1756,7 +1923,7 @@ export default function TrackLayerGroupCanvas({
     } else if (gesture.mode === 'slideFileStart' && pendingFileStartPatchRef.current.size > 0) {
       const pending = Array.from(pendingFileStartPatchRef.current.entries());
       const total = pending.length;
-      const label = 'Edit File Start Time';
+      const label = 'Slip Audio Clip';
       void (async () => {
         for (let i = 0; i < total; i++) {
           const [objectId, values] = pending[i]!;
@@ -1769,9 +1936,13 @@ export default function TrackLayerGroupCanvas({
           await applyProjectDocumentPatch(
             {
               score: {
-                type: 'updateTypeSpecificEditor',
+                type: 'editAudioClipTiming',
                 target,
-                patch: { fileStartTime: beatsToSeconds(values.fileStartTimeBeats) },
+                edit: {
+                  kind: 'slip',
+                  startSeconds:
+                    values.sourceStartSeconds ?? beatsToSeconds(values.fileStartTimeBeats),
+                },
               },
             },
             { label, gestureId: gesture.gestureId, phase },
@@ -1794,6 +1965,8 @@ export default function TrackLayerGroupCanvas({
     allLayerGroups,
     applyProjectDocumentPatch,
     beatsToSeconds,
+    audioOutputSeconds,
+    clearAudioClipEditorPreview,
     clearGestureProjection,
     clearLiveSharedProperties,
     clearPreview,
@@ -1935,6 +2108,57 @@ export default function TrackLayerGroupCanvas({
     [clampBeat, group, pixelsPerBeat, projectRevision, projectSessionId, snapBeat, totalBeats],
   );
 
+  function handleClipPlacementDrag(event: DragEvent<HTMLDivElement>, dropping: boolean) {
+    const family = clipTransferFamily(event.dataTransfer);
+    if (family !== 'authoring' && family !== 'mixed') return false;
+    const context = captureClipsContext();
+    if (!context || (dropping && clipTransferGesture.wasClaimed(event.dataTransfer))) return true;
+    const source = clipTransferGesture.inspect(event.dataTransfer, context, !dropping)?.source;
+    const { x, y } = toLocalXY(event.clientX, event.clientY);
+    const hit = findTimelineLayerAtY(group.layers, y, DEFAULT_ROW_HEIGHT);
+    const beat = clampBeat(snapBeat(x / pixelsPerBeat, 'floor'), totalBeats);
+    let reason = '';
+    if (family === 'mixed') reason = 'Choose one transfer source.';
+    else if (source?.kind !== 'bin' && source?.kind !== 'scene')
+      reason = 'Drag a clip or scene to Score.';
+    else if (scoreContainerPath.length !== 0 || !hit) reason = 'Choose a root Score Track.';
+    else if (
+      source.kind === 'bin' &&
+      (source.track.rootGroupId !== group.groupId || source.track.trackId !== hit.layer.layerId)
+    ) {
+      const owner = clipTrackColumns(allLayerGroups).find(
+        (column) =>
+          column.groupId === source.track.rootGroupId && column.trackId === source.track.trackId,
+      );
+      reason = `Place this clip on its owning Track${owner ? `, ${owner.groupName} / ${owner.trackName}` : ''}.`;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = reason ? 'none' : 'copy';
+    if (!dropping) {
+      const host = event.currentTarget.ownerDocument.defaultView;
+      if (host) clipTransferGesture.watch(host, clearPlacementFeedback);
+      setPlacementFeedback(
+        reason ||
+          `Place ${source?.kind === 'bin' ? 'clip' : 'scene'} at beat ${beat} on ${group.name} / ${hit?.layer.name}.`,
+      );
+      return true;
+    }
+    clearPlacementFeedback();
+    if (reason || (source?.kind !== 'bin' && source?.kind !== 'scene')) {
+      if (reason) toast.error(reason);
+      return true;
+    }
+    if (!clipTransferGesture.claim(event.dataTransfer, context)) return true;
+    event.currentTarget.focus();
+    setClipPlacement({
+      sceneId: source.sceneId,
+      ...(source.kind === 'bin' ? { clipId: source.clipId, sourceTrack: source.track } : {}),
+      anchor: { context, beat },
+    });
+    return true;
+  }
+
   const rows = useMemo(
     () =>
       group.layers.map((layer) => ({
@@ -1965,6 +2189,8 @@ export default function TrackLayerGroupCanvas({
         <div
           ref={containerRef}
           tabIndex={0}
+          role="group"
+          aria-label={group.name || 'Score Tracks'}
           data-group-id={group.groupId}
           data-track-layer-group="true"
           className="relative select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-app-focus focus-visible:ring-inset"
@@ -1984,10 +2210,12 @@ export default function TrackLayerGroupCanvas({
           onDoubleClick={handleDoubleClick}
           onKeyDown={handleKeyDown}
           onDragEnter={(event) => {
+            if (clipTransferFamily(event.dataTransfer) === 'authoring') return;
             if (!dataTransferMayCarryAudioDrop(event.dataTransfer)) return;
             event.preventDefault();
           }}
           onDragOver={(event) => {
+            if (handleClipPlacementDrag(event, false)) return;
             if (!dataTransferMayCarryAudioDrop(event.dataTransfer)) {
               setAudioDropGhost(null);
               setAudioDropGuideBeat(null);
@@ -2039,7 +2267,9 @@ export default function TrackLayerGroupCanvas({
             setAudioDropGuideBeat(startBeats);
           }}
           onDragLeave={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            if (!containsNode(event.currentTarget, event.relatedTarget)) {
+              clipTransferGesture.unwatch(clearPlacementFeedback);
+              clearPlacementFeedback();
               setAudioDropGhost(null);
               setAudioDropGuideBeat(null);
               lastAudioDropSourceRef.current = null;
@@ -2049,6 +2279,7 @@ export default function TrackLayerGroupCanvas({
             setAudioDropGhost(null);
             setAudioDropGuideBeat(null);
             lastAudioDropSourceRef.current = null;
+            if (handleClipPlacementDrag(event, true)) return;
             if (!dataTransferMayCarryAudioDrop(event.dataTransfer)) return;
             event.preventDefault();
             event.dataTransfer.dropEffect = 'copy';
@@ -2056,40 +2287,47 @@ export default function TrackLayerGroupCanvas({
           }}
           onContextMenu={(event) => {
             const { x, y } = toLocalXY(event.clientX, event.clientY);
-            const hit = findTimelineHit(
-              group.layers,
-              x / pixelsPerBeat,
-              y,
-              pixelsPerBeat,
-              DEFAULT_ROW_HEIGHT,
-            );
+            const focused = event.currentTarget.ownerDocument.activeElement;
+            const keyboardItem =
+              event.button === 0 && focused === event.target
+                ? focused?.getAttribute('data-track-item-actions')
+                : null;
             const layerHit = findTimelineLayerAtY(group.layers, y, DEFAULT_ROW_HEIGHT);
+            const item = layerHit
+              ? keyboardItem
+                ? layerHit.layer.items.find((candidate) => candidate.objectId === keyboardItem)
+                : findTimelineItemAtX(layerHit.layer, x / pixelsPerBeat, pixelsPerBeat)?.item
+              : undefined;
+            copySourceFocus.current = keyboardItem ? (focused as HTMLElement) : event.currentTarget;
             setContextMenuPos({
-              xBeats: clampBeat(x / pixelsPerBeat, totalBeats),
-              layerIndex: hit?.layerIndex ?? layerHit?.layerIndex ?? 0,
+              xBeats: clampBeat(
+                keyboardItem && item ? item.startBeats : x / pixelsPerBeat,
+                totalBeats,
+              ),
+              layerIndex: layerHit?.layerIndex ?? 0,
             });
-            setContextMenuObjectId(hit?.item.objectId ?? null);
+            setContextMenuObjectId(item?.objectId ?? null);
             setFadeContextMenu(null);
-            if (hit) {
+            if (item && layerHit) {
               const bounds = event.currentTarget.getBoundingClientRect();
-              const rowHeight = hit.layer.height || DEFAULT_ROW_HEIGHT;
+              const rowHeight = layerHit.layer.height || DEFAULT_ROW_HEIGHT;
               colorPickerAnchorRef.current = {
                 left: event.clientX,
                 right: event.clientX,
-                top: bounds.top + hit.layerTop,
-                bottom: bounds.top + hit.layerTop + rowHeight,
+                top: bounds.top + layerHit.layerTop,
+                bottom: bounds.top + layerHit.layerTop + rowHeight,
               };
-              colorPickerAnchorElementRef.current = event.currentTarget as HTMLElement;
-              const display = getDisplayItem(hit.item);
-              if (display.barRenderer.kind === 'audioClip') {
+              colorPickerAnchorElementRef.current = event.currentTarget;
+              const display = getDisplayItem(item);
+              if (!keyboardItem && display.barRenderer.kind === 'audioClip') {
                 const relativeX = x - display.startBeats * pixelsPerBeat;
                 const width = Math.max(display.durationBeats * pixelsPerBeat, 4);
                 const fadeInWidth = display.barRenderer.fadeInBeats * pixelsPerBeat;
                 const fadeOutWidth = display.barRenderer.fadeOutBeats * pixelsPerBeat;
                 if (fadeInWidth > 0 && relativeX >= 0 && relativeX <= fadeInWidth) {
                   setFadeContextMenu({
-                    objectId: hit.item.objectId,
-                    target: hit.item.editorTarget,
+                    objectId: item.objectId,
+                    target: item.editorTarget,
                     side: 'fadeIn',
                   });
                 } else if (
@@ -2098,8 +2336,8 @@ export default function TrackLayerGroupCanvas({
                   relativeX <= width
                 ) {
                   setFadeContextMenu({
-                    objectId: hit.item.objectId,
-                    target: hit.item.editorTarget,
+                    objectId: item.objectId,
+                    target: item.editorTarget,
                     side: 'fadeOut',
                   });
                 }
@@ -2108,11 +2346,19 @@ export default function TrackLayerGroupCanvas({
               colorPickerAnchorRef.current = null;
               colorPickerAnchorElementRef.current = null;
             }
-            if (hit && !selectedObjectIds.has(hit.item.objectId)) {
-              select(hit.item.objectId, false, hit.item.editorTarget);
+            if (item && !selectedObjectIds.has(item.objectId)) {
+              select(item.objectId, false, item.editorTarget);
             }
           }}
         >
+          <div className="pointer-events-none absolute inset-x-0 top-1 z-20">
+            <div
+              role="status"
+              className="sticky left-1 w-fit rounded bg-app-overlay px-2 text-app-text empty:hidden"
+            >
+              {placementFeedback}
+            </div>
+          </div>
           <ScoreObjectColorPicker ref={colorPickerRef} onSelect={handleColorSelected} />
           {rows.map(({ layer, height }, layerIndex) => {
             const layerSelectionId = getLayerSelectionId(layer);
@@ -2181,16 +2427,37 @@ export default function TrackLayerGroupCanvas({
                     : 0;
                   return (
                     <Fragment key={item.objectId}>
-                      <RenderBar
-                        item={item}
-                        startBeats={timing.startBeats}
-                        audioClipPreview={audioPreview}
-                        selected={selectedObjectIds.has(item.objectId)}
-                        pixelsPerBeat={pixelsPerBeat}
-                        pixelsPerSecond={tempo > 0 ? (pixelsPerBeat * tempo) / 60 : pixelsPerBeat}
-                        rowHeight={height}
-                        durationBeats={timing.durationBeats}
-                      />
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        aria-haspopup="menu"
+                        aria-label={`${item.name || item.objectType}, Track item actions`}
+                        data-track-item-actions={item.objectId}
+                        className="absolute top-0 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-app-focus focus-visible:-outline-offset-2"
+                        style={{ left, width, height: height - 1 }}
+                        onKeyDown={(event) => {
+                          if (
+                            isContextMenuKey(event) ||
+                            event.key === 'Enter' ||
+                            event.key === ' '
+                          ) {
+                            openKeyboardContextMenu(event);
+                          }
+                        }}
+                      >
+                        <RenderBar
+                          item={item}
+                          startBeats={0}
+                          audioClipPreview={audioPreview}
+                          audioClipClock={audioClipClock}
+                          timelineStartBeats={timing.startBeats}
+                          selected={selectedObjectIds.has(item.objectId)}
+                          pixelsPerBeat={pixelsPerBeat}
+                          pixelsPerSecond={tempo > 0 ? (pixelsPerBeat * tempo) / 60 : pixelsPerBeat}
+                          rowHeight={height}
+                          durationBeats={timing.durationBeats}
+                        />
+                      </div>
                       {showFadeHandles && audioBar && (
                         <>
                           <div
@@ -2290,7 +2557,11 @@ export default function TrackLayerGroupCanvas({
         </div>
       </ContextMenu.Trigger>
       <PopoutContextMenuPortal>
-        <ContextMenu.Content className="editor-context-menu" {...portalEventIsolationProps}>
+        <ContextMenu.Content
+          className="editor-context-menu"
+          {...portalEventIsolationProps}
+          onKeyDownCapture={navigatePopoutMenu}
+        >
           {fadeContextMenu ? (
             AUDIO_FADE_TYPE_OPTIONS.map((option) => (
               <ContextMenu.Item
@@ -2303,6 +2574,23 @@ export default function TrackLayerGroupCanvas({
             ))
           ) : contextMenuObjectId && selectedObjectIds.size > 0 ? (
             <>
+              {group.layers.some((layer) =>
+                layer.items.some(
+                  (item) =>
+                    item.objectId === contextMenuObjectId && item.objectType === 'AudioClip',
+                ),
+              ) && (
+                <AudioClipFitMenuItem
+                  onSelect={() => {
+                    const item = group.layers
+                      .flatMap((layer) => layer.items)
+                      .find((item) => item.objectId === contextMenuObjectId);
+                    if (!item) return;
+                    select(item.objectId, false, item.editorTarget);
+                    openPanel('ScoreObjectEditorTopComponent');
+                  }}
+                />
+              )}
               <ContextMenu.Item
                 className="editor-context-menu__item"
                 disabled={clipboard.length !== 1}
@@ -2376,6 +2664,36 @@ export default function TrackLayerGroupCanvas({
               <ContextMenu.Item className="editor-context-menu__item" onSelect={handleCopy}>
                 Copy<span className="float-right text-blue-muted text-role-callout ml-4">⌘C</span>
               </ContextMenu.Item>
+              <ClipsMenuItem
+                as={ContextMenu.Item}
+                label="Copy to Clips…"
+                disabledReason={
+                  selectedObjectIds.size !== 1
+                    ? 'Select one Score item to copy.'
+                    : scoreContainerPath.length !== 0
+                      ? 'Choose an item on a root Score Track.'
+                      : undefined
+                }
+                onSelect={() => {
+                  if (!contextMenuObjectId) return;
+                  const layer = group.layers.find((track) =>
+                    track.items.some((item) => item.objectId === contextMenuObjectId),
+                  );
+                  if (!layer) return;
+                  setClipDestination({
+                    kind: 'score',
+                    item: {
+                      track: trackRef(
+                        group,
+                        layer.layerId,
+                        projectSessionId,
+                        getEffectiveProjectDocumentRevision(projectSessionId, projectRevision),
+                      ),
+                      objectId: contextMenuObjectId,
+                    },
+                  });
+                }}
+              />
               <ContextMenu.Separator className="editor-context-menu__separator" />
               <ContextMenu.Item className="editor-context-menu__item" onSelect={handleRemove}>
                 Remove
@@ -2486,6 +2804,21 @@ export default function TrackLayerGroupCanvas({
           onConfirm={handleConfirmShift}
           onClose={() => setShowShiftDialog(false)}
           minStartBeats={minStartBeats}
+        />
+      )}
+      {clipPlacement && (
+        <ScenePlacementDialog
+          {...clipPlacement}
+          returnFocus={containerRef.current}
+          onClose={() => setClipPlacement(null)}
+        />
+      )}
+      {clipDestination && (
+        <ClipDestinationDialog
+          source={clipDestination}
+          onClose={() => setClipDestination(null)}
+          returnFocus={copySourceFocus.current}
+          getFallbackFocus={getLocalCopyFocusFallback}
         />
       )}
     </ContextMenu.Root>

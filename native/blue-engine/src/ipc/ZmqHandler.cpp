@@ -3,11 +3,13 @@
 #include "engine/CsoundEngine.h"
 #include "protocol/Capabilities.h"
 #include "protocol/Protocol.h"
+#include "protocol/RuntimeScoreProtocol.h"
 #include "../automation/AutomationStore.h"
 #include "../automation/AutomationTypes.h"
 
 #include <zmq.h>
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -24,53 +26,6 @@ namespace {
 
 std::string tcpEndpointForPort(int port) {
     return "tcp://127.0.0.1:" + std::to_string(port);
-}
-
-bool isValidUtf8(const std::string& text) {
-    for (size_t i = 0; i < text.size();) {
-        const auto byte = static_cast<unsigned char>(text[i]);
-        if (byte <= 0x7f) {
-            i += 1;
-            continue;
-        }
-        size_t continuationCount = 0;
-        unsigned char firstContinuationMin = 0x80;
-        unsigned char firstContinuationMax = 0xbf;
-        if (byte >= 0xc2 && byte <= 0xdf) {
-            continuationCount = 1;
-        } else if (byte == 0xe0) {
-            continuationCount = 2;
-            firstContinuationMin = 0xa0;
-        } else if (byte >= 0xe1 && byte <= 0xec) {
-            continuationCount = 2;
-        } else if (byte == 0xed) {
-            continuationCount = 2;
-            firstContinuationMax = 0x9f;
-        } else if (byte >= 0xee && byte <= 0xef) {
-            continuationCount = 2;
-        } else if (byte == 0xf0) {
-            continuationCount = 3;
-            firstContinuationMin = 0x90;
-        } else if (byte >= 0xf1 && byte <= 0xf3) {
-            continuationCount = 3;
-        } else if (byte == 0xf4) {
-            continuationCount = 3;
-            firstContinuationMax = 0x8f;
-        } else {
-            return false;
-        }
-        if (i + continuationCount >= text.size()) return false;
-        const auto firstContinuation = static_cast<unsigned char>(text[i + 1]);
-        if (firstContinuation < firstContinuationMin || firstContinuation > firstContinuationMax) {
-            return false;
-        }
-        for (size_t j = 2; j <= continuationCount; ++j) {
-            const auto continuation = static_cast<unsigned char>(text[i + j]);
-            if (continuation < 0x80 || continuation > 0xbf) return false;
-        }
-        i += continuationCount + 1;
-    }
-    return true;
 }
 
 bool parseNamePayload(const std::string& payload, std::string& name) {
@@ -247,113 +202,6 @@ bool parseBatchChannelPayload(
 
 constexpr uint16_t BATCH_MAX_AUTOMATIONS = 256;
 
-bool parseAutomationEntryPayload(
-    const std::string& payload,
-    size_t& offset,
-    AutomationBatchEntry& entry,
-    size_t& nameOffsetOut,
-    size_t& nameLengthOut,
-    std::string& errorMessage) {
-    const size_t payloadSize = payload.size();
-    const size_t remaining = (offset <= payloadSize) ? (payloadSize - offset) : 0;
-    const size_t nameLen = (remaining > 0)
-        ? strnlen(payload.data() + offset, remaining)
-        : 0;
-    if (nameLen == 0 || nameLen == remaining) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] channel name must be a non-empty NUL-terminated string";
-        return false;
-    }
-
-    nameOffsetOut = offset;
-    nameLengthOut = nameLen;
-    entry.channelName.assign(payload, offset, nameLen);
-    if (!isValidUtf8(entry.channelName)) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] channel name must be valid UTF-8";
-        return false;
-    }
-    offset += nameLen + 1;
-
-    if (payloadSize - offset < 1 + 1 + sizeof(uint32_t)) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] payload too small for curve, enabled, and resolution length";
-        return false;
-    }
-
-    const uint8_t curveValue = static_cast<uint8_t>(payload[offset]);
-    if (curveValue > static_cast<uint8_t>(AutomationCurve::EXPONENTIAL)) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] unknown curve code";
-        return false;
-    }
-    entry.curve = static_cast<AutomationCurve>(curveValue);
-    offset += 1;
-
-    const uint8_t enabledValue = static_cast<uint8_t>(payload[offset]);
-    if (enabledValue > 1) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] enabled must be 0 or 1";
-        return false;
-    }
-    entry.enabled = (enabledValue == 1);
-    offset += 1;
-
-    const uint32_t resolutionLength = readUint32LE(payload.data() + offset);
-    offset += sizeof(uint32_t);
-    if (resolutionLength == 0 || resolutionLength > payloadSize - offset) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] resolution length does not fit the payload";
-        return false;
-    }
-
-    entry.resolutionText.assign(payload, offset, resolutionLength);
-    offset += resolutionLength;
-    for (const char c : entry.resolutionText) {
-        if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7e) {
-            errorMessage = "[AUTOMATION_PAYLOAD_INVALID] resolution must be printable ASCII";
-            return false;
-        }
-    }
-
-    JavaBigDecimal parsedResolution;
-    const auto resolutionStatus = parseJavaBigDecimal(entry.resolutionText, parsedResolution);
-    if (resolutionStatus == DecimalParseError::InvalidSyntax) {
-        errorMessage = "[INVALID_DECIMAL_SYNTAX] automation resolution is not valid Java decimal text";
-        return false;
-    }
-    if (resolutionStatus == DecimalParseError::ScaleOverflow) {
-        errorMessage = "[DECIMAL_SCALE_OVERFLOW] automation resolution scale is outside Java int range";
-        return false;
-    }
-    if (parsedResolution.canonicalText() != entry.resolutionText) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] resolution must use canonical Java decimal text";
-        return false;
-    }
-
-    if (payloadSize - offset < sizeof(uint32_t)) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] payload too small for point count";
-        return false;
-    }
-    const uint32_t nPoints = readUint32LE(payload.data() + offset);
-    offset += sizeof(uint32_t);
-
-    const uint64_t pointsBytes = static_cast<uint64_t>(nPoints) * 16u;
-    if (pointsBytes > payloadSize - offset) {
-        errorMessage = "[AUTOMATION_PAYLOAD_INVALID] point count does not match remaining bytes";
-        return false;
-    }
-
-    entry.points.clear();
-    entry.points.reserve(nPoints);
-    for (uint32_t i = 0; i < nPoints; ++i) {
-        const double time = readDoubleLE(payload.data() + offset);
-        offset += sizeof(double);
-        const double value = readDoubleLE(payload.data() + offset);
-        offset += sizeof(double);
-        if (!std::isfinite(time) || !std::isfinite(value)) {
-            errorMessage = "[NON_FINITE_AUTOMATION_INPUT] automation points must be finite";
-            return false;
-        }
-        entry.points.emplace_back(time, value);
-    }
-    return true;
-}
-
 bool parseBatchAutomationPayload(
     const std::string& payload,
     std::vector<AutomationBatchEntry>& entries,
@@ -415,10 +263,25 @@ Response responseForAutomationPrepareError(AutomationPrepareError status) {
         std::string("[") + automationPrepareErrorName(status) + "] automation definition rejected");
 }
 
+CsoundEngine::ChannelWriteResult setBatchChannels(CsoundEngine& engine, const std::string& payload,
+                                                 bool requirePerforming = false) {
+    std::vector<BatchChannelEntry> entries;
+    std::string errorMessage;
+    if (!parseBatchChannelPayload(payload, true, entries, errorMessage)) {
+        return {CsoundEngine::ChannelWriteStatus::Rejected, {}, std::move(errorMessage)};
+    }
+    std::vector<std::pair<std::string, double>> channelValues;
+    channelValues.reserve(entries.size());
+    for (auto& entry : entries) {
+        channelValues.emplace_back(std::move(entry.name), entry.value);
+    }
+    return engine.writeChannels(std::move(channelValues), requirePerforming);
+}
+
 }  // namespace
 
-ZmqHandler::ZmqHandler(CsoundEngine& engine, SharedMemory& shm)
-    : engine_(engine), shm_(shm)
+ZmqHandler::ZmqHandler(CsoundEngine& engine, SharedMemory& shm, std::string launchName)
+    : engine_(engine), shm_(shm), launchName_(std::move(launchName))
 {
     context_ = zmq_ctx_new();
 
@@ -462,12 +325,16 @@ bool ZmqHandler::bind(const std::string& controlEndpoint, const std::string& pub
     zmq_setsockopt(pubSocket_, ZMQ_LINGER, &linger, sizeof(linger));
 
     if (zmq_bind(controlSocket_, controlEndpoint.c_str()) != 0) {
-        std::fprintf(stderr, "Failed to bind control socket to %s: %s\n", controlEndpoint.c_str(), zmq_strerror(zmq_errno()));
+        const int error = zmq_errno();
+        bindAddressInUse_ = error == EADDRINUSE;
+        std::fprintf(stderr, "Failed to bind control socket to %s: %s\n", controlEndpoint.c_str(), zmq_strerror(error));
         return false;
     }
 
     if (zmq_bind(pubSocket_, pubEndpoint.c_str()) != 0) {
-        std::fprintf(stderr, "Failed to bind pub socket to %s: %s\n", pubEndpoint.c_str(), zmq_strerror(zmq_errno()));
+        const int error = zmq_errno();
+        bindAddressInUse_ = error == EADDRINUSE;
+        std::fprintf(stderr, "Failed to bind pub socket to %s: %s\n", pubEndpoint.c_str(), zmq_strerror(error));
         return false;
     }
 
@@ -561,21 +428,53 @@ bool ZmqHandler::processOne() {
     } else {
         // Handle command
         switch (req.command) {
+            case Command::CREATE_OWNED_ENGINE:
+                if (launchName_.empty() || req.payload.size() != 16 + launchName_.size() ||
+                    req.payload.compare(16, launchName_.size(), launchName_) != 0) {
+                    resp = Response::error("Endpoint contention: startup owner does not match");
+                    break;
+                }
+                req.payload.resize(16);
+                [[fallthrough]];
+
             case Command::CREATE_ENGINE:
-                if (engine_.create()) {
+            case Command::START:
+                if (!req.payload.empty() && req.payload.size() != 16) {
+                    resp = Response::error("Invalid gate writer identity");
+                    break;
+                }
+                if (req.command != Command::START ? engine_.create() : engine_.start()) {
+                    gateWriter_ = req.payload;
+                    gateWriterLive_ = req.command == Command::START;
+                    gateWriteId_ = 0;
+                    gateWrites_ = {};
+                    gateWriteCursor_ = 0;
                     resp = Response::ok();
                 } else {
                     resp = Response::error(engine_.getLastError());
                 }
                 break;
 
-            case Command::COMPILE_ORC:
-                if (engine_.compileOrc(req.payload)) {
+            case Command::COMPILE_ORC: {
+                CsoundEngine::ChannelWriteReceipt retired;
+                const bool compiled = engine_.compileOrc(req.payload, &retired);
+                if (retired.generation) {
+                    // Keep the writer and its bounded history across a live compile.
+                    // These batches cannot reach the rebuilt orchestra through the FIFO.
+                    for (auto &write : gateWrites_) {
+                        if (write.receipt.generation != retired.generation) continue;
+                        write.outcome = write.receipt.position <= retired.position
+                            ? GateWriteOutcome::Drained : GateWriteOutcome::Fenced;
+                        write.receipt = {};
+                    }
+                }
+                if (compiled) {
                     resp = Response::ok();
                 } else {
                     resp = Response::error(engine_.getLastError());
                 }
                 break;
+            }
 
             case Command::READ_SCORE:
                 if (engine_.readScore(req.payload)) {
@@ -593,20 +492,14 @@ bool ZmqHandler::processOne() {
                 }
                 break;
 
-            case Command::START:
-                if (engine_.start()) {
-                    resp = Response::ok();
-                } else {
-                    resp = Response::error(engine_.getLastError());
-                }
-                break;
-
             case Command::STOP:
+                gateWriter_.clear();
                 engine_.stop();
                 resp = Response::ok();
                 break;
 
             case Command::DESTROY_ENGINE:
+                gateWriter_.clear();
                 engine_.destroy();
                 resp = Response::ok();
                 break;
@@ -618,6 +511,123 @@ bool ZmqHandler::processOne() {
             case Command::GET_CAPABILITIES:
                 resp = Response::ok(engineCapabilitiesJson());
                 break;
+
+            case Command::RUNTIME_SCORE_STATUS: {
+                RuntimeScoreStatusQuery query;
+                resp = parseRuntimeScoreStatusQuery(req.payload, query)
+                    ? Response::ok(serializeRuntimeScoreStatus(engine_.runtimeScoreStatus(query)))
+                    : Response::error("Invalid Runtime Score status query");
+                break;
+            }
+
+            case Command::RUNTIME_SCORE_CLIPS_STATUS: {
+                RuntimeScoreOwner owner;
+                resp = req.payload.empty() || parseRuntimeScoreRetire(req.payload, owner)
+                    ? Response::ok(serializeRuntimeScoreClipsStatus(engine_.runtimeScoreClipsStatus(owner)))
+                    : Response::error("Invalid Runtime Score Clips status query");
+                break;
+            }
+
+            case Command::RUNTIME_SCORE_CLIPS_FEEDBACK: {
+                RuntimeScoreOwner owner;
+                resp = req.payload.empty() || parseRuntimeScoreRetire(req.payload, owner)
+                    ? Response::ok(serializeRuntimeScoreClipsFeedback(engine_.runtimeScoreClipsFeedback(owner)))
+                    : Response::error("Invalid Runtime Score Clips feedback query");
+                break;
+            }
+
+            case Command::RUNTIME_SCORE_PUBLISH: {
+                RuntimeScoreCandidate candidate;
+                resp = parseRuntimeScoreCandidate(req.payload, candidate)
+                    ? Response::ok(serializeRuntimeScoreResult(engine_.publishRuntimeScore(std::move(candidate))))
+                    : Response::error("Invalid Runtime Score publication");
+                break;
+            }
+
+            case Command::RUNTIME_SCORE_CONTROL: {
+                RuntimeScoreControl control;
+                resp = parseRuntimeScoreControl(req.payload, control)
+                    ? Response::ok(serializeRuntimeScoreResult(engine_.controlRuntimeScore(control)))
+                    : Response::error("Invalid Runtime Score control");
+                break;
+            }
+
+            case Command::RUNTIME_SCORE_RETIRE: {
+                RuntimeScoreOwner owner;
+                resp = parseRuntimeScoreRetire(req.payload, owner)
+                    ? Response::ok(serializeRuntimeScoreResult(engine_.retireRuntimeScore(owner)))
+                    : Response::error("Invalid Runtime Score retirement");
+                break;
+            }
+
+            case Command::RUNTIME_SCORE_SHARED_PUBLISH: {
+                RuntimeScoreSharedCandidate candidate;
+                resp = parseRuntimeScoreSharedCandidate(req.payload, candidate)
+                    ? Response::ok(serializeRuntimeScoreSharedResult(engine_.publishRuntimeScoreShared(std::move(candidate))))
+                    : Response::error("Invalid shared Score publication");
+                break;
+            }
+
+            case Command::RUNTIME_SCORE_SHARED_CONTROL: {
+                RuntimeScoreSharedControl control;
+                resp = parseRuntimeScoreSharedControl(req.payload, control)
+                    ? Response::ok(serializeRuntimeScoreSharedResult(engine_.controlRuntimeScoreShared(control)))
+                    : Response::error("Invalid shared Score control");
+                break;
+            }
+
+            case Command::RUNTIME_SCORE_SHARED_READ: {
+                RuntimeScoreSharedRead query;
+                resp = parseRuntimeScoreSharedRead(req.payload, query)
+                    ? Response::ok(serializeRuntimeScoreSharedSnapshot(
+                        engine_.runtimeScoreSharedSnapshot(query), query.includeClipPhase))
+                    : Response::error("Invalid shared Score snapshot query");
+                break;
+            }
+
+            case Command::MIXER_REVISION_STATUS:
+                resp = req.payload.empty()
+                    ? Response::ok(serializeMixerStatus(engine_.mixerRevisionStatus()))
+                    : Response::error("Invalid live mixer status query");
+                break;
+
+            case Command::MIXER_REVISION_PREPARE: {
+                MixerRevisionCandidate candidate;
+                resp = parseMixerCandidate(req.payload, candidate)
+                    ? Response::ok(serializeMixerReceipt(engine_.prepareMixerRevision(std::move(candidate))))
+                    : Response::error("Invalid live mixer candidate");
+                break;
+            }
+
+            case Command::MIXER_REVISION_PUBLISH:
+            case Command::MIXER_REVISION_CANCEL:
+            case Command::MIXER_REVISION_INSPECT: {
+                MixerRevisionFence fence;
+                if (!parseMixerFence(req.payload, fence, req.command == Command::MIXER_REVISION_INSPECT)) {
+                    resp = Response::error("Invalid live mixer revision fence");
+                    break;
+                }
+                MixerRevisionReceipt receipt;
+                if (req.command == Command::MIXER_REVISION_PUBLISH)
+                    receipt = engine_.publishMixerRevision(fence);
+                else if (req.command == Command::MIXER_REVISION_CANCEL)
+                    receipt = engine_.cancelMixerRevision(fence);
+                else
+                    receipt = engine_.inspectMixerRevision(fence);
+                resp = Response::ok(serializeMixerReceipt(receipt));
+                break;
+            }
+
+            case Command::MIXER_REVISION_STRING:
+            case Command::MIXER_REVISION_NUMERIC: {
+                const bool string = req.command == Command::MIXER_REVISION_STRING;
+                MixerScopedWrite write;
+                resp = parseMixerScopedWrite(req.payload, write, string) &&
+                            (!string || isValidUtf8(write.text))
+                    ? Response::ok(serializeMixerReceipt(engine_.writeScopedMixerControl(write)))
+                    : Response::error("Invalid scoped live mixer control");
+                break;
+            }
 
             case Command::SET_CHANNEL: {
                 // payload: name\0 + double value (8 bytes)
@@ -668,27 +678,82 @@ bool ZmqHandler::processOne() {
             }
 
             case Command::GET_SHM_NAME:
-                resp = Response::ok(shm_.getName());
+                resp = Response::ok(req.payload == "launch-name-v1" && !launchName_.empty()
+                    ? "launch-name-v1:" + launchName_ : shm_.getName());
                 break;
 
             case Command::BATCH_SET_CHANNELS: {
-                // Whole-payload validation happens before any write so the
-                // command is all-or-error at the protocol boundary.
-                std::vector<BatchChannelEntry> entries;
-                std::string errorMessage;
-                if (!parseBatchChannelPayload(req.payload, true, entries, errorMessage)) {
-                    resp = Response::error(errorMessage);
+                auto write = setBatchChannels(engine_, req.payload);
+                resp = write.status == CsoundEngine::ChannelWriteStatus::Accepted
+                    ? Response::ok() : Response::error(write.error);
+                break;
+            }
+
+            case Command::ORDERED_GATE_WRITE: {
+                constexpr size_t identitySize = 24;
+                if (req.payload.size() < identitySize || readUint64LE(req.payload.data() + 16) == 0) {
+                    resp = Response::error("Invalid ordered gate write identity");
                     break;
                 }
-                std::vector<std::pair<std::string, double>> channelValues;
-                channelValues.reserve(entries.size());
-                for (const auto& entry : entries) {
-                    channelValues.emplace_back(entry.name, entry.value);
+                const auto id = readUint64LE(req.payload.data() + 16);
+                auto reply = req.payload.substr(0, identitySize);
+                if (req.payload.compare(0, 16, gateWriter_) != 0) {
+                    resp = Response::ok(reply + static_cast<char>(GateWriteOutcome::Unavailable));
+                    break;
                 }
-                if (engine_.setChannels(channelValues)) {
-                    resp = Response::ok();
+                const auto outcomeFor = [](const GateWrite &record, CsoundEngine::ChannelWriteProgress progress) {
+                    if (record.outcome != GateWriteOutcome::Queued) return record.outcome;
+                    if (record.receipt.generation != progress.drained.generation) return GateWriteOutcome::Unavailable;
+                    if (record.receipt.position <= progress.drained.position) return GateWriteOutcome::Drained;
+                    return progress.ended ? GateWriteOutcome::Unavailable : GateWriteOutcome::Queued;
+                };
+                auto progress = engine_.channelWriteProgress();
+                if (gateWriterLive_ && progress.ended && id > gateWriteId_) {
+                    resp = Response::ok(reply + static_cast<char>(GateWriteOutcome::Unavailable));
+                    break;
+                }
+                auto record = gateWrites_.end();
+                if (id > gateWriteId_) {
+                    gateWriteId_ = id;
+                    for (size_t i = 0; i < gateWrites_.size(); ++i) {
+                        auto slot = gateWrites_.begin() + gateWriteCursor_++ % gateWrites_.size();
+                        if (outcomeFor(*slot, progress) != GateWriteOutcome::Queued) {
+                            record = slot;
+                            break;
+                        }
+                    }
+                    if (record != gateWrites_.end()) {
+                        *record = {id};
+                        if (req.payload.size() > identitySize) {
+                            auto write = setBatchChannels(engine_, req.payload.substr(identitySize), gateWriterLive_);
+                            switch (write.status) {
+                            case CsoundEngine::ChannelWriteStatus::Accepted:
+                                if (write.receipt.position == 0) {
+                                    record->outcome = GateWriteOutcome::Drained;
+                                } else {
+                                    record->outcome = GateWriteOutcome::Queued;
+                                    record->receipt = write.receipt;
+                                }
+                                break;
+                            case CsoundEngine::ChannelWriteStatus::Rejected:
+                                record->outcome = GateWriteOutcome::Rejected;
+                                record->error = std::move(write.error);
+                                break;
+                            case CsoundEngine::ChannelWriteStatus::Unavailable:
+                                record->outcome = GateWriteOutcome::Unavailable;
+                                break;
+                            }
+                            progress = engine_.channelWriteProgress();
+                        }
+                    }
                 } else {
-                    resp = Response::error(engine_.getLastError());
+                    record = std::find_if(gateWrites_.begin(), gateWrites_.end(),
+                        [id](const auto &slot) { return slot.id == id; });
+                }
+                if (record == gateWrites_.end()) {
+                    resp = Response::ok(reply + static_cast<char>(GateWriteOutcome::Unavailable));
+                } else {
+                    resp = Response::ok(reply + static_cast<char>(outcomeFor(*record, progress)) + record->error);
                 }
                 break;
             }

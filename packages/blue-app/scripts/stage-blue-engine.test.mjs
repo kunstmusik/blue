@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,6 +24,7 @@ test('stages exactly one verified engine and its manifest', async () => {
       triplet: 'blue-arm64-osx',
     },
     destination,
+    requireRuntimeScoreHost: false,
     verify: async () => ({
       executablePath: source,
       manifestPath,
@@ -45,4 +47,49 @@ test('does not stage an artifact that fails verification', async () => {
     }),
     /BLUE_ENGINE_HASH_MISMATCH/,
   );
+});
+
+test('requires an available Csound voice host from the executable copied into the package stage', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'blue-engine-stage-csound-'));
+  const source = join(root, 'source-engine');
+  const manifestPath = join(root, 'artifact.json');
+  const destination = join(root, 'stage');
+  const executableName = process.platform === 'win32' ? 'blue-engine.exe' : 'blue-engine';
+  await writeFile(source, 'engine');
+  await writeFile(manifestPath, '{}');
+
+  const required = [
+    'runtime-score-shared-v1',
+    'runtime-score-shared-stock-v1',
+    'live-mixer-v1',
+    'live-mixer-instr-v1',
+  ];
+  for (const [runtimeScoreHost, missing] of [
+    ['unsupported-mode'],
+    [undefined],
+    ['available'],
+    ...required.map((feature) => ['available', feature]),
+  ]) {
+    const staging = stageBlueEngine({
+      destination,
+      verify: async () => ({ executablePath: source, manifestPath, manifest: { executableName } }),
+      probeRuntimeScoreHost(executable, args) {
+        assert.equal(executable, join(destination, executableName));
+        assert.deepEqual(args, ['--probe-csound', '--json']);
+        assert.equal(readFileSync(executable, 'utf8'), 'engine');
+        return JSON.stringify({
+          ready: true,
+          engine: { features: required.filter((feature) => feature !== missing) },
+          csound: { runtimeScoreHost },
+        });
+      },
+    });
+    if (missing) {
+      await assert.rejects(staging, new RegExp(`BLUE_ENGINE_PLAYBACK_FEATURE_MISSING.*${missing}`));
+    } else if (runtimeScoreHost === 'available') {
+      assert.equal((await staging).executablePath, join(destination, executableName));
+    } else {
+      await assert.rejects(staging, /BLUE_ENGINE_RUNTIME_SCORE_HOST_UNAVAILABLE/);
+    }
+  }
 });

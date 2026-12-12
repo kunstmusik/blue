@@ -293,7 +293,7 @@ export function useDedicatedProjectHistory(
           unresolvedPrefixCount: 0,
         };
         try {
-          await settleHistoryEditors(window.document);
+          await settleHistoryEditors(window.document, event.reason);
           result = normalizeDrainResult(await drainRef.current(true));
         } catch (error) {
           result = {

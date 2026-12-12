@@ -31,6 +31,7 @@ import {
   TimeBehavior,
   TrackLayerGroup,
   TuningProcessor,
+  collectAudibleScoreAudioExcerpts,
   createNoteProcessorChainSnapshot,
   type AudioLayoutManifest,
   type BSBWidget,
@@ -38,8 +39,11 @@ import {
   type JavaDecimal,
   type JavaRuntimeClientContract,
   type JavaScriptSession,
+  type LiveMixerCompileOptions,
   type NoteProcessorChain,
 } from '@blue/data';
+import { transferProjectEditorIdentities } from '../shared/project-editor/identity';
+import { preflightAudioLayout } from './audio-layout-preflight';
 import { prepareProjectTuningDependencies } from './tuning-scale-dependencies';
 
 export interface ObservationCsdBudget {
@@ -119,6 +123,7 @@ export function preflightObservationOnlyDiskCsd(
 ): ObservationCsdPreflightResult {
   const budget = resolveObservationCsdBudget(budgetOverrides);
   const panningEnabled = data.getMixer().isPanningEnabled();
+  const boundedAudio = new Set(collectAudibleScoreAudioExcerpts(data, true));
   const scoreContext = data.getScore().getTimeContext();
   let executionReason: string | null = null;
   let unsupportedReason: string | null = null;
@@ -435,7 +440,11 @@ export function preflightObservationOnlyDiskCsd(
     if (value instanceof AudioClip) {
       addEstimatedEvents(repeatMultiplier);
       addEstimatedBytes((value.getAudioFile().length + 512) * repeatMultiplier);
-      if (panningEnabled) {
+      if (boundedAudio.has(value)) {
+        recordUnsupported(
+          `AudioClip "${value.getName() || value.getAudioFile()}" requires a verified recording. Generate the CSD from the workbench to verify the file.`,
+        );
+      } else if (panningEnabled && !value.getExcerpt()) {
         recordUnsupported(
           'Observation-only CSD generation refused because mixer panning is enabled with AudioClips that require host audio header inspection.',
         );
@@ -656,7 +665,15 @@ export async function generateObservationOnlyDiskCsd(
 
   try {
     const detached = options?.skipCopy ? data : data.historyCopy();
-    const csd = detached.toDiskCSD(undefined, null);
+    const audio = preflightAudioLayout(detached, { inspectHeaders: false, isDiskRender: true });
+    if (!audio.success) {
+      return {
+        ok: false,
+        code: 'UNSUPPORTED_CONTENT',
+        message: audio.diagnostics[0]?.message ?? 'Could not resolve audio playback paths.',
+      };
+    }
+    const csd = detached.toDiskCSD(undefined, audio.manifest);
     const outputBytes = Buffer.byteLength(csd, 'utf8');
     if (outputBytes > budget.maxOutputBytes) {
       return {
@@ -699,4 +716,34 @@ export async function generateRealtimeCsdForScreen(
   return javaRuntimeClient
     ? compileData.toCSDAsync(javaScriptSession, javaRuntimeClient, layoutManifest)
     : compileData.toCSD(javaScriptSession, layoutManifest);
+}
+
+/** Materializes the ordinary realtime Score and its native engine bindings. */
+export function generateRealtimePlaybackCsd(
+  data: BlueData,
+  {
+    session,
+    runtimeClient,
+    emitMetering,
+    layoutManifest,
+    liveMixer,
+  }: {
+    session?: JavaScriptSession;
+    runtimeClient?: JavaRuntimeClientContract | null;
+    emitMetering?: boolean;
+    layoutManifest?: AudioLayoutManifest | null;
+    liveMixer?: LiveMixerCompileOptions;
+  },
+) {
+  const prepared = prepareProjectTuningDependencies(data);
+  if (liveMixer && prepared !== data) transferProjectEditorIdentities(data, prepared);
+  return runtimeClient
+    ? prepared.toRealtimePlaybackCSDAsync(
+        session,
+        runtimeClient,
+        emitMetering,
+        layoutManifest,
+        liveMixer,
+      )
+    : prepared.toRealtimePlaybackCSD(session, emitMetering, layoutManifest, liveMixer);
 }

@@ -83,7 +83,20 @@ export interface UtilitySettingsSnapshot {
   freezeMaxJobs: number;
 }
 
+export type ProjectAudioLifetime = 'renderOnPlay' | 'alwaysOn';
+
+export const PROJECT_AUDIO_LIFETIME_LABELS: Readonly<Record<ProjectAudioLifetime, string>> = {
+  renderOnPlay: 'Render on Play',
+  alwaysOn: 'Always On',
+};
+
+export function isProjectAudioLifetime(value: unknown): value is ProjectAudioLifetime {
+  return value === 'renderOnPlay' || value === 'alwaysOn';
+}
+
 export interface RealtimeRenderSettingsSnapshot {
+  /** Application-wide lifetime for project audio. */
+  projectAudioLifetime: ProjectAudioLifetime;
   csoundExecutable: string;
   defaultSr: string;
   defaultKsmps: string;
@@ -500,6 +513,7 @@ export function createDefaultRealtimeRenderSettings(
   platform: string,
 ): RealtimeRenderSettingsSnapshot {
   return {
+    projectAudioLifetime: 'renderOnPlay',
     csoundExecutable: getDefaultCsoundExecutable(platform),
     defaultSr: '44100',
     defaultKsmps: '64',
@@ -702,6 +716,14 @@ export function validateProgramSettings(
     issues.push({
       path: 'playback.playbackFps',
       message: 'Must be between 1 and 120',
+      severity: 'error',
+    });
+  }
+
+  if (!isProjectAudioLifetime(snapshot.realtimeRender?.projectAudioLifetime)) {
+    issues.push({
+      path: 'realtimeRender.projectAudioLifetime',
+      message: 'Select Render on Play or Always On',
       severity: 'error',
     });
   }
@@ -936,7 +958,13 @@ export function mergeWithDefaults(
       ...saved.utility,
       freezeMaxJobs: normalizeFreezeMaxJobs(saved.utility?.freezeMaxJobs),
     },
-    realtimeRender: { ...defaults.realtimeRender, ...saved.realtimeRender },
+    realtimeRender: {
+      ...defaults.realtimeRender,
+      ...saved.realtimeRender,
+      projectAudioLifetime: isProjectAudioLifetime(saved.realtimeRender?.projectAudioLifetime)
+        ? saved.realtimeRender.projectAudioLifetime
+        : defaults.realtimeRender.projectAudioLifetime,
+    },
     diskRender: { ...defaults.diskRender, ...saved.diskRender },
     appSpecific: mergedAppSpecific,
     midiInput: mergedMidiInput,

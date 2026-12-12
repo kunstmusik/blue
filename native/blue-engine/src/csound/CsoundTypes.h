@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 // ============================================================================
@@ -9,6 +10,11 @@
 // ============================================================================
 
 namespace blue {
+struct RuntimeScorePreparedReader;
+struct RuntimeScoreReaderLoad;
+enum class RuntimeScoreReaderIssue : uint8_t {
+    INVALID_BINDING, INVALID_ENTRY, UNSUPPORTED, UNREADABLE, NON_FINITE, CAPACITY,
+};
 namespace csound {
 
 // Opaque Csound instance pointer
@@ -88,6 +94,8 @@ typedef void (*csoundDestroy_t)(CSOUND* csound);
 typedef void (*csoundReset_t)(CSOUND* csound);
 
 // Configuration
+typedef const char *(*csoundGetOutputName_t)(CSOUND *);
+typedef void *(*csoundQueryGlobalVariable_t)(CSOUND *, const char *);
 typedef int (*csoundSetOption_t)(CSOUND* csound, const char* option);
 
 // Compilation and performance
@@ -123,6 +131,8 @@ typedef void (*csoundDestroyMessageBuffer_t)(CSOUND* csound);
 // Audio parameters
 typedef double (*csoundGetSr_t)(CSOUND* csound);
 typedef int (*csoundGetKsmps_t)(CSOUND* csound);
+typedef int32_t (*csoundGetSizeOfMYFLT_t)();
+typedef const double *(*csoundGetSpout_t)(CSOUND* csound);
 
 // Channel access
 typedef int32_t (*csoundGetChannelPtr_t)(CSOUND* csound, void** ptr,
@@ -136,6 +146,64 @@ typedef double (*csoundGetControlChannel_t)(CSOUND* csound,
                                             int32_t* err);
 typedef void (*csoundSetControlChannel_t)(CSOUND* csound, const char* name,
                                           double value);
+
+// Public opcode directory entries returned by csoundNewOpcodeList.
+struct OpcodeListEntry {
+    char *name;
+    char *outputs;
+    char *inputs;
+    int32_t flags;
+    int32_t deprecated;
+};
+
+// Stock Csound 7 stores csoundEvent's numeric field count in a signed 16-bit integer.
+constexpr uint16_t MAX_EVENT_PFIELDS = INT16_MAX;
+
+// Blue-owned performance-thread interface. The loader imports only stock Csound functions.
+struct VoiceHostLimits {
+    uint32_t maxRecords = 4096;
+    uint32_t maxPfields = MAX_EVENT_PFIELDS;
+};
+
+struct ScoreActivation {
+    uint64_t epoch;
+    uint64_t generation;
+    uint32_t slot;
+    uint32_t reserved;
+};
+
+struct ScoreTriggerResult {
+    ScoreActivation activation;
+    uint64_t triggerId;
+    uint32_t state;
+    int32_t detail;
+};
+
+struct ScoreVoiceApi {
+    VoiceHostLimits info{};
+    // Completes pending starts. With profiling enabled, returns the initialization span in ns.
+    int64_t (*performed)(CSOUND *) = nullptr;
+    bool (*supportsTarget)(CSOUND *, double) = nullptr;
+    int32_t (*prepare)(CSOUND *, uint32_t) = nullptr;
+    int32_t (*dispatch)(CSOUND *, uint64_t, const double *pfields,
+                        uint32_t count, double duration) = nullptr;
+    int32_t (*trigger)(CSOUND *, uint64_t, ScoreTriggerResult *) = nullptr;
+    int32_t (*activation)(CSOUND *, const ScoreActivation *, uint32_t *) = nullptr;
+    int32_t (*release)(CSOUND *, const ScoreActivation *, uint32_t *) = nullptr;
+    int32_t (*acknowledge)(CSOUND *, uint64_t) = nullptr;
+    // Shared original orchestra: report the performed Score's p2 to DSP,
+    // while the engine still owns scheduling on the independent stream clock.
+    int32_t (*dispatchWithStart)(CSOUND *, uint64_t, const double *, uint32_t,
+                                 double duration, double audibleStart) = nullptr;
+    int32_t (*dispatchWithTiming)(CSOUND *, uint64_t, const double *, uint32_t,
+                                  double audibleDuration, double audibleStart, double scheduledDuration) = nullptr;
+    bool (*isAutomationTarget)(CSOUND *, double) = nullptr;
+    bool (*isPreparedReaderTarget)(CSOUND *, double) = nullptr;
+    RuntimeScoreReaderLoad (*prepareReader)(CSOUND *, const char *, double sampleRate, size_t maxSamples) = nullptr;
+    int32_t (*dispatchWithReader)(CSOUND *, uint64_t, const double *, uint32_t, double audibleDuration,
+                                  double audibleStart, double scheduledDuration,
+                                  const RuntimeScorePreparedReader *) = nullptr;
+};
 
 }  // namespace csound
 }  // namespace blue

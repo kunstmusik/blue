@@ -1,4 +1,4 @@
-import { transferHistoryNodeIds } from './history-node-identity';
+import { getHistoryNodeId, transferHistoryNodeIds } from './history-node-identity';
 import {
   BlueData,
   AbstractSoundObject,
@@ -29,6 +29,11 @@ import {
   Parameter,
   ClojureLibraryEntry,
 } from '@blue/data';
+
+/** Resolve the canonical history identity before portable Score preparation copies the placement or note. */
+export function getRuntimeScoreSourceIdentity(node: object): string {
+  return String(getHistoryNodeId(node));
+}
 
 // ─── Arrangement & Track Owner Identities ───
 

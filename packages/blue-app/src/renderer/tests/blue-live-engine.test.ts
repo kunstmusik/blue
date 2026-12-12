@@ -98,6 +98,35 @@ function createRunningSession(
 }
 
 describe('BlueLiveEngineSession', () => {
+  it.each([
+    { override: false, commandLine: '-L stdin', lineOption: '-Lstdin' },
+    {
+      override: true,
+      commandLine: '-L "takes/live notes.sco" -m0',
+      lineOption: '-L"takes/live notes.sco"',
+    },
+    {
+      override: false,
+      commandLine: '-L"takes/live notes.sco"',
+      lineOption: '-L"takes/live notes.sco"',
+    },
+    { override: true, commandLine: '-Lstdin', lineOption: '-Lstdin' },
+  ])(
+    'passes authored line input to Csound in one call ($commandLine)',
+    async ({ override, commandLine, lineOption }) => {
+      const { session, client, data } = createRunningSession();
+      const live = data.getLiveData();
+      live.setCommandLineEnabled(true);
+      live.setCommandLineOverride(override);
+      live.setCommandLine(commandLine);
+      expect(await session.start(data, 0)).toMatchObject({ status: 'running' });
+      const options = client.setOption.mock.calls.flat();
+      expect(options.filter((option) => String(option).startsWith('-L'))).toEqual([lineOption]);
+      expect(options).not.toContain('stdin');
+      expect(options).not.toContain('takes/live');
+    },
+  );
+
   it('starts in idle status', () => {
     const session = trackSession(
       new BlueLiveEngineSession(createMockWindow(), 'csound', 5560, 5561),

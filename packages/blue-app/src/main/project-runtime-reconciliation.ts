@@ -1,3 +1,7 @@
+import { isScoreObjectLeafPatch } from '../shared/project-editor/patch-score-objects';
+import type { RuntimeScoreFixedChannels } from './runtime-score-candidate';
+import type { RuntimeScoreGateChange } from './runtime-score-publication';
+import type { MixerHistoryTransition } from './live-mixer-reconciliation';
 import type { BsbInterfacePatch, ProjectDocumentPatch } from '../shared/project-editor/contract';
 import type { ProjectRuntimeOutcome, ProjectRuntimeOutcomeStatus } from '../shared/project-history';
 import { blueX7PatchToRuntimeIntent } from '../shared/blue-x7-patch-intents';
@@ -51,6 +55,7 @@ export interface RuntimeMixerGatesOperation {
   readonly values: readonly number[];
   /** Runtime-only fence; never comes from a persisted document patch. */
   readonly expectedGeneration?: number;
+  readonly change?: RuntimeScoreGateChange;
 }
 
 export interface RuntimeBlueLiveRepeatOperation {
@@ -198,7 +203,30 @@ export async function applyRuntimeChannelValuesBatch(
   }
 }
 
+export interface CommittedRuntimeRevision {
+  gestureId?: string;
+  documentId: string;
+  revision: number;
+  patches: readonly ProjectDocumentPatch[];
+  label?: string;
+  mixerHistory?: MixerHistoryTransition;
+}
+
+export interface PatchRuntimeClassificationOptions {
+  /** True when the active `'timeline'` performance is owned by Runtime Score. */
+  readonly runtimeScoreOwned?: boolean;
+}
+
 export interface ProjectRuntimeReconciliationOptions {
+  /** Returns true when the active timeline's mixer revision owns this whole commit. */
+  onLiveMixerCommit?: (request: CommittedRuntimeRevision) => boolean;
+  /** Queues canonical Score preparation independently of Blue Live and channel work. */
+  onRuntimeScoreCommit?: (
+    request: CommittedRuntimeRevision,
+    gates: 'only' | 'mixed' | 'none',
+    independentChannels: boolean,
+  ) => void;
+  resolveRuntimeScoreGateChange?: (kind: 'only' | 'mixed') => RuntimeScoreGateChange | undefined;
   onOutcome?: (outcome: ProjectRuntimeOutcome, context?: RuntimeOutcomeContext) => void;
   /**
    * Acknowledgement timeout for a single runtime operation. A timed-out
@@ -436,7 +464,31 @@ function isMixerGatesMarker(
   return operation.kind === 'mixer-gates';
 }
 
-function classifyMixerPatch(patch: NonNullable<ProjectDocumentPatch['mixer']>): PatchRuntimeWork {
+function areIndependentChannelWrites(works: readonly PatchRuntimeWork[]): boolean {
+  return (
+    works.some((work) => work.operations.length > 0) &&
+    works.every(
+      (work) =>
+        !work.restartRequiredOwnerIds.length &&
+        work.operations.every((op) => op.kind === 'channel-value'),
+    )
+  );
+}
+
+function runtimeGateChange(works: readonly PatchRuntimeWork[]): 'only' | 'mixed' | 'none' {
+  if (!works.some((work) => work.operations.some(isMixerGatesMarker))) return 'none';
+  return works.every(
+    (work) =>
+      work.restartRequiredOwnerIds.length === 0 && work.operations.every(isMixerGatesMarker),
+  )
+    ? 'only'
+    : 'mixed';
+}
+
+function classifyMixerPatch(
+  patch: NonNullable<ProjectDocumentPatch['mixer']>,
+  options: PatchRuntimeClassificationOptions = {},
+): PatchRuntimeWork {
   switch (patch.type) {
     case 'updateMixerPanning':
       return restartWork('mixer');
@@ -450,13 +502,18 @@ function classifyMixerPatch(patch: NonNullable<ProjectDocumentPatch['mixer']>): 
       const works: PatchRuntimeWork[] = [];
       for (const key of Object.keys(patch.patch) as Array<keyof MixerChannelUpdatePatch>) {
         if (key === 'muted' || key === 'solo') {
-          // Live audio work: planCommit replaces the marker with the resolved
-          // complete gate vector derived from canonical state.
-          works.push({
-            capability: 'live',
-            operations: [mixerGatesMarkerOperation()],
-            restartRequiredOwnerIds: [],
-          });
+          if (options.runtimeScoreOwned) {
+            // A mixed Score candidate owns the gate-bank switch at adoption.
+            works.push(emptyPatchWork());
+          } else {
+            // Live audio work: planCommit replaces the marker with the resolved
+            // complete gate vector derived from canonical state.
+            works.push({
+              capability: 'live',
+              operations: [mixerGatesMarkerOperation()],
+              restartRequiredOwnerIds: [],
+            });
+          }
         } else if (key === 'stereoPanMode') {
           const mode = patch.patch.stereoPanMode;
           const numMode = mode !== undefined ? stereoPanModeToNumber(mode) : undefined;
@@ -473,7 +530,7 @@ function classifyMixerPatch(patch: NonNullable<ProjectDocumentPatch['mixer']>): 
     }
     case 'updateEffect': {
       const works: PatchRuntimeWork[] = [];
-      const ownerKey = `${patch.channelId}:${patch.entryId}`;
+      const ownerKey = `effect:${patch.entryId}`;
       for (const key of Object.keys(patch.patch) as Array<keyof typeof patch.patch>) {
         if (key === 'bsbInterface') {
           works.push(classifyBsbInterfacePatch(patch.patch.bsbInterface, ownerKey));
@@ -561,7 +618,11 @@ const SCORE_COSMETIC_TYPES = new Set([
   'setLayerGroupDefaultHeight',
 ]);
 
-function classifyScorePatch(patch: ScoreUpdatePatch): PatchRuntimeWork {
+function classifyScorePatch(
+  patch: ScoreUpdatePatch,
+  options: PatchRuntimeClassificationOptions = {},
+): PatchRuntimeWork {
+  if (isScoreObjectLeafPatch(patch) && patch.target.ownerKind === 'clips') return emptyPatchWork();
   switch (patch.type) {
     case 'renameLayer':
     case 'renameLayerGroup':
@@ -571,7 +632,19 @@ function classifyScorePatch(patch: ScoreUpdatePatch): PatchRuntimeWork {
     case 'setLayerHeights':
     case 'setLayerGroupDefaultHeight':
       return emptyPatchWork();
+    case 'createTrackInstrument':
+    case 'replaceTrackInstrument':
+    case 'clearTrackInstrument':
+      return restartWork('score');
+    case 'updateTrackInstrument':
+      return classifyInstrumentPatch(
+        patch.patch,
+        `track:${patch.track.rootGroupId}:${patch.track.trackId}`,
+      );
     case 'updateLayerState': {
+      if (options.runtimeScoreOwned) {
+        return emptyPatchWork();
+      }
       const works: PatchRuntimeWork[] = [];
       const keys = Object.keys(patch.patch);
       for (const key of keys) {
@@ -584,6 +657,9 @@ function classifyScorePatch(patch: ScoreUpdatePatch): PatchRuntimeWork {
       return works.length > 0 ? combinePatchWork(works) : emptyPatchWork();
     }
     case 'updateSharedProperties': {
+      if (options.runtimeScoreOwned) {
+        return emptyPatchWork();
+      }
       const works: PatchRuntimeWork[] = [];
       for (const key of Object.keys(patch.patch)) {
         if (key === 'name' || key === 'backgroundColor') {
@@ -595,38 +671,43 @@ function classifyScorePatch(patch: ScoreUpdatePatch): PatchRuntimeWork {
       return works.length > 0 ? combinePatchWork(works) : emptyPatchWork();
     }
     case 'setAutomationPoints':
-      return automationOperation('update', patch.parameterId, {
-        parameterId: patch.parameterId,
-        points: patch.points,
-      });
+      return options.runtimeScoreOwned
+        ? emptyPatchWork()
+        : automationOperation('update', patch.parameterId, {
+            parameterId: patch.parameterId,
+            points: patch.points,
+          });
     case 'insertAutomationPoint':
-      return automationOperation('create', patch.parameterId, {
-        parameterId: patch.parameterId,
-        point: patch.point,
-      });
+      return options.runtimeScoreOwned
+        ? emptyPatchWork()
+        : automationOperation('create', patch.parameterId, {
+            parameterId: patch.parameterId,
+            point: patch.point,
+          });
     case 'deleteAutomationPoint':
-      return automationOperation('delete', patch.parameterId, {
-        parameterId: patch.parameterId,
-        pointIndex: patch.pointIndex,
-      });
+      return options.runtimeScoreOwned
+        ? emptyPatchWork()
+        : automationOperation('delete', patch.parameterId, {
+            parameterId: patch.parameterId,
+            pointIndex: patch.pointIndex,
+          });
     case 'moveAutomationPoint':
-      return automationOperation('update', patch.parameterId, {
-        parameterId: patch.parameterId,
-        pointIndex: patch.pointIndex,
-        point: patch.point,
-      });
+      return options.runtimeScoreOwned
+        ? emptyPatchWork()
+        : automationOperation('update', patch.parameterId, {
+            parameterId: patch.parameterId,
+            pointIndex: patch.pointIndex,
+            point: patch.point,
+          });
     case 'setAutomationResolution':
-      return automationOperation('update', patch.parameterId, {
-        parameterId: patch.parameterId,
-        resolutionDecimal: patch.resolutionDecimal,
-      });
-    case 'updateTrackInstrument':
-      return classifyInstrumentPatch(
-        patch.patch,
-        `track:${patch.track.rootGroupId}:${patch.track.trackId}`,
-      );
+      return options.runtimeScoreOwned
+        ? emptyPatchWork()
+        : automationOperation('update', patch.parameterId, {
+            parameterId: patch.parameterId,
+            resolutionDecimal: patch.resolutionDecimal,
+          });
     default:
-      return restartWork('score');
+      return options.runtimeScoreOwned ? emptyPatchWork() : restartWork('score');
   }
 }
 
@@ -649,9 +730,99 @@ export interface HistoryRuntimeWorkPatch extends ProjectDocumentPatch {
   readonly historyRuntimeWork: PatchRuntimeWork;
 }
 
+export interface HistoryDormantClipsPatch extends ProjectDocumentPatch {
+  readonly historyDormantClips: true;
+}
+
+interface MixerStringControlTarget {
+  readonly effectId: string;
+  readonly widgetId: string;
+}
+
+export type HistoryMixerStringControlPatch = ProjectDocumentPatch & {
+  readonly historyMixerStringControls: readonly MixerStringControlTarget[];
+};
+
+/** Preserve the owner and property through replay. Values are read from the accepted endpoint. */
+export function mixerStringControlTargets(
+  patch: ProjectDocumentPatch,
+): readonly MixerStringControlTarget[] {
+  if ('historyMixerStringControls' in patch) {
+    return (patch as HistoryMixerStringControlPatch).historyMixerStringControls;
+  }
+  const mixer = patch.mixer;
+  if (
+    Object.keys(patch).length !== 1 ||
+    mixer?.type !== 'updateEffect' ||
+    Object.keys(mixer.patch).length !== 1
+  )
+    return [];
+  const bsb = mixer.patch.bsbInterface;
+  if (
+    bsb?.type !== 'updateWidgetProperties' ||
+    Object.keys(bsb.properties).length !== 1 ||
+    typeof bsb.properties.fileName !== 'string'
+  )
+    return [];
+  return [{ effectId: mixer.entryId, widgetId: bsb.widgetId }];
+}
+
+export type HistoryMixerTopologyPatch = ProjectDocumentPatch & {
+  readonly historyMixerTopology: true;
+  readonly movedEntryIds?: readonly string[];
+};
+
+export const mixerTopologyHistoryHint: HistoryMixerTopologyPatch = { historyMixerTopology: true };
+export function isMixerTopologyRuntimePatch(patch: ProjectDocumentPatch): boolean {
+  if ('historyMixerTopology' in patch) return true;
+  if (Object.keys(patch).some((key) => key !== 'mixer')) return false;
+  switch (patch.mixer?.type) {
+    case 'addEffectFromLibrary':
+    case 'updateEffect':
+    case 'removeChainEntry':
+    case 'reorderChainEntry':
+    case 'moveChainEntryAcrossChains':
+    case 'duplicateChainEntry':
+    case 'copyChainEntry':
+    case 'pasteChainEntries':
+      return true;
+    default:
+      return false;
+  }
+}
+
+export function isDormantClipsCommit(patches: readonly ProjectDocumentPatch[]): boolean {
+  return (
+    patches.length > 0 &&
+    patches.every(
+      (patch) =>
+        ('historyDormantClips' in patch ||
+          (patch.clips && patch.clips.type !== 'place') ||
+          (patch.score &&
+            isScoreObjectLeafPatch(patch.score) &&
+            patch.score.target.ownerKind === 'clips')) &&
+        Object.keys(patch).length === 1,
+    )
+  );
+}
+
 /** Classifies one committed patch into runtime capability and unresolved work. */
-export function extractPatchRuntimeWork(patch: ProjectDocumentPatch): PatchRuntimeWork {
-  if ('historyRuntimeWork' in patch) return (patch as HistoryRuntimeWorkPatch).historyRuntimeWork;
+export function extractPatchRuntimeWork(
+  patch: ProjectDocumentPatch,
+  options: PatchRuntimeClassificationOptions = {},
+): PatchRuntimeWork {
+  if ('historyDormantClips' in patch) return emptyPatchWork();
+  if ('historyMixerTopology' in patch || 'historyMixerStringControls' in patch)
+    return restartWork('mixer');
+  if ('historyRuntimeWork' in patch) {
+    const work = (patch as HistoryRuntimeWorkPatch).historyRuntimeWork;
+    if (!options.runtimeScoreOwned || !work.operations.some(isMixerGatesMarker)) return work;
+    // Compacted history may carry the same gate intent as a raw mixer patch.
+    const operations = work.operations.filter((operation) => !isMixerGatesMarker(operation));
+    return operations.length || work.restartRequiredOwnerIds.length
+      ? { ...work, operations }
+      : emptyPatchWork();
+  }
   if (patch.scratchPad !== undefined) return emptyPatchWork();
   if (patch.globalOrc !== undefined) return restartWork('globalOrc');
   if (patch.globalSco !== undefined) return restartWork('globalSco');
@@ -659,14 +830,21 @@ export function extractPatchRuntimeWork(patch: ProjectDocumentPatch): PatchRunti
   if (patch.clojureProject !== undefined) return restartWork('clojureProject');
   if (patch.projectUdo !== undefined) return restartWork('udo');
   if (patch.midiInput !== undefined) return restartWork('midiInput');
-  if (patch.transport !== undefined) return restartWork('transport');
+  if (patch.transport !== undefined) {
+    return options.runtimeScoreOwned ? emptyPatchWork() : restartWork('transport');
+  }
   if (patch.projectProperties !== undefined) {
     return classifyProjectPropertiesPatch(patch.projectProperties);
   }
   if (patch.orchestra !== undefined) return classifyOrchestraPatch(patch.orchestra);
-  if (patch.mixer !== undefined) return classifyMixerPatch(patch.mixer);
+  if (patch.mixer !== undefined) return classifyMixerPatch(patch.mixer, options);
   if (patch.blueLive !== undefined) return classifyBlueLivePatch(patch.blueLive);
-  if (patch.score !== undefined) return classifyScorePatch(patch.score);
+  if (patch.score !== undefined) return classifyScorePatch(patch.score, options);
+  if (patch.clips) {
+    return patch.clips.type === 'place' && !options.runtimeScoreOwned
+      ? restartWork('score')
+      : emptyPatchWork();
+  }
   return restartWork('unclassified');
 }
 
@@ -722,6 +900,9 @@ interface ActivePerformance {
    * plans for this generation are discarded until a new generation registers.
    */
   fenced: boolean;
+  /** True when Runtime Score owns Score, audibility, automation, and transport on timeline. */
+  runtimeScoreOwned: boolean;
+  fixedChannels?: RuntimeScoreFixedChannels;
 }
 
 type OutstandingObligationStatus = Extract<
@@ -761,6 +942,10 @@ export function isPannerFutureIntentParameter(ownerKey: string, parameterId: str
 }
 
 export class ProjectRuntimeReconciliation {
+  private latestRuntimeCommit?: { documentId: string; revision: number };
+  private readonly resolveRuntimeScoreGateChange: ProjectRuntimeReconciliationOptions['resolveRuntimeScoreGateChange'];
+  private readonly onRuntimeScoreCommit: ProjectRuntimeReconciliationOptions['onRuntimeScoreCommit'];
+  private readonly onLiveMixerCommit: ProjectRuntimeReconciliationOptions['onLiveMixerCommit'];
   private readonly performances = new Map<PerformanceKind, ActivePerformance>();
   private readonly onOutcome: (
     outcome: ProjectRuntimeOutcome,
@@ -782,9 +967,45 @@ export class ProjectRuntimeReconciliation {
   private planCounter = 0;
 
   constructor(options: ProjectRuntimeReconciliationOptions = {}) {
+    this.onRuntimeScoreCommit = options.onRuntimeScoreCommit;
+    this.onLiveMixerCommit = options.onLiveMixerCommit;
+    this.resolveRuntimeScoreGateChange = options.resolveRuntimeScoreGateChange;
     this.onOutcome = options.onOutcome ?? (() => undefined);
     this.operationTimeoutMs = options.operationTimeoutMs ?? 1000;
     this.resolveMixerGates = options.resolveMixerGates ?? null;
+  }
+
+  /** A Score-owned bank switch can confirm independent flags whose earlier direct write failed. */
+  confirmRuntimeScoreMixerGates(documentId: string, revision: number, generation: number): void {
+    const performance = this.performances.get('timeline');
+    const obligations = this.outstandingObligations.get('timeline');
+    if (
+      !performance?.runtimeScoreOwned ||
+      performance.generation !== generation ||
+      obligations?.get('mixer-gates')?.status !== 'failed'
+    )
+      return;
+    obligations.delete('mixer-gates');
+    // A newer live plan may already be awaiting its acknowledgement. Its normal outcome then covers the repair.
+    const queued = performance.chain;
+    void queued.then(() => {
+      const last = performance.lastOutcome;
+      if (
+        this.performances.get('timeline') !== performance ||
+        queued !== performance.chain ||
+        obligations.has('mixer-gates') ||
+        last?.status !== 'failed' ||
+        !last.affectedOwnerIds?.includes('mixer-gates')
+      )
+        return;
+      const plan = this.buildPlan(
+        performance,
+        documentId,
+        Math.max(revision, last.desiredRevision),
+        emptyPatchWork(),
+      );
+      this.settle(performance, plan, 'applied', ['mixer-gates']);
+    });
   }
 
   /** Registers (or replaces) a performance; newer generations clear obsolete work. */
@@ -793,6 +1014,10 @@ export class ProjectRuntimeReconciliation {
     generation: number,
     client: AcknowledgedRuntimeClient,
     bindings: RuntimeBindingRegistry = new Map(),
+    options: {
+      readonly runtimeScoreOwned?: boolean;
+      readonly fixedChannels?: RuntimeScoreFixedChannels;
+    } = {},
   ): void {
     this.performances.set(kind, {
       kind,
@@ -802,9 +1027,18 @@ export class ProjectRuntimeReconciliation {
       chain: Promise.resolve(),
       lastOutcome: null,
       fenced: false,
+      runtimeScoreOwned: kind === 'timeline' && Boolean(options.runtimeScoreOwned),
+      fixedChannels: options.fixedChannels,
     });
     this.restartRequiredOwners.get(kind)?.clear();
     this.outstandingObligations.get(kind)?.clear();
+  }
+
+  hasRuntimeCommitAfter(documentId: string, revision: number): boolean {
+    return (
+      this.latestRuntimeCommit?.documentId === documentId &&
+      this.latestRuntimeCommit.revision > revision
+    );
   }
 
   stopPerformance(kind: PerformanceKind): void {
@@ -942,26 +1176,40 @@ export class ProjectRuntimeReconciliation {
 
       if (resolvedOperations.length === 0) continue;
 
-      const execution = performance.chain.then(async () => {
-        if (request.gestureId && this.closedGestures.has(request.gestureId)) {
-          return { status: 'rejected' as const, message: 'Gesture is closed' };
-        }
-        if (
-          this.performances.get(performance.kind) !== performance ||
-          performance.generation !== generation ||
-          performance.fenced
-        ) {
-          return { status: 'rejected' as const, message: 'Performance is no longer active' };
-        }
-        return resolvedOperations.length === 1
-          ? this.applyWithTimeout(performance, resolvedOperations[0]!)
-          : this.applyChannelValuesWithTimeout(
-              performance,
-              resolvedOperations,
-              generation,
-              request.gestureId,
-            );
-      });
+      const live = performance.fixedChannels?.beginLive(
+        resolvedOperations.map((op) => ({ name: op.channel, value: op.value })),
+      );
+      const execution = performance.chain
+        .then(async () => {
+          if (live && !(await live.ready()))
+            return {
+              status: 'rejected' as const,
+              message: 'The previous Runtime Score mixer change is unconfirmed.',
+            };
+          if (request.gestureId && this.closedGestures.has(request.gestureId)) {
+            return { status: 'rejected' as const, message: 'Gesture is closed' };
+          }
+          if (
+            this.performances.get(performance.kind) !== performance ||
+            performance.generation !== generation ||
+            performance.fenced
+          ) {
+            return { status: 'rejected' as const, message: 'Performance is no longer active' };
+          }
+          const ack =
+            resolvedOperations.length === 1
+              ? await this.applyWithTimeout(performance, resolvedOperations[0]!)
+              : await this.applyChannelValuesWithTimeout(
+                  performance,
+                  resolvedOperations,
+                  generation,
+                  request.gestureId,
+                );
+          if (ack.status === 'applied')
+            for (const op of resolvedOperations) live?.applied(op.channel, op.value);
+          return ack;
+        })
+        .finally(() => live?.finish());
 
       performance.chain = execution.then(
         () => undefined,
@@ -1007,22 +1255,67 @@ export class ProjectRuntimeReconciliation {
   }
 
   /** Builds frozen, immutable plans for every active performance. */
-  planCommit(request: {
-    documentId: string;
-    revision: number;
-    patches: readonly ProjectDocumentPatch[];
-  }): RuntimeWorkPlan[] {
-    const works = request.patches.map(extractPatchRuntimeWork);
-    let capability: RuntimeCapability = 'none';
-    for (const work of works) {
-      capability = mergeCapability(capability, work.capability);
+  planCommit(
+    request: CommittedRuntimeRevision,
+    standardWorks = request.patches.map((patch) => extractPatchRuntimeWork(patch)),
+    change?: RuntimeScoreGateChange,
+    mixerHandled = false,
+  ): RuntimeWorkPlan[] {
+    const gates = runtimeGateChange(standardWorks);
+    let standardCapability: RuntimeCapability = 'none';
+    for (const work of standardWorks) {
+      standardCapability = mergeCapability(standardCapability, work.capability);
     }
-    if (capability === 'none') return [];
+    let standardBatchWork: PatchRuntimeWork | null = null;
+    let runtimeScoreBatchWork: PatchRuntimeWork | null = null;
 
-    const batchWork = this.resolveBatchWork(works);
     const plans: RuntimeWorkPlan[] = [];
     for (const performance of this.performances.values()) {
-      plans.push(this.buildPlan(performance, request.documentId, request.revision, batchWork));
+      if (mixerHandled && performance.kind === 'timeline') continue;
+      if (performance.kind === 'timeline' && performance.runtimeScoreOwned && gates !== 'only') {
+        if (!runtimeScoreBatchWork) {
+          const ownedWorks = request.patches.map((patch) =>
+            extractPatchRuntimeWork(patch, { runtimeScoreOwned: true }),
+          );
+          let ownedCapability: RuntimeCapability = 'none';
+          for (const work of ownedWorks) {
+            ownedCapability = mergeCapability(ownedCapability, work.capability);
+          }
+          if (ownedCapability === 'none') continue;
+          runtimeScoreBatchWork = this.resolveBatchWork(ownedWorks);
+          if (!areIndependentChannelWrites(standardWorks)) {
+            runtimeScoreBatchWork.operations = runtimeScoreBatchWork.operations.filter((op) => {
+              if (op.kind !== 'channel-value') return true;
+              const bound = this.resolveOperation(performance, op);
+              return (
+                bound?.kind !== 'channel-value' ||
+                !performance.fixedChannels?.parameters.has(bound.channel)
+              );
+            });
+            if (
+              !runtimeScoreBatchWork.operations.length &&
+              !runtimeScoreBatchWork.restartRequiredOwnerIds.length
+            )
+              continue;
+          }
+        }
+        plans.push(
+          this.buildPlan(performance, request.documentId, request.revision, runtimeScoreBatchWork),
+        );
+        continue;
+      }
+      if (standardCapability === 'none') continue;
+      standardBatchWork ??= this.resolveBatchWork(standardWorks);
+      const batch =
+        change && performance.runtimeScoreOwned
+          ? {
+              ...standardBatchWork,
+              operations: standardBatchWork.operations.map((op) =>
+                isMixerGatesMarker(op) ? { ...op, change } : op,
+              ),
+            }
+          : standardBatchWork;
+      plans.push(this.buildPlan(performance, request.documentId, request.revision, batch));
     }
     return plans;
   }
@@ -1173,19 +1466,30 @@ export class ProjectRuntimeReconciliation {
    * Stopped performances receive no outcomes and no writes; cosmetic-only
    * transitions leave existing outcome state untouched.
    */
-  async reconcileCommit(request: {
-    documentId: string;
-    revision: number;
-    patches: readonly ProjectDocumentPatch[];
-  }): Promise<ProjectRuntimeOutcome[]> {
-    const plans = this.planCommit(request);
+  async reconcileCommit(request: CommittedRuntimeRevision): Promise<ProjectRuntimeOutcome[]> {
+    if (isDormantClipsCommit(request.patches)) return [];
+    this.latestRuntimeCommit = { documentId: request.documentId, revision: request.revision };
+    const mixerHandled = this.onLiveMixerCommit?.(request) ?? false;
+    const works = request.patches.map((patch) => extractPatchRuntimeWork(patch));
+    const gates = runtimeGateChange(works);
+    const timeline = this.performances.get('timeline');
+    const change =
+      timeline?.runtimeScoreOwned && gates !== 'none'
+        ? this.resolveRuntimeScoreGateChange?.(gates)
+        : undefined;
+    const independent = Boolean(timeline?.runtimeScoreOwned && areIndependentChannelWrites(works));
+    if (!mixerHandled) this.onRuntimeScoreCommit?.(request, gates, independent);
+    const plans = this.planCommit(request, works, change, mixerHandled);
     if (plans.length === 0) return [];
 
-    const outcomes = await Promise.all(plans.map((plan) => this.enqueuePlan(plan)));
+    const outcomes = await Promise.all(plans.map((plan) => this.enqueuePlan(plan, independent)));
     return outcomes.filter((outcome): outcome is ProjectRuntimeOutcome => outcome !== null);
   }
 
-  private enqueuePlan(plan: RuntimeWorkPlan): Promise<ProjectRuntimeOutcome | null> {
+  private enqueuePlan(
+    plan: RuntimeWorkPlan,
+    independent: boolean,
+  ): Promise<ProjectRuntimeOutcome | null> {
     const performance = this.performances.get(plan.performanceKind);
     if (!performance) return Promise.resolve(null);
 
@@ -1195,24 +1499,44 @@ export class ProjectRuntimeReconciliation {
     performance.lastOutcome = pendingOutcome;
     this.onOutcome(pendingOutcome, { documentId: plan.documentId });
 
-    const execution = performance.chain.then(async () => {
-      if (this.isObsolete(performance, plan)) return null;
-      if (performance.fenced) {
-        // A prior watchdog timeout left engine state ambiguous. Skip the
-        // work, but say so: silently dropping plans made every later live
-        // edit look applied while the performance never received it.
-        const skippedOutcome = outcomeFor(
-          plan,
-          'restart-required',
-          [],
-          'Live synchronization is paused for this performance; restart playback to apply changes',
-        );
-        performance.lastOutcome = skippedOutcome;
-        this.onOutcome(skippedOutcome, { documentId: plan.documentId });
-        return null as ProjectRuntimeOutcome | null;
-      }
-      return this.processPlan(performance, plan);
-    });
+    const live = independent
+      ? performance.fixedChannels?.beginLive(
+          plan.operations.flatMap((op) =>
+            op.kind === 'channel-value' ? [{ name: op.channel, value: op.value }] : [],
+          ),
+          BigInt(plan.revision) + 1n,
+        )
+      : undefined;
+    const execution = performance.chain
+      .then(async () => {
+        if (live && !(await live.ready())) {
+          if (this.isObsolete(performance, plan)) return null;
+          return this.settle(
+            performance,
+            plan,
+            'failed',
+            plan.operations.map((op) => op.ownerKey),
+            'The previous Runtime Score mixer change is unconfirmed.',
+          );
+        }
+        if (this.isObsolete(performance, plan)) return null;
+        if (performance.fenced) {
+          // A prior watchdog timeout left engine state ambiguous. Skip the
+          // work, but say so: silently dropping plans made every later live
+          // edit look applied while the performance never received it.
+          const skippedOutcome = outcomeFor(
+            plan,
+            'restart-required',
+            [],
+            'Live synchronization is paused for this performance; restart playback to apply changes',
+          );
+          performance.lastOutcome = skippedOutcome;
+          this.onOutcome(skippedOutcome, { documentId: plan.documentId });
+          return null as ProjectRuntimeOutcome | null;
+        }
+        return this.processPlan(performance, plan, live?.applied);
+      })
+      .finally(() => live?.finish());
     performance.chain = execution.then(
       () => undefined,
       () => undefined,
@@ -1223,6 +1547,7 @@ export class ProjectRuntimeReconciliation {
   private async processPlan(
     performance: ActivePerformance,
     plan: RuntimeWorkPlan,
+    applied?: (name: string, value: number) => void,
   ): Promise<ProjectRuntimeOutcome | null> {
     const touchedOwnerIds = [...new Set(plan.operations.map((operation) => operation.ownerKey))];
 
@@ -1260,6 +1585,7 @@ export class ProjectRuntimeReconciliation {
               ack.message ?? 'Engine rejected the runtime operation',
             );
           }
+          if (applied) for (const entry of batch) applied(entry.channel, entry.value);
           continue;
         }
       }
@@ -1281,6 +1607,7 @@ export class ProjectRuntimeReconciliation {
           ack.message ?? 'Engine rejected the runtime operation',
         );
       }
+      if (operation.kind === 'channel-value') applied?.(operation.channel, operation.value);
     }
 
     if (this.isObsolete(performance, plan)) return null;
@@ -1305,12 +1632,18 @@ export class ProjectRuntimeReconciliation {
 
   private raceWithTimeout(
     performance: ActivePerformance,
-    apply: Promise<RuntimeOperationAck>,
+    send: (isPending: () => boolean) => Promise<RuntimeOperationAck>,
+    channels?: readonly string[],
   ): Promise<RuntimeOperationAck> {
+    let expired = false;
+    const apply = send(() => !expired);
     if (this.operationTimeoutMs <= 0) return apply;
     return new Promise<RuntimeOperationAck>((resolve, reject) => {
       const timer = setTimeout(() => {
-        performance.fenced = true;
+        expired = true;
+        if (!channels || !performance.fixedChannels?.fenceTimedOutWrite(channels)) {
+          performance.fenced = true;
+        }
         reject(new Error(`Runtime operation timed out after ${this.operationTimeoutMs}ms`));
       }, this.operationTimeoutMs);
       apply.then(
@@ -1330,7 +1663,11 @@ export class ProjectRuntimeReconciliation {
     performance: ActivePerformance,
     operation: RuntimeWorkOperation,
   ): Promise<RuntimeOperationAck> {
-    return this.raceWithTimeout(performance, performance.client.applyOperation(operation));
+    return this.raceWithTimeout(
+      performance,
+      () => performance.client.applyOperation(operation),
+      operation.kind === 'channel-value' ? [operation.channel] : undefined,
+    );
   }
 
   private checkActiveExecution(
@@ -1373,16 +1710,6 @@ export class ProjectRuntimeReconciliation {
     if (performance.client.applyChannelValues) {
       const isExecutionCurrent = () =>
         this.checkActiveExecution(performance, expectedGeneration, gestureId) === null;
-      if (entries.length <= MAX_BATCH_CHANNELS) {
-        const guardAck = this.checkActiveExecution(performance, expectedGeneration, gestureId);
-        if (guardAck) return guardAck;
-        const ack = await this.raceWithTimeout(
-          performance,
-          performance.client.applyChannelValues(entries, isExecutionCurrent),
-        );
-        const postGuardAck = this.checkActiveExecution(performance, expectedGeneration, gestureId);
-        return postGuardAck ?? ack;
-      }
       for (let offset = 0; offset < entries.length; offset += MAX_BATCH_CHANNELS) {
         const guardAck = this.checkActiveExecution(performance, expectedGeneration, gestureId);
         if (guardAck) return guardAck;
@@ -1392,7 +1719,12 @@ export class ProjectRuntimeReconciliation {
             ? await this.applyWithTimeout(performance, chunk[0]!)
             : await this.raceWithTimeout(
                 performance,
-                performance.client.applyChannelValues(chunk, isExecutionCurrent),
+                (isPending) =>
+                  performance.client.applyChannelValues!(
+                    chunk,
+                    () => isPending() && isExecutionCurrent(),
+                  ),
+                chunk.map((op) => op.channel),
               );
         const postGuardAck = this.checkActiveExecution(performance, expectedGeneration, gestureId);
         if (postGuardAck) return postGuardAck;

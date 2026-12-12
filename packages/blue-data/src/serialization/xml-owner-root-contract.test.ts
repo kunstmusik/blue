@@ -1222,3 +1222,11 @@ describe('direct XML owner root contracts', () => {
     expect(duration.getValue()).toBe(4);
   });
 });
+
+it('rejects an orphan timing extension as an AudioClip resource', () => {
+  expect(() =>
+    AudioClip.loadFromXML(
+      Element.parse('<audioTiming version="1" mode="original" endSeconds="1"/>'),
+    ),
+  ).toThrow(/audioClip/);
+});

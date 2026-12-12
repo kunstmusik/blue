@@ -1,9 +1,16 @@
 import type { BlueData } from '../blue-data';
+import type { PerformedMixerProgram } from './csd-performed-mixer';
 import { Arrangement } from '../arrangement';
 import { ProjectProperties } from '../project-properties';
 import { GlobalOrcSco } from '../global-orc-sco';
 import { Tables } from '../tables';
 import { Score } from '../score/score';
+import {
+  compiledClipTargets,
+  recordSharedAutomation,
+  sharedPlaybackCompilations,
+} from '../score/runtime-score-provenance';
+import type { ScoreGenerationOptions } from '../score/score-generation-options';
 import { Note } from '../sound-objects/note';
 import { NoteList } from '../sound-objects/note-list';
 import {
@@ -11,8 +18,17 @@ import {
   finalizeSoundInstruments,
 } from '../sound-objects/sound-occurrences';
 import { Mixer } from '../mixer/mixer';
+import {
+  formatMixerStringLiteral,
+  prepareLiveMixerBindings,
+  supportsLiveMixerProfile,
+  type LiveMixerCompileOptions,
+  type LiveMixerManifest,
+} from '../mixer/live-mixer-plan';
 import { OpcodeList } from '../opcodes/opcode-list';
 import { Parameter } from '../automation/parameter';
+import { getParameterInstrumentTextJava } from '../automation/csd-parameter-automation';
+import { GenericInstrument } from '../instruments/generic-instrument';
 import { CompileData } from '../compile-data';
 import type {
   CompiledBlueX7Binding,
@@ -32,6 +48,7 @@ import {
   preprocessSco,
   getTempoScore,
   getTempoMapFromScoreText,
+  readAudioClipScoreTempo,
 } from '../utilities/csd-render';
 import { TempoMap } from '../time/tempo-map';
 import {
@@ -65,6 +82,7 @@ import {
   buildRuntimeInitStatements,
   collectAlwaysOnInstruments,
   appendParameterAutomationNotes,
+  appendParameterScore,
   addScoreNote,
   buildProjectInfo,
   createRenderSnapshot,
@@ -78,12 +96,19 @@ import {
   appendFtgenTableNumbers,
 } from './csd-parameter-score';
 export { buildScoreText };
+import { getBoundedScoreGlobalScore, planScoreAudioExcerpts } from './csd-audio-clip-score';
 import { computeDiskPruningSet, getEffectiveTrackLayerMuteSoloMode } from './csd-disk-pruning';
 
 /** Generated Csound text and render-local bindings that a host can use to control the compiled snapshot. */
 export type RenderCsdResult = {
   /** Complete generated Csound document. */
   csdText: string;
+  /** Interactive graph and generated channels, present when negotiated by the realtime host. */
+  liveMixer?: LiveMixerManifest;
+  /** Stable effect channels driven by stock Score parameter instruments in this shared session. */
+  sharedEffectAutomation?: readonly string[];
+  /** Immutable startup material for an interactive whole-CSD or scheduler-owned performance. */
+  startupDependencySignature?: string;
   /** Automation parameters collected for this compilation, when available. */
   parameters?: Parameter[];
   /** Initial string channel values and their generated Csound channel names. */
@@ -153,6 +178,14 @@ function configureCompileChannels(compileData: CompileData, nchnls: number): voi
 interface StandardCSDState {
   blueData: BlueData;
   profile: CsdRenderProfile;
+  runtimeScore: boolean;
+  runtimeClips: boolean;
+  sharedPlayback: boolean;
+  sharedAutomationTargets: number[];
+  sharedEffectAutomation?: readonly string[];
+  liveMixer?: LiveMixerCompileOptions;
+  effectBindings?: ReturnType<typeof prepareLiveMixerBindings>;
+  performedMixer?: PerformedMixerProgram;
   clonedArrangement: Arrangement;
   clonedTables: Tables;
   clonedMixer: Mixer;
@@ -165,6 +198,7 @@ interface StandardCSDState {
   nchnls: number;
   pannerBindings: ReturnType<typeof buildCompiledPannerBindings> | undefined;
   globalOrc: string;
+  structuralGlobalOrc: string;
   baseGlobalSco: string;
   udos: OpcodeList;
   startTime: number;
@@ -179,8 +213,12 @@ interface StandardCSDOrchestraInputs {
   parameterMap: ReturnType<typeof buildParameterMap>;
   globalSco: string;
   mixerInstruments: string;
+  structuralMixerInstruments: string;
   arrangementGlobalOrc: string;
   udoText: string;
+  structuralUdoText: string;
+  liveMixer?: LiveMixerManifest;
+  effectParameterChannels: ReadonlySet<string>;
 }
 
 function createStandardCSDState(
@@ -190,21 +228,32 @@ function createStandardCSDState(
   runtimeClient?: JavaRuntimeClientContract | null,
   emitMetering = false,
   layoutManifest?: AudioLayoutManifest | null,
+  runtimeScore = false,
+  runtimeClips = false,
+  sharedPlayback = false,
+  liveMixer?: LiveMixerCompileOptions,
 ): StandardCSDState {
   const {
     arrangement: clonedArrangement,
     tables: clonedTables,
     mixer: clonedMixer,
     compileData,
-  } = createRenderSnapshot(blueData, session, runtimeClient, layoutManifest);
+  } = createRenderSnapshot(blueData, session, runtimeClient, layoutManifest, liveMixer);
+  if (runtimeClips) compiledClipTargets.set(compileData, new Set());
+  if (sharedPlayback) sharedPlaybackCompilations.add(compileData);
   return {
     blueData,
     profile,
+    runtimeScore,
+    runtimeClips,
+    sharedPlayback,
+    sharedAutomationTargets: [],
+    liveMixer: clonedMixer.isEnabled() ? liveMixer : undefined,
     clonedArrangement,
     clonedTables,
     clonedMixer,
     compileData,
-    actualEmitMetering: profile === 'realtime' && emitMetering,
+    actualEmitMetering: profile !== 'disk' && emitMetering,
     channelIdAssignments: new Map(),
     gateContext: null,
     gateBindings: undefined,
@@ -212,6 +261,7 @@ function createStandardCSDState(
     nchnls: 0,
     pannerBindings: undefined,
     globalOrc: '',
+    structuralGlobalOrc: '',
     baseGlobalSco: '',
     udos: new OpcodeList(),
     startTime: 0,
@@ -221,14 +271,42 @@ function createStandardCSDState(
   };
 }
 
-function appendStandardGlobalOrc(state: StandardCSDState, section: string): void {
+function appendGlobalOrcText(current: string, section: string): string {
   if (!section) {
-    return;
+    return current;
   }
-  if (state.globalOrc.length > 0 && !state.globalOrc.endsWith('\n')) {
-    state.globalOrc += '\n';
+  const separator = current.length > 0 && !current.endsWith('\n') ? '\n' : '';
+  return `${current}${separator}${section}`;
+}
+
+function appendStandardGlobalOrc(
+  state: StandardCSDState,
+  section: string,
+  structuralSection: string = section,
+): void {
+  state.globalOrc = appendGlobalOrcText(state.globalOrc, section);
+  state.structuralGlobalOrc = appendGlobalOrcText(state.structuralGlobalOrc, structuralSection);
+}
+
+function buildStructuralPannerInitStatements(bindings: CompiledPannerBindings): string {
+  const lines: string[] = [
+    `${bindings.scoreLawChannel} chnexport "${bindings.scoreLawChannel}", 3`,
+    `${bindings.scoreBoostChannel} chnexport "${bindings.scoreBoostChannel}", 3`,
+  ];
+  for (const channel of bindings.channels) {
+    lines.push(`${channel.modeChannel} chnexport "${channel.modeChannel}", 3`);
   }
-  state.globalOrc += section;
+  return lines.join('\n');
+}
+
+function buildStructuralParameterInits(parameters: readonly Parameter[]): string {
+  const lines: string[] = [];
+  for (const param of parameters) {
+    const varName = param.getCompilationVarName();
+    if (!varName) continue;
+    lines.push(`${varName} chnexport "${varName}", 3`);
+  }
+  return lines.join('\n');
 }
 
 function prepareStandardCSDScoreGeneration(state: StandardCSDState) {
@@ -238,19 +316,34 @@ function prepareStandardCSDScoreGeneration(state: StandardCSDState) {
     compileData.getChannelIdAssignments().set(channel, id);
   }
   compileData.setMixerEnabled(clonedMixer.isEnabled());
-  const gateContext = buildBlueMixerGateContext(clonedMixer, profile === 'disk' ? 'fixed' : 'live');
-  const gateBindings = gateContext ? buildCompiledMixerGateBindings(gateContext) : undefined;
-
-  // Build CsInstruments header (sr/ksmps/nchnls/0dbfs go here, not in CsOptions)
+  // Build CsInstruments header (sr/ksmps/nchnls/0dbfs go here, not in CsOptions).
   const orchestraHeader = buildOrchestraHeader(blueData, profile);
   const nchnls = getNchnls(blueData, profile);
   configureCompileChannels(compileData, nchnls);
+
+  const gateMode = profile === 'disk' ? 'fixed' : 'live';
+  let gateContext = buildBlueMixerGateContext(
+    clonedMixer,
+    gateMode,
+    state.runtimeScore || state.liveMixer !== undefined,
+    state.liveMixer !== undefined,
+  );
+  if (
+    state.liveMixer &&
+    gateContext &&
+    !supportsLiveMixerProfile(gateContext.orderedChannels, nchnls, gateContext.sendGateOrdinals)
+  ) {
+    state.liveMixer = undefined;
+    gateContext = buildBlueMixerGateContext(clonedMixer, gateMode, state.runtimeScore);
+  }
+  const gateBindings = gateContext ? buildCompiledMixerGateBindings(gateContext) : undefined;
   const pannerBindings =
     clonedMixer.isEnabled() && compileData.isPanningEnabled() && nchnls === 2 && profile !== 'disk'
       ? buildCompiledPannerBindings(clonedMixer)
       : undefined;
 
   state.globalOrc = getBlueDataState(blueData).globalOrcSco.getGlobalOrc() || '';
+  state.structuralGlobalOrc = state.globalOrc;
   const baseGlobalSco = getBlueDataState(blueData).globalOrcSco.getGlobalSco() || '';
 
   if (clonedMixer.isEnabled()) {
@@ -268,25 +361,38 @@ function prepareStandardCSDScoreGeneration(state: StandardCSDState) {
     if (gateContext && gateBindings && gateContext.mode === 'live') {
       const gateInits = buildMixerGateInitStatements(gateBindings);
       if (gateInits) {
-        appendStandardGlobalOrc(state, `${gateInits}\n\n`);
+        appendStandardGlobalOrc(
+          state,
+          `${gateInits}\n\n`,
+          `<MixerGateBindings>${gateBindings.signature}</MixerGateBindings>\n\n`,
+        );
       }
     }
     if (pannerBindings && profile !== 'disk') {
       const pannerInits = buildPannerInitStatements(blueData, pannerBindings, clonedMixer);
+      const structuralPannerInits = buildStructuralPannerInitStatements(pannerBindings);
       if (pannerInits) {
-        appendStandardGlobalOrc(state, `${pannerInits}\n\n`);
+        appendStandardGlobalOrc(state, `${pannerInits}\n\n`, `${structuralPannerInits}\n\n`);
       }
     }
   }
 
   const udos = new OpcodeList(getBlueDataState(blueData).opcodeList);
 
+  const effectBindings =
+    state.liveMixer && gateContext
+      ? prepareLiveMixerBindings(gateContext.orderedChannels, blueData.getRenderStartTime())
+      : undefined;
+  const effectParameters = new Set(
+    [...(effectBindings?.keys() ?? [])].flatMap((effect) => effect.getParameters()),
+  );
   const parameters = getAllParameters(
     clonedArrangement,
     clonedMixer,
     compileData.isPanningEnabled(),
-  );
+  ).filter((parameter) => !effectParameters.has(parameter));
   assignParameterNames(parameters);
+  state.performedMixer?.bindStockAutomation(blueData.getMixer(), clonedMixer);
   const stringChannels = collectStringChannels(blueData, clonedArrangement);
   compileData.registerExistingAutomationState(parameters, stringChannels);
 
@@ -294,16 +400,23 @@ function prepareStandardCSDScoreGeneration(state: StandardCSDState) {
   clonedArrangement.generateFTables(clonedTables);
   compileData.registerBlueX7CompiledBindings();
 
-  const { startTime, endTime } = getRenderWindow(blueData, profile);
+  const { startTime, endTime } = state.runtimeScore
+    ? { startTime: 0, endTime: -1 }
+    : getRenderWindow(blueData, state.performedMixer ? 'realtime-playback' : profile);
   const pruneInaudibleTracks =
-    gateContext?.mode === 'fixed' ? computeDiskPruningSet(blueData, gateContext) : undefined;
+    gateContext?.mode === 'fixed' && !state.performedMixer
+      ? computeDiskPruningSet(blueData, gateContext)
+      : undefined;
   const prunedDurationSink = { value: 0 };
+  if (!state.runtimeScore)
+    planScoreAudioExcerpts(blueData, compileData, baseGlobalSco, startTime, endTime);
   deferSoundInstruments(compileData);
 
   Object.assign(state, {
     channelIdAssignments,
     gateContext,
     gateBindings,
+    effectBindings,
     orchestraHeader,
     nchnls,
     pannerBindings,
@@ -326,6 +439,7 @@ function prepareStandardCSDScoreGeneration(state: StandardCSDState) {
 function prepareStandardCSDOrchestraInputs(
   state: StandardCSDState,
   noteList: NoteList,
+  finishAtSelectedEnd = true,
 ): StandardCSDOrchestraInputs {
   const {
     blueData,
@@ -340,6 +454,7 @@ function prepareStandardCSDOrchestraInputs(
     baseGlobalSco,
     startTime,
     endTime,
+    runtimeScore,
     pruneInaudibleTracks,
     prunedDurationSink,
     actualEmitMetering,
@@ -347,11 +462,28 @@ function prepareStandardCSDOrchestraInputs(
 
   finalizeSoundInstruments(noteList, compileData, startTime, endTime);
   clonedArrangement.generateUserDefinedOpcodes(udos);
-  const allParameters = compileData.getOriginalParameters();
-  const allStringChannels = compileData.getStringChannels();
+  const scoreParameters = compileData.getOriginalParameters();
+  const scoreStringChannels = compileData.getStringChannels();
+  const effects = [...(state.effectBindings?.entries() ?? [])].filter(
+    ([effect]) => effect.isEnabled() && effect.getCode(),
+  );
+  const effectParameters = effects.flatMap(([effect]) => effect.getParameters());
+  const effectStrings = effects.flatMap(([, bindings]) =>
+    bindings.strings.map(({ objectName, value, channel }) => ({
+      objectName,
+      value,
+      channelName: channel,
+    })),
+  );
+  const allParameters = effectParameters.length
+    ? [...scoreParameters, ...effectParameters]
+    : scoreParameters;
+  const allStringChannels = effectStrings.length
+    ? [...scoreStringChannels, ...effectStrings]
+    : scoreStringChannels;
   compileData.setHandleParametersAndChannels(false);
 
-  if (endTime > 0 && endTime > startTime) {
+  if (finishAtSelectedEnd && endTime > 0 && endTime > startTime) {
     const renderEndInstrument = createRenderEndInstrument(blueData);
     const renderEndInstrumentId = clonedArrangement.addInstrumentAtEnd(renderEndInstrument);
 
@@ -366,20 +498,41 @@ function prepareStandardCSDOrchestraInputs(
   const parameterMap = buildParameterMap(blueData, clonedArrangement);
 
   const scoreTempoMap = getBlueDataState(blueData).score.getTimeContext().getTempoMap();
+  const arrangementGlobalSco = clonedArrangement.generateGlobalSco(compileData);
   let tempoMap: TempoMap | null = null;
-  let scoreGlobalPrefix = baseGlobalSco;
+  // Clips and Blue Live share project startup material, including long-running effects in Global Score.
+  let scoreGlobalPrefix = runtimeScore && !state.runtimeClips ? '' : baseGlobalSco;
 
-  if (scoreTempoMap.isEnabled()) {
+  if (!runtimeScore && scoreTempoMap.isEnabled()) {
     tempoMap = scoreTempoMap;
-    const tempoStatement = getTempoScore(scoreTempoMap, startTime, endTime);
-    scoreGlobalPrefix = [baseGlobalSco, tempoStatement]
-      .filter((section) => section.length > 0)
-      .join('\n');
-  } else {
+    const authoredTempo = baseGlobalSco.trim();
+    // Stock Csound rejects a second tempo statement in the same section.
+    // Keep the authored table heard in historical playback of this simple score form.
+    const useAuthoredTempo =
+      profile === 'realtime-playback' &&
+      !arrangementGlobalSco.trim() &&
+      /^t[ \t]+[+\d.eE \t-]+$/.test(authoredTempo) &&
+      readAudioClipScoreTempo(authoredTempo) !== null;
+    if (!useAuthoredTempo) {
+      const tempoStatement = getTempoScore(scoreTempoMap, startTime, endTime);
+      scoreGlobalPrefix = [baseGlobalSco, tempoStatement]
+        .filter((section) => section.length > 0)
+        .join('\n');
+    }
+  } else if (!runtimeScore) {
     tempoMap = getTempoMapFromScoreText(baseGlobalSco);
   }
 
-  const arrangementGlobalSco = clonedArrangement.generateGlobalSco(compileData);
+  const boundedScore = getBoundedScoreGlobalScore(
+    compileData,
+    arrangementGlobalSco,
+    startTime,
+    endTime,
+  );
+  if (boundedScore) {
+    scoreGlobalPrefix = boundedScore.globalScore;
+    tempoMap = boundedScore.clock;
+  }
   // Pruned tracks still hold their scheduling share of the render length.
   const totalDur = Math.max(getNoteListDuration(blueData, noteList), prunedDurationSink.value);
   const processingStart = startTime;
@@ -390,13 +543,11 @@ function prepareStandardCSDOrchestraInputs(
     processingStart,
     tempoMap,
   );
-  let globalDur = getNoteListDurationFromText(blueData, globalSco);
-  if (globalDur < totalDur) {
-    globalDur = totalDur;
-  }
-  if (clonedMixer.isEnabled()) {
-    globalDur += clonedMixer.getExtraRenderTime();
-  }
+  // The launcher has no timeline end and keeps its mixer and always-on instruments alive until Stop.
+  const globalDur = state.runtimeClips
+    ? -1
+    : Math.max(totalDur, getNoteListDurationFromText(blueData, globalSco)) +
+      (clonedMixer.isEnabled() ? clonedMixer.getExtraRenderTime() : 0);
 
   const alwaysOnInstruments = collectAlwaysOnInstruments(
     blueData,
@@ -422,6 +573,8 @@ function prepareStandardCSDOrchestraInputs(
 
   let mixerEffectUDOs: string[] = [];
   let mixerInstruments = '';
+  let structuralMixerInstruments = '';
+  let liveMixer: LiveMixerManifest | undefined;
   if (clonedMixer.isEnabled()) {
     const mixerOutput = generateMixerOrchestra(
       blueData,
@@ -433,10 +586,16 @@ function prepareStandardCSDOrchestraInputs(
       actualEmitMetering,
       gateContext,
       pruneInaudibleTracks,
+      state.effectBindings,
+      state.performedMixer,
+      state.liveMixer?.coldBank,
+      state.liveMixer?.coldInstrumentBank,
     );
     mixerEffectUDOs = mixerOutput.effectUDOs;
     mixerInstruments = mixerOutput.instrumentsText;
-    addScoreNote(blueData, noteList, `i"BlueMixer" 0 ${globalDur}`);
+    structuralMixerInstruments = mixerOutput.structuralInstrumentsText;
+    liveMixer = mixerOutput.liveMixer;
+    addScoreNote(blueData, noteList, `i"BlueMixer" 0 ${runtimeScore ? -1 : globalDur}`);
   }
 
   if (profile === 'disk') {
@@ -457,13 +616,33 @@ function prepareStandardCSDOrchestraInputs(
   const initStatements = buildRuntimeInitStatements(
     blueData,
     allParameters,
-    allStringChannels,
+    scoreStringChannels,
     profile,
-    startTime,
+    state.sharedPlayback ? blueData.getRenderStartTime() : startTime,
   );
-  if (initStatements.length > 0) {
-    appendStandardGlobalOrc(state, `${initStatements}\n`);
+  const effectStringInits = effectStrings
+    .flatMap(({ channelName, value }) => [
+      `${channelName} = ${formatMixerStringLiteral(value)}`,
+      `${channelName} chnexport "${channelName}", 3`,
+    ])
+    .join('\n');
+  const stringInits = buildStringChannelInits(blueData, scoreStringChannels, profile);
+  const structuralParamInits =
+    profile === 'disk' ? '' : buildStructuralParameterInits(scoreParameters);
+  const structuralInitStatements = [stringInits, structuralParamInits]
+    .filter((section) => section.length > 0)
+    .join('\n');
+  if (effectStringInits) appendStandardGlobalOrc(state, effectStringInits, '');
+  if (initStatements.length > 0 || structuralInitStatements.length > 0) {
+    appendStandardGlobalOrc(
+      state,
+      initStatements.length > 0 ? `${initStatements}\n` : '',
+      structuralInitStatements.length > 0 ? `${structuralInitStatements}\n` : '',
+    );
   }
+
+  const referenceControls = state.performedMixer?.globalOrchestra();
+  if (referenceControls) appendStandardGlobalOrc(state, referenceControls);
 
   const compileGlobalOrc = compileData.getGlobalOrc();
   if (compileGlobalOrc.trim().length > 0) {
@@ -486,9 +665,49 @@ function prepareStandardCSDOrchestraInputs(
     parameterMap,
     globalSco,
     mixerInstruments,
+    structuralMixerInstruments,
     arrangementGlobalOrc,
     udoText,
+    structuralUdoText: liveMixer ? masterUDOText : udoText,
+    liveMixer,
+    effectParameterChannels: new Set(
+      effectParameters.map((parameter) => parameter.getCompilationVarName()!),
+    ),
   };
+}
+
+function buildStartupDependencySignature(
+  state: StandardCSDState,
+  inputs: StandardCSDOrchestraInputs,
+  scoreText: string,
+  orc: string,
+): string {
+  const parameterBindings = inputs.allParameters
+    .filter((parameter) => !inputs.effectParameterChannels.has(parameter.getCompilationVarName()!))
+    .map((param) => `${param.getCompilationVarName() ?? ''}:${param.getName()}`)
+    .join('\n');
+  return (
+    '<StartupDependencies>\n' +
+    '<ParameterBindings>\n' +
+    parameterBindings +
+    '\n</ParameterBindings>\n' +
+    '<CsInstruments>\n' +
+    state.orchestraHeader +
+    '\n\n' +
+    state.structuralGlobalOrc +
+    '\n\n' +
+    inputs.arrangementGlobalOrc +
+    '\n\n' +
+    inputs.structuralUdoText +
+    '\n\n' +
+    orc +
+    inputs.structuralMixerInstruments +
+    '\n\n</CsInstruments>\n\n' +
+    '<CsScore>\n\n' +
+    scoreText +
+    '</CsScore>\n' +
+    '</StartupDependencies>'
+  );
 }
 
 function assembleStandardCSDResult(
@@ -496,7 +715,7 @@ function assembleStandardCSDResult(
   inputs: StandardCSDOrchestraInputs,
   noteList: NoteList,
   orc: string,
-): RenderCsdResult {
+): { result: RenderCsdResult; startupDependencySignature: string } {
   const {
     blueData,
     clonedTables,
@@ -514,7 +733,11 @@ function assembleStandardCSDResult(
   const scoreText = buildScoreText(
     blueData,
     clonedTables.getAllTables(),
-    inputs.globalSco,
+    state.runtimeClips
+      ? [inputs.globalSco, 'f 0 z'].filter(Boolean).join('\n')
+      : state.runtimeScore
+        ? 'f 0 z'
+        : inputs.globalSco,
     noteList,
   );
   const projectInfo = buildProjectInfo(blueData);
@@ -524,6 +747,15 @@ function assembleStandardCSDResult(
     '<CsoundSynthesizer>\n\n' +
     '<CsInstruments>\n' +
     orchestraHeader +
+    (state.runtimeScore ? '\n;@blue-score-host-v1' : '') +
+    (state.runtimeClips
+      ? '\n;@blue-score-clips-v2\n' +
+        [';@blue-clip-targets', ...compiledClipTargets.get(compileData)!].join(' ')
+      : '') +
+    (state.sharedPlayback ? '\n;@blue-score-shared-v1' : '') +
+    (state.sharedAutomationTargets.length
+      ? `\n;@blue-shared-automation-targets ${state.sharedAutomationTargets.join(' ')}`
+      : '') +
     '\n\n' +
     state.globalOrc +
     '\n\n' +
@@ -539,18 +771,27 @@ function assembleStandardCSDResult(
     '</CsScore>\n\n' +
     '</CsoundSynthesizer>';
 
+  const startupDependencySignature =
+    state.runtimeScore || inputs.liveMixer
+      ? buildStartupDependencySignature(state, inputs, scoreText, orc)
+      : '';
   return {
-    csdText,
-    parameters: inputs.allParameters,
-    stringChannels: inputs.allStringChannels,
-    midiInstrumentTargets: [],
-    blueX7Bindings: compileData.getBlueX7Bindings(),
-    meterBindingMap:
-      actualEmitMetering && clonedMixer.isEnabled()
-        ? buildMeterBindingMap(clonedMixer, channelIdAssignments, nchnls)
-        : undefined,
-    mixerGateBindings: gateContext?.mode === 'live' ? gateBindings : undefined,
-    pannerBindings,
+    result: {
+      csdText,
+      ...(state.sharedEffectAutomation && { sharedEffectAutomation: state.sharedEffectAutomation }),
+      ...(inputs.liveMixer ? { liveMixer: inputs.liveMixer, startupDependencySignature } : {}),
+      parameters: inputs.allParameters,
+      stringChannels: inputs.allStringChannels,
+      midiInstrumentTargets: [],
+      blueX7Bindings: compileData.getBlueX7Bindings(),
+      meterBindingMap:
+        actualEmitMetering && clonedMixer.isEnabled()
+          ? buildMeterBindingMap(clonedMixer, channelIdAssignments, nchnls)
+          : undefined,
+      mixerGateBindings: gateContext?.mode === 'live' ? gateBindings : undefined,
+      pannerBindings,
+    },
+    startupDependencySignature,
   };
 }
 
@@ -576,6 +817,212 @@ export function buildStandardCSD(
   session?: JavaScriptSession,
   emitMetering = false,
   layoutManifest?: AudioLayoutManifest | null,
+  liveMixer?: LiveMixerCompileOptions,
+): RenderCsdResult {
+  return buildStandardCSDSync(
+    blueData,
+    profile,
+    session,
+    emitMetering,
+    layoutManifest,
+    undefined,
+    undefined,
+    liveMixer,
+  );
+}
+
+export function buildRuntimeScoreCSD(
+  blueData: BlueData,
+  configureGeneration: (compileData: CompileData) => void,
+  emitMetering = false,
+  layoutManifest?: AudioLayoutManifest | null,
+  generateClips?: (compileData: CompileData, options: ScoreGenerationOptions) => void,
+  sharedPlayback = false,
+  liveMixer?: LiveMixerCompileOptions,
+) {
+  let events = new NoteList();
+  let enabledTargets = new Set<number>();
+  let startupDependencySignature = '';
+  const startup = buildStandardCSDSync(
+    blueData,
+    'realtime',
+    undefined,
+    emitMetering,
+    layoutManifest,
+    {
+      configureGeneration,
+      generateClips,
+      sharedPlayback,
+      captureEvents: (notes, state) => {
+        events = notes;
+        enabledTargets =
+          compiledClipTargets.get(state.compileData) ??
+          new Set(
+            state.clonedArrangement
+              .getArrangement()
+              .map(({ arrangementId }) => Number(arrangementId)),
+          );
+      },
+      captureStartupSignature: (signature) => {
+        startupDependencySignature = signature;
+      },
+    },
+    undefined,
+    liveMixer,
+  );
+  return { startup, events, enabledTargets, startupDependencySignature };
+}
+
+export function buildPerformedDiskCSD(
+  blueData: BlueData,
+  configureGeneration: (compileData: CompileData) => void,
+  editGeneratedNotes: (notes: NoteList) => void,
+  layoutManifest?: AudioLayoutManifest | null,
+  warmupBeats = 0,
+  performedMixer?: PerformedMixerProgram,
+): RenderCsdResult {
+  return buildStandardCSDSync(
+    blueData,
+    'disk',
+    undefined,
+    false,
+    layoutManifest,
+    undefined,
+    {
+      configureGeneration,
+      editGeneratedNotes,
+      warmupBeats,
+    },
+    undefined,
+    performedMixer,
+  );
+}
+
+export function buildPerformedMixerCSD(
+  blueData: BlueData,
+  performedMixer: PerformedMixerProgram,
+  layoutManifest?: AudioLayoutManifest | null,
+): RenderCsdResult {
+  return buildStandardCSDSync(
+    blueData,
+    'disk',
+    undefined,
+    false,
+    layoutManifest,
+    undefined,
+    undefined,
+    undefined,
+    performedMixer,
+  );
+}
+
+function appendSharedAutomation(state: StandardCSDState, notes: NoteList): void {
+  const { blueData, compileData, clonedArrangement, clonedMixer } = state;
+  const start = blueData.getRenderStartTime();
+  const tail = clonedMixer.isEnabled() ? clonedMixer.getExtraRenderTime() : 0;
+  const declaredEnd = blueData.getRenderEndTime();
+  const end = declaredEnd > start ? declaredEnd + tail : -1;
+  const automated = (parameter: Parameter) =>
+    parameter.isAutomationEnabled() && parameter.getPointCount() >= 2;
+  const effectParameters = new Map(
+    [...(state.effectBindings?.keys() ?? [])]
+      .filter((effect) => effect.isEnabled() && effect.getCode())
+      .flatMap((effect) =>
+        effect
+          .getParameters()
+          .map((parameter) => [parameter.getCompilationVarName()!, parameter] as const),
+      ),
+  );
+  if (state.liveMixer) {
+    state.sharedEffectAutomation =
+      state.liveMixer.sharedEffectAutomation ??
+      [...effectParameters]
+        .filter(([, parameter]) => automated(parameter))
+        .map(([channel]) => channel);
+  }
+  const lanes = [
+    ...compileData
+      .getOriginalParameters()
+      .filter(automated)
+      .flatMap((parameter) => {
+        const channel = parameter.getCompilationVarName();
+        return channel ? [{ channel, parameter, effect: false as const }] : [];
+      }),
+    ...(state.sharedEffectAutomation ?? []).map((channel) => ({
+      channel,
+      parameter: effectParameters.get(channel),
+      effect: true as const,
+    })),
+  ];
+  for (const { channel, parameter, effect } of lanes) {
+    if (effect && !/^gk_blueLiveEffect[0-9a-f]{16}_\d+$/.test(channel))
+      throw new Error('Shared mixer automation requires a generated effect channel.');
+    if (!parameter) appendStandardGlobalOrc(state, `${channel} init 0\n`, '');
+    const instrument = new GenericInstrument();
+    instrument.setName(effect ? 'Mixer parameter' : `Param: ${parameter.getName()}`);
+    // A constant init note already expires at its ordinary Score deadline.
+    // Use Csound's stock line opcode for the nonconstant segments.
+    instrument.setText(
+      getParameterInstrumentTextJava(channel, effect ? -1 : parameter.getResolution()).replace(
+        /^turnoff\n?/gm,
+        '',
+      ),
+    );
+    const target = clonedArrangement.addInstrumentAtEnd(instrument);
+    state.sharedAutomationTargets.push(target);
+    // A removed lane retains its instrument number so a later edit cannot redirect its notes.
+    if (!parameter || !automated(parameter)) continue;
+    const automation = new NoteList();
+    if (start > 0) {
+      appendParameterScore(blueData, parameter, target, automation, 0, start);
+      automation.removeIf((note) => note.getStartTime() >= start);
+    }
+    const selected = new NoteList();
+    appendParameterScore(blueData, parameter, target, selected, start, end);
+    for (const note of selected) note.setStartTime(note.getStartTime() + start);
+    if (
+      start > 0 &&
+      parameter.getResolution() > 0 &&
+      ![...selected].some((note) => note.getStartTime() === start)
+    ) {
+      addScoreNote(blueData, selected, `i${target} ${start} 0.0001 ${parameter.getValue(start)}`);
+    }
+    if (![...automation, ...selected].some((note) => note.getStartTime() === 0)) {
+      const value = parameter.getValue(0);
+      addScoreNote(
+        blueData,
+        automation,
+        `i${target} 0 0.0001 ${value}${parameter.getResolution() > 0 ? '' : ` ${value}`}`,
+      );
+    }
+    automation.merge(selected);
+    if (effect && parameter.getResolution() > 0)
+      for (const note of automation) note.setPField(note.getPField(4)!, 5);
+    recordSharedAutomation(compileData, channel, automation);
+    notes.merge(automation);
+  }
+}
+
+function buildStandardCSDSync(
+  blueData: BlueData,
+  profile: CsdRenderProfile,
+  session: JavaScriptSession | undefined,
+  emitMetering: boolean,
+  layoutManifest: AudioLayoutManifest | null | undefined,
+  runtime?: {
+    configureGeneration: (compileData: CompileData) => void;
+    generateClips?: (compileData: CompileData, options: ScoreGenerationOptions) => void;
+    sharedPlayback?: boolean;
+    captureEvents: (notes: NoteList, state: StandardCSDState) => void;
+    captureStartupSignature: (signature: string) => void;
+  },
+  performed?: {
+    configureGeneration: (compileData: CompileData) => void;
+    editGeneratedNotes: (notes: NoteList) => void;
+    warmupBeats: number;
+  },
+  liveMixer?: LiveMixerCompileOptions,
+  performedMixer?: PerformedMixerProgram,
 ): RenderCsdResult {
   const state = createStandardCSDState(
     blueData,
@@ -584,26 +1031,60 @@ export function buildStandardCSD(
     undefined,
     emitMetering,
     layoutManifest,
+    runtime !== undefined,
+    runtime?.sharedPlayback || runtime?.generateClips !== undefined,
+    runtime?.sharedPlayback,
+    liveMixer,
   );
+  state.performedMixer = performedMixer;
   let generationError: unknown = null;
   const logPrefix = profile === 'disk' ? '[BlueData.toDiskCSD]' : '[BlueData.toCSD]';
 
   try {
     const scoreOptions = prepareStandardCSDScoreGeneration(state);
-    const noteList = getBlueDataState(blueData).score.generateForCSD(
-      state.compileData,
-      state.startTime,
-      state.endTime,
-      scoreOptions,
-    );
-    const inputs = prepareStandardCSDOrchestraInputs(state, noteList);
+    runtime?.configureGeneration(state.compileData);
+    performed?.configureGeneration(state.compileData);
+    let noteList =
+      runtime?.sharedPlayback || !runtime?.generateClips
+        ? getBlueDataState(blueData).score.generateForCSD(
+            state.compileData,
+            state.startTime,
+            state.endTime,
+            scoreOptions,
+          )
+        : new NoteList();
+    runtime?.generateClips?.(state.compileData, scoreOptions);
+    if (state.sharedPlayback) appendSharedAutomation(state, noteList);
+    if (performed) {
+      state.prunedDurationSink.value = Math.max(
+        state.prunedDurationSink.value,
+        getNoteListDuration(blueData, noteList),
+      );
+      performed.editGeneratedNotes(noteList);
+    }
+    if (runtime) {
+      runtime.captureEvents(noteList, state);
+      noteList = new NoteList();
+    }
+    const inputs = prepareStandardCSDOrchestraInputs(state, noteList, performed === undefined);
+    if (performed?.warmupBeats) {
+      for (const note of noteList) {
+        if (note.getPField(1) === '"BlueMixer"') {
+          note.setSubjectiveDuration(note.getSubjectiveDuration() + performed.warmupBeats);
+        } else {
+          note.setStartTime(note.getStartTime() + performed.warmupBeats);
+        }
+      }
+    }
     const orc = state.clonedArrangement.generateOrchestra(
       state.compileData,
       state.clonedMixer,
       state.nchnls,
       inputs.parameterMap,
     );
-    return assembleStandardCSDResult(state, inputs, noteList, orc);
+    const assembled = assembleStandardCSDResult(state, inputs, noteList, orc);
+    runtime?.captureStartupSignature(assembled.startupDependencySignature);
+    return assembled.result;
   } catch (error) {
     generationError = error;
     throw error;
@@ -620,7 +1101,61 @@ export async function buildStandardCSDAsync(
   runtimeClient?: JavaRuntimeClientContract | null,
   emitMetering = false,
   layoutManifest?: AudioLayoutManifest | null,
+  liveMixer?: LiveMixerCompileOptions,
 ): Promise<RenderCsdResult> {
+  const assembled = await buildStandardCSDWithRuntimeAsync(
+    blueData,
+    profile,
+    session,
+    runtimeClient,
+    emitMetering,
+    layoutManifest,
+    undefined,
+    liveMixer,
+  );
+  return assembled.result;
+}
+
+type ClipGeneration = (compileData: CompileData, options: ScoreGenerationOptions) => void;
+
+export function buildRuntimeClipCSDAsync(
+  data: BlueData,
+  configure: (compileData: CompileData) => void,
+  emitMetering: boolean,
+  layoutManifest: AudioLayoutManifest | null | undefined,
+  generate: ClipGeneration,
+  session?: JavaScriptSession,
+  runtimeClient?: JavaRuntimeClientContract | null,
+  liveMixer?: LiveMixerCompileOptions,
+) {
+  return buildStandardCSDWithRuntimeAsync(
+    data,
+    'realtime',
+    session,
+    runtimeClient,
+    emitMetering,
+    layoutManifest,
+    (compileData, options) => {
+      configure(compileData);
+      generate(compileData, options);
+    },
+    liveMixer,
+  ).then(({ result: startup, startupDependencySignature }) => ({
+    startup,
+    startupDependencySignature,
+  }));
+}
+
+async function buildStandardCSDWithRuntimeAsync(
+  blueData: BlueData,
+  profile: CsdRenderProfile,
+  session?: JavaScriptSession,
+  runtimeClient?: JavaRuntimeClientContract | null,
+  emitMetering = false,
+  layoutManifest?: AudioLayoutManifest | null,
+  generateClips?: ClipGeneration,
+  liveMixer?: LiveMixerCompileOptions,
+) {
   const state = createStandardCSDState(
     blueData,
     profile,
@@ -628,18 +1163,25 @@ export async function buildStandardCSDAsync(
     runtimeClient,
     emitMetering,
     layoutManifest,
+    !!generateClips,
+    !!generateClips,
+    false,
+    liveMixer,
   );
   let generationError: unknown = null;
   const logPrefix = profile === 'disk' ? '[BlueData.toDiskCSDAsync]' : '[BlueData.toCSDAsync]';
 
   try {
     const scoreOptions = prepareStandardCSDScoreGeneration(state);
-    const noteList = await getBlueDataState(blueData).score.generateForCSDAsync(
-      state.compileData,
-      state.startTime,
-      state.endTime,
-      scoreOptions,
-    );
+    let noteList = new NoteList();
+    if (generateClips) generateClips(state.compileData, scoreOptions);
+    else
+      noteList = await getBlueDataState(blueData).score.generateForCSDAsync(
+        state.compileData,
+        state.startTime,
+        state.endTime,
+        scoreOptions,
+      );
     const inputs = prepareStandardCSDOrchestraInputs(state, noteList);
     const orc = await state.clonedArrangement.generateOrchestraAsync(
       state.compileData,

@@ -18,12 +18,14 @@ enum class Command : uint8_t {
     DESTROY_ENGINE  = 0x07,
     GET_ENGINE_STATE = 0x08,
     GET_CAPABILITIES = 0x09,
+    // payload: gate writer (16 bytes) followed by the launch name
+    CREATE_OWNED_ENGINE = 0x0a,
 
     // Channel commands (native Csound control channels mirrored to shared memory)
     SET_CHANNEL     = 0x10,  // payload: name\0 + double value (8 bytes)
     GET_CHANNEL     = 0x11,  // payload: name\0, response: double value
     CREATE_CHANNEL  = 0x12,  // payload: name\0 + double initial (8 bytes)
-    GET_SHM_NAME    = 0x13,  // no payload, response: shm name string
+    GET_SHM_NAME    = 0x13,  // empty: shm name; "launch-name-v1": prefixed launch name
 
     // Batch channel commands (feature batch-channels-v1). Allocated from the
     // channel range without changing existing values.
@@ -31,6 +33,7 @@ enum class Command : uint8_t {
     // GET payload: count(u16) + per entry: nameLength(u16) + name(utf8)
     // GET success response payload: count(u16) + values in request order
     BATCH_SET_CHANNELS = 0x14,
+    ORDERED_GATE_WRITE = 0x16,
     BATCH_GET_CHANNELS = 0x15,
 
     // Automation commands (protocol version 2: exact decimal resolution)
@@ -47,6 +50,26 @@ enum class Command : uint8_t {
     // CREATE success response payload: count(u16 LE) + count * id(u32 LE) in request order
     BATCH_CREATE_AUTOMATIONS = 0x27,
     BATCH_UPDATE_AUTOMATIONS = 0x28,
+
+    // Optional runtime-score-v6 sidecar. See the Runtime Score wire contract.
+    RUNTIME_SCORE_STATUS  = 0x30,
+    RUNTIME_SCORE_PUBLISH = 0x31,
+    RUNTIME_SCORE_CONTROL = 0x32,
+    RUNTIME_SCORE_RETIRE  = 0x33,
+    RUNTIME_SCORE_CLIPS_STATUS = 0x34,
+    RUNTIME_SCORE_CLIPS_FEEDBACK = 0x35,
+    RUNTIME_SCORE_SHARED_PUBLISH = 0x36,
+    RUNTIME_SCORE_SHARED_CONTROL = 0x37,
+    RUNTIME_SCORE_SHARED_READ = 0x38,
+
+    // Optional live-mixer-v1 commands (MixerRevisionProtocol.h).
+    MIXER_REVISION_STATUS  = 0x40,
+    MIXER_REVISION_PREPARE = 0x41,
+    MIXER_REVISION_PUBLISH = 0x42,
+    MIXER_REVISION_CANCEL  = 0x43,
+    MIXER_REVISION_INSPECT = 0x44,
+    MIXER_REVISION_STRING = 0x45,
+    MIXER_REVISION_NUMERIC = 0x46,
 };
 
 /*

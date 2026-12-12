@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
 import { cp, mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,11 +13,14 @@ export async function stageBlueEngine({
   target = parseTargetArgs([]),
   destination = stageRoot,
   verify = verifyArtifact,
+  requireRuntimeScoreHost = true,
+  probeRuntimeScoreHost = execFileSync,
 } = {}) {
   const verified = await verify({ target });
   await rm(destination, { recursive: true, force: true });
   await mkdir(destination, { recursive: true });
-  await cp(verified.executablePath, join(destination, verified.manifest.executableName));
+  const executablePath = join(destination, verified.manifest.executableName);
+  await cp(verified.executablePath, executablePath);
   await cp(verified.manifestPath, join(destination, 'artifact.json'));
 
   const entries = (await readdir(destination)).sort();
@@ -29,14 +33,44 @@ export async function stageBlueEngine({
       `BLUE_ENGINE_STAGE_INVALID: expected ${expected.join(', ')}, found ${entries.join(', ')}`,
     );
   }
+  if (requireRuntimeScoreHost) {
+    const report = JSON.parse(
+      probeRuntimeScoreHost(executablePath, ['--probe-csound', '--json'], {
+        encoding: 'utf8',
+        timeout: 10_000,
+      }),
+    );
+    const status = report?.csound?.runtimeScoreHost;
+    if (report?.ready !== true || status !== 'available') {
+      throw new Error(
+        `BLUE_ENGINE_RUNTIME_SCORE_HOST_UNAVAILABLE: staged engine reports ${status ?? 'no status'}. Build Blue Engine with the stock Csound 7 plugin SDK and probe it with the stock Csound 7 library.`,
+      );
+    }
+    const features = report.engine?.features;
+    for (const feature of [
+      'runtime-score-shared-v1',
+      'runtime-score-shared-stock-v1',
+      'live-mixer-v1',
+      'live-mixer-instr-v1',
+    ]) {
+      if (!Array.isArray(features) || !features.includes(feature)) {
+        throw new Error(
+          `BLUE_ENGINE_PLAYBACK_FEATURE_MISSING: staged engine lacks ${feature}. Rebuild with the Csound 7 plugin SDK and check the selected library.`,
+        );
+      }
+    }
+    process.stdout.write('[blue-engine] staged shared playback and live mixer are available\n');
+  }
   return {
     destination,
-    executablePath: join(destination, verified.manifest.executableName),
+    executablePath,
     manifestPath: join(destination, 'artifact.json'),
   };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const staged = await stageBlueEngine({ target: parseTargetArgs() });
+  const staged = await stageBlueEngine({
+    target: parseTargetArgs(),
+  });
   process.stdout.write(`${staged.executablePath}\n`);
 }

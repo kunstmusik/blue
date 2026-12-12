@@ -16,6 +16,7 @@ import {
   TrackLayerGroup,
   type Instrument,
 } from '@blue/data';
+import { isSharedPlaybackActive, type SharedPlaybackStatus } from '../shared/clip-playback';
 import type { McpAccessMode } from '../shared/mcp-server';
 import type {
   InstrumentPatch,
@@ -165,6 +166,7 @@ export interface McpEngineStatusSource {
   readonly hasBridge: boolean;
   readonly hasRuntimeService: boolean;
   readonly isPlaying: boolean;
+  readonly sharedPlayback?: SharedPlaybackStatus;
   readonly activeSessionAcceptingCommands: boolean;
   readonly activePlaybackDocumentId: string | null;
   readonly consoleTail: readonly McpConsoleTailEntry[];
@@ -177,18 +179,25 @@ export interface McpEngineStatusSource {
 export function buildMcpEngineStatusSnapshot(
   source: McpEngineStatusSource,
 ): McpEngineStatusSnapshot {
+  const shared = isSharedPlaybackActive(source.sharedPlayback ?? null)
+    ? source.sharedPlayback
+    : undefined;
   const connected =
     !source.isQuitting &&
     source.hasBridge &&
-    (source.activeSessionAcceptingCommands || source.isPlaying);
+    (source.activeSessionAcceptingCommands || source.isPlaying || Boolean(shared));
   const available =
     !source.isQuitting && source.hasBridge && (source.hasRuntimeService || connected);
-  const playing = !source.isQuitting && source.hasBridge && source.isPlaying;
+  const playing = !source.isQuitting && source.hasBridge && (source.isPlaying || Boolean(shared));
   return {
     connected,
     available,
-    playbackState: playing ? 'playing' : 'stopped',
-    activeDocumentId: playing ? source.activePlaybackDocumentId : null,
+    playbackState: playing ? (shared?.transport ?? 'playing') : 'stopped',
+    activeDocumentId: playing
+      ? shared
+        ? (shared.fence?.documentId ?? null)
+        : source.activePlaybackDocumentId
+      : null,
     consoleTail: source.consoleTail.map((entry) => ({ ...entry })),
   };
 }

@@ -1,5 +1,6 @@
 import { useEffect, type RefObject } from 'react';
 import {
+  selectSharedPlayheadBeat,
   usePlaybackStore,
   type PlaybackClockState,
   type PlaybackStatus,
@@ -9,6 +10,7 @@ import { useProjectStore } from '../../../../stores/project-store';
 import type { ToolbarProjectTransportSnapshot } from '../../../../../shared/project-editor';
 import { secondsToBeats as tempoMapSecondsToBeats } from './tempo-map-utils';
 import { getFollowScrollTarget } from './follow-playback';
+import { isTerminalRuntimeScoreTransport } from '../../../../../shared/runtime-score-playback';
 
 export function computeTimePointerBeats(
   playbackStatus: PlaybackStatus,
@@ -32,18 +34,30 @@ export function useLiveTimePointerBeats(overrideTimePointerBeats?: number | null
   const playbackClock = usePlaybackStore((s) => (hasOverride ? null : s.clock));
   const clockElapsed = usePlaybackStore((s) => (hasOverride ? 0 : s.display.elapsedSeconds));
   const transportAnchor = usePlaybackStore((s) => (hasOverride ? null : s.transportAnchor));
+  const appliedBeat = usePlaybackStore((state) => {
+    if (hasOverride) return null;
+    const sharedBeat = selectSharedPlayheadBeat(state);
+    if (sharedBeat !== null) return sharedBeat;
+    const runtime = state.runtimeScoreStatus;
+    return runtime?.path === 'runtime' && !isTerminalRuntimeScoreTransport(runtime.transport)
+      ? runtime.positionBeat
+      : null;
+  });
   const projectTransport = useProjectStore((s) => s.transport);
 
   if (hasOverride) {
     return overrideTimePointerBeats ?? null;
   }
 
-  return computeTimePointerBeats(
-    playbackStatus,
-    playbackClock,
-    clockElapsed,
-    transportAnchor,
-    projectTransport,
+  return (
+    appliedBeat ??
+    computeTimePointerBeats(
+      playbackStatus,
+      playbackClock,
+      clockElapsed,
+      transportAnchor,
+      projectTransport,
+    )
   );
 }
 

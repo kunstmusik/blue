@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { canonicalProjectPathIdentity, isSameProjectPathIdentity } from './project-path';
+import {
+  canonicalProjectPathIdentity,
+  canonicalSavedProjectPathIdentity,
+  isSameProjectPathIdentity,
+} from './project-path';
 
 describe('canonicalProjectPathIdentity', () => {
   it('preserves case on POSIX platforms', () => {
@@ -115,5 +119,27 @@ describe('canonicalProjectPathIdentity', () => {
     const native = 'C:\\Users\\steven\\sub\\..\\demo.blue';
     canonicalProjectPathIdentity(native, 'win32');
     expect(native).toBe('C:\\Users\\steven\\sub\\..\\demo.blue');
+  });
+});
+
+describe('canonicalSavedProjectPathIdentity', () => {
+  it('requires a fully qualified saved native path', () => {
+    expect(canonicalSavedProjectPathIdentity(null, 'darwin')).toBeNull();
+    expect(canonicalSavedProjectPathIdentity('Untitled.blue', 'darwin')).toBeNull();
+    expect(canonicalSavedProjectPathIdentity('/Projects/étude\0.blue', 'darwin')).toBeNull();
+    expect(canonicalSavedProjectPathIdentity('D:demo.blue', 'win32')).toBeNull();
+    expect(canonicalSavedProjectPathIdentity('/Projects/demo.blue', 'win32')).toBeNull();
+  });
+
+  it('keeps the canonical identity for equivalent Windows paths and preserves POSIX case', () => {
+    expect(canonicalSavedProjectPathIdentity('D:/Projects/./ÉTUDE.blue', 'win32')).toBe(
+      'd:\\projects\\étude.blue',
+    );
+    expect(canonicalSavedProjectPathIdentity('//SERVER/Share/Demo.blue', 'win32')).toBe(
+      '\\\\server\\share\\demo.blue',
+    );
+    expect(canonicalSavedProjectPathIdentity('/Projects/ÉTUDE.blue', 'darwin')).toBe(
+      '/Projects/ÉTUDE.blue',
+    );
   });
 });

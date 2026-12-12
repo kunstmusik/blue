@@ -4,7 +4,9 @@
     <author>Stephane Boussage</author>
     <notes> -W -o D:\Nuendo\Urban\mel1.wav
 
-consound -W -oD:\Nuendo\Urban\bass_1_ctof.wav</notes>
+consound -W -oD:\Nuendo\Urban\bass_1_ctof.wav
+
+The original generator demonstration lacked a playback orchestra. Its three targets now play the project's original sine, saw, and pulse tables.</notes>
     <sampleRate>44100</sampleRate>
     <ksmps>2</ksmps>
     <channels>2</channels>
@@ -30,7 +32,21 @@ consound -W -oD:\Nuendo\Urban\bass_1_ctof.wav</notes>
     <diskAdvancedSettings></diskAdvancedSettings>
     <diskCompleteOverride>false</diskCompleteOverride>
   </projectProperties>
-  <arrangement/>
+  <arrangement>
+    <instrumentAssignment arrangementId='1, 2, 3' isEnabled='true'>
+      <instrument type='blue.orchestra.GenericInstrument'>
+        <name>Common Music demo oscillator</name>
+        <comment>Each target uses the project's existing wavetable with the same number.</comment>
+        <globalOrc/>
+        <globalSco/>
+        <instrumentText>iTable = int(p1)
+iRamp = min(p3 * 0.2, 0.01)
+kEnvelope linseg 0, iRamp, 1, p3 - 2 * iRamp, 1, iRamp, 0
+aNote oscili p4 * (0dbfs * 0.05) * kEnvelope, p5, iTable, 0
+outs aNote, aNote</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
   <mixer>
     <enabled>false</enabled>
     <extraRenderTime>0.0</extraRenderTime>
@@ -88,73 +104,37 @@ ga2 init 0
         <backgroundColor>-12566464</backgroundColor>
         <timeBehavior>2</timeBehavior>
         <noteProcessorChain/>
-        <text>(load &quot;/home/stf/bin/cm-2.6.0/src/cm.lisp&quot;)
+        <text>(require :asdf)
+(asdf:load-system :cm)
 (in-package :cm)
 
-
-(defparameter *buflen* 4096); used to store file in print-stream function
-
-
-(defobject simp ()
-          ((ins :initform &apos;simp :accessor object-name)
-           (beg :accessor object-time)
-           (dur :initform 1)
-           (amp :initform .5)
-           (freq :initform 440))
- (:parameters beg dur amp freq))
+(defobject simp (i)
+  ((amp :initform .5) (freq :initform 440))
+  (:parameters time dur amp freq))
 
 ;; Now define a simple process that output simps...
-
-
 
 (define (simp-1 num)
  (process repeat num
           output (new simp
-                   :beg (now) :dur 1 :amp .5
+                   :time (now) :dur 1 :amp .5
                    :freq (between 220 440))
           wait (pick 0 1 2)))
-
-
-
-
 
 ;; Next we define a variant process that outputs simps
 ;; with names picked randomly from a list.
 
 (define (simp-2 num names)
  (process repeat num
-          output (new simp :beg (now)
+          output (new simp :time (now)
                       :ins (and names (pickl names))
                       :dur 1 :amp .5
                       :freq (between 220 440))
           wait (pick 0 1 2)))
 
-(events (simp-2 20 &apos;(&quot;i1&quot; &quot;i2&quot; &quot;i3&quot;))  ; write to i1 i2 or i3
-       &quot;test.sco&quot;)
-
-
-
-
-(defun print-stream (filename)
-       (let ((buffer (make-array *buflen*)))
-       (with-open-file (f filename :direction :input
-                     :if-does-not-exist :error
-                     )
-       (do ((j 0))((= j (file-length f)))
-       (setf myline (read-line f t &quot;eofeof&quot;))
-       (if (string-equal myline &quot;eofeof&quot;)(return))
-       (princ myline)
-       (write-char #\Newline)
-       (setf j (+ j ))
-       )
-  ))
-)
-;
-;
-
-;
-(print-stream  &quot;test.sco&quot;)</text>
-        <commandLine>clisp </commandLine>
+(events (simp-2 20 &apos;(1 2 3))  ; write to i1 i2 or i3
+       (second sb-ext:*posix-argv*))</text>
+        <commandLine>sbcl --script $infile $outfile</commandLine>
         <syntaxType>Python</syntaxType>
       </soundObject>
     </soundLayer>

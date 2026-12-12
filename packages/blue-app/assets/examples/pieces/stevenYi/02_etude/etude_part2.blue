@@ -1006,13 +1006,13 @@ kenv 	yiEnvelope ienvType
 ;        kvib    oscili  kvbctl*ivibwth+krnd,ivibrte*kvbctl,gi_sine   ; generator
 
 transient:
-                timout  inoisdur,p3,continue  ; execute for .2 secs only
+                timout  inoisdur,p3,continue_note  ; execute for .2 secs only
         ktrans  linseg  1,inoisdur,0,1,0      ; transient envelope
         anoise  randi   ktrans*iamp/4,.2*kfqc ; attack noise...
         attack  oscili  anoise,2000,gi_sine         ; ...centered around 2kHz
 
 
-continue:
+continue_note:
         amod1   oscili  kfm1*(kndx1+ktrans),kfm1,gi_sine
         amod2   oscili  kfm2*(kndx2+ktrans),kfm2,gi_sine
         amod3   oscili  kfm3*(kndx3+ktrans),kfm3,gi_sine

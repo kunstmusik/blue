@@ -1,0 +1,180 @@
+name: AudioClip acoustic correctness
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+concurrency:
+  group: audio-clip-correctness-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  acoustic:
+    name: Stock Csound (${{ matrix.target-id }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target-id: darwin-arm64
+            runner: macos-15
+          - target-id: win32-x64
+            runner: windows-2022
+          - target-id: linux-x64
+            runner: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-blue-build
+        with:
+          build-java-runtime: 'false'
+          build-workspace: 'false'
+          rebuild-native: 'false'
+      - uses: ./.github/actions/setup-stock-csound
+      - name: Build TypeScript audio test packages
+        shell: bash
+        run: |
+          pnpm --filter @blue/data build
+          pnpm --filter @blue/engine-client build
+      - name: Test the portable Mixer launcher
+        run: node --test scripts/performance/launch-mixer.test.cjs
+      - name: Prepare the physical Mixer test project
+        if: matrix.target-id == 'linux-x64'
+        shell: bash
+        env:
+          BLUE_LIVE_MIXER_DEVICE_MODE: prepare
+          BLUE_LIVE_MIXER_DEVICE_PROFILE: '1'
+          BLUE_LIVE_MIXER_DEVICE_EVIDENCE_DIR: ${{ runner.temp }}/live-mixer-device
+        run: |
+          pnpm --filter @blue/app test:performance:engine
+          workload="$BLUE_LIVE_MIXER_DEVICE_EVIDENCE_DIR/workload"
+          cp scripts/performance/launch-mixer.cjs "$workload/"
+          cp scripts/performance/README-live-mixer-device.md "$workload/README.md"
+          cp LICENSE "$workload/LICENSE"
+      - name: Upload the portable Mixer test project
+        if: matrix.target-id == 'linux-x64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: live-mixer-device-project
+          path: ${{ runner.temp }}/live-mixer-device/workload/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Render a clean Score export with its Unicode original
+        env:
+          BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
+        shell: bash
+        run: pnpm --filter @blue/app test src/main/csd-unicode-export.integration.test.ts
+      - name: Render built Blue CLI exports with their original recordings
+        env:
+          BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
+        shell: bash
+        run: pnpm --filter blue-cli test src/cli-audioclip.integration.test.ts
+      - name: Test standalone audio readers
+        env:
+          BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
+        shell: bash
+        run: pnpm --filter @blue/data test src/score/audio/audio-clip-stretch.integration.test.ts
+      - name: Render AudioClip and mixer history with stock Csound
+        env:
+          BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'
+        shell: bash
+        run: |
+          pnpm --filter @blue/app test src/main/clips-placement-history.test.ts src/main/live-mixer-history.integration.test.ts
+
+      - name: Build native Clips and mixer test targets
+        env:
+          TARGET_ID: ${{ matrix.target-id }}
+        shell: bash
+        run: |
+          export CSOUND_LIBRARY_PATH="$LIBCSOUND_PATH"
+          node native/blue-engine/scripts/build.mjs
+          build="native/blue-engine/build-$TARGET_ID-release"
+          cmake --build "$build" --target test_csound_integration test_live_mixer_revision test_live_mixer_audio --config Release
+      - name: Test native Windows readers with a Unicode temp directory
+        if: matrix.target-id == 'win32-x64'
+        shell: pwsh
+        run: |
+          $readerTemp = Join-Path $env:RUNNER_TEMP 'Blue-reader-测试'
+          New-Item -ItemType Directory -Path $readerTemp | Out-Null
+          $env:TEMP = $readerTemp
+          $env:TMP = $readerTemp
+          $env:TMPDIR = $readerTemp
+          $env:CSOUND_LIBRARY_PATH = $env:LIBCSOUND_PATH
+          & '.\native\blue-engine\build-win32-x64-release\tests\cpp\Release\test_csound_integration.exe' --prepared-reader-probe-only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test native Clips and mixer audio
+        env:
+          BLUE_KEEP_CLIP_AUDIO_FIXTURES: '1'
+          BLUE_REQUIRE_SHARED_PLAYBACK_TESTS: '1'
+          BLUE_REQUIRE_LIVE_MIXER_TESTS: '1'
+          BLUE_LIVE_MIXER_TEST_CAPTURE_ROOT: ${{ runner.temp }}/blue-live-mixer
+          BLUE_COMPARE_SHARED_PCM: '1'
+          BLUE_COMPARE_SHARED_STEM: '1'
+          BLUE_COMPARE_SHARED_PROCESSED: '1'
+          BLUE_SHARED_TEST_CAPTURE_ROOT: ${{ runner.temp }}/blue-shared-playback
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TARGET_ID: ${{ matrix.target-id }}
+          BLUE_PREPARED_CLIP_PCM_ROOT: ${{ runner.temp }}/blue-prepared-clips
+        shell: bash
+        run: |
+          export CSOUND_LIBRARY_PATH="$LIBCSOUND_PATH"
+          build="native/blue-engine/build-$TARGET_ID-release"
+          BLUE_REQUIRE_CSOUND_AUDIO_TESTS=1 pnpm --filter @blue/app test src/main/clip-stretch-preparation.test.ts
+          BLUE_REQUIRE_CSOUND_AUDIO_TESTS=1 pnpm --filter @blue/app test src/main/clip-playback-sync.integration.test.ts
+          export BLUE_ENGINE_PATH
+          BLUE_ENGINE_PATH=$(node -p "require('node:path').resolve('native/blue-engine/dist', process.env.TARGET_ID, process.platform === 'win32' ? 'blue-engine.exe' : 'blue-engine')")
+          pnpm --filter @blue/app test src/main/live-mixer-parity.integration.test.ts
+          BLUE_REQUIRE_LIVE_MIXER_TESTS=1 pnpm --filter @blue/app test src/main/live-mixer-playback.integration.test.ts src/main/live-mixer-retirement.integration.test.ts src/main/engine-session-ownership.integration.test.ts
+          BLUE_REQUIRE_LIVE_MIXER_COLD_TESTS=1 pnpm --filter @blue/app test src/main/live-mixer-playback.integration.test.ts src/main/live-mixer-macros.integration.test.ts
+          pnpm --filter @blue/app test src/main/shared-playback-compatibility.integration.test.ts src/main/shared-playback-reader-admission.integration.test.ts
+          pnpm --filter @blue/app test src/main/shared-playback-parity.integration.test.ts
+          BLUE_CHECK_SHARED_PLAYBACK_44100=1 BLUE_COMPARE_SHARED_PROCESSED=0 \
+            pnpm --filter @blue/app test src/main/shared-playback-parity.integration.test.ts
+          export BLUE_COMPARE_SHARED_PCM=0
+          export BLUE_CHECK_SHARED_PLAYBACK_TRANSPORT=1
+          export BLUE_CHECK_SHARED_PLAYBACK_LATE_MEDIA=1
+          export BLUE_CHECK_SHARED_PLAYBACK_HISTORY=1
+          export BLUE_CHECK_SHARED_PLAYBACK_CLIP_READER=1
+          export BLUE_CHECK_SHARED_PLAYBACK_IMMEDIATE=1
+          export BLUE_CHECK_SHARED_PLAYBACK_RETIREMENT=1
+          export BLUE_COMPARE_SHARED_TIMELINE=1
+          pnpm --filter @blue/app test src/main/shared-playback-parity.integration.test.ts
+
+          fixture_dir="$build/tests/cpp"
+          executable_suffix=""
+          if [[ "$RUNNER_OS" == 'Windows' ]]; then
+            fixture_dir="$fixture_dir/Release"
+            executable_suffix=".exe"
+          fi
+          fixture="$fixture_dir/test_csound_integration$executable_suffix"
+          # Direct invocation makes an unavailable runtime or SDK fail the job.
+          "$fixture" --runtime-score-clips-only
+          "$fixture" --shared-playback-host-only
+          "$fixture_dir/test_live_mixer_revision$executable_suffix"
+          "$fixture_dir/test_live_mixer_audio$executable_suffix"
+          # Match the cold automation fixture's CTest profile for the null audio device.
+          BLUE_RUNTIME_SCORE_TEST_PROFILE=1 "$fixture_dir/test_live_mixer_audio$executable_suffix" --cold
+          for scenario in --tail --retirement --cold-expiry --cold-instrument; do
+            "$fixture_dir/test_live_mixer_audio$executable_suffix" "$scenario"
+          done
+
+      - name: Retain synthetic audio captures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: audio-clips-${{ matrix.target-id }}
+          path: |
+            ${{ runner.temp }}/blue-prepared-clips/
+            ${{ runner.temp }}/blue-clip-audio-*/
+            ${{ runner.temp }}/blue-shared-playback/
+            ${{ runner.temp }}/blue-live-mixer/
+          if-no-files-found: ignore
+          retention-days: 7

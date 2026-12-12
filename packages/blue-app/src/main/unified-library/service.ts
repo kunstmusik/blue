@@ -14,6 +14,7 @@ import type {
   BeginLibraryDragRequest,
   LibraryDragDescriptor,
   LibraryExactTransferTarget,
+  InsertionTargetSnapshot,
   LibraryTransferPreview,
   LibraryTransferPreviewRequest,
   LibraryTransferSourceReference,
@@ -86,6 +87,7 @@ function cloneBsbClipboard(clipboard: BsbCanvasClipboard): BsbCanvasClipboard {
 export interface UnifiedLibraryServiceOptions {
   readonly legacyConfigurationDirectory?: string;
   readonly migrationStatePath?: string;
+  readonly settleProjectEdits?: () => Promise<boolean>;
 }
 
 const EMPTY_COUNTS = {
@@ -500,6 +502,16 @@ export class UnifiedLibraryService {
             };
       }
       const node = await client.getNode(key.nodeId);
+      if (node.libraryType === key.libraryType && node.nodeKind === 'folder') {
+        return {
+          ok: false,
+          error: createLibraryServiceError(
+            'unsupported',
+            'Folders can only be pasted into User Libraries.',
+            false,
+          ),
+        };
+      }
       if (node.nodeKind !== 'item' || node.libraryType !== key.libraryType) {
         return {
           ok: false,
@@ -1111,7 +1123,11 @@ export class UnifiedLibraryService {
           children: [],
         };
         preview = itemPreview;
-        await this.projectAdapter.deleteProjectItem(request.source.key, request.confirmationToken);
+        await this.projectAdapter.deleteProjectItem(
+          request.source.key,
+          request.confirmationToken,
+          'cut',
+        );
         closedEditorSessionIds = this.editorSessions?.closeDeletedKey(request.source.key) ?? [];
         this.publishProjectChanged();
       }
@@ -1915,15 +1931,26 @@ export class UnifiedLibraryService {
         ? { ok: true as const, value: source.preview }
         : await this.getLibraryItemPreview(source.key);
       if (!preview.ok) return preview;
-      const requestedMode = request.mode ?? 'independent';
-      const allowedModes =
-        source.key.scope === 'projectShared' && source.key.libraryType === 'soundObject'
-          ? (['independent', 'sharedInstance'] as const)
-          : (['independent'] as const);
+      const fromProjectDefinition =
+        source.key.scope === 'projectShared' && source.key.libraryType === 'soundObject';
+      const forClips = request.target.kind === 'clipsBin';
+      const requestedMode =
+        request.mode ?? (forClips && fromProjectDefinition ? 'sharedInstance' : 'independent');
+      const allowedModes: LibraryTransferPreview['allowedModes'] = fromProjectDefinition
+        ? ['independent', 'sharedInstance']
+        : ['independent'];
       const blockingReasons: string[] = [];
       if (targetError) blockingReasons.push(targetError);
-      if (!allowedModes.includes(requestedMode as never))
-        blockingReasons.push('The requested copy mode is not available for this item.');
+      if (!allowedModes.includes(requestedMode))
+        blockingReasons.push(
+          forClips
+            ? 'A linked clip requires a current Project SoundObjects definition.'
+            : 'The requested copy mode is not available for this item.',
+        );
+      if (forClips && source.preview?.scope === 'projectShared')
+        blockingReasons.push(
+          'The cut definition is no longer in Project SoundObjects. Copy a current definition to place it in Clips.',
+        );
       if (preview.value.supportStatus === 'unsupported')
         blockingReasons.push(
           preview.value.supportMessage ?? 'This payload cannot be transferred safely.',
@@ -1944,16 +1971,36 @@ export class UnifiedLibraryService {
         (source.key.scope === 'user'
           ? (await readyClient!.getItemPayload(source.key.nodeId)).payloadXml
           : undefined);
+      if (forClips && blockingReasons.length === 0) {
+        try {
+          this.projectAdapter.validateClipsBinSource({
+            key: source.key,
+            payloadXml,
+            target: this.toInsertionTarget(request.target, source.key.libraryType),
+            mode: requestedMode,
+          });
+        } catch (error) {
+          blockingReasons.push(
+            error instanceof Error ? error.message : 'This SoundObject cannot be placed in Clips.',
+          );
+        }
+      }
       const previewToken = randomUUID();
-      this.transferPreviews.set(previewToken, {
-        source: request.source,
-        key: source.key,
-        sourceRevision: source.revision,
-        payloadXml,
-        target: request.target,
-        mode: requestedMode,
-        expiresAt: Date.now() + 5 * 60_000,
-      });
+      if (blockingReasons.length === 0) {
+        const now = Date.now();
+        for (const [token, preview] of this.transferPreviews) {
+          if (preview.expiresAt <= now) this.transferPreviews.delete(token);
+        }
+        this.transferPreviews.set(previewToken, {
+          source: request.source,
+          key: source.key,
+          sourceRevision: source.revision,
+          payloadXml,
+          target: request.target,
+          mode: requestedMode,
+          expiresAt: now + 5 * 60_000,
+        });
+      }
       return {
         ok: true,
         value: {
@@ -1974,18 +2021,22 @@ export class UnifiedLibraryService {
   async applyLibraryTransfer(previewToken: string): Promise<LibraryResult<ProjectMutationReceipt>> {
     const pending = this.transferPreviews.get(previewToken);
     this.transferPreviews.delete(previewToken);
-    if (!pending || pending.expiresAt < Date.now()) {
+    if (!pending || pending.expiresAt <= Date.now()) {
       return {
         ok: false,
         error: createLibraryServiceError('preview-expired', 'Transfer preview expired.', true),
       };
     }
     try {
+      if (pending.target.kind === 'clipsBin') await this.options.settleProjectEdits?.();
       const current = await this.resolveTransferSource(
         pending.source,
         pending.source.kind === 'drag',
       );
-      if (String(current.revision) !== String(pending.sourceRevision))
+      if (
+        String(current.revision) !== String(pending.sourceRevision) ||
+        JSON.stringify(current.key) !== JSON.stringify(pending.key)
+      )
         throw new Error('Library source changed before transfer');
       const targetError = this.projectAdapter.validateTransferTarget(
         pending.target,
@@ -1998,6 +2049,7 @@ export class UnifiedLibraryService {
         payloadXml: pending.payloadXml,
         target,
         mode: pending.mode,
+        fromClipboard: pending.source.kind === 'clipboard',
       });
       this.publishProjectChanged();
       return { ok: true, value: receipt };
@@ -2006,13 +2058,13 @@ export class UnifiedLibraryService {
       const code =
         error instanceof XmlLoadError
           ? 'validation-failed'
-          : /source|changed/i.test(message)
-            ? 'source-changed'
-            : /session/i.test(message)
-              ? 'stale-project-session'
-              : /target|destination|layer|revision/i.test(message)
-                ? 'stale-target'
-                : /dependency/i.test(message)
+          : /session|destination project/i.test(message)
+            ? 'stale-project-session'
+            : /target|destination|layer|revision/i.test(message)
+              ? 'stale-target'
+              : /source|changed/i.test(message)
+                ? 'source-changed'
+                : /dependenc|unresolved tuning scale/i.test(message)
                   ? 'dependency-conflict'
                   : 'validation-failed';
       return {
@@ -2178,7 +2230,10 @@ export class UnifiedLibraryService {
     return 'soundObject';
   }
 
-  private toInsertionTarget(target: LibraryExactTransferTarget, libraryType: LibraryType) {
+  private toInsertionTarget(
+    target: LibraryExactTransferTarget,
+    libraryType: LibraryType,
+  ): InsertionTargetSnapshot {
     const base = {
       libraryType,
       projectSessionId: target.projectSessionId,
@@ -2207,6 +2262,14 @@ export class UnifiedLibraryService {
         label: 'Blue Live',
         destinationKind: 'blueLive' as const,
         liveCell: target.liveCell,
+      };
+    }
+    if (target.kind === 'clipsBin') {
+      return {
+        ...base,
+        label: 'Clips',
+        destinationKind: 'clipsBin',
+        clipsBin: { sceneId: target.sceneId, track: target.track, expected: target.expected },
       };
     }
     if (target.kind === 'score')
