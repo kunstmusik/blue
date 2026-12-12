@@ -1,0 +1,136 @@
+# Validate dynamic Orchestra CRUD
+
+Run from the clip-launcher worktree root. The existing-instrument checkpoint is implemented. Later stories are acceptance plans.
+
+## Baseline and build
+
+Use [desktop prerequisites](../../README.md), stock double-precision Csound 7 with plugin headers, matching plugins and the [native staging checks](../../native/blue-engine/README.md#building). Use a disposable project and native paths on each host.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+pnpm --filter @blue/app engine:prepare
+pnpm verify:native-workspace
+pnpm --filter @blue/data test src/score/runtime-score.test.ts src/blue-data/shared-playback-reference.test.ts
+pnpm --filter @blue/engine-client test
+pnpm --filter @blue/engine-native test
+pnpm --filter @blue/app test src/main/project-runtime-reconciliation.test.ts src/renderer/tests/orchestra-arrangement-actions.test.tsx
+```
+
+Record baseline commit, Csound probe and generated project CSD. Before implementation, verify the existing restart behavior and the absence of the new action. Reproduce rejected ID changes and inspect the channel association before changing it. Run the negative playback fixtures in the first implementation phase.
+
+## Exercise the shipping path after implementation
+
+Development builds negotiate live editing by default. Set `BLUE_TEST_LIVE_ORCHESTRA=0` for a compatibility control. Packaged qualification builds require `BLUE_TEST_LIVE_ORCHESTRA=1`. Run `pnpm --filter @blue/app dev` or launch the built desktop app. Check the packaged fallback with the flag unset. The flag cannot bypass runtime qualification or source validation. Use two root Tracks, fixed 120 BPM, 48 kHz stereo, ksmps 64, numeric Generic Instruments 1 and 2 and an audible delay on the lead. Give the lead a long finite note, short repeated attacks and a release. Use a quieter replacement with a clearly different pitch. Add a drum Clip and lead Clip. Save the baseline. Repeat in both engine modes, with Score alone, Clips alone and both. Repeat the direct-output cases without the mixer.
+
+| Story | Procedure and expected result |
+| --- | --- |
+| US1 | Change the lead, type invalid text, save and launch the drums. The lead stays unchanged. Apply and inspect the failure. Correct and apply by shortcut during a long note. The next attacks change once while the old release and delay continue. Exercise A → B → C → D from the [editor contract](contracts/editors.md), including unrelated edits and an Undo racing preparation. |
+| US2 | Import an eligible instrument absent at startup, place a later note, launch a Clip and inspect its dry Master route. Duplicate, edit and apply only the copy. Test blank Add, paste, enable and disabled draft. No device reopen, shared copies or accidental attacks. |
+| US3 | With equal fractional note IDs across two versions, queue a scene, disable, remove, reuse the ID and release each note separately. Check group refusal and unaffected drums. Try conflicting and valid renumbers. Compare written events, strip association and dirty state before and after Undo/Redo. Test stale releases and exhaustion. |
+| US4 | In a detached Track editor create, edit, replace and clear a Track instrument while a loop is running. Check the next eligible attack, a preserved explicit note and an AudioClip. Clear with valid and missing fallback. Launch and Return on the change boundary. Remove and recreate the Track and reject old requests. |
+
+Open main and detached views together. Exercise keyboard-only use, IME, focus change, Save As, close and reopen, cancellation and project replacement. Confirm that Blue Live Evaluate still works in its own session. Test a Library editor, old engine, whole-score project, dependency-changing edit, sparse addresses and deliberately exhausted capacity. Confirm clear recovery and ordinary playback. Check paused and parked audio separately. Audio Off followed by a new start reads the project. A saved invalid body can fail normal startup.
+
+## Regression and release checks
+
+The named live-orchestra suites and device profile below are implementation deliverables. Select the staged executable for the current platform, for example in a POSIX shell on Apple silicon. Set the native Windows executable path via PowerShell on Windows.
+
+```sh
+export BLUE_ENGINE_PATH="$PWD/packages/blue-app/.engine-stage/blue-engine"
+pnpm --filter @blue/data test
+pnpm --filter @blue/data docs:api
+pnpm --filter @blue/engine-client test
+pnpm --filter @blue/engine-native test
+pnpm --filter @blue/engine-native test:integration
+BLUE_TEST_LIVE_ORCHESTRA=1 BLUE_REQUIRE_LIVE_ORCHESTRA_TESTS=1 pnpm --filter @blue/app test src/main/live-orchestra-parity.integration.test.ts src/main/live-orchestra-workflow.integration.test.ts src/main/live-orchestra-history.test.ts --maxWorkers=1
+pnpm --filter @blue/app test:browser src/renderer/browser/live-orchestra.browser.test.tsx
+pnpm --filter @blue/app build:main
+pnpm --filter @blue/app build:preload
+pnpm --filter @blue/app typecheck:renderer
+pnpm --filter @blue/app exec tsc -p tsconfig.host-tests.json
+pnpm build
+pnpm build:manual
+pnpm test
+pnpm lint
+git diff --check
+```
+
+Require all expected native tests to run. Record counts and skips separately. Run the [parity matrix](contracts/parity.md) including negative controls in ordinary CI. Ensure no authored project XML or normal CSD differences from the baseline for unchanged inputs. Preserve any pre-existing benchmark failure in the report.
+
+On controlled desktops run the planned `BLUE_LIVE_ORCHESTRA_DEVICE_PROFILE=1 pnpm --filter @blue/app test:performance:engine` profile and matching packaged build following the [device procedure](contracts/parity.md). Retain all raw artifacts externally. Record here the revision, OS, device, profile, actual open rate/buffer, passes and evidence path, worst deadline, gaps, controller overhead, sample comparison and verdict. No combination is qualified yet.
+
+## Implementation baseline, 2026-12-12
+
+At `c230cb85c` on macOS arm64, the previously staged engine reported stock Csound 7.1.0 and an available shared host with no live Orchestra capability. Rebuild before acceptance because the staged revision preceded HEAD. The two baseline data suites passed 58 cases with 9 conditional skips, and the two app suites passed 106 cases. Existing edits follow restart classification and there is no explicit source Apply.
+
+Reviewed the constitution, repository and package guidance, headers, package metadata and component notices. Original work only in Blue-authored MIT data, engine client and native code, GPL-3.0-or-later app and repository documentation. No new third-party material, Java translations or dependencies. Retain existing component notice scopes. The existing metering timing issue remains separate.
+
+## T034 evidence, 2026-12-12
+
+Tested on macOS arm64 with double-precision stock Csound 7.1.0, the locally staged Release sidecar and the null audio backend. Start the development app normally. Use the body tab of an eligible numbered Generic Instrument in the project Orchestra. Typing and Save affect the project. Choose **Apply to Audio** or press Cmd+Shift+Enter on macOS or Ctrl+Shift+Enter elsewhere. Only new notes switch to the accepted version. A fresh open or ordinary Disk render uses the project source.
+
+| Check | Result |
+| --- | --- |
+| Staged playback | 12/12 exact stereo comparisons at 48 kHz and ksmps 64. Score, Clips and both together ran with direct output and with the mixer in both Render on Play and Always On. |
+| Reference and negative controls | Compared the entire pre-device stream from frame zero against a relocated standalone stock CSD. Moving the edit late or assigning it to the wrong instrument produced a mismatch in every profile. The data tests separately shifted an edit by one block. |
+| Draft isolation | Saved and rejected a broken body. In combined playback the test moved Score drums, launched a drum Clip and applied a corrected lead. A separate staged test muted and restored Master during a rejected draft. Existing history and mixer gate scenarios also passed with the feature flag unset. |
+| Reuse and history | A parked session completed 100 Apply → Undo → Redo cycles after rejection. History tests cover grouping, intervening edits, eviction, cancellation, missed replies, Stop and Undo on either side of the native claim. See [host probe results](research.md#stock-control-results) for compiler rejection and activation lifetime. |
+| Editor | Four Chromium cases passed, including composition, failed flush, shortcuts, duplicate suppression, stale reads, Output, detached Orchestra, Library isolation and Blue Live. |
+| Tooling | Workspace tests and lint passed. Main and preload builds, renderer and host type checks, data builds and strict API docs passed. Conditional suites require the appropriate engine or platform. |
+| Native | All 37 other Debug CTest cases passed. The separate MeteringBenchmarkSoak failed its 72.56 μs overhead threshold in isolation. An independently compiled unchanged c230cb85c control failed the same check. This remains an open timing issue. |
+
+The shared host retains an immutable startup template for subsequent Score and Clip preparation. Its accepted map assigns the current sound to each onset independently of any editor draft. The recorded Orchestra actions in the opt-in capture contain the accepted public ID, authored body and actual adoption frame and order. A bounded direct Score includes its last scheduler block. An explicitly stopped Clips run uses the manually closed capture endpoint after the recorded releases and tails.
+
+This checkpoint covers existing eligible bodies only. A fractional Score instrument number that would lose precision at its private address keeps ordinary playback at startup. A replacement that would reorder surviving fractional voices is declined. No packaged device, deadline or cross-platform qualification is claimed. Packaged builds keep the existing qualification switch until the later device checks pass.
+
+## SoundObject layers and live playback
+
+Run the workflow suite against the current staged engine with the development default.
+It builds fresh 44.1 kHz stereo projects with `ksmps=16` and no Tracks.
+The optional `BLUE_TEST_ORCHESTRA_PROJECT` points to a local four-second 44.1/16
+project with a BSB at ID 1, optional Generic at ID 2 and no external media. The test
+loads it read-only, renders a temporary Disk CSD and checks the first pass. It
+also tests a separate in-memory copy with notes for both instruments, adding
+the Generic only when ID 2 is unused.
+
+```sh
+pnpm --filter @blue/app engine:prepare
+BLUE_ENGINE_PATH="$PWD/packages/blue-app/.engine-stage/blue-engine" pnpm --filter @blue/app test src/main/live-orchestra-workflow.integration.test.ts --maxWorkers=1
+```
+
+- Select a project Generic Instrument. **Apply to Audio** remains visible with audio off, an unsupported session, or no status yet. Hover the header refresh icon to see the shortcut. Edit the body, switch to Comments, apply and verify the new sound. Check one failed attempt produces a single toast with access to Output.
+- Add a Generic as instrument 2 before opening audio. Use `asig = vco2(p5,p4)`, `asig = zdf_ladder(asig, 800, 0.5)`, `asig *= linen:a(1, 0, p3, .02)` and `blueMixerOut(asig, asig)` on separate lines. Include a note such as `i2 0 0.5 220 0.1` in GenericScore. Start a short loop without reloading the project. Change pitch and Apply. Verify the owner and run token stay fixed, the pass increments and the next onset changes. Compare complete passes against a single performed CSD including releases and delay memory. Exclude the final disk termination block from this still-running comparison.
+- Keep the BSB fixed. Its public ID and checked self-events remain valid. A modulated always-on insert starts at the first musical block, even if the device was already running. Compare the first pass against the ordinary Disk CSD without preroll.
+- Add a neutral Track and give it a GenericScore targeting the existing Orchestra. Verify silence before the edit, audio after the next onset and successful Undo and Redo. New embedded definitions, readers and non-neutral mixer strips require an audio reopen.
+- Add a Global Score instrument event before starting. Confirm standard Csound playback remains available with a reason for the disabled action. Standard playback still restarts at a loop.
+
+### Verification on 2026-12-12
+
+The staged macOS arm64 Release engine and stock double-precision Csound 7.1.0
+passed 37 Orchestra checks in isolation, including the optional local project cases. A concurrent workspace build previously caused the Render on Play check to time out at pass two. Both engine modes reached pass three with the original timeout in the isolated run. The
+four-second local first pass matched all 176,400 stereo frames of its ordinary
+Disk CSD. Before helper start was deferred, an insert advanced through parked
+blocks and diverged at frame 710. The independent modulated-insert fixture now
+also compares the local control clock. Both engine lifetimes kept the same
+owner and run token through the loop and an explicit Generic source change.
+An isolated Electron session also verified Add, edit, Play and Apply without
+reloading the project. A separate session verified Cmd+Shift+Enter after
+opening the saved instrument. Both reported the accepted version in the audio session snapshot.
+In a copy with the ladder filter, an invalid cutoff identifier produced one
+error toast. **Show Output** opened the matching Csound diagnostic. Applying a
+corrected cutoff from Comments changed the accepted version during the loop.
+The synthetic case also switched to `moogladder` with an array, a loop, a
+conditional and division. Both a fixed Generic alongside a timed BSB and an
+entirely fixed Generic arrangement stayed on the shared transport.
+
+Six separate Score and Clips handoff, timeline and history checks passed.
+The warm-input case uses a fixed voice for a directly injected public Csound
+note, preserving the same authored body and reverb comparison.
+
+Lint, main and preload builds, host and renderer type checks, eight editor
+browser scenarios, API reference, offline manual and the full workspace suite
+passed. The desktop app used the same Release executable as the native tests.
+Check that the staged binary and the native distribution match after rebuilding.
+These checks used null audio. Physical device deadlines and packaged release
+qualification are still open.
