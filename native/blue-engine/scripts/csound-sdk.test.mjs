@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -39,7 +39,9 @@ test('desktop configuration rediscovers a moved SDK and rejects stale or incompa
     await writeFile(join(include, 'version.h'), '#define CS_VERSION (7)\n');
     const result = configure();
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(await readFile(join(build, 'detected'), 'utf8'), include.replaceAll('\\', '/'));
+    // CMake can expand an 8.3 alias in the Windows temporary directory.
+    const detected = await readFile(join(build, 'detected'), 'utf8');
+    assert.equal(await realpath(detected), await realpath(include));
     await rm(include, { recursive: true });
   }
   assert.match(configure().stderr, /Desktop playback requires the Csound 7 plugin SDK/);
