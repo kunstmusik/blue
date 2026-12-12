@@ -111,8 +111,9 @@ Readers can share sample data while keeping independent cursors. Main retains th
 media needed by old voices until native retirement confirms it can release the leases.
 Only Track readers overlapping the selected Score range need media at startup.
 Event-mode mute or solo can exclude a reader. Audio-mode gates keep it running so
-unmuting reveals the correct phase. A backward seek or a Clips-first join into
-earlier material must admit the wider reader revision before moving the transport.
+unmuting reveals the correct phase. A backward seek can require earlier readers.
+When Score joins running Clips, it follows the current beat and can continue past
+the selected end. Both operations wait for any additional readers before taking effect.
 
 For a Score without Track groups, shared playback can preserve an intact stock Csound
 Score. It has no Track-level sources to switch. An open-ended stock Score advances

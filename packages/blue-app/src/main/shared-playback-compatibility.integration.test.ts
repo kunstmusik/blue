@@ -216,7 +216,7 @@ it.each(lifetimes)(
       }
       track.push(clip);
     };
-    put(included, 'unavailable-after-window.wav', 12);
+    put(included, 'after-window.wav', 12, false);
     put(excluded, 'unavailable-muted.wav', 6);
     put(included, 'earlier.wav', 0, false);
     put(included, 'spanning.wav', 3, false);
@@ -302,6 +302,26 @@ it.each(lifetimes)(
         kind: 'seek',
         positionBeat: 0,
         requiredAppliedRevision: revision.revision,
+      });
+
+      // A Clips-first run can join Score at the current beat even after the
+      // configured end used when Play starts from rest.
+      host.patch({ scoreParticipating: false, beat: 13 });
+      await app.shared.observe();
+      const joinScore = () =>
+        app.shared.command({ ...app.shared.status().fence!, type: 'join-score' });
+      expect(await joinScore()).toMatchObject({ ok: false, reason: /after-window\.wav/ });
+      expect(publish).toHaveBeenCalledOnce();
+      expect(host.control.mock.calls.at(-1)?.[0].kind).toBe('seek');
+
+      await writeFile(join(directory, 'after-window.wav'), createSharedPlaybackStemWav());
+      expect(await joinScore()).toEqual({ ok: true });
+      expect(publish).toHaveBeenCalledTimes(2);
+      const [openRevision] = publish.mock.calls[1]!;
+      expect(openRevision.readerEntries).toHaveLength(3);
+      expect(host.control.mock.calls.at(-1)?.[0]).toMatchObject({
+        kind: 'join-score',
+        requiredAppliedRevision: openRevision.revision,
       });
     } finally {
       await app.dispose();

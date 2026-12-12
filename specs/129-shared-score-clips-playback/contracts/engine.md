@@ -51,10 +51,12 @@ Clip publication reuses the prepared Score binding and its existing native PCM.
 Prepare Track audio that intersects the selected Score window. Event-mode mute and solo
 exclude Track events before media preflight. Audio-mode mixer gates leave those events in
 the schedule so the mixer can unmute a reader at its current phase. Keep the full reader
-interval for a clip that intersects the window. Where an explicit Seek or a Clips-first
-join reaches before the prepared start, the shared owner widens the reader window and
-waits for that revision before moving the cursor or joining Score. A missing newly
-required recording leaves the previous schedule and source active. Competing seeks,
+interval for a clip that intersects the window. Where an explicit Seek reaches before the
+prepared start, the shared owner widens the reader window before moving the cursor.
+A Clips-first join uses the current position and leaves the upper end open because
+Clips already owns the running transport. The shared owner waits for the newly
+required readers before joining Score. If a recording is missing, the previous
+schedule and source stay active. Competing seeks,
 document edits, Stop and host replacement invalidate the superseded request.
 
 A quantized or asynchronous reserve returns the crossing captured from the latest audio
