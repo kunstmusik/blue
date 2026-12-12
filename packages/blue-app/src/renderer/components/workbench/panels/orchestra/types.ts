@@ -1,3 +1,4 @@
+import type { LiveOrchestraOwnerStatus } from '../../../../../shared/live-orchestra';
 import type {
   ArrangementRowSnapshot,
   InstrumentPatch,
@@ -7,6 +8,17 @@ import type {
 } from '../../../../../shared/project-editor';
 import type { ProjectDocumentCommitMetadata } from '../../../../../shared/project-history';
 import type { UdoLibraryDropTarget } from '../udo/UdoTable';
+
+/** Provided by a project editor independently of the current audio session. */
+export interface LiveOrchestraEditorTarget {
+  documentId: string | null;
+  observation?: {
+    generation: string;
+    sequence: string;
+    status: LiveOrchestraOwnerStatus;
+  };
+  flushPatches: () => Promise<void>;
+}
 
 export interface OrchestraMutationProps {
   onOrchestraPatch: (

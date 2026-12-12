@@ -1,10 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  isNewerLiveOrchestraStatus,
+  type LiveOrchestraStatusSnapshot,
+} from '../../../../shared/live-orchestra';
 import { getProjectDocumentRevision, useProjectStore } from '../../../stores/project-store';
 import ArrangementPanel from './orchestra/ArrangementPanel';
 import InstrumentEditorPanel from './orchestra/InstrumentEditorPanel';
 import SplitPane from './orchestra/SplitPane';
 import { usePlaybackStore } from '../../../stores/playback-store';
 import { useBlueLiveStore } from '../../../stores/blue-live-store';
+import { useHostDocument } from '../../../hooks/use-host-document';
 
 function EmptyOrchestraState(): React.ReactElement {
   return (
@@ -19,8 +24,56 @@ function EmptyOrchestraState(): React.ReactElement {
   );
 }
 
+function useLiveOrchestraStatus(documentId: string | null): LiveOrchestraStatusSnapshot | null {
+  const [snapshot, setSnapshot] = useState<LiveOrchestraStatusSnapshot | null>(null);
+  const latestStatus = useRef<LiveOrchestraStatusSnapshot | null>(null);
+  const hostDocument = useHostDocument();
+  useEffect(() => {
+    const api = hostDocument?.defaultView?.blueAPI ?? window.blueAPI;
+    if (!documentId || !api?.onLiveOrchestraStatus || !api.getLiveOrchestraStatus) return;
+
+    let disposed = false;
+    let sawStatus = false;
+    let sawReset = false;
+    const accept = (incoming: LiveOrchestraStatusSnapshot) => {
+      if (disposed || !isNewerLiveOrchestraStatus(latestStatus.current, incoming, documentId))
+        return;
+      latestStatus.current = incoming;
+      setSnapshot(incoming);
+      return true;
+    };
+    // Subscribe first to avoid missing a terminal update while the initial read is in flight.
+    const dispose = api.onLiveOrchestraStatus((incoming) => {
+      if (disposed) return;
+      if (incoming) {
+        if (accept(incoming)) sawStatus = true;
+      } else {
+        sawReset = true;
+        // Keep the last sequence so delayed status cannot re-enable Apply after a reset.
+        setSnapshot(null);
+      }
+    });
+    void api
+      .getLiveOrchestraStatus()
+      .then((incoming) => {
+        if (disposed || sawReset) return;
+        if (incoming) accept(incoming);
+        else if (!sawStatus) setSnapshot(null);
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      dispose();
+    };
+  }, [documentId, hostDocument]);
+  return snapshot?.documentId === documentId ? snapshot : null;
+}
+
 export default function OrchestraPanel(): React.ReactElement {
   const loaded = useProjectStore((state) => state.loaded);
+  const documentId = useProjectStore((state) => state.documentId);
+  const liveOrchestra = useLiveOrchestraStatus(documentId);
+  const flushPatches = useProjectStore((state) => state.flushPendingPatches);
   const projectSessionId = useProjectStore((state) => state.sessionId);
   const rows = useProjectStore((state) => state.orchestra.arrangement.rows);
   const projectUdos = useProjectStore((state) => state.projectUdos);
@@ -48,6 +101,12 @@ export default function OrchestraPanel(): React.ReactElement {
       : undefined,
   );
   const projectRevision = getProjectDocumentRevision();
+  const selectedOwner = rows.find(
+    ({ assignmentId }) => assignmentId === selectedAssignmentId,
+  )?.liveOrchestraOwnerKey;
+  const ownerStatus = liveOrchestra?.owners.find(
+    ({ owner }) => owner.kind === 'arrangement' && owner.key === selectedOwner,
+  );
 
   if (!loaded) {
     return <EmptyOrchestraState />;
@@ -83,6 +142,22 @@ export default function OrchestraPanel(): React.ReactElement {
             instrument={selectedInstrument}
             projectUdos={projectUdos}
             onOrchestraPatch={updateOrchestra}
+            liveOrchestra={
+              selectedInstrument && selectedInstrument.type !== 'unknown'
+                ? {
+                    documentId,
+                    observation:
+                      liveOrchestra && ownerStatus
+                        ? {
+                            generation: liveOrchestra.generation,
+                            sequence: liveOrchestra.sequence,
+                            status: ownerStatus,
+                          }
+                        : undefined,
+                    flushPatches,
+                  }
+                : undefined
+            }
             blueX7Runtime={
               selectedInstrument?.type === 'blueX7'
                 ? {

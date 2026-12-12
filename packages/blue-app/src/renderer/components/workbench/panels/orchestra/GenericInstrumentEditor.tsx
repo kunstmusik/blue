@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import type { GenericInstrumentSnapshot } from '../../../../../shared/project-editor';
 import SelectedCodeEditor from '../editors/SelectedCodeEditor';
+import type { SelectedCodeEditorInput } from '../editors/editor-adapter-types';
 import { toUdoCompletionDefinitions } from '../editors/udo-completion-scope';
 import EmbeddedUdoPanel from './EmbeddedUdoPanel';
 import type { SelectedInstrumentEditorProps } from './types';
@@ -34,10 +35,25 @@ export default function GenericInstrumentEditor({
   onInstrumentPatch,
   projectUdos,
   embeddedUdoTarget,
+  onBodyInput,
+  onApplyShortcut,
 }: SelectedInstrumentEditorProps & {
   instrument: GenericInstrumentSnapshot;
+  onBodyInput?: (input: SelectedCodeEditorInput | null) => void;
+  onApplyShortcut?: (event: React.KeyboardEvent) => void;
 }): React.ReactElement {
   const [activeTab, setActiveTab] = useState<GenericTab>('instrument');
+  const instrumentInput = useRef<SelectedCodeEditorInput>(null);
+  const globalOrcInput = useRef<SelectedCodeEditorInput>(null);
+  const globalScoInput = useRef<SelectedCodeEditorInput>(null);
+
+  const setInstrumentInput = useCallback(
+    (input: SelectedCodeEditorInput | null) => {
+      instrumentInput.current = input;
+      onBodyInput?.(input);
+    },
+    [onBodyInput],
+  );
 
   const contextUdos = useMemo(
     () => toUdoCompletionDefinitions(instrument.udolist ?? []),
@@ -54,7 +70,10 @@ export default function GenericInstrumentEditor({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-blue-bg">
-      <div className="flex items-center gap-1 border-b border-blue-border bg-app-surface-strong px-2">
+      <div
+        className="flex items-center gap-1 border-b border-blue-border bg-app-surface-strong px-2"
+        onKeyDownCapture={onApplyShortcut}
+      >
         {GENERIC_TABS.map((tab) => (
           <button
             key={tab.key}
@@ -74,11 +93,24 @@ export default function GenericInstrumentEditor({
       <div className="relative min-h-0 flex-1">
         {GENERIC_TABS.map((tab) => {
           const isActive = activeTab === tab.key;
+          const input =
+            tab.key === 'instrument'
+              ? instrumentInput
+              : tab.key === 'globalOrc'
+                ? globalOrcInput
+                : globalScoInput;
           return (
             <div
               key={tab.key}
               className={
                 isActive ? 'relative h-full p-3' : 'pointer-events-none absolute inset-0 p-3'
+              }
+              onKeyDownCapture={
+                tab.key !== 'udo' && isActive && onApplyShortcut
+                  ? (event) => {
+                      if (input.current?.canUseShortcut()) onApplyShortcut(event);
+                    }
+                  : undefined
               }
               aria-hidden={!isActive}
               style={{ visibility: isActive ? 'visible' : 'hidden' }}
@@ -93,6 +125,7 @@ export default function GenericInstrumentEditor({
                 />
               ) : (
                 <SelectedCodeEditor
+                  inputRef={tab.key === 'instrument' ? setInstrumentInput : input}
                   active={isActive}
                   value={getTabValue(instrument, tab.key)}
                   placeholder="Enter instrument Csound code"

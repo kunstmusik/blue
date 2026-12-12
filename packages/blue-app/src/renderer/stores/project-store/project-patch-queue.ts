@@ -416,6 +416,8 @@ export function createProjectPatchQueue(
   let submissionGeneration = 0;
   let inFlightTransaction: PendingTransaction | null = null;
   let deferredScoreRefresh: 'score' | 'timeContext' | null = null;
+  let deferredOrchestraRefresh = false;
+  const hasDeferredRefresh = () => deferredScoreRefresh !== null || deferredOrchestraRefresh;
   // Operation ids this queue submitted (in flight or recently acknowledged),
   // used to suppress echoes of our own operations in canonical publications.
   const trackedOperationIds = new Set<string>();
@@ -487,7 +489,7 @@ export function createProjectPatchQueue(
     }
   };
 
-  const noteDerivedScoreChanges = (patches: readonly ProjectDocumentPatch[]): void => {
+  const noteDerivedProjectChanges = (patches: readonly ProjectDocumentPatch[]): void => {
     if (patches.some((patch) => changesScoreTimeContext(patch.transport))) {
       deferredScoreRefresh = 'timeContext';
     } else if (
@@ -500,24 +502,37 @@ export function createProjectPatchQueue(
     ) {
       deferredScoreRefresh = 'score';
     }
+    if (
+      patches.some(
+        ({ orchestra }) =>
+          orchestra?.type === 'addInstrument' ||
+          orchestra?.type === 'duplicateAssignment' ||
+          orchestra?.type === 'pasteInstrument',
+      )
+    ) {
+      deferredOrchestraRefresh = true;
+    }
   };
 
-  // Wait for optimistic drafts to settle before replacing derived sections.
+  // Wait for optimistic drafts to settle before replacing canonical sections.
   // A new draft arriving during the read leaves the refresh for the next drain.
-  const refreshDerivedScore = async (isActive: () => boolean): Promise<void> => {
-    while (deferredScoreRefresh && pending.length === 0 && isActive()) {
-      const section = deferredScoreRefresh;
+  const refreshDerivedProject = async (isActive: () => boolean): Promise<void> => {
+    while (hasDeferredRefresh() && pending.length === 0 && isActive()) {
+      const scoreSection = deferredScoreRefresh;
+      const orchestra = deferredOrchestraRefresh;
       const revision = currentRevision;
       try {
         const snapshot = await dependencies.fetchCanonicalSnapshot();
         if (!isActive() || pending.length > 0) return;
         if (revision !== currentRevision) continue;
         deferredScoreRefresh = null;
+        deferredOrchestraRefresh = false;
         if (snapshot?.sessionId === currentSessionId) {
           dependencies.applyCanonicalSnapshot(
             {
-              score: snapshot.score,
-              ...(section === 'timeContext' ? { blueLive: snapshot.blueLive } : {}),
+              ...(scoreSection ? { score: snapshot.score } : {}),
+              ...(scoreSection === 'timeContext' ? { blueLive: snapshot.blueLive } : {}),
+              ...(orchestra ? { orchestra: snapshot.orchestra } : {}),
             },
             true,
           );
@@ -837,7 +852,7 @@ export function createProjectPatchQueue(
         throw new Error(message);
       }
 
-      noteDerivedScoreChanges(patches);
+      noteDerivedProjectChanges(patches);
       if (receiptRequiresCanonicalProjectRefresh(patches, receipt)) {
         try {
           const snapshot = await dependencies.fetchCanonicalSnapshot();
@@ -872,7 +887,7 @@ export function createProjectPatchQueue(
     if (inFlight) return inFlight;
     const generation = submissionGeneration;
     inFlight = drain()
-      .then(() => refreshDerivedScore(() => generation === submissionGeneration))
+      .then(() => refreshDerivedProject(() => generation === submissionGeneration))
       .finally(() => {
         inFlight = null;
       });
@@ -894,7 +909,7 @@ export function createProjectPatchQueue(
       );
     }
     clearTimer();
-    if (deferredScoreRefresh && !inFlight && pending.length === 0) await start();
+    if (hasDeferredRefresh() && !inFlight && pending.length === 0) await start();
     while (!boundary && (inFlight || pending.length > 0)) {
       await (inFlight ?? start());
     }
@@ -1004,7 +1019,7 @@ export function createProjectPatchQueue(
               : 'Track instrument change was not applied; the project may have changed. Please try again.';
             throw new Error(message);
           }
-          noteDerivedScoreChanges(patches);
+          noteDerivedProjectChanges(patches);
           if (patchesRequireCanonicalProjectRefresh(patches)) {
             try {
               const snapshot = await dependencies.fetchCanonicalSnapshot();
@@ -1044,7 +1059,7 @@ export function createProjectPatchQueue(
       }
       if (!isActive()) return;
       boundaryPendingTransactions = [];
-      await refreshDerivedScore(isActive);
+      await refreshDerivedProject(isActive);
       if (!isActive()) return;
 
       const unresolvedPrefixCount = countPendingPatches([...blockedTransactions, ...pending]);
@@ -1082,7 +1097,7 @@ export function createProjectPatchQueue(
     boundaryPendingTransactions = [];
     boundary = null;
     boundaryDrain = null;
-    if (pending.length > 0 || deferredScoreRefresh) {
+    if (pending.length > 0 || hasDeferredRefresh()) {
       // Drafts accumulated during the pause resume through the normal flush
       // timer so main revalidates them against the released revision base.
       schedule();
@@ -1134,6 +1149,7 @@ export function createProjectPatchQueue(
       boundaryPendingTransactions = [];
       inFlightTransaction = null;
       deferredScoreRefresh = null;
+      deferredOrchestraRefresh = false;
       pending = [];
       blockedTransactions = [];
       publishConflicts();
@@ -1162,6 +1178,7 @@ export function createProjectPatchQueue(
         boundaryPendingTransactions = [];
         inFlightTransaction = null;
         deferredScoreRefresh = null;
+        deferredOrchestraRefresh = false;
         pending = [];
         blockedTransactions = [];
         publishConflicts();
@@ -1210,6 +1227,7 @@ export function createProjectPatchQueue(
       boundaryPendingTransactions = [];
       inFlightTransaction = null;
       deferredScoreRefresh = null;
+      deferredOrchestraRefresh = false;
       dirtyBaseline = null;
       sequenceChanged = false;
     },

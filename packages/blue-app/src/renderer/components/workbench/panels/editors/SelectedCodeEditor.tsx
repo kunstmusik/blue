@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useCallback, useState } from 'react';
+import React, { useEffect, useRef, useCallback, useImperativeHandle, useState } from 'react';
 import {
   EditorView,
   lineNumbers,
@@ -24,7 +24,12 @@ import {
 } from '@codemirror/language';
 import { history, historyKeymap, defaultKeymap } from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
-import { closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
+import {
+  closeBrackets,
+  closeBracketsKeymap,
+  completionKeymap,
+  completionStatus,
+} from '@codemirror/autocomplete';
 import { lintKeymap } from '@codemirror/lint';
 import { Compartment, EditorState, Transaction, type Extension } from '@codemirror/state';
 import type { ViewUpdate } from '@codemirror/view';
@@ -264,6 +269,7 @@ export function createEditorSetupExtensions(
 
 export default function SelectedCodeEditor({
   value,
+  inputRef,
   placeholder,
   ariaLabel,
   active = true,
@@ -412,6 +418,20 @@ export default function SelectedCodeEditor({
     }
     flushPendingChange();
   }, [flushPendingChange]);
+
+  useImperativeHandle(
+    inputRef,
+    () => ({
+      readText: () => viewRef.current?.state.doc.toString() ?? null,
+      canUseShortcut: () => {
+        const view = viewRef.current;
+        return (
+          !!view?.hasFocus && !isComposingRef.current && completionStatus(view.state) !== 'active'
+        );
+      },
+    }),
+    [],
+  );
 
   const publishHistoryAvailability = useCallback(() => {
     const ownerDocument = containerRef.current?.ownerDocument;

@@ -727,10 +727,10 @@ export function applyOrchestraPatchSnapshot(
         duplicatedInstrument.assignmentId = assignmentId;
         const nextRows = cloneArrangementRowsForMutation(next);
         const nextInstruments = cloneInstrumentsForMutation(next);
-        nextRows.push({
-          ...sourceRow,
-          assignmentId,
-        });
+        const duplicatedRow = { ...sourceRow, assignmentId };
+        // The new row cannot target audio until main acknowledges its own identity.
+        delete duplicatedRow.liveOrchestraOwnerKey;
+        nextRows.push(duplicatedRow);
         nextInstruments.push(duplicatedInstrument);
       }
       break;

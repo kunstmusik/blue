@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import type {
   BlueSynthBuilderInstrumentSnapshot,
   InstrumentPatch,
 } from '../../../../../../shared/project-editor';
 import SelectedCodeEditor from '../../editors/SelectedCodeEditor';
+import type { SelectedCodeEditorInput } from '../../editors/editor-adapter-types';
 import { toUdoCompletionDefinitions } from '../../editors/udo-completion-scope';
 import { createBsbReplacementKeys } from './bsb-completions';
 import type { SelectedInstrumentEditorProps } from '../types';
@@ -25,12 +26,25 @@ export default function BSBCodeEditor({
   projectUdos,
   readOnly = false,
   toolbarEnd,
+  onBodyInput,
+  onApplyShortcut,
 }: SelectedInstrumentEditorProps & {
   instrument: BlueSynthBuilderInstrumentSnapshot;
   readOnly?: boolean;
   toolbarEnd?: React.ReactNode;
+  onBodyInput?: (input: SelectedCodeEditorInput | null) => void;
+  onApplyShortcut?: (event: React.KeyboardEvent) => void;
 }): React.ReactElement {
   const [activeTab, setActiveTab] = useState<BsbCodeTab>('instrumentText');
+  const codeInputs = useRef<Partial<Record<BsbCodeTab, SelectedCodeEditorInput | null>>>({});
+  const inputRefs = useMemo(
+    () =>
+      BSB_CODE_TABS.map(({ key }) => (input: SelectedCodeEditorInput | null) => {
+        codeInputs.current[key] = input;
+        if (key === 'instrumentText') onBodyInput?.(input);
+      }),
+    [onBodyInput],
+  );
   const objectNamesSignature = instrument.objectNames.join('\u0000');
   const bsbReplacementKeys = useMemo(
     () => createBsbReplacementKeys(instrument.objectNames),
@@ -49,7 +63,7 @@ export default function BSBCodeEditor({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="relative min-h-0 flex-1">
-        {BSB_CODE_TABS.map((tab) => {
+        {BSB_CODE_TABS.map((tab, index) => {
           const isActive = activeTab === tab.key;
           return (
             <div
@@ -59,8 +73,16 @@ export default function BSBCodeEditor({
               }
               aria-hidden={!isActive}
               style={{ visibility: isActive ? 'visible' : 'hidden' }}
+              onKeyDownCapture={
+                isActive && onApplyShortcut
+                  ? (event) => {
+                      if (codeInputs.current[tab.key]?.canUseShortcut()) onApplyShortcut(event);
+                    }
+                  : undefined
+              }
             >
               <SelectedCodeEditor
+                inputRef={onApplyShortcut ? inputRefs[index] : undefined}
                 active={isActive}
                 readOnly={readOnly}
                 value={instrument[tab.key]}
@@ -86,7 +108,7 @@ export default function BSBCodeEditor({
         })}
       </div>
       <div className="border-t border-blue-border bg-app-surface-strong px-2">
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1" onKeyDownCapture={onApplyShortcut}>
           {BSB_CODE_TABS.map((tab) => (
             <button
               key={tab.key}

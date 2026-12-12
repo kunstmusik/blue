@@ -5,6 +5,7 @@ import BSBInterfaceEditor from './bsb/BSBInterfaceEditor';
 import BSBUDOPanel from './bsb/BSBUDOPanel';
 import type { SelectedInstrumentEditorProps } from './types';
 import { cn } from '../../../../lib/cn';
+import type { SelectedCodeEditorInput } from '../editors/editor-adapter-types';
 
 type BsbEditorTab = 'interface' | 'code' | 'udo';
 
@@ -14,15 +15,19 @@ function BlueSynthBuilderEditor({
   onOrchestraPatch,
   projectUdos,
   embeddedUdoTarget,
+  onBodyInput,
+  onApplyShortcut,
 }: SelectedInstrumentEditorProps & {
   instrument: BlueSynthBuilderInstrumentSnapshot;
+  onBodyInput?: (input: SelectedCodeEditorInput | null) => void;
+  onApplyShortcut?: (event: React.KeyboardEvent) => void;
 }): React.ReactElement {
   const [activeTab, setActiveTab] = useState<BsbEditorTab>('interface');
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-blue-bg">
       <div className="border-b border-blue-border bg-app-surface-strong px-2">
-        <div className="flex items-end gap-1">
+        <div className="flex items-end gap-1" onKeyDownCapture={onApplyShortcut}>
           <button
             type="button"
             data-bsb-editor-tab="interface"
@@ -68,6 +73,7 @@ function BlueSynthBuilderEditor({
         <div
           className={activeTab === 'interface' ? 'h-full' : 'hidden'}
           aria-hidden={activeTab !== 'interface'}
+          onKeyDownCapture={onApplyShortcut}
         >
           <BSBInterfaceEditor instrument={instrument} onInstrumentPatch={onInstrumentPatch} />
         </div>
@@ -80,6 +86,8 @@ function BlueSynthBuilderEditor({
             projectUdos={projectUdos}
             onInstrumentPatch={onInstrumentPatch}
             onOrchestraPatch={onOrchestraPatch}
+            onBodyInput={onBodyInput}
+            onApplyShortcut={onApplyShortcut}
           />
         </div>
         <div
