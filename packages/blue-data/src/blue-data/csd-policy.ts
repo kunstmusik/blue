@@ -1,5 +1,14 @@
 import type { BlueData } from '../blue-data';
 import type { PerformedMixerProgram } from './csd-performed-mixer';
+import { qualifyFixedCode, useMusicalClock } from './live-orchestra-fixed-bsb';
+import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
+import {
+  capturedLiveOrchestraBodies,
+  prepareLiveOrchestraLayout,
+  requiresPinnedAddress,
+  type LiveOrchestraCompileOptions,
+  type LiveOrchestraPlan,
+} from './live-orchestra-plan';
 import { Arrangement } from '../arrangement';
 import { ProjectProperties } from '../project-properties';
 import { GlobalOrcSco } from '../global-orc-sco';
@@ -18,6 +27,7 @@ import {
   finalizeSoundInstruments,
 } from '../sound-objects/sound-occurrences';
 import { Mixer } from '../mixer/mixer';
+import { Effect } from '../mixer/effect';
 import {
   formatMixerStringLiteral,
   prepareLiveMixerBindings,
@@ -84,6 +94,7 @@ import {
   appendParameterAutomationNotes,
   appendParameterScore,
   addScoreNote,
+  pinLiveOrchestraMixer,
   buildProjectInfo,
   createRenderSnapshot,
   createRenderEndInstrument,
@@ -105,6 +116,10 @@ export type RenderCsdResult = {
   csdText: string;
   /** Interactive graph and generated channels, present when negotiated by the realtime host. */
   liveMixer?: LiveMixerManifest;
+  /** Optional ordered source layout for negotiated shared playback, when qualified. */
+  liveOrchestra?: LiveOrchestraPlan;
+  /** Reason a requested live Orchestra layout fell back to the ordinary startup program. */
+  liveOrchestraUnavailable?: string;
   /** Stable effect channels driven by stock Score parameter instruments in this shared session. */
   sharedEffectAutomation?: readonly string[];
   /** Immutable startup material for an interactive whole-CSD or scheduler-owned performance. */
@@ -184,6 +199,9 @@ interface StandardCSDState {
   sharedAutomationTargets: number[];
   sharedEffectAutomation?: readonly string[];
   liveMixer?: LiveMixerCompileOptions;
+  liveOrchestra?: LiveOrchestraCompileOptions;
+  orchestraNotes?: NoteList;
+  readonly liveOrchestraHelpers: Set<number>;
   effectBindings?: ReturnType<typeof prepareLiveMixerBindings>;
   performedMixer?: PerformedMixerProgram;
   clonedArrangement: Arrangement;
@@ -232,6 +250,7 @@ function createStandardCSDState(
   runtimeClips = false,
   sharedPlayback = false,
   liveMixer?: LiveMixerCompileOptions,
+  liveOrchestra?: LiveOrchestraCompileOptions,
 ): StandardCSDState {
   const {
     arrangement: clonedArrangement,
@@ -241,6 +260,7 @@ function createStandardCSDState(
   } = createRenderSnapshot(blueData, session, runtimeClient, layoutManifest, liveMixer);
   if (runtimeClips) compiledClipTargets.set(compileData, new Set());
   if (sharedPlayback) sharedPlaybackCompilations.add(compileData);
+  if (sharedPlayback && liveOrchestra) capturedLiveOrchestraBodies.set(compileData, []);
   return {
     blueData,
     profile,
@@ -248,7 +268,9 @@ function createStandardCSDState(
     runtimeClips,
     sharedPlayback,
     sharedAutomationTargets: [],
+    liveOrchestraHelpers: new Set(),
     liveMixer: clonedMixer.isEnabled() ? liveMixer : undefined,
+    liveOrchestra,
     clonedArrangement,
     clonedTables,
     clonedMixer,
@@ -563,6 +585,7 @@ function prepareStandardCSDOrchestraInputs(
     const sourceId = compileData.getInstrSourceId(instrument);
     if (sourceId && /^\d+$/.test(sourceId)) {
       const instrId = clonedArrangement.addInstrumentAtEnd(instrument);
+      if (state.liveOrchestra) state.liveOrchestraHelpers.add(instrId);
       addScoreNote(blueData, noteList, `i${instrId} 0 ${globalDur}`);
     } else {
       const alwaysOnId = `${sourceId ?? 'unknown'}_alwaysOn`;
@@ -710,6 +733,184 @@ function buildStartupDependencySignature(
   );
 }
 
+function buildOptionalLiveOrchestra(
+  state: StandardCSDState,
+  inputs: StandardCSDOrchestraInputs,
+  scoreText: string,
+  orc: string,
+) {
+  const options = state.liveOrchestra;
+  const compiled = capturedLiveOrchestraBodies.get(state.compileData);
+  if (!options || !compiled) return undefined;
+  const { blueData, clonedMixer } = state;
+  const props = blueData.getProjectProperties();
+  const block = Number(props.ksmps);
+  if (
+    state.nchnls !== 2 ||
+    ![44100, 48000].includes(Number(props.sampleRate)) ||
+    !Number.isInteger(block) ||
+    block < 1 ||
+    block > 1024 ||
+    (block & (block - 1)) !== 0
+  ) {
+    throw new Error(
+      'Live Orchestra requires shared stereo playback at 44.1 or 48 kHz and a power-of-two ksmps from 1 to 1024.',
+    );
+  }
+  if (
+    blueData.getGlobalOrcSco().getGlobalOrc().trim() ||
+    blueData.getTableSet().getAllTables().trim() ||
+    blueData.getOpcodeList().size() ||
+    state.baseGlobalSco.split(/\r?\n/).some((line) => {
+      const statement = line.split(';', 1)[0]!.trim();
+      return statement && !/^t[ \t]+[+\d.eE \t-]+$/.test(statement);
+    })
+  ) {
+    throw new Error(
+      'Live Orchestra requires reopening audio for authored global code, tables or startup Score events.',
+    );
+  }
+  // Named cold runners execute only as inline instances in BlueMixer. The
+  // separate cleanup helpers touch detached instances only. All generated
+  // helpers fit below the first widened address; no helper can claim a slot.
+  const mixerNames = [...inputs.mixerInstruments.matchAll(/^[ \t]*instr[ \t]+(\S+)/gm)].map(
+    (match) => match[1]!,
+  );
+  if (
+    mixerNames.length >= 63 ||
+    mixerNames.some(
+      (name) =>
+        name !== 'BlueMixer' &&
+        !(
+          inputs.liveMixer?.coldInstrumentBank &&
+          /^\+blueMixerCold(?:Runner|Cleanup)(?:[0-9]|1[0-5])$/.test(name)
+        ),
+    )
+  ) {
+    throw new Error('Live Orchestra cannot pin unaccounted named mixer instruments.');
+  }
+  if (clonedMixer.isEnabled()) {
+    const channels = [
+      ...clonedMixer.getAllSourceChannels(),
+      ...clonedMixer.getSubChannels(),
+      clonedMixer.getMaster(),
+    ];
+    // The exact compiled mixer signature remains fixed. Also rule out mixer
+    // code with indirect access to sources whose numeric addresses move.
+    const external =
+      /[#{}]|\b(?:active|alwayson|compileorc|compilestr|event(?:_i)?|evalstr|instr|nstrnum|nstrstr|maxalloc|mute|prealloc|readscore|reinit|schedule\w*|scoreline\w*|subinstr\w*|turnoff\w*|turnon)\b/i;
+    for (const channel of channels) {
+      for (const effect of [...channel.getPreEffects(), ...channel.getPostEffects()]) {
+        if (
+          effect instanceof Effect &&
+          effect.isEnabled() &&
+          (effect.getOpcodeList().size() ||
+            external.test(effect.getCode().replace(/;[^\r\n]*/g, '')))
+        ) {
+          throw new Error(
+            'Live Orchestra cannot account for instrument references inside a mixer effect.',
+          );
+        }
+      }
+    }
+  }
+  if (compiled.map(({ text }) => text).join('') !== orc) {
+    throw new Error('Live Orchestra could not account for the entire generated orchestra.');
+  }
+  const fixedOpcodeNames: string[] = [];
+  if (compiled.some(({ assignment }) => assignment.instr instanceof BlueSynthBuilder)) {
+    qualifyFixedCode(inputs.arrangementGlobalOrc);
+    qualifyFixedCode(inputs.structuralUdoText);
+    // Only the verified prefix belongs to these instruments. Live mixer
+    // effect definitions follow it and use their original source.
+    const structuralUdoText = useMusicalClock(inputs.structuralUdoText);
+    inputs = {
+      ...inputs,
+      udoText: structuralUdoText + inputs.udoText.slice(inputs.structuralUdoText.length),
+      structuralUdoText,
+    };
+    for (const entry of inputs.structuralUdoText.matchAll(
+      /^[ \t]*opcode[ \t]+([A-Za-z_]\w*)(?=[ \t,(])/gm,
+    )) {
+      fixedOpcodeNames.push(entry[1]!);
+    }
+    for (const entry of compiled) {
+      const fixedVoice = entry.assignment.instr instanceof BlueSynthBuilder;
+      if (fixedVoice || state.liveOrchestraHelpers.has(Number(entry.assignment.arrangementId))) {
+        qualifyFixedCode(entry.expanded, fixedVoice ? 'bsb' : 'dependency');
+      }
+    }
+  }
+  // BSB voices historically kept their exact public labels. Reserve their
+  // original addresses when a fractional instance ID could lose precision.
+  const precisionSensitiveTargets = new Set<number>();
+  for (const note of state.orchestraNotes ?? []) {
+    const p1 = Number(note.getPField(1));
+    if (requiresPinnedAddress(p1)) precisionSensitiveTargets.add(Math.trunc(p1));
+  }
+  const layout = prepareLiveOrchestraLayout({
+    precisionSensitiveTargets,
+    fixedOpcodeNames,
+    authored: blueData.getArrangement().getArrangement(),
+    compiled,
+    automationTargets: new Set(state.sharedAutomationTargets),
+    trackInstrumentIds: state.compileData.getTrackInstrumentIds(),
+    sourceId: (instrument) => state.compileData.getInstrSourceId(instrument),
+    alwaysOnTargets: state.liveOrchestraHelpers,
+    mixer: clonedMixer.isEnabled(),
+    options,
+  });
+  // Mirror stock admission before replacing the ordinary startup. The highest
+  // address in a bank has the coarsest representable fractional precision.
+  for (const note of state.orchestraNotes ?? []) {
+    const p1 = Number(note.getPField(1));
+    const id = Math.trunc(p1);
+    if (layout.helpers.has(id))
+      throw new Error('Live Orchestra cannot schedule an authored note on an always-on helper.');
+    const address = layout.lastAddressById.get(id);
+    const fraction = p1 - id;
+    if (address !== undefined && address + fraction - address !== fraction) {
+      throw new Error(
+        'Live Orchestra cannot preserve this fractional instrument number exactly. Continue with ordinary playback.',
+      );
+    }
+  }
+  for (const logical of layout.helpers.keys()) {
+    const startup = new RegExp(
+      `^i[ \\t]*${logical}[ \\t]+0(?:\\.0+)?[ \\t]+-1(?:\\.0+)?[ \\t]*$`,
+      'gm',
+    );
+    if ([...scoreText.matchAll(startup)].length !== 1) {
+      throw new Error('Live Orchestra requires one stock startup note for each always-on helper.');
+    }
+    // The shared host starts the declared helper on the first musical
+    // block. A parked device must not advance its modulation before Play.
+    scoreText = scoreText.replace(startup, '');
+  }
+  if (layout.plan.mixerAddress !== undefined) {
+    const address = layout.plan.mixerAddress;
+    const actual = pinLiveOrchestraMixer(inputs.mixerInstruments, scoreText, address);
+    const fixed = pinLiveOrchestraMixer(inputs.structuralMixerInstruments, scoreText, address);
+    inputs = {
+      ...inputs,
+      mixerInstruments: actual.instruments,
+      structuralMixerInstruments: fixed.instruments,
+    };
+    scoreText = actual.score;
+  }
+  const markers = layout.markers + '\n';
+  const liveOrchestra: LiveOrchestraPlan = Object.freeze({
+    ...layout.plan,
+    fixedOpcodeNames: Object.freeze(fixedOpcodeNames),
+    fixedProgram:
+      `${JSON.stringify(layout.plan.inactivePublicIds)}\n` +
+      buildStartupDependencySignature(state, inputs, scoreText, markers + layout.fixedBody),
+  });
+  for (const logical of layout.helpers.keys())
+    compiledClipTargets.get(state.compileData)?.delete(logical);
+  return { liveOrchestra, inputs, orc: markers + layout.body, scoreText };
+}
+
 function assembleStandardCSDResult(
   state: StandardCSDState,
   inputs: StandardCSDOrchestraInputs,
@@ -730,7 +931,7 @@ function assembleStandardCSDResult(
     pannerBindings,
   } = state;
 
-  const scoreText = buildScoreText(
+  let scoreText = buildScoreText(
     blueData,
     clonedTables.getAllTables(),
     state.runtimeClips
@@ -740,6 +941,18 @@ function assembleStandardCSDResult(
         : inputs.globalSco,
     noteList,
   );
+  let liveOrchestra: LiveOrchestraPlan | undefined;
+  let liveOrchestraUnavailable: string | undefined;
+  if (state.liveOrchestra) {
+    try {
+      const layout = buildOptionalLiveOrchestra(state, inputs, scoreText, orc);
+      if (layout) ({ liveOrchestra, inputs, scoreText, orc } = layout);
+      else
+        liveOrchestraUnavailable = 'Live Orchestra requires the shared Score and Clips scheduler.';
+    } catch (error) {
+      liveOrchestraUnavailable = error instanceof Error ? error.message : String(error);
+    }
+  }
   const projectInfo = buildProjectInfo(blueData);
 
   const csdText =
@@ -780,6 +993,8 @@ function assembleStandardCSDResult(
       csdText,
       ...(state.sharedEffectAutomation && { sharedEffectAutomation: state.sharedEffectAutomation }),
       ...(inputs.liveMixer ? { liveMixer: inputs.liveMixer, startupDependencySignature } : {}),
+      ...(liveOrchestra ? { liveOrchestra, startupDependencySignature } : {}),
+      ...(liveOrchestraUnavailable ? { liveOrchestraUnavailable } : {}),
       parameters: inputs.allParameters,
       stringChannels: inputs.allStringChannels,
       midiInstrumentTargets: [],
@@ -839,6 +1054,7 @@ export function buildRuntimeScoreCSD(
   generateClips?: (compileData: CompileData, options: ScoreGenerationOptions) => void,
   sharedPlayback = false,
   liveMixer?: LiveMixerCompileOptions,
+  liveOrchestra?: LiveOrchestraCompileOptions,
 ) {
   let events = new NoteList();
   let enabledTargets = new Set<number>();
@@ -855,6 +1071,7 @@ export function buildRuntimeScoreCSD(
       sharedPlayback,
       captureEvents: (notes, state) => {
         events = notes;
+        if (state.liveOrchestra) state.orchestraNotes = notes;
         enabledTargets =
           compiledClipTargets.get(state.compileData) ??
           new Set(
@@ -869,6 +1086,8 @@ export function buildRuntimeScoreCSD(
     },
     undefined,
     liveMixer,
+    undefined,
+    liveOrchestra,
   );
   return { startup, events, enabledTargets, startupDependencySignature };
 }
@@ -1023,6 +1242,7 @@ function buildStandardCSDSync(
   },
   liveMixer?: LiveMixerCompileOptions,
   performedMixer?: PerformedMixerProgram,
+  liveOrchestra?: LiveOrchestraCompileOptions,
 ): RenderCsdResult {
   const state = createStandardCSDState(
     blueData,
@@ -1035,6 +1255,7 @@ function buildStandardCSDSync(
     runtime?.sharedPlayback || runtime?.generateClips !== undefined,
     runtime?.sharedPlayback,
     liveMixer,
+    liveOrchestra,
   );
   state.performedMixer = performedMixer;
   let generationError: unknown = null;
@@ -1127,6 +1348,7 @@ export function buildRuntimeClipCSDAsync(
   session?: JavaScriptSession,
   runtimeClient?: JavaRuntimeClientContract | null,
   liveMixer?: LiveMixerCompileOptions,
+  liveOrchestra?: LiveOrchestraCompileOptions,
 ) {
   return buildStandardCSDWithRuntimeAsync(
     data,
@@ -1140,6 +1362,7 @@ export function buildRuntimeClipCSDAsync(
       generate(compileData, options);
     },
     liveMixer,
+    liveOrchestra,
   ).then(({ result: startup, startupDependencySignature }) => ({
     startup,
     startupDependencySignature,
@@ -1155,6 +1378,7 @@ async function buildStandardCSDWithRuntimeAsync(
   layoutManifest?: AudioLayoutManifest | null,
   generateClips?: ClipGeneration,
   liveMixer?: LiveMixerCompileOptions,
+  liveOrchestra?: LiveOrchestraCompileOptions,
 ) {
   const state = createStandardCSDState(
     blueData,
@@ -1167,6 +1391,7 @@ async function buildStandardCSDWithRuntimeAsync(
     !!generateClips,
     false,
     liveMixer,
+    liveOrchestra,
   );
   let generationError: unknown = null;
   const logPrefix = profile === 'disk' ? '[BlueData.toDiskCSDAsync]' : '[BlueData.toCSDAsync]';

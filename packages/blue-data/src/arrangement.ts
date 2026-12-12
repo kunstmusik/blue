@@ -23,6 +23,8 @@ import {
   sharedPlaybackCompilations,
 } from './score/runtime-score-provenance';
 import type { CopyMode } from './deep-copyable';
+import { parseBlueMixerOut } from './blue-data/blue-mixer-out';
+import { capturedLiveOrchestraBodies } from './blue-data/live-orchestra-plan';
 
 /** Ordered assignments mapping Csound instrument IDs to project instruments. */
 export class Arrangement {
@@ -148,28 +150,29 @@ export class Arrangement {
     return true;
   }
 
-  /** Changes the enabled flag and/or ID. A blank or duplicate new ID is ignored. Returns whether any change was applied. */
+  /**
+   * Atomically changes the enabled flag and/or ID, trimming the proposed ID.
+   * Returns false without mutation for a missing assignment, a blank or duplicate ID, or an unchanged assignment.
+   */
   updateAssignment(
     arrangementId: string,
     patch: { enabled?: boolean; nextArrangementId?: string },
   ): boolean {
     const assignment = this.arrangement.find((ia) => ia.arrangementId === arrangementId);
     if (!assignment) return false;
-    let changed = false;
-    if (patch.enabled !== undefined && assignment.enabled !== patch.enabled) {
-      assignment.enabled = patch.enabled;
-      changed = true;
+
+    const nextId = patch.nextArrangementId?.trim();
+    const renumber = nextId !== undefined && nextId !== assignment.arrangementId;
+    if (nextId === '' || (renumber && this.arrangement.some((ia) => ia.arrangementId === nextId))) {
+      return false;
     }
-    if (patch.nextArrangementId !== undefined && patch.nextArrangementId.trim()) {
-      const nextArrangementId = patch.nextArrangementId.trim();
-      const duplicate = this.arrangement.some(
-        (ia) => ia !== assignment && ia.arrangementId === nextArrangementId,
-      );
-      if (!duplicate && assignment.arrangementId !== nextArrangementId) {
-        assignment.arrangementId = nextArrangementId;
-        this.sort();
-        changed = true;
-      }
+
+    const enabled = patch.enabled ?? assignment.enabled;
+    const changed = assignment.enabled !== enabled || renumber;
+    assignment.enabled = enabled;
+    if (renumber) {
+      assignment.arrangementId = nextId;
+      this.sort();
     }
     return changed;
   }
@@ -196,6 +199,7 @@ export class Arrangement {
     compileData: CompileData,
     ia: InstrumentAssignment,
     transformed: string,
+    mixer?: Mixer,
   ): string {
     if (/[\r\n]/.test(ia.arrangementId)) {
       throw new Error('Arrangement instrument IDs must occupy one line.');
@@ -225,7 +229,25 @@ export class Arrangement {
       entry = `;@blue-score-voice ${ia.arrangementId}\n`;
       exit = ';@blue-score-end\n';
     }
-    return `\tinstr ${ia.arrangementId}\t;${name}\n${entry}${transformed}${exit}\tendin\n\n`;
+    const text = `\tinstr ${ia.arrangementId}\t;${name}\n${entry}${transformed}${exit}\tendin\n\n`;
+    const bodies = capturedLiveOrchestraBodies.get(compileData);
+    if (bodies) {
+      const channel = mixer?.isEnabled()
+        ? this.getChannelForArrangementId(mixer, ia.arrangementId, compileData)
+        : undefined;
+      bodies.push({
+        assignment: ia,
+        expanded: transformed,
+        route: mixer?.isEnabled()
+          ? [
+              this.getMixerVariable(compileData, mixer, channel, 0),
+              this.getMixerVariable(compileData, mixer, channel, 1),
+            ]
+          : null,
+        text,
+      });
+    }
+    return text;
   }
 
   /**
@@ -272,7 +294,7 @@ export class Arrangement {
         nchnls,
       );
 
-      buffer.push(this.emitInstrument(compileData, ia, transformed));
+      buffer.push(this.emitInstrument(compileData, ia, transformed, mixer));
     }
 
     return buffer.join('');
@@ -305,7 +327,7 @@ export class Arrangement {
         nchnls,
       );
 
-      buffer.push(this.emitInstrument(compileData, ia, transformed));
+      buffer.push(this.emitInstrument(compileData, ia, transformed, mixer));
     }
 
     return buffer.join('');
@@ -549,64 +571,6 @@ export class Arrangement {
   static loadFromXMLWithLibrary(data: Element, _iLibrary: unknown): Arrangement {
     return Arrangement.loadFromXML(data);
   }
-}
-
-// Split only at the call's top level; arguments can contain Csound expressions
-// and quoted bus names with commas or comment characters.
-export function parseBlueMixerOut(line: string): {
-  args: string[];
-  comment: string;
-} {
-  const text = line.trim().substring(12);
-  let quoted = false;
-  let escaped = false;
-  let depth = 0;
-  let outerEnd = -1;
-  let commentStart = text.length;
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (quoted) {
-      if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
-      else if (char === '"') quoted = false;
-    } else if (char === '"') quoted = true;
-    else if (char === ';' || (char === '/' && text[i + 1] === '/')) {
-      commentStart = i;
-      break;
-    } else if (char === '(') depth++;
-    else if (char === ')') {
-      depth--;
-      if (depth === 0 && outerEnd < 0) outerEnd = i;
-    }
-  }
-
-  let argsText = text.slice(0, commentStart);
-  const trimmed = argsText.trim();
-  const leading = argsText.indexOf('(');
-  const parenthesized = trimmed.startsWith('(') && outerEnd === leading + trimmed.length - 1;
-  if (parenthesized) argsText = trimmed.slice(1, -1);
-
-  const args: string[] = [];
-  quoted = false;
-  escaped = false;
-  depth = 0;
-  let start = 0;
-  for (let i = 0; i < argsText.length; i++) {
-    const char = argsText[i];
-    if (quoted) {
-      if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
-      else if (char === '"') quoted = false;
-    } else if (char === '"') quoted = true;
-    else if (char === '(' || char === '[' || char === '{') depth++;
-    else if (char === ')' || char === ']' || char === '}') depth--;
-    else if (char === ',' && depth === 0) {
-      args.push(argsText.slice(start, i));
-      start = i + 1;
-    }
-  }
-  args.push(argsText.slice(start));
-  return { args, comment: text.slice(commentStart) };
 }
 
 function parseNumericArrangementId(arrangementId: string): number | null {

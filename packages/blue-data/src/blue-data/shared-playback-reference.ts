@@ -16,6 +16,7 @@ import { TimePosition } from '../time/time-position';
 import { readAudioClipScoreTempo } from '../utilities/csd-render';
 import { buildPerformedDiskCSD } from './csd-policy';
 import { PerformedMixerProgram, type PerformedMixerAction } from './csd-performed-mixer';
+import { buildPerformedOrchestra, type PerformedOrchestraAction } from './csd-performed-orchestra';
 import { buildParameterInits, getRenderWindow } from './csd-parameter-score';
 
 export interface PerformedScoreAction {
@@ -52,6 +53,7 @@ export type PerformedTimelineAction = {
   | { readonly kind: 'stop' }
   | { readonly kind: 'revision'; readonly revision: bigint }
   | (PerformedMixerAction & { readonly kind: 'mixer' })
+  | PerformedOrchestraAction
 );
 
 /** A monotonic performed run with authored project positions and accepted snapshots. */
@@ -687,7 +689,7 @@ function planTimeline(data: BlueData, timeline: PerformedScoreTimeline, quantum:
       for (const clip of activeClips.values()) clip.to = from;
       activeClips.clear();
       sources.clear();
-    } else if (action.kind !== 'mixer') {
+    } else if (action.kind !== 'mixer' && action.kind !== 'orchestra') {
       if (!validBeat(action.beat))
         throw new Error('Transport entry requires a valid authored beat.');
       if (action.kind === 'join-score') score = true;
@@ -785,6 +787,7 @@ function buildTimelineReference(
   const clipFrame = (beat: number) =>
     standaloneClips ? Math.ceil((beat * framesPerBeat - 1e-7) / quantum) * quantum : toFrame(beat);
   const mixerActions = timeline.actions.filter((action) => action.kind === 'mixer');
+  const orchestraActions = timeline.actions.filter((action) => action.kind === 'orchestra');
   const mixerAutomationClock = {
     endFrame: timeline.endFrame,
     beatAtFrame(frame: number) {
@@ -1124,10 +1127,16 @@ function buildTimelineReference(
   }
   const warmupBeats = warmupFrames / framesPerBeat;
   const mixerTail = data.getMixer().isEnabled() ? data.getMixer().getExtraRenderTime() : 0;
+  // With no mixer tail, reaching a bounded Score end still consumes the final
+  // scheduler dispatch window. Capture closes at the following block boundary.
+  const finalDirectBlock = boundedEnd !== undefined && mixerTail === 0 ? quantum : 0;
   const endBeat =
     boundedEnd === undefined
       ? timeline.endFrame / framesPerBeat + warmupBeats + mixerTail
-      : (toFrame(toOutputBeat(finalWindow, boundedEnd) + mixerTail) + warmupFrames) / framesPerBeat;
+      : (toFrame(toOutputBeat(finalWindow, boundedEnd) + mixerTail) +
+          warmupFrames +
+          finalDirectBlock) /
+        framesPerBeat;
   const automationTargets = new Set(initial.automation.map(({ note }) => note.getPField(1)));
   const infra = stockScore.split(/\r?\n/).flatMap((line) => {
     const row = line.trim();
@@ -1242,6 +1251,14 @@ function buildTimelineReference(
       `instr ${endInstrument}\nexitnow\nendin\n\n</CsInstruments>`,
     );
   }
+  stockCsd = buildPerformedOrchestra(
+    stockCsd,
+    data,
+    initial.orchestra,
+    orchestraActions,
+    notes,
+    (version) => compile(version).orchestra,
+  );
   return {
     csdText: insertStockReleases(
       isolateStockStretchReaders(preserveProcessedPassPhase(stockCsd), notes),

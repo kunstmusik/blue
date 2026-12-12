@@ -57,6 +57,7 @@ import {
   registerPreparedClipAudio,
 } from '../score/track/track-audio-playback';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
+import { retainSharedStartupTracks } from '../score/shared-startup-tracks';
 import { FrozenSoundObject } from '../sound-objects/frozen-sound-object';
 import { GenericScore } from '../sound-objects/generic-score';
 import { Instance } from '../sound-objects/instance';
@@ -585,6 +586,8 @@ export function needsPreparedClipAudio(clip: AudioClip): boolean {
 
 /** Disposable audio prepared by the host for selected Clips that cannot stream in place. */
 export interface ClipPlaybackOptions extends RuntimeScoreOptions {
+  /** Original Track order when launching against a running shared host. New note-only Tracks reuse the existing graph. */
+  readonly startupTrackIds?: readonly string[];
   /** Verified private playback filenames, keyed by occupied bin ID. */
   readonly preparedAudioByClipId?: ReadonlyMap<string, string>;
   /** Include the project-rate frame range for AudioClip readers in the shared orchestra. */
@@ -1535,6 +1538,7 @@ function clipPlan(
   const snapshot = data.deepCopyWithoutScoreLayers('history');
   if (options.liveMixer)
     copyMixerRuntimeIdentities(data.getMixer(), snapshot.getMixer(), options.liveMixer);
+  if (options.startupTrackIds) retainSharedStartupTracks(data, snapshot, options.startupTrackIds);
   snapshot.setRenderStartTime(0);
   snapshot.setRenderEndTime(-1);
   const score = snapshot.getScore();
@@ -1592,7 +1596,12 @@ function clipPlan(
     emittedTargets = compiledClipTargets.get(compileData);
 
     setRuntimeScoreSources(compileData, new Map());
-    prepareClipAudioReaders(compileData, tracks.keys(), context, secondsPerBeat);
+    prepareClipAudioReaders(
+      compileData,
+      options.startupTrackIds ?? tracks.keys(),
+      context,
+      secondsPerBeat,
+    );
   };
   const generate = (compileData: CompileData, scoreOptions: ScoreGenerationOptions) => {
     const prepareEvents = (cell: OccupiedCell, allowEmptyCycle: boolean) => {
@@ -1759,6 +1768,7 @@ export function prepareClipPlayback(
         plan.generate,
         false,
         options.liveMixer,
+        options.liveOrchestra,
       ),
     );
   } catch (error) {
@@ -1814,6 +1824,7 @@ export async function prepareClipPlaybackAsync(
         session,
         runtimeClient,
         options.liveMixer,
+        options.liveOrchestra,
       ),
     );
   } catch (error) {

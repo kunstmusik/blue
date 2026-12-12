@@ -5,6 +5,7 @@ import { usesScoreAudioClipTable } from '../blue-data/csd-audio-clip-score';
 import { getEffectiveTrackLayerMuteSoloMode } from '../blue-data/csd-disk-pruning';
 import { copyMixerRuntimeIdentities, getNchnls } from '../blue-data/csd-parameter-score';
 import type { LiveMixerCompileOptions } from '../mixer/live-mixer-plan';
+import { resolveMixerGateIntent } from '../mixer/mute-solo-policy';
 import { buildRuntimeScoreCSD, type RenderCsdResult } from '../blue-data/csd-policy';
 import { GenericInstrument } from '../instruments/generic-instrument';
 import type { Instrument } from '../instruments/instrument';
@@ -44,6 +45,8 @@ import {
 } from './runtime-score-provenance';
 import type { Score } from './score';
 import { prepareClipAudioReaders, registerPreparedClipAudio } from './track/track-audio-playback';
+import { retainSharedStartupTracks } from './shared-startup-tracks';
+import type { LiveOrchestraCompileOptions } from '../blue-data/live-orchestra-plan';
 import { TrackLayerGroup } from './track/track-layer-group';
 
 /** A tempo point in project beat coordinates, with the segment curve to the next point. */
@@ -103,6 +106,8 @@ export interface RuntimeScoreOptions {
   readonly layoutManifest?: AudioLayoutManifest | null;
   /** Negotiated options for the host-native interactive mixer. */
   readonly liveMixer?: LiveMixerCompileOptions;
+  /** Optionally attempt an ordered source layout in a negotiated shared Score and Clips session. */
+  readonly liveOrchestra?: LiveOrchestraCompileOptions;
   /**
    * Supplies unique session IDs for canonical placements and notes before they are copied.
    * Omit it for object identity within one graph or supply the host's history identity across graphs.
@@ -133,6 +138,8 @@ export type SharedScorePreparation =
       readonly scoreSource?: 'csound';
       /** Structural startup dependencies, including mixer routes and excluding mutable values. */
       readonly startupDependencySignature: string;
+      /** Gate state of the installed mixer when new unused Track strips were left out of a shared revision. */
+      readonly startupGateIntent?: ReturnType<typeof resolveMixerGateIntent>;
       /** Selected playback start in project beats. */
       readonly startBeat: number;
       /** Explicit render end or effective tracked extent in beats. Stock playback ends in Csound. */
@@ -159,6 +166,8 @@ export type SharedScorePreparation =
 
 /** Host observations and optional private readers for shared Score generation. */
 export interface SharedScoreOptions extends RuntimeScoreOptions {
+  /** Original Track order when preparing a revision against a running host. New note-only Tracks reuse the existing graph. */
+  readonly startupTrackIds?: readonly string[];
   /** Resolved playback paths for processed AudioClips, keyed by the supplied source identity. */
   readonly preparedAudioBySourceKey?: ReadonlyMap<string, string>;
   /** Earlier reader window start in project beats for a backwards seek in the same session. */
@@ -953,6 +962,8 @@ export function prepareSharedScore(
     const snapshot = data.deepCopy('history');
     if (options.liveMixer)
       copyMixerRuntimeIdentities(data.getMixer(), snapshot.getMixer(), options.liveMixer);
+    const projectedMixer =
+      options.startupTrackIds && retainSharedStartupTracks(data, snapshot, options.startupTrackIds);
     const snapshotScore = snapshot.getScore();
     snapshotScore.setTimeContext(context);
     const { placements } = collectSharedPlacements(snapshotScore, context);
@@ -994,7 +1005,12 @@ export function prepareSharedScore(
       (compileData) => {
         setRuntimeScoreSources(compileData, pianoSources);
         setSharedScoreSources(compileData, sharedSources, budget);
-        prepareClipAudioReaders(compileData, original.trackIds, context, 60 / bpm);
+        prepareClipAudioReaders(
+          compileData,
+          options.startupTrackIds ?? original.trackIds,
+          context,
+          60 / bpm,
+        );
         for (const [clip, path] of preparedAudio)
           registerPreparedClipAudio(compileData, clip, path);
       },
@@ -1003,6 +1019,7 @@ export function prepareSharedScore(
       undefined,
       true,
       options.liveMixer,
+      options.liveOrchestra,
     );
 
     const startBeat = snapshot.getRenderStartTime();
@@ -1090,6 +1107,9 @@ export function prepareSharedScore(
       eligible: true,
       startup: compiled.startup,
       startupDependencySignature: compiled.startupDependencySignature,
+      ...(projectedMixer && {
+        startupGateIntent: resolveMixerGateIntent(mixer, Boolean(compiled.startup.liveMixer)),
+      }),
       startBeat,
       endBeat: bounded ? renderEnd : extent,
       bounded,

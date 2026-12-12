@@ -19,6 +19,11 @@ import {
 } from '../test-support/shared-playback-project';
 import * as csdPolicy from './csd-policy';
 import {
+  makeLiveOrchestraFixture,
+  orchestraTestBodies,
+  orchestraTestTiming,
+} from './live-orchestra-fixtures';
+import {
   buildSharedPlaybackReference,
   type PerformedScoreAction,
   type PerformedScoreTimeline,
@@ -137,6 +142,91 @@ describe('stock performed Score reference', () => {
   const stock =
     version.status === 0 &&
     /Csound version 7\.0 \(double samples\)/.test(version.stdout + version.stderr);
+  const stockOrchestra =
+    version.status === 0 &&
+    /Csound version 7\.\d+(?:\.\d+)? \(double samples\)/.test(version.stdout + version.stderr);
+
+  it.runIf(stockOrchestra || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1').each([
+    ['score', false],
+    ['score', true],
+    ['clips', false],
+    ['clips', true],
+    ['mixed', false],
+    ['mixed', true],
+  ] as const)(
+    'restores authored field and release behavior across a %s Orchestra edit (mixing %s)',
+    (mode, mixing) => {
+      expect(stockOrchestra).toBe(true);
+      const { data, leadId, leadTrack, drumTrack, leadClipId, drumClipId, sceneId } =
+        makeLiveOrchestraFixture({ mixing });
+      const { editFrame, quantum, endFrame } = orchestraTestTiming;
+      const launch: PerformedTimelineAction = {
+        kind: 'source',
+        frame: 64 * quantum,
+        order: 0,
+        changes: [
+          {
+            trackId: leadTrack.getUniqueId(),
+            source: { kind: 'clip', sceneId, clipId: leadClipId },
+          },
+          ...(mode === 'clips'
+            ? [
+                {
+                  trackId: drumTrack.getUniqueId(),
+                  source: { kind: 'clip' as const, sceneId, clipId: drumClipId },
+                },
+              ]
+            : []),
+        ],
+      };
+      const opening: PerformedScoreTimeline = {
+        initialBeat: 0,
+        scoreParticipating: mode !== 'clips',
+        endFrame,
+        actions: mode === 'score' ? [] : [launch],
+      };
+      const edit = {
+        kind: 'orchestra' as const,
+        frame: editFrame,
+        order: 0,
+        publicId: +leadId,
+        body: orchestraTestBodies.revision,
+      };
+      const warmup = 4 * quantum;
+      const prior = [[+`${leadId}.125`, 0, quantum / orchestraTestTiming.sampleRate, 219, 0.01]];
+      const unchanged = buildSharedPlaybackReference(data, opening, undefined, warmup, prior);
+      const sound = buildSharedPlaybackReference(
+        data,
+        { ...opening, actions: [...opening.actions, edit] },
+        undefined,
+        warmup,
+        prior,
+      );
+      const wrong = buildSharedPlaybackReference(
+        data,
+        { ...opening, actions: [...opening.actions, { ...edit, frame: editFrame + quantum }] },
+        undefined,
+        warmup,
+        prior,
+      );
+      expect(sound.csdText).not.toMatch(/blueOrchestraVoice|@blue-live-orchestra/);
+      expect(sound.csdText).toContain('p4 * 2 + p1 * 0.125 + p2 * 7 + p3 * 3');
+      expect(sound.notes.filter(({ target }) => Math.trunc(target) === +leadId)).toEqual(
+        unchanged.notes.filter(({ target }) => Math.trunc(target) === +leadId),
+      );
+      expect(sound.csdText.match(new RegExp(`^\\s*instr ${leadId}\\s`, 'gm'))).toHaveLength(1);
+      const dir = mkdtempSync(join(tmpdir(), 'blue-reference-orchestra-'));
+      try {
+        const baseline = renderStock(unchanged.csdText, 'baseline', dir);
+        const performed = renderStock(sound.csdText, 'performed', dir);
+        const late = renderStock(wrong.csdText, 'late', dir);
+        expect(() => assertExactRenderAudio(baseline, performed)).toThrow(/frame \d+/);
+        expect(() => assertExactRenderAudio(performed, late)).toThrow(/frame \d+/);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.runIf(stock || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
     'keeps the original stock automation clock for an edited owner and gives a fresh copy its own clock',

@@ -1,6 +1,7 @@
 import type { BlueData } from '../blue-data';
 import { BLUE_VERSION } from '../blue-constants';
-import { Arrangement, parseBlueMixerOut } from '../arrangement';
+import { Arrangement } from '../arrangement';
+import { parseBlueMixerOut } from './blue-mixer-out';
 import { Tables } from '../tables';
 import { Note } from '../sound-objects/note';
 import { NoteList } from '../sound-objects/note-list';
@@ -284,6 +285,26 @@ export function addScoreNote(blueData: BlueData, notes: NoteList, noteText: stri
   if (note) {
     notes.add(note);
   }
+}
+
+/** Pins the single generated mixer definition and indefinite startup note on the shared path. */
+export function pinLiveOrchestraMixer(
+  instruments: string,
+  score: string,
+  address: number,
+): { instruments: string; score: string } {
+  const declaration = /^(\s*instr[ \t]+)BlueMixer(?=[ \t]*;)/gm;
+  const note = /^i[ \t]*"BlueMixer"[ \t]+0(?:\.0+)?[ \t]+-1(?:\.0+)?[ \t]*$/gm;
+  if (
+    [...instruments.matchAll(declaration)].length !== 1 ||
+    [...score.matchAll(note)].length !== 1
+  ) {
+    throw new Error('Live Orchestra requires a single generated mixer and its startup note.');
+  }
+  return {
+    instruments: instruments.replace(declaration, (_, prefix: string) => `${prefix}${address}`),
+    score: score.replace(note, `i ${address} 0 -1`),
+  };
 }
 
 /**

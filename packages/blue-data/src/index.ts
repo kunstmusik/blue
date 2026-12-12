@@ -19,6 +19,14 @@ export type {
   XmlLoadResult,
 } from './serialization/xml-load';
 export type { RenderCsdResult } from './blue-data';
+export { prepareLiveOrchestraCandidate } from './blue-data/live-orchestra-plan';
+export type {
+  LiveOrchestraCompileOptions,
+  LiveOrchestraDefinition,
+  LiveOrchestraOwner,
+  LiveOrchestraPlan,
+  LiveOrchestraRoute,
+} from './blue-data/live-orchestra-plan';
 export {
   compileLiveMixerEffect,
   describeLiveMixerEffect,
