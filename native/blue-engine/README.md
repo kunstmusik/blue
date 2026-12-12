@@ -8,9 +8,13 @@ The application uses the verified workspace artifact in development and the
 bundled resource in installed builds; a system-installed `blue-engine` is not
 required or searched for.
 
+See [Blue Engine playback and live edits](../../docs/blue-engine.md) for the
+control and audio paths, Score and Clips ownership, Csound opcode and instrument
+instances, effect lifetimes, and which project edits require a new program.
+
 ## Runtime Requirements
 
-- **Csound 7** - loaded dynamically at runtime and required only for engine-backed audio operations, not for building or opening Blue
+- **Csound 7** - Desktop staging and engine-backed audio operations load the library dynamically. Blue can open and edit projects without the runtime.
   - macOS: Install from [csound.com](https://csound.com/download.html) or `brew install csound`
   - Windows: Install from [csound.com](https://csound.com/download.html)
   - Linux: `sudo apt install csound` or equivalent
@@ -28,6 +32,9 @@ provide the Csound 7 API; Csound 6 remains unsupported. `--csound-library` and
 - Node.js and pnpm as listed in the [workspace prerequisites](../../README.md#prerequisites)
 - CMake 3.21 or newer
 - A supported C/C++ toolchain
+- Csound 7 plugin headers (`csdl.h` and `version.h`) for the voice host and live mixer.
+  A minimal sidecar can build without them. Desktop Score and Clips use the shared
+  host even for an intact Csound Score without Tracks.
 
 The first native build automatically bootstraps the committed vcpkg baseline
 into the ignored `native/blue-engine/.vcpkg/` directory. Set `VCPKG_ROOT` only
@@ -56,6 +63,21 @@ The verified executable and manifest are written to
 package before `@blue/app`. No `VCPKG_ROOT` configuration is required for a
 normal developer checkout; the first build requires network access to acquire
 the pinned vcpkg source and native dependencies.
+
+Check the built executable with `--probe-csound --json`. Look for
+`csound.runtimeScoreHost` equal to `available` and `live-mixer-v1` in
+`engine.features`. A top-level `ready: true` confirms library readiness only.
+CMake rediscovers the SDK if cached headers disappear. For a nonstandard
+installation set `CMAKE_INCLUDE_PATH` to the directory containing `csdl.h`
+and `version.h`. Desktop Release builds require the Csound 7 SDK. The
+runtime-only measurement job passes `--allow-missing-csound-sdk` to build
+a minimal sidecar without desktop features.
+
+Run `pnpm --filter @blue/app engine:stage` to check the actual packaging copy.
+The [staging script](../../packages/blue-app/scripts/stage-blue-engine.mjs)
+requires an available voice host, shared playback including stock Scores,
+and live mixer support including private instruments. Set `LIBCSOUND_PATH`
+if automatic library selection does not find the intended Csound installation.
 
 ### Build Options
 
@@ -162,10 +184,11 @@ Binary protocol over two ZeroMQ transports:
 | 0x07 | DESTROY_ENGINE           | none                                                                                                                                                                  |
 | 0x08 | GET_ENGINE_STATE         | none (response: JSON state snapshot)                                                                                                                                  |
 | 0x09 | GET_CAPABILITIES         | none (response: immutable engine/protocol/features JSON)                                                                                                              |
+| 0x0a | CREATE_OWNED_ENGINE      | 16-byte writer nonce followed by the expected launch name. A mismatch rejects creation.                                                                               |
 | 0x10 | SET_CHANNEL              | `name\0` + double value (8B)                                                                                                                                          |
 | 0x11 | GET_CHANNEL              | `name\0` (response: double value)                                                                                                                                     |
 | 0x12 | CREATE_CHANNEL           | `name\0` + initial double value (8B)                                                                                                                                  |
-| 0x13 | GET_SHM_NAME             | none (response: shared memory name as UTF-8)                                                                                                                          |
+| 0x13 | GET_SHM_NAME             | empty for the mirror name, or `launch-name-v1` for the prefixed launch name when available                                                                            |
 | 0x14 | BATCH_SET_CHANNELS       | count (u16-le) and packed name/value entries (feature `batch-channels-v1`)                                                                                            |
 | 0x15 | BATCH_GET_CHANNELS       | count (u16-le) and packed names (feature `batch-channels-v1`)                                                                                                         |
 | 0x16 | ORDERED_GATE_WRITE       | writer nonce (16B), positive write ID (u64-le), optional BATCH_SET_CHANNELS payload (feature `batch-gate-writes-v1`)                                                  |
@@ -183,22 +206,54 @@ Binary protocol over two ZeroMQ transports:
 | 0x32 | RUNTIME_SCORE_CONTROL    | `owner(16B)` + `commandId(u64-le)` + `requiredAppliedRevision(u64-le)` + `kind(u8)` + kind-specific parameters                                                        |
 | 0x33 | RUNTIME_SCORE_RETIRE     | `owner(16B)`                                                                                                                                                          |
 
-`GET_SHM_NAME` returns a mirror of current scalar control-channel state. It is not the source of truth for channel writes.
+`GET_SHM_NAME` with an empty request returns the name of the shared-memory mirror.
+The `launch-name-v1` query can return `launch-name-v1:<name>` even when the mirror is
+disabled. The client uses this identity before creating an engine on a TCP endpoint.
+
+### Clips, shared playback and live mixer commands
+
+Negotiate features before sending these additive protocol v2 requests.
+[Protocol.h](src/protocol/Protocol.h) assigns the codes. The TypeScript codecs
+describe the [standalone](../../packages/blue-engine-client/src/runtime-score-protocol.ts),
+[shared](../../packages/blue-engine-client/src/runtime-score-shared-protocol.ts) and
+[mixer](../../packages/blue-engine-client/src/mixer-revision-protocol.ts) payloads.
+
+| Code | Command                      | Purpose                                                     |
+| ---- | ---------------------------- | ----------------------------------------------------------- |
+| 0x34 | RUNTIME_SCORE_CLIPS_STATUS   | Standalone Clips readiness and playback status              |
+| 0x35 | RUNTIME_SCORE_CLIPS_FEEDBACK | Standalone Clips playback feedback                          |
+| 0x36 | RUNTIME_SCORE_SHARED_PUBLISH | Initial or revised shared playback program                  |
+| 0x37 | RUNTIME_SCORE_SHARED_CONTROL | Transport and Track source commands                         |
+| 0x38 | RUNTIME_SCORE_SHARED_READ    | Readiness, transport, Track sources, results and retirement |
+| 0x40 | MIXER_REVISION_STATUS        | Mixer readiness, active chains, ownership and capacity      |
+| 0x41 | MIXER_REVISION_PREPARE       | Revision identity, proposed chains and cold descriptors     |
+| 0x42 | MIXER_REVISION_PUBLISH       | Submit the prepared revision for block adoption             |
+| 0x43 | MIXER_REVISION_CANCEL        | Cancel a prepared or pending revision before adoption       |
+| 0x44 | MIXER_REVISION_INSPECT       | Look up the outcome of a specific request                   |
+| 0x45 | MIXER_REVISION_STRING        | Write a scoped effect string value                          |
+| 0x46 | MIXER_REVISION_NUMERIC       | Write a scoped effect numeric value                         |
 
 ### Ordered mixer gate writes
 
 A client that negotiates `batch-gate-writes-v1` installs a fresh writer nonce
-on each successful CREATE_ENGINE and START. STOP and DESTROY_ENGINE invalidate
-it. The mixer gate publisher issues one ordered write at a time per performance,
+on each successful CREATE_ENGINE or CREATE_OWNED_ENGINE and again on START.
+STOP and DESTROY_ENGINE invalidate it. The mixer gate publisher issues one
+ordered write at a time per performance,
 including each staging batch and the final commit. An empty batch body queries
 that exact write and fences it if it has not arrived. A delayed original then
-cannot change any channel. Only the latest write ID is retained. Lower IDs
-and foreign writers cannot enqueue writes.
+cannot change any channel. Lower IDs and foreign writers cannot enqueue writes.
+The handler keeps a bounded receipt ring sized for the channel mailbox plus
+32 extra entries. It skips queued writes when reusing slots.
+
+During Blue Live orchestra compilation, the handler keeps the writer and settles
+its outstanding requests against the final FIFO position. Drained writes retain
+their receipts. Discarded writes are fenced so their payloads cannot reach the
+rebuilt channel bindings. This applies even when Csound reports a compile error.
 
 A successful protocol envelope echoes the 24-byte identity followed by one
 status byte. Status 0 confirms the complete write drained from the channel
 FIFO. Status 1 reports a definitive rejection followed by its UTF-8 diagnostic.
-Status 2 confirms a previously unseen write was fenced. Status 3 reports an
+Status 2 confirms a write was fenced before application. Status 3 reports an
 expired or foreign identity. Status 4 means the audio thread has yet to drain
 the admitted write. Polling sends only the original identity. The mixer verifies
 the applied-token channel before confirming the audible vector. On an older
@@ -303,20 +358,20 @@ label and keeps the previously applied revision playing.
   or capacity failures increment `failedDispatchCount` and record
   `lastFailedTrigger`/`lastDispatchError` without dropping sounding voices;
   host tracking faults require destroying/resetting the engine instance.
-- **Voice ownership and qualification.** Blue Engine builds three native opcodes with
-  the public Csound 7 plugin SDK and registers them on the selected stock library.
-  A runtime-only instrument per qualified target reports its actual activation and
-  teardown. Blue releases the exact instance through Csound's `turnoff` opcode.
-  The original instrument entry remains available for independent input.
-- **Build and selection.** CMake detects `csdl.h` in the installed SDK. Set
-  `BLUE_CSOUND_INCLUDE_DIR` to its include directory for a nonstandard installation.
-  The library is dynamically loaded at playback. The qualified profile is macOS
-  arm64, double-precision Csound 7.0.0, stereo 48 kHz, 64-frame blocks and
-  `-+rtaudio=null -odac`. Async init, parallel performance, beat mode and
-  sample-accurate mode select whole-CSD playback. A build without the plugin
-  SDK supports standard Score and Blue Live. `BLUE_RUNTIME_SCORE_TEST_PROFILE=0`
-  forces fallback. The test override `1` permits exercising equivalent audio
-  settings on other platforms.
+- **Voice ownership.** The original Runtime Score path uses three host opcodes
+  and a runtime-only instrument per qualified target. Blue releases the exact
+  instance through Csound's `turnoff` opcode. The original instrument entry
+  remains available for independent input.
+- **Selection.** The older Score-only test profile uses macOS arm64, stereo
+  48 kHz, 64-frame blocks and `-+rtaudio=null -odac`. The
+  `BLUE_RUNTIME_SCORE_TEST_PROFILE` override affects that path. Standalone Clips
+  checks for stereo 44.1 or 48 kHz, 64-frame blocks and DAC output. Desktop
+  playback uses [shared readiness](src/engine/CsoundEngine.cpp) instead.
+  It requires a compatible double-precision host, a shared program and a valid
+  realtime output. The null backend requires `BLUE_SHARED_PLAYBACK_TEST_PROFILE=1`
+  for shared tests. See the [shared contract](../../specs/129-shared-score-clips-playback/contracts/engine.md)
+  for admission and the [mixer contract](../../specs/130-live-mixer-effects/contracts/mixer-revision.md)
+  for edit readiness and adoption.
 
 ## Test Clients
 

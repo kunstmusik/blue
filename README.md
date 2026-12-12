@@ -85,7 +85,11 @@ Vitest tests, Oxlint, and Oxfmt, so a global `vp` install is optional.
 | Java and Maven     | JDK 17+ and Maven 3+ for the Java helper                             |
 | Native build tools | CMake 3.21+ and a C/C++ toolchain                                    |
 | Quarto             | Required to build the manual and application packages                |
-| Csound 7           | Required for playback, rendering, and Csound integration tests       |
+| Csound 7           | Required for desktop staging, playback, rendering, and audio tests   |
+
+To build desktop Score and Clips playback, install the Csound 7 plugin headers
+before configuring Blue Engine. See the [native build and probe checks](native/blue-engine/README.md#building)
+and [playback architecture](docs/blue-engine.md).
 
 The native build bootstraps the repository's pinned vcpkg revision. The first
 build needs network access to download native and Java dependencies. On
