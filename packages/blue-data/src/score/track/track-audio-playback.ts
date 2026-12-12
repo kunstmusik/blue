@@ -37,6 +37,7 @@ import {
 import type { TempoMap } from '../../time/tempo-map';
 import { fadeTypeToCsound } from '../audio/fade-type';
 import {
+  isExcludedSharedScoreReader,
   recordPerformedTrackNotes,
   recordSharedScoreReader,
   sharedPlaybackCompilations,
@@ -231,6 +232,7 @@ export function generateTrackAudioPlaybackNotes(
   const adjustedEndTime = endTime - startTime;
 
   for (const clip of clips) {
+    if (isExcludedSharedScoreReader(compileData, clip)) continue;
     const excerpt = clip.getExcerpt();
     if (secondsPerBeat === undefined && (excerpt || usesScoreAudioClipTable(clip))) {
       const event = plan?.events.get(clip);

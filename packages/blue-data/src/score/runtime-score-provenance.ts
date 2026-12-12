@@ -124,6 +124,11 @@ export function recordSharedScoreReader(compileData: CompileData, clip: object, 
   if (shared && source) recordEvent(note, source.placementKey, shared.budget, source.owner);
 }
 
+export function isExcludedSharedScoreReader(compileData: CompileData, clip: object): boolean {
+  const shared = SHARED_SOURCES.get(compileData);
+  return shared !== undefined && !shared.sources.has(clip);
+}
+
 export function recordRuntimeClipScoreNotes(
   compileData: CompileData,
   placement: object,

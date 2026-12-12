@@ -3,6 +3,7 @@ import { stat, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import {
   AudioClip,
+  collectSharedScoreAudioReaders,
   TrackLayerGroup,
   getClipPlaybackProfile,
   isSyncedAudioClipMode,
@@ -91,6 +92,7 @@ interface Graph {
   revision: bigint;
   documentRevision: number;
   scoreDocumentRevision: number;
+  scoreReaderStartBeat: number;
   scoreIssue?:
     | { kind: 'restart-required'; revision: number }
     | { kind: 'failed'; revision: number; reason: string };
@@ -226,6 +228,7 @@ export class SharedProjectPlayback {
   private readonly playbackStarts = new Set<ProjectAudioFence>();
   private replacingStockHost: Promise<boolean> | undefined;
   private nextTrackIntent = 0n;
+  private latestSeekIntent = 0n;
   private readonly trackIntents = new Map<string, string>();
   private readonly trackIssues = new Map<string, NonNullable<SharedPlaybackTrackStatus['issue']>>();
   private exclusive:
@@ -306,6 +309,15 @@ export class SharedProjectPlayback {
   }
 
   onProjectEdit(): void {
+    void this.queueScoreUpdate().catch((error: unknown) =>
+      console.error('Could not reconcile the shared Score:', error),
+    );
+  }
+
+  private async queueScoreUpdate(
+    earlierReaderStart?: number,
+    isSeekCurrent = () => true,
+  ): Promise<void> {
     this.syncProject();
     const graph = this.graph;
     const before = this.deps.readProject();
@@ -321,9 +333,11 @@ export class SharedProjectPlayback {
       }
     }
     const fence = this.audioFence();
-    if (!graph || !before.data || !fence || graph.documentRevision === before.revision) return;
+    if (!graph || !before.data || !fence) return;
+    if (earlierReaderStart === undefined && graph.documentRevision === before.revision) return;
     const { data, revision } = before;
     if (
+      earlierReaderStart === undefined &&
       graph.documentRevision === revision - 1 &&
       this.deps.bridge()?.handledLiveMixerRevision?.(revision)
     ) {
@@ -343,18 +357,31 @@ export class SharedProjectPlayback {
       this.deps.readProject().revision === revision &&
       !graph.signal.aborted;
     const update = async () => {
-      if (!current()) return;
+      if (!current() || !isSeekCurrent()) return;
       const leases: Lease[] = [];
       const clipLeases: Lease[] = [];
       const heldReturns: bigint[] = [];
       let scoreIssue: Graph['scoreIssue'];
       try {
         const observed = await graph.handle.read();
+        const extendingWindow = earlierReaderStart !== undefined;
+        if (
+          extendingWindow &&
+          graph.scoreDocumentRevision === revision &&
+          earlierReaderStart >= graph.scoreReaderStartBeat
+        )
+          return;
+        const rolling = observed.transport === 'playing' || observed.transport === 'paused';
+        const readerStart = Math.min(
+          data.getRenderStartTime(),
+          earlierReaderStart ?? Infinity,
+          rolling ? graph.scoreReaderStartBeat : Infinity,
+        );
         const returns = new Map<
           bigint,
           { crossing: RuntimeScoreSharedCrossing; changes: RuntimeScoreSharedChange[] }
         >();
-        for (const { pending, trackKey } of observed.tracks) {
+        for (const { pending, trackKey } of extendingWindow ? [] : observed.tracks) {
           if (pending?.source.kind !== 'score' || !pending.crossing) continue;
           const group = returns.get(pending.commandId) ?? {
             crossing: pending.crossing,
@@ -385,8 +412,9 @@ export class SharedProjectPlayback {
           leases,
           graph.emitMetering,
           graph.liveMixer,
+          readerStart,
         );
-        if (!current()) return;
+        if (!current() || !isSeekCurrent()) return;
         const needsReopen =
           requested.startupDependencySignature !== graph.prepared.startupDependencySignature;
         const keptTracks = new Set(requested.trackIds);
@@ -460,7 +488,8 @@ export class SharedProjectPlayback {
         );
         let admittedRevision = false;
         const submit = async (next: RuntimeScoreSharedCandidate) => {
-          if (!current()) throw new Error('The edit was superseded before audio publication.');
+          if (!current() || !isSeekCurrent())
+            throw new Error('The request was superseded before audio publication.');
           const result = await this.publishScoreCandidate(graph, prepared, next, leases);
           if (!admitted(result))
             throw new Error(
@@ -527,6 +556,7 @@ export class SharedProjectPlayback {
           return;
         }
         graph.scoreDocumentRevision = revision;
+        graph.scoreReaderStartBeat = readerStart;
         graph.scoreIssue = undefined;
         graph.loopEnabled = data.isLoopRendering();
         if (changeLoop && (latest.transport === 'playing' || latest.transport === 'paused')) {
@@ -549,6 +579,7 @@ export class SharedProjectPlayback {
         }
         this.reason = undefined;
       } catch (error) {
+        if (earlierReaderStart !== undefined) throw error;
         scoreIssue = {
           kind: 'failed',
           revision,
@@ -575,7 +606,12 @@ export class SharedProjectPlayback {
         if (current()) this.publishStatus();
       }
     };
-    this.editQueue = this.editQueue.then(update, update);
+    const updated = this.editQueue.then(update);
+    this.editQueue = updated.then(
+      () => {},
+      () => {},
+    );
+    return updated;
   }
 
   async dispose(): Promise<void> {
@@ -750,7 +786,7 @@ export class SharedProjectPlayback {
       await this.editQueue;
       const graph = this.graph;
       if (state.readiness !== 'ready' || !state.native || !graph) return null;
-      const native = await graph.handle.read();
+      let native = await graph.handle.read();
       const current = () =>
         canStart() &&
         this.graph === graph &&
@@ -759,6 +795,9 @@ export class SharedProjectPlayback {
       if (!current()) return false;
       playing = native.transport === 'playing' && native.scoreParticipating;
       if (playing) return true;
+      if (native.transport === 'playing') {
+        native = await this.ensureScoreReaderWindow(graph, native, native.beat, current);
+      }
       const { prepared } = graph;
       const stockScore = prepared.scoreSource === 'csound';
       if (
@@ -928,6 +967,7 @@ export class SharedProjectPlayback {
       this.trackIssues.delete(target);
     }
     if (targets.length) this.publishStatus();
+    const seekIntent = request.type === 'seek' ? ++this.latestSeekIntent : undefined;
     const intent: TrackIntent = {
       id,
       targets,
@@ -938,6 +978,7 @@ export class SharedProjectPlayback {
         if (
           project.documentId !== request.documentId ||
           project.revision !== request.documentRevision ||
+          (seekIntent !== undefined && seekIntent !== this.latestSeekIntent) ||
           audio.generation.toString() !== request.generation ||
           (audio.native?.runToken ?? 0n).toString() !== request.runToken
         )
@@ -1163,13 +1204,30 @@ export class SharedProjectPlayback {
         );
       }
       if (request.type === 'join-score') {
-        const result = await this.musical(fence, native, { kind: 'join-score' });
+        const ready =
+          native.transport === 'playing' && !native.scoreParticipating
+            ? await this.ensureScoreReaderWindow(graph, native, native.beat, () => intent.current())
+            : native;
+        const result = await this.musical(fence, ready, { kind: 'join-score' });
         return admitted(result) ? succeeded : failed(resultReason(result));
       }
       if (request.type === 'pause' || request.type === 'resume' || request.type === 'seek') {
+        let commandState = native;
+        if (request.type === 'seek' && !intent.current())
+          return failed('A newer Seek replaced this request.');
+        if (
+          request.type === 'seek' &&
+          (native.transport === 'playing' || native.transport === 'paused')
+        )
+          commandState = await this.ensureScoreReaderWindow(
+            graph,
+            native,
+            request.positionBeat,
+            () => intent.current(),
+          );
         const result = await this.musical(
           fence,
-          native,
+          commandState,
           request.type === 'seek'
             ? { kind: 'seek', positionBeat: request.positionBeat }
             : { kind: request.type },
@@ -1304,6 +1362,29 @@ export class SharedProjectPlayback {
       requiredAppliedRevision: native.appliedRevision,
       runToken: native.runToken,
     };
+  }
+
+  private async ensureScoreReaderWindow(
+    graph: Graph,
+    native: RuntimeScoreSharedSnapshot,
+    positionBeat: number,
+    isCurrent: () => boolean,
+  ): Promise<RuntimeScoreSharedSnapshot> {
+    if (graph.prepared.scoreSource === 'csound' || positionBeat >= graph.scoreReaderStartBeat)
+      return native;
+
+    const projectRevision = this.deps.readProject().revision;
+    await this.queueScoreUpdate(positionBeat, isCurrent);
+    const updated = await graph.handle.read();
+    if (
+      this.graph !== graph ||
+      !isCurrent() ||
+      updated.runToken !== native.runToken ||
+      graph.scoreDocumentRevision !== projectRevision ||
+      positionBeat < graph.scoreReaderStartBeat
+    )
+      throw new Error('Playback changed while preparing the earlier Score audio.');
+    return updated;
   }
 
   private async musical(
@@ -1458,6 +1539,7 @@ export class SharedProjectPlayback {
         revision,
         documentRevision: project.revision,
         scoreDocumentRevision: project.revision,
+        scoreReaderStartBeat: data.getRenderStartTime(),
         nextCommand: 1n,
         nextInstance: 1n,
         commandIntents: new Map(),
@@ -1669,15 +1751,13 @@ export class SharedProjectPlayback {
     leases: Lease[],
     emitMetering: boolean,
     liveMixer?: LiveMixerCompileOptions,
+    readerStartBeat = data.getRenderStartTime(),
   ): Promise<Eligible> {
     const sfDir = this.deps.sampleDirectory?.(data, dir) ?? process.env.SFDIR ?? null;
-    const readers = Array.from(data.getScore()).flatMap((group) =>
-      group instanceof TrackLayerGroup
-        ? group.flatMap((track) =>
-            track.filter((item): item is AudioClip => item instanceof AudioClip),
-          )
-        : [],
-    );
+    const prepareStockScore = data.getScore().some((group) => group instanceof TrackLayerGroup)
+      ? undefined
+      : this.deps.prepareStockScore;
+    const readers = prepareStockScore ? [] : collectSharedScoreAudioReaders(data, readerStartBeat);
     const bounded = new Set(
       readers
         .filter((clip) => clip.getExcerpt() || needsPreparedClipAudio(clip))
@@ -1697,11 +1777,8 @@ export class SharedProjectPlayback {
         layout.diagnostics[0]?.message ?? 'The original Score audio media is unavailable.',
       );
     if (liveMixer) ensureMixerEditorIdentities(data);
-    if (
-      this.deps.prepareStockScore &&
-      !Array.from(data.getScore()).some((group) => group instanceof TrackLayerGroup)
-    ) {
-      const stock = await this.deps.prepareStockScore(data, {
+    if (prepareStockScore) {
+      const stock = await prepareStockScore(data, {
         layoutManifest: layout.manifest,
         emitMetering,
         liveMixer,
@@ -1737,6 +1814,7 @@ export class SharedProjectPlayback {
       emitMetering,
       getSourceIdentity: getRuntimeScoreSourceIdentity,
       preparedAudioBySourceKey: paths,
+      audioWindowStartBeat: readerStartBeat,
     });
     if (!prepared.eligible) throw new Error(prepared.reason);
     const scoreMedia = new Map<string, SharedScoreMedia>();

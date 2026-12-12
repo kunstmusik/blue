@@ -19,7 +19,12 @@ import { Meter } from '../time/meter';
 import { TimeDuration } from '../time/time-duration';
 import { TimePosition } from '../time/time-position';
 import { AudioClip } from './audio/audio-clip';
-import { prepareRuntimeScore, prepareSharedScore, prepareSharedStockScore } from './runtime-score';
+import {
+  collectSharedScoreAudioReaders,
+  prepareRuntimeScore,
+  prepareSharedScore,
+  prepareSharedStockScore,
+} from './runtime-score';
 import { Track } from './track/track';
 import { TrackLayerGroup } from './track/track-layer-group';
 import { createSharedPlaybackProject } from '../test-support/shared-playback-project';
@@ -152,6 +157,33 @@ describe('shared Score preparation', () => {
       endBeat: 5,
       events: [{ startBeat: 3, endBeat: 5, readerEntry: { remainingFrames: 44100 } }],
     });
+  });
+
+  it('selects the same audio readers for preflight and playback without cropping their intervals', () => {
+    const { data, track, clip, options } = audioFixture();
+    data.setRenderStartTime(4);
+    data.setRenderEndTime(4.5);
+    expect(collectSharedScoreAudioReaders(data)).toEqual([clip]);
+    expect(prepareSharedScore(data, options)).toMatchObject({
+      eligible: true,
+      events: [{ startBeat: 3, endBeat: 5, readerEntry: { remainingFrames: 44100 } }],
+    });
+
+    track.setMuted(true);
+    expect(collectSharedScoreAudioReaders(data)).toEqual([]);
+    expect(prepareSharedScore(data)).toMatchObject({ eligible: true, events: [] });
+    data.getMixer().setEnabled(true);
+    data.getScore().trackLayerMuteSoloMode = 'audio';
+    expect(collectSharedScoreAudioReaders(data)).toEqual([clip]);
+    expect(prepareSharedScore(data, options)).toMatchObject({
+      eligible: true,
+      events: [{ reader: true }],
+    });
+
+    data.setRenderStartTime(5);
+    expect(collectSharedScoreAudioReaders(data)).toEqual([]);
+    expect(prepareSharedScore(data)).toMatchObject({ eligible: true, events: [] });
+    expect(collectSharedScoreAudioReaders(data, 4)).toEqual([clip]);
   });
 
   it.each([

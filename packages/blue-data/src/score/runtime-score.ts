@@ -2,6 +2,7 @@ import type { BlueData } from '../blue-data';
 import { parseJavaDecimal } from '../automation/java-decimal';
 import type { Parameter } from '../automation/parameter';
 import { usesScoreAudioClipTable } from '../blue-data/csd-audio-clip-score';
+import { getEffectiveTrackLayerMuteSoloMode } from '../blue-data/csd-disk-pruning';
 import { copyMixerRuntimeIdentities, getNchnls } from '../blue-data/csd-parameter-score';
 import type { LiveMixerCompileOptions } from '../mixer/live-mixer-plan';
 import { buildRuntimeScoreCSD, type RenderCsdResult } from '../blue-data/csd-policy';
@@ -23,7 +24,11 @@ import {
   readAudioClipScoreTempo,
 } from '../utilities/csd-render';
 import { AudioClip } from './audio/audio-clip';
-import { getAudioClipRenderedEntry, type AudioClipRenderedEntry } from './audio/audio-clip-timing';
+import {
+  getAudioClipPlaybackDurationBeats,
+  getAudioClipRenderedEntry,
+  type AudioClipRenderedEntry,
+} from './audio/audio-clip-timing';
 import type { AudioLayoutManifest } from './audio/audio-layout';
 import {
   getRuntimeScoreEventKey,
@@ -156,6 +161,8 @@ export type SharedScorePreparation =
 export interface SharedScoreOptions extends RuntimeScoreOptions {
   /** Resolved playback paths for processed AudioClips, keyed by the supplied source identity. */
   readonly preparedAudioBySourceKey?: ReadonlyMap<string, string>;
+  /** Earlier reader window start in project beats for a backwards seek in the same session. */
+  readonly audioWindowStartBeat?: number;
 }
 
 const PORTABLE_SOURCE_IDS = new WeakMap<object, string>();
@@ -852,6 +859,65 @@ function collectSharedPlacements(score: Score, context: TimeContext) {
   return { placements, trackIds };
 }
 
+function sharedPlaybackContext(data: BlueData, tempo: readonly RuntimeScoreTempoPoint[]) {
+  const bpm = tempo[0]!.bpm;
+  if (tempo.some((point) => point.bpm !== bpm)) {
+    throw new Error('Shared playback requires a constant tempo.');
+  }
+  return createConstantPlaybackContext(data.getScore().getTimeContext(), bpm);
+}
+
+function selectSharedScoreAudioReaders(
+  data: BlueData,
+  context: TimeContext,
+  secondsPerBeat: number,
+  startBeat: number,
+): AudioClip[] {
+  const score = data.getScore();
+  const endBeat = data.getRenderEndTime();
+  const bounded = endBeat >= 0 && (data.getRenderStartTime() !== 0 || endBeat !== 0);
+  const eventMode =
+    getEffectiveTrackLayerMuteSoloMode(data, data.getMixer().isEnabled()) === 'event';
+  const solo = eventMode && score.some((group) => group.hasSoloLayers());
+  const clips: AudioClip[] = [];
+  for (const group of score) {
+    if (!(group instanceof TrackLayerGroup)) continue;
+    for (const track of group) {
+      // In Audio mode these events still run through the mixer while the strip is gated.
+      if (eventMode && (track.isMuted() || (solo && !track.isSolo()))) continue;
+      for (const clip of track) {
+        if (!(clip instanceof AudioClip)) continue;
+        const start = clip.getStartTime().toBeats(context);
+        if (bounded && start >= endBeat) continue;
+        const duration = getAudioClipPlaybackDurationBeats(clip, context, secondsPerBeat);
+        if (start + duration <= startBeat) continue;
+        clips.push(clip);
+      }
+    }
+  }
+  return clips;
+}
+
+/**
+ * Selects Track AudioClips that need shared Score readers. Clips retain their complete intervals
+ * so returns and seeks can enter them at the correct source and fade phase.
+ * @param data - Project supplying the Track selection, effective tempo and playback end.
+ * @param startBeat - Lower edge in project beats. Defaults to the selected playback start.
+ * @throws If the project cannot supply a constant effective playback tempo.
+ */
+export function collectSharedScoreAudioReaders(
+  data: BlueData,
+  startBeat = data.getRenderStartTime(),
+): AudioClip[] {
+  const tempo = readRuntimeScoreTempo(data);
+  return selectSharedScoreAudioReaders(
+    data,
+    sharedPlaybackContext(data, tempo),
+    60 / tempo[0]!.bpm,
+    startBeat,
+  );
+}
+
 /**
  * Compiles the original orchestra with numeric shared playback entry points and derives the Score
  * revision from a detached full-range copy. Does not launch playback or change the project.
@@ -867,11 +933,15 @@ export function prepareSharedScore(
     const score = data.getScore();
     const tempo = readRuntimeScoreTempo(data);
     const bpm = tempo[0]!.bpm;
-    if (tempo.some((point) => point.bpm !== bpm)) {
-      throw new Error('Shared playback requires a constant tempo.');
-    }
-
-    const context = createConstantPlaybackContext(score.getTimeContext(), bpm);
+    const context = sharedPlaybackContext(data, tempo);
+    const audioReaders = new Set(
+      selectSharedScoreAudioReaders(
+        data,
+        context,
+        60 / bpm,
+        options.audioWindowStartBeat ?? data.getRenderStartTime(),
+      ),
+    );
     const original = collectSharedPlacements(score, context);
     const snapshot = data.deepCopy('history');
     if (options.liveMixer)
@@ -891,6 +961,7 @@ export function prepareSharedScore(
     const preparedAudio = new Map<AudioClip, string>();
     placements.forEach(({ item, trackId }, index) => {
       const source = original.placements[index]!.item;
+      if (source instanceof AudioClip && !audioReaders.has(source)) return;
       const placementKey = getIdentity(source);
       if (!placementKey || placementKeys.has(placementKey)) {
         throw new Error('Shared playback requires a unique identity for each Score placement.');

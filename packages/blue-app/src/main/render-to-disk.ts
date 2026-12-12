@@ -29,6 +29,7 @@ import type { AudioLayoutDiagnostic } from '../shared/audio-layout';
 import { planDiskCommand } from './disk-render-command';
 import { writeTempCsdSnapshot, cleanupTempCsdSnapshots } from './render-command';
 import { canonicalAudioFileIdentity } from './audio-file-identity';
+import { joinPosixAudioPath } from './audio-path';
 import {
   audioLayoutDiagnosticFromError,
   preflightBlueEngineScoreAudioLayout,
@@ -174,9 +175,7 @@ export async function executeRenderToDisk(
     return reportFailure(err instanceof Error ? err.message : String(err));
   }
 
-  const verifyPath = path.isAbsolute(plan.outputPath!)
-    ? plan.outputPath!
-    : path.resolve(projectDirectory, plan.outputPath!);
+  const verifyPath = absoluteOutputPath(projectDirectory, plan.outputPath!);
 
   if (isCancelled?.()) return reportCancelled();
 
@@ -208,14 +207,17 @@ export async function executeRenderToDisk(
   }
 
   const excerpts = collectAudibleScoreAudioExcerpts(data, true);
-  const outputIdentity = canonicalAudioFileIdentity(verifyPath);
-  for (const clip of excerpts) {
+  const sourcePaths = excerpts.flatMap((clip) => {
     const source = preflightResult.manifest?.playbackPaths?.get(clip.getAudioFile());
-    if (source && canonicalAudioFileIdentity(path.normalize(source)) === outputIdentity)
-      return reportFailure(
-        'Choose a render destination other than the original AudioClip recording.',
-      );
-  }
+    return source ? [source] : [];
+  });
+  const overwritesSource = (destination: string) => {
+    const outputIdentity = canonicalAudioFileIdentity(destination);
+    return sourcePaths.some((source) => canonicalAudioFileIdentity(source) === outputIdentity);
+  };
+  const protectedRecording =
+    'Choose a render destination other than the original AudioClip recording.';
+  if (overwritesSource(verifyPath)) return reportFailure(protectedRecording);
   const csdPath = await writeTempCsdSnapshot(csdText, projectDirectory);
   if (!csdPath) return reportFailure('Failed to write temporary CSD file.');
 
@@ -230,6 +232,7 @@ export async function executeRenderToDisk(
   });
 
   let staging: string | undefined;
+  let publishPath = verifyPath;
   let renderPath = verifyPath;
   const args = [...plan.args];
 
@@ -238,7 +241,12 @@ export async function executeRenderToDisk(
   try {
     if (excerpts.length) {
       // Keep the previous output through Csound initialization failure, cancellation and media races.
-      staging = await fs.promises.mkdtemp(path.join(path.dirname(verifyPath), '.blue-render-'));
+      // Resolve the parent before joining names. A lexical join can collapse a
+      // symlink followed by ".." and stage the file on a different filesystem.
+      const parent = await fs.promises.realpath(path.dirname(verifyPath));
+      publishPath = path.join(parent, path.basename(verifyPath));
+      if (overwritesSource(publishPath)) return reportFailure(protectedRecording);
+      staging = await fs.promises.mkdtemp(path.join(parent, '.blue-render-'));
       renderPath = path.join(staging, path.basename(verifyPath));
       let output = args.length - 1;
       while (
@@ -279,7 +287,10 @@ export async function executeRenderToDisk(
       return reportFailure(`Csound exited with code ${result.exitCode}. ${result.stderr}`);
     if (!fs.existsSync(renderPath))
       return reportFailure(`Render completed but output file not found: ${verifyPath}`);
-    if (staging) await fs.promises.rename(renderPath, verifyPath);
+    if (staging) {
+      if (overwritesSource(publishPath)) return reportFailure(protectedRecording);
+      await fs.promises.rename(renderPath, publishPath);
+    }
   } catch (err) {
     return reportFailure(
       `${staging ? 'Could not complete Csound render' : 'Could not start Csound'}: ${err instanceof Error ? err.message : String(err)}`,
@@ -335,11 +346,16 @@ export function resolveOutputFilePath(data: BlueData, projectDirectory: string):
     return null;
   }
 
-  if (path.isAbsolute(props.fileName)) {
-    return props.fileName;
-  }
+  return absoluteOutputPath(projectDirectory, props.fileName);
+}
 
-  return path.resolve(projectDirectory, props.fileName);
+function absoluteOutputPath(projectDirectory: string, filename: string): string {
+  if (path.isAbsolute(filename)) return filename;
+  if (process.platform === 'win32') return path.resolve(projectDirectory, filename);
+  const directory = path.isAbsolute(projectDirectory)
+    ? projectDirectory
+    : joinPosixAudioPath(process.cwd(), projectDirectory);
+  return joinPosixAudioPath(directory, filename);
 }
 
 /** Unsaved projects render from the app temp directory; only freezing requires a saved project. */

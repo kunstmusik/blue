@@ -12,11 +12,12 @@ import {
   GenericScore,
   LiveObject,
   TimeBehavior,
+  TimePosition,
   ScoreTrack,
   TrackLayerGroup,
   type PolyObject,
 } from '@blue/data';
-import type { RuntimeScoreSharedSnapshot } from '@blue/engine-client';
+import type { RuntimeScoreSharedCandidate, RuntimeScoreSharedSnapshot } from '@blue/engine-client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import {
@@ -190,6 +191,123 @@ it('leaves the global lifetime unchanged when the toolbar is unavailable', async
     await app.dispose();
   }
 });
+
+it.each(lifetimes)(
+  'only requires participating recordings when playing in %s',
+  async (lifetime) => {
+    const data = roundTripFixture();
+    const group = data.getScore().find((group) => group instanceof TrackLayerGroup)!;
+    const included = group.newLayerAt(group.length);
+    const excluded = group.newLayerAt(group.length);
+    excluded.setMuted(true);
+    data.getScore().trackLayerMuteSoloMode = 'event';
+    data.setRenderStartTime(4);
+    data.setRenderEndTime(12);
+    const context = data.getScore().getTimeContext();
+    const put = (track: ScoreTrack, name: string, beat: number, synced = true) => {
+      const clip = new AudioClip();
+      clip.setAudioFile(join(directory, name));
+      clip.setStartTime(TimePosition.beats(beat));
+      clip.setAudioDuration(2);
+      if (synced) {
+        clip.editTiming(context, { kind: 'fitBeats', beats: 2, startSeconds: 0, endSeconds: 2 });
+      } else {
+        clip.editTiming(context, { kind: 'excerpt', startSeconds: 0, endSeconds: 2 });
+      }
+      track.push(clip);
+    };
+    put(included, 'unavailable-after-window.wav', 12);
+    put(excluded, 'unavailable-muted.wav', 6);
+    put(included, 'earlier.wav', 0, false);
+    put(included, 'spanning.wav', 3, false);
+    await writeFile(join(directory, 'spanning.wav'), createSharedPlaybackStemWav());
+
+    const bridge = new EngineBridge(window, 'unused-sidecar');
+    const owner = { sessionId: 1n, generation: 1n };
+    const parked: RuntimeScoreSharedSnapshot = {
+      ...parkedProjectAudio(owner, 1n),
+      retainedClips: [],
+      retirementThroughCommandId: 0n,
+    };
+    const host = makeProjectAudioHost(parked);
+    const publish = vi.fn(async (candidate: RuntimeScoreSharedCandidate) => {
+      host.patch({ appliedRevision: candidate.revision, acceptedRevision: candidate.revision });
+      return {
+        kind: 'publish' as const,
+        identity: candidate.revision,
+        code: 'applied' as const,
+        runToken: 1n,
+        revision: candidate.revision,
+        targetCommandId: 0n,
+        reason: 'none' as const,
+        members: [],
+      };
+    });
+    let initial: RuntimeScoreSharedCandidate | undefined;
+    vi.spyOn(bridge, 'startSharedPlayback').mockImplementation(async ({ startup }) => {
+      initial = await startup.prepare(parked, owner);
+      host.patch({ acceptedRevision: initial.revision, appliedRevision: initial.revision });
+      return { ...host, publish };
+    });
+    const app = harness(data, bridge, null, () => true);
+    try {
+      await app.selectLifetime(lifetime);
+      expect(await app.shared.play(), app.shared.status().reason).toBe(true);
+      expect(initial?.readerEntries).toHaveLength(1);
+      expect(
+        initial?.events.find(({ key }) => key === initial?.readerEntries?.[0]?.eventKey),
+      ).toMatchObject({ startBeat: 3, endBeat: 7 });
+
+      const seek = (positionBeat = 0) =>
+        app.shared.command({
+          ...app.shared.status().fence!,
+          type: 'seek',
+          positionBeat,
+        });
+      expect(await seek()).toMatchObject({ ok: false, reason: /earlier\.wav/ });
+      expect(publish).not.toHaveBeenCalled();
+      expect(host.control.mock.calls.map(([command]) => command.kind)).toEqual(['play']);
+      expect(app.shared.status().transport).toBe('playing');
+
+      await writeFile(join(directory, 'earlier.wav'), createSharedPlaybackStemWav());
+      const publicationStarted = createDeferred<void>();
+      const finishPublication = createDeferred<void>();
+      const applyRevision = publish.getMockImplementation()!;
+      publish.mockImplementationOnce(async (candidate) => {
+        publicationStarted.resolve();
+        await finishPublication.promise;
+        return applyRevision(candidate);
+      });
+      const earlier = seek();
+      const reachedPublication = await Promise.race([
+        publicationStarted.promise.then(() => true),
+        earlier.then(() => false),
+      ]);
+      expect(reachedPublication).toBe(true);
+      try {
+        expect(await seek(5)).toEqual({ ok: true });
+      } finally {
+        finishPublication.resolve();
+      }
+      expect(await earlier).toMatchObject({ ok: false, reason: /playback changed/i });
+      expect(host.control.mock.calls.map(([command]) => command.kind)).toEqual(['play', 'seek']);
+
+      // The admitted reader revision remains available after the seek is superseded.
+      await app.shared.observe();
+      expect(await seek()).toEqual({ ok: true });
+      expect(publish).toHaveBeenCalledOnce();
+      const [revision] = publish.mock.calls[0]!;
+      expect(revision.readerEntries).toHaveLength(2);
+      expect(host.control.mock.calls.at(-1)?.[0]).toMatchObject({
+        kind: 'seek',
+        positionBeat: 0,
+        requiredAppliedRevision: revision.revision,
+      });
+    } finally {
+      await app.dispose();
+    }
+  },
+);
 
 it.each(lifetimes)('releases a failed Play attempt according to %s lifetime', async (lifetime) => {
   const bridge = new EngineBridge(window, 'unused-sidecar');

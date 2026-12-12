@@ -69,6 +69,7 @@ export type {
 } from './mixer/mute-solo-policy';
 export { buildStandardCSD, buildStandardCSDAsync } from './blue-data/csd-policy';
 export {
+  collectSharedScoreAudioReaders,
   prepareRuntimeScore,
   prepareSharedScore,
   prepareSharedStockScore,

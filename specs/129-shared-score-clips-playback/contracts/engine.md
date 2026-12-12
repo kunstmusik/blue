@@ -48,6 +48,15 @@ Main fingerprints original audio during Score preparation so an in-place sample 
 new generation, even when the file length and modification time are unchanged. An unrelated
 Clip publication reuses the prepared Score binding and its existing native PCM.
 
+Prepare Track audio that intersects the selected Score window. Event-mode mute and solo
+exclude Track events before media preflight. Audio-mode mixer gates leave those events in
+the schedule so the mixer can unmute a reader at its current phase. Keep the full reader
+interval for a clip that intersects the window. Where an explicit Seek or a Clips-first
+join reaches before the prepared start, the shared owner widens the reader window and
+waits for that revision before moving the cursor or joining Score. A missing newly
+required recording leaves the previous schedule and source active. Competing seeks,
+document edits, Stop and host replacement invalidate the superseded request.
+
 A quantized or asynchronous reserve returns the crossing captured from the latest audio
 snapshot. The caller can mark a reservation prepared when the admitted revision already has
 the requested bindings. A prepared immediate request without an explicit crossing takes the
