@@ -124,9 +124,9 @@ nchnls = 2
   const std::string signal = R"(  aSignal = p4
   outs aSignal, aSignal
 )";
-  // Choose exact control boundaries for onset and duration.
-  constexpr double period = 64.0 / 48000.0;
   const auto note = [](uint64_t id, int start, int end, int target, double amplitude) {
+    // Choose exact control boundaries for onset and duration.
+    constexpr double period = 64.0 / 48000.0;
     return blue::RuntimeScoreEvent{id, start * period, end * period,
                                    {double(target), start * period, (end - start) * period, amplitude}};
   };
