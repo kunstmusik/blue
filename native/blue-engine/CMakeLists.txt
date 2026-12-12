@@ -104,16 +104,10 @@ add_library(blue-score-host OBJECT
     src/protocol/MixerRevisionProtocol.cpp
     src/csound/RuntimeScorePreparedReader.cpp
 )
-find_path(BLUE_CSOUND_INCLUDE_DIR csdl.h
-    HINTS /Library/Frameworks/CsoundLib64.framework/Headers
-    PATH_SUFFIXES csound csound64)
-if(BLUE_CSOUND_INCLUDE_DIR AND EXISTS "${BLUE_CSOUND_INCLUDE_DIR}/version.h")
-    file(STRINGS "${BLUE_CSOUND_INCLUDE_DIR}/version.h" blue_csound_major
-         REGEX "^#define CS_VERSION +\\(7\\)")
-    if(blue_csound_major)
-        target_compile_definitions(blue-score-host PRIVATE BLUE_CSOUND_OPCODE_SDK=1)
-        target_include_directories(blue-score-host PRIVATE "${BLUE_CSOUND_INCLUDE_DIR}")
-    endif()
+include(cmake/CsoundSdk.cmake)
+if(blue_csound_major)
+    target_compile_definitions(blue-score-host PRIVATE BLUE_CSOUND_OPCODE_SDK=1)
+    target_include_directories(blue-score-host PRIVATE "${BLUE_CSOUND_INCLUDE_DIR}")
 endif()
 
 set(BLUE_RUNTIME_SCORE_SOURCES

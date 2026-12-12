@@ -80,7 +80,7 @@ jobs:
         run: |
           pnpm --filter @blue/data build
           pnpm --filter @blue/engine-client build
-          pnpm --filter @blue/engine-native build
+          pnpm --filter @blue/engine-native build --allow-missing-csound-sdk
       - name: Install pinned Csound runtime for tests
         shell: bash
         run: |

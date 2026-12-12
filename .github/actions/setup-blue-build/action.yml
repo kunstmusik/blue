@@ -185,11 +185,6 @@ runs:
       if: inputs.require-runtime-score-host == 'true'
       uses: ./.github/actions/setup-stock-csound
 
-    - name: Require a working voice host in the staged engine
-      if: inputs.require-runtime-score-host == 'true'
-      shell: bash
-      run: echo "BLUE_REQUIRE_RUNTIME_SCORE_HOST=1" >> "$GITHUB_ENV"
-
     - name: Build workspace from one revision
       if: ${{ inputs.build-workspace == 'true' }}
       shell: bash

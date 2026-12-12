@@ -69,7 +69,7 @@ pnpm --filter @blue/app verify:packaged-app
 
 Every `package:*` script is the authoritative packaging boundary. It stages the selected Blue Engine, generates `release-metadata.json`, verifies the complete package inputs, and only then invokes `electron-builder`. Do not place a standalone input check before the package command: the generated metadata it validates does not exist yet in a clean checkout.
 
-The distribution jobs install the pinned stock Csound 7 runtime and plugin SDK before building the workspace. The packaging step probes the staged executable against that runtime and requires `csound.runtimeScoreHost` to be `available`. To run the same check locally, build the engine with the stock plugin SDK, set `LIBCSOUND_PATH` to the stock library, and set `BLUE_REQUIRE_RUNTIME_SCORE_HOST=1` when running the package command. Csound remains a separate runtime installation.
+The distribution jobs install the pinned stock Csound 7 runtime and plugin SDK before building the workspace. App staging probes the copied executable and requires the Csound voice host, shared playback and live mixer capabilities. To run the same check locally, build the engine with the stock plugin SDK, set `LIBCSOUND_PATH` to the stock library and run `pnpm --filter @blue/app engine:stage`. Csound remains a separate runtime installation.
 
 For focused input diagnostics after the build prerequisites are present, generate metadata before running the root verifier:
 
