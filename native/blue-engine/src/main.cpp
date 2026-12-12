@@ -220,7 +220,8 @@ int main(int argc, char *argv[]) {
   int64_t ownerPid = 0;
   bool channelMirroringEnabled = true;
   bool sharedMemoryEnabled = true;
-  bool threadPriorityElevationEnabled = true;
+  const auto *disablePriority = std::getenv("BLUE_ENGINE_DISABLE_THREAD_PRIORITY_ELEVATION");
+  bool threadPriorityElevationEnabled = !disablePriority || std::strcmp(disablePriority, "1") != 0;
   OneShotMode oneShotMode = OneShotMode::NONE;
   bool jsonOutput = false;
   std::string csoundLibraryPath;

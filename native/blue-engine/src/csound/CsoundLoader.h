@@ -104,6 +104,8 @@ public:
 
   // Configuration
   static csound::csoundGetOutputName_t csoundGetOutputName;
+  static void **(*csoundGetRtPlayUserData)(csound::CSOUND *);
+  static void **(*csoundGetRtRecordUserData)(csound::CSOUND *);
   static csound::csoundQueryGlobalVariable_t csoundQueryGlobalVariable;
   static int32_t (*csoundCreateGlobalVariable)(csound::CSOUND *, const char *, size_t);
   static void (*csoundSetStringChannel)(csound::CSOUND *, const char *, const char *);

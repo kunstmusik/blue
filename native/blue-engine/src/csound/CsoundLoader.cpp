@@ -31,6 +31,8 @@ csound::csoundCreate_t CsoundLoader::csoundCreate = nullptr;
 csound::csoundDestroy_t CsoundLoader::csoundDestroy = nullptr;
 csound::csoundReset_t CsoundLoader::csoundReset = nullptr;
 csound::csoundGetOutputName_t CsoundLoader::csoundGetOutputName = nullptr;
+decltype(CsoundLoader::csoundGetRtPlayUserData) CsoundLoader::csoundGetRtPlayUserData = nullptr;
+decltype(CsoundLoader::csoundGetRtRecordUserData) CsoundLoader::csoundGetRtRecordUserData = nullptr;
 csound::csoundQueryGlobalVariable_t CsoundLoader::csoundQueryGlobalVariable = nullptr;
 decltype(CsoundLoader::csoundCreateGlobalVariable) CsoundLoader::csoundCreateGlobalVariable = nullptr;
 decltype(CsoundLoader::csoundSetStringChannel) CsoundLoader::csoundSetStringChannel = nullptr;
@@ -184,6 +186,8 @@ void clearSymbols() {
   CsoundLoader::csoundDestroy = nullptr;
   CsoundLoader::csoundReset = nullptr;
   CsoundLoader::csoundGetOutputName = nullptr;
+  CsoundLoader::csoundGetRtPlayUserData = nullptr;
+  CsoundLoader::csoundGetRtRecordUserData = nullptr;
   CsoundLoader::csoundQueryGlobalVariable = nullptr;
   CsoundLoader::csoundCreateGlobalVariable = nullptr;
   CsoundLoader::csoundSetStringChannel = nullptr;
@@ -249,6 +253,10 @@ bool loadAllSymbols(void *handle, std::vector<std::string> &missingSymbols) {
                      missingSymbols);
   CsoundLoader::csoundGetOutputName = reinterpret_cast<csound::csoundGetOutputName_t>(
       getSymbol(handle, "csoundGetOutputName"));
+  CsoundLoader::csoundGetRtPlayUserData = reinterpret_cast<decltype(CsoundLoader::csoundGetRtPlayUserData)>(
+      getSymbol(handle, "csoundGetRtPlayUserData"));
+  CsoundLoader::csoundGetRtRecordUserData = reinterpret_cast<decltype(CsoundLoader::csoundGetRtRecordUserData)>(
+      getSymbol(handle, "csoundGetRtRecordUserData"));
   CsoundLoader::csoundQueryGlobalVariable = reinterpret_cast<csound::csoundQueryGlobalVariable_t>(
       getSymbol(handle, "csoundQueryGlobalVariable"));
   CsoundLoader::csoundCreateGlobalVariable = reinterpret_cast<decltype(CsoundLoader::csoundCreateGlobalVariable)>(

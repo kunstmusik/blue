@@ -1,4 +1,5 @@
 #include "CsoundEngine.h"
+#include "AudioThreadScheduling.h"
 #include "RuntimeScoreSession.h"
 #include "csound/RuntimeScoreHost.h"
 #include "csound/LiveMixerHost.h"
@@ -35,18 +36,6 @@
 #include <windows.h>
 #else
 #include <time.h>
-#endif
-
-#if defined(__APPLE__)
-#include <pthread.h>
-#include <errno.h>
-#endif
-
-#if defined(__linux__)
-#include <pthread.h>
-#include <sched.h>
-#include <sys/resource.h>
-#include <errno.h>
 #endif
 
 namespace blue {
@@ -183,65 +172,6 @@ private:
   std::vector<uint32_t> samples_;
 };
 #endif
-
-bool elevatePerformThreadPriority(char *errorBuffer, size_t errorBufferSize) {
-#if defined(__APPLE__)
-  // Match Java Blue intent: ask scheduler for a higher-priority interactive class.
-  const int result = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-  if (result == 0) {
-    return true;
-  }
-
-  if (errorBuffer && errorBufferSize > 0) {
-    std::snprintf(errorBuffer, errorBufferSize,
-                  "pthread_set_qos_class_self_np failed: %s (%d)",
-                  std::strerror(result), result);
-  }
-  return false;
-#elif defined(_WIN32)
-  // Best-effort elevation without requiring MMCSS registration.
-  if (SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) != 0) {
-    return true;
-  }
-
-  if (errorBuffer && errorBufferSize > 0) {
-    const DWORD err = GetLastError();
-    std::snprintf(errorBuffer, errorBufferSize,
-                  "SetThreadPriority(THREAD_PRIORITY_HIGHEST) failed: %lu",
-                  static_cast<unsigned long>(err));
-  }
-  return false;
-#elif defined(__linux__)
-  // Prefer realtime round-robin scheduling. This may require CAP_SYS_NICE.
-  sched_param param{};
-  const int maxPriority = sched_get_priority_max(SCHED_RR);
-  if (maxPriority > 0) {
-    param.sched_priority = std::max(1, maxPriority - 1);
-    if (pthread_setschedparam(pthread_self(), SCHED_RR, &param) == 0) {
-      return true;
-    }
-  }
-
-  // Fallback: process nice boost (still privileged on many systems).
-  if (setpriority(PRIO_PROCESS, 0, -10) == 0) {
-    return true;
-  }
-
-  if (errorBuffer && errorBufferSize > 0) {
-    const int err = errno;
-    std::snprintf(errorBuffer, errorBufferSize,
-                  "pthread_setschedparam/setpriority failed: %s (%d)",
-                  std::strerror(err), err);
-  }
-  return false;
-#else
-  if (errorBuffer && errorBufferSize > 0) {
-    std::snprintf(errorBuffer, errorBufferSize,
-                  "thread priority elevation not implemented for this platform");
-  }
-  return false;
-#endif
-}
 } // namespace
 
 CsoundEngine::CsoundEngine()
@@ -1330,17 +1260,6 @@ void CsoundEngine::joinPerformThread(bool preservePerformanceState) {
 }
 
 void CsoundEngine::performThread() {
-  if (threadPriorityElevationEnabled_) {
-    char priorityError[256] = {0};
-    if (elevatePerformThreadPriority(priorityError, sizeof(priorityError))) {
-      std::fprintf(stderr, "[ThreadPriority] perform thread elevated\n");
-    } else {
-      std::fprintf(stderr, "[ThreadPriority] elevation failed: %s\n", priorityError);
-    }
-  } else {
-    std::fprintf(stderr, "[ThreadPriority] perform thread elevation disabled\n");
-  }
-
   const double sampleRate = CsoundLoader::csoundGetSr(csound_);
   const int ksmps = CsoundLoader::csoundGetKsmps(csound_);
   EngineStopReason stopReason = EngineStopReason::STOP_REQUESTED;
@@ -1574,6 +1493,7 @@ void CsoundEngine::performThread() {
   };
 #endif
 
+  AudioThreadScheduling scheduling(csound_, sampleRate, threadPriorityElevationEnabled_);
   while (!shouldStop_.load(std::memory_order_relaxed)) {
 #if BLUE_ENGINE_USE_PERFORMANCE_TRACKING
     const uint64_t currentCycle = totalCycleCount++;
@@ -1820,6 +1740,8 @@ void CsoundEngine::performThread() {
       nextCpuFrame = cpuObservation->sample();
     sampleNumber_.store(localSample, std::memory_order_relaxed);
   }
+  // Leave the audio scheduling policy before final publication, locks or reset.
+  scheduling.restore();
 
   if (shouldStop_.load(std::memory_order_relaxed)) {
     stopReason = EngineStopReason::STOP_REQUESTED;

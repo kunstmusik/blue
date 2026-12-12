@@ -86,6 +86,44 @@ if automatic library selection does not find the intended Csound installation.
 | `USE_PERFORMANCE_TRACKING` | OFF     | Compile bounded runtime performance diagnostics into the engine |
 | `BUILD_EXAMPLES`           | OFF     | Build standalone protocol examples                              |
 
+## Real-time audio scheduling
+
+By default, Blue requests real-time scheduling for the thread that feeds an
+open Csound audio device. This applies to Score, Blue Live and Shared playback
+across backends. Set `BLUE_ENGINE_DISABLE_THREAD_PRIORITY_ELEVATION=1` when
+launching Blue or the native engine to opt out. The engine also accepts
+`--disable-thread-priority-elevation`. The former experimental
+`BLUE_ENGINE_AUHAL_REALTIME` variable has no effect.
+
+After Csound starts, Blue checks the active device state and normalized buffer
+size. Output sets the period in duplex mode. A live input alone can also pace
+processing. File-only renders, disabled I/O, the null driver and dummy fallback
+are excluded. Blue also skips elevation when Csound uses its own realtime mode
+or multiple performers, or when the Csound 7 SDK or required runtime information
+is unavailable.
+
+- **macOS** requests a Mach time constraint. The period and deadline use the
+  software block in frames divided by sample rate. The nominal computation
+  allowance is one quarter of that period. The hardware period can differ.
+  If macOS rejects the request, Blue tries a user-interactive QoS override.
+- **Windows** registers the thread with MMCSS under Pro Audio and requests
+  high relative priority. If registration fails, Blue tries
+  `THREAD_PRIORITY_HIGHEST`.
+- **Linux** requests the lowest `SCHED_RR` priority from `SCHED_OTHER`, leaving
+  room for higher-priority audio server and driver threads. If denied, Blue
+  tries a per-thread nice value of −10. Existing nonstandard policies are
+  preserved. The kernel enforces the user's scheduling permissions.
+
+Playback continues if the OS declines elevation. Each performing thread
+releases its policy before final publication and teardown, including on live
+recompile. A replacement thread checks eligibility again. The engine logs
+the policy and restore result under `[ThreadPriority]` (zero means success).
+On macOS, the two priority samples cover loop entry and exit only.
+
+User opcodes and live edits can still block or exceed the audio budget.
+Validate PCM continuity and hardware timing separately with the
+[CoreAudio capture procedure](../../docs/performance-testing.md#macos-coreaudio-capture).
+
 ## Running
 
 ```bash

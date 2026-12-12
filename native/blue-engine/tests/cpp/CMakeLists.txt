@@ -61,7 +61,7 @@ add_executable(test_automation_protocol
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_automation_protocol PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_automation_protocol PRIVATE libzmq-static Boost::boost)
+target_link_libraries(test_automation_protocol PRIVATE blue-audio-scheduling libzmq-static Boost::boost)
 target_compile_definitions(test_automation_protocol PRIVATE
     BLUE_ENGINE_PARITY_FIXTURES_DIR="${BLUE_ENGINE_PARITY_FIXTURES_DIR}")
 set_target_properties(test_automation_protocol PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -87,6 +87,14 @@ target_link_libraries(test_automation_manager PRIVATE Boost::boost)
 target_compile_definitions(test_automation_manager PRIVATE BLUE_ENGINE_TESTING=1)
 set_target_properties(test_automation_manager PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME AutomationManagerTests COMMAND test_automation_manager)
+
+if(blue_csound_major)
+    add_executable(test_audio_thread_scheduling test_audio_thread_scheduling.cpp)
+    target_include_directories(test_audio_thread_scheduling PRIVATE
+        ${CMAKE_SOURCE_DIR}/src "${BLUE_CSOUND_INCLUDE_DIR}")
+    target_link_libraries(test_audio_thread_scheduling PRIVATE blue-audio-scheduling)
+    add_test(NAME AudioThreadSchedulingTests COMMAND test_audio_thread_scheduling)
+endif()
 
 # Csound loader/probe tests do not require an installed Csound library.
 add_executable(test_csound_probe
@@ -176,7 +184,7 @@ add_executable(test_channel_bridge
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
 )
 target_include_directories(test_channel_bridge PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_channel_bridge PRIVATE Boost::boost libzmq-static)
+target_link_libraries(test_channel_bridge PRIVATE blue-audio-scheduling Boost::boost libzmq-static)
 target_compile_definitions(test_channel_bridge PRIVATE BLUE_ENGINE_TESTING=1)
 set_target_properties(test_channel_bridge PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(UNIX AND NOT APPLE)
@@ -202,7 +210,7 @@ add_executable(test_csound_integration
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
 )
 target_include_directories(test_csound_integration PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_csound_integration PRIVATE Boost::boost)
+target_link_libraries(test_csound_integration PRIVATE blue-audio-scheduling Boost::boost)
 set_target_properties(test_csound_integration PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_csound_integration PRIVATE dl)
@@ -244,7 +252,7 @@ add_executable(test_csound_stress
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
 )
 target_include_directories(test_csound_stress PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_csound_stress PRIVATE Boost::boost)
+target_link_libraries(test_csound_stress PRIVATE blue-audio-scheduling Boost::boost)
 set_target_properties(test_csound_stress PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_csound_stress PRIVATE dl)
@@ -286,7 +294,7 @@ add_executable(test_meter_sampling
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_meter_sampling PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_meter_sampling PRIVATE Boost::boost libzmq-static)
+target_link_libraries(test_meter_sampling PRIVATE blue-audio-scheduling Boost::boost libzmq-static)
 set_target_properties(test_meter_sampling PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_meter_sampling PRIVATE dl)
@@ -326,7 +334,7 @@ add_executable(test_metering_benchmark
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_metering_benchmark PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_metering_benchmark PRIVATE Boost::boost libzmq-static)
+target_link_libraries(test_metering_benchmark PRIVATE blue-audio-scheduling Boost::boost libzmq-static)
 target_compile_definitions(test_metering_benchmark PRIVATE
     BLUE_ENGINE_USE_PERFORMANCE_TRACKING=1)
 set_target_properties(test_metering_benchmark PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -357,7 +365,7 @@ add_executable(test_zmq_idle_wakeup
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_zmq_idle_wakeup PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_zmq_idle_wakeup PRIVATE Boost::boost)
+target_link_libraries(test_zmq_idle_wakeup PRIVATE blue-audio-scheduling Boost::boost)
 set_target_properties(test_zmq_idle_wakeup PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(test_zmq_idle_wakeup PRIVATE libzmq-static)
 if(UNIX AND NOT APPLE)
@@ -394,7 +402,7 @@ add_executable(test_engine_concurrency
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
 )
 target_include_directories(test_engine_concurrency PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_engine_concurrency PRIVATE Boost::boost libzmq-static)
+target_link_libraries(test_engine_concurrency PRIVATE blue-audio-scheduling Boost::boost libzmq-static)
 set_target_properties(test_engine_concurrency PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_engine_concurrency PRIVATE dl pthread)
@@ -486,7 +494,7 @@ add_executable(test_live_mixer_audio
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
 )
 target_include_directories(test_live_mixer_audio PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_live_mixer_audio PRIVATE Boost::boost)
+target_link_libraries(test_live_mixer_audio PRIVATE blue-audio-scheduling Boost::boost)
 target_compile_definitions(test_live_mixer_audio PRIVATE
     BLUE_LIVE_MIXER_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/live-mixer")
 if(UNIX AND NOT APPLE)

@@ -94,8 +94,9 @@ endif()
 file(COPY "${BLUE_ENGINE_PARITY_FIXTURES_SOURCE_DIR}/" DESTINATION
     "${BLUE_ENGINE_PARITY_FIXTURES_DIR}")
 
-# The Blue voice opcode and the Windows confined WAV callback use the stock
-# plugin SDK. Static Score and Blue Live build without the headers.
+# The Blue voice opcode, audio device scheduling checks and Windows confined
+# WAV callback use the stock plugin SDK. Static Score and Blue Live also build
+# without the headers, with device scheduling disabled.
 add_library(blue-score-host OBJECT
     src/csound/RuntimeScoreHost.cpp
     src/csound/LiveMixerHost.cpp
@@ -104,8 +105,14 @@ add_library(blue-score-host OBJECT
     src/protocol/MixerRevisionProtocol.cpp
     src/csound/RuntimeScorePreparedReader.cpp
 )
+add_library(blue-audio-scheduling STATIC src/engine/AudioThreadScheduling.cpp)
+if(WIN32)
+    target_link_libraries(blue-audio-scheduling PRIVATE avrt)
+endif()
 include(cmake/CsoundSdk.cmake)
 if(blue_csound_major)
+    target_compile_definitions(blue-audio-scheduling PRIVATE BLUE_CSOUND_OPCODE_SDK=1)
+    target_include_directories(blue-audio-scheduling PRIVATE "${BLUE_CSOUND_INCLUDE_DIR}")
     target_compile_definitions(blue-score-host PRIVATE BLUE_CSOUND_OPCODE_SDK=1)
     target_include_directories(blue-score-host PRIVATE "${BLUE_CSOUND_INCLUDE_DIR}")
 endif()
@@ -156,7 +163,7 @@ target_include_directories(blue-engine PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
 
-target_link_libraries(blue-engine PRIVATE libzmq-static Boost::boost)
+target_link_libraries(blue-engine PRIVATE blue-audio-scheduling libzmq-static Boost::boost)
 if(WIN32)
     target_link_libraries(blue-engine PRIVATE advapi32)
     if(blue_csound_major)
@@ -185,7 +192,7 @@ add_executable(benchmark_engine
 target_include_directories(benchmark_engine PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
-target_link_libraries(benchmark_engine PRIVATE libzmq-static Boost::boost)
+target_link_libraries(benchmark_engine PRIVATE blue-audio-scheduling libzmq-static Boost::boost)
 target_compile_definitions(benchmark_engine PRIVATE
     BLUE_ENGINE_USE_PERFORMANCE_TRACKING=1
 )
