@@ -7,7 +7,11 @@ import {
   type ToolbarProjectTransportSnapshot,
 } from '../../shared/project-editor';
 import type { ProgramSettingsSnapshot } from '../../shared/program-settings';
-import type { SharedPlaybackFence, SharedPlaybackStatus } from '../../shared/clip-playback';
+import {
+  isSharedPlaybackActive,
+  type SharedPlaybackFence,
+  type SharedPlaybackStatus,
+} from '../../shared/clip-playback';
 import {
   isTerminalRuntimeScoreTransport,
   type RuntimeScorePlaybackStatus,
@@ -568,15 +572,6 @@ export function transitionPlaybackLifecycle(
 
 type RuntimeTransportAction = 'pause' | 'resume' | 'stop';
 type SharedTransportAction = 'join-score' | 'pause' | 'resume';
-
-function isSharedPlaybackActive(status: SharedPlaybackStatus | null): boolean {
-  return (
-    status?.available === true &&
-    status.readiness === 'ready' &&
-    status.transport !== 'stopped' &&
-    status.transport !== 'completed'
-  );
-}
 
 export function selectSharedPlayheadBeat(state: PlaybackState): number | null {
   const status = state.sharedPlaybackStatus;

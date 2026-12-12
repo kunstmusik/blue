@@ -11,8 +11,8 @@ current project, and **All Notes Off** releases sounding notes.
 Blue Live uses the project's orchestra, instruments, tables, UDOs, mixer, and
 Global Score. It does not play the main Score timeline. Keep long-running
 effect notes in Global Score or use an always-on instrument. Changes to
-orchestra code generally need **Recompile**; the Live Code editor also lets
-you evaluate a line or block while Blue Live or realtime playback is running.
+orchestra code generally need **Recompile**. The Live Code editor also lets
+you evaluate a line or block while Blue Live is running.
 
 ![Live Space combines cells, saved sets, and tempo/repeat controls. Trigger controls become available while Blue Live is running.](images/blue-live.png){fig-alt="Blue 3 Live Space showing tempo and repeat controls, a saved set, and two sample Live cells with the first selected."}
 
@@ -60,10 +60,11 @@ uses its **Channel** value.
 
 ## Live Code and options
 
-The **Live Code** tab stores Csound orchestra text with the project. While
-Blue Live or realtime playback runs, **Cmd/Ctrl+Enter** evaluates the
-current line or enclosing block. This is useful for trying orchestra
-changes before recompiling the project.
+The **Live Code** tab stores Csound orchestra text with the project.
+Stop Score and Clips playback, then start **Blue Live**. In **Live Code**,
+**Global Orchestra**, or **Global Score**, press **Cmd/Ctrl+Enter** to evaluate
+the current line or enclosing block. Shared playback owns its schedule and
+compiled mixer, so Evaluate Code is unavailable during that performance.
 
 The **Options** tab contains an optional Blue Live command line and an
 override switch. Leave these at their defaults unless you need custom

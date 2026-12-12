@@ -82,6 +82,29 @@ export interface SharedPlaybackStatus {
   readonly reason?: string;
 }
 
+/** A parked host has no musical playback owner. */
+export function isSharedPlaybackActive(status: SharedPlaybackStatus | null): boolean {
+  return (
+    status?.available === true &&
+    status.readiness === 'ready' &&
+    status.transport !== 'stopped' &&
+    status.transport !== 'completed'
+  );
+}
+
+export const SHARED_EVALUATION_GUIDANCE =
+  'Start Blue Live to evaluate code. Stop any active Score or Clips playback first.';
+
+export function codeEvaluationTarget(
+  blueLive: boolean,
+  realtime: boolean,
+  shared: SharedPlaybackStatus | null,
+) {
+  if (blueLive) return 'blueLive';
+  if (isSharedPlaybackActive(shared)) return 'shared';
+  return realtime ? 'realtime' : 'none';
+}
+
 function isWireCounter(value: unknown): value is string {
   return (
     typeof value === 'string' &&

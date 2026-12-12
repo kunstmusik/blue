@@ -136,6 +136,9 @@ import {
   SHARED_PLAYBACK_INTENT,
   SHARED_PLAYBACK_STATUS,
   isClipPlaybackRequest,
+  isSharedPlaybackActive,
+  codeEvaluationTarget,
+  SHARED_EVALUATION_GUIDANCE,
   isSharedPlaybackIntent,
   type ClipPlaybackResult,
 } from '../shared/clip-playback';
@@ -1563,20 +1566,12 @@ const mcpPlaybackController = createGuardedMcpPlaybackController({
     Boolean(
       engineBridge?.isCurrentlyPlaying() || sharedProjectPlayback.status().scoreParticipating,
     ),
-  isTransportActive: () => {
-    const transport = sharedProjectPlayback.status().transport;
-    return (
-      Boolean(engineBridge?.isCurrentlyPlaying()) ||
-      transport === 'playing' ||
-      transport === 'paused' ||
-      transport === 'draining'
-    );
-  },
+  isTransportActive: () =>
+    Boolean(engineBridge?.isCurrentlyPlaying()) ||
+    isSharedPlaybackActive(sharedProjectPlayback.status()),
   getPlayingDocumentId: () => {
     const shared = sharedProjectPlayback.status();
-    return shared.transport === 'playing' ||
-      shared.transport === 'paused' ||
-      shared.transport === 'draining'
+    return isSharedPlaybackActive(shared)
       ? (shared.fence?.documentId ?? null)
       : activePlaybackDocumentId;
   },
@@ -1645,6 +1640,7 @@ const mcpBridge = new McpBridge({
       hasBridge: Boolean(engineBridge),
       hasRuntimeService: Boolean(engineRuntimeService),
       isPlaying: Boolean(engineBridge?.isCurrentlyPlaying()),
+      sharedPlayback: sharedProjectPlayback.status(),
       activeSessionAcceptingCommands: Boolean(
         engineBridge?.getActiveSession()?.isCommandAccepting(),
       ),
@@ -6592,7 +6588,15 @@ ipcRegistration.handle(
       return { routedTo: 'none', ok: false, message: 'No text selected' };
     }
 
-    if (blueLiveSession?.isRunning()) {
+    const target = codeEvaluationTarget(
+      Boolean(blueLiveSession?.isRunning()),
+      Boolean(engineBridge?.isCurrentlyPlaying()),
+      sharedProjectPlayback.status(),
+    );
+    if (target === 'shared') {
+      return { routedTo: 'none', ok: false, message: SHARED_EVALUATION_GUIDANCE };
+    }
+    if (target === 'blueLive' && blueLiveSession) {
       if (request.editorKind === 'orc') {
         return {
           ...(await blueLiveSession.evaluateOrchestra(trimmed)),
@@ -6603,7 +6607,7 @@ ipcRegistration.handle(
       }
     }
 
-    if (engineBridge?.isCurrentlyPlaying()) {
+    if (target === 'realtime' && engineBridge) {
       const client = engineBridge.getClient();
       if (!client) {
         return { routedTo: 'none', ok: false, message: 'Realtime engine not connected' };
