@@ -115,10 +115,91 @@ unmuting reveals the correct phase. A backward seek can require earlier readers.
 When Score joins running Clips, it follows the current beat and can continue past
 the selected end. Both operations wait for any additional readers before taking effect.
 
-For a Score without Track groups, shared playback can preserve an intact stock Csound
-Score. It has no Track-level sources to switch. An open-ended stock Score advances
-its playhead from performed frames until Csound ends or playback stops. See the [shared engine contract](../specs/129-shared-score-clips-playback/contracts/engine.md)
-for status, timing, command identities and bounds.
+Main tries the shared scheduler for ordinary SoundObject layers too. GenericScore and
+PianoRoll events on untransformed layers have no Track owner. They participate in
+Score transport, including loop wraps, without entering the Clips handoff table.
+At a wrap, the scheduler releases the previous pass's activations and dispatches
+the new pass in the same engine. Release tails, delay memory and the mixer survive.
+Java's CommandlineRunner restarts a render here. Blue retains that behavior for
+Track-free projects that need an intact Csound Score, including authored startup
+events. Only startup can select this fallback. An incompatible edit leaves the
+current performance running. See the [shared engine contract](../specs/129-shared-score-clips-playback/contracts/engine.md).
+
+The startup Track inventory fixes the order of audio readers. For a newly added
+Track that only plays existing sources, [the preparation step](../packages/blue-data/src/score/shared-startup-tracks.ts)
+omits unused neutral strips from a detached copy while keeping the new Track in
+the event inventory. It refuses new readers, instruments and routing dependencies.
+Gate writes use the installed strip order. The project and Disk CSD retain all strips.
+
+## How live instrument edits reach Csound
+
+The development app negotiates `live-orchestra-v1` with a compatible shared host.
+The [layout compiler](../packages/blue-data/src/blue-data/live-orchestra-plan.ts)
+orders private numeric addresses by public instrument ID. Each eligible Generic or BlueSynthBuilder
+source has an initial address and up to 15 reserved replacements. A separate
+worker prepares a new definition. The audio thread adopts a ready address for
+future attacks at a control-block boundary. Old voices keep their definition.
+`blueOrchestraVoice` restores authored p1, p2 and p3 in the instrument body,
+and `blueOrchestraTime` restores the host fields at its end. The bus and mixer
+execution order stay fixed. See [stock compilation](../native/blue-engine/src/csound/StockOrchestraRevision.cpp)
+and [publication](../native/blue-engine/src/engine/OrchestraRevisionPublication.cpp).
+
+Blue checks the boundary of a single voice and Csound compiles its DSP.
+The ordinary and live code paths share the [mixer output argument parser](../packages/blue-data/src/blue-data/blue-mixer-out.ts).
+An editable voice ends in one stereo `blueMixerOut`. The compiler verifies the
+startup expansion against the resolved buses. The native engine also checks
+the expanded writes before calling `csoundCompileOrc`. Filter calls such as
+`zdf_ladder(asig, 800, 0.5)`, division, arrays and local control flow pass
+through to Csound. Compiler errors leave the current binding in place.
+
+The [scope lists](../native/blue-engine/src/csound/LiveOrchestraScope.h) identify
+operations that interact with scheduling, host state, global resources and I/O.
+Run `node packages/blue-data/scripts/generate-live-orchestra-scope.mjs` after
+changing them. A data test checks the generated copy. These checks assume
+trusted project code. They cannot guarantee bounded execution, deterministic
+output or isolation of an arbitrary opcode.
+
+Shared scheduling has a separate eligibility check. A Generic Instrument
+that uses a literal string or a different fixed output can keep its exact
+compiled program and participate in a loop without replacement slots.
+Blue checks instrument references, scheduling and fractional note IDs even
+when every source stays fixed. A project that needs Csound to own the Score
+still uses standard playback.
+
+For a project BlueSynthBuilder, the editable field is `instrumentText`.
+Blue compares the detached widget expansion with the authored body and
+verifies the routed output against stock compilation. A substitution,
+always-on helper, embedded UDO or global dependency keeps the definition
+fixed. Blue also preserves the original address when relocation could lose
+fractional note precision or displace a later fixed BSB. The startup
+signature includes the editor type, so converting an instrument cannot
+reuse a different editor's pending revision.
+
+The [fixed-source check](../packages/blue-data/src/blue-data/live-orchestra-fixed-bsb.ts)
+can admit an unchanged BlueSynthBuilder alongside those instruments. It preserves
+the public numeric address so a verified fractional self-event still reaches its
+parent. Generated always-on inserts start once at the first musical block.
+Starting an insert at device open would advance a chorus oscillator through
+the parked interval. For verified BSB definitions, `blueOrchestraClock:k()`
+uses Csound's local control counter with the initial device-only frames removed
+from explicit `timek:k()` calls. The clock and helpers keep running across
+wraps and warm restarts. Disk compilation keeps the original opcode.
+An incompatible dependency or insufficient address space prevents live replacement.
+
+The [main-process reconciler](../packages/blue-app/src/main/live-orchestra-reconciliation.ts)
+tracks authored and accepted versions separately. Apply settles the editor
+transaction before looking up the instrument. The selected instrument owns
+the action across editor tabs. A change of selection, document, generation
+or hosting window cancels a pending submission. Once main takes ownership,
+the editor checks the version and sequence before displaying any failure.
+Add, Duplicate and Paste create
+temporary rows without an audio target. Once queued edits settle, the renderer
+reads the canonical Orchestra to recover the new assignment's identity. It
+discards the read on a session change and retries if newer edits arrive.
+Apply then checks the document, owner, generation and version. A failed
+compile leaves the accepted address active. Reopening audio builds a new
+generation from project text. Disk rendering always starts from authored sources.
+See [Spec 131 verification](../specs/131-dynamic-orchestra-crud/quickstart.md).
 
 When a loop changes, the final onsets of the old Clip and the first onsets of its
 replacement can fall in one control block. Both count toward the same admission

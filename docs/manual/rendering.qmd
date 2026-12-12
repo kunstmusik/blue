@@ -34,6 +34,13 @@ project. Ruler dragging follows the Score's snap value; hold Shift to place
 the boundary without snapping. The transport toolbar's **Loop rendering**
 button repeats a selected range during realtime playback.
 
+For a Score that Blue can schedule directly, the playhead wraps while
+the engine keeps running. A note can release and an echo can carry into
+the next pass. This works in both audio modes, including projects with
+only GenericScore or PianoRoll phrases on ordinary SoundObject layers.
+Projects that need Csound to perform the complete Score, such as a Global
+Score with additional instrument events, still restart at each repeat.
+
 In **Project Properties → Disk Render**, **Render Entire Project** ignores the
 selected range for disk CSD generation and renders from the beginning. Leave
 it off when you want the disk render to follow the Score selection.

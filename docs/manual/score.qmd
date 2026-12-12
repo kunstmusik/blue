@@ -46,6 +46,13 @@ deleting that empty group.
 
 ## Work on the timeline
 
+During scheduled playback you can add a Track and place a GenericScore or
+PianoRoll phrase that calls an existing Orchestra instrument. The next
+onset plays through that instrument's current route. If the playhead has
+already passed the note, listen on the next loop. Reopen project audio to
+use a new Track instrument, an audio reader on the new Track, or its own
+mixer processing.
+
 Right-click empty space on a SoundObject or Track layer and choose **Add
 SoundObject**. Track layers also offer **Add AudioClip**. Select an item to
 move or resize it, and double-click to open its editor. An item's context

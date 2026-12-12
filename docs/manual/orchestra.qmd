@@ -42,6 +42,42 @@ The selected instrument also has a **Comments** tab. Other instrument types
 have their own editors; see [Instrument types](instruments.qmd) for their
 current controls and runtime requirements.
 
+## Try a sound during playback
+
+With project audio running, select an enabled, numbered instrument in
+**Orchestra**. Edit **Instrument** for a Generic Instrument or
+**Code → Instrument** for a BlueSynthBuilder. Click the **Apply to Audio**
+refresh icon to the right of **Instrument Editor** and **Comments**. Its
+shortcut is **Cmd+Shift+Enter** on macOS or **Ctrl+Shift+Enter** on Windows
+and Linux. From any tab in this editor, the action applies the selected
+instrument's body. New notes use the replacement. Notes already playing
+finish with the previous sound.
+
+```csound
+asig = vco2(p5, p4)
+asig = zdf_ladder(asig, 800, 0.5)
+asig *= linen:a(1, 0, p3, .02)
+blueMixerOut(asig, asig)
+```
+
+For instrument 2, put `i2 0 0.5 220 0.1` in a GenericScore within the loop.
+Selecting an instrument in the editor does not redirect notes written for
+another instrument. Try changing the cutoff from `800` to `2400` and applying
+the edit during the loop. If compilation fails, the last accepted sound
+keeps playing. Choose **Show Output** in the error notification for details.
+Typing still changes the project. Save and disk rendering use the project text, including unapplied
+edits. **Recompile** on the transport belongs to Blue Live.
+
+The refresh icon appears in every project Orchestra editor. If it is
+unavailable, hover over it to see why. Blue can apply self-contained Generic
+and BlueSynthBuilder instrument code ending in a stereo `blueMixerOut`.
+BlueSynthBuilder bodies that use widget substitutions, always-on code,
+global code or embedded UDOs keep their startup definition. JavaScript,
+Python and BlueX7 instruments also keep their startup definitions.
+An instrument can still loop with its definition fixed.
+New definitions and changes to shared dependencies such as global code,
+UDOs and routing require a fresh audio session.
+
 ## Unavailable instrument types and runtimes
 
 An instrument type that Blue 3 does not recognize appears as an unsupported
