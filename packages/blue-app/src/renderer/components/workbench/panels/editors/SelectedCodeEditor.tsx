@@ -33,7 +33,7 @@ import { tags as t } from '@lezer/highlight';
 import { usePortalContainer } from '../../../../hooks/use-host-document';
 import CsoundEditorContextMenu from './CsoundEditorContextMenu';
 import {
-  createCsoundCompletionExtension,
+  createCsoundContextExtension,
   createCsoundEditorExtensions,
   getSelectedEditorMetadata,
 } from './csound-editor-language';
@@ -293,7 +293,7 @@ export default function SelectedCodeEditor({
   // Holds the autocompletion extension so it can be reconfigured (updated in
   // place) when completion options change, without destroying the EditorView.
   // Destroying the view on every options change resets the cursor/selection.
-  const completionCompartment = useRef(new Compartment()).current;
+  const contextCompartment = useRef(new Compartment()).current;
   // Holds the tooltip configuration extension so its mounting parent can be
   // reconfigured when the hosting window/document changes (e.g. popout panels).
   const tooltipCompartment = useRef(new Compartment()).current;
@@ -688,10 +688,10 @@ export default function SelectedCodeEditor({
         }
         publishHistoryAvailability();
       }),
-      // Autocompletion is held in a Compartment so its options can be updated
+      // Editor context is held in a Compartment so its options can be updated
       // via reconfigure() (see the effect below) without rebuilding the view.
-      completionCompartment.of(
-        createCsoundCompletionExtension(
+      contextCompartment.of(
+        createCsoundContextExtension(
           dynamicCompletionProviders,
           {
             ...javaBlueCompletionOptions,
@@ -734,10 +734,10 @@ export default function SelectedCodeEditor({
       }
     };
     // Completion options/providers are intentionally excluded: they are applied
-    // via completionCompartment.reconfigure() in the effect below so changing
+    // via contextCompartment.reconfigure() in the effect below so changing
     // them never destroys the EditorView (which would reset the cursor).
   }, [
-    completionCompartment,
+    contextCompartment,
     flushPendingChange,
     hasEvaluateCodeHandler,
     historyScope,
@@ -768,7 +768,7 @@ export default function SelectedCodeEditor({
     });
   }, [portalContainer, tooltipCompartment]);
 
-  // Reconfigure only the autocompletion extension when completion inputs change.
+  // Refresh completions and highlighting together when editor context changes.
   // Non-destructive: the EditorView, document, selection, and undo history are
   // preserved across options updates.
   useEffect(() => {
@@ -777,8 +777,8 @@ export default function SelectedCodeEditor({
       return;
     }
     view.dispatch({
-      effects: completionCompartment.reconfigure(
-        createCsoundCompletionExtension(
+      effects: contextCompartment.reconfigure(
+        createCsoundContextExtension(
           dynamicCompletionProviders,
           {
             ...javaBlueCompletionOptions,
@@ -788,7 +788,7 @@ export default function SelectedCodeEditor({
         ),
       ),
     });
-  }, [completionCompartment, dynamicCompletionProviders, javaBlueCompletionOptions, mode]);
+  }, [contextCompartment, dynamicCompletionProviders, javaBlueCompletionOptions, mode]);
 
   useEffect(() => {
     const view = viewRef.current;
