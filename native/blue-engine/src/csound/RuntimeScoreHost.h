@@ -4,6 +4,7 @@
 #include <string>
 
 namespace blue {
+class StockOrchestraRevision;
 bool runtimeScoreHostBuilt() noexcept;
 csound::ScoreVoiceApi runtimeScoreHostApi() noexcept;
 
@@ -16,5 +17,6 @@ void discardScoreHost(csound::CSOUND *csound) noexcept;
 bool hasScoreClipsHost(csound::CSOUND *cs) noexcept;
 bool hasSharedPlaybackHost(csound::CSOUND *cs) noexcept;
 bool hasSharedStockScore(csound::CSOUND *cs) noexcept;
+StockOrchestraRevision *stockOrchestraRevision(csound::CSOUND *cs) noexcept;
 bool hasScoreHost(csound::CSOUND *csound) noexcept;
 } // namespace blue

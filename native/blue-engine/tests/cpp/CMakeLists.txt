@@ -48,7 +48,7 @@ add_executable(test_automation_protocol
     test_automation_protocol.cpp
     java_parity_fixtures.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
-    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
+    ${BLUE_COMMAND_CODEC_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
     ${BLUE_RUNTIME_SCORE_SOURCES}
@@ -153,6 +153,8 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(test_engine_capabilities PRIVATE dl)
 endif()
 add_test(NAME EngineCapabilitiesTests COMMAND test_engine_capabilities)
+add_test(NAME EngineCapabilitiesOrchestraOptOutTests COMMAND test_engine_capabilities)
+set_tests_properties(EngineCapabilitiesOrchestraOptOutTests PROPERTIES ENVIRONMENT "BLUE_TEST_LIVE_ORCHESTRA=0")
 
 if(USE_PERFORMANCE_TRACKING)
     add_executable(test_editor_open_diagnostics
@@ -174,7 +176,7 @@ add_executable(test_channel_bridge
     ${BLUE_RUNTIME_SCORE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
-    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
+    ${BLUE_COMMAND_CODEC_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
     $<TARGET_OBJECTS:blue-score-host>
@@ -281,7 +283,7 @@ set_tests_properties(CsoundLifecycleStress PROPERTIES
 add_executable(test_meter_sampling
     test_meter_sampling.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
-    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
+    ${BLUE_COMMAND_CODEC_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
     ${BLUE_RUNTIME_SCORE_SOURCES}
@@ -321,7 +323,7 @@ set_tests_properties(MeterSamplingTests PROPERTIES
 add_executable(test_metering_benchmark
     test_metering_benchmark.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
-    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
+    ${BLUE_COMMAND_CODEC_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
     ${BLUE_RUNTIME_SCORE_SOURCES}
@@ -352,7 +354,7 @@ set_tests_properties(MeteringBenchmarkSoak PROPERTIES
 add_executable(test_zmq_idle_wakeup
     test_zmq_idle_wakeup.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
-    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
+    ${BLUE_COMMAND_CODEC_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
     ${BLUE_RUNTIME_SCORE_SOURCES}
@@ -389,7 +391,7 @@ add_test(NAME OwnerMonitorTests COMMAND test_owner_monitor)
 add_executable(test_engine_concurrency
     test_engine_concurrency.cpp
     ${CMAKE_SOURCE_DIR}/src/ipc/ZmqHandler.cpp
-    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
+    ${BLUE_COMMAND_CODEC_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
     ${BLUE_RUNTIME_SCORE_SOURCES}
@@ -442,6 +444,8 @@ add_test(NAME RuntimeScorePublicationTests COMMAND test_runtime_score_publicatio
 add_executable(test_runtime_score_reconciliation
     test_runtime_score_reconciliation.cpp
     ${BLUE_RUNTIME_SCORE_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
@@ -449,6 +453,9 @@ add_executable(test_runtime_score_reconciliation
 )
 target_include_directories(test_runtime_score_reconciliation PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_runtime_score_reconciliation PRIVATE Boost::boost)
+if(UNIX AND NOT APPLE)
+    target_link_libraries(test_runtime_score_reconciliation PRIVATE dl pthread)
+endif()
 add_test(NAME RuntimeScoreReconciliationTests COMMAND test_runtime_score_reconciliation)
 
 add_executable(test_shared_playback_capture test_shared_playback_capture.cpp)
@@ -537,3 +544,40 @@ set_tests_properties(LiveMixerColdInstrumentTests PROPERTIES
     SKIP_RETURN_CODE 77
     TIMEOUT 30
 )
+
+add_executable(test_orchestra_order
+    test_orchestra_order.cpp
+    ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
+)
+target_include_directories(test_orchestra_order PRIVATE ${CMAKE_SOURCE_DIR}/src)
+if(UNIX AND NOT APPLE)
+    target_link_libraries(test_orchestra_order PRIVATE dl)
+endif()
+add_test(NAME OrchestraOrderTests COMMAND test_orchestra_order)
+add_test(NAME OrchestraPinnedScoreTests COMMAND test_orchestra_order --pinned)
+set_tests_properties(OrchestraOrderTests OrchestraPinnedScoreTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+)
+
+add_executable(test_orchestra_protocol
+    test_orchestra_protocol.cpp
+    ${BLUE_COMMAND_CODEC_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
+)
+target_include_directories(test_orchestra_protocol PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_orchestra_protocol PRIVATE Boost::boost)
+add_test(NAME OrchestraProtocolTests COMMAND test_orchestra_protocol
+    "${CMAKE_SOURCE_DIR}/tests/fixtures/orchestra-revisions/v1.json")
+
+add_executable(test_orchestra_revision
+    test_orchestra_revision.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/OrchestraRevisionPublication.cpp
+)
+target_include_directories(test_orchestra_revision PRIVATE ${CMAKE_SOURCE_DIR}/src)
+if(UNIX AND NOT APPLE)
+    target_link_libraries(test_orchestra_revision PRIVATE pthread)
+endif()
+add_test(NAME OrchestraRevisionTests COMMAND test_orchestra_revision)

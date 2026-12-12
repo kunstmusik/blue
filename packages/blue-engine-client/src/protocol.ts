@@ -16,6 +16,14 @@ export const CMD_GET_ENGINE_STATE = 0x08;
 export const CMD_GET_CAPABILITIES = 0x09;
 export const CMD_CREATE_OWNED_ENGINE = 0x0a;
 
+export const ORCHESTRA_COMMAND = {
+  status: 0x50,
+  prepare: 0x51,
+  publish: 0x52,
+  cancel: 0x53,
+  inspect: 0x54,
+} as const;
+
 export const ENGINE_STATE_TOPIC = 'engine.state';
 export const ENGINE_METERS_TOPIC = 'engine.meters';
 

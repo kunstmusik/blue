@@ -4,6 +4,7 @@
 #include "csound/RuntimeScoreHost.h"
 #include "csound/LiveMixerHost.h"
 #include "csound/StockColdMixer.h"
+#include "csound/StockOrchestraRevision.h"
 #include "../automation/AutomationManager.h"
 #include "../automation/AutomationStore.h"
 #include "../csound/CsoundLoader.h"
@@ -324,6 +325,7 @@ void CsoundEngine::destroy() {
   std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
   joinPerformThread(false);
   saveMasterObservationLocked();
+  orchestra_.reset();
   runtimeScore_.reset();
   runtimeScoreStartupAvailable_ = false;
   runtimeScoreGeneration_ = 0;
@@ -910,6 +912,7 @@ RuntimeScoreSharedResult CsoundEngine::publishRuntimeScoreShared(RuntimeScoreSha
       [this](const std::string &name) { return findControlChannelPointer(name); },
       [this] { return getChannelBindingGeneration(); }, false, true,
       hasSharedStockScore(csound_));
+  session->bindOrchestraLayout(stockOrchestraRevision(csound_));
   auto result = session->publishShared(std::move(candidate));
   if (result.code == RuntimeScoreSharedResultCode::READY || result.code == RuntimeScoreSharedResultCode::RESERVED) {
     runtimeScore_ = std::move(session);
@@ -1021,6 +1024,36 @@ MixerRevisionReceipt CsoundEngine::writeScopedMixerControl(const MixerScopedWrit
   const auto automated = !write.string && (hasActiveAutomation(write.channel) ||
                                            (runtimeScore_ && runtimeScore_->isChannelAutomated(write.channel)));
   return liveMixer_->writeControl(write, automated);
+}
+
+OrchestraRevisionReceipt CsoundEngine::orchestraRevision(Command command, OrchestraRevisionRequest request) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  OrchestraRevisionReceipt result;
+  result.sessionId = request.sessionId;
+  result.generation = request.generation;
+  result.requestId = request.requestId;
+  if (!runtimeScore_ || runtimeScore_->owner() != RuntimeScoreOwner{request.sessionId, request.generation}) {
+    result.outcome = OrchestraOutcome::Stale;
+    result.detail = "The shared playback owner changed";
+    return result;
+  }
+  if (!orchestra_) {
+    result.outcome = runtimeScore_->isClosed() ? OrchestraOutcome::SessionEnded : OrchestraOutcome::Unsupported;
+    result.detail = "The active performance has no qualified live Orchestra layout";
+    return result;
+  }
+  const OrchestraFences observed{runtimeScore_->orchestraScoreFence(),
+      liveMixer_ ? liveMixer_->orchestraMixerFence() : 0};
+  switch (command) {
+  case Command::ORCHESTRA_REVISION_STATUS: result = orchestra_->status(observed); break;
+  case Command::ORCHESTRA_REVISION_PREPARE: result = orchestra_->prepare(std::move(request), observed); break;
+  case Command::ORCHESTRA_REVISION_PUBLISH: result = orchestra_->submit(request, observed); break;
+  case Command::ORCHESTRA_REVISION_CANCEL: result = orchestra_->cancel(request, observed); break;
+  case Command::ORCHESTRA_REVISION_INSPECT: result = orchestra_->inspect(request, observed); break;
+  default: break;
+  }
+  if (auto *layout = runtimeScore_->orchestraLayout()) layout->reportBudget(result);
+  return result;
 }
 
 bool CsoundEngine::observeMaster(size_t maxFrames) {
@@ -1189,6 +1222,20 @@ bool CsoundEngine::start() {
                                  : MixerRevisionPublication::PrepareCold{})) {
     // The startup mix can still render. Only live publication is declined.
     liveMixer_->end();
+  }
+
+  if (auto *layout = runtimeScore_ ? runtimeScore_->orchestraLayout() : nullptr;
+      layout && layout->ready() && runtimeScore_->isShared() &&
+      !runtimeScore_->isStockScore() && liveOrchestraQualificationEnabled()) {
+    const auto owner = runtimeScore_->owner();
+    orchestra_ = std::make_unique<OrchestraRevisionPublication>(owner.sessionId, owner.generation,
+        [this, layout](const auto &intent) {
+          std::lock_guard<std::mutex> compiler(coldInstallMutex_);
+          if (shouldStop_.load(std::memory_order_acquire))
+            return OrchestraPreparation{OrchestraOutcome::SessionEnded, 0, {}};
+          return layout->prepare(csound_, intent);
+        }, [layout](uint32_t address, bool quarantine) { layout->releaseReservation(address, quarantine); });
+    runtimeScore_->bindOrchestraPublication(orchestra_.get());
   }
 
   if (automationManager_) {
@@ -1531,8 +1578,12 @@ void CsoundEngine::performThread() {
     if (liveMixer_)
       liveMixer_->beginBlock(static_cast<uint64_t>(localSample));
     if (runtimeScore_) {
-      const auto boundary = stockScore ? stockBoundary : runtimeScore_->boundary(channelMailbox_->lastConsumed());
+      const OrchestraFences fences{0, liveMixer_ ? liveMixer_->orchestraMixerFence() : 0,
+                                    liveMixer_ && liveMixer_->changingThisBlock()};
+      const auto boundary = stockScore ? stockBoundary : runtimeScore_->boundary(
+          channelMailbox_->lastConsumed(), fences, static_cast<uint64_t>(localSample));
       if (boundary != RuntimeScoreSession::Boundary::Continue) {
+        if (orchestra_) orchestra_->completeBlock(false);
         if (liveMixer_)
           liveMixer_->completeBlock(false);
         if (boundary == RuntimeScoreSession::Boundary::Failed) {
@@ -1710,6 +1761,7 @@ void CsoundEngine::performThread() {
 #endif
 
     if (result != 0) {
+      if (orchestra_) orchestra_->completeBlock(false);
       if (result < 0) {
         stopReason = EngineStopReason::FAILED;
         terminalError = "Csound performance failed";
@@ -1722,12 +1774,15 @@ void CsoundEngine::performThread() {
     if (runtimeScore_) {
       runtimeScore_->didPerformBlock();
     }
+    const auto orchestraReceipt = orchestra_ ? orchestra_->completeBlock(!runtimeScore_->hasHostFault()) : 0;
     if (masterCapture_) {
       const auto frame = static_cast<uint64_t>(localSample);
       if (runtimeScore_ && runtimeScore_->sharedNaturalCompletion()) masterCapture_->close();
       else {
         masterCapture_->observeBlock(frame, CsoundLoader::csoundGetSpout(csound_));
         masterCapture_->observeReceipt({frame, 0, mixerReceipt});
+        if (orchestraReceipt) masterCapture_->observeReceipt({frame, 1, orchestraReceipt,
+            SharedPlaybackCapture::ReceiptKind::Orchestra});
       }
     }
     if (exampleMasterCapture_ && (!runtimeScore_ || !runtimeScore_->sharedNaturalCompletion())) {
@@ -1742,6 +1797,12 @@ void CsoundEngine::performThread() {
   }
   // Leave the audio scheduling policy before final publication, locks or reset.
   scheduling.restore();
+  const bool preservePerformanceState = preservePerformanceState_.load(std::memory_order_acquire);
+  if (!preservePerformanceState && liveMixer_) liveMixer_->end();
+  if (orchestra_) {
+    orchestra_->end();
+    orchestra_->joinCompiler();
+  }
 
   if (shouldStop_.load(std::memory_order_relaxed)) {
     stopReason = EngineStopReason::STOP_REQUESTED;
@@ -1763,8 +1824,6 @@ void CsoundEngine::performThread() {
   lastMeterCaptureSampleFrames_ = -1;
   meterChannelsPresent_.store(false, std::memory_order_release);
 
-  const bool preservePerformanceState =
-      preservePerformanceState_.load(std::memory_order_acquire);
   {
     std::lock_guard<std::mutex> channelLock(channelMutex_);
     // Close admission and retain the final FIFO edge before retiring the
@@ -1772,8 +1831,6 @@ void CsoundEngine::performThread() {
     terminalChannelWrites_ = {getChannelBindingGeneration(), channelMailbox_->lastConsumed()};
     clearControlChannelCache();
   }
-  if (!preservePerformanceState && liveMixer_)
-    liveMixer_->end();
   if (!preservePerformanceState && csound_ && CsoundLoader::csoundReset) {
     std::unique_lock<std::mutex> coldLock(coldInstallMutex_, std::defer_lock);
     if (liveMixer_ && liveMixer_->hasColdBank())

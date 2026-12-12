@@ -101,6 +101,7 @@ add_library(blue-score-host OBJECT
     src/csound/RuntimeScoreHost.cpp
     src/csound/LiveMixerHost.cpp
     src/csound/StockColdMixer.cpp
+    src/csound/StockOrchestraRevision.cpp
     src/engine/MixerRevisionPublication.cpp
     src/protocol/MixerRevisionProtocol.cpp
     src/csound/RuntimeScorePreparedReader.cpp
@@ -118,11 +119,17 @@ if(blue_csound_major)
 endif()
 
 set(BLUE_RUNTIME_SCORE_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/engine/OrchestraRevisionPublication.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreTransport.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreSession.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreSharedSession.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreReconciliation.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreClips.cpp
+)
+
+set(BLUE_COMMAND_CODEC_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/OrchestraRevisionProtocol.cpp
 )
 
 # Main executable
@@ -131,7 +138,7 @@ add_executable(blue-engine
     src/engine/CsoundEngine.cpp
     ${BLUE_RUNTIME_SCORE_SOURCES}
     src/ipc/ZmqHandler.cpp
-    src/protocol/RuntimeScoreProtocol.cpp
+    ${BLUE_COMMAND_CODEC_SOURCES}
     src/ipc/SharedMemory.cpp
     src/csound/CsoundLoader.cpp
     $<TARGET_OBJECTS:blue-score-host>

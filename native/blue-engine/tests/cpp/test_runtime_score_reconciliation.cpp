@@ -2520,6 +2520,36 @@ void testSharedWrapBudgetsOnlyIncomingStarts() {
           "the discarded outgoing window leaves room for the incoming Score onsets at the wrap");
 }
 
+void testSharedUnscopedScoreLoopKeepsReleases() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  SharedHarness run(48000, 16);
+  auto candidate = SharedHarness::candidate({event(1, 0, .02, 1)}, {0}, {});
+  candidate.trackKeys.clear();
+  candidate.score.loop = RuntimeScoreLoop{true, 0, .002};
+  require(run.session.publishShared(std::move(candidate)).code == Result::READY,
+          "Stage an unscoped Score without Tracks at the 16-sample profile");
+  run.step();
+  require(run.session.controlShared(run.command(1, Kind::PLAY)).code == Result::READY,
+          "Start the unscoped Score in one native instance");
+  run.before(112);
+  require(run.host.actions == std::vector<int64_t>{1}, "The first loop onset occurs only once");
+  run.step();
+  require(run.host.actions == std::vector<int64_t>{1, -1, 2} &&
+              run.host.states[1] == 2 && run.host.states[2] == 1,
+          "Only the outgoing pass enters its release before the next pass attacks");
+  run.before(208);
+  run.step();
+  require(run.host.actions == std::vector<int64_t>{1, -1, 2, -2, 3} &&
+              run.host.states[1] == 2 && run.host.states[2] == 2 && run.host.states[3] == 1,
+          "Repeated wraps preserve both old release tails and the new activation");
+  require(run.session.controlShared(run.command(2, Kind::STOP)).code == Result::READY,
+          "Stop the loop without replacing the performance");
+  run.step();
+  require(run.host.actions.back() == -3 && run.host.releases == std::vector<uint32_t>{1, 2, 3},
+          "Stop releases the current activation once and leaves existing releases alone");
+}
+
 void testSharedEditedClipWrapBudget() {
   using Kind = SharedHarness::Kind;
   using Result = SharedHarness::Result;
@@ -2620,6 +2650,59 @@ void testSharedFinishResolvesQueuedControls() {
           terminal.results.front().identity == play.commandId && terminal.results.front().code == Result::STALE &&
           run.session.controlShared(play).reason == RuntimeScoreSharedReason::STALE_OWNER,
           "a shutdown before the next block resolves controls that never took effect");
+}
+
+void testSharedSourcePublicationLosesToStopAndScheduleChange() {
+  using Result = SharedHarness::Result;
+  using Kind = SharedHarness::Kind;
+  using Outcome = OrchestraOutcome;
+  SharedHarness run(8, 2);
+  require(run.session.publishShared(SharedHarness::candidate({}, {}, {})).code == Result::READY,
+          "Stage the shared Score before preparing a source revision");
+  run.step();
+  require(run.session.controlShared(run.command(1, Kind::PLAY)).code == Result::READY,
+          "Queue the shared Score before attempting a same-block Stop");
+  run.step();
+  unsigned retired = 0;
+  OrchestraRevisionPublication source(owner.sessionId, owner.generation,
+      [](const auto &) { return OrchestraPreparation{Outcome::Ready, 65, {}}; },
+      [&](uint32_t address, bool) {
+        require(address == 65, "The prior source reservation retired the wrong address");
+        ++retired;
+      });
+  run.session.bindOrchestraPublication(&source);
+  const OrchestraFences fence{1, 0};
+  OrchestraRevisionRequest intent;
+  intent.sessionId = owner.sessionId;
+  intent.generation = owner.generation;
+  intent.requestId = intent.desiredRevision = intent.definition = 1;
+  intent.scoreRevision = 1;
+  intent.ownerKey = intent.route = intent.target = 1;
+  intent.source = "aSignal = p4\noutc aSignal, aSignal";
+  const auto prepare = [&] {
+    require(source.prepare(intent, fence).outcome == Outcome::Pending, "Amend the private definition");
+    source.joinCompiler();
+    require(source.submit(intent, fence).outcome == Outcome::Submitted, "Queue the prepared definition");
+  };
+  prepare();
+  require(run.session.controlShared(run.command(2, Kind::STOP)).code == Result::READY,
+          "Queue Stop in the same block as the prepared body");
+  run.step();
+  require(source.inspect(intent, fence).outcome == Outcome::Cancelled &&
+              source.completeBlock(true) == 0 && retired == 1,
+          "Stop cancels a private source before a coincident claim");
+
+  ++intent.requestId;
+  prepare();
+  auto next = SharedHarness::candidate({}, {}, {});
+  next.score.revision = 2;
+  next.score.expectedAppliedRevision = 1;
+  require(run.session.publishShared(std::move(next)).code == Result::READY,
+          "Queue a conflicting Score revision in the same block");
+  run.step();
+  require(source.inspect(intent, {2, 0}).outcome == Outcome::Stale &&
+              source.completeBlock(true) == 0 && retired == 2,
+          "A competing Score publication invalidates the prior private body fence");
 }
 
 void testSharedPauseResumesClipAtFrozenPhase() {
@@ -3216,9 +3299,11 @@ int main() {
     testSharedMissAndStaleParkedRun();
     testSharedRejectsVariableTempo();
     testSharedWrapBudgetsOnlyIncomingStarts();
+    testSharedUnscopedScoreLoopKeepsReleases();
     testSharedEditedClipWrapBudget();
     testSharedStockScoreClock();
     testSharedFinishResolvesQueuedControls();
+    testSharedSourcePublicationLosesToStopAndScheduleChange();
     testSharedPauseResumesClipAtFrozenPhase();
     testSharedResumeAtRoundedClipWrap();
     testSharedWholeGroupPreflightAndTerminalFault();

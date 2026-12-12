@@ -3,6 +3,7 @@
 #include "csound/CsoundTypes.h"
 #include "protocol/MixerRevisionProtocol.h"
 #include "protocol/RuntimeScoreProtocol.h"
+#include "protocol/OrchestraRevisionProtocol.h"
 #include "EditorOpenGapDiagnostics.h"
 #include "RealtimeChannelMailbox.h"
 #include "SharedPlaybackCapture.h"
@@ -24,6 +25,7 @@ namespace blue {
 class SharedMemory;
 class RuntimeScoreSession;
 class MixerRevisionPublication;
+class OrchestraRevisionPublication;
 struct StockMixerMacros;
 struct ChannelEntry;
 class AutomationStore;
@@ -212,6 +214,8 @@ public:
   MixerRevisionReceipt writeScopedMixerControl(const MixerScopedWrite &write);
 
   // Verification only. Arm once, after compilation and before starting performance.
+  OrchestraRevisionReceipt orchestraRevision(Command command, OrchestraRevisionRequest request);
+
   bool observeMaster(size_t maxFrames);
   SharedPlaybackCapture::Snapshot readMaster(size_t afterBlock, size_t afterReceipt) const;
 
@@ -301,12 +305,13 @@ private:
   uint64_t runtimeScoreGeneration_ = 0;
   bool runtimeScoreStartupAvailable_ = false;
   std::unique_ptr<RuntimeScoreSession> runtimeScore_;
+  std::unique_ptr<OrchestraRevisionPublication> orchestra_;
   std::unique_ptr<MixerRevisionPublication> liveMixer_;
   std::shared_ptr<const StockMixerMacros> liveMixerMacros_;
   bool compiledOrchestra_ = false;
   size_t liveMixerOpcodes_ = 0;
-  // This lock serializes only the stopped/reset boundary with cold preparation.
-  // Ordinary performing blocks do not acquire it.
+  // Serializes stock source and cold mixer compilers with engine reset.
+  // Performing blocks do not acquire it.
   std::mutex coldInstallMutex_;
   uint32_t masterCaptureChannels_ = 0;
   std::unique_ptr<SharedPlaybackCapture> masterCapture_;

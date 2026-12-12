@@ -1,0 +1,272 @@
+#include "OrchestraRevisionPublication.h"
+
+#include <algorithm>
+#include <tuple>
+#include <utility>
+
+namespace blue {
+namespace {
+using Outcome = OrchestraOutcome;
+
+bool sameFence(const OrchestraRevisionRequest &a, const OrchestraRevisionRequest &b) noexcept {
+  return std::tie(a.sessionId, a.generation, a.requestId, a.desiredRevision, a.baseRevision,
+                  a.scoreRevision, a.mixerRevision) ==
+         std::tie(b.sessionId, b.generation, b.requestId, b.desiredRevision, b.baseRevision,
+                  b.scoreRevision, b.mixerRevision);
+}
+
+bool sameRequest(const OrchestraRevisionRequest &a, const OrchestraRevisionRequest &b,
+                 bool includeBody) noexcept {
+  return sameFence(a, b) &&
+      (!includeBody || std::tie(a.ownerKey, a.target, a.definition, a.route, a.source) ==
+                         std::tie(b.ownerKey, b.target, b.definition, b.route, b.source));
+}
+} // namespace
+
+OrchestraRevisionPublication::OrchestraRevisionPublication(
+    uint64_t sessionId, uint64_t generation, Compile compile, Release release)
+    : sessionId_(sessionId), generation_(generation), compile_(std::move(compile)),
+      release_(std::move(release)) {}
+
+OrchestraRevisionPublication::~OrchestraRevisionPublication() {
+  end();
+  joinCompiler();
+}
+
+bool OrchestraRevisionPublication::owns(const OrchestraRevisionRequest &intent) const noexcept {
+  return intent.sessionId == sessionId_ && intent.generation == generation_;
+}
+
+bool OrchestraRevisionPublication::guards(const OrchestraRevisionRequest &intent,
+                                          OrchestraFences observed) const noexcept {
+  return !observed.changing && intent.scoreRevision == observed.score &&
+      intent.mixerRevision == observed.mixer &&
+      intent.baseRevision == appliedRevision_.load(std::memory_order_acquire);
+}
+
+OrchestraRevisionReceipt OrchestraRevisionPublication::receipt(
+    Outcome outcome, uint64_t id, OrchestraFences observed) const {
+  OrchestraRevisionReceipt result;
+  result.sessionId = sessionId_;
+  result.generation = generation_;
+  result.requestId = id;
+  result.appliedRevision = appliedRevision_.load(std::memory_order_acquire);
+  result.scoreRevision = observed.score;
+  result.mixerRevision = observed.mixer;
+  result.outcome = outcome;
+  if (outcome == Outcome::Stale) result.detail = "The sounding Score, mixer or Orchestra revision changed";
+  else if (outcome == Outcome::Gap) result.detail = "The Orchestra receipt expired";
+  return result;
+}
+
+OrchestraRevisionReceipt OrchestraRevisionPublication::current(Phase phase,
+                                                               OrchestraFences observed) const {
+  auto outcome = Outcome::Pending;
+  switch (phase) {
+  case Phase::Idle: outcome = Outcome::Invalid; break;
+  case Phase::Ready: outcome = Outcome::Ready; break;
+  case Phase::Submitted:
+  case Phase::Claimed: outcome = Outcome::Submitted; break;
+  case Phase::Cancelling: outcome = closed_.load(std::memory_order_relaxed)
+      ? Outcome::SessionEnded : Outcome::Pending; break;
+  case Phase::Done: outcome = terminal_; break;
+  default: break;
+  }
+  auto result = receipt(outcome, request_.requestId, observed);
+  if (phase == Phase::Done) {
+    result.scoreRevision = request_.scoreRevision;
+    result.mixerRevision = request_.mixerRevision;
+    result.frame = frame_;
+    result.order = order_;
+    if (!preparation_.detail.empty()) result.detail = preparation_.detail;
+    if (outcome == Outcome::Unsupported && preparation_.outcome == Outcome::Ready)
+      result.detail = "A new note could change the order of surviving fractional instrument notes";
+  }
+  return result;
+}
+
+void OrchestraRevisionPublication::drain() {
+  if (phase_.load(std::memory_order_acquire) != Phase::Done) return;
+  joinCompiler();
+  auto result = current(Phase::Done, {request_.scoreRevision, request_.mixerRevision});
+  if (history_.size() == OrchestraMaxReceipts) history_.pop_front();
+  history_.push_back({std::move(request_), std::move(result)});
+  phase_.store(Phase::Idle, std::memory_order_release);
+}
+
+OrchestraRevisionReceipt OrchestraRevisionPublication::lookup(const OrchestraRevisionRequest &intent,
+                                                              OrchestraFences observed,
+                                                              bool includeBody) const {
+  const auto phase = phase_.load(std::memory_order_acquire);
+  if (phase != Phase::Idle && request_.requestId == intent.requestId)
+    return sameRequest(request_, intent, includeBody) ? current(phase, observed)
+        : receipt(Outcome::Invalid, intent.requestId, observed);
+  for (const auto &old : history_) {
+    if (old.request.requestId == intent.requestId)
+      return sameRequest(old.request, intent, includeBody) ? old.receipt
+          : receipt(Outcome::Invalid, intent.requestId, observed);
+  }
+  return receipt(intent.requestId <= highWater_ ? Outcome::Gap : Outcome::Invalid,
+                 intent.requestId, observed);
+}
+
+OrchestraRevisionReceipt OrchestraRevisionPublication::status(OrchestraFences observed) {
+  drain();
+  return receipt(closed_.load(std::memory_order_acquire) ? Outcome::SessionEnded : Outcome::Ready, 0, observed);
+}
+
+OrchestraRevisionReceipt OrchestraRevisionPublication::prepare(OrchestraRevisionRequest intent,
+                                                               OrchestraFences observed) {
+  drain();
+  const auto id = intent.requestId;
+  if (!owns(intent)) return receipt(Outcome::Stale, id, observed);
+  if (closed_.load(std::memory_order_acquire)) return receipt(Outcome::SessionEnded, id, observed);
+  if (id && id <= highWater_) return lookup(intent, observed, true);
+  if (!id || intent.desiredRevision <= intent.baseRevision || !intent.definition || !intent.target ||
+      intent.ownerKey != intent.target || intent.route != intent.target || intent.source.empty() ||
+      intent.source.size() > OrchestraMaxSourceBytes)
+    return receipt(Outcome::Invalid, id, observed);
+  if (!guards(intent, observed)) return receipt(Outcome::Stale, id, observed);
+  if (phase_.load(std::memory_order_acquire) != Phase::Idle) {
+    auto busy = receipt(Outcome::Capacity, id, observed);
+    busy.detail = "A previous source preparation still owns the compiler";
+    return busy;
+  }
+  std::lock_guard<std::mutex> lock(workerLock_);
+  if (closed_.load(std::memory_order_acquire)) return receipt(Outcome::SessionEnded, id, observed);
+  highWater_ = id;
+  request_ = std::move(intent);
+  preparation_ = {};
+  claim_ = {};
+  frame_ = 0;
+  order_ = 0;
+  phase_.store(Phase::Preparing, std::memory_order_release);
+  try {
+    worker_ = std::thread([this] { compile(); });
+  } catch (const std::system_error &) {
+    finish(Outcome::PreparationFailure);
+    return receipt(Outcome::PreparationFailure, id, observed);
+  }
+  return receipt(Outcome::Pending, id, observed);
+}
+
+void OrchestraRevisionPublication::compile() {
+  try {
+    if (phase_.load(std::memory_order_acquire) == Phase::Preparing &&
+        !closed_.load(std::memory_order_acquire)) preparation_ = compile_(request_);
+    else preparation_.outcome = closed_.load(std::memory_order_acquire)
+        ? Outcome::SessionEnded : Outcome::Cancelled;
+  } catch (...) {
+    preparation_ = {};
+  }
+  claim_ = {request_.target, preparation_.address};
+  auto expected = Phase::Preparing;
+  const bool good = preparation_.outcome == Outcome::Ready && preparation_.address != 0;
+  if (phase_.compare_exchange_strong(expected, good ? Phase::Ready : Phase::Finalizing,
+                                      std::memory_order_acq_rel)) {
+    if (!good) finish(preparation_.outcome == Outcome::Ready ? Outcome::PreparationFailure
+                                                           : preparation_.outcome);
+  } else {
+    release(preparation_.address, true);
+    finish(closed_.load(std::memory_order_acquire) ? Outcome::SessionEnded : Outcome::Cancelled);
+  }
+}
+
+OrchestraRevisionReceipt OrchestraRevisionPublication::submit(const OrchestraRevisionRequest &intent,
+                                                               OrchestraFences observed) {
+  drain();
+  if (!owns(intent)) return receipt(Outcome::Stale, intent.requestId, observed);
+  const auto old = lookup(intent, observed, false);
+  if (old.outcome != Outcome::Ready) return old;
+  if (!guards(intent, observed)) {
+    auto phase = Phase::Ready;
+    if (phase_.compare_exchange_strong(phase, Phase::Finalizing, std::memory_order_acq_rel)) {
+      release(preparation_.address, false);
+      finish(Outcome::Stale);
+    }
+    return lookup(intent, observed, false);
+  }
+  auto phase = Phase::Ready;
+  if (phase_.compare_exchange_strong(phase, Phase::Submitted, std::memory_order_acq_rel))
+    return receipt(Outcome::Submitted, intent.requestId, observed);
+  return lookup(intent, observed, false);
+}
+
+OrchestraRevisionReceipt OrchestraRevisionPublication::inspect(const OrchestraRevisionRequest &intent,
+                                                                OrchestraFences observed) {
+  drain();
+  if (!owns(intent)) return receipt(Outcome::Stale, intent.requestId, observed);
+  return lookup(intent, observed, false);
+}
+
+OrchestraRevisionReceipt OrchestraRevisionPublication::cancel(const OrchestraRevisionRequest &intent,
+                                                               OrchestraFences observed) {
+  drain();
+  if (!owns(intent)) return receipt(Outcome::Stale, intent.requestId, observed);
+  if (phase_.load(std::memory_order_acquire) != Phase::Idle && sameFence(request_, intent))
+    invalidate();
+  return lookup(intent, observed, false);
+}
+
+const OrchestraRevisionPublication::Claim *OrchestraRevisionPublication::claim(
+    OrchestraFences observed, uint64_t frame, uint32_t order) noexcept {
+  auto phase = Phase::Submitted;
+  if (closed_.load(std::memory_order_relaxed) ||
+      !phase_.compare_exchange_strong(phase, Phase::Claimed, std::memory_order_acq_rel))
+    return nullptr;
+  if (!guards(request_, observed)) {
+    release(preparation_.address, false);
+    finish(Outcome::Stale);
+    return nullptr;
+  }
+  frame_ = frame;
+  order_ = order;
+  return &claim_;
+}
+
+void OrchestraRevisionPublication::refuseClaim() noexcept {
+  release(preparation_.address, false);
+  finish(Outcome::Unsupported);
+}
+
+uint64_t OrchestraRevisionPublication::completeBlock(bool performed) noexcept {
+  if (phase_.load(std::memory_order_relaxed) != Phase::Claimed) return 0;
+  const auto id = request_.requestId;
+  if (performed) appliedRevision_.fetch_add(1, std::memory_order_release);
+  finish(performed ? Outcome::Applied : Outcome::Fault);
+  return performed ? id : 0;
+}
+
+void OrchestraRevisionPublication::finish(Outcome outcome) noexcept {
+  terminal_ = outcome;
+  phase_.store(Phase::Done, std::memory_order_release);
+}
+
+void OrchestraRevisionPublication::release(uint32_t address, bool quarantine) noexcept {
+  if (address && release_) release_(address, quarantine);
+}
+
+void OrchestraRevisionPublication::invalidate() noexcept {
+  auto phase = phase_.load(std::memory_order_acquire);
+  while (phase == Phase::Preparing || phase == Phase::Ready || phase == Phase::Submitted) {
+    const auto next = phase == Phase::Preparing ? Phase::Cancelling : Phase::Finalizing;
+    if (!phase_.compare_exchange_weak(phase, next, std::memory_order_acq_rel)) continue;
+    if (next == Phase::Finalizing) {
+      release(preparation_.address, true);
+      finish(closed_.load(std::memory_order_acquire) ? Outcome::SessionEnded : Outcome::Cancelled);
+    }
+    return;
+  }
+}
+
+void OrchestraRevisionPublication::end() noexcept {
+  closed_.store(true, std::memory_order_release);
+  invalidate();
+}
+
+void OrchestraRevisionPublication::joinCompiler() {
+  std::lock_guard<std::mutex> lock(workerLock_);
+  if (worker_.joinable()) worker_.join();
+}
+
+} // namespace blue

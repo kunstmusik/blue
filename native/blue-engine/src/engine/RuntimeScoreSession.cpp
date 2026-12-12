@@ -1,4 +1,5 @@
 #include "RuntimeScoreSession.h"
+#include "csound/StockOrchestraRevision.h"
 
 #include <algorithm>
 #include <cmath>
@@ -71,6 +72,20 @@ RuntimeScoreSession::~RuntimeScoreSession() {
     }
     std::fputs("BLUE_SCORE_PROFILE_END\n", stderr);
   }
+}
+
+uint64_t RuntimeScoreSession::orchestraScoreFence() const noexcept {
+  const auto *active = activeRevision_.load(std::memory_order_acquire);
+  return active ? active->revision : 0;
+}
+
+void RuntimeScoreSession::rememberOrchestraP1(std::map<uint32_t, double> &minimum, double p1) const {
+  if (!orchestraLayout_) return;
+  const auto target = static_cast<uint32_t>(p1);
+  const auto *binding = orchestraLayout_->binding(target);
+  if (!binding || !binding->editable()) return;
+  auto [value, added] = minimum.try_emplace(target, p1);
+  if (!added) value->second = std::min(value->second, p1);
 }
 
 bool RuntimeScoreSession::prepareHost() {
@@ -257,6 +272,7 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
     const auto trackKey = shared ? shared->scoreTrackKeys[size] : 0;
     const bool automation = shared && host_.isAutomationTarget && host_.isAutomationTarget(csound_, event.pfields[0]);
     if (automation && (trackKey != 0 || (event.pfields.size() != 4 && event.pfields.size() != 5))) return nullptr;
+    rememberOrchestraP1(revision->orchestraP1, event.pfields[0]);
     revision->byKey.push_back(size);
     revision->events.push_back({std::move(event), start, end, trackKey,
                                 shared ? shared->scoreOrder[size] : 0, std::nullopt, automation});
@@ -712,7 +728,9 @@ bool RuntimeScoreSession::isChannelAutomated(const std::string &name) const noex
          source->automatedChannels.find(name) != source->automatedChannels.end();
 }
 
-RuntimeScoreSession::Boundary RuntimeScoreSession::boundary(uint64_t consumedChannelWrites) noexcept {
+RuntimeScoreSession::Boundary RuntimeScoreSession::boundary(uint64_t consumedChannelWrites,
+                                                            OrchestraFences orchestraFences,
+                                                            uint64_t orchestraFrame) noexcept {
   currentProfile_ = nullptr;
   sharedNaturalCompletion_ = false;
   if (!shared_) observeVoices();
@@ -750,6 +768,9 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::boundary(uint64_t consumedCha
       return reject(Rejection::STALE_BINDINGS);
     }
     if (shared_) {
+      if (orchestraLayout_ && std::any_of(next.orchestraP1.begin(), next.orchestraP1.end(),
+          [&](const auto &target) { return !orchestraLayout_->canUse(target.first, 0, target.second); }))
+        return reject(Rejection::INVALID_SCORE);
       const auto reason = sharedPublicationBudget(next);
       if (reason != Rejection::NONE) return reject(reason);
     } else if (clips_) {
@@ -782,7 +803,8 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::boundary(uint64_t consumedCha
   if (shared_) {
     const bool revisionUnavailable = waitingRevision != 0 ||
         adoption == decltype(publication_)::Adoption::Rejected;
-    return sharedBoundary(publication_.active(), revisionUnavailable);
+    orchestraFences.changing = orchestraFences.changing || adopted || revisionUnavailable;
+    return sharedBoundary(publication_.active(), revisionUnavailable, orchestraFences, orchestraFrame);
   }
   const auto processed = processControls(waitingRevision);
   if (clips_) {
@@ -853,6 +875,11 @@ void RuntimeScoreSession::didPerformBlock() noexcept {
   if (host_.performed) {
     const auto initNs = host_.performed(csound_);
     if (currentProfile_) currentProfile_->initNs = initNs;
+  }
+  if (orchestraHelperStartupErrors_) {
+    if (!orchestraLayout_->helpersStartedWithoutError(csound_, *orchestraHelperStartupErrors_))
+      recordDispatchFailure(0, -100);
+    orchestraHelperStartupErrors_.reset();
   }
   if (shared_) sharedDidPerformBlock();
   transport_.didPerformBlock();

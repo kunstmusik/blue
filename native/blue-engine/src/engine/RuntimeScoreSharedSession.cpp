@@ -1,4 +1,5 @@
 #include "RuntimeScoreSession.h"
+#include "csound/StockOrchestraRevision.h"
 
 #include <algorithm>
 #include <cmath>
@@ -699,7 +700,8 @@ void RuntimeScoreSession::finishShared() noexcept {
 }
 
 RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
-    const PreparedRevision *active, bool revisionUnavailable) noexcept {
+    const PreparedRevision *active, bool revisionUnavailable, OrchestraFences orchestraFences,
+    uint64_t orchestraFrame) noexcept {
   auto &state = *sharedState_;
   const auto now = transport_.frame();
   state.nextOpen.store(now + quantum_, std::memory_order_release);
@@ -1179,6 +1181,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
       releaseWhere([&](const Voice &voice) { return request.kind != Kind::SEEK || !voice.clipId; }, &record);
     }
     if (request.kind == Kind::STOP) {
+      if (orchestra_) orchestra_->invalidate();
       state.launcher = false;
       for (size_t i = 0; i < state.trackCount; ++i) {
         state.tracks[i].source = {};
@@ -1203,6 +1206,21 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
   }
 
   if (!active) return Boundary::Continue;
+  if (orchestra_) {
+    orchestraFences.score = revision;
+    if (const auto *claim = orchestra_->claim(orchestraFences, orchestraFrame, 1)) {
+      const auto minimumP1 = [claim](const auto &minima) {
+        const auto found = minima.find(claim->target);
+        return found == minima.end() ? std::numeric_limits<double>::infinity() : found->second;
+      };
+      auto minimum = minimumP1(active->orchestraP1);
+      for (size_t index = 0; index < state.trackCount; ++index) {
+        const auto &clip = state.tracks[index].clip.playing;
+        if (clip) minimum = std::min(minimum, minimumP1(clip->orchestraP1));
+      }
+      if (!orchestraLayout_->canAdopt(claim->target, claim->address, minimum)) orchestra_->refuseClaim();
+    }
+  }
   releaseDueVoices();
   for (auto &group : state.groups) {
     auto &result = group.result;
@@ -1318,6 +1336,8 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     ++state.version;
   }
 
+  const bool startOrchestra = orchestraLayout_ && !orchestraClockStarted_ &&
+      transport_.state() == State::Playing && (state.score || state.launcher);
   std::array<Start, kStarts> starts;
   size_t count = 0;
   auto clock = transport_;
@@ -1378,6 +1398,14 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
       dispatch(*start.event, start.pass, start.duration, start.clipId, start.end, audibleStart,
                start.readerOffset, duration, scheduledDuration, start.automationValues);
     }
+  }
+  if (startOrchestra && !faulted_) {
+    // Project helpers, such as BSB insert effects, start with the first
+    // musical block. They then own their state and tails for the whole host.
+    orchestraLayout_->setClockOrigin(now);
+    if (orchestraLayout_->hasStartupHelpers())
+      orchestraHelperStartupErrors_ = orchestraLayout_->startHelpers(csound_);
+    orchestraClockStarted_ = true;
   }
   // The previous cursors keep collected events alive across a wrap or One-shot end.
   state.tracks = std::move(tracks);

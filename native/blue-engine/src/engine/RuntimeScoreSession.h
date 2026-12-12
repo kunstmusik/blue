@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RuntimeScorePublication.h"
+#include "OrchestraRevisionPublication.h"
 #include "RuntimeScoreTransport.h"
 #include "automation/AutomationManager.h"
 #include "csound/CsoundTypes.h"
@@ -17,6 +18,7 @@
 #include <vector>
 
 namespace blue {
+class StockOrchestraRevision;
 
 // One control thread and one performance thread. Only the control thread builds,
 // reads status or destroys the session, and teardown joins performance first.
@@ -33,6 +35,11 @@ public:
   ~RuntimeScoreSession();
 
   bool prepareHost();
+  void bindOrchestraLayout(StockOrchestraRevision *layout) noexcept { orchestraLayout_ = layout; }
+  void bindOrchestraPublication(OrchestraRevisionPublication *publication) noexcept { orchestra_ = publication; }
+  StockOrchestraRevision *orchestraLayout() const noexcept { return orchestraLayout_; }
+  uint64_t orchestraScoreFence() const noexcept;
+  bool hasHostFault() const noexcept { return faulted_; } // Performer only.
   bool bindInitialChannels(std::string &error);
   RuntimeScoreResult publish(RuntimeScoreCandidate candidate, uint64_t channelReceipt = 0);
   RuntimeScoreResult control(const RuntimeScoreControl &request);
@@ -43,7 +50,8 @@ public:
   RuntimeScoreClipsStatus clipsStatus() noexcept;
   RuntimeScoreClipsFeedback clipsFeedback() noexcept;
 
-  Boundary boundary(uint64_t consumedChannelWrites = 0) noexcept;
+  Boundary boundary(uint64_t consumedChannelWrites = 0, OrchestraFences orchestraFences = {},
+                    uint64_t orchestraFrame = 0) noexcept;
   void didPerformBlock() noexcept;
   void finish(bool hostFailed = false, bool naturalCompletion = false) noexcept;
 
@@ -90,6 +98,7 @@ private:
     size_t voicesAtWrap = 0;
     uint64_t contentRevision = 0;
     double durationBeats = 0;
+    std::map<uint32_t, double> orchestraP1;
 
     size_t peakStarts(uint32_t quantum) const noexcept;
     size_t peakVoiceRecords(uint32_t quantum) const;
@@ -146,6 +155,7 @@ private:
     std::vector<std::vector<const PreparedEvent *>> sharedAutomationLanes;
     struct SharedBudget { size_t starts = 0, voices = 0; };
     std::vector<SharedBudget> sharedBudgets; // Unscoped Score, then sorted Track inventory.
+    std::map<uint32_t, double> orchestraP1;
     long double nextLaunchFrame(uint64_t now) const noexcept;
     size_t clipIndex(uint64_t id) const noexcept;
 
@@ -211,7 +221,13 @@ private:
   static SharedState *makeSharedState();
   static void destroySharedState(SharedState *) noexcept;
   void adoptSharedTracks(const PreparedRevision &next, const PreparedRevision *previous) noexcept;
-  Boundary sharedBoundary(const PreparedRevision *active, bool revisionUnavailable) noexcept;
+  Boundary sharedBoundary(const PreparedRevision *active, bool revisionUnavailable,
+                          OrchestraFences orchestraFences, uint64_t orchestraFrame) noexcept;
+  void rememberOrchestraP1(std::map<uint32_t, double> &minimum, double p1) const;
+  StockOrchestraRevision *orchestraLayout_ = nullptr;
+  bool orchestraClockStarted_ = false;
+  std::optional<int32_t> orchestraHelperStartupErrors_;
+  OrchestraRevisionPublication *orchestra_ = nullptr;
   void sharedDidPerformBlock() noexcept;
   void finishShared() noexcept;
   void captureShared() noexcept;

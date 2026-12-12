@@ -219,6 +219,8 @@ bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long
           reader = entry;
         }
       }
+      rememberOrchestraP1(prepared.orchestraP1, event.pfields[0]);
+      rememberOrchestraP1(revision.orchestraP1, event.pfields[0]);
       prepared.events.push_back({std::move(event), start, end, clip.trackKey, 0, reader});
       const auto &row = prepared.events.back();
       if (shared_ && clip.audioReader && host_.isPreparedReaderTarget &&

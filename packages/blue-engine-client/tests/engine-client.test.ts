@@ -1210,6 +1210,15 @@ describe('EngineClient', () => {
       }
     });
 
+    it('requires shared playback and orchestra revision negotiation before sending', async () => {
+      const client = await createRuntimeScoreClient([RUNTIME_SCORE_SHARED_FEATURE]);
+      expect(client.supportsLiveOrchestra()).toBe(false);
+      expect(
+        await client.sendOrchestraRevision({ kind: 'status', sessionId: 1n, generation: 2n }),
+      ).toMatchObject({ ok: false });
+      expect(mockState.requestInstances[0]!.sent).toHaveLength(0);
+    });
+
     it('keeps shared Score off for older engines and separates capability support from readiness', async () => {
       const legacy = await createRuntimeScoreClient([
         RUNTIME_SCORE_CLIPS_FEATURE,

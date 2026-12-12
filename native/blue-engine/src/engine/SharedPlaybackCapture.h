@@ -13,10 +13,12 @@ namespace blue {
 // the sole writer appends immutable data and the control thread drains it by index.
 class SharedPlaybackCapture {
 public:
+  enum class ReceiptKind { Mixer, Orchestra };
   struct Receipt {
     uint64_t frame;
     uint32_t order;
     uint64_t identity;
+    ReceiptKind kind = ReceiptKind::Mixer;
   };
 
   struct Snapshot {

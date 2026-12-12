@@ -18,3 +18,4 @@ export * from './runtime-score-shared-protocol';
 export * from './capabilities';
 export * from './meter-codec';
 export * from './mixer-revision-protocol';
+export * from './orchestra-revision-protocol';

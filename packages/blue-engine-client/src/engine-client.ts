@@ -7,6 +7,13 @@
 import { isUtf8 } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
 import { Request, Subscriber } from 'zeromq';
+import { ORCHESTRA_COMMAND } from './protocol';
+import {
+  encodeOrchestraRevision,
+  decodeOrchestraRevision,
+  type OrchestraRevisionRequest,
+  type OrchestraRevisionReply,
+} from './orchestra-revision-protocol';
 import {
   BLUE_ENGINE_PROTOCOL_VERSION,
   AUTOMATION_DECIMAL_FEATURE,
@@ -18,6 +25,7 @@ import {
   LIVE_MIXER_FAILURE_FEATURE,
   LIVE_MIXER_CAPACITY_FEATURE,
   LIVE_MIXER_REVISION_FEATURE,
+  LIVE_ORCHESTRA_FEATURE,
   RUNTIME_SCORE_FEATURE,
   RUNTIME_SCORE_CLIPS_FEATURE,
   RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
@@ -673,6 +681,45 @@ export class EngineClient {
       state: decodeEngineStatePayload(resp.payload),
       message: resp.message,
     };
+  }
+
+  supportsLiveOrchestra(): boolean {
+    return (
+      this.supportsRuntimeScoreShared() &&
+      this.featureGuard(LIVE_ORCHESTRA_FEATURE, 'Live Orchestra changes').ok
+    );
+  }
+
+  async sendOrchestraRevision(
+    request: OrchestraRevisionRequest,
+    canSend?: () => boolean,
+  ): Promise<OrchestraRevisionReply> {
+    if (!this.supportsLiveOrchestra())
+      return { ok: false, message: 'Shared live Orchestra changes are unavailable.' };
+    const command = ORCHESTRA_COMMAND[request.kind];
+    let payload: Buffer;
+    try {
+      payload = binaryCommand(command, encodeOrchestraRevision(request));
+    } catch (error) {
+      return { ok: false, message: String(error) };
+    }
+    const { response, unreliableReply } = await this.sendRawWithTransport(
+      command,
+      payload,
+      canSend,
+      'Orchestra request superseded.',
+    );
+    if (!response.ok)
+      return {
+        ok: false,
+        message: response.message,
+        ...(unreliableReply ? { uncertain: true } : {}),
+      };
+    try {
+      return { ok: true, receipt: decodeOrchestraRevision(response.payload, request) };
+    } catch (error) {
+      return { ok: false, message: String(error), uncertain: true };
+    }
   }
 
   supportsLiveMixerRevision(): boolean {

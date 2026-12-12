@@ -57,6 +57,8 @@ public:
   bool hasColdInstruments() const noexcept { return startup_.coldInstruments; }
   bool ended() const noexcept { return ended_.load(std::memory_order_acquire); }
   uint64_t completedFrame() const noexcept { return boundaryFrame_.load(std::memory_order_acquire); }
+  uint64_t orchestraMixerFence() const noexcept { return audibleRevision_.load(std::memory_order_acquire); }
+  bool changingThisBlock() const noexcept { return adopting_; } // Performer only.
   void markColdReleased(size_t rack) noexcept {
     coldReleases_[rack].fetch_add(1, std::memory_order_release);
   }

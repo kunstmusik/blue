@@ -1,4 +1,5 @@
 #include "csound/RuntimeScoreHost.h"
+#include "csound/StockOrchestraRevision.h"
 #include "csound/RuntimeScorePreparedReader.h"
 #include "csound/CsoundLoader.h"
 #include "csound/CsoundRuntimeServices.h"
@@ -104,6 +105,98 @@ endin
   for (int i = 0; i < 10; ++i) audio = block();
   require(audio[0] == 0 && audio[1] == .250, "Scoped release affected the peer or failed to finish");
   blue::discardScoreHost(csound);
+}
+
+void checkSharedOrchestraHelperClock() {
+  using namespace blue;
+  using Boundary = RuntimeScoreSession::Boundary;
+  using Control = RuntimeScoreSharedKind;
+  using Result = RuntimeScoreSharedResultCode;
+  constexpr uint32_t quantum = 16;
+  constexpr uint32_t rate = 44100;
+  const auto create = [] {
+    std::unique_ptr<csound::CSOUND, csound::csoundDestroy_t> cs{
+        Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy};
+    require(cs && Loader::csoundSetOption(cs.get(), "-n -d -m0") == 0, "Could not create the helper fixture");
+    return cs;
+  };
+  const std::string globals = "sr = 44100\nksmps = 16\nnchnls = 2\n0dbfs = 1\n";
+  const auto helper = [](const char *number, const char *clock) {
+    return std::string("opcode clockFixture, a, 0\nsetksmps 1\nkPeriod = ") + clock +
+        "\naPeriod upsamp kPeriod * 0.000125\nxout aPeriod\nendop\ninstr " + number + R"(
+  aPhase phasor 49
+  aClock clockFixture
+  outs aPhase * 0.125, aClock
+endin
+)";
+  };
+  auto reference = create();
+  require(Loader::csoundCompileOrc(reference.get(), (globals + helper("2", "timek:k()")).c_str(), 0) == 0,
+          "Could not compile the stock helper and local k-rate clock");
+  Loader::csoundEventString(reference.get(), "i 2 0 -1\nf 0 z", 0);
+  require(Loader::csoundStart(reference.get()) == 0, "Could not start the stock reference");
+
+  auto hosted = create();
+  const std::string orchestra = globals + R"(;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets 1
+;@blue-score-shared-v1
+;@blue-live-orchestra-v1
+;@blue-live-orchestra-pinned 1
+;@blue-live-orchestra-helper 2 64
+instr 1
+iBlueSharedClock = p2
+iBlueSharedDuration = p3
+p2, p3 blueSharedVoice p1, iBlueSharedClock, iBlueSharedDuration
+p2, p3 blueSharedTime iBlueSharedClock, iBlueSharedDuration
+endin
+)" + helper("64", "blueOrchestraClock:k()");
+  require(compileScoreOrchestra(hosted.get(), orchestra) == 0, "Could not compile the parked helper layout");
+  Loader::csoundEventString(hosted.get(), "f 0 z", 0);
+  require(Loader::csoundStart(hosted.get()) == 0, "Could not open the parked host");
+  constexpr RuntimeScoreOwner owner{2, 1};
+  RuntimeScoreSession session(owner, rate, quantum, hosted.get(), *Loader::scoreHostApi(), {}, {}, false, true);
+  session.bindOrchestraLayout(stockOrchestraRevision(hosted.get()));
+  require(session.orchestraLayout() && session.orchestraLayout()->ready(), "The helper layout was not ready");
+  RuntimeScoreSharedCandidate candidate;
+  candidate.score = {owner, 1, 0, 1, 0, {{0, 60, false}}, {{1, 0, .01, {1, 0, .01}}}, {}};
+  candidate.score.loop = RuntimeScoreLoop{true, 0, .002};
+  candidate.scoreTrackKeys = {0};
+  candidate.scoreOrder = {0};
+  std::string error;
+  require(session.publishShared(std::move(candidate)).code == Result::READY &&
+              session.prepareHost() && session.bindInitialChannels(error), "Could not prepare the shared Score");
+  const auto step = [&] {
+    require(session.boundary() == Boundary::Continue && Loader::csoundPerformKsmps(hosted.get()) == 0,
+            "The helper fixture failed a shared playback block");
+    session.didPerformBlock();
+    return Loader::csoundGetSpout(hosted.get());
+  };
+  for (unsigned block = 0; block < 31; ++block) {
+    const auto *samples = step();
+    require(std::all_of(samples, samples + quantum * 2, [](double value) { return value == 0; }),
+            "The project helper started before the first musical run");
+  }
+  const auto control = [&](uint64_t identity, Control kind) {
+    const auto observed = session.sharedSnapshot({owner, 0});
+    require(session.controlShared({owner, identity, 1, observed.runToken, kind}).code == Result::READY,
+            "Could not control the shared helper run");
+  };
+  control(1, Control::PLAY);
+  for (unsigned block = 0; block < 40; ++block) {
+    if (block == 18) {
+      require(session.sharedSnapshot({owner, 0}).pass >= 2, "The helper fixture did not wrap the Score");
+      control(2, Control::STOP);
+    }
+    if (block == 24) control(3, Control::PLAY);
+    const auto *played = step();
+    require(Loader::csoundPerformKsmps(reference.get()) == 0, "The stock helper reference ended early");
+    const auto *expected = Loader::csoundGetSpout(reference.get());
+    require(std::equal(expected, expected + quantum * 2, played),
+            "The helper phase or transport-relative local clock differs from the stock reference");
+  }
+  session.finish();
+  discardScoreHost(hosted.get());
 }
 
 void checkSharedAllocationSuppression() {
@@ -3051,6 +3144,8 @@ int main(int argc, char **argv) {
     if (mode == "--shared-playback-host-only") {
       if (!Loader::scoreHostApi() || !Loader::csoundGetSpout) return kCtestSkipReturnCode;
       checkSharedPlaybackOriginalHost();
+      if (Loader::csoundGetVersion() == 7010 && blue::liveOrchestraQualificationEnabled())
+        checkSharedOrchestraHelperClock();
       checkSharedAllocationSuppression();
       checkSharedPlaybackAudibleFieldTime();
       checkSharedLegatoEntryAgainstStock();

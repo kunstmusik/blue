@@ -1,6 +1,7 @@
 #include "RuntimeScoreHost.h"
 #include "CsoundLoader.h"
 #include "RuntimeScorePreparedReader.h"
+#include "StockOrchestraRevision.h"
 #include <algorithm>
 #include <atomic>
 #include <charconv>
@@ -75,6 +76,7 @@ struct Host {
   bool shared = false;
   bool sharedStock = false;
   bool preparedReaders = false;
+  std::unique_ptr<StockOrchestraRevision> orchestra;
   std::optional<RuntimeScoreReaderMath> readerArithmetic;
   Record *armedClip = nullptr;
   Record *boundShared = nullptr;
@@ -213,7 +215,7 @@ struct ClipVoice {
 
 Record *bindOriginalVoice(Instance *cs, OPDS &head, double target) {
   auto *owner = host(cs);
-  if (!owner || !owner->armedClip || owner->armedClip->p1 != target) return nullptr;
+  if (!owner || !owner->armedClip || owner->armedClip->dispatchP1 != target) return nullptr;
   auto *record = owner->armedClip;
   owner->armedClip = nullptr;
   record->instance = head.insdshead;
@@ -288,6 +290,74 @@ int32_t restoreSharedTime(Instance *, void *data) {
   auto &op = *static_cast<SharedTime *>(data);
   *op.p2 = *op.clock;
   *op.p3 = *op.scheduledDuration;
+  return 0;
+}
+
+struct OrchestraVoice {
+  OPDS h;
+  double *p1, *p2, *p3, *target, *clock, *scheduledDuration;
+  Record *record;
+  uint64_t epoch;
+};
+struct OrchestraTime {
+  OPDS h;
+  double *p1, *p2, *p3, *target, *clock, *scheduledDuration;
+};
+int32_t bindOrchestra(Instance *cs, void *data) {
+  auto &op = *static_cast<OrchestraVoice *>(data);
+  auto *owner = host(cs);
+  op.record = bindOriginalVoice(cs, op.h, *op.target);
+  if (!owner || !owner->orchestra || !op.record) return -1;
+  owner->boundShared = op.record;
+  op.epoch = owner->epoch;
+  *op.p1 = op.record->p1;
+  *op.p2 = op.record->p2;
+  *op.p3 = op.record->audibleDuration;
+  return 0;
+}
+int32_t performOrchestra(Instance *cs, void *data) {
+  auto &op = *static_cast<OrchestraVoice *>(data);
+  if (op.record && host(cs) && host(cs)->epoch == op.epoch) {
+    *op.p1 = op.record->p1;
+    *op.p2 = op.record->p2;
+    *op.p3 = op.record->audibleDuration;
+    if (GetReleaseFlag(&op)) op.record->state = releasing;
+  }
+  return 0;
+}
+int32_t endOrchestra(Instance *cs, void *data) {
+  auto &op = *static_cast<OrchestraVoice *>(data);
+  if (op.record && host(cs) && host(cs)->epoch == op.epoch) {
+    op.record->state = finished;
+    op.record->instance = nullptr;
+  }
+  op.record = nullptr;
+  return 0;
+}
+int32_t restoreOrchestraTime(Instance *, void *data) {
+  auto &op = *static_cast<OrchestraTime *>(data);
+  // Stock inserts later voices using the stored dispatch p1. The body sees
+  // the authored p1 during all of its init and performance work, including release.
+  *op.p1 = *op.target;
+  *op.p2 = *op.clock;
+  *op.p3 = *op.scheduledDuration;
+  return 0;
+}
+
+struct OrchestraClock {
+  OPDS h;
+  double *period;
+};
+
+int32_t orchestraClock(Instance *cs, void *data) {
+  auto &op = *static_cast<OrchestraClock *>(data);
+  const auto *owner = host(cs);
+  const auto current = GetLocalKcounter(&op.h);
+  const auto quantum = GetLocalKsmps(&op.h);
+  const auto offset = owner && owner->orchestra && quantum ? owner->orchestra->clockOrigin() / quantum : 0;
+  // The stock k-rate timek counts the active opcode's local control periods.
+  // Preserve that rate and indexing while excluding device-only pre-roll.
+  *op.period = static_cast<double>(current - std::min(current, offset));
   return 0;
 }
 
@@ -402,6 +472,11 @@ bool installOpcodes(Instance *cs, size_t &registered) {
        performShared, endShared},
       {"blueSharedTime", sizeof(SharedTime), "ii", "ii", restoreSharedTime,
        nullptr, nullptr},
+      {"blueOrchestraVoice", sizeof(OrchestraVoice), "iii", "iii", bindOrchestra,
+       performOrchestra, endOrchestra},
+      {"blueOrchestraTime", sizeof(OrchestraTime), "iii", "iii", restoreOrchestraTime,
+       restoreOrchestraTime, nullptr},
+      {"blueOrchestraClock", sizeof(OrchestraClock), "k", "", nullptr, orchestraClock, nullptr},
       {"blueSharedReaderInfo", sizeof(ReaderInfo), "i", "ii", readerInfo, nullptr, nullptr},
       {"blueSharedReader", sizeof(ReadPrepared), "aa", "ii", initReader, performReader, nullptr}};
   for (; registered < std::size(opcodes); ++registered) {
@@ -426,8 +501,9 @@ int32_t prepare(Instance *cs, uint32_t capacity) {
     return -2;
   owner->releaseInstrument =
       CsoundLoader::csoundGetInstrNumber(cs, releaseName);
-  if (owner->releaseInstrument < 1)
-    return -2;
+  if (owner->releaseInstrument < 1 ||
+      (owner->orchestra && (owner->releaseInstrument > INT16_MAX ||
+                            owner->orchestra->occupies(owner->releaseInstrument)))) return -2;
   for (auto &target : owner->targets) {
     target.compiled = owner->clips
                           ? static_cast<int32_t>(target.authored)
@@ -463,7 +539,8 @@ const Host::Target *findTarget(const Host &owner, double p1) {
 }
 bool supportsTarget(Instance *cs, double p1) {
   const auto *owner = host(cs);
-  return owner && owner->qualified && findTarget(*owner, p1);
+  return owner && owner->qualified && findTarget(*owner, p1) &&
+      (!owner->orchestra || owner->orchestra->admitsP1(p1));
 }
 bool isAutomationTarget(Instance *cs, double p1) {
   const auto *owner = host(cs);
@@ -486,7 +563,7 @@ int32_t dispatchWithReader(Instance *cs, uint64_t id, const double *fields, uint
                    [](double x) { return std::isfinite(x); }))
     return -1;
   const auto *target = findTarget(owner, fields[0]);
-  if (!target || (target->preparedReader &&
+  if (!target || (owner.orchestra && !owner.orchestra->admitsP1(fields[0])) || (target->preparedReader &&
       (!reader || count < 6 || !reader->entry(fields[4] + fields[5], CsoundLoader::csoundGetSr(cs))))) return -1;
   if (!id || id <= owner.lastId)
     return -8;
@@ -498,9 +575,11 @@ int32_t dispatchWithReader(Instance *cs, uint64_t id, const double *fields, uint
   if (record.generation >= (uint64_t{1} << 53) - 1)
     return -7;
   const double dispatchP1 =
+      owner.orchestra ? owner.orchestra->dispatchP1(fields[0]) :
       owner.clips ? fields[0] : target->compiled + (slot + 1) / slotDivisor;
   record = {id, record.generation + 1, fields[0], audibleStart, dispatchP1, audibleDuration};
   record.reader = reader;
+  if (owner.orchestra) owner.orchestra->hold(record.p1, dispatchP1);
   owner.free.pop_back();
   owner.recent = slot;
   owner.lastId = id;
@@ -606,6 +685,7 @@ int32_t acknowledge(Instance *cs, uint64_t id) {
   if (record->instance ||
       (record->state != finished && record->state != initFailed))
     return -5;
+  if (owner.orchestra) owner.orchestra->retire(record->p1, record->dispatchP1);
   record->trigger = 0;
   owner.free.push_back(owner.recent);
   return 0;
@@ -717,6 +797,14 @@ csound::ScoreVoiceApi runtimeScoreHostApi() noexcept {
   return api;
 }
 
+StockOrchestraRevision *stockOrchestraRevision(csound::CSOUND *cs) noexcept {
+#ifdef BLUE_CSOUND_OPCODE_SDK
+  return hasScoreHost(cs) ? host(cs)->orchestra.get() : nullptr;
+#else
+  return nullptr;
+#endif
+}
+
 bool hasScoreHost(csound::CSOUND *cs) noexcept {
 #ifdef BLUE_CSOUND_OPCODE_SDK
   return cs && CsoundLoader::csoundGetHostData && host(cs) &&
@@ -822,14 +910,22 @@ int compileScoreOrchestra(csound::CSOUND *cs, const std::string &source) {
           target->preparedReader = true;
           return true;
         })) return -1;
+    const auto orchestra = StockOrchestraRevision::readStartup(orc, owner->orchestra);
+    if (orchestra == StockOrchestraRevision::Declaration::Invalid) return -1;
+    if (owner->orchestra && (!owner->shared || owner->sharedStock ||
+        owner->orchestra->bindingCount() != owner->targets.size() ||
+        std::any_of(owner->targets.begin(), owner->targets.end(), [&](const auto &target) {
+          return !owner->orchestra->binding(target.authored);
+        }))) return -1;
     if (!owner->sharedStock) orc += releaseCode;
     // Opcode registration survives even when Csound rejects this orchestra.
     // A retry on the same instance resumes after the last installed opcode.
     auto &installed =
         previous ? previous->registeredOpcodes : owner->registeredOpcodes;
-    const auto result = installOpcodes(cs, installed)
+    auto result = installOpcodes(cs, installed)
                             ? CsoundLoader::csoundCompileOrc(cs, orc.c_str(), 0)
                             : -1;
+    if (result == 0 && owner->orchestra && !owner->orchestra->confirm(cs)) result = -1;
     if (!previous || result == 0) {
       owner->registeredOpcodes = installed;
       owner->qualified = result == 0;

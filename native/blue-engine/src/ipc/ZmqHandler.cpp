@@ -3,6 +3,7 @@
 #include "engine/CsoundEngine.h"
 #include "protocol/Capabilities.h"
 #include "protocol/Protocol.h"
+#include "protocol/OrchestraRevisionProtocol.h"
 #include "protocol/RuntimeScoreProtocol.h"
 #include "../automation/AutomationStore.h"
 #include "../automation/AutomationTypes.h"
@@ -582,6 +583,19 @@ bool ZmqHandler::processOne() {
                     ? Response::ok(serializeRuntimeScoreSharedSnapshot(
                         engine_.runtimeScoreSharedSnapshot(query), query.includeClipPhase))
                     : Response::error("Invalid shared Score snapshot query");
+                break;
+            }
+
+            case Command::ORCHESTRA_REVISION_STATUS:
+            case Command::ORCHESTRA_REVISION_PREPARE:
+            case Command::ORCHESTRA_REVISION_PUBLISH:
+            case Command::ORCHESTRA_REVISION_CANCEL:
+            case Command::ORCHESTRA_REVISION_INSPECT: {
+                OrchestraRevisionRequest candidate;
+                std::string diagnostic;
+                resp = decodeOrchestraRevision(req.command, req.payload, candidate, diagnostic)
+                    ? Response::ok(encodeOrchestraRevision(engine_.orchestraRevision(req.command, std::move(candidate))))
+                    : Response::error(diagnostic);
                 break;
             }
 
