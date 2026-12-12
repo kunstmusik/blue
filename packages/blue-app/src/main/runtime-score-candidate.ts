@@ -299,7 +299,7 @@ export function makeSharedPlaybackCandidate(
   readerEntries: RuntimeScoreSharedCandidate['readerEntries'] = [],
   isMixerEffectAudible?: AudibleMixerEffect,
 ): RuntimeScoreSharedCandidate {
-  if (prepared.scoreSource !== 'csound') qualifySharedPlaybackOrchestra(prepared.startup.csdText);
+  if (prepared.scoreSource !== 'csound') qualifySharedPlaybackOrchestra(prepared.startup);
   const trackKeys = new Map(keys.tracks);
   const eventKeys = new Map(keys.events);
   const inventory = prepared.trackIds.map((id) => {
@@ -376,7 +376,10 @@ export function makeSharedPlaybackCandidate(
   return candidate;
 }
 
-export function qualifySharedPlaybackOrchestra(csd: string): void {
+export function qualifySharedPlaybackOrchestra({
+  csdText: csd,
+  liveOrchestra,
+}: Pick<PreparedSharedScore['startup'], 'csdText' | 'liveOrchestra'>): void {
   const orchestra = /<CsInstruments>([\s\S]*?)<\/CsInstruments>/.exec(csd)?.[1];
   const score = /<CsScore>([\s\S]*?)<\/CsScore>/.exec(csd)?.[1];
   if (!orchestra || !score) throw new Error('The shared playback graph is incomplete.');
@@ -399,17 +402,36 @@ export function qualifySharedPlaybackOrchestra(csd: string): void {
       );
     }
   }
+  // Only the compiler's immutable, self-contained BSB definitions may use
+  // local reinitialization, self-release and validated child events. Keep
+  // checking every other opcode, including those in effects and UDOs.
+  const pinned = new Set(liveOrchestra?.pinnedInstrumentAddresses);
+  const fixedOpcodes = new Set(liveOrchestra?.fixedOpcodeNames);
+  const checked = pinned.size
+    ? program
+        .replace(/^[ \t]*opcode[ \t]+(\w+)\b[\s\S]*?^[ \t]*endop\b/gm, (body, name) =>
+          fixedOpcodes.has(name) ? body.replace(/\breinit\b/g, ' ') : body,
+        )
+        .replace(/^[ \t]*instr[ \t]+(\d+)[ \t]*\r?\n[\s\S]*?^[ \t]*endin\b/gm, (body, id) =>
+          pinned.has(Number(id)) ? body.replace(/\b(?:reinit|turnoff|event)\b/g, ' ') : body,
+        )
+    : program;
   const unsupported =
     /\b(?:timek|times|date|date_i|rtclock|clockon|clockoff|opentext|printks|fout|fin|sensekey|midiin|inch|inh|ino|inq|ins|in32|in|OSCinit|OSCinitM|OSClisten|event|event_i|schedule|schedulek|schedwhen|schedkwhen|schedkwhennamed|scoreline|scorelinei|scoreline_i|readscore|evalstr|compilestr|compileorc|turnoff2?|reinit)\b|\bplay(?=[ \t]*\()|#\s*include\b/.exec(
-      program,
+      checked,
     )?.[0];
   if (unsupported) {
     throw new Error(
       `Shared playback is unavailable because the orchestra uses ${unsupported.replace(/\s/g, '')}. You can play Score or Clips separately.`,
     );
   }
+  let pinnedMixer = liveOrchestra?.mixerAddress;
   for (const line of score.split(/\r?\n/)) {
     const statement = line.split(';', 1)[0]!.trim();
+    if (pinnedMixer !== undefined && statement.replace(/\s+/g, ' ') === `i ${pinnedMixer} 0 -1`) {
+      pinnedMixer = undefined;
+      continue;
+    }
     if (
       statement &&
       !/^(?:e|f\s+0\s+z|t\s+[\d.eE+\-\s]+|i\s*"BlueMixer"\s+0(?:\.0)?\s+-1)$/.test(

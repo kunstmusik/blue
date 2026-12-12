@@ -3042,6 +3042,8 @@ export interface UnknownInstrumentSnapshot extends InstrumentSnapshotBase {
 
 export interface ArrangementRowSnapshot {
   assignmentId: string;
+  /** Present after main confirms the assignment and assigns its session identity. */
+  liveOrchestraOwnerKey?: string;
   enabled: boolean;
   instrumentName: string;
   instrumentType: InstrumentSnapshot['type'];

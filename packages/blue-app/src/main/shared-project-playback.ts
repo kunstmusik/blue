@@ -3,6 +3,10 @@ import { stat, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import {
   AudioClip,
+  BlueSynthBuilder,
+  BlueX7,
+  JavaScriptInstrument,
+  PythonInstrument,
   collectSharedScoreAudioReaders,
   TrackLayerGroup,
   getClipPlaybackProfile,
@@ -62,7 +66,23 @@ import { MixerGatePublisher } from './mixer-mute-solo-runtime';
 import { ensureMixerEditorIdentities, liveMixerStartup } from './live-mixer-project';
 import type { LiveMixerIssue } from './live-mixer-reconciliation';
 import { findClipAudioFile } from './missing-audio-assets';
-import { getRuntimeScoreSourceIdentity } from '../shared/project-editor/identity';
+import {
+  getLiveOrchestraAssignmentKey,
+  getRuntimeScoreSourceIdentity,
+} from '../shared/project-editor/identity';
+import {
+  LiveOrchestraReconciliation,
+  type AppliedOrchestraAction,
+} from './live-orchestra-reconciliation';
+import {
+  extractPatchRuntimeWork,
+  type CommittedRuntimeRevision,
+} from './project-runtime-reconciliation';
+import type {
+  LiveOrchestraApplyRequest,
+  LiveOrchestraApplyResult,
+  LiveOrchestraStatusSnapshot,
+} from '../shared/live-orchestra';
 
 type Eligible = PreparedSharedScore;
 type Lease = Awaited<ReturnType<ClipStretchPreparation['prepare']>>;
@@ -79,6 +99,11 @@ interface SharedClip {
 }
 
 interface Graph {
+  /** Audio readers and mixer buses belong to the original engine generation. */
+  readonly startupTrackIds: readonly string[];
+  orchestraActions?: AppliedOrchestraAction[];
+  orchestra?: LiveOrchestraReconciliation;
+  orchestraDirectory?: string | null;
   handle: SharedPlaybackEngineHandle;
   prepared: Eligible;
   keys: SharedPlaybackKeys;
@@ -112,6 +137,7 @@ type ControlBody<T = RuntimeScoreSharedControl> = T extends RuntimeScoreSharedCo
   : never;
 
 interface SharedProjectPlaybackDeps {
+  notifyOrchestra?(status: LiveOrchestraStatusSnapshot): void;
   enabled(): boolean;
   requireLiveMixer?: boolean;
   readProject(): Readonly<ProjectSessionSnapshot>;
@@ -223,6 +249,7 @@ export class SharedProjectPlayback {
   private observation: NodeJS.Timeout | undefined;
   private reason: string | undefined;
   private sequence = 0n;
+  private orchestraSequence = 0n;
   private projected: string | undefined;
   private editQueue = Promise.resolve();
   private readonly scoreLeasePaths = new WeakMap<Lease, string>();
@@ -281,6 +308,12 @@ export class SharedProjectPlayback {
 
   syncProject(): void {
     const project = this.deps.readProject();
+    const graph = this.graph;
+    if (graph?.orchestra && graph.orchestraDirectory !== this.deps.projectDirectory()) {
+      graph.orchestra.dispose();
+      graph.orchestra = undefined;
+      this.publishOrchestra();
+    }
     const { projectAudioLifetime } = loadProgramSettings().realtimeRender;
     if (this.deps.enabled()) {
       const changed = this.coordinator.snapshot().documentId !== project.documentId;
@@ -307,6 +340,138 @@ export class SharedProjectPlayback {
     const released = this.coordinator.replaceOutput(fence);
     if (this.exclusive?.parked) this.exclusive.parked = this.audioFence();
     await released;
+  }
+
+  playbackProject(data: BlueData): BlueData {
+    return this.graph?.orchestra?.projectForPlayback(data) ?? data;
+  }
+
+  private publishOrchestra(): void {
+    this.orchestraSequence++;
+    if (!this.deps.notifyOrchestra) return;
+    const status = this.readLiveOrchestra();
+    if (status) this.deps.notifyOrchestra(status);
+  }
+
+  readLiveOrchestra(): LiveOrchestraStatusSnapshot | null {
+    const { documentId, data } = this.deps.readProject();
+    if (!documentId || !data) return null;
+    const audio = this.coordinator.snapshot();
+    const graph =
+      audio.documentId === documentId && !this.graph?.signal.aborted ? this.graph : null;
+    const snapshot = graph?.orchestra?.snapshot();
+    const current = new Map(snapshot?.owners.map((row) => [row.owner.key, row]));
+    const bridge = this.deps.bridge();
+    const reason =
+      bridge?.liveOrchestraDisabledReason?.() ??
+      graph?.prepared.startup.liveOrchestraUnavailable ??
+      (!bridge?.supportsLiveOrchestra?.()
+        ? 'Use a Blue Engine with live Orchestra support and reopen audio.'
+        : 'This instrument was not prepared for live edits. Reopen audio to load the project.');
+    return {
+      documentId,
+      generation: String(audio.generation),
+      sequence: String(this.orchestraSequence),
+      owners: data
+        .getArrangement()
+        .getArrangement()
+        .map((a) => {
+          const key = getLiveOrchestraAssignmentKey(a);
+          const row = current.get(key);
+          if (row && row.publicId === a.arrangementId) {
+            if (!graph?.scoreIssue || row.state === 'inactive') return row;
+            return {
+              ...row,
+              state: 'reopen-audio',
+              reason: {
+                code: 'changed',
+                message:
+                  'Score or routing changes need attention. Reopen audio to load the project.',
+              },
+            };
+          }
+          const unavailable =
+            a.instr instanceof JavaScriptInstrument || a.instr instanceof PythonInstrument
+              ? 'Script-generated instruments are compiled at audio startup.'
+              : a.instr instanceof BlueX7
+                ? 'BlueX7 uses its own parameter controls for live changes.'
+                : a.instr instanceof BlueSynthBuilder
+                  ? 'This BlueSynthBuilder uses a fixed audio definition.'
+                  : reason;
+          return {
+            owner: { kind: 'arrangement', key },
+            publicId: a.arrangementId,
+            authored: { version: '0', label: 'v0' },
+            accepted: null,
+            pendingCorrelation: null,
+            activity: false,
+            state: !a.enabled ? 'inactive' : graph ? 'reopen-audio' : 'audio-off',
+            ...(a.enabled && graph
+              ? {
+                  reason: {
+                    code: 'unsupported',
+                    message:
+                      graph.prepared.startup.liveOrchestra?.fixedSourceReasons?.[
+                        Number(a.arrangementId)
+                      ] ?? unavailable,
+                  },
+                }
+              : {}),
+          };
+        }),
+    };
+  }
+
+  applyLiveOrchestra(request: LiveOrchestraApplyRequest): LiveOrchestraApplyResult {
+    const graph = this.graph;
+    if (
+      !graph?.orchestra ||
+      graph.signal.aborted ||
+      graph.scoreIssue ||
+      request.documentId !== this.deps.readProject().documentId
+    )
+      return {
+        status: 'refused',
+        correlation: request.correlation,
+        reason: {
+          code: 'unavailable',
+          message: 'The audio session or its dependencies changed. Reopen audio.',
+        },
+      };
+    if (graph.documentRevision !== this.deps.readProject().revision)
+      return {
+        status: 'refused',
+        correlation: request.correlation,
+        reason: {
+          code: 'pending-score',
+          message: 'Wait for the current Score edit to finish, then try Apply to Audio again.',
+        },
+      };
+    return graph.orchestra.apply(request);
+  }
+
+  onOrchestraCommit(commit: CommittedRuntimeRevision): boolean {
+    const graph = this.graph;
+    // Without an audio graph there is no reconciler to publish the new
+    // assignment identities or their inactive/audio-off states. Undo and
+    // redo may retain only the classified runtime work for structural edits.
+    if (
+      (!graph || graph.signal.aborted) &&
+      commit.documentId === this.deps.readProject().documentId &&
+      commit.patches.some(
+        (patch) =>
+          (patch.orchestra || 'historyRuntimeWork' in patch) &&
+          extractPatchRuntimeWork(patch).restartRequiredOwnerIds.includes('orchestra'),
+      )
+    )
+      this.publishOrchestra();
+    if (!graph?.orchestra || graph.signal.aborted) return false;
+    const handled = graph.orchestra.reconcile(commit);
+    if (handled && graph.documentRevision === commit.revision - 1) {
+      graph.documentRevision = commit.revision;
+      if (!graph.scoreIssue) graph.scoreDocumentRevision = commit.revision;
+    }
+    return handled;
   }
 
   onProjectEdit(): void {
@@ -337,7 +502,8 @@ export class SharedProjectPlayback {
     const fence = this.audioFence();
     if (!graph || !before.data || !fence) return;
     if (!extension && graph.documentRevision === before.revision) return;
-    const { data, revision } = before;
+    const { revision } = before;
+    const data = graph.orchestra?.projectForPlayback(before.data) ?? before.data;
     if (
       !extension &&
       graph.documentRevision === revision - 1 &&
@@ -351,6 +517,7 @@ export class SharedProjectPlayback {
     if (graph.prepared.scoreSource === 'csound') {
       graph.documentRevision = revision;
       graph.scoreIssue = { kind: 'restart-required', revision };
+      this.publishOrchestra();
       this.publishStatus();
       return;
     }
@@ -420,10 +587,15 @@ export class SharedProjectPlayback {
           graph.liveMixer,
           readerStart,
           readerUnbounded ? -1 : data.getRenderEndTime(),
+          Boolean(graph.orchestra),
+          graph.startupTrackIds,
         );
         if (!current() || !stillRequested()) return;
         const needsReopen =
-          requested.startupDependencySignature !== graph.prepared.startupDependencySignature;
+          requested.startupDependencySignature !== graph.prepared.startupDependencySignature ||
+          (Boolean(graph.orchestra) &&
+            requested.startup.liveOrchestra?.fixedProgram !==
+              graph.prepared.startup.liveOrchestra?.fixedProgram);
         const keptTracks = new Set(requested.trackIds);
         const removedTracks = graph.prepared.trackIds.filter((id) => !keptTracks.has(id));
         // A removed source must stop even when the new mixer or instrument
@@ -509,7 +681,8 @@ export class SharedProjectPlayback {
         };
         const gateIntent = needsReopen
           ? null
-          : resolveMixerGateIntent(data.getMixer(), Boolean(graph.liveMixer));
+          : (prepared.startupGateIntent ??
+            resolveMixerGateIntent(data.getMixer(), Boolean(graph.liveMixer)));
         if (
           gateIntent &&
           graph.gates &&
@@ -611,7 +784,10 @@ export class SharedProjectPlayback {
         }
         for (const lease of leases) lease.release();
         for (const lease of clipLeases) lease.release();
-        if (current()) this.publishStatus();
+        if (current()) {
+          this.publishOrchestra();
+          this.publishStatus();
+        }
       }
     };
     const updated = this.editQueue.then(update);
@@ -846,6 +1022,7 @@ export class SharedProjectPlayback {
   }
 
   async stop(): Promise<boolean> {
+    this.graph?.orchestra?.cancel();
     const fence = this.audioFence();
     const state = this.coordinator.snapshot();
     if (!fence || (state.readiness !== 'preparing' && state.readiness !== 'ready')) return false;
@@ -1480,14 +1657,23 @@ export class SharedProjectPlayback {
           ? bridge.getLiveMixerCompileOptions()
           : undefined;
       if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
-      const prepared = await this.prepareScore(data, dir, signal, leases, emitMetering, liveMixer);
+      const prepared = await this.prepareScore(
+        data,
+        dir,
+        signal,
+        leases,
+        emitMetering,
+        liveMixer,
+        undefined,
+        undefined,
+        bridge.supportsLiveOrchestra?.(),
+      );
       if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
       if (requiresMixer && !prepared.startup.liveMixer)
         throw new Error(
           'The project mixer exceeds the supported live mixer layout or effect limits.',
         );
       const stockScore = prepared.scoreSource === 'csound';
-      if (!stockScore) qualifySharedPlaybackOrchestra(prepared.startup.csdText);
       const properties = data.getProjectProperties();
       const realtime = {
         sampleRate: Number(properties.sampleRate),
@@ -1552,6 +1738,7 @@ export class SharedProjectPlayback {
       }
       startupAdmitted = true;
       const graph: Graph = {
+        startupTrackIds: prepared.trackIds,
         handle,
         keys,
         prepared,
@@ -1592,6 +1779,29 @@ export class SharedProjectPlayback {
       }
       this.graph = graph;
       const capturePath = process.env.BLUE_SHARED_PLAYBACK_CAPTURE_PATH;
+      if (handle.orchestra && prepared.startup.liveOrchestra) {
+        graph.orchestraDirectory = dir;
+        const runtime = new LiveOrchestraReconciliation({
+          plan: prepared.startup.liveOrchestra,
+          documentId,
+          generation,
+          transport: handle.orchestra,
+          capture: capturePath
+            ? (action) => {
+                const events = (graph.orchestraActions ??= []);
+                if (events.length >= 1024) graph.captureOverflow = true;
+                else events.push(action);
+              }
+            : undefined,
+          read: () => this.deps.readProject().data!,
+          notify: () => {
+            if (this.graph === graph) this.publishOrchestra();
+          },
+        });
+        graph.orchestra = runtime;
+        signal.addEventListener('abort', () => runtime.dispose(), { once: true });
+      }
+      this.publishOrchestra();
       let captured: RuntimeScoreSharedSnapshot | undefined;
       return {
         ...handle,
@@ -1602,7 +1812,11 @@ export class SharedProjectPlayback {
           return snapshot;
         },
         dispose: async () => {
-          if (this.graph === graph) this.graph = null;
+          graph.orchestra?.dispose();
+          if (this.graph === graph) {
+            this.graph = null;
+            this.publishOrchestra();
+          }
           graph.gates?.publisher.reset('timeline');
           try {
             await handle.dispose();
@@ -1651,6 +1865,7 @@ export class SharedProjectPlayback {
           complete,
           overflow: observed.overflow || graph.captureOverflow,
           trackKeys: Object.fromEntries(graph.keys.tracks),
+          orchestra: graph.orchestraActions ?? [],
           clips: [...graph.capturedClips].map(([instanceId, { id: clipId, sceneId }]) => ({
             instanceId,
             clipId,
@@ -1780,6 +1995,8 @@ export class SharedProjectPlayback {
     liveMixer?: LiveMixerCompileOptions,
     readerStartBeat = data.getRenderStartTime(),
     readerEndBeat = data.getRenderEndTime(),
+    orchestra = false,
+    startupTrackIds?: readonly string[],
   ): Promise<Eligible> {
     const sfDir = this.deps.sampleDirectory?.(data, dir) ?? process.env.SFDIR ?? null;
     const prepareStockScore = data.getScore().some((group) => group instanceof TrackLayerGroup)
@@ -1807,17 +2024,6 @@ export class SharedProjectPlayback {
         layout.diagnostics[0]?.message ?? 'The original Score audio media is unavailable.',
       );
     if (liveMixer) ensureMixerEditorIdentities(data);
-    if (prepareStockScore) {
-      const stock = await prepareStockScore(data, {
-        layoutManifest: layout.manifest,
-        emitMetering,
-        liveMixer,
-      });
-      signal.throwIfAborted();
-      const prepared = prepareSharedStockScore(data, stock);
-      if (!prepared.eligible) throw new Error(prepared.reason);
-      return { ...prepared, scoreMedia: new Map() };
-    }
     const paths = new Map<string, string>();
     const bySource = new Map<string, AudioClip>();
     for (const clip of readers) {
@@ -1839,6 +2045,17 @@ export class SharedProjectPlayback {
       paths.set(key, playablePath);
     }
     const prepared = prepareSharedScore(data, {
+      startupTrackIds,
+      liveOrchestra: orchestra
+        ? {
+            ownerByAssignmentId: new Map(
+              data
+                .getArrangement()
+                .getArrangement()
+                .map((a) => [a.arrangementId, getLiveOrchestraAssignmentKey(a)]),
+            ),
+          }
+        : undefined,
       liveMixer,
       layoutManifest: layout.manifest,
       emitMetering,
@@ -1847,7 +2064,44 @@ export class SharedProjectPlayback {
       audioWindowStartBeat: readerStartBeat,
       audioWindowEndBeat: readerEndBeat,
     });
-    if (!prepared.eligible) throw new Error(prepared.reason);
+    // A Sound Object layer can use the same transport as a Track. Only fall
+    // back at startup. An edit cannot change the host of an active session.
+    let unavailable: string | undefined;
+    if (prepared.eligible) {
+      try {
+        qualifySharedPlaybackOrchestra(prepared.startup);
+      } catch (error) {
+        unavailable = error instanceof Error ? error.message : String(error);
+      }
+    } else {
+      unavailable = prepared.reason;
+    }
+    if (!prepared.eligible || unavailable) {
+      if (startupTrackIds !== undefined || !prepareStockScore) throw new Error(unavailable);
+      signal.throwIfAborted();
+      const stock = await prepareStockScore(data, {
+        layoutManifest: layout.manifest,
+        emitMetering,
+        liveMixer,
+      });
+      signal.throwIfAborted();
+      const fallback = prepareSharedStockScore(data, stock);
+      if (!fallback.eligible) throw new Error(fallback.reason);
+      // A rejected source can leave fixed helpers without a shared clock.
+      // Show the original source failure in the instrument editor.
+      const orchestraReason = prepared.eligible
+        ? (prepared.startup.liveOrchestraUnavailable ?? unavailable)
+        : unavailable;
+      return {
+        ...fallback,
+        startup: {
+          ...fallback.startup,
+          liveOrchestraUnavailable:
+            'This project uses standard Csound playback. ' + orchestraReason,
+        },
+        scoreMedia: new Map(),
+      };
+    }
     const scoreMedia = new Map<string, SharedScoreMedia>();
     const byPath = new Map<string, Omit<SharedScoreMedia, 'name'>>();
     for (const event of prepared.events) {
@@ -2147,20 +2401,26 @@ export class SharedProjectPlayback {
     const base = clipMediaBasePath(this.deps.readProject());
     const directory = base ? dirname(base) : this.deps.projectDirectory();
     const byClip = new Map<string, Lease>();
-    const prepared = await prepareProjectClips(data, selection, directory, {
-      sfDir: this.deps.sampleDirectory?.(data, directory) ?? process.env.SFDIR,
-      compiled: { ...score, tempo: [score.tempo[0]!], clips: [] },
-      preparation: this.deps.prepareMedia,
-      outputPrecision: 'float64',
-      sharedOrchestra: true,
-      scope: {
-        signal: graph.signal,
-        retain: (lease, clipId) => {
-          if (clipId) byClip.set(clipId, lease);
-          leases.push(lease);
+    const prepared = await prepareProjectClips(
+      graph.orchestra?.projectForPlayback(data) ?? data,
+      selection,
+      directory,
+      {
+        sfDir: this.deps.sampleDirectory?.(data, directory) ?? process.env.SFDIR,
+        compiled: { ...score, tempo: [score.tempo[0]!], clips: [] },
+        preparation: this.deps.prepareMedia,
+        outputPrecision: 'float64',
+        sharedOrchestra: true,
+        startupTrackIds: graph.startupTrackIds,
+        scope: {
+          signal: graph.signal,
+          retain: (lease, clipId) => {
+            if (clipId) byClip.set(clipId, lease);
+            leases.push(lease);
+          },
         },
       },
-    });
+    );
     if (!prepared.eligible) throw new Error(prepared.reason);
     const scenes = new Map(selection.map(({ clipId, sceneId }) => [clipId, sceneId]));
     return prepared.clips.map((clip) => {

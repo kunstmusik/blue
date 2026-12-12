@@ -6,6 +6,7 @@
  * After stop (or natural completion), the engine session is shut down.
  * A playback lock prevents concurrent operations.
  */
+import type { OrchestraTransport } from './live-orchestra-publication';
 import {
   EngineClient,
   AutomationCurveCode,
@@ -73,6 +74,8 @@ import {
   MIXER_METERING_FEATURE,
   LIVE_MIXER_INSTRUMENT_FEATURE,
   LIVE_MIXER_REVISION_FEATURE,
+  LIVE_ORCHESTRA_FEATURE,
+  RUNTIME_SCORE_SHARED_FEATURE,
 } from '@blue/engine-client/capabilities';
 import type { MeterBindingMapPayload } from '../shared/meter-types';
 import {
@@ -311,6 +314,7 @@ export interface SharedPlaybackStartup {
 }
 
 export interface SharedPlaybackEngineHandle {
+  readonly orchestra?: OrchestraTransport;
   readonly singleRun?: boolean;
   read(): Promise<RuntimeScoreSharedSnapshot>;
   control(command: RuntimeScoreSharedControl): Promise<RuntimeScoreSharedResult>;
@@ -503,6 +507,7 @@ interface EngineTransportStartResult extends EngineOperationResult {
 
 export interface EngineBridgeDependencies {
   liveMixerEnabled?: boolean;
+  liveOrchestraEnabled?: boolean;
   /** Creates the captured session for each engine launch. Injectable for tests. */
   createSession?: (request: EngineSessionCreationRequest) => EngineSession;
   /** Selects isolated TCP endpoint pairs. Injectable for tests. */
@@ -543,6 +548,19 @@ export class EngineBridge {
   private preparingMixer: MixerPreparation | null = null;
   private liveMixerData: BlueData | null = null;
   private reusableMixerInstruments = false;
+  private orchestraSupported = false;
+
+  supportsLiveOrchestra(): boolean {
+    return this.orchestraSupported;
+  }
+
+  liveOrchestraDisabledReason(): string | undefined {
+    if (process.env.BLUE_TEST_LIVE_ORCHESTRA === '0')
+      return 'Live Orchestra is disabled for this session.';
+    if (this.bridgeDependencies.liveOrchestraEnabled === false)
+      return 'This build does not enable live instrument editing. Reopen audio to hear changes.';
+    return undefined;
+  }
   private refreshColdAutomation:
     | ((data: BlueData, isCurrent: () => boolean) => Promise<void>)
     | null = null;
@@ -672,6 +690,7 @@ export class EngineBridge {
   }
 
   async probeLiveMixerRevisionSupport(required = false): Promise<boolean> {
+    this.orchestraSupported = false;
     // The paired device trial runs this same transport with ordinary stock mixer calls.
     if (this.bridgeDependencies.liveMixerEnabled === false || !this.engineRuntime) {
       if (required) throw new Error('Live mixer effects are unavailable in this Blue session.');
@@ -686,6 +705,13 @@ export class EngineBridge {
     );
     this.reusableMixerInstruments = Boolean(
       report && available && hasEngineFeature(report.engine, LIVE_MIXER_INSTRUMENT_FEATURE),
+    );
+    this.orchestraSupported = Boolean(
+      !this.liveOrchestraDisabledReason() &&
+      report &&
+      available &&
+      hasEngineFeature(report.engine, RUNTIME_SCORE_SHARED_FEATURE) &&
+      hasEngineFeature(report.engine, LIVE_ORCHESTRA_FEATURE),
     );
     if (required) {
       if (!result.ok) throw new Error(result.message);
@@ -2953,6 +2979,26 @@ export class EngineBridge {
           if (!isCurrent()) throw new Error('Project audio was replaced or turned off.');
         };
         shared.connect({
+          orchestra: client.supportsLiveOrchestra?.()
+            ? {
+                owner,
+                send: async (request, canSend) => {
+                  requireCurrent();
+                  if (
+                    request.sessionId !== owner.sessionId ||
+                    request.generation !== owner.generation
+                  )
+                    throw new Error('The Orchestra session changed.');
+                  const result = await client.sendOrchestraRevision(
+                    request,
+                    () => isCurrent() && (!canSend || canSend()),
+                  );
+                  requireCurrent();
+                  if (!result.ok) throw new Error(result.message);
+                  return result.receipt;
+                },
+              }
+            : undefined,
           read: async () => {
             requireCurrent();
             const response = await client.getRuntimeScoreSharedSnapshot({ owner });

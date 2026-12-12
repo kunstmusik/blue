@@ -15,6 +15,8 @@ import {
 import { createAudioLayoutManifest } from '../../../blue-data/src/score/audio/audio-layout';
 import { AudioClip } from '../../../blue-data/src/score/audio/audio-clip';
 import { Channel } from '../../../blue-data/src/mixer/channel';
+import { BlueSynthBuilder } from '../../../blue-data/src/instruments/blue-synth-builder';
+import { GenericInstrument } from '../../../blue-data/src/instruments/generic-instrument';
 import { Track } from '../../../blue-data/src/score/track/track';
 import { TrackLayerGroup } from '../../../blue-data/src/score/track/track-layer-group';
 import { GenericScore } from '../../../blue-data/src/sound-objects/generic-score';
@@ -211,6 +213,20 @@ it.runIf(Boolean(enabled)).each(scenarios)(
     const stem = stemPath ? createSharedPlaybackStemWav(stemRate) : undefined;
     if (stemPath && stem) await writeFile(join(directory, stemPath), stem);
     const fixture = createSharedPlaybackProject({ sampleRate, stemPath });
+    if (priorInput.length) {
+      // This fixture adds a raw Csound event *after* startup qualification.
+      // It must address a fixed public source, since it bypasses the scheduler
+      // that binds attacks to editable addresses. Preserve the exact body.
+      const source = fixture.data
+        .getArrangement()
+        .getArrangement()
+        .find((a) => a.arrangementId === '1')!;
+      if (!(source.instr instanceof GenericInstrument)) throw new Error('Missing warm-up voice.');
+      const fixed = new BlueSynthBuilder();
+      fixed.setName(source.instr.getName());
+      fixed.setInstrumentText(source.instr.getText());
+      source.instr = fixed;
+    }
     if (checkImmediate) {
       fixture.data.getClips().launchQuantization = 'None';
       fixture.data.getClips().setCell(fixture.sceneId, {

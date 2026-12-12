@@ -108,6 +108,7 @@ import {
 import {
   assignClojureLibraryEntrySnapshotId,
   getArrangementInstrumentOwnerIdentity,
+  getLiveOrchestraAssignmentKey,
   getMixerChannelSnapshotId,
   getMixerEntrySnapshotId,
   getTempoPointSnapshotId,
@@ -952,6 +953,7 @@ export function createOrchestraSnapshot(data: BlueData): OrchestraSnapshot {
     const instrumentType = getInstrumentSnapshotType(assignment.instr);
     rows.push({
       assignmentId: assignment.arrangementId,
+      liveOrchestraOwnerKey: getLiveOrchestraAssignmentKey(assignment),
       enabled: assignment.enabled,
       instrumentName: assignment.instr?.getName() ?? '',
       instrumentType,

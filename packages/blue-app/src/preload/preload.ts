@@ -1,4 +1,14 @@
 import {
+  LIVE_ORCHESTRA_APPLY,
+  LIVE_ORCHESTRA_READ,
+  LIVE_ORCHESTRA_STATUS,
+  isLiveOrchestraApplyResult,
+  isLiveOrchestraStatusSnapshot,
+  type LiveOrchestraApplyRequest,
+  type LiveOrchestraApplyResult,
+  type LiveOrchestraStatusSnapshot,
+} from '../shared/live-orchestra';
+import {
   RUNTIME_SCORE_CONTROL_CHANNEL,
   RUNTIME_SCORE_STATUS_CHANNEL,
   type RuntimeScoreControlRequest,
@@ -1169,6 +1179,26 @@ contextBridge.exposeInMainWorld('blueAPI', {
     ipcRenderer.invoke(SHARED_PLAYBACK_INTENT, request),
   getSharedPlaybackStatus: (): Promise<SharedPlaybackStatus> =>
     ipcRenderer.invoke(SHARED_PLAYBACK_READ),
+  getLiveOrchestraStatus: async (): Promise<LiveOrchestraStatusSnapshot | null> => {
+    const value: unknown = await ipcRenderer.invoke(LIVE_ORCHESTRA_READ);
+    return isLiveOrchestraStatusSnapshot(value) ? value : null;
+  },
+  onLiveOrchestraStatus: (callback: (snapshot: LiveOrchestraStatusSnapshot | null) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, value: unknown) => {
+      if (value === null || isLiveOrchestraStatusSnapshot(value)) callback(value);
+    };
+    ipcRenderer.on(LIVE_ORCHESTRA_STATUS, handler);
+    return () => {
+      ipcRenderer.removeListener(LIVE_ORCHESTRA_STATUS, handler);
+    };
+  },
+  applyLiveOrchestra: async (
+    request: LiveOrchestraApplyRequest,
+  ): Promise<LiveOrchestraApplyResult> => {
+    const value: unknown = await ipcRenderer.invoke(LIVE_ORCHESTRA_APPLY, request);
+    if (isLiveOrchestraApplyResult(value)) return value;
+    throw new Error('Apply to Audio returned an invalid response.');
+  },
   onSharedPlaybackStatus: (callback: (status: SharedPlaybackStatus) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, status: SharedPlaybackStatus) =>
       callback(status);

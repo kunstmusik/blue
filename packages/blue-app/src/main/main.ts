@@ -479,7 +479,15 @@ import { RememberedSessionStore } from './blueshare/remembered-session';
 import { DEFAULT_BLUESHARE_ORIGIN } from './blueshare/transport';
 import { registerBlueShareIpc } from './blueshare/ipc';
 import { registerMainProcessDomainIpc } from './ipc/main-process-domain-ipc';
-import { createClipEligibilityHandlers } from './ipc/playback-runtime-ipc';
+import {
+  createClipEligibilityHandlers,
+  createLiveOrchestraHandlers,
+} from './ipc/playback-runtime-ipc';
+import {
+  LIVE_ORCHESTRA_READ,
+  LIVE_ORCHESTRA_APPLY,
+  LIVE_ORCHESTRA_STATUS,
+} from '../shared/live-orchestra';
 import { getClipPlacementPreview } from './ipc/project-document-ipc';
 import type {
   IpcMainEventListener,
@@ -620,6 +628,7 @@ function broadcastLiveMixerIssue(issue: LiveMixerIssue): void {
 }
 
 const projectRuntimeReconciliation = new ProjectRuntimeReconciliation({
+  onLiveOrchestraCommit: (commit) => sharedProjectPlayback.onOrchestraCommit(commit),
   onLiveMixerCommit: (commit) =>
     reconcileLiveMixerCommit(engineBridge, () => projectSession.read(), commit),
   resolveRuntimeScoreGateChange: (kind) => {
@@ -1290,6 +1299,7 @@ const directMixerDeviceBaseline =
   Boolean(process.env.BLUE_LIVE_MIXER_CAPTURE_PATH) &&
   process.env.BLUE_LIVE_MIXER_DEVICE_VARIANT === 'direct';
 const sharedProjectPlayback = new SharedProjectPlayback({
+  notifyOrchestra: (snapshot) => broadcastToWorkbenchWindows(LIVE_ORCHESTRA_STATUS, snapshot),
   enabled: () => true,
   requireLiveMixer: !directMixerDeviceBaseline,
   readProject: () => projectSession.read(),
@@ -1325,6 +1335,7 @@ const sharedProjectPlayback = new SharedProjectPlayback({
   onMixerIssue: broadcastLiveMixerIssue,
 });
 const clipPlayback = new ClipPlaybackController({
+  playbackProject: (data) => sharedProjectPlayback.playbackProject(data),
   read: () => projectSession.read(),
   prepare: async (data, selection, compiled, scope) => {
     const base = clipMediaBasePath(projectSession.read());
@@ -2421,6 +2432,8 @@ function createWindow(): void {
     engineRuntimeService,
     {
       liveMixerEnabled: !directMixerDeviceBaseline,
+      // Packaged qualification remains opt-in until device testing is complete.
+      liveOrchestraEnabled: !app.isPackaged || process.env.BLUE_TEST_LIVE_ORCHESTRA === '1',
     },
   );
   engineBridge.setPlaybackStateChangeCallback(() => publishTrackEditorRuntimeStatus());
@@ -5578,6 +5591,24 @@ ipcRegistration.handle(
 );
 ipcRegistration.handle(CLIP_PLAYBACK_READ, () => clipPlayback.readStatus());
 ipcRegistration.handle(SHARED_PLAYBACK_READ, () => sharedProjectPlayback.status());
+const liveOrchestraIpc = createLiveOrchestraHandlers({
+  binding: (sender) => {
+    const window = BrowserWindow.fromWebContents(sender);
+    if (!window || window.isDestroyed() || window.webContents !== sender) return null;
+    return getWorkbenchWindowManager()
+      .getAll()
+      .some((known) => known.browserWindowId === window.id)
+      ? 'project'
+      : null;
+  },
+  read: () => sharedProjectPlayback.readLiveOrchestra(),
+  apply: (request) => {
+    projectHistory.closeGroup();
+    return sharedProjectPlayback.applyLiveOrchestra(request);
+  },
+});
+ipcRegistration.handle(LIVE_ORCHESTRA_READ, liveOrchestraIpc.read);
+ipcRegistration.handle(LIVE_ORCHESTRA_APPLY, liveOrchestraIpc.apply);
 ipcRegistration.handle(SHARED_PLAYBACK_INTENT, async (_event, value: unknown) => {
   if (!isSharedPlaybackIntent(value))
     return { ok: false, reason: 'The shared playback request is invalid.' };

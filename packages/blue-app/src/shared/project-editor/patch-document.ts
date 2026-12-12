@@ -155,12 +155,18 @@ export function applyProjectDocumentPatch(
       case 'updateAssignment': {
         const oldId = orchestraPatch.assignmentId;
         const newId = orchestraPatch.nextAssignmentId?.trim();
-        changed =
-          arrangement.updateAssignment(oldId, {
-            enabled: orchestraPatch.enabled,
-            nextArrangementId: newId,
-          }) || changed;
-        if (newId && newId !== oldId) {
+        const assignmentChanged = arrangement.updateAssignment(oldId, {
+          enabled: orchestraPatch.enabled,
+          nextArrangementId: newId,
+        });
+        if (newId !== undefined && (newId === '' || newId !== oldId)) {
+          if (!assignmentChanged) {
+            if (newId === '') throw new Error('The instrument ID must not be blank.');
+            if (arrangement.getInstrumentById(newId)) {
+              throw new Error(`Instrument ID '${newId}' is already assigned.`);
+            }
+            throw new Error(`Instrument ID '${oldId}' no longer exists.`);
+          }
           const channel = data
             .getMixer()
             .getAllSourceChannels()
@@ -170,6 +176,7 @@ export function applyProjectDocumentPatch(
             channel.setName(newId);
           }
         }
+        changed = assignmentChanged || changed;
         break;
       }
       case 'replaceInstrument':

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { EventEmitter } from 'node:events';
-import type { IpcMainInvokeEvent } from 'electron';
+import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import {
   AudioClip,
   BlueData,
@@ -23,9 +23,15 @@ import type {
 import {
   PLAYBACK_RUNTIME_IPC_CHANNELS,
   createClipEligibilityHandlers,
+  createLiveOrchestraHandlers,
   registerPlaybackRuntimeIpc,
   type PlaybackRuntimeListenerChannel,
 } from './playback-runtime-ipc';
+import {
+  LIVE_ORCHESTRA_STATUS,
+  type LiveOrchestraApplyRequest,
+  type LiveOrchestraStatusSnapshot,
+} from '../../shared/live-orchestra';
 import type { ClipEligibilityRequest, ClipEligibilityResult } from '../../shared/clip-playback';
 import {
   RUNTIME_SCORE_CONTROL_CHANNEL,
@@ -62,6 +68,93 @@ const HANDLER_CHANNELS = PLAYBACK_RUNTIME_IPC_CHANNELS.filter(
 );
 
 describe('playback/runtime IPC registrar', () => {
+  it('validates Apply before exposing canonical status or changing audio, including exact detached bindings', async () => {
+    const arrangement = { kind: 'arrangement', key: '1' } as const;
+    const track = { kind: 'track', key: '2:3' } as const;
+    const snapshot: LiveOrchestraStatusSnapshot = {
+      documentId: 'doc-1',
+      generation: '4',
+      sequence: '2',
+      owners: [arrangement, track].map((owner) => ({
+        owner,
+        publicId: 'Lead',
+        authored: { version: '7', label: 'Version 7' },
+        accepted: null,
+        pendingCorrelation: null,
+        activity: true,
+        state: 'edited',
+      })),
+    };
+    const apply = vi.fn((request: LiveOrchestraApplyRequest) => ({
+      status: 'accepted' as const,
+      correlation: request.correlation,
+    }));
+    const makeSender = () => ({
+      mainFrame: { isDestroyed: () => false, detached: false },
+      isDestroyed: vi.fn(() => false),
+      isCrashed: () => false,
+      send: vi.fn(),
+    });
+    const docked = makeSender();
+    const detached = makeSender();
+    const foreign = makeSender();
+    const asSender = (sender: ReturnType<typeof makeSender>) => sender as unknown as WebContents;
+    const eventFor = (sender: ReturnType<typeof makeSender>, senderFrame = sender.mainFrame) =>
+      ({ sender, senderFrame }) as unknown as IpcMainInvokeEvent;
+    const handlers = createLiveOrchestraHandlers({
+      read: () => snapshot,
+      apply,
+      binding: (sender) => {
+        if (sender === asSender(docked)) return 'project';
+        if (sender === asSender(detached)) return track;
+        return null;
+      },
+    });
+    const request: LiveOrchestraApplyRequest = {
+      documentId: 'doc-1',
+      generation: '4',
+      owner: arrangement,
+      expectedVersion: '7',
+      correlation: 'apply-1',
+    };
+
+    expect(handlers.read(eventFor(docked))).toBe(snapshot);
+    expect(handlers.read(eventFor(detached))?.owners).toEqual([snapshot.owners[1]]);
+    expect(handlers.read(eventFor(foreign))).toBeNull();
+    expect(handlers.read(eventFor(docked, { ...docked.mainFrame }))).toBeNull();
+    for (const [event, payload] of [
+      [eventFor(foreign), request],
+      [eventFor(detached), request],
+      [eventFor(docked), { ...request, generation: '3' }],
+      [eventFor(docked), { ...request, documentId: 'other' }],
+      [eventFor(docked), { ...request, expectedVersion: '6' }],
+      [eventFor(docked), { ...request, source: 'aTone oscili 1, 440' }],
+      [eventFor(docked, { ...docked.mainFrame }), request],
+    ] as const) {
+      expect(await handlers.apply(event, payload)).toMatchObject({ status: 'refused' });
+    }
+    expect(apply).not.toHaveBeenCalled();
+    expect(await handlers.apply(eventFor(detached), { ...request, owner: track })).toEqual({
+      status: 'accepted',
+      correlation: 'apply-1',
+    });
+    handlers.publish(asSender(foreign), snapshot);
+    expect(foreign.send).not.toHaveBeenCalled();
+    handlers.publish(asSender(detached), snapshot);
+    expect(detached.send.mock.calls).toEqual([
+      [LIVE_ORCHESTRA_STATUS, { ...snapshot, owners: [snapshot.owners[1]] }],
+    ]);
+    detached.isDestroyed.mockReturnValue(true);
+    expect(handlers.read(eventFor(detached))).toBeNull();
+    expect(await handlers.apply(eventFor(detached), { ...request, owner: track })).toMatchObject({
+      status: 'refused',
+    });
+    handlers.publish(asSender(detached), null);
+    expect(detached.send).toHaveBeenCalledTimes(1);
+    handlers.publish(asSender(docked), null);
+    expect(docked.send).toHaveBeenCalledWith(LIVE_ORCHESTRA_STATUS, null);
+  });
+
   it('owns each eligibility read by sender and request ID until settlement', async () => {
     const sender = new EventEmitter();
     const other = new EventEmitter();

@@ -14,6 +14,18 @@ import {
   type ClipEligibilityRequest,
   type ClipEligibilityResult,
 } from '../../shared/clip-playback';
+import {
+  LIVE_ORCHESTRA_APPLY,
+  LIVE_ORCHESTRA_READ,
+  LIVE_ORCHESTRA_STATUS,
+  getLiveOrchestraSnapshotForBinding,
+  isLiveOrchestraApplyRequest,
+  sameLiveOrchestraOwner,
+  type LiveOrchestraApplyRequest,
+  type LiveOrchestraApplyResult,
+  type LiveOrchestraSenderBinding,
+  type LiveOrchestraStatusSnapshot,
+} from '../../shared/live-orchestra';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import {
   registerIpcTransaction,
@@ -31,6 +43,8 @@ export const PLAYBACK_RUNTIME_IPC_CHANNELS = [
   CLIP_PLAYBACK_READ,
   SHARED_PLAYBACK_READ,
   SHARED_PLAYBACK_INTENT,
+  LIVE_ORCHESTRA_READ,
+  LIVE_ORCHESTRA_APPLY,
   CLIP_ELIGIBILITY_READ,
   CLIP_ELIGIBILITY_CANCEL,
   'audition-score-objects',
@@ -122,6 +136,84 @@ export function createClipEligibilityHandlers(
     },
     cancel({ sender }: IpcMainInvokeEvent, id: unknown) {
       if (isEligibilityRequestId(id)) senders.get(sender)?.pending.get(id)?.abort();
+    },
+  };
+}
+
+interface LiveOrchestraHandlerOptions {
+  readonly read: () => LiveOrchestraStatusSnapshot | null;
+  readonly apply: (
+    request: LiveOrchestraApplyRequest,
+  ) => LiveOrchestraApplyResult | Promise<LiveOrchestraApplyResult>;
+  readonly binding: (sender: WebContents) => LiveOrchestraSenderBinding;
+}
+
+export function createLiveOrchestraHandlers(options: LiveOrchestraHandlerOptions) {
+  function bindingFor(sender: WebContents): LiveOrchestraSenderBinding {
+    if (sender.isDestroyed() || sender.isCrashed()) return null;
+    const frame = sender.mainFrame;
+    if (frame.detached || frame.isDestroyed()) return null;
+    return options.binding(sender);
+  }
+
+  function requestBinding(event: IpcMainInvokeEvent): LiveOrchestraSenderBinding {
+    const binding = bindingFor(event.sender);
+    return binding && event.senderFrame === event.sender.mainFrame ? binding : null;
+  }
+
+  return {
+    read(event: IpcMainInvokeEvent) {
+      const binding = requestBinding(event);
+      return binding ? getLiveOrchestraSnapshotForBinding(options.read(), binding) : null;
+    },
+
+    apply(
+      event: IpcMainInvokeEvent,
+      value: unknown,
+    ): LiveOrchestraApplyResult | Promise<LiveOrchestraApplyResult> {
+      if (!isLiveOrchestraApplyRequest(value))
+        return {
+          status: 'refused',
+          reason: { code: 'invalid-request', message: 'The Apply to Audio request is invalid.' },
+        };
+
+      const binding = requestBinding(event);
+      if (!binding || (binding !== 'project' && !sameLiveOrchestraOwner(binding, value.owner)))
+        return {
+          status: 'refused',
+          correlation: value.correlation,
+          reason: { code: 'unauthorized', message: 'This editor does not own that instrument.' },
+        };
+
+      const status = options.read();
+      if (
+        !status ||
+        status.documentId !== value.documentId ||
+        status.generation !== value.generation
+      )
+        return {
+          status: 'refused',
+          correlation: value.correlation,
+          reason: { code: 'stale-session', message: 'The project or audio session has changed.' },
+        };
+
+      const owner = status.owners.find((entry) => sameLiveOrchestraOwner(entry.owner, value.owner));
+      if (owner?.authored.version !== value.expectedVersion)
+        return {
+          status: 'refused',
+          correlation: value.correlation,
+          reason: {
+            code: 'stale-version',
+            message: 'The committed instrument version changed. Try Apply to Audio again.',
+          },
+        };
+      return options.apply(value);
+    },
+
+    publish(sender: WebContents, snapshot: LiveOrchestraStatusSnapshot | null): void {
+      const binding = bindingFor(sender);
+      if (binding)
+        sender.send(LIVE_ORCHESTRA_STATUS, getLiveOrchestraSnapshotForBinding(snapshot, binding));
     },
   };
 }

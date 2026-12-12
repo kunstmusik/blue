@@ -122,6 +122,7 @@ type EngineObserver = (status: EngineUpdate | null, error?: string) => void;
 type DiscardClipStartup = (error: unknown) => Promise<void>;
 
 interface ClipPlaybackHost {
+  playbackProject?(data: BlueData): BlueData;
   read(): Readonly<ProjectSessionSnapshot>;
   prepare(
     data: BlueData,
@@ -403,6 +404,7 @@ export async function prepareProjectClips(
     preparation?: Pick<ClipStretchPreparation, 'prepare'>;
     outputPrecision?: 'float32' | 'float64';
     sharedOrchestra?: boolean;
+    startupTrackIds?: readonly string[];
     scope?: PreparationScope;
   } = {},
 ): Promise<ClipPlaybackPreparation | PreparedWithAudioSources> {
@@ -572,6 +574,7 @@ export async function prepareProjectClips(
       liveMixer: options.liveMixer,
       preparedAudioByClipId,
       sharedOrchestra: options.sharedOrchestra,
+      startupTrackIds: options.startupTrackIds,
     },
     options.session,
     options.runtimeClient,
@@ -2114,7 +2117,7 @@ export class ClipPlaybackController {
     if (!stillCurrent()) return staleResult();
 
     const assessment = assessClipPlaybackEligibility(
-      data,
+      this.host.playbackProject?.(data) ?? data,
       {
         sceneId: request.sceneId,
         ...(request.clipId !== undefined ? { clipId: request.clipId } : {}),

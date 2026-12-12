@@ -28,6 +28,7 @@ import {
   PresetGroup,
   Parameter,
   ClojureLibraryEntry,
+  type InstrumentAssignment,
 } from '@blue/data';
 
 /** Resolve the canonical history identity before portable Score preparation copies the placement or note. */
@@ -36,6 +37,16 @@ export function getRuntimeScoreSourceIdentity(node: object): string {
 }
 
 // ─── Arrangement & Track Owner Identities ───
+
+/** Session-only identity, preserved when a history copy is restored or the public ID changes. */
+export function getLiveOrchestraAssignmentKey(assignment: InstrumentAssignment): string {
+  return String(getHistoryNodeId(assignment));
+}
+
+/** The Track key changes when either the Track or its owning group is recreated. */
+export function getLiveOrchestraTrackKey(group: TrackLayerGroup, track: TrackLayer): string {
+  return `${getHistoryNodeId(group)}:${getHistoryNodeId(track)}`;
+}
 
 export function getArrangementInstrumentOwnerIdentity(assignmentId: string): string {
   return `arrangement:${assignmentId}`;
@@ -895,15 +906,17 @@ export function transferProjectEditorIdentities(
   }
 
   // 3. Arrangement
-  const sArr = source.getArrangement().getArrangement();
-  const tArr = target.getArrangement().getArrangement();
-  const arrCount = Math.min(sArr.length, tArr.length);
-  for (let a = 0; a < arrCount; a++) {
-    const sA = sArr[a];
-    const tA = tArr[a];
-    if (sA && tA) {
-      pair(sA, tA);
-      pairInstrument(sA.instr, tA.instr);
+  const targetAssignments = new Map(
+    target
+      .getArrangement()
+      .getArrangement()
+      .map((assignment) => [assignment.arrangementId, assignment]),
+  );
+  for (const assignment of source.getArrangement().getArrangement()) {
+    const copy = targetAssignments.get(assignment.arrangementId);
+    if (copy) {
+      pair(assignment, copy);
+      pairInstrument(assignment.instr, copy.instr);
     }
   }
 

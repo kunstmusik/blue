@@ -203,7 +203,20 @@ export async function applyRuntimeChannelValuesBatch(
   }
 }
 
+export interface OrchestraHistoryTransition {
+  sourceOnly: boolean;
+  entryId: string;
+  direction: 'commit' | 'rollback' | 'undo' | 'redo';
+  beforeStateId: string;
+  afterStateId: string;
+  ownerKeys: readonly string[];
+  retained: readonly string[];
+  applied: readonly string[];
+  byteBudget: number;
+}
+
 export interface CommittedRuntimeRevision {
+  orchestraHistory?: OrchestraHistoryTransition;
   gestureId?: string;
   documentId: string;
   revision: number;
@@ -218,6 +231,7 @@ export interface PatchRuntimeClassificationOptions {
 }
 
 export interface ProjectRuntimeReconciliationOptions {
+  onLiveOrchestraCommit?: (request: CommittedRuntimeRevision) => boolean;
   /** Returns true when the active timeline's mixer revision owns this whole commit. */
   onLiveMixerCommit?: (request: CommittedRuntimeRevision) => boolean;
   /** Queues canonical Score preparation independently of Blue Live and channel work. */
@@ -945,6 +959,7 @@ export class ProjectRuntimeReconciliation {
   private latestRuntimeCommit?: { documentId: string; revision: number };
   private readonly resolveRuntimeScoreGateChange: ProjectRuntimeReconciliationOptions['resolveRuntimeScoreGateChange'];
   private readonly onRuntimeScoreCommit: ProjectRuntimeReconciliationOptions['onRuntimeScoreCommit'];
+  readonly onLiveOrchestraCommit: ProjectRuntimeReconciliationOptions['onLiveOrchestraCommit'];
   private readonly onLiveMixerCommit: ProjectRuntimeReconciliationOptions['onLiveMixerCommit'];
   private readonly performances = new Map<PerformanceKind, ActivePerformance>();
   private readonly onOutcome: (
@@ -969,6 +984,7 @@ export class ProjectRuntimeReconciliation {
   constructor(options: ProjectRuntimeReconciliationOptions = {}) {
     this.onRuntimeScoreCommit = options.onRuntimeScoreCommit;
     this.onLiveMixerCommit = options.onLiveMixerCommit;
+    this.onLiveOrchestraCommit = options.onLiveOrchestraCommit;
     this.resolveRuntimeScoreGateChange = options.resolveRuntimeScoreGateChange;
     this.onOutcome = options.onOutcome ?? (() => undefined);
     this.operationTimeoutMs = options.operationTimeoutMs ?? 1000;
@@ -1467,9 +1483,10 @@ export class ProjectRuntimeReconciliation {
    * transitions leave existing outcome state untouched.
    */
   async reconcileCommit(request: CommittedRuntimeRevision): Promise<ProjectRuntimeOutcome[]> {
+    const sourceOnly = this.onLiveOrchestraCommit?.(request) ?? false;
     if (isDormantClipsCommit(request.patches)) return [];
     this.latestRuntimeCommit = { documentId: request.documentId, revision: request.revision };
-    const mixerHandled = this.onLiveMixerCommit?.(request) ?? false;
+    const mixerHandled = sourceOnly || (this.onLiveMixerCommit?.(request) ?? false);
     const works = request.patches.map((patch) => extractPatchRuntimeWork(patch));
     const gates = runtimeGateChange(works);
     const timeline = this.performances.get('timeline');

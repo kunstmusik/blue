@@ -1,4 +1,9 @@
 import type {
+  LiveOrchestraApplyRequest,
+  LiveOrchestraApplyResult,
+  LiveOrchestraStatusSnapshot,
+} from '../../shared/live-orchestra';
+import type {
   RuntimeScoreControlRequest,
   RuntimeScoreControlResult,
   RuntimeScorePlaybackStatus,
@@ -516,6 +521,11 @@ declare global {
       getClipPlaybackStatus: () => Promise<ClipPlaybackStatus>;
       requestSharedPlayback?: (request: SharedPlaybackIntent) => Promise<ClipPlaybackResult>;
       getSharedPlaybackStatus?: () => Promise<SharedPlaybackStatus>;
+      getLiveOrchestraStatus: () => Promise<LiveOrchestraStatusSnapshot | null>;
+      onLiveOrchestraStatus: (
+        callback: (snapshot: LiveOrchestraStatusSnapshot | null) => void,
+      ) => () => void;
+      applyLiveOrchestra: (request: LiveOrchestraApplyRequest) => Promise<LiveOrchestraApplyResult>;
       onSharedPlaybackStatus?: (callback: (status: SharedPlaybackStatus) => void) => () => void;
       readClipEligibility: (
         request: ClipEligibilityRequest,
