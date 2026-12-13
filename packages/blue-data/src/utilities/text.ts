@@ -45,6 +45,41 @@ export function replaceOpcodeNames(replacementValues: Map<string, string>, input
   return output;
 }
 
+// Csound treats comments as separators even inside a declaration. Mask them
+// without shifting source positions, along with quoted text that could resemble code.
+const globalOrcNonCode =
+  /"(?:\\[\s\S]|[^"\\])*"|\{\{[\s\S]*?\}\}|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\r\n]*|;[^\r\n]*/g;
+const globalOrcCallTokens =
+  /(?<!\S)([A-Za-z_]\w*)(?!\S)|(?<![\w.$])\b[A-Za-z_]\w*(?=(?::[A-Za-z_]\w*(?:\[\])*)?[ \t]*\()/g;
+
+/**
+ * Preserve an instrument Global Orc's explicit forward declarations when
+ * Blue renames embedded opcodes during CSD generation.
+ */
+export function replaceGlobalOrcOpcodeNames(
+  replacements: Map<string, string>,
+  input: string,
+): string {
+  if (!input.includes('declare')) return replaceOpcodeNames(replacements, input);
+  const activeCode = input.replace(globalOrcNonCode, (token) => token.replace(/[^\r\n]/g, ' '));
+  const declared = new Set<string>();
+  for (const [, name] of activeCode.matchAll(/^[ \t]*declare[ \t]+([A-Za-z_]\w*)(?=[ \t]*\()/gm)) {
+    if (replacements.has(name!)) declared.add(name!);
+  }
+  if (declared.size === 0) return replaceOpcodeNames(replacements, input);
+
+  const pieces: string[] = [];
+  let cursor = 0;
+  for (const { 0: name, 1: positional, index } of activeCode.matchAll(globalOrcCallTokens)) {
+    const alias = replacements.get(name);
+    if (!alias || alias === name || (!positional && !declared.has(name))) continue;
+    pieces.push(input.slice(cursor, index), alias);
+    cursor = index + name.length;
+  }
+  pieces.push(input.slice(cursor));
+  return pieces.join('');
+}
+
 /**
  * Strip a single-line comment from a string.
  * Removes everything from // or ; to end of line.

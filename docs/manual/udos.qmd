@@ -41,6 +41,32 @@ instrument and its dependent embedded UDOs. This changes the generated CSD;
 the project's stored definitions retain their names and code. See
 [Orchestra](orchestra.qmd) for instrument editing.
 
+## Call an embedded UDO from Global Orc
+
+In a Generic Instrument or BlueSynthBuilder, Csound reads **Global Orc**
+before Blue emits the definitions from the **UDO** tab. With Csound 7, put
+a `declare` statement above the global call. The declaration must have the
+same input and output types as the embedded UDO. For a Classic UDO called
+`AdjustValue` with input and output type `i`, write this in **Global Orc**.
+
+```csound
+giOffset init 3
+declare AdjustValue(value:i):i
+giAdjusted = AdjustValue(4)
+```
+
+The UDO body can still read the previously initialized `giOffset`. For the
+Classic definition, enter the following body in the **UDO** tab.
+
+```csound
+iValue xin
+xout iValue + giOffset
+```
+
+Blue updates the declaration and calls together if the embedded UDO receives
+a generated name. Changing a declaration or its definition takes effect
+when you start a new Project Audio session.
+
 The older Java manual shows a different UDO manager and links to external
 collections. Consult the upstream Blue 2 edition for those historical instructions;
 use the current controls described here for Blue 3.

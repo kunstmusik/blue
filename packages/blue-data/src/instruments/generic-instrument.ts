@@ -14,7 +14,7 @@ import {
   appendUserDefinedOpcodes,
   compiledInstrumentOpcodeRenames,
 } from '../opcodes/udo-utilities';
-import { replaceOpcodeNames } from '../utilities/text';
+import { replaceGlobalOrcOpcodeNames, replaceOpcodeNames } from '../utilities/text';
 
 /** Csound instrument written directly as orchestra text, with optional global source and user-defined opcodes. */
 export class GenericInstrument extends Instrument implements DeepCopyable<GenericInstrument> {
@@ -83,7 +83,9 @@ export class GenericInstrument extends Instrument implements DeepCopyable<Generi
 
   /** Returns the global orchestra contribution, or `null` if empty. */
   override generateGlobalOrc(): string | null {
-    return this._globalOrc ? this.applyCompiledOpcodeRenames(this._globalOrc) : null;
+    return this._globalOrc
+      ? this.applyCompiledOpcodeRenames(this._globalOrc, replaceGlobalOrcOpcodeNames)
+      : null;
   }
 
   /** Returns the global score contribution, or `null` if empty. */
@@ -96,9 +98,9 @@ export class GenericInstrument extends Instrument implements DeepCopyable<Generi
     return this.applyCompiledOpcodeRenames(this._text);
   }
 
-  private applyCompiledOpcodeRenames(text: string): string {
+  private applyCompiledOpcodeRenames(text: string, replaceNames = replaceOpcodeNames): string {
     const renames = compiledInstrumentOpcodeRenames.get(this);
-    return renames?.size ? replaceOpcodeNames(renames, text) : text;
+    return renames?.size ? replaceNames(renames, text) : text;
   }
 
   // ─── XML ───

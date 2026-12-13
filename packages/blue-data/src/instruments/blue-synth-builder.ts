@@ -40,7 +40,7 @@ import { ParameterList } from '../automation/parameter-list';
 import { BSBHSliderBank } from './blue-synth-builder/bsb-hslider-bank';
 import { BSBVSliderBank } from './blue-synth-builder/bsb-vslider-bank';
 import { BSBLineObject, normalizeBsbLinePatch } from './blue-synth-builder/bsb-line-object';
-import { replaceOpcodeNames } from '../utilities/text';
+import { replaceGlobalOrcOpcodeNames, replaceOpcodeNames } from '../utilities/text';
 import { generatePrefixedUuid } from '../utilities/uuid';
 import { collectBsbWidgets } from './blue-synth-builder/bsb-identity';
 import type { CopyMode } from '../deep-copyable';
@@ -392,7 +392,11 @@ export class BlueSynthBuilder extends Instrument {
 
   generateGlobalOrc(): string | null {
     if (!this._globalOrc) return null;
-    return this.renderTextWithReplacements(this._globalOrc, this._parameters);
+    return this.renderTextWithReplacements(
+      this._globalOrc,
+      this._parameters,
+      replaceGlobalOrcOpcodeNames,
+    );
   }
 
   generateGlobalSco(): string | null {
@@ -1377,14 +1381,18 @@ export class BlueSynthBuilder extends Instrument {
     return context ? bsb : requireXmlValue(ctx.result(bsb), sink);
   }
 
-  private renderTextWithReplacements(text: string, parameters?: Parameter[]): string {
+  private renderTextWithReplacements(
+    text: string,
+    parameters?: Parameter[],
+    replaceNames = replaceOpcodeNames,
+  ): string {
     const unit = collectBSBWidgetReplacements(
       this._graphicInterface,
       parameters ?? this.getParameters(),
     );
     const rendered = unit.replaceBSBValues(text);
     const renames = compiledInstrumentOpcodeRenames.get(this);
-    return renames?.size ? replaceOpcodeNames(renames, rendered) : rendered;
+    return renames?.size ? replaceNames(renames, rendered) : rendered;
   }
 
   override deepCopy(mode: CopyMode = 'duplication'): BlueSynthBuilder {

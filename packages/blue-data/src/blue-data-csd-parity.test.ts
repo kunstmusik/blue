@@ -1,4 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { BlueData } from './blue-data';
 import { Arrangement } from './arrangement';
 import { Channel } from './mixer/channel';
@@ -17,7 +21,7 @@ import {
   processCommandBlocks,
 } from './utilities/csd-render';
 import { initializeJavaScriptRuntime } from './javascript-runtime';
-import { prepareRuntimeScore } from './score/runtime-score';
+import { prepareRuntimeScore, prepareSharedScore } from './score/runtime-score';
 import { GenericScore } from './sound-objects/generic-score';
 import { PianoRoll } from './sound-objects/piano-roll';
 import { PianoNote } from './sound-objects/piano-roll/piano-note';
@@ -58,6 +62,108 @@ it('uses the same UDO rename in Always On, global, and main instrument code', ()
   expect(render).toMatch(/\biVoice uniqueUDO0 1/);
   expect(render).toMatch(/\bgiShared uniqueUDO0 1/);
   expect(render).toMatch(/\biAlways uniqueUDO0 1/);
+});
+
+const csoundVersion = spawnSync('csound', ['--version'], { encoding: 'utf8' });
+const hasCsound7 =
+  csoundVersion.status === 0 &&
+  /Csound version 7\./.test(csoundVersion.stdout + csoundVersion.stderr);
+
+function globalUdoFixture(
+  createVoice: () => GenericInstrument | BlueSynthBuilder,
+  printValues = false,
+): BlueData {
+  const data = new BlueData();
+  data.getMixer().setEnabled(false);
+  const other = new GenericInstrument();
+  const voice = createVoice();
+  const classic = new OpcodeDefinition();
+  classic.setName('ReviewGain');
+  classic.setOutTypes('i');
+  classic.setInTypes('i');
+  classic.setCode('iValue xin\nxout iValue * 2');
+  other.getOpcodeList().addOpcode(classic);
+  other.setText('iFirst ReviewGain 4\naSig oscili iFirst * .001, 220\noutc aSig, aSig');
+  const modern = new OpcodeDefinition();
+  modern.setName('ReviewGain');
+  modern.setStyle(UDOStyle.MODERN);
+  modern.setOutTypes('i');
+  modern.setInputArguments('value:i');
+  modern.setCode('xout value + giReviewBase');
+  voice.getOpcodeList().addOpcode(modern);
+  voice.setGlobalOrc(
+    [
+      'giReviewBase init 3',
+      '; A ReviewGain B and declare ReviewGain(value:i):i stay in the comment',
+      'declare /* before */ ReviewGain /* after */ (value:i):i',
+      'giReviewResult = ReviewGain:i (4)',
+      'giReviewPositional ReviewGain 5',
+      'gSReviewLiteral = "A ReviewGain B or ReviewGain(4)"',
+    ].join('\n'),
+  );
+  const body = [
+    'aSig oscili giReviewResult * .001, 440',
+    'outc aSig, aSig',
+    ...(printValues
+      ? ['prints "GLOBAL UDO RESULT: %d %d\\n", giReviewResult, giReviewPositional']
+      : []),
+  ].join('\n');
+  if (voice instanceof GenericInstrument) voice.setText(body);
+  else voice.setInstrumentText(body);
+  data.getArrangement().addInstrumentWithId(other, '1');
+  data.getArrangement().addInstrumentWithId(voice, '2');
+  const notes = new GenericScore();
+  notes.setScoreText('i1 0 .01\ni2 0 .01');
+  (data.getScore()[0] as PolyObject)[0]!.push(notes);
+  return data;
+}
+
+describe.each([
+  ['Generic Instrument', () => new GenericInstrument()],
+  ['BlueSynthBuilder', () => new BlueSynthBuilder()],
+] as const)('%s Global Orc UDO declarations', (_, createVoice) => {
+  it('renames a declared UDO and its calls after a collision', () => {
+    const data = globalUdoFixture(createVoice);
+    const common = prepareSharedScore(data, { liveOrchestra: {} });
+    if (!common.eligible) throw new Error(common.reason);
+    expect(common.startup.liveOrchestraUnavailable).toBeUndefined();
+    for (const csd of [
+      data.toDiskCSD(),
+      data.toRealtimePlaybackCSD().csdText,
+      common.startup.csdText,
+    ]) {
+      const declaration = 'declare /* before */ uniqueUDO0 /* after */ (value:i):i';
+      const call = 'giReviewResult = uniqueUDO0:i (4)';
+      const definition = 'opcode uniqueUDO0(value:i):i';
+      expect(csd).toContain(declaration + '\n' + call + '\ngiReviewPositional uniqueUDO0 5');
+      expect(csd).toContain(definition);
+      expect(csd.indexOf('giReviewBase init 3')).toBeLessThan(csd.indexOf(declaration));
+      expect(csd.indexOf(call)).toBeLessThan(csd.indexOf(definition));
+      expect(csd).toContain(
+        '; A ReviewGain B and declare ReviewGain(value:i):i stay in the comment',
+      );
+      expect(csd).toContain('gSReviewLiteral = "A ReviewGain B or ReviewGain(4)"');
+    }
+  });
+
+  it.skipIf(!hasCsound7 && process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS !== '1')(
+    'calls the matching embedded definition and reads instrument globals in stock Csound',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'blue-global-udo-'));
+      try {
+        const csd = join(directory, 'global-udo.csd');
+        const data = globalUdoFixture(createVoice, true);
+        for (const text of [data.toDiskCSD(), data.toRealtimePlaybackCSD().csdText]) {
+          writeFileSync(csd, text);
+          const performance = spawnSync('csound', ['-n', '-d', csd], { encoding: 'utf8' });
+          expect(performance.status, performance.stderr).toBe(0);
+          expect(performance.stdout + performance.stderr).toContain('GLOBAL UDO RESULT: 7 8');
+        }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 it('expands every enabled Always On mixer lane and preserves direct outputs when disabled', () => {
