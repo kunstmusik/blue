@@ -1,10 +1,12 @@
-import { reconcileMixerWithArrangement } from '../shared/project-editor';
+import { createInstrumentSnapshot, reconcileMixerWithArrangement } from '../shared/project-editor';
 import {
   BlueData,
   BlueSynthBuilder,
   Effect,
+  Element,
   GenericInstrument,
   GenericScore,
+  loadInstrumentFromXML,
   type PolyObject,
   TimeBehavior,
   TimeDuration,
@@ -26,7 +28,7 @@ import { generateRealtimePlaybackCsd } from './csd-generation';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { it, expect, vi } from 'vite-plus/test';
 import {
@@ -42,11 +44,13 @@ import {
 } from '../shared/project-editor/identity';
 import { reconcileLiveMixerCommit } from './live-mixer-commit';
 import type { LiveMixerIssue } from './live-mixer-reconciliation';
+import { CurveType } from '../../../blue-data/src/time/curve-type';
 import { ProjectSession } from './project-session';
 import { ProjectHistory } from './project-history';
-import { MockHistoryContext } from './project-history-test-support';
+import { createDeferred, MockHistoryContext } from './project-history-test-support';
 import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
 import { SharedProjectPlayback } from './shared-project-playback';
+import { readArrangementInstrumentImport } from './ipc/arrangement-instrument-import';
 import { ClipStretchPreparation } from './clip-stretch-preparation';
 import {
   clearSettingsCache,
@@ -110,7 +114,7 @@ async function session(data: BlueData, leadId: string, capture = false) {
     notifyOrchestra,
     enabled: () => true,
     bridge: () => bridge,
-    projectDirectory: () => dir,
+    projectDirectory: () => dirname(project.read().filePath!),
     readProject: () => project.read(),
     prepareMedia: media,
     engineOptions: () => ['-+rtaudio=null', '-odac', '-d', '-m0'],
@@ -121,6 +125,7 @@ async function session(data: BlueData, leadId: string, capture = false) {
     reconciliation: new ProjectRuntimeReconciliation({
       onLiveMixerCommit: (commit) => reconcileLiveMixerCommit(bridge, () => project.read(), commit),
       onLiveOrchestraCommit: (commit) => shared.onOrchestraCommit(commit),
+      getLiveOrchestraHistoryBytes: (ids) => shared.getOrchestraHistoryBytes(ids),
     }),
     publishUpdated: () => shared.onProjectEdit(),
   });
@@ -314,6 +319,404 @@ async function traditionalProject(source?: string) {
   return data;
 }
 
+staged(
+  'reports a late Csound initialization failure and corrects it on the same run',
+  async () => {
+    const data = await traditionalProject();
+    const notes = (data.getScore()[0] as PolyObject)[0]![0] as GenericScore;
+    notes.setScoreText('i2 0 0.04 330 0.1 2\ni1 0.08 0.04 220 0.1');
+    data.setRenderEndTime(0.32);
+    const { shared, row, edit, apply, accepted, master, dispose, diagnostics } = await session(
+      data,
+      '2',
+      true,
+    );
+    try {
+      expect(updateProjectAudioLifetime('renderOnPlay').ok).toBe(true);
+      shared.syncProject();
+      expect(await shared.play(), diagnostics()).toBe(true);
+      const before = (await shared.observe())!;
+      const original = row().accepted;
+      await edit('aTone vco2 p5, p4, p6\nblueMixerOut aTone, aTone');
+      expect(apply()).toMatchObject({ status: 'accepted' });
+      await vi.waitFor(
+        () =>
+          expect(row(), diagnostics()).toMatchObject({
+            state: 'failed',
+            reason: { code: 'preparation-failure' },
+            accepted: original,
+          }),
+        { interval: 10, timeout: 4000 },
+      );
+      await edit('aTone vco2 p5, p4\nblueMixerOut aTone, aTone');
+      expect(apply()).toMatchObject({ status: 'accepted' });
+      await accepted();
+      await vi.waitFor(
+        async () => {
+          const now = (await shared.observe())!;
+          expect(now.runToken).toBe(before.runToken);
+          expect(now.pass).toBeGreaterThan(before.pass + 2n);
+        },
+        { timeout: 3000 },
+      );
+      expect(row().accepted).not.toEqual(original);
+      await shared.command({ ...shared.status().fence!, type: 'audio-off' }, true);
+      const captured = JSON.parse(await readFile(master + '.actions.json', 'utf8'));
+      expect(captured.complete).toBe(false);
+    } finally {
+      await dispose();
+    }
+  },
+  15000,
+);
+
+staged.each([false, true])(
+  'reverses a claimed Apply when Save As moves directory %s',
+  async (move) => {
+    const data = await traditionalProject();
+    const { shared, project, dir, bridge, edit, row, apply, dispose, diagnostics } = await session(
+      data,
+      '2',
+    );
+    const resume = createDeferred<void>();
+    try {
+      expect(updateProjectAudioLifetime('renderOnPlay').ok).toBe(true);
+      shared.syncProject();
+      expect(await shared.play(), diagnostics()).toBe(true);
+      const before = (await shared.observe())!;
+      const initial = row().accepted;
+      const client = bridge.getClient()!;
+      const send = client.sendOrchestraRevision.bind(client);
+      const acceptedRevisions: bigint[] = [];
+      vi.spyOn(client, 'sendOrchestraRevision').mockImplementation(async (request, canSend) => {
+        const result = await send(request, canSend);
+        if (result.ok && result.receipt.outcome === 'applied') {
+          acceptedRevisions.push(result.receipt.appliedRevision);
+          if (acceptedRevisions.length === 1) await resume.promise;
+        }
+        return result;
+      });
+      await edit('aTone oscili p5, p4 * 2\nblueMixerOut aTone, aTone');
+      expect(apply().status).toBe('accepted');
+      await vi.waitFor(() => expect(acceptedRevisions).toEqual([1n]), {
+        interval: 5,
+        timeout: 4000,
+      });
+      project.publishPath(join(dir, move ? 'other' : '.', 'new.blue'));
+      shared.onProjectSavedAs();
+      resume.resolve();
+      await vi.waitFor(() => expect(acceptedRevisions, diagnostics()).toEqual([1n, 2n]), {
+        interval: 5,
+        timeout: 4000,
+      });
+      expect((await shared.observe())!.runToken).toBe(before.runToken);
+      expect(row().state).toBe(move ? 'reopen-audio' : 'edited');
+      if (!move) expect(row().accepted).toEqual(initial);
+    } finally {
+      resume.resolve();
+      await dispose();
+    }
+  },
+  15000,
+);
+
+// The fixture uses binary fractions for both the note levels and every
+// revision's gain. Keep the sustained lead entirely on the other channel so
+// the right-channel sum can be checked exactly without a tolerance.
+function verifyPercussion(
+  pcm: Buffer,
+  origin: number,
+  end: number,
+  clips: boolean,
+  changes: readonly { frame: string; body: string; publicId: number }[],
+) {
+  const quantum = 64;
+  const period = (clips ? 64 : 240) * quantum;
+  // [onset block, duration in blocks, amplitude] in the authored score.
+  const attacks = clips
+    ? ([
+        [0, 5, 0.625],
+        [17, 7, -0.125],
+      ] as const)
+    : ([
+        [0, 8, 0.125],
+        [127, 5, -0.25],
+        [128, 4, 0.375],
+        [160, 11, 0.125],
+      ] as const);
+  const expected = new Float64Array(end);
+  let next = 0;
+  let level = 0.125;
+  const versions = changes.map(({ frame, body, publicId }, i) => {
+    const gain = i % 2 === 1 ? 0.125 : -(i / 2 + 1) / 512;
+    expect(publicId).toBe(1);
+    expect(body).toBe(orchestraTestBodies.drums.replace('0.125', String(gain)));
+    return { frame: Number(frame), gain };
+  });
+  for (let cycle = origin; cycle < end; cycle += period) {
+    for (const [start, blocks, amplitude] of attacks) {
+      const at = cycle + start * quantum;
+      if (at >= end) break;
+      while (next < versions.length && versions[next]!.frame <= at) level = versions[next++]!.gain;
+      for (let f = at; f < Math.min(end, at + blocks * quantum); f++)
+        expected[f]! += amplitude * level;
+    }
+  }
+  const compare = (samples: Float64Array) => {
+    for (let f = 0; f < end; f++) {
+      const actual = pcm.readDoubleLE(16 + f * 16 + 8);
+      if (actual !== samples[f])
+        throw new Error(
+          'Drum mismatch at frame ' + f + ' expected ' + samples[f] + ' received ' + actual,
+        );
+    }
+  };
+  compare(expected);
+  const attack = expected.findIndex((v) => v !== 0);
+  expect(attack).toBeGreaterThanOrEqual(0);
+  expected.fill(0, attack, attack + quantum);
+  expect(() => compare(expected)).toThrow('Drum mismatch at frame ' + attack + ' ');
+}
+
+const liveEditProfiles = (['Score', 'Clips', 'mixed'] as const).flatMap((profile) =>
+  (['alwaysOn', 'renderOnPlay'] as const).flatMap((lifetime) =>
+    [true, false].flatMap((mixing) =>
+      [44100, 48000].map((rate) => ({ profile, lifetime, mixing, rate })),
+    ),
+  ),
+);
+
+staged.each(liveEditProfiles)(
+  'reverses 100 sounding $profile edits at $rate ($lifetime, mixer $mixing)',
+  async ({ profile, lifetime, mixing, rate }) => {
+    const {
+      data: source,
+      drumId,
+      sceneId,
+      drumTrack,
+      lead,
+    } = makeLiveOrchestraFixture({ mixing, statefulMixer: false });
+    lead.setText(orchestraTestBodies.lead.replace('aLead * 0.5', 'aLead * 0'));
+    const props = source.getProjectProperties();
+    props.sampleRate = props.diskSampleRate = String(rate);
+    // Preserve the exact block boundaries in the fixture at either rate.
+    source
+      .getScore()
+      .getTimeContext()
+      .getTempoMap()
+      .setTempoPoint(0, 0, rate / 400, CurveType.CONSTANT);
+    source.setLoopRendering(true);
+    source.setRenderEndTime(0.64);
+    source.getClips().launchQuantization = 'None';
+    if (profile === 'mixed') {
+      const cells = source.getClips().getScene(sceneId)!.cells;
+      cells.splice(
+        cells.findIndex((c) => c.trackId === drumTrack.getUniqueId()),
+        1,
+      );
+    }
+    const data = BlueData.loadFromString(source.saveToString());
+    if (mixing) reconcileMixerWithArrangement(data);
+    const {
+      shared,
+      history,
+      ctx,
+      request,
+      edit,
+      row,
+      apply,
+      accepted,
+      dispose,
+      diagnostics,
+      master,
+    } = await session(data, drumId, true);
+    try {
+      expect(updateProjectAudioLifetime(lifetime).ok).toBe(true);
+      shared.syncProject();
+      if (lifetime === 'alwaysOn')
+        await vi.waitFor(() => expect(shared.status().readiness, diagnostics()).toBe('ready'), {
+          timeout: 10000,
+        });
+      if (profile !== 'Clips') expect(await shared.play(), diagnostics()).toBe(true);
+      if (profile !== 'Score') {
+        expect(
+          await shared.command({ ...shared.status().fence!, type: 'launch', sceneId }, true),
+        ).toEqual({ ok: true });
+        await vi.waitFor(() =>
+          expect(shared.status().tracks.some((t) => t.source === 'clip')).toBe(true),
+        );
+      }
+      const first = (await shared.observe())!;
+      const original = row().accepted;
+      for (let i = 0; i < 100; i++) {
+        // Edit the percussive part. The sustained lead keeps sounding across edits.
+        await edit(orchestraTestBodies.drums.replace('0.125', String(-(i + 1) / 512)));
+        expect(apply(), diagnostics()).toMatchObject({ status: 'accepted' });
+        await accepted();
+        expect(row().accepted).not.toEqual(original);
+        await history.undo(ctx.nextUndoRequest(...request()));
+        await accepted();
+        expect(row().accepted).toEqual(original);
+      }
+      const last = (await shared.observe())!;
+      expect(last.runToken).toBe(first.runToken);
+      expect(last.frame).toBeGreaterThan(first.frame);
+      expect(shared.status().scoreParticipating).toBe(profile !== 'Clips');
+      expect(await shared.command({ ...shared.status().fence!, type: 'audio-off' }, true)).toEqual({
+        ok: true,
+      });
+      const actions = JSON.parse(await readFile(master + '.actions.json', 'utf8'));
+      expect(actions.overflow).toBe(false);
+      expect(actions.orchestra).toHaveLength(200);
+      const pcm = await readFile(master);
+      expect(pcm.readUInt32LE(8)).toBe(rate);
+      const origin = last.records.find(
+        ({ result }) =>
+          result.code === 'applied' && result.kind === (profile === 'Clips' ? 'reserve' : 'play'),
+      )?.result.effective?.frame;
+      expect(origin).toBeDefined();
+      verifyPercussion(
+        pcm,
+        Number(origin!),
+        Number(last.frame),
+        profile === 'Clips',
+        actions.orchestra,
+      );
+    } finally {
+      await dispose();
+    }
+  },
+  120000,
+);
+
+staged.each([true, false])(
+  'sounds a newly added assignment, withdraws it and restores it on Undo (mixing %s)',
+  async (mixing) => {
+    const fixture = makeLiveOrchestraFixture({ mixing, includeLead: false });
+    const data = BlueData.loadFromString(fixture.data.saveToString());
+    reconcileMixerWithArrangement(data);
+    data.setRenderEndTime(0.64);
+    data.setLoopRendering(true);
+    const notes = new GenericScore();
+    notes.setScoreText('i2 0 0.08 220 0.1');
+    notes.setTimeBehavior(TimeBehavior.NONE);
+    notes.setSubjectiveDuration(TimeDuration.beats(0.16));
+    data.getClips().launchQuantization = 'None';
+    const trackId = fixture.leadTrack.getUniqueId();
+    data.getClips().setCell(fixture.sceneId, {
+      kind: 'clip',
+      mode: 'loop',
+      trackId,
+      groupId: fixture.group.getUniqueId(),
+      id: fixture.leadClipId,
+      item: notes,
+    });
+    const {
+      project,
+      shared,
+      history,
+      ctx,
+      request,
+      edit,
+      row,
+      apply,
+      accepted,
+      master,
+      dispose,
+      diagnostics,
+    } = await session(data, '2', true);
+    try {
+      expect(updateProjectAudioLifetime('renderOnPlay').ok).toBe(true);
+      shared.syncProject();
+      expect(await shared.play(), diagnostics()).toBe(true);
+      const start = (await shared.observe())!;
+      const add = await history.commit(
+        ctx.nextCommitRequest(...request(), 'Add Instrument', [
+          { orchestra: { type: 'addInstrument', instrumentType: 'generic' } },
+        ]),
+      );
+      expect(add.status).toBe('committed');
+      expect(row(), JSON.stringify(shared.readLiveOrchestra())).toMatchObject({
+        state: 'inactive',
+        accepted: null,
+      });
+      await edit('aVoice = 0.25\nblueMixerOut aVoice, -aVoice');
+      expect(row().state, row().reason?.message).toBe('edited');
+      const submitted = apply();
+      expect(submitted.status, JSON.stringify(submitted)).toBe('accepted');
+      await accepted();
+      const added = await history.commit(
+        ctx.nextCommitRequest(...request(), 'Add notes', [
+          {
+            score: {
+              type: 'addTrackItem',
+              track: {
+                rootGroupId: fixture.group.getUniqueId(),
+                trackId,
+                projectSessionId: project.read().sessionId,
+                projectRevision: project.read().revision,
+              },
+              item: { objectType: 'GenericScore', serializedXml: notes.saveAsXML().toXml() },
+              startBeats: 0,
+            },
+          },
+        ]),
+      );
+      expect(added.status).toBe('committed');
+      const waitPasses = async () => {
+        const first = (await shared.observe())!;
+        await vi.waitFor(
+          async () => {
+            const now = (await shared.observe())!;
+            expect(now.runToken).toBe(start.runToken);
+            expect(now.pass).toBeGreaterThan(first.pass + 1n);
+          },
+          { timeout: 3000, interval: 10 },
+        );
+        return (await shared.observe())!.frame;
+      };
+      const scoreEnd = await waitPasses();
+      expect(
+        await shared.command(
+          { ...shared.status().fence!, type: 'launch', sceneId: fixture.sceneId },
+          true,
+        ),
+      ).toEqual({ ok: true });
+      await vi.waitFor(() =>
+        expect(shared.status().tracks.find((t) => t.trackId === trackId)?.source).toBe('clip'),
+      );
+      const clipsEnd = await waitPasses();
+      await history.commit(
+        ctx.nextCommitRequest(...request(), 'Disable Instrument', [
+          { orchestra: { type: 'updateAssignment', assignmentId: '2', enabled: false } },
+        ]),
+      );
+      await vi.waitFor(() => expect(row().accepted).toBeNull());
+      await waitPasses();
+      const offStart = (await shared.observe())!.frame;
+      const offEnd = await waitPasses();
+      await history.undo(ctx.nextUndoRequest(...request()));
+      await accepted();
+      const restored = await waitPasses();
+      await shared.command({ ...shared.status().fence!, type: 'audio-off' }, true);
+      const raw = await readFile(master);
+      const audible = (from: bigint, to: bigint) => {
+        for (let frame = Number(from); frame < Number(to); frame++) {
+          if (raw.readDoubleLE(16 + frame * 16 + 8) < -0.15) return true;
+        }
+        return false;
+      };
+      expect(audible(start.frame, scoreEnd)).toBe(true);
+      expect(audible(scoreEnd, clipsEnd)).toBe(true);
+      expect(audible(offStart, offEnd)).toBe(false);
+      expect(audible(offEnd, restored)).toBe(true);
+    } finally {
+      await dispose();
+    }
+  },
+  15000,
+);
+
 const localProject = process.env.BLUE_TEST_ORCHESTRA_PROJECT;
 staged('publishes new assignment identities before opening audio', async () => {
   const data = await traditionalProject();
@@ -390,6 +793,8 @@ staged.each(['BSB', 'Generic'] as const)(
       expect(await shared.play(), shared.status().reason).toBe(true);
       const first = (await shared.observe())!;
       expect(row().reason?.message).toMatch(/Instrument 2.*strings/);
+      expect(row().accepted).toEqual(row().authored);
+      expect(row().accepted?.label).toBe('startup');
       expect(apply().status).toBe('refused');
       await vi.waitFor(
         async () => {
@@ -447,6 +852,76 @@ staged('undoes and redoes applied BSB code on the same rolling transport', async
 });
 
 const lifetimes = ['alwaysOn', 'renderOnPlay'] as const;
+staged.each(lifetimes)(
+  'returns to the accepted Score with a pending Send (%s)',
+  async (lifetime) => {
+    const fixture = makeLiveOrchestraFixture({ mixing: true, statefulMixer: false });
+    const data = BlueData.loadFromString(fixture.data.saveToString());
+    reconcileMixerWithArrangement(data);
+    data.setRenderEndTime(8);
+    data.getClips().launchQuantization = '1/16';
+    const {
+      shared,
+      ctx,
+      history,
+      request,
+      edit,
+      apply,
+      accepted,
+      dispose,
+      diagnostics,
+      mixerIssue,
+    } = await session(data, fixture.leadId);
+    try {
+      expect(updateProjectAudioLifetime(lifetime).ok).toBe(true);
+      shared.syncProject();
+      expect(await shared.play(), diagnostics()).toBe(true);
+      const first = (await shared.observe())!;
+      for (const mixer of [
+        { type: 'addSubChannel', name: 'New bus' },
+        { type: 'addSend', channelId: fixture.leadId, chain: 'post', sendChannel: 'New bus' },
+      ] as const) {
+        expect(
+          (await history.commit(ctx.nextCommitRequest(...request(), 'Edit Mixer', [{ mixer }])))
+            .status,
+        ).toBe('committed');
+      }
+      await vi.waitFor(() =>
+        expect(mixerIssue.mock.lastCall?.[0].detail).toMatch(/routing is pending/),
+      );
+      const trackId = fixture.leadTrack.getUniqueId();
+      const source = () => shared.status().tracks.find((t) => t.trackId === trackId)?.source;
+      expect(
+        await shared.command(
+          { ...shared.status().fence!, type: 'launch', sceneId: fixture.sceneId },
+          true,
+        ),
+      ).toEqual({ ok: true });
+      await vi.waitFor(() => expect(source()).toBe('clip'), { timeout: 3000 });
+      await edit(orchestraTestBodies.revision);
+      expect(apply().status).toBe('accepted');
+      await accepted();
+      expect(
+        await shared.command({ ...shared.status().fence!, type: 'return-track', trackId }, true),
+      ).toEqual({ ok: true });
+      await vi.waitFor(() => expect(source()).toBe('score'), { timeout: 3000 });
+      const last = (await shared.observe())!;
+      expect(last.runToken).toBe(first.runToken);
+      expect(
+        last.records.some(
+          ({ result }) =>
+            result.kind === 'reserve' &&
+            result.code === 'applied' &&
+            result.members.some((m) => m.source.kind === 'score'),
+        ),
+      ).toBe(true);
+      expect(mixerIssue.mock.lastCall?.[0].detail).toMatch(/routing is pending/);
+    } finally {
+      await dispose();
+    }
+  },
+  15000,
+);
 staged.each(lifetimes)(
   'keeps Apply and looping independent of pending subchannel and Send edits (%s)',
   async (lifetime) => {
@@ -524,6 +999,54 @@ staged.each(lifetimes)(
         expect((await shared.observe())!.pass).toBeGreaterThan(first.pass),
       );
       expect(mixerIssue.mock.lastCall?.[0].detail).toMatch(/routing is pending/);
+      const beforeNotes = (await shared.observe())!.appliedRevision;
+      const groupEdit = await history.commit(
+        ctx.nextCommitRequest(...request(), 'Add Track group', [
+          { score: { type: 'addLayerGroup', groupType: 'track' } },
+        ]),
+      );
+      expect(groupEdit.status).toBe('committed');
+      const afterGroup = await vi.waitFor(
+        async () => {
+          const observed = (await shared.observe())!;
+          expect(observed.appliedRevision).toBeGreaterThan(beforeNotes);
+          return observed;
+        },
+        { timeout: 3000 },
+      );
+      const group = project
+        .read()
+        .data!.getScore()
+        .find((g): g is TrackLayerGroup => g instanceof TrackLayerGroup)!;
+      const notes = new GenericScore();
+      notes.setScoreText('i2 0 0.04 220 0.1');
+      notes.setTimeBehavior(TimeBehavior.NONE);
+      notes.setSubjectiveDuration(TimeDuration.beats(0.04));
+      const added = await history.commit(
+        ctx.nextCommitRequest(...request(), 'Add notes to Track', [
+          {
+            score: {
+              type: 'addTrackItem',
+              track: {
+                rootGroupId: group.getUniqueId(),
+                trackId: group[0]!.getUniqueId(),
+                projectSessionId: project.read().sessionId,
+                projectRevision: project.read().revision,
+              },
+              item: { objectType: 'GenericScore', serializedXml: notes.saveAsXML().toXml() },
+              startBeats: 0,
+            },
+          },
+        ]),
+      );
+      expect(added.status).toBe('committed');
+      await vi.waitFor(
+        async () =>
+          expect((await shared.observe())!.appliedRevision).toBeGreaterThan(
+            afterGroup.appliedRevision,
+          ),
+        { timeout: 3000 },
+      );
       await edit(revision);
       expect(row().state, row().reason?.message).toBe('edited');
       expect(apply().status).toBe('accepted');
@@ -567,6 +1090,7 @@ staged.each(lifetimes)(
 staged.each(
   lifetimes.flatMap((lifetime) => [
     { lifetime, source: undefined, scenario: 'Generic' },
+    { lifetime, source: undefined, scenario: 'four seconds' },
     { lifetime, source: undefined, scenario: 'BSB' },
     ...(localProject ? [{ lifetime, source: localProject, scenario: 'local' }] : []),
   ]),
@@ -574,6 +1098,22 @@ staged.each(
   'loops a Sound Object layer in place while applying a live instrument ($lifetime, $scenario)',
   async ({ lifetime, source, scenario }) => {
     const data = await traditionalProject(source);
+    if (scenario === 'four seconds') {
+      const phrase = (data.getScore()[0] as PolyObject)[0]![0]! as GenericScore;
+      phrase.setScoreText(
+        Array.from(
+          { length: 25 },
+          (_, index) =>
+            'i2 ' +
+            (index * 0.16).toFixed(2) +
+            ' 0.08 330 0.1\ni1 ' +
+            (index * 0.16 + 0.12).toFixed(2) +
+            ' 0.04 220 0.1',
+        ).join('\n'),
+      );
+      phrase.setSubjectiveDuration(TimeDuration.beats(4));
+      data.setRenderEndTime(4);
+    }
     if (scenario === 'BSB') {
       const bsb = new BlueSynthBuilder();
       bsb.setInstrumentText(body);
@@ -642,8 +1182,8 @@ staged.each(
       expect(capture.orchestra).toHaveLength(1);
       const changed = capture.orchestra[0];
       const frame = Number(BigInt(changed.frame) - origin);
-      // 0.16 seconds at 44.1 kHz is exactly 441 blocks of 16 samples.
-      const period = 7056;
+      // Both phrases end on a 16-sample boundary at 44.1 kHz.
+      const period = scenario === 'four seconds' ? 176400 : 7056;
       const endFrame = (Math.floor(frame / period) + 2) * period;
       const actions: PerformedTimelineAction[] = [{ ...changed, frame }];
       for (let at = period; at < endFrame; at += period) {
@@ -863,6 +1403,165 @@ staged.each([
         { ...expected, samples: expected.samples.slice(0, length) },
         { sampleRate: first.sampleRate, channels, samples },
       );
+    } finally {
+      await dispose();
+    }
+  },
+  16000,
+);
+
+staged(
+  'imports a Unicode instrument and edits its independent copy through audible Undo and Redo',
+  async () => {
+    const fixture = makeLiveOrchestraFixture({ mixing: false, includeLead: false });
+    const data = BlueData.loadFromString(fixture.data.saveToString());
+    const signal = (amp: number) => `aVoice = ${amp}\nblueMixerOut aVoice * p4, aVoice * (1 - p4)`;
+    const original = signal(0.125);
+    const edited = signal(0.375);
+    (data.getArrangement().getInstrumentById('1') as GenericInstrument).setText(signal(0));
+    reconcileMixerWithArrangement(data);
+    data.setRenderEndTime(0.64);
+    data.setLoopRendering(true);
+    const {
+      shared,
+      history,
+      ctx,
+      request,
+      project,
+      edit,
+      row,
+      apply,
+      accepted,
+      master,
+      dir,
+      dispose,
+      diagnostics,
+    } = await session(data, '3', true);
+    try {
+      expect(updateProjectAudioLifetime('renderOnPlay').ok).toBe(true);
+      shared.syncProject();
+      expect(await shared.play(), diagnostics()).toBe(true);
+      const start = (await shared.observe())!;
+      const source = new GenericInstrument();
+      source.setName('海のベース');
+      source.setText(original);
+      const path = join(dir, '海のベース.binstr');
+      await writeFile(path, source.saveAsXML().toXml(), 'utf8');
+      const xml = await readArrangementInstrumentImport({ canceled: false, filePaths: [path] });
+      const loaded = loadInstrumentFromXML(Element.parse(xml!));
+      expect(loaded?.getName()).toBe(source.getName());
+      expect(
+        (
+          await history.commit(
+            ctx.nextCommitRequest(...request(), 'Import Instrument', [
+              {
+                orchestra: {
+                  type: 'pasteInstrument',
+                  instrument: createInstrumentSnapshot('imported', loaded!),
+                },
+              },
+            ]),
+          )
+        ).status,
+      ).toBe('committed');
+      const imported = () => shared.readLiveOrchestra()!.owners.find((o) => o.publicId === '2')!;
+      await vi.waitFor(() => expect(imported().state, imported().reason?.message).toBe('current'));
+      const originalVersion = imported().accepted;
+      expect(
+        (
+          await history.commit(
+            ctx.nextCommitRequest(...request(), 'Duplicate Instrument', [
+              { orchestra: { type: 'duplicateAssignment', sourceAssignmentId: '2' } },
+            ]),
+          )
+        ).status,
+      ).toBe('committed');
+      await accepted();
+      expect(row().owner.key).not.toBe(imported().owner.key);
+      const instrument = (id: string) =>
+        project.read().data!.getArrangement().getInstrumentById(id) as GenericInstrument;
+      expect(instrument('2')).not.toBe(instrument('3'));
+
+      const notes = new GenericScore();
+      notes.setTimeBehavior(TimeBehavior.NONE);
+      notes.setSubjectiveDuration(TimeDuration.beats(0.16));
+      notes.setScoreText('i2 0 0.05 1\ni3 0 0.05 0');
+      expect(
+        (
+          await history.commit(
+            ctx.nextCommitRequest(...request(), 'Add notes', [
+              {
+                score: {
+                  type: 'addTrackItem',
+                  track: {
+                    rootGroupId: fixture.group.getUniqueId(),
+                    trackId: fixture.leadTrack.getUniqueId(),
+                    projectSessionId: project.read().sessionId,
+                    projectRevision: project.read().revision,
+                  },
+                  item: { objectType: 'GenericScore', serializedXml: notes.saveAsXML().toXml() },
+                  startBeats: 0,
+                },
+              },
+            ]),
+          )
+        ).status,
+      ).toBe('committed');
+      const observeWindow = async () => {
+        const afterPass = (pass: bigint) =>
+          vi.waitFor(
+            async () => {
+              const next = (await shared.observe())!;
+              expect(next).toMatchObject({ runToken: start.runToken, transport: 'playing' });
+              expect(next.pass).toBeGreaterThan(pass);
+              return next;
+            },
+            { interval: 10, timeout: 3000 },
+          );
+        // A definition change leaves notes already sounding on their previous version.
+        const first = await afterPass((await shared.observe())!.pass);
+        const last = await afterPass(first.pass);
+        expect(imported().accepted).toEqual(originalVersion);
+        expect(instrument('2').getText()).toBe(original);
+        return [first.frame, last.frame] as const;
+      };
+      const baseline = await observeWindow();
+      await edit(edited);
+      expect(apply().status).toBe('accepted');
+      await accepted();
+      const changed = await observeWindow();
+      await history.undo(ctx.nextUndoRequest(...request()));
+      await accepted();
+      expect(instrument('3').getText()).toBe(original);
+      const undone = await observeWindow();
+      await history.redo(ctx.nextRedoRequest(...request()));
+      await accepted();
+      expect(instrument('3').getText()).toBe(edited);
+      const redone = await observeWindow();
+      await shared.command({ ...shared.status().fence!, type: 'audio-off' }, true);
+      await vi.waitFor(() => expect(existsSync(master + '.actions.json')).toBe(true));
+      const raw = await readFile(master);
+      expect(raw.readUInt32LE(12)).toBe(2);
+      const count = ([from, to]: readonly [bigint, bigint], right: number) => {
+        let matches = 0;
+        for (let frame = Number(from); frame < Number(to); frame++) {
+          if (
+            raw.readDoubleLE(16 + frame * 16) === 0.125 &&
+            raw.readDoubleLE(24 + frame * 16) === right
+          )
+            matches++;
+        }
+        return matches;
+      };
+      for (const [window, expected, other] of [
+        [baseline, 0.125, 0.375],
+        [changed, 0.375, 0.125],
+        [undone, 0.125, 0.375],
+        [redone, 0.375, 0.125],
+      ] as const) {
+        expect(count(window, expected)).toBeGreaterThan(64);
+        expect(count(window, other)).toBe(0);
+      }
     } finally {
       await dispose();
     }

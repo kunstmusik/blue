@@ -995,6 +995,8 @@ it.runIf(Boolean(requireOld || oldSidecar))(
         await app.selectLifetime(lifetime);
         expect(await app.shared.play()).toBeNull();
         expect(app.shared.status().reason).toMatch(/does not support shared Score and Clips/);
+        expect(bridge.supportsLiveOrchestra()).toBe(false);
+        expect(bridge.supportsLiveOrchestraStructural()).toBe(false);
         expect(bridge.getActiveSession()).toBeNull();
         await app.startOrdinaryScore();
       }

@@ -17,6 +17,7 @@ import {
   buildSharedPlaybackReference,
   type PerformedTimelineAction,
 } from '../../../blue-data/src/blue-data/shared-playback-reference';
+import { CurveType } from '../../../blue-data/src/time/curve-type';
 import { TimePosition } from '../../../blue-data/src/time/time-position';
 import { TrackLayerGroup } from '../../../blue-data/src/score/track/track-layer-group';
 import {
@@ -69,6 +70,10 @@ const scenarios = (
     { profile: 'Clips', mixing: true, sparse: true },
     { profile: 'Score and Clips', mixing: false, sparse: false },
     { profile: 'Score and Clips', mixing: true, sparse: false },
+    { profile: 'Retire and undo', mixing: true, sparse: false },
+    { profile: 'Retire and undo', mixing: false, sparse: false },
+    { profile: 'Track override', mixing: true, sparse: false },
+    { profile: 'Track override', mixing: false, sparse: false },
   ] as const
 ).flatMap((scenario) =>
   ['renderOnPlay', 'alwaysOn'].map((lifetime) => ({
@@ -77,9 +82,11 @@ const scenarios = (
   })),
 );
 
-it.runIf(Boolean(enabled)).each(scenarios)(
-  'nulls a performed $profile body edit ($lifetime, mixer $mixing, sparse $sparse)',
-  async ({ profile, mixing, sparse, lifetime }) => {
+it
+  .runIf(Boolean(enabled))
+  .each(scenarios.flatMap((scenario) => [44100, 48000].map((rate) => ({ ...scenario, rate }))))(
+  'nulls a performed $profile body edit at $rate ($lifetime, mixer $mixing, sparse $sparse)',
+  async ({ profile, mixing, sparse, lifetime, rate }) => {
     expect(
       sidecar && existsSync(sidecar),
       'Set BLUE_ENGINE_PATH to the staged Orchestra sidecar.',
@@ -118,9 +125,19 @@ it.runIf(Boolean(enabled)).each(scenarios)(
     });
     const fixture = makeLiveOrchestraFixture({ mixing, sparse });
     const { data, sceneId, leadId, drumId, drumTrack, group, drumClipId } = fixture;
+    const properties = data.getProjectProperties();
+    properties.sampleRate = properties.diskSampleRate = String(rate);
+    data
+      .getScore()
+      .getTimeContext()
+      .getTempoMap()
+      .setTempoPoint(0, 0, (60 * rate) / framesPerBeat, CurveType.CONSTANT);
     const drumTrackId = drumTrack.getUniqueId();
     const leadTrackId = fixture.leadTrack.getUniqueId();
-    const mixed = profile === 'Score and Clips';
+    const retirement = profile === 'Retire and undo';
+    const trackEdit = profile === 'Track override';
+    const trackBody = 'aHit = -p4\nblueMixerOut aHit, aHit * 0.5';
+    const mixed = profile === 'Score and Clips' || trackEdit;
     const clipsOnly = profile === 'Clips';
     const scene = data.getClips().getScene(sceneId)!;
     if (mixed)
@@ -328,6 +345,93 @@ it.runIf(Boolean(enabled)).each(scenarios)(
           },
         );
       }
+      if (retirement) {
+        const waitUntil = async (block: number) =>
+          vi.waitFor(
+            async () =>
+              expect((await observed()).frame).toBeGreaterThan(origin + BigInt(block * quantum)),
+            { interval: 5, timeout: 3000 },
+          );
+        await waitUntil(145);
+        await commit('Remove Instrument', {
+          orchestra: { type: 'removeAssignment', assignmentId: leadId },
+        });
+        expect(lead()).toBeUndefined();
+        await waitUntil(410);
+        await history.undo(
+          context.nextUndoRequest(session.read().documentId!, session.read().revision),
+        );
+        await vi.waitFor(() => expect(lead(), diagnostics).toMatchObject({ state: 'current' }), {
+          interval: 5,
+          timeout: 3000,
+        });
+      }
+      if (trackEdit) {
+        const ref = () => ({
+          rootGroupId: group.getUniqueId(),
+          trackId: drumTrackId,
+          projectSessionId: session.read().sessionId,
+          projectRevision: session.read().revision,
+        });
+        await commit('Create Track Instrument', {
+          score: { type: 'createTrackInstrument', track: ref(), instrumentType: 'generic' },
+        });
+        await commit('Edit Track Instrument', {
+          score: { type: 'updateTrackInstrument', track: ref(), patch: { text: trackBody } },
+        });
+        const trackRow = () =>
+          status()!.owners.find((candidate) => candidate.owner.kind === 'track');
+        const row = trackRow()!;
+        expect(row, JSON.stringify(status())).toMatchObject({ state: 'edited', accepted: null });
+        expect(
+          shared.applyLiveOrchestra({
+            documentId: status()!.documentId,
+            generation: status()!.generation,
+            owner: row.owner,
+            expectedVersion: row.authored.version,
+            correlation: 'install-track',
+          }),
+        ).toMatchObject({ status: 'accepted' });
+        await vi.waitFor(
+          () => expect(trackRow(), diagnostics).toMatchObject({ state: 'current' }),
+          { interval: 5, timeout: 3000 },
+        );
+        // More than a whole Clip cycle must use the embedded source.
+        const through = (await observed()).frame + 128n * BigInt(quantum);
+        await vi.waitFor(async () => expect((await observed()).frame).toBeGreaterThan(through), {
+          interval: 5,
+        });
+        await commit('Clear Track Instrument', {
+          score: { type: 'clearTrackInstrument', track: ref() },
+        });
+        const cleared = (await observed()).frame + 128n * BigInt(quantum);
+        await vi.waitFor(async () => expect((await observed()).frame).toBeGreaterThan(cleared), {
+          interval: 5,
+        });
+        expect(
+          await shared.command(
+            { ...shared.status().fence!, type: 'return-now', trackId: drumTrackId },
+            true,
+          ),
+        ).toEqual({ ok: true });
+        const back = await vi.waitFor(
+          async () => {
+            const record = (await applied()).find(
+              (result) =>
+                result.kind === 'reserve' && result.members.some((m) => m.source.kind === 'score'),
+            );
+            expect(record?.effective).toBeDefined();
+            return record!.effective!;
+          },
+          { interval: 5 },
+        );
+        actions.push({
+          kind: 'source',
+          order: back.order,
+          frame: relative(back.frame),
+          changes: [{ trackId: drumTrackId, source: { kind: 'score' } }],
+        });
+      }
       if (clipsOnly) {
         actions.push({
           kind: 'source',
@@ -384,7 +488,22 @@ it.runIf(Boolean(enabled)).each(scenarios)(
         overflow: boolean;
       };
       expect(captured.overflow).toBe(false);
-      expect(captured.orchestra).toEqual([
+      if (trackEdit) {
+        expect(captured.orchestra.slice(1)).toMatchObject([
+          { operation: 'install', body: trackBody, trackId: drumTrackId },
+          { operation: 'withdraw', trackId: drumTrackId },
+        ]);
+        for (const event of captured.orchestra.slice(1))
+          actions.push({ ...event, frame: relative(BigInt(event.frame)) });
+      } else if (retirement) {
+        expect(captured.orchestra.slice(1)).toMatchObject([
+          { operation: 'withdraw', publicId: +leadId },
+          { operation: 'install', publicId: +leadId, body: orchestraTestBodies.revision },
+        ]);
+        for (const event of captured.orchestra.slice(1))
+          actions.push({ ...event, frame: relative(BigInt(event.frame)) });
+      } else expect(captured.orchestra).toHaveLength(1);
+      expect(captured.orchestra.slice(0, 1)).toEqual([
         {
           kind: 'orchestra',
           frame: expect.any(String),
@@ -400,6 +519,7 @@ it.runIf(Boolean(enabled)).each(scenarios)(
       const raw = await readFile(masterPath);
       expect(raw.subarray(0, 8).toString()).toBe('BLUEMAST');
       const audio = format(raw);
+      expect(audio.sampleRate).toBe(rate);
       // Clips has no authored end. Its manually closed capture supplies the
       // exclusive stream endpoint as well as the explicitly recorded releases.
       const performedEnd = clipsOnly
@@ -414,6 +534,15 @@ it.runIf(Boolean(enabled)).each(scenarios)(
           {
             initialBeat: 0,
             scoreParticipating: !clipsOnly,
+            // Record the independent startup layout, including silent positions.
+            // Csound assigns named BlueMixer to the first free instrument number.
+            orchestraReservations: trackEdit
+              ? [
+                  ...[3, 4, 5, 6].map((publicId) => ({ publicId })),
+                  { publicId: 7, trackId: drumTrackId },
+                  { publicId: 8, trackId: leadTrackId },
+                ]
+              : undefined,
             endFrame: performedEnd,
             actions: evidence,
             revisions: acceptedScoreRevision
@@ -436,7 +565,19 @@ it.runIf(Boolean(enabled)).each(scenarios)(
       assertExactRenderAudio(await render('correct-orchestra', change), audio);
       const wrong = await render('wrong-owner', { ...change, publicId: +drumId });
       expect(() => assertExactRenderAudio(wrong, audio)).toThrow(/frame \d+/);
-      const late = await render('wrong-time', { ...change, frame: performedEnd - quantum });
+      // A late restore must suppress the remaining eligible onsets even if
+      // the first edit and retirement happened between consecutive attacks.
+      if (retirement) {
+        const restore = actions.findIndex(
+          (action) => action.kind === 'orchestra' && action.operation === 'install',
+        );
+        expect(restore).toBeGreaterThanOrEqual(0);
+        actions[restore] = { ...actions[restore]!, frame: performedEnd - quantum };
+      }
+      const late = await render(
+        'wrong-time',
+        retirement ? change : { ...change, frame: performedEnd - quantum },
+      );
       expect(() => assertExactRenderAudio(late, audio)).toThrow(/frame \d+/);
     } finally {
       await shared.dispose();
