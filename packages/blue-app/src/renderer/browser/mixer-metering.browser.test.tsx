@@ -8,6 +8,7 @@ import {
   type MixerSnapshot,
 } from '../../shared/project-editor';
 import ChannelStrip from '../components/workbench/panels/mixer/ChannelStrip';
+import { MeterCanvas } from '../components/workbench/panels/mixer/MeterCanvas';
 import { meterStore } from '../stores/meter-store';
 import type { MeterBindingMapPayload } from '../../shared/meter-types';
 
@@ -302,6 +303,50 @@ describe('Mounted 64-strip mixer metering frame-rate gate (SC-003, FR-013)', () 
       }
       // The runner evaluates all fixed pairs across processes; assertions above
       // still fail immediately for broken fixtures, handlers, or cleanup.
+    },
+  );
+
+  it.each([128, 256])(
+    'renders and clears the highest lanes of a %i-channel meter',
+    async (nchnls) => {
+      host.style.transform = 'none';
+      meterStore.setBindingMap({
+        nchnls,
+        entries: [
+          { kind: 'master', csdKey: 'sub_Master', stripId: 'master', displayName: 'Master' },
+        ],
+      });
+      await act(async () => {
+        root.render(<MeterCanvas stripId="master" height={80} />);
+      });
+
+      const canvas = host.querySelector('canvas')!;
+      expect(canvas.getBoundingClientRect().width).toBe(36);
+      const dpr = window.devicePixelRatio || 1;
+      const context = canvas.getContext('2d')!;
+      const lastLanesShowOverload = () => {
+        // Read the top of the clip boxes, above the white notch indicator.
+        const pixels = context.getImageData(
+          Math.floor(32 * dpr),
+          Math.ceil(3 * dpr),
+          Math.ceil(3 * dpr),
+          1,
+        ).data;
+        for (let index = 0; index < pixels.length; index += 4) {
+          if (pixels[index]! > pixels[index + 1]! + 20) return true;
+        }
+        return false;
+      };
+
+      const rms = Array.from({ length: nchnls }, () => 0);
+      const peak = Array.from({ length: nchnls }, (_, lane) => (lane >= nchnls - 16 ? 1.1 : 0));
+      meterStore.processMeterFrame({
+        sequence: 1,
+        channels: [{ csdKey: 'sub_Master', rms, peak }],
+      });
+      await expect.poll(lastLanesShowOverload).toBe(true);
+      await act(async () => canvas.click());
+      await expect.poll(lastLanesShowOverload).toBe(false);
     },
   );
 
