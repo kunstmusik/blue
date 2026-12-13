@@ -93,6 +93,7 @@ function BlueSynthBuilderEditor({
         <div
           className={activeTab === 'udo' ? 'h-full' : 'hidden'}
           aria-hidden={activeTab !== 'udo'}
+          onKeyDownCapture={activeTab === 'udo' ? onApplyShortcut : undefined}
         >
           <BSBUDOPanel
             instrument={instrument}

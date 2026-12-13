@@ -144,6 +144,18 @@ describe('detached Track instrument Apply to Audio', () => {
     return view!;
   }
 
+  it('shows the failed Apply diagnostic in the Track editor window', async () => {
+    await mountEditor();
+    apply.mockRejectedValueOnce(new Error('Unknown opcode in Track body'));
+    await button.click();
+    await page.getByRole('button', { name: 'Show Output' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Instrument output' });
+    await expect.element(dialog).toBeVisible();
+    expect(dialog.element().textContent).toContain('Unknown opcode in Track body');
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    expect(container.querySelector('dialog')?.open).toBe(false);
+  });
+
   it('applies the focused body shortcut to the Track owner and refuses a conflicting body', async () => {
     const editor = await mountEditor();
     const modifier = /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? 'Meta' : 'Control';

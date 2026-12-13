@@ -131,7 +131,7 @@ export default function OrchestraPanel(): React.ReactElement {
         )
       : undefined,
   );
-  const projectRevision = getProjectDocumentRevision();
+  const projectRevision = useProjectStore(getProjectDocumentRevision);
   const ownerStatus = liveOrchestra?.owners.find(
     ({ owner }) => owner.kind === 'arrangement' && owner.key === selectedOwner,
   );

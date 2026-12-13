@@ -1,10 +1,11 @@
 import { useCallback } from 'react';
-import { toast } from 'sonner';
+import { usePanelErrorToast } from '../../PanelToasts';
 import { codeEvaluationTarget } from '../../../../../shared/clip-playback';
 import { useBlueLiveStore } from '../../../../stores/blue-live-store';
 import { usePlaybackStore } from '../../../../stores/playback-store';
 
 export function useCodeEvaluation(editorKind: 'orc' | 'sco', sourcePanelId: string) {
+  const reportError = usePanelErrorToast();
   const blueLive = useBlueLiveStore((s) => s.running);
   const target = usePlaybackStore((s) =>
     codeEvaluationTarget(blueLive, s.status === 'playing', s.sharedPlaybackStatus),
@@ -15,11 +16,11 @@ export function useCodeEvaluation(editorKind: 'orc' | 'sco', sourcePanelId: stri
         ?.evaluateCode({ editorKind, text, sourcePanelId })
         .then((result) => {
           if (!result.ok)
-            toast.error(result.message || 'Csound could not evaluate the selected code.');
+            reportError(result.message || 'Csound could not evaluate the selected code.');
         })
-        .catch((error: unknown) => toast.error(String(error)));
+        .catch((error: unknown) => reportError(String(error)));
     },
-    [editorKind, sourcePanelId],
+    [editorKind, reportError, sourcePanelId],
   );
   return { evaluateCodeEnabled: target === 'blueLive' || target === 'realtime', onEvaluateCode };
 }

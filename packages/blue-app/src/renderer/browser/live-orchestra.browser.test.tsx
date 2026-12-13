@@ -543,6 +543,24 @@ describe('project Apply to Audio', () => {
     );
   });
 
+  it.each(['Generic', 'BSB'])('applies from the embedded %s UDO tab', async (kind) => {
+    if (kind === 'BSB') {
+      const synth = new BlueSynthBuilder();
+      synth.setName('Synth');
+      synth.setInstrumentText('aTone oscili 0.1, 440');
+      selectProjectInstrument(synth);
+    }
+    const container = await renderIn(<OrchestraPanel />);
+    await page.getByRole('button', { name: 'UDO', exact: true }).click();
+    const add = container.querySelector<HTMLButtonElement>('[title="Add UDO"]')!;
+    await act(async () => {
+      add.focus();
+      expect(pressEnter(add, true).defaultPrevented).toBe(true);
+    });
+    await vi.waitFor(() => expect(apply).toHaveBeenCalledOnce());
+    expect(patch).not.toHaveBeenCalled();
+  });
+
   it('applies the selected instrument from Comments and Global Orc', async () => {
     const container = await renderIn(<OrchestraPanel />);
     const button = page.getByRole('button', { name: 'Apply to Audio', exact: true });

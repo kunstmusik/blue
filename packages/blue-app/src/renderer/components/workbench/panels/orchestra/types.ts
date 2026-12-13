@@ -18,6 +18,7 @@ export interface LiveOrchestraEditorTarget {
     status: LiveOrchestraOwnerStatus;
   };
   flushPatches: () => Promise<void>;
+  showDiagnostic?: (diagnostic: string) => void;
 }
 
 export interface OrchestraMutationProps {

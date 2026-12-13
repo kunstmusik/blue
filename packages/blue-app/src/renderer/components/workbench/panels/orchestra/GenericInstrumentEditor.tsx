@@ -106,9 +106,10 @@ export default function GenericInstrumentEditor({
                 isActive ? 'relative h-full p-3' : 'pointer-events-none absolute inset-0 p-3'
               }
               onKeyDownCapture={
-                tab.key !== 'udo' && isActive && onApplyShortcut
+                isActive && onApplyShortcut
                   ? (event) => {
-                      if (input.current?.canUseShortcut()) onApplyShortcut(event);
+                      if (tab.key === 'udo' || input.current?.canUseShortcut())
+                        onApplyShortcut(event);
                     }
                   : undefined
               }

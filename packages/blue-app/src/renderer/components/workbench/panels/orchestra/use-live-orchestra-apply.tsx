@@ -2,6 +2,9 @@ import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import * as Tooltip from '@radix-ui/react-tooltip';
+import { completionStatus } from '@codemirror/autocomplete';
+import { EditorView } from '@codemirror/view';
+import { cn } from '../../../../lib/cn';
 import { RotateCw } from 'lucide-react';
 import { toast, Toaster } from 'sonner';
 import {
@@ -108,12 +111,13 @@ export function useLiveOrchestraApply(liveOrchestra: LiveOrchestraEditorTarget |
     };
   }, [identity, hostWindow, toastId]);
 
+  const showDiagnostic = liveOrchestra?.showDiagnostic;
   const reportError = useCallback(
     (active: LiveOrchestraOwnerStatus, message: string, code?: string) => {
       const output = useOutputStore.getState();
       const diagnostic = `Instrument ${active.publicId} · ${active.authored.label}\n${message}\n`;
       if (diagnostic !== lastDiagnostic.current) {
-        output.appendToTab(PROJECT_MESSAGES_TAB, diagnostic, 'stderr');
+        if (!showDiagnostic) output.appendToTab(PROJECT_MESSAGES_TAB, diagnostic, 'stderr');
         lastDiagnostic.current = diagnostic;
       }
       const compileFailed = code === 'compile-failure';
@@ -126,6 +130,7 @@ export function useLiveOrchestraApply(liveOrchestra: LiveOrchestraEditorTarget |
         action: {
           label: 'Show Output',
           onClick: () => {
+            if (showDiagnostic) return showDiagnostic(diagnostic);
             const currentOutput = useOutputStore.getState();
             currentOutput.selectTab(
               compileFailed && currentOutput.tabs.Csound ? 'Csound' : PROJECT_MESSAGES_TAB,
@@ -135,7 +140,7 @@ export function useLiveOrchestraApply(liveOrchestra: LiveOrchestraEditorTarget |
         },
       });
     },
-    [toastId, toasterId],
+    [toastId, toasterId, showDiagnostic],
   );
 
   const observeCompletion = useCallback(
@@ -280,6 +285,8 @@ export function useLiveOrchestraApply(liveOrchestra: LiveOrchestraEditorTarget |
       (isMac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey)
     )
       return;
+    const view = EditorView.findFromDOM(event.target as HTMLElement);
+    if (view && (view.composing || completionStatus(view.state) === 'active')) return;
     event.preventDefault();
     event.stopPropagation();
     if (!event.repeat) void apply();
@@ -310,10 +317,23 @@ export function useLiveOrchestraApply(liveOrchestra: LiveOrchestraEditorTarget |
               aria-keyshortcuts={isMac ? 'Meta+Shift+Enter' : 'Control+Shift+Enter'}
               aria-disabled={!available}
               aria-busy={busy || status?.state === 'preparing'}
-              className="ml-auto flex size-7 shrink-0 items-center justify-center rounded text-blue-muted hover:bg-app-hover hover:text-app-text-strong focus-visible:outline-2 focus-visible:outline-app-focus aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-blue-muted"
+              className={cn(
+                'ml-auto flex size-7 shrink-0 items-center justify-center rounded text-blue-muted hover:bg-app-hover hover:text-app-text-strong focus-visible:outline-2 focus-visible:outline-app-focus aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-blue-muted',
+                status?.state === 'failed' && 'text-app-danger',
+                status?.state === 'edited' && 'text-app-accent',
+              )}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && event.repeat) event.preventDefault();
+              }}
               onClick={() => void apply()}
             >
-              <RotateCw aria-hidden="true" className="size-4" />
+              <RotateCw
+                aria-hidden="true"
+                className={cn(
+                  'size-4',
+                  (busy || status?.state === 'preparing') && 'motion-safe:animate-spin',
+                )}
+              />
             </button>
           </Tooltip.Trigger>
           <PopoutTooltipPortal>

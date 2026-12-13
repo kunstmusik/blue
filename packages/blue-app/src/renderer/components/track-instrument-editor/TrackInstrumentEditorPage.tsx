@@ -100,6 +100,12 @@ function projectSnapshotToTrackInstrument(
 export default function TrackInstrumentEditorPage(): React.ReactElement {
   const parsedRequest = useMemo(parseRequestFromLocation, []);
   const [snapshot, setSnapshot] = useState<TrackInstrumentEditorSnapshot | null>(null);
+  const outputDialog = useRef<HTMLDialogElement>(null);
+  const [diagnostic, setDiagnostic] = useState('');
+  const showDiagnostic = useCallback((message: string) => {
+    setDiagnostic(message);
+    outputDialog.current?.showModal();
+  }, []);
   const [editorUsable, setEditorUsable] = useState(false);
   const [runtimeStatus, setRuntimeStatus] =
     useState<TrackInstrumentRuntimeStatus>(INACTIVE_RUNTIME_STATUS);
@@ -581,6 +587,18 @@ export default function TrackInstrumentEditorPage(): React.ReactElement {
   return (
     <div className="flex h-screen min-h-0 flex-col overflow-hidden bg-app-bg text-app-text-strong">
       <HostDocumentContext.Provider value={document}>
+        <dialog
+          ref={outputDialog}
+          aria-label="Instrument output"
+          className="m-auto max-h-[80vh] max-w-[80vw] rounded border border-app-border bg-app-overlay p-4 text-role-body text-app-text backdrop:bg-black/50"
+        >
+          <pre className="mb-4 whitespace-pre-wrap">{diagnostic}</pre>
+          <form method="dialog">
+            <button type="submit" className="toolbar-text-button">
+              Close
+            </button>
+          </form>
+        </dialog>
         <InstrumentEditorPanel
           instrument={snapshot.instrument}
           projectUdos={snapshot.projectUdos}
@@ -592,6 +610,7 @@ export default function TrackInstrumentEditorPage(): React.ReactElement {
                 ? { generation: audio.generation, sequence: audio.sequence, status: trackStatus }
                 : undefined,
             flushPatches: flushForApply,
+            showDiagnostic,
           }}
           blueX7Runtime={
             snapshot.instrument.type === 'blueX7'
