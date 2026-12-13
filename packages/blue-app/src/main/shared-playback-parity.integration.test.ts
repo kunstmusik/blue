@@ -216,9 +216,8 @@ it.runIf(Boolean(enabled)).each(scenarios)(
     if (stemPath && stem) await writeFile(join(directory, stemPath), stem);
     const fixture = createSharedPlaybackProject({ sampleRate, stemPath });
     if (priorInput.length) {
-      // A plain BSB can now move to a private address. Give this voice a
-      // global gain dependency to keep its public number for the raw i1.125
-      // warm-up event while retaining the same stereo balance.
+      // The raw i1.125 warm-up has no scheduler record. A pass-through Always On
+      // section keeps this BSB at its public address in the shared orchestra.
       const source = fixture.data
         .getArrangement()
         .getArrangement()
@@ -226,8 +225,8 @@ it.runIf(Boolean(enabled)).each(scenarios)(
       if (!(source.instr instanceof GenericInstrument)) throw new Error('Missing warm-up voice.');
       const fixed = new BlueSynthBuilder();
       fixed.setName(source.instr.getName());
-      fixed.setGlobalOrc('giWarmupRightGain = 0.58');
-      fixed.setInstrumentText(source.instr.getText().replace('0.58', 'giWarmupRightGain'));
+      fixed.setInstrumentText(source.instr.getText());
+      fixed.setAlwaysOnInstrumentText('aLeft, aRight blueMixerIn\nblueMixerOut aLeft, aRight');
       source.instr = fixed;
     }
     if (checkImmediate) {
