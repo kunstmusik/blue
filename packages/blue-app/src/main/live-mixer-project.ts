@@ -1,7 +1,10 @@
+import { routeStartup, type RouteStrip } from './live-routing-reconciliation';
 import {
   BSBGroup,
   Effect,
   compileLiveMixerEffect,
+  buildMixerRouteGraph,
+  computeMixerGateState,
   type BlueData,
   type LiveMixerCompileOptions,
   type LiveMixerManifest,
@@ -19,9 +22,7 @@ import type { LiveMixerIssue, LiveMixerStartup, MixerEndpoint } from './live-mix
 export const compileLiveMixer: LiveMixerCompileOptions = {
   effectIdentity: getKnownMixerEntrySnapshotId,
   widgetIdentity: getBsbWidgetSnapshotId,
-  get coldBank() {
-    return process.env.BLUE_LIVE_MIXER_COLD_PROBE !== '0';
-  },
+  coldBank: true,
 };
 
 export function projectMixerChannels(data: BlueData): Channel[] {
@@ -72,13 +73,49 @@ export function mixerEndpoint(
   data: BlueData,
   order: MixerEndpoint = [],
   beat = data.getRenderStartTime(),
+  routing = false,
 ): MixerEndpoint {
   const mixer = data.getMixer();
   if (!mixer.isEnabled()) return [];
   const channels = projectMixerChannels(data);
+  const graph = routing ? buildMixerRouteGraph(mixer) : undefined;
+  const gates = graph && computeMixerGateState(graph);
+  const targets = new Map(
+    graph?.edges.map((e) => [e.entryIdentity, gates!.gates[e.gateOrdinal] ?? 0]),
+  );
+  const outputs = new Map(
+    graph?.nodes.map((n) => [
+      n.identity,
+      Number(gates!.channels[n.ordinal]?.outputIncluded ?? false),
+    ]),
+  );
+  const sources = mixer.getAllSourceChannels().length;
   const sites = new Map(
-    channels.flatMap((channel) =>
+    channels.flatMap((channel, index) =>
       (['pre', 'post'] as const).map((chain) => {
+        const id = channel.getRuntimeIdentity();
+        const role =
+          index < sources ? 'source' : channel === mixer.getMaster() ? 'master' : 'return';
+        const identity = channel.getAssociation().trim()
+          ? 'association:' + channel.getAssociation().trim()
+          : 'channel:' + (role === 'return' ? 'sub' : role) + ':' + id;
+        const strip: RouteStrip | undefined = routing
+          ? {
+              id,
+              role,
+              name: channel.getName(),
+              editorId: getMixerChannelSnapshotId(channel),
+              output: role === 'master' ? null : channel.getOutChannel() || 'Master',
+              ordinal: role === 'source' ? index : role === 'return' ? index - sources : 0,
+              levelDb: channel.getLevel(),
+              pan: channel.getPan(),
+              gate: outputs.get(identity) ?? 1,
+              automated: [
+                ...(channel.getLevelParameter().isAutomationEnabled() ? ['level', 'volume'] : []),
+                ...(channel.getPanParameter().isAutomationEnabled() ? ['pan'] : []),
+              ],
+            }
+          : undefined;
         const key = `${channel.getRuntimeIdentity()}:${chain}`;
         const entries = (chain === 'pre' ? channel.getPreEffects() : channel.getPostEffects()).map(
           (entry) => {
@@ -86,6 +123,12 @@ export function mixerEndpoint(
               return {
                 id: entry.getRuntimeIdentity(),
                 kind: 'send' as const,
+                ...(routing && {
+                  editorId: getMixerEntrySnapshotId(entry),
+                  amount: entry.getLevel(),
+                  automated: entry.getLevelParameter().isAutomationEnabled(),
+                  gate: targets.get('send:' + entry.getRuntimeIdentity()) ?? 0,
+                }),
                 definitionKey: entry.getSendChannel() || 'Master',
                 enabled: entry.isEnabled(),
               };
@@ -136,7 +179,7 @@ export function mixerEndpoint(
             };
           },
         );
-        return [key, { key, entries }] as const;
+        return [key, { key, entries, ...(strip && { strip }) }] as const;
       }),
     ),
   );
@@ -160,6 +203,7 @@ export function liveMixerStartup(
   onIssue?: (issue: LiveMixerIssue) => void,
 ): LiveMixerStartup | undefined {
   if (!manifest || !documentId) return undefined;
+  const sends = new Map(manifest.routing?.sends.map((send) => [send.id, send]));
   const reactivatable = new Set(manifest.reactivatableSlots);
   const owners = new Map(
     manifest.sites.flatMap(({ entries }) =>
@@ -182,6 +226,11 @@ export function liveMixerStartup(
                 id: entry.id,
                 kind: entry.kind,
                 enabled: entry.enabled,
+                ...(entry.kind === 'send' &&
+                  manifest.routing && {
+                    amount: sends.get(entry.id)?.amount,
+                    gate: sends.get(entry.id)?.gate,
+                  }),
                 definitionKey: entry.kind === 'effect' ? entry.definitionKey : entry.target,
                 ...(entry.kind === 'effect' ? { hasDsp: entry.definition.trim().length > 0 } : {}),
               },
@@ -194,8 +243,10 @@ export function liveMixerStartup(
     documentId,
     revision,
     coldInstrumentBank: manifest.coldInstrumentBank,
+    routing: manifest.routing,
     endpoint: manifest.sites.map(({ channelId, chain, entries }) => ({
       key: `${channelId}:${chain}`,
+      ...(manifest.routing && { strip: routeStartup(manifest.routing, channelId) }),
       entries: entries.map(({ id }) => owners.get(id)!.entry),
     })),
     owners,

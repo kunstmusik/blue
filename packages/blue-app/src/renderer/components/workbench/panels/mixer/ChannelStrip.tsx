@@ -59,6 +59,8 @@ import { meterStore } from '../../../../stores/meter-store';
 import { AppSelect } from '../../../AppSelect';
 import { MeterCanvas } from './MeterCanvas';
 import { MeterScaleRuler } from './MeterScaleRuler';
+import { MixerSendDestinationDialog, MixerSendEditorDialog } from './MixerSendDialogs';
+import { nextMixerGestureSequence } from './mixer-gesture-sequence';
 import { MixerLevelSlider } from './MixerLevelSlider';
 import { MixerPanSlider } from './MixerPanSlider';
 import { METER_PROFILES, type MeterProfileKey } from './meter-profiles';
@@ -322,6 +324,7 @@ function ChainList({
   isMaster,
   onPatch,
   onAddNewEffect,
+  onAddSend,
   onOpenEffectInterface,
   onOpenSendEditor,
   onOpenEditEffectDialog,
@@ -339,6 +342,7 @@ function ChainList({
   isMaster: boolean;
   onPatch: (patch: Record<string, unknown>) => void;
   onAddNewEffect: (chain: MixerChainKind) => void;
+  onAddSend: (chain: MixerChainKind, opener: HTMLDivElement | null) => void;
   onOpenEffectInterface: (entry: MixerEffectEntrySnapshot) => void;
   onOpenSendEditor: (entry: MixerSendEntrySnapshot, chain: MixerChainKind) => void;
   onOpenEditEffectDialog: (entry: MixerEffectEntrySnapshot, chain: MixerChainKind) => void;
@@ -362,7 +366,8 @@ function ChainList({
     () => entries.map((candidate) => candidate.entryId).join(':'),
     [entries],
   );
-  const libraryTargetChannelId = channel.channelKind === 'subChannel' ? channel.name : channel.id;
+  const libraryTargetChannelId = channel.id;
+  const listRef = useRef<HTMLDivElement>(null);
   const resolveRevision = useCallback(
     () => (getProjectRevision ? getProjectRevision() : (projectRevision ?? 0)),
     [getProjectRevision, projectRevision],
@@ -420,6 +425,11 @@ function ChainList({
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      if (!isMaster && e.key === 'Insert' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        e.preventDefault();
+        onAddSend(chain, listRef.current);
+        return;
+      }
       if (
         (e.metaKey || e.ctrlKey) &&
         e.key.toLocaleLowerCase() === 'v' &&
@@ -447,7 +457,9 @@ function ChainList({
       channel.id,
       entries,
       handleItemDoubleClick,
+      isMaster,
       libraryEffectAvailable,
+      onAddSend,
       onSelectionChange,
       pasteLibraryEffect,
       selectedIndex,
@@ -532,6 +544,7 @@ function ChainList({
         isMaster={isMaster}
         onPatch={onPatch}
         onAddNewEffect={() => onAddNewEffect(chain)}
+        onAddSend={() => onAddSend(chain, listRef.current)}
         onOpenEffectEditor={onOpenEffectInterface}
         onOpenSendEditor={onOpenSendEditor}
         onOpenEditEffectDialog={onOpenEditEffectDialog}
@@ -546,10 +559,12 @@ function ChainList({
             // Keep absolute drop-marker announcements inside this scroll area.
             'mixer-chain-list relative focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-app-focus focus-visible:ring-inset',
           )}
+          ref={listRef}
           tabIndex={0}
           onKeyDown={handleKeyDown}
           role="listbox"
           aria-label={`${label} chain for ${channel.name}`}
+          aria-keyshortcuts={isMaster ? undefined : 'Insert Alt+Enter'}
           onDragOverCapture={handleInternalDragOver}
           onDropCapture={handleInternalDrop}
         >
@@ -654,86 +669,6 @@ function ChainList({
   );
 }
 
-function SendEditorDialog({
-  send,
-  sendTargets,
-  mixer,
-  channelId,
-  onPatch,
-  chain,
-  onClose,
-}: {
-  send: MixerSendEntrySnapshot;
-  sendTargets: MixerChannelSnapshot[];
-  mixer: MixerSnapshot;
-  channelId: string;
-  onPatch: (patch: Record<string, unknown>) => void;
-  chain: MixerChainKind;
-  onClose: () => void;
-}): React.ReactElement {
-  const levelPercent = Math.round(send.level * 100);
-
-  return (
-    <div className="mixer-send-editor-backdrop" onClick={onClose}>
-      <div className="mixer-send-editor" onClick={(e) => e.stopPropagation()}>
-        <div className="mixer-send-editor__header">Edit Send</div>
-        <label className="mixer-send-editor__field">
-          <span>Send Channel</span>
-          <AppSelect
-            value={send.sendChannel}
-            onValueChange={(target) => {
-              const issue = validateSendTarget(mixer, channelId, target);
-              if (issue && issue.severity === 'error') return;
-              onPatch({
-                type: 'updateSend',
-                channelId,
-                chain,
-                entryId: send.entryId,
-                patch: { sendChannel: target },
-              });
-            }}
-            options={sendTargets.map((channel) => ({ value: channel.name, label: channel.name }))}
-          />
-        </label>
-        <label className="mixer-send-editor__field">
-          <span>Amount</span>
-          <div className="mixer-send-editor__slider-row">
-            <span className="mixer-send-editor__slider-bound">0.0</span>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={levelPercent}
-              onChange={(e) =>
-                onPatch({
-                  type: 'updateSend',
-                  channelId,
-                  chain,
-                  entryId: send.entryId,
-                  patch: { level: Number(e.target.value) / 100 },
-                })
-              }
-              aria-label={send.sendChannel ? `Send amount for ${send.sendChannel}` : 'Send amount'}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={levelPercent}
-              aria-valuetext={send.level.toFixed(2)}
-              className="mixer-send-editor__slider"
-            />
-            <span className="mixer-send-editor__slider-bound">1.0</span>
-          </div>
-          <div className="mixer-send-editor__level-value">{send.level.toFixed(2)}</div>
-        </label>
-        <div className="mixer-send-editor__actions">
-          <button type="button" className="toolbar-text-button" onClick={onClose}>
-            Close
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function MixerEffectEditorDialog({
   title,
   snapshot,
@@ -776,8 +711,6 @@ function MixerEffectEditorDialog({
     </div>
   );
 }
-
-let nextMixerGestureSequence = 1;
 
 interface MixerChannelGesture {
   gestureId: string;
@@ -826,6 +759,26 @@ export default React.memo(function ChannelStrip({
   const [nameInput, setNameInput] = useState('');
   const [sendEditorEntryId, setSendEditorEntryId] = useState<string | null>(null);
   const [sendEditorChain, setSendEditorChain] = useState<MixerChainKind>('pre');
+  const [addSend, setAddSend] = useState<{
+    chain: MixerChainKind;
+    opener: HTMLDivElement | null;
+    sessionId: number;
+  } | null>(null);
+  const handleAddSend = useCallback(
+    (chain: MixerChainKind, opener: HTMLDivElement | null) => {
+      opener?.focus();
+      setAddSend({ chain, opener, sessionId: projectSessionId });
+    },
+    [projectSessionId],
+  );
+  useEffect(() => {
+    setAddSend(null);
+    setSendEditorEntryId(null);
+  }, [projectSessionId]);
+  const closeAddSend = () => {
+    setAddSend(null);
+    if (addSend?.opener?.isConnected) addSend.opener.focus();
+  };
   const [effectDialog, setEffectDialog] = useState<EffectDialogState | null>(null);
   const nameRef = useRef<HTMLDivElement>(null);
   const levelControlsRef = useRef<HTMLDivElement>(null);
@@ -860,7 +813,7 @@ export default React.memo(function ChannelStrip({
         if (!gestureRef.current) {
           gestureRef.current = {
             gestureId: crypto.randomUUID(),
-            gestureSequence: nextMixerGestureSequence++,
+            gestureSequence: nextMixerGestureSequence(),
             baseRevision: getProjectDocumentRevision(),
             documentId: docId,
           };
@@ -1116,17 +1069,18 @@ export default React.memo(function ChannelStrip({
   );
 
   const storeSendDialogMixer = useProjectStore((state) =>
-    mixer === undefined && sendEditorEntryId ? state.mixer : undefined,
+    mixer === undefined && (sendEditorEntryId || addSend) ? state.mixer : undefined,
   );
   const sendDialogMixer = useMemo(
-    () => (sendEditorEntryId ? (mixer ?? storeSendDialogMixer ?? resolveMixer()) : undefined),
-    [mixer, resolveMixer, sendEditorEntryId, storeSendDialogMixer],
+    () =>
+      sendEditorEntryId || addSend ? (mixer ?? storeSendDialogMixer ?? resolveMixer()) : undefined,
+    [mixer, resolveMixer, sendEditorEntryId, addSend, storeSendDialogMixer],
   );
 
   const validSendTargets = useMemo(
     () =>
-      sendEditorEntryId && sendDialogMixer
-        ? getValidSendTargets(sendDialogMixer, channel.id)
+      sendDialogMixer
+        ? getValidSendTargets(sendDialogMixer, channel.id, sendEditorEntryId ?? undefined)
         : EMPTY_CHANNELS,
     [sendEditorEntryId, sendDialogMixer, channel.id],
   );
@@ -1140,7 +1094,7 @@ export default React.memo(function ChannelStrip({
       if (!activeGestureRef.current) {
         activeGestureRef.current = {
           gestureId: crypto.randomUUID(),
-          gestureSequence: nextMixerGestureSequence++,
+          gestureSequence: nextMixerGestureSequence(),
           baseRevision: getProjectDocumentRevision(),
           documentId: docId,
         };
@@ -1587,6 +1541,7 @@ export default React.memo(function ChannelStrip({
         isMaster={isMaster}
         onPatch={onPatch}
         onAddNewEffect={handleAddNewEffectDialog}
+        onAddSend={handleAddSend}
         onOpenEffectInterface={handleOpenInterface}
         onOpenSendEditor={handleOpenSendEditorForEntry}
         onOpenEditEffectDialog={handleOpenEditDialog}
@@ -1673,6 +1628,7 @@ export default React.memo(function ChannelStrip({
         isMaster={isMaster}
         onPatch={onPatch}
         onAddNewEffect={handleAddNewEffectDialog}
+        onAddSend={handleAddSend}
         onOpenEffectInterface={handleOpenInterface}
         onOpenSendEditor={handleOpenSendEditorForEntry}
         onOpenEditEffectDialog={handleOpenEditDialog}
@@ -1734,14 +1690,75 @@ export default React.memo(function ChannelStrip({
         <div className="mixer-channel-strip">{stripContent}</div>
       )}
 
+      {addSend && addSend.sessionId === projectSessionId && (
+        <MixerSendDestinationDialog
+          targets={validSendTargets}
+          onClose={closeAddSend}
+          onSelect={(target) => {
+            const current = resolveMixer();
+            if (
+              !current ||
+              !getValidSendTargets(current, channel.id).some(
+                (candidate) => candidate.id === target.id && candidate.name === target.name,
+              )
+            )
+              return;
+            onPatch({
+              type: 'addSend',
+              channelId: channel.id,
+              chain: addSend.chain,
+              sendChannel: target.name,
+            });
+            closeAddSend();
+          }}
+        />
+      )}
+
       {sendEditorEntry && sendDialogMixer && (
-        <SendEditorDialog
+        <MixerSendEditorDialog
+          key={`${projectSessionId}:${channel.id}:${sendEditorEntry.entryId}:${sendEditorChain}`}
           send={sendEditorEntry}
-          sendTargets={validSendTargets}
-          mixer={sendDialogMixer}
+          targets={validSendTargets}
           channelId={channel.id}
-          onPatch={onPatch}
-          chain={sendEditorChain}
+          projectSessionId={projectSessionId}
+          getRevision={
+            getProjectRevision ?? (() => projectRevision ?? getProjectDocumentRevision())
+          }
+          onRetarget={(target) => {
+            if (validateSendTarget(sendDialogMixer, channel.id, target, sendEditorEntry.entryId))
+              return;
+            onPatch({
+              type: 'updateSend',
+              channelId: channel.id,
+              chain: sendEditorChain,
+              entryId: sendEditorEntry.entryId,
+              patch: { sendChannel: target },
+            });
+          }}
+          onCommitAmount={async (level, gesture) => {
+            const patch = {
+              type: 'updateSend' as const,
+              channelId: channel.id,
+              chain: sendEditorChain,
+              entryId: sendEditorEntry.entryId,
+              patch: { level },
+            };
+            if (!gesture) {
+              onPatch(patch);
+              return;
+            }
+            await applyProjectDocumentPatch(
+              { mixer: patch },
+              {
+                label: 'Set Send Amount',
+                gestureId: gesture.gestureId,
+                fieldId: `mixer:send:${sendEditorEntry.entryId}:amount`,
+                phase: 'end',
+                expectedRevision: gesture.baseRevision,
+              },
+            );
+            await flushPendingPatches();
+          }}
           onClose={() => setSendEditorEntryId(null)}
         />
       )}

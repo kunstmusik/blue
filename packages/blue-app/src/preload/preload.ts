@@ -1032,6 +1032,12 @@ contextBridge.exposeInMainWorld('blueAPI', {
     ipcRenderer.invoke('send-mixer-realtime-pan-update', update) as Promise<
       import('../shared/project-editor').MixerRealtimePanResult
     >,
+  sendMixerRealtimeSendUpdate: (
+    update: import('../shared/project-editor').MixerRealtimeSendUpdate,
+  ) =>
+    ipcRenderer.invoke('send-mixer-realtime-send-update', update) as Promise<
+      import('../shared/project-editor').MixerRealtimeLevelResult
+    >,
   sendEffectRealtimeUpdate: (update: import('../shared/project-editor').EffectRealtimeUpdate) =>
     ipcRenderer.invoke('send-effect-realtime-update', update) as Promise<void>,
 

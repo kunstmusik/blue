@@ -6,6 +6,7 @@ export interface MeterChannelBindingEntry {
 }
 
 export interface MeterBindingMapPayload {
+  readonly retainExisting?: boolean;
   readonly entries: readonly MeterChannelBindingEntry[];
   readonly nchnls: number;
 }

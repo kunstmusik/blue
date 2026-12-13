@@ -238,7 +238,7 @@ afterEach(() => {
 });
 
 describe('mixer Library drop targets', () => {
-  it('uses the stable subchannel name for a Library effect target', async () => {
+  it('uses the subchannel identity for a Library effect target', async () => {
     const subChannel: MixerChannelSnapshot = {
       ...channel,
       id: 'ephemeral-subchannel-id',
@@ -275,7 +275,7 @@ describe('mixer Library drop targets', () => {
 
     expect(previewLibraryTransfer).toHaveBeenCalledWith(
       expect.objectContaining({
-        target: expect.objectContaining({ channelId: 'Reverb Bus', chain: 'pre' }),
+        target: expect.objectContaining({ channelId: 'ephemeral-subchannel-id', chain: 'pre' }),
       }),
     );
   });

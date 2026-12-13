@@ -165,6 +165,8 @@ it.runIf(Boolean(required || enginePath)).each([
       });
 
       const effect = await add('verified', 'Stock Constant Gain', '$M_PI');
+      // At 48 kHz the first 64-frame block contains only part of the 10 ms fade.
+      const fadeFrames = 480;
       let frame: bigint | undefined;
       await vi.waitFor(
         async () => {
@@ -173,7 +175,7 @@ it.runIf(Boolean(required || enginePath)).each([
           expect(status.status.audibleRevision).toBe(1n);
           frame = status.status.snapshot?.lastApplied?.sampleFrame;
           expect(frame).toBeDefined();
-          expect(status.status.frame).toBeGreaterThan(frame! + 64n);
+          expect(status.status.frame).toBeGreaterThan(frame! + BigInt(fadeFrames + 64));
         },
         { timeout: 5000 },
       );
@@ -200,20 +202,21 @@ it.runIf(Boolean(required || enginePath)).each([
       ).toMatchObject({ state: 'completed', exitCode: 0 });
       const { samples } = decodeWavFile(wavPath);
       const capture = masterFile(pcmPath, 48000);
-      expect(capture.samples.length).toBeGreaterThan((sampleFrame + 64) * 2);
+      expect(capture.samples.length).toBeGreaterThan((sampleFrame + fadeFrames + 64) * 2);
       expect(capture.samples.findIndex((sample, index) => sample !== samples[index])).toBe(-1);
 
       const first = sampleFrame * 2;
       expect(first).toBeGreaterThanOrEqual(128);
-      const difference = (start: number) =>
+      const difference = (start: number, threshold: number) =>
         capture.samples
           .slice(start, start + 128)
           .some(
             (sample, index) =>
-              index % 2 === 0 && Math.abs(sample - capture.samples[start + index + 1]!) > 0.025,
+              index % 2 === 0 && Math.abs(sample - capture.samples[start + index + 1]!) > threshold,
           );
-      expect(difference(first - 128)).toBe(false);
-      expect(difference(first)).toBe(true);
+      expect(difference(first - 128, 0)).toBe(false);
+      expect(difference(first, 0)).toBe(true);
+      expect(difference(first + fadeFrames * 2, 0.025)).toBe(true);
     } finally {
       await bridge.stopEngine(false);
       await rm(directory, { recursive: true, force: true });

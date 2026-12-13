@@ -1,3 +1,6 @@
+import { withRouteMeters } from './meter-binding';
+import type { RouteStrip } from './live-routing-reconciliation';
+import { collectMixerRouteAutomationControls } from './score-automation-runtime-sync';
 /**
  * EngineBridge — manages the blue-engine subprocess and ZMQ connection.
  * Bridges the Electron main process to the C++ blue-engine.
@@ -74,6 +77,7 @@ import {
   MIXER_METERING_FEATURE,
   LIVE_MIXER_INSTRUMENT_FEATURE,
   LIVE_MIXER_REVISION_FEATURE,
+  LIVE_MIXER_ROUTING_FEATURE,
   LIVE_ORCHESTRA_FEATURE,
   LIVE_ORCHESTRA_STRUCTURAL_FEATURE,
   RUNTIME_SCORE_SHARED_FEATURE,
@@ -508,7 +512,6 @@ interface EngineTransportStartResult extends EngineOperationResult {
 
 export interface EngineBridgeDependencies {
   liveMixerEnabled?: boolean;
-  liveOrchestraEnabled?: boolean;
   /** Creates the captured session for each engine launch. Injectable for tests. */
   createSession?: (request: EngineSessionCreationRequest) => EngineSession;
   /** Selects isolated TCP endpoint pairs. Injectable for tests. */
@@ -549,6 +552,27 @@ export class EngineBridge {
   private preparingMixer: MixerPreparation | null = null;
   private liveMixerData: BlueData | null = null;
   private reusableMixerInstruments = false;
+  private routingSupported = false;
+  private startupMeters?: MeterBindingMapPayload;
+  private routeMeterKeys = new Set<string>();
+  hasDynamicReturn(id: string) {
+    return this.liveMixer?.hasDynamicReturn(id);
+  }
+  hasLiveMixerRouting() {
+    return this.liveMixer?.routesEnabled === true;
+  }
+  hasScopedSend(channelId: string, entryId: string): boolean {
+    return this.liveMixer?.hasScopedSend(channelId, entryId) ?? false;
+  }
+  previewLiveRoute(key: string, value: number, current: () => boolean) {
+    return this.liveMixer?.previewRoute(key, value, current);
+  }
+  private adoptRouteMeters(meters: ReadonlyMap<string, RouteStrip>) {
+    if (!this.startupMeters) return;
+    this.routeMeterKeys = new Set(meters.keys());
+    broadcastToWorkbenchWindows('meter-binding-map', withRouteMeters(this.startupMeters, meters));
+  }
+
   private orchestraSupported = false;
   private structuralOrchestra = false;
 
@@ -560,13 +584,6 @@ export class EngineBridge {
     return this.orchestraSupported;
   }
 
-  liveOrchestraDisabledReason(): string | undefined {
-    if (process.env.BLUE_TEST_LIVE_ORCHESTRA === '0')
-      return 'Live Orchestra is disabled for this session.';
-    if (this.bridgeDependencies.liveOrchestraEnabled === false)
-      return 'This build does not enable live instrument editing. Reopen audio to hear changes.';
-    return undefined;
-  }
   private refreshColdAutomation:
     | ((data: BlueData, isCurrent: () => boolean) => Promise<void>)
     | null = null;
@@ -653,16 +670,29 @@ export class EngineBridge {
     isCurrent?: () => boolean,
   ): void {
     if (!this.mixerMeteringSupported) return;
+    this.startupMeters = meterBindingMap;
     if (meterBindingMap) broadcastToWorkbenchWindows('meter-binding-map', meterBindingMap);
     this.unsubscribeMeters = client.onEngineMeters((frame) => {
       if (isSessionActive(session, this.activeSession) && (isCurrent?.() ?? true)) {
-        broadcastToWorkbenchWindows('meter-frame', frame);
+        broadcastToWorkbenchWindows(
+          'meter-frame',
+          this.hasLiveMixerRouting()
+            ? {
+                ...frame,
+                channels: frame.channels.filter(
+                  (row) => !row.csdKey.startsWith('route_') || this.routeMeterKeys.has(row.csdKey),
+                ),
+              }
+            : frame,
+        );
       }
     });
   }
 
   private releaseActiveSession(): EngineSession | null {
     const session = this.activeSession;
+    this.startupMeters = undefined;
+    this.routeMeterKeys.clear();
     this.liveMixer?.close();
     this.liveMixer = null;
     this.liveMixerData = null;
@@ -697,6 +727,7 @@ export class EngineBridge {
 
   async probeLiveMixerRevisionSupport(required = false): Promise<boolean> {
     this.orchestraSupported = false;
+    this.routingSupported = false;
     // The paired device trial runs this same transport with ordinary stock mixer calls.
     if (this.bridgeDependencies.liveMixerEnabled === false || !this.engineRuntime) {
       if (required) throw new Error('Live mixer effects are unavailable in this Blue session.');
@@ -709,6 +740,9 @@ export class EngineBridge {
       report.csound.runtimeScoreHost === 'available' &&
       hasEngineFeature(report.engine, LIVE_MIXER_REVISION_FEATURE),
     );
+    this.routingSupported = Boolean(
+      report && available && hasEngineFeature(report.engine, LIVE_MIXER_ROUTING_FEATURE),
+    );
     this.reusableMixerInstruments = Boolean(
       report && available && hasEngineFeature(report.engine, LIVE_MIXER_INSTRUMENT_FEATURE),
     );
@@ -716,7 +750,6 @@ export class EngineBridge {
       report && hasEngineFeature(report.engine, LIVE_ORCHESTRA_STRUCTURAL_FEATURE),
     );
     this.orchestraSupported = Boolean(
-      !this.liveOrchestraDisabledReason() &&
       report &&
       available &&
       hasEngineFeature(report.engine, RUNTIME_SCORE_SHARED_FEATURE) &&
@@ -735,7 +768,11 @@ export class EngineBridge {
   }
 
   getLiveMixerCompileOptions(): LiveMixerCompileOptions {
-    return { ...compileLiveMixer, coldInstrumentBank: this.reusableMixerInstruments };
+    return {
+      ...compileLiveMixer,
+      coldInstrumentBank: this.reusableMixerInstruments,
+      ...(this.routingSupported && { routing: true }),
+    };
   }
 
   reconcileLiveMixer(
@@ -753,7 +790,7 @@ export class EngineBridge {
       if (!valuesOnly) {
         startup.edits.push({
           revision,
-          endpoint: mixerEndpoint(data),
+          endpoint: mixerEndpoint(data, [], data.getRenderStartTime(), this.routingSupported),
           mixerOnly,
           moved: [...moved],
           history,
@@ -767,7 +804,7 @@ export class EngineBridge {
     const handled =
       mixer.commit(
         revision,
-        mixerEndpoint(data, mixer.siteOrder, this.currentMixerBeat(data)),
+        mixerEndpoint(data, mixer.siteOrder, this.currentMixerBeat(data), mixer.routesEnabled),
         !mixerOnly,
         moved,
         history,
@@ -892,7 +929,12 @@ export class EngineBridge {
   }
 
   refreshLiveMixerAutomation(data: BlueData, isCurrent: () => boolean): Promise<void> | undefined {
-    if (this.liveMixer) this.liveMixerData = data;
+    if (this.liveMixer) {
+      this.liveMixerData = data;
+      if (this.liveMixer.routesEnabled) {
+        this.liveMixer.refreshRouteAutomation(collectMixerRouteAutomationControls(data), isCurrent);
+      }
+    }
     return this.refreshColdAutomation?.(data, isCurrent);
   }
 
@@ -1046,7 +1088,23 @@ export class EngineBridge {
                 );
             }
           : undefined;
+        const routed = startup.routing ? await client.getMixerRoutingStatus() : undefined;
+        if (!isCurrent()) return;
+        if (
+          routed &&
+          (!routed.ok ||
+            !routed.status.ready ||
+            routed.status.engineGeneration !== status.engineGeneration ||
+            routed.status.audibleRevision !== status.audibleRevision)
+        )
+          throw Error(
+            routed.ok ? 'Live Mixer routing layout did not match this engine.' : routed.message,
+          );
         const mixer = new LiveMixerReconciliation({
+          routeStatus: routed?.ok ? routed.status : undefined,
+          onMeters: (meters) => {
+            if (isCurrent()) this.adoptRouteMeters(meters);
+          },
           ...startup,
           status,
           supportsColdInstruments:

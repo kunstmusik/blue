@@ -508,6 +508,9 @@ declare global {
       sendMixerRealtimePanUpdate?: (
         update: MixerRealtimePanUpdate,
       ) => Promise<MixerRealtimePanResult>;
+      sendMixerRealtimeSendUpdate?: (
+        update: import('../../shared/project-editor').MixerRealtimeSendUpdate,
+      ) => Promise<MixerRealtimeLevelResult>;
       sendEffectRealtimeUpdate: (update: EffectRealtimeUpdate) => Promise<void>;
       readClipboardText: () => Promise<string>;
       writeClipboardText: (text: string) => Promise<void>;

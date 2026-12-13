@@ -570,27 +570,17 @@ export function findMixerChannelById(mixer: Mixer, channelId: string): Channel |
     return mixer.getMaster();
   }
 
-  const sourceChannel = mixer
-    .getAllSourceChannels()
-    .find(
-      (channel) =>
-        channel.getAssociation() === channelId || getMixerChannelSnapshotId(channel) === channelId,
-    );
-  if (sourceChannel) {
-    return sourceChannel;
-  }
-
-  const subChannel = mixer
-    .getSubChannels()
-    .find(
-      (channel) =>
-        channel.getName() === channelId || getMixerChannelSnapshotId(channel) === channelId,
-    );
-  if (subChannel) {
-    return subChannel;
-  }
-
-  return null;
+  const sources = mixer.getAllSourceChannels();
+  const returns = mixer.getSubChannels();
+  const exact = [...sources, ...returns].find(
+    (channel) => getMixerChannelSnapshotId(channel) === channelId,
+  );
+  if (exact) return exact;
+  return (
+    sources.find((channel) => channel.getAssociation() === channelId) ??
+    returns.find((channel) => channel.getName() === channelId) ??
+    null
+  );
 }
 
 function reconcileSubChannelName(mixer: Mixer, oldName: string, newName: string): void {

@@ -71,6 +71,7 @@ export const PLAYBACK_RUNTIME_IPC_CHANNELS = [
   'send-bsb-realtime-control-update',
   'send-mixer-realtime-level-update',
   'send-mixer-realtime-pan-update',
+  'send-mixer-realtime-send-update',
   'send-effect-realtime-update',
   'render-to-disk',
   'freeze-score-objects',

@@ -759,12 +759,13 @@ describe('project library transfer', () => {
     expect((channel.getPreEffects()[1] as Effect).getName()).toBe('Existing');
   });
 
-  it('resolves a subchannel Effect target by its stable name', () => {
+  it('resolves a subchannel Effect target by its editor identity', () => {
     const project = activeProject();
     const subChannel = new Channel();
     subChannel.setName('Reverb Bus');
     subChannel.setAssociation('');
     project.data.getMixer().getSubChannels().push(subChannel);
+    const channelId = createMixerSnapshot(project.data.getMixer()).subChannels[0]!.id;
     const effect = new Effect();
     effect.setName('Library Reverb');
     const adapter = new UnifiedLibraryProjectAdapter(project.provider);
@@ -775,7 +776,7 @@ describe('project library transfer', () => {
           kind: 'effectChain',
           projectSessionId: 11,
           projectRevision: project.revision,
-          channelId: 'Reverb Bus',
+          channelId,
           chain: 'pre',
           insertIndex: 0,
           chainRevision: '',
@@ -788,7 +789,7 @@ describe('project library transfer', () => {
       payloadXml: effect.saveAsXML().toXml(),
       target: {
         ...target('effect', project.revision),
-        channelId: 'Reverb Bus',
+        channelId,
         chain: 'pre',
         insertIndex: 0,
       },
@@ -796,6 +797,24 @@ describe('project library transfer', () => {
     });
 
     expect(subChannel.getPreEffects()).toHaveLength(1);
+    const replacement = new Channel();
+    replacement.setName('Reverb Bus');
+    project.data.getMixer().getSubChannels().splice(0, 1, replacement);
+    expect(
+      adapter.validateTransferTarget(
+        {
+          kind: 'effectChain',
+          projectSessionId: 11,
+          projectRevision: project.revision,
+          channelId,
+          chain: 'post',
+          insertIndex: 0,
+          chainRevision: '',
+        },
+        'effect',
+      ),
+    ).toMatch(/mixer channel changed/i);
+    expect(replacement.getPostEffects()).toHaveLength(0);
     expect((subChannel.getPreEffects()[0] as Effect).getName()).toBe('Library Reverb');
   });
 

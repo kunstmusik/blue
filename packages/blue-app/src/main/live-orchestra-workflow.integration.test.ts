@@ -24,175 +24,34 @@ import {
   assertExactRenderAudio,
   decodeWavFile,
 } from '../../../blue-data/src/test-support/csd-render-fixtures';
-import { generateRealtimePlaybackCsd } from './csd-generation';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { it, expect, vi } from 'vite-plus/test';
 import {
   makeLiveOrchestraFixture,
   orchestraTestBodies,
 } from '../../../blue-data/src/blue-data/live-orchestra-fixtures';
-import { EngineRuntimeService } from './engine-runtime';
-import { EngineBridge } from './engine-bridge';
 import type { MixerPatch } from '../shared/project-editor/contract';
 import {
   getMixerChannelSnapshotId,
   getMixerEntrySnapshotId,
 } from '../shared/project-editor/identity';
-import { reconcileLiveMixerCommit } from './live-mixer-commit';
-import type { LiveMixerIssue } from './live-mixer-reconciliation';
 import { CurveType } from '../../../blue-data/src/time/curve-type';
-import { ProjectSession } from './project-session';
-import { ProjectHistory } from './project-history';
-import { createDeferred, MockHistoryContext } from './project-history-test-support';
-import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
-import { SharedProjectPlayback } from './shared-project-playback';
+import { createDeferred } from './project-history-test-support';
 import { readArrangementInstrumentImport } from './ipc/arrangement-instrument-import';
-import { ClipStretchPreparation } from './clip-stretch-preparation';
-import {
-  clearSettingsCache,
-  setSettingsFilePathForTesting,
-  updateProjectAudioLifetime,
-} from './program-settings-store';
+import { updateProjectAudioLifetime } from './program-settings-store';
+
+import { session } from './live-routing-test-support';
 
 vi.mock('electron', () => ({ app: { getPath: () => tmpdir() }, BrowserWindow: class {} }));
 vi.mock('./workbench-window-host', () => ({ broadcastToWorkbenchWindows: () => {} }));
 const engine = process.env.BLUE_ENGINE_PATH;
-const root = fileURLToPath(new URL('../../../../', import.meta.url));
 
 const staged = it.runIf(
   Boolean(engine && existsSync(engine)) || process.env.BLUE_REQUIRE_LIVE_ORCHESTRA_TESTS === '1',
 );
-async function session(data: BlueData, leadId: string, capture = false) {
-  if (!engine) throw Error('Set BLUE_ENGINE_PATH to a staged sidecar.');
-  const dir = await mkdtemp(join(tmpdir(), 'blue-apply-'));
-  const master = join(dir, 'audio.raw');
-  if (capture) vi.stubEnv('BLUE_SHARED_PLAYBACK_CAPTURE_PATH', master);
-  vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
-  setSettingsFilePathForTesting(join(dir, 'settings.json'));
-  clearSettingsCache();
-  const runtime = new EngineRuntimeService({
-    isPackaged: false,
-    repoRoot: root,
-    resourcesPath: root,
-    getSettingsEnginePath: () => engine,
-    getCsoundLibraryPath: () => process.env.CSOUND_LIBRARY_PATH ?? '',
-  });
-  const bridge = new EngineBridge(
-    {
-      isDestroyed: () => false,
-      webContents: { isDestroyed: () => false, send: vi.fn() },
-    } as never,
-    engine,
-    undefined,
-    undefined,
-    'realtime',
-    runtime,
-  );
-  const media = new ClipStretchPreparation({
-    executeCsound: (request, hooks) => runtime.executeCsound(request, hooks),
-  });
-  const project = new ProjectSession();
-  project.replace(data, join(dir, 'session.blue'));
-  const stock = vi.fn(async (...args: Parameters<typeof generateRealtimePlaybackCsd>) =>
-    generateRealtimePlaybackCsd(...args),
-  );
-  const restart = vi.fn();
-  const notifyOrchestra = vi.fn();
-  const mixerIssue = vi.fn<(issue: LiveMixerIssue) => void>();
-  let diagnostics = '';
-  bridge.setOutputCallback((message) => {
-    diagnostics = (diagnostics + message).slice(-4096);
-  });
-  const shared = new SharedProjectPlayback({
-    onMixerIssue: mixerIssue,
-    prepareStockScore: stock,
-    restartStockLoop: restart,
-    notifyOrchestra,
-    enabled: () => true,
-    bridge: () => bridge,
-    projectDirectory: () => dirname(project.read().filePath!),
-    readProject: () => project.read(),
-    prepareMedia: media,
-    engineOptions: () => ['-+rtaudio=null', '-odac', '-d', '-m0'],
-    notify: () => {},
-  });
-  const history = new ProjectHistory({
-    session: project,
-    reconciliation: new ProjectRuntimeReconciliation({
-      onLiveMixerCommit: (commit) => reconcileLiveMixerCommit(bridge, () => project.read(), commit),
-      onLiveOrchestraCommit: (commit) => shared.onOrchestraCommit(commit),
-      getLiveOrchestraHistoryBytes: (ids) => shared.getOrchestraHistoryBytes(ids),
-    }),
-    publishUpdated: () => shared.onProjectEdit(),
-  });
-  const ctx = new MockHistoryContext('live');
-  const request = () => [project.read().documentId!, project.read().revision] as const;
-  const edit = async (text: string) => {
-    const patch =
-      data.getArrangement().getInstrumentById(leadId) instanceof BlueSynthBuilder
-        ? { instrumentText: text }
-        : { text };
-    const result = await history.commit(
-      ctx.nextCommitRequest(...request(), 'Edit Instrument', [
-        { orchestra: { type: 'updateInstrument', assignmentId: leadId, patch } },
-      ]),
-    );
-    expect(result.status).toBe('committed');
-  };
-  const row = () => shared.readLiveOrchestra()!.owners.find((o) => o.publicId === leadId)!;
-  const apply = () => {
-    const snap = shared.readLiveOrchestra()!;
-    return shared.applyLiveOrchestra({
-      owner: row().owner,
-      expectedVersion: row().authored.version,
-      documentId: snap.documentId,
-      generation: snap.generation,
-      correlation: 'apply-' + project.read().revision,
-    });
-  };
-  const accepted = async () => {
-    await vi.waitFor(() => expect(row().pendingCorrelation).toBeNull(), {
-      interval: 5,
-      timeout: 5000,
-    });
-    expect(row().state, row().reason?.message).toBe('current');
-    expect(row().accepted).toEqual(row().authored);
-  };
-
-  const dispose = async () => {
-    await shared.dispose();
-    await bridge.stopEngine(false);
-    await media.dispose();
-    vi.unstubAllEnvs();
-    clearSettingsCache();
-    await rm(dir, { force: true, recursive: true });
-  };
-  return {
-    shared,
-    bridge,
-    project,
-    history,
-    ctx,
-    request,
-    edit,
-    row,
-    apply,
-    accepted,
-    stock,
-    restart,
-    notifyOrchestra,
-    mixerIssue,
-    master,
-    dir,
-    diagnostics: () => diagnostics,
-    dispose,
-  };
-}
-
 staged.each([false, true])(
   'keeps applying and reversing edits in a parked stock session after rejection (mixer %s)',
   async (mixing) => {
@@ -214,8 +73,16 @@ staged.each([false, true])(
       expect(apply().status).toBe('refused');
       expect(row().accepted).toEqual(first);
       if (mixing) {
-        const gate = () => bridge.getChannel('gk_blue_mixgate_applied');
-        const before = await gate();
+        const gate = async () => {
+          const result = await bridge.getClient()!.getMixerRoutingStatus();
+          if (!result.ok) throw new Error(result.message);
+          return result.status.strips.find((strip) => strip.role === 2)?.gate;
+        };
+        // A combined edit publishes the Score and the routed gate independently.
+        // Wait for both before the next Undo or Apply.
+        const scoreRevision = async () => (await shared.observe())!.appliedRevision;
+        const before = await scoreRevision();
+        expect(await gate()).toBe(1);
         const mute = await history.commit(
           ctx.nextCommitRequest(...request(), 'Mute Master', [
             {
@@ -225,14 +92,19 @@ staged.each([false, true])(
           ]),
         );
         expect(mute.status).toBe('committed');
-        await vi.waitFor(async () => expect(await gate()).toBeGreaterThan(before), {
-          timeout: 3000,
-        });
-        const muted = await gate();
+        const waitForGate = (target: number, prior: bigint) =>
+          vi.waitFor(
+            async () => {
+              expect(await gate()).toBe(target);
+              const revision = await scoreRevision();
+              expect(revision).toBeGreaterThan(prior);
+              return revision;
+            },
+            { timeout: 3000 },
+          );
+        const muted = await waitForGate(0, before);
         await history.undo(ctx.nextUndoRequest(...request()));
-        await vi.waitFor(async () => expect(await gate()).toBeGreaterThan(muted), {
-          timeout: 3000,
-        });
+        await waitForGate(1, muted);
         expect(row().accepted).toEqual(first);
       }
       await history.undo(ctx.nextUndoRequest(...request()));
@@ -329,7 +201,7 @@ staged(
     const { shared, row, edit, apply, accepted, master, dispose, diagnostics } = await session(
       data,
       '2',
-      true,
+      { capture: true },
     );
     try {
       expect(updateProjectAudioLifetime('renderOnPlay').ok).toBe(true);
@@ -529,7 +401,7 @@ staged.each(liveEditProfiles)(
       dispose,
       diagnostics,
       master,
-    } = await session(data, drumId, true);
+    } = await session(data, drumId, { capture: true });
     try {
       expect(updateProjectAudioLifetime(lifetime).ok).toBe(true);
       shared.syncProject();
@@ -624,7 +496,7 @@ staged.each([true, false])(
       master,
       dispose,
       diagnostics,
-    } = await session(data, '2', true);
+    } = await session(data, '2', { capture: true });
     try {
       expect(updateProjectAudioLifetime('renderOnPlay').ok).toBe(true);
       shared.syncProject();
@@ -853,7 +725,7 @@ staged('undoes and redoes applied BSB code on the same rolling transport', async
 
 const lifetimes = ['alwaysOn', 'renderOnPlay'] as const;
 staged.each(lifetimes)(
-  'returns to the accepted Score with a pending Send (%s)',
+  'returns to the accepted Score with a pending Send on a fixed mixer (%s)',
   async (lifetime) => {
     const fixture = makeLiveOrchestraFixture({ mixing: true, statefulMixer: false });
     const data = BlueData.loadFromString(fixture.data.saveToString());
@@ -871,7 +743,7 @@ staged.each(lifetimes)(
       dispose,
       diagnostics,
       mixerIssue,
-    } = await session(data, fixture.leadId);
+    } = await session(data, fixture.leadId, { fixedMixer: true });
     try {
       expect(updateProjectAudioLifetime(lifetime).ok).toBe(true);
       shared.syncProject();
@@ -928,7 +800,7 @@ staged.each(lifetimes)(
   15000,
 );
 staged.each(lifetimes)(
-  'keeps Apply and looping independent of pending subchannel and Send edits (%s)',
+  'keeps Apply and looping independent of pending subchannel and Send edits on a fixed mixer (%s)',
   async (lifetime) => {
     const data = await traditionalProject();
     const {
@@ -945,7 +817,7 @@ staged.each(lifetimes)(
       restart,
       stock,
       dispose,
-    } = await session(data, '2');
+    } = await session(data, '2', { fixedMixer: true });
     const mixer = () => project.read().data!.getMixer();
     const commit = async (patch: MixerPatch) => {
       const result = await history.commit(
@@ -1137,7 +1009,7 @@ staged.each(
       master,
       diagnostics,
       dispose,
-    } = await session(data, '2', true);
+    } = await session(data, '2', { capture: true });
     try {
       expect(updateProjectAudioLifetime(lifetime).ok).toBe(true);
       shared.syncProject();
@@ -1265,7 +1137,7 @@ staged(
     const { project, history, request, ctx, shared, row, master, dispose } = await session(
       data,
       '2',
-      true,
+      { capture: true },
     );
     try {
       expect(updateProjectAudioLifetime('renderOnPlay').ok).toBe(true);
@@ -1371,7 +1243,9 @@ staged.each([
     }
     const disk = data.toDiskCSD();
     data.setLoopRendering(true);
-    const { shared, stock, dir, master, dispose, diagnostics } = await session(data, '1', true);
+    const { shared, stock, dir, master, dispose, diagnostics } = await session(data, '1', {
+      capture: true,
+    });
     try {
       expect(updateProjectAudioLifetime('renderOnPlay').ok).toBe(true);
       expect(await shared.play(), shared.status().reason ?? diagnostics()).toBe(true);
@@ -1441,7 +1315,7 @@ staged(
       dir,
       dispose,
       diagnostics,
-    } = await session(data, '3', true);
+    } = await session(data, '3', { capture: true });
     try {
       expect(updateProjectAudioLifetime('renderOnPlay').ok).toBe(true);
       shared.syncProject();

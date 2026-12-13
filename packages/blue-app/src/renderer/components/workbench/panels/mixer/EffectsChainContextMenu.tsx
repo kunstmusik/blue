@@ -19,6 +19,7 @@ interface EffectsChainContextMenuProps {
   isMaster: boolean;
   onPatch: MixerPatcher;
   onAddNewEffect: () => void;
+  onAddSend: () => void;
   onOpenEffectEditor: (entry: MixerEffectEntrySnapshot) => void;
   onOpenSendEditor: (entry: MixerSendEntrySnapshot, chain: MixerChainKind) => void;
   onOpenEditEffectDialog: (entry: MixerEffectEntrySnapshot, chain: MixerChainKind) => void;
@@ -52,6 +53,7 @@ export default function EffectsChainContextMenu({
   isMaster,
   onPatch,
   onAddNewEffect,
+  onAddSend,
   onOpenEffectEditor,
   onOpenSendEditor,
   onOpenEditEffectDialog,
@@ -71,17 +73,7 @@ export default function EffectsChainContextMenu({
         <ContextMenu.Content className="editor-context-menu">
           <MenuItem onSelect={onAddNewEffect}>Add New Effect</MenuItem>
 
-          <MenuItem
-            disabled={isMaster}
-            onSelect={() => {
-              onPatch({
-                type: 'addSend',
-                channelId,
-                chain,
-                sendChannel: 'Master',
-              });
-            }}
-          >
+          <MenuItem disabled={isMaster} onSelect={onAddSend}>
             Add Send
           </MenuItem>
 

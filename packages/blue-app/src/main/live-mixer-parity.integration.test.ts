@@ -552,7 +552,7 @@ it.runIf(Boolean(enabled)).each(profiles)(
         expect(BigInt(detached.sampleFrame) - origin).toBeLessThan(48_000n);
       }
       if (profile === 'whole-CSD Score') {
-        // Leave the retired echo ringing across a step in its authored automation.
+        // Restore after the original automation has advanced beyond the 10 ms fade.
         expect(Number(detached.sampleFrame)).toBeLessThan(48_000);
         await waitFrame(48_000 + 64);
       }
@@ -566,14 +566,20 @@ it.runIf(Boolean(enabled)).each(profiles)(
         await history.redo(context.nextRedoRequest(documentId, project.read().revision)),
       ).toMatchObject({ status: 'committed' });
       const retired = await adopted(3);
-      let finalFrame = Number(retired.sampleFrame) + 480_000 + 64;
+      // Include the standalone timing negative control at frame 33,025,
+      // even when the last edit and its fade both finish much earlier.
+      let finalFrame = Math.max(
+        standaloneClips ? 48_000 : 0,
+        Number(retired.sampleFrame) + 480 + 64,
+      );
       if (verifyRetirement) {
         await commit('Remove history-free waveshaper', {
           mixer: { type: 'removeChainEntry', channelId, chain: 'post', entryId: shapeId },
         });
         const shapeRemoved = await adopted(4);
-        finalFrame = Math.max(finalFrame, Number(shapeRemoved.sampleFrame) + 480_000 + 64);
-        await waitFrame(finalFrame);
+        finalFrame = Math.max(finalFrame, Number(shapeRemoved.sampleFrame) + 480 + 64);
+        // Restore just before the late automation step at 11 seconds.
+        await waitFrame(Math.max(finalFrame, Number(origin) + 480_000));
         expect(await client.getMixerRevisionStatus()).toMatchObject({
           ok: true,
           status: { audibleRevision: 5n, draining: 0, cold: true, coldOwned: 0 },

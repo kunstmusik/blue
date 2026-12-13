@@ -13,6 +13,7 @@ import {
 import { reconcileMixerWithArrangement } from '../shared/project-editor/snapshot-mixer-orchestra';
 import { EngineBridge } from './engine-bridge';
 import { EngineRuntimeService } from './engine-runtime';
+import { useFixedMixerPeer } from './fixed-mixer-test-support';
 import { reconcileLiveMixerCommit } from './live-mixer-commit';
 import { ensureMixerEditorIdentities, liveMixerStartup } from './live-mixer-project';
 import { clearSettingsCache, setSettingsFilePathForTesting } from './program-settings-store';
@@ -37,7 +38,7 @@ const window = {
 } as never;
 
 it.runIf(Boolean(enginePath || process.env.BLUE_REQUIRE_LIVE_MIXER_TESTS === '1'))(
-  'reopens a Mixer after losing the sidecar during retirement and ignores its delayed receipt',
+  'reopens the Mixer after losing the sidecar with a delayed removal receipt',
   async () => {
     if (!enginePath || !existsSync(enginePath))
       throw new Error('Set BLUE_ENGINE_PATH to the Mixer sidecar.');
@@ -51,6 +52,7 @@ it.runIf(Boolean(enginePath || process.env.BLUE_REQUIRE_LIVE_MIXER_TESTS === '1'
       getSettingsEnginePath: () => enginePath,
       getCsoundLibraryPath: () => process.env.CSOUND_LIBRARY_PATH ?? '',
     });
+    useFixedMixerPeer(runtime);
     const bridge = new EngineBridge(window, enginePath, undefined, undefined, 'realtime', runtime);
     const project = new ProjectSession();
     const history = new ProjectHistory({
@@ -146,11 +148,11 @@ it.runIf(Boolean(enginePath || process.env.BLUE_REQUIRE_LIVE_MIXER_TESTS === '1'
         expect(adoption).toMatchObject({ ok: true, receipt: { outcome: 'applied' } });
         expect(await oldClient.getMixerRevisionStatus()).toMatchObject({
           ok: true,
-          status: { audibleRevision: 1n, draining: 1 },
+          status: { audibleRevision: 1n },
         });
       });
       await writeFile(path, project.read().data!.saveToString());
-      // End only the sidecar spawned by this test while its old DSP is draining.
+      // End the old sidecar before the host can consume the removal receipt.
       expect(oldSession.getChildProcess()?.kill()).toBe(true);
       await oldSession.awaitExit();
       await vi.waitFor(() => expect(bridge.getActiveSession()).toBeNull());

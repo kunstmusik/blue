@@ -12,6 +12,7 @@ import {
   collectSharedScoreAudioReaders,
   TrackLayerGroup,
   getClipPlaybackProfile,
+  getMixerOwnerParameters,
   isSyncedAudioClipMode,
   needsPreparedClipAudio,
   prepareSharedScore,
@@ -20,6 +21,7 @@ import {
   type AudioLayoutManifest,
   type BlueData,
   type LiveMixerCompileOptions,
+  type Mixer,
   type RenderCsdResult,
 } from '@blue/data';
 import type {
@@ -112,6 +114,8 @@ interface Graph {
   orchestra?: LiveOrchestraReconciliation;
   orchestraDirectory?: string | null;
   routingPending?: boolean;
+  readonly installedMixer?: Mixer;
+  readonly liveMixerControlChannels?: ReadonlySet<string>;
   fixedSources?: Map<string, string>;
   handle: SharedPlaybackEngineHandle;
   prepared: Eligible;
@@ -172,14 +176,14 @@ function orchestraOptions(graph: Graph): LiveOrchestraCompileOptions | undefined
 
 function projectForGraph(graph: Graph, data: BlueData): BlueData {
   const projected = graph.orchestra?.projectForPlayback(data) ?? data;
-  if (!graph.routingPending || !graph.orchestra) return projected;
+  if (!graph.routingPending && !graph.installedMixer) return projected;
   // Only the fixed layout participates in compilation. Live controls and effect
   // publication still go through their existing writers, never this snapshot.
-  const startup = graph.orchestra.startupSnapshot;
-  if (projected.getMixer().isEnabled() !== startup.getMixer().isEnabled()) return projected;
+  const startup = graph.installedMixer ?? graph.orchestra?.startupSnapshot.getMixer();
+  if (!startup || projected.getMixer().isEnabled() !== startup.isEnabled()) return projected;
   const detached = projected === data ? data.deepCopy('history') : projected;
   if (projected === data) transferProjectEditorIdentities(data, detached);
-  detached.setMixer(startup.getMixer());
+  detached.setMixer(startup);
   return detached;
 }
 
@@ -208,6 +212,12 @@ interface SharedProjectPlaybackDeps {
   prepareMedia: ClipStretchPreparation;
   notify(status: SharedPlaybackStatus): void;
   onMixerIssue?: (issue: LiveMixerIssue) => void;
+  registerRuntimePerformance?(
+    data: BlueData,
+    render: RenderCsdResult,
+    bridge: EngineBridge,
+    isCurrent: () => boolean,
+  ): () => void;
   restartStockLoop?: () => void;
 }
 
@@ -445,7 +455,6 @@ export class SharedProjectPlayback {
     const current = new Map(snapshot?.owners.map((row) => [row.owner.key, row]));
     const bridge = this.deps.bridge();
     const reason =
-      bridge?.liveOrchestraDisabledReason?.() ??
       graph?.prepared.startup.liveOrchestraUnavailable ??
       (!bridge?.supportsLiveOrchestra?.()
         ? 'Use a Blue Engine with live Orchestra support and reopen audio.'
@@ -781,6 +790,15 @@ export class SharedProjectPlayback {
           clipReaderEntries(clips),
           (entry) => this.deps.bridge()?.isMixerEffectAudible?.(entry) ?? true,
         );
+        // The generation's mixer controls already have a live writer. A
+        // Score publication can carry the frozen startup mixer for dependency
+        // checks and must not replay that snapshot's old fader values.
+        const liveMixerControls = graph.liveMixerControlChannels;
+        if (liveMixerControls) {
+          candidate.fixedChannels = candidate.fixedChannels?.filter(
+            ({ name }) => !liveMixerControls.has(name),
+          );
+        }
         let admittedRevision = false;
         const submit = async (next: RuntimeScoreSharedCandidate) => {
           if (!current() || !stillRequested())
@@ -1874,8 +1892,25 @@ export class SharedProjectPlayback {
         throw new Error('Project audio preparation was cancelled.');
       }
       startupAdmitted = true;
+      const mixerParameterIds = this.deps.registerRuntimePerformance
+        ? new Set(
+            getMixerOwnerParameters(data.getMixer()).map((parameter) => parameter.getUniqueId()),
+          )
+        : undefined;
+      const liveMixerControlChannels =
+        mixerParameterIds &&
+        new Set(
+          (prepared.startup.parameters ?? []).flatMap((parameter) => {
+            const name = parameter.getCompilationVarName();
+            return name && mixerParameterIds.has(parameter.getUniqueId()) ? [name] : [];
+          }),
+        );
       const graph: Graph = {
+        liveMixerControlChannels,
         startupTrackIds: prepared.trackIds,
+        installedMixer: prepared.startup.liveMixer?.routing
+          ? (data.getMixer().deepCopy('history') as Mixer)
+          : undefined,
         handle,
         keys,
         prepared,
@@ -1969,6 +2004,12 @@ export class SharedProjectPlayback {
         graph.orchestra = runtime;
         signal.addEventListener('abort', () => runtime.dispose(), { once: true });
       }
+      const releaseRuntimePerformance = this.deps.registerRuntimePerformance?.(
+        data,
+        prepared.startup,
+        bridge,
+        () => isCurrent() && this.graph === graph,
+      );
       this.publishOrchestra();
       let captured: RuntimeScoreSharedSnapshot | undefined;
       return {
@@ -1980,6 +2021,7 @@ export class SharedProjectPlayback {
           return snapshot;
         },
         dispose: async () => {
+          releaseRuntimePerformance?.();
           if (capturePath) await graph.orchestra?.pollInitializationFailures();
           graph.orchestra?.dispose();
           if (this.graph === graph) {

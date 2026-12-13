@@ -48,6 +48,7 @@ import {
   prepareRuntimeScore,
   type RuntimeScorePreparation,
   type LiveMixerCompileOptions,
+  Send,
 } from '@blue/data';
 import { buildBatchedEngineOutputPayload, type EngineOutputChunk } from '../shared/io-provider';
 import { buildMeterBindingMapPayload } from './meter-binding';
@@ -172,7 +173,8 @@ import {
   type BlueX7EffectiveValuesRequest,
 } from '../shared/project-editor/contract';
 import {
-  getKnownMixerChannelSnapshotId,
+  getKnownMixerEntrySnapshotId,
+  getMixerChannelSnapshotId,
   getLiveOrchestraTrackKey,
   getRuntimeScoreSourceIdentity,
   transferProjectEditorIdentities,
@@ -634,6 +636,7 @@ function broadcastLiveMixerIssue(issue: LiveMixerIssue): void {
 const projectRuntimeReconciliation = new ProjectRuntimeReconciliation({
   onLiveOrchestraCommit: (commit) => sharedProjectPlayback.onOrchestraCommit(commit),
   getLiveOrchestraHistoryBytes: (ids) => sharedProjectPlayback.getOrchestraHistoryBytes(ids),
+  previewLiveRoute: (key, value, current) => engineBridge?.previewLiveRoute(key, value, current),
   onLiveMixerCommit: (commit) =>
     reconcileLiveMixerCommit(engineBridge, () => projectSession.read(), commit),
   resolveRuntimeScoreGateChange: (kind) => {
@@ -1341,6 +1344,24 @@ const sharedProjectPlayback = new SharedProjectPlayback({
     sendProjectAudioStatusToSettings(status);
   },
   onMixerIssue: broadcastLiveMixerIssue,
+  registerRuntimePerformance: (data, render, bridge, isCurrent) => {
+    syncCompiledRuntimeParameterNames(
+      data.getArrangement(),
+      data.getMixer(),
+      render.parameters,
+      data.getScore(),
+      render.liveMixer,
+    );
+    const generation = registerRealtimePerformance(data, render, bridge, {
+      sharedCurrent: isCurrent,
+    });
+    broadcastRuntimePerformanceCleared('timeline');
+    return () => {
+      if (timelinePerformanceGeneration !== generation) return;
+      activePlaybackDocumentId = null;
+      invalidateTimelinePerformanceGeneration();
+    };
+  },
 });
 const clipPlayback = new ClipPlaybackController({
   playbackProject: (data) => sharedProjectPlayback.playbackProject(data),
@@ -2445,8 +2466,6 @@ function createWindow(): void {
     engineRuntimeService,
     {
       liveMixerEnabled: !directMixerDeviceBaseline,
-      // Packaged qualification remains opt-in until device testing is complete.
-      liveOrchestraEnabled: !app.isPackaged || process.env.BLUE_TEST_LIVE_ORCHESTRA === '1',
     },
   );
   engineBridge.setPlaybackStateChangeCallback(() => publishTrackEditorRuntimeStatus());
@@ -4282,6 +4301,7 @@ function startRuntimeScorePublication(
         liveMixer: initial.startup.liveMixer
           ? {
               ...compileLiveMixer,
+              routing: Boolean(initial.startup.liveMixer.routing),
               coldInstrumentBank: initial.startup.liveMixer.coldInstrumentBank,
             }
           : undefined,
@@ -4690,7 +4710,7 @@ async function startPlayback(
       activeAuditionPlayback = false;
       return false;
     }
-    registerRealtimePerformance(data, preparedRender, engineBridge, fixedForPerformance);
+    registerRealtimePerformance(data, preparedRender, engineBridge, { fixedForPerformance });
     registeredPerformance = true;
     beginPublication?.();
     broadcastRuntimePerformanceCleared('timeline');
@@ -4715,18 +4735,26 @@ function registerRealtimePerformance(
   data: BlueData,
   render: ReturnType<BlueData['toRealtimePlaybackCSD']>,
   bridgedEngine: EngineBridge,
-  fixedForPerformance?: RuntimeScoreFixedChannels,
-): void {
+  {
+    fixedForPerformance,
+    sharedCurrent,
+  }: {
+    fixedForPerformance?: RuntimeScoreFixedChannels;
+    sharedCurrent?: () => boolean;
+  } = {},
+): number {
   const parameters = render.parameters;
 
-  activePlaybackDocumentId = activeAuditionPlayback ? null : projectSession.read().documentId;
+  if (!sharedCurrent) {
+    activePlaybackDocumentId = activeAuditionPlayback ? null : projectSession.read().documentId;
+  }
   timelinePerformanceGeneration += 1;
   const timelineGeneration = timelinePerformanceGeneration;
   const timelineSession = bridgedEngine?.getActiveSession() ?? null;
   const expectedTimelineGeneration = timelineGeneration;
   const isTimelineGenerationCurrent = (): boolean =>
     timelinePerformanceGeneration === expectedTimelineGeneration &&
-    Boolean(bridgedEngine?.isCurrentlyPlaying()) &&
+    (sharedCurrent ? sharedCurrent() : bridgedEngine.isCurrentlyPlaying()) &&
     timelineSession !== null &&
     bridgedEngine?.getActiveSession() === timelineSession;
   const timelineEngineClient = bridgedEngine.getClient();
@@ -4815,7 +4843,7 @@ function registerRealtimePerformance(
     render.blueX7Bindings,
     render.pannerBindings,
   );
-  if (render.mixerGateBindings) {
+  if (!sharedCurrent && render.mixerGateBindings) {
     timelineGatePublisher.setBindings('timeline', render.mixerGateBindings, {
       generation: timelineGeneration,
       io: timelineGateIO,
@@ -4837,9 +4865,11 @@ function registerRealtimePerformance(
     timelineBindings,
     {
       runtimeScoreOwned: runtimeScorePlaybackDocumentId !== null,
+      sharedScoreOwned: Boolean(sharedCurrent),
       fixedChannels: fixedForPerformance,
     },
   );
+  return timelineGeneration;
 }
 
 /**
@@ -4992,8 +5022,10 @@ async function stopPlaybackInternal(): Promise<void> {
   activeAuditionPlayback = false;
   activePlaybackDocumentId = null;
   clipPlayback.reset();
-  invalidateTimelinePerformanceGeneration();
-  if (!(await sharedProjectPlayback.stop()) && engineBridge) await engineBridge.stopPlayback();
+  if (!(await sharedProjectPlayback.stop())) {
+    invalidateTimelinePerformanceGeneration();
+    await engineBridge?.stopPlayback();
+  }
   endAuditionAudio(auditionOwner);
   clearOrFlushTimelineOutputBatch?.(false);
 }
@@ -7652,7 +7684,20 @@ const mixerGainPreviewAdapter = new MixerGainPreviewAdapter({
   getCurrentRevision: () => getCurrentProjectRevision(),
   getChannel: (channelId) => getProjectMixerChannelBySnapshotId(channelId),
   getChannelOwnerKey: (channel) =>
-    getKnownMixerChannelSnapshotId(channel as import('@blue/data').Channel) ?? channel.getName(),
+    getMixerChannelSnapshotId(channel as import('@blue/data').Channel),
+  getCurrentSessionId: getCurrentProjectSessionId,
+  getSendAmount: (channelId, entryId) => {
+    const channel = getProjectMixerChannelBySnapshotId(channelId);
+    if (!channel || getMixerChannelSnapshotId(channel) !== channelId) return undefined;
+    for (const entry of [...channel.getPreEffects(), ...channel.getPostEffects()]) {
+      if (!(entry instanceof Send) || getKnownMixerEntrySnapshotId(entry) !== entryId) continue;
+      return {
+        amount: entry.getLevel(),
+        automated: entry.getLevelParameter().isAutomationEnabled(),
+      };
+    }
+    return undefined;
+  },
   previewChannelValue: (args) => projectRuntimeReconciliation.previewChannelValue(args),
   drainPreviews: (gestureId) => projectRuntimeReconciliation.drainPreviews(gestureId),
   getActivePerformanceGenerations: () => [
@@ -7665,7 +7710,8 @@ const mixerPreviewSenders = new WeakSet<Electron.WebContents>();
 function trackMixerPreviewSender(sender: Electron.WebContents): void {
   if (sender.isDestroyed() || mixerPreviewSenders.has(sender)) return;
   mixerPreviewSenders.add(sender);
-  sender.once('destroyed', () => mixerGainPreviewAdapter.onSenderDestroyed(sender.id));
+  const senderId = sender.id;
+  sender.once('destroyed', () => mixerGainPreviewAdapter.onSenderDestroyed(senderId));
 }
 
 ipcRegistration.handle('send-mixer-realtime-level-update', async (event, update: unknown) => {
@@ -7676,6 +7722,15 @@ ipcRegistration.handle('send-mixer-realtime-level-update', async (event, update:
 ipcRegistration.handle('send-mixer-realtime-pan-update', async (event, update: unknown) => {
   trackMixerPreviewSender(event.sender);
   return mixerGainPreviewAdapter.handlePanUpdate(event.sender.id, update);
+});
+
+ipcRegistration.handle('send-mixer-realtime-send-update', async (event, update: unknown) => {
+  const window = BrowserWindow.fromWebContents(event.sender);
+  if (!window || window.isDestroyed() || event.senderFrame !== event.sender.mainFrame) {
+    return { status: 'rejected', reason: 'Sender is unavailable' };
+  }
+  trackMixerPreviewSender(event.sender);
+  return mixerGainPreviewAdapter.handleSendUpdate(event.sender.id, update);
 });
 
 ipcRegistration.handle(

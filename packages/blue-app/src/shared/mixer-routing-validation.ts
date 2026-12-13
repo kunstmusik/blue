@@ -1,4 +1,13 @@
-import type { MixerSnapshot, MixerChannelSnapshot, MixerSendEntrySnapshot } from './project-editor';
+import {
+  Send,
+  type Mixer,
+  validateLiveRouting,
+  type Channel,
+  type LiveRoutingIssue,
+  type LiveRoutingStrip,
+} from '@blue/data';
+import { getMixerChannelSnapshotId, getMixerEntrySnapshotId } from './project-editor/identity';
+import type { MixerSnapshot, MixerChannelSnapshot } from './project-editor';
 
 export interface MixerRoutingValidationResult {
   issues: MixerRoutingIssue[];
@@ -6,315 +15,232 @@ export interface MixerRoutingValidationResult {
 
 export interface MixerRoutingIssue {
   severity: 'warning' | 'error';
-  code: 'self-output' | 'self-send' | 'feedback-risk' | 'missing-target' | 'invalid-paste-target';
+  code:
+    | 'self-output'
+    | 'self-send'
+    | 'feedback-risk'
+    | 'missing-target'
+    | 'invalid-paste-target'
+    | 'invalid-route';
   channelId: string;
   entryId?: string;
   targetName?: string;
   message: string;
 }
 
-function resolveChannelNameToId(mixer: MixerSnapshot, name: string): string {
-  if (name === mixer.master.name) return mixer.master.id;
-  const sub = mixer.subChannels.find((ch) => ch.name === name);
-  if (sub) return sub.id;
-  const inst = getSourceChannels(mixer).find((ch) => ch.name === name);
-  if (inst) return inst.id;
-  return name;
+function mixerChannels(mixer: MixerSnapshot): MixerChannelSnapshot[] {
+  return [
+    ...mixer.channelListGroups.flatMap((group) => group.channels),
+    ...mixer.channels,
+    ...mixer.subChannels,
+    mixer.master,
+  ];
 }
 
-function resolveRoutingTarget(
-  mixer: MixerSnapshot,
-  target: string,
-): { id: string; channel: MixerChannelSnapshot | null } {
-  const byId = findChannelById(mixer, target);
-  if (byId) return { id: target, channel: byId };
-  const byName = findChannelByName(mixer, target);
-  if (byName) return { id: byName.id, channel: byName };
-  return { id: target, channel: null };
+function snapshotGraph(mixer: MixerSnapshot): LiveRoutingStrip[] {
+  return mixerChannels(mixer).map((channel) => ({
+    id: channel.id,
+    role:
+      channel.channelKind === 'master'
+        ? 'master'
+        : channel.channelKind === 'subChannel'
+          ? 'return'
+          : 'source',
+    name: channel.name,
+    output: channel.outChannel,
+    sends: [...channel.preChain, ...channel.postChain].flatMap((entry) =>
+      entry.kind === 'send'
+        ? [
+            {
+              id: entry.entryId,
+              destination: entry.sendChannel,
+              amount: entry.level,
+              enabled: entry.enabled,
+            },
+          ]
+        : [],
+    ),
+  }));
+}
+
+function authoredGraph(mixer: Mixer): LiveRoutingStrip[] {
+  const strip = (channel: Channel, role: LiveRoutingStrip['role']): LiveRoutingStrip => ({
+    id: getMixerChannelSnapshotId(channel),
+    role,
+    name: channel.getName(),
+    output: channel.getOutChannel(),
+    sends: [...channel.getPreEffects(), ...channel.getPostEffects()].flatMap((entry) =>
+      entry instanceof Send
+        ? [
+            {
+              id: getMixerEntrySnapshotId(entry),
+              destination: entry.getSendChannel(),
+              amount: entry.getLevel(),
+              enabled: entry.isEnabled(),
+            },
+          ]
+        : [],
+    ),
+  });
+  return [
+    ...mixer.getAllSourceChannels().map((channel) => strip(channel, 'source')),
+    ...mixer.getSubChannels().map((channel) => strip(channel, 'return')),
+    strip(mixer.getMaster(), 'master'),
+  ];
+}
+
+function firstNewIssue(
+  before: readonly LiveRoutingIssue[],
+  after: readonly LiveRoutingIssue[],
+): LiveRoutingIssue | undefined {
+  const key = (issue: LiveRoutingIssue) =>
+    JSON.stringify([issue.code, issue.channelId, issue.entryId, issue.destination, issue.message]);
+  const baseline = new Set(before.map(key));
+  return after.find((issue) => !baseline.has(key(issue)));
+}
+
+/** Keep unrelated legacy defects intact and accept corrective edits. */
+export function validateAuthoredMixerChange(before: Mixer, after: Mixer): string | undefined {
+  return firstNewIssue(
+    validateLiveRouting(authoredGraph(before)),
+    validateLiveRouting(authoredGraph(after)),
+  )?.message;
+}
+
+function displayIssue(
+  issue: LiveRoutingIssue,
+  channels: readonly LiveRoutingStrip[],
+  existing: boolean,
+): MixerRoutingIssue {
+  const source = channels.find((channel) => channel.id === issue.channelId);
+  let code: MixerRoutingIssue['code'] = 'invalid-route';
+  let message = issue.message;
+  if (issue.code === 'cycle') {
+    code = 'feedback-risk';
+  }
+  if (issue.code === 'invalid-destination' || issue.code === 'cycle') {
+    if (source?.name === issue.destination && source?.role !== 'master') {
+      code = issue.entryId === undefined ? 'self-output' : 'self-send';
+    } else if (issue.code === 'invalid-destination') {
+      if (
+        channels.some((channel) => channel.role === 'source' && channel.name === issue.destination)
+      ) {
+        code = 'invalid-paste-target';
+        message = issue.entryId
+          ? 'Cannot send to an instrument channel'
+          : 'Cannot output to an instrument channel';
+      } else {
+        code = 'missing-target';
+      }
+    }
+  }
+  return {
+    code,
+    message,
+    severity: existing && code === 'feedback-risk' ? 'warning' : 'error',
+    channelId: issue.channelId,
+    entryId: issue.entryId,
+    targetName: issue.destination,
+  };
 }
 
 export function validateMixerRouting(mixer: MixerSnapshot): MixerRoutingValidationResult {
-  const issues: MixerRoutingIssue[] = [];
-  const allChannels = getAllChannels(mixer);
+  const graph = snapshotGraph(mixer);
+  return { issues: validateLiveRouting(graph).map((issue) => displayIssue(issue, graph, true)) };
+}
 
-  for (const channel of allChannels) {
-    validateChannelOutput(mixer, channel, issues);
-    validateChannelSends(mixer, channel, issues);
+function validateTarget(
+  graph: readonly LiveRoutingStrip[],
+  before: readonly LiveRoutingIssue[],
+  channelId: string,
+  target: string,
+  kind: 'output' | 'send',
+  entryId?: string,
+): MixerRoutingIssue | null {
+  const source = graph.find((strip) => strip.id === channelId);
+  if (!source || source.role === 'master') {
+    return {
+      code: 'invalid-route',
+      channelId,
+      message: 'The source channel is unavailable',
+      severity: 'error',
+    };
   }
-
-  validateFeedbackLoops(mixer, issues);
-
-  return { issues };
+  // Preserve the current output's legacy diagnostic if it is still invalid.
+  const existingOutput =
+    kind === 'output' && source.output === target
+      ? before.find((issue) => issue.channelId === channelId && issue.entryId === undefined)
+      : undefined;
+  if (existingOutput) return displayIssue(existingOutput, graph, false);
+  const add = { id: 'proposed-send', destination: target, amount: 0, enabled: false };
+  while (graph.some((strip) => strip.sends.some((send) => send.id === add.id))) add.id += ':';
+  const updated =
+    kind === 'output'
+      ? { ...source, output: target }
+      : {
+          ...source,
+          sends: entryId
+            ? source.sends.map((send) =>
+                send.id === entryId ? { ...send, destination: target } : send,
+              )
+            : [...source.sends, add],
+        };
+  // A label is resolved as a label, even when it has the shape of an editor ID.
+  const after = graph.map((strip) => (strip === source ? updated : strip));
+  const issue = firstNewIssue(before, validateLiveRouting(after));
+  return issue ? displayIssue(issue, graph, false) : null;
 }
 
 export function validateSendTarget(
   mixer: MixerSnapshot,
   sourceChannelId: string,
-  targetNameOrId: string,
+  targetName: string,
+  entryId?: string,
 ): MixerRoutingIssue | null {
-  const resolved = resolveRoutingTarget(mixer, targetNameOrId);
-
-  if (sourceChannelId === resolved.id) {
-    const channel = findChannelById(mixer, sourceChannelId);
-    return {
-      severity: 'error',
-      code: 'self-send',
-      channelId: sourceChannelId,
-      targetName: targetNameOrId,
-      message: `Cannot send from "${channel?.name ?? sourceChannelId}" to itself`,
-    };
-  }
-
-  if (!resolved.channel) {
-    return {
-      severity: 'error',
-      code: 'missing-target',
-      channelId: sourceChannelId,
-      targetName: targetNameOrId,
-      message: `Target channel "${targetNameOrId}" does not exist`,
-    };
-  }
-
-  if (resolved.channel.channelKind === 'instrument') {
-    return {
-      severity: 'error',
-      code: 'invalid-paste-target',
-      channelId: sourceChannelId,
-      targetName: targetNameOrId,
-      message: 'Cannot send to an instrument channel',
-    };
-  }
-
-  return null;
+  const graph = snapshotGraph(mixer);
+  return validateTarget(
+    graph,
+    validateLiveRouting(graph),
+    sourceChannelId,
+    targetName,
+    'send',
+    entryId,
+  );
 }
 
 export function validateOutputTarget(
   mixer: MixerSnapshot,
   channelId: string,
-  outChannel: string,
+  targetName: string,
 ): MixerRoutingIssue | null {
-  const resolved = resolveRoutingTarget(mixer, outChannel);
+  const graph = snapshotGraph(mixer);
+  return validateTarget(graph, validateLiveRouting(graph), channelId, targetName, 'output');
+}
 
-  if (channelId === resolved.id) {
-    return {
-      severity: 'error',
-      code: 'self-output',
-      channelId,
-      targetName: outChannel,
-      message: 'A channel cannot output to itself',
-    };
-  }
-
-  if (!resolved.channel) {
-    return {
-      severity: 'error',
-      code: 'missing-target',
-      channelId,
-      targetName: outChannel,
-      message: `Output target "${outChannel}" does not exist`,
-    };
-  }
-
-  return null;
+function validTargets(
+  mixer: MixerSnapshot,
+  channelId: string,
+  kind: 'output' | 'send',
+  entryId?: string,
+): MixerChannelSnapshot[] {
+  const graph = snapshotGraph(mixer);
+  const before = validateLiveRouting(graph);
+  return [...mixer.subChannels, mixer.master].filter(
+    (candidate) => !validateTarget(graph, before, channelId, candidate.name, kind, entryId),
+  );
 }
 
 export function getValidOutputTargets(
   mixer: MixerSnapshot,
   channelId: string,
 ): MixerChannelSnapshot[] {
-  const source = findChannelById(mixer, channelId);
-  const sourceName = source?.name ?? channelId;
-
-  return getAllChannels(mixer).filter((candidate) => {
-    if (candidate.id === channelId) return false;
-    if (candidate.channelKind === 'instrument') return false;
-    return isPossibleOut(mixer, candidate, sourceName, new Set());
-  });
+  return validTargets(mixer, channelId, 'output');
 }
 
 export function getValidSendTargets(
   mixer: MixerSnapshot,
-  sourceChannelId: string,
+  channelId: string,
+  entryId?: string,
 ): MixerChannelSnapshot[] {
-  const source = findChannelById(mixer, sourceChannelId);
-  const sourceName = source?.name ?? sourceChannelId;
-
-  return getAllChannels(mixer).filter((candidate) => {
-    if (candidate.id === sourceChannelId) return false;
-    if (candidate.channelKind === 'instrument') return false;
-    return isPossibleOut(mixer, candidate, sourceName, new Set());
-  });
-}
-
-function isPossibleOut(
-  mixer: MixerSnapshot,
-  candidate: MixerChannelSnapshot,
-  sourceName: string,
-  visited: Set<string>,
-): boolean {
-  if (candidate.name === sourceName) {
-    return false;
-  }
-
-  if (visited.has(candidate.id)) {
-    return true;
-  }
-  visited.add(candidate.id);
-
-  const sends = [...candidate.preChain, ...candidate.postChain].filter(
-    (entry): entry is MixerSendEntrySnapshot => entry.kind === 'send',
-  );
-
-  for (const send of sends) {
-    if (send.sendChannel === sourceName) {
-      return false;
-    }
-
-    const sendChannel = send.sendChannel;
-    if (sendChannel && sendChannel !== mixer.master.name) {
-      const next = findChannelByName(mixer, sendChannel);
-      if (next && !isPossibleOut(mixer, next, sourceName, visited)) {
-        return false;
-      }
-    }
-  }
-
-  const outChannel = candidate.outChannel;
-  if (outChannel === sourceName) {
-    return false;
-  }
-
-  if (!outChannel || outChannel === mixer.master.name) {
-    return true;
-  }
-
-  const next = findChannelByName(mixer, outChannel);
-  if (!next) {
-    return true;
-  }
-
-  return isPossibleOut(mixer, next, sourceName, visited);
-}
-
-function getAllChannels(mixer: MixerSnapshot): MixerChannelSnapshot[] {
-  return [...getSourceChannels(mixer), ...mixer.subChannels, mixer.master];
-}
-
-function getSourceChannels(mixer: MixerSnapshot): MixerChannelSnapshot[] {
-  const groupedChannels = mixer.channelListGroups.flatMap((group) => group.channels);
-  return [...groupedChannels, ...mixer.channels];
-}
-
-function findChannelById(mixer: MixerSnapshot, channelId: string): MixerChannelSnapshot | null {
-  return getAllChannels(mixer).find((ch) => ch.id === channelId) ?? null;
-}
-
-function findChannelByName(mixer: MixerSnapshot, name: string): MixerChannelSnapshot | null {
-  return getAllChannels(mixer).find((ch) => ch.name === name) ?? null;
-}
-
-function validateChannelOutput(
-  mixer: MixerSnapshot,
-  channel: MixerChannelSnapshot,
-  issues: MixerRoutingIssue[],
-): void {
-  if (!channel.outChannel) return;
-
-  const issue = validateOutputTarget(mixer, channel.id, channel.outChannel);
-  if (issue) {
-    issues.push(issue);
-  }
-}
-
-function validateChannelSends(
-  mixer: MixerSnapshot,
-  channel: MixerChannelSnapshot,
-  issues: MixerRoutingIssue[],
-): void {
-  const allSends = [...channel.preChain, ...channel.postChain].filter(
-    (entry): entry is MixerSendEntrySnapshot => entry.kind === 'send',
-  );
-
-  for (const send of allSends) {
-    if (!send.sendChannel) continue;
-
-    const issue = validateSendTarget(mixer, channel.id, send.sendChannel);
-    if (issue) {
-      issues.push({ ...issue, entryId: send.entryId });
-    }
-  }
-}
-
-function validateFeedbackLoops(mixer: MixerSnapshot, issues: MixerRoutingIssue[]): void {
-  const adjacency = buildSendAdjacency(mixer);
-
-  const visited = new Set<string>();
-  const recursionStack = new Set<string>();
-  const allChannelIds = getAllChannels(mixer).map((ch) => ch.id);
-
-  for (const channelId of allChannelIds) {
-    if (detectCycle(channelId, adjacency, visited, recursionStack)) {
-      const channel = findChannelById(mixer, channelId);
-      issues.push({
-        severity: 'warning',
-        code: 'feedback-risk',
-        channelId,
-        targetName: channelId,
-        message: `Channel "${channel?.name ?? channelId}" is part of a potential feedback loop`,
-      });
-    }
-  }
-}
-
-function buildSendAdjacency(mixer: MixerSnapshot): Map<string, Set<string>> {
-  const adjacency = new Map<string, Set<string>>();
-  const allChannels = getAllChannels(mixer);
-
-  for (const channel of allChannels) {
-    if (!adjacency.has(channel.id)) {
-      adjacency.set(channel.id, new Set());
-    }
-
-    if (channel.outChannel) {
-      const outId = resolveChannelNameToId(mixer, channel.outChannel);
-      adjacency.get(channel.id)!.add(outId);
-    }
-
-    const sends = [...channel.preChain, ...channel.postChain].filter(
-      (entry): entry is MixerSendEntrySnapshot => entry.kind === 'send' && entry.enabled,
-    );
-    for (const send of sends) {
-      if (send.sendChannel) {
-        const sendId = resolveChannelNameToId(mixer, send.sendChannel);
-        adjacency.get(channel.id)!.add(sendId);
-      }
-    }
-  }
-
-  return adjacency;
-}
-
-function detectCycle(
-  nodeId: string,
-  adjacency: Map<string, Set<string>>,
-  visited: Set<string>,
-  recursionStack: Set<string>,
-): boolean {
-  if (recursionStack.has(nodeId)) return true;
-  if (visited.has(nodeId)) return false;
-
-  visited.add(nodeId);
-  recursionStack.add(nodeId);
-
-  const neighbors = adjacency.get(nodeId);
-  if (neighbors) {
-    for (const neighbor of neighbors) {
-      if (detectCycle(neighbor, adjacency, visited, recursionStack)) {
-        return true;
-      }
-    }
-  }
-
-  recursionStack.delete(nodeId);
-  return false;
+  return validTargets(mixer, channelId, 'send', entryId);
 }

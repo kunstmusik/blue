@@ -1,8 +1,12 @@
-import { readLiveMixerEffectStringValue, type Effect } from '@blue/data';
 import type { ProjectDocumentPatch } from '../shared/project-editor/contract';
-import { getBsbWidgetSnapshotId } from '../shared/project-editor/identity';
+import { Send, readLiveMixerEffectStringValue, type Effect } from '@blue/data';
+import {
+  getBsbWidgetSnapshotId,
+  getKnownMixerEntrySnapshotId,
+  getMixerChannelSnapshotId,
+} from '../shared/project-editor/identity';
 import type { EngineBridge } from './engine-bridge';
-import { findMixerEffect, liveMixerMoveIdentity } from './live-mixer-project';
+import { findMixerEffect, liveMixerMoveIdentity, projectMixerChannels } from './live-mixer-project';
 import {
   extractPatchRuntimeWork,
   isMixerTopologyRuntimePatch,
@@ -95,12 +99,78 @@ export function reconcileLiveMixerCommit(
     return false;
   };
   const scalar = patches.map(isScalarEffectPatch);
-  const mixerOnly =
-    patches.length > 0 &&
-    patches.every((patch, i) => scalar[i] || isMixerTopologyRuntimePatch(patch));
+  const routes = bridge.hasLiveMixerRouting?.();
+  const routedSendKeys = new Set<string>();
+  if (routes) {
+    for (const channel of projectMixerChannels(data)) {
+      const channelId = getMixerChannelSnapshotId(channel);
+      for (const entry of [...channel.getPreEffects(), ...channel.getPostEffects()]) {
+        if (!(entry instanceof Send)) continue;
+        const entryId = getKnownMixerEntrySnapshotId(entry);
+        if (
+          entryId &&
+          (bridge.hasScopedSend?.(channelId, entryId) ||
+            entry.getLevelParameter().isAutomationEnabled())
+        ) {
+          routedSendKeys.add(`${channelId}:${entryId}`);
+        }
+      }
+    }
+  }
+  const isRoute = (patch: ProjectDocumentPatch) => {
+    if (isMixerTopologyRuntimePatch(patch)) return true;
+    if (!routes) return false;
+    const edit = patch.mixer;
+    if (edit && Object.keys(patch).length === 1) {
+      if (edit.type === 'updateSend') {
+        // Startup Sends still read their Csound channel, including existing
+        // automation. Newly inserted Sends require an owner-scoped route.
+        return routedSendKeys.has(`${edit.channelId}:${edit.entryId}`);
+      }
+      if (
+        edit.type === 'updateChannel' &&
+        Object.keys(edit.patch).every((k) =>
+          ['muted', 'solo', 'name', 'outChannel', 'level', 'volume', 'pan'].includes(k),
+        )
+      ) {
+        if (
+          edit.patch.muted !== undefined ||
+          edit.patch.solo !== undefined ||
+          edit.patch.outChannel !== undefined ||
+          edit.patch.name !== undefined
+        )
+          return true;
+        return bridge.hasDynamicReturn?.(edit.channelId) ?? false;
+      }
+    }
+    if ('historyRuntimeWork' in patch) {
+      const work = (patch as HistoryRuntimeWorkPatch).historyRuntimeWork;
+      return (
+        !work.restartRequiredOwnerIds.length &&
+        !!work.operations.length &&
+        work.operations.every(
+          (op) =>
+            op.kind === 'mixer-gates' ||
+            (op.kind === 'channel-value' &&
+              (op.parameterId === 'sendLevel'
+                ? routedSendKeys.has(op.ownerKey)
+                : bridge.hasDynamicReturn?.(op.ownerKey))),
+        )
+      );
+    }
+    return false;
+  };
+  const mixerOnly = patches.length > 0 && patches.every((patch, i) => scalar[i] || isRoute(patch));
   const valuesOnly = scalar.length > 0 && scalar.every(Boolean);
+  // A combined Score and Mixer edit can carry a gate even when the Score
+  // also needs reconciliation. The routed mixer owns the audible gate.
+  const includesGates =
+    routes &&
+    patches.some((patch) =>
+      extractPatchRuntimeWork(patch).operations.some((op) => op.kind === 'mixer-gates'),
+    );
   const handled =
-    (valuesOnly || patches.some(isMixerTopologyRuntimePatch)) &&
+    (valuesOnly || patches.some(isRoute) || includesGates) &&
     bridge.reconcileLiveMixer(
       data,
       documentId,

@@ -197,16 +197,26 @@ export class MeterStore {
   }
 
   setBindingMap(payload: MeterBindingMapPayload): void {
+    const retained = payload.retainExisting ? new Map(this.strips) : undefined;
+    const previous = payload.retainExisting ? new Map(this.csdKeyToStripId) : undefined;
     this.csdKeyToStripId.clear();
     this.strips.clear();
     this.uniqueStrips = [];
-    this.lastSequence = 0;
-    this.lastUpdateTime = 0;
+    if (!retained) {
+      this.lastSequence = 0;
+      this.lastUpdateTime = 0;
+    }
 
     const nchnls = payload.nchnls > 0 ? payload.nchnls : 2;
 
     for (const entry of payload.entries) {
       this.csdKeyToStripId.set(entry.csdKey, entry.stripId);
+      const kept = retained?.get(entry.stripId);
+      if (kept && kept.nchnls === nchnls && previous?.get(entry.csdKey) === entry.stripId) {
+        this.strips.set(entry.stripId, kept);
+        this.uniqueStrips.push(kept);
+        continue;
+      }
 
       const barLevels = Array.from({ length: nchnls }, () => -Infinity);
       const peakHoldLevels = Array.from({ length: nchnls }, () => -Infinity);

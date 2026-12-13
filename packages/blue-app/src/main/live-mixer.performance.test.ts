@@ -374,8 +374,9 @@ function verify(
           failures.push(trial + ': audio deadline, xrun or gap.');
         if (edits.rows.length) {
           requireEvidence(
-            capture.frames - Number(edits.rows.at(-1)!.sampleFrame) >= sampleRate * 10,
-            'Capture the complete retirement interval after Redo.',
+            capture.frames - Number(edits.rows.at(-1)!.sampleFrame) >=
+              Math.max(2, Math.round(sampleRate * 0.01)) + block,
+            'Capture the completed fade and one control block for processor release after Redo.',
           );
           if (o.retainedOwnersAfterDrain > o.retainedOwnersAtStart + 1)
             failures.push(trial + ': superseded owners outlived the retirement interval.');

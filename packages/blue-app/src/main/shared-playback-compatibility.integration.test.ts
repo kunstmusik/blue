@@ -114,6 +114,9 @@ function harness(
   bridge: EngineBridge | null,
   service: EngineRuntimeService | null,
   enabled: () => boolean,
+  registerRuntimePerformance?: ConstructorParameters<
+    typeof SharedProjectPlayback
+  >[0]['registerRuntimePerformance'],
 ) {
   const filename = join(directory, 'compatibility.blue');
   const project = new ProjectSession();
@@ -126,6 +129,7 @@ function harness(
   });
   const shared = new SharedProjectPlayback({
     enabled,
+    registerRuntimePerformance,
     readProject: () => project.read(),
     bridge: () => bridge,
     projectDirectory: () => directory,
@@ -328,6 +332,44 @@ it.each(lifetimes)(
     }
   },
 );
+
+it('keeps runtime controls on the parked Always On graph and retires them with Audio Off', async () => {
+  const bridge = new EngineBridge(window, 'unused-sidecar');
+  const host = makeProjectAudioHost(parkedProjectAudio({ sessionId: 1n, generation: 1n }, 1n));
+  vi.spyOn(bridge, 'startSharedPlayback').mockResolvedValue({ ...host, publish: vi.fn() });
+  let current: (() => boolean) | undefined;
+  const release = vi.fn();
+  const register = vi.fn<
+    NonNullable<
+      ConstructorParameters<typeof SharedProjectPlayback>[0]['registerRuntimePerformance']
+    >
+  >((_data, _render, _bridge, isCurrent) => {
+    current = isCurrent;
+    return release;
+  });
+  const data = new BlueData();
+  data.getMixer().setEnabled(true);
+  const app = harness(data, bridge, null, () => true, register);
+  try {
+    await app.selectLifetime('alwaysOn');
+    expect(await app.shared.play()).toBe(true);
+    expect(register).toHaveBeenCalledOnce();
+    expect(current?.()).toBe(true);
+    expect(await app.shared.stop()).toBe(true);
+    expect(app.shared.status().readiness).toBe('ready');
+    expect(current?.()).toBe(true);
+    expect(release).not.toHaveBeenCalled();
+    expect(await app.shared.play()).toBe(true);
+    expect(register).toHaveBeenCalledOnce();
+    expect(await app.shared.command({ ...app.shared.status().fence!, type: 'audio-off' })).toEqual({
+      ok: true,
+    });
+    expect(current?.()).toBe(false);
+    expect(release).toHaveBeenCalledOnce();
+  } finally {
+    await app.dispose();
+  }
+});
 
 it.each(lifetimes)('releases a failed Play attempt according to %s lifetime', async (lifetime) => {
   const bridge = new EngineBridge(window, 'unused-sidecar');

@@ -47,8 +47,7 @@ vi.mock('./workbench-window-host', () => ({ broadcastToWorkbenchWindows: () => {
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const sidecar = process.env.BLUE_ENGINE_PATH;
 const enabled =
-  process.env.BLUE_REQUIRE_LIVE_ORCHESTRA_TESTS === '1' ||
-  (process.env.BLUE_TEST_LIVE_ORCHESTRA === '1' && sidecar && existsSync(sidecar));
+  process.env.BLUE_REQUIRE_LIVE_ORCHESTRA_TESTS === '1' || (sidecar && existsSync(sidecar));
 const run = promisify(execFile);
 const { sampleRate } = orchestraTestTiming;
 const framesPerBeat = sampleRate / 2;
@@ -199,7 +198,6 @@ it.runIf(Boolean(enabled)).each(parityCases)(
     if (evidenceRoot) await mkdir(evidenceRoot, { recursive: true });
     const directory = await mkdtemp(join(evidenceRoot ?? tmpdir(), 'blue-live-orchestra-'));
     const masterPath = join(directory, 'master.raw');
-    vi.stubEnv('BLUE_TEST_LIVE_ORCHESTRA', '1');
     vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
     vi.stubEnv('BLUE_SHARED_PLAYBACK_CAPTURE_PATH', masterPath);
     setSettingsFilePathForTesting(join(directory, 'settings.json'));

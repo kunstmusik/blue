@@ -232,6 +232,11 @@ export interface PatchRuntimeClassificationOptions {
 }
 
 export interface ProjectRuntimeReconciliationOptions {
+  previewLiveRoute?: (
+    key: string,
+    value: number,
+    current: () => boolean,
+  ) => Promise<boolean> | undefined;
   onLiveOrchestraCommit?: (request: CommittedRuntimeRevision) => boolean;
   getLiveOrchestraHistoryBytes?: (retainedEntryIds: readonly string[]) => number;
   /** Returns true when the active timeline's mixer revision owns this whole commit. */
@@ -927,6 +932,7 @@ interface ActivePerformance {
   fenced: boolean;
   /** True when Runtime Score owns Score, audibility, automation, and transport on timeline. */
   runtimeScoreOwned: boolean;
+  sharedScoreOwned: boolean;
   fixedChannels?: RuntimeScoreFixedChannels;
 }
 
@@ -972,6 +978,7 @@ export class ProjectRuntimeReconciliation {
   private readonly onRuntimeScoreCommit: ProjectRuntimeReconciliationOptions['onRuntimeScoreCommit'];
   readonly onLiveOrchestraCommit: ProjectRuntimeReconciliationOptions['onLiveOrchestraCommit'];
   readonly getLiveOrchestraHistoryBytes: ProjectRuntimeReconciliationOptions['getLiveOrchestraHistoryBytes'];
+  private readonly previewLiveRoute: ProjectRuntimeReconciliationOptions['previewLiveRoute'];
   private readonly onLiveMixerCommit: ProjectRuntimeReconciliationOptions['onLiveMixerCommit'];
   private readonly performances = new Map<PerformanceKind, ActivePerformance>();
   private readonly onOutcome: (
@@ -991,10 +998,12 @@ export class ProjectRuntimeReconciliation {
     ['blueLive', new Map<string, OutstandingObligation>()],
   ]);
   private readonly closedGestures = new Set<string>();
+  private readonly pendingRoutePreviews = new Set<Promise<boolean>>();
   private planCounter = 0;
 
   constructor(options: ProjectRuntimeReconciliationOptions = {}) {
     this.onRuntimeScoreCommit = options.onRuntimeScoreCommit;
+    this.previewLiveRoute = options.previewLiveRoute;
     this.onLiveMixerCommit = options.onLiveMixerCommit;
     this.onLiveOrchestraCommit = options.onLiveOrchestraCommit;
     this.getLiveOrchestraHistoryBytes = options.getLiveOrchestraHistoryBytes;
@@ -1045,6 +1054,7 @@ export class ProjectRuntimeReconciliation {
     bindings: RuntimeBindingRegistry = new Map(),
     options: {
       readonly runtimeScoreOwned?: boolean;
+      readonly sharedScoreOwned?: boolean;
       readonly fixedChannels?: RuntimeScoreFixedChannels;
     } = {},
   ): void {
@@ -1057,6 +1067,7 @@ export class ProjectRuntimeReconciliation {
       lastOutcome: null,
       fenced: false,
       runtimeScoreOwned: kind === 'timeline' && Boolean(options.runtimeScoreOwned),
+      sharedScoreOwned: kind === 'timeline' && Boolean(options.sharedScoreOwned),
       fixedChannels: options.fixedChannels,
     });
     this.restartRequiredOwners.get(kind)?.clear();
@@ -1115,8 +1126,9 @@ export class ProjectRuntimeReconciliation {
     while (true) {
       const performances = Array.from(this.performances.values());
       const chains = performances.map((performance) => performance.chain);
-      await Promise.all(chains);
+      await Promise.all([...chains, ...this.pendingRoutePreviews]);
       if (
+        this.pendingRoutePreviews.size === 0 &&
         performances.length === this.performances.size &&
         performances.every(
           (performance, index) =>
@@ -1163,6 +1175,25 @@ export class ProjectRuntimeReconciliation {
     if (request.gestureId && this.closedGestures.has(request.gestureId)) {
       return { status: 'rejected', message: 'Gesture is closed' };
     }
+    let routePreview: Promise<boolean> | undefined;
+    if (request.entries.length === 1 && this.previewLiveRoute) {
+      const entry = request.entries[0]!;
+      if (entry.ownerKey && entry.parameterId) {
+        const routed = this.previewLiveRoute(
+          bindingKey(entry.ownerKey, entry.parameterId),
+          entry.value,
+          () => !request.gestureId || !this.closedGestures.has(request.gestureId),
+        );
+        if (routed) {
+          routePreview = routed
+            .catch(() => false)
+            .finally(() => {
+              this.pendingRoutePreviews.delete(routePreview!);
+            });
+          this.pendingRoutePreviews.add(routePreview);
+        }
+      }
+    }
     if (request.entries.length === 0) {
       return { status: 'applied' };
     }
@@ -1174,7 +1205,7 @@ export class ProjectRuntimeReconciliation {
     }));
     for (const submitted of submittedPerformances) {
       const { performance, generation } = submitted;
-      if (performance.fenced) continue;
+      if (performance.fenced || (routePreview && performance.kind === 'timeline')) continue;
 
       const resolvedOperations: RuntimeChannelValueOperation[] = [];
       for (const entry of request.entries) {
@@ -1261,9 +1292,15 @@ export class ProjectRuntimeReconciliation {
       }
     }
 
-    return anyApplied || submittedPerformances.length === 0
+    const appliedRoute = routePreview ? await routePreview : false;
+    return appliedRoute || anyApplied || (!routePreview && submittedPerformances.length === 0)
       ? { status: 'applied' }
-      : { status: 'rejected', message: 'No active performance accepted the preview' };
+      : {
+          status: 'rejected',
+          message: routePreview
+            ? 'The mixer route control is no longer available.'
+            : 'No active performance accepted the preview',
+        };
   }
 
   getOutcome(kind: PerformanceKind): ProjectRuntimeOutcome | null {
@@ -1301,6 +1338,23 @@ export class ProjectRuntimeReconciliation {
     const plans: RuntimeWorkPlan[] = [];
     for (const performance of this.performances.values()) {
       if (mixerHandled && performance.kind === 'timeline') continue;
+      if (performance.sharedScoreOwned) {
+        // Shared playback owns scheduling, gates and structural feedback.
+        // The ordinary writer still owns controls bound at audio startup.
+        const operations = combinePatchWork(standardWorks).operations.filter(
+          (operation) => operation.kind === 'channel-value' || operation.kind === 'preset',
+        );
+        if (operations.length) {
+          plans.push(
+            this.buildPlan(performance, request.documentId, request.revision, {
+              capability: 'live',
+              operations,
+              restartRequiredOwnerIds: [],
+            }),
+          );
+        }
+        continue;
+      }
       if (performance.kind === 'timeline' && performance.runtimeScoreOwned && gates !== 'only') {
         if (!runtimeScoreBatchWork) {
           const ownedWorks = request.patches.map((patch) =>

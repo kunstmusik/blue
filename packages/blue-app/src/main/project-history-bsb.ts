@@ -29,6 +29,7 @@ import type {
   ScoreObjectEditorTargetSnapshot,
   MachineEditorPatch,
 } from '../shared/project-editor/contract';
+import { validateAuthoredMixerChange } from '../shared/mixer-routing-validation';
 import { findMixerChannelById } from '../shared/project-editor';
 import {
   copyAssignedScoreObjectIds,
@@ -754,6 +755,10 @@ function tryPrepareSectionOwnerTransaction(
   const patchChanged = patches.map((patch) =>
     isBsbSelectionPatch(patch) ? false : applyProjectDocumentPatch(candidate, patch, context),
   );
+  if (patches.some((patch) => patch.mixer)) {
+    const reason = validateAuthoredMixerChange(data.getMixer(), candidate.getMixer());
+    if (reason) throw new Error(reason);
+  }
   const { delta, beforeSnapshot, afterSnapshot } = captureProjectGraphDeltaWithSnapshots(
     data,
     candidate,

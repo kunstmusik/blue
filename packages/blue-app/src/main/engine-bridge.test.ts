@@ -1407,7 +1407,7 @@ describe('EngineBridge runtime selection and lifecycle', () => {
       probe: vi.fn(async () => ({
         ok: true,
         report: {
-          engine: { features: ['live-mixer-v1', 'mixer-metering-v1'] },
+          engine: { features: ['live-mixer-v2', 'mixer-metering-v1'] },
           csound: { runtimeScoreHost: 'available' },
         },
       })),
@@ -1434,12 +1434,45 @@ describe('EngineBridge runtime selection and lifecycle', () => {
     expect(await bridge.probeLiveMixerRevisionSupport()).toBe(true);
   });
 
+  it('negotiates routing and Orchestra on each probe and falls back for an older mixer', async () => {
+    const features = ['live-mixer-v2', 'live-mixer-instr-v1', 'runtime-score-shared-v1'];
+    const runtime = {
+      probe: vi.fn(async () => ({
+        ok: true,
+        report: { engine: { features }, csound: { runtimeScoreHost: 'available' } },
+      })),
+    } as unknown as EngineRuntimeService;
+    const bridge = new EngineBridge(
+      windowStub(),
+      undefined,
+      undefined,
+      undefined,
+      'realtime',
+      runtime,
+    );
+    features.push('live-mixer-routing-v1', 'live-orchestra-v1', 'live-orchestra-structural-v1');
+    expect(await bridge.probeLiveMixerRevisionSupport(true)).toBe(true);
+    expect(bridge.getLiveMixerCompileOptions()).toMatchObject({
+      coldBank: true,
+      coldInstrumentBank: true,
+      routing: true,
+    });
+    expect(bridge.supportsLiveOrchestra()).toBe(true);
+    expect(bridge.supportsLiveOrchestraStructural()).toBe(true);
+
+    features.splice(3);
+    expect(await bridge.probeLiveMixerRevisionSupport(true)).toBe(true);
+    expect(bridge.getLiveMixerCompileOptions().routing).toBeFalsy();
+    expect(bridge.supportsLiveOrchestra()).toBe(false);
+    expect(bridge.supportsLiveOrchestraStructural()).toBe(false);
+  });
+
   it('names the installed Csound version when required live mixer playback is incompatible', async () => {
     const runtime = {
       probe: vi.fn(async () => ({
         ok: true,
         report: {
-          engine: { features: ['live-mixer-v1', 'live-mixer-instr-v1'] },
+          engine: { features: ['live-mixer-v2', 'live-mixer-instr-v1'] },
           csound: { runtimeScoreHost: 'incompatible-abi', major: 7, minor: 2, patch: 0 },
         },
       })),
@@ -1863,7 +1896,7 @@ i1 0 1
     },
   );
 
-  it.each(['ready', 'timeout'])(
+  it.each(['ready', 'timeout', 'routing-declined'])(
     'retains staged Mixer controls past 250 ms until startup is %s',
     async (outcome) => {
       const status: MixerRevisionStatus = {
@@ -1881,6 +1914,7 @@ i1 0 1
       const setChannels = vi.fn(async () => ({ ok: true }));
       const { bridge, session } = createRuntimeBridge({
         getMixerRevisionStatus,
+        getMixerRoutingStatus: async () => ({ ok: false, message: 'Routing declined by peer' }),
         setChannels,
         supportsLiveMixerRevision: () => true,
         supportsLiveMixerInstruments: () => false,
@@ -1913,6 +1947,9 @@ i1 0 1
           undefined,
           undefined,
           {
+            ...(outcome === 'routing-declined' && {
+              routing: { version: 1 as const, namedIngress: [], strips: [], sends: [] },
+            }),
             documentId: 'doc',
             revision: 0,
             endpoint: [{ key: 'master:pre', entries: [entry] }],
@@ -1924,7 +1961,17 @@ i1 0 1
         await vi.advanceTimersByTimeAsync(400);
         expect(bridge.hasLiveMixerRevision()).toBe(false);
         expect(bridge.acceptsLiveMixerEdits('doc')).toBe(true);
-        if (outcome === 'ready') {
+        if (outcome === 'routing-declined') {
+          const rejected = expect(started).rejects.toThrow('Routing declined by peer');
+          getMixerRevisionStatus.mockResolvedValue({
+            ok: true,
+            status: { ...status, ready: true },
+          });
+          await vi.advanceTimersByTimeAsync(20);
+          await rejected;
+          expect(bridge.getActiveSession()).toBeNull();
+          expect(setChannels).not.toHaveBeenCalled();
+        } else if (outcome === 'ready') {
           getMixerRevisionStatus.mockResolvedValue({
             ok: true,
             status: { ...status, ready: true },

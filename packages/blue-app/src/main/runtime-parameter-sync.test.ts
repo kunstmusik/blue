@@ -13,9 +13,13 @@ import {
   BSBXYController,
   Channel,
   GenericInstrument,
+  Parameter,
   Send,
 } from '@blue/data';
-import { getMixerChannelSnapshotId } from '../shared/project-editor/identity';
+import {
+  getMixerChannelSnapshotId,
+  getMixerEntrySnapshotId,
+} from '../shared/project-editor/identity';
 import { createProjectEditorSnapshot } from '../shared/project-editor';
 import {
   buildRuntimeBindingRegistry,
@@ -172,6 +176,71 @@ describe('syncCompiledRuntimeParameterNames', () => {
 });
 
 describe('buildRuntimeBindingRegistry (T044, US3)', () => {
+  it('does not borrow older Mixer slots for new owners with the same parameter names', () => {
+    const data = new BlueData();
+    const mixer = data.getMixer();
+    mixer.setEnabled(true);
+    const source = new Channel();
+    source.setName('Lead');
+    source.setAssociation('lead');
+    const room = new Channel();
+    room.setName('Room');
+    mixer.getChannels().push(source);
+    mixer.getSubChannels().push(room);
+    const roomId = getMixerChannelSnapshotId(room, 'room');
+    const original = new Send();
+    const next = new Send();
+    source.getPostEffects().push(original, next);
+    getMixerEntrySnapshotId(original, 'old-send');
+    getMixerEntrySnapshotId(next, 'new-send');
+    const compiled = [source.getLevelParameter(), original.getLevelParameter()].map(
+      (authored, index) => {
+        const parameter = new Parameter();
+        parameter.setName(authored.getName());
+        parameter.setUniqueId(authored.getUniqueId());
+        parameter.setCompilationVarName(`gk_owner${index}`);
+        return parameter;
+      },
+    );
+    const bindings = buildRuntimeBindingRegistry(data, compiled);
+    expect(bindings.get('lead::level')).toEqual({ kind: 'channel', channel: 'gk_owner0' });
+    expect(bindings.get('lead:old-send::sendLevel')).toEqual({
+      kind: 'channel',
+      channel: 'gk_owner1',
+    });
+    expect(bindings.get(`${roomId}::level`)).toBeUndefined();
+    expect(bindings.get('lead:new-send::sendLevel')).toBeUndefined();
+  });
+
+  it('keeps canonical fader owners when visible strip labels collide', () => {
+    const data = new BlueData();
+    const mixer = data.getMixer();
+    mixer.setEnabled(true);
+    const lead = new Channel();
+    lead.setAssociation('lead');
+    lead.setName('Voice');
+    const bass = new Channel();
+    bass.setAssociation('bass');
+    bass.setName('Voice');
+    const room = new Channel();
+    room.setName('lead');
+    mixer.getChannels().push(lead, bass);
+    mixer.getSubChannels().push(room);
+    const roomId = getMixerChannelSnapshotId(room);
+    const parameters = [lead, bass, room, mixer.getMaster()].map((strip, index) => {
+      const parameter = strip.getLevelParameter();
+      parameter.setCompilationVarName(`gk_strip${index}`);
+      return parameter;
+    });
+
+    const bindings = buildRuntimeBindingRegistry(data, parameters);
+    expect(bindings.get('lead::level')).toEqual({ kind: 'channel', channel: 'gk_strip0' });
+    expect(bindings.get('bass::level')).toEqual({ kind: 'channel', channel: 'gk_strip1' });
+    expect(bindings.get(`${roomId}::level`)).toEqual({ kind: 'channel', channel: 'gk_strip2' });
+    expect(bindings.get('master::level')).toEqual({ kind: 'channel', channel: 'gk_strip3' });
+    expect(bindings.has('Voice::level')).toBe(false);
+  });
+
   it('builds generation-scoped bindings for mixer, BSB, BlueX7, and automation', () => {
     const data = new BlueData();
     data.getScore().length = 0;
@@ -209,6 +278,12 @@ describe('buildRuntimeBindingRegistry (T044, US3)', () => {
       domainEpoch: '1',
     };
 
+    syncCompiledRuntimeParameterNames(
+      data.getArrangement(),
+      data.getMixer(),
+      render.parameters,
+      data.getScore(),
+    );
     const registry = buildRuntimeBindingRegistry(data, render.parameters, [blueX7Binding]);
 
     // Mixer Master

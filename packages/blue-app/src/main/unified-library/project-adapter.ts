@@ -612,14 +612,11 @@ export class UnifiedLibraryProjectAdapter {
     }
     if (target.kind === 'projectSoundObjectLibrary') return null;
     if (target.kind === 'effectChain') {
-      const channels = collectAllMixerChannels(project.data.getMixer());
-      const channel = channels.find(
-        (candidate) =>
-          getMixerChannelSnapshotId(candidate) === target.channelId ||
-          (candidate.getAssociation() || undefined) === target.channelId ||
-          candidate.getName() === target.channelId,
+      const channels = collectAllMixerChannels(project.data.getMixer()).filter(
+        (candidate) => getMixerChannelSnapshotId(candidate) === target.channelId,
       );
-      if (!channel) return 'The mixer channel changed.';
+      if (channels.length !== 1) return 'The mixer channel changed.';
+      const channel = channels[0]!;
       const chain = target.chain === 'pre' ? channel.getPreEffects() : channel.getPostEffects();
       if (chain.map((entry) => getMixerEntrySnapshotId(entry)).join(':') !== target.chainRevision)
         return 'The Effect chain changed.';

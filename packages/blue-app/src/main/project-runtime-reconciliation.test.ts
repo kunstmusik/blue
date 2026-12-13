@@ -496,6 +496,40 @@ describe('Runtime work plans (T017)', () => {
     void reconciliation;
   });
 
+  it('writes compiled shared fader controls while the shared scheduler owns topology and gates', async () => {
+    const reconciliation = new ProjectRuntimeReconciliation();
+    const client = makeClient();
+    reconciliation.registerPerformance(
+      'timeline',
+      1,
+      client,
+      new Map([
+        ['Master::level', { kind: 'channel', channel: 'gkMasterLevel' }],
+        ['lead::level', { kind: 'channel', channel: 'gkLeadLevel' }],
+      ]),
+      { sharedScoreOwned: true },
+    );
+    await expect(
+      reconciliation.previewChannelValue({
+        ownerKey: 'lead',
+        parameterId: 'level',
+        value: -96,
+      }),
+    ).resolves.toMatchObject({ status: 'applied' });
+    const plan = reconciliation.planCommit({
+      documentId: 'doc-1',
+      revision: 4,
+      patches: [
+        { mixer: { type: 'addSubChannel', name: 'Room' } },
+        { mixer: { type: 'updateChannel', channelId: 'lead', patch: { muted: true } } },
+        mixerLevelPatch(-18),
+      ],
+    });
+    expect(plan).toHaveLength(1);
+    expect(plan[0]!.operations).toMatchObject([{ channel: 'gkMasterLevel', value: -18 }]);
+    expect(plan[0]!.restartRequiredOwnerIds).toEqual([]);
+  });
+
   it('resolves score pan law/boost and stereo pan channel bindings into operations', () => {
     const reconciliation = new ProjectRuntimeReconciliation();
     const client = makeClient();
@@ -1906,6 +1940,56 @@ describe('Generation-scoped fencing (T017)', () => {
       channel: 'gkMasterLevel',
       value: 0.75,
     });
+  });
+
+  it('drains a confirmed RouteControl preview with its gesture and keeps Blue Live independent', async () => {
+    const timeline = makeClient();
+    const blueLive = makeClient();
+    let release!: () => void;
+    let current!: () => boolean;
+    const route = vi.fn((_key: string, _value: number, shouldSend: () => boolean) => {
+      current = shouldSend;
+      return new Promise<boolean>((resolve) => {
+        release = () => resolve(shouldSend());
+      });
+    });
+    const reconciliation = new ProjectRuntimeReconciliation({ previewLiveRoute: route });
+    const bindings = new Map([
+      ['room:send::sendLevel', { kind: 'channel' as const, channel: 'legacySendLevel' }],
+    ]);
+    reconciliation.registerPerformance('timeline', 1, timeline, bindings);
+    reconciliation.registerPerformance('blueLive', 1, blueLive, bindings);
+
+    const preview = reconciliation.previewChannelValue({
+      ownerKey: 'room:send',
+      parameterId: 'sendLevel',
+      value: 0.35,
+      gestureId: 'send-gesture',
+    });
+    await vi.waitFor(() => expect(blueLive.applied).toHaveLength(1));
+    expect(route).toHaveBeenCalledWith('room:send::sendLevel', 0.35, expect.any(Function));
+    expect(timeline.applied).toEqual([]);
+
+    let drained = false;
+    const cancel = reconciliation.drainPreviews('send-gesture').then(() => {
+      drained = true;
+    });
+    expect(current()).toBe(false);
+    await Promise.resolve();
+    expect(drained).toBe(false);
+    release();
+    await cancel;
+    expect(drained).toBe(true);
+    await preview;
+    expect(
+      await reconciliation.previewChannelValue({
+        ownerKey: 'room:send',
+        parameterId: 'sendLevel',
+        value: 0.8,
+        gestureId: 'send-gesture',
+      }),
+    ).toMatchObject({ status: 'rejected' });
+    expect(route).toHaveBeenCalledTimes(1);
   });
 
   it('rejects late previews for closed gestures and drains in-flight previews (T043)', async () => {

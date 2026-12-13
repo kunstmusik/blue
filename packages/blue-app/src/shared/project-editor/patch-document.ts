@@ -438,6 +438,66 @@ export function validateProjectDocumentPatch(patch: ProjectDocumentPatch): {
     }
   }
 
+  const routing = patch.mixer;
+  if (routing?.type === 'addSend' || routing?.type === 'updateSend') {
+    const fields = routing.type === 'addSend' ? routing : routing.patch;
+    const level = fields.level;
+    if (
+      level !== undefined &&
+      (typeof level !== 'number' || !Number.isFinite(level) || level < 0 || level > 1)
+    ) {
+      return { valid: false, reason: 'Send amount must be a finite number between 0 and 1' };
+    }
+    if (
+      (routing.type === 'addSend' || fields.sendChannel !== undefined) &&
+      (typeof fields.sendChannel !== 'string' || !fields.sendChannel.trim())
+    ) {
+      return { valid: false, reason: 'Send destination must be a nonempty name' };
+    }
+    if (
+      routing.type === 'updateSend' &&
+      routing.patch.enabled !== undefined &&
+      typeof routing.patch.enabled !== 'boolean'
+    ) {
+      return { valid: false, reason: 'Send enabled must be a boolean' };
+    }
+  }
+  if (
+    routing?.type === 'addSubChannel' &&
+    routing.name !== undefined &&
+    (typeof routing.name !== 'string' || !routing.name.trim())
+  ) {
+    return { valid: false, reason: 'Subchannel name must be nonempty' };
+  }
+  if (
+    routing?.type === 'pasteChainEntries' &&
+    routing.payload.entries.some(
+      (entry) =>
+        entry.kind === 'send' &&
+        (typeof entry.level !== 'number' ||
+          !Number.isFinite(entry.level) ||
+          entry.level < 0 ||
+          entry.level > 1 ||
+          typeof entry.enabled !== 'boolean' ||
+          typeof entry.sendChannel !== 'string' ||
+          !entry.sendChannel.trim()),
+    )
+  ) {
+    return {
+      valid: false,
+      reason: 'Clipboard Send destination, amount or enabled state is invalid',
+    };
+  }
+  if (routing?.type === 'updateChannel') {
+    const { name, outChannel } = routing.patch;
+    if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
+      return { valid: false, reason: 'Channel name must be nonempty' };
+    }
+    if (outChannel !== undefined && (typeof outChannel !== 'string' || !outChannel.trim())) {
+      return { valid: false, reason: 'Output destination must be a nonempty name' };
+    }
+  }
+
   if (patch.mixer?.type === 'updateChannel') {
     if (patch.mixer.patch.pan !== undefined) {
       const pan = patch.mixer.patch.pan;

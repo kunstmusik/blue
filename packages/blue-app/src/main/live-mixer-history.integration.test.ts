@@ -24,6 +24,7 @@ import {
   assignBsbWidgetSnapshotId,
   getBsbWidgetSnapshotId,
   getMixerEntrySnapshotId,
+  getMixerChannelSnapshotId,
 } from '../shared/project-editor/identity';
 import { createMixerSnapshot } from '../shared/project-editor/snapshot-mixer-orchestra';
 import { ProjectHistory } from './project-history';
@@ -44,7 +45,10 @@ import { writeProjectXml } from './project-file-writer';
 import { ProjectSession } from './project-session';
 import { createSecondaryEditorCoordinator } from './secondary-editor-coordinator';
 
-function fixture(onLiveMixerCommit?: (request: CommittedRuntimeRevision) => boolean) {
+function fixture(
+  onLiveMixerCommit?: (request: CommittedRuntimeRevision) => boolean,
+  hasStartupReturn = true,
+) {
   const data = new BlueData();
   data.getProjectProperties().diskUseZeroDbFS = true;
   data.getProjectProperties().diskZeroDbFS = '1';
@@ -58,13 +62,15 @@ function fixture(onLiveMixerCommit?: (request: CommittedRuntimeRevision) => bool
   data.getMixer().getChannels().push(source);
   data.getMixer().setEnabled(true);
 
-  const send = new Send();
-  send.setSendChannel('Room');
-  getMixerEntrySnapshotId(send, 'send');
-  source.getPreEffects().push(send);
-  const room = new Channel();
-  room.setName('Room');
-  data.getMixer().getSubChannels().push(room);
+  if (hasStartupReturn) {
+    const send = new Send();
+    send.setSendChannel('Room');
+    getMixerEntrySnapshotId(send, 'send');
+    source.getPreEffects().push(send);
+    const room = new Channel();
+    room.setName('Room');
+    data.getMixer().getSubChannels().push(room);
+  }
 
   const effect = new Effect();
   effect.setName('Echo');
@@ -386,7 +392,10 @@ describe('live Mixer effect edits in project history', () => {
     const f = fixture();
     await f.add();
     const beforeCut = f.state();
-    const entries = createMixerSnapshot(f.mixer()).channels[0]!.preChain;
+    const { channels, subChannels } = createMixerSnapshot(f.mixer());
+    const entries = channels[0]!.preChain.map((entry) =>
+      entry.kind === 'send' ? { ...entry, sendChannel: 'Master' } : entry,
+    );
     await f.commit('Cut Mixer Effect', {
       type: 'removeChainEntry',
       channelId: '1',
@@ -397,14 +406,20 @@ describe('live Mixer effect edits in project history', () => {
     expect(f.history.read().undoLabel).toBe('Cut Mixer Effect');
     await f.commit('Paste Mixer Effect', {
       type: 'pasteChainEntries',
-      channelId: 'master',
+      channelId: subChannels[0]!.id,
       chain: 'post',
       index: 0,
       payload: { sourceKind: 'project', entries },
       newEntryIds: ['pasted-echo', 'pasted-send'],
     });
     const pasted = f.state();
-    expect(pasted.master).toEqual(['pasted-echo', 'pasted-send']);
+    expect(
+      f
+        .mixer()
+        .getSubChannels()[0]!
+        .getPostEffects()
+        .map((entry) => getMixerEntrySnapshotId(entry)),
+    ).toEqual(['pasted-echo', 'pasted-send']);
     expect(f.history.read()).toMatchObject({ length: 3, undoLabel: 'Paste Mixer Effect' });
     await f.undo();
     expect(f.state()).toEqual(cut);
@@ -414,6 +429,96 @@ describe('live Mixer effect edits in project history', () => {
     await f.redo();
     expect(f.state()).toEqual(pasted);
   });
+});
+
+it('replays an empty Room, Library insert and Send with the same editor identities', async () => {
+  const revisions: CommittedRuntimeRevision[] = [];
+  const f = fixture((request) => {
+    revisions.push(request);
+    return true;
+  }, false);
+  const initial = f.state().xml;
+  const room = () => f.mixer().getSubChannels()[0]!;
+  expect(
+    await f.commit('Add Subchannel', {
+      type: 'addSubChannel',
+      channelId: 'room-live',
+      name: 'Room',
+    }),
+  ).toMatchObject({ status: 'committed' });
+  const emptyRoom = f.state().xml;
+  expect(getMixerChannelSnapshotId(room())).toBe('room-live');
+  expect(room().getOutChannel()).toBe('Master');
+  expect(room().getPreEffects()).toHaveLength(0);
+  expect(room().getPostEffects()).toHaveLength(0);
+
+  const library = createHistoryLibraryAdapter(f);
+  const { sessionId, revision } = f.session.read();
+  const target = {
+    kind: 'effectChain' as const,
+    projectSessionId: sessionId,
+    projectRevision: revision,
+    channelId: 'room-live',
+    chain: 'pre' as const,
+    insertIndex: 0,
+    chainRevision: '',
+  };
+  expect(library.validateTransferTarget(target, 'effect')).toBeNull();
+  const effect = await library.applyInsertion({
+    key: { scope: 'user', libraryType: 'effect', nodeId: 'room-delay' },
+    mode: 'independent',
+    payloadXml: f.effect.saveAsXML().toXml(),
+    target: {
+      libraryType: 'effect',
+      label: 'Room Pre',
+      valid: true,
+      projectSessionId: target.projectSessionId,
+      targetRevision: String(target.projectRevision),
+      channelId: target.channelId,
+      chain: target.chain,
+      insertIndex: target.insertIndex,
+    },
+  });
+  const withEffect = f.state().xml;
+  expect(getMixerEntrySnapshotId(room().getPreEffects()[0]!)).toBe(effect.insertedIdentity);
+
+  expect(
+    await f.commit('Add Send', {
+      type: 'addSend',
+      channelId: '1',
+      chain: 'post',
+      entryId: 'lead-room',
+      sendChannel: 'Room',
+      level: 0.4,
+    }),
+  ).toMatchObject({ status: 'committed' });
+  const withSend = f.state().xml;
+  f.history.checkpointSave();
+  const saved = BlueData.loadFromString(withSend);
+  expect(saved.getMixer().getSubChannels()[0]!.getName()).toBe('Room');
+  expect((saved.getMixer().getSubChannels()[0]!.getPreEffects()[0] as Effect).getName()).toBe(
+    'Echo',
+  );
+  expect((saved.getMixer().getChannels()[0]!.getPostEffects()[0] as Send).getSendChannel()).toBe(
+    'Room',
+  );
+
+  for (const expected of [withEffect, emptyRoom, initial]) {
+    await f.undo();
+    expect(f.state().xml).toBe(expected);
+    expect(f.history.isDirty()).toBe(true);
+  }
+  for (const expected of [emptyRoom, withEffect, withSend]) {
+    await f.redo();
+    expect(f.state().xml).toBe(expected);
+    expect(getMixerChannelSnapshotId(room())).toBe('room-live');
+  }
+  expect(getMixerEntrySnapshotId(room().getPreEffects()[0]!)).toBe(effect.insertedIdentity);
+  expect(getMixerEntrySnapshotId(f.mixer().getChannels()[0]!.getPostEffects()[0]!)).toBe(
+    'lead-room',
+  );
+  expect(f.history.isDirty()).toBe(false);
+  expect(revisions.length).toBeGreaterThanOrEqual(9);
 });
 
 it('routes library drop, Cut and Paste through the canonical ledger and rejects a stale destination', async () => {

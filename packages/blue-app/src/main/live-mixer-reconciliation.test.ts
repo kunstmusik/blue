@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
+import { MIXER_BYPASS_TOKEN_FLAG } from '@blue/engine-client';
 import type {
   EngineClient,
   MixerRevisionCandidate,
+  MixerRoutingCandidate,
   MixerRevisionFence,
   MixerRevisionReply,
   MixerRevisionStatus,
@@ -108,7 +110,7 @@ function setup(
   options: Pick<
     ConstructorParameters<typeof LiveMixerReconciliation>[0],
     'stageColdAutomation' | 'supportsColdInstruments' | 'onOwnershipConfirmed'
-  > = {},
+  > & { readonly statefulStartup?: boolean } = {},
 ) {
   let isCurrent = true;
   let revision = 0n;
@@ -150,6 +152,7 @@ function setup(
         {
           token: 0,
           entry: initialA,
+          reactivatable: !options.statefulStartup,
           bindings: new Map([['gain', 'gk_delay']]),
           strings: new Map([['same-widget-id', 'gS_delay']]),
         },
@@ -159,11 +162,12 @@ function setup(
         {
           token: 1,
           entry: b,
+          reactivatable: true,
           bindings: new Map([['gain', 'gk_filter']]),
           strings: new Map([['same-widget-id', 'gS_filter']]),
         },
       ],
-      [c.id, { token: 2, entry: c }],
+      [c.id, { token: 2, entry: c, reactivatable: true }],
       [send.id, { token: 1025, entry: send }],
     ]),
     isCurrent: () => isCurrent,
@@ -189,6 +193,74 @@ function setup(
 }
 
 describe('live mixer reconciliation', () => {
+  it('bypasses an insert without changing its definition and restores values on re-enable', async () => {
+    const { client, reconciliation, issue } = setup(mix([a, b, c]), true, true);
+    const restored = { ...a, numericValues: [{ id: 'gain', value: 0.25 }] };
+    reconciliation.commit(6, mix([{ ...a, enabled: false }, b, c]));
+    await reconciliation.settled();
+    expect(client.prepareMixerRevision.mock.lastCall?.[0].chains).toEqual([
+      [MIXER_BYPASS_TOKEN_FLAG, 1, 2],
+      [],
+    ]);
+    reconciliation.commit(7, mix([restored, b, c]));
+    await reconciliation.settled();
+    expect(client.prepareMixerRevision.mock.lastCall?.[0].chains).toEqual([[0, 1, 2], []]);
+    expect(client.writeMixerNumber.mock.lastCall?.[0]).toMatchObject({
+      token: 0,
+      channel: 'gk_delay',
+      value: 0.25,
+    });
+    expect(issue).not.toHaveBeenCalled();
+  });
+
+  it('prepares an initially bypassed effect once and retains it while disabled', async () => {
+    const insert = coldCopy(0.2, 'delay.wav');
+    const off = { ...insert, enabled: false };
+    const { client, reconciliation, issue } = setup(mix([a, off, b]), true, true);
+    reconciliation.commit(6, mix([a, insert, b]));
+    await reconciliation.settled();
+    expect(client.prepareMixerRevision.mock.lastCall?.[0]).toMatchObject({
+      chains: [[0, 3, 1], []],
+      coldOwners: [{ slot: 3 }],
+    });
+    reconciliation.commit(7, mix([a, off, b]));
+    await reconciliation.settled();
+    expect(client.prepareMixerRevision.mock.lastCall?.[0].chains).toEqual([
+      [0, MIXER_BYPASS_TOKEN_FLAG | 3, 1],
+      [],
+    ]);
+
+    reconciliation.commit(8, mix([a, coldCopy(0.7, 'new.wav'), b]));
+    await reconciliation.settled();
+    expect(client.getMixerRevisionStatus).not.toHaveBeenCalled();
+    expect(client.prepareMixerRevision.mock.lastCall?.[0]).not.toHaveProperty('coldOwners');
+    expect(client.writeMixerNumber.mock.lastCall?.[0]).toMatchObject({ token: 3, value: 0.7 });
+    expect(client.writeMixerString.mock.lastCall?.[0]).toMatchObject({
+      token: 3,
+      value: 'new.wav',
+    });
+    expect(issue).not.toHaveBeenCalled();
+  });
+
+  it('does not attach a retired processor when Undo restores it bypassed', async () => {
+    const insert = coldCopy(0.2, 'delay.wav');
+    const off = { ...insert, enabled: false };
+    const { client, reconciliation } = setup(mix([a, b]), true, true);
+    for (const [i, next] of [mix([a, b, insert]), mix([a, b, off]), mix([a, b])].entries()) {
+      reconciliation.commit(6 + i, next);
+      await reconciliation.settled();
+    }
+    reconciliation.commit(9, mix([a, b, off]));
+    await reconciliation.settled();
+    expect(client.prepareMixerRevision).toHaveBeenCalledTimes(3);
+    reconciliation.commit(10, mix([a, b, insert]));
+    await reconciliation.settled();
+    expect(client.prepareMixerRevision.mock.lastCall?.[0]).toMatchObject({
+      chains: [[0, 1, 3], []],
+      coldOwners: [{ slot: 3 }],
+    });
+  });
+
   it('keeps new routing pending while adopting independent edits on running strips', async () => {
     const { client, issue, reconciliation } = setup(mix([a, b, c]));
     const room = { key: 'room:pre', entries: [cold] };
@@ -337,7 +409,7 @@ describe('live mixer reconciliation', () => {
         await reconciliation.settled();
       }
       const active = slotExhausted ? [a, b] : [a, b, c];
-      client.prepareMixerRevision.mockImplementationOnce(async (candidate) => ({
+      const capacity = async (candidate: MixerRevisionCandidate): Promise<MixerRevisionReply> => ({
         ok: true,
         receipt: {
           outcome: 'capacity',
@@ -346,14 +418,16 @@ describe('live mixer reconciliation', () => {
           capacityReason: reason,
           failedColdSlot: scoped ? candidate.coldOwners?.[1]?.slot : undefined,
         },
-      }));
+      });
+      client.prepareMixerRevision.mockImplementationOnce(capacity);
+      if (slotExhausted) client.prepareMixerRevision.mockImplementationOnce(capacity);
       reconciliation.commit(7, mix([...active, ...pair]));
       await reconciliation.settled();
       expect(client.publishMixerRevision).toHaveBeenCalledTimes(slotExhausted ? 1 : 0);
       expect(issue.mock.lastCall?.[0]).toMatchObject({
         owners: scoped ? [pair[1]!.id] : pair.map(({ id }) => id),
         detail: expect.stringMatching(
-          slotExhausted ? /tail.*finish.*try the edit again/i : /reopen project audio.*compiler/i,
+          slotExhausted ? /fade.*finish.*try the edit again/i : /reopen project audio.*compiler/i,
         ),
       });
       expect(issue.mock.lastCall?.[0]?.detail).toContain('Hall copy');
@@ -361,7 +435,7 @@ describe('live mixer reconciliation', () => {
         expect(issue.mock.lastCall?.[0]?.detail).toContain('Echo copy');
         reconciliation.commit(8, mix(active));
         await reconciliation.settled();
-        const expired = { ...observed(1n, [[0, 1], []]).status, frame: 480384n, draining: 0 };
+        const expired = { ...observed(1n, [[0, 1], []]).status, frame: 864n, draining: 0 };
         client.getMixerRevisionStatus.mockResolvedValue({ ok: true, status: expired });
         reconciliation.commit(9, mix([...active, ...pair]));
         await reconciliation.settled();
@@ -1622,46 +1696,54 @@ describe('live mixer reconciliation', () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it('retries a warm Undo racing expiry with fresh DSP on the original token', async () => {
-    const { client, reconciliation, issue } = setup(undefined, false, true);
-    const stateful = {
-      ...a,
-      cold: {
-        stereo: true,
-        opcode: 'blueRestored',
-        source: 'opcode blueRestored, aa, aa\nendop',
-      },
-    };
-    reconciliation.commit(6, mix([send, b, c]));
-    await reconciliation.settled();
-    const frame = 384n + 480_000n;
-    const clock = (frame: bigint) => ({
-      ok: true as const,
-      status: { ...status, cold: true, frame, sampleRate: 48000 },
-    });
-    client.getMixerRevisionStatus
-      .mockResolvedValueOnce(clock(frame - 64n))
-      .mockResolvedValue(clock(frame));
-    client.publishMixerRevision.mockResolvedValueOnce({
-      ok: true,
-      receipt: { outcome: 'unsupported', audibleRevision: 1n, detail: 'retired' },
-    });
-    reconciliation.commit(7, mix([stateful, send, b, c]));
-    await reconciliation.settled();
-    expect(client.prepareMixerRevision.mock.calls[1]![0]).toMatchObject({
-      fence: { baseRevision: 1n, desiredRevision: 7n },
-      chains: [[0, 1025, 1, 2], []],
-    });
-    expect(client.prepareMixerRevision.mock.calls[1]![0].coldOwners).toBeUndefined();
-    expect(client.prepareMixerRevision.mock.calls[2]![0]).toMatchObject({
-      fence: { baseRevision: 1n, desiredRevision: 7n },
-      chains: [[0, 1025, 1, 2], []],
-      coldOwners: [{ slot: 0, opcode: 'blueRestored' }],
-    });
-    expect(issue).not.toHaveBeenCalled();
-  });
+  it.each([false, true])(
+    'restores a removed stateful insert with fresh DSP on its original token after expiry: %s',
+    async (expired) => {
+      const { client, reconciliation, issue } = setup(undefined, false, true, {
+        statefulStartup: true,
+      });
+      const stateful = {
+        ...a,
+        cold: {
+          stereo: true,
+          opcode: 'blueRestored',
+          source: 'opcode blueRestored, aa, aa\nendop',
+        },
+      };
+      reconciliation.commit(6, mix([send, b, c]));
+      await reconciliation.settled();
+      const frame = expired ? 896n : 448n;
+      client.getMixerRevisionStatus.mockResolvedValue({
+        ok: true,
+        status: { ...status, cold: true, frame, sampleRate: 48000 },
+      });
+      if (!expired) {
+        // Other inserts can briefly own every physical rack. Retry once the
+        // audio callback has had time to release the previous incarnation.
+        client.prepareMixerRevision.mockResolvedValueOnce({
+          ok: true,
+          receipt: {
+            outcome: 'capacity',
+            audibleRevision: 1n,
+            capacityReason: 'processor-slots',
+          },
+        });
+      }
+      reconciliation.commit(7, mix([stateful, send, b, c]));
+      await reconciliation.settled();
+      expect(client.prepareMixerRevision).toHaveBeenCalledTimes(expired ? 2 : 3);
+      for (const [candidate] of client.prepareMixerRevision.mock.calls.slice(1))
+        expect(candidate).toMatchObject({
+          fence: { baseRevision: 1n, desiredRevision: 7n },
+          chains: [[0, 1025, 1, 2], []],
+          coldOwners: [{ slot: 0, opcode: 'blueRestored' }],
+        });
+      expect(client.publishMixerRevision).toHaveBeenCalledTimes(2);
+      expect(issue).not.toHaveBeenCalled();
+    },
+  );
 
-  it('replays new controls after a late warm Undo receipt and revokes them on the next removal', async () => {
+  it('replays new controls after a late re-enable receipt and revokes them on removal', async () => {
     const warm = (value: number, path: string) => ({
       ...a,
       numericValues: [{ id: 'gain', value }],
@@ -1670,12 +1752,8 @@ describe('live mixer reconciliation', () => {
     const original = warm(0.8, 'new.wav');
     const staged = warm(0.2, 'old.wav');
     const { client, reconciliation } = setup(mix([original, b, c]), true, true);
-    reconciliation.commit(6, mix([b, c]));
+    reconciliation.commit(6, mix([{ ...original, enabled: false }, b, c]));
     await reconciliation.settled();
-    client.getMixerRevisionStatus.mockResolvedValue({
-      ok: true,
-      status: { ...observed(1n, [[1, 2], []]).status, draining: 1 },
-    });
     const accepted = createDeferred<MixerRevisionReply>();
     client.publishMixerRevision.mockReturnValueOnce(accepted.promise);
     reconciliation.commit(7, mix([staged, b, c]));
@@ -1848,5 +1926,220 @@ describe('live mixer reconciliation', () => {
     await reconciliation.settled();
     expect(client.publishMixerRevision).not.toHaveBeenCalled();
     expect(issue).not.toHaveBeenCalled();
+  });
+});
+
+describe('routing on the mixer publication queue', () => {
+  const strip = (id: string, role: 'source' | 'return' | 'master') => ({
+    id,
+    role,
+    name: id,
+    ordinal: 0,
+    levelDb: 0,
+    gate: 1,
+    pan: 0,
+    output: role === 'master' ? null : 'Master',
+  });
+  const routing = {
+    version: 1 as const,
+    namedIngress: [],
+    strips: [
+      { ...strip('lead', 'source'), output: 1, gate: 1 as const, slot: 0, meterKey: '1' },
+      {
+        ...strip('Master', 'master'),
+        output: null,
+        gate: 1 as const,
+        slot: 1,
+        meterKey: 'sub_Master',
+      },
+    ],
+    sends: [],
+  };
+  const sendEntry = { ...send, definitionKey: 'Room', amount: 0.5, gate: 1 };
+  function project(room = false, tap = false, amount = 0.5): MixerEndpoint {
+    return [
+      strip('lead', 'source'),
+      strip('Master', 'master'),
+      ...(room ? [strip('Room', 'return')] : []),
+    ].flatMap((s) =>
+      ['pre', 'post'].map((t) => ({
+        key: s.id + ':' + t,
+        strip: s,
+        entries: tap && t === 'post' && s.id === 'lead' ? [{ ...sendEntry, amount }] : [],
+      })),
+    );
+  }
+  function start() {
+    let rev = 0n;
+    const client = {
+      prepareMixerRevision: vi.fn(),
+      publishMixerRevision: vi.fn(),
+      inspectMixerRevision: vi.fn(),
+      cancelMixerRevision: vi.fn(),
+      prepareMixerRouting: vi.fn(
+        async (_candidate: MixerRoutingCandidate): Promise<MixerRevisionReply> => ({
+          ok: true,
+          receipt: { outcome: 'prepared', audibleRevision: rev },
+        }),
+      ),
+      publishMixerRouting: vi.fn(async (): Promise<MixerRevisionReply> => applied(++rev)),
+      cancelMixerRouting: vi.fn(async (): Promise<MixerRevisionReply> => ({
+        ok: true,
+        receipt: { outcome: 'cancelled', audibleRevision: rev },
+      })),
+      inspectMixerRouting: vi.fn(async () => applied(rev)),
+      getMixerRoutingStatus: vi.fn<EngineClient['getMixerRoutingStatus']>(),
+    };
+    const reconciliation = new LiveMixerReconciliation({
+      documentId: 'project-id',
+      revision: 0,
+      endpoint: project(),
+      owners: new Map(),
+      routing,
+      routeStatus: {
+        ...status,
+        snapshot: {
+          activeOwners: 0,
+          highWater: 0,
+          residentOwners: 0,
+          released: 0n,
+          documentId: null,
+          chains: Array.from({ length: 512 }, () => []),
+        },
+        ingressEpoch: 1n,
+        maxStrips: 256,
+        maxSends: 1024,
+        strips: routing.strips.map((s) => ({
+          ...s,
+          role: s.role === 'source' ? 0 : 2,
+          output: s.output ?? 65535,
+          incarnation: 1n,
+        })),
+        sends: [],
+      },
+      status,
+      client,
+      isCurrent: () => true,
+      wait: async () => {},
+    });
+    return { client, reconciliation };
+  }
+  it('keeps an uninstalled disabled insert out of the audible route revisions', async () => {
+    const { client, reconciliation } = start();
+    const draft = project().map((site, index) =>
+      index === 0 ? { ...site, entries: [{ ...cold, enabled: false }] } : site,
+    );
+    reconciliation.commit(1, draft);
+    await reconciliation.settled();
+    expect(client.prepareMixerRouting).not.toHaveBeenCalled();
+    reconciliation.commit(2, project());
+    await reconciliation.settled();
+    expect(client.prepareMixerRouting).not.toHaveBeenCalled();
+  });
+  it('adopts gates restored with Score history but refuses a combined topology edit', async () => {
+    const { client, reconciliation } = start();
+    const muted = project().map((site) => ({
+      ...site,
+      strip: { ...site.strip!, gate: 0 },
+    }));
+    reconciliation.commit(1, muted, true);
+    await reconciliation.settled();
+    expect(client.prepareMixerRouting.mock.calls[0]?.[0].strips.map((strip) => strip.gate)).toEqual(
+      [0, 0],
+    );
+    reconciliation.commit(2, project(true), true);
+    await reconciliation.settled();
+    expect(client.prepareMixerRouting).toHaveBeenCalledTimes(1);
+    expect(client.publishMixerRouting).toHaveBeenCalledTimes(1);
+  });
+  it('prepares empty Room, adds a tap, restores history and protects against slot reuse', async () => {
+    const { client, reconciliation } = start();
+    for (const [i, mix] of [
+      project(true),
+      project(true, true),
+      project(true, true, 0.25),
+      project(true),
+      project(),
+      project(true),
+    ].entries()) {
+      reconciliation.commit(i + 1, mix);
+      await reconciliation.settled();
+    }
+    const calls = client.prepareMixerRouting.mock.calls.map(([c]) => c);
+    expect(calls.map((c) => c.strips.length)).toEqual([3, 3, 3, 3, 2, 3]);
+    expect(calls[1]!.sends[0]).toMatchObject({ amount: 0.5, destination: 2 });
+    expect(calls[2]!.sends[0]).toMatchObject({ amount: 0.25, destination: 2 });
+    expect(calls[5]!.strips.find((s) => s.slot === 2)!.incarnation).toBeGreaterThan(
+      calls[0]!.strips.find((s) => s.slot === 2)!.incarnation,
+    );
+    expect(client.prepareMixerRevision).not.toHaveBeenCalled();
+  });
+  it.each(['confirmed', 'wrong-owner', 'stale-generation'] as const)(
+    'inspects a lost routing receipt before adopting %s',
+    async (mode) => {
+      const { client, reconciliation } = start();
+      client.publishMixerRouting.mockResolvedValueOnce({
+        ok: true,
+        receipt: { outcome: 'unknown', audibleRevision: 0n },
+      });
+      client.getMixerRoutingStatus.mockImplementation(async () => {
+        const c = client.prepareMixerRouting.mock.calls[0]![0];
+        const snapshot = observed(
+          1n,
+          c.chains.map((row) => [...row]),
+          c.fence.desiredRevision,
+          c.fence.requestId,
+        );
+        return {
+          ok: true,
+          status: {
+            ...snapshot.status,
+            maxStrips: 256,
+            maxSends: 1024,
+            ingressEpoch: c.ingressEpoch,
+            sends: c.sends,
+            strips:
+              mode === 'wrong-owner' ? c.strips.map((s) => ({ ...s, incarnation: 42n })) : c.strips,
+            engineGeneration: mode === 'stale-generation' ? 19n : 20n,
+          },
+        };
+      });
+      reconciliation.commit(1, project(true));
+      await reconciliation.settled();
+      reconciliation.commit(2, project(true, true));
+      await reconciliation.settled();
+      expect(client.getMixerRoutingStatus).toHaveBeenCalled();
+      if (mode === 'confirmed')
+        expect(client.prepareMixerRouting.mock.lastCall![0].fence.baseRevision).toBe(1n);
+      else expect(client.prepareMixerRouting).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('does not double a dry signal when a requested wet insert is unsupported', async () => {
+    const { client, reconciliation } = start();
+    const wet = (tap: boolean) =>
+      project(true, tap).map((site) =>
+        site.key === 'Room:pre' ? { ...site, entries: [cold] } : site,
+      );
+    reconciliation.commit(1, project(true));
+    await reconciliation.settled();
+    reconciliation.commit(2, wet(false));
+    reconciliation.commit(3, wet(true));
+    await reconciliation.settled();
+    expect(client.prepareMixerRouting).toHaveBeenCalledTimes(1);
+    reconciliation.commit(4, project(true, true));
+    await reconciliation.settled();
+    expect(client.prepareMixerRouting.mock.lastCall![0].sends).toHaveLength(1);
+  });
+  it('cancels superseded preparation and ignores completions after close', async () => {
+    const { client, reconciliation } = start();
+    reconciliation.commit(1, project(true));
+    reconciliation.commit(2, project());
+    await reconciliation.settled();
+    expect(client.cancelMixerRouting).toHaveBeenCalledOnce();
+    expect(client.publishMixerRouting).not.toHaveBeenCalled();
+    reconciliation.commit(3, project(true));
+    reconciliation.close();
+    await reconciliation.settled();
+    expect(client.publishMixerRouting).not.toHaveBeenCalled();
   });
 });

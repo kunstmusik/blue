@@ -1636,7 +1636,7 @@ export type MixerPatch =
       type: 'addSend';
       channelId: string;
       chain: MixerChainKind;
-      sendChannel?: string;
+      sendChannel: string;
       level?: number;
       insertIndex?: number;
       entryId?: string;
@@ -2499,6 +2499,39 @@ export function isMixerRealtimePanUpdate(value: unknown): value is MixerRealtime
     );
   }
   return update.phase === 'finish' || update.phase === 'cancel';
+}
+
+/**
+ * A transient Send amount gesture on one editor entry of one project session.
+ * The renderer commits the durable amount through project history.
+ */
+export type MixerRealtimeSendUpdate = MixerRealtimeLevelBaseRequest & {
+  sessionId: number;
+  entryId: string;
+} & ({ phase: 'preview'; amount: number } | { phase: 'finish' | 'cancel' });
+
+export function isMixerRealtimeSendUpdate(value: unknown): value is MixerRealtimeSendUpdate {
+  if (!isValidMixerRealtimeBaseRequest(value)) return false;
+  if (
+    !Number.isSafeInteger(value.gestureSequence) ||
+    !Number.isSafeInteger(value.baseRevision) ||
+    typeof value.sessionId !== 'number' ||
+    !Number.isSafeInteger(value.sessionId) ||
+    value.sessionId < 0 ||
+    typeof value.entryId !== 'string' ||
+    !value.entryId.trim()
+  ) {
+    return false;
+  }
+  if (value.phase === 'preview') {
+    return (
+      typeof value.amount === 'number' &&
+      Number.isFinite(value.amount) &&
+      value.amount >= 0 &&
+      value.amount <= 1
+    );
+  }
+  return value.phase === 'finish' || value.phase === 'cancel';
 }
 
 export interface EffectRealtimeUpdate {

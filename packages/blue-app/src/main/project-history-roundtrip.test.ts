@@ -572,12 +572,12 @@ const cases: RoundTripCase[] = [
   {
     family: 'mixer',
     type: 'addSubChannel',
-    patches: (data) => [
+    patches: () => [
       {
         mixer: {
           type: 'addSubChannel',
           name: 'Sub One',
-          channelId: getMixerChannelSnapshotId(data.getMixer().getChannels()[0]!),
+          channelId: 'sub-one',
         },
       },
     ],
@@ -586,7 +586,7 @@ const cases: RoundTripCase[] = [
     family: 'mixer',
     type: 'removeSubChannel',
     patches: (data) => {
-      const channelId = getMixerChannelSnapshotId(data.getMixer().getChannels()[0]!);
+      const channelId = 'sub-two';
       applyProjectDocumentPatch(data, {
         mixer: { type: 'addSubChannel', name: 'Sub Two', channelId },
       });
