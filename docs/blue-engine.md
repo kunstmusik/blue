@@ -313,8 +313,22 @@ Apply validates the document, owner, generation and version. A compile refusal
 leaves the accepted address active. History retains the previous and replacement
 sounds while their entry remains undoable. If Undo crosses a claimed block,
 the reconciler honors the reversal before a newer waiting operation proceeds.
+If Redo arrives during cancellation or reversal, the queue compares the
+requested version with the version that actually won the previous block.
 A fresh audio session and ordinary disk rendering use the current project text.
 See [Spec 131 verification](../specs/131-dynamic-orchestra-crud/quickstart.md).
+
+Cancel and Stop return a successfully compiled private address to the pool
+if the performer never claimed it. The compiler isolates addresses whose
+contents are uncertain. Sounding voices retain their leases. Score preparation
+checks the Orchestra revision before and after reading its bindings. Main
+retries a refused preparation only while the same session, run, base revision
+and user request remain current.
+
+At startup, each fixed insert calls `blueOrchestraHelperReady` at the end of
+initialization. Blue checks those receipts after the first musical block.
+A voice failing in that block cannot by itself make a successful insert look
+like a failed startup.
 
 When a loop changes, the final onsets of the old Clip and the first onsets of its
 replacement can fall in one control block. Both count toward the same admission
@@ -428,6 +442,13 @@ Development and packaged builds use dynamic routing when the engine advertises
 The fixed mixer remains available to older engines and sessions that cannot
 admit routing. A routing change that the running session cannot apply stays
 pending. See the [routing engine contract](../specs/132-dynamic-mixer-routing/contracts/engine.md).
+
+Score edits keep the installed strip and effect identities. Blue projects the
+current automation onto matching parameters and takes Extra Render Time from
+the project. Changing the compiled panning configuration requires reopening
+audio. A newly added stereo return has one live Balance control in version 1.
+Stereo Pan and Dual Pan need additional controls, so Blue leaves those edits
+pending until the next audio session.
 
 ## What happens to instrument edits?
 

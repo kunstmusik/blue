@@ -273,6 +273,12 @@ for body replacements and structural transactions.
 | 0x44 | MIXER_REVISION_INSPECT       | Look up the outcome of a specific request                   |
 | 0x45 | MIXER_REVISION_STRING        | Write a scoped effect string value                          |
 | 0x46 | MIXER_REVISION_NUMERIC       | Write a scoped effect numeric value                         |
+| 0x47 | MIXER_ROUTING_STATUS         | Report routing readiness, active graph and capacity         |
+| 0x48 | MIXER_ROUTING_PREPARE        | Validate and prepare a proposed mixer graph                 |
+| 0x49 | MIXER_ROUTING_PUBLISH        | Submit the prepared graph for block adoption                |
+| 0x4A | MIXER_ROUTING_CANCEL         | Cancel a pending graph before adoption                      |
+| 0x4B | MIXER_ROUTING_INSPECT        | Look up a routing request outcome                           |
+| 0x4C | MIXER_ROUTING_CONTROL        | Write a control scoped to a live route                      |
 | 0x50 | ORCHESTRA_REVISION_STATUS    | Report source readiness and revision capacity               |
 | 0x51 | ORCHESTRA_REVISION_PREPARE   | Prepare source code and validate routing and owner fences   |
 | 0x52 | ORCHESTRA_REVISION_PUBLISH   | Submit the prepared source change for block adoption        |
