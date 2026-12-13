@@ -73,6 +73,20 @@ int main(int argc, char **argv) {
   auto badMove = move;
   badMove[58] = 2;
   check(!decode(prepare, badMove));
+  const auto withSource = [](const std::string &packet, size_t lengthOffset, const std::string &source) {
+    const auto length = static_cast<uint32_t>(source.size());
+    auto expanded = packet.substr(0, lengthOffset + sizeof(length));
+    for (size_t byte = 0; byte < sizeof(length); ++byte)
+      expanded[lengthOffset + byte] = static_cast<char>((length >> (byte * 8)) & 0xff);
+    expanded += source;
+    return expanded;
+  };
+  const std::string large(80'000, 'a');
+  check(decode(prepare, withSource(bytes, 85, large)) && request.source == large);
+  check(decode(prepare, withSource(move, 108, large)) && request.operations[1].source == large);
+  const std::string oversized(OrchestraMaxCompiledBytes + 1, 'a');
+  check(!decode(prepare, withSource(bytes, 85, oversized)));
+  check(!decode(prepare, withSource(cold, 95, oversized)));
   OrchestraRevisionReceipt r;
   r.sessionId = 1;
   r.generation = 2;

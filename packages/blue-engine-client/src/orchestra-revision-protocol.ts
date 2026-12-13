@@ -63,6 +63,9 @@ const outcomes = [
   'fault',
   'gap',
 ] as const;
+// The native compiler accounts for every attempted source and its generated
+// wrapper within this session budget. A request can carry at most one body.
+const MAX_COMPILED_SOURCE_BYTES = 16 * 1024 * 1024;
 export interface OrchestraRevisionReceipt extends Owner {
   requestId: bigint;
   appliedRevision: bigint;
@@ -90,8 +93,9 @@ export type OrchestraRevisionReply =
   | { ok: false; message: string; uncertain?: true };
 
 function encodeSource(source: string): Buffer {
-  if (!source || Buffer.byteLength(source) > 65536 || source.includes('\0'))
-    throw new Error('Invalid Orchestra source');
+  if (!source || source.includes('\0')) throw new Error('Invalid Orchestra source');
+  if (Buffer.byteLength(source, 'utf8') > MAX_COMPILED_SOURCE_BYTES)
+    throw new Error('The instrument body exceeds the 16 MiB live Orchestra compiler budget');
   const bytes = Buffer.from(source);
   if (bytes.toString() !== source) throw new Error('Invalid Orchestra Unicode');
   return bytes;
@@ -237,7 +241,7 @@ export function decodeOrchestraRevision(
     detail.includes(0) ||
     !isUtf8(detail) ||
     programs > 1024 ||
-    sourceBytes > 16777216
+    sourceBytes > MAX_COMPILED_SOURCE_BYTES
   )
     throw new Error('Invalid Orchestra receipt');
   if (

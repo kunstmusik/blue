@@ -21,6 +21,10 @@ bool sameRequest(const OrchestraRevisionRequest &a, const OrchestraRevisionReque
       (!includeBody || std::tie(a.ownerKey, a.target, a.definition, a.route, a.source, a.operations) ==
                          std::tie(b.ownerKey, b.target, b.definition, b.route, b.source, b.operations));
 }
+
+size_t sourceBytes(const OrchestraRevisionRequest &request) noexcept {
+  return request.operations.empty() ? request.source.size() : request.operations.back().source.size();
+}
 } // namespace
 
 OrchestraRevisionPublication::OrchestraRevisionPublication(
@@ -91,8 +95,16 @@ void OrchestraRevisionPublication::drain() {
   if (phase_.load(std::memory_order_acquire) != Phase::Done) return;
   joinCompiler();
   auto result = current(Phase::Done, {request_.scoreRevision, request_.mixerRevision});
-  if (history_.size() == OrchestraMaxReceipts) history_.pop_front();
+  const auto bytes = sourceBytes(request_);
+  // Retry compares the exact bodies. Bound their aggregate storage even when
+  // attempts were cancelled or rejected without charging the compiler budget.
+  while (history_.size() == OrchestraMaxReceipts ||
+         historySourceBytes_ > OrchestraMaxCompiledBytes - bytes) {
+    historySourceBytes_ -= sourceBytes(history_.front().request);
+    history_.pop_front();
+  }
   history_.push_back({std::move(request_), std::move(result)});
+  historySourceBytes_ += bytes;
   phase_.store(Phase::Idle, std::memory_order_release);
 }
 
@@ -138,8 +150,8 @@ OrchestraRevisionReceipt OrchestraRevisionPublication::prepare(OrchestraRevision
   const bool valid = intent.operations.empty()
       ? intent.definition != 0 && intent.target != 0 &&
           intent.ownerKey == intent.target && intent.route == intent.target &&
-          !intent.source.empty() && intent.source.size() <= OrchestraMaxSourceBytes
-      : validOrchestraOperations(intent.operations);
+          !intent.source.empty() && intent.source.size() <= OrchestraMaxCompiledBytes
+      : intent.source.empty() && validOrchestraOperations(intent.operations);
   if (!id || intent.desiredRevision <= intent.baseRevision || !valid)
     return receipt(Outcome::Invalid, id, observed);
   if (!guards(intent, observed)) return receipt(Outcome::Stale, id, observed);

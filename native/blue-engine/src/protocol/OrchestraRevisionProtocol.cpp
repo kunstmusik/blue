@@ -32,12 +32,12 @@ bool decodeOrchestraRevision(Command command, const std::string &payload,
   if (structural) {
     // Count, at most one 13-byte withdrawal and one install (41 + source).
     if (payload.size() < fence + 1 + 13 ||
-        payload.size() > fence + 1 + 13 + 41 + OrchestraMaxSourceBytes)
+        payload.size() > fence + 1 + 13 + 41 + OrchestraMaxCompiledBytes)
       return false;
   } else if (failureStatus) {
     if (payload.size() != prefix + 8) return false;
   } else if (payload[0] != 1 ||
-             (prepare ? (payload.size() <= header || payload.size() > header + OrchestraMaxSourceBytes)
+             (prepare ? (payload.size() <= header || payload.size() > header + OrchestraMaxCompiledBytes)
                       : payload.size() != (status ? prefix : fence))) return false;
 
   OrchestraRevisionRequest parsed;
@@ -75,7 +75,7 @@ bool decodeOrchestraRevision(Command command, const std::string &payload,
         operation.definition = next();
         operation.route = next();
         const auto length = readLE<uint32_t>(payload, offset);
-        if (!length || length > OrchestraMaxSourceBytes || length > payload.size() - offset)
+        if (!length || length > OrchestraMaxCompiledBytes || length > payload.size() - offset)
           return false;
         operation.source.assign(payload, offset, length);
         if (operation.source.find('\0') != std::string::npos || !isValidUtf8(operation.source))

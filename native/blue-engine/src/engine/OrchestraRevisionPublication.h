@@ -102,6 +102,7 @@ private:
   uint32_t order_ = 0;
   uint64_t highWater_ = 0;
   std::deque<History> history_;
+  size_t historySourceBytes_ = 0;
   std::mutex workerLock_;
   std::thread worker_;
 };

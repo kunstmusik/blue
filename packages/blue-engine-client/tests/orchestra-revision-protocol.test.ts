@@ -95,13 +95,36 @@ describe('live Orchestra wire compatibility', () => {
       { source: '' },
       { source: 'a\0b' },
       { source: '\ud800' },
-      { source: 'é'.repeat(32769) },
     ]) {
       expect(() => encodeOrchestraRevision({ ...prepare, ...bad })).toThrow();
     }
-    expect(encodeOrchestraRevision({ ...prepare, source: 'é'.repeat(32768) }).length).toBe(
-      65536 + 89,
-    );
+  });
+  it('encodes large bodies in both prepare layouts and applies the compiler budget to bytes', () => {
+    const source = 'iProbe = 0\n'.repeat(8000) + prepare.source;
+    const body = encodeOrchestraRevision({ ...prepare, source });
+    expect(body.readUInt32LE(85)).toBe(source.length);
+    expect(body.subarray(89).toString()).toBe(source);
+    const structural = encodeOrchestraRevision({
+      kind: 'prepare',
+      ...fence,
+      operations: [
+        { kind: 'withdraw', target: 7, ownerKey: 40001n },
+        {
+          kind: 'install',
+          target: 8,
+          ownerKey: 40001n,
+          expectedOwnerKey: 0n,
+          definition: 9n,
+          route: 8n,
+          source,
+        },
+      ],
+    });
+    expect(structural.readUInt32LE(108)).toBe(source.length);
+    expect(structural.subarray(112).toString()).toBe(source);
+    expect(() =>
+      encodeOrchestraRevision({ ...prepare, source: 'é'.repeat(8 * 1024 * 1024 + 1) }),
+    ).toThrow(/16 MiB live Orchestra compiler budget/);
   });
   it('requests and decodes exactly the next retained initialization rollback', () => {
     const request = { ...owner, kind: 'status' as const, initializationAfter: 0n };

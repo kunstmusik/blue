@@ -93,6 +93,33 @@ void proveClaimAndRetry() {
           "A real host fault must not look like applied audio");
 }
 
+void proveLargeRetryBodiesExpire() {
+  unsigned compiles = 0;
+  OrchestraRevisionPublication publication(11, 27, [&](const auto &) {
+    ++compiles;
+    return OrchestraPreparation{Outcome::Ready, 65, {}};
+  });
+  auto first = request(1);
+  first.source.resize(OrchestraMaxCompiledBytes / 2 + 1, ' ');
+  auto second = request(2);
+  second.source.resize(first.source.size(), ' ');
+  const auto cancelPrepared = [&](const auto &proposal) {
+    require(publication.prepare(proposal, initial).outcome == Outcome::Pending &&
+                settled(publication, proposal).outcome == Outcome::Ready &&
+                publication.cancel(proposal, initial).outcome == Outcome::Cancelled,
+            "Could not prepare and cancel a large source");
+  };
+  cancelPrepared(first);
+  require(publication.prepare(first, initial).outcome == Outcome::Cancelled && compiles == 1,
+          "Identical retry did not recover the retained large body's receipt");
+  cancelPrepared(second);
+  require(publication.inspect(first, initial).outcome == Outcome::Gap &&
+              publication.prepare(first, initial).outcome == Outcome::Gap && compiles == 2,
+          "Retrying an evicted large body must report a gap without preparing it again");
+  require(publication.prepare(second, initial).outcome == Outcome::Cancelled,
+          "The newest receipt must remain available for exact retry");
+}
+
 void proveStructuralClaims() {
   unsigned prepared = 0, released = 0;
   OrchestraRevisionPublication publication(11, 27, [&](const auto &intent) {
@@ -285,6 +312,7 @@ void proveCancellationAndExpiry() {
 int main() {
   try {
     proveClaimAndRetry();
+    proveLargeRetryBodiesExpire();
     proveStructuralClaims();
     proveRollbackAndConcurrentPublication();
     proveColdSourceWaitsForEffectCompiler();

@@ -8,9 +8,10 @@
 
 namespace blue {
 
-constexpr uint32_t OrchestraMaxSourceBytes = 65536;
 constexpr uint32_t OrchestraMaxDetailBytes = 1024;
 constexpr uint32_t OrchestraMaxPrograms = 1024;
+// The complete compiler input for one revision must fit the session budget.
+// Use the same ceiling before allocating or copying an incoming source body.
 constexpr uint32_t OrchestraMaxCompiledBytes = 16 * 1024 * 1024;
 constexpr uint32_t OrchestraMaxReceipts = 128;
 
@@ -60,7 +61,7 @@ inline bool validOrchestraOperations(const std::vector<OrchestraRevisionOperatio
       return false;
     if (operation.kind == Kind::Install) {
       if (operation.route != operation.target || operation.definition == 0 ||
-          operation.source.empty() || operation.source.size() > OrchestraMaxSourceBytes)
+          operation.source.empty() || operation.source.size() > OrchestraMaxCompiledBytes)
         return false;
     } else if (operation.kind != Kind::Withdraw || operation.expectedOwnerKey || operation.definition ||
                operation.route || !operation.source.empty()) return false;

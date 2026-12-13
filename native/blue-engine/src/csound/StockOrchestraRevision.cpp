@@ -182,7 +182,7 @@ bool stereoExpressions(std::string_view text) {
 
 bool voiceBody(std::string_view text, const OrchestraTargetBinding &binding,
                const OpcodeNames &declaredOpcodes) {
-  if (text.empty() || text.size() > OrchestraMaxSourceBytes) return false;
+  if (text.empty()) return false;
   unsigned outputs = 0;
   while (!text.empty()) {
     const auto line = trim(take(text, '\n'));
