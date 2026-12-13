@@ -18,6 +18,7 @@ import {
   type ClipPlaybackPreparation,
   type ClipPlaybackSelection,
   type LiveMixerCompileOptions,
+  type LiveOrchestraCompileOptions,
   type PreparedPlaybackClip,
 } from '@blue/data';
 import type { RuntimeScoreClip, RuntimeScoreClipsStatus } from '@blue/engine-client';
@@ -404,6 +405,7 @@ export async function prepareProjectClips(
     preparation?: Pick<ClipStretchPreparation, 'prepare'>;
     outputPrecision?: 'float32' | 'float64';
     sharedOrchestra?: boolean;
+    liveOrchestra?: LiveOrchestraCompileOptions;
     startupTrackIds?: readonly string[];
     scope?: PreparationScope;
   } = {},
@@ -574,6 +576,7 @@ export async function prepareProjectClips(
       liveMixer: options.liveMixer,
       preparedAudioByClipId,
       sharedOrchestra: options.sharedOrchestra,
+      liveOrchestra: options.liveOrchestra,
       startupTrackIds: options.startupTrackIds,
     },
     options.session,
@@ -609,7 +612,12 @@ function sameCycle(current: RuntimeScoreClip, next: PreparedPlaybackClip): boole
 }
 
 function clipEvents(clip: PreparedPlaybackClip) {
-  return clip.events.map((event, i) => ({ ...event, key: BigInt(i + 1) }));
+  return clip.events.map(({ startBeat, endBeat, pfields }, i) => ({
+    startBeat,
+    endBeat,
+    pfields,
+    key: BigInt(i + 1),
+  }));
 }
 
 export function launchGrid(data: BlueData): RuntimeScoreRevision['clipLaunchGrid'] {

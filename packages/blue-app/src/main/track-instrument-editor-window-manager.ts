@@ -3,6 +3,12 @@ import type { WebContents } from 'electron';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 
+import {
+  getLiveOrchestraSnapshotForBinding,
+  LIVE_ORCHESTRA_STATUS,
+  type LiveOrchestraOwner,
+  type LiveOrchestraStatusSnapshot,
+} from '../shared/live-orchestra';
 import type { TrackInstrumentEditorRequest } from '../shared/project-editor';
 import {
   PROJECT_DOCUMENT_UPDATED_CHANNEL,
@@ -11,6 +17,8 @@ import {
 import { attachEditorLayout, forgetEditorLayouts } from './window-state-manager';
 interface TrackInstrumentEditorWindowState {
   window: BrowserWindow;
+  request: TrackInstrumentEditorRequest;
+  orchestraKey?: string;
   disposeStateHandlers: (() => void) | null;
   rootGroupId: string;
   trackId: string;
@@ -45,6 +53,7 @@ function buildTrackInstrumentEditorUrl(request: TrackInstrumentEditorRequest): s
 
 export interface TrackInstrumentEditorWindowOptions {
   initialZoomFactor?: number;
+  orchestraKey?: string;
 }
 
 export function openTrackInstrumentEditorWindow(
@@ -95,6 +104,8 @@ export function openTrackInstrumentEditorWindow(
 
   trackInstrumentEditorWindows.set(key, {
     window: editorWindow,
+    request,
+    orchestraKey: options.orchestraKey,
     disposeStateHandlers,
     rootGroupId: request.track.rootGroupId,
     trackId: request.track.trackId,
@@ -165,6 +176,41 @@ export function isTrackInstrumentEditorWebContents(
 ): boolean {
   const state = trackInstrumentEditorWindows.get(getWindowKey(request));
   return Boolean(state && !state.window.isDestroyed() && state.window.webContents === webContents);
+}
+
+type ResolveTrackKey = (request: TrackInstrumentEditorRequest) => string | undefined;
+
+function boundOwner(
+  state: TrackInstrumentEditorWindowState,
+  resolve: ResolveTrackKey,
+): LiveOrchestraOwner | null {
+  if (!state.orchestraKey || state.orchestraKey !== resolve(state.request)) return null;
+  return { kind: 'track', key: state.orchestraKey };
+}
+
+export function trackOrchestraBinding(
+  sender: WebContents,
+  resolve: ResolveTrackKey,
+): LiveOrchestraOwner | null {
+  for (const state of trackInstrumentEditorWindows.values()) {
+    if (!state.window.isDestroyed() && state.window.webContents === sender)
+      return boundOwner(state, resolve);
+  }
+  return null;
+}
+
+export function broadcastTrackOrchestraStatus(
+  snapshot: LiveOrchestraStatusSnapshot,
+  resolve: ResolveTrackKey,
+): void {
+  for (const state of trackInstrumentEditorWindows.values()) {
+    if (state.window.isDestroyed()) continue;
+    const owner = boundOwner(state, resolve);
+    state.window.webContents.send(
+      LIVE_ORCHESTRA_STATUS,
+      getLiveOrchestraSnapshotForBinding(snapshot, owner),
+    );
+  }
 }
 
 export function hasOpenTrackInstrumentWindows(): boolean {

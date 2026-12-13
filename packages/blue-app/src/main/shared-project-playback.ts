@@ -5,6 +5,8 @@ import {
   AudioClip,
   BlueSynthBuilder,
   BlueX7,
+  GenericInstrument,
+  type LiveOrchestraCompileOptions,
   JavaScriptInstrument,
   PythonInstrument,
   collectSharedScoreAudioReaders,
@@ -55,6 +57,7 @@ import { loadProgramSettings, updateProjectAudioLifetime } from './program-setti
 import {
   describeSharedReaderRejection,
   makeSharedPlaybackCandidate,
+  wireTrackTarget,
   qualifySharedPlaybackOrchestra,
   type PreparedSharedScore,
   type SharedPlaybackKeys,
@@ -68,6 +71,8 @@ import type { LiveMixerIssue } from './live-mixer-reconciliation';
 import { findClipAudioFile } from './missing-audio-assets';
 import {
   getLiveOrchestraAssignmentKey,
+  getLiveOrchestraTrackKey,
+  transferProjectEditorIdentities,
   getRuntimeScoreSourceIdentity,
 } from '../shared/project-editor/identity';
 import {
@@ -82,6 +87,7 @@ import {
 import type {
   LiveOrchestraApplyRequest,
   LiveOrchestraApplyResult,
+  LiveOrchestraOwnerStatus,
   LiveOrchestraStatusSnapshot,
 } from '../shared/live-orchestra';
 
@@ -105,6 +111,8 @@ interface Graph {
   orchestraActions?: AppliedOrchestraAction[];
   orchestra?: LiveOrchestraReconciliation;
   orchestraDirectory?: string | null;
+  routingPending?: boolean;
+  fixedSources?: Map<string, string>;
   handle: SharedPlaybackEngineHandle;
   prepared: Eligible;
   keys: SharedPlaybackKeys;
@@ -131,6 +139,47 @@ interface Graph {
   loopEnabled: boolean;
   gates?: { publisher: MixerGatePublisher; values: readonly number[] };
   signal: AbortSignal;
+}
+
+function bodyDigest(instrument: unknown): string | undefined {
+  const body =
+    instrument instanceof GenericInstrument
+      ? instrument.getText()
+      : instrument instanceof BlueSynthBuilder
+        ? instrument.getInstrumentText()
+        : undefined;
+  return body === undefined
+    ? undefined
+    : createHash('sha256').update(body.replace(/\r\n?/g, '\n')).digest('hex');
+}
+
+function orchestraOptions(graph: Graph): LiveOrchestraCompileOptions | undefined {
+  if (!graph.orchestra) return;
+  return {
+    coldSources: graph.prepared.startup.liveOrchestra?.definitions
+      .filter((d) => d.dormant && d.owner.kind === 'arrangement')
+      .map((d) => d.publicId),
+    coldTrackSources: new Map(
+      graph.prepared.startup.liveOrchestra?.definitions.flatMap((d) =>
+        d.dormant && d.owner.kind === 'track' ? [[d.owner.trackId, d.publicId] as const] : [],
+      ),
+    ),
+    acceptedColdPublicIds: graph.orchestra.acceptedColdPublicIds,
+    acceptedTrackTargets: graph.orchestra.acceptedTrackTargets,
+  };
+}
+
+function projectForGraph(graph: Graph, data: BlueData): BlueData {
+  const projected = graph.orchestra?.projectForPlayback(data) ?? data;
+  if (!graph.routingPending || !graph.orchestra) return projected;
+  // Only the fixed layout participates in compilation. Live controls and effect
+  // publication still go through their existing writers, never this snapshot.
+  const startup = graph.orchestra.startupSnapshot;
+  if (projected.getMixer().isEnabled() !== startup.getMixer().isEnabled()) return projected;
+  const detached = projected === data ? data.deepCopy('history') : projected;
+  if (projected === data) transferProjectEditorIdentities(data, detached);
+  detached.setMixer(startup.getMixer());
+  return detached;
 }
 
 type ControlBody<T = RuntimeScoreSharedControl> = T extends RuntimeScoreSharedControl
@@ -300,7 +349,10 @@ export class SharedProjectPlayback {
       } else if (state.native && !this.observation) {
         this.observation = setInterval(() => {
           const fence = this.audioFence();
-          if (fence && this.coordinator.snapshot().native) void this.coordinator.refresh(fence);
+          if (fence && this.coordinator.snapshot().native) {
+            void this.coordinator.refresh(fence);
+            void this.graph?.orchestra?.pollInitializationFailures();
+          }
         }, 80);
         this.observation.unref();
       }
@@ -343,8 +395,27 @@ export class SharedProjectPlayback {
     await released;
   }
 
+  onProjectSavedAs(): void {
+    const graph = this.graph;
+    const runtime = graph?.orchestra;
+    runtime?.cancelForSaveAs();
+    if (graph && runtime && graph.orchestraDirectory !== this.deps.projectDirectory()) {
+      // Detach authorization immediately. A block already claimed by the engine
+      // can still require a compensating publication on the old transport.
+      // The graph abort listener owns cancellation if playback ends first.
+      graph.orchestra = undefined;
+      this.publishOrchestra();
+      void runtime.settled().finally(() => runtime.dispose());
+    }
+    this.syncProject();
+  }
+
+  getOrchestraHistoryBytes(ids: readonly string[]): number {
+    return this.graph?.orchestra?.getHistoryBytes(ids) ?? 0;
+  }
+
   playbackProject(data: BlueData): BlueData {
-    return this.graph?.orchestra?.projectForPlayback(data) ?? data;
+    return this.graph ? projectForGraph(this.graph, data) : data;
   }
 
   private publishOrchestra(): void {
@@ -373,53 +444,74 @@ export class SharedProjectPlayback {
       documentId,
       generation: String(audio.generation),
       sequence: String(this.orchestraSequence),
-      owners: data
-        .getArrangement()
-        .getArrangement()
-        .map((a) => {
-          const key = getLiveOrchestraAssignmentKey(a);
-          const row = current.get(key);
-          if (row && row.publicId === a.arrangementId) {
-            if (!graph?.scoreIssue || row.state === 'inactive') return row;
+      owners: [
+        ...data
+          .getArrangement()
+          .getArrangement()
+          .map<LiveOrchestraOwnerStatus>((a) => {
+            const key = getLiveOrchestraAssignmentKey(a);
+            const digest = bodyDigest(a.instr);
+            const status = current.get(key);
+            if (status && status.publicId === a.arrangementId) {
+              const row = digest ? { ...status, authoredDigest: digest } : status;
+              if (!graph?.scoreIssue || row.state === 'inactive') return row;
+              return {
+                ...row,
+                state: 'reopen-audio',
+                reason: {
+                  code: 'changed',
+                  message:
+                    'Score or routing changes need attention. Reopen audio to load the project.',
+                },
+              };
+            }
+            const unavailable =
+              a.instr instanceof JavaScriptInstrument || a.instr instanceof PythonInstrument
+                ? 'Script-generated instruments are compiled at audio startup.'
+                : a.instr instanceof BlueX7
+                  ? 'BlueX7 uses its own parameter controls for live changes.'
+                  : a.instr instanceof BlueSynthBuilder
+                    ? 'This BlueSynthBuilder uses a fixed audio definition.'
+                    : reason;
+            const fixed = graph?.fixedSources?.get(key);
+            const startup = { version: '1', label: 'startup' };
             return {
-              ...row,
-              state: 'reopen-audio',
-              reason: {
-                code: 'changed',
-                message:
-                  'Score or routing changes need attention. Reopen audio to load the project.',
-              },
+              owner: { kind: 'arrangement', key },
+              publicId: a.arrangementId,
+              authored:
+                fixed && fixed === digest
+                  ? startup
+                  : { version: '0', label: fixed ? 'edited' : 'draft' },
+              accepted: fixed ? startup : null,
+              pendingCorrelation: null,
+              activity: false,
+              state: !a.enabled ? 'inactive' : graph ? 'reopen-audio' : 'audio-off',
+              ...(a.enabled && graph
+                ? {
+                    reason: {
+                      code: 'unsupported',
+                      message:
+                        graph.prepared.startup.liveOrchestra?.fixedSourceReasons?.[
+                          Number(a.arrangementId)
+                        ] ?? unavailable,
+                    },
+                  }
+                : {}),
             };
-          }
-          const unavailable =
-            a.instr instanceof JavaScriptInstrument || a.instr instanceof PythonInstrument
-              ? 'Script-generated instruments are compiled at audio startup.'
-              : a.instr instanceof BlueX7
-                ? 'BlueX7 uses its own parameter controls for live changes.'
-                : a.instr instanceof BlueSynthBuilder
-                  ? 'This BlueSynthBuilder uses a fixed audio definition.'
-                  : reason;
-          return {
-            owner: { kind: 'arrangement', key },
-            publicId: a.arrangementId,
-            authored: { version: '0', label: 'v0' },
-            accepted: null,
-            pendingCorrelation: null,
-            activity: false,
-            state: !a.enabled ? 'inactive' : graph ? 'reopen-audio' : 'audio-off',
-            ...(a.enabled && graph
-              ? {
-                  reason: {
-                    code: 'unsupported',
-                    message:
-                      graph.prepared.startup.liveOrchestra?.fixedSourceReasons?.[
-                        Number(a.arrangementId)
-                      ] ?? unavailable,
-                  },
-                }
-              : {}),
-          };
-        }),
+          }),
+        ...Array.from(data.getScore()).flatMap((group) =>
+          group instanceof TrackLayerGroup
+            ? group.flatMap((track) => {
+                const key = getLiveOrchestraTrackKey(group, track);
+                const status = current.get(key);
+                const instrument = track.getInstrument();
+                if (!instrument || status?.owner.kind !== 'track') return [];
+                const digest = bodyDigest(instrument);
+                return [digest ? { ...status, authoredDigest: digest } : status];
+              })
+            : [],
+        ),
+      ],
     };
   }
 
@@ -517,7 +609,7 @@ export class SharedProjectPlayback {
     if (!graph || !before.data || !fence) return;
     if (!extension && graph.documentRevision === before.revision) return;
     const { revision } = before;
-    const data = graph.orchestra?.projectForPlayback(before.data) ?? before.data;
+    const data = projectForGraph(graph, before.data);
     if (
       !extension &&
       graph.documentRevision === revision - 1 &&
@@ -601,7 +693,7 @@ export class SharedProjectPlayback {
           graph.liveMixer,
           readerStart,
           readerUnbounded ? -1 : data.getRenderEndTime(),
-          Boolean(graph.orchestra),
+          orchestraOptions(graph),
           graph.startupTrackIds,
         );
         if (!current() || !stillRequested()) return;
@@ -1680,7 +1772,11 @@ export class SharedProjectPlayback {
         liveMixer,
         undefined,
         undefined,
-        bridge.supportsLiveOrchestra?.(),
+        bridge.supportsLiveOrchestra?.()
+          ? bridge.supportsLiveOrchestraStructural?.()
+            ? { coldSources: true, coldTrackSources: true }
+            : {}
+          : undefined,
       );
       if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
       if (requiresMixer && !prepared.startup.liveMixer)
@@ -1695,7 +1791,17 @@ export class SharedProjectPlayback {
         ksmps: Number(properties.ksmps),
         zeroDbFS: properties.useZeroDbFS ? Number(properties.zeroDbFS) : 32768,
       };
-      const keys: SharedPlaybackKeys = { tracks: new Map(), events: new Map() };
+      const keys: SharedPlaybackKeys = {
+        tracks: new Map(),
+        events: new Map(),
+        trackTargets: bridge.supportsLiveOrchestraStructural?.()
+          ? new Map(
+              prepared.startup.liveOrchestra?.definitions.flatMap((d) =>
+                d.owner.kind === 'track' ? [[d.owner.trackId, d.publicId] as const] : [],
+              ),
+            )
+          : undefined,
+      };
       const revision = BigInt(project.revision) + 1n;
       const handle = await bridge.startSharedPlayback({
         startup: {
@@ -1738,7 +1844,11 @@ export class SharedProjectPlayback {
           prepared.startup.liveMixer,
           documentId,
           project.revision,
-          this.deps.onMixerIssue,
+          (issue) => {
+            if (this.graph?.signal === signal)
+              this.graph.routingPending = Boolean(issue.restartRequired && issue.detail);
+            this.deps.onMixerIssue?.(issue);
+          },
         ),
         workingDirectory: dir,
         engineOptions: this.deps.engineOptions(data, dir),
@@ -1795,11 +1905,42 @@ export class SharedProjectPlayback {
       const capturePath = process.env.BLUE_SHARED_PLAYBACK_CAPTURE_PATH;
       if (handle.orchestra && prepared.startup.liveOrchestra) {
         graph.orchestraDirectory = dir;
+        graph.fixedSources = new Map(
+          data
+            .getArrangement()
+            .getArrangement()
+            .flatMap((a) => {
+              const digest = bodyDigest(a.instr);
+              return a.enabled && digest
+                ? [[getLiveOrchestraAssignmentKey(a), digest] as const]
+                : [];
+            }),
+        );
         const runtime = new LiveOrchestraReconciliation({
           plan: prepared.startup.liveOrchestra,
           documentId,
           generation,
           transport: handle.orchestra,
+          startupProject: data,
+          trackKeys: keys.tracks,
+          structuralSupported: Boolean(
+            bridge.supportsLiveOrchestraStructural?.() &&
+            client?.supportsLiveOrchestraStructural?.(),
+          ),
+          // A rollback protects subsequent notes, but cannot recreate the missed attack.
+          onInitializationFailure: () => {
+            graph.captureOverflow = true;
+          },
+          onStructuralApplied: () => {
+            if (this.graph !== graph || signal.aborted) return;
+            if (
+              graph.scoreIssue ||
+              graph.scoreDocumentRevision !== this.deps.readProject().revision
+            ) {
+              graph.documentRevision = -1;
+              this.onProjectEdit();
+            }
+          },
           capture: capturePath
             ? (action) => {
                 const events = (graph.orchestraActions ??= []);
@@ -1826,6 +1967,7 @@ export class SharedProjectPlayback {
           return snapshot;
         },
         dispose: async () => {
+          if (capturePath) await graph.orchestra?.pollInitializationFailures();
           graph.orchestra?.dispose();
           if (this.graph === graph) {
             this.graph = null;
@@ -2009,7 +2151,7 @@ export class SharedProjectPlayback {
     liveMixer?: LiveMixerCompileOptions,
     readerStartBeat = data.getRenderStartTime(),
     readerEndBeat = data.getRenderEndTime(),
-    orchestra = false,
+    orchestra?: LiveOrchestraCompileOptions,
     startupTrackIds?: readonly string[],
   ): Promise<Eligible> {
     const sfDir = this.deps.sampleDirectory?.(data, dir) ?? process.env.SFDIR ?? null;
@@ -2062,6 +2204,7 @@ export class SharedProjectPlayback {
       startupTrackIds,
       liveOrchestra: orchestra
         ? {
+            ...orchestra,
             ownerByAssignmentId: new Map(
               data
                 .getArrangement()
@@ -2415,31 +2558,33 @@ export class SharedProjectPlayback {
     const base = clipMediaBasePath(this.deps.readProject());
     const directory = base ? dirname(base) : this.deps.projectDirectory();
     const byClip = new Map<string, Lease>();
-    const prepared = await prepareProjectClips(
-      graph.orchestra?.projectForPlayback(data) ?? data,
-      selection,
-      directory,
-      {
-        sfDir: this.deps.sampleDirectory?.(data, directory) ?? process.env.SFDIR,
-        compiled: { ...score, tempo: [score.tempo[0]!], clips: [] },
-        preparation: this.deps.prepareMedia,
-        outputPrecision: 'float64',
-        sharedOrchestra: true,
-        startupTrackIds: graph.startupTrackIds,
-        scope: {
-          signal: graph.signal,
-          retain: (lease, clipId) => {
-            if (clipId) byClip.set(clipId, lease);
-            leases.push(lease);
-          },
+    const prepared = await prepareProjectClips(projectForGraph(graph, data), selection, directory, {
+      sfDir: this.deps.sampleDirectory?.(data, directory) ?? process.env.SFDIR,
+      compiled: { ...score, tempo: [score.tempo[0]!], clips: [] },
+      preparation: this.deps.prepareMedia,
+      outputPrecision: 'float64',
+      sharedOrchestra: true,
+      liveOrchestra: orchestraOptions(graph),
+      startupTrackIds: graph.startupTrackIds,
+      scope: {
+        signal: graph.signal,
+        retain: (lease, clipId) => {
+          if (clipId) byClip.set(clipId, lease);
+          leases.push(lease);
         },
       },
-    );
+    });
     if (!prepared.eligible) throw new Error(prepared.reason);
     const scenes = new Map(selection.map(({ clipId, sceneId }) => [clipId, sceneId]));
     return prepared.clips.map((clip) => {
       const instanceId = instances.get(clip.clipId)!;
-      const events = clip.events.map((event, index) => ({ ...event, key: BigInt(index + 1) }));
+      const events = clip.events.map(({ trackTarget, ...event }, index) => {
+        const target = wireTrackTarget(
+          trackTarget,
+          Boolean(graph.keys.trackTargets?.has(clip.trackId)),
+        );
+        return { ...event, key: BigInt(index + 1), ...(target && { trackTarget: target }) };
+      });
       const binding: SharedClip = {
         id: clip.clipId,
         sceneId: scenes.get(clip.clipId)!,

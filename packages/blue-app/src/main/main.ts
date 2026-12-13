@@ -28,6 +28,7 @@ import { pathToFileURL } from 'node:url';
 import { configureWorkbenchPopouts } from './workbench-popout';
 import { tmpdir } from 'node:os';
 import * as fs from 'fs';
+import { readArrangementInstrumentImport } from './ipc/arrangement-instrument-import';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -172,6 +173,7 @@ import {
 } from '../shared/project-editor/contract';
 import {
   getKnownMixerChannelSnapshotId,
+  getLiveOrchestraTrackKey,
   getRuntimeScoreSourceIdentity,
   transferProjectEditorIdentities,
 } from '../shared/project-editor/identity';
@@ -233,6 +235,8 @@ import {
 } from './effect-editor-window-manager';
 import {
   broadcastProjectDocumentUpdateToTrackInstrumentWindows,
+  broadcastTrackOrchestraStatus,
+  trackOrchestraBinding,
   closeTrackInstrumentEditorWindows,
   focusTrackInstrumentEditorWindow,
   getOpenTrackInstrumentTargets,
@@ -629,6 +633,7 @@ function broadcastLiveMixerIssue(issue: LiveMixerIssue): void {
 
 const projectRuntimeReconciliation = new ProjectRuntimeReconciliation({
   onLiveOrchestraCommit: (commit) => sharedProjectPlayback.onOrchestraCommit(commit),
+  getLiveOrchestraHistoryBytes: (ids) => sharedProjectPlayback.getOrchestraHistoryBytes(ids),
   onLiveMixerCommit: (commit) =>
     reconcileLiveMixerCommit(engineBridge, () => projectSession.read(), commit),
   resolveRuntimeScoreGateChange: (kind) => {
@@ -1299,7 +1304,10 @@ const directMixerDeviceBaseline =
   Boolean(process.env.BLUE_LIVE_MIXER_CAPTURE_PATH) &&
   process.env.BLUE_LIVE_MIXER_DEVICE_VARIANT === 'direct';
 const sharedProjectPlayback = new SharedProjectPlayback({
-  notifyOrchestra: (snapshot) => broadcastToWorkbenchWindows(LIVE_ORCHESTRA_STATUS, snapshot),
+  notifyOrchestra: (snapshot) => {
+    broadcastToWorkbenchWindows(LIVE_ORCHESTRA_STATUS, snapshot);
+    broadcastTrackOrchestraStatus(snapshot, resolveTrackOrchestraKey);
+  },
   enabled: () => true,
   requireLiveMixer: !directMixerDeviceBaseline,
   readProject: () => projectSession.read(),
@@ -3647,9 +3655,7 @@ async function saveFile(): Promise<void> {
 
 async function saveFileAs(): Promise<boolean> {
   try {
-    const saved = await projectHistory.runSettlementBarrier('save', () => saveFileAsInternal());
-    if (saved) sharedProjectPlayback.syncProject();
-    return saved;
+    return await projectHistory.runSettlementBarrier('save', () => saveFileAsInternal());
   } catch (error) {
     mainWindow?.webContents.send(
       'save-error',
@@ -3682,6 +3688,7 @@ async function saveFileAsInternal(): Promise<boolean> {
 
   if (!saved) return false;
 
+  sharedProjectPlayback.onProjectSavedAs();
   // Save As succeeds against the same document content, so it takes the same
   // history checkpoint and fenced projection publication as a regular save
   // (spec 106 FR-009 / T035).
@@ -5591,6 +5598,19 @@ ipcRegistration.handle(
 );
 ipcRegistration.handle(CLIP_PLAYBACK_READ, () => clipPlayback.readStatus());
 ipcRegistration.handle(SHARED_PLAYBACK_READ, () => sharedProjectPlayback.status());
+function resolveTrackOrchestraKey({ track }: TrackInstrumentEditorRequest): string | undefined {
+  const current = projectSession.read();
+  if (!current.data || track.projectSessionId !== current.sessionId) return;
+  const group = current.data
+    .getScore()
+    .find(
+      (candidate): candidate is TrackLayerGroup =>
+        candidate instanceof TrackLayerGroup && candidate.getUniqueId() === track.rootGroupId,
+    );
+  const target = group?.find((t) => t.getUniqueId() === track.trackId);
+  return group && target?.getInstrument() ? getLiveOrchestraTrackKey(group, target) : undefined;
+}
+
 const liveOrchestraIpc = createLiveOrchestraHandlers({
   binding: (sender) => {
     const window = BrowserWindow.fromWebContents(sender);
@@ -5599,7 +5619,7 @@ const liveOrchestraIpc = createLiveOrchestraHandlers({
       .getAll()
       .some((known) => known.browserWindowId === window.id)
       ? 'project'
-      : null;
+      : trackOrchestraBinding(sender, resolveTrackOrchestraKey);
   },
   read: () => sharedProjectPlayback.readLiveOrchestra(),
   apply: (request) => {
@@ -5735,8 +5755,7 @@ ipcRegistration.handle('import-arrangement-instrument', async (): Promise<string
     filters: [{ name: 'blue Instrument File', extensions: ['binstr'] }],
     properties: ['openFile'],
   });
-  if (result.canceled || result.filePaths.length === 0) return null;
-  return fs.promises.readFile(result.filePaths[0]!, 'utf-8');
+  return readArrangementInstrumentImport(result);
 });
 
 ipcRegistration.handle('import-csound-udo', async () => {
@@ -6545,6 +6564,7 @@ ipcRegistration.handle(
       mainWindow,
       { track: snapshot.track },
       {
+        orchestraKey: resolveTrackOrchestraKey(request),
         initialZoomFactor: appZoomController.getCurrentFactor(),
       },
     );

@@ -22,7 +22,7 @@ import {
 } from './project-history-graph';
 
 import { randomUUID } from 'node:crypto';
-import { getProjectParameterCatalog, type BlueData } from '@blue/data';
+import { getProjectParameterCatalog, TrackLayerGroup, type BlueData } from '@blue/data';
 import type {
   ProjectHistoryCommitRequest,
   ProjectHistoryUndoRequest,
@@ -59,6 +59,7 @@ import type {
 import {
   copyAssignedScoreObjectIds,
   getLiveOrchestraAssignmentKey,
+  getLiveOrchestraTrackKey,
   getMarkerSnapshotIds,
   getTempoPointSnapshotId,
 } from '../shared/project-editor/identity';
@@ -78,7 +79,8 @@ export const RECEIPT_CACHE_LIMIT = 500;
 
 export interface HistoryEntry {
   /** Body-only history is compacted to a generic structural hint during replay. */
-  readonly sourceIds?: readonly string[];
+  readonly orchestraSourceKeys?: readonly string[];
+  readonly orchestraStructureOnly?: boolean;
   readonly entryId: string;
   readonly documentId: string;
   readonly beforeStateId: string;
@@ -524,6 +526,7 @@ export class ProjectHistory {
   private getRetainedBytesWithCheckpoint(
     candidateExtraBytes = 0,
     includeCheckpoint = true,
+    includeOrchestra = true,
   ): number {
     const retained = new Set(this.entries);
     if (includeCheckpoint && this.activeCheckpoint) {
@@ -532,7 +535,15 @@ export class ProjectHistory {
     }
     let bytes = 0;
     for (const entry of retained) bytes += entry.retainedBytes;
+    if (includeOrchestra) bytes += this.getOrchestraHistoryBytes(Array.from(retained));
     return bytes + candidateExtraBytes;
+  }
+
+  private getOrchestraHistoryBytes(entries: readonly HistoryEntry[]): number {
+    return (
+      this.reconciliation?.getLiveOrchestraHistoryBytes?.(entries.map((entry) => entry.entryId)) ??
+      0
+    );
   }
 
   private async finalizeNetZero(
@@ -746,20 +757,7 @@ export class ProjectHistory {
     entry: HistoryEntry | undefined,
     patches: readonly ProjectDocumentPatch[],
   ) {
-    if (!entry || !this.reconciliation?.onLiveOrchestraCommit) return undefined;
-    const ids = new Set(
-      entry.sourceIds ??
-        patches.flatMap(({ orchestra }) =>
-          orchestra && 'assignmentId' in orchestra ? [orchestra.assignmentId] : [],
-        ),
-    );
-    const ownerKeys =
-      this.session
-        .read()
-        .data?.getArrangement()
-        .getArrangement()
-        .filter((row) => ids.has(row.arrangementId))
-        .map(getLiveOrchestraAssignmentKey) ?? [];
+    if (!this.reconciliation?.onLiveOrchestraCommit) return undefined;
     // A cancelled gesture can resurrect both an evicted entry and the redo stack.
     const retained = [
       ...this.entries,
@@ -768,15 +766,81 @@ export class ProjectHistory {
     ];
     return {
       direction,
-      sourceOnly: Boolean(entry.sourceIds?.length && ownerKeys.length === ids.size),
-      entryId: entry.entryId,
-      beforeStateId: entry.beforeStateId,
-      afterStateId: entry.afterStateId,
-      ownerKeys,
+      sourceOnly: Boolean(entry?.orchestraSourceKeys?.length),
+      structureOnly: Boolean(
+        entry?.orchestraStructureOnly || this.isOrchestraStructureOnly(patches),
+      ),
+      entryId: entry?.entryId ?? '',
+      beforeStateId: entry?.beforeStateId ?? '',
+      afterStateId: entry?.afterStateId ?? '',
+      ownerKeys: entry?.orchestraSourceKeys ?? [],
       retained: retained.map((e) => e.entryId),
       applied: this.entries.slice(0, this.cursor).map((e) => e.entryId),
-      byteBudget: Math.max(0, this.retainedBytesLimit - this.getRetainedBytesWithCheckpoint()),
+      byteBudget: Math.max(
+        0,
+        this.retainedBytesLimit - this.getRetainedBytesWithCheckpoint(0, true, false),
+      ),
     };
+  }
+
+  private isOrchestraStructureOnly(patches: readonly ProjectDocumentPatch[]): boolean {
+    if (patches.length !== 1 || Object.keys(patches[0]!).length !== 1) return false;
+    const { orchestra, score } = patches[0]!;
+    switch (orchestra?.type) {
+      case 'addInstrument':
+      case 'removeAssignment':
+      case 'duplicateAssignment':
+      case 'pasteInstrument':
+      case 'updateAssignment':
+      case 'replaceInstrument':
+      case 'convertGenericToBsb':
+        return true;
+    }
+    return (
+      score?.type === 'createTrackInstrument' ||
+      score?.type === 'replaceTrackInstrument' ||
+      score?.type === 'clearTrackInstrument'
+    );
+  }
+
+  private orchestraSourceKeys(
+    data: BlueData | null,
+    patches: readonly ProjectDocumentPatch[] | undefined,
+  ): string[] | undefined {
+    if (!data || !this.reconciliation?.onLiveOrchestraCommit || !patches?.length) return;
+    const keys: string[] = [];
+    for (const patch of patches) {
+      if (Object.keys(patch).length !== 1) return;
+      const edit =
+        patch.orchestra?.type === 'updateInstrument'
+          ? patch.orchestra
+          : patch.score?.type === 'updateTrackInstrument'
+            ? patch.score
+            : undefined;
+      if (
+        !edit ||
+        Object.keys(edit.patch).length !== 1 ||
+        (edit.patch.text === undefined && edit.patch.instrumentText === undefined)
+      )
+        return;
+      if (edit.type === 'updateInstrument') {
+        const assignment = data
+          .getArrangement()
+          .getArrangement()
+          .find((a) => a.arrangementId === edit.assignmentId);
+        if (!assignment) return;
+        keys.push(getLiveOrchestraAssignmentKey(assignment));
+      } else {
+        const group = Array.from(data.getScore()).find(
+          (g) => g instanceof TrackLayerGroup && g.getUniqueId() === edit.track.rootGroupId,
+        );
+        if (!(group instanceof TrackLayerGroup)) return;
+        const track = group.find((t) => t.getUniqueId() === edit.track.trackId);
+        if (!track) return;
+        keys.push(getLiveOrchestraTrackKey(group, track));
+      }
+    }
+    return keys;
   }
 
   private mixerHistoryTransition(
@@ -862,7 +926,8 @@ export class ProjectHistory {
 
     while (
       this.entries.length > 0 &&
-      (this.entries.length > this.retainedEntryLimit || totalBytes > this.retainedBytesLimit)
+      (this.entries.length > this.retainedEntryLimit ||
+        totalBytes + this.getOrchestraHistoryBytes(this.entries) > this.retainedBytesLimit)
     ) {
       const evicted = this.entries.shift()!;
       totalBytes -= evicted.retainedBytes;
@@ -1909,28 +1974,19 @@ export class ProjectHistory {
       this.entries = this.entries.slice(0, this.cursor);
     }
 
-    const sourceIds =
-      this.reconciliation?.onLiveOrchestraCommit &&
-      request.patches?.length &&
-      request.patches.every(
-        (p) =>
-          Object.keys(p).length === 1 &&
-          p.orchestra?.type === 'updateInstrument' &&
-          Object.keys(p.orchestra.patch).length === 1 &&
-          (p.orchestra.patch.text !== undefined || p.orchestra.patch.instrumentText !== undefined),
-      )
-        ? request.patches.flatMap((p) =>
-            p.orchestra?.type === 'updateInstrument' ? [p.orchestra.assignmentId] : [],
-          )
-        : undefined;
+    const orchestraSourceKeys = this.orchestraSourceKeys(current.data, request.patches);
+    const orchestraStructureOnly = this.isOrchestraStructureOnly(request.patches ?? []);
     if (canGroup) {
       // Merge with top entry: keep original before-state, update after-state
       const top = this.entries[this.cursor - 1]!;
       const mergedRecord = candidateMergedRecord!;
 
       const mergedEntry: HistoryEntry = {
-        sourceIds:
-          top.sourceIds && sourceIds ? [...new Set([...top.sourceIds, ...sourceIds])] : undefined,
+        orchestraSourceKeys:
+          top.orchestraSourceKeys && orchestraSourceKeys
+            ? [...new Set([...top.orchestraSourceKeys, ...orchestraSourceKeys])]
+            : undefined,
+        orchestraStructureOnly: top.orchestraStructureOnly && orchestraStructureOnly,
         entryId: top.entryId,
         documentId: current.documentId,
         beforeStateId: top.beforeStateId,
@@ -1964,7 +2020,8 @@ export class ProjectHistory {
     } else {
       // New history entry
       const newEntry: HistoryEntry = {
-        sourceIds,
+        orchestraSourceKeys,
+        orchestraStructureOnly,
         entryId: `entry-${randomUUID()}`,
         documentId: current.documentId,
         beforeStateId,

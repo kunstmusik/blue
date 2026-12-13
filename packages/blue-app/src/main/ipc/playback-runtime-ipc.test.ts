@@ -665,7 +665,12 @@ describe('playback/runtime IPC registrar', () => {
               endBeat: prepared.endBeat,
               tailSeconds: prepared.tailSeconds,
               tempo: prepared.tempo,
-              events: prepared.events.map((event, idx) => ({ ...event, key: BigInt(idx + 1) })),
+              events: prepared.events.map(({ startBeat, endBeat, pfields }, idx) => ({
+                startBeat,
+                endBeat,
+                pfields,
+                key: BigInt(idx + 1),
+              })),
               automations: [],
             },
             startBeat: prepared.startBeat,

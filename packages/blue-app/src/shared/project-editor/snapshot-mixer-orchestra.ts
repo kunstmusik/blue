@@ -1826,11 +1826,12 @@ export function orchestraPatchActionLabel(patch: OrchestraPatch): string {
     case 'pasteInstrument':
       return 'Paste Instrument';
     case 'updateAssignment':
-      return patch.enabled === undefined
-        ? 'Reorder Instrument'
-        : patch.enabled
-          ? 'Enable Instrument'
-          : 'Disable Instrument';
+      if (
+        patch.nextAssignmentId !== undefined &&
+        patch.nextAssignmentId.trim() !== patch.assignmentId
+      )
+        return 'Renumber Instrument';
+      return patch.enabled ? 'Enable Instrument' : 'Disable Instrument';
     case 'replaceInstrument':
       return 'Replace Instrument';
     case 'convertGenericToBsb':

@@ -3,6 +3,7 @@ import type {
   OrchestraRevisionRequest,
   OrchestraRevisionReceipt,
   OrchestraRevisionFence,
+  OrchestraRevisionOperation,
   RuntimeScoreOwner,
 } from '@blue/engine-client';
 
@@ -13,6 +14,15 @@ export interface OrchestraTransport {
     canSend?: () => boolean,
   ): Promise<OrchestraRevisionReceipt>;
 }
+
+export type OrchestraInitializationFailure = NonNullable<
+  OrchestraRevisionReceipt['initializationFailure']
+>;
+
+const WAITING_FOR_SOURCE_RELEASE =
+  'Waiting for sounding notes to release before replacing this source.';
+const SOURCE_RELEASE_RETRY_MS = 12;
+const SOURCE_RELEASE_WAIT_LIMIT_MS = 250;
 
 export class OrchestraFailure extends Error {
   constructor(
@@ -28,19 +38,78 @@ export class OrchestraFailure extends Error {
 export class OrchestraPublication {
   private serial = 0n;
   private applied = 0n;
-  constructor(private readonly transport: OrchestraTransport) {}
+  private initializationAfter = 0n;
+  constructor(
+    private readonly transport: OrchestraTransport,
+    private readonly observeInitializationFailure?: (
+      failure: OrchestraInitializationFailure,
+    ) => boolean,
+  ) {}
 
-  async install(target: number, definition: bigint, source: string, current: () => boolean) {
-    for (let retry = 0; retry < 3 && current(); retry++) {
-      const status = await this.transport.send({ kind: 'status', ...this.transport.owner });
+  async observeStatus(current: () => boolean) {
+    // A structural-capable host retains up to one initialization failure for
+    // each compiled definition. Drain in receipt order before using its base.
+    for (let checked = 0; checked <= 1024 && current(); checked++) {
+      const status = await this.transport.send({
+        kind: 'status',
+        ...this.transport.owner,
+        ...(this.observeInitializationFailure && { initializationAfter: this.initializationAfter }),
+      });
       if (!current()) return;
       if (status.outcome !== 'ready' && status.outcome !== 'unchanged')
         throw new OrchestraFailure(
           status.outcome,
           status.detail || 'The current audio session is unavailable.',
         );
+      const failure = status.initializationFailure;
+      if (failure && this.observeInitializationFailure) {
+        if (failure.sequence !== this.initializationAfter + 1n)
+          throw new OrchestraFailure(
+            'gap',
+            'An audio initialization failure could not be confirmed.',
+          );
+        const rolledBack = this.observeInitializationFailure(failure);
+        if (rolledBack) this.applied++;
+        this.initializationAfter = failure.sequence;
+        continue;
+      }
       if (status.appliedRevision !== this.applied)
         throw new OrchestraFailure('gap', 'The current audio version is unknown. Reopen audio.');
+      return status;
+    }
+    if (current())
+      throw new OrchestraFailure(
+        'gap',
+        'The engine exceeded its audio initialization result limit.',
+      );
+  }
+
+  async install(target: number, definition: bigint, source: string, current: () => boolean) {
+    const key = BigInt(target);
+    return await this.publish({ target, ownerKey: key, route: key, definition, source }, current);
+  }
+
+  async installOperations(
+    operations: readonly OrchestraRevisionOperation[],
+    current: () => boolean,
+  ) {
+    return await this.publish({ operations }, current);
+  }
+
+  private async publish(
+    preparation:
+      | Omit<
+          Extract<OrchestraRevisionRequest, { kind: 'prepare'; target: number }>,
+          'kind' | keyof OrchestraRevisionFence
+        >
+      | { operations: readonly OrchestraRevisionOperation[] },
+    current: () => boolean,
+  ) {
+    let staleRetries = 0;
+    let releaseDeadline: number | undefined;
+    while (current()) {
+      const status = await this.observeStatus(current);
+      if (!status || !current()) return;
       const requestId = ++this.serial;
       const fence = {
         ...this.transport.owner,
@@ -50,14 +119,23 @@ export class OrchestraPublication {
         scoreRevision: status.scoreRevision,
         mixerRevision: status.mixerRevision,
       };
-      const receipt = await this.submit(fence, target, definition, source, current);
+      const receipt = await this.submit(fence, preparation, current);
       if (receipt.outcome === 'applied') {
         this.applied = receipt.appliedRevision;
         return receipt;
       }
-      if (receipt.outcome === 'stale' && retry < 2) {
-        await delay(10);
-        continue;
+      if (receipt.outcome === 'stale') {
+        if (receipt.detail === WAITING_FOR_SOURCE_RELEASE) {
+          releaseDeadline ??= performance.now() + SOURCE_RELEASE_WAIT_LIMIT_MS;
+          const remaining = releaseDeadline - performance.now();
+          if (remaining > 0) {
+            await delay(Math.min(SOURCE_RELEASE_RETRY_MS, remaining));
+            continue;
+          }
+        } else if (staleRetries++ < 2) {
+          await delay(10);
+          continue;
+        }
       }
       if (!current()) return;
       throw new OrchestraFailure(
@@ -69,21 +147,14 @@ export class OrchestraPublication {
 
   private async submit(
     fence: OrchestraRevisionFence,
-    target: number,
-    definition: bigint,
-    source: string,
+    preparation: Parameters<OrchestraPublication['publish']>[0],
     current: () => boolean,
   ) {
-    const key = BigInt(target);
     const end = Date.now() + 10000;
     let request: OrchestraRevisionRequest = {
       kind: 'prepare',
       ...fence,
-      ownerKey: key,
-      route: key,
-      target,
-      definition,
-      source,
+      ...preparation,
     };
     let cancelling = false;
     let failures = 0;

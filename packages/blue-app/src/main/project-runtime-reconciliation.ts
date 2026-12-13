@@ -205,6 +205,7 @@ export async function applyRuntimeChannelValuesBatch(
 
 export interface OrchestraHistoryTransition {
   sourceOnly: boolean;
+  structureOnly?: boolean;
   entryId: string;
   direction: 'commit' | 'rollback' | 'undo' | 'redo';
   beforeStateId: string;
@@ -232,6 +233,7 @@ export interface PatchRuntimeClassificationOptions {
 
 export interface ProjectRuntimeReconciliationOptions {
   onLiveOrchestraCommit?: (request: CommittedRuntimeRevision) => boolean;
+  getLiveOrchestraHistoryBytes?: (retainedEntryIds: readonly string[]) => number;
   /** Returns true when the active timeline's mixer revision owns this whole commit. */
   onLiveMixerCommit?: (request: CommittedRuntimeRevision) => boolean;
   /** Queues canonical Score preparation independently of Blue Live and channel work. */
@@ -969,6 +971,7 @@ export class ProjectRuntimeReconciliation {
   private readonly resolveRuntimeScoreGateChange: ProjectRuntimeReconciliationOptions['resolveRuntimeScoreGateChange'];
   private readonly onRuntimeScoreCommit: ProjectRuntimeReconciliationOptions['onRuntimeScoreCommit'];
   readonly onLiveOrchestraCommit: ProjectRuntimeReconciliationOptions['onLiveOrchestraCommit'];
+  readonly getLiveOrchestraHistoryBytes: ProjectRuntimeReconciliationOptions['getLiveOrchestraHistoryBytes'];
   private readonly onLiveMixerCommit: ProjectRuntimeReconciliationOptions['onLiveMixerCommit'];
   private readonly performances = new Map<PerformanceKind, ActivePerformance>();
   private readonly onOutcome: (
@@ -994,6 +997,7 @@ export class ProjectRuntimeReconciliation {
     this.onRuntimeScoreCommit = options.onRuntimeScoreCommit;
     this.onLiveMixerCommit = options.onLiveMixerCommit;
     this.onLiveOrchestraCommit = options.onLiveOrchestraCommit;
+    this.getLiveOrchestraHistoryBytes = options.getLiveOrchestraHistoryBytes;
     this.resolveRuntimeScoreGateChange = options.resolveRuntimeScoreGateChange;
     this.onOutcome = options.onOutcome ?? (() => undefined);
     this.operationTimeoutMs = options.operationTimeoutMs ?? 1000;

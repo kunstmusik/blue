@@ -31,6 +31,8 @@ export interface LiveOrchestraOwnerStatus {
   readonly owner: LiveOrchestraOwner;
   readonly publicId: string;
   readonly authored: LiveOrchestraVersion;
+  /** SHA-256 of the editor body with normalized line endings, for cross-window settlement. */
+  readonly authoredDigest?: string;
   /** Version available for future attacks. Earlier voices can still be releasing. */
   readonly accepted: LiveOrchestraVersion | null;
   readonly pendingCorrelation: string | null;
@@ -143,6 +145,8 @@ function isOwnerStatus(value: unknown): value is LiveOrchestraOwnerStatus {
     isOwner(value.owner) &&
     isDisplayText(value.publicId) &&
     isVersion(value.authored) &&
+    (value.authoredDigest === undefined ||
+      (typeof value.authoredDigest === 'string' && /^[0-9a-f]{64}$/.test(value.authoredDigest))) &&
     (value.accepted === null || isVersion(value.accepted)) &&
     (value.pendingCorrelation === null || isToken(value.pendingCorrelation)) &&
     typeof value.activity === 'boolean' &&
@@ -150,7 +154,10 @@ function isOwnerStatus(value: unknown): value is LiveOrchestraOwnerStatus {
     (value.reason === undefined || isReason(value.reason)) &&
     (value.outputReference === undefined || isDisplayText(value.outputReference)) &&
     Object.keys(value).length ===
-      7 + Number(value.reason !== undefined) + Number(value.outputReference !== undefined)
+      7 +
+        Number(value.authoredDigest !== undefined) +
+        Number(value.reason !== undefined) +
+        Number(value.outputReference !== undefined)
   );
 }
 

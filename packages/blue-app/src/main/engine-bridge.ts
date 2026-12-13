@@ -75,6 +75,7 @@ import {
   LIVE_MIXER_INSTRUMENT_FEATURE,
   LIVE_MIXER_REVISION_FEATURE,
   LIVE_ORCHESTRA_FEATURE,
+  LIVE_ORCHESTRA_STRUCTURAL_FEATURE,
   RUNTIME_SCORE_SHARED_FEATURE,
 } from '@blue/engine-client/capabilities';
 import type { MeterBindingMapPayload } from '../shared/meter-types';
@@ -549,6 +550,11 @@ export class EngineBridge {
   private liveMixerData: BlueData | null = null;
   private reusableMixerInstruments = false;
   private orchestraSupported = false;
+  private structuralOrchestra = false;
+
+  supportsLiveOrchestraStructural(): boolean {
+    return this.orchestraSupported && this.structuralOrchestra;
+  }
 
   supportsLiveOrchestra(): boolean {
     return this.orchestraSupported;
@@ -705,6 +711,9 @@ export class EngineBridge {
     );
     this.reusableMixerInstruments = Boolean(
       report && available && hasEngineFeature(report.engine, LIVE_MIXER_INSTRUMENT_FEATURE),
+    );
+    this.structuralOrchestra = Boolean(
+      report && hasEngineFeature(report.engine, LIVE_ORCHESTRA_STRUCTURAL_FEATURE),
     );
     this.orchestraSupported = Boolean(
       !this.liveOrchestraDisabledReason() &&

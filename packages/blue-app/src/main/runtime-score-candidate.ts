@@ -180,11 +180,25 @@ export class RuntimeScoreFixedChannels {
   }
 }
 
+/** The wire only admits numeric public IDs. A named target must be diagnosed on Clear. */
+export function wireTrackTarget(
+  assignment: { originalP1: string; assignable: boolean } | undefined,
+  eligible: boolean,
+) {
+  if (!eligible || !assignment) return undefined;
+  const value = /^\d+(?:\.\d+)?$/.test(assignment.originalP1) ? Number(assignment.originalP1) : NaN;
+  return {
+    assignable: assignment.assignable,
+    originalP1: value >= 1 && value < 32768 ? value : null,
+  };
+}
+
 export function makeRuntimeScoreCandidate(
   prepared: EligibleRuntimeScore,
   revision: bigint,
   keys: Map<string, bigint>,
   isMixerEffectAudible?: AudibleMixerEffect,
+  trackTargets?: ReadonlyMap<string, number>,
 ): RuntimeScoreCandidateBody {
   const events = prepared.events.map((event) => {
     let key = keys.get(event.key);
@@ -197,7 +211,14 @@ export function makeRuntimeScoreCandidate(
       key = BigInt(keys.size) + 1n;
       keys.set(event.key, key);
     }
-    return { ...event, key };
+    const { trackTarget, ...fields } = event;
+    const target = wireTrackTarget(
+      trackTarget,
+      'trackId' in event &&
+        typeof event.trackId === 'string' &&
+        trackTargets?.has(event.trackId) === true,
+    );
+    return { ...fields, key, ...(target && { trackTarget: target }) };
   });
   const excluded = new Set(
     isMixerEffectAudible
@@ -245,6 +266,8 @@ export function makeRuntimeScoreCandidate(
 /** Shared bindings keep numeric wire keys stable across accepted document revisions. */
 export interface SharedPlaybackKeys {
   readonly tracks: Map<string, number>;
+  /** Only for sessions with negotiated structural revisions. */
+  readonly trackTargets?: ReadonlyMap<string, number>;
   readonly events: Map<string, bigint>;
 }
 
@@ -318,6 +341,7 @@ export function makeSharedPlaybackCandidate(
     identity.revision,
     eventKeys,
     isMixerEffectAudible,
+    keys.trackTargets,
   );
   // Initial lanes use the same stock Score instruments as a saved render.
   // Newly encountered effect lanes follow the native playback clock.
@@ -338,6 +362,12 @@ export function makeSharedPlaybackCandidate(
     clips,
     clipLaunchGrid: grid,
     trackKeys: inventory,
+    trackInstrumentTargets:
+      keys.trackTargets &&
+      Array.from(keys.trackTargets, ([id, target]) => ({
+        trackKey: trackKeys.get(id)!,
+        target,
+      })).filter(({ trackKey }) => inventory.includes(trackKey)),
     scoreTrackKeys: prepared.events.map(({ trackId }) =>
       trackId === null ? 0 : trackKeys.get(trackId)!,
     ),

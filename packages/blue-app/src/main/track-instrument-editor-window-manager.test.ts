@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   broadcastProjectDocumentUpdateToTrackInstrumentWindows,
+  broadcastTrackOrchestraStatus,
+  trackOrchestraBinding,
   closeTrackInstrumentEditorWindows,
   closeTrackInstrumentEditorWindowsForGroup,
   closeTrackInstrumentEditorWindowsForTrack,
@@ -93,6 +95,45 @@ describe('Track instrument editor window manager', () => {
     closeTrackInstrumentEditorWindows();
     delete process.env.VITE_DEV_SERVER_URL;
     vi.clearAllMocks();
+  });
+
+  it('scopes Orchestra status and commands to the original Track incarnation', () => {
+    const mainWindow = { isDestroyed: vi.fn(() => false) } as never;
+    const request = {
+      track: {
+        rootGroupId: 'group-1',
+        trackId: 'track-1',
+        projectSessionId: 3,
+        projectRevision: 4,
+      },
+    };
+    const editor = openTrackInstrumentEditorWindow(mainWindow, request, { orchestraKey: '1:2' })!;
+    const owner = { kind: 'track', key: '1:2' } as const;
+    expect(trackOrchestraBinding(editor.webContents, () => '1:2')).toEqual(owner);
+    expect(trackOrchestraBinding(editor.webContents, () => '1:3')).toBeNull();
+    const status = {
+      documentId: 'doc',
+      sequence: '3',
+      generation: '1',
+      owners: [owner, { kind: 'arrangement' as const, key: '4' }].map((owner) => ({
+        owner,
+        publicId: '1',
+        state: 'current' as const,
+        activity: false,
+        authored: { version: '1', label: 'v1' },
+        accepted: null,
+        pendingCorrelation: null,
+      })),
+    } as const;
+    broadcastTrackOrchestraStatus(status, () => '1:2');
+    expect(editor.webContents.send).toHaveBeenLastCalledWith('live-orchestra:status', {
+      ...status,
+      owners: [status.owners[0]],
+    });
+    broadcastTrackOrchestraStatus(status, () => '1:3');
+    expect(editor.webContents.send).toHaveBeenLastCalledWith('live-orchestra:status', null);
+    closeTrackInstrumentEditorWindows();
+    expect(trackOrchestraBinding(editor.webContents, () => '1:2')).toBeNull();
   });
 
   it('reuses one floating native window per stable Track target and broadcasts updates', () => {

@@ -2879,7 +2879,12 @@ describe('Legacy Blue Live independence from Runtime Score (T034)', () => {
           endBeat: initialPrepared.endBeat,
           tailSeconds: initialPrepared.tailSeconds,
           tempo: initialPrepared.tempo,
-          events: initialPrepared.events.map((e, i) => ({ ...e, key: BigInt(i + 1) })),
+          events: initialPrepared.events.map(({ startBeat, endBeat, pfields }, i) => ({
+            startBeat,
+            endBeat,
+            pfields,
+            key: BigInt(i + 1),
+          })),
           automations: [],
         },
         startBeat: 0,
@@ -2906,7 +2911,12 @@ describe('Legacy Blue Live independence from Runtime Score (T034)', () => {
                 endBeat: prepared.endBeat,
                 tailSeconds: prepared.tailSeconds,
                 tempo: prepared.tempo,
-                events: prepared.events.map((e, i) => ({ ...e, key: BigInt(i + 1) })),
+                events: prepared.events.map(({ startBeat, endBeat, pfields }, i) => ({
+                  startBeat,
+                  endBeat,
+                  pfields,
+                  key: BigInt(i + 1),
+                })),
                 automations: [],
               },
             }
