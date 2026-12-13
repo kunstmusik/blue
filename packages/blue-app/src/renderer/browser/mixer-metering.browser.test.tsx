@@ -1,3 +1,4 @@
+import '../styles/index.css';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -305,6 +306,31 @@ describe('Mounted 64-strip mixer metering frame-rate gate (SC-003, FR-013)', () 
       // still fail immediately for broken fixtures, handlers, or cleanup.
     },
   );
+
+  it.each([9, 128, 256])('fits the rightmost lane of a %i-channel strip', async (nchnls) => {
+    host.style.transform = 'none';
+    host.style.height = '460px';
+    setupBindingMap(channels, nchnls);
+    await act(async () => {
+      root.render(
+        <ChannelStrip
+          mixer={{ ...mixer, enableMeters: true }}
+          channel={mixer.master}
+          isMaster
+          isSubChannel={false}
+          projectSessionId={1}
+          projectRevision={1}
+          onPatch={onPatch}
+        />,
+      );
+    });
+    const strip = host.querySelector('.mixer-channel-strip')!;
+    const area = strip.querySelector('.mixer-level-controls')!.getBoundingClientRect();
+    const meter = strip.querySelector('canvas')!.getBoundingClientRect();
+    expect(strip.getBoundingClientRect().width).toBe(88);
+    expect(meter.width).toBe(36);
+    expect(meter.right).toBeLessThanOrEqual(area.right);
+  });
 
   it.each([128, 256])(
     'renders and clears the highest lanes of a %i-channel meter',

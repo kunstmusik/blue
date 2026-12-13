@@ -52,7 +52,14 @@ describe('live Mixer Send editing', () => {
       const key = (element: EventTarget, value: string, type = 'keydown') => {
         const Key = hostDocument.defaultView!.KeyboardEvent;
         act(() => {
-          element.dispatchEvent(new Key(type, { key: value, bubbles: true, cancelable: true }));
+          element.dispatchEvent(
+            new Key(type, {
+              key: value === 'Alt+Enter' ? 'Enter' : value,
+              altKey: value === 'Alt+Enter',
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
         });
       };
       try {
@@ -60,7 +67,7 @@ describe('live Mixer Send editing', () => {
         const list = mount.querySelector<HTMLElement>('[aria-label="Post chain for Lead"]')!;
         // Insert is available without selecting an existing effect or Send.
         list.focus();
-        key(list, 'Insert');
+        key(list, 'Alt+Enter');
         const dialog = hostDocument.querySelector('[role="dialog"][aria-label="Add Send"]')!;
         expect(dialog).toBeTruthy();
         if (frame)
@@ -169,6 +176,25 @@ describe('live Mixer Send editing', () => {
       expect(input.value).toBe('50');
       expect(commit).not.toHaveBeenCalled();
 
+      // After Escape the thumb can still emit input until pointer release.
+      await act(async () => {
+        vi.spyOn(input, 'setPointerCapture').mockImplementation(() => {});
+        input.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 2, bubbles: true }));
+        setNativeValue.call(input, '38');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => userEvent.keyboard('{Escape}'));
+      await act(async () => {
+        setNativeValue.call(input, '39');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, bubbles: true }));
+      });
+      expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'cancel' }));
+      expect(commit).not.toHaveBeenCalled();
+      expect(input.value).toBe('50');
+
+      const receipt = Promise.withResolvers<void>();
+      commit.mockImplementationOnce(() => receipt.promise);
       // Multiple updates while the key is held still produce one history commit.
       await act(async () => {
         for (const amount of ['60', '63', '66']) {
@@ -181,6 +207,21 @@ describe('live Mixer Send editing', () => {
       expect(commit).toHaveBeenCalledExactlyOnceWith(
         { mixer: expect.objectContaining({ type: 'updateSend', patch: { level: 0.66 } }) },
         expect.objectContaining({ label: 'Set Send Amount', expectedRevision: 7 }),
+      );
+      // The last step can even restore the original value before React renders the first receipt.
+      await act(async () => {
+        for (const amount of ['67', '50']) {
+          setNativeValue.call(input, amount);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowLeft', bubbles: true }));
+        }
+        expect(commit).toHaveBeenCalledOnce();
+        receipt.resolve();
+      });
+      await vi.waitFor(() => expect(commit).toHaveBeenCalledTimes(2));
+      expect(commit).toHaveBeenLastCalledWith(
+        { mixer: expect.objectContaining({ type: 'updateSend', patch: { level: 0.5 } }) },
+        expect.anything(),
       );
     } finally {
       act(() => root.unmount());

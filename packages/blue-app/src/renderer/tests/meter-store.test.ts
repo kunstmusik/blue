@@ -19,6 +19,18 @@ describe('MeterStore', () => {
     store.setBindingMap(sampleBindingMap);
   });
 
+  it('refreshes observed peaks when a binding is reset or removed', () => {
+    let resets = 0;
+    const release = store.subscribeStrip('track-1', () => resets++);
+    store.setBindingMap({ ...sampleBindingMap, retainExisting: true });
+    expect(resets).toBe(0);
+    store.setBindingMap(sampleBindingMap);
+    expect(resets).toBe(1);
+    store.setBindingMap({ nchnls: 2, entries: [] });
+    expect(resets).toBe(2);
+    release();
+  });
+
   it('initializes strips to silence floor based on binding map', () => {
     const state = store.getStripState('track-1');
     expect(state).toBeDefined();

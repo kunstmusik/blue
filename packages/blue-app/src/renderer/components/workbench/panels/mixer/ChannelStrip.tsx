@@ -425,7 +425,13 @@ function ChainList({
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (!isMaster && e.key === 'Insert' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (
+        !isMaster &&
+        ((e.key === 'Insert' && !e.altKey) || (e.key === 'Enter' && e.altKey)) &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey
+      ) {
         e.preventDefault();
         onAddSend(chain, listRef.current);
         return;
@@ -758,7 +764,7 @@ export default React.memo(function ChannelStrip({
   const [editingName, setEditingName] = useState(false);
   const [nameInput, setNameInput] = useState('');
   const [sendEditorEntryId, setSendEditorEntryId] = useState<string | null>(null);
-  const [sendEditorChain, setSendEditorChain] = useState<MixerChainKind>('pre');
+
   const [addSend, setAddSend] = useState<{
     chain: MixerChainKind;
     opener: HTMLDivElement | null;
@@ -1286,13 +1292,9 @@ export default React.memo(function ChannelStrip({
     [channel.id, onOpenEffectInterface],
   );
 
-  const handleOpenSendEditorForEntry = useCallback(
-    (entry: MixerSendEntrySnapshot, chain: MixerChainKind) => {
-      setSendEditorEntryId(entry.entryId);
-      setSendEditorChain(chain);
-    },
-    [],
-  );
+  const handleOpenSendEditorForEntry = useCallback((entry: MixerSendEntrySnapshot) => {
+    setSendEditorEntryId(entry.entryId);
+  }, []);
 
   const handleOpenEditDialog = useCallback(
     (entry: MixerEffectEntrySnapshot, chain: MixerChainKind) => {
@@ -1420,6 +1422,11 @@ export default React.memo(function ChannelStrip({
     setEditingName(false);
   }, [channel.id, channel.name, nameInput, onPatch]);
 
+  const sendEditorChain: MixerChainKind = channel.preChain.some(
+    (entry) => entry.entryId === sendEditorEntryId,
+  )
+    ? 'pre'
+    : 'post';
   const sendEditorEntry = sendEditorEntryId
     ? ([...channel.preChain, ...channel.postChain].find(
         (e): e is MixerSendEntrySnapshot => e.kind === 'send' && e.entryId === sendEditorEntryId,
@@ -1573,7 +1580,7 @@ export default React.memo(function ChannelStrip({
         {renderMeter && enableMeters && <PeakReadout stripId={channel.id} />}
         <div
           ref={levelControlsRef}
-          className="mixer-level-controls flex flex-row items-center justify-center gap-1.5 flex-1 min-h-[60px] w-full overflow-hidden"
+          className="mixer-level-controls flex flex-row items-center justify-center gap-0.5 flex-1 min-h-[60px] w-full overflow-hidden"
         >
           <MixerLevelSlider
             channelName={displayName}

@@ -9,6 +9,7 @@ import { portalEventIsolationProps } from '../../../../hooks/host-portals';
 import { usePortalContainer } from '../../../../hooks/use-host-document';
 import { registerHistoryEditorSettlement } from '../../../../lib/history-scope-router';
 import { getProjectDocumentId } from '../../../../stores/project-store';
+import { AppSelect } from '../../../AppSelect';
 import { useDialogFocus } from '../../../dialogs/use-dialog-focus';
 import { nextMixerGestureSequence } from './mixer-gesture-sequence';
 
@@ -22,6 +23,7 @@ function MixerSendDialog({
   children: ReactNode;
 }) {
   const container = usePortalContainer();
+  const backdropPress = useRef(false);
   const ref = useDialogFocus(Boolean(container), onDismiss, {
     initialFocusSelector: '[data-initial-focus]',
   });
@@ -30,9 +32,14 @@ function MixerSendDialog({
     <div
       {...portalEventIsolationProps}
       className="fixed inset-0 z-[80] grid place-items-center bg-black/50 p-4"
+      onPointerDown={(event) => {
+        portalEventIsolationProps.onPointerDown(event);
+        backdropPress.current = event.target === event.currentTarget;
+      }}
       onClick={(event) => {
         portalEventIsolationProps.onClick(event);
-        if (event.target === event.currentTarget) onDismiss();
+        if (backdropPress.current && event.target === event.currentTarget) onDismiss();
+        backdropPress.current = false;
       }}
     >
       <div
@@ -133,7 +140,14 @@ export function MixerSendEditorDialog({
   const readAmount = useRef(send.level);
   readAmount.current = send.level;
 
+  const pointer = useRef<number | null>(null);
+  const cancelledDrag = useRef(false);
+  // Commit each completed gesture first. Steps arriving during its receipt
+  // start at the acknowledged revision and coalesce to the last value.
+  const queued = useRef<{ amount: number; released: boolean } | undefined>(undefined);
   const cancel = useCallback(() => {
+    cancelledDrag.current = pointer.current !== null;
+    queued.current = undefined;
     const gesture = gestureRef.current;
     gestureRef.current = undefined;
     setDraft(undefined);
@@ -163,6 +177,7 @@ export function MixerSendEditorDialog({
   }, [cancel, container]);
 
   const preview = (amount: number) => {
+    if (cancelledDrag.current) return;
     let gesture = gestureRef.current;
     if (!gesture) {
       const documentId = getProjectDocumentId();
@@ -181,7 +196,11 @@ export function MixerSendEditorDialog({
       gesture = { identity, amount, finishing: false };
       gestureRef.current = gesture;
     }
-    if (gesture.finishing) return;
+    if (gesture.finishing) {
+      queued.current = { amount, released: false };
+      setDraft(amount);
+      return;
+    }
     gesture.amount = amount;
     setDraft(amount);
     if (gesture.identity) {
@@ -195,11 +214,15 @@ export function MixerSendEditorDialog({
     }
   };
 
-  const finish = async () => {
+  const finish = async (baseline = readAmount.current) => {
     const gesture = gestureRef.current;
-    if (!gesture || gesture.finishing) return;
+    if (!gesture) return;
+    if (gesture.finishing) {
+      if (queued.current) queued.current.released = true;
+      return;
+    }
     gesture.finishing = true;
-    if (gesture.amount === readAmount.current) {
+    if (gesture.amount === baseline) {
       cancel();
       return;
     }
@@ -218,7 +241,12 @@ export function MixerSendEditorDialog({
       await onCommitAmount(gesture.amount, gesture.identity);
       if (gestureRef.current === gesture) {
         gestureRef.current = undefined;
-        setDraft(undefined);
+        const next = queued.current;
+        queued.current = undefined;
+        if (next) {
+          preview(next.amount);
+          if (next.released) await finish(gesture.amount);
+        } else setDraft(undefined);
       }
     } catch {
       if (gestureRef.current === gesture) cancel();
@@ -230,27 +258,21 @@ export function MixerSendEditorDialog({
   return (
     <MixerSendDialog
       title="Edit Send"
-      onDismiss={() => (gestureRef.current ? cancel() : onClose())}
+      onDismiss={() => (gestureRef.current || pointer.current !== null ? cancel() : onClose())}
     >
       <label className="mb-3 flex flex-col gap-1 text-role-body">
         <span>Send Channel</span>
-        <select
-          className="rounded border border-app-border bg-app-input px-2 py-1 text-app-text focus-visible:outline-app-focus"
+        <AppSelect
+          aria-label="Send Channel"
           value={send.sendChannel}
-          onChange={(event) => onRetarget(event.currentTarget.value)}
-          data-initial-focus
-        >
-          {!targetStillAvailable && (
-            <option value={send.sendChannel} disabled>
-              {send.sendChannel}
-            </option>
-          )}
-          {targets.map((target) => (
-            <option key={target.id} value={target.name}>
-              {target.name}
-            </option>
-          ))}
-        </select>
+          onValueChange={onRetarget}
+          options={[
+            ...(!targetStillAvailable
+              ? [{ value: send.sendChannel, label: send.sendChannel, disabled: true }]
+              : []),
+            ...targets.map((target) => ({ value: target.name, label: target.name })),
+          ]}
+        />
       </label>
       <label className="flex flex-col gap-1 text-role-body">
         <span>Amount</span>
@@ -258,17 +280,37 @@ export function MixerSendEditorDialog({
           <span className="text-role-subheadline text-app-text-muted">0.0</span>
           <input
             type="range"
+            data-initial-focus
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape' || (!gestureRef.current && pointer.current === null))
+                return;
+              event.preventDefault();
+              event.stopPropagation();
+              void cancel();
+            }}
             min={0}
             max={100}
             value={Math.round(displayedAmount * 100)}
             onChange={(event) => preview(Number(event.currentTarget.value) / 100)}
-            onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
-            onPointerUp={() => {
-              void finish();
+            onPointerDown={(event) => {
+              pointer.current = event.pointerId;
+              cancelledDrag.current = false;
+              event.currentTarget.setPointerCapture(event.pointerId);
             }}
-            onPointerCancel={cancel}
-            onLostPointerCapture={() => {
-              if (!gestureRef.current?.finishing) cancel();
+            onPointerUp={(event) => {
+              if (pointer.current !== event.pointerId) return;
+              pointer.current = null;
+              if (!cancelledDrag.current) void finish();
+              cancelledDrag.current = false;
+            }}
+            onPointerCancel={() => {
+              pointer.current = null;
+              cancel();
+            }}
+            onLostPointerCapture={(event) => {
+              if (pointer.current !== event.pointerId) return;
+              pointer.current = null;
+              cancel();
             }}
             onKeyUp={(event) => {
               if (keyboardSteps.has(event.key)) void finish();

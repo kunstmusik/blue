@@ -197,6 +197,9 @@ export class MeterStore {
   }
 
   setBindingMap(payload: MeterBindingMapPayload): void {
+    const observed = new Map(
+      [...this.stripListeners.keys()].map((id) => [id, this.strips.get(id)]),
+    );
     const retained = payload.retainExisting ? new Map(this.strips) : undefined;
     const previous = payload.retainExisting ? new Map(this.csdKeyToStripId) : undefined;
     this.csdKeyToStripId.clear();
@@ -247,6 +250,9 @@ export class MeterStore {
       this.strips.set(entry.stripId, stripState);
     }
 
+    for (const [id, before] of observed) {
+      if (this.strips.get(id) !== before) this.notifyStrip(id);
+    }
     for (const listener of this.bindingListeners) {
       try {
         listener();
