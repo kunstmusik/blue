@@ -68,7 +68,11 @@ import {
 import { preflightSharedPlayback } from './runtime-score-publication';
 import { buildMeterBindingMapPayload } from './meter-binding';
 import { MixerGatePublisher } from './mixer-mute-solo-runtime';
-import { ensureMixerEditorIdentities, liveMixerStartup } from './live-mixer-project';
+import {
+  ensureMixerEditorIdentities,
+  liveMixerStartup,
+  snapshotInstalledMixer,
+} from './live-mixer-project';
 import type { LiveMixerIssue } from './live-mixer-reconciliation';
 import { findClipAudioFile } from './missing-audio-assets';
 import {
@@ -1914,7 +1918,7 @@ export class SharedProjectPlayback {
         liveMixerControlChannels,
         startupTrackIds: prepared.trackIds,
         installedMixer: prepared.startup.liveMixer?.routing
-          ? (data.getMixer().deepCopy('history') as Mixer)
+          ? snapshotInstalledMixer(data.getMixer())
           : undefined,
         handle,
         keys,

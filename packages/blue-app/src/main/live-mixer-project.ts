@@ -9,14 +9,18 @@ import {
   type LiveMixerCompileOptions,
   type LiveMixerManifest,
   type Channel,
+  type Mixer,
 } from '@blue/data';
 import {
   assignBsbWidgetSnapshotId,
+  readGraphEditorMetadata,
+  restoreGraphEditorMetadata,
   getBsbWidgetSnapshotId,
   getKnownMixerEntrySnapshotId,
   getMixerChannelSnapshotId,
   getMixerEntrySnapshotId,
 } from '../shared/project-editor/identity';
+import { transferHistoryNodeIds } from '../shared/project-editor/history-node-identity';
 import type { LiveMixerIssue, LiveMixerStartup, MixerEndpoint } from './live-mixer-reconciliation';
 
 export const compileLiveMixer: LiveMixerCompileOptions = {
@@ -24,6 +28,16 @@ export const compileLiveMixer: LiveMixerCompileOptions = {
   widgetIdentity: getBsbWidgetSnapshotId,
   coldBank: true,
 };
+
+// The runtime uses editor IDs to match an installed effect and its automated
+// widgets. A model-only copy would give them new IDs at the next Score edit.
+export function snapshotInstalledMixer(mixer: Mixer): Mixer {
+  const copy = mixer.deepCopy('history') as Mixer;
+  transferHistoryNodeIds(mixer, copy, (source, target) =>
+    restoreGraphEditorMetadata(target, readGraphEditorMetadata(source)),
+  );
+  return copy;
+}
 
 export function projectMixerChannels(data: BlueData): Channel[] {
   const mixer = data.getMixer();

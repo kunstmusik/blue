@@ -1,6 +1,15 @@
-import type { LiveMixerRoutingManifest } from '@blue/data';
+import { BlueData, BSBHSlider, Effect, type LiveMixerRoutingManifest } from '@blue/data';
 import { MIXER_BYPASS_TOKEN_FLAG, type MixerRoutingStatus } from '@blue/engine-client';
 import { expect, it } from 'vite-plus/test';
+import {
+  assignExplicitBsbWidgetSnapshotId,
+  assignExplicitMixerEntrySnapshotId,
+} from '../shared/project-editor/identity';
+import {
+  compileLiveMixer,
+  ensureMixerEditorIdentities,
+  snapshotInstalledMixer,
+} from './live-mixer-project';
 import type { MixerEndpoint } from './live-mixer-reconciliation';
 import { LiveRoutingReconciliation, type RouteStrip } from './live-routing-reconciliation';
 
@@ -97,6 +106,26 @@ const status: MixerRoutingStatus = {
   ],
   sends: [{ token: 1024, destination: 1, incarnation: 1n, enabled: true, amount: 0.25, gate: 1 }],
 };
+
+it('retains effect and widget bindings when a Score edit recompiles against the installed mixer', () => {
+  const data = new BlueData();
+  const effect = new Effect();
+  const wet = new BSBHSlider();
+  effect.getGraphicInterface().getRootGroup().addChild(wet);
+  data.getMixer().getMaster().getPreEffects().push(effect);
+  assignExplicitMixerEntrySnapshotId(effect, 'startup-reverb');
+  assignExplicitBsbWidgetSnapshotId(wet, 'startup-wet');
+  const projected = new BlueData();
+  projected.setMixer(snapshotInstalledMixer(data.getMixer()));
+  ensureMixerEditorIdentities(projected);
+
+  const copy = projected.getMixer().getMaster().getPreEffects()[0] as Effect;
+  const control = copy.getGraphicInterface().getRootGroup().getChildren()[0]!;
+  expect(copy).not.toBe(effect);
+  expect(control).not.toBe(wet);
+  expect(compileLiveMixer.effectIdentity!(copy)).toBe('startup-reverb');
+  expect(compileLiveMixer.widgetIdentity!(control)).toBe('startup-wet');
+});
 
 it('protects compiled automation and binds new faders and Sends only after adoption', () => {
   const routing = new LiveRoutingReconciliation(manifest, status, endpoint);
