@@ -248,13 +248,15 @@ Binary protocol over two ZeroMQ transports:
 The `launch-name-v1` query can return `launch-name-v1:<name>` even when the mirror is
 disabled. The client uses this identity before creating an engine on a TCP endpoint.
 
-### Clips, shared playback and live mixer commands
+### Clips, shared playback, live mixer and live Orchestra commands
 
 Negotiate features before sending these additive protocol v2 requests.
 [Protocol.h](src/protocol/Protocol.h) assigns the codes. The TypeScript codecs
 describe the [standalone](../../packages/blue-engine-client/src/runtime-score-protocol.ts),
 [shared](../../packages/blue-engine-client/src/runtime-score-shared-protocol.ts) and
 [mixer](../../packages/blue-engine-client/src/mixer-revision-protocol.ts) payloads.
+See the [Orchestra codec](../../packages/blue-engine-client/src/orchestra-revision-protocol.ts)
+for body replacements and structural transactions.
 
 | Code | Command                      | Purpose                                                     |
 | ---- | ---------------------------- | ----------------------------------------------------------- |
@@ -270,6 +272,25 @@ describe the [standalone](../../packages/blue-engine-client/src/runtime-score-pr
 | 0x44 | MIXER_REVISION_INSPECT       | Look up the outcome of a specific request                   |
 | 0x45 | MIXER_REVISION_STRING        | Write a scoped effect string value                          |
 | 0x46 | MIXER_REVISION_NUMERIC       | Write a scoped effect numeric value                         |
+| 0x50 | ORCHESTRA_REVISION_STATUS    | Report source readiness and revision capacity               |
+| 0x51 | ORCHESTRA_REVISION_PREPARE   | Prepare source code and validate routing and owner fences   |
+| 0x52 | ORCHESTRA_REVISION_PUBLISH   | Submit the prepared source change for block adoption        |
+| 0x53 | ORCHESTRA_REVISION_CANCEL    | Cancel a change that has not yet been adopted               |
+| 0x54 | ORCHESTRA_REVISION_INSPECT   | Look up the outcome for an existing request                 |
+
+`live-orchestra-v1` provides private body replacement in a compatible
+shared playback session. `live-orchestra-structural-v1` adds installation
+and withdrawal at reserved source sites. A worker compiles the private
+Csound instrument before publication. The engine checks session and
+generation ownership, the applied Orchestra revision, and the Score and
+mixer revisions at adoption. A held voice retains its original private
+address and route until deinitialization. The engine tracks compiled source
+limits separately from active voice leases.
+
+During packaged qualification, launch with `BLUE_TEST_LIVE_ORCHESTRA=1`.
+For the startup layout, operation limits and verification workflow, see
+the [Orchestra engine contract](../../specs/131-dynamic-orchestra-crud/contracts/engine.md)
+and [developer guide](../../docs/blue-engine.md#how-live-instrument-edits-reach-csound).
 
 ### Ordered mixer gate writes
 

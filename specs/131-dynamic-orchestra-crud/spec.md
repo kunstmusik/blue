@@ -117,3 +117,5 @@ A composer gives a Track a new voice while other Tracks continue following Score
 - The required live subset starts with self-contained Generic Instrument bodies, numeric Orchestra addresses, supported Track routing and existing shared playback eligibility. Named IDs, generated instruments, dependency changes and whole-score playback outside that subset keep their existing workflows with clear fallback. Live editing arbitrary global code is outside this release.
 - A held note in the shared playback stories is a long, still-sounding note. Existing restrictions on tied and indefinite Score and Clip events remain. Test overlapping identical note identifiers and long release tails without expanding accepted score syntax.
 - Recording into Score and bins belongs to 3.1.0. Blue Live consolidation, new monitoring, general mixer rewiring and recording a user's performance are separate work. The performed comparison is a verification tool.
+
+[Structural verification](quickstart.md#structural-verification) records the evidence and outstanding desktop checks for SC-001 through SC-004.

@@ -69,14 +69,33 @@ Typing still changes the project. Save and disk rendering use the project text, 
 edits. **Recompile** on the transport belongs to Blue Live.
 
 The refresh icon appears in every project Orchestra editor. If it is
-unavailable, hover over it to see why. Blue can apply self-contained Generic
+unavailable, hover over it to see why. The tooltip also shows the project
+and sounding versions while an edit is pending. Blue can apply self-contained Generic
 and BlueSynthBuilder instrument code ending in a stereo `blueMixerOut`.
 BlueSynthBuilder bodies that use widget substitutions, always-on code,
 global code or embedded UDOs keep their startup definition. JavaScript,
 Python and BlueX7 instruments also keep their startup definitions.
 An instrument can still loop with its definition fixed.
-New definitions and changes to shared dependencies such as global code,
-UDOs and routing require a fresh audio session.
+
+With live Orchestra support, a complete compatible import, duplicate or paste
+can introduce a sound during playback. Start a new instrument with **Add**,
+write its body, and choose **Apply to Audio** to make it available to later
+notes. The running session has a limited number of instrument positions and
+routes. If an edit would need a different position, route or shared dependency,
+Blue keeps the project edit and shows the reason in the refresh tooltip.
+
+Clearing **Use** or cutting an eligible instrument stops future notes from
+using that definition. Notes that already started retain their release and
+routing. Renumbering preserves the written IDs in Score and Clips, so check
+notes and queued launches that still address the old number. Undo and Redo
+restore the applied sound along with the corresponding project edit. Undo
+and Redo of unapplied typing only change the editor text.
+
+Live Orchestra is available in compatible shared playback configurations.
+Packaged builds require the qualification switch while device testing is in
+progress. Start a fresh Project Audio session to hear changes to shared
+global code, UDOs and unsupported routing. Audio startup and disk rendering
+use the current project text.
 
 ## Unavailable instrument types and runtimes
 

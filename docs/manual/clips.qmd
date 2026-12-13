@@ -121,7 +121,17 @@ fresh processor afterward. [Edit an effect during playback](mixer.qmd#edit-effec
 A numeric GenericScore can address an enabled Arrangement instrument by
 number. Library Instances of playable PianoRolls and numeric GenericScores
 can also play. Instruments receive the note's numeric p-fields in their
-authored order. Use the Mixer for effects that should process both Score
+authored order. In a session with live Orchestra support, you can use
+**Apply to Audio** for eligible instrument edits while a clip loops. The new
+sound begins with future notes, including notes later in the current loop
+cycle. Earlier notes keep their release. Score uses the same accepted
+definition when you choose **Return to Score**. See
+[Try a sound during playback](orchestra.qmd#try-a-sound-during-playback).
+
+In an eligible Track, replacing its instrument changes future assignable
+notes. Explicitly addressed notes and audio clips keep their original
+targets. Clearing the Track instrument returns assignable notes to their
+original instruments if those targets are available. Use the Mixer for effects that should process both Score
 and Clips. For audio clips, use a readable mono or stereo file.
 
 If Csound reports an orchestra error, open **Output** for the full compiler

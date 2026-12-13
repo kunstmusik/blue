@@ -73,9 +73,16 @@ Blue sets up subchannels and Send destinations when Project Audio starts.
 If you add a subchannel, put a reverb on it and add Sends during playback,
 the Mixer shows the new routing as pending. The current mix keeps playing.
 You can still apply compatible instrument edits and change effects on
-existing strips. To hear the new routing, turn **Project Audio** off with
+existing strips. Later Score edits continue to use the running mixer routes
+while those routing changes are pending. To hear the new routing, turn **Project Audio** off with
 the power button, then press **Play**. This starts a new audio session
 using the current project, including any unapplied instrument edits.
+
+A compatible instrument added during playback uses its reserved route. A
+new instrument with the default routing feeds Master or plays directly when
+the mixer is disabled. A custom route can require a fresh audio session.
+Removing or renumbering a live instrument leaves its old route available
+for notes that began before the change to finish their releases.
 
 ### Edit an effect during playback {#edit-effects-during-playback}
 

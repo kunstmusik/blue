@@ -53,3 +53,57 @@ All integers unsigned little endian. The command byte is outside the payload. Th
 - Outcome tags in order from 0 are pending, ready, submitted, applied, unchanged, cancelled, superseded, stale, invalid, unsupported, capacity, compile-failure, preparation-failure, session-ended, fault and gap. Frame and order are meaningful for applied results only. Successful adoption advances the applied counter by exactly one from the submitted base. The desired revision and request token may have gaps after failures.
 
 Golden vectors in `native/blue-engine/tests/fixtures/orchestra-revisions/v1.json` exclude the outer command byte.
+
+## Structural prepare and Track playback
+
+The `live-orchestra-structural-v1` capability adds a version 2 Prepare request
+over command `0x51`. Publish, Cancel, Inspect and ordinary receipts retain the
+version 1 encoding. The common owner and revision fence fields are unchanged.
+After the fence, encode an operation count u8 of 1 or 2. Each operation starts
+with a tag u8, target u32 and nonzero owner key u64. Tag 1 withdraws this owner.
+Tag 0 installs a source and adds the expected previous owner u64, nonzero
+definition u64, reserved route u64, source length u32 and the exact UTF-8 source.
+Zero expected owner means the site must be vacant. A two-operation request
+withdraws the same owner before installing it in a different vacant site.
+The performer validates both operations before switching either mapping.
+
+The startup declaration `;@blue-live-orchestra-cold` uses the same four numeric
+fields as a source declaration. It identifies an inactive source bank with its
+own physical definition slots and a fixed route. The mixer declaration can
+include its public position after its physical address. A cold site's first
+owner can claim its public label as the bootstrap key. A later owner has an
+independent key. A prepared note records its owner key. The performer suppresses
+attacks from retired owners and rejects a pending launch group whose Clip bindings
+no longer match. Previously sounding activations retain their physical source and
+route until release acknowledges deinitialization.
+
+A negotiated shared Score publication can append a Track metadata section after
+the existing reader rows. Its fields are version u8 of 1, reserved site count u16
+and that many pairs of Track key u32 and public target u32. The section ends with
+an event count u16 and records of Clip instance ID u64 (zero for Score), event
+key u64, original p1 f64 and assignable flag u8. Original p1 zero indicates an
+unresolved numeric fallback. Track sites stay pinned to their startup identity.
+At onset a mapped assignable event uses its active Track target or the original
+owner binding with its full fractional p1. A withdrawal that would reveal an
+unresolved target in the current Score or a retained Clip is refused. Explicit
+notes, Score automation and prepared audio readers keep their own dispatch paths.
+
+## Initialization rollback status
+
+A version 2 Status request adds a u64 initialization failure cursor after the
+shared owner pair. The corresponding version 2 receipt appends a presence byte
+after the existing diagnostic. If present, the next record contains sequence,
+failed request ID and block frame as u64, then target u32. The first sequence is
+1. Records remain indexed for the session and are bounded by its compiler budget.
+
+An isolated failed note initialization can restore the immediately previous
+body when the installed owner and route are unchanged and the previous physical
+address still preserves the order of surviving voices. The previous address
+stays reserved until another change replaces its recovery role or the session
+ends. When the fault occurs after a confirmed edit, rollback advances the
+native map revision. Failure in the claim's own block refuses the edit without
+advancing its revision. Scheduling resumes with the restored source on future
+onsets. The failed attacks cannot be recovered inside an already rendered
+block, so a capture containing a failure is excluded from exact performed
+render comparisons. An unrelated Csound error, a structural owner change
+or a definition that cannot be restored safely retains the host fault behavior.

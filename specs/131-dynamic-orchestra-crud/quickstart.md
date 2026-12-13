@@ -1,6 +1,6 @@
 # Validate dynamic Orchestra CRUD
 
-Run from the clip-launcher worktree root. The existing-instrument checkpoint is implemented. Later stories are acceptance plans.
+Run from the clip-launcher worktree root. The staged development engine supports bounded structural changes. Packaged qualification remains open.
 
 ## Baseline and build
 
@@ -34,7 +34,7 @@ Open main and detached views together. Exercise keyboard-only use, IME, focus ch
 
 ## Regression and release checks
 
-The named live-orchestra suites and device profile below are implementation deliverables. Select the staged executable for the current platform, for example in a POSIX shell on Apple silicon. Set the native Windows executable path via PowerShell on Windows.
+Select the staged executable for the current platform, for example in a POSIX shell on Apple silicon. Set the native Windows executable path via PowerShell on Windows.
 
 ```sh
 export BLUE_ENGINE_PATH="$PWD/packages/blue-app/.engine-stage/blue-engine"
@@ -58,7 +58,7 @@ git diff --check
 
 Require all expected native tests to run. Record counts and skips separately. Run the [parity matrix](contracts/parity.md) including negative controls in ordinary CI. Ensure no authored project XML or normal CSD differences from the baseline for unchanged inputs. Preserve any pre-existing benchmark failure in the report.
 
-On controlled desktops run the planned `BLUE_LIVE_ORCHESTRA_DEVICE_PROFILE=1 pnpm --filter @blue/app test:performance:engine` profile and matching packaged build following the [device procedure](contracts/parity.md). Retain all raw artifacts externally. Record here the revision, OS, device, profile, actual open rate/buffer, passes and evidence path, worst deadline, gaps, controller overhead, sample comparison and verdict. No combination is qualified yet.
+On controlled desktops use the [device harness](../../docs/performance-testing.md#measure-edits-to-a-running-orchestra) with a matching packaged build and the [acceptance protocol](contracts/parity.md). Retain all raw artifacts externally. Record here the revision, OS, device, profile, actual open rate/buffer, passes and evidence path, worst deadline, gaps, controller overhead, sample comparison and verdict. No combination is qualified yet.
 
 ## Implementation baseline, 2026-12-12
 
@@ -134,3 +134,29 @@ passed. The desktop app used the same Release executable as the native tests.
 Check that the staged binary and the native distribution match after rebuilding.
 These checks used null audio. Physical device deadlines and packaged release
 qualification are still open.
+
+
+## Structural verification
+
+Local checks on 2026-12-12 used the macOS arm64 Release sidecar, stock double-precision Csound 7.1.0 and null audio. These checks use the new source and Track capability. Keep the packaged opt-in until physical qualification passes.
+
+| Criterion | Evidence and limits |
+| --- | --- |
+| SC-001 | The [workflow tests](../../packages/blue-app/src/main/live-orchestra-workflow.integration.test.ts) exercised 100 Apply and Undo pairs in each of 24 combinations of playback source, rate, mixer and engine lifetime. They verified 200 accepted changes per run and uninterrupted transport. The stress fixture isolates percussion on the right channel. It checks every sample from the first block through the final observation against authored attacks, exact release times and the gain accepted at each onset. Removing the first sounding block fails the comparison. Staged checks also covered Add, withdrawal, Undo, late note failure, correction, Save As and Return to Score during pending routing. A Unicode instrument import and duplicate produced independent stereo amplitudes through Apply, Undo and Redo. |
+| SC-002 | All 40 [independent render comparisons](../../packages/blue-app/src/main/live-orchestra-parity.integration.test.ts) passed at 44.1 and 48 kHz. They include removal with releases, Undo, Track installation and Clear during a running Clip, Return to Score and wrong-time and wrong-owner controls. The independent [stock tests](../../packages/blue-data/src/blue-data/shared-playback-reference.test.ts) include the wrong-release control. A missed attack following an initialization error invalidates the capture. |
+| SC-003 | The [browser suite](../../packages/blue-app/src/renderer/browser/live-orchestra.browser.test.tsx) passed 16 cases. History and detached editor tests cover owner changes and late callbacks. Manual keyboard, IME and window checks still require all three target desktops. |
+| SC-004 | The [device workload](../../docs/performance-testing.md#measure-edits-to-a-running-orchestra) prepared both rates. All 12 profiles were inconclusive without bench traces. No device deadline, CPU or continuity claim follows from null audio. |
+
+The [compatibility suite](../../packages/blue-app/src/main/shared-playback-compatibility.integration.test.ts) passed against a local protocol 2 sidecar from Blue revision `2e83c311` over TCP. It declined the shared session and played ordinary Score audio. The [CI workflow](../../.github/workflows/audio-clip-correctness.yml) pins this revision for Linux. Hosted results remain unverified.
+
+### Local validation limits
+
+The workspace tests, lint, full build, engine staging, native workspace checks,
+host and renderer type checks, manual and API documentation passed. The final
+workflow rerun passed 49 cases, with the additional Unicode import case run
+separately. The native integration run passed 15 of 16 cases with no skips.
+`MeteringBenchmarkSoak` exceeded its existing time budget during the suite
+and again in isolation. The isolated run measured 121.913 µs overhead against
+72.562 µs allowed. Keep that failure visible alongside the separate physical
+qualification work. The tests used the local machine and no actual device
+deadline was measured. No packaged desktop profile is qualified.

@@ -134,6 +134,8 @@ Gate writes use the installed strip order. The project and Disk CSD retain all s
 ## How live instrument edits reach Csound
 
 The development app negotiates `live-orchestra-v1` with a compatible shared host.
+Packaged builds require `BLUE_TEST_LIVE_ORCHESTRA=1` for qualification.
+The session still checks that its startup program supports live editing.
 The [layout compiler](../packages/blue-data/src/blue-data/live-orchestra-plan.ts)
 orders private numeric addresses by public instrument ID. Each eligible Generic or BlueSynthBuilder
 source has an initial address and up to 15 reserved replacements. A separate
@@ -151,6 +153,9 @@ startup expansion against the resolved buses. The native engine also checks
 the expanded writes before calling `csoundCompileOrc`. Filter calls such as
 `zdf_ladder(asig, 800, 0.5)`, division, arrays and local control flow pass
 through to Csound. Compiler errors leave the current binding in place.
+When a replacement fails while initializing a note and Csound can safely
+continue, the engine skips the failed onset and restores the last source.
+Blue reports the failure and excludes that run from sample parity evidence.
 
 The [scope lists](../native/blue-engine/src/csound/LiveOrchestraScope.h) identify
 operations that interact with scheduling, host state, global resources and I/O.
@@ -188,17 +193,32 @@ An incompatible dependency or insufficient address space prevents live replaceme
 
 The [main-process reconciler](../packages/blue-app/src/main/live-orchestra-reconciliation.ts)
 tracks authored and accepted versions separately. Apply settles the editor
-transaction before looking up the instrument. The selected instrument owns
+transaction and verifies that the canonical body matches the settled text.
+The selected instrument owns
 the action across editor tabs. A change of selection, document, generation
 or hosting window cancels a pending submission. Once main takes ownership,
 the editor checks the version and sequence before displaying any failure.
-Add, Duplicate and Paste create
-temporary rows without an audio target. Once queued edits settle, the renderer
-reads the canonical Orchestra to recover the new assignment's identity. It
-discards the read on a session change and retries if newer edits arrive.
-Apply then checks the document, owner, generation and version. A failed
-compile leaves the accepted address active. Reopening audio builds a new
-generation from project text. Disk rendering always starts from authored sources.
+Blank Add waits for explicit Apply after typing. Complete compatible structural
+edits request preparation after project history accepts them. With
+`live-orchestra-structural-v1`, the startup program can reserve dormant
+numeric sites for later instruments and existing Tracks. A compatible new
+source can feed the default route already compiled in the graph. Withdrawal
+stops future attacks for that owner and retains active voice leases. Renumber
+can withdraw and install the same owner in a single publication. A new owner
+reusing a public ID gets a distinct native identity.
+
+The shared scheduler resolves assignable Track notes at onset against the
+current instrument binding. It retains the original p1 for Clear and checks
+that the fallback target is still valid. Explicit targets and audio readers
+retain their compiled bindings. Score preparation uses a detached projection
+of the startup program so a pending source or mixer edit cannot silently
+become part of an unrelated Score update.
+
+Apply validates the document, owner, generation and version. A compile refusal
+leaves the accepted address active. History retains the previous and replacement
+sounds while their entry remains undoable. If Undo crosses a claimed block,
+the reconciler honors the reversal before a newer waiting operation proceeds.
+A fresh audio session and ordinary disk rendering use the current project text.
 See [Spec 131 verification](../specs/131-dynamic-orchestra-crud/quickstart.md).
 
 When a loop changes, the final onsets of the old Clip and the first onsets of its
@@ -206,6 +226,21 @@ replacement can fall in one control block. Both count toward the same admission
 limit. A stock Csound allocation limit such as `maxalloc` can also suppress a valid
 note. The host brackets dispatch with an arm and a receipt, comparing Csound's
 error count to distinguish a suppressed onset from an initialization error.
+
+A successful compilation cannot guarantee that a later note's p-fields will
+initialize the instrument. For a body change with the same owner and route,
+[StockOrchestraRevision](../native/blue-engine/src/csound/StockOrchestraRevision.cpp)
+retains the predecessor address. If initialization fails, the scheduler first
+acknowledges the failed starts and checks the surviving voice order. When that
+order permits a rollback, it restores the predecessor for future notes and
+reports a sequenced failure to main. The editor can then show the failed draft
+and the version still playing. The missed attack stays silent and invalidates
+the capture for parity testing. A structural change or a surviving voice that
+prevents safe rollback still faults the host.
+
+A newly started voice can also occupy the last usable address between
+preparation and publication. Blue retries this transient conflict for up to
+250 ms. Compiler budget exhaustion and incompatible routes remain refusals.
 
 ## How an effect moves, starts and retires
 
@@ -276,13 +311,16 @@ automation, scoped string and numeric writes, and recovery.
 classifies each document patch. The saved Orchestra and the currently compiled program
 can temporarily differ.
 
-| Operation                                                                                  | Behavior during playback                                                                                                                                                                   |
-| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Read, rename or edit comments                                                              | Read the project model. Metadata alone requires no audio work.                                                                                                                             |
-| Change a supported widget, preset or BlueX7 control                                        | Update the existing binding if live reconciliation supports the field.                                                                                                                     |
-| Start or release a note                                                                    | Act on an activation of an already compiled instrument.                                                                                                                                    |
-| Add, redefine, renumber or delete an Orchestra instrument, or replace a Track's instrument | Commit the project change and require a fresh program for structural changes. Shared playback checks its startup dependencies. Removing a Track can separately retire that Track's voices. |
-| Recompile Blue Live                                                                        | Stop and start its session from a newly generated CSD. Evaluate Orchestra submits text to the current session separately.                                                                  |
+| Operation                                                              | Behavior during playback                                                                                                            |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Read, rename or edit comments                                          | Read the project model. Metadata alone requires no audio work.                                                                      |
+| Change a supported widget, preset or BlueX7 control                    | Update the existing binding if live reconciliation supports the field.                                                              |
+| Start or release a note                                                | Act on an activation of an already compiled instrument.                                                                             |
+| Edit an eligible instrument body and choose Apply to Audio             | Compile a private definition and switch future attacks after confirmation. Earlier voices retain their releases.                    |
+| Add, rename an ID, disable, remove or replace a source                 | Prepare a compatible structural change from the accepted project edit. The startup program must have a suitable position and route. |
+| Make the existing Score or Clip notes use a different Track instrument | Update assignable notes at onset while retaining the original targets for Clear. Explicitly addressed notes keep their targets.     |
+| Edit unsupported dependencies or exhaust reserved capacity             | Keep the written project change and the last accepted sound. Loading a fresh Project Audio session uses the authored version.       |
+| Recompile Blue Live                                                    | Stop and start its session from a newly generated CSD. Evaluate Orchestra submits text to the current session separately.           |
 
 The toolbar and MCP report the shared transport and its owning document.
 Evaluate Code uses Blue Live when running. During shared playback the editor
@@ -290,8 +328,8 @@ directs users to stop playback and start Blue Live before submitting code.
 
 The generic `COMPILE_ORC` path rejects a runtime schedule or a running live mixer.
 Where allowed, the engine joins the performer at a block boundary and rebuilds cached
-channel pointers around compilation. The private effect installer has a narrower
-contract. It cannot implement general Orchestra hot replacement. Editing effect source,
+channel pointers around compilation. Live Orchestra and live effects each have a
+separate private definition protocol and both use the stock compiler. Editing effect source,
 changing bus topology and creating or rerouting sends also fall outside live insert moves.
 
 ## Verify a change
