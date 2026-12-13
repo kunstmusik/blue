@@ -2,6 +2,29 @@
 
 Run from the clip-launcher worktree root. The staged development engine supports bounded structural changes. Packaged qualification remains open.
 
+## Implementation closeout
+
+The 2026-12-12 listening review concluded after the Orchestra and Clips walkthrough.
+Two fixes from that review are covered by regression tests.
+
+- `7a22ede35` keeps long effect chains scrollable inside the [Mixer strip](../../packages/blue-app/src/renderer/browser/live-mixer-history.browser.test.tsx) without moving the dock.
+- `162bf1e8e` reports a missing or disabled instrument for the [current launch](../../packages/blue-app/src/renderer/browser/clips-panel.browser.test.tsx). In Electron with null audio, launching the Lead one-shot without instrument 3 showed one toast and left Score in control. Its Track tooltip preserved `p1 = 3.125`. With instrument 3 present, the clip took over without an error. The Clips and shared playback browser suites passed 109 cases, including detached scene launches and superseded requests.
+
+The workspace tests, lint, data build and API docs, app main and renderer builds
+and whitespace check passed. See [structural verification](#structural-verification)
+for the playback matrix and independent render results.
+
+### Release qualification still open
+
+- **SC-003 · T061, T081, T085.** Check physical keyboard and native IME input in the main, detached and Track editors on macOS, Windows and Linux. Exercise all four stories in both engine modes.
+- **SC-004 · T062, T080, T085.** Collect matched packaged runs for the 12 platform, rate and buffer combinations using the [device protocol](contracts/parity.md#opt-in-device-runs). Retain the raw traces and render comparisons. Resolve and rerun the [metering benchmark failure](#local-validation-limits) separately.
+- **T063, T081.** Review that evidence and repeat the compatibility and release checks before enabling any packaged profile by default. Packaged test runs use `BLUE_TEST_LIVE_ORCHESTRA=1`.
+
+Adding a subchannel, inserting a reverb and sending instruments to it during
+playback exposed the [startup routing limit](../../docs/manual/mixer.qmd#effects-and-sends).
+Spec 131 keeps instrument Apply and looping independent of pending routes.
+Changing those routes in the running mixer is a separate feature.
+
 ## Baseline and build
 
 Use [desktop prerequisites](../../README.md), stock double-precision Csound 7 with plugin headers, matching plugins and the [native staging checks](../../native/blue-engine/README.md#building). Use a disposable project and native paths on each host.

@@ -4,6 +4,13 @@
 
 Use the [research](research.md), [data model](data-model.md), [editor contract](contracts/editors.md), [engine contract](contracts/engine.md) and [parity contract](contracts/parity.md). Paths are relative to the worktree root. Create the named files where absent. Run verification before and after the matching implementation. A [P] group can run concurrently once its preceding checkpoint is satisfied. Keep all boxes open until evidence exists.
 
+## Implementation closeout
+
+The four stories and their automated checks are implemented. The remaining
+tasks cover release qualification. Use the [evidence and outstanding checks](quickstart.md#implementation-closeout)
+to resume T061–T063, T080–T081 and T085 together. Record each desktop run once
+and link it from the relevant tasks. Keep unqualified packaged profiles opt-in.
+
 ## Phase 1: Setup
 
 - [X] T001 Review `AGENTS.md`, package guidance, [constitution](../../.specify/memory/constitution.md), `LICENSING.md`, package metadata, headers, notices and manual attribution. Record the original-code scopes, stock version, branch, baseline results and any existing failures in `specs/131-dynamic-orchestra-crud/quickstart.md`.
@@ -172,7 +179,7 @@ Demonstrate US1 through T034 first. Use capability negotiation in development an
 - [X] T077 Connect main and detached Track editor ownership, status, structural history and Apply in T050 and T055–T056. Bind real IPC reads, updates and requests to the authorized Track incarnation in `main.ts`. Test patch drain, library drop, replace, clear, Undo/Redo, existing activity flags, window closure and Track recreation per US4/AC1–3, FR-001–003, FR-008, T032, T050, T055–T056 (missing)
 - [X] T078 Make a self-contained four-second SoundObject loop fixture in `live-orchestra-workflow.integration.test.ts` at 44.1 kHz and ksmps 16 with a functional Generic voice beside an unchanged BlueSynthBuilder. Compare samples through multiple wraps and Apply in both modes, including first-block inserts and tails, without requiring a local project per US1 additional playback coverage, SC-002, T034 (partial)
 - [X] T079 Require staged Orchestra comparisons in `.github/workflows/audio-clip-correctness.yml` through T058. Extend the parked stress test to 100 edits and reversals during sounding Score, Clips and mixed runs at both rates and lifetimes with both mixer paths. Require exact full-tail independent renders, wrong-time and wrong-identity controls, failure recovery and older-peer fallback in ordinary CI without timing thresholds per SC-001–002, FR-012, T022, T034, T058 (partial)
-- [ ] T080 Implement T059 in `live-orchestra.performance.test.ts`, `scripts/run-performance-tests.mjs` and its tests with invalid trace controls and documented opt-in execution. Collect T062 matched packaged trials on all three platforms at both rates and buffer sizes with two sources, 48 effects, held release and repeating Clip. Separate cold starts and warmup from eight measured passes and retain raw deadline, continuity, CPU and audio evidence per SC-004, T059, T062 (missing)
+- [ ] T080 Use the completed T059 [device workload](../../docs/performance-testing.md#measure-edits-to-a-running-orchestra) and its trace validator to collect T062 matched packaged trials on all three platforms at both rates and buffer sizes with two sources, 48 effects, held release and repeating Clip. Separate cold starts and warmup from eight measured passes and retain raw deadline, continuity, CPU and audio evidence per SC-004, T059, T062 (physical evidence outstanding)
 - [ ] T081 Complete T061–T063 with keyboard, focus, IME, detached-window and history checks for all four workflows in both modes on supported desktops. Record results and verification links in the Spec 131 quickstart and success criteria. Retain opt-in for unproven packaged profiles and verify capability and readiness gates, legacy fallback, package builds and workspace checks before enabling qualified profiles per SC-003–004, FR-012, plan qualification, T061–T063 (partial)
 - [X] T082 Align the operation table in `docs/blue-engine.md` with the implemented Apply path and complete T060 across the Orchestra, Clips and Mixer manuals and `native/blue-engine/README.md`. Distinguish supported and fixed definitions, history, held releases, startup and packaged availability. Verify examples against the qualified feature set and build the documentation per FR-001, FR-009, FR-012, T060 (partial)
 
