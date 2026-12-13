@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vite-plus/test';
 import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
 import { BSBDropdown } from '../instruments/blue-synth-builder/bsb-dropdown';
 import { prepareSharedScore } from '../score/runtime-score';
-import { makeLiveRoutingFixture } from './live-routing-fixtures';
+import { makeLiveRoutingFixture } from './live-routing-test-fixtures';
 
 describe('scheduled Csound mixer routing', () => {
   it('is optional and leaves the ordinary Disk generator unchanged', () => {

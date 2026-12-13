@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { makeLiveRoutingFixture } from '../blue-data/live-routing-fixtures';
+import { makeLiveRoutingFixture } from '../blue-data/live-routing-test-fixtures';
 import { readProjectXml } from '../blue-data/xml-policy';
 import { readResourceXml } from '../resource-xml-policy';
 import { Element } from '../serialization/xml-reader';

@@ -13,7 +13,7 @@ import { buildLiveMixerReference } from './csd-performed-mixer';
 import { makeLiveMixerFixture, makeLiveMixerMonoFixture } from './live-mixer-test-fixtures';
 import { buildSharedPlaybackReference } from './shared-playback-reference';
 import { Effect } from '../mixer/effect';
-import { makeLiveRoutingFixture } from './live-routing-fixtures';
+import { makeLiveRoutingFixture } from './live-routing-test-fixtures';
 
 const stock = spawnSync('csound', ['--version'], { encoding: 'utf8' });
 const supportsReference =
