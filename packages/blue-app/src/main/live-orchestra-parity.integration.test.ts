@@ -17,6 +17,9 @@ import {
   buildSharedPlaybackReference,
   type PerformedTimelineAction,
 } from '../../../blue-data/src/blue-data/shared-playback-reference';
+import { BlueSynthBuilder } from '../../../blue-data/src/instruments/blue-synth-builder';
+import { BSBKnob } from '../../../blue-data/src/instruments/blue-synth-builder/bsb-knob';
+import { OpcodeDefinition } from '../../../blue-data/src/opcodes/opcode-definition';
 import { CurveType } from '../../../blue-data/src/time/curve-type';
 import { TimePosition } from '../../../blue-data/src/time/time-position';
 import { TrackLayerGroup } from '../../../blue-data/src/score/track/track-layer-group';
@@ -47,7 +50,7 @@ const enabled =
   process.env.BLUE_REQUIRE_LIVE_ORCHESTRA_TESTS === '1' ||
   (process.env.BLUE_TEST_LIVE_ORCHESTRA === '1' && sidecar && existsSync(sidecar));
 const run = promisify(execFile);
-const { sampleRate, quantum } = orchestraTestTiming;
+const { sampleRate } = orchestraTestTiming;
 const framesPerBeat = sampleRate / 2;
 
 type CapturedOrchestraAction = Omit<
@@ -74,6 +77,8 @@ const scenarios = (
     { profile: 'Retire and undo', mixing: false, sparse: false },
     { profile: 'Track override', mixing: true, sparse: false },
     { profile: 'Track override', mixing: false, sparse: false },
+    { profile: 'Clips with Generic startup dependencies', mixing: false, sparse: false },
+    { profile: 'Score with BSB startup dependencies', mixing: true, sparse: false },
   ] as const
 ).flatMap((scenario) =>
   ['renderOnPlay', 'alwaysOn'].map((lifetime) => ({
@@ -82,11 +87,110 @@ const scenarios = (
   })),
 );
 
-it
-  .runIf(Boolean(enabled))
-  .each(scenarios.flatMap((scenario) => [44100, 48000].map((rate) => ({ ...scenario, rate }))))(
-  'nulls a performed $profile body edit at $rate ($lifetime, mixer $mixing, sparse $sparse)',
-  async ({ profile, mixing, sparse, lifetime, rate }) => {
+// A looping Clip keeps producing attacks at high rates while the edit compiles.
+// Compare the recorded change against one disk CSD in both engine lifetimes.
+const parityCases = scenarios.flatMap((scenario) => {
+  const rates =
+    scenario.profile === 'Clips with Generic startup dependencies' ||
+    scenario.profile === 'Score with BSB startup dependencies'
+      ? [48000]
+      : scenario.profile === 'Clips' && scenario.mixing
+        ? [32000, 44100, 48000, 88200, 96000, 192000]
+        : [44100, 48000];
+  const layouts: { rate: number; channels: number; quantum: number }[] = rates.map((rate) => ({
+    rate,
+    channels: 2,
+    quantum: orchestraTestTiming.quantum,
+  }));
+  if (scenario.profile === 'Clips') {
+    // Exercise direct outc and the mixer with a partial startup route and a
+    // replacement that addresses every lane. Onsets straddle control blocks.
+    layouts.push(
+      { rate: 48000, channels: 1, quantum: 96 },
+      { rate: 48000, channels: 4, quantum: 75 },
+      // Keep the complete performance within the fixed capture sample budget.
+      { rate: 12000, channels: 128, quantum: 24 },
+    );
+  }
+  if (scenario.profile === 'Score and Clips' && !scenario.mixing) {
+    layouts.push({ rate: 48000, channels: 8, quantum: 96 });
+  }
+  return layouts.map((layout) => ({ ...scenario, ...layout }));
+});
+
+function makeGainOpcode(name: string, body: string): OpcodeDefinition {
+  const opcode = new OpcodeDefinition();
+  opcode.setName(name);
+  opcode.setOutTypes('i');
+  opcode.setInTypes('i');
+  opcode.setCode('iValue xin\n' + body);
+  return opcode;
+}
+
+function addStartupDependencies(
+  { data, lead, leadId }: ReturnType<typeof makeLiveOrchestraFixture>,
+  widgets: boolean,
+): string {
+  data.getGlobalOrcSco().setGlobalOrc('giProjectGain init 0.5');
+  data.getTableSet().setTables('f 101 0 8 -2 0.25 0.75');
+  data
+    .getOpcodeList()
+    .addOpcode(makeGainOpcode('FixtureProjectGain', 'xout iValue * giProjectGain'));
+  data
+    .getOpcodeList()
+    .addOpcode(makeGainOpcode('FixtureNested', 'xout FixtureProjectGain(iValue) + 0.125'));
+
+  const template = (index: number, oscillator: string, output: string) =>
+    [
+      `iSample table ${index}, 101`,
+      'iGain = FixtureVoiceGain(iSample) + giProjectGain * giInstrumentGain',
+      'aEnv linsegr 0, 0.008, 1, 0.2, 0',
+      oscillator,
+      output,
+    ].join('\n');
+  const start = template(
+    0,
+    'aLead oscili p5 * aEnv * iGain' +
+      (widgets ? ' * <voiceGain>, p4 + <voiceOffset> * 64' : ', p4'),
+    'blueMixerOut aLead, aLead * 0.5',
+  );
+  const revised = template(
+    1,
+    'aLead oscili p5 * aEnv * iGain' +
+      (widgets ? ' * <voiceOffset>, p4 * 2 + <voiceGain> * 64' : ', p4 * 2'),
+    'blueMixerOut aLead * -0.5, aLead',
+  );
+
+  const instrument = widgets ? new BlueSynthBuilder() : lead;
+  instrument.setGlobalOrc('giInstrumentGain init 0.125');
+  instrument
+    .getOpcodeList()
+    .addOpcode(makeGainOpcode('FixtureVoiceGain', 'xout FixtureNested(iValue) * giInstrumentGain'));
+  if (instrument instanceof BlueSynthBuilder) {
+    instrument.setName(lead.getName());
+    for (const [name, value] of [
+      ['voiceGain', 0.75],
+      ['voiceOffset', 0.25],
+    ] as const) {
+      const knob = new BSBKnob();
+      knob.objectName = name;
+      knob.setValue(value);
+      instrument.getGraphicInterface().getRootGroup().addChild(knob);
+    }
+    instrument.setInstrumentText(start);
+    data
+      .getArrangement()
+      .getArrangement()
+      .find(({ arrangementId }) => arrangementId === leadId)!.instr = instrument;
+  } else {
+    instrument.setText(start);
+  }
+  return revised;
+}
+
+it.runIf(Boolean(enabled)).each(parityCases)(
+  'nulls a performed $profile body edit at $rate ($channels channels, ksmps $quantum, $lifetime, mixer $mixing, sparse $sparse)',
+  async ({ profile, mixing, sparse, lifetime, rate, channels, quantum }) => {
     expect(
       sidecar && existsSync(sidecar),
       'Set BLUE_ENGINE_PATH to the staged Orchestra sidecar.',
@@ -123,10 +227,36 @@ it
     const media = new ClipStretchPreparation({
       executeCsound: (request, hooks) => runtime.executeCsound(request, hooks),
     });
-    const fixture = makeLiveOrchestraFixture({ mixing, sparse });
+    const fixture = makeLiveOrchestraFixture({ mixing, sparse, statefulMixer: channels === 2 });
     const { data, sceneId, leadId, drumId, drumTrack, group, drumClipId } = fixture;
     const properties = data.getProjectProperties();
     properties.sampleRate = properties.diskSampleRate = String(rate);
+    properties.channels = properties.diskChannels = String(channels);
+    properties.ksmps = properties.diskKsmps = String(quantum);
+    const bsb = profile === 'Score with BSB startup dependencies';
+    const genericDependencies = profile === 'Clips with Generic startup dependencies';
+    const startupDependencies = bsb || genericDependencies;
+    let revision: string = orchestraTestBodies.revision;
+    if (startupDependencies) revision = addStartupDependencies(fixture, bsb);
+    if (channels !== 2) {
+      // Exercise actual Csound header reads in the live and standalone bodies.
+      revision = 'iScale = (sr / kr + ksmps + nchnls_i + 0dbfs + A4) / 512\n' + revision;
+      const lanes = Array.from(
+        { length: channels },
+        (_, index) => `aLead * iScale * ${index + 1} / nchnls`,
+      );
+      if (mixing) {
+        revision = revision.replace(/blueMixerOut .+$/, 'blueMixerOut ' + lanes.join(', '));
+      } else {
+        // A stored panner preference must have no effect on an unmixed
+        // multichannel session or on the corresponding single disk render.
+        data.getMixer().setPanningEnabled(true);
+        fixture.lead.setText(orchestraTestBodies.lead.replace(/blueMixerOut .+$/, 'outc aLead'));
+        const pairs = lanes.map((expression, index) => `${index + 1}, ${expression}`);
+        const statements = 'outch ' + pairs.join(channels > 64 ? ', ' : '\noutch ');
+        revision = revision.replace(/blueMixerOut .+$/, statements);
+      }
+    }
     data
       .getScore()
       .getTimeContext()
@@ -138,7 +268,7 @@ it
     const trackEdit = profile === 'Track override';
     const trackBody = 'aHit = -p4\nblueMixerOut aHit, aHit * 0.5';
     const mixed = profile === 'Score and Clips' || trackEdit;
-    const clipsOnly = profile === 'Clips';
+    const clipsOnly = profile === 'Clips' || genericDependencies;
     const scene = data.getClips().getScene(sceneId)!;
     if (mixed)
       scene.cells.splice(
@@ -153,6 +283,7 @@ it
     const xml = data.saveToString();
     session.replace(BlueData.loadFromString(xml), join(directory, 'project.blue'));
     const shared = new SharedProjectPlayback({
+      requireLiveMixer: true,
       enabled: () => true,
       readProject: () => session.read(),
       bridge: () => bridge,
@@ -181,7 +312,11 @@ it
     };
     const edit = (text: string) =>
       commit('Edit Instrument', {
-        orchestra: { type: 'updateInstrument', assignmentId: leadId, patch: { text } },
+        orchestra: {
+          type: 'updateInstrument',
+          assignmentId: leadId,
+          patch: bsb ? { instrumentText: text } : { text },
+        },
       });
     const status = () => shared.readLiveOrchestra();
     const lead = () => status()?.owners.find(({ publicId }) => publicId === leadId);
@@ -211,8 +346,10 @@ it
       expect(bridge.supportsLiveOrchestra()).toBe(true);
       shared.syncProject();
       if (lifetime === 'alwaysOn') {
+        // Compiling the wide mixer can exceed the default one-second wait on a busy host.
         await vi.waitFor(() => expect(shared.status().readiness, diagnostics).toBe('ready'), {
           interval: 5,
+          timeout: 8000,
         });
         await vi.waitFor(
           async () => expect((await observed()).frame).toBeGreaterThan(16n * BigInt(quantum)),
@@ -308,7 +445,7 @@ it
         expect(lead()!.accepted).toEqual(original);
       }
 
-      await edit(orchestraTestBodies.revision);
+      await edit(revision);
       expect(submit('valid-body')).toMatchObject({ status: 'accepted' });
       await vi.waitFor(
         () =>
@@ -466,9 +603,13 @@ it
             source: { kind: 'stopped' },
           })),
         });
-        const tail = stopped.effective!.frame + 384n * BigInt(quantum);
+        // Keep the 200 ms release and the following delay taps in the capture.
+        // A fixed 384 blocks only covers 128 ms at 192 kHz.
+        const tailFrames = Math.max(384 * quantum, Math.ceil(rate * 0.4));
+        const tail = stopped.effective!.frame + BigInt(tailFrames);
         await vi.waitFor(async () => expect((await observed()).frame).toBeGreaterThan(tail), {
           interval: 10,
+          timeout: 3000,
         });
       } else {
         await vi.waitFor(() => expect(shared.status().transport).toBe('stopped'), {
@@ -498,7 +639,7 @@ it
       } else if (retirement) {
         expect(captured.orchestra.slice(1)).toMatchObject([
           { operation: 'withdraw', publicId: +leadId },
-          { operation: 'install', publicId: +leadId, body: orchestraTestBodies.revision },
+          { operation: 'install', publicId: +leadId, body: revision },
         ]);
         for (const event of captured.orchestra.slice(1))
           actions.push({ ...event, frame: relative(BigInt(event.frame)) });
@@ -509,7 +650,7 @@ it
           frame: expect.any(String),
           order: expect.any(Number),
           publicId: +leadId,
-          body: orchestraTestBodies.revision,
+          body: revision,
         },
       ]);
       const change = {
@@ -520,6 +661,15 @@ it
       expect(raw.subarray(0, 8).toString()).toBe('BLUEMAST');
       const audio = format(raw);
       expect(audio.sampleRate).toBe(rate);
+      expect(audio.channels).toBe(channels);
+      if (channels > 2) {
+        // Only the accepted revision can produce sound beyond the stereo pair.
+        for (let lane = 2; lane < channels; lane++) {
+          let index = lane;
+          while (index < audio.samples.length && audio.samples[index] === 0) index += channels;
+          expect(index, `No signal on channel ${lane + 1}`).toBeLessThan(audio.samples.length);
+        }
+      }
       // Clips has no authored end. Its manually closed capture supplies the
       // exclusive stream endpoint as well as the explicitly recorded releases.
       const performedEnd = clipsOnly
@@ -563,8 +713,10 @@ it
         return decodeWavFile(join(stockDirectory, 'render.wav'));
       };
       assertExactRenderAudio(await render('correct-orchestra', change), audio);
-      const wrong = await render('wrong-owner', { ...change, publicId: +drumId });
-      expect(() => assertExactRenderAudio(wrong, audio)).toThrow(/frame \d+/);
+      if (!startupDependencies) {
+        const wrong = await render('wrong-owner', { ...change, publicId: +drumId });
+        expect(() => assertExactRenderAudio(wrong, audio)).toThrow(/frame \d+/);
+      }
       // A late restore must suppress the remaining eligible onsets even if
       // the first edit and retirement happened between consecutive attacks.
       if (retirement) {
