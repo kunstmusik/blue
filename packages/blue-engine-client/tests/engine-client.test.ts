@@ -1,4 +1,8 @@
-import { CMD_ROUTE_INSPECT, CMD_ROUTE_PUBLISH } from '../src/mixer-routing-protocol';
+import {
+  CMD_ROUTE_INSPECT,
+  CMD_ROUTE_PUBLISH,
+  CMD_ROUTE_STATUS,
+} from '../src/mixer-routing-protocol';
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
@@ -820,6 +824,30 @@ describe('EngineClient', () => {
     await expect(client.getMixerRoutingStatus()).resolves.toMatchObject({ ok: false });
     await expect(client.getMixerRevisionStatus()).resolves.toMatchObject({ ok: false });
     expect(socket.sent).toHaveLength(2);
+    socket.responses.push(encodeOkResponse());
+    await client.disconnect();
+  });
+
+  it('reports unavailable routing on a capable engine before the performance starts', async () => {
+    const client = new EngineClient({ endpoint: 'tcp://localhost:5555' });
+    await client.connect();
+    const socket = mockState.requestInstances[0]!;
+    const message = 'Live mixer routing is unavailable for this performance.';
+    socket.responses.push(
+      encodeOkResponse(
+        capabilities(BLUE_ENGINE_PROTOCOL_VERSION, [
+          AUTOMATION_DECIMAL_FEATURE,
+          LIVE_MIXER_REVISION_FEATURE,
+          LIVE_MIXER_ROUTING_FEATURE,
+        ]),
+      ),
+      encodeOkResponse(),
+      encodeErrorResponse(message),
+    );
+    await expect(client.createEngine()).resolves.toMatchObject({ ok: true });
+    expect(client.supportsLiveMixerRouting()).toBe(true);
+    await expect(client.getMixerRoutingStatus()).resolves.toEqual({ ok: false, message });
+    expect(socket.sent.at(-1)?.[0]).toBe(CMD_ROUTE_STATUS);
     socket.responses.push(encodeOkResponse());
     await client.disconnect();
   });

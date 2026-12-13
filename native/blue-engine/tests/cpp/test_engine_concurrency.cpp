@@ -7,6 +7,7 @@
 #include <cassert>
 #include <chrono>
 #include <iostream>
+#include <string_view>
 #include <thread>
 #include <zmq.h>
 
@@ -91,6 +92,15 @@ int main() {
   int len2 = zmq_recv(req2, buf2, sizeof(buf2), 0);
   assert(len2 > 5);
   assert(static_cast<uint8_t>(buf2[0]) == static_cast<uint8_t>(blue::Status::OK));
+
+  // A capable sidecar without a performance has no routing layout to decode.
+  reqBytes[0] = static_cast<uint8_t>(blue::Command::MIXER_ROUTING_STATUS);
+  assert(zmq_send(req1, reqBytes, sizeof(reqBytes), 0) == sizeof(reqBytes));
+  len1 = zmq_recv(req1, buf1, sizeof(buf1), 0);
+  assert(len1 > 5);
+  assert(static_cast<uint8_t>(buf1[0]) == static_cast<uint8_t>(blue::Status::ERROR));
+  assert(std::string_view(buf1 + 5, len1 - 5) ==
+         "Live mixer routing is unavailable for this performance.");
 
   // Clean up clients
   zmq_close(req1);

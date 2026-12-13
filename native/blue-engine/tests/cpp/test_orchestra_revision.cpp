@@ -127,7 +127,7 @@ void proveStructuralClaims() {
     if (intent.operations.back().kind == OrchestraOperationKind::Withdraw)
       return OrchestraPreparation{Outcome::Ready, 0, {}};
     return OrchestraPreparation{Outcome::Ready, 65, {}};
-  }, [&](uint32_t address, bool) { if (address == 65) ++released; });
+  }, [&](uint32_t address) { if (address == 65) ++released; });
   auto retire = request(1);
   retire.target = 0;
   retire.source.clear();
@@ -216,7 +216,7 @@ void proveColdSourceWaitsForEffectCompiler() {
     std::lock_guard<std::mutex> compiler(compilerAccess);
     sourceCompiled = true;
     return OrchestraPreparation{Outcome::Ready, 65, {}};
-  }, [&](uint32_t address, bool) {
+  }, [&](uint32_t address) {
     if (address == 65) ++released;
   });
 
@@ -251,7 +251,7 @@ void proveCancellationAndExpiry() {
   std::mutex lock;
   std::condition_variable compiler;
   bool release = false, entered = false;
-  unsigned quarantines = 0;
+  unsigned released = 0;
   OrchestraRevisionPublication publication(11, 27, [&](const auto &intent) {
     if (intent.requestId == 1) {
       std::unique_lock<std::mutex> guarded(lock);
@@ -260,9 +260,9 @@ void proveCancellationAndExpiry() {
       compiler.wait(guarded, [&] { return release; });
     }
     return OrchestraPreparation{Outcome::Ready, 65, {}};
-  }, [&](uint32_t address, bool quarantine) {
+  }, [&](uint32_t address) {
     require(address == 65, "Incorrect cancelled address");
-    if (quarantine) ++quarantines;
+    ++released;
   });
   auto proposed = request(1);
   publication.prepare(proposed, initial);
@@ -282,8 +282,8 @@ void proveCancellationAndExpiry() {
   require(started, "Preparation worker never entered the compiler");
   require(cancelled == Outcome::Pending && !claimed,
           "Cancellation while the compiler is blocked must prevent claiming the source");
-  require(publication.inspect(proposed, initial).outcome == Outcome::Cancelled && quarantines == 1,
-          "A cancelled preparation must quarantine its compiled address");
+  require(publication.inspect(proposed, initial).outcome == Outcome::Cancelled && released == 1,
+          "A cancellation racing a successful compile must return its address");
   require(publication.prepare(proposed, initial).outcome == Outcome::Cancelled,
           "Old preparation must retain the terminal outcome");
   auto stale = request(2);
@@ -293,9 +293,18 @@ void proveCancellationAndExpiry() {
   for (uint64_t token = 2; token <= OrchestraMaxReceipts + 2; ++token) {
     auto current = request(token);
     publication.prepare(current, initial);
-    require(settled(publication, current).outcome == Outcome::Ready &&
-                publication.cancel(current, initial).outcome == Outcome::Cancelled,
-            "A prepared source could not be cancelled");
+    require(settled(publication, current).outcome == Outcome::Ready,
+            "A prepared source was unavailable after an earlier cancellation");
+    if (token % 2 == 0) {
+      require(publication.submit(current, initial).outcome == Outcome::Submitted,
+              "A prepared source could not be submitted");
+      publication.invalidate(); // Stop can invalidate submitted work before the next block.
+    } else {
+      require(publication.cancel(current, initial).outcome == Outcome::Cancelled,
+              "A prepared source could not be cancelled");
+    }
+    require(publication.inspect(current, initial).outcome == Outcome::Cancelled && released == token,
+            "Each unpublished revision must return its address exactly once");
   }
   require(publication.inspect(proposed, initial).outcome == Outcome::Gap,
           "Disposed evidence must report a gap explicitly");

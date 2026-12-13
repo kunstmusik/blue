@@ -455,7 +455,8 @@ StockOrchestraRevision::StockOrchestraRevision(std::vector<OrchestraTargetBindin
                                                std::vector<std::string> coldHelpers,
                                                OpcodeNames declaredOpcodes)
     : targets_(std::make_unique<Target[]>(bindings.size())), count_(bindings.size()),
-      mixerAddress_(mixerAddress), helpers_(std::move(helpers)), coldHelpers_(std::move(coldHelpers)),
+      mixerAddress_(mixerAddress), helpers_(std::move(helpers)), helperReady_(helpers_.size()),
+      coldHelpers_(std::move(coldHelpers)),
       declaredOpcodes_(std::move(declaredOpcodes)) {
   for (size_t index = 0; index < count_; ++index) {
     auto &target = targets_[index];
@@ -570,10 +571,14 @@ StockOrchestraRevision::Declaration StockOrchestraRevision::readStartup(
       instruments.size() != bindings.size() + helpers.size() + (mix != 0)) return Declaration::Invalid;
   std::map<uint32_t, std::pair<uint32_t, uint32_t>> order;
   std::vector<uint32_t> helperAddresses;
+  std::vector<size_t> helperEndOffsets;
   for (const auto &[target, address] : helpers) {
-    if (!instruments.count(address)) return Declaration::Invalid;
+    const auto body = instruments.find(address);
+    if (body == instruments.end()) return Declaration::Invalid;
     order.emplace(target, std::pair{address, address});
     helperAddresses.push_back(address);
+    helperEndOffsets.push_back(static_cast<size_t>(body->second.data() +
+        body->second.size() - orchestra.data()));
   }
   std::vector<OrchestraTargetBinding> validated;
   std::string stubs;
@@ -618,6 +623,12 @@ StockOrchestraRevision::Declaration StockOrchestraRevision::readStartup(
   }
   plan.reset(new StockOrchestraRevision(std::move(validated), mix, std::move(helperAddresses),
                                          std::move(coldHelpers), std::move(declaredOpcodes)));
+  // This marker runs at i-time only if this helper reaches the end of init.
+  // It attributes completion to its own instance even when a scheduled voice
+  // fails in the same control block.
+  std::sort(helperEndOffsets.rbegin(), helperEndOffsets.rend());
+  for (const auto offset : helperEndOffsets)
+    orchestra.insert(offset, "blueOrchestraHelperReady\n");
   orchestra += stubs;
   return Declaration::Valid;
 }
@@ -686,18 +697,26 @@ bool StockOrchestraRevision::occupies(uint32_t address) const noexcept {
   return false;
 }
 
-int32_t StockOrchestraRevision::startHelpers(csound::CSOUND *cs) const noexcept {
-  const auto errors = CsoundLoader::csoundErrCnt(cs);
+void StockOrchestraRevision::startHelpers(csound::CSOUND *cs) noexcept {
+  std::fill(helperReady_.begin(), helperReady_.end(), 0);
+  helperStartupArmed_ = true;
   for (const auto address : helpers_) {
     const double note[]{static_cast<double>(address), 0, -1};
     CsoundLoader::csoundEvent(cs, 0, note, 3, 0);
   }
-  return errors;
 }
 
-bool StockOrchestraRevision::helpersStartedWithoutError(csound::CSOUND *cs,
-                                                        int32_t previousErrors) const noexcept {
-  return CsoundLoader::csoundErrCnt(cs) == previousErrors;
+void StockOrchestraRevision::acknowledgeHelperStartup(uint32_t address) noexcept {
+  if (!helperStartupArmed_) return;
+  const auto helper = std::lower_bound(helpers_.begin(), helpers_.end(), address);
+  if (helper != helpers_.end() && *helper == address)
+    helperReady_[helper - helpers_.begin()] = 1;
+}
+
+bool StockOrchestraRevision::finishHelperStartup() noexcept {
+  if (!helperStartupArmed_) return true;
+  helperStartupArmed_ = false;
+  return std::all_of(helperReady_.begin(), helperReady_.end(), [](auto ready) { return ready != 0; });
 }
 
 OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const OrchestraRevisionRequest &intent) {

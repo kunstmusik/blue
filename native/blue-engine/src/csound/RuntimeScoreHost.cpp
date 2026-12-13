@@ -361,6 +361,14 @@ int32_t orchestraClock(Instance *cs, void *data) {
   return 0;
 }
 
+int32_t orchestraHelperReady(Instance *cs, void *data) {
+  const auto *head = static_cast<OPDS *>(data);
+  auto *owner = host(cs);
+  if (owner && owner->orchestra)
+    owner->orchestra->acknowledgeHelperStartup(static_cast<uint32_t>(head->insdshead->insno));
+  return 0;
+}
+
 const RuntimeScorePreparedReader *preparedReader(Instance *cs, const OPDS &head) {
   const auto *owner = host(cs);
   const auto *record = owner ? owner->boundShared : nullptr;
@@ -477,6 +485,7 @@ bool installOpcodes(Instance *cs, size_t &registered) {
       {"blueOrchestraTime", sizeof(OrchestraTime), "iii", "iii", restoreOrchestraTime,
        restoreOrchestraTime, nullptr},
       {"blueOrchestraClock", sizeof(OrchestraClock), "k", "", nullptr, orchestraClock, nullptr},
+      {"blueOrchestraHelperReady", sizeof(OPDS), "", "", orchestraHelperReady, nullptr, nullptr},
       {"blueSharedReaderInfo", sizeof(ReaderInfo), "i", "ii", readerInfo, nullptr, nullptr},
       {"blueSharedReader", sizeof(ReadPrepared), "aa", "ii", initReader, performReader, nullptr}};
   for (; registered < std::size(opcodes); ++registered) {

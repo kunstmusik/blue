@@ -32,7 +32,7 @@ struct OrchestraPreparation {
 class OrchestraRevisionPublication {
 public:
   using Compile = std::function<OrchestraPreparation(const OrchestraRevisionRequest &)>;
-  using Release = std::function<void(uint32_t, bool quarantine)>;
+  using Release = std::function<void(uint32_t)>;
 
   OrchestraRevisionPublication(uint64_t sessionId, uint64_t generation, Compile compile,
                                 Release release = {});
@@ -74,7 +74,7 @@ private:
   bool owns(const OrchestraRevisionRequest &intent) const noexcept;
   bool guards(const OrchestraRevisionRequest &intent, OrchestraFences observed) const noexcept;
   void finish(OrchestraOutcome outcome) noexcept;
-  void release(uint32_t address, bool quarantine) noexcept;
+  void release(uint32_t address) noexcept;
   OrchestraRevisionReceipt receipt(OrchestraOutcome outcome, uint64_t id,
                                      OrchestraFences observed) const;
   OrchestraRevisionReceipt current(Phase phase, OrchestraFences observed) const;

@@ -1449,8 +1449,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     // Project helpers, such as BSB insert effects, start with the first
     // musical block. They then own their state and tails for the whole host.
     orchestraLayout_->setClockOrigin(now);
-    if (orchestraLayout_->hasStartupHelpers())
-      orchestraHelperStartupErrors_ = orchestraLayout_->startHelpers(csound_);
+    if (orchestraLayout_->hasStartupHelpers()) orchestraLayout_->startHelpers(csound_);
     orchestraClockStarted_ = true;
   }
   // The previous cursors keep collected events alive across a wrap or One-shot end.

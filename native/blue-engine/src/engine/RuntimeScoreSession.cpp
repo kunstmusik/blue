@@ -328,8 +328,6 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
       return nullptr;
     }
   }
-  const auto orchestraEpoch = orchestraLayout_ ? orchestraLayout_->bindingEpoch() : 0;
-  if (orchestraEpoch % 2) return nullptr;
   const auto *previous = activeRevision_.load(std::memory_order_acquire);
   revision->events.reserve(candidate.events.size());
   revision->byKey.reserve(candidate.events.size());
@@ -465,10 +463,6 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
     std::sort(fallbacks.owners.begin(), fallbacks.owners.end());
     fallbacks.owners.erase(std::unique(fallbacks.owners.begin(), fallbacks.owners.end()), fallbacks.owners.end());
   }
-  if (orchestraLayout_ && orchestraEpoch != orchestraLayout_->bindingEpoch()) {
-    failure.kind = Rejection::STALE_BINDINGS;
-    return nullptr;
-  }
   return revision;
 }
 
@@ -502,9 +496,18 @@ RuntimeScoreResult RuntimeScoreSession::publishCandidate(RuntimeScoreCandidate c
   if (candidate.expectedAppliedRevision != appliedRevision_) {
     return {revision, Code::DEPENDENCY};
   }
+  const auto orchestraEpoch = orchestraLayout_ ? orchestraLayout_->bindingEpoch() : 0;
+  if (orchestraEpoch & 1) return {revision, Code::DEPENDENCY};
   RuntimeScoreRejection rejection;
   std::optional<RuntimeScoreSharedReaderDiagnostic> readerDiagnostic;
   auto prepared = prepare(std::move(candidate), rejection, shared, readerDiagnostic);
+  if (orchestraLayout_) {
+    // This includes reads on paths that would otherwise return a permanent
+    // rejection. A moving owner map leaves the exact revision safe to retry.
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (orchestraEpoch != orchestraLayout_->bindingEpoch())
+      return {revision, Code::DEPENDENCY};
+  }
   if (!prepared) {
     highestRevision_ = revision;
     rejectedRevision_ = {revision, Code::REJECTED, 0, rejection};
@@ -977,11 +980,8 @@ void RuntimeScoreSession::didPerformBlock() noexcept {
     const auto initNs = host_.performed(csound_);
     if (currentProfile_) currentProfile_->initNs = initNs;
   }
-  if (orchestraHelperStartupErrors_) {
-    if (!orchestraLayout_->helpersStartedWithoutError(csound_, *orchestraHelperStartupErrors_))
-      recordDispatchFailure(0, -100);
-    orchestraHelperStartupErrors_.reset();
-  }
+  if (orchestraLayout_ && !orchestraLayout_->finishHelperStartup())
+    recordDispatchFailure(0, -100);
   if (shared_) sharedDidPerformBlock();
   transport_.didPerformBlock();
   if (shared_) captureShared();

@@ -129,16 +129,18 @@ OrchestraRevisionReceipt OrchestraRevisionPublication::status(
     OrchestraFences observed, std::optional<uint64_t> initializationAfter) {
   drain();
   OrchestraRevisionReceipt result;
-  uint64_t preceding = 0;
-  do {
-    preceding = rollbackPublication_.load(std::memory_order_acquire);
+  for (;;) {
+    const auto preceding = rollbackPublication_.load(std::memory_order_acquire);
+    if (preceding & 1) continue;
     const auto count = publishedFailures_.load(std::memory_order_acquire);
     result = receipt(closed_.load(std::memory_order_acquire) ? Outcome::SessionEnded : Outcome::Ready, 0, observed);
     result.includesInitializationFailure = initializationAfter.has_value();
     if (initializationAfter && *initializationAfter < count)
       result.initializationFailure = initializationFailures_[*initializationAfter];
-  } while ((preceding & 1) || rollbackPublication_.load(std::memory_order_acquire) != preceding);
-  return result;
+    // Validate after all snapshot reads, including on weakly ordered CPUs.
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (rollbackPublication_.load(std::memory_order_relaxed) == preceding) return result;
+  }
 }
 
 OrchestraRevisionReceipt OrchestraRevisionPublication::prepare(OrchestraRevisionRequest intent,
@@ -212,7 +214,9 @@ void OrchestraRevisionPublication::compile() {
     if (!good) finish(preparation_.outcome == Outcome::Ready ? Outcome::PreparationFailure
                                                            : preparation_.outcome);
   } else {
-    release(preparation_.address, true);
+    // The compiler keeps uncertain templates quarantined. A returned address
+    // was checked and never published, so it can be compiled again.
+    release(preparation_.address);
     finish(closed_.load(std::memory_order_acquire) ? Outcome::SessionEnded : Outcome::Cancelled);
   }
 }
@@ -226,7 +230,7 @@ OrchestraRevisionReceipt OrchestraRevisionPublication::submit(const OrchestraRev
   if (!guards(intent, observed)) {
     auto phase = Phase::Ready;
     if (phase_.compare_exchange_strong(phase, Phase::Finalizing, std::memory_order_acq_rel)) {
-      release(preparation_.address, false);
+      release(preparation_.address);
       finish(Outcome::Stale);
     }
     return lookup(intent, observed, false);
@@ -260,7 +264,7 @@ const OrchestraRevisionPublication::Claim *OrchestraRevisionPublication::claim(
       !phase_.compare_exchange_strong(phase, Phase::Claimed, std::memory_order_acq_rel))
     return nullptr;
   if (!guards(request_, observed)) {
-    release(preparation_.address, false);
+    release(preparation_.address);
     finish(Outcome::Stale);
     return nullptr;
   }
@@ -271,7 +275,7 @@ const OrchestraRevisionPublication::Claim *OrchestraRevisionPublication::claim(
 
 void OrchestraRevisionPublication::refuseClaim(const char *diagnostic, Outcome outcome) noexcept {
   claimDiagnostic_ = diagnostic;
-  release(preparation_.address, false);
+  release(preparation_.address);
   finish(outcome);
 }
 
@@ -314,8 +318,8 @@ void OrchestraRevisionPublication::finish(Outcome outcome) noexcept {
   phase_.store(Phase::Done, std::memory_order_release);
 }
 
-void OrchestraRevisionPublication::release(uint32_t address, bool quarantine) noexcept {
-  if (address && release_) release_(address, quarantine);
+void OrchestraRevisionPublication::release(uint32_t address) noexcept {
+  if (address && release_) release_(address);
 }
 
 void OrchestraRevisionPublication::invalidate() noexcept {
@@ -324,7 +328,8 @@ void OrchestraRevisionPublication::invalidate() noexcept {
     const auto next = phase == Phase::Preparing ? Phase::Cancelling : Phase::Finalizing;
     if (!phase_.compare_exchange_weak(phase, next, std::memory_order_acq_rel)) continue;
     if (next == Phase::Finalizing) {
-      release(preparation_.address, true);
+      // Ready and submitted addresses have not been claimed by the performer.
+      release(preparation_.address);
       finish(closed_.load(std::memory_order_acquire) ? Outcome::SessionEnded : Outcome::Cancelled);
     }
     return;

@@ -247,7 +247,6 @@ private:
   void rememberOrchestraP1(std::map<uint32_t, double> &minimum, double p1) const;
   StockOrchestraRevision *orchestraLayout_ = nullptr;
   bool orchestraClockStarted_ = false;
-  std::optional<int32_t> orchestraHelperStartupErrors_;
   OrchestraRevisionPublication *orchestra_ = nullptr;
   void sharedDidPerformBlock() noexcept;
   void finishShared() noexcept;

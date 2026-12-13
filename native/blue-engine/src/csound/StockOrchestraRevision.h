@@ -41,8 +41,9 @@ public:
   void setClockOrigin(uint64_t frame) noexcept { clockOriginFrames_ = frame; }
   uint64_t clockOrigin() const noexcept { return clockOriginFrames_; }
   bool hasStartupHelpers() const noexcept { return !helpers_.empty(); }
-  int32_t startHelpers(csound::CSOUND *cs) const noexcept;
-  bool helpersStartedWithoutError(csound::CSOUND *cs, int32_t previousErrors) const noexcept;
+  void startHelpers(csound::CSOUND *cs) noexcept;
+  void acknowledgeHelperStartup(uint32_t address) noexcept;
+  bool finishHelperStartup() noexcept;
   OrchestraPreparation prepare(csound::CSOUND *cs, const OrchestraRevisionRequest &intent);
   void releaseReservation(uint32_t address, bool quarantine) noexcept;
   void reportBudget(OrchestraRevisionReceipt &status) const noexcept;
@@ -77,6 +78,8 @@ private:
   size_t count_ = 0;
   uint32_t mixerAddress_ = 0;
   std::vector<uint32_t> helpers_;
+  std::vector<uint8_t> helperReady_;
+  bool helperStartupArmed_ = false; // Performer only.
   std::vector<std::string> coldHelpers_;
   std::unordered_set<std::string> declaredOpcodes_;
   std::unique_ptr<StartupDependencies> dependencies_;

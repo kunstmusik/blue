@@ -1284,7 +1284,7 @@ bool CsoundEngine::start() {
           if (shouldStop_.load(std::memory_order_acquire))
             return OrchestraPreparation{OrchestraOutcome::SessionEnded, 0, {}};
           return layout->prepare(csound_, intent);
-        }, [layout](uint32_t address, bool quarantine) { layout->releaseReservation(address, quarantine); });
+        }, [layout](uint32_t address) { layout->releaseReservation(address, false); });
     runtimeScore_->bindOrchestraPublication(orchestra_.get());
   }
 

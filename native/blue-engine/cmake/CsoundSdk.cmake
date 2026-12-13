@@ -6,6 +6,8 @@ if(BLUE_CSOUND_INCLUDE_DIR AND
 endif()
 find_path(BLUE_CSOUND_INCLUDE_DIR csdl.h
     HINTS /Library/Frameworks/CsoundLib64.framework/Headers
+          /Applications/Csound/CsoundLib64.framework/Headers
+          /Applications/Csound/CsoundLib64.framework/Versions/Current/Headers
     PATH_SUFFIXES csound csound64)
 if(BLUE_CSOUND_INCLUDE_DIR AND EXISTS "${BLUE_CSOUND_INCLUDE_DIR}/version.h")
     file(STRINGS "${BLUE_CSOUND_INCLUDE_DIR}/version.h" blue_csound_major

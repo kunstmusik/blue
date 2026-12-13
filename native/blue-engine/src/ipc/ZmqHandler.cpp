@@ -643,11 +643,17 @@ bool ZmqHandler::processOne() {
                 break;
             }
 
-            case Command::MIXER_ROUTING_STATUS:
-                resp = req.payload.empty()
-                    ? Response::ok(serializeMixerRoutingStatus(engine_.mixerRoutingStatus()))
-                    : Response::error("Invalid live mixer routing status query");
+            case Command::MIXER_ROUTING_STATUS: {
+                if (!req.payload.empty()) {
+                    resp = Response::error("Invalid live mixer routing status query");
+                    break;
+                }
+                const auto status = engine_.mixerRoutingStatus();
+                resp = status.maxStrips
+                    ? Response::ok(serializeMixerRoutingStatus(status))
+                    : Response::error("Live mixer routing is unavailable for this performance.");
                 break;
+            }
 
             case Command::MIXER_ROUTING_PREPARE: {
                 MixerRoutingCandidate candidate;
