@@ -10,7 +10,10 @@ import { checkShape, readText, parseXmlBoolean } from '../utilities/xml';
 import { ObjRefSaveMap } from '../serialization/obj-ref-map';
 import { DeepCopyable } from '../deep-copyable';
 import { OpcodeList } from '../opcodes/opcode-list';
-import { appendUserDefinedOpcodes } from '../opcodes/udo-utilities';
+import {
+  appendUserDefinedOpcodes,
+  compiledInstrumentOpcodeRenames,
+} from '../opcodes/udo-utilities';
 import { replaceOpcodeNames } from '../utilities/text';
 
 /** Csound instrument written directly as orchestra text, with optional global source and user-defined opcodes. */
@@ -19,7 +22,6 @@ export class GenericInstrument extends Instrument implements DeepCopyable<Generi
   private _globalOrc = '';
   private _globalSco = '';
   private _opcodeList = new OpcodeList();
-  private _udoReplacementValues: Map<string, string> | null = null;
 
   /** Creates an untitled instrument with empty source text. */
   constructor() {
@@ -73,7 +75,10 @@ export class GenericInstrument extends Instrument implements DeepCopyable<Generi
       return;
     }
 
-    this._udoReplacementValues = appendUserDefinedOpcodes(this._opcodeList, udoList);
+    compiledInstrumentOpcodeRenames.set(
+      this,
+      appendUserDefinedOpcodes(new OpcodeList(this._opcodeList), udoList),
+    );
   }
 
   /** Returns the global orchestra contribution, or `null` if empty. */
@@ -88,13 +93,9 @@ export class GenericInstrument extends Instrument implements DeepCopyable<Generi
 
   /** Returns the source body with the pending user-defined opcode renames applied for this compilation. */
   override generateInstrument(): string {
-    let instrumentText = this._text;
-    if (this._udoReplacementValues && this._udoReplacementValues.size > 0) {
-      instrumentText = replaceOpcodeNames(this._udoReplacementValues, instrumentText);
-      this._udoReplacementValues = null;
-    }
-
-    return instrumentText;
+    const renames = compiledInstrumentOpcodeRenames.get(this);
+    compiledInstrumentOpcodeRenames.delete(this);
+    return renames?.size ? replaceOpcodeNames(renames, this._text) : this._text;
   }
 
   // ─── XML ───

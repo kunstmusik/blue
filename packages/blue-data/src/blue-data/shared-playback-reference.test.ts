@@ -148,6 +148,35 @@ describe('stock performed Score reference', () => {
     version.status === 0 &&
     /Csound version 7\.\d+(?:\.\d+)? \(double samples\)/.test(version.stdout + version.stderr);
 
+  it('retains project and instrument startup tables exactly once when replacing tempo and voices', () => {
+    const { data, lead, leadId } = makeLiveOrchestraFixture({ mixing: false });
+    const { editFrame, endFrame } = orchestraTestTiming;
+    data.getTableSet().setTables('f 101 0 16 10 1');
+    data.getGlobalOrcSco().setGlobalSco('f102 0.0 8 -2 0.2 0.3 ; levels\nt 0 120');
+    lead.setGlobalSco('f 103 0 16 10 0.5');
+    const result = buildSharedPlaybackReference(data, {
+      initialBeat: 0,
+      scoreParticipating: true,
+      endFrame,
+      actions: [
+        {
+          kind: 'orchestra',
+          frame: editFrame,
+          publicId: +leadId,
+          order: 0,
+          body: 'iLevel table 0, 102\n' + orchestraTestBodies.revision,
+        },
+      ],
+    });
+    expect(result.csdText.match(/^f *10[123] .+$/gm)).toEqual([
+      'f 101 0 16 10 1',
+      'f102 0.0 8 -2 0.2 0.3 ; levels',
+      'f 103 0 16 10 0.5',
+    ]);
+    expect(result.csdText).toContain('iLevel table 0, 102');
+    expect(result.csdText.match(/^t .+$/gm)).toHaveLength(1);
+  });
+
   it('uses the accepted cold owner and refuses to retarget already scheduled notes after reuse', () => {
     const { data, leadId } = makeLiveOrchestraFixture({ mixing: false });
     data.getArrangement().removeInstrumentById(leadId);

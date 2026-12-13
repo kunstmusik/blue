@@ -14,6 +14,7 @@ import { Arrangement } from '../arrangement';
 import { CSOUND_MAX_OUTPUT_CHANNELS, ProjectProperties } from '../project-properties';
 import { GlobalOrcSco } from '../global-orc-sco';
 import { Tables } from '../tables';
+import { isStartupFunctionTable } from '../score/startup-function-table';
 import { Score } from '../score/score';
 import {
   compiledClipTargets,
@@ -771,31 +772,32 @@ function buildOptionalLiveOrchestra(
   if (!options || !compiled) return undefined;
   const { blueData, clonedMixer } = state;
   const props = blueData.getProjectProperties();
-  const block = Number(props.ksmps);
-  if (
-    state.nchnls !== 2 ||
-    ![44100, 48000].includes(Number(props.sampleRate)) ||
-    !Number.isInteger(block) ||
-    block < 1 ||
-    block > 1024 ||
-    (block & (block - 1)) !== 0
-  ) {
+  const rate = Number(props.sampleRate);
+  if (!Number.isFinite(rate) || rate <= 0) {
+    throw new Error('Live Orchestra requires a positive finite realtime sample rate.');
+  }
+  // Keep the same initialization and declaration order as ordinary CSD generation.
+  // Only a voice is recompiled. Globals, UDOs and f statements belong to fixedProgram.
+  try {
+    qualifyFixedCode(blueData.getGlobalOrcSco().getGlobalOrc());
+    qualifyFixedCode(inputs.arrangementGlobalOrc);
+    qualifyFixedCode(inputs.structuralUdoText);
+  } catch (cause) {
     throw new Error(
-      'Live Orchestra requires shared stereo playback at 44.1 or 48 kHz and a power-of-two ksmps from 1 to 1024.',
+      'Live Orchestra cannot preserve instrument references in global code or UDOs.',
+      { cause },
     );
   }
-  if (
-    blueData.getGlobalOrcSco().getGlobalOrc().trim() ||
-    blueData.getTableSet().getAllTables().trim() ||
-    blueData.getOpcodeList().size() ||
-    state.baseGlobalSco.split(/\r?\n/).some((line) => {
+  for (const section of [state.clonedTables.getAllTables(), inputs.globalSco]) {
+    for (const line of section.split(/\r?\n/)) {
       const statement = line.split(';', 1)[0]!.trim();
-      return statement && !/^t[ \t]+[+\d.eE \t-]+$/.test(statement);
-    })
-  ) {
-    throw new Error(
-      'Live Orchestra requires reopening audio for authored global code, tables or startup Score events.',
-    );
+      if (
+        statement &&
+        !/^t[ \t]+[+\d.eE \t-]+$/.test(statement) &&
+        !isStartupFunctionTable(statement)
+      )
+        throw new Error('Live Orchestra cannot reschedule startup Score events.');
+    }
   }
   // Named cold runners execute only as inline instances in BlueMixer. The
   // separate cleanup helpers touch detached instances only. All generated
@@ -846,8 +848,6 @@ function buildOptionalLiveOrchestra(
   }
   const fixedOpcodeNames: string[] = [];
   if (compiled.some(({ assignment }) => assignment.instr instanceof BlueSynthBuilder)) {
-    qualifyFixedCode(inputs.arrangementGlobalOrc);
-    qualifyFixedCode(inputs.structuralUdoText);
     // Only the verified prefix belongs to these instruments. Live mixer
     // effect definitions follow it and use their original source.
     const structuralUdoText = useMusicalClock(inputs.structuralUdoText);
@@ -877,7 +877,6 @@ function buildOptionalLiveOrchestra(
   }
   const layout = prepareLiveOrchestraLayout({
     precisionSensitiveTargets,
-    fixedOpcodeNames,
     authored: blueData.getArrangement().getArrangement(),
     compiled,
     automationTargets: new Set(state.sharedAutomationTargets),

@@ -75,6 +75,7 @@ export type {
   MixerRouteGraph,
   MixerRouteNode,
 } from './mixer/mute-solo-policy';
+export { isStartupFunctionTable } from './score/startup-function-table';
 export { buildStandardCSD, buildStandardCSDAsync } from './blue-data/csd-policy';
 export {
   collectSharedScoreAudioReaders,

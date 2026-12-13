@@ -144,6 +144,34 @@ function tracks(data: BlueData): Map<string, ScoreTrack> {
   return owners;
 }
 
+// A UDO or global supplied by another instrument can be used transitively.
+// Compare declarations in project order, without regenerating the CSD, expanding
+// widgets on the document or treating unrelated instrument body edits as startup changes.
+function startupDeclarations(data: BlueData): string {
+  const sections: string[][] = [];
+  const collect = (owner: string, instrument: Instrument | null) => {
+    if (!(instrument instanceof GenericInstrument || instrument instanceof BlueSynthBuilder))
+      return;
+    const declarations = [
+      instrument.getGlobalOrc(),
+      instrument.getGlobalSco(),
+      instrument.getOpcodeList().toString(),
+      instrument instanceof BlueSynthBuilder ? instrument.getAlwaysOnInstrumentText() : '',
+    ];
+    if (declarations.some((text) => text.trim())) sections.push([owner, ...declarations]);
+  };
+  for (const { enabled, arrangementId, instr } of data.getArrangement().getArrangement())
+    if (enabled) collect('instrument:' + arrangementId, instr);
+  for (const [key, track] of tracks(data)) collect('track:' + key, track.getInstrument());
+  return JSON.stringify([
+    data.getGlobalOrcSco().getGlobalOrc(),
+    data.getGlobalOrcSco().getGlobalSco(),
+    data.getTableSet().getAllTables(),
+    data.getOpcodeList().toString(),
+    sections,
+  ]);
+}
+
 function hasDefaultRoute(channel: Channel | undefined): boolean {
   if (!channel) return true;
   const neutral = new Channel();
@@ -179,6 +207,7 @@ export class LiveOrchestraReconciliation {
   private readonly startupAssignments = new Map<string, InstrumentAssignment>();
   private readonly startupTracks: Map<string, ScoreTrack>;
   private readonly startupMixer: BlueData;
+  private readonly declarations: string;
   private readonly usedTargets = new Set<number>();
   private readonly recoverable = new Map<number, AcceptedRequest>();
   private initializationPoll?: Promise<void>;
@@ -199,6 +228,7 @@ export class LiveOrchestraReconciliation {
     this.startupMixer = initial.deepCopy('history');
     transferProjectEditorIdentities(initial, this.startupMixer);
     this.startupTracks = tracks(this.startupMixer);
+    this.declarations = startupDeclarations(this.startupMixer);
     for (const a of this.startupMixer.getArrangement().getArrangement())
       this.startupAssignments.set(getLiveOrchestraAssignmentKey(a), a);
     for (const d of options.plan.definitions) {
@@ -757,6 +787,11 @@ export class LiveOrchestraReconciliation {
   }
 
   private compileEndpoint(target: number, instrument: Instrument, version: Version): Endpoint {
+    if (startupDeclarations(this.options.read()) !== this.declarations)
+      throw new OrchestraFailure(
+        'dependency',
+        'Global code, startup Score, function tables, UDOs or Always On code changed since audio started.',
+      );
     const candidate = instrument.deepCopy('history');
     if (candidate instanceof GenericInstrument) candidate.setText(version.body);
     else if (candidate instanceof BlueSynthBuilder) candidate.setInstrumentText(version.body);

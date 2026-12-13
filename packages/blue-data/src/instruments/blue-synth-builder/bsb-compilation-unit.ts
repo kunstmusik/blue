@@ -1,3 +1,6 @@
+import type { Parameter } from '../../automation/parameter';
+import type { BSBGraphicInterface } from './bsb-graphic-interface';
+
 /**
  * BSBCompilationUnit — collects replacement values and performs text substitution.
  * Mirrors the Java BSBCompilationUnit class.
@@ -7,7 +10,17 @@
  * are replaced with their corresponding values.
  */
 export class BSBCompilationUnit {
-  private replacementValues = new Map<string, string>();
+  private readonly replacementValues: Map<string, string>;
+
+  /** Creates a widget substitution unit, optionally seeded with an existing ordered mapping. */
+  constructor(entries?: Iterable<readonly [string, string]>) {
+    this.replacementValues = new Map(entries);
+  }
+
+  /** Returns the widget replacement entries in the order used by compilation. */
+  entries(): IterableIterator<readonly [string, string]> {
+    return this.replacementValues.entries();
+  }
 
   /** Associates a widget token key with its replacement text, replacing any previous mapping. */
   addReplacementValue(key: string, value: string): void {
@@ -25,4 +38,14 @@ export class BSBCompilationUnit {
     }
     return result;
   }
+}
+
+/** Collect the same widget substitutions for regular CSD generation and live Apply. */
+export function collectBSBWidgetReplacements(
+  graphic: BSBGraphicInterface,
+  parameters: Parameter[],
+): BSBCompilationUnit {
+  const unit = new BSBCompilationUnit();
+  graphic.collectReplacements(unit, parameters);
+  return unit;
 }

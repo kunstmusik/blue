@@ -25,6 +25,10 @@ import {
 import type { CopyMode } from './deep-copyable';
 import { parseBlueMixerOut } from './blue-data/blue-mixer-out';
 import { capturedLiveOrchestraBodies } from './blue-data/live-orchestra-plan';
+import {
+  captureLiveOrchestraSourceBindings,
+  type LiveOrchestraSourceBindings,
+} from './blue-data/live-orchestra-source-bindings';
 
 /** Ordered assignments mapping Csound instrument IDs to project instruments. */
 export class Arrangement {
@@ -200,6 +204,7 @@ export class Arrangement {
     ia: InstrumentAssignment,
     transformed: string,
     mixer?: Mixer,
+    bindings?: LiveOrchestraSourceBindings,
   ): string {
     if (/[\r\n]/.test(ia.arrangementId)) {
       throw new Error('Arrangement instrument IDs must occupy one line.');
@@ -238,11 +243,11 @@ export class Arrangement {
       bodies.push({
         assignment: ia,
         expanded: transformed,
+        bindings,
         route: mixer?.isEnabled()
-          ? [
-              this.getMixerVariable(compileData, mixer, channel, 0),
-              this.getMixerVariable(compileData, mixer, channel, 1),
-            ]
+          ? Array.from({ length: compileData.getNchnls() }, (_, index) =>
+              this.getMixerVariable(compileData, mixer, channel, index),
+            )
           : null,
         text,
       });
@@ -272,6 +277,9 @@ export class Arrangement {
 
       // Get parameters for this instrument if available
       const instrParams = parameterMap?.get(ia.instr);
+      const bindings = capturedLiveOrchestraBodies.has(compileData)
+        ? captureLiveOrchestraSourceBindings(ia.instr, instrParams)
+        : undefined;
 
       // Use parameter-aware generateInstrument if parameters are available
       let instrumentText: string;
@@ -294,7 +302,7 @@ export class Arrangement {
         nchnls,
       );
 
-      buffer.push(this.emitInstrument(compileData, ia, transformed, mixer));
+      buffer.push(this.emitInstrument(compileData, ia, transformed, mixer, bindings));
     }
 
     return buffer.join('');
@@ -314,6 +322,9 @@ export class Arrangement {
       if (!ia.instr) continue;
 
       const instrParams = parameterMap?.get(ia.instr);
+      const bindings = capturedLiveOrchestraBodies.has(compileData)
+        ? captureLiveOrchestraSourceBindings(ia.instr, instrParams)
+        : undefined;
       let instrumentText = await ia.instr.generateInstrumentAsync(compileData, instrParams);
       if (!instrumentText) continue;
 
@@ -327,7 +338,7 @@ export class Arrangement {
         nchnls,
       );
 
-      buffer.push(this.emitInstrument(compileData, ia, transformed, mixer));
+      buffer.push(this.emitInstrument(compileData, ia, transformed, mixer, bindings));
     }
 
     return buffer.join('');

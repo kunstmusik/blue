@@ -1,3 +1,4 @@
+import { isStartupFunctionTable } from './startup-function-table';
 import type { BlueData } from '../blue-data';
 import { parseJavaDecimal } from '../automation/java-decimal';
 import type { Parameter } from '../automation/parameter';
@@ -225,15 +226,21 @@ function readGlobalTempo(globalScore: string): RuntimeScoreTempoPoint[] {
   return points;
 }
 
-export function readRuntimeScoreTempo(data: BlueData, clips = false): RuntimeScoreTempoPoint[] {
+export function readRuntimeScoreTempo(
+  data: BlueData,
+  mode: 'shared' | 'clips' | 'score' = 'shared',
+): RuntimeScoreTempoPoint[] {
+  const clips = mode === 'clips';
   const authoredScore = data.getGlobalOrcSco().getGlobalSco();
   const global = readGlobalTempo(
-    clips
+    mode !== 'score'
       ? authoredScore
           .replace(/\/\*[\s\S]*?\*\//g, '')
           .split(/\r?\n/)
           .map((line) => line.split(/;|\/\//, 1)[0]!.trim())
-          .filter((line) => /^t(?:\s|[+\-0-9.]|$)/.test(line))
+          .filter((line) =>
+            clips ? /^t(?:\s|[+\-0-9.]|$)/.test(line) : !isStartupFunctionTable(line),
+          )
           .join('\n')
       : authoredScore,
   );
@@ -700,7 +707,7 @@ export function prepareRuntimeScore(
   try {
     qualifyRuntimeScoreProject(data, options.liveMixer !== undefined);
     const score = data.getScore();
-    const tempo = readRuntimeScoreTempo(data);
+    const tempo = readRuntimeScoreTempo(data, 'score');
     const rolls = qualifyScore(score);
     qualifyRuntimeScoreRollNotes(rolls, score.getTimeContext());
 

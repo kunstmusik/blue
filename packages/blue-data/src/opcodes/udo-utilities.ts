@@ -5,6 +5,7 @@
 import { OpcodeDefinition } from './opcode-definition';
 import { OpcodeList } from './opcode-list';
 import { UDOStyle } from './udo-style';
+import type { Instrument } from '../instruments/instrument';
 import { replaceOpcodeNames } from '../utilities/text';
 import {
   getModernOutTypesFromSignature,
@@ -149,6 +150,10 @@ function stripSingleLineComments(line: string): string {
   if (semiIndex >= 0) return line.substring(0, semiIndex);
   return line;
 }
+
+// Render-scoped renames on the detached instruments. Live revisions record
+// the same renames before ordinary generation can consume them.
+export const compiledInstrumentOpcodeRenames = new WeakMap<Instrument, Map<string, string>>();
 
 // ─── Style Conversion ───
 

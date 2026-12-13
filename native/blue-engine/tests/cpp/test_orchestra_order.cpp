@@ -360,13 +360,30 @@ endin
   for (const auto *invalid : {
       "asig = vco2(p5, p4)\nasig *= event:a(1, 0, p3, .02)\noutc asig, asig",
       "asig = vco2(p5, p4)\ngaSignal *= linen:a(1, 0, p3, .02)\noutc asig, asig",
+      "sr = 12000\noutc asig, asig",
+      "kr *= 2\noutc asig, asig",
+      "ksmps init 8\noutc asig, asig",
+      "nchnls += 1\noutc asig, asig",
+      "nchnls_i = 3\noutc asig, asig",
+      "0dbfs = 32768\noutc asig, asig",
+      "A4 = 442\noutc asig, asig",
+      "_set: nchnls:i init 4\noutc asig, asig",
+      "iX, 0dbfs init 1, 2\noutc asig, asig",
+      "iX[iY[0]], sr init 1, 2\noutc asig, asig",
+      "for iA, kr in iList do\noutc asig, asig",
+      "while iN < 1 do sr = 4\noutc asig, asig",
+      "else ksmps = 32\noutc asig, asig",
+      "loop_lt ((nchnls)), 1, 0, done\noutc asig, asig",
+      "Next: looplt:i(\n((nchnls)),\n1, 0, done)\noutc asig, asig",
+      "loopgt(A4, 1, 0, done)\noutc asig, asig",
+      "loop_le:i nchnls_i, 1, 4, done\noutc asig, asig",
       "asig = vco2(p5, p4)\np1 = 42\noutc asig, asig",
       "asig, p2 init 0, 0\noutc asig, asig",
       "aArray[0], p2 init 0, 0\noutc aArray[0], aArray[0]",
-      "asig = vco2(p5, p4)\nouts asig, asig\noutc asig, asig",
-      "asig = altFilter(vco2(p5, p4))\noutc asig, asig",
+      "asig = vco2(p5, p4)\naOther = outc(asig, asig)\noutc asig, asig",
       "for aInput in in:A() do\n  asig = aInput\nod\noutc asig, asig",
-      "asig = vco2(p5, p4)\noutc asig, asig, asig",
+      "asig = vco2(p5, p4)\noutc asig, , asig",
+      "asig = vco2(p5, p4)\noutch(1, asig, 2)",
       "asig = vco2(p5, p4)\nendin\ninstr 1\noutc asig, asig",
       "asig = vco2(p5, p4)\n#define INJECT #stop#\noutc asig, asig",
       "iValues[] fillarray 0.25, 0.25\ncopya2ftab iValues, 31\naZero = 0\noutc aZero, aZero",
@@ -392,14 +409,16 @@ endin
     require(step()[0] == .15625 && layout->dispatchP1(2.25) == 64.25,
             "A failed compile changed the current definition or disturbed the fixed source");
   }
-  intent.source = "asig = vco2:a(p5 / 2, p4 + 110)\n"
+  intent.source = "iBlock = sr / kr\n"
+                  "iInputs = nchnls_i\n"
+                  "asig = vco2:a(p5 * 0dbfs / nchnls, p4 + A4 / 4)\n"
                   "iCutoffs[] fillarray 800, 1200\n"
                   "iSum = 0\n"
                   "for iCutoff in iCutoffs do\n"
                   "  iSum += iCutoff\n"
                   "od\n"
                   "iIndex = 0\n"
-                  "while iIndex < 1 do\n"
+                  "while iIndex < iBlock / ksmps do\n"
                   "  iIndex += 1\n"
                   "od\n"
                   "if iIndex == 1 then\n"
@@ -424,6 +443,114 @@ endin
   uint32_t state = 0;
   require(api->release(cs.get(), &parent.activation, &state) == 0 && state == 2 && step()[0] == .15625,
           "Stopping the parent did not retain its release or its independent child");
+  discardScoreHost(cs.get());
+}
+
+void outputLayoutReplacement(unsigned channels, unsigned quantum, bool mixed) {
+  using namespace blue;
+  const auto *api = Loader::scoreHostApi();
+  const auto bus = [](unsigned channel) { return "ga_bluemix_17_" + std::to_string(channel); };
+  const auto mixerWrites = [&](unsigned count, double level) {
+    std::string body = "aVoice = " + std::to_string(level);
+    // Include a valid statement longer than the former 512-byte limit.
+    if (channels > 64) {
+      for (int i = 0; i < 150; ++i) body += " + 0";
+    }
+    body += '\n';
+    for (unsigned channel = 0; channel < count; ++channel)
+      body += bus(channel) + " += aVoice * " + std::to_string(channel + 1) + "\n";
+    return body;
+  };
+  std::string orchestra = "sr = 48000\nksmps = " + std::to_string(quantum) +
+      "\nnchnls = " + std::to_string(channels) + R"(
+0dbfs = 1
+;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets 1
+;@blue-score-shared-v1
+;@blue-live-orchestra-v1
+;@blue-live-orchestra-source 1 16 17 31
+)";
+  if (mixed) {
+    orchestra += ";@blue-live-orchestra-route 1";
+    std::string buses;
+    for (unsigned channel = 0; channel < channels; ++channel) {
+      orchestra += " " + bus(channel);
+      if (channel) buses += ", ";
+      buses += bus(channel);
+    }
+    orchestra += "\n;@blue-live-orchestra-mixer 32 2\n";
+    for (unsigned channel = 0; channel < channels; ++channel)
+      orchestra += bus(channel) + " init 0\n";
+    orchestra += "instr 32\noutc " + buses + "\nclear " + buses + "\nendin\n";
+  }
+  // A startup source can use a prefix of the project bus. Its replacement
+  // can write to later channels that were already reserved for that source.
+  const auto initialBody = mixed ? mixerWrites(1, .125) : "aVoice = 0.125\nout aVoice\n";
+  orchestra += "instr 16\n" + std::string(OrchestraVoicePrefix) + initialBody +
+      std::string(OrchestraVoiceSuffix) + "endin\n";
+  std::unique_ptr<Instance, decltype(Loader::csoundDestroy)> cs{
+      Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy};
+  require(cs && Loader::csoundSetOption(cs.get(), "-n -d -m0") == 0 &&
+              compileScoreOrchestra(cs.get(), orchestra) == 0,
+          "Could not compile the expanded Orchestra output layout");
+  auto *layout = stockOrchestraRevision(cs.get());
+  require(layout && layout->ready() && Loader::csoundGetChannels(cs.get(), 0) == channels &&
+              Loader::csoundGetKsmps(cs.get()) == int(quantum),
+          "The configured channel count and block size were not qualified");
+  Loader::csoundEventString(cs.get(), mixed ? "i 32 0 -1\nf 0 z" : "f 0 z", 0);
+  require(Loader::csoundStart(cs.get()) == 0 && api->prepare(cs.get(), 8) == 0,
+          "Could not prepare the expanded Orchestra output layout");
+  const auto dispatch = [&](uint64_t id, double p1) {
+    const double fields[]{p1, 0, .5};
+    require(api->dispatchWithTiming(cs.get(), id, fields, 3, .5, 0, .5) == 0,
+            "Could not dispatch the output-layout note");
+  };
+  const auto verifyBlock = [&](bool revised) {
+    require(Loader::csoundPerformKsmps(cs.get()) == 0, "Output-layout performance stopped early");
+    api->performed(cs.get());
+    const auto *samples = Loader::csoundGetSpout(cs.get());
+    for (unsigned frame = 0; frame < quantum; ++frame) {
+      for (unsigned channel = 0; channel < channels; ++channel) {
+        const double expected = (channel == 0 ? .125 : 0) + (revised ? .0625 * (channel + 1) : 0);
+        require(samples[frame * channels + channel] == expected,
+                "The held or revised voice reached an unexpected output channel");
+      }
+    }
+  };
+  dispatch(1, 1.25);
+  verifyBlock(false);
+  OrchestraRevisionRequest intent;
+  intent.target = 1;
+  if (mixed) {
+    intent.source = "aVoice = 0.0625\n" + bus(0) + " += aVoice\nga_bluemix_18_1 += aVoice";
+    require(layout->prepare(cs.get(), intent).outcome == OrchestraOutcome::Invalid,
+            "A replacement wrote a channel on a different mixer bus");
+    intent.source = "aVoice = 0.0625\n" + bus(1) + " += aVoice";
+    require(layout->prepare(cs.get(), intent).outcome == OrchestraOutcome::Invalid,
+            "A replacement skipped the first channel of the bound route");
+    intent.source = "aVoice = 0.0625\noutch 1, aVoice";
+    require(layout->prepare(cs.get(), intent).outcome == OrchestraOutcome::Invalid,
+            "A replacement bypassed the bound mixer route");
+    intent.source = mixerWrites(channels, .0625);
+  } else if (channels == 1) {
+    // Include many legal statements beyond the former 64 KiB revision limit.
+    const auto line = std::string("iProbe =") + std::string(64, ' ') + "0\n";
+    for (unsigned row = 0; row < 1024; ++row) intent.source += line;
+    // Stock outc ignores extra values when fewer channels are available.
+    intent.source += "aVoice = 0.0625\noutc aVoice, aVoice * 2";
+  } else {
+    intent.source = "aVoice = 0.0625\noutch(1, aVoice)\naNext = aVoice\noutch";
+    for (unsigned channel = 1; channel < channels; ++channel) {
+      intent.source += (channel == 1 ? " " : ", ") + std::to_string(channel + 1) +
+          ", aNext * " + std::to_string(channel + 1);
+    }
+  }
+  const auto prepared = layout->prepare(cs.get(), intent);
+  require(prepared.outcome == OrchestraOutcome::Ready && layout->canAdopt(1, prepared.address, 1.5),
+          "Could not activate a replacement with the configured output layout");
+  dispatch(2, 1.5);
+  verifyBlock(true);
   discardScoreHost(cs.get());
 }
 
@@ -672,6 +799,125 @@ nchnls = 2
   discardScoreHost(cs.get());
 }
 
+void immutableStartupDependencies() {
+  using namespace blue;
+  const std::string orchestra = R"(
+sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets 1
+;@blue-score-shared-v1
+;@blue-live-orchestra-v1
+;@blue-live-orchestra-source 1 64 65 79
+giScale init 0.0625
+giShape ftgen 49, 0, -2, -2, 0.125, 0.25
+giArray[] fillarray .125, .25
+gk_blue_auto0 init 0.125
+gS_blue_str0 = "blue"
+gk_blue_mixgate_test init 0.25
+opcode Shape, i, i
+iIndex xin
+iData table iIndex, giShape
+iStartup table iIndex, 50
+xout iData + iStartup + giScale
+endop
+opcode Shape, k, k
+kInput xin
+gk_blue_auto0 = kInput
+xout kInput
+endop
+opcode CascadedShape(iIndex:i):i
+setksmps 1
+iData = Shape(iIndex)
+SLabel strcpy gS_blue_str0
+iChars strlen SLabel
+xout iData + iChars / 64
+endop
+opcode WriteSharedGlobal, i, i
+iValue xin
+giScale = iValue
+xout iValue
+endop
+opcode WriteSharedTable, i, i
+iValue xin
+tableiw iValue, 0, giShape
+xout iValue
+endop
+opcode ReadMixerState, k, 0
+xout gk_blue_mixgate_test
+endop
+opcode UpdateControl, k, k
+kValue xin
+kValue += 0.125
+kResult = kValue * 2
+xout kResult
+endop
+opcode NestedUpdate(value:k):k
+kOutput = UpdateControl(value)
+xout kOutput
+endop
+instr 64
+)" + std::string(OrchestraVoicePrefix) + "aLeft init .125\noutc aLeft, aLeft\n" +
+      std::string(OrchestraVoiceSuffix) + "endin\n";
+  std::unique_ptr<Instance, decltype(Loader::csoundDestroy)> cs{
+      Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy};
+  require(cs && Loader::csoundSetOption(cs.get(), "-n -d -m0") == 0 &&
+              compileScoreOrchestra(cs.get(), orchestra) == 0,
+          "Could not install the startup globals, tables and UDOs");
+  auto *layout = stockOrchestraRevision(cs.get());
+  const auto *api = Loader::scoreHostApi();
+  require(layout && layout->ready() && api, "The startup dependencies were not qualified");
+  Loader::csoundEventString(cs.get(), "f 50 0 -2 -2 0.0625 0.125\nf 0 z", 0);
+  require(Loader::csoundStart(cs.get()) == 0 && api->prepare(cs.get(), 8) == 0,
+          "Could not start the score host with the startup table");
+  const auto step = [&] {
+    require(Loader::csoundPerformKsmps(cs.get()) == 0, "Dependency probe stopped early");
+    api->performed(cs.get());
+    return Loader::csoundGetSpout(cs.get())[0];
+  };
+  step();
+  const double fields[]{1, 0, .25, 0};
+  require(api->dispatchWithTiming(cs.get(), 1, fields, 4, .25, 0, .25) == 0 && step() == .125,
+          "The original source did not sound");
+  OrchestraRevisionRequest intent;
+  intent.target = 1;
+  for (const auto *body : {
+      "giScale = .5\naLeft init 0\noutc aLeft, aLeft",
+      "giAdded init .25\naLeft init 0\noutc aLeft, aLeft",
+      "giArray[0] = .5\naLeft init 0\noutc aLeft, aLeft",
+      "aLeft init WriteSharedGlobal(0)\noutc aLeft, aLeft",
+      "aLeft init WriteSharedTable(0)\noutc aLeft, aLeft",
+      "kLeft = ReadMixerState()\naLeft upsamp kLeft\noutc aLeft, aLeft",
+      "kLeft = NestedUpdate(gk_blue_auto0)\naLeft upsamp kLeft\noutc aLeft, aLeft",
+      "kLocal init .125\nkLeft = Shape:k(kLocal)\naLeft upsamp kLeft\noutc aLeft, aLeft",
+  }) {
+    intent.source = body;
+    const auto refused = layout->prepare(cs.get(), intent);
+    if (refused.outcome != OrchestraOutcome::Invalid)
+      throw std::runtime_error("An edit was not refused at the shared dependency boundary: " +
+                               std::string(body) + "\n" + refused.detail);
+    require(layout->dispatchP1(1) == 64 && step() == .125,
+            "A dependency refusal altered the playing source");
+  }
+  intent.source = "aLeft init giUninstalled\noutc aLeft, aLeft";
+  require(layout->prepare(cs.get(), intent).outcome == OrchestraOutcome::CompileFailure &&
+              layout->dispatchP1(1) == 64 && step() == .125,
+          "A missing global must leave Csound's accepted definition active");
+  intent.source =
+      "kLocal init 0\nkLocal = NestedUpdate(kLocal)\n"
+      "aLeft = CascadedShape(p4) + kLocal + gk_blue_auto0\noutc aLeft, aLeft";
+  const auto accepted = layout->prepare(cs.get(), intent);
+  if (accepted.outcome != OrchestraOutcome::Ready) throw std::runtime_error(accepted.detail);
+  require(layout->canAdopt(1, accepted.address, 1), "The dependency edit could not activate");
+  require(step() == .125, "Applying a dependency edit changed a held note");
+  require(api->dispatchWithTiming(cs.get(), 2, fields, 4, .25, 0, .25) == 0 && step() == .8125,
+          "The new note did not reuse startup globals, tables, widget bindings and nested UDOs");
+  discardScoreHost(cs.get());
+}
+
 Stereo frame(double left) { return {left, -left}; }
 } // namespace
 
@@ -685,7 +931,18 @@ int main(int argc, char **argv) {
       pinnedSourceWithPrivateReplacement(16, 44100);
       pinnedSourceWithPrivateReplacement(32, 48000);
       pinnedSourceWithPrivateReplacement(128, 48000);
+      for (const unsigned rate : {32000, 88200, 96000, 192000}) {
+        pinnedSourceWithPrivateReplacement(64, rate);
+      }
+      for (const bool mixed : {false, true}) {
+        outputLayoutReplacement(1, 63, mixed);
+        outputLayoutReplacement(4, 1536, mixed);
+        outputLayoutReplacement(12, 96, mixed);
+        outputLayoutReplacement(128, 75, mixed);
+        outputLayoutReplacement(256, 63, mixed);
+      }
       fixedSourceWithoutRevision();
+      immutableStartupDependencies();
       coldOwnerWithHeldVoice(false);
       coldOwnerWithHeldVoice(true);
       laterInitializationFailure();

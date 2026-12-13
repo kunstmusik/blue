@@ -4,7 +4,10 @@ export function parseBlueMixerOut(line: string): {
   args: string[];
   comment: string;
 } {
-  const text = line.trim().substring(12);
+  return parseOutputArguments(line.trim().slice('blueMixerOut'.length));
+}
+
+export function parseOutputArguments(text: string): { args: string[]; comment: string } {
   let quoted = false;
   let escaped = false;
   let depth = 0;

@@ -3,7 +3,7 @@ import { replaceTrackInstrumentP1 } from '../score/score-generation-options';
 import type { CompileData } from '../compile-data';
 import { GenericInstrument } from '../instruments/generic-instrument';
 import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
-import { readLiveOrchestraBody } from './live-orchestra-plan';
+import { SILENT_ORCHESTRA_BODY } from './live-orchestra-plan';
 
 /** A confirmed ordinary instrument body selected for new attacks at a performed boundary. */
 export interface PerformedOrchestraAction {
@@ -52,7 +52,7 @@ export function addPerformedOrchestraDefinitions(
     }
     const instrument = new GenericInstrument();
     instrument.setName('Reserved performed source');
-    instrument.setText('aZero init 0\nblueMixerOut aZero, aZero');
+    instrument.setText(SILENT_ORCHESTRA_BODY);
     arrangement.addInstrumentWithId(instrument, target);
     if (trackId !== undefined) compileData.addInstrSourceId(instrument, trackId);
     added.push(slot);
@@ -65,7 +65,8 @@ export function addPerformedOrchestraDefinitions(
       throw new Error(
         'A performed Orchestra edit requires one Generic or BlueSynthBuilder instrument.',
       );
-    readLiveOrchestraBody(target);
+    // Stock generation must expand authored widgets and rename local UDOs
+    // before buildPerformedOrchestra compares the complete fixed orchestra.
   }
   return added;
 }

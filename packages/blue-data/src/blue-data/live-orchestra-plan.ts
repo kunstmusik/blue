@@ -5,13 +5,20 @@ import type { InstrumentAssignment } from '../instruments/instrument-assignment'
 import type { CompileData } from '../compile-data';
 import { MAX_RUNTIME_SCORE_PFIELDS } from '../score/runtime-score-provenance';
 import {
+  directOutputs,
   externalOperations,
   externalPrefixes,
-  globalRateOpcodeNames,
 } from './live-orchestra-scope.generated';
-import { parseBlueMixerOut } from './blue-mixer-out';
-import { stripSingleLineComments } from '../utilities/text';
-import { qualifyFixedCode, useMusicalClock } from './live-orchestra-fixed-bsb';
+import { isStartupFunctionTable } from '../score/startup-function-table';
+import { BSBCompilationUnit } from '../instruments/blue-synth-builder/bsb-compilation-unit';
+import {
+  expandLiveOrchestraWidgets,
+  hasMatchingLiveOrchestraContributions,
+  type LiveOrchestraSourceBindings,
+} from './live-orchestra-source-bindings';
+import { parseBlueMixerOut, parseOutputArguments } from './blue-mixer-out';
+import { replaceOpcodeNames, stripSingleLineComments } from '../utilities/text';
+import { checkVoiceOutputs, qualifyFixedCode, useMusicalClock } from './live-orchestra-fixed-bsb';
 
 /** Requests an optional ordered startup layout for a stock shared scheduler. */
 export interface LiveOrchestraCompileOptions {
@@ -44,8 +51,8 @@ export type LiveOrchestraOwner =
       trackId: string;
     }>;
 
-/** Exact stereo bus variables, or null when the instrument writes directly to the device output. */
-export type LiveOrchestraRoute = readonly [left: string, right: string] | null;
+/** Ordered project bus variables, or null when the instrument writes directly to the device output. */
+export type LiveOrchestraRoute = readonly string[] | null;
 
 /** One immutable, compiled source description and its ordered startup and revision addresses. */
 export interface LiveOrchestraDefinition {
@@ -59,7 +66,9 @@ export interface LiveOrchestraDefinition {
   readonly body: string;
   /** Validated local DSP with the route expanded for compilation. */
   readonly compiledBody: string;
-  /** Resolved stereo route for this startup. */
+  /** Exact startup declarations, opcode aliases, and widget substitutions used by this owner. */
+  readonly bindings?: LiveOrchestraSourceBindings;
+  /** Resolved output route for this startup. */
   readonly route: LiveOrchestraRoute;
   /** Set on a reserved address whose synthesized startup body is silent. */
   readonly dormant?: true;
@@ -91,8 +100,6 @@ export interface LiveOrchestraPlan {
   readonly fixedProgram: string;
 }
 
-const MAX_SOURCE_LENGTH = 16_384;
-const MAX_LINE_LENGTH = 512;
 function refusal(reason: string): never {
   throw new Error('Live Orchestra cannot apply ' + reason + '.');
 }
@@ -100,24 +107,24 @@ function refusal(reason: string): never {
 // Csound owns DSP syntax and type checking. Check only the boundaries of a
 // private voice. Its clock, event lifetime and outputs belong to the host.
 // These are compatibility checks for trusted project code, not a sandbox.
+const deviceOutputs = new Set(directOutputs.split(' '));
 const outsideVoice = new Set(externalOperations.split(' '));
 const outsidePrefixes = externalPrefixes.split(' ');
-const globalLikeOpcodes = new Set(globalRateOpcodeNames.split(' '));
-const writesPfield = /^(?:\w+(?::\w+)?(?:\.\w+|\[[^\]]*\])*\s*,\s*)*p\d+\b/;
-
+const reservedGlobal = /^g[aikSfwbBt]_?blue/i;
+const widgetGlobal = /^(?:gk_blue_auto|gS_blue_str)\d+$/;
 function checkVoiceScope(source: string): void {
   for (const line of source.split('\n')) {
     if (/[^\w \t+*/%<>=&|!~^?:(),.[\]-]|\/\*|\*\//.test(line))
       refusal('preprocessing, strings or block comments in a private voice');
     let forSeparator = /^for\b/.test(line);
-    for (const token of line.match(/[a-zA-Z_]\w*/g) ?? []) {
+    for (const token of line.match(/0dbfs\b|[a-zA-Z_]\w*/g) ?? []) {
       const name = token.toLowerCase();
       if (
         outsideVoice.has(name) ||
         outsidePrefixes.some((prefix) => name.startsWith(prefix)) ||
         (token === 'in' && !forSeparator) ||
         /^[aikbsfw]?blue/i.test(token) ||
-        (/^g[aikSfwbBt]/.test(token) && !globalLikeOpcodes.has(token))
+        (reservedGlobal.test(token) && !widgetGlobal.test(token))
       )
         refusal('a private voice using ' + token);
       if (token === 'in') forSeparator = false;
@@ -130,9 +137,10 @@ function checkVoiceScope(source: string): void {
   }
 }
 
-export function readLiveOrchestraBody(
+function readLiveOrchestraBody(
   instrument: Instrument,
-  fixedOpcodeNames: readonly string[] = [],
+  direct = false,
+  bindings?: LiveOrchestraSourceBindings,
 ): {
   body: string;
   lines: string[];
@@ -140,41 +148,67 @@ export function readLiveOrchestraBody(
 } {
   if (!(instrument instanceof GenericInstrument || instrument instanceof BlueSynthBuilder))
     refusal('a script-generated or preset-based instrument');
+  if (!hasMatchingLiveOrchestraContributions(instrument, bindings))
+    refusal('changed instrument global code, startup tables or UDO definitions');
+  const startupScore = instrument.getGlobalSco();
+  const score = bindings?.widgets
+    ? new BSBCompilationUnit(bindings.widgets.replacements).replaceBSBValues(startupScore)
+    : startupScore;
   if (
-    instrument.getGlobalOrc().trim() ||
-    instrument.getGlobalSco().trim() ||
-    instrument.getOpcodeList().size()
+    score
+      .split(/\r?\n/)
+      .map((line) => line.split(';', 1)[0]!.trim())
+      .some((statement) => statement && !isStartupFunctionTable(statement))
   ) {
-    refusal('an instrument with global code, Score statements or UDO dependencies');
+    refusal('an instrument with non-table Global Score statements');
   }
   const body =
     instrument instanceof BlueSynthBuilder ? instrument.getInstrumentText() : instrument.getText();
+  let expanded = body;
   if (instrument instanceof BlueSynthBuilder) {
     if (instrument.getAlwaysOnInstrumentText().trim())
       refusal('a BlueSynthBuilder with always-on code');
-    // BSB expansion can synchronize widget parameters. Keep that off the document.
-    if (instrument.deepCopy('history').generateInstrument() !== body)
-      refusal('a BlueSynthBuilder body with widget substitutions');
+    expanded =
+      expandLiveOrchestraWidgets(instrument, body, bindings?.widgets) ??
+      refusal('changed BlueSynthBuilder widget substitutions');
   }
-  if (body.length > MAX_SOURCE_LENGTH) refusal('an oversized instrument body');
-  const lines = body
+  if (bindings?.opcodeRenames.length)
+    expanded = replaceOpcodeNames(new Map(bindings.opcodeRenames), expanded);
+  const lines = expanded
     .split(/\r?\n/)
     .map(stripSingleLineComments)
     .map((line) => line.trim())
     .filter(Boolean);
-  if (lines.some((line) => line.length > MAX_LINE_LENGTH || /[^\t\x20-\x7E]/.test(line)))
-    refusal('an oversized or non-ASCII statement');
-  const last = lines.pop() ?? '';
-  if (lines.some((line) => writesPfield.test(line))) refusal('a write to a scheduled p-field');
-  if (!/^blueMixerOut\b/.test(last)) refusal('a source without a final stereo blueMixerOut');
-  const { args: output } = parseBlueMixerOut(last);
-  if (output.length !== 2 || output.some((arg) => !arg.trim()))
-    refusal('a change to the stereo mixer route');
-  const source = [...lines, ...output].join('\n');
-  checkVoiceScope(source);
-  const words = new Set(source.match(/\w+/g));
-  const dependency = fixedOpcodeNames.find((name) => words.has(name));
-  if (dependency) refusal('a call to the fixed opcode ' + dependency);
+  if (lines.some((line) => /[^\t\x20-\x7E]/.test(line))) refusal('a non-ASCII statement');
+  const last = lines.at(-1) ?? '';
+  let output: string[] = [];
+  if (/^blueMixerOut\b/.test(last)) {
+    lines.pop();
+    output = parseBlueMixerOut(last).args;
+    if (output.some((arg) => !arg.trim())) refusal('an invalid blueMixerOut output list');
+  }
+  if (!direct && !output.length) refusal('a source without a final blueMixerOut');
+  checkVoiceOutputs(lines);
+  // Only a device-bound instrument may use stock output statements. Check
+  // their arguments like any other DSP, preserving the authored statements.
+  let hasDeviceOutput = false;
+  for (const line of lines) {
+    const opcode = direct ? /^(\w+)(?=[ \t(])/.exec(line)?.[1] : undefined;
+    if (opcode && deviceOutputs.has(opcode)) {
+      const argumentsText = line.slice(opcode.length);
+      const { args } = parseOutputArguments(argumentsText);
+      // Csound reports an unpaired outch selector only during performance.
+      if (opcode === 'outch' && args.length % 2 !== 0)
+        refusal('outch without a signal for each output channel');
+      if (args.some((arg) => !arg.trim())) refusal('an invalid device output list');
+      hasDeviceOutput = true;
+      checkVoiceScope(argumentsText);
+    } else {
+      checkVoiceScope(line);
+    }
+  }
+  if (!output.length && !hasDeviceOutput) refusal('a source without device output or blueMixerOut');
+  checkVoiceScope(output.join('\n'));
   return { body, lines, output };
 }
 
@@ -182,13 +216,14 @@ function expandVoice(
   leaf: ReturnType<typeof readLiveOrchestraBody>,
   route: LiveOrchestraRoute,
 ): string {
-  const [left, right] = leaf.output;
+  // Match Arrangement's stock expansion. Mixer writes stop at the last
+  // available bus, while Csound handles the complete direct output list.
+  const args = leaf.output.map((arg) => arg.trim());
   const output = route
-    ? [`${route[0]} += ${left!.trim()}`, `${route[1]} += ${right!.trim()}`]
-    : [`outc ${left!.trim()}, ${right!.trim()}`];
-  if (output.some((line) => line.length > MAX_LINE_LENGTH)) {
-    refusal('an oversized expanded route statement');
-  }
+    ? args.slice(0, route.length).map((arg, index) => `${route[index]} += ${arg}`)
+    : args.length
+      ? [`outc ${args.join(', ')}`]
+      : [];
   return [...leaf.lines, ...output].join('\n');
 }
 
@@ -208,7 +243,10 @@ export function prepareLiveOrchestraCandidate(
   if (!current) refusal('an unqualified source address');
   if ((current.sourceKind === 'blueSynthBuilder') !== instrument instanceof BlueSynthBuilder)
     refusal('a change of instrument type');
-  return expandVoice(readLiveOrchestraBody(instrument, plan.fixedOpcodeNames), current.route);
+  return expandVoice(
+    readLiveOrchestraBody(instrument, current.route === null, current.bindings),
+    current.route,
+  );
 }
 
 function normalizeExpandedBody(text: string): string {
@@ -221,12 +259,12 @@ function normalizeExpandedBody(text: string): string {
 }
 
 function checkedExpandedBody(
-  fixedOpcodeNames: readonly string[],
   instrument: Instrument,
   expanded: string,
   route: LiveOrchestraRoute,
+  bindings: LiveOrchestraSourceBindings | undefined,
 ): { body: string; compiledBody: string } {
-  const leaf = readLiveOrchestraBody(instrument, fixedOpcodeNames);
+  const leaf = readLiveOrchestraBody(instrument, route === null, bindings);
   const compiledBody = expandVoice(leaf, route);
   // The ordinary renderer preserves authored spacing around route arguments.
   // Remove that formatting only when checking the independently expanded body.
@@ -239,6 +277,7 @@ function checkedExpandedBody(
 export interface CompiledOrchestraBody {
   readonly assignment: InstrumentAssignment;
   readonly expanded: string;
+  readonly bindings?: LiveOrchestraSourceBindings;
   readonly route: LiveOrchestraRoute;
   readonly text: string;
 }
@@ -263,6 +302,10 @@ const ADDRESS_WIDTH = 64;
 const PRIVATE_ADDRESSES = 15;
 const NUMERIC_ADDRESS = /^[1-9]\d*$/;
 const COLD_SOURCE_CAPACITY = 4;
+
+// A dormant voice needs only one silent signal. Its route marker already
+// reserves every bus in the layout for the first audible definition.
+export const SILENT_ORCHESTRA_BODY = 'aZero init 0\nblueMixerOut aZero';
 
 export function reserveLiveOrchestraSources(
   compileData: CompileData,
@@ -348,7 +391,7 @@ export function reserveLiveOrchestraSources(
     // A disabled row with an existing numeric strip keeps its exact route.
     const silent = new GenericInstrument();
     silent.setName('Blue reserved Orchestra source');
-    silent.setText('aZero init 0\nblueMixerOut aZero, aZero');
+    silent.setText(SILENT_ORCHESTRA_BODY);
     arrangement.addInstrumentWithId(silent, String(id));
     if (trackId !== undefined) compileData.addInstrSourceId(silent, trackId);
   }
@@ -366,7 +409,6 @@ function publicAddress(assignment: InstrumentAssignment): number {
 
 export function prepareLiveOrchestraLayout({
   precisionSensitiveTargets,
-  fixedOpcodeNames,
   authored,
   compiled,
   automationTargets,
@@ -377,7 +419,6 @@ export function prepareLiveOrchestraLayout({
   coldSources,
   options,
 }: {
-  fixedOpcodeNames: readonly string[];
   precisionSensitiveTargets: ReadonlySet<number>;
   authored: readonly InstrumentAssignment[];
   compiled: readonly CompiledOrchestraBody[];
@@ -406,7 +447,7 @@ export function prepareLiveOrchestraLayout({
   const pinned = new Set<number>();
   const editable = new Map<number, ReturnType<typeof checkedExpandedBody>>();
   const fixedSourceReasons: Record<number, string> = {};
-  for (const { assignment, expanded, route } of compiled) {
+  for (const { assignment, expanded, route, bindings } of compiled) {
     const id = publicAddress(assignment);
     if (positions.has(id)) refusal('a duplicate compiled address');
     positions.add(id);
@@ -419,10 +460,7 @@ export function prepareLiveOrchestraLayout({
         !alwaysOnTargets.has(id)
       ) {
         try {
-          editable.set(
-            id,
-            checkedExpandedBody(fixedOpcodeNames, assignment.instr, expanded, route),
-          );
+          editable.set(id, checkedExpandedBody(assignment.instr, expanded, route, bindings));
           continue;
         } catch (error) {
           if (!(error instanceof Error)) throw error;
@@ -439,22 +477,15 @@ export function prepareLiveOrchestraLayout({
     ) {
       const instrument = assignment.instr;
       try {
-        editable.set(id, checkedExpandedBody(fixedOpcodeNames, instrument, expanded, route));
+        editable.set(id, checkedExpandedBody(instrument, expanded, route, bindings));
       } catch (error) {
         if (!(error instanceof Error)) throw error;
         const reason = `Instrument ${id}: ${error.message}`;
         // An ordinary scheduled body need not be replaceable. Keep its exact
         // compiled code in the startup signature and reserve no revision slots.
         // Still verify that relocating voices cannot redirect authored events.
-        if (
-          instrument.getGlobalOrc().trim() ||
-          instrument.getGlobalSco().trim() ||
-          instrument.getOpcodeList().size() ||
-          expanded.split(/\r?\n/).some((line) => writesPfield.test(line.trim()))
-        )
-          throw new Error(reason, { cause: error });
         try {
-          qualifyFixedCode(expanded, 'generic');
+          qualifyFixedCode(expanded, 'generic', route);
         } catch (dependency) {
           throw new Error(reason, { cause: dependency });
         }
@@ -556,6 +587,7 @@ export function prepareLiveOrchestraLayout({
           sourceKind,
           body: authoredBody,
           compiledBody,
+          ...(entry.bindings && { bindings: entry.bindings }),
           route,
           ...(dormant && { dormant: true as const }),
           startupAddress: address,
@@ -569,7 +601,9 @@ export function prepareLiveOrchestraLayout({
       if (route) markers.push(`;@blue-live-orchestra-route ${id} ${route.join(' ')}`);
       body.push(makeBody(compiledBody));
       fixed.push(
-        makeBody(`;@blue-live-orchestra-binding ${JSON.stringify([owner, route, sourceKind])}`),
+        makeBody(
+          `;@blue-live-orchestra-binding ${JSON.stringify([owner, route, sourceKind, entry.bindings ?? null])}`,
+        ),
       );
     } else {
       const knownReader =

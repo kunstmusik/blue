@@ -73,6 +73,22 @@ function numericEvents(csdText: string): number[][] {
 }
 
 describe('shared Score preparation', () => {
+  it('keeps time-zero f statements in the shared CSD without changing tempo or dropping ordinary Score setup', () => {
+    const { data, instrument, roll } = fixture();
+    addNote(roll, 0, 1);
+    data.getGlobalOrcSco().setGlobalSco('f101 0 16 10 1\nt 0 120');
+    instrument.setGlobalSco('f 102 0.0 16 10 0.5');
+    const result = prepareSharedScore(data, { liveOrchestra: {} });
+    if (!result.eligible) throw new Error(result.reason);
+    expect(result.tempo[0]?.bpm).toBe(120);
+    expect(result.startup.liveOrchestra?.definitions.map((d) => d.publicId)).toContain(1);
+    expect(result.startup.csdText).toContain('f101 0 16 10 1');
+    expect(result.startup.csdText).toContain('f 102 0.0 16 10 0.5');
+    expect(prepareRuntimeScore(data).eligible).toBe(false);
+    data.getGlobalOrcSco().setGlobalSco('f101 2 16 10 1');
+    expect(prepareSharedScore(data).eligible).toBe(false);
+  });
+
   it('leaves stock Score sections, tables, string fields and tied notes intact', () => {
     const { data, instrument } = fixture();
     instrument.setText('Smessage = p4\nprints Smessage');

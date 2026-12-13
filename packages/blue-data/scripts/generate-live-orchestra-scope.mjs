@@ -10,7 +10,13 @@ const header = readFileSync(source, 'utf8');
 const lines = [
   '// Generated from LiveOrchestraScope.h by node packages/blue-data/scripts/generate-live-orchestra-scope.mjs',
 ];
-for (const name of ['externalOperations', 'externalPrefixes', 'globalRateOpcodeNames']) {
+for (const name of [
+  'directOutputs',
+  'readOnlyGlobals',
+  'counterOperations',
+  'externalOperations',
+  'externalPrefixes',
+]) {
   const list = header.split(name + '[]{')[1]?.split('};')[0];
   if (!list || /[^\s,]/.test(list.replace(/"\w+"/g, ''))) throw Error('Invalid scope list ' + name);
   const tokens = JSON.parse('[' + list + ']');

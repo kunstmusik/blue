@@ -1,4 +1,5 @@
 import type { RuntimeScorePublicationResult } from './runtime-score-publication';
+import { isStartupFunctionTable } from '@blue/data';
 import type { LiveMixerEntry, RuntimeScorePreparation, SharedScorePreparation } from '@blue/data';
 import {
   encodeRuntimeScoreSharedPublish,
@@ -458,6 +459,7 @@ export function qualifySharedPlaybackOrchestra({
   let pinnedMixer = liveOrchestra?.mixerAddress;
   for (const line of score.split(/\r?\n/)) {
     const statement = line.split(';', 1)[0]!.trim();
+    if (isStartupFunctionTable(statement)) continue;
     if (pinnedMixer !== undefined && statement.replace(/\s+/g, ' ') === `i ${pinnedMixer} 0 -1`) {
       pinnedMixer = undefined;
       continue;

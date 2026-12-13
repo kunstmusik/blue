@@ -1,6 +1,7 @@
 #include "StockOrchestraRevision.h"
 #include "CsoundLoader.h"
 #include "LiveOrchestraScope.h"
+#include "RuntimeScoreHost.h"
 
 #include <algorithm>
 #include <array>
@@ -9,6 +10,7 @@
 #include <cstdlib>
 #include <iterator>
 #include <map>
+#include <unordered_map>
 #include <unordered_set>
 
 #ifdef BLUE_CSOUND_OPCODE_SDK
@@ -16,6 +18,10 @@
 #endif
 
 namespace blue {
+#ifdef BLUE_CSOUND_OPCODE_SDK
+static_assert(CsoundMaxAudioChannels == MAXCHNLS, "Update the Csound output bound with the SDK");
+#endif
+
 namespace {
 using Outcome = OrchestraOutcome;
 constexpr uint32_t maxAddress = 32767;
@@ -63,17 +69,24 @@ bool letter(char ch) { return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z
 bool identifierPart(char ch) { return letter(ch) || digit(ch) || ch == '_'; }
 
 std::string_view word(std::string_view &text) {
-  if (text.empty() || !letter(text.front())) return {};
+  if (text.empty() || (!letter(text.front()) && text.front() != '_' && !starts(text, "0dbfs")))
+    return {};
   const auto end = std::find_if_not(text.begin(), text.end(), identifierPart);
   const auto result = text.substr(0, end - text.begin());
   text.remove_prefix(result.size());
   return result;
 }
 
-bool routeName(std::string_view name, char index) {
-  return name.size() > 4 && name.size() <= 256 && name[name.size() - 2] == '_' && name.back() == index &&
-      std::all_of(name.begin(), name.end(), identifierPart) &&
-      (starts(name, "ga_bluemix_") || name == (index == '0' ? "ga_bluesub_Master_0" : "ga_bluesub_Master_1"));
+std::string_view routePrefix(std::string_view name, size_t index) {
+  if (name.size() > 256) return {};
+  const auto split = name.rfind('_');
+  if (split == name.npos || name.substr(split + 1) != std::to_string(index)) return {};
+  const auto prefix = name.substr(0, split);
+  constexpr std::string_view source = "ga_bluemix_";
+  if (prefix == "ga_bluesub_Master" ||
+      (starts(prefix, source) && prefix.size() > source.size() &&
+       std::all_of(prefix.begin() + source.size(), prefix.end(), digit))) return prefix;
+  return {};
 }
 
 using OpcodeNames = std::unordered_set<std::string>;
@@ -92,26 +105,44 @@ bool knownExternalOperation(std::string_view name) {
                   [name](auto prefix) { return starts(name, prefix); });
 }
 
-bool authoredGlobal(std::string_view name) {
-  using liveOrchestraScope::globalRateOpcodeNames;
-  return name.size() >= 2 && name.front() == 'g' &&
-      std::string_view("aikSfwbBt").find(name[1]) != name.npos &&
-      std::find(std::begin(globalRateOpcodeNames), std::end(globalRateOpcodeNames), name) ==
-          std::end(globalRateOpcodeNames);
+bool stockOutput(std::string_view name) {
+  using liveOrchestraScope::directOutputs;
+  return std::find(std::begin(directOutputs), std::end(directOutputs), name) !=
+      std::end(directOutputs);
 }
 
-bool lexicalSource(std::string_view text, const OpcodeNames &declaredOpcodes,
-                   bool allowForSeparator = false) {
+bool generatedWidgetName(std::string_view name) {
+  for (const std::string_view prefix : {"gk_blue_auto", "gS_blue_str"}) {
+    if (!starts(name, prefix)) continue;
+    const auto index = name.substr(prefix.size());
+    return !index.empty() && std::all_of(index.begin(), index.end(), digit);
+  }
+  return false;
+}
+
+bool runtimeGlobalName(std::string_view name) {
+  return name.size() > 3 && name.front() == 'g' &&
+      (starts(name.substr(2), "_blue") || starts(name.substr(2), "bluemixercold") ||
+       starts(name.substr(2), "bluereference"));
+}
+
+std::string lowercaseName(std::string_view name) {
+  std::string lowercase(name);
+  for (auto &ch : lowercase)
+    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+  return lowercase;
+}
+
+bool lexicalSource(std::string_view text, bool allowForSeparator = false) {
   constexpr std::string_view symbols = " \t\r_+-*/%<>=&|!~^?:(),[].";
   while (!text.empty()) {
-    if (letter(text.front()) || text.front() == '_') {
+    if (letter(text.front()) || text.front() == '_' || starts(text, "0dbfs")) {
       const auto end = std::find_if_not(text.begin(), text.end(), identifierPart);
       const auto name = text.substr(0, end - text.begin());
-      std::string lowercase(name);
-      for (auto &ch : lowercase)
-        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-      if (reservedHostName(lowercase) || authoredGlobal(name) ||
-          knownExternalOperation(lowercase) || declaredOpcodes.count(std::string(name))) return false;
+      const auto lowercase = lowercaseName(name);
+      if (reservedHostName(lowercase) ||
+          (runtimeGlobalName(lowercase) && !generatedWidgetName(name)) ||
+          knownExternalOperation(lowercase)) return false;
       if (name == "in") {
         if (!allowForSeparator) return false;
         allowForSeparator = false;
@@ -126,11 +157,40 @@ bool lexicalSource(std::string_view text, const OpcodeNames &declaredOpcodes,
   return true;
 }
 
-bool writesPfield(std::string_view line) {
-  // Look only for protected p-fields in the leading opcode output tuple.
-  // Csound owns validation of the remaining instruction.
-  for (auto name = word(line); !name.empty(); name = word(line)) {
-    if (name.front() == 'p' && number(name.substr(1))) return true;
+// Match the writable positions checked by checkVoiceOutputs in @blue/data.
+// Check the iterator of a counter opcode, but allow reads in the loop bound.
+bool writesProtectedOutput(std::string_view line, std::string_view remaining) {
+  using namespace liveOrchestraScope;
+  auto name = word(line);
+  if (name == "for") {
+    line = trim(line);
+    name = word(line);
+  } else if (std::find(std::begin(counterOperations), std::end(counterOperations), name) !=
+             std::end(counterOperations)) {
+    line = trim(line);
+    if (starts(line, ":") || starts(line, ".")) {
+      line.remove_prefix(1);
+      word(line);
+    }
+    // A parenthesized counter can start on the next physical line.
+    auto begin = line.find_first_not_of(" \t\r,(+");
+    if (begin == line.npos) {
+      line = remaining;
+      begin = line.find_first_not_of(" \t\r\n,(+");
+      if (begin == line.npos) return false;
+    }
+    line.remove_prefix(begin);
+    name = word(line);
+    line = {};
+  }
+  for (; !name.empty(); name = word(line)) {
+    // Reject legacy global destinations before Csound can register one from
+    // a rejected draft. The lexical guard also excludes @global declarations.
+    const bool global = name.size() >= 2 && name.front() == 'g' &&
+        std::string_view("aikSfwbBt").find(name[1]) != std::string_view::npos;
+    if (global || (name.front() == 'p' && number(name.substr(1))) ||
+        std::find(std::begin(readOnlyGlobals), std::end(readOnlyGlobals), name) !=
+            std::end(readOnlyGlobals)) return true;
     line = trim(line);
     // A Csound output can be a typed local, structure member or array element.
     if (!line.empty() && line.front() == ':') {
@@ -159,53 +219,90 @@ bool writesPfield(std::string_view line) {
   return false;
 }
 
-bool stereoExpressions(std::string_view text) {
+bool writesProtectedValue(std::string_view line, std::string_view remaining) {
+  auto afterLabel = line;
+  if (!word(afterLabel).empty() && (starts(afterLabel, ": ") || starts(afterLabel, ":\t")))
+    line = trim(afterLabel.substr(1));
+  if (writesProtectedOutput(line, remaining)) return true;
+  // Csound permits a statement on the same line after these keywords.
+  while (!line.empty()) {
+    const auto token = word(line);
+    if (token.empty()) line.remove_prefix(1);
+    else if ((token == "do" || token == "else" || token == "break" || token == "continue") &&
+             writesProtectedOutput(trim(line), remaining)) return true;
+  }
+  return false;
+}
+
+size_t outputExpressionCount(std::string_view text) {
+  // A statement can use an argument list in parentheses. Preserve any
+  // parentheses belonging to the first expression of an ordinary statement.
+  if (starts(text, "(")) {
+    int depth = 1;
+    for (size_t i = 1; i < text.size(); ++i) {
+      if (text[i] == '(') ++depth;
+      if (text[i] == ')' && --depth == 0) {
+        if (i + 1 == text.size()) text = text.substr(1, i - 1);
+        break;
+      }
+    }
+  }
   int depth = 0;
-  size_t comma = text.npos;
+  size_t start = 0, arguments = 1;
   for (size_t i = 0; i < text.size(); ++i) {
     switch (text[i]) {
     case '(':
     case '[': ++depth; break;
     case ')':
-    case ']': --depth; break;
+    case ']':
+      if (--depth < 0) return 0;
+      break;
     case ',':
       if (depth == 0) {
-        if (comma != text.npos) return false;
-        comma = i;
+        if (trim(text.substr(start, i - start)).empty()) return 0;
+        ++arguments;
+        start = i + 1;
       }
       break;
     }
   }
-  return comma != text.npos && !trim(text.substr(0, comma)).empty() &&
-      !trim(text.substr(comma + 1)).empty();
+  return depth == 0 && !trim(text.substr(start)).empty() ? arguments : 0;
 }
 
 bool voiceBody(std::string_view text, const OrchestraTargetBinding &binding,
                const OpcodeNames &declaredOpcodes) {
   if (text.empty()) return false;
-  unsigned outputs = 0;
+  const bool direct = binding.mixerRoute.empty();
+  size_t outputs = 0;
+  int parens = 0;
   while (!text.empty()) {
     const auto line = trim(take(text, '\n'));
     if (line.empty()) continue;
-    if (line.size() > 512) return false;
+    const bool continued = parens > 0;
+    for (const char ch : line) {
+      if (ch == '(') ++parens;
+      if (ch == ')') --parens;
+    }
     auto args = line;
     const auto name = word(args);
     args = trim(args);
-    if (binding.left.empty() && name == "outc") {
-      if (declaredOpcodes.count("outc") || outputs != 0 || !stereoExpressions(args) ||
-          !lexicalSource(args, declaredOpcodes)) return false;
-      outputs = 2;
-    } else if (!binding.left.empty() && (name == binding.left || name == binding.right)) {
-      if (outputs > 1 || name != (outputs == 0 ? binding.left : binding.right) ||
-          !starts(args, "+=") || trim(args.substr(2)).empty() ||
-          !lexicalSource(args.substr(2), declaredOpcodes)) return false;
+    if (direct && stockOutput(name)) {
+      const bool paired = name == "outch";
+      const auto count = outputExpressionCount(args);
+      // Stock outch checks for a trailing unmatched selector during performance.
+      if (declaredOpcodes.count(std::string(name)) || count == 0 ||
+          (paired && count % 2 != 0) || !lexicalSource(args)) return false;
       ++outputs;
-    } else if (outputs || writesPfield(line) ||
-               !lexicalSource(line, declaredOpcodes, name == "for")) {
+    } else if (outputs < binding.mixerRoute.size() && name == binding.mixerRoute[outputs]) {
+      if (!starts(args, "+=") || trim(args.substr(2)).empty() ||
+          !lexicalSource(args.substr(2))) return false;
+      ++outputs;
+    } else if ((!direct && outputs) || (!continued && writesProtectedValue(line, text)) ||
+               !lexicalSource(line, name == "for")) {
       return false;
     }
   }
-  return outputs == 2;
+  return outputs != 0;
 }
 
 bool coldHelper(std::string_view name) {
@@ -223,8 +320,112 @@ INSTRTXT **instrumentList(csound::CSOUND *cs) noexcept {
   auto *sdk = reinterpret_cast<::CSOUND *>(cs);
   return sdk->GetInstrumentList ? sdk->GetInstrumentList(sdk) : nullptr;
 }
+
+std::string_view argumentName(const ARG &arg) {
+  if ((arg.type == ARG_GLOBAL || arg.type == ARG_LOCAL) && arg.argPtr) {
+    const auto *variable = static_cast<const CS_VARIABLE *>(arg.argPtr);
+    if (variable->varName) return variable->varName;
+  }
+  return {};
+}
+
+bool mutatesFirstInput(std::string_view name) {
+  using liveOrchestraScope::counterOperations;
+  return starts(name, "##array_set") || name == "##array_init" ||
+      name == "trim" || name == "trim_i" || name == "trimi" || name == "vincr" ||
+      std::find(std::begin(counterOperations), std::end(counterOperations), name) !=
+          std::end(counterOperations);
+}
+
+using InstalledUdos = std::unordered_map<const void *, const INSTRTXT *>;
+
+bool compatibleCompiledVoice(const INSTRTXT *voice, const OrchestraTargetBinding &binding,
+                             const InstalledUdos &installed) {
+  // Csound's compiled templates expose the selected opcode overload and the
+  // actual storage of its operands. UDO inputs can alias their caller, so
+  // carry protected operands through the resolved call graph.
+  struct Invocation {
+    const INSTRTXT *definition;
+    std::string protectedInputs;
+  };
+  std::unordered_map<const void *, std::unordered_set<std::string>> visited;
+  std::vector<Invocation> pending{{voice, {}}};
+  while (!pending.empty()) {
+    auto invocation = std::move(pending.back());
+    pending.pop_back();
+    const bool udo = invocation.definition != voice;
+    std::unordered_set<const void *> protectedLocals;
+    const auto protectedValue = [&](const ARG &arg) {
+      using liveOrchestraScope::readOnlyGlobals;
+      const auto name = argumentName(arg);
+      return arg.type == ARG_GLOBAL || arg.type == ARG_PFIELD ||
+          (arg.type == ARG_LOCAL && protectedLocals.count(arg.argPtr)) ||
+          std::find(std::begin(readOnlyGlobals), std::end(readOnlyGlobals), name) !=
+              std::end(readOnlyGlobals);
+    };
+    for (auto *op = invocation.definition->nxtop; op; op = op->nxtop) {
+      const auto &text = op->t;
+      if (!text.oentry || !text.oentry->opname) return false;
+      const auto resolved = std::string_view(text.oentry->opname);
+      const auto name = resolved.substr(0, resolved.find('.'));
+      if (const auto *identity = text.oentry->useropinfo) {
+        const auto dependency = installed.find(identity);
+        if (dependency == installed.end()) return false;
+        std::string mask;
+        for (auto *arg = text.inArgs; arg; arg = arg->next)
+          mask.push_back(protectedValue(*arg) ? '1' : '0');
+        if (visited[identity].insert(mask).second)
+          pending.push_back({dependency->second, std::move(mask)});
+      } else if (name == "endin" || name == "endop") {
+        break;
+      } else if (!udo && (name == "blueOrchestraVoice" || name == "blueOrchestraTime")) {
+        // Solely the generated private wrapper may write p1, p2 and p3.
+        continue;
+      } else if (udo && name == "xin") {
+        size_t index = 0;
+        for (auto *arg = text.outArgs; arg; arg = arg->next, ++index) {
+          if (protectedValue(*arg)) return false;
+          if (index < invocation.protectedInputs.size() && invocation.protectedInputs[index] == '1')
+            protectedLocals.insert(arg->argPtr);
+        }
+        continue;
+      } else if (!(udo && (name == "xout" || name == "setksmps")) &&
+                 !(!udo && binding.mixerRoute.empty() && stockOutput(name))) {
+        const auto lowercase = lowercaseName(name);
+        // Managed Opcode objects dispatch through runtime state. There is no
+        // resolved declaration here whose dependencies we can verify.
+        const bool managedCall = (name == "init" || name == "run") && text.oentry->intypes &&
+            starts(text.oentry->intypes, ":Opcode;");
+        if (managedCall || (text.oentry->flags & (TW | ZW | _CW)) || reservedHostName(lowercase) ||
+            knownExternalOperation(lowercase)) return false;
+      }
+      for (auto *arg = text.outArgs; arg; arg = arg->next) {
+        if (!protectedValue(*arg)) continue;
+        const auto output = argumentName(*arg);
+        if (udo || name != "##addin" ||
+            std::find(binding.mixerRoute.begin(), binding.mixerRoute.end(), output) ==
+                binding.mixerRoute.end()) return false;
+      }
+      for (auto *arg = text.inArgs; arg; arg = arg->next) {
+        const auto input = argumentName(*arg);
+        if (arg->type == ARG_GLOBAL && runtimeGlobalName(lowercaseName(input)) &&
+            !generatedWidgetName(input)) return false;
+        if (((text.oentry->flags & WI) || name == "clear" ||
+             (arg == text.inArgs && mutatesFirstInput(name))) && protectedValue(*arg)) return false;
+      }
+    }
+  }
+  return true;
+}
+
 #endif
 } // namespace
+
+struct StockOrchestraRevision::StartupDependencies {
+#ifdef BLUE_CSOUND_OPCODE_SDK
+  InstalledUdos udos;
+#endif
+};
 
 struct StockOrchestraRevision::Target {
   OrchestraTargetBinding binding{};
@@ -288,7 +489,7 @@ StockOrchestraRevision::Declaration StockOrchestraRevision::readStartup(
   uint32_t mix = 0, mixerTarget = 0;
   std::map<uint32_t, OrchestraTargetBinding> bindings;
   std::map<uint32_t, uint32_t> helpers;
-  std::map<uint32_t, std::pair<std::string, std::string>> routes;
+  std::map<uint32_t, std::vector<std::string>> routes;
   std::map<uint32_t, std::string_view> instruments;
   std::vector<std::string> coldHelpers;
   OpcodeNames declaredOpcodes;
@@ -315,7 +516,7 @@ StockOrchestraRevision::Declaration StockOrchestraRevision::readStartup(
         last += privateCount;
       }
       if (!line.empty()) return Declaration::Invalid;
-      bindings.emplace(target, OrchestraTargetBinding{target, address, last, {}, {}, pinned, dormant});
+      bindings.emplace(target, OrchestraTargetBinding{target, address, last, {}, pinned, dormant});
     } else if (starts(line, helperTag)) {
       line.remove_prefix(helperTag.size());
       const auto target = number(take(line));
@@ -325,10 +526,19 @@ StockOrchestraRevision::Declaration StockOrchestraRevision::readStartup(
     } else if (starts(line, routeTag)) {
       line.remove_prefix(routeTag.size());
       const auto target = number(take(line));
-      const auto left = take(line), right = take(line);
-      if (!target || !line.empty() || routes.count(target) || !routeName(left, '0') || !routeName(right, '1') ||
-          left.substr(0, left.size() - 1) != right.substr(0, right.size() - 1)) return Declaration::Invalid;
-      routes.emplace(target, std::pair<std::string, std::string>{left, right});
+      if (!target || routes.count(target)) return Declaration::Invalid;
+      std::vector<std::string> route;
+      std::string_view prefix;
+      while (!line.empty()) {
+        if (route.size() >= CsoundMaxAudioChannels) return Declaration::Invalid;
+        const auto name = take(line);
+        const auto next = routePrefix(name, route.size());
+        if (next.empty() || (!prefix.empty() && prefix != next)) return Declaration::Invalid;
+        prefix = next;
+        route.emplace_back(name);
+      }
+      if (route.empty()) return Declaration::Invalid;
+      routes.emplace(target, std::move(route));
     } else if (starts(line, mixerTag)) {
       line.remove_prefix(mixerTag.size());
       const bool publicTarget = line.find(' ') != line.npos;
@@ -388,8 +598,7 @@ StockOrchestraRevision::Declaration StockOrchestraRevision::readStartup(
       const auto route = routes.find(target);
       if ((route != routes.end()) != (mix != 0)) return Declaration::Invalid;
       if (route != routes.end()) {
-        binding.left = route->second.first;
-        binding.right = route->second.second;
+        binding.mixerRoute = std::move(route->second);
         routes.erase(route);
       }
       if (!voiceBody(body->second.substr(prefix.size(), end - prefix.size()), binding, declaredOpcodes))
@@ -433,12 +642,14 @@ StockOrchestraRevision::Target *StockOrchestraRevision::find(uint32_t target) co
   return match != end && match->binding.target == target ? match : nullptr;
 }
 
-bool StockOrchestraRevision::confirm(csound::CSOUND *cs) noexcept {
+bool StockOrchestraRevision::confirm(csound::CSOUND *cs) {
 #ifdef BLUE_CSOUND_OPCODE_SDK
   const auto list = instrumentList(cs);
   if (!list) return false;
+  const auto channels = CsoundLoader::csoundGetChannels(cs, 0);
   for (size_t index = 0; index < count_; ++index) {
     const auto &binding = targets_[index].binding;
+    if (!binding.mixerRoute.empty() && binding.mixerRoute.size() != channels) return false;
     for (auto address = binding.address; address <= binding.last; ++address) {
       if (!list[address]) return false;
     }
@@ -451,13 +662,21 @@ bool StockOrchestraRevision::confirm(csound::CSOUND *cs) noexcept {
     if (address <= 0 || address > maxAddress || occupies(address)) return false;
   }
   if (mixerAddress_ && !list[mixerAddress_]) return false;
+  auto dependencies = std::make_unique<StartupDependencies>();
+  // Capture immutable UDO templates before starting performance. Csound
+  // owns them until session reset. Private source and mixer revisions use
+  // distinct definitions, so validation never walks a mutable instrument list.
+  for (const auto *definition = list[0]; definition; definition = definition->nxtinstxt) {
+    if (definition->opcode_info)
+      dependencies->udos.emplace(definition->opcode_info, definition);
+  }
+  dependencies_ = std::move(dependencies);
   // CsoundLoader already requires Csound 7. A verified address layout still
   // supports scheduled playback on audio profiles outside live editing.
   const auto rate = CsoundLoader::csoundGetSr(cs);
   const auto quantum = CsoundLoader::csoundGetKsmps(cs);
   ready_ = CsoundLoader::csoundGetSizeOfMYFLT() == sizeof(double) &&
-      (rate == 44100 || rate == 48000) && CsoundLoader::csoundGetChannels(cs, 0) == 2 &&
-      quantum >= 1 && quantum <= 1024 && (quantum & (quantum - 1)) == 0;
+      std::isfinite(rate) && rate > 0 && supportsRuntimeScoreOutput(channels, quantum);
   return true;
 #else
   return false;
@@ -511,6 +730,10 @@ OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const O
       (install ? install->expectedOwnerKey : intent.target))
     return {Outcome::Stale, 0, "The source owner changed"};
   const auto &source = install ? install->source : intent.source;
+  const auto remainingBytes = OrchestraMaxCompiledBytes - bytes_.load(std::memory_order_relaxed);
+  if (programs_.load(std::memory_order_relaxed) >= OrchestraMaxPrograms ||
+      source.size() >= remainingBytes)
+    return {Outcome::Capacity, 0, "The source compiler budget is full for this performance"};
   if (!voiceBody(source, target->binding, declaredOpcodes_))
     return {Outcome::Invalid, 0, "Source changes the startup mixer route or uses a dependency outside the instrument"};
   const auto &binding = target->binding;
@@ -540,11 +763,11 @@ OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const O
       return {Outcome::Stale, 0, OrchestraLeaseBusy};
     return {Outcome::Capacity, 0, "No private address can precede the following source and follow every active version"};
   }
-  const auto orc = "instr " + std::to_string(address) + "\n" + std::string(OrchestraVoicePrefix) +
-      source + "\n" + std::string(OrchestraVoiceSuffix) + "endin\n";
-  if (programs_.load(std::memory_order_relaxed) >= OrchestraMaxPrograms ||
-      bytes_.load(std::memory_order_relaxed) > OrchestraMaxCompiledBytes - orc.size())
+  const auto prefix = "instr " + std::to_string(address) + "\n" + std::string(OrchestraVoicePrefix);
+  const auto suffix = "\n" + std::string(OrchestraVoiceSuffix) + "endin\n";
+  if (prefix.size() + suffix.size() > remainingBytes - source.size())
     return {Outcome::Capacity, 0, "The source compiler budget is full for this performance"};
+  const auto orc = prefix + source + suffix;
 #ifdef BLUE_CSOUND_OPCODE_SDK
   reserved_.store(address, std::memory_order_release);
   programs_.fetch_add(1, std::memory_order_relaxed);
@@ -560,7 +783,15 @@ OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const O
     releaseReservation(address, !after || !prior || after[address] != prior || compiled == 0);
     return {Outcome::CompileFailure, 0, "Csound could not prepare the private source. See Csound output"};
   }
-  return {Outcome::Ready, address, {}};
+  try {
+    if (compatibleCompiledVoice(after[address], binding, dependencies_->udos))
+      return {Outcome::Ready, address, {}};
+  } catch (...) {
+    releaseReservation(address, false);
+    throw;
+  }
+  releaseReservation(address, false);
+  return {Outcome::Invalid, 0, "Source writes shared state or uses an incompatible opcode"};
 #else
   return {Outcome::Unsupported, 0, "The stock instrument compiler is unavailable"};
 #endif

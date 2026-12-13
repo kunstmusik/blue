@@ -2,10 +2,12 @@ import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import {
   BlueData,
+  BlueSynthBuilder,
   Channel,
   Element,
   GenericInstrument,
   Mixer,
+  OpcodeDefinition,
   ScoreTrack,
   TrackLayerGroup,
   loadInstrumentFromXML,
@@ -36,11 +38,13 @@ function setup(
   structural = false,
   withTrack = false,
   mixing = false,
+  helper?: BlueSynthBuilder,
 ) {
   const data = new BlueData();
   const instrument = new GenericInstrument();
   instrument.setText(body(110));
   data.getArrangement().addInstrument(instrument, '1');
+  if (helper) data.getArrangement().addInstrument(helper, '5');
   data.getMixer().setEnabled(mixing);
   if (mixing) {
     const channel = new Channel();
@@ -312,6 +316,53 @@ function setup(
   };
 }
 describe('audible Orchestra history', () => {
+  it.each(['globals', 'tables', 'UDO', 'global score', 'instrument globals'])(
+    'keeps the accepted sound until changed %s match the startup declarations',
+    async (section) => {
+      const t = setup();
+      await t.commit(body(330));
+      const data = t.session.read().data!;
+      const instrument = data.getArrangement().getInstrumentById('1') as GenericInstrument;
+      const original = data.deepCopy('history');
+      const initial = t.status().accepted;
+      if (section === 'globals') data.getGlobalOrcSco().setGlobalOrc('giLevel init 0.5');
+      if (section === 'tables') data.getTableSet().setTables('f 7 0 16 10 1');
+      if (section === 'UDO') data.getOpcodeList().addOpcode(new OpcodeDefinition());
+      if (section === 'global score') data.getGlobalOrcSco().setGlobalSco('f7 0 16 10 1');
+      if (section === 'instrument globals') instrument.setGlobalOrc('giLevel init 0.5');
+      expect(t.apply()).toMatchObject({ status: 'refused', reason: { code: 'dependency' } });
+      expect(t.status().accepted).toEqual(initial);
+      expect(t.sent).toHaveLength(0);
+      data.getGlobalOrcSco().setGlobalOrc(original.getGlobalOrcSco().getGlobalOrc());
+      data.getGlobalOrcSco().setGlobalSco(original.getGlobalOrcSco().getGlobalSco());
+      data.getTableSet().setTables(original.getTableSet().getTables());
+      if (section === 'UDO') data.getOpcodeList().removeOpcodeAt(0);
+      instrument.setGlobalOrc('');
+      expect(t.apply().status).toBe('accepted');
+      await t.runtime.settled();
+      expect(t.prepared()).toHaveLength(1);
+    },
+  );
+
+  it('checks shared declarations from other instruments, including a fixed BSB helper', async () => {
+    const helper = new BlueSynthBuilder();
+    helper.setGlobalOrc('gkLevel init 1');
+    helper.setAlwaysOnInstrumentText('gkLevel = 0.125');
+    const t = setup(200, undefined, false, false, false, helper);
+    await t.commit(body(330).replace('0.1', 'gkLevel'));
+    const installed = t.session
+      .read()
+      .data!.getArrangement()
+      .getInstrumentById('5') as BlueSynthBuilder;
+    installed.setAlwaysOnInstrumentText('gkLevel = 0.5');
+    expect(t.apply()).toMatchObject({ status: 'refused', reason: { code: 'dependency' } });
+    expect(t.sent).toHaveLength(0);
+    installed.setAlwaysOnInstrumentText('gkLevel = 0.125');
+    expect(t.apply().status).toBe('accepted');
+    await t.runtime.settled();
+    expect(t.prepared()[0]).toContain('gkLevel');
+  });
+
   it('retains the running route when a renumber would create a numeric bus', async () => {
     const t = setup(200, undefined, true, false, true);
     const before = t.status().accepted;

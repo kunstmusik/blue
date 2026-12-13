@@ -3,6 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { GenericInstrument } from '../instruments/generic-instrument';
 import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
+import { OpcodeDefinition } from '../opcodes/opcode-definition';
+import { BSBFileSelector } from '../instruments/blue-synth-builder/bsb-file-selector';
 import { BSBKnob } from '../instruments/blue-synth-builder/bsb-knob';
 import { Channel } from '../mixer/channel';
 import { resolveMixerGateIntent } from '../mixer/mute-solo-policy';
@@ -16,6 +18,7 @@ import { PianoRoll } from '../sound-objects/piano-roll';
 import { prepareSharedScore } from '../score/runtime-score';
 import { makeLiveOrchestraFixture, orchestraTestBodies } from './live-orchestra-fixtures';
 import { prepareLiveOrchestraCandidate } from './live-orchestra-plan';
+import { qualifyFixedCode } from './live-orchestra-fixed-bsb';
 
 function prepare(data: ReturnType<typeof makeLiveOrchestraFixture>['data']) {
   const result = prepareSharedScore(data, { liveOrchestra: {} });
@@ -297,6 +300,104 @@ describe('scheduled live Orchestra layout', () => {
       reason: /mixer routing/i,
     });
   });
+
+  it.each([32000, 44100, 48000, 88200, 96000, 192000])(
+    'prepares live edits at the project rate of %d Hz',
+    (rate) => {
+      const { data } = makeLiveOrchestraFixture();
+      data.getProjectProperties().sampleRate = String(rate);
+      const startup = prepare(data).startup;
+      expect(startup.liveOrchestraUnavailable).toBeUndefined();
+      expect(startup.liveOrchestra?.definitions.length).toBeGreaterThan(0);
+      expect(startup.csdText).toMatch(new RegExp(`sr\\s*=\\s*${rate}\\b`));
+    },
+  );
+
+  it.each(['0', '-1', 'NaN', 'Infinity'])('declines invalid live rates (%s)', (rate) => {
+    const { data } = makeLiveOrchestraFixture();
+    data.getProjectProperties().sampleRate = rate;
+    const startup = prepare(data).startup;
+    expect(startup.liveOrchestra).toBeUndefined();
+    expect(startup.liveOrchestraUnavailable).toMatch(/positive finite realtime sample rate/);
+  });
+
+  it.each([
+    { channels: 1, ksmps: 17, mixing: true },
+    { channels: 2, ksmps: 96, mixing: true },
+    { channels: 4, ksmps: 100, mixing: true },
+    { channels: 6, ksmps: 1536, mixing: false },
+    { channels: 64, ksmps: 2048, mixing: true },
+    { channels: 128, ksmps: 75, mixing: false },
+    { channels: 256, ksmps: 96, mixing: true },
+  ])('uses the project layout at 96 kHz (%o)', ({ channels, ksmps, mixing }) => {
+    const { data, lead, leadId } = makeLiveOrchestraFixture({ mixing, statefulMixer: false });
+    const props = data.getProjectProperties();
+    props.sampleRate = '96000';
+    props.channels = props.diskChannels = String(channels);
+    props.ksmps = props.diskKsmps = String(ksmps);
+    const prepared = prepareSharedScore(data, { liveOrchestra: { coldSources: true } });
+    if (!prepared.eligible) throw new Error(prepared.reason);
+    const plan = prepared.startup.liveOrchestra!;
+    const voice = plan.definitions.find((d) => d.publicId === +leadId)!;
+    const dormant = plan.definitions.find((d) => d.dormant)!;
+    expect(voice.route?.length ?? null).toBe(mixing ? channels : null);
+    expect(dormant.route?.length ?? null).toBe(mixing ? channels : null);
+    // A stereo instrument uses only the available lanes on a mono bus, and
+    // still has access to all project lanes when its body is replaced.
+    const args = Array<string>(channels).fill('aSig').join(', ');
+    lead.setText('aSig = p4\nblueMixerOut ' + args);
+    const compiled = prepareLiveOrchestraCandidate(plan, +leadId, lead);
+    expect(compiled).toBe(prepare(data).startup.liveOrchestra!.definitions[1]!.compiledBody);
+    if (mixing) {
+      expect(compiled.split('\n').slice(1)).toEqual(voice.route!.map((bus) => bus + ' += aSig'));
+      expect(prepared.startup.csdText).toContain(
+        `;@blue-live-orchestra-route ${leadId} ${voice.route!.join(' ')}\n`,
+      );
+    } else {
+      expect(compiled).toContain('outc ' + args);
+    }
+  });
+
+  it.each(['0', '-1', '1.5', 'NaN', 'Infinity', '1073741824'])(
+    'declines invalid live ksmps (%s)',
+    (value) => {
+      const { data } = makeLiveOrchestraFixture();
+      data.getProjectProperties().ksmps = value;
+      expect(prepareSharedScore(data, { liveOrchestra: {} })).toMatchObject({
+        eligible: false,
+        reason: expect.stringContaining('positive integer ksmps'),
+      });
+    },
+  );
+
+  it.each(['0', '-1', '2.5', '257', 'invalid'])('declines invalid shared width (%s)', (value) => {
+    const { data } = makeLiveOrchestraFixture();
+    data.getProjectProperties().channels = value;
+    expect(prepareSharedScore(data, { liveOrchestra: { coldSources: true } })).toMatchObject({
+      eligible: false,
+      reason: expect.stringContaining('1 to 256 output channels'),
+    });
+  });
+
+  it('keeps large instrument bodies eligible for startup and live preparation', () => {
+    const { data, lead, leadId } = makeLiveOrchestraFixture({ mixing: false });
+    const plan = prepare(data).startup.liveOrchestra!;
+    const body = 'iProbe = 0\n'.repeat(8000) + 'aSignal = p4\noutc aSignal';
+    lead.setText('; ' + 'comment'.repeat(3000) + '\n' + body);
+    expect(prepareLiveOrchestraCandidate(plan, +leadId, lead)).toBe(body);
+    expect(prepare(data).startup.liveOrchestra!.definitions[1]!.compiledBody).toBe(body);
+  });
+
+  it('allows a single outch statement with 128 channel and signal pairs', () => {
+    const { data, lead, leadId } = makeLiveOrchestraFixture({ mixing: false });
+    data.getProjectProperties().channels = '128';
+    const plan = prepare(data).startup.liveOrchestra!;
+    lead.setText(
+      'aSig = p4\noutch ' + Array.from({ length: 128 }, (_, i) => `${i + 1}, aSig`).join(', '),
+    );
+    expect(prepareLiveOrchestraCandidate(plan, +leadId, lead)).toBe(lead.getText());
+  });
+
   it.each([16, 32, 64, 128])(
     'admits functional vco2 and mixer output at 44.1 kHz, ksmps %d',
     (ksmps) => {
@@ -336,20 +437,93 @@ describe('scheduled live Orchestra layout', () => {
     },
   );
 
-  it('keeps widget expansion out of a private BSB revision without mutating project parameters', () => {
+  it('applies unchanged BSB widgets with the compiled automation bindings', () => {
     const { data } = makeLiveOrchestraFixture({ includeLead: false, mixing: false });
     const bsb = new BlueSynthBuilder();
     const knob = new BSBKnob();
     knob.objectName = 'gain';
+    knob.setValue(0.25);
     bsb.getGraphicInterface().getRootGroup().addChild(knob);
     bsb.setInstrumentText('aSignal = p4\nblueMixerOut aSignal, aSignal');
     data.getArrangement().getArrangement()[0]!.instr = bsb;
     const plan = prepare(data).startup.liveOrchestra!;
     bsb.setInstrumentText('aSignal = p4 * <gain>\nblueMixerOut aSignal, aSignal');
     const parameters = [...bsb.iterateStoredParameters()];
-    expect(() => prepareLiveOrchestraCandidate(plan, 1, bsb)).toThrow(/widget substitutions/);
+    const candidate = prepareLiveOrchestraCandidate(plan, 1, bsb);
+    expect(candidate).toMatch(/aSignal = p4 \* gk_blue_auto\d+/);
+    expect(candidate).toBe(prepare(data).startup.liveOrchestra!.definitions[0]!.compiledBody);
     expect([...bsb.iterateStoredParameters()]).toEqual(parameters);
-    expect(prepare(data).startup.liveOrchestra!.pinnedInstrumentAddresses).toEqual([1]);
+    expect(prepare(data).startup.liveOrchestra!.fixedProgram).toBe(plan.fixedProgram);
+    knob.objectName = 'other';
+    expect(() => prepareLiveOrchestraCandidate(plan, 1, bsb)).toThrow(
+      /changed.*widget substitutions/,
+    );
+  });
+
+  it('reuses the compiled BSB string variable in a replacement', () => {
+    const { data } = makeLiveOrchestraFixture({ includeLead: false, mixing: false });
+    const bsb = new BlueSynthBuilder();
+    const selector = new BSBFileSelector();
+    selector.objectName = 'path';
+    selector.setPresetValue('one.wav');
+    bsb.getGraphicInterface().getRootGroup().addChild(selector);
+    bsb.setInstrumentText('aSignal = p4\nout aSignal');
+    data.getArrangement().getArrangement()[0]!.instr = bsb;
+    const plan = prepare(data).startup.liveOrchestra!;
+    bsb.setInstrumentText('SPath = <path>\naSignal = p4\nout aSignal');
+    const candidate = prepareLiveOrchestraCandidate(plan, 1, bsb);
+    expect(candidate).toContain('SPath = gS_blue_str0');
+    expect(candidate).toBe(prepare(data).startup.liveOrchestra!.definitions[0]!.compiledBody);
+    selector.setPresetValue('two.wav');
+    expect(prepareLiveOrchestraCandidate(plan, 1, bsb)).toBe(candidate);
+    selector.stringChannelEnabled = false;
+    expect(() => prepareLiveOrchestraCandidate(plan, 1, bsb)).toThrow(
+      /changed.*widget substitutions/,
+    );
+  });
+
+  it('preserves startup globals, tables and local opcode aliases across instrument edits', () => {
+    const { data, lead, leadId } = makeLiveOrchestraFixture({ mixing: false });
+    data.getGlobalOrcSco().setGlobalOrc('giProjectGain init 0.25');
+    data.getTableSet().setTables('f 11 0 8 -2 0.5');
+    const opcode = (amount: number) => {
+      const definition = new OpcodeDefinition();
+      definition.setName('GainForThisNote');
+      definition.setInTypes('i');
+      definition.setOutTypes('i');
+      definition.setCode('iAmp xin\nxout iAmp * ' + amount);
+      return definition;
+    };
+    data.getOpcodeList().addOpcode(opcode(2));
+    lead.getOpcodeList().addOpcode(opcode(3));
+    lead.setGlobalOrc('giLeadGain init 0.125');
+    lead.setGlobalSco('f 12 0 8 -2 0.75');
+    lead.setText('iGain GainForThisNote giLeadGain\naLead = iGain\noutc aLead');
+    const startup = prepare(data).startup;
+    const plan = startup.liveOrchestra!;
+    expect(startup.liveOrchestraUnavailable).toBeUndefined();
+    expect(startup.csdText).toContain('f 12 0 8 -2 0.75');
+    expect(startup.csdText).toContain('opcode uniqueUDO0');
+    expect(startup.csdText).toContain('iGain uniqueUDO0 giLeadGain');
+    const source =
+      'iGain GainForThisNote giProjectGain\naLead = iGain * table:i(0, 11)\noutc aLead';
+    lead.setText(source);
+    const candidate = prepareLiveOrchestraCandidate(plan, +leadId, lead);
+    expect(candidate).toContain('iGain uniqueUDO0 giProjectGain');
+    expect(candidate).toBe(
+      prepare(data).startup.liveOrchestra!.definitions.find(({ publicId }) => publicId === +leadId)
+        ?.compiledBody,
+    );
+    expect(data.toDiskCSD()).toContain(candidate);
+    lead.setGlobalSco('f 12 0 8 -2 0.5');
+    expect(() => prepareLiveOrchestraCandidate(plan, +leadId, lead)).toThrow(
+      /changed instrument global code, startup tables or UDO/,
+    );
+    lead.setGlobalSco('f 12 0 8 -2 0.75');
+    lead.getOpcodeList().getOpcode(0)!.setCode('iAmp xin\nxout iAmp * 4');
+    expect(() => prepareLiveOrchestraCandidate(plan, +leadId, lead)).toThrow(
+      /changed instrument global code, startup tables or UDO/,
+    );
   });
 
   it('keeps a BSB at its original address for fractional instance labels', () => {
@@ -543,6 +717,10 @@ describe('scheduled live Orchestra layout', () => {
     'asig = moogladder(vco2(p5, p4), 1200, .5) / 2',
     'iHz[] fillarray 110, 220\niN = 0\nwhile iN < 2 do\niN += 1\nod\nasig oscili p5, iHz[0]',
     'asig = sin(p4)\nif p4 > 220 then\nasig /= 2\nendif',
+    'iNyquist = sr / 2\niBlock = sr / kr\nasig = (0dbfs / nchnls) * p4',
+    'if ksmps > 1 && nchnls_i != 0 then\nasig oscili 0dbfs * .1, A4\nendif',
+    'iVal = 1\nNext:\nloop_lt iVal, 1, nchnls, Next\nasig = iVal',
+    'asig = oscili:a(\n0dbfs * .1,\nA4)',
     'asig = unfinished',
   ])('leaves local expression syntax and typing to Csound (%s)', (source) => {
     const { data, lead, leadId } = makeLiveOrchestraFixture();
@@ -553,6 +731,42 @@ describe('scheduled live Orchestra layout', () => {
       prepare(data).startup.liveOrchestra?.definitions.find((d) => d.publicId === +leadId)
         ?.compiledBody,
     ).toContain(source);
+  });
+
+  it('preserves multichannel device statements without enabling them on mixer buses', () => {
+    const { data, lead, leadId } = makeLiveOrchestraFixture({
+      mixing: false,
+      statefulMixer: false,
+    });
+    data.getMixer().setPanningEnabled(true);
+    const props = data.getProjectProperties();
+    props.channels = props.diskChannels = '8';
+    props.ksmps = props.diskKsmps = '75';
+    lead.setText('aSig = p4\noutch 1, aSig, 5, aSig\naRev = -aSig\noutch(3, aRev, 8, aRev)');
+    const original = prepare(data).startup.liveOrchestra!;
+    expect(original.definitions[1]!.compiledBody).toBe(lead.getText());
+    expect(data.toDiskCSD()).toContain(lead.getText());
+    expect(data.getMixer().isPanningEnabled()).toBe(true);
+    lead.setText('aSig = p4\noutc(aSig, -aSig, aSig, -aSig)');
+    expect(prepareLiveOrchestraCandidate(original, +leadId, lead)).toBe(lead.getText());
+    const mixed = prepare(makeLiveOrchestraFixture().data).startup.liveOrchestra!;
+    expect(() => prepareLiveOrchestraCandidate(mixed, +leadId, lead)).toThrow(/blueMixerOut/);
+    lead.setText('aSig = p4\noutch(1, max(aSig, -aSig), 3)');
+    expect(() => prepareLiveOrchestraCandidate(original, +leadId, lead)).toThrow(/outch/);
+    lead.setText('aSig = p4\noutch 1, ga_bluemix_0_0');
+    expect(() => prepareLiveOrchestraCandidate(original, +leadId, lead)).toThrow(/ga_bluemix/);
+    lead.setText('aSig = p4\noutch 1, aSig\nevent_i "i", 2, 0, p3');
+    expect(() => prepareLiveOrchestraCandidate(original, +leadId, lead)).toThrow(/Live Orchestra/);
+  });
+
+  it('retains fixed Generic mixer writes only on the installed route', () => {
+    const { data, lead, leadId } = makeLiveOrchestraFixture({ mixing: true });
+    lead.setText('Slabel = "fixed"\naLead = p5\nblueMixerOut aLead, aLead');
+    const plan = prepare(data).startup.liveOrchestra!;
+    expect(plan.fixedSourceReasons?.[+leadId]).toMatch(/strings/);
+    expect(plan.definitions.length).toBeGreaterThan(0);
+    lead.setText('gaOther += p5\n' + lead.getText());
+    expect(prepare(data).startup.liveOrchestra).toBeUndefined();
   });
 
   it('schedules a fixed voice while leaving other voices editable', () => {
@@ -566,6 +780,23 @@ describe('scheduled live Orchestra layout', () => {
   });
 
   it.each([
+    'sr = 12000\nblueMixerOut aLead, aLead',
+    'kr *= 2\nblueMixerOut aLead, aLead',
+    'ksmps init 8\nblueMixerOut aLead, aLead',
+    'nchnls += 1\nblueMixerOut aLead, aLead',
+    'nchnls_i = 3\nblueMixerOut aLead, aLead',
+    '0dbfs = 32768\nblueMixerOut aLead, aLead',
+    'A4 = 442\nblueMixerOut aLead, aLead',
+    '_set: nchnls:i init 4\nblueMixerOut aLead, aLead',
+    'iX, 0dbfs init 1, 2\nblueMixerOut aLead, aLead',
+    'iX[iY[0]], sr init 1, 2\nblueMixerOut aLead, aLead',
+    'for iA, kr in iList do\nblueMixerOut aLead, aLead',
+    'while iN < 1 do sr = 4\nblueMixerOut aLead, aLead',
+    'else ksmps = 32\nblueMixerOut aLead, aLead',
+    'loop_lt ((nchnls)), 1, 0, done\nblueMixerOut aLead, aLead',
+    'Next: looplt:i(\n((nchnls)),\n1, 0, done)\nblueMixerOut aLead, aLead',
+    'loopgt(A4, 1, 0, done)\nblueMixerOut aLead, aLead',
+    'loop_le:i nchnls_i, 1, 4, done\nblueMixerOut aLead, aLead',
     'aLead = p5\np1 = 3\nblueMixerOut aLead, aLead',
     'aLead, p3 init 1, 2\nblueMixerOut aLead, aLead',
     'aLead[0], p3 init 1, 2\nblueMixerOut aLead[0], aLead[0]',
@@ -576,7 +807,8 @@ describe('scheduled live Orchestra layout', () => {
     'asig = p5\nasig *= active:k(2)\nblueMixerOut(asig, asig)',
     '#define BODY #aLead = 0#\n$BODY\nblueMixerOut aLead, aLead',
     'instr 12\nblueMixerOut 0, 0\nendin',
-    'aLead = gaOther\nblueMixerOut aLead, aLead',
+    'gaOther = p4\nblueMixerOut p4, p4',
+    'gk_blue_auto0 = p4\nblueMixerOut p4, p4',
     'event_i "i", 2, 0, 1\nblueMixerOut 0, 0',
     'aLead = p4\nblueMixerOut "Elsewhere", aLead, aLead',
     'aLead = p4\nblueMixerOut aLead, aLead\nturnoff',
@@ -590,12 +822,20 @@ describe('scheduled live Orchestra layout', () => {
     expect(() => prepareLiveOrchestraCandidate(plan, +leadId, lead)).toThrow(/live Orchestra/i);
   });
 
+  it('bounds macro expansion work independently of fixed source size', () => {
+    const longComment = ';' + 'x'.repeat(1_000_001) + '\n';
+    expect(() => qualifyFixedCode(longComment + 'aSig = 0', 'generic')).not.toThrow();
+    expect(() => qualifyFixedCode(longComment + 'sr = 1000', 'generic')).toThrow(/write to sr/);
+    const macro = '#define MANY(x) #\n' + 'iVar = $x\n'.repeat(100) + '#\n';
+    expect(() => qualifyFixedCode(macro + '$MANY(1)\n'.repeat(1100))).toThrow();
+  });
+
   it('retains ordinary startup when global code or another address prevents qualification', () => {
     const { data, lead } = makeLiveOrchestraFixture();
     data.getGlobalOrcSco().setGlobalOrc('giHelper nstrnum("2")');
     const global = prepare(data).startup;
     expect(global.liveOrchestra).toBeUndefined();
-    expect(global.liveOrchestraUnavailable).toMatch(/global/i);
+    expect(global.liveOrchestraUnavailable).toMatch(/global|only addresses its own/i);
     expect(global.csdText).not.toContain('@blue-live-orchestra');
 
     data.getGlobalOrcSco().setGlobalOrc('');

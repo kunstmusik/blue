@@ -20,7 +20,7 @@ struct OrchestraTargetBinding {
   uint32_t target;
   uint32_t address;
   uint32_t last;
-  std::string left, right;
+  std::vector<std::string> mixerRoute;
   bool pinned = false;
   bool dormant = false;
   bool editable() const noexcept { return last > address; }
@@ -33,7 +33,7 @@ public:
   ~StockOrchestraRevision();
 
   const OrchestraTargetBinding *binding(uint32_t target) const noexcept;
-  bool confirm(csound::CSOUND *cs) noexcept;
+  bool confirm(csound::CSOUND *cs);
   bool ready() const noexcept { return ready_; }
   uint32_t mixerAddress() const noexcept { return mixerAddress_; }
   size_t bindingCount() const noexcept { return count_; }
@@ -68,6 +68,7 @@ public:
 
 private:
   struct Target;
+  struct StartupDependencies;
   explicit StockOrchestraRevision(std::vector<OrchestraTargetBinding> bindings, uint32_t mixerAddress,
                                    std::vector<uint32_t> helpers, std::vector<std::string> coldHelpers,
                                    std::unordered_set<std::string> declaredOpcodes);
@@ -78,6 +79,7 @@ private:
   std::vector<uint32_t> helpers_;
   std::vector<std::string> coldHelpers_;
   std::unordered_set<std::string> declaredOpcodes_;
+  std::unique_ptr<StartupDependencies> dependencies_;
   std::atomic<uint32_t> programs_{0}, bytes_{0};
   std::atomic<uint32_t> reserved_{0};
   std::atomic<uint64_t> bindingEpoch_{0};

@@ -4,23 +4,36 @@
 
 namespace blue::liveOrchestraScope {
 
+// Allow these stock statements only when a voice writes straight to the device.
+inline constexpr std::string_view directOutputs[]{
+    "out", "out32", "outall", "outc", "outch", "outh", "outo", "outq", "outq1", "outq2",
+    "outq3", "outq4", "outs", "outs1", "outs2", "outx"};
+
+// Csound's reserved header variables are readable in a private voice. They
+// cannot be assignment targets, opcode outputs or loop counters.
+inline constexpr std::string_view readOnlyGlobals[]{
+    "sr", "kr", "ksmps", "nchnls", "nchnls_i", "0dbfs", "A4"};
+
+inline constexpr std::string_view counterOperations[]{
+    "looplt", "loople", "loopgt", "loopge", "loop_lt", "loop_le", "loop_gt", "loop_ge"};
+
 // Operations that leave the voice, observe the device clock or alter values
 // the private address wrapper owns. Keep DSP argument grammar in Csound.
 inline constexpr std::string_view externalOperations[]{
-    "0dbfs", "_in", "active", "alwayson", "assert", "assert_false", "assert_true", "assertfalse",
+    "_in", "active", "alwayson", "assert", "assert_false", "assert_true", "assertfalse",
     "asserttrue", "compileorc", "compilestr", "connect", "copy2ftab", "copya2ftab", "create",
     "date", "date_i", "dbfs", "declare", "delete", "endin", "endop", "ends", "evalstr",
     "exitnow", "ftfree", "ftgen", "ftgenonce", "ftgentmp", "ftload", "ftloadk", "ftresize",
     "ftresizei", "ftsave", "ftsavek", "ftset", "ftslice", "ftslicei", "getinstance", "hvs1",
     "hvs2", "hvs3", "in32", "inch", "inh", "ino", "inq", "ins", "insglobal", "insremot", "instr",
-    "inx", "iobuf", "isactive", "killinstance", "kr", "ksmps", "loadlib", "maxalloc", "mute",
-    "nchnls", "nchnls_i", "nstance", "nstrnum", "nstrstr", "opcode", "oscinit", "oscinitm",
+    "inx", "iobuf", "isactive", "killinstance", "loadlib", "maxalloc", "mute",
+    "nstance", "nstrnum", "nstrstr", "opcode", "oscinit", "oscinitm",
     "osclisten", "oscraw", "oscsend", "out", "out32", "outall", "outc", "outch", "outh", "outo",
     "outq", "outq1", "outq2", "outq3", "outq4", "outrg", "outs", "outs1", "outs2", "outvalue",
     "outx", "outz", "pause", "perf", "pfield", "play", "prealloc", "ptableiw", "ptablew",
     "pvsftw", "pwrite", "readclock", "readscore", "reinit", "remove", "return", "returnset",
     "rireturn", "scanhammer", "seed", "sensekey", "setksmps", "setoption", "setp", "setscorepos",
-    "settempo", "splice", "sr", "strecv", "strset", "struct", "stsend", "tablecopy",
+    "settempo", "splice", "strecv", "strset", "struct", "stsend", "tablecopy",
     "tablefilter", "tablefilteri", "tablegpw", "tableicopy", "tableigpw", "tableimix", "tableiw",
     "tablemix", "tableshuffle", "tableshufflei", "tablew", "tablewa", "tablewkt", "tablexseg",
     "tabrec", "tabw", "tabw_i", "tabwi", "tempo", "timek", "times", "turnon", "vadd", "vadd_i",
@@ -38,9 +51,5 @@ inline constexpr std::string_view externalPrefixes[]{
     "opentext", "outi", "outk", "outlet", "print", "py", "readf", "remote", "rtclock", "sched",
     "scoreline", "serial", "sfload", "sndload", "sockrecv", "socksend", "soundin", "subinstr",
     "system", "turnoff", "unschedule", "wiiconnect", "writesf"};
-
-// These stock opcode tokens look like old-style typed global variable names.
-inline constexpr std::string_view globalRateOpcodeNames[]{
-    "gain", "gammatone", "gauss", "gaussi", "gausstrig", "gbuzz", "gbuzz2"};
 
 } // namespace blue::liveOrchestraScope

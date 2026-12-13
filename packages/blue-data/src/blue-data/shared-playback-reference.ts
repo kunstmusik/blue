@@ -11,6 +11,7 @@ import {
   collectPerformedTrackNotes,
   getOriginalTrackTarget,
 } from '../score/runtime-score-provenance';
+import { isStartupFunctionTable } from '../score/startup-function-table';
 import { readRuntimeScoreTempo } from '../score/runtime-score';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
 import { Note } from '../sound-objects/note';
@@ -280,8 +281,15 @@ function insertStockReleases(
 function applyReferenceTempo(snapshot: BlueData, bpm: number): void {
   const score = snapshot.getScore();
   score.setTimeContext(createConstantPlaybackContext(score.getTimeContext(), bpm));
-  // The sole admitted Global Score statement now comes from the effective project map.
-  snapshot.getGlobalOrcSco().setGlobalSco('');
+  // The project map supplies tempo. Preserve the original table definitions and order.
+  const global = snapshot.getGlobalOrcSco();
+  global.setGlobalSco(
+    global
+      .getGlobalSco()
+      .split(/\r?\n/)
+      .filter((line) => isStartupFunctionTable(line.split(';', 1)[0]!.trim()))
+      .join('\n'),
+  );
 }
 
 /** Builds the stock performed Score from authored notes and applied source controls. */

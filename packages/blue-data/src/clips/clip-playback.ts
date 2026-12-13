@@ -584,7 +584,7 @@ export interface ClipPlaybackProfile {
  * @throws If the project cannot provide a single effective playback tempo.
  */
 export function getClipPlaybackTempo(data: BlueData): number {
-  const tempo = readRuntimeScoreTempo(data, true);
+  const tempo = readRuntimeScoreTempo(data, 'clips');
   const bpm = tempo[0]!.bpm;
   const secondsPerBeat = 60 / bpm;
   if (tempo.some((point) => point.bpm !== bpm)) {

@@ -51,3 +51,9 @@ export type {
   SoundObjectFactory,
   SoundObjectLoader,
 } from '../src/sound-objects/sound-object-registry';
+
+export type {
+  LiveOrchestraNameBindings,
+  LiveOrchestraSourceBindings,
+  LiveOrchestraWidgetBindings,
+} from '../src/blue-data/live-orchestra-source-bindings';
