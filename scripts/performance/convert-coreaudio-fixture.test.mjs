@@ -2,21 +2,22 @@
 import { expect, it } from 'vite-plus/test';
 import { convertCoreAudioTrace } from './convert-coreaudio-fixture.mjs';
 
-function fixture(silentPrefix = 0) {
-  const frames = 768 + silentPrefix;
+function fixture(silentPrefix = 0, rate = 48000, silentTail = 0) {
+  const frames = 768 + silentPrefix + silentTail;
   const origin = 512;
-  const deviceFrames = 1536 + silentPrefix;
+  const deviceFrames = 1536 + silentPrefix + silentTail;
   const measured = 512;
-  const devicePeriodNs = 10666667n;
-  const safetyNs = 1541667n;
+  const safetyFrames = 74;
+  const devicePeriodNs = BigInt(Math.ceil((measured * 1e9) / rate));
+  const safetyNs = BigInt(Math.ceil((safetyFrames * 1e9) / rate));
   const rows = deviceFrames / measured;
   const headerBytes = 48;
   const rowBytes = 56;
   const pcmOffset = headerBytes + rows * rowBytes + 8;
   const raw = Buffer.alloc(pcmOffset + deviceFrames * 8);
   raw.write('BLUEAU01');
-  for (const [i, value] of [109, 48000, measured, 74, 70, rows, deviceFrames, 1, 0, 1].entries())
-    raw.writeUInt32LE(value, 8 + i * 4);
+  const header = [109, rate, measured, safetyFrames, 70, rows, deviceFrames, 1, 0, 1];
+  for (const [i, value] of header.entries()) raw.writeUInt32LE(value, 8 + i * 4);
   for (let i = 0; i < rows; i++) {
     const at = headerBytes + i * rowBytes;
     const cycle = 2000000000n + BigInt(i) * devicePeriodNs;
@@ -34,9 +35,9 @@ function fixture(silentPrefix = 0) {
   raw.writeBigUInt64LE(2000100000n + devicePeriodNs, pcmOffset - 8);
   const master = Buffer.alloc(16 + frames * 16);
   master.write('BLUEMAST');
-  master.writeUInt32LE(48000, 8);
+  master.writeUInt32LE(rate, 8);
   master.writeUInt32LE(2, 12);
-  for (let i = silentPrefix * 2; i < frames * 2; i++) {
+  for (let i = silentPrefix * 2; i < (frames - silentTail) * 2; i++) {
     const sample = i === 0 ? -0 : Math.cos(i / 399) * 0.17 + Math.sin(i / 31) * 0.31;
     master.writeDoubleLE(sample, 16 + i * 8);
     raw.writeFloatLE(sample || 0, pcmOffset + origin * 8 + i * 4);
@@ -54,6 +55,14 @@ it('covers the initial silent callbacks of a parked mixer before the audible anc
   expect(capture.matchedFrames).toBe(parked + 768);
   raw.writeFloatLE(0.125, pcmOffset + (origin + 690) * 8);
   expect(() => convertCoreAudioTrace(raw, master)).toThrow('native frame 690');
+});
+
+it('verifies the full silent render tail after the last audible anchor', () => {
+  const tail = 512 * 188;
+  const { raw, master, pcmOffset, origin } = fixture(0, 48000, tail);
+  expect(convertCoreAudioTrace(raw, master).capture.matchedFrames).toBe(tail + 768);
+  raw.writeFloatLE(0.125, pcmOffset + (origin + tail) * 8);
+  expect(() => convertCoreAudioTrace(raw, master)).toThrow(`native frame ${tail}`);
 });
 
 it('aligns all rendered PCM from two independent windows and reports an observed HAL overload', () => {
@@ -81,11 +90,28 @@ it('aligns all rendered PCM from two independent windows and reports an observed
   });
 });
 
+it('aligns 44.1 kHz PCM and derives deadlines from the negotiated rate', () => {
+  const { raw, master, origin } = fixture(0, 44100);
+  const { trace, capture } = convertCoreAudioTrace(raw, master, 512);
+  expect(capture).toMatchObject({ sampleRate: 44100, bufferFrames: 512, matchedFrames: 768 });
+  expect(trace.anchors.map(({ deviceFrame }) => deviceFrame)).toEqual([
+    String(origin),
+    String(origin + 768),
+  ]);
+  expect(trace.callbacks[0]).toMatchObject({
+    deviceTimestampNs: '2011609978',
+    deadlineNs: '2023219956',
+    xruns: 1,
+  });
+  expect(() => convertCoreAudioTrace(raw, master, 256)).toThrow('Wrong AUHAL buffer size');
+});
+
 it('refuses a dropped callback, wrong format, wrong clock, or a PCM mismatch between the anchors', () => {
   const { raw, master, pcmOffset, origin } = fixture();
   for (const [mutate, failure] of [
     [(copy) => copy.writeUInt32LE(1, 40), 'dropped observations'],
-    [(copy) => copy.writeUInt32LE(44100, 12), 'sample format'],
+    [(copy) => copy.writeUInt32LE(96000, 12), 'sample format'],
+    [(copy) => copy.writeUInt32LE(44100, 12), 'Invalid 64-frame stereo BLUEMAST capture'],
     [(copy) => copy.writeBigUInt64LE(2500000000n, 48 + 56 + 8), 'callback clock'],
     [(copy) => copy.writeFloatLE(0.125, pcmOffset + (origin + 352) * 8), 'native frame 352'],
     [(copy) => copy.writeBigUInt64LE(513n, 48 + 56), 'sample-time anchors disagree'],

@@ -149,7 +149,8 @@ static OSStatus setProperty(AudioUnit candidate, AudioUnitPropertyID property, A
     if (AudioUnitGetProperty(candidate, kAudioUnitProperty_StreamFormat, scope, bus, &format, &size) != noErr ||
         format.mFormatID != kAudioFormatLinearPCM || !(format.mFormatFlags & kAudioFormatFlagIsFloat) ||
         format.mFormatFlags & kAudioFormatFlagIsBigEndian || format.mBitsPerChannel != 32 ||
-        format.mChannelsPerFrame != 2 || format.mSampleRate != 48000 ||
+        format.mChannelsPerFrame != 2 ||
+        (format.mSampleRate != 44100 && format.mSampleRate != 48000) ||
         AudioObjectGetPropertyData(device, &transportAddress, 0, NULL, &transportSize, &transport) != noErr ||
         transport != kAudioDeviceTransportTypeBuiltIn ||
         !outputProperty(device, kAudioDevicePropertyNominalSampleRate, &nominal, sizeof(nominal)) ||
@@ -160,7 +161,7 @@ static OSStatus setProperty(AudioUnit candidate, AudioUnitPropertyID property, A
                         sizeof(header.safetyFrames)) ||
         !outputProperty(device, kAudioDevicePropertyLatency, &header.latencyFrames,
                         sizeof(header.latencyFrames))) {
-      fprintf(stderr, "Blue CoreAudio fixture observer: built-in stereo 48 kHz output could not be verified\n");
+      fprintf(stderr, "Blue CoreAudio fixture observer: built-in stereo 44.1 or 48 kHz output could not be verified\n");
       return AudioUnitSetProperty(candidate, property, scope, bus, value, length);
     }
 

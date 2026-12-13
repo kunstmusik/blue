@@ -206,7 +206,9 @@ the qualified set.
 
 #### macOS CoreAudio capture
 
-Use an isolated Mac test session with built-in stereo output at 48 kHz. This
+Use an isolated Mac test session with built-in stereo output matching the
+fixture rate (44.1 or 48 kHz). The converter locates independent anchors near
+the first and last sound and checks all frames, including silent tails. This
 fixture observes stock Csound's AuHAL through Blue's own test sidecar. Build
 the recorder separately with Xcode. It has no application or installer
 dependency. Use a locally built or already ad-hoc development sidecar. Keep

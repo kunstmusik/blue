@@ -26,7 +26,10 @@ function readTrace(bytes) {
   );
   const [device, rate, buffer, safety, latency, count, frames, overloads, dropped, complete] =
     Array.from({ length: 10 }, (_, i) => bytes.readUInt32LE(8 + 4 * i));
-  assert(device > 0 && rate === 48000 && buffer > 0, 'Invalid AUHAL device or sample format.');
+  assert(
+    device > 0 && (rate === 44100 || rate === 48000) && buffer > 0,
+    'Invalid AUHAL device or sample format.',
+  );
   assert(complete === 1 && dropped === 0 && count > 1, 'AUHAL capture dropped observations.');
   const sampleStart = headerBytes + rowBytes * count + 8 * overloads;
   assert(bytes.length === sampleStart + frames * frameBytes, 'AUHAL capture lengths disagree.');
@@ -148,10 +151,15 @@ export function convertCoreAudioTrace(raw, master, expectedBuffer) {
   while (firstSound < frames && native.readBigUInt64LE(firstSound * frameBytes) === 0n)
     firstSound++;
   const firstWindow = Math.floor(firstSound / anchorFrames) * anchorFrames;
-  const span = Math.min(anchorSearchFrames, Math.floor((frames - firstWindow) / 2));
+  // Extra render time can also leave seconds of silence after the last release.
+  // Bound both anchor searches by the signal, but compare the entire capture below.
+  let soundEnd = frames;
+  while (soundEnd > firstSound && native.readBigUInt64LE((soundEnd - 1) * frameBytes) === 0n)
+    soundEnd--;
+  const span = Math.min(anchorSearchFrames, Math.floor((soundEnd - firstWindow) / 2));
   assert(span >= anchorFrames, 'Native capture is too short for two independent anchors.');
   const first = findAnchor(native, pcm, firstWindow, firstWindow + span - anchorFrames);
-  const last = findAnchor(native, pcm, frames - anchorFrames, frames - span);
+  const last = findAnchor(native, pcm, soundEnd - anchorFrames, soundEnd - span);
   const start = first.device - first.native;
   const end = start + frames;
   const offsetChange = last.device - last.native - start;
