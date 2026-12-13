@@ -2074,6 +2074,42 @@ describe('routing on the mixer publication queue', () => {
     );
     expect(client.prepareMixerRevision).not.toHaveBeenCalled();
   });
+  it.each(['remove', 'restore'] as const)(
+    'rebases a queued edit after a late receipt for %s on a return',
+    async (action) => {
+      const { client, reconciliation } = start();
+      const room = project(true, true);
+      // Removing Room retargets its Send to Master. Undo restores both together.
+      const removed = project(false, true).map((site) => ({
+        ...site,
+        entries: site.entries.map((entry) => ({ ...entry, definitionKey: 'Master' })),
+      }));
+      reconciliation.commit(1, action === 'remove' ? room : removed);
+      await reconciliation.settled();
+      const receipt = createDeferred<void>();
+      const publish = client.publishMixerRouting.getMockImplementation()!;
+      client.publishMixerRouting.mockImplementationOnce(async () => {
+        const result = await publish();
+        await receipt.promise;
+        return result;
+      });
+      reconciliation.commit(2, action === 'remove' ? removed : room);
+      await vi.waitFor(() => expect(client.publishMixerRouting).toHaveBeenCalledTimes(2));
+      reconciliation.commit(3, action === 'remove' ? room : project(true, true, 0.25));
+      receipt.resolve();
+      await reconciliation.settled();
+
+      expect(client.publishMixerRouting).toHaveBeenCalledTimes(3);
+      const latest = client.prepareMixerRouting.mock.lastCall![0];
+      expect(latest.fence).toMatchObject({ baseRevision: 2n, desiredRevision: 3n });
+      expect(latest.strips).toHaveLength(3);
+      expect(latest.sends[0]).toMatchObject({
+        destination: 2,
+        amount: action === 'remove' ? 0.5 : 0.25,
+      });
+    },
+  );
+
   it.each(['confirmed', 'wrong-owner', 'stale-generation'] as const)(
     'inspects a lost routing receipt before adopting %s',
     async (mode) => {

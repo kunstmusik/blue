@@ -1491,6 +1491,16 @@ export class LiveMixerReconciliation {
     this.audible = next;
     this.audibleRevision = result.audibleRevision;
     if (candidate.routes && this.routing) {
+      // A newer gesture may have absorbed this one while publication was in
+      // flight. It inherited the exact same before snapshot in commit(). Once
+      // the receipt proves the change sounded, its successor must start from
+      // the applied edit (including any retargeted Sends). Keep unrelated
+      // drafts and the authored history snapshots intact.
+      this.gestures = this.gestures.map((edit) =>
+        edit.revision > gesture.revision && edit.before === gesture.before
+          ? { ...edit, before: gesture.after }
+          : edit,
+      );
       this.routing.adopt(candidate.routes, next);
       this.options.onMeters?.(this.routing.meterOwners);
     }

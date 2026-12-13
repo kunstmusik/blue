@@ -298,8 +298,18 @@ it.runIf(
     }
     const channelId = getMixerChannelSnapshotId(bus);
     const entryId = getMixerEntrySnapshotId(wet);
-    const { shared, bridge, master, ctx, request, history, dispose, reconciliation, diagnostics } =
-      await session(data, '2', { capture: true, bindControls: true });
+    const {
+      shared,
+      bridge,
+      master,
+      ctx,
+      request,
+      history,
+      dispose,
+      reconciliation,
+      diagnostics,
+      mixerIssue,
+    } = await session(data, '2', { capture: true, bindControls: true });
     const commit = async (patch: MixerPatch) =>
       expect(
         (
@@ -313,6 +323,15 @@ it.runIf(
       if (!reply.ok) throw Error(reply.message);
       return reply.status;
     };
+    const waitForRevision = (revision: bigint) =>
+      vi.waitFor(
+        async () =>
+          expect(
+            (await status()).audibleRevision,
+            mixerIssue.mock.lastCall?.[0].detail ?? diagnostics(),
+          ).toBe(revision),
+        { interval: 5, timeout: 4000 },
+      );
     const window = async () => {
       const start = Number((await status()).frame!) + 2048;
       await vi.waitFor(
@@ -340,7 +359,7 @@ it.runIf(
         libraryEffectId: '__new__',
         effectXml: insert.saveAsXML().toXml(),
       });
-      await vi.waitFor(async () => expect((await status()).audibleRevision).toBe(1n));
+      await waitForRevision(1n);
       await commit({
         type: 'updateEffect',
         channelId,
@@ -348,13 +367,13 @@ it.runIf(
         entryId,
         patch: { enabled: false },
       });
-      await vi.waitFor(async () => expect((await status()).audibleRevision).toBe(2n));
+      await waitForRevision(2n);
       // Remove and restore a return that existed at startup, including a
       // bypassed startup insert and the delay added during this session.
       await commit({ type: 'removeSubChannel', channelId });
-      await vi.waitFor(async () => expect((await status()).audibleRevision).toBe(3n));
+      await waitForRevision(3n);
       expect((await history.undo(ctx.nextUndoRequest(...request()))).status).toBe('committed');
-      await vi.waitFor(async () => expect((await status()).audibleRevision).toBe(4n));
+      await waitForRevision(4n);
       await commit({
         type: 'updateEffect',
         channelId,
@@ -362,7 +381,7 @@ it.runIf(
         entryId,
         patch: { enabled: true },
       });
-      await vi.waitFor(async () => expect((await status()).audibleRevision).toBe(5n));
+      await waitForRevision(5n);
       const loud = await window();
       await preview('1', -96);
       await preview('2', -96);
