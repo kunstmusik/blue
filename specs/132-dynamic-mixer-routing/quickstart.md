@@ -55,10 +55,12 @@ pnpm lint
 git diff --check
 ```
 
-Archive [independent comparisons and deliberate mismatches](contracts/parity.md). For controlled device work use the proposed routing selector below with the [mixer measurement runner](../../docs/performance-testing.md#measure-edits-to-a-running-mixer). Set `BLUE_LIVE_MIXER_DEVICE_EVIDENCE_DIR` to a separate absolute evidence directory for each matched profile. Between prepare and verify, collect the packaged paired trials per the [measurement protocol](contracts/parity.md#controlled-measurements).
+The existing measurement runner exercises effect edits. It does not yet collect the full routing and simultaneous Apply workload required for release qualification. Routing is negotiated automatically.
+
+Archive [independent comparisons and deliberate mismatches](contracts/parity.md). For controlled device work use the [mixer measurement runner](../../docs/performance-testing.md#measure-edits-to-a-running-mixer). Set `BLUE_LIVE_MIXER_DEVICE_EVIDENCE_DIR` to a separate absolute evidence directory for each matched profile. Between prepare and verify, collect the packaged paired trials per the [measurement protocol](contracts/parity.md#controlled-measurements).
 
 ```sh
-export BLUE_LIVE_MIXER_DEVICE_PROFILE=1 BLUE_LIVE_MIXER_ROUTING=1
+export BLUE_LIVE_MIXER_DEVICE_PROFILE=1
 BLUE_LIVE_MIXER_DEVICE_MODE=prepare pnpm --filter @blue/app test:performance:engine
 BLUE_LIVE_MIXER_DEVICE_MODE=verify pnpm --filter @blue/app test:performance:engine
 ```

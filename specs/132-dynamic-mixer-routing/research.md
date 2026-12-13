@@ -67,3 +67,38 @@ The native routing probe ran against stock double Csound 7.0 and 7.1 on macOS ar
 The same probe compiled and adopted a compatible private Orchestra definition alongside a Room revision. The held and new notes reached the new Send during the claimed block. Both receipts identified that frame with Mixer order 0 and Orchestra order 1. Attempting to change the source's compiled ingress to a named return failed admission. The publication test covers a claimed route with an unperformed block and checks that the prior route remains audible in the publisher state.
 
 The probe allocates scratch and meter storage before playback. It walks only prepared active strips during the mixer pass and retains the existing effect publisher and cold processor bank. In this prototype, Undo through an empty Room could encounter a previous insert still holding an audible release. The engine reported retryable processor capacity until that release finished. Physical callback and CPU qualification are separate tasks.
+
+## Panning a return created during playback
+
+A strip compiled at startup has control channels for its complete panner.
+A return created later receives only a Balance value in the v1 routing graph.
+The generated return branch uses Balance, full width and hard left and right
+positions. Keep the pending diagnostic for Stereo Pan and Dual Pan until the
+running mixer can adopt the complete setting. Reopening Project Audio compiles
+the return with its saved controls.
+
+**Proposed extension.** Negotiate a versioned routing payload and confirm that
+the startup CSD actually compiled the matching opcode. Keep v1 status and
+candidate bytes unchanged for older clients. Include mode, width and both
+Dual Pan positions in each new strip record. Adopt these values together with
+the route, owner incarnation and revision. A second write to an unscoped
+Csound channel could update a different return after slot reuse.
+
+1. Preserve the full panner in project snapshots, compound edits, Undo and
+   Redo. Publish the mode with the graph. Give width and each Dual Pan leg
+   the same scoped preview and cancellation rules as Balance. Keep automation
+   on a new owner pending until the scheduler can bind its lanes.
+2. Read the published controls in the generated return branch. Reuse the
+   startup Csound panner after Post Sends with the project law and boost.
+   Keep startup strips on their existing bindings.
+3. Verify both protocol versions, mixed peers, expired previews and slot reuse.
+   Compare asymmetric signals through Balance, Stereo Pan and Dual Pan changes
+   against one disk CSD. Include a nondefault law, off-center boost, Undo and
+   Redo, then reload the saved project and compare ordinary disk output.
+
+The existing Room comparison now uses width 0.9999 on the startup Master.
+That case exposed a separate issue in the disk generator. An optimization
+discarded matrix terms smaller than 0.0001, including a real crossfeed of
+about 0.00007854 at the default −3 dB law. Fixed and automated panners now
+use Csound for the same trigonometry. The ordinary and performed disk test
+also checks the expected right lane against the unpanned input.
