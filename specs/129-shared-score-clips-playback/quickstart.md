@@ -86,11 +86,16 @@ Use the existing test fixtures for source generation and collect the actual nati
 
 ### Factory example generators
 
-The [factory example playback report](example-playback-verification.md) records both 67-project inventories.
+The [December 10 playback report](example-playback-verification.md) records both 67-project inventories.
+Ten projects in each inventory have since been restored to their earlier versions.
+The restored Common Music projects use legacy Lisp commands. Two Brian Wong pieces use a label
+reserved in Csound 7.1, four Dave Seidel pieces have a missing GEN09 separator, and
+`mikelsonPmask.blue` references an absent instrument. Preserve these files when testing.
+Record any failures against the actual inputs and keep adaptations in separate test fixtures.
 
-The full example check runs the generators authored in the projects. Put `cmask`, `ngen`, and
+To reproduce the historical comparison, use the example trees from `be716dd8c` in a separate checkout. Put `cmask`, `ngen`, and
 `sbcl` on `PATH`. The AthenaCL examples use the `python` executable and need Python 3.12 or earlier
-because this AthenaCL version still imports `sndhdr`. The Common Music examples use the Common Music
+because this AthenaCL version still imports `sndhdr`. The December 10 Common Music adaptations used the Common Music
 2 Common Lisp implementation. The following POSIX setup keeps both generator libraries outside the
 Blue checkout and the distributed app. The revisions identify the dependencies used for verification.
 [AthenaCL Python 3 release](https://github.com/ales-tsurko/athenaCL/releases/tag/pregui) ·

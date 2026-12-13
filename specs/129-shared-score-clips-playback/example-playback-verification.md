@@ -1,4 +1,20 @@
-# Factory example playback verification
+# Factory example playback verification on December 10, 2026
+
+**Historical results.** The comparison used the example revisions recorded in `be716dd8c`.
+On December 13, the following ten projects and their bundled copies were restored to
+their pre-test versions from `c32328ec9`. The measurements below do not qualify those restored files.
+
+| Restored projects | Differences in the tested versions |
+| --- | --- |
+| Brian Wong’s FMbot-00 and TritiumTea | Renamed the Csound label `continue` to `continue_note`. |
+| Dave Seidel’s Aurora and three Cloud Studies | Inserted a comma in the GEN09 argument list. |
+| mikelsonPmask | Changed the snare target from instrument 34 to 25. |
+| external_commonMusic, external_commonMusic2 and external_commonMusic3 | Ported generators to SBCL and Common Music 2. The second example also gained a playback orchestra. |
+
+The comparison measured ordinary and Shared playback of the same input. It did not
+compare these adaptations with the authors’ originals or with a disk render.
+
+## Historical run
 
 All 67 source and all 67 bundled projects loaded with Blue’s normal project loader and passed sample-for-sample playback on macOS arm64 on December 10, 2026. Each comparison used the ordinary realtime CSD with its host automation and the Shared project-audio path. Both masters were captured from the native engine through natural completion using the authored sample rate and control period. Loop-enabled projects were played through one traversal. All 134 Scores produced audible output.
 
