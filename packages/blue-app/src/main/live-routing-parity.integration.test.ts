@@ -70,6 +70,11 @@ it.runIf(
   'nulls the entire Room performance against one independently generated stock disk CSD',
   async () => {
     const data = testProject('48000');
+    // A nearly full width still mixes a small amount of each asymmetric input
+    // into the opposite lane. Rounding this to unity breaks the null test.
+    data.getMixer().setPanningEnabled(true);
+    data.getMixer().getMaster().setStereoPanMode('stereoPan');
+    data.getMixer().getMaster().setPanWidth(0.9999);
     const {
       shared,
       bridge,

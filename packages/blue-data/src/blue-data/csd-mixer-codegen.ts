@@ -43,14 +43,7 @@ import {
   type AudioLayoutManifest,
   type EffectiveTrackLayout,
 } from '../score/audio/audio-layout';
-import {
-  getDualPanGains,
-  getMonoPanGains,
-  getStereoBalanceGains,
-  getStereoPanGains,
-  stereoPanModeToNumber,
-  type PanLawDb,
-} from '../mixer/channel-pan';
+import { getStereoBalanceGains, stereoPanModeToNumber } from '../mixer/channel-pan';
 import { formatBlueNumber } from '../utilities/number-format';
 import type { PerformedMixerProgram } from './csd-performed-mixer';
 import {
@@ -644,6 +637,22 @@ function observePanLayout(site: number, stereo: string, lines: string[]): void {
   );
 }
 
+function insertPanBoost(lines: string[], mixer: Mixer, live: boolean): void {
+  if (lines.some((line) => line.includes('$BLUE_MIXER_CALC_PAN_GAINS('))) {
+    const lawExpr = live ? SCORE_PAN_LAW_CHANNEL : String(mixer.getPanLawDb());
+    const boostExpr = live ? SCORE_PAN_BOOST_CHANNEL : mixer.isPanOffCenterBoost() ? '1' : '0';
+    lines.splice(
+      1,
+      0,
+      `if ${boostExpr} != 0 && ${lawExpr} != 0 then`,
+      `  k_pan_boost_amount = pow(10, abs(${lawExpr}) / 20) - 1`,
+      'else',
+      '  k_pan_boost_amount = 0',
+      'endif',
+    );
+  }
+}
+
 /**
  * Rebuild the performed routing from authored snapshots in one stock orchestra.
  * Each interval gets its saved strip order. Processor calls stay in their one
@@ -772,6 +781,7 @@ function generatePerformedRouting(
   for (let first = 0; first < cleared.length; first += 1998) {
     lines.push(`clear ${cleared.slice(first, first + 1998).join(', ')}`);
   }
+  insertPanBoost(lines, mixer, false);
   program.wrapInstrument(lines);
   return [...lines, '', '\tendin', ''].join('\n');
 }
@@ -1142,25 +1152,7 @@ export function generateBlueMixer(
     lines.push(`clear ${clearVars.slice(start, start + CLEAR_MAX_ARGS).join(', ')}`);
   }
 
-  if (lines.some((line) => line.includes('$BLUE_MIXER_CALC_PAN_GAINS('))) {
-    const lawExpr =
-      gateContext?.mode === 'live' ? SCORE_PAN_LAW_CHANNEL : String(mixer.getPanLawDb());
-    const boostExpr =
-      gateContext?.mode === 'live'
-        ? SCORE_PAN_BOOST_CHANNEL
-        : mixer.isPanOffCenterBoost()
-          ? '1'
-          : '0';
-    lines.splice(
-      1,
-      0,
-      `if ${boostExpr} != 0 && ${lawExpr} != 0 then`,
-      `  k_pan_boost_amount = pow(10, abs(${lawExpr}) / 20) - 1`,
-      'else',
-      '  k_pan_boost_amount = 0',
-      'endif',
-    );
-  }
+  insertPanBoost(lines, mixer, gateContext?.mode === 'live');
 
   if (livePlan?.manifest.coldInstrumentBank) {
     lines.push('if kMixColdOk == 1 then', 'kMixComplete blueMixerEnd', 'endif');
@@ -1453,64 +1445,6 @@ function resolveChannelLayout(
   });
 }
 
-function generateCsoundSourceLegGainExprs(
-  posExpr: string,
-  lawDb: PanLawDb,
-  boost: boolean,
-): [leftGainExpr: string, rightGainExpr: string] {
-  let leftExpr: string;
-  let rightExpr: string;
-  switch (lawDb) {
-    case 0:
-      leftExpr = `min(1, 2 * (1 - ${posExpr}))`;
-      rightExpr = `min(1, 2 * ${posExpr})`;
-      break;
-    case -3:
-      leftExpr = `cos(1.5707963267948966 * ${posExpr})`;
-      rightExpr = `sin(1.5707963267948966 * ${posExpr})`;
-      break;
-    case -4.5:
-      leftExpr = `(0.46189768862683755 * cos(1.5707963267948966 * ${posExpr}) + 0.5381023113731624 * (1 - ${posExpr}))`;
-      rightExpr = `(0.46189768862683755 * sin(1.5707963267948966 * ${posExpr}) + 0.5381023113731624 * ${posExpr})`;
-      break;
-    case -6:
-      leftExpr = `(1 - ${posExpr})`;
-      rightExpr = `${posExpr}`;
-      break;
-  }
-  if (boost && lawDb !== 0) {
-    const boostMult = Math.pow(10, Math.abs(lawDb) / 20) - 1.0;
-    const boostExpr = `(1 + ${boostMult * 2} * abs(${posExpr} - 0.5))`;
-    leftExpr = `(${leftExpr} * ${boostExpr})`;
-    rightExpr = `(${rightExpr} * ${boostExpr})`;
-  }
-  return [leftExpr, rightExpr];
-}
-
-function emitStereoPanMatrixLines(
-  signalVars: string[],
-  aL: number,
-  bL: number,
-  aR: number,
-  bR: number,
-  lines: string[],
-): void {
-  if (
-    Math.abs(aL - 1.0) < 0.0001 &&
-    Math.abs(bL) < 0.0001 &&
-    Math.abs(aR) < 0.0001 &&
-    Math.abs(bR - 1.0) < 0.0001
-  ) {
-    return;
-  }
-  const inL = signalVars[0];
-  const inR = signalVars[1];
-  lines.push(`a_pan_in_l = ${inL}`);
-  lines.push(`a_pan_in_r = ${inR}`);
-  lines.push(`${inL} = ${aL} * a_pan_in_l + ${aR} * a_pan_in_r`);
-  lines.push(`${inR} = ${bL} * a_pan_in_l + ${bR} * a_pan_in_r`);
-}
-
 function emitDynamicSourceLegGainLines(
   posExpr: string,
   leftVar: string,
@@ -1620,36 +1554,18 @@ function applyChannelPan(
   const panVar = parameterVar(panParam, performed?.startup?.getPanParameter());
 
   if (layout === 'mono') {
-    if (livePanner) {
-      emitDynamicSourceLegGainLines(
-        panVar ?? String(channel.getPan()),
-        'k_pan_l',
-        'k_pan_r',
-        lines,
-      );
-      lines.push(`${signalVars[0]} *= 1.4142135623730951 * k_pan_l`);
-      lines.push(`${signalVars[1]} *= 1.4142135623730951 * k_pan_r`);
-    } else if (panVar) {
-      if (lawDb === -3 && !boost) {
-        lines.push(`k_pan_l = 1.4142135623730951 * cos(1.5707963267948966 * ${panVar})`);
-        lines.push(`k_pan_r = 1.4142135623730951 * sin(1.5707963267948966 * ${panVar})`);
-      } else {
-        const [kLeft, kRight] = generateCsoundSourceLegGainExprs(panVar, lawDb, boost);
-        lines.push(`k_pan_l = 1.4142135623730951 * (${kLeft})`);
-        lines.push(`k_pan_r = 1.4142135623730951 * (${kRight})`);
-      }
-      lines.push(`${signalVars[0]} *= k_pan_l`);
-      lines.push(`${signalVars[1]} *= k_pan_r`);
-    } else {
-      const p = channel.getPan();
-      const [gainL, gainR] = getMonoPanGains(p, lawDb, boost);
-      if (Math.abs(gainL - 1.0) > 0.0001) {
-        lines.push(`${signalVars[0]} *= ${gainL}`);
-      }
-      if (Math.abs(gainR - 1.0) > 0.0001) {
-        lines.push(`${signalVars[1]} *= ${gainR}`);
-      }
-    }
+    // Use the same Csound arithmetic for fixed and moving positions. Even
+    // near-unity gains and very small crossfeeds affect an exact disk null.
+    emitDynamicSourceLegGainLines(
+      panVar ?? String(channel.getPan()),
+      'k_pan_l',
+      'k_pan_r',
+      lines,
+      livePanner ? SCORE_PAN_LAW_CHANNEL : String(lawDb),
+      livePanner ? SCORE_PAN_BOOST_CHANNEL : boost ? '1' : '0',
+    );
+    lines.push(`${signalVars[0]} *= 1.4142135623730951 * k_pan_l`);
+    lines.push(`${signalVars[1]} *= 1.4142135623730951 * k_pan_r`);
   } else {
     const mode = channel.getStereoPanMode();
     if (livePanner && modeChannel) {
@@ -1675,60 +1591,40 @@ function applyChannelPan(
       } else {
         const p = channel.getPan();
         const [balL, balR] = getStereoBalanceGains(p);
-        if (Math.abs(balL - 1.0) > 0.0001) {
+        if (balL !== 1) {
           lines.push(`${signalVars[0]} *= ${balL}`);
         }
-        if (Math.abs(balR - 1.0) > 0.0001) {
+        if (balR !== 1) {
           lines.push(`${signalVars[1]} *= ${balR}`);
         }
       }
     } else if (mode === 'stereoPan') {
       const widthParam = channel.getPanWidthParameter();
       const widthVar = parameterVar(widthParam, performed?.startup?.getPanWidthParameter());
-      if (!panVar && !widthVar) {
-        const [aL, bL, aR, bR] = getStereoPanGains(
-          channel.getPan(),
-          channel.getPanWidth(),
-          lawDb,
-          boost,
-        );
-        emitStereoPanMatrixLines(signalVars, aL, bL, aR, bR, lines);
-      } else {
-        lines.push(`k_pan_c = ${panVar ?? String(channel.getPan())}`);
-        lines.push(`k_pan_w = ${widthVar ?? String(channel.getPanWidth())}`);
-        lines.push(`k_pan_d = k_pan_w * min(k_pan_c, 1 - k_pan_c)`);
-        emitDynamicPanMatrixLines(
-          signalVars,
-          'k_pan_c - k_pan_d',
-          'k_pan_c + k_pan_d',
-          lines,
-          String(lawDb),
-          boost ? '1' : '0',
-        );
-      }
+      lines.push(`k_pan_c = ${panVar ?? String(channel.getPan())}`);
+      lines.push(`k_pan_w = ${widthVar ?? String(channel.getPanWidth())}`);
+      lines.push(`k_pan_d = k_pan_w * min(k_pan_c, 1 - k_pan_c)`);
+      emitDynamicPanMatrixLines(
+        signalVars,
+        'k_pan_c - k_pan_d',
+        'k_pan_c + k_pan_d',
+        lines,
+        String(lawDb),
+        boost ? '1' : '0',
+      );
     } else if (mode === 'dualPan') {
       const leftParam = channel.getDualPanLeftParameter();
       const rightParam = channel.getDualPanRightParameter();
       const leftVar = parameterVar(leftParam, performed?.startup?.getDualPanLeftParameter());
       const rightVar = parameterVar(rightParam, performed?.startup?.getDualPanRightParameter());
-      if (!leftVar && !rightVar) {
-        const [aL, bL, aR, bR] = getDualPanGains(
-          channel.getDualPanLeft(),
-          channel.getDualPanRight(),
-          lawDb,
-          boost,
-        );
-        emitStereoPanMatrixLines(signalVars, aL, bL, aR, bR, lines);
-      } else {
-        emitDynamicPanMatrixLines(
-          signalVars,
-          leftVar ?? String(channel.getDualPanLeft()),
-          rightVar ?? String(channel.getDualPanRight()),
-          lines,
-          String(lawDb),
-          boost ? '1' : '0',
-        );
-      }
+      emitDynamicPanMatrixLines(
+        signalVars,
+        leftVar ?? String(channel.getDualPanLeft()),
+        rightVar ?? String(channel.getDualPanRight()),
+        lines,
+        String(lawDb),
+        boost ? '1' : '0',
+      );
     }
   }
 }

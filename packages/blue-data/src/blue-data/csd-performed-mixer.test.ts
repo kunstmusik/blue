@@ -328,6 +328,34 @@ describe('stock performed mixer reference', () => {
     expect(data.toDiskCSD()).toContain('Param: mix');
   });
 
+  it.runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'retains small opposite-lane contributions in ordinary and performed disk renders',
+    () => {
+      const { data, master } = makeLiveRoutingFixture();
+      const mixer = data.getMixer();
+      mixer.setPanningEnabled(true);
+      mixer.setPanLawDb(-3);
+      mixer.setPanOffCenterBoost(false);
+      const directory = mkdtempSync(join(tmpdir(), 'blue-pan-width-'));
+      try {
+        const dry = render(data.toDiskCSD(), directory, 'balance');
+        master.setStereoPanMode('stereoPan');
+        master.setPanWidth(0.9999);
+        const position = 0.5 - master.getPanWidth() * 0.5;
+        const angle = (position * Math.PI) / 2;
+        const i = 384 * 2;
+        const expected = dry[i]! * Math.sin(angle) + dry[i + 1]! * Math.cos(angle);
+        expect(Math.abs(expected - dry[i + 1]!)).toBeGreaterThan(1e-7);
+        const ordinary = render(data.toDiskCSD(), directory, 'ordinary');
+        const performed = render(buildLiveMixerReference(data, []), directory, 'performed');
+        expect(ordinary[i + 1]).toBeCloseTo(expected, 13);
+        expect(performed[i + 1]).toBe(ordinary[i + 1]);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('uses accepted manual pan and gain on the existing strips', () => {
     const { data, lead } = makeLiveRoutingFixture();
     data.getMixer().setPanningEnabled(true);
