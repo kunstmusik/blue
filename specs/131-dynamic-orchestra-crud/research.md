@@ -52,6 +52,8 @@ Baseline `c230cb85c`. These decisions describe a design and its proof obligation
 
 ### Revised admission decision
 
+The [parsed orchestra investigation](orchestra-tree.md) tests which checks Csound can take over, including the consequences of discarding a draft on a running instance.
+
 The original source grammar rejected the ordinary filter call `asig = zdf_ladder(asig, 800, 0.5)`. On Apply the active version survived, but at startup this disqualified the whole private layout. An adjacent BlueSynthBuilder then lost the translation of its local `timek:k()` clock. The stock playback path restarted the transport on each wrap. Adding individual filters to the grammar would repeat this problem with the next DSP expression.
 
 Blue now keeps three decisions separate.
