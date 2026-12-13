@@ -117,6 +117,29 @@ describe('Mixer effect gestures', () => {
     await act(async () => userEvent.click(item!));
   }
 
+  it('keeps long Post chains scrollable without extending the surrounding dock', () => {
+    // Like Dockview, the panel provides a positioned, scrollable ancestor.
+    host.className = 'relative flex overflow-auto';
+    host.style.height = '375px';
+    for (const strip of [data.getMixer().getChannels()[0]!, data.getMixer().getMaster()]) {
+      for (let i = 0; i < 8; i++) {
+        const effect = new Effect();
+        effect.setName(`Delay ${i}`);
+        strip.getPostEffects().push(effect);
+      }
+    }
+    render();
+
+    expect(host.scrollHeight).toBe(host.clientHeight);
+    for (const name of ['Bass', 'Master']) {
+      const list = chain(`Post chain for ${name}`);
+      expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+      list.scrollTop = list.scrollHeight;
+      expect(list.scrollTop).toBeGreaterThan(0);
+      expect(host.scrollTop).toBe(0);
+    }
+  });
+
   it('keeps cancelled and adjacent drops neutral and moves an effect across strips in one patch', () => {
     const source = chain('Pre chain for Bass');
     const echo = source.querySelector<HTMLElement>('[role="option"]')!;

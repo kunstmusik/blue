@@ -543,7 +543,8 @@ function ChainList({
       >
         <div
           className={cn(
-            'mixer-chain-list focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-app-focus focus-visible:ring-inset',
+            // Keep absolute drop-marker announcements inside this scroll area.
+            'mixer-chain-list relative focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-app-focus focus-visible:ring-inset',
           )}
           tabIndex={0}
           onKeyDown={handleKeyDown}
