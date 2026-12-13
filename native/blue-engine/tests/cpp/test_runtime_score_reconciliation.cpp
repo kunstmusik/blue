@@ -45,6 +45,7 @@ struct FakeHost {
   uint32_t forcedTriggerState = 0;
   double lastAuthoredStart = -1;
   double lastDuration = -1;
+  double lastScheduledDuration = -1;
   double lastReaderOffset = -1, lastReaderTableOffset = -1, lastReaderDuration = -1;
 
   static FakeHost &of(csound::CSOUND *handle) { return *reinterpret_cast<FakeHost *>(handle); }
@@ -79,6 +80,11 @@ struct FakeHost {
                                    uint32_t count, double duration, double audibleStart) {
       of(handle).audibleStarts.push_back(audibleStart);
       return of(handle).api().dispatch(handle, id, fields, count, duration);
+    };
+    result.dispatchWithTiming = [](csound::CSOUND *handle, uint64_t id, const double *fields,
+                                    uint32_t count, double duration, double audibleStart, double scheduled) {
+      of(handle).lastScheduledDuration = scheduled;
+      return of(handle).api().dispatchWithStart(handle, id, fields, count, duration, audibleStart);
     };
     result.trigger = [](csound::CSOUND *handle, uint64_t id, csound::ScoreTriggerResult *out) {
       const auto &host = of(handle);
@@ -2819,6 +2825,28 @@ void testSharedUnscopedScoreLoopKeepsReleases() {
           "Stop releases the current activation once and leaves existing releases alone");
 }
 
+void testSharedLoopHalfBlockRelease() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  SharedHarness run(44100, 16);
+  auto note = event(1, 1.12, 1.20, 1);
+  note.pfields[2] = 0.08;
+  auto score = SharedHarness::candidate({note}, {0}, {});
+  score.trackKeys.clear();
+  score.score.loop = RuntimeScoreLoop{true, 0, 4};
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage four-second loop");
+  constexpr uint64_t origin = 2560;
+  run.before(origin);
+  require(run.session.controlShared(run.command(1, Kind::PLAY)).code == Result::READY, "play after warmup");
+  // On pass three the disk reference maps frame 402192 to 9.12 seconds.
+  // Its 9.2-second endpoint falls just below the half-block rounding threshold.
+  run.before(origin + 402192);
+  run.step();
+  require(run.host.audibleStarts.size() == 3 && run.host.audibleStarts.back() == 9.12 &&
+              run.host.lastScheduledDuration == 3520.0 / 44100,
+          "the looped note must end at stream frame 408272 on every platform");
+}
+
 void testSharedEditedClipWrapBudget() {
   using Kind = SharedHarness::Kind;
   using Result = SharedHarness::Result;
@@ -3572,6 +3600,7 @@ int main() {
     testSharedRejectsVariableTempo();
     testSharedWrapBudgetsOnlyIncomingStarts();
     testSharedUnscopedScoreLoopKeepsReleases();
+    testSharedLoopHalfBlockRelease();
     testSharedEditedClipWrapBudget();
     testSharedStockScoreClock();
     testSharedFinishResolvesQueuedControls();

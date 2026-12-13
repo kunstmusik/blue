@@ -1425,7 +1425,9 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     if (start.clipId || start.pass == dispatchPass_) {
       const auto elapsed = std::max(0.L, start.when - state.runOrigin);
       const double secondsPerBeat = active->tempo.secondsAt(1);
-      const double performedBeat = static_cast<double>(elapsed / (sampleRate_ * secondsPerBeat));
+      // The disk reference converts a binary64 frame position to beats. Dividing
+      // in extended precision first can move a half-block release by one k-period.
+      const double performedBeat = static_cast<double>(elapsed) / (sampleRate_ * secondsPerBeat);
       const double audibleStart = performedBeat * secondsPerBeat;
       // Stock fixed-tempo Score warps the nominal endpoints before subtracting.
       const double warpedEnd = (performedBeat + start.event->event.pfields[2]) * secondsPerBeat;
