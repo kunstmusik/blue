@@ -65,7 +65,7 @@ normal developer checkout; the first build requires network access to acquire
 the pinned vcpkg source and native dependencies.
 
 Check the built executable with `--probe-csound --json`. Look for
-`csound.runtimeScoreHost` equal to `available` and `live-mixer-v1` in
+`csound.runtimeScoreHost` equal to `available` and `live-mixer-v2` in
 `engine.features`. A top-level `ready: true` confirms library readiness only.
 CMake rediscovers the SDK if cached headers disappear. For a nonstandard
 installation set `CMAKE_INCLUDE_PATH` to the directory containing `csdl.h`
@@ -76,8 +76,9 @@ a minimal sidecar without desktop features.
 Run `pnpm --filter @blue/app engine:stage` to check the actual packaging copy.
 The [staging script](../../packages/blue-app/scripts/stage-blue-engine.mjs)
 requires an available voice host, shared playback including stock Scores,
-and live mixer support including private instruments. Set `LIBCSOUND_PATH`
-if automatic library selection does not find the intended Csound installation.
+live mixer effects including private instruments, dynamic mixer routing,
+and live Orchestra body and structural revisions. Set `LIBCSOUND_PATH` if
+automatic library selection does not find the intended Csound installation.
 
 ### Build Options
 
@@ -287,8 +288,9 @@ mixer revisions at adoption. A held voice retains its original private
 address and route until deinitialization. The engine tracks compiled source
 limits separately from active voice leases.
 
-During packaged qualification, launch with `BLUE_TEST_LIVE_ORCHESTRA=1`.
-For the startup layout, operation limits and verification workflow, see
+Development and packaged builds negotiate these capabilities when the
+runtime and session support them. For the startup layout, operation limits
+and verification workflow, see
 the [Orchestra engine contract](../../specs/131-dynamic-orchestra-crud/contracts/engine.md)
 and [developer guide](../../docs/blue-engine.md#how-live-instrument-edits-reach-csound).
 

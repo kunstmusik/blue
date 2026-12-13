@@ -11,7 +11,7 @@ Use MixerPanel, ChannelStrip, EffectsChainContextMenu and the existing typed Mix
 | Add Send, Edit Send, Move Send, Copy Send, Remove Send | Choose the destination before the Add commit. Never preview a default Master route while choosing. Cancel has no effect. Preserve separate amount, automation, enabled state and ordered tap. A move retains identity. Copy, duplicate and paste get independent IDs and parameter owners. Retarget stops sending to the old destination exactly when the new target starts. |
 | Change Output | Replace the sole main path. Keep all Sends. A separate Send to the main destination still contributes. |
 | Rename Subchannel | Update every Mixer reference in the same history entry. No identity or meter reset. Do not rewrite user code. |
-| Remove Subchannel | Redirect each incoming output and Send to Master, retain amounts and position, retire the removed processing once and restore exact references on Undo. |
+| Remove Subchannel | Redirect each incoming output and Send to Master, retain amounts and position, retire the removed processing at adoption and smooth the output over 10 ms. Undo restores exact references with fresh processor state. |
 | Change Send Amount | A continuous gesture previews against the confirmed owner and commits once. Cancel and no-op leave history and dirty state unchanged. Other faders, mute, solo, pan and automation keep existing semantics. |
 
 Use existing semantic label conventions for the named operations. History restoration carries both before and after endpoints and identities. Test dirty → saved → undone → redone against saved content, including Save As and reopened XML. The sounding graph never overwrites the document.

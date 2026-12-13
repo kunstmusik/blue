@@ -123,10 +123,10 @@ aTone oscili 0.1 * 0dbfs, A4
 outch 1, aTone, nchnls, aTone
 ```
 
-Packaged builds require the qualification switch while device testing is in
-progress. Start a fresh Project Audio session to hear changes to shared
-global code, UDOs and unsupported routing. Audio startup and disk rendering
-use the current project text.
+**Apply to Audio** is available when Project Audio is running a compatible
+session. Start a fresh Project Audio session to hear changes to shared global
+code, UDOs and routing that the running session cannot apply. Audio startup
+and disk rendering use the current project text.
 
 ## Unavailable instrument types and runtimes
 

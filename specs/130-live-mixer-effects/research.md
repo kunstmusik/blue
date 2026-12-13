@@ -42,7 +42,13 @@ An earlier fixed-order physical trial used an M3 Pro, CoreAudio at 44.1 kHz, 512
 
 **Alternatives.** Adding permanent slot IDs to every project or serializing tail buffers changes the file format unnecessarily. Reverting a valid project edit on runtime failure breaks Save and Undo. Reconstructing yesterday's DSP memory on Redo would require rewinding all its inputs.
 
-### Retire a removed effect with zero input
+### Fade mixer edits without keeping removed effects sounding
+
+**Current decision.** Remove and Cut blend the existing processor output to dry over 10 ms and release it. Disable pauses its processor after the same fade. Enable resumes that state, and Undo of deletion restores fresh state. A move retains the processor and smooths the output transition. This lets the composer hear the revised mix immediately and keeps normal playback tails for effects that stay in the mix. The performed Disk reference reconstructs the same transitions from authored edits. [State and ordering rules](data-model.md)
+
+#### Earlier zero-input retirement experiments
+
+The decision below describes the previous behavior and the tests that informed it. The 10-second retirement window and state reuse on early removal Undo were superseded by the 10 ms edit policy above.
 
 **Decision.** Keep one tail contribution at its former chain boundary. Route current dry input through the new chain. Preserve relative order through sends and surviving processors. Cap a removed processor at 10 seconds, including a sample-linear 10-ms final fade. Freeze its last adopted controls while detached. Undo during that lifetime reattaches the live owner. Use the same rules in the performed Disk reference. [State and ordering rules](data-model.md)
 

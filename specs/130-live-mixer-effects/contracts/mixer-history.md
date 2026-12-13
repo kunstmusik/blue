@@ -6,7 +6,7 @@ This contract covers FR-001–FR-012 in the [feature specification](../spec.md).
 
 `ProjectSession` and `ProjectHistory` own the current document and its ledger. The Mixer, effect
 interfaces, and project Library show committed authoring state from `BlueData`. The active audio
-generation owns the adopted effect graph, control bindings, and any retiring effect tails. Main
+generation owns the adopted effect graph, control bindings, and any bypassed processors and in-flight fades. Main
 reconciles the current committed state with that generation and publishes runtime outcomes separately
 from the authoring snapshot.
 
@@ -31,10 +31,11 @@ and a rejected document preparation leave the ledger and dirty state intact.
 | **Duplicate** | `duplicateChainEntry` inserts an independent effect after the original. Use **Duplicate Mixer Effect**. Redo restores the identity assigned on the initial duplicate. | Prepare a distinct owner and control bindings. The source keeps its own state and mappings. |
 | **Push Up**, **Push Down**, or drag within a chain | `reorderChainEntry` or `moveChainEntryAcrossChains` moves the identified entry to the validated destination. Use **Reorder Mixer Effect**. | Change processing order at one graph switch and keep the effect's owner and state. |
 | Drag across pre/post or strips | One `moveChainEntryAcrossChains` commits both source removal and destination insertion with the same entry identity. Use **Move Mixer Effect**. | Switch both chain positions together. Preserve the effect's owner and state. It processes once at the new position. |
-| **Remove** or **Cut** | `removeChainEntry` or the Library's prepared cut transaction removes the entry and its location. Use **Remove Mixer Effect** or **Cut Mixer Effect**. For Cut, publish the clipboard only after canonical removal commits. | Switch the active chain to its dry feed past the former slot and retire the removed owner with the tail policy below. |
+| **Remove** or **Cut** | `removeChainEntry` or the Library's prepared cut transaction removes the entry and its location. Use **Remove Mixer Effect** or **Cut Mixer Effect**. For Cut, publish the clipboard only after canonical removal commits. | Fade from wet to dry at the former slot and retire the removed processor. |
+| **Disable Effect** or **Enable Effect** | Update the entry's enabled flag via the normal effect history patch. | Disable crossfades to dry and pauses the installed processor. Enable refreshes its controls and fades back to wet. |
 | **Copy**, select an entry, or open its interface | Clipboard, selection, or window state only. Opening the interface still settles pending patches first. | Graph and controls keep their current values. |
 | Change parameter values in the effect interface | Use canonical `updateEffect` BSB patches with the existing history gesture metadata and a label naming the control. | Resolve the adopted binding by effect, widget, and value component. Apply values without rebuilding the effect and reconcile restored values on Undo/Redo. |
-| **Undo** or **Redo** | Restore the saved endpoint through `ProjectHistory`, with its exact entry identities, locations, order, values, references, and save checkpoint semantics. Reconcile the replayed endpoint in the current audio generation. | Reapply the same insert, move, retirement or value rules. Undoing an insertion uses the removal policy. Restoring a detached effect uses the live owner if its compatible tail is still active, or prepares a fresh owner if it retired. |
+| **Undo** or **Redo** | Restore the saved endpoint through `ProjectHistory`, with its exact entry identities, locations, order, values, references, and save checkpoint semantics. Reconcile the replayed endpoint in the current audio generation. | Reapply the same insert, move, retirement or value rules. Undoing an insertion uses the removal policy. Restoring a removed effect uses fresh state. Reversing Disable or Enable keeps the installed processor. |
 
 Validate an index-based reorder against the captured selected entry and current chain. Resolve project
 effect controls and window requests by current document and entry identity after a move. A relocated
@@ -82,18 +83,14 @@ alongside history's reversible data. A generic orchestra structural fallback los
   automation rules. An acknowledgement from an older candidate must never overwrite a newer
   accepted value. While an effect is pending or failed, write only to an existing compatible adopted
   binding for that exact owner and component. Take values for a pending owner with no adopted binding
-  from the latest committed state. They remain in the document if preparation fails. A detached tail
-  receives no further interface or automation writes.
-- An adopted removal switches the chain to the dry feed immediately. The removed owner receives
-  zero input and contributes its existing tail at the former stage's output for up to 10 seconds,
-  with a fade over the final 10 milliseconds. Measure the deadline in audio time from detachment.
-  A quiet block does not prove that a delay or reverb has finished. Retire early only when the
-  effect is known incapable of producing further output.
-  Undo before retirement resumes the same compatible owner with live input and ends the separate
-  tail contribution. After retirement, Undo restores the same project entry with a fresh runtime
-  owner initialized from the restored authoring state. Repeated Undo/Redo never duplicates processing
-  or inherits an obsolete tail deadline. Audio Off, project replacement, and audio generation teardown
-  retire the owning generation's resources.
+  from the latest committed state. They remain in the document if preparation fails. A fading-out processor
+  uses its last applied controls until it stops. Reactivation reads the latest canonical
+  values and current automation.
+- An adopted removal blends to dry over 10 ms, then releases the processor. Disable uses the
+  same fade, then pauses the installed processor. Enable preserves that state and starts its fade
+  at the current wet gain. Undo of a removal restores the authored identity and controls with fresh
+  processor state, even when the original fade is in flight. Audio Off, project replacement,
+  and generation teardown release all processor state.
 
 Existing effect XML carries authored definition, widgets, parameter IDs and values, enabled state,
 and chain order. Java `Channel` and `Effect` write those fields without an effect instance ID.
@@ -145,11 +142,11 @@ supported live workflow.
   controls as applicable. Verify the correct acknowledged binding after an insertion, move, and
   Undo/Redo. Hold preparation across a later value edit and verify adoption uses that value. Restore
   an automated effect mid-phrase and verify it reads the value at the current musical position. A
-  delayed control write cannot touch a replacement owner or retired tail. Exercise one gesture across
+  delayed control write cannot touch a replacement or removed processor. Exercise one gesture across
   settlement and cancellation to prove canonical, dirty, and audible state recover together.
 - Using pulse and sustained inputs, verify continuity, change in processing order, and a removed delay
-  or reverb's immediate dry feed, zero-input tail, deadline, and fade. Verify Undo/Redo before and
-  after retirement through both graph state and audio output. Verify that the performance, notes,
+  or reverb's fade to dry. Verify bypass state, rapid toggles and fresh removal Undo
+  during and after the fade through both graph state and audio output. Verify that the performance, notes,
   transport position, and meter ownership survive the switch in whole-CSD Score, qualified Runtime
   Score, standalone Clips, and shared Score and Clips. Include Always On idle or stopped and Render
   on Play with audio open, then confirm the next cold start uses the saved authored graph.

@@ -124,7 +124,7 @@ To repeat the generated-layout check, use `prepareSharedScore` with `liveOrchest
 `makeLiveOrchestraFixture({ mixing, sparse })`, supplying `liveMixer: { coldBank: true,
 coldInstrumentBank: true }` for the mix runs. Save `startup.csdText` and the result of
 `prepareLiveOrchestraCandidate` for `orchestraTestBodies.revision` as separate files. Run
-`BLUE_TEST_LIVE_ORCHESTRA=1 test_orchestra_order startup.csd revised.body 2`, substituting
+`test_orchestra_order startup.csd revised.body 2`, substituting
 `100` for the sparse lead. This probe exercises stock host activation and same-activation
 release. The independent performed reference and application command path have separate tests.
 

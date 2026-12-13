@@ -4,6 +4,8 @@
 
 Paths start at the repository root. Tasks name both existing integration points and new feature-local files to create. `[P]` identifies work on disjoint files that can proceed after the indicated prerequisites. All four stories are release requirements. The first story alone is an independently demonstrable MVP.
 
+> Checked tasks retain their original implementation and verification record. The 10 ms edit policy supersedes the earlier zero-input drain and warm removal Undo in T023–T032, T039, T042, T047, T054 and related regression evidence. Use the [current data model](data-model.md) and [quickstart](quickstart.md) when qualifying those operations again. Existing physical qualification tasks remain open.
+
 ## Phase 1 — Set up independent evidence
 
 - [x] T001 Reproduce both experiments in `specs/130-live-mixer-effects/probes/README.md`. Create the shipping-test fixture entry in `native/blue-engine/tests/fixtures/live-mixer/README.md` recording generated source, builds, flags, frame counts, hashes and the wrong-tap/reset negatives. Keep the separately written flat CSD as the oracle. Provide the minimal native sample-capture/receipt helper for the first playable story in `native/blue-engine/tests/cpp/live_mixer_capture.h`; use the existing master observation point in `native/blue-engine/src/engine/CsoundEngine.cpp` in each actual test session. T035 later generalizes replay to arbitrary performed fixture edits.

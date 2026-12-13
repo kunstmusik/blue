@@ -170,9 +170,9 @@ Gate writes use the installed strip order. The project and Disk CSD retain all s
 
 ## How live instrument edits reach Csound
 
-The development app negotiates `live-orchestra-v1` with a compatible shared host.
-Packaged builds require `BLUE_TEST_LIVE_ORCHESTRA=1` for qualification.
-The session still checks that its startup program supports live editing.
+Development and packaged builds negotiate `live-orchestra-v1` with a
+compatible shared host. The session checks that its startup program supports
+live editing before accepting an Apply.
 The [layout compiler](../packages/blue-data/src/blue-data/live-orchestra-plan.ts)
 orders private numeric addresses by public instrument ID. Each eligible Generic or BlueSynthBuilder
 source has an initial address and up to 15 reserved replacements. A separate
@@ -358,8 +358,8 @@ delay memory and controls. A second copy has an independent identity and state.
 ### Insert a processor that was absent at startup
 
 A new processor needs initialization before it can enter the chain. Blue calls these
-**cold** inserts. The generated program reserves 16 reusable positions when the cold
-bank is enabled. [StockColdMixer](../native/blue-engine/src/csound/StockColdMixer.cpp)
+**cold** inserts. The generated program reserves 16 reusable positions for a
+compatible session. [StockColdMixer](../native/blue-engine/src/csound/StockColdMixer.cpp)
 validates the definition and bindings, gives them private names and calls
 `csoundCompileOrc` on the **same** Csound instance from the control path. Preparation
 can take time. Measure both preparation latency and audio deadlines.
@@ -390,15 +390,44 @@ revision before assuming what the listener hears.
 3. `blueMixerEnd` confirms that the generated mixer reached the end of the chain.
    A successful adoption advances the native audible revision by **one**. Project
    revisions can skip numbers. Check the applied receipt and frame against the request.
-4. A removed stateful effect receives silence and contributes its tail before the
-   first remaining successor at its old site, or at the site's end. Its ten-second
-   limit includes a final ten-millisecond fade. Undo can reattach a draining instance.
-   After retirement a stateful processor needs fresh storage. Disk Extra render time
-   is independent of this limit.
+4. The `live-mixer-v2` capability governs chain updates. The startup marker
+   stays at v1 because its format is unchanged. A chain token with bit
+   `0x8000` set identifies an installed, bypassed processor. A Send cannot
+   carry this flag. Snapshot recovery checks the flag and compares owners
+   by their underlying token.
+
+### Smooth edits without replaying a processor
+
+Blue computes a linear wet/dry ramp over `max(2, round(sr * 0.010))` samples,
+including both endpoints. The incoming signal feeds both paths during the
+ramp. Bypass stops calling `perf` at the first block after the fade, keeping
+the Csound instance and delay memory. Re-enabling reverses from the current
+wet fraction. Removal releases the processing slot after the fade. Undo starts
+stateful DSP with fresh storage, even during a fade. Proved history-free
+processors can reuse their original storage. A startup allocation can stay
+resident in Csound until the session ends.
+
+Moving an effect preserves its instance. A move, destination change or
+subchannel removal can change several inputs at once. `blueMixerTopologyChanged`
+flags the adoption block. The generated mixer adds the difference between
+the preceding output sample and the first sample of the new mix on each
+Master channel, then ramps this correction to zero over 10 ms. The same
+smoothing applies when the last stereo insert changes a mono strip’s pan law.
+This evaluates every surviving effect once per block. The performed disk CSD
+derives transitions from the authored snapshots and the applied sample times.
+Note releases and Disk **Extra render time** remain independent.
 
 See the [mixer protocol](../specs/130-live-mixer-effects/contracts/mixer-revision.md) and
 [history rules](../specs/130-live-mixer-effects/contracts/mixer-history.md) for failure,
 automation, scoped string and numeric writes, and recovery.
+
+### Negotiate routing at startup
+
+Development and packaged builds use dynamic routing when the engine advertises
+`live-mixer-routing-v1` and the session can initialize the routing manifest.
+The fixed mixer remains available to older engines and sessions that cannot
+admit routing. A routing change that the running session cannot apply stays
+pending. See the [routing engine contract](../specs/132-dynamic-mixer-routing/contracts/engine.md).
 
 ## What happens to instrument edits?
 
@@ -424,8 +453,9 @@ directs users to stop playback and start Blue Live before submitting code.
 The generic `COMPILE_ORC` path rejects a runtime schedule or a running live mixer.
 Where allowed, the engine joins the performer at a block boundary and rebuilds cached
 channel pointers around compilation. Live Orchestra and live effects each have a
-separate private definition protocol and both use the stock compiler. Editing effect source,
-changing bus topology and creating or rerouting sends also fall outside live insert moves.
+separate private definition protocol and both use the stock compiler. Editing
+effect source requires a fresh session. Live changes to subchannels and Sends
+use the negotiated routing path.
 
 ## Verify a change
 
@@ -446,7 +476,7 @@ changing bus topology and creating or rerouting sends also fall outside live ins
   the built executable for the app's [shared](../packages/blue-app/src/main/shared-playback-parity.integration.test.ts)
   and [mixer](../packages/blue-app/src/main/live-mixer-parity.integration.test.ts) parity suites.
   The [audio CI workflow](../.github/workflows/audio-clip-correctness.yml) lists the
-  flags for cold inserts and original and processed readers.
+  test requirements for cold inserts and original and processed readers.
 - The [live Orchestra parity suite](../packages/blue-app/src/main/live-orchestra-parity.integration.test.ts)
   compares a looping Clip with a live edit and stereo mixing to a single disk
   CSD at 32, 44.1, 48, 88.2, 96 and 192 kHz in both engine modes. Additional

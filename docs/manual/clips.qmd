@@ -114,9 +114,9 @@ on the knob.
 You can add, move, or remove an effect in the routed strip’s **Pre** or
 **Post** chain while a clip loops.
 A compatible addition starts when it is ready and the clip keeps looping. A
-move keeps a ringing effect going. Removing it lets its tail decay while new
-notes pass through. Undo can reconnect the effect during its tail or start a
-fresh processor afterward. [Edit an effect during playback](mixer.qmd#edit-effects-during-playback).
+move keeps a ringing effect going. Disabling it pauses the processor after
+a 10 ms fade to dry. Removing it uses the same fade and discards its state.
+Undo restores the settings with a fresh processor. [Edit an effect during playback](mixer.qmd#edit-effects-during-playback).
 
 A numeric GenericScore can address an enabled Arrangement instrument by
 number. Library Instances of playable PianoRolls and numeric GenericScores

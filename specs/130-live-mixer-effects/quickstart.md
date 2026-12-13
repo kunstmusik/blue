@@ -24,17 +24,17 @@ Use a saved project with two sources feeding separate strips, a feedback delay a
 | Score | During ordinary Score playback, move a waveshaper across a send while an echo rings. Use Push Up/Down and drag. Repeat using the whole-CSD path and an eligible Runtime Score project, including a first insertion into an initially empty chain. | The send changes once at the applied block. Track playhead, long note, unrelated reverb, Master and meters continue. Moving it back restores order with the same ringing echo. |
 | Clips | Launch a looping Clip. Insert a previously unused library effect, duplicate it, change one copy's control, then cut it. Repeat while a different clip launch is queued. | Immediate edit after preparation, independently controlled copies, clean removal and intact clip phase. The launch still occurs on its original musical boundary. |
 | Shared session | Play Score and Clips on different Tracks, move an insert across Pre/Post and across strips, then Undo. Repeat during a scheduled handoff using both audio lifetimes. | One active owner, correctly metered routes, no doubled signal, silent block or device reopen. Moving or restoring an effect does not reset the other Track. |
-| Tails | Excite a delay, remove it upstream of a send, then inject a second impulse. Use a delay with an initially silent gap, a nonlinear downstream insert, adjacent removals and feedback that persists beyond 10 seconds. Undo during the drain, during the final fade and after expiry. | New input bypasses the removal. Old echoes reach the expected return and Master once. Surviving DSP keeps its state. The cap and fade end at the specified sample. Undo uses the original owner only until retirement. |
+| Bypass and removal | Excite a feedback delay ahead of a Send. Disable and enable it, both during and after the fade. Cut it and Undo during and after the fade. Repeat on adjacent effects. | The chain blends from wet to dry in 10 ms while the input continues. The downstream path hears the blend once. Disable pauses the processor. Enable resumes it, and Undo after removal starts fresh state. |
 | History and file | Perform add → move → remove and traverse Undo/Redo. Save while an edit is pending, and after a deliberately unapplicable edit. Reopen and inspect the file. Exercise Cut/Paste, duplicate, cross-strip drag, a cancelled drop and a no-op. | One semantic entry per committed gesture, saved baseline and dirty state are accurate, settings and automation follow the correct instance. Save records the authored chain. Fresh playback starts with fresh processor histories. |
 | Failure and lifecycle | Reject a malformed definition, a failing global initializer and a request over capacity. Issue Undo/Redo during preparation, Stop with Audio On retained, then Audio Off, device loss or project switch. Keep the rejected change authored and apply a separate valid move. Then correct or Undo the rejected group. With Always On parked, edit before resuming Score or Clips. | A valid independent move sounds even while the prior rejection remains. The next Play in the parked project uses the adopted mix without recompiling or moving the clock. No normal “Playback failed” or reopen warning for a successful edit. Diagnostics identify actual failures. Late completions and control writes cannot reach any subsequent owner. |
-| Layout | Put the first stereo-generating effect on a mono Track, move/remove the last one, and include a stereo tail at the switch. Repeat on existing supported wider outputs and a deliberately incompatible effect. | Correct pan law, channel order, per-strip/return/Master meters and fresh Disk parity. An incompatible edit leaves existing playback intact. |
+| Layout | Put the first stereo-generating effect on a mono Track, move/remove the last one, and include a stereo fade at the switch. Repeat on existing supported wider outputs and a deliberately incompatible effect. | Correct pan law, channel order, per-strip/return/Master meters and fresh Disk parity. An incompatible edit leaves existing playback intact. |
 
 ## Run the shipping-path comparisons
 
 1. Capture native-precision output before conversion to the device. Record build and Csound/plugin versions, sample precision, sample rate, `ksmps`, device buffer, `0dbfs`, initial project, input/automation and source event order. Use deterministic source fixtures, seeds and media.
-2. First compare an unchanged session and a new session after save/reopen with the ordinary direct Disk CSD. Next perform edits and record every applied frame, sequence and payload. Independently replay those operations in one stock standalone, score-controlled CSD with explicit processor and send calls. Include the full tail window. Check all channels, total frame count and first difference without alignment shifts or tolerance.
-3. Include the existing frame-384/960 reorder, cold insertion and failure, a one-block-late transition, wrong send tap, reset delay, duplicate tail and wrong control owner. Verify the negative cases really diverge. Keep deterministic acceptance in ordinary CI on supported desktop platforms. Missing Csound, an absent plugin or an empty comparison is an unverified case.
-4. Use fake clocks and resource counters to exceed the available slot count many times over sequential add–remove–drain cycles, with distinct cold definitions as well as repeated presets. Show that occupied resources, definitions and mailboxes stay bounded and that a new edit succeeds after reclamation. Also fill the pool with still-draining effects, decline one edit, let a tail finish, then add again.
+2. First compare an unchanged session and a new session after save/reopen with the ordinary direct Disk CSD. Next perform edits and record every applied frame, sequence and payload. Independently replay those operations in one stock standalone, score-controlled CSD with explicit processor and send calls. Include the full edit fades and remaining natural tails. Check all channels, total frame count and first difference without alignment shifts or tolerance.
+3. Include the existing frame-384/960 reorder, cold insertion and failure, a one-block-late transition, wrong send tap, reset delay, wrong fade, duplicate processing and wrong control owner. Verify the negative cases really diverge. Keep deterministic acceptance in ordinary CI on supported desktop platforms. Missing Csound, an absent plugin or an empty comparison is an unverified case.
+4. Use fake clocks and resource counters to exceed the available slot count many times over sequential add and remove cycles, with distinct cold definitions as well as repeated presets. Show that occupied resources, definitions and mailboxes stay bounded and that a new edit succeeds after reclamation. Also fill the pool with bypassed or fading effects, decline one edit, reclaim a processor, then add again.
 
 Use these workspace commands once the implementation tasks have registered the new suites. The repository's native package and [performance guide](../../docs/performance-testing.md) describe the engine build and physical test environment.
 
@@ -53,7 +53,22 @@ pnpm lint
 git diff --check
 ```
 
+### Focused verification of the 10 ms policy
+
+The performed Mixer and shared Score reference suites passed all 37 tests
+with stock double Csound 7.0. The comparisons cover sample-level wet/dry
+gain, bypass state, fresh DSP on removal Undo and current-position
+automation. The topology checks include moving an effect, removing a return and a
+single edit that moves and bypasses a processor while removing its former
+strip.
+
+```sh
+BLUE_REQUIRE_CSOUND_AUDIO_TESTS=1 pnpm --filter @blue/data test csd-performed-mixer.test.ts shared-playback-reference.test.ts
+```
+
 ## Cross-platform stock audio results
+
+The results here and the local and device records below include tests of the previous 10-second removal policy. They remain historical evidence. For the current behavior follow the listening and comparison steps above.
 
 At `4310911f0`, the production Blue Engine and double-precision Csound 7
 passed the audio suite on macOS arm64, Windows x64 and Linux x64. Each runner
@@ -95,11 +110,12 @@ BLUE_ENGINE_DISABLE_SHARED_MEMORY=1 BLUE_REQUIRE_LIVE_MIXER_COLD_TESTS=1 \
 
 Set `BLUE_ENGINE_PATH` to the matching sidecar and `CSOUND_LIBRARY_PATH` to the
 stock library, and place its matching CLI on `PATH`. The shared-memory setting
-allows the suite to run in a sandbox that denies `shm_open`. The test flag selects
-the cold gesture assertions. The integration harness negotiates the playback
-capability automatically. Use `BLUE_REQUIRE_LIVE_MIXER_TESTS=1` instead to also
-exercise the warm-only compatibility path, early edit during startup, and
-whole-CSD fallback when native Runtime Score rejects the selected profile.
+allows the suite to run in a sandbox that denies `shm_open`. The cold suite
+tests the defaults that Blue negotiates for a compatible session. Use
+`BLUE_REQUIRE_LIVE_MIXER_TESTS=1` to run the separate compatibility suite. Its
+harness selects a fixed mixer without a cold bank and also covers early edits
+during startup and whole-CSD fallback when native Runtime Score rejects the
+selected profile.
 The deterministic Runtime Score test opts into the 48 kHz stereo
 64-frame null profile on each CI platform.
 
@@ -230,8 +246,8 @@ direct pass.
 1. On Orchestra strip **1**, move **Delay 2.3** down across the **Shared Reverb** Send.
 2. Insert the supplied **Cold crossfeed** effect at the start of Master Pre.
 3. Remove **Delay 1.1** from Orchestra strip **1** Pre.
-4. Undo before its 10-second retirement deadline.
-5. Redo and capture through at least 10 seconds after the applied removal.
+4. Undo while playback continues and verify that the effect starts with fresh state.
+5. Redo and capture the short fade and the remainder of the passage.
 
 For each of `score`, `clips` and `shared`, test `renderOnPlay` and `alwaysOn`.
 Use 512 frames and the smallest supported physical buffer. Run four pairs at

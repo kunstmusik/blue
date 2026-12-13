@@ -1,8 +1,16 @@
 # Feature Specification: Dynamic mixer routing
 
-**Spec 132** · **Branch** `codex/clip-launcher` · **Created** 2026-12-12 · **Status** Draft · **Target** Blue 3.0.0
+**Spec 132** · **Branch** `codex/clip-launcher` · **Created** 2026-12-12 · **Status** Room workflow enabled on compatible sessions · **Target** Blue 3.0.0
 
 **Input** Build and change mixer routes while Score and Clips keep playing. A composer should be able to add a Room return, insert ReverbSC and send two instruments to it without cycling Project Audio.
+
+## Engine baseline
+
+Use the running double-precision Csound 7 engine and negotiate routing independently of live instrument replacement. Respect actual device, buffer, channel, reader and processor capabilities. Neither a minor version nor the benchmark rates, stereo fixture or power-of-two block size determines eligibility. Preserve multichannel output, direct output with the mixer off and existing playback on peers without routing.
+
+Development and packaged builds use routing when the matching capability and session readiness are confirmed. Remaining implementation and physical verification are tracked in the [task list](tasks.md).
+
+An Apply may reuse installed globals, tables, UDOs and BSB bindings. Routing must preserve that installed environment, including retained voices and named writers. A change requiring fresh dependencies stays pending without blocking compatible routing. Csound remains responsible for compiling DSP. Blue checks the graph and its bindings.
 
 ## User Scenarios & Testing
 
@@ -45,15 +53,15 @@ A composer routes a delay through a reverb and changes the order. This requires 
 
 ### User Story 4 - Rename and remove returns (Priority P2)
 
-A composer cleans up the mix while listening. Renaming should be silent and removing a bus should preserve releases. This completes the lifecycle for existing projects and new returns.
+A composer cleans up the mix while listening. Renaming preserves the current mix. Removing a bus transitions to the updated routing over 10 ms. This completes the lifecycle for existing projects and new returns.
 
-**Independent test** Rename a bus with incoming outputs and Sends, remove it during a long echo, Undo during decay, then repeat after the tail ends. Reuse its name for a different bus.
+**Independent test** Rename a bus with incoming outputs and Sends, remove it during a long echo, Undo while the mix transitions, then repeat after the transition. Reuse its name for a different bus.
 
 **Acceptance scenarios**
 
 1. **Given** multiple references, **when** a bus is renamed, **then** Mixer references and labels follow it together. Its controls, meter and sound continue. A conflicting name is rejected.
-2. **Given** a removed bus, **when** removal becomes audible, **then** each incoming output and Send is redirected to Master as in the saved mix. New input to the removed bus stops. Its remaining sound travels once through the former outputs and taps. A removed downstream destination falls back to Master.
-3. **Given** a tail still sounding, **when** Undo restores the bus, **then** the same state resumes once. After retirement, Undo restores the authored settings with fresh state. A newly created bus sharing the name never inherits the old tail.
+2. **Given** a removed bus, **when** removal becomes audible, **then** each incoming output and Send is redirected to Master as in the saved mix. Blue removes the bus from the processing schedule at the same boundary and smooths the Master output step over 10 ms. Surviving returns keep their state.
+3. **Given** a bus was removed, **when** Undo restores it, **then** its authored references and settings return with fresh processing state. A newly created bus sharing its name has its own processing and meter identity.
 
 ### Edge Cases
 
@@ -70,9 +78,9 @@ A composer cleans up the mix while listening. Renaming should be silent and remo
 - **FR-002** Support empty and populated subchannels, supported existing and newly inserted effects, and independent Sends on Orchestra, Track and subchannel strips. Preserve the normal direct path, ordered Pre/Post taps, enabled state and amounts from 0 through 1.
 - **FR-003** Support adding, moving, copying, retargeting and removing Sends and changing non-Master outputs to Master or a valid subchannel. Respect every valid nested route within the available live capacity regardless of display order. Master remains the final destination.
 - **FR-004** Enforce unique, unambiguous bus names (including names that would address the same audio destination) and valid destinations. Prevent cycles including self-routes through any combination of outputs and Sends. Check the complete proposed mix before accepting it.
-- **FR-005** Make a ready edit audible together at the first eligible audio block. Preserve transport, held voices, unaffected processors, ordered signal addition and all scheduled changes. No automatic restart, silent gap, arbitrary smoothing or doubled transition.
+- **FR-005** Make a ready edit audible together at the first eligible audio block. Preserve transport, held voices, unaffected processors, ordered signal addition and all scheduled changes. Moves, destination changes and return removal apply one 10 ms output transition. Avoid automatic restart, silent gaps and doubled transitions.
 - **FR-006** Preserve identity through moves and renames. Keep faders, pan, Send controls, automation, mute, solo and metering associated with the correct audible strip in main and detached Mixers. Never display another strip's signal on a pending new bus.
-- **FR-007** Rename all Mixer references together. On removal use Story 4's Master fallback and preserve separate paths and amounts. Apply the [existing retirement rule](../130-live-mixer-effects/spec.md) to removed processing, with no new input, at most 10 seconds including the final 10 ms fade, and no early cutoff based only on quiet samples. Surviving returns keep their natural tails.
+- **FR-007** Rename all Mixer references together. On removal use Story 4's Master fallback and preserve separate paths and amounts. Retire the removed return at the adopted boundary and apply the [10 ms transition](../130-live-mixer-effects/data-model.md). Restore its authored content with fresh state on Undo. Surviving returns keep their natural tails.
 - **FR-008** Give every durable gesture one meaningful Undo step. Restore settings, order, references, saved/modified state and corresponding sound on Undo and Redo. Cancelled previews restore prior values. Moving time never rewinds.
 - **FR-009** Distinguish invalid edits from valid project changes that cannot sound yet. For the latter keep the edit, identify the affected route and reason, and offer recovery through correction, Undo or explicit audio restart. Preserve the last confirmed mix and independent supported edits. Clear feedback on recovery.
 - **FR-010** Preserve keyboard access, focus and accessible feedback. Do not interrupt normal edits with prompts. Discard obsolete work and release temporary resources on supersession, retirement or session end.
@@ -80,21 +88,21 @@ A composer cleans up the mix while listening. Renaming should be silent and remo
 
 ### Existing Behavior & Data Compatibility
 
-[Java Blue Mixer](https://github.com/kunstmusik/blue/tree/3ca3f40579c48a023299a68130d8ab6b9e950974/blue-core/src/main/java/blue/mixer) and the [Blue mixer manual](../../docs/manual/mixer.qmd) define saved routing, order and controls. The new behavior lets supported edits sound during performance. Keep existing project, standalone effect, Library, clipboard and BlueShare formats, defaults, validation and safe failure on invalid input. No migration or new persistent settings. The project owns the authored mix and its history. The running session owns pending changes, current sound, meters and tails. These never enter a saved project. Loading an unsupported live configuration preserves the authored content.
+[Java Blue Mixer](https://github.com/kunstmusik/blue/tree/3ca3f40579c48a023299a68130d8ab6b9e950974/blue-core/src/main/java/blue/mixer) and the [Blue mixer manual](../../docs/manual/mixer.qmd) define saved routing, order and controls. The new behavior lets supported edits sound during performance. Keep existing project, standalone effect, Library, clipboard and BlueShare formats, defaults, validation and safe failure on invalid input. No migration or new persistent settings. The project owns the authored mix and its history. The running session owns pending changes, current sound, meters and edit transitions. These never enter a saved project. Loading an unsupported live configuration preserves the authored content.
 
 ### Key Entities
 
 - **Strip** — a source, subchannel or Master with its ordered processing, controls and meter.
 - **Route** — the main output or a Send with a tap position, destination, amount and enabled state.
 - **Audible mix** — the last fully accepted routing and processing heard in a session.
-- **Retiring return** — a removed strip finishing its sound without further input.
+- **Output transition** — a 10 ms correction that smooths the Master output step at a routing edit.
 
 ## Success Criteria
 
 ### Measurable Outcomes
 
 - **SC-001** Complete the Room workflow and all four independent tests without cycling Project Audio. Across 100 routing edits and reversals per tested playback combination, observe zero unintended stops, missed or doubled attacks, partial changes or misdirected controls.
-- **SC-002** Every deterministic channel matches the independent performance render sample for sample, from the first frame through silence after the final tail. Deliberately changing tap position, switch time, summation order or tail lifetime must cause a detectable difference.
+- **SC-002** Every deterministic channel matches the independent performance render sample for sample, from the first frame through silence after the final tail. Deliberately changing tap position, switch time, summation order or transition gain must cause a detectable difference.
 - **SC-003** Every tested gesture, Undo, Redo, cancellation and save/reopen restores the expected mix and modified status. Each rejected or superseded edit produces zero unintended audible changes. Complete each story by keyboard in both window arrangements.
 - **SC-004** Preserve the [48-insert mixer budget](../130-live-mixer-effects/spec.md) of at most two additional percentage points of one performing core at 48 kHz and 64 frames per block. On controlled packaged macOS, Windows and Linux desktops meet every output callback deadline with zero inserted, missing or repeated buffers during the Room workflow with two sources, 48 inserts, a release and repeating notes or clip. Use the [matched device protocol](../131-dynamic-orchestra-crud/contracts/parity.md#opt-in-device-runs) at 44.1 and 48 kHz, 512 frames and the smallest supported buffer, one warmup and eight alternating baseline/edit pairs. Retain cold starts, machine and build details, power/display conditions, raw timestamps, audio, CPU and all failed trials. Missing or unhealthy setups are inconclusive.
 

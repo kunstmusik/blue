@@ -2,7 +2,7 @@
 
 **Feature Branch** `codex/clip-launcher` · **Created** 2026-12-12 · **Status** Implemented for device qualification · **Target** Blue 3.0.0
 
-Implementation and the current listening review closed on 2026-12-12. [Functional and render checks](quickstart.md#structural-verification) cover SC-001 and SC-002. [Desktop and device qualification](quickstart.md#implementation-closeout) remains open for SC-003 and SC-004. Packaged builds keep live Orchestra edits opt-in until qualification passes.
+Implementation and the current listening review closed on 2026-12-12. Eligible sessions negotiate live Orchestra edits in development and packaged builds. [Functional and render checks](quickstart.md#structural-verification) cover SC-001 and SC-002. [Desktop and device qualification](quickstart.md#implementation-closeout) remains open for SC-003 and SC-004.
 
 **Input** Add, inspect, revise and retire instruments during Score and Clips playback. Typing edits the project. The composer explicitly chooses **Apply to Audio** or its shortcut to hear a source edit. Structural actions and Undo/Redo reconcile automatically.
 

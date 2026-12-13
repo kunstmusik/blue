@@ -11,8 +11,8 @@ Make the Room reverb workflow audible in one continuously running Csound session
 - **Application** Strict TypeScript 5 in the pnpm workspace, Electron 44 main and preload, React 19 renderer, portable data core, protocol v2 engine client over ZeroMQ, C++17 sidecar built with CMake and stock double-precision Csound 7. No new runtime dependency.
 - **Storage** Existing BlueData mixer, project history and serialized project. Per-session routing, snapshots and processor memory are disposable. Verification traces live only in external test output.
 - **Platforms and testing** macOS arm64, Windows x64, Linux x64. Vite+ unit and browser tests, CTest, native integration, packaged Electron, independent stock renders and controlled audio capture.
-- **Scale** Use negotiated finite storage. Exercise 100 edits and reversals, two live sources, 48 inserts, nested returns, control automation and overlapping tails. Preserve SC-004 and its matched baseline.
-- **Execution** Bounded return schedule with stable strip storage, one confirmed revision and isolated drains. Independent stock CSD replay reconstructs the complete performed mix.
+- **Scale** Use negotiated finite storage. Exercise 100 edits and reversals, two live sources, 48 inserts, nested returns, control automation and overlapping edit fades. Preserve SC-004 and its matched baseline.
+- **Execution** Bounded return schedule with stable strip storage, one confirmed revision and sample-linear output smoothing. Independent stock CSD replay reconstructs the complete performed mix.
 
 ## Constitution Check
 
@@ -60,12 +60,12 @@ Follow the [boundary and lifecycle review](../../docs/modularization.md#lifecycl
 
 The [model](data-model.md) defines owners and transitions. [Editing](contracts/editing.md) governs valid changes and recovery. [Engine](contracts/engine.md) defines the wire format and processing order. [Parity](contracts/parity.md) defines independent reconstruction. Deliver four testable increments after shared setup.
 
-1. **Room, P1.** Start with no spare authored returns. Activate bounded return storage, insert a compatible effect, add two destination-first Post Sends, bind levels, meters and gates and reverse the workflow with history. Include coincident compatible Apply, loop and handoff. Limit the first demonstration to source → return → Master. Preserve unsupported combinations as pending behind the test switch.
+1. **Room, P1.** Start with no spare authored returns. Activate bounded return storage, insert a compatible effect, add two destination-first Post Sends, bind levels, meters and gates and reverse the workflow with history. Include coincident compatible Apply, loop and handoff. Limit the first demonstration to source → return → Master. Preserve unsupported combinations as pending.
 2. **Taps and outputs, P1.** Support existing and new Sends across Pre/Post, cross-strip moves, independent copy, retarget, bypass, automation and direct outputs. Exercise keyboard and pointer paths. Confirm stale writes cannot land on another owner.
 3. **Nested routes, P2.** Admit all in-capacity acyclic return dependencies regardless of display order. Enforce deterministic traversal and exact sums. Hard rejection protects invalid edits. A valid over-capacity change is recoverable without resetting audio.
-4. **Return lifecycle, P2.** Complete populated bus rename and deletion, reference repair, protected named writers, whole-strip draining, reattachment and safe reuse. Test exact retirement boundaries and simultaneous routing and effect removal.
+4. **Return lifecycle, P2.** Complete populated bus rename and deletion, reference repair, protected named writers, 10 ms output transitions, fresh Undo and safe reuse. Test simultaneous routing and effect removal, including rapid Undo.
 
-Each increment has lower-boundary tests, an independently runnable project, audible Undo/Redo and full reference comparisons. Keep absent capability, runtime opt-out and unsupported project behavior. Do not enable partial support in release builds.
+Each increment has lower-boundary tests, an independently runnable project, audible Undo/Redo and full reference comparisons. Use the negotiated path for supported sessions in development and packaged builds. Verify fallback when the capability is absent or the project cannot use the routing path.
 
 ## Constitution Check after design
 
@@ -75,8 +75,8 @@ Each increment has lower-boundary tests, an independently runnable project, audi
 | II. Compatibility and migration | PASS. [Java reference and history](research.md#saved-behavior-and-ordering) and current saved arithmetic remain the baseline. The extension is live adoption. Validate new edits without tightening XML loading. Keep legacy aliases, missing-field defaults, unexpected-member errors, retained payloads and atomic failure at project, standalone, Library and BlueShare roots. No migration. |
 | III. Ownership and history | PASS. [Editing contract](contracts/editing.md) maps add, move, copy, output, amount, rename and removal to typed named commits. Detached proposals, intact before/after identities and independent preview cancellation prevent partial changes. Main controls session and history, native confirms sound. |
 | IV. Isolation and paths | PASS. Existing main-owned client and versioned native messages. No new service or permission. Native paths for host APIs, explicit conversion when embedding Csound paths. Verify clean relocated references, Unicode and Windows. |
-| V. Verification | PASS. [Quickstart](quickstart.md) defines functional, failure, rendering, native, desktop and compatibility checks. CI must verify a matched qualified Orchestra runtime and keep 7.0 fallback separate. |
+| V. Verification | PASS. [Quickstart](quickstart.md) defines functional, failure, rendering, native, desktop and compatibility checks. CI exercises Orchestra on stock double Csound 7.0. Verify capability fallback separately. |
 | Performance | PASS. [Measurement protocol](contracts/parity.md#controlled-measurements) fixes callback and CPU boundaries, 48-insert workload, reference profiles, warmup, alternating pairs, budgets and retained evidence. Keep existing MeteringBenchmarkSoak failure visible. No timing claims from ordinary CI. |
 | VI. Licensing | PASS. Original implementations stay in the existing scopes. CI must verify binary provenance, hashes and runtime licenses for any separate qualification toolchain. No copied source, new bundled fixture, package or runtime redistribution is planned. Reference Java behavior only. |
 
-No constitutional exceptions. Design approval does not confer device qualification. Record results per profile before enabling packaged routing.
+No constitutional exceptions. Record the physical device qualification results separately for each packaged profile.

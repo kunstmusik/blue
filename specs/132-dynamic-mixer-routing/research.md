@@ -22,7 +22,7 @@ Reviewed the `3bb23311d` worktree and the local Java reference on 2026-12-12. Th
 
 **Decision** Keep generated BlueMixer, fixed source ingress and the persistent effect racks. Add bounded bus buffers and a schedule selected at performance time. Use a small set of session-local host operations for bus access and schedule lookup. Reuse generated Csound gain, gate, panner and processor math with stable per-owner state. No dynamic dispatch through an i-rate argument.
 
-**Rationale** [LiveMixerHost](../../native/blue-engine/src/csound/LiveMixerHost.cpp) binds existing sites at initialization. [Revision protocol](../../native/blue-engine/src/protocol/MixerRevisionProtocol.h) has a finite chain envelope and its status flags already consume the byte. Negotiate separate capability and messages. A slot represents storage, never execution order. Move references to existing effects. Limit iteration to active and draining nodes. Seed named startup bus and Master input before additions. Capture actual named writes in [Arrangement](../../packages/blue-data/src/arrangement.ts) and pin destinations while compiled writers may still execute, including held, always-on and retired definitions.
+**Rationale** [LiveMixerHost](../../native/blue-engine/src/csound/LiveMixerHost.cpp) binds existing sites at initialization. [Revision protocol](../../native/blue-engine/src/protocol/MixerRevisionProtocol.h) has a finite chain envelope and its status flags already consume the byte. Negotiate separate capability and messages. A slot represents storage, never execution order. Move references to existing effects. Limit iteration to active routes and effect fades. Seed named startup bus and Master input before additions. Capture actual named writes in [Arrangement](../../packages/blue-data/src/arrangement.ts) and pin destinations while compiled writers may still execute, including held, always-on and retired definitions.
 
 **Alternatives** Pre-emitting every possible connection gives quadratic work. Spare fixed-order returns cannot implement a later strip feeding an earlier one. Recompiling the whole mixer discards effect memory. A shared stateful processing call reused across strips can leak smoothing and meters. Prove per-owner isolation, exact accumulation and fixed storage in a two-return probe before expanding coverage. If a profile fails, keep its existing mixer path.
 
@@ -38,9 +38,15 @@ Reviewed the `3bb23311d` worktree and the local Java reference on 2026-12-12. Th
 
 **Coincident work** [CsoundEngine](../../native/blue-engine/src/engine/CsoundEngine.cpp) supplies a changing-mixer flag to [Orchestra guards](../../native/blue-engine/src/engine/OrchestraRevisionPublication.cpp). A simultaneous compatible Apply can otherwise be refused as stale. Negotiate an ingress dependency fence distinct from route revision for capable sessions. Retain the original guards for changed dependencies and old peers.
 
-## Removal, tails and Undo
+## Removal and Undo
 
-**Decision** Remove incoming routes atomically using the current Master fallback. Drain a populated return as one isolated strip with zero input, frozen controls and retained outgoing taps. Process after sources and before live returns, in retirement order. An existing downstream return hears its incoming residual once. Redirect a gone destination to Master. Use the [Spec 130 envelope and reattachment rule](../130-live-mixer-effects/data-model.md) on each outward contribution. Preserve prior individual insert retirements inside the strip.
+**Current decision** Publish the repaired routes and remove the old return from processing at the same boundary. Use a 10 ms correction at Master to smooth the output step. Restore the strip and its authored references with fresh processor state on Undo. Effects on surviving strips keep their histories. [Signal order and transition arithmetic](contracts/engine.md)
+
+### Earlier return-retirement proposal
+
+This earlier proposal described an isolated drain and is superseded by the 10 ms transition above.
+
+**Decision** Remove incoming routes atomically using the current Master fallback. Drain a populated return as one isolated strip with zero input, frozen controls and retained outgoing taps. Process after sources and before live returns, in retirement order. An existing downstream return hears its incoming residual once. Redirect a gone destination to Master. Use the [earlier Spec 130 retirement policy](../130-live-mixer-effects/research.md#earlier-zero-input-retirement-experiments) on each outward contribution. Preserve prior individual insert retirements inside the strip.
 
 **Rationale** Removing a Send leaves the destination processing normally. Removing the destination itself requires retaining its whole chain, including serial state. Silent buffers do not prove that an echo is finished.
 
@@ -48,8 +54,16 @@ Reviewed the `3bb23311d` worktree and the local Java reference on 2026-12-12. Th
 
 ## Independent proof
 
-**Decision** Extend the [performed reference](../../packages/blue-data/src/blue-data/csd-performed-mixer.ts) with a stock whole-mixer timeline compiled from original project actions, accepted frame and order. Use one persistent processor call site per incarnation and alternate the surrounding route operations. Independently reconstruct the mix and compare the entire performance including retirement.
+**Decision** Extend the [performed reference](../../packages/blue-data/src/blue-data/csd-performed-mixer.ts) with a stock whole-mixer timeline compiled from original project actions, accepted frame and order. Use one persistent processor call site per incarnation and alternate the surrounding route operations. Independently reconstruct the mix and compare the entire performance including edit transitions and natural releases.
 
 **Rationale** The reference currently rejects changed channel counts and route signatures. Startup-only Send lookup cannot reproduce a newly added Send. A final project render omits prior signal history. The separate ordinary Disk path remains the reference for an unedited mix.
 
 **Alternatives** Native schedules as expected results would reproduce native bugs. Multiple rendered segments reset DSP. Null-device comparisons catch wrong signals but cannot qualify hardware deadlines. Retain [controlled qualification](contracts/parity.md) as a separate gate.
+
+## Native scheduled audio probe
+
+The native routing probe ran against stock double Csound 7.0 and 7.1 on macOS arm64 at 96 kHz, three output lanes and ksmps 17. It added a return and Send mid-performance while a startup return processed direct named input through an unchanged delay. The added return fed the startup return through a dependency that ran opposite its display order. The test compared every lane of each block with an independent stock Csound mixer, including the first wet block, the removal boundary and the delay across both transitions. Only the added return reported its meter. A separate cancellation-sensitive sum proves that the native buffer adds contributions in order.
+
+The same probe compiled and adopted a compatible private Orchestra definition alongside a Room revision. The held and new notes reached the new Send during the claimed block. Both receipts identified that frame with Mixer order 0 and Orchestra order 1. Attempting to change the source's compiled ingress to a named return failed admission. The publication test covers a claimed route with an unperformed block and checks that the prior route remains audible in the publisher state.
+
+The probe allocates scratch and meter storage before playback. It walks only prepared active strips during the mixer pass and retains the existing effect publisher and cold processor bank. In this prototype, Undo through an empty Room could encounter a previous insert still holding an audible release. The engine reported retryable processor capacity until that release finished. Physical callback and CPU qualification are separate tasks.

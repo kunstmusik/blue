@@ -69,14 +69,16 @@ subchannel. Put the reverb effect on the subchannel and route the subchannel
 to Master. Adjust the send amount to change how much of the instrument
 reaches the reverb bus.
 
-Blue sets up subchannels and Send destinations when Project Audio starts.
-If you add a subchannel, put a reverb on it and add Sends during playback,
-the Mixer shows the new routing as pending. The current mix keeps playing.
-You can still apply compatible instrument edits and change effects on
-existing strips. Later Score edits continue to use the running mixer routes
-while those routing changes are pending. To hear the new routing, turn **Project Audio** off with
-the power button, then press **Play**. This starts a new audio session
-using the current project, including any unapplied instrument edits.
+Blue uses live routing automatically when the engine and session support it.
+You can add or remove a subchannel during playback. When a return disappears,
+Blue smooths the change to the remaining routes over 10 ms. An instrument
+writing directly to a named return still
+needs that destination. Correct its routing before removing the return.
+
+If the Mixer shows a routing change as pending, the current mix keeps playing.
+To load pending routing, turn **Project Audio** off with the power button,
+then press **Play**. This starts a new audio session using the current project,
+including any unapplied instrument edits.
 
 A compatible instrument added during playback uses its reserved route. A
 new instrument with the default routing feeds Master or plays directly when
@@ -105,13 +107,15 @@ musical position. Editing its automation lane during playback updates that
 copy's controls. If Csound declines a definition or cannot start another
 processor, the Mixer identifies the edit and keeps playing the current mix.
 
-**Remove** and **Cut** stop feeding new sound into a running effect. A delay or
-reverb can keep ringing at its former position for up to 10 seconds, with a
-short fade at the end. Choose **Edit → Undo** while it is ringing to reconnect
-the same effect. After the tail ends, Undo starts a fresh processor with the
-entry's saved settings. If the running engine cannot prepare it, the Mixer
-reports the edit and retains the entry in the project. **Redo** repeats the
-edit. Cutting and pasting create two separate Undo steps.
+**Disable Effect** fades from the processed signal to the dry signal over
+10 ms, then pauses the effect. **Enable Effect** resumes the same processor
+and fades it back in over 10 ms. For example, a delay can resume with echoes
+still in its buffer.
+
+**Remove** and **Cut** fade to dry over 10 ms and discard the effect’s state.
+**Edit → Undo** restores its settings with a fresh processor. Downstream
+effects keep their own state. If a note ends while the reverb stays enabled,
+its sound decays naturally.
 
 Save preserves the current Mixer chain, including an edit awaiting audio or
 one the running Mixer declined. Undo an unwanted edit in the usual project

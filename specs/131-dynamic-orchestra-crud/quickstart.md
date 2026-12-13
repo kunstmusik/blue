@@ -1,6 +1,8 @@
 # Validate dynamic Orchestra CRUD
 
-Run from the clip-launcher worktree root. The staged development engine supports bounded structural changes. Packaged qualification remains open.
+Run from the clip-launcher worktree root. Development and packaged builds
+negotiate live Orchestra edits for compatible sessions. Physical device and
+desktop qualification remains open.
 
 ## Implementation closeout
 
@@ -18,7 +20,7 @@ for the playback matrix and independent render results.
 
 - **SC-003 · T061, T081, T085.** Check physical keyboard and native IME input in the main, detached and Track editors on macOS, Windows and Linux. Exercise all four stories in both engine modes.
 - **SC-004 · T062, T080, T085.** Collect matched packaged runs for the 12 platform, rate and buffer combinations using the [device protocol](contracts/parity.md#opt-in-device-runs). Retain the raw traces and render comparisons. Resolve and rerun the [metering benchmark failure](#local-validation-limits) separately.
-- **T063, T081.** Review that evidence and repeat the compatibility and release checks before enabling any packaged profile by default. Packaged test runs use `BLUE_TEST_LIVE_ORCHESTRA=1`.
+- **T063, T081.** Review that evidence and repeat the compatibility and release checks with the default negotiation in packaged builds.
 
 Adding a subchannel, inserting a reverb and sending instruments to it during
 playback exposed the [startup routing limit](../../docs/manual/mixer.qmd#effects-and-sends).
@@ -83,7 +85,7 @@ for measured trials. Start at low monitor volume.
 
 ## Exercise the shipping path after implementation
 
-Development builds negotiate live editing by default. Set `BLUE_TEST_LIVE_ORCHESTRA=0` for a compatibility control. Packaged qualification builds require `BLUE_TEST_LIVE_ORCHESTRA=1`. Run `pnpm --filter @blue/app dev` or launch the built desktop app. Check the packaged fallback with the flag unset. The flag cannot bypass runtime qualification or source validation. Use two root Tracks, fixed 120 BPM, 48 kHz stereo, ksmps 64, numeric Generic Instruments 1 and 2 and an audible delay on the lead. Give the lead a long finite note, short repeated attacks and a release. Use a quieter replacement with a clearly different pitch. Add a drum Clip and lead Clip. Save the baseline. Repeat in both engine modes, with Score alone, Clips alone and both. Repeat the direct-output cases without the mixer.
+Run `pnpm --filter @blue/app dev` or launch the built desktop app. Test fallback with a peer lacking the live Orchestra capability or a session outside live editing admission. Use two root Tracks, fixed 120 BPM, 48 kHz stereo, ksmps 64, numeric Generic Instruments 1 and 2 and an audible delay on the lead. Give the lead a long finite note, short repeated attacks and a release. Use a quieter replacement with a clearly different pitch. Add a drum Clip and lead Clip. Save the baseline. Repeat in both engine modes, with Score alone, Clips alone and both. Repeat the direct-output cases without the mixer.
 
 | Story | Procedure and expected result |
 | --- | --- |
@@ -105,7 +107,7 @@ pnpm --filter @blue/data docs:api
 pnpm --filter @blue/engine-client test
 pnpm --filter @blue/engine-native test
 pnpm --filter @blue/engine-native test:integration
-BLUE_TEST_LIVE_ORCHESTRA=1 BLUE_REQUIRE_LIVE_ORCHESTRA_TESTS=1 pnpm --filter @blue/app test src/main/live-orchestra-parity.integration.test.ts src/main/live-orchestra-workflow.integration.test.ts src/main/live-orchestra-history.test.ts --maxWorkers=1
+BLUE_REQUIRE_LIVE_ORCHESTRA_TESTS=1 pnpm --filter @blue/app test src/main/live-orchestra-parity.integration.test.ts src/main/live-orchestra-workflow.integration.test.ts src/main/live-orchestra-history.test.ts --maxWorkers=1
 pnpm --filter @blue/app test:browser src/renderer/browser/live-orchestra.browser.test.tsx src/renderer/browser/track-instrument-apply.browser.test.tsx
 pnpm --filter @blue/app build:main
 pnpm --filter @blue/app build:preload
@@ -136,7 +138,7 @@ Tested on macOS arm64 with double-precision stock Csound 7.1.0, the locally stag
 | --- | --- |
 | Staged playback | 12/12 exact stereo comparisons at 48 kHz and ksmps 64. Score, Clips and both together ran with direct output and with the mixer in both Render on Play and Always On. |
 | Reference and negative controls | Compared the entire pre-device stream from frame zero against a relocated standalone stock CSD. Moving the edit late or assigning it to the wrong instrument produced a mismatch in every profile. The data tests separately shifted an edit by one block. |
-| Draft isolation | Saved and rejected a broken body. In combined playback the test moved Score drums, launched a drum Clip and applied a corrected lead. A separate staged test muted and restored Master during a rejected draft. Existing history and mixer gate scenarios also passed with the feature flag unset. |
+| Draft isolation | Saved and rejected a broken body. In combined playback the test moved Score drums, launched a drum Clip and applied a corrected lead. A separate staged test muted and restored Master during a rejected draft. Existing history and mixer gate scenarios also passed in a default development session. |
 | Reuse and history | A parked session completed 100 Apply → Undo → Redo cycles after rejection. History tests cover grouping, intervening edits, eviction, cancellation, missed replies, Stop and Undo on either side of the native claim. See [host probe results](research.md#stock-control-results) for compiler rejection and activation lifetime. |
 | Editor | Four Chromium cases passed, including composition, failed flush, shortcuts, duplicate suppression, stale reads, Output, detached Orchestra, Library isolation and Blue Live. |
 | Tooling | Workspace tests and lint passed. Main and preload builds, renderer and host type checks, data builds and strict API docs passed. Conditional suites require the appropriate engine or platform. |
@@ -144,7 +146,7 @@ Tested on macOS arm64 with double-precision stock Csound 7.1.0, the locally stag
 
 The shared host retains an immutable startup template for subsequent Score and Clip preparation. Its accepted map assigns the current sound to each onset independently of any editor draft. The recorded Orchestra actions in the opt-in capture contain the accepted public ID, authored body and actual adoption frame and order. A bounded direct Score includes its last scheduler block. An explicitly stopped Clips run uses the manually closed capture endpoint after the recorded releases and tails.
 
-This checkpoint covers existing eligible bodies only. A fractional Score instrument number that would lose precision at its private address keeps ordinary playback at startup. A replacement that would reorder surviving fractional voices is declined. No packaged device, deadline or cross-platform qualification is claimed. Packaged builds keep the existing qualification switch until the later device checks pass.
+This checkpoint covers existing eligible bodies only. A fractional Score instrument number that would lose precision at its private address keeps ordinary playback at startup. A replacement that would reorder surviving fractional voices is declined. Packaged device, deadline and cross-platform qualification remain open.
 
 ## Playback format checks
 
@@ -216,7 +218,7 @@ qualification are still open.
 
 ## Structural verification
 
-Local checks on 2026-12-12 used the macOS arm64 Release sidecar, stock double-precision Csound 7.1.0 and null audio. These checks use the new source and Track capability. Keep the packaged opt-in until physical qualification passes.
+Local checks on 2026-12-12 used the macOS arm64 Release sidecar, stock double-precision Csound 7.1.0 and null audio. These checks use the new source and Track capability. Physical qualification remains open.
 
 | Criterion | Evidence and limits |
 | --- | --- |
