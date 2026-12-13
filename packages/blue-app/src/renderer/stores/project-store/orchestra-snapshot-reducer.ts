@@ -758,6 +758,15 @@ export function applyOrchestraPatchSnapshot(
       break;
     }
     case 'updateAssignment': {
+      if (patch.nextAssignmentId !== undefined) {
+        const id = patch.nextAssignmentId.trim();
+        if (
+          !id ||
+          (id !== patch.assignmentId &&
+            next.arrangement.rows.some((row) => row.assignmentId === id))
+        )
+          break;
+      }
       const rowIndex = next.arrangement.rows.findIndex(
         (candidate) => candidate.assignmentId === patch.assignmentId,
       );
@@ -790,10 +799,7 @@ export function applyOrchestraPatchSnapshot(
 
         if (patch.nextAssignmentId && patch.nextAssignmentId.trim()) {
           const nextAssignmentId = patch.nextAssignmentId.trim();
-          const duplicate = next.arrangement.rows.some(
-            (candidate) => candidate !== row && candidate.assignmentId === nextAssignmentId,
-          );
-          if (!duplicate && row.assignmentId !== nextAssignmentId) {
+          if (row.assignmentId !== nextAssignmentId) {
             row.assignmentId = nextAssignmentId;
             if (instrument) {
               instrument.assignmentId = nextAssignmentId;

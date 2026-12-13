@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import {
+  isNewerLiveOrchestraStatus,
+  type LiveOrchestraStatusSnapshot,
+} from '../../../shared/live-orchestra';
 
 import {
   createBsbRealtimeControlUpdate,
@@ -110,6 +114,42 @@ export default function TrackInstrumentEditorPage(): React.ReactElement {
   const mountedRef = useRef(true);
   const editorIdentityRef = useRef<string | null>(null);
   const historyRef = useRef<DedicatedProjectHistoryClient | null>(null);
+
+  // Main filters both reads and notifications to this window’s original Track.
+  const [audio, setAudio] = useState<LiveOrchestraStatusSnapshot | null>(null);
+  useEffect(() => {
+    if (
+      !parsedRequest ||
+      !window.blueAPI.onLiveOrchestraStatus ||
+      !window.blueAPI.getLiveOrchestraStatus
+    )
+      return;
+    let closed = false;
+    let received = false;
+    let last: LiveOrchestraStatusSnapshot | null = null;
+    const accept = (next: LiveOrchestraStatusSnapshot | null) => {
+      if (closed) return;
+      received = true;
+      if (!next) {
+        setAudio(null);
+        return;
+      }
+      if (!isNewerLiveOrchestraStatus(last, next, last?.documentId ?? next.documentId)) return;
+      last = next;
+      setAudio(next);
+    };
+    const detach = window.blueAPI.onLiveOrchestraStatus(accept);
+    void window.blueAPI
+      .getLiveOrchestraStatus()
+      .then((next) => {
+        if (!received) accept(next);
+      })
+      .catch(() => {});
+    return () => {
+      closed = true;
+      detach();
+    };
+  }, [parsedRequest]);
 
   const handleEditorUsable = useCallback(() => {
     setEditorUsable(true);
@@ -499,6 +539,22 @@ export default function TrackInstrumentEditorPage(): React.ReactElement {
     drain: drainPatchQueue,
   });
   historyRef.current = history;
+  const trackStatus =
+    audio?.owners.length === 1 && audio.owners[0]?.owner.kind === 'track'
+      ? audio.owners[0]
+      : undefined;
+  const flushForApply = useCallback(async () => {
+    if (historyRef.current?.isPaused())
+      throw new Error('Finish the current project operation first.');
+    await drainPatchQueue();
+    if (
+      !mountedRef.current ||
+      pendingPatchesRef.current.length ||
+      drainingPatchesRef.current ||
+      historyRef.current?.isPaused()
+    )
+      throw new Error('The Track instrument still has unsaved changes.');
+  }, [drainPatchQueue]);
 
   if (error) {
     return (
@@ -527,6 +583,14 @@ export default function TrackInstrumentEditorPage(): React.ReactElement {
         instrument={snapshot.instrument}
         projectUdos={snapshot.projectUdos}
         onOrchestraPatch={applyPatch}
+        liveOrchestra={{
+          documentId: audio?.documentId ?? null,
+          observation:
+            audio && trackStatus
+              ? { generation: audio.generation, sequence: audio.sequence, status: trackStatus }
+              : undefined,
+          flushPatches: flushForApply,
+        }}
         blueX7Runtime={
           snapshot.instrument.type === 'blueX7'
             ? {

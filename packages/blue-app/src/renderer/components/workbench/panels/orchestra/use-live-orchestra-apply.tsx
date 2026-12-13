@@ -19,6 +19,12 @@ import { containsNode } from '../../../../utils/cross-realm-dom';
 import type { SelectedCodeEditorInput } from '../editors/editor-adapter-types';
 import type { LiveOrchestraEditorTarget } from './types';
 
+async function digestBody(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text.replace(/\r\n?/g, '\n'));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 function canApply(status: LiveOrchestraOwnerStatus | undefined): boolean {
   return status?.state === 'current' || status?.state === 'edited' || status?.state === 'failed';
 }
@@ -37,7 +43,8 @@ function unavailableReason(
   editorReady: boolean,
   applying: boolean,
 ): string | undefined {
-  if (applying || status?.state === 'preparing') return 'Applying…';
+  if (status?.state === 'preparing') return;
+  if (applying) return 'Applying…';
   if (!status) return 'Project audio status is unavailable.';
   if (status.state === 'audio-off') return 'Project audio is off.';
   if (status.state === 'inactive') return 'This instrument is inactive.';
@@ -153,9 +160,11 @@ export function useLiveOrchestraApply(liveOrchestra: LiveOrchestraEditorTarget |
       if (next.state === 'failed' || next.state === 'reopen-audio') {
         submittedRef.current = null;
         if (next.reason) reportError(next, next.reason.message, next.reason.code);
-      } else if (next.state === 'current' || next.state === 'inactive') {
+      } else if (next.state === 'inactive' || next.state === 'audio-off') {
         submittedRef.current = null;
       }
+      // An accepted definition can fail when its first note initializes.
+      // Keep observing this version until the editor or Apply intent changes.
     },
     [reportError],
   );
@@ -167,7 +176,7 @@ export function useLiveOrchestraApply(liveOrchestra: LiveOrchestraEditorTarget |
 
   const busy = applyingScope !== null && applyingScope === scopeRef.current;
   const unavailable = unavailableReason(api && documentId ? status : undefined, editorReady, busy);
-  const available = unavailable === undefined;
+  const available = unavailable === undefined && canApply(status);
 
   const apply = async () => {
     const scope = scopeRef.current;
@@ -198,7 +207,10 @@ export function useLiveOrchestraApply(liveOrchestra: LiveOrchestraEditorTarget |
       await liveOrchestra.flushPatches();
       if (!current()) return;
 
-      const snapshot = await api.getLiveOrchestraStatus();
+      const [snapshot, digest] = await Promise.all([
+        api.getLiveOrchestraStatus(),
+        digestBody(text),
+      ]);
       if (!current()) return;
       if (editor.readText() !== text) {
         reportError(owner, 'The instrument changed before its edits finished saving. Apply again.');
@@ -210,6 +222,13 @@ export function useLiveOrchestraApply(liveOrchestra: LiveOrchestraEditorTarget |
         sameLiveOrchestraOwner(row.owner, owner.owner),
       );
       if (!canonical) return;
+      if (canonical.authoredDigest !== undefined && canonical.authoredDigest !== digest) {
+        reportError(
+          canonical,
+          'The instrument changed in another editor. Check the current code and apply again.',
+        );
+        return;
+      }
       if (!canApply(canonical)) {
         reportError(
           canonical,
@@ -266,6 +285,19 @@ export function useLiveOrchestraApply(liveOrchestra: LiveOrchestraEditorTarget |
     if (!event.repeat) void apply();
   };
 
+  const versionInfo =
+    status && status.state !== 'audio-off'
+      ? [
+          status.state === 'reopen-audio'
+            ? 'Fixed'
+            : status.state.charAt(0).toUpperCase() + status.state.slice(1),
+          'Project ' + status.authored.label,
+          status.accepted && 'New notes ' + status.accepted.label,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : undefined;
+
   const control = liveOrchestra ? (
     <>
       <Tooltip.Provider>
@@ -274,6 +306,7 @@ export function useLiveOrchestraApply(liveOrchestra: LiveOrchestraEditorTarget |
             <button
               type="button"
               aria-label="Apply to Audio"
+              aria-description={[versionInfo, unavailable].filter(Boolean).join('. ') || undefined}
               aria-keyshortcuts={isMac ? 'Meta+Shift+Enter' : 'Control+Shift+Enter'}
               aria-disabled={!available}
               aria-busy={busy || status?.state === 'preparing'}
@@ -294,6 +327,7 @@ export function useLiveOrchestraApply(liveOrchestra: LiveOrchestraEditorTarget |
                 Apply to Audio
                 <kbd className="text-app-text-muted">{isMac ? 'Cmd' : 'Ctrl'}+Shift+Enter</kbd>
               </div>
+              {versionInfo && <div className="mt-1 text-app-text-muted">{versionInfo}</div>}
               {unavailable && <div className="mt-1 text-app-text-muted">{unavailable}</div>}
             </Tooltip.Content>
           </PopoutTooltipPortal>

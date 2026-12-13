@@ -44,7 +44,12 @@ export function createArrangementColumns({
           defaultValue={info.getValue()}
           aria-label="Instrument ID"
           onClick={(event) => event.stopPropagation()}
-          onBlur={(event) => onCommitAssignmentId(info.row.original, event.currentTarget.value)}
+          onBlur={(event) => {
+            const value = event.currentTarget.value;
+            // Keep the accepted ID visible until a new row snapshot arrives.
+            event.currentTarget.value = info.getValue();
+            onCommitAssignmentId(info.row.original, value);
+          }}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
               event.currentTarget.blur();

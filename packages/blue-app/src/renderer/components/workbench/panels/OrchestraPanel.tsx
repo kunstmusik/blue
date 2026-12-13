@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   isNewerLiveOrchestraStatus,
   type LiveOrchestraStatusSnapshot,
@@ -80,18 +80,36 @@ export default function OrchestraPanel(): React.ReactElement {
   const updateOrchestra = useProjectStore((state) => state.updateOrchestra);
   const playbackRunning = usePlaybackStore((state) => state.isPlaying);
   const blueLiveRunning = useBlueLiveStore((state) => state.running);
-  const [selectedAssignmentId, setSelectedAssignmentId] = useState<string | null>(null);
-
+  // A public ID can change or be reused. Only optimistic new rows lack an owner.
+  const [selection, setSelection] = useState<{
+    documentId: string | null;
+    id: string;
+    owner?: string;
+  }>();
+  const selected =
+    (selection && selection.documentId === documentId
+      ? rows.find((row) =>
+          selection.owner
+            ? row.liveOrchestraOwnerKey === selection.owner
+            : row.assignmentId === selection.id,
+        )
+      : undefined) ?? rows[0];
+  const selectedAssignmentId = selected?.assignmentId ?? null;
+  const selectedOwner = selected?.liveOrchestraOwnerKey;
+  const selectAssignment = useCallback(
+    (id: string) =>
+      setSelection({
+        documentId,
+        id,
+        owner: rows.find((row) => row.assignmentId === id)?.liveOrchestraOwnerKey,
+      }),
+    [documentId, rows],
+  );
   useEffect(() => {
-    if (!selectedAssignmentId && rows.length > 0) {
-      setSelectedAssignmentId(rows[0]!.assignmentId);
-      return;
-    }
-
-    if (selectedAssignmentId && !rows.some((row) => row.assignmentId === selectedAssignmentId)) {
-      setSelectedAssignmentId(rows[0]?.assignmentId ?? null);
-    }
-  }, [rows, selectedAssignmentId]);
+    if (selectedAssignmentId !== null)
+      setSelection({ documentId, id: selectedAssignmentId, owner: selectedOwner });
+    else setSelection(undefined);
+  }, [documentId, selectedAssignmentId, selectedOwner]);
 
   const selectedInstrument = useProjectStore((state) =>
     selectedAssignmentId
@@ -101,9 +119,6 @@ export default function OrchestraPanel(): React.ReactElement {
       : undefined,
   );
   const projectRevision = getProjectDocumentRevision();
-  const selectedOwner = rows.find(
-    ({ assignmentId }) => assignmentId === selectedAssignmentId,
-  )?.liveOrchestraOwnerKey;
   const ownerStatus = liveOrchestra?.owners.find(
     ({ owner }) => owner.kind === 'arrangement' && owner.key === selectedOwner,
   );
@@ -130,7 +145,7 @@ export default function OrchestraPanel(): React.ReactElement {
             <ArrangementPanel
               rows={rows}
               selectedAssignmentId={selectedAssignmentId}
-              onSelectAssignment={setSelectedAssignmentId}
+              onSelectAssignment={selectAssignment}
               onOrchestraPatch={updateOrchestra}
               projectSessionId={projectSessionId}
               projectRevision={projectRevision}

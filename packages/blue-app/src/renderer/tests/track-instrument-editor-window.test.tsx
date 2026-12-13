@@ -24,17 +24,23 @@ vi.mock('../components/workbench/panels/orchestra/InstrumentEditorPanel', () => 
     instrument,
     onOrchestraPatch,
     onEditorUsable,
+    liveOrchestra,
     blueX7Runtime,
   }: {
     instrument: { name: string };
     onOrchestraPatch: (patch: { type: 'updateInstrument'; patch: { name: string } }) => void;
     onEditorUsable: () => void;
+    liveOrchestra?: {
+      observation?: { status: { owner: { key: string } } };
+      flushPatches(): Promise<void>;
+    };
     blueX7Runtime?: { enabled: boolean };
   }) => (
     <div>
       <button
         type="button"
         data-testid="instrument-editor"
+        data-orchestra-owner={liveOrchestra?.observation?.status.owner.key}
         onClick={() => onOrchestraPatch({ type: 'updateInstrument', patch: { name: 'Updated' } })}
       >
         {instrument.name}
@@ -149,10 +155,18 @@ describe('Track instrument editor window page', () => {
       },
     });
     const onProjectDocumentUpdated = vi.fn(() => () => undefined);
+    const detach = vi.fn();
     window.blueAPI = {
       getTrackInstrumentEditorDocument: vi.fn().mockResolvedValue(makeSnapshot()),
       updateTrackInstrumentEditorDocument: update,
       onProjectDocumentUpdated,
+      onLiveOrchestraStatus: vi.fn(() => detach),
+      getLiveOrchestraStatus: vi.fn().mockResolvedValue({
+        documentId: 'd',
+        generation: '1',
+        sequence: '2',
+        owners: [{ owner: { kind: 'track', key: '7:9' } }],
+      }),
       sendBsbRealtimeControlUpdate: vi.fn().mockResolvedValue(undefined),
     } as never;
 
@@ -168,6 +182,9 @@ describe('Track instrument editor window page', () => {
       'Initial Instrument',
     );
     expect(onProjectDocumentUpdated).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('[data-orchestra-owner]')?.getAttribute('data-orchestra-owner'),
+    ).toBe('7:9');
 
     await act(async () => {
       (container.querySelector('[data-testid="instrument-editor"]') as HTMLButtonElement).click();
@@ -181,6 +198,7 @@ describe('Track instrument editor window page', () => {
     );
 
     act(() => root.unmount());
+    expect(detach).toHaveBeenCalledOnce();
   });
 
   it('streams rapid BSB controls immediately while serializing and coalescing durable patches', async () => {

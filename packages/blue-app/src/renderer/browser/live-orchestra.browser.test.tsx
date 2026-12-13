@@ -203,6 +203,83 @@ describe('project Apply to Audio', () => {
     return status;
   }
 
+  it('preserves selection on renumber and restores blank and conflicting fields', async () => {
+    const current = useProjectStore.getState().orchestra;
+    const second = {
+      ...current.arrangement.rows[0]!,
+      assignmentId: '2',
+      liveOrchestraOwnerKey: '20',
+    };
+    const show = (id: string) =>
+      useProjectStore.setState({
+        orchestra: {
+          ...current,
+          arrangement: { rows: [current.arrangement.rows[0]!, { ...second, assignmentId: id }] },
+          instruments: [instrument, { ...instrument, assignmentId: id, name: 'Bass' }],
+        },
+      });
+    show('2');
+    const container = await renderIn(<OrchestraPanel />);
+    const field = () =>
+      container.querySelectorAll<HTMLInputElement>('[aria-label="Instrument ID"]')[1]!;
+    await act(async () => (field().closest('[data-assignment-id]') as HTMLElement).click());
+    const edit = async (id: string) =>
+      act(async () => {
+        const input = field();
+        input.focus();
+        input.value = id;
+        input.blur();
+      });
+    for (const invalid of ['  ', ' 1 ']) {
+      await edit(invalid);
+      expect(field().value).toBe('2');
+      expect(patch).not.toHaveBeenCalled();
+    }
+    await edit(' 4 ');
+    expect(patch).toHaveBeenCalledWith({
+      type: 'updateAssignment',
+      assignmentId: '2',
+      nextAssignmentId: '4',
+    });
+    for (const id of ['4', '2', '4']) {
+      await act(async () => show(id));
+      await vi.waitFor(() =>
+        expect(editorFrom(container, 'Bass Instrument code editor')).toBeTruthy(),
+      );
+    }
+  });
+
+  it('refuses a newer canonical body committed in a different window during flush', async () => {
+    await renderIn(<OrchestraPanel />);
+    const button = page.getByRole('button', { name: 'Apply to Audio', exact: true });
+    await expect.element(button).toBeEnabled();
+    flush.mockImplementationOnce(async () => {
+      canonical = {
+        ...snapshot(3),
+        owners: [{ ...snapshot(3).owners[0]!, authoredDigest: '0'.repeat(64) }],
+      };
+    });
+    await act(async () => (button.element() as HTMLButtonElement).click());
+    await vi.waitFor(() => expect(document.body.textContent).toContain('instrument changed'));
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('exposes authored and accepted status without adding an editor row', async () => {
+    await renderIn(<OrchestraPanel />);
+    const button = page.getByRole('button', { name: 'Apply to Audio', exact: true });
+    await expect
+      .element(button)
+      .toHaveAttribute('aria-description', 'Edited · Project Version 2 · New notes Version 1');
+    await act(async () => (button.element() as HTMLButtonElement).focus());
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toContain('Version 1'),
+    );
+    await act(async () => publish?.(snapshot(3, 'preparing')));
+    await expect
+      .element(button)
+      .toHaveAttribute('aria-description', 'Preparing · Project Version 3 · New notes Version 1');
+  });
+
   it('settles the composing body, awaits the workbench patch, and submits the final committed version once', async () => {
     const container = await renderIn(<OrchestraPanel />);
     const button = page.getByRole('button', { name: 'Apply to Audio', exact: true });
@@ -368,6 +445,30 @@ describe('project Apply to Audio', () => {
       openPanel.mockRestore();
       useOutputStore.setState(outputState, true);
     }
+  });
+
+  it('reports a note initialization failure after accepting its Apply', async () => {
+    await renderIn(<OrchestraPanel />);
+    const button = page.getByRole('button', { name: 'Apply to Audio', exact: true });
+    await button.click();
+    await vi.waitFor(() => expect(apply).toHaveBeenCalledOnce());
+    const before = canonical.owners[0]!;
+    const current = { ...before, state: 'current', accepted: before.authored } as const;
+    await act(async () => publish?.({ ...canonical, sequence: '3', owners: [current] }));
+    expect(document.querySelectorAll('[data-sonner-toast]')).toHaveLength(0);
+    const failed = {
+      ...before,
+      state: 'failed',
+      reason: {
+        code: 'preparation-failure',
+        message:
+          'A new note could not initialize. Project audio restored the previous instrument definition.',
+      },
+    } as const;
+    await act(async () => publish?.({ ...canonical, sequence: '4', owners: [failed] }));
+    await act(async () => publish?.({ ...canonical, sequence: '5', owners: [failed] }));
+    await expect.element(page.getByText('Could not apply instrument 1')).toBeVisible();
+    expect(document.querySelectorAll('[data-sonner-toast]')).toHaveLength(1);
   });
 
   it('keeps Apply discoverable in the header with a shortcut tooltip and no instructions', async () => {

@@ -80,12 +80,25 @@ function ArrangementPanel({
           }),
         onCommitAssignmentId: (row, assignmentId) => {
           const nextAssignmentId = assignmentId.trim();
-          if (!nextAssignmentId || nextAssignmentId === row.assignmentId) return;
-          void onOrchestraPatch({
-            type: 'updateAssignment',
-            assignmentId: row.assignmentId,
-            nextAssignmentId,
-          });
+          if (nextAssignmentId === row.assignmentId) return;
+          if (
+            !nextAssignmentId ||
+            rows.some((candidate) => candidate.assignmentId === nextAssignmentId)
+          ) {
+            toast.error(
+              nextAssignmentId
+                ? 'That instrument ID is already in use.'
+                : 'Enter an instrument ID.',
+            );
+            return;
+          }
+          void Promise.resolve(
+            onOrchestraPatch({
+              type: 'updateAssignment',
+              assignmentId: row.assignmentId,
+              nextAssignmentId,
+            }),
+          ).catch(() => toast.error('Could not change the instrument ID.'));
         },
         onCommitInstrumentName: (row, name) => {
           const trimmed = name.trim();
@@ -97,7 +110,7 @@ function ArrangementPanel({
           });
         },
       }),
-    [onOrchestraPatch],
+    [onOrchestraPatch, rows],
   );
 
   const [columnSizing, setColumnSizing] = useState<Record<string, number>>({});
