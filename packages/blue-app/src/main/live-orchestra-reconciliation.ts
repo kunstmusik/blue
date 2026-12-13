@@ -77,7 +77,7 @@ interface Row {
   inFlight?: InFlightSource;
   pending?: string;
   pendingStructural?: boolean;
-  editedWhileDisabled?: boolean;
+  disabledEditBaseline?: string;
   attempt: number;
   reason?: LiveOrchestraReason;
 }
@@ -670,7 +670,8 @@ export class LiveOrchestraReconciliation {
     row.publicId = id;
     row.enabled = enabled;
     row.instrumentId = instrumentId;
-    if (!enabled && body !== row.authored.body) row.editedWhileDisabled = true;
+    if (!enabled && body !== row.authored.body) row.disabledEditBaseline ??= row.authored.body;
+    if (row.disabledEditBaseline === body) row.disabledEditBaseline = undefined;
     this.invalidate(row, !structural && Boolean(row.pendingStructural));
     const edge = this.change(row, body, h, moved || replaced);
     if (structural && (!h || h.direction === 'commit' || !edge))
@@ -706,6 +707,23 @@ export class LiveOrchestraReconciliation {
       };
       row.edges.set(h.entryId, created);
       return created;
+    } else if (
+      edge &&
+      h.direction === 'redo' &&
+      inFlight?.edge === edge &&
+      !inFlight.cancelForSaveAs
+    ) {
+      // Restoring the draft is insufficient if the engine accepted an Undo
+      // reversal or cancelled the original Apply. The queue will see the
+      // actual receipt first and skip publication if Redo already sounds.
+      const desired = inFlight.audio.after;
+      this.submit(
+        row,
+        desired,
+        'redo-' + h.entryId,
+        edge,
+        !desired || !row.accepted || desired.target !== row.accepted.target,
+      );
     } else if (edge?.audio && h.direction !== 'rollback' && row.inFlight?.edge !== edge) {
       const desired = edge.audio[endpoint];
       this.submit(
@@ -811,7 +829,7 @@ export class LiveOrchestraReconciliation {
       return;
     }
     if (!row.authored.body.trim()) return;
-    if (!wasEnabled && row.editedWhileDisabled) {
+    if (!wasEnabled && row.disabledEditBaseline !== undefined) {
       row.reason = {
         code: 'draft',
         message: 'Apply the source edited while this instrument was disabled.',
@@ -1027,7 +1045,7 @@ export class LiveOrchestraReconciliation {
     if (desired) {
       row.lastAccepted = desired;
       this.usedTargets.add(desired.target);
-      if (desired.id === row.authored.id) row.editedWhileDisabled = false;
+      if (desired.id === row.authored.id) row.disabledEditBaseline = undefined;
     }
     const previous = before?.target;
     const target = desired?.target ?? previous!;

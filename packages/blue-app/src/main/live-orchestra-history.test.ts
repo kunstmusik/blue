@@ -13,7 +13,7 @@ import {
   loadInstrumentFromXML,
 } from '@blue/data';
 import type { OrchestraRevisionRequest, OrchestraRevisionReceipt } from '@blue/engine-client';
-import { describe, it, expect } from 'vite-plus/test';
+import { describe, it, expect, vi } from 'vite-plus/test';
 import {
   getLiveOrchestraAssignmentKey,
   getLiveOrchestraTrackKey,
@@ -27,6 +27,7 @@ import { ProjectHistory } from './project-history';
 import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
 import { ProjectSession } from './project-session';
 import { MockHistoryContext, createDeferred } from './project-history-test-support';
+import { OrchestraFailure } from './live-orchestra-publication';
 import { LiveOrchestraReconciliation } from './live-orchestra-reconciliation';
 import { readArrangementInstrumentImport } from './ipc/arrangement-instrument-import';
 import { createHistoryLibraryAdapter } from './unified-library/project-history-test-support';
@@ -71,6 +72,7 @@ function setup(
     delay: undefined as Promise<void> | undefined,
     claimed: undefined as Promise<void> | undefined,
     fail: false,
+    prepareError: undefined as OrchestraFailure | undefined,
     lost: false,
     waitingForRelease: 0,
     exhaustedSources: false,
@@ -147,6 +149,7 @@ function setup(
         let detail = '';
         if (r.kind === 'prepare') {
           await controls.delay;
+          if (controls.prepareError) throw controls.prepareError;
           outcome = controls.fail ? 'compile-failure' : 'ready';
           if (controls.waitingForRelease > 0) {
             controls.waitingForRelease--;
@@ -901,6 +904,61 @@ describe('audible Orchestra history', () => {
     expect(t.status().state).toBe('current');
     expect(t.prepared()).toHaveLength(3);
   });
+  it('preserves a definite local preparation refusal without inspecting the engine', async () => {
+    const t = setup();
+    t.controls.prepareError = new OrchestraFailure(
+      'invalid',
+      'Orchestra edit exceeds the encoding budget.',
+    );
+    await t.commit(body(330));
+    expect(t.apply().status).toBe('accepted');
+    await t.runtime.settled();
+    expect(t.status().reason).toMatchObject({
+      message: 'Orchestra edit exceeds the encoding budget.',
+    });
+    expect(t.sent.map(({ kind }) => kind)).toEqual(['status', 'prepare']);
+  });
+
+  it.each(['preparing', 'reversing'] as const)(
+    'restores the Redo sound while an earlier Apply is %s',
+    async (phase) => {
+      const t = setup();
+      const first = createDeferred<void>();
+      const reverse = createDeferred<void>();
+      if (phase === 'preparing') t.controls.delay = first.promise;
+      else t.controls.claimed = first.promise;
+      await t.commit(body(330));
+      expect(t.apply().status).toBe('accepted');
+      const expected = phase === 'preparing' ? 'prepare' : 'publish';
+      await vi.waitFor(() => expect(t.sent.at(-1)?.kind).toBe(expected));
+      await t.undoDocument();
+      if (phase === 'reversing') {
+        t.controls.claimed = reverse.promise;
+        first.resolve();
+        await vi.waitFor(() => expect(t.sent.filter((r) => r.kind === 'publish')).toHaveLength(2));
+      }
+      const redone = t.redo();
+      await vi.waitFor(() => expect(t.status().authored.version).toBe('2'));
+      first.resolve();
+      reverse.resolve();
+      await redone;
+      expect(t.status()).toMatchObject({ state: 'current', accepted: { version: '2' } });
+      expect(t.prepared().map((text) => text.split('\n')[0])).toEqual(
+        (phase === 'preparing' ? [330, 330] : [330, 110, 330]).map((n) => body(n).split('\n')[0]),
+      );
+    },
+  );
+
+  it('reactivates the previous sound after Undo removes a draft edited while disabled', async () => {
+    const t = setup(200, undefined, true);
+    await t.editAssignment({ type: 'updateAssignment', assignmentId: '1', enabled: false });
+    await t.commit(body(330));
+    await t.undo();
+    await t.editAssignment({ type: 'updateAssignment', assignmentId: '1', enabled: true });
+    expect(t.status().accepted).not.toBeNull();
+    expect(t.status().reason?.code).not.toBe('draft');
+  });
+
   it('attaches sound to the last source edit across other edits, grouping and save', async () => {
     const t = setup();
     await t.commit(body(220));

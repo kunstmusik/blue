@@ -167,6 +167,9 @@ export class OrchestraPublication {
         );
         failures = 0;
       } catch (error) {
+        // A local refusal to encode/send PREPARE cannot have reserved a
+        // native candidate. Keep the original diagnostic.
+        if (error instanceof OrchestraFailure && request.kind === 'prepare') throw error;
         if (++failures > 3)
           throw new OrchestraFailure(
             'gap',
