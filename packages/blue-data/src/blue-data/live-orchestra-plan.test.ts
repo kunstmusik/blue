@@ -188,6 +188,37 @@ describe('scheduled live Orchestra layout', () => {
     expect(revised.startupDependencySignature).toBe(initial.startupDependencySignature);
   });
 
+  it('retains only known startup Track reservations across removal and Undo', () => {
+    const { data, group, drumTrack } = makeLiveOrchestraFixture({ includeLead: false });
+    const id = drumTrack.getUniqueId();
+    const initial = prepareSharedScore(data, { liveOrchestra: { coldTrackSources: true } });
+    if (!initial.eligible) throw new Error(initial.reason);
+    const slots = initial.startup.liveOrchestra!.definitions.filter((d) => d.dormant);
+    const coldTrackSources = new Map(
+      slots.flatMap((d) =>
+        d.owner.kind === 'track' ? [[d.owner.trackId, d.publicId] as const] : [],
+      ),
+    );
+    expect(coldTrackSources.has(id)).toBe(true);
+    const replay = (startupTrackIds: string[]) =>
+      prepareSharedScore(data, {
+        startupTrackIds: initial.trackIds,
+        liveOrchestra: { coldTrackSources, startupTrackIds },
+      });
+    const index = group.indexOf(drumTrack);
+    group.splice(index, 1);
+    expect(replay([])).toMatchObject({ eligible: false });
+    const removed = replay([...initial.trackIds]);
+    if (!removed.eligible) throw new Error(removed.reason);
+    expect(removed.trackIds).not.toContain(id);
+    expect(removed.startupDependencySignature).toBe(initial.startupDependencySignature);
+    group.splice(index, 0, drumTrack);
+    const restored = replay([...initial.trackIds]);
+    if (!restored.eligible) throw new Error(restored.reason);
+    expect(restored.trackIds).toContain(id);
+    expect(restored.startupDependencySignature).toBe(initial.startupDependencySignature);
+  });
+
   it('does not reserve fake Track identities in a project without Track groups', () => {
     const { data } = makeLiveOrchestraFixture({ includeLead: false });
     data.getScore().splice(0);

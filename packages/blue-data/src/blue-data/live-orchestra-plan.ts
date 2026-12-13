@@ -21,6 +21,8 @@ export interface LiveOrchestraCompileOptions {
   readonly coldSources?: true | readonly number[];
   /** Reserve up to four existing instrument-free Tracks, or reproduce their supplied startup addresses. */
   readonly coldTrackSources?: true | ReadonlyMap<string, number>;
+  /** Original Track inventory for preserving dormant reservations through removal and Undo. */
+  readonly startupTrackIds?: readonly string[];
   /** Cold addresses that have been accepted by the running engine and may receive future notes. */
   readonly acceptedColdPublicIds?: ReadonlySet<number>;
   /** Confirmed embedded Track targets, keyed by the owning Track's durable ID. */

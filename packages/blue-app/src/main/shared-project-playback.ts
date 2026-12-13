@@ -156,6 +156,7 @@ function bodyDigest(instrument: unknown): string | undefined {
 function orchestraOptions(graph: Graph): LiveOrchestraCompileOptions | undefined {
   if (!graph.orchestra) return;
   return {
+    startupTrackIds: graph.startupTrackIds,
     coldSources: graph.prepared.startup.liveOrchestra?.definitions
       .filter((d) => d.dormant && d.owner.kind === 'arrangement')
       .map((d) => d.publicId),

@@ -360,13 +360,20 @@ export function createRenderSnapshot(
   }
   score.prepareTrackInstruments(compileData);
   if (liveOrchestra?.coldSources || liveOrchestra?.coldTrackSources) {
-    const emptyTrackIds = Array.from(score).flatMap((group) =>
-      group instanceof TrackLayerGroup
-        ? group
-            .filter((track) => track.getInstrument() === null)
-            .map((track) => track.getUniqueId())
-        : [],
+    const tracks = Array.from(score).flatMap((group) =>
+      group instanceof TrackLayerGroup ? Array.from(group) : [],
     );
+    const emptyTrackIds = tracks
+      .filter((track) => track.getInstrument() === null)
+      .map((track) => track.getUniqueId());
+    // Removing a Track must not renumber the running orchestra. Replay only
+    // existing reservations for absent startup Tracks, never allocate new ones.
+    if (liveOrchestra.coldTrackSources && liveOrchestra.coldTrackSources !== true) {
+      const current = new Set(tracks.map((track) => track.getUniqueId()));
+      for (const id of liveOrchestra.startupTrackIds ?? []) {
+        if (!current.has(id) && liveOrchestra.coldTrackSources.has(id)) emptyTrackIds.push(id);
+      }
+    }
     reserveLiveOrchestraSources(
       compileData,
       blueData.getArrangement().getArrangement(),

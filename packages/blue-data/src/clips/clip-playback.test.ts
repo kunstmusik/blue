@@ -109,6 +109,29 @@ function prepared(data: ReturnType<typeof fixture>['data'], clips: ClipPlaybackS
 }
 
 describe('portable Clips playback', () => {
+  it('keeps cached audio readers after reserved Orchestra and Track instruments', async () => {
+    const { data, audioSelection } = fixture();
+    const liveOrchestra = { coldSources: true, coldTrackSources: true } as const;
+    const score = prepareSharedScore(data, { liveOrchestra, layoutManifest: manifest });
+    if (!score.eligible) throw new Error(score.reason);
+    const dormant = score.startup.liveOrchestra?.definitions.filter((d) => d.dormant) ?? [];
+    expect(dormant.length).toBeGreaterThan(0);
+    const launch = await prepareClipPlaybackAsync(
+      data,
+      [audioSelection],
+      { sharedOrchestra: true, liveOrchestra, layoutManifest: manifest },
+      undefined,
+      undefined,
+      { ...score, clips: [] },
+    );
+    if (!launch.eligible) throw new Error(launch.reason);
+    const reader = launch.clips[0]!;
+    expect(reader.audioReader).toBe(true);
+    const target = reader.events[0]!.pfields[0]!;
+    expect(score.instrumentNumbers.has(target)).toBe(true);
+    expect(dormant.map((d) => d.publicId)).not.toContain(target);
+  });
+
   it.each(['events', 'p-fields'] as const)(
     'counts the AudioClip reader toward the scene-wide %s limit',
     (limit) => {

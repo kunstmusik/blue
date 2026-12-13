@@ -1861,6 +1861,10 @@ export async function prepareClipPlaybackAsync(
         undefined,
         undefined,
         options.layoutManifest,
+        options.liveMixer,
+        // Recreate the startup reservations before allocating audio readers.
+        // Otherwise a reader can target a dormant instrument's public number.
+        compiled.startup.liveOrchestra ? options.liveOrchestra : undefined,
       );
       compileData.setNchnls(getNchnls(plan.snapshot));
       compileData.setMixerEnabled(mixer.isEnabled());
