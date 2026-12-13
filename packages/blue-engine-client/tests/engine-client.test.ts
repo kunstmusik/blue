@@ -1,3 +1,4 @@
+import { CMD_ROUTE_INSPECT, CMD_ROUTE_PUBLISH } from '../src/mixer-routing-protocol';
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
@@ -126,6 +127,7 @@ import {
   BLUE_ENGINE_PROTOCOL_VERSION,
   AUTOMATION_DECIMAL_FEATURE,
   LIVE_MIXER_REVISION_FEATURE,
+  LIVE_MIXER_ROUTING_FEATURE,
   LIVE_ORCHESTRA_FEATURE,
   LIVE_ORCHESTRA_STRUCTURAL_FEATURE,
   BATCH_AUTOMATIONS_FEATURE,
@@ -742,9 +744,14 @@ describe('EngineClient', () => {
     },
   );
 
-  it.each([false, true])(
-    'recovers a lost mixer receipt or retries the same request (seen %s)',
-    async (seen) => {
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ] as const)(
+    'recovers a lost mixer receipt or retries the same request (seen %s, routed %s)',
+    async (seen, routing) => {
       const client = new EngineClient({ endpoint: 'tcp://localhost:5555' });
       await client.connect();
       const socket = mockState.requestInstances[0]!;
@@ -753,6 +760,7 @@ describe('EngineClient', () => {
           capabilities(BLUE_ENGINE_PROTOCOL_VERSION, [
             AUTOMATION_DECIMAL_FEATURE,
             LIVE_MIXER_REVISION_FEATURE,
+            ...(routing ? [LIVE_MIXER_ROUTING_FEATURE] : []),
           ]),
         ),
         encodeOkResponse(),
@@ -780,15 +788,20 @@ describe('EngineClient', () => {
         next.responses.push(receipt(seen));
         if (!seen) next.responses.push(receipt(true));
       };
-      await expect(client.publishMixerRevision(fence)).resolves.toEqual({
+      await expect(
+        routing ? client.publishMixerRouting(fence) : client.publishMixerRevision(fence),
+      ).resolves.toEqual({
         ok: true,
         receipt: { outcome: 'applied', audibleRevision: 1n, sampleFrame: 384n, order: 0 },
       });
       const recovered = mockState.requestInstances[1]!;
       expect(recovered.sent.map((message) => message[0])).toEqual(
         seen
-          ? [CMD_MIXER_REVISION_INSPECT]
-          : [CMD_MIXER_REVISION_INSPECT, CMD_MIXER_REVISION_PUBLISH],
+          ? [routing ? CMD_ROUTE_INSPECT : CMD_MIXER_REVISION_INSPECT]
+          : [
+              routing ? CMD_ROUTE_INSPECT : CMD_MIXER_REVISION_INSPECT,
+              routing ? CMD_ROUTE_PUBLISH : CMD_MIXER_REVISION_PUBLISH,
+            ],
       );
       expect(recovered.sent[0]!.subarray(5)).toEqual(socket.sent[2]!.subarray(5));
       recovered.responses.push(encodeOkResponse());
@@ -803,6 +816,8 @@ describe('EngineClient', () => {
     socket.responses.push(encodeOkResponse(capabilities()), encodeOkResponse());
     await expect(client.createEngine()).resolves.toMatchObject({ ok: true });
     expect(client.supportsLiveMixerRevision()).toBe(false);
+    expect(client.supportsLiveMixerRouting()).toBe(false);
+    await expect(client.getMixerRoutingStatus()).resolves.toMatchObject({ ok: false });
     await expect(client.getMixerRevisionStatus()).resolves.toMatchObject({ ok: false });
     expect(socket.sent).toHaveLength(2);
     socket.responses.push(encodeOkResponse());

@@ -27,6 +27,13 @@ describe('live mixer revision wire', () => {
     expect(encodeMixerRevisionCommand(fence)).toEqual(bytes.subarray(0, 44));
   });
 
+  it('preserves the bypass bit and validates unique effect ownership across both states', () => {
+    const tagged = 0x8000 | 17;
+    expect(encodeMixerRevisionCommand(fence, [[tagged]]).readUInt16LE(48)).toBe(tagged);
+    expect(() => encodeMixerRevisionCommand(fence, [[tagged], [17]])).toThrow(RangeError);
+    expect(() => encodeMixerRevisionCommand(fence, [[0x8400]])).toThrow(RangeError);
+  });
+
   it('rejects invalid identities, duplicate slots and out-of-range unsigned integers', () => {
     for (const mutation of [
       { documentId: '' },
@@ -197,6 +204,14 @@ describe('live mixer revision wire', () => {
       },
     });
     expect(() => decodeMixerRevisionStatus(encoded.subarray(0, -1))).toThrow(RangeError);
+    const bypassed = Buffer.from(encoded);
+    bypassed.writeUInt16LE(0x8002, bypassed.length - 6);
+    // Retained bypass slots are present in the chain but no longer active.
+    expect(() => decodeMixerRevisionStatus(bypassed)).toThrow(RangeError);
+    bypassed.writeUInt16LE(0, warm.length);
+    expect(decodeMixerRevisionStatus(bypassed).snapshot?.chains).toEqual([[0x8002], [1024]]);
+    bypassed.writeUInt16LE(2, bypassed.length - 2);
+    expect(() => decodeMixerRevisionStatus(bypassed)).toThrow(RangeError);
     const duplicateToken = Buffer.from(encoded);
     duplicateToken.writeUInt16LE(2, duplicateToken.length - 2);
     expect(() => decodeMixerRevisionStatus(duplicateToken)).toThrow(RangeError);

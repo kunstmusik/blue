@@ -25,6 +25,17 @@ const MAX_COMPILED_SOURCE_BYTES = 16 * 1024 * 1024;
 const FENCE_BYTES = 32;
 const MAX_U64 = (1n << 64n) - 1n;
 
+/** In live-mixer-v2 the high bit retains a bypassed effect at its chain position. */
+export const MIXER_BYPASS_TOKEN_FLAG = 0x8000;
+
+function mixerOwnerId(token: number): number {
+  if (!Number.isInteger(token) || token < 0) throw new RangeError('Invalid mixer revision entry');
+  if (token < MAX_ENTRIES) return token;
+  const slot = token - MIXER_BYPASS_TOKEN_FLAG;
+  if (slot >= 0 && slot < MAX_EFFECTS) return slot;
+  throw new RangeError('Invalid mixer revision entry');
+}
+
 export interface MixerRevisionFence {
   readonly documentId: string;
   readonly engineGeneration: bigint;
@@ -212,10 +223,11 @@ export function encodeMixerRevisionCommand(
     if (chains.length > MAX_SITES) throw new RangeError('Too many mixer revision sites');
     for (const chain of chains) {
       for (const token of chain) {
-        if (!Number.isInteger(token) || token < 0 || token >= MAX_ENTRIES || seen.has(token)) {
+        const id = mixerOwnerId(token);
+        if (seen.has(id)) {
           throw new RangeError('Invalid or repeated mixer revision entry');
         }
-        seen.add(token);
+        seen.add(id);
       }
     }
     chainBytes = 2 * (1 + chains.length + seen.size);
@@ -375,6 +387,7 @@ function decodeMixerSnapshot(
     throw new RangeError('Invalid live mixer snapshot receipt');
 
   const tokens = new Set<number>();
+  let sounding = 0;
   const chains: number[][] = [];
   for (let site = 0; site < siteCount; site += 1) {
     if (offset + 2 > bytes.length) throw new RangeError('Incomplete live mixer snapshot site');
@@ -386,15 +399,16 @@ function decodeMixerSnapshot(
     const chain = [];
     for (let i = 0; i < count; i += 1) {
       const token = bytes.readUInt16LE(offset);
-      if (token >= MAX_ENTRIES || tokens.has(token))
-        throw new RangeError('Invalid live mixer snapshot owner');
-      tokens.add(token);
+      const id = mixerOwnerId(token);
+      if (tokens.has(id)) throw new RangeError('Invalid live mixer snapshot owner');
+      tokens.add(id);
+      if (token < MAX_EFFECTS) sounding++;
       chain.push(token);
       offset += 2;
     }
     chains.push(chain);
   }
-  if ([...tokens].filter((slot) => slot < MAX_EFFECTS).length !== activeOwners) {
+  if (sounding !== activeOwners) {
     throw new RangeError('Invalid live mixer snapshot owner count');
   }
   const compilerBudget =

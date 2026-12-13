@@ -21,7 +21,7 @@ export const ORDERED_GATE_WRITE_FEATURE = 'batch-gate-writes-v1';
 /** Declared by engines supporting bounded batch automation create/update commands. */
 export const BATCH_AUTOMATIONS_FEATURE = 'batch-automations-v1';
 /** Declared by engines supporting realtime mixer revision publication. */
-export const LIVE_MIXER_REVISION_FEATURE = 'live-mixer-v1';
+export const LIVE_MIXER_REVISION_FEATURE = 'live-mixer-v2';
 export const LIVE_ORCHESTRA_FEATURE = 'live-orchestra-v1';
 /** Declared by engines accepting atomic Orchestra owner installation and withdrawal. */
 export const LIVE_ORCHESTRA_STRUCTURAL_FEATURE = 'live-orchestra-structural-v1';
@@ -107,3 +107,4 @@ export function decodeEngineCapabilitiesJson(json: string): EngineCapabilities {
     throw new EngineCapabilitiesDecodeError('Engine capabilities are not valid JSON');
   }
 }
+export const LIVE_MIXER_ROUTING_FEATURE = 'live-mixer-routing-v1';

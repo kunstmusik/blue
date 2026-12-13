@@ -25,6 +25,7 @@ import {
   LIVE_MIXER_FAILURE_FEATURE,
   LIVE_MIXER_CAPACITY_FEATURE,
   LIVE_MIXER_REVISION_FEATURE,
+  LIVE_MIXER_ROUTING_FEATURE,
   LIVE_ORCHESTRA_FEATURE,
   LIVE_ORCHESTRA_STRUCTURAL_FEATURE,
   RUNTIME_SCORE_FEATURE,
@@ -152,6 +153,20 @@ import {
   type MixerStringWrite,
   type MixerNumberWrite,
 } from './mixer-revision-protocol';
+import {
+  CMD_ROUTE_STATUS,
+  CMD_ROUTE_PREPARE,
+  CMD_ROUTE_PUBLISH,
+  CMD_ROUTE_CANCEL,
+  CMD_ROUTE_INSPECT,
+  CMD_ROUTE_CONTROL,
+  decodeMixerRoutingStatus,
+  encodeMixerRoutingControl,
+  encodeMixerRoutingPrepare,
+  type MixerRoutingControl,
+  type MixerRoutingCandidate,
+  type MixerRoutingStatus,
+} from './mixer-routing-protocol';
 
 // Status codes (from engine protocol)
 const STATUS_OK = 0x00;
@@ -736,6 +751,66 @@ export class EngineClient {
     }
   }
 
+  supportsLiveMixerRouting(): boolean {
+    return (
+      this.supportsLiveMixerRevision() &&
+      this.featureGuard(LIVE_MIXER_ROUTING_FEATURE, 'Live mixer routing').ok
+    );
+  }
+
+  async getMixerRoutingStatus(): Promise<
+    { ok: true; status: MixerRoutingStatus } | { ok: false; message: string }
+  > {
+    if (!this.supportsLiveMixerRouting())
+      return { ok: false, message: 'Live mixer routing is unavailable.' };
+    const response = await this.sendRaw(CMD_ROUTE_STATUS);
+    if (!response.ok) return { ok: false, message: response.message };
+    try {
+      return { ok: true, status: decodeMixerRoutingStatus(response.payload) };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  prepareMixerRouting(candidate: MixerRoutingCandidate) {
+    return this.sendRouteRevision(CMD_ROUTE_PREPARE, candidate.fence, () =>
+      encodeMixerRoutingPrepare(candidate),
+    );
+  }
+  publishMixerRouting(fence: MixerRevisionFence, canSend?: () => boolean) {
+    return this.sendRouteRevision(CMD_ROUTE_PUBLISH, fence, undefined, canSend);
+  }
+  cancelMixerRouting(fence: MixerRevisionFence) {
+    return this.sendRouteRevision(CMD_ROUTE_CANCEL, fence);
+  }
+  inspectMixerRouting(fence: MixerRevisionFence) {
+    return this.sendRouteRevision(CMD_ROUTE_INSPECT, fence);
+  }
+  private async sendRouteRevision(
+    command: number,
+    fence: MixerRevisionFence,
+    encode = () => encodeMixerRevisionCommand(fence),
+    canSend?: () => boolean,
+  ): Promise<MixerRevisionReply> {
+    if (!this.supportsLiveMixerRouting())
+      return { ok: false, message: 'Live mixer routing is unavailable.' };
+    let payload: Buffer;
+    try {
+      payload = encode();
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+    return this.publishWithInspection(command, fence, payload, canSend, true);
+  }
+  writeMixerRoutingControl(input: MixerRoutingControl, canSend?: () => boolean) {
+    return this.writeMixerControl(
+      CMD_ROUTE_CONTROL,
+      input.fence,
+      () => encodeMixerRoutingControl(input),
+      canSend,
+    );
+  }
+
   supportsLiveMixerRevision(): boolean {
     return this.featureGuard(LIVE_MIXER_REVISION_FEATURE, 'Live mixer revisions').ok;
   }
@@ -807,6 +882,12 @@ export class EngineClient {
     encode: () => Buffer,
     canSend?: () => boolean,
   ): Promise<MixerRevisionReply> {
+    if (
+      command >= CMD_ROUTE_PREPARE &&
+      command <= CMD_ROUTE_CONTROL &&
+      !this.supportsLiveMixerRouting()
+    )
+      return { ok: false, message: 'Live mixer routing is unavailable.' };
     const guard = this.featureGuard(LIVE_MIXER_REVISION_FEATURE, 'Live mixer revisions');
     if (!guard.ok) return guard;
     let payload: Buffer;
@@ -865,6 +946,19 @@ export class EngineClient {
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
+    return this.publishWithInspection(command, fence, payload, canSend, false);
+  }
+
+  private async publishWithInspection(
+    command: number,
+    fence: MixerRevisionFence,
+    payload: Buffer,
+    canSend: (() => boolean) | undefined,
+    routing: boolean,
+  ): Promise<MixerRevisionReply> {
+    const inspect = routing ? CMD_ROUTE_INSPECT : CMD_MIXER_REVISION_INSPECT;
+    const prepare = routing ? CMD_ROUTE_PREPARE : CMD_MIXER_REVISION_PREPARE;
+    const cancel = routing ? CMD_ROUTE_CANCEL : CMD_MIXER_REVISION_CANCEL;
     const send = async (kind: number, body: Buffer, isCurrent?: () => boolean) => {
       const { response, unreliableReply } = await this.sendRawWithTransport(
         kind,
@@ -894,14 +988,14 @@ export class EngineClient {
     };
 
     const attempt = await send(command, payload, canSend);
-    if (attempt.ok || !attempt.uncertain || command === CMD_MIXER_REVISION_INSPECT) return attempt;
-    const inspected = await send(CMD_MIXER_REVISION_INSPECT, encodeMixerRevisionCommand(fence));
+    if (attempt.ok || !attempt.uncertain || command === inspect) return attempt;
+    const inspected = await send(inspect, encodeMixerRevisionCommand(fence));
     if (!inspected.ok) return attempt;
     const { outcome } = inspected.receipt;
     if (
       outcome === 'unknown' ||
-      (outcome === 'prepared' && command !== CMD_MIXER_REVISION_PREPARE) ||
-      (outcome === 'pending' && command === CMD_MIXER_REVISION_CANCEL)
+      (outcome === 'prepared' && command !== prepare) ||
+      (outcome === 'pending' && command === cancel)
     ) {
       return send(command, payload, canSend);
     }
