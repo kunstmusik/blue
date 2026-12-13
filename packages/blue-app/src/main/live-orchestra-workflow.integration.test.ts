@@ -859,7 +859,7 @@ staged.each(lifetimes)(
     const data = BlueData.loadFromString(fixture.data.saveToString());
     reconcileMixerWithArrangement(data);
     data.setRenderEndTime(8);
-    data.getClips().launchQuantization = '1/16';
+    data.getClips().launchQuantization = '1/2';
     const {
       shared,
       ctx,
@@ -891,6 +891,11 @@ staged.each(lifetimes)(
       );
       const trackId = fixture.leadTrack.getUniqueId();
       const source = () => shared.status().tracks.find((t) => t.trackId === trackId)?.source;
+      // This checks routing through a pending Send. Reserve early in a two-beat
+      // interval so host load cannot turn it into a last-block preparation race.
+      await vi.waitFor(async () => expect((await shared.observe())!.beat % 2).toBeLessThan(1), {
+        timeout: 2000,
+      });
       expect(
         await shared.command(
           { ...shared.status().fence!, type: 'launch', sceneId: fixture.sceneId },
