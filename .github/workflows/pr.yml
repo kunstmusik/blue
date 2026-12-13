@@ -166,6 +166,7 @@ jobs:
 
       - name: Upload macOS installer
         if: matrix.target-id == 'macos-arm64'
+        timeout-minutes: 10
         uses: actions/upload-artifact@v7
         with:
           path: packages/blue-app/release/artifacts/blue-macos-arm64-${{ steps.version.outputs.app-version }}-pr${{ github.event.pull_request.number }}.dmg
@@ -176,6 +177,7 @@ jobs:
 
       - name: Upload Windows installer
         if: matrix.target-id == 'windows-x64'
+        timeout-minutes: 10
         uses: actions/upload-artifact@v7
         with:
           path: packages/blue-app/release/artifacts/blue-windows-x64-${{ steps.version.outputs.app-version }}-pr${{ github.event.pull_request.number }}.exe
@@ -186,6 +188,7 @@ jobs:
 
       - name: Upload Linux AppImage
         if: matrix.target-id == 'linux-x64'
+        timeout-minutes: 10
         uses: actions/upload-artifact@v7
         with:
           path: packages/blue-app/release/artifacts/blue-linux-x64-${{ steps.version.outputs.app-version }}-pr${{ github.event.pull_request.number }}.AppImage
@@ -196,6 +199,7 @@ jobs:
 
       - name: Upload Linux Debian package
         if: matrix.target-id == 'linux-x64'
+        timeout-minutes: 10
         uses: actions/upload-artifact@v7
         with:
           path: packages/blue-app/release/artifacts/blue-linux-x64-${{ steps.version.outputs.app-version }}-pr${{ github.event.pull_request.number }}.deb
@@ -206,6 +210,7 @@ jobs:
 
       - name: Upload diagnostics
         if: always()
+        timeout-minutes: 10
         uses: actions/upload-artifact@v7
         with:
           name: blue-${{ matrix.target-id }}-${{ steps.version.outputs.app-version }}-pr${{ github.event.pull_request.number }}-diagnostics.zip
