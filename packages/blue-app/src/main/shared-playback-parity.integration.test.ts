@@ -45,6 +45,8 @@ import { ProjectSession } from './project-session';
 import { SharedProjectPlayback } from './shared-project-playback';
 import { ProjectHistory } from './project-history';
 import { createDeferred, MockHistoryContext } from './project-history-test-support';
+import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
+import { reconcileLiveMixerCommit } from './live-mixer-commit';
 import { reconcileMixerWithArrangement, type ProjectDocumentPatch } from '../shared/project-editor';
 import { getMixerChannelSnapshotId } from '../shared/project-editor/identity';
 
@@ -140,10 +142,15 @@ it.runIf(Boolean(enabled)).each(scenarios)(
       lastPublished?: RuntimeScoreSharedCandidate;
       reviseBeforeStop = false;
       stopFences: { revision: bigint; runToken: bigint }[] = [];
+      startupStripSlots = new Map<string, number>();
 
       override async startSharedPlayback(
         options: Parameters<EngineBridge['startSharedPlayback']>[0],
       ) {
+        if (checkHistory)
+          this.startupStripSlots = new Map(
+            options.liveMixer?.routing?.strips.map(({ id, slot }) => [id, slot]),
+          );
         if (priorInput.length) {
           // These raw warm-up events bypass the live Orchestra address map.
           expect(options.csd).toMatch(/^[ \t]*instr[ \t]+1\b/m);
@@ -410,7 +417,16 @@ it.runIf(Boolean(enabled)).each(scenarios)(
     });
     const history =
       (checkHistory || compareTimeline) && !compareMaster
-        ? new ProjectHistory({ session, publishUpdated: () => shared.onProjectEdit() })
+        ? new ProjectHistory({
+            session,
+            publishUpdated: () => shared.onProjectEdit(),
+            reconciliation: checkHistory
+              ? new ProjectRuntimeReconciliation({
+                  onLiveMixerCommit: (commit) =>
+                    reconcileLiveMixerCommit(bridge, () => session.read(), commit),
+                })
+              : undefined,
+          })
         : undefined;
     const historyContext = new MockHistoryContext('shared-playback');
     const documentId = session.read().documentId!;
@@ -1165,6 +1181,34 @@ it.runIf(Boolean(enabled)).each(scenarios)(
         expect((await undo()).status).toBe('committed');
         await waitForRevision(before);
 
+        const mixer = session.read().data!.getMixer();
+        const master = mixer.getMaster();
+        const pairedSynth = mixer
+          .getAllSourceChannels()
+          .find((item) => item.getAssociation() === '1')!;
+        const independentSynth = mixer
+          .getAllSourceChannels()
+          .find((item) => item.getAssociation() === '32')!;
+        const pairedSynthId = getMixerChannelSnapshotId(pairedSynth);
+        const gateSlots = [master, pairedSynth, independentSynth].map((channel) => {
+          const slot = bridge.startupStripSlots.get(channel.getRuntimeIdentity());
+          expect(slot, channel.getName()).toBeDefined();
+          return slot!;
+        });
+        const waitForGates = (expected: [number, number, number]) =>
+          vi.waitFor(
+            async () => {
+              const result = await bridge.getClient()!.getMixerRoutingStatus();
+              if (!result.ok) throw new Error(result.message);
+              expect(
+                gateSlots.map(
+                  (slot) => result.status.strips.find((strip) => strip.slot === slot)?.gate,
+                ),
+              ).toEqual(expected);
+            },
+            { timeout: 3000 },
+          );
+        await waitForGates([1, 1, 1]);
         before = shared.status().fence!.appliedRevision;
         expect(
           (
@@ -1200,17 +1244,13 @@ it.runIf(Boolean(enabled)).each(scenarios)(
         ).toBe('committed');
         await waitForRevision(before);
         expect(bridge.lastPublished?.scoreTrackKeys).toContain(bassKey);
-        expect(await bridge.getChannel('gk_blue_mixgate_applied')).toBeGreaterThan(0);
+        await waitForGates([0, 1, 1]);
         before = shared.status().fence!.appliedRevision;
         expect((await undo()).status).toBe('committed');
         await waitForRevision(before);
+        await waitForGates([1, 1, 1]);
         expect(historyXml()).toBe(cleanXml);
 
-        const currentMixer = session.read().data!.getMixer();
-        const channel = currentMixer
-          .getAllSourceChannels()
-          .find((item) => item.getAssociation() === '1')!;
-        const previousGate = await bridge.getChannel('gk_blue_mixgate_applied');
         before = shared.status().fence!.appliedRevision;
         expect(
           (
@@ -1218,7 +1258,7 @@ it.runIf(Boolean(enabled)).each(scenarios)(
               score: { type: 'updateTrackLayerMuteSoloMode', mode: 'audio' },
               mixer: {
                 type: 'updateChannel',
-                channelId: getMixerChannelSnapshotId(channel),
+                channelId: pairedSynthId,
                 patch: { solo: true },
               },
             })
@@ -1226,10 +1266,11 @@ it.runIf(Boolean(enabled)).each(scenarios)(
         ).toBe('committed');
         await waitForRevision(before);
         expect(bridge.lastPublished?.scoreTrackKeys).toContain(bassKey);
-        expect(await bridge.getChannel('gk_blue_mixgate_applied')).toBeGreaterThan(previousGate);
+        await waitForGates([1, 1, 0]);
         before = shared.status().fence!.appliedRevision;
         expect((await undo()).status).toBe('committed');
         await waitForRevision(before);
+        await waitForGates([1, 1, 1]);
         expect(historyXml()).toBe(cleanXml);
 
         before = shared.status().fence!.appliedRevision;
