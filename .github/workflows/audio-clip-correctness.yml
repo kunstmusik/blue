@@ -65,6 +65,24 @@ jobs:
           path: ${{ runner.temp }}/live-mixer-device/workload/
           if-no-files-found: error
           retention-days: 30
+      - name: Prepare Orchestra device fixtures for both rates
+        if: matrix.target-id == 'linux-x64'
+        env:
+          BLUE_LIVE_ORCHESTRA_DEVICE_MODE: prepare
+          BLUE_LIVE_ORCHESTRA_DEVICE_PROFILE: '1'
+          BLUE_LIVE_ORCHESTRA_DEVICE_EVIDENCE_DIR: ${{ runner.temp }}/live-orchestra-device
+        shell: bash
+        run: |
+          pnpm --filter @blue/app test:performance:engine
+          cp LICENSE "$BLUE_LIVE_ORCHESTRA_DEVICE_EVIDENCE_DIR/workload/"
+      - name: Upload Orchestra fixtures for physical testing
+        if: matrix.target-id == 'linux-x64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: live-orchestra-device-projects
+          path: ${{ runner.temp }}/live-orchestra-device/workload/
+          if-no-files-found: error
+          retention-days: 30
       - name: Render a clean Score export with its Unicode original
         env:
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS: '1'

@@ -112,6 +112,28 @@ jobs:
             node packages/blue-app/scripts/verify-packaged-app.mjs --mixer-editor
           fi
 
+      - name: Exercise live Orchestra edits in the packaged app
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          export CSOUND_LIBRARY_PATH="$LIBCSOUND_PATH"
+          release=packages/blue-app/release
+          case "$RUNNER_OS" in
+            macOS) export BLUE_ELECTRON_BINARY="$release/mac-arm64/Blue.app/Contents/MacOS/Blue" ;;
+            Windows) export BLUE_ELECTRON_BINARY="$release/win-unpacked/Blue.exe" ;;
+            Linux)
+              export BLUE_ELECTRON_BINARY="$release/linux-unpacked/blue"
+              if [[ ! -x "$BLUE_ELECTRON_BINARY" ]]; then
+                export BLUE_ELECTRON_BINARY="$release/linux-unpacked/Blue"
+              fi
+              ;;
+          esac
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" node packages/blue-app/scripts/verify-live-orchestra.mjs
+          else
+            node packages/blue-app/scripts/verify-live-orchestra.mjs
+          fi
+
       - name: Stage installer artifacts
         shell: bash
         env:

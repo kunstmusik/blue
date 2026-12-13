@@ -23,6 +23,7 @@
     "test:browser:x7": "vp test --config vitest.browser.x7.config.mts --run",
     "verify:app-zoom": "node scripts/verify-app-zoom.mjs",
     "verify:effect-interface-scrollbars": "electron scripts/verify-effect-interface-scrollbars.cjs",
+    "verify:live-orchestra": "node scripts/verify-live-orchestra.mjs",
     "verify:global-history": "node scripts/verify-global-project-history.mjs",
     "verify:blueshare-session": "node scripts/verify-blueshare-session.mjs",
     "release:metadata": "node ../../scripts/release-metadata.mjs --out release-metadata.json",
