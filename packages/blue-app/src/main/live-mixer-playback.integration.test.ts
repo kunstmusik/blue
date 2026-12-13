@@ -1190,7 +1190,19 @@ aWet = kPrevious`
           const pastedEffect = findMixerEffect(project.read().data!, paste.insertedIdentity)!.entry;
           const parameterId = pastedEffect.getParameters()[0]!.getUniqueId();
           const sampleRate = initialStatus.status.sampleRate!;
-          const crossing = (scoreEntry?.frame ?? 0) + sampleRate;
+          // The reference includes this lane from Paste. Keep its first change in the
+          // future even if compiling and acknowledging the inserts took a full second.
+          const clock = await client.getMixerRevisionStatus();
+          if (!clock.ok) throw new Error(clock.message);
+          const origin = scoreEntry?.frame ?? 0;
+          const elapsed = (Number(clock.status.frame) - origin) / sampleRate;
+          const changeSeconds = Math.ceil(elapsed + 0.5);
+          const changeBeat = data
+            .getScore()
+            .getTimeContext()
+            .getTempoMap()
+            .secondsToBeats(changeSeconds);
+          const crossing = origin + changeSeconds * sampleRate;
           automationCrossing = crossing;
           expect(pasted.frame).toBeLessThan(crossing - 1024);
           expect(
@@ -1207,8 +1219,8 @@ aWet = kPrevious`
                       points: [
                         { time: 0, value: 400 },
                         { time: 0.01, value: 1200 },
-                        { time: 2, value: 1200 },
-                        { time: 2.000001, value: 1900 },
+                        { time: changeBeat, value: 1200 },
+                        { time: changeBeat + 0.000001, value: 1900 },
                       ],
                     },
                   },
