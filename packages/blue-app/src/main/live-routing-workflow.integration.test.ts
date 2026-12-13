@@ -5,7 +5,7 @@ import { vi, it, expect } from 'vite-plus/test';
 import {
   makeLiveOrchestraFixture,
   orchestraTestBodies,
-} from '../../../blue-data/src/blue-data/live-orchestra-fixtures';
+} from '../../../blue-data/src/blue-data/live-orchestra-test-fixtures';
 import { reconcileMixerWithArrangement } from '../shared/project-editor';
 import type { MixerPatch } from '../shared/project-editor/contract';
 import {

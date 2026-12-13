@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { makeLiveOrchestraFixture } from '../blue-data/live-orchestra-fixtures';
+import { makeLiveOrchestraFixture } from '../blue-data/live-orchestra-test-fixtures';
 import { GenericScore } from '../sound-objects/generic-score';
 import { TimeBehavior } from '../sound-objects/time-behavior';
 import { TimeDuration } from '../time/time-duration';

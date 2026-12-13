@@ -13,7 +13,7 @@ import {
 import {
   makeLiveOrchestraFixture,
   orchestraTestBodies,
-} from '../../../blue-data/src/blue-data/live-orchestra-fixtures';
+} from '../../../blue-data/src/blue-data/live-orchestra-test-fixtures';
 import { GenericInstrument } from '../../../blue-data/src/instruments/generic-instrument';
 import { Effect } from '../../../blue-data/src/mixer/effect';
 import { prepareSharedScore } from '../../../blue-data/src/score/runtime-score';

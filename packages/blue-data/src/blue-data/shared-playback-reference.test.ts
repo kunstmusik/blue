@@ -24,7 +24,7 @@ import {
   makeLiveOrchestraFixture,
   orchestraTestBodies,
   orchestraTestTiming,
-} from './live-orchestra-fixtures';
+} from './live-orchestra-test-fixtures';
 import {
   buildSharedPlaybackReference,
   type PerformedScoreAction,

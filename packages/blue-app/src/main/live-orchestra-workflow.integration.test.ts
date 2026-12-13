@@ -32,7 +32,7 @@ import { it, expect, vi } from 'vite-plus/test';
 import {
   makeLiveOrchestraFixture,
   orchestraTestBodies,
-} from '../../../blue-data/src/blue-data/live-orchestra-fixtures';
+} from '../../../blue-data/src/blue-data/live-orchestra-test-fixtures';
 import type { MixerPatch } from '../shared/project-editor/contract';
 import {
   getMixerChannelSnapshotId,

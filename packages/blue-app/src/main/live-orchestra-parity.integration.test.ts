@@ -12,7 +12,7 @@ import {
   makeLiveOrchestraFixture,
   orchestraTestBodies,
   orchestraTestTiming,
-} from '../../../blue-data/src/blue-data/live-orchestra-fixtures';
+} from '../../../blue-data/src/blue-data/live-orchestra-test-fixtures';
 import {
   buildSharedPlaybackReference,
   type PerformedTimelineAction,

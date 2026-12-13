@@ -16,7 +16,7 @@ import { TimeDuration } from '../time/time-duration';
 import { prepareClipPlayback } from '../clips/clip-playback';
 import { PianoRoll } from '../sound-objects/piano-roll';
 import { prepareSharedScore } from '../score/runtime-score';
-import { makeLiveOrchestraFixture, orchestraTestBodies } from './live-orchestra-fixtures';
+import { makeLiveOrchestraFixture, orchestraTestBodies } from './live-orchestra-test-fixtures';
 import { prepareLiveOrchestraCandidate } from './live-orchestra-plan';
 import { qualifyFixedCode } from './live-orchestra-fixed-bsb';
 
