@@ -1,11 +1,12 @@
 #pragma once
 
-#include "../protocol/MixerRevisionProtocol.h"
+#include "MixerRoutingPlan.h"
 
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <deque>
 #include <memory>
 #include <string>
 #include <vector>
@@ -22,6 +23,8 @@ struct MixerStartup {
   std::array<bool, MixerSendOffset> historyFree{};
   std::array<std::vector<std::string>, MixerSendOffset> controls;
   std::array<std::vector<std::string>, MixerSendOffset> strings;
+  uint16_t routeChannels = 0;
+  MixerRouteGraph routes;
 };
 
 struct MixerStringChannel {
@@ -38,7 +41,7 @@ struct MixerColdPorts {
 
 struct MixerRenderEntry {
   int slot = -1;
-  // Active, zero-input release, or dry-to-wet restoration.
+  // Active, wet-to-dry fade, or dry-to-wet fade.
   uint8_t mode = 0;
   uint64_t elapsed = 0;
   double initialGain = 1;
@@ -57,8 +60,27 @@ public:
   bool hasColdInstruments() const noexcept { return startup_.coldInstruments; }
   bool ended() const noexcept { return ended_.load(std::memory_order_acquire); }
   uint64_t completedFrame() const noexcept { return boundaryFrame_.load(std::memory_order_acquire); }
-  uint64_t orchestraMixerFence() const noexcept { return audibleRevision_.load(std::memory_order_acquire); }
-  bool changingThisBlock() const noexcept { return adopting_; } // Performer only.
+  uint64_t orchestraMixerFence() const noexcept {
+    // Routing admission proves all compiled ingress bindings are stable.
+    return hasRouting() ? ingressEpoch : audibleRevision_.load(std::memory_order_acquire);
+  }
+  bool changingThisBlock() const noexcept { return adopting_ && !hasRouting(); } // Performer only.
+  bool smoothTopology() const noexcept { return adopting_ && smoothTopology_; } // Performer only.
+  bool hasRouting() const noexcept { return startup_.routeChannels != 0; }
+  MixerRoutingStatus routingStatus();
+  MixerRevisionReceipt prepareRouting(MixerRoutingCandidate candidate, std::string_view wireBytes);
+  MixerRevisionReceipt writeRoutingControl(const MixerRoutingWrite &write);
+  bool bindRouteAudio(uint32_t channelCount, uint32_t quantum,
+                      const std::function<double *(const std::string &)> &createMeter);
+  bool routeBegin() noexcept;
+  size_t routeCount() const noexcept;
+  int routeSlot(size_t ordinal) const noexcept;
+  MixerRouteStrip routeControls(size_t slot, bool target = false) const noexcept;
+  MixerRouteSend routeSend(size_t token, bool target = false) const noexcept;
+  void routeSeed(size_t slot, size_t lane, const double *audio, size_t samples) noexcept;
+  void routeRead(size_t slot, size_t lane, double *audio, size_t samples) noexcept;
+  void routeAdd(size_t slot, size_t lane, const double *audio, size_t samples) noexcept;
+  void routeMeter(size_t slot, size_t lane, const double *audio, size_t samples, bool trigger) noexcept;
   void markColdReleased(size_t rack) noexcept {
     coldReleases_[rack].fetch_add(1, std::memory_order_release);
   }
@@ -95,13 +117,13 @@ public:
 
 private:
   enum class Stage : uint8_t { Idle, Prepared, Pending, Processing, Applied, Failed, Ended };
-  enum class Mode : uint8_t { Active, Tail, Restore, Retired };
+  enum class Mode : uint8_t { Active, FadeOut, FadeIn, Bypassed, Retired };
 
   struct Operation {
     uint16_t token;
-    bool tail;
+    bool fadingOut;
   };
-  struct Tail {
+  struct FadeOut {
     uint16_t token;
     size_t site;
     std::vector<uint16_t> successors;
@@ -122,10 +144,16 @@ private:
   };
   struct RenderPlan {
     MixerChains authored;
+    std::unique_ptr<MixerRoutingPlan> routes;
     uint16_t audibleOwners = 0;
+    bool smoothTopology = false;
     std::array<bool, MixerSendOffset> activeTokens{};
+    std::array<bool, MixerSendOffset> bypassedTokens{};
+    bool ownsProcessor(size_t token) const noexcept {
+      return token < MixerSendOffset && (activeTokens[token] || bypassedTokens[token]);
+    }
     // A move keeps control custody. Detachment invalidates the old live
-    // incarnation even if Undo later reattaches that processor's DSP state.
+    // incarnation even when bypass retains the processor's DSP state.
     std::array<uint64_t, MixerSendOffset> incarnations{};
     std::vector<ScopedValue> initialControls;
     std::array<int8_t, MixerSendOffset> coldRack;
@@ -134,10 +162,10 @@ private:
     std::vector<uint16_t> coldFresh;
     std::vector<std::pair<std::string, double *>> automationPorts;
     std::vector<std::vector<Operation>> sites;
-    std::vector<Tail> tails;
+    std::vector<FadeOut> fadeOuts;
     std::vector<uint16_t> detach;
     std::vector<uint16_t> attach;
-    std::vector<uint16_t> reactivate;
+    std::vector<uint16_t> discard;
   };
   struct Owner {
     Mode mode = Mode::Active;
@@ -171,15 +199,22 @@ private:
     MixerRevisionReceipt receipt;
   };
 
+  MixerRevisionReceipt prepareCandidate(MixerRevisionCandidate candidate,
+                                         std::optional<MixerRouteGraph> routes);
+  void consumeRoutingWrites() noexcept;
+  uint64_t routeBlockRevision() const noexcept;
+  double *routeLane(size_t slot, size_t lane, size_t samples) noexcept;
   MixerRevisionReceipt current(const MixerRevisionFence &fence) const;
   MixerRevisionReceipt result(const MixerRevisionFence &fence, MixerOutcome outcome,
                               const char *detail = "") const;
   bool owns(const MixerRevisionFence &fence) const noexcept;
   void remember(const MixerRevisionFence &fence, MixerRevisionReceipt receipt);
   void collect();
-  std::unique_ptr<RenderPlan> makePlan(MixerRevisionCandidate candidate, MixerOutcome &failure,
+  std::unique_ptr<RenderPlan> makePlan(MixerRevisionCandidate candidate,
+                                       std::optional<MixerRouteGraph> routes, MixerOutcome &failure,
                                        std::string &detail, MixerRevisionReceipt &diagnostic);
-  bool reserveCold(RenderPlan &next, const std::vector<MixerColdDescriptor> &effects,
+  static bool movedSurvivingEntry(const RenderPlan &before, const RenderPlan &after);
+  bool reserveCold(RenderPlan &next, const std::vector<MixerColdDescriptor> &effects, uint64_t now,
                    MixerOutcome &failure, std::string &detail, MixerRevisionReceipt &diagnostic);
   void adopt() noexcept;
   void consumeScopedWrite() noexcept;
@@ -192,6 +227,56 @@ private:
   void refreshDrains() noexcept;
   void recordBoundary(uint64_t revision) noexcept;
   bool expired(const Owner &owner) const noexcept;
+
+  static constexpr uint64_t ingressEpoch = 1;
+  struct RouteWrite {
+    uint64_t revision = 0;
+    uint64_t incarnation = 0;
+    uint64_t sequence = 0;
+    uint16_t token = 0;
+    MixerRouteControl kind = MixerRouteControl::Send;
+    double value = 0;
+  };
+  struct RouteOverride {
+    uint64_t revision = UINT64_MAX;
+    double value = 0;
+  };
+  struct RouteGate {
+    uint64_t incarnation = 0;
+    double current = 1;
+  };
+  struct RouteMeter {
+    double *rms = nullptr;
+    double *peak = nullptr;
+    uint64_t incarnation = 0;
+    uint64_t samples = 0;
+    double squares = 0;
+    double maximum = 0;
+  };
+  struct RetainedRouteRequest {
+    uint64_t request = 0;
+    std::string payload;
+  };
+  std::deque<RetainedRouteRequest> routeRequests_;
+  size_t routeRequestBytes_ = 0;
+  static constexpr size_t routeQueueCapacity = 128;
+  std::array<RouteWrite, routeQueueCapacity> routeWrites_;
+  std::atomic<uint64_t> routeWrite_{0};
+  std::atomic<uint64_t> routeRead_{0};
+  std::array<std::array<uint64_t, 2>, MixerSendOffset> lastSendSequence_{};
+  std::array<std::array<uint64_t, 3>, MixerMaxStrips> lastStripSequence_{};
+  std::array<std::array<RouteOverride, 2>, MixerSendOffset> sendOverrides_{};
+  std::array<std::array<RouteOverride, 3>, MixerMaxStrips> stripOverrides_{};
+  std::array<bool, MixerMaxStrips> compiledRouteSlots_{};
+  std::array<RouteGate, MixerMaxStrips> routeStripGates_{};
+  std::array<RouteGate, MixerSendOffset> routeSendGates_{};
+  double routeGateStep_ = 0;
+  std::array<uint64_t, MixerMaxStrips> stripIncarnations_{};
+  std::array<uint64_t, MixerSendOffset> sendIncarnations_{};
+  std::vector<double> routeAudio_;
+  std::vector<RouteMeter> routeMeters_;
+  uint16_t routeSlots_ = 0;
+  uint32_t routeQuantum_ = 0;
 
   const uint64_t generation_;
   const MixerStartup startup_;
@@ -228,7 +313,6 @@ private:
   uint64_t preparedFrame_ = 0;
   uint64_t appliedFrame_ = 0;
   const char *applyFailure_ = "";
-  uint64_t drainFrames_ = 0;
   uint64_t fadeFrames_ = 0;
 
   // A lock-free post-block snapshot, separate from current in-flight state.
@@ -256,6 +340,7 @@ private:
   bool mixerVisited_ = false;
   bool controlsPrepared_ = false;
   bool adopting_ = false;
+  bool smoothTopology_ = false;
 };
 
 } // namespace blue

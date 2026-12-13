@@ -1,3 +1,12 @@
+opcode StereoFade, a, a
+  setksmps 1
+  aOrdinal xin
+  kOrdinal downsamp aOrdinal
+  kGain = limit((@LAST_FADE_SAMPLE@ - kOrdinal) / 440, 0, 1)
+  aGain = kGain
+  xout aGain
+endop
+
 instr 100
   kFrame = (timeinstk() - 1) * ksmps
   aLeft oscili 0.125, 137
@@ -6,6 +15,12 @@ instr 100
     if kFrame < @LAST_STEREO@ then
       aLeft = aLeft * 0.5
       aRight = aRight * 0.125
+    else
+      aPhase phasor sr / ksmps
+      aOrdinal = kFrame + int(aPhase * ksmps + 0.5) % ksmps
+      aRemaining StereoFade aOrdinal
+      aLeft = aLeft + (aLeft * 0.5 - aLeft) * aRemaining
+      aRight = aRight + (aRight * 0.125 - aRight) * aRemaining
     endif
     aRight = aRight * 0.5
   else

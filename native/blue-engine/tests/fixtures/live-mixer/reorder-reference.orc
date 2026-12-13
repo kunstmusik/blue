@@ -1,3 +1,11 @@
+opcode FixtureWet, a, a
+  setksmps 1
+  aPosition xin
+  kPosition downsamp aPosition
+  aValue = limit(kPosition, 0, 440) / 440
+  xout aValue
+endop
+
 instr 100
   kFrame = (timeinstk() - 1) * ksmps
   aLeft = gaFirstL
@@ -10,19 +18,24 @@ instr 100
     aOtherL, aOtherR Shape aOtherL, aOtherR
   endif
 
-  aEchoL = aLeft
-  aEchoR = aRight
-  if kFrame >= @REMOVE@ && kFrame < @RESTORE_TAIL@ then
-    aEchoL = 0
-    aEchoR = 0
-  endif
-  aWetL, aWetR FirstEcho aEchoL, aEchoR
-  if kFrame >= @REMOVE@ && kFrame < @RESTORE_TAIL@ then
-    aLeft = aLeft + aWetL
-    aRight = aRight + aWetR
-  else
-    aLeft = aWetL
-    aRight = aWetR
+  aPhase phasor sr / ksmps
+  aTime = kFrame + int(aPhase * ksmps + 0.5) % ksmps
+  if kFrame < @REMOVE@ + 441 || kFrame >= @RESTORE_TAIL@ then
+    aWetL, aWetR FirstEcho aLeft, aRight
+    if kFrame >= @RESTORE_TAIL@ && kFrame < @RESTORE_TAIL@ + 441 then
+      aGain FixtureWet aTime - @RESTORE_TAIL@
+    elseif kFrame >= @REMOVE@ && kFrame < @RESTORE_TAIL@ then
+      aGain FixtureWet @REMOVE@ + 440 - aTime
+    else
+      aGain = 1
+    endif
+    if kFrame < @REMOVE@ || kFrame >= @RESTORE_TAIL@ + 441 then
+      aLeft = aWetL
+      aRight = aWetR
+    else
+      aLeft = aLeft + (aWetL - aLeft) * aGain
+      aRight = aRight + (aWetR - aRight) * aGain
+    endif
   endif
 
   aSendL = aLeft * 0.25

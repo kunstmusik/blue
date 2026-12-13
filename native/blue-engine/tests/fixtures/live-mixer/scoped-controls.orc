@@ -53,10 +53,10 @@ Mix:
   if kCount > 0 then
     kSlot, kMode, kElapsed, kInitialGain blueMixerEntry 0, 0
     if kSlot >= 0 then
-      if kMode == 1 then
-        aWet perf objects[kSlot], aZero
+      if kMode != 0 then
+        aWet perf objects[kSlot], aLeft
         aGain blueMixerGain kMode, kElapsed, kInitialGain
-        aLeft = aLeft + aWet * aGain
+        aLeft += (aWet - aLeft) * aGain
       else
         aLeft perf objects[kSlot], aLeft
       endif
@@ -67,10 +67,10 @@ Mix:
   if kCount > 0 then
     kSlot, kMode, kElapsed, kInitialGain blueMixerEntry 1, 0
     if kSlot >= 0 then
-      if kMode == 1 then
-        aWet perf objects[kSlot], aZero
+      if kMode != 0 then
+        aWet perf objects[kSlot], aRight
         aGain blueMixerGain kMode, kElapsed, kInitialGain
-        aRight = aRight + aWet * aGain
+        aRight += (aWet - aRight) * aGain
       else
         aRight perf objects[kSlot], aRight
       endif

@@ -25,10 +25,10 @@ Perform:
     kEntry, kMode, kElapsed, kInitial blueMixerEntry 0, 0
     if kEntry == 0 then
       if kMode == 1 then
-        aWetL, aWetR perf object, aZero, aZero
+        aWetL, aWetR perf object, aLeft, aRight
         aGain blueMixerGain kMode, kElapsed, kInitial
-        aLeft += aWetL * aGain
-        aRight += aWetR * aGain
+        aLeft = aLeft + (aWetL - aLeft) * aGain
+        aRight = aRight + (aWetR - aRight) * aGain
       else
         aLeft, aRight perf object, aLeft, aRight
       endif

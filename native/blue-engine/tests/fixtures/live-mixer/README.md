@@ -28,18 +28,16 @@ in this directory are original Blue Engine test code.
 The normal test renders the native mixer under Csound's dummy output and checks
 its exact stereo PCM against a separately written flat Csound orchestra using
 the actual applied frames. The same session moves an effect across a send,
-cuts an echo to a zero-input tail, restores that echo, moves the waveshaper
+bypasses an echo, resumes that echo, moves the waveshaper
 across strips, and restores the initial order. A misplaced send tap produces
-different PCM. The tail test captures the ten-second drain at 44.1 kHz and 64
-samples per control block. Its direct stock reference computes the final
-10-millisecond fade at one sample per iteration. An early cutoff and duplicated
+different PCM. The tail test captures the 10 ms wet-to-dry transition at 44.1 kHz and 64
+samples per control block. Its direct stock reference computes the fade at one sample per iteration. An early cutoff and duplicated
 tail each change the result. Both tests use the native pre-device capture.
 
 The warm reactivation test performs 140 remove and restore cycles using the
 same precompiled, history-free processor and fresh control values. It steps
 the native release clock between stock 64-sample blocks. The scope is the
-explicitly verified history-free startup definitions. Stateful effects can
-reattach while draining, and a request for expired stateful storage is refused.
+explicitly verified history-free startup definitions. Bypass preserves stateful storage. Undo after removal requires a fresh instance.
 
 | State | Owner and transition |
 | --- | --- |
@@ -47,7 +45,7 @@ reattach while draining, and a request for expired stateful storage is refused.
 | Pending | The performance thread can claim it at the next block, or the control side can cancel before the claim. |
 | Processing | The mixer reads the candidate in the same original Csound instance. It confirms processing at the end of the mixer instrument. |
 | Applied | The completion publishes the actual block frame and revision. The control side records the outcome and releases the prior render plan. |
-| Draining | An omitted owner receives zero input at its previous boundary. Expiry follows the native sample clock. |
+| Fading | Wet and dry share the live input for 10 ms. Bypass pauses the processor and removal releases it. |
 | Ended | The running instance closes the slot. The prior applied receipts stay queryable until this generation is destroyed. |
 
 ## Stock same-instance cold research
@@ -61,7 +59,7 @@ sample through both insertions. An invalid delay initialization and a
 deliberate control alias collision leave the prior chain audible. The
 restoration test recycles the same physical rack through 40 stateful restores
 with different initial values. It also exercises a live numeric edit, a
-file-selector-style string edit, frozen tail values and a first-block Undo.
+file-selector-style string edit, frozen controls during bypass and a fade back to wet.
 The October and December Csound builds pass the two tests.
 
 The native sidecar admits the bank when Blue's generated marker and the stock
@@ -145,8 +143,8 @@ until the performance ends.
 
 The scoped control test uses two separately bound stock Csound effects and an
 independent PCM calculation. Moving one effect carries its numeric and string
-values. The removed owner continues with its previous string value during the
-drain. Its prepared restoration applies the current values before the first
+values. The bypassed owner keeps its previous string value during the
+fade. Its prepared restoration applies the current values before the first
 restored block. The string fixture makes the rendered waveform depend on a
 file-selector-style value's bytes. This proves string delivery and ownership.
 Effects that reopen or initialize media at Csound i-time still require a

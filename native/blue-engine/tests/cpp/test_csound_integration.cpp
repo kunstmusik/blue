@@ -3170,8 +3170,7 @@ int main(int argc, char **argv) {
     if (mode == "--shared-playback-host-only") {
       if (!Loader::scoreHostApi() || !Loader::csoundGetSpout) return kCtestSkipReturnCode;
       checkSharedPlaybackOriginalHost();
-      if (blue::liveOrchestraQualificationEnabled())
-        checkSharedOrchestraHelperClock();
+      checkSharedOrchestraHelperClock();
       checkSharedAllocationSuppression();
       checkSharedPlaybackAudibleFieldTime();
       checkSharedLegatoEntryAgainstStock();

@@ -31,22 +31,17 @@ Mix:
   if kCount > 0 then
     kEntry, kMode, kElapsed, kGain blueMixerEntry 0, 0
     if kEntry != -1 then
-      if kMode == 1 then
-        aInputL = 0
-        aInputR = 0
-      else
-        aInputL = aLeft
-        aInputR = aRight
-      endif
+      aInputL = aLeft
+      aInputR = aRight
       if kEntry == -2 then
         aWetL, aWetR perf blueMixerCold0, aInputL, aInputR
       else
         aWetL, aWetR perf original, aInputL, aInputR
       endif
-      if kMode == 1 then
-        aGain blueMixerGain kMode, kElapsed, kGain
-        aLeft = aLeft + aWetL * aGain
-        aRight = aRight + aWetR * aGain
+      if kMode != 0 then
+        aFade blueMixerGain kMode, kElapsed, kGain
+        aLeft += (aWetL - aLeft) * aFade
+        aRight += (aWetR - aRight) * aFade
       else
         aLeft = aWetL
         aRight = aWetR

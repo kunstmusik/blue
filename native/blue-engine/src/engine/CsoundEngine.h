@@ -1,7 +1,7 @@
 #pragma once
 
 #include "csound/CsoundTypes.h"
-#include "protocol/MixerRevisionProtocol.h"
+#include "protocol/MixerRoutingProtocol.h"
 #include "protocol/RuntimeScoreProtocol.h"
 #include "protocol/OrchestraRevisionProtocol.h"
 #include "EditorOpenGapDiagnostics.h"
@@ -111,6 +111,9 @@ struct MeterChannelValues {
   std::string csdKey;
   std::vector<double> rms;
   std::vector<double> peak;
+  // Dynamic return keys are exported with their confirmed incarnation.
+  bool routeMeter = false;
+  uint64_t routeIncarnation = 0;
 };
 
 // Race-safe meter telemetry handoff: the perform thread samples the meter
@@ -208,9 +211,12 @@ public:
 
   MixerRevisionStatus mixerRevisionStatus() const;
   MixerRevisionReceipt prepareMixerRevision(MixerRevisionCandidate candidate);
-  MixerRevisionReceipt publishMixerRevision(const MixerRevisionFence &fence);
-  MixerRevisionReceipt cancelMixerRevision(const MixerRevisionFence &fence);
-  MixerRevisionReceipt inspectMixerRevision(const MixerRevisionFence &fence);
+  MixerRevisionReceipt publishMixerRevision(const MixerRevisionFence &fence, bool routing = false);
+  MixerRevisionReceipt cancelMixerRevision(const MixerRevisionFence &fence, bool routing = false);
+  MixerRevisionReceipt inspectMixerRevision(const MixerRevisionFence &fence, bool routing = false);
+  MixerRoutingStatus mixerRoutingStatus() const;
+  MixerRevisionReceipt prepareMixerRouting(MixerRoutingCandidate candidate, std::string_view bytes);
+  MixerRevisionReceipt writeMixerRoutingControl(const MixerRoutingWrite &write);
   MixerRevisionReceipt writeScopedMixerControl(const MixerScopedWrite &write);
 
   // Verification only. Arm once, after compilation and before starting performance.
@@ -337,6 +343,7 @@ private:
     std::string csdKey;
     std::vector<double *> rmsPointers;
     std::vector<double *> peakPointers;
+    int routeSlot = -1;
   };
   std::vector<MeterChannelPointerGroup> meterLayout_;
   static constexpr size_t kMeterBufferSlots = 3;

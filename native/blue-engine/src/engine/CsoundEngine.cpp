@@ -410,6 +410,10 @@ bool CsoundEngine::compileOrc(const std::string &orc, ChannelWriteReceipt *recom
     setLastError("Invalid live mixer startup manifest");
     return false;
   }
+  if (mixerStartup.routeChannels && !liveMixerHostBuilt()) {
+    setLastError("Live mixer routing is unavailable for this session");
+    return false;
+  }
   if (wasRunning && (liveMixer_ || mixerDeclaration == MixerStartupResult::Valid)) {
     setLastError("Live mixer orchestras require a fresh performance");
     return false;
@@ -1003,19 +1007,39 @@ MixerRevisionReceipt CsoundEngine::prepareMixerRevision(MixerRevisionCandidate c
   return liveMixer_->prepare(std::move(candidate));
 }
 
-MixerRevisionReceipt CsoundEngine::publishMixerRevision(const MixerRevisionFence &fence) {
+MixerRevisionReceipt CsoundEngine::publishMixerRevision(const MixerRevisionFence &fence, bool routing) {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
-  return liveMixer_ ? liveMixer_->publish(fence) : missingMixer(fence);
+  return liveMixer_ && liveMixer_->hasRouting() == routing ? liveMixer_->publish(fence) : missingMixer(fence);
 }
 
-MixerRevisionReceipt CsoundEngine::cancelMixerRevision(const MixerRevisionFence &fence) {
+MixerRevisionReceipt CsoundEngine::cancelMixerRevision(const MixerRevisionFence &fence, bool routing) {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
-  return liveMixer_ ? liveMixer_->cancel(fence) : missingMixer(fence);
+  return liveMixer_ && liveMixer_->hasRouting() == routing ? liveMixer_->cancel(fence) : missingMixer(fence);
 }
 
-MixerRevisionReceipt CsoundEngine::inspectMixerRevision(const MixerRevisionFence &fence) {
+MixerRevisionReceipt CsoundEngine::inspectMixerRevision(const MixerRevisionFence &fence, bool routing) {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
-  return liveMixer_ ? liveMixer_->inspect(fence) : missingMixer(fence);
+  return liveMixer_ && liveMixer_->hasRouting() == routing ? liveMixer_->inspect(fence) : missingMixer(fence);
+}
+
+MixerRoutingStatus CsoundEngine::mixerRoutingStatus() const {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  return liveMixer_ ? liveMixer_->routingStatus() : MixerRoutingStatus{};
+}
+
+MixerRevisionReceipt CsoundEngine::prepareMixerRouting(MixerRoutingCandidate candidate, std::string_view bytes) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  if (!liveMixer_)
+    return missingMixer(candidate.mixer.fence);
+  std::unique_lock<std::mutex> compiler(coldInstallMutex_, std::defer_lock);
+  if (!candidate.mixer.cold.empty() && liveMixer_->hasColdBank())
+    compiler.lock();
+  return liveMixer_->prepareRouting(std::move(candidate), bytes);
+}
+
+MixerRevisionReceipt CsoundEngine::writeMixerRoutingControl(const MixerRoutingWrite &write) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  return liveMixer_ ? liveMixer_->writeRoutingControl(write) : missingMixer(write.fence);
 }
 
 MixerRevisionReceipt CsoundEngine::writeScopedMixerControl(const MixerScopedWrite &write) {
@@ -1196,6 +1220,19 @@ bool CsoundEngine::start() {
     exampleMasterCapture_ = std::move(stream);
   }
 
+  if (liveMixer_ && liveMixer_->hasRouting() &&
+      !liveMixer_->bindRouteAudio(CsoundLoader::csoundGetChannels(csound_, 0), ksmps_,
+          [this](const auto &name) -> double * {
+            void *pointer = nullptr;
+            const auto kind = csound::CSOUND_CONTROL_CHANNEL | csound::CSOUND_OUTPUT_CHANNEL;
+            return CsoundLoader::csoundGetChannelPtr(csound_, &pointer, name.c_str(), kind) ==
+                csound::CSOUND_SUCCESS ? static_cast<double *>(pointer) : nullptr;
+          })) {
+    running_.store(false);
+    setLastError("The mixer routing layout does not fit the compiled Csound audio buffers");
+    return false;
+  }
+
   if (!rebuildControlChannelCache()) {
     running_.store(false);
     return false;
@@ -1239,7 +1276,7 @@ bool CsoundEngine::start() {
 
   if (auto *layout = runtimeScore_ ? runtimeScore_->orchestraLayout() : nullptr;
       layout && layout->ready() && runtimeScore_->isShared() &&
-      !runtimeScore_->isStockScore() && liveOrchestraQualificationEnabled()) {
+      !runtimeScore_->isStockScore()) {
     const auto owner = runtimeScore_->owner();
     orchestra_ = std::make_unique<OrchestraRevisionPublication>(owner.sessionId, owner.generation,
         [this, layout](const auto &intent) {
@@ -2367,6 +2404,13 @@ void CsoundEngine::rebuildMeterLayout(
         }
       }
     }
+    if (liveMixer_ && liveMixer_->hasRouting() && group.csdKey.rfind("route_", 0) == 0) {
+      const auto number = std::string_view(group.csdKey).substr(6);
+      uint16_t slot = 0;
+      const auto parsed = std::from_chars(number.data(), number.data() + number.size(), slot);
+      if (parsed.ec == std::errc{} && parsed.ptr == number.data() + number.size() && slot < MixerMaxStrips)
+        group.routeSlot = slot;
+    }
     meterLayout_.push_back(std::move(group));
   }
 
@@ -2378,6 +2422,7 @@ void CsoundEngine::rebuildMeterLayout(
     meterBufferSlots_[i].channels.resize(meterLayout_.size());
     for (size_t g = 0; g < meterLayout_.size(); ++g) {
       meterBufferSlots_[i].channels[g].csdKey = meterLayout_[g].csdKey;
+      meterBufferSlots_[i].channels[g].routeMeter = meterLayout_[g].routeSlot >= 0;
       meterBufferSlots_[i].channels[g].rms.assign(static_cast<size_t>(meterLayoutNchnls_), 0.0);
       meterBufferSlots_[i].channels[g].peak.assign(static_cast<size_t>(meterLayoutNchnls_), 0.0);
     }
@@ -2447,6 +2492,11 @@ void CsoundEngine::captureMeterValuesIfDue(
   for (size_t g = 0; g < numGroups; ++g) {
     const auto &group = meterLayout_[g];
     auto &channel = slot.channels[g];
+    if (channel.routeMeter) {
+      channel.routeIncarnation = liveMixer_->routeControls(static_cast<size_t>(group.routeSlot)).incarnation;
+      if (!channel.routeIncarnation)
+        continue;
+    }
     for (int c = 0; c < nchnls; ++c) {
       double r = group.rmsPointers[c] ? *group.rmsPointers[c] : 0.0;
       if (!std::isfinite(r) || r < 0.0) {
@@ -2493,7 +2543,19 @@ std::shared_ptr<const MeterValuesSnapshot> CsoundEngine::getMeterValuesSnapshot(
         break;
       }
     }
-    cachedReaderSnapshot_ = std::make_shared<MeterValuesSnapshot>(meterBufferSlots_[meterReadSlot_]);
+    const auto &captured = meterBufferSlots_[meterReadSlot_];
+    auto filtered = std::make_shared<MeterValuesSnapshot>();
+    filtered->captureCount = captured.captureCount;
+    filtered->sampleFrames = captured.sampleFrames;
+    filtered->nchnls = captured.nchnls;
+    for (const auto &channel : captured.channels) {
+      if (channel.routeMeter && !channel.routeIncarnation)
+        continue;
+      auto &copy = filtered->channels.emplace_back(channel);
+      if (channel.routeMeter)
+        copy.csdKey += "_" + std::to_string(channel.routeIncarnation);
+    }
+    cachedReaderSnapshot_ = std::move(filtered);
   }
   return cachedReaderSnapshot_;
 }

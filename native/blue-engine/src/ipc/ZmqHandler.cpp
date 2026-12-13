@@ -643,6 +643,54 @@ bool ZmqHandler::processOne() {
                 break;
             }
 
+            case Command::MIXER_ROUTING_STATUS:
+                resp = req.payload.empty()
+                    ? Response::ok(serializeMixerRoutingStatus(engine_.mixerRoutingStatus()))
+                    : Response::error("Invalid live mixer routing status query");
+                break;
+
+            case Command::MIXER_ROUTING_PREPARE: {
+                MixerRoutingCandidate candidate;
+                const auto validColdText = [](const MixerColdDescriptor &effect) {
+                    return isValidUtf8(effect.definition) &&
+                        std::all_of(effect.strings.begin(), effect.strings.end(), [](const auto &port) {
+                            return isValidUtf8(port.second);
+                        });
+                };
+                resp = parseMixerRoutingCandidate(req.payload, candidate) &&
+                        std::all_of(candidate.mixer.cold.begin(), candidate.mixer.cold.end(), validColdText)
+                    ? Response::ok(serializeMixerReceipt(engine_.prepareMixerRouting(std::move(candidate), req.payload)))
+                    : Response::error("Invalid live mixer routing candidate");
+                break;
+            }
+
+            case Command::MIXER_ROUTING_PUBLISH:
+            case Command::MIXER_ROUTING_CANCEL:
+            case Command::MIXER_ROUTING_INSPECT: {
+                MixerRevisionFence fence;
+                if (!parseMixerFence(req.payload, fence, req.command == Command::MIXER_ROUTING_INSPECT)) {
+                    resp = Response::error("Invalid live mixer routing fence");
+                    break;
+                }
+                MixerRevisionReceipt receipt;
+                if (req.command == Command::MIXER_ROUTING_PUBLISH)
+                    receipt = engine_.publishMixerRevision(fence, true);
+                else if (req.command == Command::MIXER_ROUTING_CANCEL)
+                    receipt = engine_.cancelMixerRevision(fence, true);
+                else
+                    receipt = engine_.inspectMixerRevision(fence, true);
+                resp = Response::ok(serializeMixerReceipt(receipt));
+                break;
+            }
+
+            case Command::MIXER_ROUTING_CONTROL: {
+                MixerRoutingWrite write;
+                resp = parseMixerRoutingWrite(req.payload, write)
+                    ? Response::ok(serializeMixerReceipt(engine_.writeMixerRoutingControl(write)))
+                    : Response::error("Invalid live mixer routing control");
+                break;
+            }
+
             case Command::SET_CHANNEL: {
                 // payload: name\0 + double value (8 bytes)
                 size_t nameLen = std::strlen(req.payload.c_str());

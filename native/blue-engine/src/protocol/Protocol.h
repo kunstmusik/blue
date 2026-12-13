@@ -62,7 +62,7 @@ enum class Command : uint8_t {
     RUNTIME_SCORE_SHARED_CONTROL = 0x37,
     RUNTIME_SCORE_SHARED_READ = 0x38,
 
-    // Optional live-mixer-v1 commands (MixerRevisionProtocol.h).
+    // Optional live-mixer-v2 commands (MixerRevisionProtocol.h).
     MIXER_REVISION_STATUS  = 0x40,
     MIXER_REVISION_PREPARE = 0x41,
     MIXER_REVISION_PUBLISH = 0x42,
@@ -70,6 +70,14 @@ enum class Command : uint8_t {
     MIXER_REVISION_INSPECT = 0x44,
     MIXER_REVISION_STRING = 0x45,
     MIXER_REVISION_NUMERIC = 0x46,
+
+    // Optional live-mixer-routing-v1 commands (MixerRoutingProtocol.h).
+    MIXER_ROUTING_STATUS  = 0x47,
+    MIXER_ROUTING_PREPARE = 0x48,
+    MIXER_ROUTING_PUBLISH = 0x49,
+    MIXER_ROUTING_CANCEL  = 0x4a,
+    MIXER_ROUTING_INSPECT = 0x4b,
+    MIXER_ROUTING_CONTROL = 0x4c,
 
     ORCHESTRA_REVISION_STATUS = 0x50,
     ORCHESTRA_REVISION_PREPARE = 0x51,

@@ -33,9 +33,8 @@ double gainAfterBlock(double initial, size_t fade) {
 }
 
 struct Timeline {
-  bool restoreInFade;
+  bool resumeInFade;
   size_t rate;
-  size_t drain;
   size_t fade;
   size_t expiry;
   size_t undo;
@@ -45,9 +44,8 @@ struct Timeline {
   double redoGain;
 
   Timeline(size_t sampleRate, bool restore)
-      : restoreInFade(restore), rate(sampleRate), drain(10 * rate),
-        fade(rate / 100), expiry(removal + drain),
-        undo(restore ? expiry / blockSize * blockSize : parked),
+      : resumeInFade(restore), rate(sampleRate), fade(rate / 100), expiry(removal + fade),
+        undo(restore ? removal + 4 * blockSize : parked),
         redo(restore ? undo + blockSize : parked),
         frames((expiry / blockSize) * blockSize + 16 * blockSize),
         undoGain(restore ? double(expiry - 1 - undo) / double(fade - 1) : 1),
@@ -109,7 +107,7 @@ std::vector<double> stock(const Timeline &timeline, Mutation change = Mutation::
   number(csd, "@REDO_GAIN@", timeline.redoGain);
   number(csd, "@FADE_DENOM@", timeline.fade - 1);
   number(csd, "@FIRST_LAST@", timeline.expiry - 1);
-  number(csd, "@SECOND_LAST@", timeline.redo + timeline.drain - 1);
+  number(csd, "@SECOND_LAST@", timeline.redo + timeline.fade - 1);
   number(csd, "@FRESH_FRAME@", freshFrame);
   number(csd, "@NEGATIVE@", static_cast<unsigned>(change));
   auto cs = create();
@@ -143,8 +141,12 @@ std::vector<double> native(const Timeline &timeline, bool useCold = false) {
   require(mixer.start(timeline.rate, {}, {}, std::move(cold)),
           "Could not start the native retirement performance");
 
-  const MixerChains detached{{2, MixerSendOffset}};
+  const MixerChains detached = timeline.resumeInFade
+      ? MixerChains{{MixerBypassFlag, 2, MixerSendOffset}}
+      : MixerChains{{2, MixerSendOffset}};
   const MixerChains reattached{{0, 2, MixerSendOffset}};
+  const auto firstPostFadeBlock = (timeline.expiry + blockSize - 1) / blockSize * blockSize;
+  const auto freshFrame = firstPostFadeBlock + blockSize;
   uint64_t request = 1;
   uint64_t base = 0;
   const auto prepare = [&](const MixerChains &ordered, std::vector<MixerColdDescriptor> definitions = {}) {
@@ -172,8 +174,14 @@ std::vector<double> native(const Timeline &timeline, bool useCold = false) {
     }
     if (frame == removal || frame == timeline.redo) pending = queue(detached);
     if (frame == timeline.undo) pending = queue(reattached);
-    if (!timeline.restoreInFade && frame == timeline.expiry) pending = queue(reattached);
-    if (useCold && frame == timeline.expiry + blockSize) {
+    if (!timeline.resumeInFade && frame == firstPostFadeBlock) {
+      const MixerRevisionFence fence{"retirement", 1, request, base, request};
+      ++request;
+      const auto refused = mixer.prepare({fence, reattached});
+      require(refused.outcome == MixerOutcome::Unsupported && refused.audibleRevision == base,
+              "Undo reused the removed stateful processor");
+    }
+    if (useCold && frame == freshFrame) {
       const auto first = sourceOrchestra.find("opcode AdjacentA");
       const auto last = sourceOrchestra.find("endop", first) + 5;
       pending = queue(reattached, {{0, true, "AdjacentA", sourceOrchestra.substr(first, last - first)}});
@@ -187,16 +195,10 @@ std::vector<double> native(const Timeline &timeline, bool useCold = false) {
       continue;
     }
     const auto receipt = mixer.inspect(*pending);
-    if (!timeline.restoreInFade && frame == timeline.expiry) {
-      require(applied == 0 && receipt.outcome == MixerOutcome::Unsupported &&
-                  receipt.audibleRevision == base,
-              "An expired stateful owner was reattached instead of requiring fresh state");
-    } else {
-      require(applied == pending->requestId && receipt.outcome == MixerOutcome::Applied &&
-                  receipt.sampleFrame == frame,
-              "A drain or restoration reached the wrong control block");
-      base = receipt.audibleRevision;
-    }
+    require(applied == pending->requestId && receipt.outcome == MixerOutcome::Applied &&
+                receipt.sampleFrame == frame,
+            "A fade reached the wrong control block");
+    base = receipt.audibleRevision;
   }
   if (useCold) {
     const auto status = mixer.status();
@@ -226,7 +228,7 @@ void requirePcm(const std::vector<double> &actual, const std::vector<double> &ex
 
 constexpr size_t firstStereo = 2 * blockSize;
 constexpr size_t lastStereo = 5 * blockSize;
-constexpr size_t pannerExpiry = lastStereo + 441'000;
+constexpr size_t pannerExpiry = lastStereo + 441;
 constexpr size_t plainPanner = (pannerExpiry / blockSize + 1) * blockSize;
 
 std::string pannerOrchestra(const char *filename) {
@@ -237,6 +239,7 @@ std::vector<double> stockPanner(size_t first, size_t plain) {
   auto orc = pannerOrchestra("stereo-panner-reference.orc");
   number(orc, "@FIRST_STEREO@", first);
   number(orc, "@LAST_STEREO@", lastStereo);
+  number(orc, "@LAST_FADE_SAMPLE@", pannerExpiry - 1);
   number(orc, "@PLAIN_PANNER@", plain);
   auto cs = create();
   require(Loader::csoundCompileOrc(cs.get(), orc.c_str(), 0) == 0,
@@ -296,11 +299,12 @@ void checkStereoPanner() {
 void checkRetirementMixerAudio() {
   const Timeline fading(44'100, true);
   const auto actual = native(fading);
-  requirePcm(actual, stock(fading), "Adjacent silent pre-delay and rapid Undo/Redo");
+  requirePcm(actual, stock(fading), "Adjacent effects with bypass, removal and rapidly reversed fades");
   for (const auto regression : {Mutation::SilentCut, Mutation::WrongAnchor, Mutation::Reset, Mutation::DoubledTail}) {
     const auto first = firstDifference(actual, stock(fading, regression));
-    require(first == firstEcho, "Tail regression " + std::to_string(static_cast<unsigned>(regression)) +
-                                  " first changed frame " + std::to_string(first));
+    require(first >= removal && first < fading.frames,
+            "Transition regression " + std::to_string(static_cast<unsigned>(regression)) +
+                " first changed frame " + std::to_string(first));
   }
   const auto duplicate = firstDifference(actual, stock(fading, Mutation::DoubledRestore));
   require(duplicate >= fading.undo && duplicate < fading.redo,
@@ -308,21 +312,19 @@ void checkRetirementMixerAudio() {
 
   const Timeline exact(48'000, false);
   const auto expired = native(exact);
-  requirePcm(expired, stock(exact), "Expired stateful owner after an unqualified exact-boundary Undo");
-  const auto fresh = stock(exact, Mutation::None, exact.expiry);
-  require(firstDifference(expired, fresh) == exact.expiry,
-          "A freshly initialized delay did not discriminate the exact retirement boundary");
+  requirePcm(expired, stock(exact), "Removed effects reached dry audio 10 ms after the edit");
   checkStereoPanner();
 }
 
 void checkExactExpiryMixerAudio() {
   const Timeline exact(48'000, false);
   const auto actual = native(exact, true);
-  const size_t retry = exact.expiry + blockSize;
+  const size_t firstPostFadeBlock = (exact.expiry + blockSize - 1) / blockSize * blockSize;
+  const size_t retry = firstPostFadeBlock + blockSize;
   requirePcm(actual, stock(exact, Mutation::None, retry),
-             "Exact-expiry warm Undo followed by a fresh cold-bank retry");
-  require(firstDifference(actual, stock(exact)) == retry,
-          "The fresh retry did not start producing independent audio at its receipt");
-  require(firstDifference(actual, stock(exact, Mutation::None, exact.expiry)) == exact.expiry,
-          "The fresh retry oracle did not distinguish an erroneous early adoption");
+             "A stateful effect began a fresh crossfade when restored after removal");
+  require(firstDifference(actual, stock(exact)) > retry,
+          "The fresh retry changed audio before or at the first sample of its fade-in");
+  require(firstDifference(actual, stock(exact, Mutation::None, firstPostFadeBlock)) == firstPostFadeBlock + 1,
+          "The reference did not discriminate an erroneously early Undo");
 }

@@ -11,6 +11,8 @@ namespace blue {
 
 constexpr uint16_t MixerMaxSites = 512;
 constexpr uint16_t MixerSendOffset = 1024;
+// v2 keeps bypassed processors in their authored chain with paused DSP state.
+constexpr uint16_t MixerBypassFlag = 0x8000;
 constexpr uint16_t MixerMaxEntries = 2048;
 constexpr uint16_t MixerMaxReceipts = 128;
 constexpr size_t MixerMaxDocumentBytes = 128;

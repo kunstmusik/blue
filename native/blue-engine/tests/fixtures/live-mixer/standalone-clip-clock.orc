@@ -25,18 +25,13 @@ endin
   if kCount > 0 then
     kEntry, kMode, kElapsed, kGain blueMixerEntry $SITE, 0
     if kEntry == -2 then
-      if kMode == 1 then
-        aInputL = 0
-        aInputR = 0
-      else
-        aInputL = aLeft
-        aInputR = aRight
-      endif
+      aInputL = aLeft
+      aInputR = aRight
       aWetL, aWetR perf blueMixerCold0, aInputL, aInputR
-      if kMode == 1 then
-        aTailGain blueMixerGain kMode, kElapsed, kGain
-        aLeft += aWetL * aTailGain
-        aRight += aWetR * aTailGain
+      if kMode != 0 then
+        aFade blueMixerGain kMode, kElapsed, kGain
+        aLeft += (aWetL - aLeft) * aFade
+        aRight += (aWetR - aRight) * aFade
       else
         aLeft = aWetL
         aRight = aWetR

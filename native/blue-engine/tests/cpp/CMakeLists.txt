@@ -153,8 +153,6 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(test_engine_capabilities PRIVATE dl)
 endif()
 add_test(NAME EngineCapabilitiesTests COMMAND test_engine_capabilities)
-add_test(NAME EngineCapabilitiesOrchestraOptOutTests COMMAND test_engine_capabilities)
-set_tests_properties(EngineCapabilitiesOrchestraOptOutTests PROPERTIES ENVIRONMENT "BLUE_TEST_LIVE_ORCHESTRA=0")
 
 if(USE_PERFORMANCE_TRACKING)
     add_executable(test_editor_open_diagnostics
@@ -482,12 +480,26 @@ add_executable(test_live_mixer_revision
     test_live_mixer_revision.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/MixerRevisionPublication.cpp
     ${CMAKE_SOURCE_DIR}/src/protocol/MixerRevisionProtocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/MixerRoutingProtocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/MixerRoutingPlan.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/MixerRoutingPublication.cpp
 )
 target_include_directories(test_live_mixer_revision PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME LiveMixerRevisionTests COMMAND test_live_mixer_revision)
 
+add_executable(test_mixer_routing_protocol
+    test_mixer_routing_protocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/MixerRevisionProtocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/MixerRoutingProtocol.cpp
+)
+target_include_directories(test_mixer_routing_protocol PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(test_mixer_routing_protocol PRIVATE
+    BLUE_MIXER_ROUTING_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/mixer-routing-wire.tsv")
+add_test(NAME MixerRoutingProtocolTests COMMAND test_mixer_routing_protocol)
+
 add_executable(test_live_mixer_audio
     test_live_mixer_audio.cpp
+    test_live_mixer_routing_audio.cpp
     test_live_mixer_coincident_audio.cpp
     test_live_mixer_retirement_audio.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
@@ -508,6 +520,12 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(test_live_mixer_audio PRIVATE dl)
 endif()
 add_test(NAME LiveMixerAudioTests COMMAND test_live_mixer_audio)
+add_test(NAME LiveMixerRoutingAudioTests COMMAND test_live_mixer_audio --routing)
+set_tests_properties(LiveMixerRoutingAudioTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+)
 set_tests_properties(LiveMixerAudioTests PROPERTIES
     LABELS "integration;requires-csound"
     SKIP_RETURN_CODE 77

@@ -31,11 +31,11 @@ Mix:
   if kCount > 0 then
     kSlot, kMode, kElapsed, kInitialGain blueMixerEntry 0, 0
     if kSlot == 0 then
-      if kMode == 1 then
-        aWetL, aWetR perf object, aZero, aZero
+      if kMode != 0 then
+        aWetL, aWetR perf object, aLeft, aRight
         aGain blueMixerGain kMode, kElapsed, kInitialGain
-        aLeft = aLeft + aWetL * aGain
-        aRight = aRight + aWetR * aGain
+        aLeft += (aWetL - aLeft) * aGain
+        aRight += (aWetR - aRight) * aGain
       else
         aLeft, aRight perf object, aLeft, aRight
       endif

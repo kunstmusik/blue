@@ -119,9 +119,12 @@ bool parseMixerCandidate(std::string_view bytes, MixerRevisionCandidate &candida
     entries += count;
     chain.resize(count);
     for (auto &entry : chain) {
-      if (!reader.integer(entry) || entry >= seen.size() || seen[entry])
+      if (!reader.integer(entry))
         return false;
-      seen[entry] = true;
+      const auto token = static_cast<uint16_t>(entry & ~MixerBypassFlag);
+      if (token >= seen.size() || seen[token] || (entry != token && token >= MixerSendOffset))
+        return false;
+      seen[token] = true;
     }
   }
   candidate.cold.clear();

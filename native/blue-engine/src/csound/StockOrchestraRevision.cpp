@@ -7,7 +7,6 @@
 #include <array>
 #include <charconv>
 #include <cmath>
-#include <cstdlib>
 #include <iterator>
 #include <map>
 #include <unordered_map>
@@ -471,11 +470,6 @@ StockOrchestraRevision::StockOrchestraRevision(std::vector<OrchestraTargetBindin
 
 StockOrchestraRevision::~StockOrchestraRevision() = default;
 
-bool liveOrchestraQualificationEnabled() noexcept {
-  const char *setting = std::getenv("BLUE_TEST_LIVE_ORCHESTRA");
-  return !setting || std::string_view(setting) != "0";
-}
-
 StockOrchestraRevision::Declaration StockOrchestraRevision::readStartup(
     std::string &orchestra, std::unique_ptr<StockOrchestraRevision> &plan) {
   const auto marker = orchestra.find(header);
@@ -484,7 +478,6 @@ StockOrchestraRevision::Declaration StockOrchestraRevision::readStartup(
   bool hasManifest = false;
   while (!scan.empty() && !hasManifest) hasManifest = trim(take(scan, '\n')) == header;
   if (!hasManifest) return Declaration::Absent;
-  if (!liveOrchestraQualificationEnabled()) return Declaration::Invalid;
   bool declared = false;
   uint32_t mix = 0, mixerTarget = 0;
   std::map<uint32_t, OrchestraTargetBinding> bindings;

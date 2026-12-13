@@ -61,6 +61,7 @@ find_package(Boost CONFIG REQUIRED)
 set(BLUE_ENGINE_PARITY_SOURCES
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/MixerRevisionPublication.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/MixerRoutingPublication.cpp
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     foreach(parity_source ${BLUE_ENGINE_PARITY_SOURCES})
@@ -104,6 +105,9 @@ add_library(blue-score-host OBJECT
     src/csound/StockOrchestraRevision.cpp
     src/engine/MixerRevisionPublication.cpp
     src/protocol/MixerRevisionProtocol.cpp
+    src/protocol/MixerRoutingProtocol.cpp
+    src/engine/MixerRoutingPlan.cpp
+    src/engine/MixerRoutingPublication.cpp
     src/csound/RuntimeScorePreparedReader.cpp
 )
 add_library(blue-audio-scheduling STATIC src/engine/AudioThreadScheduling.cpp)

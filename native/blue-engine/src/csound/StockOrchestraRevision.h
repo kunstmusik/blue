@@ -87,6 +87,4 @@ private:
   uint64_t clockOriginFrames_ = 0; // Performance thread only.
 };
 
-bool liveOrchestraQualificationEnabled() noexcept;
-
 } // namespace blue

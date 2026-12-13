@@ -29,13 +29,8 @@ Perform:
       aSendL = aLeft * 0.5
       aSendR = aRight * 0.5
     elseif kEntry != -1 then
-      if kMode == 1 then
-        aInL = 0
-        aInR = 0
-      else
-        aInL = aLeft
-        aInR = aRight
-      endif
+      aInL = aLeft
+      aInR = aRight
       if kEntry == -2 then
         aWetL, aWetR perf blueMixerCold0, aInL, aInR
       else
@@ -46,13 +41,8 @@ Perform:
         aRight = aWetR
       else
         aGain blueMixerGain kMode, kElapsed, kHeld
-        if kMode == 1 then
-          aLeft += aWetL * aGain
-          aRight += aWetR * aGain
-        else
-          aLeft = aLeft + (aWetL - aLeft) * aGain
-          aRight = aRight + (aWetR - aRight) * aGain
-        endif
+        aLeft = aLeft + (aWetL - aLeft) * aGain
+        aRight = aRight + (aWetR - aRight) * aGain
       endif
     endif
     kPosition += 1

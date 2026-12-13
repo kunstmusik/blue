@@ -927,7 +927,7 @@ int main(int argc, char **argv) {
     return 77;
   try {
     if (argc == 2 && std::string_view(argv[1]) == "--pinned") {
-      if (!Loader::scoreHostApi() || !blue::liveOrchestraQualificationEnabled()) return 77;
+      if (!Loader::scoreHostApi()) return 77;
       pinnedSourceWithPrivateReplacement(16, 44100);
       pinnedSourceWithPrivateReplacement(32, 48000);
       pinnedSourceWithPrivateReplacement(128, 48000);

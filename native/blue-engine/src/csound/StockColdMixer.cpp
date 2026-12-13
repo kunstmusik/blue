@@ -1082,8 +1082,7 @@ std::shared_ptr<const StockMixerMacros> readStockMixerMacros(Instance *cs, std::
 
 MixerRevisionPublication::PrepareCold openStockColdBank(
     Instance *cs, MixerRevisionPublication *publication, std::shared_ptr<const StockMixerMacros> macros) {
-  const auto *profile = std::getenv("BLUE_LIVE_MIXER_COLD_PROBE");
-  if (!cs || (profile && std::string_view(profile) == "0") || !Loader::csoundSetMessageStringCallback ||
+  if (!cs || !Loader::csoundSetMessageStringCallback ||
       !Loader::csoundSetStringChannel ||
       !Loader::csoundGetChannels || !Loader::csoundListChannels ||
       !Loader::csoundDeleteChannelList || !Loader::csoundGetChannelPtr ||

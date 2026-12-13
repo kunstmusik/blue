@@ -17,7 +17,7 @@ void require(bool condition, const char *message) {
   }
 }
 
-void testFencesAndTail() {
+void testFencesAndFade() {
   MixerStartup startup;
   startup.chains = {{0, 1, MixerSendOffset, 2}, {}};
   startup.stereo[0] = true;
@@ -65,7 +65,7 @@ void testFencesAndTail() {
           "terminal receipt changed on retry");
 
   const MixerRevisionFence remove{"project", 29, 3, 0, 4};
-  require(mixer.prepare({remove, {{MixerSendOffset}, {2}}}).outcome == MixerOutcome::Prepared &&
+  require(mixer.prepare({remove, {{MixerBypassFlag, MixerSendOffset}, {2}}}).outcome == MixerOutcome::Prepared &&
           mixer.publish(remove).outcome == MixerOutcome::Pending,
           "adjacent detach and one move were not prepared");
   feedback = 0.75; // A write after the prior performed block.
@@ -74,8 +74,12 @@ void testFencesAndTail() {
           mixer.entry(0, 0).mode == 1 && mixer.entry(0, 1).slot == 1 &&
           mixer.entry(0, 2).slot == MixerSendOffset && mixer.entry(1, 0).slot == 2,
           "tail order, send position or cross-strip move changed incorrectly");
-  require(mixer.stereo(0, 1) && feedback == 0.5,
-          "stereo tail did not freeze its controls");
+  require(mixer.smoothTopology() && mixer.stereo(0, 1) && feedback == 0.5,
+          "cross-strip move was not smoothed or the fading stereo owner did not freeze controls");
+  require(mixer.gain(1, mixer.entry(0, 0).elapsed, 1) == 1 &&
+          mixer.gain(1, mixer.entry(0, 0).elapsed + 1, 1) == 439.0 / 440.0 &&
+          mixer.gain(1, 440, 1) == 0 && mixer.gain(1, 441, 1) == 0,
+          "wet-to-dry fade did not start at the edit or reach its exact 10 ms limit");
   mixer.markMixerComplete();
   require(feedback == 0.75, "the mixer did not restore controls at its exit");
   require(mixer.inspect(remove).outcome == MixerOutcome::Pending,
@@ -88,7 +92,7 @@ void testFencesAndTail() {
   require(removalState.documentId == "project" && removalState.audibleRevision == 1 &&
           removalState.activeOwners == 1 && removalState.draining == 2 &&
           removalState.currentFrame == 64 && removalState.highWater == 3 &&
-          removalState.released == 0 && removalState.activeChains == MixerChains{{MixerSendOffset}, {2}} &&
+          removalState.released == 0 && removalState.activeChains == MixerChains{{MixerBypassFlag, MixerSendOffset}, {2}} &&
           removalState.lastApplied.requestId == 3 && removalState.lastApplied.desiredRevision == 4 &&
           removalState.lastApplied.sampleFrame == 64, "removal receipt and owner counters disagree");
   require(receipt.outcome == MixerOutcome::Applied && receipt.audibleRevision == 1 &&
@@ -118,29 +122,20 @@ void testFencesAndTail() {
   const MixerRevisionFence unknownEffect{"project", 29, 6, 1, 7};
   require(mixer.prepare({unknownEffect, {{MixerSendOffset}, {7}}}).outcome == MixerOutcome::Unsupported,
           "native accepted unprepared DSP storage");
-  const auto fadeStart = uint64_t{64 + 441000 - 441};
-  const auto end = uint64_t{64 + 441000};
-  begin(fadeStart);
-  require(mixer.gain(1, mixer.entry(0, 0).elapsed, 1) == 1 &&
-          mixer.gain(1, mixer.entry(0, 0).elapsed + 1, 1) == 439.0 / 440.0 &&
-          mixer.gain(1, end - 64 - 1, 1) == 0 &&
-          mixer.gain(1, end - 64, 1) == 0, "fade did not use exact sample limits");
-  finish();
-
   const MixerRevisionFence restore{"project", 29, 7, 1, 8};
   require(mixer.prepare({restore, {{MixerSendOffset, 0}, {2}}}).outcome == MixerOutcome::Prepared &&
           mixer.publish(restore).outcome == MixerOutcome::Pending, "active drain did not reserve restoration");
-  begin(fadeStart + 176);
+  begin(320);
   const auto restorative = mixer.entry(0, 2);
   require(restorative.slot == 0 && restorative.mode == 2 && restorative.elapsed == 0 &&
-          restorative.initialGain == 264.0 / 440.0 && feedback == 0.625,
+          restorative.initialGain == 184.0 / 440.0 && feedback == 0.625,
           "restoration did not attach original owner with current controls and inherited gain");
   finish();
 
   const MixerRevisionFence redo{"project", 29, 8, 2, 9};
   require(mixer.prepare({redo, {{MixerSendOffset}, {2}}}).outcome == MixerOutcome::Prepared &&
           mixer.publish(redo).outcome == MixerOutcome::Pending, "redo did not reserve a new drain");
-  begin(fadeStart + 240);
+  begin(384);
   const auto removedAgain = mixer.entry(0, 2);
   require(removedAgain.slot == 0 && removedAgain.mode == 1 && removedAgain.elapsed == 0 &&
           removedAgain.initialGain == mixer.gain(2, 64, restorative.initialGain),
@@ -148,9 +143,9 @@ void testFencesAndTail() {
   finish();
 
   const MixerRevisionFence expired{"project", 29, 9, 3, 10};
-  require(mixer.prepare({expired, {{MixerSendOffset, 0}, {2}}}).outcome == MixerOutcome::Prepared &&
-          mixer.publish(expired).outcome == MixerOutcome::Pending, "could not reserve boundary expiry case");
-  begin(fadeStart + 240 + 441000);
+  require(mixer.prepare({expired, {{MixerSendOffset, 0}, {2}}}).outcome == MixerOutcome::Unsupported,
+          "removal allowed a stateful effect to undo without fresh processor storage");
+  begin(384 + 441);
   require(mixer.entry(0, 2).slot == -1 && !mixer.stereo(0, 1), "expired stereo changed the next block layout");
   finish();
   const auto retired = mixer.status();
@@ -166,6 +161,72 @@ void testFencesAndTail() {
   mixer.end();
   require(mixer.publish(shutdown).outcome == MixerOutcome::SessionEnded, "terminal owner accepted late publish");
   require(mixer.inspect(remove).outcome == MixerOutcome::Applied, "shutdown changed already heard receipt");
+}
+
+void testBypassedColdStorageAndFreshUndo() {
+  MixerStartup startup;
+  startup.coldBank = true;
+  startup.chains = {{}};
+  auto mixer = std::make_unique<MixerRevisionPublication>(15, startup);
+  std::vector<uint16_t> racks;
+  require(mixer->start(48000, {}, {}, [&](auto rack, const auto &, auto &, auto &) {
+    racks.push_back(rack);
+    return MixerOutcome::Prepared;
+  }) && mixer->bind(), "could not start bypass fixture");
+  const auto complete = [&] {
+    mixer->markMixerComplete();
+    return mixer->completeBlock(true);
+  };
+  const auto edit = [&](uint64_t request, uint64_t frame, MixerChains chains, bool fresh = false) {
+    const MixerRevisionFence fence{"test", 15, request, request - 1, request};
+    MixerRevisionCandidate candidate{fence, std::move(chains)};
+    if (fresh)
+      candidate.cold = {{0, false, "Probe", "fixture"}};
+    require(mixer->prepare(std::move(candidate)).outcome == MixerOutcome::Prepared &&
+            mixer->publish(fence).outcome == MixerOutcome::Pending, "edit did not prepare and queue");
+    mixer->beginBlock(frame);
+  };
+  mixer->beginBlock(0);
+  complete();
+  edit(1, 64, {{0}}, true);
+  require(mixer->entry(0, 0).mode == 2 && mixer->entry(0, 0).initialGain == 0,
+          "new effect did not fade in");
+  complete();
+  edit(2, 600, {{MixerBypassFlag}});
+  const auto fading = mixer->entry(0, 0);
+  require(fading.mode == 1 && fading.initialGain == 1, "bypass did not start from the current wet signal");
+  complete();
+  mixer->beginBlock(96000);
+  require(mixer->entry(0, 0).slot == -1, "bypassed effect still runs after the fade");
+  complete();
+  const auto bypassed = mixer->status();
+  require(bypassed.activeOwners == 0 && bypassed.coldOwned == 1 &&
+          bypassed.draining == 0 && bypassed.released == 0 &&
+          bypassed.activeChains == MixerChains{{MixerBypassFlag}},
+          "bypass discarded or misreported the installed processor");
+  edit(3, 96064, {{0}});
+  const auto enabled = mixer->entry(0, 0);
+  require(enabled.slot == fading.slot && enabled.mode == 2 && enabled.initialGain == 0 && racks.size() == 1,
+          "enabling did not fade in the same DSP");
+  complete();
+  edit(4, 97024, {{}});
+  require(mixer->entry(0, 0).mode == 1, "removing did not start a fade");
+  complete();
+  edit(5, 97088, {{0}}, true);
+  const auto restored = mixer->entry(0, 0);
+  require(restored.slot != enabled.slot && restored.mode == 2 && restored.initialGain == 0 &&
+          racks.size() == 2 && mixer->smoothTopology(),
+          "Undo while the old effect was fading did not use fresh DSP and smooth the handoff");
+  complete();
+  edit(6, 98048, {{MixerBypassFlag}});
+  complete();
+  // Removal is prepared while the bypass fade still sounds, then adopted in
+  // the first block after it expires. The held rack must count as released.
+  edit(7, 98048 + 480, {{}});
+  complete();
+  const auto removed = mixer->status();
+  require(removed.released == 2 && removed.coldOwned == 0 && removed.draining == 0,
+          "a bypass that expired at the removal boundary leaked its processor");
 }
 
 void testOccupiedColdRacks() {
@@ -213,7 +274,7 @@ void testOccupiedColdRacks() {
           oldReceipt.outcome == MixerOutcome::Capacity && oldReceipt.capacityReason == MixerCapacityReason::None &&
           status.audibleRevision == 2 && status.activeChains == remaining && status.draining == 1,
           "a full draining bank did not report recoverable capacity or changed the current mix");
-  mixer->beginBlock(128 + 480000);
+  mixer->beginBlock(128 + 480);
   const MixerRevisionFence expiryBlock{"project", 9, 5, 2, 3};
   require(mixer->prepare({expiryBlock, wanted, insert, true, true}).capacityReason ==
               MixerCapacityReason::ProcessorSlots,
@@ -344,11 +405,186 @@ void testWire() {
           "unexpected status or receipt wire length");
 }
 
+void testRoutingBlockAndControlFences() {
+  MixerStartup startup;
+  startup.routeChannels = 3;
+  startup.chains.resize(MixerMaxSites);
+  startup.routes.strips = {{0, MixerRouteRole::Source, 1, 1}, {1, MixerRouteRole::Master, MixerNoDestination, 1}};
+  auto mixer = std::make_unique<MixerRevisionPublication>(92, startup);
+  require(mixer->bindRouteAudio(3, 17, {}) && mixer->start(96000, {}) && mixer->bind(),
+          "valid wide, non-power-of-two layout was refused");
+  const auto begin = [&](auto frame) {
+    mixer->beginBlock(frame);
+    mixer->prepareControls();
+    mixer->routeBegin();
+  };
+  const auto finish = [&] {
+    mixer->markMixerComplete();
+    return mixer->completeBlock(true);
+  };
+  begin(0);
+  finish();
+  require(mixer->routingStatus().ingressEpoch == 1 && mixer->routeCount() == 2,
+          "routing did not begin with the exact compiled source and Master");
+
+  MixerRoutingCandidate route;
+  route.ingressEpoch = 1;
+  route.mixer = {{"mix", 92, 1, 0, 10}, startup.chains};
+  route.graph = startup.routes;
+  route.graph.strips.push_back({2, MixerRouteRole::Return, 1, 1});
+  route.graph.sends.push_back({MixerSendOffset, 2, 1, true, 0.45, 1});
+  route.mixer.chains[1] = {MixerSendOffset};
+  const auto first = route.mixer.fence;
+  require(mixer->prepareRouting(route, "first").outcome == MixerOutcome::Prepared &&
+          mixer->prepareRouting(route, "first").outcome == MixerOutcome::Prepared &&
+          mixer->prepareRouting(route, "different").outcome == MixerOutcome::Failed &&
+          mixer->routeCount() == 2 && mixer->publish(first).outcome == MixerOutcome::Pending,
+          "route preparation leaked, or duplicate payload verification changed");
+  begin(17);
+  require(mixer->routeCount() == 3 && mixer->routeSlot(0) == 0 &&
+          mixer->routeSlot(1) == 2 && mixer->routeSlot(2) == 1 &&
+          mixer->orchestraMixerFence() == 1 && !mixer->changingThisBlock(),
+          "routing did not preserve the Orchestra ingress fence or render order");
+  require(mixer->count(1) == 1 && mixer->routeSend(MixerSendOffset).destination == 2 &&
+          mixer->routeSend(MixerSendOffset).amount == 0.45,
+          "Send did not enter its exact authored site");
+  std::array<double, 17> original, cancellation, contribution, samples;
+  original.fill(1e16);
+  cancellation.fill(-1e16);
+  contribution.fill(1.0);
+  mixer->routeSeed(2, 2, original.data(), original.size());
+  mixer->routeAdd(2, 2, cancellation.data(), cancellation.size());
+  mixer->routeAdd(2, 2, contribution.data(), contribution.size());
+  mixer->routeRead(2, 2, samples.data(), samples.size());
+  require(samples == contribution, "mixer regrouped cancellation-sensitive additions");
+  require(mixer->inspect(first).outcome == MixerOutcome::Pending && finish() == 1 &&
+          mixer->inspect(first).sampleFrame == 17 && mixer->inspect(first).audibleRevision == 1,
+          "audio adopted an incorrect route acknowledgement boundary");
+
+  const MixerRevisionFence writeFence{"mix", 92, 2, 1, 11};
+  const MixerRoutingWrite sendWrite{writeFence, MixerSendOffset, 1, 2, MixerRouteControl::Send, 0.25};
+  require(mixer->writeRoutingControl(sendWrite).outcome == MixerOutcome::Pending &&
+          mixer->writeRoutingControl(sendWrite).outcome == MixerOutcome::StaleBase,
+          "routing control sequence was not fenced");
+  const MixerRoutingWrite gateWrite{writeFence, MixerSendOffset, 1, 1, MixerRouteControl::SendGate, 0};
+  require(mixer->writeRoutingControl(gateWrite).outcome == MixerOutcome::Pending,
+          "live Send gate change did not queue");
+  begin(34);
+  require(mixer->routeSend(MixerSendOffset).amount == 0.25, "owned Send write was not consumed");
+  require(mixer->routeSend(MixerSendOffset).gate == 1 - 17.0 / (0.005 * 96000),
+          "a gate write skipped its owner-scoped ramp");
+  mixer->routeRead(2, 2, samples.data(), samples.size());
+  require(samples == std::array<double, 17>{}, "return input leaked into the next block");
+  finish();
+
+  auto remove = route;
+  remove.mixer.fence = {"mix", 92, 3, 1, 12};
+  remove.mixer.chains = startup.chains;
+  remove.graph = startup.routes;
+  require(mixer->prepareRouting(remove, "cancel").outcome == MixerOutcome::Prepared &&
+          mixer->cancel(remove.mixer.fence).outcome == MixerOutcome::Cancelled &&
+          mixer->publish(remove.mixer.fence).outcome == MixerOutcome::Cancelled,
+          "cancelled route unexpectedly adopted");
+  remove.mixer.fence.requestId = 4;
+  require(mixer->prepareRouting(remove, "remove").outcome == MixerOutcome::Prepared &&
+          mixer->publish(remove.mixer.fence).outcome == MixerOutcome::Pending,
+          "empty Room could not be removed");
+  begin(51);
+  require(finish() == 4 && mixer->routeCount() == 2, "empty Room removal was not heard");
+
+  route.mixer.fence = {"mix", 92, 5, 2, 13};
+  require(mixer->prepareRouting(route, "old").outcome == MixerOutcome::Unsupported,
+          "removed strip or Send incarnation was accepted again");
+  route.mixer.fence.requestId = 6;
+  route.graph.strips.back().incarnation = 2;
+  route.graph.sends.back().incarnation = 2;
+  require(mixer->prepareRouting(route, "new").outcome == MixerOutcome::Prepared &&
+          mixer->publish(route.mixer.fence).outcome == MixerOutcome::Pending,
+          "fresh Room incarnation could not be prepared");
+  begin(68);
+  require(mixer->completeBlock(false) == 0 && mixer->routeCount() == 2 &&
+          mixer->inspect(route.mixer.fence).outcome == MixerOutcome::SessionEnded,
+          "unperformed routing adoption left candidate state or a successful receipt");
+}
+
+void testRoutingDependencySchedule() {
+  MixerChains chains(MixerMaxSites);
+  MixerRouteGraph graph;
+  graph.strips = {{0, MixerRouteRole::Source, 1, 1},
+                  {1, MixerRouteRole::Master, MixerNoDestination, 1},
+                  {2, MixerRouteRole::Return, 1, 1},
+                  {3, MixerRouteRole::Return, 2, 1}};
+  std::string error;
+  auto route = prepareMixerRoutingPlan(graph, chains, MixerMaxStrips, nullptr, error);
+  require(route && route->schedule == std::vector<uint16_t>{0, 3, 2, 1},
+          "return display order replaced topology order");
+  chains[4].push_back(MixerSendOffset);
+  graph.sends = {{MixerSendOffset, 3, 1, false, 1, 0}};
+  require(!prepareMixerRoutingPlan(graph, chains, MixerMaxStrips, nullptr, error),
+          "disabled Send hid a cycle");
+  graph.sends[0].destination = 1;
+  require(prepareMixerRoutingPlan(graph, chains, MixerMaxStrips, nullptr, error) != nullptr,
+          "valid disabled tap was refused");
+}
+
+void testRoutingReturnRemoval() {
+  MixerStartup startup;
+  startup.routeChannels = 3;
+  startup.coldBank = true;
+  startup.chains.resize(MixerMaxSites);
+  startup.routes.strips = {{0, MixerRouteRole::Source, 1, 1}, {1, MixerRouteRole::Master, MixerNoDestination, 1}};
+  auto mixer = std::make_unique<MixerRevisionPublication>(26, startup);
+  require(mixer->bindRouteAudio(3, 17, {}) && mixer->start(96000, {}, {}, [](auto, const auto &, auto &, auto &) {
+    return MixerOutcome::Prepared;
+  }) && mixer->bind(), "could not start a routed processor fixture");
+  const auto block = [&](uint64_t frame) {
+    mixer->beginBlock(frame);
+    mixer->prepareControls();
+    mixer->routeBegin();
+    mixer->markMixerComplete();
+    return mixer->completeBlock(true);
+  };
+  block(0);
+  MixerRoutingCandidate insert{1, {{"mix", 26, 1, 0, 1}, startup.chains}, startup.routes};
+  insert.graph.strips.push_back({2, MixerRouteRole::Return, 1, 1});
+  insert.mixer.chains[4].push_back(0);
+  insert.mixer.cold = {{0, true, "Probe", "fixture"}};
+  const auto publish = [&](const MixerRoutingCandidate &candidate, uint64_t frame, const char *name) {
+    require(mixer->prepareRouting(candidate, name).outcome == MixerOutcome::Prepared &&
+            mixer->publish(candidate.mixer.fence).outcome == MixerOutcome::Pending &&
+            block(frame) == candidate.mixer.fence.requestId, "routed processor edit did not publish");
+  };
+  publish(insert, 17, "insert");
+
+  auto removeEffect = insert;
+  removeEffect.mixer.fence = {"mix", 26, 2, 1, 2};
+  removeEffect.mixer.chains = startup.chains;
+  removeEffect.mixer.cold.clear();
+  publish(removeEffect, 34, "remove effect");
+  require(mixer->entry(4, 0).mode == 1, "effect did not keep its live return to finish the tail");
+
+  MixerRoutingCandidate removeRoom{1, {{"mix", 26, 3, 2, 3}, startup.chains}, startup.routes};
+  require(mixer->prepareRouting(removeRoom, "Room removal during a fade").outcome == MixerOutcome::Prepared &&
+          mixer->publish(removeRoom.mixer.fence).outcome == MixerOutcome::Pending,
+          "a return with a fading insert blocked removal");
+  mixer->beginBlock(51);
+  require(mixer->smoothTopology() && mixer->routeCount() == 2 && mixer->count(4) == 0,
+          "removing a return did not smooth the graph change and discard its remaining insert");
+  mixer->prepareControls();
+  mixer->markMixerComplete();
+  require(mixer->completeBlock(true) == 3 && mixer->routingStatus().mixer.draining == 0,
+          "removed return held its discarded processor");
+}
+
 } // namespace
 
 int main() {
   testWire();
-  testFencesAndTail();
+  testRoutingDependencySchedule();
+  testRoutingBlockAndControlFences();
+  testRoutingReturnRemoval();
+  testFencesAndFade();
+  testBypassedColdStorageAndFreshUndo();
   testOccupiedColdRacks();
   testColdBatchFailureLeavesDormantRackReusable();
 }

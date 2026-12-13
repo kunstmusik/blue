@@ -108,7 +108,7 @@ void checkLiveMixerAudio() {
 
   std::array<uint64_t, 5> edits{};
   edits[0] = publish({{1, 0, MixerSendOffset}, {}});
-  edits[1] = publish({{1, MixerSendOffset}, {}});
+  edits[1] = publish({{1, MixerBypassFlag, MixerSendOffset}, {}});
   edits[2] = publish({{1, 0, MixerSendOffset}, {}});
   edits[3] = publish({{0, MixerSendOffset}, {1}});
   edits[4] = publish({{0, MixerSendOffset, 1}, {}});
@@ -203,7 +203,7 @@ void checkLiveMixerTail() {
   const auto receipt = test::waitForMixerReceipt(engine, fence);
   require(receipt.outcome == MixerOutcome::Applied && receipt.sampleFrame > 0, "No audible tail edit");
 
-  const auto endFrame = receipt.sampleFrame + 441000;
+  const auto endFrame = receipt.sampleFrame + 441;
   test::waitForMixer([&]() -> std::optional<uint64_t> {
     const auto frame = static_cast<uint64_t>(engine.getStateSnapshot().sampleFrames);
     return frame > endFrame + 1024 ? std::optional(frame) : std::nullopt;
@@ -251,13 +251,15 @@ void checkWarmReactivation() {
             mixer->publish(fence).outcome == MixerOutcome::Pending, "Warm edit was not prepared");
     return fence;
   };
-  const auto block = [&](uint64_t frame, double expectedLeft, double expectedRight) {
+  const auto block = [&](uint64_t frame, double expectedLeft, double expectedRight, int direction = 0) {
     mixer->beginBlock(frame);
     require(Loader::csoundPerformKsmps(cs.get()) == 0, "Stock reactivation performance stopped");
     const auto applied = mixer->completeBlock(true);
     const auto *pcm = Loader::csoundGetSpout(cs.get());
     for (size_t sample = 0; sample < quantum; ++sample) {
-      require(pcm[sample * 2] == expectedLeft && pcm[sample * 2 + 1] == expectedRight,
+      const double weight = direction == 0 ? 1 : (direction == 1 ? sample : 440 - sample) / 440.0;
+      require(pcm[sample * 2] == 0.25 + (expectedLeft - 0.25) * weight &&
+              pcm[sample * 2 + 1] == -0.125 + (expectedRight + 0.125) * weight,
               "Consumed the wrong PCM or control after a reactivation");
     }
     return applied;
@@ -265,7 +267,7 @@ void checkWarmReactivation() {
 
   // The stock processor performs at its real 64-sample quantum. The release
   // clock skips forward between cases to exercise >128 grants without a
-  // wall-clock soak; LiveMixerTailTests covers the actual 10-second PCM.
+  // wall-clock soak; LiveMixerTailTests covers the actual 10 ms PCM.
   uint64_t frame = 0;
   block(frame, 0.375, -0.125);
   for (size_t iteration = 0; iteration < 140; ++iteration) {
@@ -274,21 +276,23 @@ void checkWarmReactivation() {
     const auto remove = submit({{}});
     frame += quantum;
     gain = desired;
-    require(block(frame, 0.25 + 0.125 * previous, -0.125) == remove.requestId &&
+    require(block(frame, 0.375 * previous, -0.125 * previous, -1) == remove.requestId &&
             mixer->inspect(remove).outcome == MixerOutcome::Applied, "The detached owner failed to drain");
     ++audible;
     require(gain == desired, "The tail overwrote current desired control input");
     if (iteration % 2 == 0) {
-      frame += 441024;
+      frame += 448;
       block(frame, 0.25, -0.125);
     }
     const auto restore = submit({{0}});
-    frame += iteration % 2 == 0 ? quantum : 441024;
-    require(block(frame, 0.375 * desired, -0.125 * desired) == restore.requestId,
+    frame += iteration % 2 == 0 ? quantum : 448;
+    require(block(frame, 0.375 * desired, -0.125 * desired, 1) == restore.requestId,
             "The restored processor did not apply on the intended block");
     const auto receipt = mixer->inspect(restore);
     require(receipt.outcome == MixerOutcome::Applied && receipt.sampleFrame == frame &&
             receipt.audibleRevision == ++audible, "Lost reactivation receipt");
+    frame += 448;
+    block(frame, 0.375 * desired, -0.125 * desired);
   }
   clearLiveMixerHost(cs.get());
 }
@@ -318,13 +322,15 @@ void checkScopedMixerControls() {
     }), "Could not prepare the independent stock owner ports");
 
   uint64_t frame = 0;
-  const auto render = [&](double left, double right) {
+  const auto render = [&](double left, double right, int relative = -1) {
     mixer->beginBlock(frame);
     require(Loader::csoundPerformKsmps(cs.get()) == 0, "Scoped fixture stopped unexpectedly");
     mixer->completeBlock(true);
     const auto *samples = Loader::csoundGetSpout(cs.get());
     for (size_t sample = 0; sample < quantum; ++sample) {
-      if (samples[sample * 2] != left || samples[sample * 2 + 1] != right)
+      const double weight = relative == -1 ? 1 : relative == -2 ? sample / 440.0 : (440 - relative - sample) / 440.0;
+      const auto expected = 0.25 + (right - 0.25) * weight;
+      if (samples[sample * 2] != left || samples[sample * 2 + 1] != expected)
         throw std::runtime_error("Scoped controls differ at frame " + std::to_string(frame + sample) +
                                  ", expected " + std::to_string(left) + "," + std::to_string(right) +
                                  ", got " + std::to_string(samples[sample * 2]) + "," +
@@ -378,14 +384,14 @@ void checkScopedMixerControls() {
   checkScoreValues(0.75, "new.wav");
 
   const MixerRevisionFence remove{"scoped", 23, 6, 1, 11};
-  require(mixer->prepare({remove, {{1}, {}}}).outcome == MixerOutcome::Prepared &&
+  require(mixer->prepare({remove, {{1}, {MixerBypassFlag}}}).outcome == MixerOutcome::Prepared &&
           mixer->publish(remove).outcome == MixerOutcome::Pending, "Could not detach the string owner");
   // A queued old-live write at the same boundary must never change the frozen
   // value of the owner that is about to drain.
   const MixerRevisionFence competing{"scoped", 23, 7, 1, 11};
   require(mixer->writeControl({competing, 0, "fixture-a-file", true, "obsolete"}).outcome ==
               MixerOutcome::Pending, "Could not stage the competing write");
-  render(movedB, 45.0 / 128);
+  render(movedB, 29.0 / 128, 0);
   checkScoreValues(0.75, "new.wav");
   const MixerRevisionFence detached{"scoped", 23, 8, 2, 12};
   require(mixer->writeControl({detached, 0, "fixture-a-file", true, "ignored"}).outcome ==
@@ -393,12 +399,14 @@ void checkScopedMixerControls() {
   require(mixer->writeControl({competing, 0, "fixture-a-level", false, "", 0.75}).outcome ==
               MixerOutcome::StaleBase, "An old numeric write was accepted after removal");
   Loader::csoundEventString(cs.get(), "i101 0 0.001 1 \"later.wav\"", 0);
-  render(movedB, 45.0 / 128);
+  render(movedB, 29.0 / 128, 64);
   checkScoreValues(1, "later.wav");
   Loader::csoundEventString(cs.get(), "i2 0 0.001", 0);
-  render(movedB, 45.0 / 128);
+  render(movedB, 29.0 / 128, 128);
   checkScoreValues(0.75, "later.wav");
 
+  frame += 448;
+  render(movedB, 0.25);
   const MixerRevisionFence restore{"scoped", 23, 9, 2, 13};
   require(mixer->prepare({restore, {{1}, {0}}}).outcome == MixerOutcome::Prepared &&
           mixer->writeControl({restore, 0, "fixture-a-file", true, "defg.wav"}).outcome ==
@@ -407,6 +415,8 @@ void checkScopedMixerControls() {
               MixerOutcome::Prepared &&
           mixer->publish(restore).outcome == MixerOutcome::Pending,
           "Prepared restore could not stage its current string and numeric controls");
+  render(movedB, 18.0 / 128, -2);
+  frame += 448;
   render(movedB, 18.0 / 128);
   clearLiveMixerHost(cs.get());
 }
@@ -734,15 +744,15 @@ void checkColdStockRestoration() {
       "xout aLeft * gk_FreshEcho_1, aRight * kNameLength / iNameLength\nendop\n";
   for (size_t iteration = 0; iteration < 40; ++iteration) {
     const double *samples = nullptr;
-    for (size_t bucket = 0; bucket < 6; ++bucket)
+    for (size_t bucket = 0; bucket < 9; ++bucket)
       samples = block();
     require(samples && samples[0] == 0.125 && samples[1] == 0.25,
             "The previously activated processor should contain real delay state before removal");
     samples = adopt({{}});
-    require(samples[0] == 0.25 && samples[1] == 0.5, "Removing the effect discarded its ringing state");
+    require(samples[0] == 0.125 && samples[1] == 0.25, "Removing the effect discarded its ringing state");
     // Fake only the passage of release time. The Csound delay state remains
     // nonzero, so accidentally reusing it without initialization must fail.
-    frame += 480000;
+    frame += 512;
     samples = block();
     require(samples[0] == 0.125 && samples[1] == 0.25, "An expired effect contributed to the output");
     const auto retired = mixer->status();
@@ -757,15 +767,18 @@ void checkColdStockRestoration() {
                              {{"gS_FreshEcho_0", file}}}});
     const auto *port = mixer->findColdControl("gk_FreshEcho_0");
     require(port && *port == delay, "A recycled rack did not expose its newly initialized numeric alias");
-    for (size_t sample = 0; sample < quantum * channels; ++sample)
-      require(samples[sample] == 0, "A post-expiry restoration reused old delay state");
+    for (size_t sample = 0; sample < quantum * channels; ++sample) {
+      const auto dry = sample % 2 ? 0.25 : 0.125;
+      require(samples[sample] == dry - dry * ((sample / 2) / 479.0),
+              "A post-expiry restoration reused old delay state");
+    }
     const auto restored = mixer->status();
     require(restored.activeChains == MixerChains{{7}} && restored.coldOwned == 1 &&
             restored.residentOwners == 2 && restored.highWater == 1,
             "Restoring one logical owner did not recycle one physical stock rack");
   }
 
-  for (size_t bucket = 0; bucket < 6; ++bucket)
+  for (size_t bucket = 0; bucket < 9; ++bucket)
     block();
   auto control = MixerRevisionFence{"restore", 55, request++, audible, 99};
   require(mixer->writeControl({control, 7, "gk_FreshEcho_1", false, "", 0.5}).outcome == MixerOutcome::Pending,
@@ -781,11 +794,12 @@ void checkColdStockRestoration() {
   control.requestId = request++;
   require(mixer->writeControl({control, 7, "gS_FreshEcho_0", true, "obsolete.wav"}).outcome == MixerOutcome::Pending,
           "Could not queue a competing file widget value");
-  samples = adopt({{}});
-  require(samples[0] == 0.1875 && samples[1] == 1.25, "The cold tail did not hold its last audible values");
+  samples = adopt({{MixerBypassFlag | 7}});
+  require(samples[0] == 0.0625 && samples[1] == 1.0, "The cold tail did not hold its last audible values");
   require(mixer->writeControl({control, 7, "gS_FreshEcho_0", true, "obsolete.wav"}).outcome == MixerOutcome::StaleBase,
           "A stale write was delivered to the cold tail");
 
+  frame += 512;
   const MixerRevisionFence restore{"restore", 55, request++, audible, 100};
   require(mixer->prepare({restore, {{7}}}).outcome == MixerOutcome::Prepared &&
           mixer->writeControl({restore, 7, "gk_FreshEcho_1", false, "", 0.25}).outcome == MixerOutcome::Prepared &&
@@ -793,8 +807,11 @@ void checkColdStockRestoration() {
           mixer->publish(restore).outcome == MixerOutcome::Pending,
           "Could not stage current cold widget values under the Undo fence");
   samples = block();
-  require(mixer->inspect(restore).outcome == MixerOutcome::Applied && samples[0] == 0.03125 && samples[1] == 0.25,
-          "Undo did not retain the ringing state and restore current cold controls in its first block");
+  require(mixer->inspect(restore).outcome == MixerOutcome::Applied && samples[0] == 0.125 && samples[1] == 0.25,
+          "Re-enable did not start at dry input");
+  frame += 512;
+  samples = block();
+  require(samples[0] == 0.03125 && samples[1] == 0.25, "Bypass lost delay state or restored the wrong controls");
   clearLiveMixerHost(cs.get());
 }
 
@@ -926,7 +943,7 @@ void checkColdStandaloneClipAutomation(bool addAfterStopAll) {
   renderThrough(moved + 1024);
 
   if (!addAfterStopAll) stopAll();
-  const auto removed = apply({{}, {}});
+  const auto removed = apply({{}, {MixerBypassFlag}});
   renderThrough(removed + 1024);
   const auto restored = apply({{}, {0}});
   renderThrough(restored + 1024);
@@ -956,8 +973,12 @@ void checkColdStandaloneClipAutomation(bool addAfterStopAll) {
     const auto expected = firstFrame < added ? 0 : levelAt(
         firstFrame >= removed && firstFrame < restored ? removed - quantum : firstFrame);
     for (size_t sample = 0; sample < quantum; ++sample) {
+      const auto frame = firstFrame + sample;
+      const auto weight = frame < added ? 0.0 : frame < removed ? std::min(1.0, (frame - added) / 479.0)
+          : frame < restored ? std::max(0.0, (479.0 - (frame - removed)) / 479.0)
+                             : std::min(1.0, (frame - restored) / 479.0);
       const auto actual = capture.samples[(firstFrame + sample) * channels];
-      if (std::abs(actual - expected) >= 1e-14)
+      if (std::abs(actual - expected * weight) >= 1e-14)
         throw std::runtime_error("Standalone automation differs at frame " +
             std::to_string(firstFrame + sample) + " (actual " + std::to_string(actual) +
             ", expected " + std::to_string(expected) + ")");
@@ -1085,7 +1106,7 @@ void checkStockInstrumentRecycling() {
     uint64_t frame = 0;
     while (!performance.stop.load(std::memory_order_acquire)) {
       if (performance.advanceReleaseClock.exchange(false, std::memory_order_acq_rel))
-        frame += 480000;
+        frame += 512;
       mixer->beginBlock(frame);
       const bool performed = Loader::csoundPerformKsmps(cs.get()) == 0;
       const auto receipt = mixer->completeBlock(performed);
@@ -1198,6 +1219,8 @@ void checkStockInstrumentRecycling() {
 } // namespace
 
 void checkCoincidentMixerAudio();
+void checkRoutingMixerAudio();
+void checkCoincidentRoutingOrchestra();
 void checkRetirementMixerAudio();
 void checkExactExpiryMixerAudio();
 
@@ -1234,6 +1257,9 @@ int main(int argc, char **argv) {
     } else if (argc == 2 && std::string_view(argv[1]) == "--cold-wide") {
       checkWideColdStockBank(false);
       checkWideColdStockBank(true);
+    } else if (argc == 2 && std::string_view(argv[1]) == "--routing") {
+      checkRoutingMixerAudio();
+      checkCoincidentRoutingOrchestra();
     } else if (argc == 2 && std::string_view(argv[1]) == "--coincident") {
       checkCoincidentMixerAudio();
     } else {

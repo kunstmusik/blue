@@ -26,12 +26,7 @@ RackReady:
       aSendL = aLeft * 0.25
       aSendR = aRight * 0.25
     elseif kSlot >= 0 then
-      if kMode == 1 then
-        aWetL, aWetR perf objects[kSlot], aZero, aZero
-        aGain blueMixerGain kMode, kElapsed, kStartGain
-        aLeft = aLeft + aWetL * aGain
-        aRight = aRight + aWetR * aGain
-      elseif kMode == 2 then
+      if kMode != 0 then
         aWetL, aWetR perf objects[kSlot], aLeft, aRight
         aGain blueMixerGain kMode, kElapsed, kStartGain
         aLeft = aLeft + (aWetL - aLeft) * aGain

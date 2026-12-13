@@ -4,7 +4,6 @@
 
 #include <cassert>
 #include <cstring>
-#include <cstdlib>
 #include <iostream>
 #include <string>
 
@@ -42,9 +41,16 @@ int main() {
   static_assert(static_cast<uint8_t>(blue::Command::RUNTIME_SCORE_CLIPS_FEEDBACK) == 0x35);
   assert(json.find("\"runtime-score-wide-pfields-v1\"") != std::string::npos);
   assert(json.find("runtimeScoreHost") == std::string::npos);
-  const char *orchestra = std::getenv("BLUE_TEST_LIVE_ORCHESTRA");
-  const bool advertiseOrchestra = blue::liveMixerHostBuilt() && (!orchestra || std::strcmp(orchestra, "0") != 0);
-  assert((json.find(blue::BLUE_ENGINE_LIVE_ORCHESTRA_FEATURE) != std::string::npos) == advertiseOrchestra);
+  static_assert(static_cast<uint8_t>(blue::Command::MIXER_ROUTING_STATUS) == 0x47);
+  static_assert(static_cast<uint8_t>(blue::Command::MIXER_ROUTING_CONTROL) == 0x4c);
+  for (const auto *feature : {blue::BLUE_ENGINE_LIVE_ORCHESTRA_FEATURE,
+                              blue::BLUE_ENGINE_LIVE_ORCHESTRA_STRUCTURAL_FEATURE,
+                              blue::BLUE_ENGINE_LIVE_MIXER_ROUTING_FEATURE}) {
+    if ((json.find(feature) != std::string::npos) != blue::liveMixerHostBuilt()) {
+      std::cerr << feature << " capability did not match the built mixer host\n";
+      return 1;
+    }
+  }
 
   blue::CsoundLoadReport loadReport;
   loadReport.status = blue::CsoundLoadStatus::READY;

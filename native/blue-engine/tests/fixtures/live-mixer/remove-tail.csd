@@ -11,12 +11,7 @@ opcode RefTailGain, a, a
   setksmps 1
   aWet xin
   kRelative init 0
-  kGain = 1
-  if kRelative >= 441000 then
-    kGain = 0
-  elseif kRelative >= 441000 - 441 then
-    kGain = (441000 - 1 - kRelative) / (441 - 1)
-  endif
+  kGain = max(0, 440 - kRelative) / 440
   aGain = kGain
   kRelative += 1
   xout aWet * aGain
@@ -28,15 +23,11 @@ instr 100
   aRight = gaFirstR
   aEchoInL = aLeft
   aEchoInR = aRight
-  if kFrame >= @REMOVE@ then
-    aEchoInL = 0
-    aEchoInR = 0
-  endif
   aEchoL, aEchoR FirstEcho aEchoInL, aEchoInR
   if kFrame >= @REMOVE@ then
-    aTailL RefTailGain aEchoL
-    aTailR RefTailGain aEchoR
-    if @MUTATION@ == 1 && kFrame >= @REMOVE@ + 441000 - 441 then
+    aTailL RefTailGain aEchoL - aLeft
+    aTailR RefTailGain aEchoR - aRight
+    if @MUTATION@ == 1 then
       aTailL = 0
       aTailR = 0
     elseif @MUTATION@ == 2 then

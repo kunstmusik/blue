@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <string_view>
@@ -20,13 +21,26 @@ uint16_t boundedStringSize(const MixerStringChannel &channel) noexcept {
 }
 } // namespace
 namespace {
-constexpr auto waitingTail = std::numeric_limits<uint64_t>::max();
+constexpr auto waitingFade = std::numeric_limits<uint64_t>::max();
 }
 
 MixerRevisionPublication::MixerRevisionPublication(uint64_t generation, MixerStartup startup)
     : generation_(generation), startup_(std::move(startup)), committed_(std::make_unique<RenderPlan>()) {
   startupSite_.fill(-1);
   committed_->authored = startup_.chains;
+  if (hasRouting()) {
+    std::string error;
+    committed_->routes = prepareMixerRoutingPlan(startup_.routes, startup_.chains, MixerMaxStrips,
+                                                 nullptr, error);
+    if (committed_->routes) {
+      for (const auto &strip : startup_.routes.strips) {
+        stripIncarnations_[strip.slot] = strip.incarnation;
+        compiledRouteSlots_[strip.slot] = true;
+      }
+      for (const auto &send : startup_.routes.sends)
+        sendIncarnations_[send.token - MixerSendOffset] = send.incarnation;
+    }
+  }
   committed_->coldRack.fill(-1);
   activeRackTokens_.fill(-1);
   committed_->sites.resize(startup_.chains.size());
@@ -84,14 +98,20 @@ MixerRevisionStatus MixerRevisionPublication::status() {
               ++result.coldOwned;
           }
         }
-        for (const auto &tail : committed_->tails) {
-          if (committed_->coldRack[tail.token] >= 0 && result.currentFrame - tail.frame < drainFrames_)
+        for (const auto &tail : committed_->fadeOuts) {
+          if (!committed_->bypassedTokens[tail.token] && committed_->coldRack[tail.token] >= 0 && result.currentFrame - tail.frame < fadeFrames_)
             ++result.coldOwned;
         }
       }
       result.documentId = document_;
       result.lastApplied = lastApplied_;
       result.activeChains = committed_->authored;
+      for (auto &chain : result.activeChains) {
+        for (auto &token : chain) {
+          if (token < MixerSendOffset && committed_->bypassedTokens[token])
+            token |= MixerBypassFlag;
+        }
+      }
       if (startup_.coldInstruments)
         result.compileBudget = compileBudget_;
     }
@@ -102,11 +122,15 @@ MixerRevisionStatus MixerRevisionPublication::status() {
 bool MixerRevisionPublication::start(
     double sampleRate, const std::function<double *(const std::string &)> &findChannel,
     const std::function<MixerStringChannel(const std::string &)> &findString, PrepareCold prepareCold) {
-  if (!std::isfinite(sampleRate) || sampleRate < 1'000 || sampleRate > 1'000'000)
+  if (!std::isfinite(sampleRate) ||
+      (hasRouting() ? sampleRate < 0.5 || sampleRate > UINT32_MAX
+                    : sampleRate < 1'000 || sampleRate > 1'000'000))
     return false;
   sampleRate_ = static_cast<uint32_t>(std::llround(sampleRate));
-  drainFrames_ = std::llround(sampleRate * 10);
   fadeFrames_ = std::max<int64_t>(2, std::llround(sampleRate * 0.010));
+  // Match the existing Csound 5 ms gate bank for owners without a generated
+  // startup strip or Send branch.
+  routeGateStep_ = routeQuantum_ / (0.005 * sampleRate);
   scopedControls_ = static_cast<bool>(findString);
   if (startup_.coldBank)
     prepareCold_ = std::move(prepareCold);
@@ -115,7 +139,7 @@ bool MixerRevisionPublication::start(
       auto *pointer = findChannel(name);
       if (!pointer) {
         controls_.clear();
-        drainFrames_ = 0;
+        fadeFrames_ = 0;
         return false;
       }
       controls_.push_back({name, pointer, *pointer, *pointer, *pointer, token});
@@ -178,16 +202,16 @@ void MixerRevisionPublication::collect() {
       stage = Stage::Ended;
   }
   if (stage == Stage::Applied) {
-    for (auto &tail : pending_->tails) {
+    for (auto &tail : pending_->fadeOuts) {
       if (tail.starting) {
         tail.starting = false;
         tail.frame = appliedFrame_;
       }
-      retired_[tail.token] = true;
+      retired_[tail.token] = !pending_->bypassedTokens[tail.token];
     }
+    for (const auto token : pending_->discard)
+      retired_[token] = true;
     for (const auto token : pending_->attach)
-      retired_[token] = false;
-    for (const auto token : pending_->reactivate)
       retired_[token] = false;
     for (const auto token : pending_->coldFresh)
       retired_[token] = false;
@@ -196,6 +220,22 @@ void MixerRevisionPublication::collect() {
     committedRevision_ = receipt.audibleRevision;
     lastApplied_ = receipt;
     remember(pendingFence_, std::move(receipt));
+    if (pending_->routes) {
+      const auto *before = committed_->routes.get();
+      for (const auto &strip : pending_->routes->graph.strips) {
+        const auto *previous = before->strip(strip.slot);
+        if (!previous || previous->incarnation != strip.incarnation)
+          lastStripSequence_[strip.slot] = {};
+        stripIncarnations_[strip.slot] = strip.incarnation;
+      }
+      for (const auto &send : pending_->routes->graph.sends) {
+        const auto index = send.token - MixerSendOffset;
+        const auto *previous = before->send(send.token);
+        if (!previous || previous->incarnation != send.incarnation)
+          lastSendSequence_[index] = {};
+        sendIncarnations_[index] = send.incarnation;
+      }
+    }
     committed_ = std::move(pending_);
   } else if (stage == Stage::Failed || stage == Stage::Ended) {
     remember(pendingFence_, result(pendingFence_,
@@ -209,6 +249,14 @@ void MixerRevisionPublication::collect() {
 }
 
 MixerRevisionReceipt MixerRevisionPublication::prepare(MixerRevisionCandidate candidate) {
+  if (hasRouting())
+    return result(candidate.fence, MixerOutcome::Unsupported,
+                  "A routing mixer requires a complete route plan");
+  return prepareCandidate(std::move(candidate), std::nullopt);
+}
+
+MixerRevisionReceipt MixerRevisionPublication::prepareCandidate(
+    MixerRevisionCandidate candidate, std::optional<MixerRouteGraph> routes) {
   collect();
   const auto fence = candidate.fence;
   const auto reportColdFailure = candidate.reportColdFailure;
@@ -237,7 +285,7 @@ MixerRevisionReceipt MixerRevisionPublication::prepare(MixerRevisionCandidate ca
     outcome = MixerOutcome::Capacity;
     detail = "Another mixer revision has reserved the publication slot";
   } else {
-    pending_ = makePlan(std::move(candidate), outcome, detail, diagnostic);
+    pending_ = makePlan(std::move(candidate), std::move(routes), outcome, detail, diagnostic);
     if (ended_.load(std::memory_order_acquire)) {
       pending_.reset();
       outcome = MixerOutcome::SessionEnded;
@@ -430,7 +478,7 @@ double *MixerRevisionPublication::findColdControl(const std::string &name) const
 }
 
 bool MixerRevisionPublication::reserveCold(
-    RenderPlan &next, const std::vector<MixerColdDescriptor> &effects,
+    RenderPlan &next, const std::vector<MixerColdDescriptor> &effects, uint64_t now,
     MixerOutcome &failure, std::string &detail, MixerRevisionReceipt &diagnostic) {
   if (effects.empty())
     return true;
@@ -442,6 +490,18 @@ bool MixerRevisionPublication::reserveCold(
   for (const auto rack : next.coldRack) {
     if (rack >= 0)
       taken[static_cast<size_t>(rack)] = true;
+  }
+  // Compiling another processor must never overwrite a rack the previous
+  // graph can still use before this revision reaches the audio boundary.
+  for (size_t token = 0; token < MixerSendOffset; ++token) {
+    const int rack = committed_->coldRack[token];
+    if (rack >= 0 && committed_->ownsProcessor(token))
+      taken[rack] = true;
+  }
+  for (const auto &fade : committed_->fadeOuts) {
+    const int rack = committed_->coldRack[fade.token];
+    if (rack >= 0 && now - fade.frame < fadeFrames_)
+      taken[rack] = true;
   }
   if (effects.size() > static_cast<size_t>(std::count(taken.begin(), taken.end(), false))) {
     failure = MixerOutcome::Capacity;
@@ -464,9 +524,9 @@ bool MixerRevisionPublication::reserveCold(
   }
   for (const auto &effect : effects) {
     const auto token = effect.slot;
-    if (!next.activeTokens[token] || next.coldRack[token] >= 0 ||
-        (startupSite_[token] >= 0 && !retired_[token]) ||
-        std::any_of(next.tails.begin(), next.tails.end(), [token](const auto &tail) {
+    if (!next.ownsProcessor(token) || next.coldRack[token] >= 0 ||
+        committed_->ownsProcessor(token) || (startupSite_[token] >= 0 && !retired_[token]) ||
+        std::any_of(next.fadeOuts.begin(), next.fadeOuts.end(), [token](const auto &tail) {
           return tail.token == token;
         })) {
       diagnostic.failedColdSlot = token;
@@ -518,8 +578,41 @@ bool MixerRevisionPublication::reserveCold(
   return true;
 }
 
+bool MixerRevisionPublication::movedSurvivingEntry(const RenderPlan &before, const RenderPlan &after) {
+  const auto sounding = [](const RenderPlan &plan, uint16_t token) {
+    if (token < MixerSendOffset)
+      return plan.activeTokens[token];
+    const auto *send = plan.routes ? plan.routes->send(token) : nullptr;
+    return !plan.routes || (send && send->enabled);
+  };
+  std::array<int, MixerMaxEntries> sites;
+  std::array<size_t, MixerMaxEntries> positions{};
+  sites.fill(-1);
+  for (size_t site = 0; site < before.authored.size(); ++site) {
+    const auto &entries = before.authored[site];
+    for (size_t index = 0; index < entries.size(); ++index) {
+      const auto token = entries[index];
+      if (sounding(before, token)) {
+        sites[token] = static_cast<int>(site);
+        positions[token] = index;
+      }
+    }
+  }
+  for (size_t site = 0; site < after.authored.size(); ++site) {
+    size_t nextPosition = 0;
+    for (const auto token : after.authored[site]) {
+      if (sites[token] < 0 || !sounding(after, token))
+        continue;
+      if (sites[token] != static_cast<int>(site) || positions[token] < nextPosition)
+        return true;
+      nextPosition = positions[token] + 1;
+    }
+  }
+  return false;
+}
+
 std::unique_ptr<MixerRevisionPublication::RenderPlan> MixerRevisionPublication::makePlan(
-    MixerRevisionCandidate candidate, MixerOutcome &failure, std::string &detail,
+    MixerRevisionCandidate candidate, std::optional<MixerRouteGraph> routes, MixerOutcome &failure, std::string &detail,
     MixerRevisionReceipt &diagnostic) {
   auto &chains = candidate.chains;
   failure = MixerOutcome::Unsupported;
@@ -528,6 +621,7 @@ std::unique_ptr<MixerRevisionPublication::RenderPlan> MixerRevisionPublication::
     return nullptr;
   }
   std::array<bool, MixerMaxEntries> seen{};
+  std::array<bool, MixerSendOffset> bypassed{};
   std::array<bool, MixerSendOffset> offered{};
   for (const auto &effect : candidate.cold) {
     if (effect.slot >= MixerSendOffset || offered[effect.slot]) {
@@ -537,22 +631,27 @@ std::unique_ptr<MixerRevisionPublication::RenderPlan> MixerRevisionPublication::
     offered[effect.slot] = true;
   }
   for (size_t site = 0; site < chains.size(); ++site) {
-    for (const auto token : chains[site]) {
-      if (token >= startupSite_.size() || seen[token] ||
+    for (auto &token : chains[site]) {
+      const bool bypass = (token & MixerBypassFlag) != 0;
+      token &= ~MixerBypassFlag;
+      if (token >= startupSite_.size() || (bypass && token >= MixerSendOffset) || seen[token] ||
           (startupSite_[token] < 0 &&
-           (token >= MixerSendOffset || (!offered[token] && committed_->coldRack[token] < 0)))) {
+           ((token >= MixerSendOffset && !routes) ||
+            (token < MixerSendOffset && !offered[token] && committed_->coldRack[token] < 0)))) {
         detail = "Mixer operation is missing, duplicated, or needs an unprepared effect";
         return nullptr;
       }
-      if (token >= MixerSendOffset && startupSite_[token] != static_cast<int>(site)) {
+      if (!routes && token >= MixerSendOffset && startupSite_[token] != static_cast<int>(site)) {
         detail = "A send can only be reordered at its compiled mixer site";
         return nullptr;
       }
       seen[token] = true;
+      if (token < MixerSendOffset)
+        bypassed[token] = bypass;
     }
   }
   for (uint16_t send = MixerSendOffset; send < startupSite_.size(); ++send) {
-    if (startupSite_[send] >= 0 && !seen[send]) {
+    if (!routes && startupSite_[send] >= 0 && !seen[send]) {
       detail = "Mixer edits must retain the compiled sends";
       return nullptr;
     }
@@ -561,11 +660,54 @@ std::unique_ptr<MixerRevisionPublication::RenderPlan> MixerRevisionPublication::
   // A rack can be reused after the audio thread finishes its expiry block.
   const auto now = boundaryFrame_.load(std::memory_order_acquire);
   auto next = std::make_unique<RenderPlan>();
+  if (routes) {
+    if (!committed_->routes || !routeSlots_)
+      return nullptr;
+    if (routes->strips.size() > routeSlots_ ||
+        std::any_of(routes->strips.begin(), routes->strips.end(), [this](const auto &strip) {
+          return strip.slot >= routeSlots_;
+        })) {
+      failure = MixerOutcome::Capacity;
+      detail = "This mix exceeds the prepared audio-strip capacity";
+      return nullptr;
+    }
+    next->routes = prepareMixerRoutingPlan(std::move(*routes), chains, routeSlots_, &startup_.routes, detail);
+    if (!next->routes)
+      return nullptr;
+    const auto &prior = *committed_->routes;
+    for (const auto &strip : next->routes->graph.strips) {
+      const auto *before = prior.strip(strip.slot);
+      if ((!before || before->incarnation != strip.incarnation) &&
+          (before || strip.incarnation <= stripIncarnations_[strip.slot])) {
+        detail = "A route strip incarnation is stale";
+        return nullptr;
+      }
+    }
+    for (const auto &send : next->routes->graph.sends) {
+      const auto *before = prior.send(send.token);
+      if ((!before || before->incarnation != send.incarnation) &&
+          (before || send.incarnation <= sendIncarnations_[send.token - MixerSendOffset])) {
+        detail = "A Send incarnation is stale";
+        return nullptr;
+      }
+    }
+    for (const auto &strip : prior.graph.strips) {
+      const auto *updated = next->routes->strip(strip.slot);
+      if (!updated || updated->output != strip.output)
+        next->smoothTopology = true;
+    }
+    for (const auto &send : prior.graph.sends) {
+      const auto *updated = next->routes->send(send.token);
+      if (send.enabled && updated && updated->enabled && updated->destination != send.destination)
+        next->smoothTopology = true;
+    }
+  }
   next->coldRack = committed_->coldRack;
   next->coldStereo = committed_->coldStereo;
   next->coldInstrument = committed_->coldInstrument;
-  std::copy_n(seen.begin(), MixerSendOffset, next->activeTokens.begin());
+  next->bypassedTokens = bypassed;
   for (size_t token = 0; token < next->activeTokens.size(); ++token) {
+    next->activeTokens[token] = seen[token] && !bypassed[token];
     if (next->activeTokens[token]) {
       next->incarnations[token] = committed_->activeTokens[token] ? committed_->incarnations[token]
                                                                  : committedRevision_ + 2;
@@ -574,55 +716,79 @@ std::unique_ptr<MixerRevisionPublication::RenderPlan> MixerRevisionPublication::
   next->audibleOwners = static_cast<uint16_t>(std::count(next->activeTokens.begin(), next->activeTokens.end(), true));
   next->authored = std::move(chains);
   next->sites.resize(next->authored.size());
+  next->smoothTopology |= movedSurvivingEntry(*committed_, *next);
 
-  std::array<bool, MixerSendOffset> draining{};
+  std::array<bool, MixerSendOffset> retainedFade{};
   for (size_t site = 0; site < committed_->sites.size(); ++site) {
     const auto &before = committed_->authored[site];
+    const bool stripPresent = !next->routes || next->routes->strip(site / 2);
     for (const auto operation : committed_->sites[site]) {
       const auto token = operation.token;
       if (token >= MixerSendOffset)
         continue;
-      if (operation.tail) {
-        const auto prior = std::find_if(committed_->tails.begin(), committed_->tails.end(),
-                              [token](const Tail &tail) { return tail.token == token; });
-        if (now - prior->frame >= drainFrames_) {
-          next->coldRack[token] = -1;
+      if (operation.fadingOut) {
+        const auto prior = std::find_if(committed_->fadeOuts.begin(), committed_->fadeOuts.end(),
+                                      [token](const FadeOut &fade) { return fade.token == token; });
+        if (now - prior->frame >= fadeFrames_)
           continue;
+        if (!next->activeTokens[token]) {
+          if (stripPresent) {
+            retainedFade[token] = true;
+            next->fadeOuts.push_back(*prior);
+          } else if (!committed_->bypassedTokens[token] && !seen[token]) {
+            next->discard.push_back(token);
+          }
         }
-        draining[token] = true;
-        if (seen[token])
-          next->attach.push_back(token);
-        else
-          next->tails.push_back(*prior);
-      } else if (!seen[token]) {
-        const auto own = std::find(before.begin(), before.end(), token);
-        next->tails.push_back({token, site, {own + 1, before.end()}, waitingTail, true});
-        next->detach.push_back(token);
+      } else if (!next->activeTokens[token]) {
+        if (stripPresent) {
+          const auto own = std::find(before.begin(), before.end(), token);
+          std::vector<uint16_t> successors;
+          for (auto successor = std::next(own); successor != before.end(); ++successor) {
+            if (*successor >= MixerSendOffset || committed_->activeTokens[*successor])
+              successors.push_back(*successor);
+          }
+          retainedFade[token] = true;
+          next->fadeOuts.push_back({token, site, std::move(successors), waitingFade, true});
+          next->detach.push_back(token);
+        } else if (!seen[token]) {
+          next->discard.push_back(token);
+        }
       }
     }
   }
+
   for (size_t token = 0; token < retired_.size(); ++token) {
-    if (!seen[token] || !retired_[token] || draining[token])
-      continue;
-    if (offered[token])
-      continue;
-    if (!startup_.historyFree[token] || committed_->coldRack[token] >= 0) {
-      detail = "The effect has retired and needs fresh processor storage";
-      return nullptr;
+    if (offered[token]) {
+      // A fresh Undo can adopt a new rack before the short fade completes.
+      // reserveCold still protects the former rack until the boundary.
+      next->coldRack[token] = -1;
+    } else if (!seen[token] && !retainedFade[token]) {
+      next->coldRack[token] = -1;
+      if (committed_->bypassedTokens[token])
+        next->discard.push_back(static_cast<uint16_t>(token));
+    } else if (seen[token] && !committed_->ownsProcessor(token) && retired_[token]) {
+      if (!startup_.historyFree[token] || committed_->coldRack[token] >= 0) {
+        detail = "The removed effect needs fresh processor storage";
+        return nullptr;
+      }
+      if (next->activeTokens[token])
+        next->attach.push_back(static_cast<uint16_t>(token));
+    } else if (next->activeTokens[token] && committed_->bypassedTokens[token]) {
+      next->attach.push_back(static_cast<uint16_t>(token));
     }
-    next->reactivate.push_back(token);
   }
+
   for (size_t site = 0; site < next->authored.size(); ++site) {
     const auto &authored = next->authored[site];
     const auto end = authored.size();
     std::vector<std::vector<uint16_t>> at(end + 1);
-    for (const auto &tail : next->tails) {
+    for (const auto &tail : next->fadeOuts) {
       if (tail.site != site)
         continue;
       size_t anchor = end;
       for (const auto successor : tail.successors) {
         const auto found = std::find(authored.begin(), authored.end(), successor);
-        if (found != authored.end()) {
+        if (found != authored.end() && (successor >= MixerSendOffset || next->activeTokens[successor])) {
           anchor = static_cast<size_t>(found - authored.begin());
           break;
         }
@@ -633,11 +799,11 @@ std::unique_ptr<MixerRevisionPublication::RenderPlan> MixerRevisionPublication::
     for (size_t position = 0; position <= end; ++position) {
       for (const auto tail : at[position])
         operations.push_back({tail, true});
-      if (position < end)
+      if (position < end && (authored[position] >= MixerSendOffset || next->activeTokens[authored[position]]))
         operations.push_back({authored[position], false});
     }
   }
-  if (!reserveCold(*next, candidate.cold, failure, detail, diagnostic))
+  if (!reserveCold(*next, candidate.cold, now, failure, detail, diagnostic))
     return nullptr;
   for (size_t token = 0; token < MixerSendOffset; ++token) {
     if (!next->activeTokens[token] || next->coldRack[token] < 0)
@@ -671,43 +837,42 @@ void MixerRevisionPublication::beginBlock(uint64_t frame) noexcept {
       adopt();
   }
   consumeScopedWrite();
+  consumeRoutingWrites();
 }
 
 bool MixerRevisionPublication::expired(const Owner &owner) const noexcept {
-  return frame_ - owner.frame >= drainFrames_;
+  return frame_ - owner.frame >= fadeFrames_;
 }
 
 void MixerRevisionPublication::adopt() noexcept {
-  for (const auto token : pending_->attach) {
-    if (expired(owners_[token]) && (!startup_.historyFree[token] || active_->coldRack[token] >= 0)) {
-      applyFailure_ = "The effect retired before this revision reached the mixer boundary";
-      stage_.store(Stage::Failed, std::memory_order_release);
-      return;
-    }
-  }
+  smoothTopology_ = pending_->smoothTopology;
   for (const auto token : pending_->attach) {
     auto &owner = owners_[token];
     previousOwners_[token] = owner;
-    // A proved history-free processor can start a fresh incarnation if its
-    // prior tail crossed expiry after the control thread prepared this edit.
-    const auto inherited = expired(owner) ? 1 : gain(1, frame_ - owner.frame, owner.initialGain);
-    owner = {inherited < 1 ? Mode::Restore : Mode::Active, frame_, inherited};
-  }
-  for (const auto token : pending_->reactivate) {
-    previousOwners_[token] = owners_[token];
-    owners_[token] = {};
+    const auto inherited = owner.mode == Mode::FadeOut && !expired(owner)
+                               ? gain(1, frame_ - owner.frame, owner.initialGain) : 0;
+    owner = {inherited < 1 ? Mode::FadeIn : Mode::Active, frame_, inherited};
   }
   for (const auto token : pending_->coldFresh) {
     previousOwners_[token] = owners_[token];
-    owners_[token] = {};
+    if (owners_[token].mode == Mode::FadeOut && !expired(owners_[token]))
+      smoothTopology_ = true;
+    owners_[token] = pending_->bypassedTokens[token] ? Owner{Mode::Bypassed, frame_, 0}
+                                                     : Owner{Mode::FadeIn, frame_, 0};
   }
   for (const auto token : pending_->detach) {
     auto &owner = owners_[token];
     previousOwners_[token] = owner;
-    const auto inherited = owner.mode == Mode::Restore
+    const auto inherited = owner.mode == Mode::FadeIn
                                ? gain(2, frame_ - owner.frame, owner.initialGain) : 1;
-    owner = {Mode::Tail, frame_, inherited};
+    owner = {Mode::FadeOut, frame_, inherited};
   }
+  for (const auto token : pending_->discard) {
+    previousOwners_[token] = owners_[token];
+    owners_[token] = {Mode::Retired, frame_, 0};
+  }
+  if (pending_->routes)
+    bindingEpoch_.fetch_add(1, std::memory_order_release);
   beforeAdoption_ = active_;
   active_ = pending_.get();
   automationPlan_.store(active_, std::memory_order_release);
@@ -721,7 +886,7 @@ void MixerRevisionPublication::adopt() noexcept {
 
 void MixerRevisionPublication::preparePort(ControlPort &port) noexcept {
   const auto &owner = owners_[port.token];
-  if (owner.mode != Mode::Tail || expired(owner))
+  if (owner.mode != Mode::FadeOut || expired(owner))
     return;
   if (owner.frame == frame_)
     port.frozen = port.latest;
@@ -732,7 +897,7 @@ void MixerRevisionPublication::preparePort(ControlPort &port) noexcept {
 
 void MixerRevisionPublication::preparePort(StringPort &port) noexcept {
   const auto &owner = owners_[port.token];
-  if (owner.mode != Mode::Tail || expired(owner) || !port.latestSize)
+  if (owner.mode != Mode::FadeOut || expired(owner) || !port.latestSize)
     return;
   const auto size = boundedStringSize(port.channel);
   if (!size || *port.channel.capacity < port.latestSize || (size == port.latestSize &&
@@ -819,7 +984,7 @@ uint64_t MixerRevisionPublication::completeBlock(bool performed) noexcept {
         owners_[token] = previousOwners_[token];
       for (const auto token : pending_->detach)
         owners_[token] = previousOwners_[token];
-      for (const auto token : pending_->reactivate)
+      for (const auto token : pending_->discard)
         owners_[token] = previousOwners_[token];
       for (const auto token : pending_->coldFresh)
         owners_[token] = previousOwners_[token];
@@ -840,11 +1005,25 @@ uint64_t MixerRevisionPublication::completeBlock(bool performed) noexcept {
   if (!adopting_) {
     recordBoundary(audibleRevision_.load(std::memory_order_relaxed));
     if (!ready_.load(std::memory_order_relaxed) && !ended_.load(std::memory_order_relaxed) &&
-        mixerBound_ && drainFrames_ != 0)
+        mixerBound_ && fadeFrames_ != 0)
       ready_.store(true, std::memory_order_release);
     return 0;
   }
   adopting_ = false;
+  released_ += pending_->discard.size();
+  // A bypass fade can finish after preparing deletion, while the previous
+  // revision still keeps the processor. Discard that held state on commit.
+  for (const auto &fade : pending_->fadeOuts) {
+    auto &owner = owners_[fade.token];
+    if (owner.mode == Mode::Bypassed && !pending_->bypassedTokens[fade.token]) {
+      owner.mode = Mode::Retired;
+      ++released_;
+    }
+  }
+  for (const auto token : pending_->coldFresh) {
+    if (previousOwners_[token].mode == Mode::FadeOut)
+      ++released_;
+  }
   const auto receiptId = pendingFence_.requestId;
   appliedFrame_ = frame_;
   const auto revision = audibleRevision_.fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -860,23 +1039,24 @@ void MixerRevisionPublication::refreshDrains() noexcept {
   if (prepareCold_) {
     for (const auto &chain : active_->authored) {
       for (const auto token : chain) {
-        if (token < MixerSendOffset && active_->coldRack[token] >= 0)
+        if (token < MixerSendOffset && active_->activeTokens[token] && active_->coldRack[token] >= 0)
           activeRackTokens_[active_->coldRack[token]] = token;
       }
     }
   }
-  for (const auto &tail : active_->tails) {
+  for (const auto &tail : active_->fadeOuts) {
     auto &owner = owners_[tail.token];
-    if (owner.mode != Mode::Tail)
+    if (owner.mode != Mode::FadeOut)
       continue;
     if (expired(owner)) {
-      owner.mode = Mode::Retired;
-      ++released_;
+      owner.mode = active_->bypassedTokens[tail.token] ? Mode::Bypassed : Mode::Retired;
+      if (owner.mode == Mode::Retired)
+        ++released_;
     } else {
       ++draining_;
       if (active_->coldRack[tail.token] >= 0)
         activeRackTokens_[active_->coldRack[tail.token]] = tail.token;
-      nextExpiry_ = std::min(nextExpiry_, owner.frame + drainFrames_);
+      nextExpiry_ = std::min(nextExpiry_, owner.frame + fadeFrames_);
     }
   }
 }
@@ -915,15 +1095,15 @@ MixerRenderEntry MixerRevisionPublication::entry(size_t site, size_t index) cons
   if (token >= MixerSendOffset)
     return {token};
   const auto &owner = owners_[token];
-  if (operation.tail && expired(owner))
+  if (operation.fadingOut && expired(owner))
     return {};
   const auto elapsed = frame_ - owner.frame;
   const int rack = active_->coldRack[token];
   const int coldBase = active_->coldInstrument[token] ? -2 - MixerMaxColdStages : -2;
   const int renderToken = rack < 0 ? token : coldBase - rack;
-  if (operation.tail)
+  if (operation.fadingOut)
     return {renderToken, 1, elapsed, owner.initialGain};
-  if (owner.mode == Mode::Restore && elapsed < fadeFrames_)
+  if (owner.mode == Mode::FadeIn && elapsed < fadeFrames_)
     return {renderToken, 2, elapsed, owner.initialGain};
   return {renderToken};
 }
@@ -938,7 +1118,7 @@ bool MixerRevisionPublication::stereo(size_t pre, size_t post) const noexcept {
                            return false;
                          const auto token = operation.token;
                          const auto stereo = active_->coldRack[token] < 0 ? startup_.stereo[token] : active_->coldStereo[token];
-                         return stereo && (!operation.tail || !expired(owners_[token]));
+                         return stereo && (!operation.fadingOut || !expired(owners_[token]));
                        });
   };
   return hasStereo(pre) || hasStereo(post);
@@ -946,11 +1126,9 @@ bool MixerRevisionPublication::stereo(size_t pre, size_t post) const noexcept {
 
 double MixerRevisionPublication::gain(uint8_t mode, uint64_t elapsed, double initialGain) const noexcept {
   if (mode == 1) {
-    if (elapsed >= drainFrames_)
+    if (elapsed >= fadeFrames_)
       return 0;
-    if (elapsed <= drainFrames_ - fadeFrames_)
-      return initialGain;
-    return initialGain * (static_cast<double>(drainFrames_ - 1 - elapsed) /
+    return initialGain * (static_cast<double>(fadeFrames_ - 1 - elapsed) /
                           static_cast<double>(fadeFrames_ - 1));
   }
   if (mode == 2 && elapsed < fadeFrames_)
