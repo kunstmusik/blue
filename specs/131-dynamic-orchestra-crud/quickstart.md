@@ -19,6 +19,45 @@ pnpm --filter @blue/app test src/main/project-runtime-reconciliation.test.ts src
 
 Record baseline commit, Csound probe and generated project CSD. Before implementation, verify the existing restart behavior and the absence of the new action. Reproduce rejected ID changes and inspect the channel association before changing it. Run the negative playback fixtures in the first implementation phase.
 
+## Automated desktop check
+
+After the build, run `pnpm --filter @blue/app verify:live-orchestra` for a
+development run. Set `BLUE_ELECTRON_BINARY` to the absolute path of the
+unpacked Blue executable to test a package. The [PR job](../../.github/workflows/pr.yml)
+runs this check on macOS, Windows and Linux.
+
+The [driver](../../packages/blue-app/scripts/verify-live-orchestra.mjs) creates
+a temporary profile and project per mode and enables live Orchestra for the
+child process. It uses the real engine with Csound's null output. It checks
+that a bad draft preserves the accepted version, Apply reports the failure,
+and the Score playhead wraps. It floats Orchestra, replaces the entire body
+with a filtered oscillator, checks the saved code digest and applies by
+shortcut. Disable, native menu Undo and Redo, and Enable must preserve the
+original engine generation and playback run across another wrap.
+
+## Listening walkthrough
+
+Use a copy of the [device workload](../../docs/performance-testing.md#measure-edits-to-a-running-orchestra)
+at your output rate. The audio correctness workflow also produces the
+`live-orchestra-device-projects` artifact. Keep the original files intact
+for measured trials. Start at low monitor volume.
+
+1. Open `fixture.blue` and loop a selection with both instruments. Listen
+   for regular drum pulses and a sustained lead. Check the loop seam before editing.
+2. In Orchestra select **2 · Sustaining lead**. Paste `invalid.orc` into
+   Instrument. The old lead should continue while typing and after clicking
+   the refresh icon. Expect a single error toast with **Show Output**.
+3. Float Orchestra. Replace the entire body with `apply.orc` and press
+   **Cmd+Shift+Enter** on macOS or **Ctrl+Shift+Enter** elsewhere.
+   Listen for a quieter, higher lead at the next attack. The previous
+   release, drum pulse and playhead should continue through the change.
+4. Disable the lead, Undo, Redo and enable it again. Check the next attack
+   after each operation. Import `cold-instrument.xml` at ID 3 and launch
+   **Play the cold instrument**. Check that its new note sounds.
+5. Launch **Orchestra fill** and use **Return to Score**. Listen for a
+   clean handoff at the current position. Repeat in **Render on Play** and
+   **Always On**. Use the cases below for Track editors, routing and history.
+
 ## Exercise the shipping path after implementation
 
 Development builds negotiate live editing by default. Set `BLUE_TEST_LIVE_ORCHESTRA=0` for a compatibility control. Packaged qualification builds require `BLUE_TEST_LIVE_ORCHESTRA=1`. Run `pnpm --filter @blue/app dev` or launch the built desktop app. Check the packaged fallback with the flag unset. The flag cannot bypass runtime qualification or source validation. Use two root Tracks, fixed 120 BPM, 48 kHz stereo, ksmps 64, numeric Generic Instruments 1 and 2 and an audible delay on the lead. Give the lead a long finite note, short repeated attacks and a release. Use a quieter replacement with a clearly different pitch. Add a drum Clip and lead Clip. Save the baseline. Repeat in both engine modes, with Score alone, Clips alone and both. Repeat the direct-output cases without the mixer.
@@ -44,7 +83,7 @@ pnpm --filter @blue/engine-client test
 pnpm --filter @blue/engine-native test
 pnpm --filter @blue/engine-native test:integration
 BLUE_TEST_LIVE_ORCHESTRA=1 BLUE_REQUIRE_LIVE_ORCHESTRA_TESTS=1 pnpm --filter @blue/app test src/main/live-orchestra-parity.integration.test.ts src/main/live-orchestra-workflow.integration.test.ts src/main/live-orchestra-history.test.ts --maxWorkers=1
-pnpm --filter @blue/app test:browser src/renderer/browser/live-orchestra.browser.test.tsx
+pnpm --filter @blue/app test:browser src/renderer/browser/live-orchestra.browser.test.tsx src/renderer/browser/track-instrument-apply.browser.test.tsx
 pnpm --filter @blue/app build:main
 pnpm --filter @blue/app build:preload
 pnpm --filter @blue/app typecheck:renderer
@@ -144,8 +183,8 @@ Local checks on 2026-12-12 used the macOS arm64 Release sidecar, stock double-pr
 | --- | --- |
 | SC-001 | The [workflow tests](../../packages/blue-app/src/main/live-orchestra-workflow.integration.test.ts) exercised 100 Apply and Undo pairs in each of 24 combinations of playback source, rate, mixer and engine lifetime. They verified 200 accepted changes per run and uninterrupted transport. The stress fixture isolates percussion on the right channel. It checks every sample from the first block through the final observation against authored attacks, exact release times and the gain accepted at each onset. Removing the first sounding block fails the comparison. Staged checks also covered Add, withdrawal, Undo, late note failure, correction, Save As and Return to Score during pending routing. A Unicode instrument import and duplicate produced independent stereo amplitudes through Apply, Undo and Redo. |
 | SC-002 | All 40 [independent render comparisons](../../packages/blue-app/src/main/live-orchestra-parity.integration.test.ts) passed at 44.1 and 48 kHz. They include removal with releases, Undo, Track installation and Clear during a running Clip, Return to Score and wrong-time and wrong-owner controls. The independent [stock tests](../../packages/blue-data/src/blue-data/shared-playback-reference.test.ts) include the wrong-release control. A missed attack following an initialization error invalidates the capture. |
-| SC-003 | The [browser suite](../../packages/blue-app/src/renderer/browser/live-orchestra.browser.test.tsx) passed 16 cases. History and detached editor tests cover owner changes and late callbacks. Manual keyboard, IME and window checks still require all three target desktops. |
-| SC-004 | The [device workload](../../docs/performance-testing.md#measure-edits-to-a-running-orchestra) prepared both rates. All 12 profiles were inconclusive without bench traces. No device deadline, CPU or continuity claim follows from null audio. |
+| SC-003 | The [Orchestra](../../packages/blue-app/src/renderer/browser/live-orchestra.browser.test.tsx) and [detached Track](../../packages/blue-app/src/renderer/browser/track-instrument-apply.browser.test.tsx) browser suites passed 20 cases in Chrome. They include host changes, selection, simulated composition, pending patches and stale status after reset. The [automated desktop check](#automated-desktop-check) passed both modes on macOS arm64 in the development build and the unsigned unpacked app at `318f899a4`. The run used null audio and Playwright keyboard events. Physical keyboard and native IME checks remain open on all three target desktops. |
+| SC-004 | The [device workload](../../docs/performance-testing.md#measure-edits-to-a-running-orchestra) prepared both rates. Seven synthetic CoreAudio converter cases passed, including alignment at 44.1 kHz and validation of long silent tails. All 12 profiles were inconclusive without bench traces. No device deadline, CPU or continuity claim follows from null audio. |
 
 The [compatibility suite](../../packages/blue-app/src/main/shared-playback-compatibility.integration.test.ts) passed against a local protocol 2 sidecar from Blue revision `2e83c311` over TCP. It declined the shared session and played ordinary Score audio. The [CI workflow](../../.github/workflows/audio-clip-correctness.yml) pins this revision for Linux. Hosted results remain unverified.
 
