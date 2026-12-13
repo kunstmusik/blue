@@ -24,6 +24,7 @@ import {
   getTempoMapFromScoreText,
   getTempoScore,
   readAudioClipScoreTempo,
+  scanScoreLineComments,
 } from '../utilities/csd-render';
 import { AudioClip } from './audio/audio-clip';
 import {
@@ -232,12 +233,16 @@ export function readRuntimeScoreTempo(
 ): RuntimeScoreTempoPoint[] {
   const clips = mode === 'clips';
   const authoredScore = data.getGlobalOrcSco().getGlobalSco();
+  let inBlockComment = false;
   const global = readGlobalTempo(
     mode !== 'score'
       ? authoredScore
-          .replace(/\/\*[\s\S]*?\*\//g, '')
           .split(/\r?\n/)
-          .map((line) => line.split(/;|\/\//, 1)[0]!.trim())
+          .map((line) => {
+            const scanned = scanScoreLineComments(line, inBlockComment);
+            inBlockComment = scanned.inBlockComment;
+            return scanned.text;
+          })
           .filter((line) =>
             clips ? /^t(?:\s|[+\-0-9.]|$)/.test(line) : !isStartupFunctionTable(line),
           )
@@ -1194,7 +1199,9 @@ export function prepareSharedStockScore(
 
   // The candidate clock tracks position for a literal single section. Csound still owns all
   // timing, including tempo inside multiple sections or score preprocessor expansions.
-  const points = readAudioClipScoreTempo(score)?.clock.getTempoPoints();
+  // A bare terminal end marker in generated CSD does not affect its clock.
+  const scoreClock = score.replace(/(?:^|\r?\n)[ \t]*e[ \t]*(?:\r?\n)*$/, '');
+  const points = readAudioClipScoreTempo(scoreClock)?.clock.getTempoPoints();
   const tempo =
     points &&
     points.length <= (startBeat > 0 ? 1023 : 1024) &&

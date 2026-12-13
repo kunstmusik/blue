@@ -73,6 +73,15 @@ function numericEvents(csdText: string): number[][] {
 }
 
 describe('shared Score preparation', () => {
+  it('ignores block-comment openers inside Score line comments', () => {
+    const { data, roll } = fixture();
+    addNote(roll, 0, 1);
+    data.getGlobalOrcSco().setGlobalSco('; marker /*\nc ignored /*\nt 0 123\n; end */');
+    const result = prepareSharedScore(data);
+    if (!result.eligible) throw new Error(result.reason);
+    expect(result.tempo[0]?.bpm).toBe(123);
+  });
+
   it('keeps time-zero f statements in the shared CSD without changing tempo or dropping ordinary Score setup', () => {
     const { data, instrument, roll } = fixture();
     addNote(roll, 0, 1);

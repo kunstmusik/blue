@@ -104,10 +104,11 @@ export function getTempoScore(tempoMap: TempoMap, renderStart: number, renderEnd
 export function scanScoreLineComments(
   text: string,
   inBlockComment = false,
-): { text: string; inBlockComment: boolean } {
+): { text: string; inBlockComment: boolean; hadBlockComment: boolean } {
   let out = '';
   let segmentStart = 0;
   let inBlock = inBlockComment;
+  let hadBlockComment = inBlockComment;
   let quoted = false;
   let hasContent = false;
   let i = 0;
@@ -116,7 +117,7 @@ export function scanScoreLineComments(
     if (inBlock) {
       const closeIdx = text.indexOf('*/', i);
       if (closeIdx === -1) {
-        return { text: out.trim(), inBlockComment: true };
+        return { text: out.trim(), inBlockComment: true, hadBlockComment };
       }
       inBlock = false;
       out += ' ';
@@ -130,14 +131,15 @@ export function scanScoreLineComments(
 
     if (!quoted && (ch === ';' || (ch === '/' && next === '/') || (!hasContent && ch === 'c'))) {
       out += text.slice(segmentStart, i);
-      return { text: out.trim(), inBlockComment: false };
+      return { text: out.trim(), inBlockComment: false, hadBlockComment };
     }
 
     if (!quoted && ch === '/' && next === '*') {
+      hadBlockComment = true;
       out += text.slice(segmentStart, i);
       const closeIdx = text.indexOf('*/', i + 2);
       if (closeIdx === -1) {
-        return { text: out.trim(), inBlockComment: true };
+        return { text: out.trim(), inBlockComment: true, hadBlockComment };
       }
       out += ' ';
       i = closeIdx + 2;
@@ -163,7 +165,7 @@ export function scanScoreLineComments(
   if (!inBlock && segmentStart < text.length) {
     out += text.slice(segmentStart);
   }
-  return { text: out.trim(), inBlockComment: inBlock };
+  return { text: out.trim(), inBlockComment: inBlock, hadBlockComment };
 }
 
 export function stripInlineScoreComments(text: string): string {
@@ -220,11 +222,12 @@ function appendTempoPoint(
 
 function getTempoAtSegmentEnd(tempoMap: TempoMap, beat: number): number {
   for (let i = 1; i < tempoMap.size(); i++) {
-    if (tempoMap.getBeat(i) === beat && tempoMap.getCurveType(i - 1) === CurveType.CONSTANT) {
-      return tempoMap.getTempo(i - 1);
-    }
+    if (tempoMap.getBeat(i) !== beat) continue;
+    // The first point at a step is the end of the incoming segment.
+    return tempoMap.getCurveType(i - 1) === CurveType.CONSTANT
+      ? tempoMap.getTempo(i - 1)
+      : tempoMap.getTempo(i);
   }
-
   return getBoundaryTempoForScore(tempoMap, beat);
 }
 
@@ -283,13 +286,39 @@ const SCORE_SECTION_LINE = /^s(?:\s|[+\-.0-9$\[]|$)/;
 const LITERAL_SCORE_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
 function maskScoreNonCode(text: string): string {
-  return text.replace(
-    /"(?:\\[\s\S]|[^"\\])*"|\{\{[\s\S]*?\}\}|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\r\n]*|;[^\r\n]*/g,
-    (token) =>
-      /^["{]/.test(token)
-        ? token[0] + token.slice(1).replace(/[^\r\n]/g, ' ')
-        : token.replace(/[^\r\n]/g, ' '),
-  );
+  // Mask in source order and keep offsets for callers that remove the active
+  // tempo statement while preserving its surrounding comments.
+  const tokens =
+    /"(?:\\[\s\S]|[^"\\])*"|\{\{[\s\S]*?\}\}|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\r\n]*|;[^\r\n]*|c|[\r\n]/g;
+  const output: string[] = [];
+  let cursor = 0;
+  let hasCode = false;
+  for (let match = tokens.exec(text); match; match = tokens.exec(text)) {
+    const code = text.slice(cursor, match.index);
+    output.push(code);
+    if (/\S/.test(code)) hasCode = true;
+    const token = match[0];
+    if (token === '\n' || token === '\r') {
+      output.push(token);
+      hasCode = false;
+    } else if (token === 'c' && !hasCode) {
+      // A c statement owns the rest of the line, including any apparent block opener.
+      while (tokens.lastIndex < text.length && !/[\r\n]/.test(text[tokens.lastIndex]!)) {
+        tokens.lastIndex++;
+      }
+      output.push(' '.repeat(tokens.lastIndex - match.index));
+    } else if (token === 'c') {
+      output.push(token);
+    } else if (token.startsWith('"') || token.startsWith('{{')) {
+      output.push(token[0]! + token.slice(1).replace(/[^\r\n]/g, ' '));
+      hasCode = true;
+    } else {
+      output.push(token.replace(/[^\r\n]/g, ' '));
+      if (/[\r\n]/.test(token)) hasCode = false;
+    }
+    cursor = tokens.lastIndex;
+  }
+  return output.join('') + text.slice(cursor);
 }
 
 function isTempoLine(line: string): boolean {
@@ -361,7 +390,7 @@ function readAudioClipTempoLines(lines: string[], source: string[]): AudioClipSc
   const tempoIndex = lines.findIndex(isTempoLine);
   if (
     (tempoIndex >= 0 && lines.slice(tempoIndex + 1).some(isTempoLine)) ||
-    lines.some((line) => /^(?:[#$]|[aBbmnrsv](?:\s|[+\-.0-9]|$))/.test(line.trimStart()))
+    lines.some((line) => /^(?:[#$]|[{}]|[aBbemnrsvwx](?:\s|[+\-.0-9]|$))/.test(line.trimStart()))
   )
     return null;
   if (tempoIndex < 0) return { clock: new TempoMap() };
