@@ -52,6 +52,36 @@ describe('live Orchestra wire compatibility', () => {
       detail: '',
     });
   });
+  it('matches cold introduction and renumbering vectors while checking transaction bounds', () => {
+    const install = {
+      kind: 'install' as const,
+      target: 8,
+      ownerKey: 40001n,
+      expectedOwnerKey: 0n,
+      definition: 9n,
+      route: 8n,
+      source: prepare.source,
+    };
+    const withdraw = { kind: 'withdraw' as const, target: 7, ownerKey: 40001n };
+    const request = { kind: 'prepare' as const, ...fence, operations: [install] };
+    expect(encodeOrchestraRevision(request).toString('hex')).toBe(fixtures.coldInstall);
+    expect(
+      encodeOrchestraRevision({ ...request, operations: [withdraw, install] }).toString('hex'),
+    ).toBe(fixtures.renumber);
+    for (const operations of [
+      [],
+      [withdraw, { ...install, target: 7, route: 7n }],
+      [withdraw, { ...install, ownerKey: 40002n }],
+      [withdraw, { ...install, expectedOwnerKey: 40001n }],
+      [install, install],
+      [withdraw, withdraw, install],
+      [{ ...install, route: 7n }],
+      [{ ...install, source: '' }],
+      [{ ...install, source: '\ud800' }],
+    ]) {
+      expect(() => encodeOrchestraRevision({ ...request, operations })).toThrow();
+    }
+  });
   it('rejects invalid fences, mismatched targets and unrepresentable source text', () => {
     for (const bad of [
       { sessionId: 0n },
@@ -73,6 +103,23 @@ describe('live Orchestra wire compatibility', () => {
       65536 + 89,
     );
   });
+  it('requests and decodes exactly the next retained initialization rollback', () => {
+    const request = { ...owner, kind: 'status' as const, initializationAfter: 0n };
+    expect(encodeOrchestraRevision(request).toString('hex')).toBe(fixtures.failureStatus);
+    const bytes = Buffer.from(fixtures.reportedFailure, 'hex');
+    expect(decodeOrchestraRevision(bytes, request)).toMatchObject({
+      outcome: 'ready',
+      appliedRevision: 5n,
+      initializationFailure: { sequence: 1n, requestId: 7n, frame: 64n, target: 8 },
+    });
+    expect(() => decodeOrchestraRevision(bytes, { ...request, initializationAfter: 1n })).toThrow();
+    expect(() =>
+      decodeOrchestraRevision(bytes, { ...request, initializationAfter: undefined }),
+    ).toThrow();
+    expect(() => decodeOrchestraRevision(bytes.subarray(0, bytes.length - 1), request)).toThrow();
+    expect(() => decodeOrchestraRevision(Buffer.concat([bytes, Buffer.of(0)]), request)).toThrow();
+  });
+
   it('rejects a foreign, malformed, ambiguous or truncated receipt', () => {
     for (const bad of [
       { sessionId: 2n },

@@ -22,6 +22,7 @@ struct OrchestraTargetBinding {
   uint32_t last;
   std::string left, right;
   bool pinned = false;
+  bool dormant = false;
   bool editable() const noexcept { return last > address; }
 };
 
@@ -50,6 +51,16 @@ public:
   // the published lease counts, and never touches a current or leased template.
   double dispatchP1(double authoredP1) const noexcept;
   bool admitsP1(double authoredP1) const noexcept;
+  // Preparing events remember the last owner at a site, or the bootstrap
+  // owner of a reserved site that has yet to sound.
+  uint64_t bindingOwner(double authoredP1) const noexcept;
+  bool acceptsOwner(double authoredP1, uint64_t ownerKey) const noexcept;
+  uint64_t bindingEpoch() const noexcept { return bindingEpoch_.load(std::memory_order_acquire); }
+  bool adoptOwnerChange(const OrchestraRevisionPublication::Claim &claim, double lowestPossibleP1,
+                        bool *orderBlocked = nullptr) noexcept;
+  // Return the failing edit token only for an adopted body replacement that
+  // can restore its pinned predecessor without moving a surviving voice.
+  uint64_t recoverInitializationFailure(double authoredP1, double dispatchedP1) noexcept;
   void hold(double authoredP1, double dispatchedP1) noexcept;
   void retire(double authoredP1, double dispatchedP1) noexcept;
   bool canUse(uint32_t target, uint32_t address, double lowestPossibleP1) const noexcept;
@@ -69,6 +80,7 @@ private:
   std::unordered_set<std::string> declaredOpcodes_;
   std::atomic<uint32_t> programs_{0}, bytes_{0};
   std::atomic<uint32_t> reserved_{0};
+  std::atomic<uint64_t> bindingEpoch_{0};
   bool ready_ = false;
   uint64_t clockOriginFrames_ = 0; // Performance thread only.
 };

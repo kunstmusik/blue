@@ -22,6 +22,7 @@ constexpr uint32_t maxAddress = 32767;
 constexpr uint32_t privateCount = 15;
 constexpr std::string_view header = ";@blue-live-orchestra-v1";
 constexpr std::string_view sourceTag = ";@blue-live-orchestra-source ";
+constexpr std::string_view coldTag = ";@blue-live-orchestra-cold ";
 constexpr std::string_view fixedTag = ";@blue-live-orchestra-fixed ";
 constexpr std::string_view pinnedTag = ";@blue-live-orchestra-pinned ";
 constexpr std::string_view helperTag = ";@blue-live-orchestra-helper ";
@@ -227,7 +228,20 @@ INSTRTXT **instrumentList(csound::CSOUND *cs) noexcept {
 
 struct StockOrchestraRevision::Target {
   OrchestraTargetBinding binding{};
-  std::atomic<uint32_t> active{0};
+  std::atomic<uint64_t> owner{0};
+  std::atomic<uint64_t> lastOwner{0};
+  // The worker must never combine a pre-rollback current address with a
+  // post-rollback predecessor and overwrite the restored instrument.
+  std::atomic<uint64_t> addresses{0};
+  std::pair<uint32_t, uint32_t> activeAddresses(std::memory_order order) const noexcept {
+    const auto pair = addresses.load(order);
+    return {static_cast<uint32_t>(pair), static_cast<uint32_t>(pair >> 32)};
+  }
+  void setAddresses(uint32_t current, uint32_t previous = 0) noexcept {
+    addresses.store((uint64_t{previous} << 32) | current, std::memory_order_release);
+  }
+  uint64_t replacementRequest = 0; // Performer publishes and restores only.
+
   struct Slot {
     std::atomic<uint32_t> leases{0};
     std::atomic<bool> quarantined{false};
@@ -244,8 +258,13 @@ StockOrchestraRevision::StockOrchestraRevision(std::vector<OrchestraTargetBindin
       mixerAddress_(mixerAddress), helpers_(std::move(helpers)), coldHelpers_(std::move(coldHelpers)),
       declaredOpcodes_(std::move(declaredOpcodes)) {
   for (size_t index = 0; index < count_; ++index) {
-    targets_[index].binding = std::move(bindings[index]);
-    targets_[index].active.store(targets_[index].binding.address, std::memory_order_relaxed);
+    auto &target = targets_[index];
+    target.binding = std::move(bindings[index]);
+    target.lastOwner.store(target.binding.target, std::memory_order_relaxed);
+    if (!target.binding.dormant) {
+      target.owner.store(target.binding.target, std::memory_order_relaxed);
+      target.setAddresses(target.binding.address);
+    }
   }
 }
 
@@ -266,7 +285,7 @@ StockOrchestraRevision::Declaration StockOrchestraRevision::readStartup(
   if (!hasManifest) return Declaration::Absent;
   if (!liveOrchestraQualificationEnabled()) return Declaration::Invalid;
   bool declared = false;
-  uint32_t mix = 0;
+  uint32_t mix = 0, mixerTarget = 0;
   std::map<uint32_t, OrchestraTargetBinding> bindings;
   std::map<uint32_t, uint32_t> helpers;
   std::map<uint32_t, std::pair<std::string, std::string>> routes;
@@ -281,10 +300,11 @@ StockOrchestraRevision::Declaration StockOrchestraRevision::readStartup(
     if (line == header) {
       if (declared) return Declaration::Invalid;
       declared = true;
-    } else if (starts(line, sourceTag) || starts(line, fixedTag) || starts(line, pinnedTag)) {
-      const bool editable = starts(line, sourceTag);
+    } else if (starts(line, sourceTag) || starts(line, coldTag) || starts(line, fixedTag) || starts(line, pinnedTag)) {
+      const bool dormant = starts(line, coldTag);
+      const bool editable = dormant || starts(line, sourceTag);
       const bool pinned = starts(line, pinnedTag);
-      line.remove_prefix(editable ? sourceTag.size() : pinned ? pinnedTag.size() : fixedTag.size());
+      line.remove_prefix(dormant ? coldTag.size() : editable ? sourceTag.size() : pinned ? pinnedTag.size() : fixedTag.size());
       const auto target = number(take(line));
       const auto address = pinned ? target : number(take(line));
       if (!target || !address || bindings.count(target)) return Declaration::Invalid;
@@ -295,7 +315,7 @@ StockOrchestraRevision::Declaration StockOrchestraRevision::readStartup(
         last += privateCount;
       }
       if (!line.empty()) return Declaration::Invalid;
-      bindings.emplace(target, OrchestraTargetBinding{target, address, last, {}, {}, pinned});
+      bindings.emplace(target, OrchestraTargetBinding{target, address, last, {}, {}, pinned, dormant});
     } else if (starts(line, helperTag)) {
       line.remove_prefix(helperTag.size());
       const auto target = number(take(line));
@@ -311,7 +331,9 @@ StockOrchestraRevision::Declaration StockOrchestraRevision::readStartup(
       routes.emplace(target, std::pair<std::string, std::string>{left, right});
     } else if (starts(line, mixerTag)) {
       line.remove_prefix(mixerTag.size());
-      if (mix || !(mix = number(line))) return Declaration::Invalid;
+      const bool publicTarget = line.find(' ') != line.npos;
+      if (mix || !(mix = number(take(line)))) return Declaration::Invalid;
+      if (publicTarget && !(mixerTarget = number(line))) return Declaration::Invalid;
     } else {
       line = trim(line.substr(0, line.find(';')));
       auto tokens = line;
@@ -381,9 +403,11 @@ StockOrchestraRevision::Declaration StockOrchestraRevision::readStartup(
   // shared playback. Only replacement preparation needs an editable target.
   if (!routes.empty() || (mix && !instruments.count(mix))) return Declaration::Invalid;
   if (mix) {
-    uint32_t publicMixer = 1;
-    while (order.count(publicMixer)) ++publicMixer;
-    order.emplace(publicMixer, std::pair{mix, mix});
+    if (!mixerTarget) {
+      mixerTarget = 1;
+      while (order.count(mixerTarget)) ++mixerTarget;
+    }
+    if (!order.emplace(mixerTarget, std::pair{mix, mix}).second) return Declaration::Invalid;
   }
   uint32_t previous = 0;
   for (const auto &[target, addresses] : order) {
@@ -465,28 +489,59 @@ bool StockOrchestraRevision::helpersStartedWithoutError(csound::CSOUND *cs,
 }
 
 OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const OrchestraRevisionRequest &intent) {
-  auto *target = find(intent.target);
-  if (!ready_ || !target || !target->binding.editable())
+  if (!ready_) return {Outcome::Unsupported, 0, "This session has no ordered private addresses"};
+  const auto *install = intent.operations.empty() ? nullptr : &intent.operations.back();
+  if (!intent.operations.empty()) {
+    if (!validOrchestraOperations(intent.operations))
+      return {Outcome::Invalid, 0, "Invalid source owner operation"};
+    const auto &first = intent.operations.front();
+    if (first.kind == OrchestraOperationKind::Withdraw) {
+      const auto *leaving = find(first.target);
+      if (!leaving || !leaving->binding.editable())
+        return {Outcome::Unsupported, 0, "This source cannot retire without reopening audio"};
+      if (leaving->owner.load(std::memory_order_acquire) != first.ownerKey)
+        return {Outcome::Stale, 0, "The source owner changed"};
+      if (intent.operations.size() == 1) return {Outcome::Ready, 0, {}};
+    }
+  }
+  auto *target = find(install ? install->target : intent.target);
+  if (!target || !target->binding.editable())
     return {Outcome::Unsupported, 0, "This source has no ordered private addresses"};
-  if (!voiceBody(intent.source, target->binding, declaredOpcodes_))
+  if (target->owner.load(std::memory_order_acquire) !=
+      (install ? install->expectedOwnerKey : intent.target))
+    return {Outcome::Stale, 0, "The source owner changed"};
+  const auto &source = install ? install->source : intent.source;
+  if (!voiceBody(source, target->binding, declaredOpcodes_))
     return {Outcome::Invalid, 0, "Source changes the startup mixer route or uses a dependency outside the instrument"};
   const auto &binding = target->binding;
-  const auto current = target->active.load(std::memory_order_acquire);
+  const auto addresses = target->activeAddresses(std::memory_order_acquire);
+  const auto current = addresses.first;
+  const auto predecessor = addresses.second;
   uint32_t lastLeased = 0;
   for (auto address = binding.address; address <= binding.last; ++address) {
     if (target->slots[address - binding.address].leases.load(std::memory_order_acquire)) lastLeased = address;
   }
   uint32_t address = 0;
-  const auto first = lastLeased ? std::max(lastLeased, current) + 1 : binding.address;
-  for (auto candidate = first; candidate <= binding.last; ++candidate) {
-    if (candidate != current && !target->slots[candidate - binding.address].quarantined.load(std::memory_order_relaxed)) {
-      address = candidate;
-      break;
+  const auto choose = [&](uint32_t first, uint32_t last) {
+    for (auto candidate = first; candidate <= last; ++candidate) {
+      if (candidate != current && candidate != predecessor &&
+          !target->slots[candidate - binding.address].quarantined.load(std::memory_order_relaxed) &&
+          !target->slots[candidate - binding.address].leases.load(std::memory_order_acquire))
+        return candidate;
     }
+    return uint32_t{0};
+  };
+  // Prefer a later address so a note established while this body compiles
+  // cannot reorder the old and new definitions at the claim boundary.
+  address = choose(std::max({binding.address, lastLeased + 1, current + 1}), binding.last);
+  if (!address && !lastLeased && current > binding.address) address = choose(binding.address, current - 1);
+  if (!address) {
+    if (lastLeased && choose(binding.address, binding.last))
+      return {Outcome::Stale, 0, OrchestraLeaseBusy};
+    return {Outcome::Capacity, 0, "No private address can precede the following source and follow every active version"};
   }
-  if (!address) return {Outcome::Capacity, 0, "No private address can precede the following source and follow every active version"};
   const auto orc = "instr " + std::to_string(address) + "\n" + std::string(OrchestraVoicePrefix) +
-      intent.source + "\n" + std::string(OrchestraVoiceSuffix) + "endin\n";
+      source + "\n" + std::string(OrchestraVoiceSuffix) + "endin\n";
   if (programs_.load(std::memory_order_relaxed) >= OrchestraMaxPrograms ||
       bytes_.load(std::memory_order_relaxed) > OrchestraMaxCompiledBytes - orc.size())
     return {Outcome::Capacity, 0, "The source compiler budget is full for this performance"};
@@ -530,13 +585,13 @@ void StockOrchestraRevision::reportBudget(OrchestraRevisionReceipt &status) cons
   for (size_t n = 0; n < count_; ++n) {
     auto &target = targets_[n];
     if (!target.binding.editable()) continue;
-    const auto current = target.active.load(std::memory_order_acquire);
+    const auto [current, predecessor] = target.activeAddresses(std::memory_order_acquire);
     for (auto address = target.binding.address; address <= target.binding.last; ++address) {
       const auto &slot = target.slots[address - target.binding.address];
       const auto leases = slot.leases.load(std::memory_order_acquire);
       if (current == address) status.active += leases;
       else if (leases) status.draining += leases;
-      else if (reserved != address && !slot.quarantined.load(std::memory_order_relaxed)) ++status.available;
+      else if (reserved != address && predecessor != address && !slot.quarantined.load(std::memory_order_relaxed)) ++status.available;
     }
   }
 }
@@ -554,7 +609,20 @@ double StockOrchestraRevision::dispatchP1(double p1) const noexcept {
   const auto integer = std::trunc(p1);
   const auto *target = integer > 0 && integer <= maxAddress ? find(static_cast<uint32_t>(integer)) : nullptr;
   if (!target) return 0;
-  return target->active.load(std::memory_order_relaxed) + (p1 - integer);
+  const auto address = target->activeAddresses(std::memory_order_relaxed).first;
+  return address == 0 ? 0 : address + (p1 - integer);
+}
+
+uint64_t StockOrchestraRevision::bindingOwner(double p1) const noexcept {
+  const auto integer = std::trunc(p1);
+  const auto *target = integer > 0 && integer <= maxAddress ? find(static_cast<uint32_t>(integer)) : nullptr;
+  return target ? target->lastOwner.load(std::memory_order_acquire) : 0;
+}
+
+bool StockOrchestraRevision::acceptsOwner(double p1, uint64_t ownerKey) const noexcept {
+  const auto integer = std::trunc(p1);
+  const auto *target = integer > 0 && integer <= maxAddress ? find(static_cast<uint32_t>(integer)) : nullptr;
+  return target && ownerKey != 0 && target->owner.load(std::memory_order_relaxed) == ownerKey;
 }
 
 void StockOrchestraRevision::hold(double p1, double dispatched) noexcept {
@@ -576,7 +644,10 @@ bool StockOrchestraRevision::canUse(uint32_t key, uint32_t address, double lowes
   const auto *target = find(key);
   if (!target || !target->binding.editable()) return true;
   const auto &binding = target->binding;
-  if (!address) address = target->active.load(std::memory_order_relaxed);
+  if (!address) {
+    address = target->activeAddresses(std::memory_order_relaxed).first;
+    if (!address) return true;
+  }
   for (auto earlier = binding.address; earlier <= binding.last; ++earlier) {
     const auto &slot = target->slots[earlier - binding.address];
     if (earlier != address && slot.leases.load(std::memory_order_relaxed) &&
@@ -586,16 +657,74 @@ bool StockOrchestraRevision::canUse(uint32_t key, uint32_t address, double lowes
 }
 
 bool StockOrchestraRevision::canAdopt(uint32_t key, uint32_t address, double lowestPossibleP1) noexcept {
-  auto *target = find(key);
-  if (!target || !target->binding.editable() || reserved_.load(std::memory_order_acquire) != address ||
-      address < target->binding.address ||
-      address > target->binding.last || !canUse(key, address, lowestPossibleP1)) return false;
-  auto &slot = target->slots[address - target->binding.address];
-  if (slot.leases.load(std::memory_order_relaxed) || slot.quarantined.load(std::memory_order_acquire))
+  return adoptOwnerChange({key, address, 0, key, key}, lowestPossibleP1);
+}
+
+bool StockOrchestraRevision::adoptOwnerChange(const OrchestraRevisionPublication::Claim &claim,
+                                             double lowestPossibleP1, bool *orderBlocked) noexcept {
+  if (orderBlocked) *orderBlocked = false;
+  if (!claim.ownerKey || (!claim.target && !claim.withdrawTarget)) return false;
+  auto *leaving = claim.withdrawTarget ? find(claim.withdrawTarget) : nullptr;
+  if (claim.withdrawTarget &&
+      (!leaving || !leaving->binding.editable() ||
+       leaving->owner.load(std::memory_order_relaxed) != claim.ownerKey))
     return false;
-  target->active.store(address, std::memory_order_release);
-  releaseReservation(address, false);
+  auto *target = claim.target ? find(claim.target) : nullptr;
+  const auto address = claim.address;
+  if (claim.target) {
+    if (!target || target == leaving || !target->binding.editable() ||
+        target->owner.load(std::memory_order_relaxed) != claim.expectedOwnerKey ||
+        reserved_.load(std::memory_order_acquire) != address ||
+        address < target->binding.address || address > target->binding.last) return false;
+    if (!canUse(claim.target, address, lowestPossibleP1)) {
+      if (orderBlocked) *orderBlocked = true;
+      return false;
+    }
+    const auto &slot = target->slots[address - target->binding.address];
+    if (slot.leases.load(std::memory_order_relaxed) || slot.quarantined.load(std::memory_order_acquire))
+      return false;
+    // Without a matching withdrawal, this owner cannot occupy two sites.
+    if (claim.ownerKey != claim.expectedOwnerKey &&
+        std::any_of(targets_.get(), targets_.get() + count_, [&](const auto &other) {
+          return &other != target && &other != leaving &&
+              other.owner.load(std::memory_order_relaxed) == claim.ownerKey;
+        })) return false;
+  }
+
+  const bool structural = leaving || claim.ownerKey != claim.expectedOwnerKey;
+  if (structural) bindingEpoch_.fetch_add(1, std::memory_order_acq_rel);
+  if (leaving) {
+    leaving->replacementRequest = 0;
+    leaving->owner.store(0, std::memory_order_relaxed);
+    leaving->setAddresses(0);
+  }
+  if (target) {
+    const auto predecessor = structural ? 0 : target->activeAddresses(std::memory_order_relaxed).first;
+    target->replacementRequest = structural ? 0 : claim.requestId;
+    target->lastOwner.store(claim.ownerKey, std::memory_order_release);
+    target->owner.store(claim.ownerKey, std::memory_order_relaxed);
+    target->setAddresses(address, predecessor);
+    releaseReservation(address, false);
+  }
+  if (structural) bindingEpoch_.fetch_add(1, std::memory_order_release);
   return true;
+}
+
+uint64_t StockOrchestraRevision::recoverInitializationFailure(double authoredP1,
+                                                               double dispatchedP1) noexcept {
+  auto *target = find(static_cast<uint32_t>(authoredP1));
+  if (!target || !target->replacementRequest) return 0;
+  const auto [active, predecessor] = target->activeAddresses(std::memory_order_relaxed);
+  if (!predecessor || active != static_cast<uint32_t>(dispatchedP1)) return 0;
+  // Earlier versions can remain leased across the bad attack. Only restore
+  // if the predecessor fits their processing order at the next onset.
+  if (!canUse(target->binding.target, predecessor, target->binding.target) ||
+      target->slots[active - target->binding.address].leases.load(std::memory_order_relaxed))
+    return 0;
+  const auto request = target->replacementRequest;
+  target->setAddresses(predecessor);
+  target->replacementRequest = 0;
+  return request;
 }
 
 } // namespace blue

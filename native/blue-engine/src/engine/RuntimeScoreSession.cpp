@@ -79,6 +79,64 @@ uint64_t RuntimeScoreSession::orchestraScoreFence() const noexcept {
   return active ? active->revision : 0;
 }
 
+uint64_t RuntimeScoreSession::bindOrchestraEvent(const RuntimeScoreEvent &event,
+                                                 const PreparedEvent *previous) const noexcept {
+  if (!orchestraLayout_) return 0;
+  const auto p1 = event.pfields[0];
+  const auto *binding = orchestraLayout_->binding(static_cast<uint32_t>(p1));
+  if (!binding || !binding->editable()) return 0;
+  // Source keys survive unrelated Score revisions and repeated Clip
+  // preparation. Compare authored values as well so an actual reauthoring
+  // can intentionally use the owner that now occupies this public address.
+  if (previous && event.pfields == previous->event.pfields &&
+      event.startBeat == previous->event.startBeat && event.endBeat == previous->event.endBeat)
+    return previous->orchestraOwner;
+  return orchestraLayout_->bindingOwner(p1);
+}
+
+bool RuntimeScoreSession::bindTrackOrchestraEvent(PreparedEvent &event, const PreparedEvent *previous,
+                                                  uint32_t target, OrchestraFallbacks &fallbacks) const {
+  const auto &assignment = event.event.trackTarget;
+  if (!assignment || !target || !orchestraLayout_) return !assignment.has_value();
+  if (!assignment->assignable) return true;
+  if (event.reader || event.automation) return false;
+  const auto original = assignment->originalP1;
+  const auto authored = event.event.pfields[0];
+  const auto fraction = original ? original - std::trunc(original) : authored - std::trunc(authored);
+  const auto overlay = target + fraction;
+  if (overlay - target != fraction || !orchestraLayout_->admitsP1(overlay)) return false;
+  event.trackOverrideP1 = overlay;
+  if (original != 0 && orchestraLayout_->admitsP1(original) &&
+      (!host_.supportsTarget || host_.supportsTarget(csound_, original))) {
+    const bool survives = previous && previous->event.pfields == event.event.pfields &&
+        previous->event.startBeat == event.event.startBeat && previous->event.endBeat == event.event.endBeat &&
+        previous->event.trackTarget == assignment;
+    event.trackFallbackOwner = survives ? previous->trackFallbackOwner : orchestraLayout_->bindingOwner(original);
+  }
+  if (event.trackFallbackOwner)
+    fallbacks.owners.emplace_back(static_cast<uint32_t>(original), event.trackFallbackOwner);
+  else fallbacks.unresolved = true;
+  return true;
+}
+
+double RuntimeScoreSession::resolveOrchestraEvent(const PreparedEvent &event) const noexcept {
+  if (event.trackOverrideP1) {
+    if (orchestraLayout_->dispatchP1(event.trackOverrideP1))
+      return event.trackOverrideP1;
+    const auto original = event.event.trackTarget->originalP1;
+    return orchestraLayout_->acceptsOwner(original, event.trackFallbackOwner) ? original : 0;
+  }
+  const auto p1 = event.event.pfields[0];
+  return !event.orchestraOwner || orchestraLayout_->acceptsOwner(p1, event.orchestraOwner) ? p1 : 0;
+}
+
+bool RuntimeScoreSession::validOrchestraFallbacks(const OrchestraFallbacks &fallbacks,
+                                                  uint32_t withdrawing) const noexcept {
+  return !fallbacks.unresolved && std::all_of(fallbacks.owners.begin(), fallbacks.owners.end(), [&](const auto &binding) {
+    return binding.first != withdrawing && orchestraLayout_->acceptsOwner(binding.first, binding.second);
+  });
+}
+
 void RuntimeScoreSession::rememberOrchestraP1(std::map<uint32_t, double> &minimum, double p1) const {
   if (!orchestraLayout_) return;
   const auto target = static_cast<uint32_t>(p1);
@@ -232,6 +290,24 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
         std::any_of(shared->scoreTrackKeys.begin(), shared->scoreTrackKeys.end(), [&](uint32_t key) {
           return key && !std::binary_search(shared->trackKeys.begin(), shared->trackKeys.end(), key);
         })) return nullptr;
+    if (!shared->trackInstrumentTargets.empty() && (!orchestraLayout_ || stockScore_)) return nullptr;
+    for (const auto &binding : shared->trackInstrumentTargets) {
+      const auto *site = orchestraLayout_->binding(binding.target);
+      if (!site || !site->editable() ||
+          !std::binary_search(shared->trackKeys.begin(), shared->trackKeys.end(), binding.trackKey) ||
+          !revision->orchestraTrackTargets.emplace(binding.trackKey, binding.target).second)
+        return nullptr;
+    }
+    if (candidate.expectedAppliedRevision != 0) {
+      for (const auto &[track, target] : revision->orchestraTrackTargets) {
+        const auto old = startupOrchestraTrackTargets_.find(track);
+        if (old == startupOrchestraTrackTargets_.end() || old->second != target) return nullptr;
+      }
+      for (const auto &[track, target] : startupOrchestraTrackTargets_) {
+        if (std::binary_search(shared->trackKeys.begin(), shared->trackKeys.end(), track) &&
+            !revision->orchestraTrackTargets.count(track)) return nullptr;
+      }
+    }
     revision->sharedTracks = std::move(shared->trackKeys);
     sharedTimingStorage_.erase(std::remove_if(sharedTimingStorage_.begin(), sharedTimingStorage_.end(),
         [](const auto &value) { return value.use_count() == 1; }), sharedTimingStorage_.end());
@@ -252,6 +328,9 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
       return nullptr;
     }
   }
+  const auto orchestraEpoch = orchestraLayout_ ? orchestraLayout_->bindingEpoch() : 0;
+  if (orchestraEpoch % 2) return nullptr;
+  const auto *previous = activeRevision_.load(std::memory_order_acquire);
   revision->events.reserve(candidate.events.size());
   revision->byKey.reserve(candidate.events.size());
   for (auto &event : candidate.events) {
@@ -273,9 +352,22 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
     const bool automation = shared && host_.isAutomationTarget && host_.isAutomationTarget(csound_, event.pfields[0]);
     if (automation && (trackKey != 0 || (event.pfields.size() != 4 && event.pfields.size() != 5))) return nullptr;
     rememberOrchestraP1(revision->orchestraP1, event.pfields[0]);
+    const auto eventOwner = bindOrchestraEvent(event, previous ? previous->find(event.key) : nullptr);
     revision->byKey.push_back(size);
     revision->events.push_back({std::move(event), start, end, trackKey,
-                                shared ? shared->scoreOrder[size] : 0, std::nullopt, automation});
+                                shared ? shared->scoreOrder[size] : 0, std::nullopt, automation, {}, eventOwner});
+    auto &prepared = revision->events.back();
+    if (prepared.event.trackTarget) {
+      const auto mapping = revision->orchestraTrackTargets.find(trackKey);
+      if (mapping == revision->orchestraTrackTargets.end() ||
+          !bindTrackOrchestraEvent(prepared, previous ? previous->find(prepared.event.key) : nullptr,
+                                  mapping->second, revision->orchestraTrackFallbacks[trackKey])) return nullptr;
+      if (prepared.trackOverrideP1) {
+        rememberOrchestraP1(revision->orchestraP1, prepared.trackOverrideP1);
+        if (prepared.trackFallbackOwner)
+          rememberOrchestraP1(revision->orchestraP1, prepared.event.trackTarget->originalP1);
+      }
+    }
   }
   std::sort(revision->byKey.begin(), revision->byKey.end(), [&](size_t left, size_t right) {
     return revision->events[left].event.key < revision->events[right].event.key;
@@ -369,6 +461,14 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
     }
     if (!prepareClips(std::move(*candidate.clips), framesPerBeat, *revision, failure, readerDiagnostic)) return nullptr;
   } else if (!shared && (!candidate.clipLaunchGrid.empty() || candidate.clipLaunchMode != ClipLaunchMode::FromStart)) return nullptr;
+  for (auto &[track, fallbacks] : revision->orchestraTrackFallbacks) {
+    std::sort(fallbacks.owners.begin(), fallbacks.owners.end());
+    fallbacks.owners.erase(std::unique(fallbacks.owners.begin(), fallbacks.owners.end()), fallbacks.owners.end());
+  }
+  if (orchestraLayout_ && orchestraEpoch != orchestraLayout_->bindingEpoch()) {
+    failure.kind = Rejection::STALE_BINDINGS;
+    return nullptr;
+  }
   return revision;
 }
 
@@ -419,6 +519,7 @@ RuntimeScoreResult RuntimeScoreSession::publishCandidate(RuntimeScoreCandidate c
   }
   if (appliedRevision_ == 0) {
     initialRevision_ = preparedPtr;
+    startupOrchestraTrackTargets_ = preparedPtr->orchestraTrackTargets;
   }
   highestRevision_ = revision;
   acceptedRevision_ = revision;

@@ -26,6 +26,7 @@ import {
   LIVE_MIXER_CAPACITY_FEATURE,
   LIVE_MIXER_REVISION_FEATURE,
   LIVE_ORCHESTRA_FEATURE,
+  LIVE_ORCHESTRA_STRUCTURAL_FEATURE,
   RUNTIME_SCORE_FEATURE,
   RUNTIME_SCORE_CLIPS_FEATURE,
   RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
@@ -690,12 +691,25 @@ export class EngineClient {
     );
   }
 
+  supportsLiveOrchestraStructural(): boolean {
+    return (
+      this.supportsLiveOrchestra() &&
+      this.featureGuard(LIVE_ORCHESTRA_STRUCTURAL_FEATURE, 'Live Orchestra owner changes').ok
+    );
+  }
+
   async sendOrchestraRevision(
     request: OrchestraRevisionRequest,
     canSend?: () => boolean,
   ): Promise<OrchestraRevisionReply> {
     if (!this.supportsLiveOrchestra())
       return { ok: false, message: 'Shared live Orchestra changes are unavailable.' };
+    if (
+      ((request.kind === 'prepare' && 'operations' in request) ||
+        (request.kind === 'status' && request.initializationAfter !== undefined)) &&
+      !this.supportsLiveOrchestraStructural()
+    )
+      return { ok: false, message: 'Live Orchestra owner changes are unavailable.' };
     const command = ORCHESTRA_COMMAND[request.kind];
     let payload: Buffer;
     try {
@@ -951,6 +965,8 @@ export class EngineClient {
     candidate: RuntimeScoreSharedCandidate,
     canSend?: () => boolean,
   ): Promise<RuntimeScoreSharedMutationReply> {
+    if (candidate.trackInstrumentTargets?.length && !this.supportsLiveOrchestraStructural())
+      return { ok: false, message: 'Live Track instrument changes are unavailable.' };
     return this.sendRuntimeScoreSharedMutation(
       CMD_RUNTIME_SCORE_SHARED_PUBLISH,
       candidate.revision,

@@ -38,11 +38,19 @@ export interface RuntimeScoreTempoPoint {
   linear: boolean;
 }
 
+/** The target authored before a Track decided whether to replace it. */
+export interface RuntimeScoreTrackTarget {
+  /** Null means the original target cannot be resolved in this numeric session. */
+  originalP1: number | null;
+  assignable: boolean;
+}
+
 export interface RuntimeScoreEvent {
   key: bigint;
   startBeat: number;
   endBeat: number;
   pfields: readonly number[];
+  trackTarget?: RuntimeScoreTrackTarget;
 }
 
 const clipLaunchModes = ['triggerFromStart', 'legatoFromClip', 'legatoFromProject'] as const;
@@ -101,6 +109,8 @@ export interface RuntimeScoreSharedCandidate extends RuntimeScoreCandidate {
   /** Authored ordinals, indexed by the existing onset-sorted Score event rows. */
   scoreOrder: readonly number[];
   readerEntries?: readonly RuntimeScoreSharedReaderEntry[];
+  /** Editable sites reserved in the startup program, keyed by the owning Track. */
+  trackInstrumentTargets?: readonly { trackKey: number; target: number }[];
 }
 
 interface RuntimeScoreControlIdentity {
@@ -785,6 +795,68 @@ export function encodeRuntimeScorePublish(candidate: RuntimeScoreCandidate): Buf
   return encodeRuntimeScoreCandidate(candidate, false);
 }
 
+function encodeSharedTrackTargets(candidate: RuntimeScoreSharedCandidate, tracks: Set<number>) {
+  const bindings = candidate.trackInstrumentTargets ?? [];
+  const keys = new Set<number>();
+  const addresses = new Set<number>();
+  for (const { trackKey, target } of bindings) {
+    if (
+      !tracks.has(trackKey) ||
+      keys.has(trackKey) ||
+      addresses.has(target) ||
+      !Number.isInteger(target) ||
+      target <= 0 ||
+      target > 32767
+    )
+      throw new RangeError('Invalid shared Score Track instrument reservation');
+    keys.add(trackKey);
+    addresses.add(target);
+  }
+
+  const events: { clip: bigint; key: bigint; originalP1: number; assignable: boolean }[] = [];
+  const readers = new Set(
+    (candidate.readerEntries ?? []).map(
+      ({ clipInstanceId, eventKey }) => clipInstanceId + ':' + eventKey,
+    ),
+  );
+  const add = (event: RuntimeScoreEvent, trackKey: number, clip = 0n, audioReader = false) => {
+    const target = event.trackTarget;
+    if (!target) return;
+    const originalP1 = target.originalP1 ?? 0;
+    if (
+      !keys.has(trackKey) ||
+      audioReader ||
+      readers.has(clip + ':' + event.key) ||
+      typeof target.assignable !== 'boolean' ||
+      !Number.isFinite(originalP1) ||
+      (target.originalP1 !== null && (originalP1 < 1 || originalP1 >= 32768))
+    )
+      throw new RangeError('Invalid shared Score Track target');
+    events.push({ clip, key: event.key, originalP1, assignable: target.assignable });
+  };
+  candidate.events.forEach((event, index) => add(event, candidate.scoreTrackKeys[index]!));
+  for (const clip of candidate.clips ?? [])
+    for (const event of clip.events) add(event, clip.trackKey!, clip.instanceId, clip.audioReader);
+  if (bindings.length === 0) return Buffer.alloc(0);
+  if (events.length > MAX_RUNTIME_SCORE_EVENTS)
+    throw new RangeError('Too many shared Score Track target events');
+  const bytes = Buffer.alloc(5 + bindings.length * 8 + events.length * 25);
+  let offset = bytes.writeUInt8(1);
+  offset = bytes.writeUInt16LE(bindings.length, offset);
+  for (const { trackKey, target } of bindings) {
+    offset = bytes.writeUInt32LE(trackKey, offset);
+    offset = bytes.writeUInt32LE(target, offset);
+  }
+  offset = bytes.writeUInt16LE(events.length, offset);
+  for (const { clip, key, originalP1, assignable } of events) {
+    offset = bytes.writeBigUInt64LE(clip, offset);
+    offset = bytes.writeBigUInt64LE(key, offset);
+    offset = bytes.writeDoubleLE(originalP1, offset);
+    offset = bytes.writeUInt8(assignable ? 1 : 0, offset);
+  }
+  return bytes;
+}
+
 export function encodeRuntimeScoreSharedPublish(candidate: RuntimeScoreSharedCandidate): Buffer {
   if (
     candidate.trackKeys.length > MAX_RUNTIME_SCORE_CLIPS ||
@@ -809,10 +881,18 @@ export function encodeRuntimeScoreSharedPublish(candidate: RuntimeScoreSharedCan
     throw new RangeError('Invalid shared Score Track ownership');
   }
 
+  const trackTargets = encodeSharedTrackTargets(candidate, tracks);
   const body = encodeRuntimeScoreCandidate(candidate, true).subarray(5);
   const readers = candidate.readerEntries ?? [];
   const payloadBytes =
-    4 + body.length + 2 + tracks.size * 4 + candidate.events.length * 8 + 2 + readers.length * 56;
+    4 +
+    body.length +
+    2 +
+    tracks.size * 4 +
+    candidate.events.length * 8 +
+    2 +
+    readers.length * 56 +
+    trackTargets.length;
   if (readers.length > MAX_RUNTIME_SCORE_EVENTS || payloadBytes > MAX_RUNTIME_SCORE_BYTES)
     throw new RangeError('Shared Score candidate exceeds its wire limits');
 
@@ -857,6 +937,7 @@ export function encodeRuntimeScoreSharedPublish(candidate: RuntimeScoreSharedCan
     checkU64(reader.mediaId);
     checkU64(reader.mediaRevision);
   }
+  trackTargets.copy(buffer, offset);
   return buffer;
 }
 

@@ -26,10 +26,19 @@ bool decodeOrchestraRevision(Command command, const std::string &payload,
   error = "Invalid live Orchestra command or length";
   if (command < Command::ORCHESTRA_REVISION_STATUS || command > Command::ORCHESTRA_REVISION_INSPECT)
     return false;
-  if (prepare ? (payload.size() <= header || payload.size() > header + OrchestraMaxSourceBytes)
-              : payload.size() != (status ? prefix : fence))
-    return false;
-  if (payload[0] != 1) return false;
+  if (payload.empty()) return false;
+  const bool structural = prepare && payload[0] == 2;
+  const bool failureStatus = status && payload[0] == 2;
+  if (structural) {
+    // Count, at most one 13-byte withdrawal and one install (41 + source).
+    if (payload.size() < fence + 1 + 13 ||
+        payload.size() > fence + 1 + 13 + 41 + OrchestraMaxSourceBytes)
+      return false;
+  } else if (failureStatus) {
+    if (payload.size() != prefix + 8) return false;
+  } else if (payload[0] != 1 ||
+             (prepare ? (payload.size() <= header || payload.size() > header + OrchestraMaxSourceBytes)
+                      : payload.size() != (status ? prefix : fence))) return false;
 
   OrchestraRevisionRequest parsed;
   size_t offset = 1;
@@ -38,6 +47,7 @@ bool decodeOrchestraRevision(Command command, const std::string &payload,
   parsed.generation = next();
   error = "Invalid live Orchestra owner or revision";
   if (!parsed.sessionId || !parsed.generation) return false;
+  if (failureStatus) parsed.initializationAfter = next();
   if (!status) {
     parsed.requestId = next();
     parsed.desiredRevision = next();
@@ -47,7 +57,35 @@ bool decodeOrchestraRevision(Command command, const std::string &payload,
     if (!parsed.requestId || !parsed.scoreRevision || parsed.desiredRevision <= parsed.baseRevision)
       return false;
   }
-  if (prepare) {
+  if (structural) {
+    error = "Invalid live Orchestra owner operation";
+    const auto count = static_cast<uint8_t>(payload[offset++]);
+    if (count < 1 || count > 2) return false;
+    for (uint8_t row = 0; row < count; ++row) {
+      OrchestraRevisionOperation operation;
+      if (payload.size() - offset < 13) return false;
+      const auto kind = static_cast<uint8_t>(payload[offset++]);
+      if (kind > static_cast<uint8_t>(OrchestraOperationKind::Withdraw)) return false;
+      operation.kind = static_cast<OrchestraOperationKind>(kind);
+      operation.target = readLE<uint32_t>(payload, offset);
+      operation.ownerKey = next();
+      if (operation.kind == OrchestraOperationKind::Install) {
+        if (payload.size() - offset < 28) return false;
+        operation.expectedOwnerKey = next();
+        operation.definition = next();
+        operation.route = next();
+        const auto length = readLE<uint32_t>(payload, offset);
+        if (!length || length > OrchestraMaxSourceBytes || length > payload.size() - offset)
+          return false;
+        operation.source.assign(payload, offset, length);
+        if (operation.source.find('\0') != std::string::npos || !isValidUtf8(operation.source))
+          return false;
+        offset += length;
+      }
+      parsed.operations.push_back(std::move(operation));
+    }
+    if (offset != payload.size() || !validOrchestraOperations(parsed.operations)) return false;
+  } else if (prepare) {
     parsed.ownerKey = next();
     parsed.definition = next();
     parsed.route = next();
@@ -67,7 +105,7 @@ bool decodeOrchestraRevision(Command command, const std::string &payload,
 }
 
 std::string encodeOrchestraRevision(const OrchestraRevisionReceipt &r) {
-  std::string bytes(1, '\1');
+  std::string bytes(1, r.includesInitializationFailure ? '\2' : '\1');
   for (const auto field : {r.sessionId, r.generation, r.requestId, r.appliedRevision,
                            r.frame, r.scoreRevision, r.mixerRevision})
     appendLE(bytes, field);
@@ -79,6 +117,16 @@ std::string encodeOrchestraRevision(const OrchestraRevisionReceipt &r) {
   const std::string detail = valid ? r.detail : "See Csound output for the diagnostic.";
   appendLE(bytes, static_cast<uint32_t>(detail.size()));
   bytes += detail;
+  if (r.includesInitializationFailure) {
+    bytes.push_back(r.initializationFailure ? '\1' : '\0');
+    if (r.initializationFailure) {
+      const auto &failure = *r.initializationFailure;
+      appendLE(bytes, failure.sequence);
+      appendLE(bytes, failure.requestId);
+      appendLE(bytes, failure.frame);
+      appendLE(bytes, failure.target);
+    }
+  }
   return bytes;
 }
 

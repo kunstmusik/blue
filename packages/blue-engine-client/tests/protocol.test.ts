@@ -114,6 +114,14 @@ describe('Shared Score wire format', () => {
       },
     ],
   };
+  const withTrackInstrument = {
+    ...candidate,
+    trackInstrumentTargets: [{ trackKey: 7, target: 80 }],
+    events: [
+      { ...candidate.events[0]!, trackTarget: { originalP1: 1.25, assignable: true } },
+      candidate.events[1]!,
+    ],
+  } satisfies RuntimeScoreSharedCandidate;
   const fence = { owner, requiredAppliedRevision: revision, runToken, commandId };
   const reserve = {
     ...fence,
@@ -129,6 +137,7 @@ describe('Shared Score wire format', () => {
   it('encodes mixed publications and all golden requests with the v2 envelope', () => {
     const requests = new Map([
       ['mixed', encodeRuntimeScoreSharedPublish(candidate)],
+      ['mixed-track', encodeRuntimeScoreSharedPublish(withTrackInstrument)],
       ['capture-crossing', encodeRuntimeScoreSharedControl(reserve)],
       [
         'prepared-return',
@@ -186,6 +195,42 @@ describe('Shared Score wire format', () => {
       expect(requests.get(row.name), row.name).toEqual(row.bytes);
     }
     expect(() => encodeRuntimeScorePublish(candidate)).toThrow();
+  });
+
+  it('requires unique Track reservations and finite scoped fallback selectors', () => {
+    for (const trackInstrumentTargets of [
+      [
+        { trackKey: 7, target: 80 },
+        { trackKey: 8, target: 80 },
+      ],
+      [
+        { trackKey: 7, target: 80 },
+        { trackKey: 7, target: 81 },
+      ],
+      [{ trackKey: 999, target: 80 }],
+      [{ trackKey: 7, target: 65536 }],
+    ]) {
+      expect(() =>
+        encodeRuntimeScoreSharedPublish({ ...withTrackInstrument, trackInstrumentTargets }),
+      ).toThrow('Track instrument');
+    }
+    for (const originalP1 of [-1, 0.25, Infinity, NaN, 65536]) {
+      expect(() =>
+        encodeRuntimeScoreSharedPublish({
+          ...withTrackInstrument,
+          events: [
+            { ...candidate.events[0]!, trackTarget: { originalP1, assignable: true } },
+            candidate.events[1]!,
+          ],
+        }),
+      ).toThrow('Track target');
+    }
+    expect(() =>
+      encodeRuntimeScoreSharedPublish({
+        ...withTrackInstrument,
+        events: [...withTrackInstrument.events].reverse(),
+      }),
+    ).toThrow('Track target');
   });
 
   it('rejects invalid ownership, membership, frame spans and combined counts before sending', () => {

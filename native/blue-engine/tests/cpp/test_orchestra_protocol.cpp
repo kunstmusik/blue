@@ -55,6 +55,24 @@ int main(int argc, char **argv) {
   auto bad = bytes;
   bad[88] = 1;
   check(!decode(prepare, bad));
+  const auto cold = vectorBytes(json, "coldInstall");
+  const auto move = vectorBytes(json, "renumber");
+  check(decode(prepare, cold));
+  check(request.operations.size() == 1 &&
+        request.operations[0].kind == OrchestraOperationKind::Install &&
+        request.operations[0].target == 8 && request.operations[0].ownerKey == 40001 &&
+        request.operations[0].expectedOwnerKey == 0 && request.operations[0].definition == 9 &&
+        request.operations[0].route == 8 && request.operations[0].source == "aSig = p4\nouts aSig, aSig");
+  check(decode(prepare, move));
+  check(request.operations.size() == 2 && request.operations[0].kind == OrchestraOperationKind::Withdraw &&
+        request.operations[0].target == 7 && request.operations[0].ownerKey == 40001 &&
+        request.operations[1].target == 8);
+  for (const auto &key : {"duplicateTarget", "mismatchedOwner"}) check(!decode(prepare, vectorBytes(json, key)));
+  for (size_t i = 0; i < move.size(); ++i) check(!decode(prepare, move.substr(0, i)));
+  check(!decode(prepare, move + "x"));
+  auto badMove = move;
+  badMove[58] = 2;
+  check(!decode(prepare, badMove));
   OrchestraRevisionReceipt r;
   r.sessionId = 1;
   r.generation = 2;
@@ -68,5 +86,14 @@ int main(int argc, char **argv) {
   r.sourceBytes = static_cast<uint32_t>(bytes.size()-89);
   r.outcome = OrchestraOutcome::Applied;
   check(encodeOrchestraRevision(r) == vectorBytes(json,"applied"));
+  const auto extendedStatus = vectorBytes(json, "failureStatus");
+  check(decode(Command::ORCHESTRA_REVISION_STATUS, extendedStatus) && request.initializationAfter == 0);
+  check(!decode(Command::ORCHESTRA_REVISION_STATUS, extendedStatus + "x"));
+  check(!decode(Command::ORCHESTRA_REVISION_STATUS, extendedStatus.substr(0, 24)));
+  r.requestId = 0;
+  r.outcome = OrchestraOutcome::Ready;
+  r.includesInitializationFailure = true;
+  r.initializationFailure = OrchestraInitializationFailure{1, 7, 64, 8};
+  check(encodeOrchestraRevision(r) == vectorBytes(json, "reportedFailure"));
   std::cout << "Orchestra protocol vectors passed\n";
 }

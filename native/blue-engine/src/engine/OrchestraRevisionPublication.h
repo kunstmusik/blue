@@ -2,6 +2,7 @@
 
 #include "../protocol/OrchestraRevisionProtocol.h"
 
+#include <array>
 #include <atomic>
 #include <deque>
 #include <functional>
@@ -9,6 +10,9 @@
 #include <thread>
 
 namespace blue {
+
+inline constexpr char OrchestraLeaseBusy[] =
+    "Waiting for sounding notes to release before replacing this source.";
 
 struct OrchestraFences {
   uint64_t score = 0;
@@ -34,7 +38,7 @@ public:
                                 Release release = {});
   ~OrchestraRevisionPublication();
 
-  OrchestraRevisionReceipt status(OrchestraFences observed);
+  OrchestraRevisionReceipt status(OrchestraFences observed, std::optional<uint64_t> initializationAfter = {});
   OrchestraRevisionReceipt prepare(OrchestraRevisionRequest intent, OrchestraFences observed);
   OrchestraRevisionReceipt submit(const OrchestraRevisionRequest &intent, OrchestraFences observed);
   OrchestraRevisionReceipt cancel(const OrchestraRevisionRequest &intent, OrchestraFences observed);
@@ -43,10 +47,18 @@ public:
   struct Claim {
     uint32_t target = 0;
     uint32_t address = 0;
+    uint32_t withdrawTarget = 0;
+    uint64_t ownerKey = 0;
+    uint64_t expectedOwnerKey = 0;
+    uint64_t requestId = 0;
   };
   const Claim *claim(OrchestraFences observed, uint64_t frame, uint32_t order) noexcept;
-  void refuseClaim() noexcept;
+  void refuseClaim(const char *diagnostic = nullptr,
+                   OrchestraOutcome outcome = OrchestraOutcome::Unsupported) noexcept;
   uint64_t completeBlock(bool performed) noexcept;
+  // Appends an exact per-note initialization failure after a successful,
+  // local rollback. The reader retains the lease on each record for the run.
+  void reportInitializationFailure(uint64_t request, uint32_t target, uint64_t frame) noexcept;
   void invalidate() noexcept;
   void end() noexcept;
   void joinCompiler(); // After leaving the audio scheduling policy, before Csound reset.
@@ -80,6 +92,12 @@ private:
   OrchestraPreparation preparation_;
   Claim claim_;
   OrchestraOutcome terminal_ = OrchestraOutcome::Invalid;
+  const char *claimDiagnostic_ = nullptr;
+  uint64_t terminalAppliedRevision_ = 0;
+  std::array<OrchestraInitializationFailure, OrchestraMaxPrograms> initializationFailures_{};
+  std::atomic<uint64_t> publishedFailures_{0};
+  std::atomic<uint64_t> rollbackPublication_{0};
+  uint64_t failuresWritten_ = 0, initializationRefused_ = 0, delayedRollbacks_ = 0;
   uint64_t frame_ = 0;
   uint32_t order_ = 0;
   uint64_t highWater_ = 0;

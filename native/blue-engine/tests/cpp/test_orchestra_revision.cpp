@@ -93,6 +93,133 @@ void proveClaimAndRetry() {
           "A real host fault must not look like applied audio");
 }
 
+void proveStructuralClaims() {
+  unsigned prepared = 0, released = 0;
+  OrchestraRevisionPublication publication(11, 27, [&](const auto &intent) {
+    ++prepared;
+    if (intent.operations.back().kind == OrchestraOperationKind::Withdraw)
+      return OrchestraPreparation{Outcome::Ready, 0, {}};
+    return OrchestraPreparation{Outcome::Ready, 65, {}};
+  }, [&](uint32_t address, bool) { if (address == 65) ++released; });
+  auto retire = request(1);
+  retire.target = 0;
+  retire.source.clear();
+  retire.operations.push_back({OrchestraOperationKind::Withdraw, 7, 40001});
+  require(publication.prepare(retire, initial).outcome == Outcome::Pending &&
+              settled(publication, retire).outcome == Outcome::Ready &&
+              publication.submit(retire, initial).outcome == Outcome::Submitted,
+          "Withdrawing an owner must prepare without a private compile address");
+  const auto *claim = publication.claim(initial, 64, 1);
+  require(claim && claim->address == 0 && claim->withdrawTarget == 7 && claim->ownerKey == 40001 &&
+              publication.completeBlock(true) == retire.requestId,
+          "A withdrawal needs an exact owner and independent release boundary");
+
+  auto move = request(2, 1);
+  move.target = 0;
+  move.source.clear();
+  move.operations = {{OrchestraOperationKind::Withdraw, 7, 40001},
+                     {OrchestraOperationKind::Install, 8, 40001, 0, 2, 8, "aSig = 0\noutc aSig, aSig"}};
+  require(publication.prepare(move, initial).outcome == Outcome::Pending &&
+              settled(publication, move).outcome == Outcome::Ready,
+          "Renumber did not prepare as one fenced transaction");
+  auto wrongOwner = move;
+  wrongOwner.operations[0].ownerKey++;
+  require(publication.prepare(wrongOwner, initial).outcome == Outcome::Invalid,
+          "Retransmission changed the accepted owner under the same token");
+  require(publication.submit(move, initial).outcome == Outcome::Submitted,
+          "The renumber transaction was not submitted");
+  const auto *renumber = publication.claim(initial, 128, 1);
+  require(renumber && renumber->withdrawTarget == 7 && renumber->target == 8 &&
+              renumber->ownerKey == 40001 && renumber->address == 65,
+          "The claimant did not receive both owner changes together");
+  publication.refuseClaim();
+  require(publication.inspect(move, initial).outcome == Outcome::Unsupported &&
+              publication.status(initial).appliedRevision == 1 && prepared == 2 && released == 1,
+          "A refused transaction consumed a revision or retained a private address");
+}
+
+void proveRollbackAndConcurrentPublication() {
+  OrchestraRevisionPublication publication(11, 27, [](const auto &) {
+    return OrchestraPreparation{Outcome::Ready, 65, {}};
+  });
+  const auto install = [&](const OrchestraRevisionRequest &intent) {
+    require(publication.prepare(intent, initial).outcome == Outcome::Pending &&
+                settled(publication, intent).outcome == Outcome::Ready &&
+                publication.submit(intent, initial).outcome == Outcome::Submitted &&
+                publication.claim(initial, 64, 1),
+            "Could not claim the replacement body");
+  };
+  const auto original = request(1);
+  install(original);
+  require(publication.completeBlock(true) == 1, "Could not publish the original replacement");
+  const auto concurrent = request(2, 1);
+  install(concurrent);
+  publication.reportInitializationFailure(original.requestId, 1, 64);
+  require(publication.completeBlock(true) == concurrent.requestId &&
+              publication.inspect(concurrent, initial).appliedRevision == 2,
+          "A concurrent replacement must retain its own revision receipt");
+  const auto observed = publication.status(initial, 0);
+  require(observed.appliedRevision == 3 && observed.initializationFailure &&
+              observed.initializationFailure->requestId == original.requestId &&
+              !publication.status(initial, 1).initializationFailure,
+          "The rolled back definition needs a new map revision and one scoped failure receipt");
+  const auto failingAtClaim = request(3, 3);
+  install(failingAtClaim);
+  publication.reportInitializationFailure(failingAtClaim.requestId, 1, 128);
+  require(publication.completeBlock(true) == 0 &&
+              publication.inspect(failingAtClaim, initial).outcome == Outcome::PreparationFailure &&
+              publication.status(initial, 1).appliedRevision == 3,
+          "Failure before confirmation must not consume a map revision or report success");
+}
+
+void proveColdSourceWaitsForEffectCompiler() {
+  std::mutex compilerAccess;
+  std::unique_lock<std::mutex> coldEffect(compilerAccess);
+  std::mutex observation;
+  std::condition_variable waiting;
+  bool reachedCompiler = false;
+  bool sourceCompiled = false;
+  unsigned released = 0;
+  OrchestraRevisionPublication publication(11, 27, [&](const auto &) {
+    {
+      std::lock_guard<std::mutex> lock(observation);
+      reachedCompiler = true;
+    }
+    waiting.notify_one();
+    std::lock_guard<std::mutex> compiler(compilerAccess);
+    sourceCompiled = true;
+    return OrchestraPreparation{Outcome::Ready, 65, {}};
+  }, [&](uint32_t address, bool) {
+    if (address == 65) ++released;
+  });
+
+  auto cold = request(1);
+  cold.target = 0;
+  cold.source.clear();
+  cold.operations = {{OrchestraOperationKind::Install, 8, 40001, 0, 1, 8, "aTone = 0\noutc aTone, aTone"}};
+  const auto started = publication.prepare(cold, initial);
+  bool waitingOnEffect;
+  {
+    std::unique_lock<std::mutex> lock(observation);
+    waitingOnEffect = waiting.wait_for(lock, std::chrono::seconds(2), [&] { return reachedCompiler; });
+  }
+  const auto before = publication.inspect(cold, initial);
+  const auto contender = publication.prepare(request(2), initial);
+  const auto cancel = publication.cancel(cold, initial);
+  const auto *claim = publication.claim(initial, 64, 1);
+  coldEffect.unlock();
+  publication.joinCompiler();
+  require(started.outcome == Outcome::Pending && waitingOnEffect &&
+              before.outcome == Outcome::Pending && contender.outcome == Outcome::Capacity &&
+              cancel.outcome == Outcome::Pending && !claim && sourceCompiled && released == 1 &&
+              publication.inspect(cold, initial).outcome == Outcome::Cancelled,
+          "A cold effect holding compiler access must not expose its waiting source or block control operations");
+  const auto retry = request(3);
+  require(publication.prepare(retry, initial).outcome == Outcome::Pending &&
+              settled(publication, retry).outcome == Outcome::Ready,
+          "An edit after contention should enter an available compiler normally");
+}
+
 void proveCancellationAndExpiry() {
   std::mutex lock;
   std::condition_variable compiler;
@@ -158,6 +285,9 @@ void proveCancellationAndExpiry() {
 int main() {
   try {
     proveClaimAndRetry();
+    proveStructuralClaims();
+    proveRollbackAndConcurrentPublication();
+    proveColdSourceWaitsForEffectCompiler();
     proveCancellationAndExpiry();
     return EXIT_SUCCESS;
   } catch (const std::exception &error) {

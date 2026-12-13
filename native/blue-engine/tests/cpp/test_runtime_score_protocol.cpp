@@ -187,7 +187,7 @@ bool decodeSharedRequest(const std::string& name, const std::string& bytes) {
     case Command::RUNTIME_SCORE_SHARED_PUBLISH: {
         RuntimeScoreSharedCandidate candidate;
         if (!parseRuntimeScoreSharedCandidate(request.payload, candidate)) return false;
-        assert(name == "mixed");
+        assert(name == "mixed" || name == "mixed-track");
         assert(candidate.score.owner == owner && candidate.score.revision == revision);
         assert(candidate.score.expectedAppliedRevision == revision - 1);
         assert((candidate.trackKeys == std::vector<uint32_t>{7, 8}));
@@ -198,6 +198,17 @@ bool decodeSharedRequest(const std::string& name, const std::string& bytes) {
         assert(candidate.score.clips && candidate.score.clips->front().instanceId == sharedClip);
         assert(candidate.readerEntries.size() == 1 && candidate.readerEntries.front().entryFrame == 20);
         assert(candidate.readerEntries.front().mediaRevision == revision);
+        if (name == "mixed-track") {
+            assert(candidate.trackInstrumentTargets.size() == 1);
+            assert(candidate.trackInstrumentTargets[0].trackKey == 7 &&
+                   candidate.trackInstrumentTargets[0].target == 80);
+            assert(candidate.score.events[0].trackTarget &&
+                   candidate.score.events[0].trackTarget->assignable &&
+                   candidate.score.events[0].trackTarget->originalP1 == 1.25);
+            assert(!candidate.score.events[1].trackTarget && !candidate.score.clips->front().events[0].trackTarget);
+        } else {
+            assert(candidate.trackInstrumentTargets.empty() && !candidate.score.events[0].trackTarget);
+        }
         return true;
     }
     case Command::RUNTIME_SCORE_SHARED_CONTROL: {

@@ -18,8 +18,8 @@ bool sameFence(const OrchestraRevisionRequest &a, const OrchestraRevisionRequest
 bool sameRequest(const OrchestraRevisionRequest &a, const OrchestraRevisionRequest &b,
                  bool includeBody) noexcept {
   return sameFence(a, b) &&
-      (!includeBody || std::tie(a.ownerKey, a.target, a.definition, a.route, a.source) ==
-                         std::tie(b.ownerKey, b.target, b.definition, b.route, b.source));
+      (!includeBody || std::tie(a.ownerKey, a.target, a.definition, a.route, a.source, a.operations) ==
+                         std::tie(b.ownerKey, b.target, b.definition, b.route, b.source, b.operations));
 }
 } // namespace
 
@@ -78,9 +78,11 @@ OrchestraRevisionReceipt OrchestraRevisionPublication::current(Phase phase,
     result.mixerRevision = request_.mixerRevision;
     result.frame = frame_;
     result.order = order_;
+    if (outcome == Outcome::Applied) result.appliedRevision = terminalAppliedRevision_;
     if (!preparation_.detail.empty()) result.detail = preparation_.detail;
-    if (outcome == Outcome::Unsupported && preparation_.outcome == Outcome::Ready)
-      result.detail = "A new note could change the order of surviving fractional instrument notes";
+    if (claimDiagnostic_) result.detail = claimDiagnostic_;
+    else if (outcome == Outcome::Unsupported && preparation_.outcome == Outcome::Ready)
+      result.detail = "The expected source owner or preserved order of sounding notes changed";
   }
   return result;
 }
@@ -110,9 +112,20 @@ OrchestraRevisionReceipt OrchestraRevisionPublication::lookup(const OrchestraRev
                  intent.requestId, observed);
 }
 
-OrchestraRevisionReceipt OrchestraRevisionPublication::status(OrchestraFences observed) {
+OrchestraRevisionReceipt OrchestraRevisionPublication::status(
+    OrchestraFences observed, std::optional<uint64_t> initializationAfter) {
   drain();
-  return receipt(closed_.load(std::memory_order_acquire) ? Outcome::SessionEnded : Outcome::Ready, 0, observed);
+  OrchestraRevisionReceipt result;
+  uint64_t preceding = 0;
+  do {
+    preceding = rollbackPublication_.load(std::memory_order_acquire);
+    const auto count = publishedFailures_.load(std::memory_order_acquire);
+    result = receipt(closed_.load(std::memory_order_acquire) ? Outcome::SessionEnded : Outcome::Ready, 0, observed);
+    result.includesInitializationFailure = initializationAfter.has_value();
+    if (initializationAfter && *initializationAfter < count)
+      result.initializationFailure = initializationFailures_[*initializationAfter];
+  } while ((preceding & 1) || rollbackPublication_.load(std::memory_order_acquire) != preceding);
+  return result;
 }
 
 OrchestraRevisionReceipt OrchestraRevisionPublication::prepare(OrchestraRevisionRequest intent,
@@ -122,9 +135,12 @@ OrchestraRevisionReceipt OrchestraRevisionPublication::prepare(OrchestraRevision
   if (!owns(intent)) return receipt(Outcome::Stale, id, observed);
   if (closed_.load(std::memory_order_acquire)) return receipt(Outcome::SessionEnded, id, observed);
   if (id && id <= highWater_) return lookup(intent, observed, true);
-  if (!id || intent.desiredRevision <= intent.baseRevision || !intent.definition || !intent.target ||
-      intent.ownerKey != intent.target || intent.route != intent.target || intent.source.empty() ||
-      intent.source.size() > OrchestraMaxSourceBytes)
+  const bool valid = intent.operations.empty()
+      ? intent.definition != 0 && intent.target != 0 &&
+          intent.ownerKey == intent.target && intent.route == intent.target &&
+          !intent.source.empty() && intent.source.size() <= OrchestraMaxSourceBytes
+      : validOrchestraOperations(intent.operations);
+  if (!id || intent.desiredRevision <= intent.baseRevision || !valid)
     return receipt(Outcome::Invalid, id, observed);
   if (!guards(intent, observed)) return receipt(Outcome::Stale, id, observed);
   if (phase_.load(std::memory_order_acquire) != Phase::Idle) {
@@ -138,6 +154,7 @@ OrchestraRevisionReceipt OrchestraRevisionPublication::prepare(OrchestraRevision
   request_ = std::move(intent);
   preparation_ = {};
   claim_ = {};
+  claimDiagnostic_ = nullptr;
   frame_ = 0;
   order_ = 0;
   phase_.store(Phase::Preparing, std::memory_order_release);
@@ -159,9 +176,24 @@ void OrchestraRevisionPublication::compile() {
   } catch (...) {
     preparation_ = {};
   }
-  claim_ = {request_.target, preparation_.address};
+  if (request_.operations.empty()) {
+    claim_ = {request_.target, preparation_.address, 0, request_.ownerKey, request_.ownerKey};
+  } else {
+    for (const auto &operation : request_.operations) {
+      claim_.ownerKey = operation.ownerKey;
+      if (operation.kind == OrchestraOperationKind::Withdraw) {
+        claim_.withdrawTarget = operation.target;
+      } else {
+        claim_.target = operation.target;
+        claim_.address = preparation_.address;
+        claim_.expectedOwnerKey = operation.expectedOwnerKey;
+      }
+    }
+  }
+  claim_.requestId = request_.requestId;
   auto expected = Phase::Preparing;
-  const bool good = preparation_.outcome == Outcome::Ready && preparation_.address != 0;
+  const bool good = preparation_.outcome == Outcome::Ready &&
+      ((claim_.target && claim_.address) || (!claim_.target && claim_.withdrawTarget));
   if (phase_.compare_exchange_strong(expected, good ? Phase::Ready : Phase::Finalizing,
                                       std::memory_order_acq_rel)) {
     if (!good) finish(preparation_.outcome == Outcome::Ready ? Outcome::PreparationFailure
@@ -224,17 +256,44 @@ const OrchestraRevisionPublication::Claim *OrchestraRevisionPublication::claim(
   return &claim_;
 }
 
-void OrchestraRevisionPublication::refuseClaim() noexcept {
+void OrchestraRevisionPublication::refuseClaim(const char *diagnostic, Outcome outcome) noexcept {
+  claimDiagnostic_ = diagnostic;
   release(preparation_.address, false);
-  finish(Outcome::Unsupported);
+  finish(outcome);
+}
+
+void OrchestraRevisionPublication::reportInitializationFailure(uint64_t request, uint32_t target,
+                                                                  uint64_t frame) noexcept {
+  if (failuresWritten_ < initializationFailures_.size()) {
+    initializationFailures_[failuresWritten_] = {failuresWritten_ + 1, request, frame, target};
+    ++failuresWritten_;
+  }
+  if (phase_.load(std::memory_order_relaxed) == Phase::Claimed && claim_.requestId == request)
+    initializationRefused_ = request;
+  else ++delayedRollbacks_;
 }
 
 uint64_t OrchestraRevisionPublication::completeBlock(bool performed) noexcept {
-  if (phase_.load(std::memory_order_relaxed) != Phase::Claimed) return 0;
-  const auto id = request_.requestId;
-  if (performed) appliedRevision_.fetch_add(1, std::memory_order_release);
-  finish(performed ? Outcome::Applied : Outcome::Fault);
-  return performed ? id : 0;
+  const bool claimed = phase_.load(std::memory_order_relaxed) == Phase::Claimed;
+  const auto id = claimed ? request_.requestId : 0;
+  const bool rejected = id != 0 && initializationRefused_ == id;
+  const bool succeeded = claimed && performed && !rejected;
+  const bool reported = rejected || delayedRollbacks_ != 0;
+  if (reported) rollbackPublication_.fetch_add(1, std::memory_order_acq_rel);
+  if (succeeded) terminalAppliedRevision_ = appliedRevision_.fetch_add(1, std::memory_order_release) + 1;
+  if (delayedRollbacks_) appliedRevision_.fetch_add(delayedRollbacks_, std::memory_order_release);
+  delayedRollbacks_ = 0;
+  initializationRefused_ = 0;
+  if (reported) {
+    publishedFailures_.store(failuresWritten_, std::memory_order_release);
+    rollbackPublication_.fetch_add(1, std::memory_order_release);
+  }
+  if (claimed) {
+    if (rejected)
+      claimDiagnostic_ = "A new note failed initialization. The previous definition was restored. See Csound output.";
+    finish(!performed ? Outcome::Fault : rejected ? Outcome::PreparationFailure : Outcome::Applied);
+  }
+  return succeeded ? id : 0;
 }
 
 void OrchestraRevisionPublication::finish(Outcome outcome) noexcept {

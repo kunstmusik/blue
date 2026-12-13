@@ -754,6 +754,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     long double readerOffset = 0;
     bool useRemainingDuration = false;
     std::optional<std::pair<double, double>> automationValues;
+    double resolvedP1 = 0;
   };
   const auto collect = [&](auto &tracks, RuntimeScoreTransport &clock, bool score, std::optional<double> scoreEntry,
                            std::array<Start, kStarts> &starts, size_t &count) {
@@ -767,9 +768,12 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
         const auto [first, last] = active->dueEvents(window);
         for (auto event = first; event != last; ++event) {
           if (event->trackKey && tracks[trackIndex(event->trackKey)].source.kind != Source::SCORE) continue;
+          const auto target = resolveOrchestraEvent(*event);
+          if (!target) continue;
           if (count == limit) return false;
           const auto onset = timing.nominalStreamFrame(event->startFrame, window.pass);
           starts[count++] = {&*event, window.pass, 0, onset, event->endFrame - event->startFrame, 0};
+          starts[count - 1].resolvedP1 = target;
         }
       }
       if (due.boundedEnd) {
@@ -872,12 +876,15 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
           const bool enteredPartway = eventStart != event.startFrame;
           // A partial entry whose end rounds to this block has no audible
           // period left. Starting it would overlap the incoming cycle.
-          if (readerOffset >= 0 && duration > 0 && (!enteredPartway || onset + duration >= through)) {
+          const auto target = resolveOrchestraEvent(event);
+          if (target && readerOffset >= 0 && duration > 0 &&
+              (!enteredPartway || onset + duration >= through)) {
             if (count == limit) return false;
             const bool partialReader = clip.audioReader &&
                 (enteredPartway || duration < event.endFrame - event.startFrame);
             starts[count++] = {&event, cursor.cycle, clip.id, onset, duration, onset + duration,
                                readerOffset, partialReader};
+            starts[count - 1].resolvedP1 = target;
           }
           cursor.started = true;
           ++cursor.nextEvent;
@@ -1218,7 +1225,34 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
         const auto &clip = state.tracks[index].clip.playing;
         if (clip) minimum = std::min(minimum, minimumP1(clip->orchestraP1));
       }
-      if (!orchestraLayout_->canAdopt(claim->target, claim->address, minimum)) orchestra_->refuseClaim();
+      const auto originalTargetsValid = [&] {
+        if (!claim->withdrawTarget) return true;
+        for (const auto &[track, target] : active->orchestraTrackTargets) {
+          if (target != claim->withdrawTarget) continue;
+          const auto candidates = active->orchestraTrackFallbacks.find(track);
+          if (candidates != active->orchestraTrackFallbacks.end() &&
+              !validOrchestraFallbacks(candidates->second, target)) return false;
+          for (const auto &clip : active->clips) {
+            if (clip->trackKey == track && !validOrchestraFallbacks(clip->orchestraFallbacks, target))
+              return false;
+          }
+          const auto index = trackIndex(track);
+          if (index < state.trackCount && state.tracks[index].key == track) {
+            const auto &playing = state.tracks[index].clip.playing;
+            if (playing && !validOrchestraFallbacks(playing->orchestraFallbacks, target)) return false;
+          }
+        }
+        return true;
+      };
+      if (!originalTargetsValid())
+        orchestra_->refuseClaim("Track notes have unresolved original instrument targets. Correct the original targets before clearing the Track instrument.");
+      else {
+        bool orderBlocked = false;
+        if (!orchestraLayout_->adoptOwnerChange(*claim, minimum, &orderBlocked)) {
+          if (orderBlocked) orchestra_->refuseClaim(OrchestraLeaseBusy, OrchestraOutcome::Stale);
+          else orchestra_->refuseClaim();
+        }
+      }
     }
   }
   releaseDueVoices();
@@ -1277,6 +1311,15 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
         break;
       }
       const auto &clip = active->clips[clipIndex];
+      if (orchestraLayout_ &&
+          (std::any_of(clip->orchestraOwners.begin(), clip->orchestraOwners.end(), [&](const auto &binding) {
+            return !orchestraLayout_->acceptsOwner(binding.first, binding.second);
+          }) ||
+          (clip->orchestraTrackTarget && !orchestraLayout_->dispatchP1(clip->orchestraTrackTarget) &&
+           !validOrchestraFallbacks(clip->orchestraFallbacks)))) {
+        valid = false;
+        break;
+      }
       long double phase = 0;
       if (group.entries[i] == ClipLaunchMode::FromProject && result.crossing) {
         phase = clipPhase(clock.projectFrameAt(result.crossing->position.beat), clip->duration);
@@ -1369,12 +1412,13 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     state.cancelGroups(Reason::NONE);
   }
   std::sort(starts.begin(), starts.begin() + count, [](const auto &a, const auto &b) {
-    const auto &p = a.event->event.pfields;
-    const auto &q = b.event->event.pfields;
+    const auto p1 = [](const Start &start) {
+      return start.resolvedP1 ? start.resolvedP1 : start.event->event.pfields[0];
+    };
     // Stock numeric score sorting compares the integer instrument number, then
     // warped duration, then authored row order. Dispatch still uses the exact p1.
-    return std::tuple(a.when, std::trunc(p[0]), a.duration, a.event->scoreOrder, a.clipId, a.event->event.key) <
-           std::tuple(b.when, std::trunc(q[0]), b.duration, b.event->scoreOrder, b.clipId, b.event->event.key);
+    return std::tuple(a.when, std::trunc(p1(a)), a.duration, a.event->scoreOrder, a.clipId, a.event->event.key) <
+           std::tuple(b.when, std::trunc(p1(b)), b.duration, b.event->scoreOrder, b.clipId, b.event->event.key);
   });
   for (size_t i = 0; i < count && !faulted_; ++i) {
     const auto &start = starts[i];
@@ -1396,7 +1440,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
       const double scheduledDuration = std::max(std::numeric_limits<double>::min(),
           static_cast<double>((roundedEnd - elapsedAtDispatch) / sampleRate_));
       dispatch(*start.event, start.pass, start.duration, start.clipId, start.end, audibleStart,
-               start.readerOffset, duration, scheduledDuration, start.automationValues);
+               start.readerOffset, duration, scheduledDuration, start.automationValues, start.resolvedP1);
     }
   }
   if (startOrchestra && !faulted_) {

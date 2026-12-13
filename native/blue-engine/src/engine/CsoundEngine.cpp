@@ -1032,6 +1032,7 @@ OrchestraRevisionReceipt CsoundEngine::orchestraRevision(Command command, Orches
   result.sessionId = request.sessionId;
   result.generation = request.generation;
   result.requestId = request.requestId;
+  result.includesInitializationFailure = request.initializationAfter.has_value();
   if (!runtimeScore_ || runtimeScore_->owner() != RuntimeScoreOwner{request.sessionId, request.generation}) {
     result.outcome = OrchestraOutcome::Stale;
     result.detail = "The shared playback owner changed";
@@ -1045,7 +1046,7 @@ OrchestraRevisionReceipt CsoundEngine::orchestraRevision(Command command, Orches
   const OrchestraFences observed{runtimeScore_->orchestraScoreFence(),
       liveMixer_ ? liveMixer_->orchestraMixerFence() : 0};
   switch (command) {
-  case Command::ORCHESTRA_REVISION_STATUS: result = orchestra_->status(observed); break;
+  case Command::ORCHESTRA_REVISION_STATUS: result = orchestra_->status(observed, request.initializationAfter); break;
   case Command::ORCHESTRA_REVISION_PREPARE: result = orchestra_->prepare(std::move(request), observed); break;
   case Command::ORCHESTRA_REVISION_PUBLISH: result = orchestra_->submit(request, observed); break;
   case Command::ORCHESTRA_REVISION_CANCEL: result = orchestra_->cancel(request, observed); break;

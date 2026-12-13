@@ -1,6 +1,8 @@
 #include "RuntimeScoreSession.h"
+#include "csound/StockOrchestraRevision.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace blue {
@@ -135,14 +137,22 @@ void RuntimeScoreSession::releaseDueVoices() noexcept {
 }
 
 void RuntimeScoreSession::observeVoices() noexcept {
+  struct FailedStart { uint64_t trigger; double authoredP1, dispatchedP1; };
+  std::array<FailedStart, RUNTIME_SCORE_MAX_DUE_EVENTS> failedStarts;
+  size_t failedCount = 0;
   const auto firstFinished = std::remove_if(voices_.begin(), voices_.end(), [&](Voice &voice) {
     uint32_t state = 0;
     const auto result = host_.activation(csound_, &voice.activation, &state);
     if (result == 0 && state == kFailedVoice) {
-      recordDispatchFailure(voice.trigger, kInitializationFailure);
-      if (host_.acknowledge(csound_, voice.trigger) == 0) return true;
-      faulted_ = true;
-      return false;
+      if (host_.acknowledge(csound_, voice.trigger) != 0) {
+        recordDispatchFailure(voice.trigger, kTrackingFault);
+        faulted_ = true;
+        return false;
+      }
+      if (orchestra_ && voice.orchestraAddress && failedCount < failedStarts.size())
+        failedStarts[failedCount++] = {voice.trigger, voice.orchestraP1, voice.orchestraAddress};
+      else recordDispatchFailure(voice.trigger, kInitializationFailure);
+      return true;
     }
     if (result != 0 || state < kSounding || state > kFinished) {
       faulted_ = true;
@@ -158,20 +168,37 @@ void RuntimeScoreSession::observeVoices() noexcept {
     return false;
   });
   voices_.erase(firstFinished, voices_.end());
+  // Failed starts hold a stock address until acknowledgement. Drain all of
+  // them before asking whether any successfully initialized notes still use
+  // the replacement. Identical failed addresses share a single recovery.
+  const auto end = failedStarts.begin() + failedCount;
+  for (auto next = failedStarts.begin(); next != end; ++next) {
+    if (!next->trigger) continue;
+    const auto target = static_cast<uint32_t>(next->authoredP1);
+    const auto edit = orchestraLayout_->recoverInitializationFailure(next->authoredP1, next->dispatchedP1);
+    if (edit) orchestra_->reportInitializationFailure(edit, target, transport_.frame());
+    for (auto event = next; event != end; ++event) {
+      if (event->trigger && static_cast<uint32_t>(event->authoredP1) == target &&
+          std::trunc(event->dispatchedP1) == std::trunc(next->dispatchedP1)) {
+        recordDispatchFailure(event->trigger, kInitializationFailure, edit != 0);
+        event->trigger = 0;
+      }
+    }
+  }
 }
 
-void RuntimeScoreSession::recordDispatchFailure(uint64_t trigger, int32_t error) noexcept {
+void RuntimeScoreSession::recordDispatchFailure(uint64_t trigger, int32_t error, bool recoverable) noexcept {
   ++dispatchFailures_;
   lastFailedTrigger_ = trigger;
   lastDispatchError_ = error;
-  if (clips_ || shared_) faulted_ = true;
+  if (!recoverable && (clips_ || shared_)) faulted_ = true;
 }
 
 void RuntimeScoreSession::dispatch(const PreparedEvent &event, uint64_t pass,
                                    long double remaining, uint64_t clipId, long double deadline,
                                    double audibleStart, long double readerOffset,
                                    std::optional<double> audibleDuration, std::optional<double> scheduledDuration,
-                                   std::optional<std::pair<double, double>> automationValues) noexcept {
+                                   std::optional<std::pair<double, double>> automationValues, double resolvedP1) noexcept {
   if (voices_.size() >= capacity_) {
     recordDispatchFailure(0, kDispatchCapacity);
     return;
@@ -190,12 +217,15 @@ void RuntimeScoreSession::dispatch(const PreparedEvent &event, uint64_t pass,
     scratch[3] = automationValues->first;
     if (fields.size() == 5) scratch[4] = automationValues->second;
     payload = scratch.data();
-  } else if (shared_ && readerOffset > 0) {
+  } else if (shared_ && (readerOffset > 0 || (resolvedP1 && resolvedP1 != fields.front()))) {
     auto &scratch = *sharedDispatchFields_;
     std::copy(fields.begin(), fields.end(), scratch.begin());
-    const auto offset = static_cast<double>(readerOffset / sampleRate_);
-    scratch[5] += offset;
-    if (fields.size() == 14) scratch[13] += offset;
+    if (resolvedP1) scratch[0] = resolvedP1;
+    if (readerOffset > 0) {
+      const auto offset = static_cast<double>(readerOffset / sampleRate_);
+      scratch[5] += offset;
+      if (fields.size() == 14) scratch[13] += offset;
+    }
     payload = scratch.data();
   }
   const uint64_t id = nextTrigger_++;
@@ -247,7 +277,8 @@ void RuntimeScoreSession::dispatch(const PreparedEvent &event, uint64_t pass,
   voices_.push_back({id, outcome.activation, event.event.key, pass, originalScoreEnd,
                     clipId ? deadline : std::numeric_limits<long double>::infinity(), false, clipId, event.trackKey,
                     clipId == 0 && event.trackKey != 0 && event.reader.has_value(),
-                    event.reader ? event.reader->mediaRevision : 0, event.preparedReader});
+                    event.reader ? event.reader->mediaRevision : 0, event.preparedReader,
+                    payload[0], orchestraLayout_ ? orchestraLayout_->dispatchP1(payload[0]) : 0});
 }
 
 } // namespace blue

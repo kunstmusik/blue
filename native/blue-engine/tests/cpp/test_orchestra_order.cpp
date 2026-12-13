@@ -302,6 +302,7 @@ void pinnedSourceWithPrivateReplacement(unsigned quantum, unsigned rate) {
 ;@blue-live-orchestra-pinned 1
 ;@blue-live-orchestra-source 2 64 65 79
 ;@blue-live-orchestra-helper 3 80
+giSharedTable ftgen 31, 0, 2, -2, 1, 1
 opcode altFilter, a, a
 aInput xin
 xout aInput
@@ -315,7 +316,8 @@ if p4 == 1 then
   event_i "i", int(p1) + 0.5, 0, 0.04, 2
 endif
 xtratim 0.02
-aFixed = p1 * 0.0625
+kShared table 0, giSharedTable
+aFixed = p1 * 0.0625 * kShared
 aZero = 0
 outc aFixed, aZero
 p2, p3 blueSharedTime iBlueSharedClock, iBlueSharedDuration
@@ -367,6 +369,9 @@ endin
       "asig = vco2(p5, p4)\noutc asig, asig, asig",
       "asig = vco2(p5, p4)\nendin\ninstr 1\noutc asig, asig",
       "asig = vco2(p5, p4)\n#define INJECT #stop#\noutc asig, asig",
+      "iValues[] fillarray 0.25, 0.25\ncopya2ftab iValues, 31\naZero = 0\noutc aZero, aZero",
+      "kValues[] fillarray 0.25, 0.25\ncopy2ftab kValues, 31\naZero = 0\noutc aZero, aZero",
+      "ftset 31, 0.25\naZero = 0\noutc aZero, aZero",
   }) {
     intent.source = invalid;
     require(layout->prepare(cs.get(), intent).outcome == OrchestraOutcome::Invalid,
@@ -375,6 +380,7 @@ endin
   OrchestraRevisionReceipt budget;
   layout->reportBudget(budget);
   require(budget.programs == 0, "Incompatible source reached the stock compiler");
+  require(step()[0] == .15625, "Refused shared table writes changed a held source");
   const auto available = budget.available;
   intent.source = "aLead = unfinished\noutc aLead, aLead";
   for (unsigned attempt = 0; attempt < 2; ++attempt) {
@@ -463,6 +469,209 @@ instr 32
   discardScoreHost(cs.get());
 }
 
+void coldOwnerWithHeldVoice(bool mixed) {
+  using namespace blue;
+  std::string source = R"(sr = 48000
+ksmps = 32
+nchnls = 2
+0dbfs = 1
+;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets 1 2
+;@blue-score-shared-v1
+;@blue-live-orchestra-v1
+;@blue-live-orchestra-source 1 64 65 79
+;@blue-live-orchestra-cold 2 80 81 95
+)";
+  if (mixed) {
+    source += R"(;@blue-live-orchestra-route 1 ga_bluemix_0_0 ga_bluemix_0_1
+;@blue-live-orchestra-route 2 ga_bluemix_1_0 ga_bluemix_1_1
+;@blue-live-orchestra-mixer 96 3
+ga_bluemix_0_0 init 0
+ga_bluemix_0_1 init 0
+ga_bluemix_1_0 init 0
+ga_bluemix_1_1 init 0
+instr 96
+outc ga_bluemix_0_0 + ga_bluemix_1_0, ga_bluemix_0_1 + ga_bluemix_1_1
+clear ga_bluemix_0_0, ga_bluemix_0_1, ga_bluemix_1_0, ga_bluemix_1_1
+endin
+)";
+  }
+  const auto voice = [&](uint32_t route, const char *level) {
+    const auto setting = std::string("aVoice = ") + level + "\n";
+    if (!mixed) return setting + "outc aVoice, aVoice";
+    const auto bus = "ga_bluemix_" + std::to_string(route - 1);
+    return setting + bus + "_0 += aVoice\n" + bus + "_1 += aVoice";
+  };
+  const auto insert = [&](uint32_t address, const std::string &body) {
+    source += "instr " + std::to_string(address) + "\n" + std::string(OrchestraVoicePrefix) +
+        body + std::string(OrchestraVoiceSuffix) + "endin\n";
+  };
+  insert(64, voice(1, "0.125") + "\n");
+  insert(80, voice(2, "0") + "\n");
+  std::unique_ptr<Instance, decltype(Loader::csoundDestroy)> cs{
+      Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy};
+  require(cs && Loader::csoundSetOption(cs.get(), "-n -d -m0") == 0 &&
+              compileScoreOrchestra(cs.get(), source) == 0,
+          "A dormant source layout did not start");
+  auto *layout = stockOrchestraRevision(cs.get());
+  require(layout && layout->ready() && layout->bindingOwner(1.25) == 1 &&
+              layout->bindingOwner(2.25) == 2 && !layout->acceptsOwner(2.25, 2),
+          "A vacant site must bind prospective events without exposing a dispatch target");
+  const auto *api = Loader::scoreHostApi();
+  Loader::csoundEventString(cs.get(), mixed ? "i 96 0 -1\nf 0 z" : "f 0 z", 0);
+  require(Loader::csoundStart(cs.get()) == 0 && api->prepare(cs.get(), 8) == 0,
+          "Could not prepare the dormant-source host");
+  const auto dispatch = [&](uint64_t id, double p1) {
+    const double fields[]{p1, 0, .125};
+    require(api->dispatchWithTiming(cs.get(), id, fields, 3, .125, 0, .125) == 0,
+            "Could not dispatch into a live source");
+  };
+  const auto step = [&] {
+    require(Loader::csoundPerformKsmps(cs.get()) == 0, "The cold-source control stopped");
+    api->performed(cs.get());
+    return Loader::csoundGetSpout(cs.get())[0];
+  };
+  dispatch(1, 1.25);
+  require(step() == .125, "The original note did not sound");
+  csound::ScoreTriggerResult held;
+  require(api->trigger(cs.get(), 1, &held) == 0 && held.state == 1, "Missing held activation");
+  require(api->supportsTarget(cs.get(), 2.25), "The reserved target cannot be staged in a schedule");
+
+  OrchestraRevisionRequest insertCold;
+  const auto body = voice(2, "0.25");
+  insertCold.operations = {{OrchestraOperationKind::Install, 2, 2, 0, 1, 2, body}};
+  const auto prepared = layout->prepare(cs.get(), insertCold);
+  require(prepared.outcome == OrchestraOutcome::Ready && step() == .125,
+          "Compiling the cold definition changed the live mix before commit");
+  require(layout->adoptOwnerChange({2, prepared.address, 0, 2, 0}, 2.25) &&
+              layout->acceptsOwner(2.25, 2),
+          "The first owner could not claim its reserved site");
+  dispatch(2, 2.25);
+  require(step() == .375, "A future note did not use the activated cold definition");
+  require(layout->adoptOwnerChange({0, 0, 2, 2, 0}, 2.25) &&
+              !layout->acceptsOwner(2.25, 2) && step() == .375,
+          "A withdrawal changed an existing note or exposed an inactive owner");
+  insertCold.operations[0].ownerKey = 40001;
+  insertCold.operations[0].source = voice(2, "0.0625");
+  const auto reused = layout->prepare(cs.get(), insertCold);
+  require(reused.outcome == OrchestraOutcome::Ready &&
+              layout->adoptOwnerChange({2, reused.address, 0, 40001, 0}, 2.25) &&
+              !layout->acceptsOwner(2.25, 2) && layout->acceptsOwner(2.25, 40001),
+          "Reusing the label changed the owner of old prepared attacks");
+  dispatch(3, 2.25);
+  require(step() == .4375, "The surviving and new owners did not sound independently");
+  csound::ScoreTriggerResult older;
+  uint32_t releasing = 0;
+  require(api->trigger(cs.get(), 2, &older) == 0 && older.state == 1 &&
+              api->release(cs.get(), &older.activation, &releasing) == 0 &&
+              step() == .1875,
+          "Releasing the previous owner found the wrong activation after numeric reuse");
+  discardScoreHost(cs.get());
+}
+
+// Exercise stock's onset-dependent failure separately from compile errors.
+void laterInitializationFailure() {
+  using namespace blue;
+  const auto *api = Loader::scoreHostApi();
+  std::string orc = R"(sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets 1 2
+;@blue-score-shared-v1
+;@blue-live-orchestra-v1
+;@blue-live-orchestra-source 1 64 65 79
+;@blue-live-orchestra-source 2 80 81 95
+)";
+  for (const auto address : {64, 80})
+    orc += "instr " + std::to_string(address) + "\n" + std::string(OrchestraVoicePrefix) +
+        "aTone = p5\noutc aTone, aTone\n" + std::string(OrchestraVoiceSuffix) + "endin\n";
+  std::unique_ptr<Instance, decltype(Loader::csoundDestroy)> cs{
+      Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy};
+  require(cs && Loader::csoundSetOption(cs.get(), "-n -d -m0") == 0 &&
+              compileScoreOrchestra(cs.get(), orc) == 0,
+          "Could not start the later-initialization fixture");
+  auto *layout = stockOrchestraRevision(cs.get());
+  require(layout && layout->ready(), "Could not qualify the later-initialization fixture");
+  Loader::csoundEventString(cs.get(), "f 0 z", 0);
+  require(Loader::csoundStart(cs.get()) == 0 && api->prepare(cs.get(), 8) == 0,
+          "Could not prepare the later-initialization fixture");
+  const auto dispatch = [&](uint64_t id, double p1, double mode) {
+    const double fields[]{p1, 0, .125, 220, .125, mode};
+    require(api->dispatchWithTiming(cs.get(), id, fields, 6, .125, 0, .125) == 0,
+            "Could not dispatch the initialization probe");
+  };
+  const auto step = [&] {
+    require(Loader::csoundPerformKsmps(cs.get()) == 0, "Csound itself terminated on note initialization failure");
+    api->performed(cs.get());
+    return Loader::csoundGetSpout(cs.get())[0];
+  };
+  dispatch(1, 1.25, 0);
+  require(step() == .125, "The unrelated held note did not start");
+
+  OrchestraRevisionRequest intent;
+  intent.target = 2;
+  intent.source = "aTone vco2 p5, p4, p6\noutc aTone, aTone";
+  const auto prepared = layout->prepare(cs.get(), intent);
+  require(prepared.outcome == OrchestraOutcome::Ready &&
+              layout->canAdopt(2, prepared.address, 2.25) && step() == .125,
+          "A syntactically valid definition could not be adopted before its first note");
+
+  dispatch(2, 2.25, 2);
+  require(step() == .125, "The late failed initialization changed the held note");
+  csound::ScoreTriggerResult failed;
+  require(api->trigger(cs.get(), 2, &failed) == 0 && failed.state == 2 &&
+              api->acknowledge(cs.get(), 2) == 0,
+          "Csound did not expose the delayed note initialization failure individually");
+  require(step() == .125, "Csound did not continue with the peer voice after the failure");
+
+  intent.source = "aTone = p5\noutc aTone, aTone";
+  const auto target = intent.target;
+  const auto top = layout->binding(target)->last;
+  while (layout->dispatchP1(2.0) < top) {
+    const auto next = layout->prepare(cs.get(), intent);
+    require(next.outcome == OrchestraOutcome::Ready && layout->canAdopt(target, next.address, 2.25),
+            "Could not reach the last address in the source bank");
+  }
+  const auto wrap = layout->prepare(cs.get(), intent);
+  require(wrap.outcome == OrchestraOutcome::Ready && wrap.address < top,
+          "A silent source must reuse an earlier private address");
+  layout->hold(2.25, top + .25);
+  bool blocked = false;
+  require(!layout->adoptOwnerChange({target, wrap.address, 0, target, target}, 2.25, &blocked) && blocked,
+          "A note that starts after preparation must fence an earlier-address claim");
+  layout->releaseReservation(wrap.address, false);
+  const auto waiting = layout->prepare(cs.get(), intent);
+  require(waiting.outcome == OrchestraOutcome::Stale && waiting.detail == OrchestraLeaseBusy &&
+              layout->dispatchP1(2.0) == top,
+          "A temporary lease must be reported separately from exhaustion");
+  layout->retire(2.25, top + .25);
+  const auto next = layout->prepare(cs.get(), intent);
+  require(next.outcome == OrchestraOutcome::Ready && layout->canAdopt(target, next.address, 2.25),
+          "A released lease must make the bank reusable");
+
+  std::vector<double> leased;
+  leased.push_back(layout->dispatchP1(2.25));
+  layout->hold(2.25, leased.back());
+  while (true) {
+    const auto next = layout->prepare(cs.get(), intent);
+    if (next.outcome != OrchestraOutcome::Ready) {
+      require(next.outcome == OrchestraOutcome::Capacity && leased.size() >= 15 &&
+                  layout->dispatchP1(2.25) == leased.back(),
+              "Permanent capacity and a temporary ordering refusal must remain distinct");
+      break;
+    }
+    require(layout->canAdopt(target, next.address, 2.25), "Overlapping stock address leases lost stable ordering");
+    leased.push_back(layout->dispatchP1(2.25));
+    layout->hold(2.25, leased.back());
+  }
+  for (const auto address : leased) layout->retire(2.25, address);
+  discardScoreHost(cs.get());
+}
+
 Stereo frame(double left) { return {left, -left}; }
 } // namespace
 
@@ -478,6 +687,9 @@ int main(int argc, char **argv) {
       pinnedSourceWithPrivateReplacement(32, 48000);
       pinnedSourceWithPrivateReplacement(128, 48000);
       fixedSourceWithoutRevision();
+      coldOwnerWithHeldVoice(false);
+      coldOwnerWithHeldVoice(true);
+      laterInitializationFailure();
       return 0;
     }
     if (argc == 4) {

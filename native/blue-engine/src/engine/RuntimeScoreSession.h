@@ -78,6 +78,14 @@ private:
     std::optional<RuntimeScoreSharedReaderEntry> reader;
     bool automation = false;
     std::shared_ptr<const RuntimeScorePreparedReader> preparedReader;
+    uint64_t orchestraOwner = 0;
+    double trackOverrideP1 = 0;
+    uint64_t trackFallbackOwner = 0;
+  };
+
+  struct OrchestraFallbacks {
+    bool unresolved = false;
+    std::vector<std::pair<uint32_t, uint64_t>> owners;
   };
 
   struct FixedChannel {
@@ -99,6 +107,9 @@ private:
     uint64_t contentRevision = 0;
     double durationBeats = 0;
     std::map<uint32_t, double> orchestraP1;
+    std::vector<std::pair<uint32_t, uint64_t>> orchestraOwners;
+    uint32_t orchestraTrackTarget = 0;
+    OrchestraFallbacks orchestraFallbacks;
 
     size_t peakStarts(uint32_t quantum) const noexcept;
     size_t peakVoiceRecords(uint32_t quantum) const;
@@ -156,6 +167,9 @@ private:
     struct SharedBudget { size_t starts = 0, voices = 0; };
     std::vector<SharedBudget> sharedBudgets; // Unscoped Score, then sorted Track inventory.
     std::map<uint32_t, double> orchestraP1;
+    std::map<uint32_t, uint32_t> orchestraTrackTargets;
+    std::map<uint32_t, OrchestraFallbacks> orchestraTrackFallbacks;
+
     long double nextLaunchFrame(uint64_t now) const noexcept;
     size_t clipIndex(uint64_t id) const noexcept;
 
@@ -183,6 +197,7 @@ private:
     bool scoreReader = false;
     uint64_t mediaRevision = 0;
     std::shared_ptr<const RuntimeScorePreparedReader> preparedReader;
+    double orchestraP1 = 0, orchestraAddress = 0;
   };
 
   struct Replacement {
@@ -223,6 +238,12 @@ private:
   void adoptSharedTracks(const PreparedRevision &next, const PreparedRevision *previous) noexcept;
   Boundary sharedBoundary(const PreparedRevision *active, bool revisionUnavailable,
                           OrchestraFences orchestraFences, uint64_t orchestraFrame) noexcept;
+  uint64_t bindOrchestraEvent(const RuntimeScoreEvent &event, const PreparedEvent *previous) const noexcept;
+  bool bindTrackOrchestraEvent(PreparedEvent &event, const PreparedEvent *previous, uint32_t target,
+                               OrchestraFallbacks &fallbacks) const;
+  double resolveOrchestraEvent(const PreparedEvent &event) const noexcept;
+  bool validOrchestraFallbacks(const OrchestraFallbacks &fallbacks,
+                               uint32_t withdrawing = 0) const noexcept;
   void rememberOrchestraP1(std::map<uint32_t, double> &minimum, double p1) const;
   StockOrchestraRevision *orchestraLayout_ = nullptr;
   bool orchestraClockStarted_ = false;
@@ -264,13 +285,14 @@ private:
   void releaseAll() noexcept;
   void releaseDueVoices() noexcept;
   void observeVoices() noexcept;
-  void recordDispatchFailure(uint64_t trigger, int32_t error) noexcept;
+  void recordDispatchFailure(uint64_t trigger, int32_t error, bool recoverable = false) noexcept;
   void dispatch(const PreparedEvent &event, uint64_t pass, long double remaining,
                 uint64_t clipId = 0, long double deadline = 0,
                 double audibleStart = -1, long double readerOffset = 0,
                 std::optional<double> audibleDuration = std::nullopt,
                 std::optional<double> scheduledDuration = std::nullopt,
-                std::optional<std::pair<double, double>> automationValues = std::nullopt) noexcept;
+                std::optional<std::pair<double, double>> automationValues = std::nullopt,
+                double resolvedP1 = 0) noexcept;
 
   const RuntimeScoreOwner owner_;
   const double sampleRate_;
@@ -297,6 +319,10 @@ private:
   uint64_t abandonedRevision_ = 0;
   PreparedRevision *initialRevision_ = nullptr;
   std::atomic<const PreparedRevision *> activeRevision_{nullptr};
+  // Control thread only. An undo may restore a startup Track after an
+  // intervening revision omitted it. A newly created Track has a new key.
+  std::map<uint32_t, uint32_t> startupOrchestraTrackTargets_;
+
 
   std::array<ControlSlot, RUNTIME_SCORE_MAX_PENDING_CONTROLS> controls_{};
   std::atomic<uint64_t> controlWrite_{0};

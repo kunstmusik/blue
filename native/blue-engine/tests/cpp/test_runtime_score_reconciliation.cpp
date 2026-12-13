@@ -1,7 +1,12 @@
 #include "engine/RuntimeScoreSession.h"
+#include "csound/CsoundLoader.h"
+#include "csound/RuntimeScoreHost.h"
+#include "csound/StockOrchestraRevision.h"
 
 #include <array>
 #include <cmath>
+#include <chrono>
+#include <thread>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -2127,7 +2132,7 @@ struct SharedHarness {
   RuntimeScoreSharedSnapshot view() { return session.sharedSnapshot({owner, 0}); }
 
   void step() {
-    require(session.boundary() == RuntimeScoreSession::Boundary::Continue, "shared boundary remains running");
+    require(session.boundary(0, {session.orchestraScoreFence(), 0}, now) == RuntimeScoreSession::Boundary::Continue, "shared boundary remains running");
     session.didPerformBlock();
     now += quantum;
   }
@@ -2167,6 +2172,270 @@ struct SharedHarness {
     return result;
   }
 };
+
+void testSharedOrchestraOwnersAndTrackOverlay(bool validOriginal) {
+  using Loader = CsoundLoader;
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  if (!Loader::load() || !Loader::initialize() || !Loader::scoreHostApi() ||
+      Loader::csoundGetVersion() != 7010 || !liveOrchestraQualificationEnabled())
+    return;
+  std::string orc = R"(sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets 1 2 3
+;@blue-score-shared-v1
+;@blue-live-orchestra-v1
+;@blue-live-orchestra-source 1 64 65 79
+;@blue-live-orchestra-cold 2 80 81 95
+;@blue-live-orchestra-source 3 96 97 111
+)";
+  const auto addSource = [&](uint32_t address, const char *level) {
+    orc += "instr " + std::to_string(address) + "\n" + std::string(OrchestraVoicePrefix) +
+        "aVoice = " + level + "\noutc aVoice, aVoice\n" + std::string(OrchestraVoiceSuffix) + "endin\n";
+  };
+  addSource(64, "0.125");
+  addSource(80, "0");
+  addSource(96, "0.25");
+  std::unique_ptr<csound::CSOUND, decltype(Loader::csoundDestroy)> cs{
+      Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy};
+  require(cs && Loader::csoundSetOption(cs.get(), "-n -d -m0") == 0 &&
+              compileScoreOrchestra(cs.get(), orc) == 0,
+          "Could not start the stock Orchestra layout for the shared owner probe");
+  auto *layout = stockOrchestraRevision(cs.get());
+  require(layout && layout->ready(), "The shared owner probe did not qualify the running layout");
+
+  SharedHarness run(48000, 64);
+  run.host.zeroTailRelease = true;
+  OrchestraRevisionPublication publication(owner.sessionId, owner.generation, [&](const auto &intent) {
+    return layout->prepare(cs.get(), intent);
+  }, [&](uint32_t address, bool quarantine) { layout->releaseReservation(address, quarantine); });
+  run.session.bindOrchestraLayout(layout);
+  run.session.bindOrchestraPublication(&publication);
+  uint64_t requestId = 0;
+  const auto edit = [&](std::vector<OrchestraRevisionOperation> operations) {
+    OrchestraRevisionRequest intent;
+    intent.sessionId = owner.sessionId;
+    intent.generation = owner.generation;
+    intent.requestId = ++requestId;
+    const OrchestraFences fence{run.session.orchestraScoreFence(), 0};
+    intent.scoreRevision = fence.score;
+    intent.baseRevision = publication.status(fence).appliedRevision;
+    intent.desiredRevision = intent.baseRevision + 1;
+    intent.operations = std::move(operations);
+    require(publication.prepare(intent, fence).outcome == OrchestraOutcome::Pending,
+            "A structural edit did not enter private preparation");
+    auto result = publication.inspect(intent, fence);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (result.outcome == OrchestraOutcome::Pending && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+      result = publication.inspect(intent, fence);
+    }
+    require(result.outcome == OrchestraOutcome::Ready &&
+                publication.submit(intent, fence).outcome == OrchestraOutcome::Submitted,
+            "A structural edit could not reach the next control block");
+    return intent;
+  };
+  const auto receipt = [&](const OrchestraRevisionRequest &intent) {
+    publication.completeBlock(true);
+    return publication.inspect(intent, {run.session.orchestraScoreFence(), 0});
+  };
+  const auto step = 64.0 / 48000;
+  auto assigned = event(1, 0, step / 2, 10);
+  assigned.pfields[0] = 1.25;
+  assigned.trackTarget = RuntimeScoreTrackTarget{1.25, true};
+  auto later = assigned;
+  later.key = 2;
+  later.startBeat = 2 * step;
+  later.endBeat = 2.5 * step;
+  later.pfields[1] = later.startBeat;
+  if (!validOriginal) later.trackTarget->originalP1 = 0;
+  auto fixed = event(3, 2 * step, 2.5 * step, 20);
+  fixed.pfields[0] = 3;
+  auto another = event(4, 0, step / 2, 30);
+  another.pfields[0] = 3;
+  auto score = SharedHarness::candidate({}, {},
+      {{20, 4 * step, true, {assigned, later, fixed}, 0, 7}, {21, 4 * step, true, {another}, 0, 8}});
+  score.trackInstrumentTargets = {{7, 2}};
+  require(run.session.publishShared(score).code == Result::READY, "Stage the original Track bindings");
+  run.step();
+  const auto body = "aVoice = 0.5\noutc aVoice, aVoice";
+  std::optional<OrchestraRevisionRequest> initial;
+  if (!validOriginal)
+    initial = edit({{OrchestraOperationKind::Install, 2, 2, 0, 1, 2, body}});
+  auto start = run.command(1, Kind::RESERVE);
+  start.prepared = true;
+  start.changes = {{7, {Source::CLIP, 20}}};
+  require(run.session.controlShared(start).code == Result::RESERVED, "Queue the first clip");
+  run.step();
+  if (initial)
+    require(receipt(*initial).outcome == OrchestraOutcome::Applied, "The initial Track instrument did not install");
+  const auto firstTarget = validOriginal ? 1.25 : 2.25;
+  require(run.host.instruments == std::vector<double>{firstTarget}, "The first attack must use its available binding");
+  run.step();
+  const auto add = edit({{OrchestraOperationKind::Install, 2, 2, initial ? 2u : 0u, 2, 2, body}});
+  run.step();
+  require(receipt(add).outcome == OrchestraOutcome::Applied &&
+              run.host.instruments == std::vector<double>{firstTarget, 2.25, 3},
+          "The next note in the same Clip cycle uses the new Track instrument, preserving explicit p1");
+  run.step();
+  const auto clear = edit({{OrchestraOperationKind::Withdraw, 2, 2}});
+  run.step();
+  const auto cleared = receipt(clear);
+  if (validOriginal) {
+    require(cleared.outcome == OrchestraOutcome::Applied && run.host.instruments.back() == 1.25,
+            "Clear at wrap returns directly to the original fractional p1");
+  } else {
+    require(cleared.outcome == OrchestraOutcome::Unsupported &&
+                cleared.detail.find("unresolved original instrument") != std::string::npos &&
+                run.host.instruments.back() == 2.25,
+            "An unsafe Clear must retain the Track instrument and explain its unresolved target");
+  }
+  auto changing = run.command(2, Kind::RESERVE);
+  changing.prepared = true;
+  changing.changes = {{7, {Source::STOPPED, 0}}, {8, {Source::CLIP, 21}}};
+  require(run.session.controlShared(changing).code == Result::RESERVED, "Queue a Clip with a retiring target");
+  const auto withdraw = edit({{OrchestraOperationKind::Withdraw, 3, 3}});
+  run.step();
+  require(receipt(withdraw).outcome == OrchestraOutcome::Applied &&
+              run.session.controlShared(changing).code == Result::REJECTED &&
+              run.view().tracks.front().source.kind == Source::CLIP,
+          "A retiring target refuses a whole queued launch and preserves an unrelated Clip");
+  const auto replacement = edit({{OrchestraOperationKind::Install, 3, 40001, 0, 1, 3, body}});
+  run.step();
+  require(receipt(replacement).outcome == OrchestraOutcome::Applied,
+          "A new owner could not occupy the retired target during playback");
+  changing = run.command(3, Kind::RESERVE);
+  changing.prepared = true;
+  changing.changes = {{8, {Source::CLIP, 21}}};
+  require(run.session.controlShared(changing).code == Result::RESERVED,
+          "Requeue the previous owner's Clip following reuse of its number");
+  run.step();
+  require(run.session.controlShared(changing).code == Result::REJECTED,
+          "Numeric reuse must not redirect an already prepared Clip to a new owner");
+  run.session.finish();
+  discardScoreHost(cs.get());
+}
+
+void testSharedRecoversLaterInitializationFailure() {
+  using Loader = CsoundLoader;
+  if (!Loader::load() || !Loader::initialize() || !Loader::scoreHostApi() ||
+      Loader::csoundGetVersion() != 7010 || !liveOrchestraQualificationEnabled())
+    return;
+
+  std::string orc = R"(sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets 1 2
+;@blue-score-shared-v1
+;@blue-live-orchestra-v1
+;@blue-live-orchestra-source 1 64 65 79
+;@blue-live-orchestra-source 2 80 81 95
+)";
+  for (const auto address : {64, 80})
+    orc += "instr " + std::to_string(address) + "\n" + std::string(OrchestraVoicePrefix) +
+        "aTone = p5\noutc aTone, aTone\n" + std::string(OrchestraVoiceSuffix) + "endin\n";
+  std::unique_ptr<csound::CSOUND, decltype(Loader::csoundDestroy)> cs{
+      Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy};
+  require(cs && Loader::csoundSetOption(cs.get(), "-n -d -m0") == 0 &&
+              compileScoreOrchestra(cs.get(), orc) == 0,
+          "Could not start the stock Orchestra for a delayed initialization failure");
+  auto *layout = stockOrchestraRevision(cs.get());
+  require(layout && layout->ready(), "The initialization test needs a qualified startup program");
+  Loader::csoundEventString(cs.get(), "f 0 z", 0);
+  require(Loader::csoundStart(cs.get()) == 0, "Could not start Csound performance");
+  auto *api = Loader::scoreHostApi();
+  OrchestraRevisionPublication publication(owner.sessionId, owner.generation, [&](const auto &intent) {
+    return layout->prepare(cs.get(), intent);
+  }, [&](uint32_t address, bool quarantine) { layout->releaseReservation(address, quarantine); });
+  RuntimeScoreSession session(owner, 48000, 64, cs.get(), *api, {}, {}, false, true);
+  session.bindOrchestraLayout(layout);
+  session.bindOrchestraPublication(&publication);
+  require(session.prepareHost(), "Could not prepare the stock event host");
+  const auto beat = 64.0 / 48000;
+  auto synth = [&](uint64_t key, double p1, double start, double end, double amplitude, double mode) {
+    return RuntimeScoreEvent{key, start, end, {p1, start, end - start, 220, amplitude, mode}};
+  };
+  auto score = SharedHarness::candidate({
+    synth(1, 1.25, 0, 12 * beat, .125, 0),
+    synth(2, 2.25, 3 * beat, 4 * beat, .25, 2),
+    synth(3, 2.5, 3 * beat, 4 * beat, .25, 2),
+    synth(4, 2.25, 5 * beat, 6 * beat, .25, 0),
+    synth(5, 2.25, 8 * beat, 9 * beat, .25, 0),
+  }, {0, 0, 0, 0, 0}, {});
+  require(session.publishShared(score).code == SharedHarness::Result::READY, "Could not stage the initialization test");
+  uint64_t frame = 0;
+  const auto step = [&] {
+    require(session.boundary(0, {session.orchestraScoreFence(), 0}, frame) == RuntimeScoreSession::Boundary::Continue,
+            "A failed private initialization stopped the shared transport");
+    require(Loader::csoundPerformKsmps(cs.get()) == 0, "Csound stopped at the private initialization error");
+    session.didPerformBlock();
+    require(!session.hasHostFault(), "A recoverable note initialization fault was treated as a host fault");
+    publication.completeBlock(true);
+    frame += 64;
+    return Loader::csoundGetSpout(cs.get())[0];
+  };
+  step();
+  RuntimeScoreSharedControl play{owner, 1, 1, session.sharedSnapshot({owner, 0}).runToken,
+                                RuntimeScoreSharedKind::PLAY};
+  require(session.controlShared(play).code == SharedHarness::Result::READY && step() == .125,
+          "Could not start the unrelated source");
+  const auto playing = session.sharedSnapshot({owner, 0}).runToken;
+  const OrchestraFences fence{1, 0};
+  const auto edit = [&](uint64_t request, uint64_t base, std::string body) {
+    OrchestraRevisionRequest intent;
+    intent.sessionId = owner.sessionId;
+    intent.generation = owner.generation;
+    intent.requestId = request;
+    intent.desiredRevision = base + 1;
+    intent.baseRevision = base;
+    intent.scoreRevision = fence.score;
+    intent.ownerKey = intent.route = intent.target = 2;
+    intent.definition = request;
+    intent.source = std::move(body);
+    require(publication.prepare(intent, fence).outcome == OrchestraOutcome::Pending, "Prepare a private edit");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    auto status = publication.inspect(intent, fence);
+    while (status.outcome == OrchestraOutcome::Pending && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+      status = publication.inspect(intent, fence);
+    }
+    require(status.outcome == OrchestraOutcome::Ready &&
+                publication.submit(intent, fence).outcome == OrchestraOutcome::Submitted,
+            "The private edit must compile and reach the shared boundary");
+    return intent;
+  };
+  const auto bad = edit(1, 0, "aTone vco2 p5, p4, p6\noutc aTone, aTone");
+  require(step() == .125 && publication.inspect(bad, fence).outcome == OrchestraOutcome::Applied,
+          "A successful idle block publishes the valid compiled body");
+  require(step() == .125, "An unrelated block changed before the later failure");
+  const auto failedFrame = frame;
+  require(step() == .125, "A pair of bad onsets must leave unrelated PCM intact");
+  const auto observed = publication.status(fence, 0);
+  require(observed.appliedRevision == 2 && observed.initializationFailure &&
+              observed.initializationFailure->sequence == 1 &&
+              observed.initializationFailure->requestId == 1 &&
+              observed.initializationFailure->target == 2 &&
+              observed.initializationFailure->frame == failedFrame &&
+              !publication.status(fence, 1).initializationFailure &&
+              session.sharedSnapshot({owner, 0}).runToken == playing,
+          "One exact failure report must accompany the local rollback without a transport restart");
+  require(step() == .125 && step() == .375,
+          "The next attack must sound the restored previous body without replaying either missed note");
+  const auto fixed = edit(2, 2, "aTone = 0.5\noutc aTone, aTone");
+  require(step() == .125 && publication.inspect(fixed, fence).outcome == OrchestraOutcome::Applied &&
+              step() == .125 && step() == .625,
+          "A corrected body can still be applied in the same run");
+  session.finish();
+  discardScoreHost(cs.get());
+}
 
 void testSharedRoundedHandoffAndReturn() {
   using Kind = SharedHarness::Kind;
@@ -3291,6 +3560,9 @@ void testSharedScoreReaderEntryUsesHalfOpenRenderedFrames() {
 
 int main() {
   try {
+    testSharedOrchestraOwnersAndTrackOverlay(true);
+    testSharedOrchestraOwnersAndTrackOverlay(false);
+    testSharedRecoversLaterInitializationFailure();
     testSharedRoundedHandoffAndReturn();
     testSharedLegatoIncludesRoundedEntryBlock();
     testSharedStopAllClipsAndExpectedSource();

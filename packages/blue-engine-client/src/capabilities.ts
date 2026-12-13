@@ -23,6 +23,8 @@ export const BATCH_AUTOMATIONS_FEATURE = 'batch-automations-v1';
 /** Declared by engines supporting realtime mixer revision publication. */
 export const LIVE_MIXER_REVISION_FEATURE = 'live-mixer-v1';
 export const LIVE_ORCHESTRA_FEATURE = 'live-orchestra-v1';
+/** Declared by engines accepting atomic Orchestra owner installation and withdrawal. */
+export const LIVE_ORCHESTRA_STRUCTURAL_FEATURE = 'live-orchestra-structural-v1';
 /** Declared by engines accepting reusable processor instrument definitions. */
 export const LIVE_MIXER_INSTRUMENT_FEATURE = 'live-mixer-instr-v1';
 /** Declared by engines accepting opt-in failed cold owner information. */

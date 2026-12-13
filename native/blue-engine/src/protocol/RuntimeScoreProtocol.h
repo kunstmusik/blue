@@ -44,11 +44,21 @@ struct RuntimeScoreWireTempoPoint {
     bool linear;
 };
 
+struct RuntimeScoreTrackTarget {
+    double originalP1 = 0; // Zero represents an original target with no numeric binding.
+    bool assignable = false;
+
+    bool operator==(const RuntimeScoreTrackTarget& other) const noexcept {
+        return originalP1 == other.originalP1 && assignable == other.assignable;
+    }
+};
+
 struct RuntimeScoreEvent {
     uint64_t key;
     double startBeat;
     double endBeat;
     std::vector<double> pfields;
+    std::optional<RuntimeScoreTrackTarget> trackTarget;
 };
 
 enum class ClipLaunchMode : uint8_t { FromStart = 0, FromClip = 1, FromProject = 2 };
@@ -230,12 +240,21 @@ struct RuntimeScoreSharedReaderEntry {
     }
 };
 
+struct RuntimeScoreTrackInstrumentTarget {
+    uint32_t trackKey = 0, target = 0;
+
+    bool operator==(const RuntimeScoreTrackInstrumentTarget& other) const noexcept {
+        return trackKey == other.trackKey && target == other.target;
+    }
+};
+
 struct RuntimeScoreSharedCandidate {
     RuntimeScoreCandidate score;
     std::vector<uint32_t> trackKeys;
     std::vector<uint32_t> scoreTrackKeys; // Zero is unscoped Score.
     std::vector<uint32_t> scoreOrder;
     std::vector<RuntimeScoreSharedReaderEntry> readerEntries;
+    std::vector<RuntimeScoreTrackInstrumentTarget> trackInstrumentTargets;
     std::string wireBytes; // Exact validated bytes used to fence revision retries.
 };
 

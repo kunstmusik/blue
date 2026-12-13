@@ -623,6 +623,57 @@ bool parseRuntimeScoreCandidate(const std::string& payload, RuntimeScoreCandidat
     return parseRuntimeScoreCandidateBody(payload, output, false);
 }
 
+namespace {
+bool readTrackInstrumentTargets(Reader& reader, RuntimeScoreSharedCandidate& candidate,
+                                const std::unordered_set<uint32_t>& tracks) {
+    if (reader.remaining() == 0) return true; // Legacy candidate.
+    if (reader.remaining() < 5 || reader.byte() != 1) return false;
+    const auto bindingCount = reader.u16();
+    if (!bindingCount || bindingCount > tracks.size() || reader.remaining() < bindingCount * 8u + 2)
+        return false;
+    std::unordered_set<uint32_t> mappedTracks, addresses;
+    for (uint16_t i = 0; i < bindingCount; ++i) {
+        RuntimeScoreTrackInstrumentTarget binding{reader.u32(), reader.u32()};
+        if (!tracks.count(binding.trackKey) || !mappedTracks.insert(binding.trackKey).second ||
+            !binding.target || binding.target > 32767 || !addresses.insert(binding.target).second)
+            return false;
+        candidate.trackInstrumentTargets.push_back(binding);
+    }
+    const auto eventCount = reader.u16();
+    if (eventCount > RUNTIME_SCORE_MAX_EVENTS || reader.remaining() != eventCount * 25u) return false;
+    if (!eventCount) return true;
+    using EventRows = std::unordered_map<uint64_t, RuntimeScoreEvent *>;
+    std::unordered_map<uint64_t, EventRows> events;
+    for (size_t i = 0; i < candidate.score.events.size(); ++i) {
+        if (!mappedTracks.count(candidate.scoreTrackKeys[i])) continue;
+        auto &event = candidate.score.events[i];
+        events[0].emplace(event.key, &event);
+    }
+    if (candidate.score.clips) {
+        for (auto &clip : *candidate.score.clips) {
+            if (clip.audioReader || !mappedTracks.count(clip.trackKey)) continue;
+            for (auto &event : clip.events) events[clip.instanceId].emplace(event.key, &event);
+        }
+    }
+    for (const auto &entry : candidate.readerEntries) {
+        const auto rows = events.find(entry.clipInstanceId);
+        if (rows != events.end()) rows->second.erase(entry.eventKey);
+    }
+    for (uint16_t i = 0; i < eventCount; ++i) {
+        const auto clip = reader.u64(), key = reader.u64();
+        const auto p1 = reader.f64();
+        const auto flags = reader.byte();
+        if (flags > 1 || !std::isfinite(p1) || (p1 != 0 && (p1 < 1 || p1 >= 32768))) return false;
+        const auto rows = events.find(clip);
+        if (rows == events.end()) return false;
+        const auto event = rows->second.find(key);
+        if (event == rows->second.end() || event->second->trackTarget) return false;
+        event->second->trackTarget = RuntimeScoreTrackTarget{p1, flags != 0};
+    }
+    return true;
+}
+} // namespace
+
 bool parseRuntimeScoreSharedCandidate(const std::string& payload, RuntimeScoreSharedCandidate& output) {
     RuntimeScoreSharedCandidate candidate;
     Reader reader(payload);
@@ -647,7 +698,7 @@ bool parseRuntimeScoreSharedCandidate(const std::string& payload, RuntimeScoreSh
         candidate.scoreOrder.push_back(ordinal);
     }
     const auto count = reader.u16();
-    if (count > RUNTIME_SCORE_MAX_EVENTS || reader.remaining() != count * 56u) return false;
+    if (count > RUNTIME_SCORE_MAX_EVENTS || reader.remaining() < count * 56u) return false;
     std::unordered_map<uint64_t, std::unordered_set<uint64_t>> readerKeys;
     if (count != 0) {
         auto& scoreKeys = readerKeys[0];
@@ -672,6 +723,7 @@ bool parseRuntimeScoreSharedCandidate(const std::string& payload, RuntimeScoreSh
             entry.entryFrame < entry.renderedStart || entry.entryFrame >= entry.renderedEnd) return false;
         candidate.readerEntries.push_back(entry);
     }
+    if (!readTrackInstrumentTargets(reader, candidate, tracks)) return false;
     candidate.wireBytes = payload;
     output = std::move(candidate);
     return true;

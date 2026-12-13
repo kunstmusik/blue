@@ -126,6 +126,8 @@ import {
   BLUE_ENGINE_PROTOCOL_VERSION,
   AUTOMATION_DECIMAL_FEATURE,
   LIVE_MIXER_REVISION_FEATURE,
+  LIVE_ORCHESTRA_FEATURE,
+  LIVE_ORCHESTRA_STRUCTURAL_FEATURE,
   BATCH_AUTOMATIONS_FEATURE,
   RUNTIME_SCORE_FEATURE,
   RUNTIME_SCORE_CLIPS_FEATURE,
@@ -1218,6 +1220,39 @@ describe('EngineClient', () => {
       ).toMatchObject({ ok: false });
       expect(mockState.requestInstances[0]!.sent).toHaveLength(0);
     });
+
+    it.each([false, true])(
+      'keeps body-only negotiation compatible when structural support is %s',
+      async (structural) => {
+        const client = await createRuntimeScoreClient([
+          RUNTIME_SCORE_SHARED_FEATURE,
+          LIVE_ORCHESTRA_FEATURE,
+          ...(structural ? [LIVE_ORCHESTRA_STRUCTURAL_FEATURE] : []),
+        ]);
+        const socket = mockState.requestInstances[0]!;
+        const status = { kind: 'status', sessionId: 1n, generation: 2n } as const;
+        const ready = (extended: boolean) => {
+          const reply = Buffer.alloc(extended ? 87 : 86);
+          reply[0] = extended ? 2 : 1;
+          reply.writeBigUInt64LE(1n, 1);
+          reply.writeBigUInt64LE(2n, 9);
+          reply[81] = 1;
+          return encodeOkBinaryResponse(reply);
+        };
+        expect(client.supportsLiveOrchestra()).toBe(true);
+        expect(client.supportsLiveOrchestraStructural()).toBe(structural);
+        socket.responses.push(ready(false));
+        expect(await client.sendOrchestraRevision(status)).toMatchObject({
+          ok: true,
+          receipt: { outcome: 'ready' },
+        });
+        if (structural) socket.responses.push(ready(true));
+        expect(
+          await client.sendOrchestraRevision({ ...status, initializationAfter: 0n }),
+        ).toMatchObject({ ok: structural });
+        expect(socket.sent.map((packet) => packet[5])).toEqual(structural ? [1, 2] : [1]);
+      },
+    );
 
     it('keeps shared Score off for older engines and separates capability support from readiness', async () => {
       const legacy = await createRuntimeScoreClient([

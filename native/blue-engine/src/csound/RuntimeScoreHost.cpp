@@ -577,6 +577,7 @@ int32_t dispatchWithReader(Instance *cs, uint64_t id, const double *fields, uint
   const double dispatchP1 =
       owner.orchestra ? owner.orchestra->dispatchP1(fields[0]) :
       owner.clips ? fields[0] : target->compiled + (slot + 1) / slotDivisor;
+  if (dispatchP1 == 0) return -1;
   record = {id, record.generation + 1, fields[0], audibleStart, dispatchP1, audibleDuration};
   record.reader = reader;
   if (owner.orchestra) owner.orchestra->hold(record.p1, dispatchP1);

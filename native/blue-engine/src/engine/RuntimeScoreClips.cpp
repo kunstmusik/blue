@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <cmath>
 #include <iterator>
+#include <unordered_map>
 
 namespace blue {
 namespace {
@@ -190,8 +191,19 @@ bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long
         (clip.audioReader && (clip.events.size() != 1 || clip.events[0].startBeat != 0 ||
                               clip.events[0].endBeat != clip.durationBeats))) return false;
     PreparedClip prepared{clip.instanceId, duration, clip.loop, {}, clip.trackKey, clip.audioReader};
+    const auto mapping = revision.orchestraTrackTargets.find(clip.trackKey);
+    if (mapping != revision.orchestraTrackTargets.end()) prepared.orchestraTrackTarget = mapping->second;
     prepared.durationBeats = clip.durationBeats;
     prepared.events.reserve(clip.events.size());
+    const auto oldIndex = previous ? previous->clipIndex(prepared.id) : 0;
+    const auto old = previous && oldIndex < previous->clips.size()
+        ? previous->clips[oldIndex] : nullptr;
+    if (old && (old->trackKey != clip.trackKey || old->audioReader != clip.audioReader)) return false;
+    std::unordered_map<uint64_t, const PreparedEvent *> priorEvents;
+    if (old && orchestraLayout_) {
+      priorEvents.reserve(old->events.size());
+      for (const auto &event : old->events) priorEvents.try_emplace(event.event.key, &event);
+    }
     for (auto &event : clip.events) {
       const long double start = event.startBeat * framesPerBeat;
       const long double end = event.endBeat * framesPerBeat;
@@ -221,8 +233,25 @@ bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long
       }
       rememberOrchestraP1(prepared.orchestraP1, event.pfields[0]);
       rememberOrchestraP1(revision.orchestraP1, event.pfields[0]);
-      prepared.events.push_back({std::move(event), start, end, clip.trackKey, 0, reader});
-      const auto &row = prepared.events.back();
+      const auto prior = priorEvents.find(event.key);
+      const auto owner = bindOrchestraEvent(event, prior != priorEvents.end() ? prior->second : nullptr);
+      prepared.events.push_back({std::move(event), start, end, clip.trackKey, 0, reader, false, {}, owner});
+      auto &row = prepared.events.back();
+      if (row.event.trackTarget) {
+        if (clip.audioReader ||
+            !bindTrackOrchestraEvent(row, prior != priorEvents.end() ? prior->second : nullptr,
+                                    prepared.orchestraTrackTarget, prepared.orchestraFallbacks)) return false;
+        if (row.trackOverrideP1) {
+          rememberOrchestraP1(prepared.orchestraP1, row.trackOverrideP1);
+          rememberOrchestraP1(revision.orchestraP1, row.trackOverrideP1);
+          if (row.trackFallbackOwner) {
+            rememberOrchestraP1(prepared.orchestraP1, row.event.trackTarget->originalP1);
+            rememberOrchestraP1(revision.orchestraP1, row.event.trackTarget->originalP1);
+          }
+        }
+      }
+      if (owner && !row.trackOverrideP1)
+        prepared.orchestraOwners.emplace_back(static_cast<uint32_t>(row.event.pfields[0]), owner);
       if (shared_ && clip.audioReader && host_.isPreparedReaderTarget &&
           !host_.isPreparedReaderTarget(csound_, row.event.pfields[0])) {
         return rejectReader(RuntimeScoreReaderIssue::INVALID_BINDING);
@@ -231,23 +260,26 @@ bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long
     }
 
     std::shared_ptr<const PreparedClip> cycle;
-    if (previous) {
-      const auto found = std::lower_bound(previous->clips.begin(), previous->clips.end(), prepared.id,
-                                          [](const auto &value, uint64_t id) { return value->id < id; });
-      if (found != previous->clips.end() && (*found)->id == prepared.id) {
-        const auto &old = **found;
-        if (old.trackKey != clip.trackKey || old.audioReader != clip.audioReader) return false;
-        if (old.duration == duration && old.loop == clip.loop &&
-            std::equal(old.events.begin(), old.events.end(), prepared.events.begin(), prepared.events.end(),
-                       [](const auto &left, const auto &right) {
-              return left.startFrame == right.startFrame && left.endFrame == right.endFrame &&
-                     left.event.key == right.event.key && left.event.pfields == right.event.pfields &&
-                     left.reader == right.reader;
-            })) cycle = *found;
-        else if (!old.loop || !clip.loop) return false;
-      }
+    if (old) {
+      if (old->duration == duration && old->loop == clip.loop &&
+          std::equal(old->events.begin(), old->events.end(), prepared.events.begin(), prepared.events.end(),
+                     [](const auto &left, const auto &right) {
+            return left.startFrame == right.startFrame && left.endFrame == right.endFrame &&
+                   left.event.key == right.event.key && left.event.pfields == right.event.pfields &&
+                   left.reader == right.reader && left.orchestraOwner == right.orchestraOwner &&
+                   left.event.trackTarget == right.event.trackTarget &&
+                   left.trackOverrideP1 == right.trackOverrideP1 &&
+                   left.trackFallbackOwner == right.trackFallbackOwner;
+          })) cycle = old;
+      else if (!old->loop || !clip.loop) return false;
     }
     if (!cycle) {
+      std::sort(prepared.orchestraOwners.begin(), prepared.orchestraOwners.end());
+      prepared.orchestraOwners.erase(std::unique(prepared.orchestraOwners.begin(), prepared.orchestraOwners.end()),
+                                     prepared.orchestraOwners.end());
+      auto &fallbacks = prepared.orchestraFallbacks.owners;
+      std::sort(fallbacks.begin(), fallbacks.end());
+      fallbacks.erase(std::unique(fallbacks.begin(), fallbacks.end()), fallbacks.end());
       prepared.contentRevision = revision.revision;
       prepared.peakVoices = prepared.peakVoiceRecords(quantum_);
       prepared.startsPerBlock = prepared.peakStarts(quantum_);
