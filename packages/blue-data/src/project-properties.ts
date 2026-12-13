@@ -8,6 +8,9 @@ import { ObjRefSaveMap } from './serialization/obj-ref-map';
 import { XmlLoadContext, requireXmlValue, type XmlDiagnosticSink } from './serialization/xml-load';
 import { checkRoot, checkShape, readBoolean, readInt, readText } from './utilities/xml';
 
+/** Stock Csound 7 MAXCHNLS. Its per-output peak and range arrays have this many entries. */
+export const CSOUND_MAX_OUTPUT_CHANNELS = 256;
+
 const STRING_FIELDS = [
   'title',
   'author',

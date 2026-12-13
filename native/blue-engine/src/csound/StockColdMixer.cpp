@@ -1,6 +1,7 @@
 #include "StockColdMixer.h"
 #include "CsoundLoader.h"
 #include "LiveMixerHost.h"
+#include "RuntimeScoreHost.h"
 
 #include <algorithm>
 #include <array>
@@ -708,8 +709,12 @@ public:
       return MixerOutcome::Unsupported;
     }
     const auto layout = Loader::csoundGetChannels(cs_, 0);
-    if (layout == 0 || layout > 64 || effect.definition.size() > MixerMaxColdSourceBytes) {
-      detail = "Invalid stock mixer layout or processor definition size";
+    if (layout == 0 || layout > CsoundMaxAudioChannels) {
+      detail = "Invalid stock mixer output channel count";
+      return MixerOutcome::Unsupported;
+    }
+    if (effect.definition.size() > MixerMaxColdSourceBytes) {
+      detail = "Invalid stock mixer processor definition size";
       return MixerOutcome::Unsupported;
     }
     constexpr std::string_view instrumentMarker = ";@blue-live-mixer-instr-v1";

@@ -11,7 +11,7 @@ import {
   type LiveOrchestraPlan,
 } from './live-orchestra-plan';
 import { Arrangement } from '../arrangement';
-import { ProjectProperties } from '../project-properties';
+import { CSOUND_MAX_OUTPUT_CHANNELS, ProjectProperties } from '../project-properties';
 import { GlobalOrcSco } from '../global-orc-sco';
 import { Tables } from '../tables';
 import { Score } from '../score/score';
@@ -87,6 +87,7 @@ import {
   type CsdRenderProfile,
   buildOrchestraHeader,
   getNchnls,
+  readPlaybackLayout,
   getRenderWindow,
   assignChannelIds,
   buildScoreText,
@@ -182,9 +183,16 @@ function getBlueDataState(blueData: BlueData): BlueDataCsdState {
   return blueData as unknown as BlueDataCsdState;
 }
 
-function configureCompileChannels(compileData: CompileData, nchnls: number): void {
+export function configureCompileChannels(compileData: CompileData, nchnls: number): void {
   compileData.setNchnls(nchnls);
-  if (!compileData.isPanningEnabled() || nchnls <= 2) return;
+  // A stored mixer preference must not constrain a direct device route.
+  if (!compileData.isMixerEnabled() && nchnls > 2) compileData.setPanningEnabled(false);
+  if (
+    nchnls >= 1 &&
+    nchnls <= CSOUND_MAX_OUTPUT_CHANNELS &&
+    (!compileData.isPanningEnabled() || nchnls <= 2)
+  )
+    return;
   throw new AudioLayoutCompileError(`Unsupported project output channel count (${nchnls})`, {
     code: 'UNSUPPORTED_OUTPUT_CHANNELS',
     outputChannels: nchnls,
@@ -253,6 +261,17 @@ function createStandardCSDState(
   liveMixer?: LiveMixerCompileOptions,
   liveOrchestra?: LiveOrchestraCompileOptions,
 ): StandardCSDState {
+  if (sharedPlayback) {
+    const { validChannels, validBlock } = readPlaybackLayout(blueData);
+    if (!validChannels)
+      throw new Error(
+        `Stock Csound 7 supports 1 to ${CSOUND_MAX_OUTPUT_CHANNELS} output channels.`,
+      );
+    if (!validBlock)
+      throw new Error(
+        'Shared playback requires a positive integer ksmps that fits the output buffer.',
+      );
+  }
   const {
     arrangement: clonedArrangement,
     tables: clonedTables,

@@ -757,17 +757,18 @@ RuntimeScoreReadiness CsoundEngine::runtimeScoreReadinessLocked(bool clips) cons
   const auto *output = CsoundLoader::csoundGetOutputName
       ? CsoundLoader::csoundGetOutputName(csound_) : nullptr;
   const double rate = CsoundLoader::csoundGetSr(csound_);
-  const bool stereo = CsoundLoader::csoundGetChannels(csound_, 0) == 2;
+  const auto channels = CsoundLoader::csoundGetChannels(csound_, 0);
+  const auto quantum = CsoundLoader::csoundGetKsmps(csound_);
   if (clips) {
     // Let the user's configured Csound realtime backend open the DAC at start.
     const bool dac = output && (std::strcmp(output, "dac") == 0 ||
                                std::strncmp(output, "dac:", 4) == 0 ||
                                (std::strncmp(output, "dac", 3) == 0 &&
                                 output[3] >= '0' && output[3] <= '9'));
-    if ((rate != 44100 && rate != 48000) || CsoundLoader::csoundGetKsmps(csound_) != 64 ||
-        !stereo || !dac) return RuntimeScoreReadiness::UNQUALIFIED;
+    if (!std::isfinite(rate) || rate <= 0 || !supportsRuntimeScoreOutput(channels, quantum) ||
+        !dac) return RuntimeScoreReadiness::UNQUALIFIED;
   } else if (!profileQualified ||
-             rate != 48000 || CsoundLoader::csoundGetKsmps(csound_) != 64 || !stereo ||
+             rate != 48000 || quantum != 64 || channels != 2 ||
              !backend || std::strcmp(backend, "null") != 0 || !output || std::strcmp(output, "dac") != 0) {
     return RuntimeScoreReadiness::UNQUALIFIED;
   }
@@ -941,8 +942,8 @@ RuntimeScoreSharedReadiness CsoundEngine::sharedPlaybackReadinessLocked() const 
   const auto rate = CsoundLoader::csoundGetSr(csound_);
   const auto channels = CsoundLoader::csoundGetChannels(csound_, 0);
   const auto quantum = CsoundLoader::csoundGetKsmps(csound_);
-  if (!std::isfinite(rate) || rate <= 0 || channels == 0 || channels > 64 ||
-      quantum == 0) return Ready::PROFILE_MISMATCH;
+  if (!std::isfinite(rate) || rate <= 0 ||
+      !supportsRuntimeScoreOutput(channels, quantum)) return Ready::PROFILE_MISMATCH;
   const auto *backend = CsoundLoader::csoundQueryGlobalVariable
       ? static_cast<const char *>(CsoundLoader::csoundQueryGlobalVariable(csound_, "_RTAUDIO")) : nullptr;
   const auto *output = CsoundLoader::csoundGetOutputName ? CsoundLoader::csoundGetOutputName(csound_) : nullptr;
@@ -1110,6 +1111,17 @@ bool CsoundEngine::start() {
     return false;
   }
 
+  // Csound indexes fixed-size per-channel statistics and uses a signed
+  // count for samples in each interleaved block.
+  if (CsoundLoader::csoundGetChannels) {
+    const auto channels = CsoundLoader::csoundGetChannels(csound_, 0);
+    const auto quantum = CsoundLoader::csoundGetKsmps(csound_);
+    if (channels && !supportsRuntimeScoreOutput(channels, quantum)) {
+      setLastError("The Csound output layout exceeds the supported channel or block size");
+      return false;
+    }
+  }
+
   const auto *examplePath = std::getenv("BLUE_EXAMPLE_MASTER_CAPTURE_PATH");
   const auto *testProfile = std::getenv("BLUE_SHARED_PLAYBACK_TEST_PROFILE");
   if (examplePath && *examplePath && testProfile && std::strcmp(testProfile, "1") == 0 &&
@@ -1157,13 +1169,13 @@ bool CsoundEngine::start() {
   if ((!capturePath || !*capturePath) && runtimeScore_ && runtimeScore_->isShared())
     capturePath = std::getenv("BLUE_SHARED_PLAYBACK_CAPTURE_PATH");
   if (capturePath && *capturePath && CsoundLoader::csoundGetSpout &&
-      CsoundLoader::csoundGetChannels && ksmps_ != 0) {
-    const auto channels = CsoundLoader::csoundGetChannels(csound_, 0);
-    if (channels != 0 && channels <= 64) {
-      constexpr size_t captureSamples = 2'097'152 * 2;
+      CsoundLoader::csoundGetChannels) {
+    const auto captureChannels = CsoundLoader::csoundGetChannels(csound_, 0);
+    constexpr size_t captureSamples = 2'097'152 * 2;
+    if (supportsRuntimeScoreOutput(captureChannels, ksmps_)) {
       masterCapture_ = std::make_unique<SharedPlaybackCapture>(
-          ksmps_, channels, captureSamples / channels / ksmps_);
-      masterCaptureChannels_ = channels;
+          ksmps_, captureChannels, captureSamples / captureChannels / ksmps_);
+      masterCaptureChannels_ = captureChannels;
       masterCapturePath_ = capturePath;
     }
   }
@@ -2322,7 +2334,7 @@ void CsoundEngine::rebuildMeterLayout(
     } catch (...) {
       continue;
     }
-    if (ch < 0 || ch >= 64) {
+    if (ch < 0 || static_cast<uint32_t>(ch) >= CsoundMaxAudioChannels) {
       continue;
     }
 

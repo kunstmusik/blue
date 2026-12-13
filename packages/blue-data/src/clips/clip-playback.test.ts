@@ -32,6 +32,7 @@ import { TimePosition } from '../time/time-position';
 import { copyClipItem } from './clip-copy';
 import {
   assessClipPlaybackEligibility,
+  getClipPlaybackProfile,
   prepareClipPlayback,
   prepareClipPlaybackAsync,
   type ClipPlaybackSelection,
@@ -581,6 +582,76 @@ it('keeps multibyte filenames and processing distinct at the launcher path limit
 });
 
 describe('pre-launch Clips eligibility assessment', () => {
+  it.each([32_000, 88_200, 96_000, 192_000])(
+    'preflights and compiles standalone Clips at %i Hz',
+    (sampleRate) => {
+      const { data, rollSelection } = fixture();
+      data.getProjectProperties().sampleRate = String(sampleRate);
+
+      expect(getClipPlaybackProfile(data).sampleRate).toBe(sampleRate);
+      expect(assessClipPlaybackEligibility(data, rollSelection)).toMatchObject({
+        status: 'passed',
+        reasons: [],
+      });
+      expect(prepared(data, [rollSelection]).startup.csdText).toContain(`sr=${sampleRate}\n`);
+    },
+  );
+
+  it.each(['', '0', '-1', 'NaN', 'Infinity'])(
+    'rejects an invalid project sample rate %j',
+    (rate) => {
+      const { data, rollSelection } = fixture();
+      data.getProjectProperties().sampleRate = rate;
+
+      expect(assessClipPlaybackEligibility(data, rollSelection)).toMatchObject({
+        status: 'blocked',
+        reasons: [{ kind: 'project', status: 'blocked', code: 'unsupported-sample-rate' }],
+      });
+      expect(prepareClipPlayback(data, [rollSelection])).toEqual({
+        eligible: false,
+        reason: expect.stringContaining('finite positive realtime sample rate'),
+      });
+    },
+  );
+
+  it.each([
+    [1, 96],
+    [4, 1536],
+    [64, 1],
+    [65, 75],
+    [256, 96],
+  ])('preflights and compiles Clips with %i outputs and ksmps %i', (channels, ksmps) => {
+    const { data, instrument, rollSelection, audioSelection } = fixture();
+    const props = data.getProjectProperties();
+    props.channels = String(channels);
+    props.ksmps = String(ksmps);
+    data.getMixer().setPanningEnabled(false);
+    if (channels === 1) instrument.setText('aTone oscili p5, p4\nblueMixerOut aTone');
+    expect(getClipPlaybackProfile(data).ksmps).toBe(ksmps);
+    expect(assessClipPlaybackEligibility(data, rollSelection).status).toBe('passed');
+    const launcher = prepared(data, [rollSelection, audioSelection]);
+    expect(launcher.startup.csdText).toContain(`ksmps=${ksmps}\nnchnls=${channels}\n`);
+    expect(launcher.clips[1]!.audioReader).toBe(true);
+  });
+
+  it('catches multichannel project panning before launching', () => {
+    const { data, rollSelection } = fixture();
+    data.getProjectProperties().channels = '4';
+    data.getMixer().setPanningEnabled(true);
+    expect(assessClipPlaybackEligibility(data, rollSelection)).toMatchObject({
+      status: 'blocked',
+      reasons: [{ code: 'unsupported-panning-layout' }],
+    });
+    expect(prepareClipPlayback(data, [rollSelection])).toMatchObject({
+      eligible: false,
+      reason: 'Mixer panning requires mono or stereo project output.',
+    });
+    data.getMixer().setEnabled(false);
+    expect(assessClipPlaybackEligibility(data, rollSelection).status).toBe('passed');
+    expect(prepared(data, [rollSelection]).startup.csdText).toContain('nchnls=4');
+    expect(data.getMixer().isPanningEnabled()).toBe(true);
+  });
+
   it.each([
     { source: 'a library Instance with an Arrangement instrument', linked: true, p1: 1.125 },
     { source: 'a direct PianoRoll with a Track instrument', linked: false, p1: 2.375 },
@@ -732,12 +803,12 @@ describe('pre-launch Clips eligibility assessment', () => {
     expect(data.saveAsXML().toString()).toBe(before);
   });
 
-  it('reports project profile violations (non-stereo, unsupported SR/ksmps, invalid 0dBFS, non-constant tempo, duplicate Track IDs)', () => {
+  it('reports invalid project channels, sample rate, ksmps and 0dBFS, changing tempo and duplicate Track IDs', () => {
     const { data, rollSelection } = fixture();
     const props = data.getProjectProperties();
-    props.channels = '4';
-    props.sampleRate = '96000';
-    props.ksmps = '128';
+    props.channels = '257';
+    props.sampleRate = '0';
+    props.ksmps = '0';
     props.useZeroDbFS = true;
     props.zeroDbFS = '0';
 
@@ -759,7 +830,7 @@ describe('pre-launch Clips eligibility assessment', () => {
         expect.objectContaining({
           kind: 'project',
           status: 'blocked',
-          code: 'non-stereo-output',
+          code: 'unsupported-output-channels',
           remedy: expect.any(String),
         }),
         expect.objectContaining({

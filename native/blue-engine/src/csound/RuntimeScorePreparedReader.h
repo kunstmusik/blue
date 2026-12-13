@@ -26,12 +26,16 @@ struct RuntimeScorePreparedReader {
   std::vector<double> samples;
 
   std::optional<Cursor> entry(double seconds, double sampleRate) const noexcept {
-    if (!(sampleRate >= 8000 && sampleRate <= 384000)) return std::nullopt;
+    if (!std::isfinite(sampleRate) || sampleRate <= 0 || !sourceRate) return std::nullopt;
     const double ratio = sourceRate / sampleRate;
     const double outputFrames = seconds * sampleRate;
     const double sourceFrames = outputFrames * ratio;
-    if (!(std::abs(sourceFrames) < std::numeric_limits<int32_t>::max())) return std::nullopt;
+    // Stock diskin2 indexes source frames with int32_t. Bounding both terms
+    // keeps the fixed-point cursor and its next advance within int64_t.
+    constexpr double frameLimit = std::numeric_limits<int32_t>::max();
+    if (!(std::abs(sourceFrames) < frameLimit && ratio <= frameLimit)) return std::nullopt;
     const Cursor cursor{std::llround(sourceFrames * frameUnits), std::llround(ratio * frameUnits)};
+    if (!cursor.increment) return std::nullopt;
     if (arithmetic == RuntimeScoreReaderMath::IntegerOnly &&
         (cursor.increment != frameUnits || cursor.position % frameUnits != 0)) return std::nullopt;
     return cursor;

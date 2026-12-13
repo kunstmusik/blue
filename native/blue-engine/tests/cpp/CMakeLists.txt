@@ -544,6 +544,12 @@ set_tests_properties(LiveMixerColdInstrumentTests PROPERTIES
     SKIP_RETURN_CODE 77
     TIMEOUT 30
 )
+add_test(NAME LiveMixerColdWideTests COMMAND test_live_mixer_audio --cold-wide)
+set_tests_properties(LiveMixerColdWideTests PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 20
+)
 
 add_executable(test_orchestra_order
     test_orchestra_order.cpp

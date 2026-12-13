@@ -1,4 +1,5 @@
 import type { BlueData } from '../blue-data';
+import { CSOUND_MAX_OUTPUT_CHANNELS } from '../project-properties';
 import { BLUE_VERSION } from '../blue-constants';
 import { Arrangement } from '../arrangement';
 import { parseBlueMixerOut } from './blue-mixer-out';
@@ -73,6 +74,21 @@ export function getNchnls(blueData: BlueData, profile: CsdRenderProfile = 'realt
     if (!isNaN(n)) return n;
   }
   return 2; // Default stereo
+}
+
+// Do not let parseInt's tolerance for malformed project text produce a
+// different channel count in the startup CSD and the runtime contract.
+export function readPlaybackLayout(data: BlueData) {
+  const props = data.getProjectProperties();
+  const channels = getNchnls(data);
+  const requested = props.channels.trim() ? Number(props.channels) : channels;
+  const ksmps = Number(props.ksmps);
+  const validChannels =
+    channels === requested && channels >= 1 && channels <= CSOUND_MAX_OUTPUT_CHANNELS;
+  // Csound stores nspout (the number of interleaved samples per block) in int32_t.
+  const validBlock =
+    Number.isInteger(ksmps) && ksmps > 0 && ksmps * (validChannels ? channels : 1) <= 0x7fffffff;
+  return { channels, ksmps, validChannels, validBlock };
 }
 
 export function getRenderWindow(

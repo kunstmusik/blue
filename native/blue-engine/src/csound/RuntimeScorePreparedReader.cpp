@@ -98,9 +98,10 @@ RuntimeScoreReaderLoad prepareRuntimeScoreReader(
   const auto close = [cs](void *file) { cs->SndfileClose(cs, file); };
   std::unique_ptr<void, decltype(close)> file(cs->SndfileOpen(cs, path, kSndfileRead, &info), close);
   if (!file) return {nullptr, RuntimeScoreReaderIssue::UNREADABLE};
-  if (!(sampleRate >= 8000 && sampleRate <= 384000) || info.samplerate < 8000 || info.samplerate > 384000 ||
+  if (info.samplerate <= 0 ||
       (info.samplerate != sampleRate && arithmetic == RuntimeScoreReaderMath::IntegerOnly) ||
-      (info.channels != 1 && info.channels != 2) || info.frames <= 0) return {};
+      (info.channels != 1 && info.channels != 2) || info.frames <= 0 ||
+      info.frames > std::numeric_limits<int32_t>::max()) return {};
   if (static_cast<uint64_t>(info.frames) > maxSamples / info.channels) {
     return {nullptr, RuntimeScoreReaderIssue::CAPACITY};
   }
@@ -108,6 +109,7 @@ RuntimeScoreReaderLoad prepareRuntimeScoreReader(
   reader->channels = info.channels;
   reader->sourceRate = info.samplerate;
   reader->arithmetic = arithmetic;
+  if (!reader->entry(0, sampleRate)) return {};
   reader->samples.resize(static_cast<size_t>(info.frames) * info.channels);
   if (cs->SndfileRead(cs, file.get(), reader->samples.data(), info.frames) != info.frames) {
     return {nullptr, RuntimeScoreReaderIssue::UNREADABLE};

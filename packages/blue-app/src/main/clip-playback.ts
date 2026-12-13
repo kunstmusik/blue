@@ -505,6 +505,7 @@ export async function prepareProjectClips(
               : {}),
             targetBpm: profile.bpm,
             outputSampleRate: profile.sampleRate,
+            outputKsmps: profile.ksmps,
             outputPrecision: options.outputPrecision,
             clipName: clip.getName() || file,
             gainDb: clip.getGainDb(),

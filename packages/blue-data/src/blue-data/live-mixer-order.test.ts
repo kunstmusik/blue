@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { GenericInstrument } from '../instruments/generic-instrument';
+import { compileLiveMixerEffect } from '../mixer/live-mixer-plan';
 import { makeLiveMixerFixture } from './live-mixer-test-fixtures';
 
 describe('interactive BlueMixer generation', () => {
@@ -86,6 +87,23 @@ describe('interactive BlueMixer generation', () => {
       data.toRealtimePlaybackCSD(undefined, false, undefined, { coldBank: true })
         .startupDependencySignature,
     ).toBe(cold.startupDependencySignature);
+  });
+
+  it('generates cold banks and matching effect bodies through output 256', () => {
+    const { data, channel, shape } = makeLiveMixerFixture(256);
+    channel.getPreEffects().length = 0;
+    const render = data.toRealtimePlaybackCSD(undefined, false, undefined, {
+      coldBank: true,
+      coldInstrumentBank: true,
+    });
+    expect(render.liveMixer).toMatchObject({ channelCount: 256, coldInstrumentBank: true });
+    expect(render.csdText).toContain('aMixWet256 perf blueMixerCold15, aMixIn1');
+    expect(render.csdText).toContain('gaBlueMixerColdIn256_15 = aMixIn256');
+    expect(render.csdText).toContain('aMixWet256 = gaBlueMixerColdOut256_15');
+    const cold = compileLiveMixerEffect(shape, { beat: 0 });
+    expect(cold).toMatchObject({ inputs: 256, outputs: 256 });
+    expect(cold.instrumentDefinition).toContain('ain256 = gaBlueMixerColdIn256');
+    expect(cold.instrumentDefinition).toContain('gaBlueMixerColdOut256 = aout256');
   });
 
   it('keeps first-insert and disabled positions out of immutable startup dependencies', async () => {

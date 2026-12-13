@@ -90,6 +90,26 @@ describe('shared playback preflight', () => {
     });
   });
 
+  it.each([65, 128, 256])('accepts a stock Csound layout with %i outputs', (channels) => {
+    expect(preflightSharedPlayback({ ...options, realtime: { ...format, channels } })).toEqual({
+      eligible: true,
+    });
+  });
+
+  it.each([
+    [257, 64],
+    [128, 16777216],
+  ])('declines unsafe Csound buffers (%i channels, ksmps %i)', (channels, ksmps) => {
+    const realtime = { ...format, channels, ksmps };
+    expect(
+      preflightSharedPlayback({
+        ...options,
+        engine: { ...options.engine, format: realtime },
+        realtime,
+      }),
+    ).toMatchObject({ code: 'profile' });
+  });
+
   it('preserves ordinary playback on an unsupported compiled program or ABI', () => {
     expect(
       preflightSharedPlayback({

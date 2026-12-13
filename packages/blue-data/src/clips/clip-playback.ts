@@ -1,6 +1,8 @@
+import { CSOUND_MAX_OUTPUT_CHANNELS } from '../project-properties';
 import type { BlueData } from '../blue-data';
 import {
   buildRuntimeClipCSDAsync,
+  configureCompileChannels,
   buildRuntimeScoreCSD,
   type RenderCsdResult,
 } from '../blue-data/csd-policy';
@@ -13,6 +15,7 @@ import {
   copyMixerRuntimeIdentities,
   createRenderSnapshot,
   getNchnls,
+  readPlaybackLayout,
 } from '../blue-data/csd-parameter-score';
 import { getEffectiveTrackLayerMuteSoloMode } from '../blue-data/csd-disk-pruning';
 import { usesScoreAudioClipTable } from '../blue-data/csd-audio-clip-score';
@@ -218,33 +221,36 @@ function trackAddressKey(groupId: string, trackId: string): string {
   return `${groupId}\0${trackId}`;
 }
 
-function collectProjectProfileDiagnostics(data: BlueData): {
-  diagnostics: ProfileDiagnostic[];
-  bpm?: number;
-  sampleRate?: number;
-} {
+function readClipPlaybackLayout(data: BlueData) {
   const properties = data.getProjectProperties();
+  const { channels, ksmps, validChannels, validBlock } = readPlaybackLayout(data);
+  const sampleRate = Number(properties.sampleRate);
   const diagnostics: ProfileDiagnostic[] = [];
-  if (getNchnls(data) !== 2) {
+  if (!validChannels) {
     diagnostics.push({
-      code: 'non-stereo-output',
-      message: 'Clips playback requires stereo (2-channel) realtime output.',
-      remedy: 'Set realtime Channels to 2 in Project Properties.',
+      code: 'unsupported-output-channels',
+      message: `Stock Csound 7 supports 1 to ${CSOUND_MAX_OUTPUT_CHANNELS} output channels.`,
+      remedy: `Set realtime Channels to a whole number from 1 to ${CSOUND_MAX_OUTPUT_CHANNELS} in Project Properties.`,
+    });
+  } else if (channels > 2 && data.getMixer().isEnabled() && data.getMixer().isPanningEnabled()) {
+    diagnostics.push({
+      code: 'unsupported-panning-layout',
+      message: 'Mixer panning requires mono or stereo project output.',
+      remedy: 'Disable Mixer panning or set realtime Channels to 1 or 2 in Project Properties.',
     });
   }
-  const sampleRate = Number(properties.sampleRate);
-  if (![44100, 48000].includes(sampleRate)) {
+  if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
     diagnostics.push({
       code: 'unsupported-sample-rate',
-      message: 'Clips playback requires a 44,100 or 48,000 Hz realtime sample rate.',
-      remedy: 'Set realtime Sample Rate to 44100 or 48000 in Project Properties.',
+      message: 'Clips playback requires a finite positive realtime sample rate.',
+      remedy: 'Set a finite positive realtime Sample Rate in Project Properties.',
     });
   }
-  if (Number(properties.ksmps) !== 64) {
+  if (!validBlock) {
     diagnostics.push({
       code: 'unsupported-ksmps',
-      message: 'Clips playback requires a realtime ksmps of 64 frames.',
-      remedy: 'Set realtime ksmps to 64 in Project Properties.',
+      message: 'Clips playback requires a positive whole Csound control block size.',
+      remedy: 'Set realtime ksmps to a valid positive integer in Project Properties.',
     });
   }
   if (
@@ -257,7 +263,14 @@ function collectProjectProfileDiagnostics(data: BlueData): {
       remedy: 'Set a positive finite 0dBFS value or disable 0dBFS in Project Properties.',
     });
   }
+  return { sampleRate, ksmps, diagnostics };
+}
 
+function collectProjectProfileDiagnostics(data: BlueData): {
+  diagnostics: ProfileDiagnostic[];
+  bpm?: number;
+} {
+  const { diagnostics } = readClipPlaybackLayout(data);
   let bpm: number | undefined;
   try {
     bpm = getClipPlaybackTempo(data);
@@ -269,11 +282,7 @@ function collectProjectProfileDiagnostics(data: BlueData): {
       remedy: 'Use a single constant positive tempo across the project for Clips playback.',
     });
   }
-  return {
-    diagnostics,
-    bpm,
-    sampleRate: [44100, 48000].includes(sampleRate) ? sampleRate : undefined,
-  };
+  return { diagnostics, bpm };
 }
 
 function collectScoreTrackRegistry(data: BlueData): ScoreTrackRegistry {
@@ -562,8 +571,10 @@ interface CompiledClips {
 export interface ClipPlaybackProfile {
   /** Quarter-note beats per minute. */
   readonly bpm: number;
-  /** Audio sample frames per second. */
+  /** Finite positive realtime rate in audio sample frames per second. */
   readonly sampleRate: number;
+  /** Realtime Csound control block size in sample frames. */
+  readonly ksmps: number;
 }
 
 /**
@@ -586,25 +597,15 @@ export function getClipPlaybackTempo(data: BlueData): number {
 }
 
 /**
- * Resolves the fixed realtime clock and output rate for a native Clips performance.
+ * Resolves the fixed realtime clock, output rate, and control block size for a native Clips performance.
  * @param data - Canonical project whose realtime properties and tempo are inspected.
- * @returns Effective constant BPM and supported realtime sample rate (`44100` or `48000`).
+ * @returns Effective constant BPM, finite positive sample rate in Hz, and positive block size in frames.
  * @throws If the project tempo or realtime audio layout cannot support Clips.
  */
 export function getClipPlaybackProfile(data: BlueData): ClipPlaybackProfile {
-  const properties = data.getProjectProperties();
-  if (
-    getNchnls(data) !== 2 ||
-    (properties.useZeroDbFS &&
-      !(Number(properties.zeroDbFS) > 0 && Number.isFinite(Number(properties.zeroDbFS)))) ||
-    ![44100, 48000].includes(Number(properties.sampleRate)) ||
-    Number(properties.ksmps) !== 64
-  ) {
-    throw new Error(
-      'Use stereo realtime output at 44,100 or 48,000 Hz with positive 0dBFS and ksmps 64 for Clips playback.',
-    );
-  }
-  return { bpm: getClipPlaybackTempo(data), sampleRate: Number(properties.sampleRate) };
+  const { sampleRate, ksmps, diagnostics } = readClipPlaybackLayout(data);
+  if (diagnostics.length) throw new Error(diagnostics[0]!.message);
+  return { bpm: getClipPlaybackTempo(data), sampleRate, ksmps };
 }
 
 /**
@@ -1866,8 +1867,8 @@ export async function prepareClipPlaybackAsync(
         // Otherwise a reader can target a dormant instrument's public number.
         compiled.startup.liveOrchestra ? options.liveOrchestra : undefined,
       );
-      compileData.setNchnls(getNchnls(plan.snapshot));
       compileData.setMixerEnabled(mixer.isEnabled());
+      configureCompileChannels(compileData, getNchnls(plan.snapshot));
       plan.configure(compileData);
       plan.generate(compileData, {
         trackLayerMuteSoloMode: getEffectiveTrackLayerMuteSoloMode(

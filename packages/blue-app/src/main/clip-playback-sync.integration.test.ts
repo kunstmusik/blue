@@ -366,13 +366,21 @@ describe.skipIf(!required && !nativeProbe?.ok)(
   'real AudioClip dry preparation and Score playback',
   () => {
     it.each([
-      [44100, 'short', 0.1, [440, 660]],
-      [44100, 'long', 0.15, [560, 880]],
-      [48000, 'short', 0.1, [440, 660]],
-      [48000, 'long', 0.15, [560, 880]],
+      [6000, 'short', 0.1, [440, 660], 64, 2],
+      [32000, 'short', 0.1, [440, 660], 64, 2],
+      [44100, 'short', 0.1, [440, 660], 64, 2],
+      [44100, 'long', 0.15, [560, 880], 64, 2],
+      [48000, 'short', 0.1, [440, 660], 64, 2],
+      [48000, 'long', 0.15, [560, 880], 64, 2],
+      [88200, 'short', 0.1, [440, 660], 64, 2],
+      [96000, 'short', 0.1, [440, 660], 64, 2],
+      [192000, 'short', 0.1, [440, 660], 64, 2],
+      [768000, 'short', 0.1, [440, 660], 64, 2],
+      [48000, 'mono', 0.12, [440, 660], 96, 1],
+      [48000, 'quad', 0.128, [440, 660], 1536, 4],
     ] as const)(
       'prepares verified %i Hz %s dry PCM with the real engine worker',
-      async (rate, label, period, hz) => {
+      async (rate, label, period, hz, ksmps, outputChannels) => {
         requireAcousticRuntime();
         const directory = await mkdtemp(join(tmpdir(), 'blue-test-clip-pcm-'));
         const preparation = new ClipStretchPreparation({
@@ -391,15 +399,22 @@ describe.skipIf(!required && !nativeProbe?.ok)(
           const data = new BlueData();
           const props = data.getProjectProperties();
           props.sampleRate = props.diskSampleRate = String(rate);
-          props.ksmps = props.diskKsmps = '64';
+          props.ksmps = props.diskKsmps = String(ksmps);
+          props.channels = props.diskChannels = String(outputChannels);
           props.useZeroDbFS = props.diskUseZeroDbFS = true;
-          data.getMixer().setEnabled(false);
+          data.getMixer().setEnabled(outputChannels === 1);
+          if (outputChannels !== 2) data.getMixer().setPanningEnabled(false);
           const score = data.getScore();
           score.getTimeContext().getTempoMap().setTempo(120);
           score.getTimeContext().getTempoMap().setEnabled(true);
           const group = new TrackLayerGroup();
           const track = group.newLayerAt(0);
           score.push(group);
+          if (outputChannels === 1) {
+            const strip = new Channel();
+            strip.setAssociation(track.getUniqueId());
+            data.getMixer().getChannels().push(strip);
+          }
           const clip = new AudioClip();
           clip.setName(label);
           clip.setAudioFile(source);
@@ -467,19 +482,34 @@ describe.skipIf(!required && !nativeProbe?.ok)(
             renderWithBlueEngine(directory, launcherLabel, launcherCsd, launcherFile),
           ]);
 
-          const first = Math.round(rate * 0.02);
-          const last = Math.round(rate * (period - 0.02));
+          const defaultLayout = outputChannels === 2;
+          const outputFrames = Math.round(rate * period);
+          // Include the excerpt's block-dependent closing ramp for the new layouts.
+          const first = defaultLayout ? Math.round(rate * 0.02) : 0;
+          const last = defaultLayout ? Math.round(rate * (period - 0.02)) : outputFrames;
           for (const disk of [...scoreWaves, decodeWavFile(join(directory, launcherFile))]) {
-            for (let channel = 0; channel < 2; channel++) {
+            expect(disk.channels).toBe(outputChannels);
+            expect(disk.samples.length / outputChannels).toBeGreaterThanOrEqual(last);
+            for (let channel = 0; channel < outputChannels; channel++) {
               let referenceEnergy = 0;
               let differenceEnergy = 0;
               for (let frame = first; frame < last; frame++) {
-                const index = frame * 2 + channel;
-                referenceEnergy += dry.samples[index]! ** 2;
-                differenceEnergy += (disk.samples[index]! - dry.samples[index]!) ** 2;
+                const reference =
+                  outputChannels === 1
+                    ? (dry.samples[frame * 2]! + dry.samples[frame * 2 + 1]!) * 0.5
+                    : channel < 2
+                      ? dry.samples[frame * 2 + channel]!
+                      : 0;
+                referenceEnergy += reference ** 2;
+                differenceEnergy +=
+                  (disk.samples[frame * outputChannels + channel]! - reference) ** 2;
               }
-              expect(referenceEnergy).toBeGreaterThan(1);
-              expect(Math.sqrt(differenceEnergy / referenceEnergy)).toBeLessThan(0.02);
+              if (channel < 2) {
+                expect(referenceEnergy).toBeGreaterThan(1);
+                expect(Math.sqrt(differenceEnergy / referenceEnergy)).toBeLessThan(0.02);
+              } else {
+                expect(differenceEnergy).toBe(0);
+              }
             }
           }
           if (retainedDirectory) {

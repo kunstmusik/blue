@@ -240,7 +240,7 @@ export { InstrumentAssignment } from './instruments/instrument-assignment';
 export { InstrumentLibrary } from './instruments/instrument-library';
 
 // ─── Project ───
-export { ProjectProperties } from './project-properties';
+export { CSOUND_MAX_OUTPUT_CHANNELS, ProjectProperties } from './project-properties';
 export { GlobalOrcSco } from './global-orc-sco';
 export { Tables } from './tables';
 export { LiveData } from './live-data';

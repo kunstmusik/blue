@@ -970,6 +970,88 @@ void checkColdStandaloneClipAutomation(bool addAfterStopAll) {
           "The native audio did not confirm the Clip source, silence and relaunch");
 }
 
+void checkWideColdStockBank(bool reusableInstrument) {
+  constexpr size_t width = 256;
+  constexpr std::string_view last = "256";
+  std::string orchestra = R"(sr = 48000
+ksmps = 64
+nchnls = 256
+0dbfs = 1
+;@blue-live-mixer-v1
+;@blue-live-mixer-cold-bank-v1
+;@blue-live-mixer-site
+)";
+  std::string body, definition;
+  if (reusableInstrument) {
+    orchestra += R"(;@blue-live-mixer-instr-v1
+gaBlueMixerColdIn256_0 init 0
+gaBlueMixerColdOut256_0 init 0
+instr +blueMixerColdRunner0
+endin
+blueMixerColdDef0:InstrDef init nstrnum("blueMixerColdRunner0")
+blueMixerColdInstr0@global:Instr = create(blueMixerColdDef0)
+iBlueMixerColdStartup init blueMixerColdInstr0
+instr +blueMixerColdCleanup0
+xtratim 0
+delete blueMixerColdInstr0
+blueMixerColdReleased 0
+endin
+)";
+    body = R"(  gaBlueMixerColdIn256_0 = aDry
+  kStatus perf blueMixerColdInstr0
+  aLast = gaBlueMixerColdOut256_0
+)";
+    definition = R"(;@blue-live-mixer-instr-v1
+;@blue-live-mixer-body
+gaBlueMixerColdOut256 = 3 * gaBlueMixerColdIn256
+)";
+  } else {
+    orchestra += "blueMixerCold0@global:Opcode = create(opcoderef(\"abs\"))\n";
+    std::string signals, inputs;
+    for (size_t lane = 1; lane <= width; ++lane) {
+      if (lane > 1) {
+        signals += ", ";
+        inputs += ", ";
+      }
+      signals += "aWide" + std::to_string(lane);
+      inputs += "aDry";
+    }
+    body = "  " + signals + " perf blueMixerCold0, " + inputs + "\n  aLast = aWide" +
+        std::string(last) + "\n";
+    const std::string types(width, 'a');
+    definition = "opcode WideGain, " + types + ", " + types + "\n" + signals +
+        " xin\naWide256 *= 3\nxout " + signals + "\nendop\n";
+  }
+  orchestra += "instr 1\niRegistered blueMixerBind\naDry = 0.125\naLast = aDry\n"
+      "kCount blueMixerCount 0\nif kCount > 0 then\n" + body +
+      "endif\noutch 1, aDry, 256, aLast\nkComplete blueMixerEnd\nendin\n";
+
+  CsoundEngine engine;
+  require(engine.create(), engine.getLastError());
+  require(engine.setOption("-+rtaudio=null -odac -d -m0 -b128 -B256"), engine.getLastError());
+  require(engine.compileOrc(orchestra), engine.getLastError());
+  require(engine.readScore("i1 0 -1\nf0 z"), engine.getLastError());
+  require(engine.observeMaster(32'768), "Could not arm the wide mixer capture");
+  require(engine.start(), engine.getLastError());
+  const auto status = test::waitForMixer([&]() -> std::optional<MixerRevisionStatus> {
+    const auto current = engine.mixerRevisionStatus();
+    return current.flags & MixerReady ? std::optional(current) : std::nullopt;
+  });
+  const MixerRevisionFence fence{"wide-cold", status.engineGeneration, 1, 0, 1};
+  const auto prepared = engine.prepareMixerRevision(
+      {fence, {{0}}, {{0, true, "WideGain", std::move(definition)}}});
+  require(prepared.outcome == MixerOutcome::Prepared, "Could not prepare the wide effect: " + prepared.detail);
+  require(engine.publishMixerRevision(fence).outcome == MixerOutcome::Pending, "Could not publish the wide effect");
+  const auto receipt = test::waitForMixerReceipt(engine, fence);
+  require(receipt.outcome == MixerOutcome::Applied, "The wide effect was not applied");
+  engine.stop();
+  const auto capture = engine.readMaster(0, 0);
+  const auto at = receipt.sampleFrame * width;
+  require(at + width <= capture.samples.size() && capture.samples[at] == 0.125 &&
+              capture.samples[at + width - 1] == 0.375,
+          "The inserted effect did not reach output 256 at the applied frame");
+}
+
 void checkStockInstrumentRecycling() {
   const auto orchestra = fixture("cold-instrument-bank.orc");
   MixerStartup startup;
@@ -1149,6 +1231,9 @@ int main(int argc, char **argv) {
       checkExactExpiryMixerAudio();
     } else if (argc == 2 && std::string_view(argv[1]) == "--cold-instrument") {
       checkStockInstrumentRecycling();
+    } else if (argc == 2 && std::string_view(argv[1]) == "--cold-wide") {
+      checkWideColdStockBank(false);
+      checkWideColdStockBank(true);
     } else if (argc == 2 && std::string_view(argv[1]) == "--coincident") {
       checkCoincidentMixerAudio();
     } else {

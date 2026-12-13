@@ -157,13 +157,10 @@ endif
 `;
 
 export function getPlaybackInstrumentOrc(panningEnabled = false, nchnls = 2): string {
-  if (!panningEnabled) {
-    return PLAYBACK_INSTRUMENT_ORC;
-  }
   if (nchnls === 1) {
     return PLAYBACK_INSTRUMENT_ORC_MONO;
   }
-  return PLAYBACK_INSTRUMENT_ORC_PANNING;
+  return panningEnabled ? PLAYBACK_INSTRUMENT_ORC_PANNING : PLAYBACK_INSTRUMENT_ORC;
 }
 
 /** Renders the legacy reader into local audio signals when the Blue Mixer is disabled. */

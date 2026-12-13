@@ -1,4 +1,9 @@
-import { computeMixerGateState, getMixerRouteSignature, type MixerRouteGraph } from '@blue/data';
+import {
+  CSOUND_MAX_OUTPUT_CHANNELS,
+  computeMixerGateState,
+  getMixerRouteSignature,
+  type MixerRouteGraph,
+} from '@blue/data';
 import type { RuntimeScorePlaybackStatus } from '../shared/runtime-score-playback';
 
 type Diagnostic = Extract<RuntimeScorePlaybackStatus, { path: 'runtime' }>['diagnostic'];
@@ -629,9 +634,10 @@ export function preflightSharedPlayback(options: {
     realtime.sampleRate <= 0 ||
     !Number.isSafeInteger(realtime.channels) ||
     realtime.channels < 1 ||
-    realtime.channels > 64 ||
+    realtime.channels > CSOUND_MAX_OUTPUT_CHANNELS ||
     !Number.isSafeInteger(realtime.ksmps) ||
     realtime.ksmps < 1 ||
+    realtime.channels * realtime.ksmps > 0x7fffffff ||
     !Number.isFinite(realtime.zeroDbFS) ||
     realtime.zeroDbFS <= 0 ||
     engine.format.sampleRate !== realtime.sampleRate ||

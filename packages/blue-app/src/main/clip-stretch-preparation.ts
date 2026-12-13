@@ -35,7 +35,8 @@ const prefix = 'blue-audio-clip-stretch-';
 const maxPrivateBytes = 512 * 1024 * 1024;
 const wavOverhead = 4096;
 const preparedWavVersion = 1;
-const outputBlockFrames = 64;
+const maxWavByteRate = 0xffff_ffff;
+const maxCsoundBlockFrames = 0x7fffffff;
 const localSource = 'source.wav';
 const sourceChanged = 'The recording changed during preparation. Launch it again.';
 
@@ -48,7 +49,10 @@ export interface ClipStretchPreparationRequest {
   channels: 1 | 2;
   sourceBpm?: number;
   targetBpm: number;
+  /** Positive whole-number WAV sample rate in Hz. The byte rate must fit a 32-bit WAV header field. */
   outputSampleRate: number;
+  /** Project control block size in frames, used to match the disk renderer's excerpt end. */
+  outputKsmps: number;
   /** Shared playback requests native double output. Standalone preparation defaults to float32. */
   outputPrecision?: 'float32' | 'float64';
   clipName: string;
@@ -141,20 +145,34 @@ async function verify(
     !isAbsolute(request.sourcePath) ||
     (synced && (!Number.isFinite(request.sourceBpm) || (request.sourceBpm ?? 0) <= 0)) ||
     !Number.isFinite(request.targetBpm) ||
-    request.targetBpm <= 0 ||
-    (request.outputSampleRate !== 44100 && request.outputSampleRate !== 48000)
+    request.targetBpm <= 0
   ) {
     throw new Error('Set valid source and project tempos and select a verified recording.');
+  }
+  const outputSampleRate = request.outputSampleRate;
+  if (!Number.isSafeInteger(outputSampleRate) || outputSampleRate <= 0) {
+    throw new Error('Set the project sample rate to a positive whole number of Hz.');
+  }
+  if (
+    !Number.isInteger(request.outputKsmps) ||
+    request.outputKsmps < 1 ||
+    request.outputKsmps > maxCsoundBlockFrames
+  ) {
+    throw new Error('Set the project ksmps to a valid positive integer.');
   }
   const input = getAudioClipStretchBounds(request);
   const durationSeconds = synced
     ? (request.sourceOutSeconds - request.sourceInSeconds) *
       (request.sourceBpm! / request.targetBpm)
     : request.sourceOutSeconds - request.sourceInSeconds;
-  const outputFrames = Math.round(durationSeconds * request.outputSampleRate);
+  const outputFrames = Math.round(durationSeconds * outputSampleRate);
   const outputChannels = request.channels;
   const outputBits = precision === 'float64' ? 64 : 32;
-  const outputBytes = outputFrames * outputChannels * (outputBits / 8) + wavOverhead;
+  const bytesPerFrame = outputChannels * (outputBits / 8);
+  if (outputSampleRate * bytesPerFrame > maxWavByteRate) {
+    throw new Error('The project sample rate is too high for the prepared WAV file.');
+  }
+  const outputBytes = outputFrames * bytesPerFrame + wavOverhead;
   if (!Number.isSafeInteger(outputFrames) || outputFrames < 1 || outputBytes > maxPrivateBytes) {
     throw new Error('Select a shorter excerpt that fits in the private audio cache.');
   }
@@ -220,7 +238,7 @@ function workerCsd(
   const seconds = request.fullFile
     ? (source.input.sourceOutFrame - source.input.sourceInFrame) / request.sourceSampleRate
     : source.outputFrames / request.outputSampleRate;
-  const edgeSeconds = request.fullFile ? 0 : outputBlockFrames / request.outputSampleRate;
+  const edgeSeconds = request.fullFile ? 0 : request.outputKsmps / request.outputSampleRate;
   const mode = request.mode ?? 'sync';
   const transpose = request.transposeSemitones ?? 0;
   const detune = request.detuneCents ?? 0;
@@ -341,6 +359,7 @@ export class ClipStretchPreparation {
       request.sourceBpm ?? null,
       request.targetBpm,
       request.outputSampleRate,
+      request.fullFile ? 0 : request.outputKsmps,
       source.outputFrames,
       request.gainDb ?? 0,
       request.transposeSemitones ?? 0,

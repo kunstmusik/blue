@@ -31,8 +31,8 @@ describe('playback-instrument-orc (T013)', () => {
     expect(template).toContain('{1} = {1} + a1');
   });
 
-  it('returns mono template when panningEnabled is true and nchnls = 1', () => {
-    const template = getPlaybackInstrumentOrc(true, 1);
+  it.each([false, true])('returns mono template when nchnls = 1 and panning = %s', (panning) => {
+    const template = getPlaybackInstrumentOrc(panning, 1);
     expect(template).toBe(PLAYBACK_INSTRUMENT_ORC_MONO);
     // Mono output has no {1}
     expect(template).not.toContain('{1}');

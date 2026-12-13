@@ -132,9 +132,9 @@ function preflight(
       ? collectAudibleScoreAudioReaderUses(project, options?.isDiskRender)
       : [];
   const byFile = new Map(bounded.map(({ clip }) => [clip.getAudioFile(), clip]));
+  const panningEnabled = project.getMixer().isPanningEnabled();
   const inspectLegacy =
-    options?.clipAudioFiles !== undefined ||
-    (options?.inspectHeaders !== false && project.getMixer().isPanningEnabled());
+    options?.clipAudioFiles !== undefined || (options?.inspectHeaders !== false && panningEnabled);
   const inspectHeaders = options?.inspectHeaders !== false && (inspectLegacy || byFile.size > 0);
   const windows = (deps?.platform ?? process.platform) === 'win32';
   const stockWindowsPaths = windows && consumer === 'stock-csound';
@@ -201,7 +201,7 @@ function preflight(
   const nchnlsStr = options?.isDiskRender ? props.diskChannels || props.channels : props.channels;
   const nchnls = parseInt(nchnlsStr || '2', 10);
 
-  if (inspectHeaders && nchnls > 2) {
+  if (inspectHeaders && project.getMixer().isEnabled() && panningEnabled && nchnls > 2) {
     diagnostics.push({
       code: 'UNSUPPORTED_OUTPUT_CHANNELS',
       message: `Unsupported project output channel count (${nchnls})`,

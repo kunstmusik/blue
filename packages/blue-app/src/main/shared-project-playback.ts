@@ -2350,6 +2350,7 @@ export class SharedProjectPlayback {
         sourceBpm: isSyncedAudioClipMode(mode) ? excerpt?.sourceBpm : undefined,
         targetBpm: settings.bpm,
         outputSampleRate: settings.sampleRate,
+        outputKsmps: settings.ksmps,
         outputPrecision: 'float64',
         clipName: clip.getName() || name,
         gainDb: clip.getGainDb(),

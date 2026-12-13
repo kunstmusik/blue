@@ -795,7 +795,8 @@ export function generateBlueMixer(
     clearVars.push(...getSubChannelSignalVars(blueData, subChannel.getName(), nchnls));
   }
   clearVars.push(...masterVars);
-  const CLEAR_MAX_ARGS = 1999;
+  // Csound 7.1 rejects input counts >= VARGMAX (1999).
+  const CLEAR_MAX_ARGS = 1998;
   for (let start = 0; start < clearVars.length; start += CLEAR_MAX_ARGS) {
     lines.push(`clear ${clearVars.slice(start, start + CLEAR_MAX_ARGS).join(', ')}`);
   }

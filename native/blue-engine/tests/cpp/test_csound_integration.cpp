@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -418,7 +419,7 @@ void checkSharedLegatoEntryAgainstStock() {
     require(csound && Loader::csoundSetOption(csound.get(), "-n -d -m0") == 0, "Could not create Legato fixture");
     return csound;
   };
-  for (const double rate : {44100, 48000}) {
+  for (const double rate : {32000, 44100, 48000, 88200, 96000, 192000}) {
     const std::string globals = "sr = " + std::to_string(rate) + "\nksmps = 64\nnchnls = 2\n0dbfs = 1\n";
     const std::string body = "  aSample = p4\n  outs aSample, aSample\n";
     const auto sharedOrchestra = globals +
@@ -858,8 +859,14 @@ private:
   uint64_t nextCommand = 1;
 };
 
-void checkRuntimeScoreClipsEngine(const char *options) {
-  for (const int rate : {44100, 48000}) {
+struct ClipsOutputLayout {
+  int rate;
+  int channels = 2;
+  int quantum = 64;
+};
+
+void checkRuntimeScoreClipsEngine(const char *options, std::initializer_list<ClipsOutputLayout> profiles) {
+  for (const auto [rate, channels, quantum] : profiles) {
     blue::CsoundEngine engine;
     engine.setThreadPriorityElevationEnabled(false);
     require(engine.create() && engine.setOption(options), engine.getLastError());
@@ -874,19 +881,20 @@ void checkRuntimeScoreClipsEngine(const char *options) {
 ;@blue-score-clips-v2
 ;@blue-clip-targets 1
 sr = )" + std::to_string(rate) + R"(
-ksmps = 64
-nchnls = 2
+ksmps = )" + std::to_string(quantum) + R"(
+nchnls = )" + std::to_string(channels) + R"(
 0dbfs = 1
 instr 1
 blueClipVoice p1
   asig oscili p4, 440
-  outs asig, asig
+  outc asig
 endin
 )";
     require(engine.compileOrc(orchestra) && engine.readScore("f 0 z"), engine.getLastError());
     const auto ready = engine.runtimeScoreClipsStatus({});
     require(ready.readiness == blue::RuntimeScoreReadiness::READY && ready.owner.generation != 0,
-            "stock Csound with a stereo DAC and a typical project sample rate is ready for Clips");
+            "stock Csound is ready for Clips at " + std::to_string(rate) + " Hz, ksmps " +
+                std::to_string(quantum) + ", channels " + std::to_string(channels));
     const blue::RuntimeScoreOwner owner{1, ready.owner.generation};
     auto candidate = score(1, 0, {});
     candidate.owner = owner;
@@ -901,8 +909,10 @@ endin
     while (engine.runtimeScoreClipsStatus(owner).frame < 0.15 * rate &&
            std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     const auto status = engine.runtimeScoreClipsStatus(owner);
-    require(status.frame >= 0.15 * rate && status.appliedRevision == 1 && status.activeCount == 1 &&
-                status.activeInstanceIds[0] == 11 && engine.runtimeScoreStatus({}).failedDispatchCount == 0,
+    const auto playback = engine.runtimeScoreStatus({});
+    require(status.frame >= 0.15 * rate && status.frame % quantum == 0 &&
+                playback.ksmps == uint32_t(quantum) && playback.failedDispatchCount == 0 &&
+                status.appliedRevision == 1 && status.activeCount == 1 && status.activeInstanceIds[0] == 11,
             "stock Csound runs the launcher clock and dispatches a second pass");
     const auto feedback = engine.runtimeScoreClipsFeedback(owner);
     require(feedback.readiness == blue::RuntimeScoreReadiness::READY && feedback.owner == owner &&
@@ -1513,25 +1523,27 @@ std::string clipPathLiteral(const std::filesystem::path &path) {
 enum class ReaderFixtureSamples { Finite, NonFinite, Sparse };
 
 void writePreparedSharedReaderFixture(const std::filesystem::path &file, int rate, uint32_t frames,
-                                      ReaderFixtureSamples format = ReaderFixtureSamples::Finite) {
+                                      ReaderFixtureSamples format = ReaderFixtureSamples::Finite,
+                                      int channels = 2) {
   std::ofstream out(file, std::ios::binary);
+  const auto frameBytes = channels * sizeof(double);
   const auto write = [&](uint64_t value, int bytes) {
     for (int i = 0; i < bytes; ++i) out.put(static_cast<char>((value >> (8 * i)) & 255u));
   };
   out.write("RIFF", 4);
-  write(36 + frames * 16, 4);
+  write(36 + frames * frameBytes, 4);
   out.write("WAVEfmt ", 8);
   write(16, 4);
   write(3, 2);
-  write(2, 2);
+  write(channels, 2);
   write(rate, 4);
-  write(rate * 16, 4);
-  write(16, 2);
+  write(rate * frameBytes, 4);
+  write(frameBytes, 2);
   write(64, 2);
   out.write("data", 4);
-  write(frames * 16, 4);
+  write(frames * frameBytes, 4);
   if (format == ReaderFixtureSamples::Sparse) {
-    out.seekp(static_cast<std::streamoff>(frames) * 16 - 1, std::ios::cur);
+    out.seekp(static_cast<std::streamoff>(frames * frameBytes - 1), std::ios::cur);
     out.put(0);
     require(out.good(), "Could not write oversized sparse reader fixture");
     return;
@@ -1541,7 +1553,8 @@ void writePreparedSharedReaderFixture(const std::filesystem::path &file, int rat
     const auto right = static_cast<int32_t>((i * i * 17 + i * 91) % 307) - 153;
     const double first = format == ReaderFixtureSamples::NonFinite && i == 0
         ? std::numeric_limits<double>::quiet_NaN() : left * 0x1.000000000001p-11;
-    for (const double sample : {first, right * 0x1.000000000003p-11}) {
+    for (int channel = 0; channel < channels; ++channel) {
+      const double sample = channel == 0 ? first : right * 0x1.000000000003p-11;
       uint64_t bits = 0;
       std::memcpy(&bits, &sample, sizeof(bits));
       write(bits, 8);
@@ -1569,7 +1582,11 @@ void checkPreparedSharedReaderAgainstStock() {
     int rate, sourceRate;
     double wrapStart, finiteStart;
   };
-  const Profile profiles[] = {{44100, 44100, 137, 29}, {48000, 48000, 137, 29},
+  const Profile profiles[] = {{6000, 6000, 137, 29}, {32000, 32000, 137, 29}, {44100, 44100, 137, 29},
+                              {48000, 48000, 137, 29}, {88200, 88200, 137, 29},
+                              {96000, 96000, 137, 29}, {192000, 192000, 137, 29},
+                              {768000, 768000, 137, 29},
+                              {48000, 6000, 137.375, 29.75}, {768000, 48000, 137.375, 29.75},
                               {48000, 48000, 137.125, 29.25}, {44100, 48000, 137.375, 29.75},
                               {48000, 44100, 137.375, 29.75}, {48000, 32000, 137.375, -.375}};
   for (const auto &[rate, sourceRate, wrapStart, finiteStart] : profiles) {
@@ -1616,6 +1633,13 @@ void checkPreparedSharedReaderAgainstStock() {
     const auto path = file.generic_u8string();
     require(!host.prepareReader(cs, path.c_str(), rate, 193 * 2 - 1).reader,
             "Unsupported capacity stays out of the prepared route");
+    const auto rateMatched = blue::prepareRuntimeScoreReader(
+        cs, path.c_str(), sourceRate, 193 * 2, blue::RuntimeScoreReaderMath::IntegerOnly);
+    require(rateMatched.reader && rateMatched.reader->entry(0, sourceRate),
+            "Rate-matched PCM must load regardless of its recording sample rate");
+    require(!rateMatched.reader->entry(0, std::numeric_limits<double>::infinity()) &&
+                !rateMatched.reader->entry(0, std::numeric_limits<double>::min()),
+            "Invalid or unrepresentable reader increments must be refused");
     bool resident = false;
     {
       const auto probe = host.prepareReader(cs, path.c_str(), rate, 193 * 2);
@@ -1698,10 +1722,10 @@ void checkPreparedSharedReaderAgainstStock() {
     uint64_t nextRevision = 3;
     if (rate == 44100 && sourceRate == 44100) {
       constexpr uint32_t overBudgetFrames = (256u * 1024u * 1024u) / 16u + 1u;
-      const auto unsupported = workspace.path / "unsupported-rate.wav";
+      const auto unsupported = workspace.path / "unsupported-channels.wav";
       const auto nonfinite = workspace.path / "nonfinite.wav";
       const auto oversized = workspace.path / "over-budget.wav";
-      writePreparedSharedReaderFixture(unsupported, 400000, 193);
+      writePreparedSharedReaderFixture(unsupported, rate, 193, ReaderFixtureSamples::Finite, 3);
       writePreparedSharedReaderFixture(nonfinite, rate, 193, ReaderFixtureSamples::NonFinite);
       writePreparedSharedReaderFixture(oversized, rate, overBudgetFrames, ReaderFixtureSamples::Sparse);
       using Issue = blue::RuntimeScoreReaderIssue;
@@ -1768,7 +1792,9 @@ void checkPreparedSharedReaderAgainstStock() {
     const auto *tail = Loader::csoundGetSpout(cs);
     require(std::any_of(tail, tail + blockSamples, [](double sample) { return sample != 0; }),
             "The releasing reader continues to render after its candidate was reclaimed");
-    for (int block = 0; block < 40; ++block) step();
+    // The authored release lasts 40 ms at every rate.
+    const int tailBlocks = static_cast<int>(std::ceil(0.05 * rate / kRuntimeBlock));
+    for (int block = 0; block < tailBlocks; ++block) step();
     require(session.sharedSnapshot({owner, 0}).retirement->clips.empty(),
             "Reader ownership ends after the host acknowledges both releases");
     if (rate == 44100 && sourceRate == 44100) {
@@ -1816,7 +1842,7 @@ void checkPreparedSharedReaderAgainstStock() {
               "Replace the Score with a revision that has no readers");
       step();
       expectScoreReader();
-      for (int block = 0; block < 40; ++block) step();
+      for (int block = 0; block < tailBlocks; ++block) step();
       require(session.sharedSnapshot({owner, 0}).retirement->scoreReaders->empty(),
               "Retire the Score reader after the actual release ends");
     }
@@ -3156,7 +3182,7 @@ int main(int argc, char **argv) {
     if (mode == "--runtime-score-clips-only" || mode == "--runtime-score-clips-macos-dac") {
       if (!Loader::scoreHostApi()) return kCtestSkipReturnCode;
       if (mode == "--runtime-score-clips-macos-dac") {
-        checkRuntimeScoreClipsEngine("-+rtaudio=auhal -odac -d -m0");
+        checkRuntimeScoreClipsEngine("-+rtaudio=auhal -odac -d -m0", {{44100}, {48000}});
       } else {
         checkRuntimeScoreClipsAudio("-+rtaudio=null -odac -d -m0");
         checkQuantizedClipAudio("-+rtaudio=null -odac -d -m0");
@@ -3164,7 +3190,10 @@ int main(int argc, char **argv) {
         checkTwoTrackSharedInstrumentStopAndRelaunch("-+rtaudio=null -odac -d -m0");
         checkClipsFeedbackAcousticAgreement("-+rtaudio=null -odac -d -m0");
         checkPreparedClipPcm("-+rtaudio=null -odac -d -m0");
-        checkRuntimeScoreClipsEngine("-+rtaudio=null -odac -d -m0");
+        checkRuntimeScoreClipsEngine("-+rtaudio=null -odac -d -m0",
+                                     {{32000}, {44100}, {48000}, {88200}, {96000}, {192000},
+                                      {48000, 1, 63}, {48000, 4, 1536}, {48000, 12, 96},
+                                      {48000, 128, 75}, {48000, 256, 63}});
       }
       return 0;
     }
@@ -3228,6 +3257,21 @@ endin
                 master.receipts.front().frame == 0 && master.receipts.back().frame == (master.nextBlock - 1) * 32,
             "Master observation changed native precision, channel order, frame zero, or block continuity");
     engine.destroy();
+
+    if (Loader::csoundGetChannels) {
+      // A raw Orchestra with no shared host can reach START directly.
+      // Csound's output statistics cannot represent a channel above MAXCHNLS.
+      require(engine.create() && engine.setOption("-n -d -m0"), engine.getLastError());
+      const std::string beyondCsoundOutput = "sr = 48000\nksmps = 32\nnchnls = " +
+          std::to_string(blue::CsoundMaxAudioChannels + 1) +
+          "\ninstr 1\naSample = 0.125\nout aSample\nendin\n";
+      if (engine.compileOrc(beyondCsoundOutput)) {
+        require(engine.readScore("i1 0 0.05"), engine.getLastError());
+        require(!engine.start() && engine.getLastError().find("output layout") != std::string::npos,
+                "The ordinary engine must validate a wide layout before starting Csound");
+      }
+      engine.destroy();
+    }
 
     // Live compilation pauses performance internally; consumers must not see
     // that pause as a terminal stop and tear down their running session.

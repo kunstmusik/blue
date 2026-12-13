@@ -156,6 +156,7 @@ beforeEach(async () => {
     sourceBpm: 100,
     targetBpm: 100,
     outputSampleRate: rate,
+    outputKsmps: 64,
     clipName: 'Test AudioClip',
   };
   await writeFile(request.sourcePath, wave(frames, 16));
@@ -263,6 +264,69 @@ it('counts float64 bytes before starting the worker and rejects a float32 result
   await expect(coordinator.prepare(qualified)).rejects.toThrow(/complete expected float64/);
   expect(worker).toHaveBeenCalledTimes(2);
 });
+
+it.each([6_000, 768_000])('prepares a WAV at %i Hz', async (sampleRate) => {
+  const expectedFrames = Math.round((frames / rate) * sampleRate);
+  const worker = vi.fn(async (operation: CsoundPerformanceExecutionRequest) => {
+    const csd = await readFile(join(operation.cwd, 'prepare.csd'), 'utf8');
+    expect(csd).toContain(`sr = ${sampleRate}\n`);
+    await writeFile(output(operation), wave(expectedFrames, 32, sampleRate));
+    return completed(operation);
+  });
+  const lease = await setup(worker).prepare({ ...request, outputSampleRate: sampleRate });
+  held.push(lease);
+  expect(lease).toMatchObject({ sampleRate, frames: expectedFrames });
+  expect(worker).toHaveBeenCalledOnce();
+});
+
+it.each([0, -1, 96_000.5, NaN, Infinity])(
+  'rejects an unsupported prepared WAV rate of %s Hz before running Csound',
+  async (outputSampleRate) => {
+    const worker = vi.fn();
+    await expect(setup(worker).prepare({ ...request, outputSampleRate })).rejects.toThrow(
+      /positive whole number of Hz/,
+    );
+    expect(worker).not.toHaveBeenCalled();
+  },
+);
+
+it('rejects a byte rate that the prepared WAV header cannot store', async () => {
+  const worker = vi.fn();
+  await expect(
+    setup(worker).prepare({
+      ...request,
+      outputPrecision: 'float64',
+      outputSampleRate: 2 ** 29,
+    }),
+  ).rejects.toThrow(/too high for the prepared WAV file/);
+  expect(worker).not.toHaveBeenCalled();
+});
+
+it('caches prepared excerpt audio by the project control block size', async () => {
+  const worker = vi.fn(async (operation: CsoundPerformanceExecutionRequest) => {
+    await writeFile(output(operation), wave(frames));
+    return completed(operation);
+  });
+  const coordinator = setup(worker);
+  const baseline = await coordinator.prepare(request);
+  const largerBlock = await coordinator.prepare({ ...request, outputKsmps: 96 });
+  const sameBlock = await coordinator.prepare({ ...request, outputKsmps: 96 });
+  held.push(baseline, largerBlock, sameBlock);
+  expect(worker).toHaveBeenCalledTimes(2);
+  expect(largerBlock.path).not.toBe(baseline.path);
+  expect(sameBlock.path).toBe(largerBlock.path);
+});
+
+it.each([0, 1.5, 2 ** 31])(
+  'rejects an invalid project ksmps %i before starting a worker',
+  async (outputKsmps) => {
+    const worker = vi.fn();
+    await expect(setup(worker).prepare({ ...request, outputKsmps })).rejects.toThrow(
+      /project ksmps/,
+    );
+    expect(worker).not.toHaveBeenCalled();
+  },
+);
 
 it('accounts for both float64 jobs against the same private cache budget', async () => {
   const started = gate();
@@ -535,12 +599,20 @@ const stockDouble =
   /Csound version 7\..*\(double samples\)/.test(stockVersion.stdout + stockVersion.stderr);
 
 it.skipIf(!requiresAudio && (!nativeProbe?.ok || !stockDouble)).each([
-  ['original', 100],
-  ['sync', 120],
-  ['repitch', 120],
+  ['original', 100, rate, 4_800, 64],
+  ['sync', 120, rate, 4_000, 64],
+  ['repitch', 120, rate, 4_000, 64],
+  ['sync', 120, 6_000, 500, 64],
+  ['sync', 120, 32_000, 2_667, 64],
+  ['sync', 120, 88_200, 7_350, 64],
+  ['sync', 120, 96_000, 8_000, 64],
+  ['sync', 120, 192_000, 16_000, 64],
+  ['sync', 120, 768_000, 64_000, 64],
+  ['sync', 120, rate, 4_000, 96],
+  ['repitch', 120, rate, 4_000, 1536],
 ] as const)(
-  'preserves stock double samples for %s and detects the former float32 loss',
-  async (mode, targetBpm) => {
+  'preserves stock double samples for %s at %i BPM and %i Hz with %i frames at ksmps %i',
+  async (mode, targetBpm, outputSampleRate, expectedFrames, outputKsmps) => {
     expect(nativeProbe?.ok, nativeProbe?.message).toBe(true);
     expect(stockDouble, stockVersion.stdout + stockVersion.stderr).toBe(true);
     const sourceFrames = 4800;
@@ -552,6 +624,8 @@ it.skipIf(!requiresAudio && (!nativeProbe?.ok || !stockDouble)).each([
       sourceOutSeconds: sourceFrames / rate,
       channels: 2,
       targetBpm,
+      outputSampleRate,
+      outputKsmps,
       mode,
     } as const;
     const coordinator = setup((operation, hooks) => runtime.executeCsound(operation, hooks));
@@ -559,8 +633,7 @@ it.skipIf(!requiresAudio && (!nativeProbe?.ok || !stockDouble)).each([
     const rounded = await coordinator.prepare(selection);
     held.push(native, rounded);
 
-    const expectedFrames = mode === 'original' ? sourceFrames : 4000;
-    const duration = expectedFrames / rate;
+    const duration = expectedFrames / outputSampleRate;
     const directoryForOracle = join(directory, 'stock-reference');
     await mkdir(directoryForOracle);
     await writeFile(join(directoryForOracle, 'original.wav'), original);
@@ -570,14 +643,14 @@ it.skipIf(!requiresAudio && (!nativeProbe?.ok || !stockDouble)).each([
       join(directoryForOracle, 'reference.csd'),
       `<CsoundSynthesizer>
 <CsInstruments>
-sr = ${rate}
+sr = ${outputSampleRate}
 ksmps = 1
 nchnls = 2
 0dbfs = 1
 ${AUDIO_CLIP_STRETCH_ORC}
 giRecording BlueAudioClipTable "original.wav", 0, ${sourceFrames}, ${rate}, 2
 instr 1
-  aLeft, aRight ${opcode} giRecording, 0, ${sourceFrames}, ${rate}, 2, ${duration}, 0, ${64 / rate}${optional}
+  aLeft, aRight ${opcode} giRecording, 0, ${sourceFrames}, ${rate}, 2, ${duration}, 0, ${outputKsmps / outputSampleRate}${optional}
   outs aLeft, aRight
 endin
 </CsInstruments>

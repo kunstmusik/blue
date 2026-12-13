@@ -85,6 +85,46 @@ describe('audio-layout-preflight (T008, T054, T060, T064)', () => {
     expect(result.diagnostics).toEqual([]);
   });
 
+  it('allows four output channels for shared playback with panning disabled', () => {
+    const data = new BlueData();
+    data.getProjectProperties().channels = '4';
+    data.getMixer().setPanningEnabled(false);
+    const options = { clipAudioFiles: new Set<string>() };
+
+    expect(preflightBlueEngineScoreAudioLayout(data, options)).toMatchObject({
+      success: true,
+      diagnostics: [],
+    });
+
+    data.getMixer().setPanningEnabled(true);
+    expect(preflightBlueEngineScoreAudioLayout(data, options)).toMatchObject({
+      success: false,
+      diagnostics: [{ code: 'UNSUPPORTED_OUTPUT_CHANNELS', outputChannels: 4 }],
+    });
+    data.getMixer().setEnabled(false);
+    expect(preflightBlueEngineScoreAudioLayout(data, options).success).toBe(true);
+  });
+
+  it('keeps the source layout check for four-channel projects', () => {
+    const data = new BlueData();
+    data.getProjectProperties().channels = '4';
+    data.getMixer().setPanningEnabled(false);
+    const source = 'source.wav';
+    const file = path.join(tmpDir, source);
+    const options = { projectDirectory: tmpDir, clipAudioFiles: new Set([source]) };
+
+    fs.writeFileSync(file, buildWavBytes(2, 44100, 16, 128));
+    const ready = preflightBlueEngineScoreAudioLayout(data, options);
+    expect(ready.success).toBe(true);
+    expect(ready.manifest?.observations.get(source)).toMatchObject({ channels: 2 });
+
+    fs.writeFileSync(file, buildWavBytes(4, 44100, 16, 128));
+    expect(preflightBlueEngineScoreAudioLayout(data, options)).toMatchObject({
+      success: false,
+      diagnostics: [{ code: 'UNSUPPORTED_SOURCE_CHANNELS', observedChannels: 4 }],
+    });
+  });
+
   it('checks intersecting bounded Score media without panning and ignores missing bins', () => {
     const data = placeLoop('original.wav', false);
     const group = data.getScore().find((entry) => entry instanceof TrackLayerGroup)!;

@@ -225,7 +225,7 @@ describe('mixer optimization: batched final clearing (Spec 118 T013/T016)', () =
   });
 
   it('splits deterministically at the supported-runtime argument bound', () => {
-    // 1,010 stereo sources exceed the verified 1,999-input clear limit
+    // 1,010 stereo sources exceed the verified 1,998-input clear limit
     // (2,020 source vars alone), forcing deterministic bounded groups.
     const data = new BlueData();
     data.getMixer().setEnabled(true);
@@ -246,9 +246,7 @@ describe('mixer optimization: batched final clearing (Spec 118 T013/T016)', () =
         .split(',')
         .map((value) => value.trim()),
     );
-    for (const line of clearLines) {
-      expect(line.split(',').length).toBeLessThanOrEqual(1999);
-    }
+    expect(clearLines.map((line) => line.split(',').length)).toEqual([1998, 24]);
     // Complete coverage exactly once, in the original traversal order.
     expect(allArgs.length).toBe(new Set(allArgs).size);
     expect(allArgs[0]).toBe('ga_bluemix_0_0');
