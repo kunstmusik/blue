@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type {
+  ClipPlaybackResult,
   SharedPlaybackFence,
   SharedPlaybackIntent,
   SharedPlaybackStatus,
@@ -79,6 +80,12 @@ export function supersedeSharedClipLaunch(
   if (pending) pending.standaloneStarts++;
 }
 
+export class ClipPlaybackError extends Error {
+  constructor(readonly failure: Extract<ClipPlaybackResult, { ok: false }>) {
+    super(failure.reason);
+  }
+}
+
 export class StandaloneClipLaunchError extends Error {
   constructor(
     message: string,
@@ -115,7 +122,8 @@ export async function requestSharedPlayback(
           pending?.standaloneStarts !== standaloneStarts,
         );
       }
-      throw new Error(result?.reason ?? 'Shared project audio is unavailable.');
+      if (result) throw new ClipPlaybackError(result);
+      throw new Error('Shared project audio is unavailable.');
     }
     const accept = applyStatus;
     if (accept) void window.blueAPI.getSharedPlaybackStatus?.().then(accept, () => {});

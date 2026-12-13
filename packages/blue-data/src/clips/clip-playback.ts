@@ -122,7 +122,17 @@ export type ClipPlaybackPreparation =
       readonly eligible: false;
       /** Actionable launch diagnostic. */
       readonly reason: string;
+      /** Unavailable Arrangement instrument number, excluding any fractional p1 instance suffix. */
+      readonly missingInstrument?: number;
     };
+
+class MissingClipInstrumentError extends Error {
+  constructor(readonly target: number) {
+    super(
+      `Assign an instrument to the Track or choose an enabled Arrangement instrument for p1 (currently ${target}).`,
+    );
+  }
+}
 
 type OccupiedCell = Extract<SceneCell, { kind: 'clip' }>;
 
@@ -529,9 +539,7 @@ function prepareLocalEvents(
         ) &&
         !arrangementTargets.has(number)
       ) {
-        throw new Error(
-          `Assign an instrument to the Track or choose an enabled Arrangement instrument for p1 (currently ${target}).`,
-        );
+        throw new MissingClipInstrumentError(target);
       }
     }
     events.push({
@@ -1741,6 +1749,7 @@ function clipPlan(
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(
           `Clips playback could not prepare "${cell.item.getName()}" in "${scene!.name}". ${message}`,
+          { cause: error },
         );
       }
     }
@@ -1783,7 +1792,14 @@ function clipPlan(
 }
 
 function clipPreparationError(error: unknown): ClipPlaybackPreparation {
-  return { eligible: false, reason: error instanceof Error ? error.message : String(error) };
+  return {
+    eligible: false,
+    reason: error instanceof Error ? error.message : String(error),
+    ...(error instanceof Error &&
+      error.cause instanceof MissingClipInstrumentError && {
+        missingInstrument: Math.trunc(error.cause.target),
+      }),
+  };
 }
 
 /**

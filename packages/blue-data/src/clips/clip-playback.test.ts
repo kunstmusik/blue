@@ -257,6 +257,26 @@ describe('portable Clips playback', () => {
     expect(music.clips[1]!.events[0]!.pfields).toEqual([1, 0, 2, 440, 0.25]);
   });
 
+  it('reports the missing instrument number while preserving the fractional p1 diagnostic', () => {
+    const { data, scene, track, rollSelection } = fixture();
+    track.setInstrument(null);
+    const item = new GenericScore();
+    item.setScoreText('i3.125 0 1 440 .25');
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: rollSelection.clipId,
+      groupId: 'g1',
+      trackId: track.getUniqueId(),
+      mode: 'oneShot',
+      item,
+    });
+    expect(prepareClipPlayback(data, [rollSelection])).toMatchObject({
+      eligible: false,
+      missingInstrument: 3,
+      reason: expect.stringContaining('currently 3.125'),
+    });
+  });
+
   it('rejects missing media, unavailable instruments, nonlocal notes and changing tempo with recoverable diagnostics', () => {
     const { data, track, scene, rollSelection, audioSelection, instanceSelection } = fixture();
     expect(prepareClipPlayback(data, [audioSelection])).toMatchObject({

@@ -58,6 +58,7 @@ import {
 import {
   requestSharedPlayback,
   getSharedPlaybackStatusSnapshot,
+  ClipPlaybackError,
   StandaloneClipLaunchError,
   type SharedPlaybackAction,
 } from '../../../hooks/use-shared-playback';
@@ -299,8 +300,8 @@ export default function ClipsPanel() {
   return <ClipsGrid key={JSON.stringify([sessionId, documentId])} replacedFocus={replacedFocus} />;
 }
 
-function reportPlaybackError(message: string): void {
-  toast.error('Playback failed', {
+function reportPlaybackError(message: string, title = 'Playback failed'): void {
+  toast.error(title, {
     id: 'playback-error',
     description: message,
     classNames: { description: 'whitespace-pre-wrap wrap-anywhere' },
@@ -795,7 +796,14 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       const current = currentContext(!(cause instanceof StandaloneClipLaunchError));
       if (!current || (sentRevision !== undefined && current.revision !== sentRevision)) return;
       if (handleClipLaunchFailure(cause)) return;
-      if (stillObservesSharedGesture(sharedFence, affected)) {
+      const failure = cause instanceof ClipPlaybackError ? cause.failure : undefined;
+      if (!stillObservesSharedGesture(sharedFence, affected, failure?.launchIntentId)) return;
+      if (failure?.missingInstrument !== undefined) {
+        reportPlaybackError(
+          `Instrument ${failure.missingInstrument} is missing or disabled.`,
+          action.type === 'launch-scene' ? 'Cannot launch scene' : 'Cannot launch clip',
+        );
+      } else {
         reportPlaybackError(cause instanceof Error ? cause.message : String(cause));
       }
     } finally {
@@ -823,6 +831,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   function stillObservesSharedGesture(
     fence: SharedPlaybackFence | null | undefined,
     tracks?: readonly string[],
+    launchIntentId?: string,
   ) {
     if (!fence) return true;
     const observed = getSharedPlaybackStatusSnapshot()?.fence;
@@ -831,10 +840,11 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
       observed.sessionId === fence.sessionId &&
       observed.generation === fence.generation &&
       observed.runToken === fence.runToken &&
-      (tracks ?? Object.keys(fence.trackIntents ?? {})).every(
-        (trackId) =>
-          (observed.trackIntents?.[trackId] ?? '0') === (fence.trackIntents?.[trackId] ?? '0'),
-      )
+      // Main can publish this launch's own intent before its IPC response arrives.
+      (tracks ?? Object.keys(fence.trackIntents ?? {})).every((trackId) => {
+        const latest = observed.trackIntents?.[trackId] ?? '0';
+        return latest === launchIntentId || latest === (fence.trackIntents?.[trackId] ?? '0');
+      })
     );
   }
 

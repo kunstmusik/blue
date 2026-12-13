@@ -1447,6 +1447,82 @@ it.each([1280, 700])('keeps the transport and Clips geometry stable at %i px', a
   }
 });
 
+it.each(['clip', 'detached scene', 'superseded clip'] as const)(
+  'reports a missing instrument only for the current shared launch (%s)',
+  async (target) => {
+    const { scene, tracks } = placementFixture([{ name: 'Lead', beats: 4 }]);
+    const trackId = tracks[0]!.getUniqueId();
+    const isScene = target === 'detached scene';
+    const { host } = keyboardHost(isScene ? 'detached' : 'main', 'clips-launch-error');
+    const initial = {
+      ...stoppedSharedPlayback(),
+      readiness: 'ready',
+      transport: 'playing',
+      scoreParticipating: true,
+      tracks: [{ trackId, source: 'score' }],
+    } as const satisfies SharedPlaybackStatus;
+    const reason = 'Choose an enabled Arrangement instrument for p1 (currently 3.125).';
+    const result = { ok: false, reason, missingInstrument: 3, launchIntentId: '1' } as const;
+    const terminal = Promise.withResolvers<typeof result>();
+    let push: (status: SharedPlaybackStatus) => void;
+    window.blueAPI.getSharedPlaybackStatus = async () => initial;
+    window.blueAPI.onSharedPlaybackStatus = (listener) => {
+      push = listener;
+      return () => {};
+    };
+    const request = vi.fn(() => terminal.promise);
+    window.blueAPI.requestSharedPlayback = request;
+    await act(async () =>
+      mount(
+        host,
+        <>
+          <ClipsPanel />
+          <Toaster />
+        </>,
+      ),
+    );
+    const button = isScene ? 'Launch scene Verse' : 'Launch Lead in Verse on Lead';
+    await act(async () => clipGridButton(host, button).click());
+    expect(request).toHaveBeenCalledOnce();
+    const ids = isScene ? scene.cells.map((cell) => cell.trackId) : [trackId];
+    const trackIntents = Object.fromEntries(ids.map((id) => [id, '1']));
+    act(() =>
+      push({
+        ...initial,
+        sequence: '2',
+        fence: { ...initial.fence, trackIntents },
+        tracks: [{ trackId, source: 'score', issue: { commandId: '1', reason } }],
+      }),
+    );
+    expect(host.querySelector('th [title*="3.125"]')).toBeTruthy();
+    expect(host.querySelector('[data-sonner-toast]')).toBeNull();
+    if (target === 'superseded clip') {
+      act(() =>
+        push({
+          ...initial,
+          sequence: '3',
+          fence: { ...initial.fence, trackIntents: { [trackId]: '2' } },
+        }),
+      );
+    }
+    await act(async () => terminal.resolve(result));
+    if (target === 'superseded clip') {
+      expect(host.querySelector('[data-sonner-toast]')).toBeNull();
+      return;
+    }
+    const notices = () => host.querySelectorAll('[data-sonner-toast]');
+    await vi.waitFor(() => expect(notices()).toHaveLength(1));
+    expect(notices()[0]!.textContent).toContain(
+      isScene ? 'Cannot launch scene' : 'Cannot launch clip',
+    );
+    expect(notices()[0]!.textContent).toContain('Instrument 3 is missing or disabled.');
+    act(() => {
+      toast.dismiss('playback-error');
+    });
+    await vi.waitFor(() => expect(notices()).toHaveLength(0));
+  },
+);
+
 it.each(['bin', 'scene', 'superseded bin', 'newer retry', 'bin details'] as const)(
   'reports only a current first shared launch rejection from the %s',
   async (target) => {

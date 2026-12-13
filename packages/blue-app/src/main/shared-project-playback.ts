@@ -210,6 +210,15 @@ interface SharedProjectPlaybackDeps {
   restartStockLoop?: () => void;
 }
 
+class ClipPreparationError extends Error {
+  constructor(
+    message: string,
+    readonly missingInstrument?: number,
+  ) {
+    super(message);
+  }
+}
+
 const failed = (reason: string): ClipPlaybackResult => ({ ok: false, reason });
 const succeeded = { ok: true } as const;
 const admitted = (result: RuntimeScoreSharedResult) =>
@@ -1311,6 +1320,7 @@ export class SharedProjectPlayback {
           return { ...result, standaloneRetry: { status: latest, trackIds: targets } };
         }
       }
+      if (request.type === 'launch' && targets.length) return { ...result, launchIntentId: id };
     }
     return result;
   }
@@ -1644,6 +1654,8 @@ export class SharedProjectPlayback {
       const reason = error instanceof Error ? error.message : String(error);
       if (!intent.targets.length && intent.current()) this.reason = reason;
       this.publishStatus();
+      if (error instanceof ClipPreparationError && error.missingInstrument !== undefined)
+        return { ok: false, reason, missingInstrument: error.missingInstrument };
       return failed(reason);
     }
   }
@@ -2574,7 +2586,8 @@ export class SharedProjectPlayback {
         },
       },
     });
-    if (!prepared.eligible) throw new Error(prepared.reason);
+    if (!prepared.eligible)
+      throw new ClipPreparationError(prepared.reason, prepared.missingInstrument);
     const scenes = new Map(selection.map(({ clipId, sceneId }) => [clipId, sceneId]));
     return prepared.clips.map((clip) => {
       const instanceId = instances.get(clip.clipId)!;

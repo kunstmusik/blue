@@ -239,7 +239,14 @@ export interface StandaloneClipLaunchRetry {
 
 export type ClipPlaybackResult =
   | { ok: true }
-  | { ok: false; reason: string; standaloneRetry?: StandaloneClipLaunchRetry };
+  | {
+      ok: false;
+      reason: string;
+      /** Track intent assigned by main to this launch, also published in the shared fence. */
+      launchIntentId?: string;
+      missingInstrument?: number;
+      standaloneRetry?: StandaloneClipLaunchRetry;
+    };
 
 export interface ClipPendingStopStatus {
   groupId: string;

@@ -16,6 +16,7 @@ import {
   handleStandaloneClipLaunchError,
 } from './clip-launch-feedback';
 import {
+  ClipPlaybackError,
   getSharedPlaybackStatusSnapshot,
   requestSharedPlayback,
   supersedeSharedClipLaunch,
@@ -384,7 +385,7 @@ export async function requestClipPlayback(
     dismissStandaloneClipRetry(context, command);
   }
   const result = await window.blueAPI.requestClipPlayback(command);
-  if (!result.ok) throw new Error(result.reason);
+  if (!result.ok) throw new ClipPlaybackError(result);
 }
 
 async function requestBinPlayback(
