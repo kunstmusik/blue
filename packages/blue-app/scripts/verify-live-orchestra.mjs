@@ -100,7 +100,6 @@ async function run(lifetime) {
     const env = {
       ...process.env,
       BLUE_VERIFY_USER_DATA_PATH: profile,
-      BLUE_TEST_LIVE_ORCHESTRA: '1',
       BLUE_SHARED_PLAYBACK_TEST_PROFILE: '1',
     };
     delete env.ELECTRON_RUN_AS_NODE;

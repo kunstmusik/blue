@@ -151,8 +151,10 @@ jobs:
           BLUE_REQUIRE_CSOUND_AUDIO_TESTS=1 pnpm --filter @blue/app test src/main/clip-playback-sync.integration.test.ts
           export BLUE_ENGINE_PATH
           BLUE_ENGINE_PATH=$(node -p "require('node:path').resolve('native/blue-engine/dist', process.env.TARGET_ID, process.platform === 'win32' ? 'blue-engine.exe' : 'blue-engine')")
-          BLUE_SHARED_TEST_CAPTURE_ROOT="$RUNNER_TEMP/blue-live-orchestra" BLUE_TEST_LIVE_ORCHESTRA=1 BLUE_REQUIRE_LIVE_ORCHESTRA_TESTS=1 \
+          BLUE_SHARED_TEST_CAPTURE_ROOT="$RUNNER_TEMP/blue-live-orchestra" BLUE_REQUIRE_LIVE_ORCHESTRA_TESTS=1 \
             pnpm --filter @blue/app test src/main/live-orchestra-parity.integration.test.ts src/main/live-orchestra-workflow.integration.test.ts --maxWorkers=1
+          BLUE_SHARED_TEST_CAPTURE_ROOT="$RUNNER_TEMP/blue-live-routing" BLUE_REQUIRE_LIVE_ROUTING_TESTS=1 \
+            pnpm --filter @blue/app test src/main/live-routing-workflow.integration.test.ts src/main/live-routing-parity.integration.test.ts --maxWorkers=1
           pnpm --filter @blue/app test src/main/live-mixer-parity.integration.test.ts
           BLUE_REQUIRE_LIVE_MIXER_TESTS=1 pnpm --filter @blue/app test src/main/live-mixer-playback.integration.test.ts src/main/live-mixer-retirement.integration.test.ts src/main/engine-session-ownership.integration.test.ts
           BLUE_REQUIRE_LIVE_MIXER_COLD_TESTS=1 pnpm --filter @blue/app test src/main/live-mixer-playback.integration.test.ts src/main/live-mixer-macros.integration.test.ts

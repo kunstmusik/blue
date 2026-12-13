@@ -50,8 +50,11 @@ export async function stageBlueEngine({
     for (const feature of [
       'runtime-score-shared-v1',
       'runtime-score-shared-stock-v1',
-      'live-mixer-v1',
+      'live-mixer-v2',
       'live-mixer-instr-v1',
+      'live-mixer-routing-v1',
+      'live-orchestra-v1',
+      'live-orchestra-structural-v1',
     ]) {
       if (!Array.isArray(features) || !features.includes(feature)) {
         throw new Error(
@@ -59,7 +62,9 @@ export async function stageBlueEngine({
         );
       }
     }
-    process.stdout.write('[blue-engine] staged shared playback and live mixer are available\n');
+    process.stdout.write(
+      '[blue-engine] staged shared playback, live Orchestra and mixer routing are available\n',
+    );
   }
   return {
     destination,

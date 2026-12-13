@@ -61,8 +61,11 @@ test('requires an available Csound voice host from the executable copied into th
   const required = [
     'runtime-score-shared-v1',
     'runtime-score-shared-stock-v1',
-    'live-mixer-v1',
+    'live-mixer-v2',
     'live-mixer-instr-v1',
+    'live-mixer-routing-v1',
+    'live-orchestra-v1',
+    'live-orchestra-structural-v1',
   ];
   for (const [runtimeScoreHost, missing] of [
     ['unsupported-mode'],
