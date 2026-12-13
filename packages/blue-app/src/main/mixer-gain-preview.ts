@@ -50,7 +50,9 @@ interface ActiveGesture {
   gestureSequence: number;
   baseRevision: number;
   parameterId: 'level' | MixerPannerParameterId | 'sendLevel';
+  sessionId?: number;
   send?: { sessionId: number; entryId: string };
+  readCurrentValue?: (channel: MixerGainPreviewChannel) => number;
   terminal: boolean;
   activeGenerations?: readonly number[];
 }
@@ -138,7 +140,7 @@ export class MixerGainPreviewAdapter {
     }
   }
 
-  private async completeSendGesture(key: string, active: ActiveGesture): Promise<void> {
+  private async restoreGesture(key: string, active: ActiveGesture): Promise<void> {
     active.terminal = true;
     this.markGestureClosed(active.gestureId);
     try {
@@ -146,17 +148,28 @@ export class MixerGainPreviewAdapter {
       if (
         this.activeGestures.get(key) !== active ||
         this.deps.getCurrentDocumentId() !== active.documentId ||
-        this.deps.getCurrentSessionId?.() !== active.send!.sessionId ||
+        this.deps.getCurrentSessionId?.() !== active.sessionId ||
         !this.generationsMatch(active)
       )
         return;
-      const current = this.deps.getSendAmount?.(active.channelId, active.send!.entryId);
-      if (!current || current.automated) return;
-      await this.deps.previewChannelValue({
-        ownerKey: `${active.channelId}:${active.send!.entryId}`,
-        parameterId: 'sendLevel',
-        value: current.amount,
-      });
+      const { channelId, send, parameterId, readCurrentValue } = active;
+      if (send) {
+        const current = this.deps.getSendAmount?.(channelId, send.entryId);
+        if (!current || current.automated) return;
+        await this.deps.previewChannelValue({
+          ownerKey: `${channelId}:${send.entryId}`,
+          parameterId,
+          value: current.amount,
+        });
+      } else {
+        const channel = this.deps.getChannel(channelId);
+        if (!channel || !readCurrentValue) return;
+        await this.deps.previewChannelValue({
+          ownerKey: this.deps.getChannelOwnerKey(channel),
+          parameterId,
+          value: readCurrentValue(channel),
+        });
+      }
     } finally {
       if (this.activeGestures.get(key) === active) this.activeGestures.delete(key);
     }
@@ -231,7 +244,7 @@ export class MixerGainPreviewAdapter {
     const highWater = this.senderHighWaterSequences.get(senderId) ?? -1;
     const gestureKey = JSON.stringify([update.channelId, parameterId, send?.entryId]);
     let active = this.activeGestures.get(gestureKey);
-    if (active && !this.generationsMatch(active)) {
+    if (active && !active.terminal && !this.generationsMatch(active)) {
       // The replacement engine has its own startup values. Release this
       // gesture without writing an old preview or rollback into it.
       await this.completeObsoleteGesture(gestureKey, active);
@@ -300,7 +313,9 @@ export class MixerGainPreviewAdapter {
           gestureSequence: update.gestureSequence,
           baseRevision: update.baseRevision,
           parameterId,
+          sessionId: this.deps.getCurrentSessionId?.(),
           send,
+          readCurrentValue,
           terminal: false,
           activeGenerations: this.deps.getActivePerformanceGenerations?.(),
         };
@@ -387,7 +402,7 @@ export class MixerGainPreviewAdapter {
     if (send) {
       // Restore the document's value before releasing ownership. The history
       // commit follows finish and may be rejected by a competing document edit.
-      await this.completeSendGesture(gestureKey, active);
+      await this.restoreGesture(gestureKey, active);
       if (
         update.phase === 'finish' &&
         (this.deps.getCurrentDocumentId() !== update.documentId ||
@@ -422,22 +437,7 @@ export class MixerGainPreviewAdapter {
       };
     }
 
-    // Phase: cancel
-    active.terminal = true;
-    this.activeGestures.delete(gestureKey);
-    this.markGestureClosed(update.gestureId);
-    await this.deps.drainPreviews(update.gestureId);
-    if (this.deps.getCurrentDocumentId() === update.documentId) {
-      const freshChannel = this.deps.getChannel(update.channelId);
-      if (freshChannel && readCurrentValue) {
-        const ownerKey = this.deps.getChannelOwnerKey(freshChannel);
-        await this.deps.previewChannelValue({
-          ownerKey,
-          parameterId,
-          value: readCurrentValue(freshChannel),
-        });
-      }
-    }
+    await this.restoreGesture(gestureKey, active);
     return {
       status: 'applied',
       revision: this.deps.getCurrentRevision(),
@@ -447,13 +447,9 @@ export class MixerGainPreviewAdapter {
   onSenderDestroyed(senderId: number): void {
     for (const [key, active] of this.activeGestures.entries()) {
       if (active.senderId !== senderId || active.terminal) continue;
-      if (active.send) {
-        void this.completeSendGesture(key, active).catch((error) =>
-          console.error('Could not restore the Send preview', error),
-        );
-      } else {
-        this.activeGestures.delete(key);
-      }
+      void this.restoreGesture(key, active).catch((error) =>
+        console.error('Could not restore the Mixer preview', error),
+      );
     }
     this.senderHighWaterSequences.delete(senderId);
   }

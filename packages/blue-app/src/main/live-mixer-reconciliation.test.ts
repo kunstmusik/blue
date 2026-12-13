@@ -2024,6 +2024,15 @@ describe('routing on the mixer publication queue', () => {
     });
     return { client, reconciliation };
   }
+  it('acknowledges unchanged mixer gates without publishing an audio revision', async () => {
+    const { client, reconciliation } = start();
+    expect(reconciliation.commit(1, project())).toBe(false);
+    await reconciliation.settled();
+    expect(reconciliation.hasReconciledRevision(1)).toBe(true);
+    expect(reconciliation.hasReconciledRevision(2)).toBe(false);
+    expect(client.prepareMixerRouting).not.toHaveBeenCalled();
+  });
+
   it('keeps an uninstalled disabled insert out of the audible route revisions', async () => {
     const { client, reconciliation } = start();
     const draft = project().map((site, index) =>
@@ -2166,6 +2175,33 @@ describe('routing on the mixer publication queue', () => {
     await reconciliation.settled();
     expect(client.prepareMixerRouting.mock.lastCall![0].sends).toHaveLength(1);
   });
+  it('retries strip and output edits after a blocked return is repaired', async () => {
+    const { client, reconciliation } = start();
+    const mix = (levelDb: number, output: string, broken: boolean) =>
+      project(true).map((site) => ({
+        ...site,
+        strip:
+          site.strip?.id === 'Room'
+            ? { ...site.strip, levelDb }
+            : site.strip?.id === 'lead'
+              ? { ...site.strip, output }
+              : site.strip,
+        entries: site.key === 'Room:pre' && broken ? [cold] : site.entries,
+      }));
+    reconciliation.commit(1, mix(0, 'Master', true));
+    await reconciliation.settled();
+    reconciliation.commit(2, mix(-6, 'Master', true));
+    await reconciliation.settled();
+    reconciliation.commit(3, mix(-6, 'Room', true));
+    await reconciliation.settled();
+    expect(client.prepareMixerRouting).not.toHaveBeenCalled();
+    reconciliation.commit(4, mix(-6, 'Room', false));
+    await reconciliation.settled();
+    const installed = client.prepareMixerRouting.mock.lastCall![0];
+    expect(installed.strips.find(({ slot }) => slot === 0)?.output).toBe(2);
+    expect(installed.strips.find(({ slot }) => slot === 2)?.levelDb).toBe(-6);
+  });
+
   it('cancels superseded preparation and ignores completions after close', async () => {
     const { client, reconciliation } = start();
     reconciliation.commit(1, project(true));

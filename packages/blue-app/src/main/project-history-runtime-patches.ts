@@ -4,6 +4,7 @@ import type { ProjectDocumentPatch } from '../shared/project-editor/contract';
 import {
   extractPatchRuntimeWork,
   isDormantClipsCommit,
+  isMixerRouteStripPatch,
   isMixerTopologyRuntimePatch,
   mixerTopologyHistoryHint,
   mixerStringControlTargets,
@@ -55,9 +56,16 @@ function compactMixerIntent(
       ? [mixer.entryId]
       : [],
   );
-  return movedEntryIds.length
-    ? { ...mixerTopologyHistoryHint, movedEntryIds }
-    : mixerTopologyHistoryHint;
+  const requiresRouting = patches.every(
+    (patch) =>
+      isMixerRouteStripPatch(patch) ||
+      (patch as HistoryMixerTopologyPatch).requiresRouting === true,
+  );
+  return {
+    ...mixerTopologyHistoryHint,
+    ...(movedEntryIds.length && { movedEntryIds }),
+    ...(requiresRouting && { requiresRouting }),
+  };
 }
 
 function stringMixerIntent(
@@ -147,6 +155,12 @@ export function compactHistoryRuntimePatches(
     if (strings) {
       if (prefer === 'last') result.unshift(strings);
       else result.push(strings);
+      continue;
+    }
+    if (isMixerRouteStripPatch(patch) || 'historyMixerTopology' in patch) {
+      const route = compactMixerIntent([patch])!;
+      if (prefer === 'last') result.unshift(route);
+      else result.push(route);
       continue;
     }
     const work = extractPatchRuntimeWork(patch);

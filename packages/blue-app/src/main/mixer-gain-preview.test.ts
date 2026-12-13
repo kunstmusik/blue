@@ -4,6 +4,7 @@ import {
   type MixerGainPreviewDeps,
   type MixerGainPreviewChannel,
 } from './mixer-gain-preview';
+import { createDeferred } from './project-history-test-support';
 
 describe('MixerGainPreviewAdapter', () => {
   let deps: MixerGainPreviewDeps;
@@ -587,6 +588,7 @@ describe('MixerGainPreviewAdapter', () => {
     });
 
     adapter.onSenderDestroyed(1);
+    await vi.waitFor(() => expect(previewCalls.at(-1)?.value).toBe(-6));
 
     // Another sender can now acquire ch-1
     const newSenderRes = await adapter.handleUpdate(2, {
@@ -613,6 +615,27 @@ describe('MixerGainPreviewAdapter', () => {
       level: -5,
     });
     expect(postDocRes.status).toBe('applied');
+  });
+
+  it('holds gain ownership during cancellation and skips restoration after audio replacement', async () => {
+    const base = {
+      documentId: 'doc-123',
+      channelId: 'ch-1',
+      gestureId: 'original',
+      gestureSequence: 1,
+      baseRevision: 5,
+    };
+    await adapter.handleUpdate(1, { ...base, phase: 'preview', level: -12 });
+    const release = createDeferred<void>();
+    deps.drainPreviews = () => release.promise;
+    const cancellation = adapter.handleUpdate(1, { ...base, phase: 'cancel' });
+    const replacement = { ...base, gestureId: 'replacement', phase: 'preview', level: -18 };
+    expect((await adapter.handleUpdate(2, replacement)).status).toBe('rejected');
+    currentGenerations = [2];
+    release.resolve();
+    await cancellation;
+    expect(previewCalls.map(({ value }) => value)).toEqual([-12]);
+    expect((await adapter.handleUpdate(2, replacement)).status).toBe('applied');
   });
 
   it('rejects previews when performance generation changes', async () => {

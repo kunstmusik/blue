@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { stat, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   AudioClip,
   BlueSynthBuilder,
@@ -71,6 +72,7 @@ import { MixerGatePublisher } from './mixer-mute-solo-runtime';
 import {
   ensureMixerEditorIdentities,
   liveMixerStartup,
+  projectInstalledMixer,
   snapshotInstalledMixer,
 } from './live-mixer-project';
 import type { LiveMixerIssue } from './live-mixer-reconciliation';
@@ -137,7 +139,7 @@ interface Graph {
   scoreReaderStartBeat: number;
   scoreReaderUnbounded: boolean;
   scoreIssue?:
-    | { kind: 'restart-required'; revision: number }
+    | { kind: 'restart-required'; revision: number; reason?: string }
     | { kind: 'failed'; revision: number; reason: string };
   nextCommand: bigint;
   nextInstance: bigint;
@@ -187,8 +189,31 @@ function projectForGraph(graph: Graph, data: BlueData): BlueData {
   if (!startup || projected.getMixer().isEnabled() !== startup.isEnabled()) return projected;
   const detached = projected === data ? data.deepCopy('history') : projected;
   if (projected === data) transferProjectEditorIdentities(data, detached);
-  detached.setMixer(startup);
+  detached.setMixer(projectInstalledMixer(startup, projected.getMixer()));
   return detached;
+}
+
+/** Ordinary mixer controls have their own writer. A newly disabled lane is
+ * the exception, restoring its fixed value at the same block as removal. */
+function fenceMixerFixedValues(
+  graph: Graph,
+  candidate: RuntimeScoreSharedCandidate,
+  allowAutomationRemoval = false,
+): void {
+  const controls = graph.liveMixerControlChannels;
+  if (!controls) return;
+  const priorAutomations = new Set(
+    allowAutomationRemoval
+      ? (graph.prepared.startup.parameters ?? []).flatMap((parameter) =>
+          parameter.isAutomationEnabled() && parameter.getPointCount() > 1
+            ? [parameter.getCompilationVarName()]
+            : [],
+        )
+      : [],
+  );
+  candidate.fixedChannels = candidate.fixedChannels?.filter(
+    ({ name }) => !controls.has(name) || priorAutomations.has(name),
+  );
 }
 
 type ControlBody<T = RuntimeScoreSharedControl> = T extends RuntimeScoreSharedControl
@@ -463,6 +488,17 @@ export class SharedProjectPlayback {
       (!bridge?.supportsLiveOrchestra?.()
         ? 'Use a Blue Engine with live Orchestra support and reopen audio.'
         : 'This instrument was not prepared for live edits. Reopen audio to load the project.');
+    const withScoreIssue = (row: LiveOrchestraOwnerStatus): LiveOrchestraOwnerStatus =>
+      !graph?.scoreIssue || row.state === 'inactive'
+        ? row
+        : {
+            ...row,
+            state: 'reopen-audio',
+            reason: {
+              code: 'changed',
+              message: 'Score or routing changes need attention. Reopen audio to load the project.',
+            },
+          };
     return {
       documentId,
       generation: String(audio.generation),
@@ -476,17 +512,7 @@ export class SharedProjectPlayback {
             const digest = bodyDigest(a.instr);
             const status = current.get(key);
             if (status && status.publicId === a.arrangementId) {
-              const row = digest ? { ...status, authoredDigest: digest } : status;
-              if (!graph?.scoreIssue || row.state === 'inactive') return row;
-              return {
-                ...row,
-                state: 'reopen-audio',
-                reason: {
-                  code: 'changed',
-                  message:
-                    'Score or routing changes need attention. Reopen audio to load the project.',
-                },
-              };
+              return withScoreIssue(digest ? { ...status, authoredDigest: digest } : status);
             }
             const unavailable =
               a.instr instanceof JavaScriptInstrument || a.instr instanceof PythonInstrument
@@ -530,7 +556,7 @@ export class SharedProjectPlayback {
                 const instrument = track.getInstrument();
                 if (!instrument || status?.owner.kind !== 'track') return [];
                 const digest = bodyDigest(instrument);
-                return [digest ? { ...status, authoredDigest: digest } : status];
+                return [withScoreIssue(digest ? { ...status, authoredDigest: digest } : status)];
               })
             : [],
         ),
@@ -593,9 +619,15 @@ export class SharedProjectPlayback {
       commit.patches.every(
         (patch) =>
           Object.keys(patch).length === 1 &&
-          (patch.orchestra || patch.mixer || 'historyRuntimeWork' in patch),
+          (patch.orchestra ||
+            patch.mixer ||
+            patch.score?.type === 'updateTrackInstrument' ||
+            'historyRuntimeWork' in patch),
       ) &&
-      areIndependentChannelWrites(commit.patches.map((patch) => extractPatchRuntimeWork(patch)));
+      areIndependentChannelWrites(
+        commit.patches.map((patch) => extractPatchRuntimeWork(patch)),
+        true,
+      );
     if ((handled || controlsOnly) && graph.documentRevision === commit.revision - 1) {
       graph.documentRevision = commit.revision;
       if (!graph.scoreIssue) graph.scoreDocumentRevision = commit.revision;
@@ -720,7 +752,18 @@ export class SharedProjectPlayback {
           graph.startupTrackIds,
         );
         if (!current() || !stillRequested()) return;
+        const panningChanged =
+          graph.installedMixer &&
+          graph.installedMixer.isPanningEnabled() !== before.data!.getMixer().isPanningEnabled();
+        const reopenIssue: Graph['scoreIssue'] = {
+          kind: 'restart-required',
+          revision,
+          ...(panningChanged && {
+            reason: 'Reopen project audio to hear the new mixer panning setting.',
+          }),
+        };
         const needsReopen =
+          panningChanged ||
           requested.startupDependencySignature !== graph.prepared.startupDependencySignature ||
           (Boolean(graph.orchestra) &&
             requested.startup.liveOrchestra?.fixedProgram !==
@@ -753,7 +796,7 @@ export class SharedProjectPlayback {
         );
         if (needsReopen && removedTracks.length === 0 && retained.length === needed.length) {
           graph.documentRevision = revision;
-          scoreIssue = { kind: 'restart-required', revision };
+          scoreIssue = reopenIssue;
           return;
         }
         if (needsReopen) for (const lease of leases.splice(0)) lease.release();
@@ -794,20 +837,19 @@ export class SharedProjectPlayback {
           clipReaderEntries(clips),
           (entry) => this.deps.bridge()?.isMixerEffectAudible?.(entry) ?? true,
         );
-        // The generation's mixer controls already have a live writer. A
-        // Score publication can carry the frozen startup mixer for dependency
-        // checks and must not replay that snapshot's old fader values.
-        const liveMixerControls = graph.liveMixerControlChannels;
-        if (liveMixerControls) {
-          candidate.fixedChannels = candidate.fixedChannels?.filter(
-            ({ name }) => !liveMixerControls.has(name),
-          );
-        }
+        fenceMixerFixedValues(graph, candidate, true);
         let admittedRevision = false;
         const submit = async (next: RuntimeScoreSharedCandidate) => {
           if (!current() || !stillRequested())
             throw new Error('The request was superseded before audio publication.');
-          const result = await this.publishScoreCandidate(graph, prepared, next, leases);
+          const result = await this.publishScoreCandidate(
+            graph,
+            prepared,
+            next,
+            latest.runToken,
+            current,
+            leases,
+          );
           if (!admitted(result))
             throw new Error(
               publicationRejection(result, next, prepared, graph.keys, data, clips) ??
@@ -870,7 +912,7 @@ export class SharedProjectPlayback {
         graph.prepared = prepared;
         graph.documentRevision = revision;
         if (needsReopen) {
-          scoreIssue = { kind: 'restart-required', revision };
+          scoreIssue = reopenIssue;
           return;
         }
         graph.scoreDocumentRevision = revision;
@@ -1039,7 +1081,7 @@ export class SharedProjectPlayback {
       sampleRate: native?.sampleRate,
       reason:
         audio.diagnostic ??
-        (scoreIssue?.kind === 'failed' && scoreIssue.revision === project.revision
+        (scoreIssue?.reason && scoreIssue.revision === project.revision
           ? scoreIssue.reason
           : this.reason),
       tracks:
@@ -2130,14 +2172,43 @@ export class SharedProjectPlayback {
     graph: Graph,
     prepared: Eligible,
     candidate: RuntimeScoreSharedCandidate,
+    runToken: bigint,
+    current: () => boolean,
     leases: Lease[] = [],
   ): Promise<RuntimeScoreSharedResult> {
     graph.scoreSubmissions.set(candidate.revision, prepared);
-    let mayOwnReaders = true;
+    let mayOwnReaders = false;
+    const canRetry = () =>
+      this.graph === graph &&
+      !graph.signal.aborted &&
+      graph.revision === candidate.revision &&
+      current();
     try {
-      const result = await graph.handle.publish(candidate);
-      mayOwnReaders = admitted(result);
-      return result;
+      for (let attempt = 0; ; attempt++) {
+        mayOwnReaders = true;
+        const result = await graph.handle.publish(candidate);
+        mayOwnReaders = admitted(result);
+        // The native Orchestra epoch can change during Score preparation.
+        // Retry only a confirmed refusal whose original fences still hold.
+        if (
+          result.code !== 'stale' ||
+          result.reason !== 'stale-revision' ||
+          attempt >= 3 ||
+          !canRetry()
+        )
+          return result;
+        await delay(5);
+        if (!canRetry()) return result;
+        const observed = await graph.handle.read();
+        if (
+          !canRetry() ||
+          observed.owner.sessionId !== candidate.owner.sessionId ||
+          observed.owner.generation !== candidate.owner.generation ||
+          observed.runToken !== runToken ||
+          observed.appliedRevision !== candidate.expectedAppliedRevision
+        )
+          return result;
+      }
     } finally {
       // A lost response can follow admission. Let the authoritative snapshot
       // retire those leases and let the attempt release explicit rejections.
@@ -2535,7 +2606,16 @@ export class SharedProjectPlayback {
           clipReaderEntries(publishedClips),
           (entry) => this.deps.bridge()?.isMixerEffectAudible?.(entry) ?? true,
         );
-        const publication = await this.publishScoreCandidate(graph, prepared, candidate);
+        fenceMixerFixedValues(graph, candidate);
+        const publication = await this.publishScoreCandidate(
+          graph,
+          prepared,
+          candidate,
+          latest.runToken,
+          () =>
+            this.deps.readProject().revision === request.documentRevision &&
+            surviving.every(({ trackKey }) => survives(trackKey)),
+        );
         if (!admitted(publication)) {
           throw new Error(
             publicationRejection(

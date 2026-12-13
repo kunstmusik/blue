@@ -127,6 +127,17 @@ it('retains effect and widget bindings when a Score edit recompiles against the 
   expect(compileLiveMixer.widgetIdentity!(control)).toBe('startup-wet');
 });
 
+it.each(['dualPan', 'stereoPan'] as const)(
+  'does not silently approximate %s on a new return',
+  (stereoPanMode) => {
+    const routing = new LiveRoutingReconciliation(manifest, status, endpoint);
+    const site = { key: 'room-bus:pre', strip: { ...room, stereoPanMode }, entries: [] };
+    expect(() => routing.plan([...endpoint, site], new Map())).toThrow(/Balance/);
+    const corrected = routing.plan([...endpoint, { ...site, strip: room }], new Map());
+    expect(corrected.stripOwners.get(room.id)?.slot).toBe(2);
+  },
+);
+
 it('protects compiled automation and binds new faders and Sends only after adoption', () => {
   const routing = new LiveRoutingReconciliation(manifest, status, endpoint);
   const scoped: MixerEndpoint = [

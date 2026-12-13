@@ -2,6 +2,7 @@ import { routeStartup, type RouteStrip } from './live-routing-reconciliation';
 import {
   BSBGroup,
   Effect,
+  Send,
   compileLiveMixerEffect,
   buildMixerRouteGraph,
   computeMixerGateState,
@@ -10,6 +11,7 @@ import {
   type LiveMixerManifest,
   type Channel,
   type Mixer,
+  type Parameter,
 } from '@blue/data';
 import {
   assignBsbWidgetSnapshotId,
@@ -37,6 +39,57 @@ export function snapshotInstalledMixer(mixer: Mixer): Mixer {
     restoreGraphEditorMetadata(target, readGraphEditorMetadata(source)),
   );
   return copy;
+}
+
+/**
+ * Rebuild scheduling against the installed mixer layout, with current curves
+ * for compatible owners. A route edit has its own publication and cannot
+ * change the Csound symbols seen by this Score compilation.
+ */
+export function projectInstalledMixer(installed: Mixer, authored: Mixer): Mixer {
+  const projection = snapshotInstalledMixer(installed);
+  projection.setExtraRenderTime(authored.getExtraRenderTime());
+  const ownerParameters = (mixer: Mixer) => {
+    const result = new Map<string, readonly Parameter[]>();
+    for (const channel of [
+      ...mixer.getAllSourceChannels(),
+      ...mixer.getSubChannels(),
+      mixer.getMaster(),
+    ]) {
+      result.set('channel:' + channel.getRuntimeIdentity(), [
+        channel.getLevelParameter(),
+        channel.getPanParameter(),
+        channel.getPanWidthParameter(),
+        channel.getDualPanLeftParameter(),
+        channel.getDualPanRightParameter(),
+      ]);
+      for (const entry of [...channel.getPreEffects(), ...channel.getPostEffects()]) {
+        if (entry instanceof Effect)
+          result.set('effect:' + mixerEffectIdentity(entry), entry.getParameters());
+        else if (entry instanceof Send)
+          result.set('send:' + entry.getRuntimeIdentity(), entry.getParameters());
+      }
+    }
+    return result;
+  };
+  const current = ownerParameters(authored);
+  for (const [owner, parameters] of ownerParameters(projection)) {
+    for (const parameter of parameters) {
+      const next = current
+        .get(owner)
+        ?.find(
+          (p) => p.getUniqueId() === parameter.getUniqueId() && p.getName() === parameter.getName(),
+        );
+      if (!next) continue;
+      // The Score publisher writes this value only when retiring a lane.
+      if (!next.isAutomationEnabled()) parameter.setFixedValue(next.getFixedValue());
+      parameter.setAutomationEnabled(next.isAutomationEnabled());
+      parameter.setResolutionDecimal(next.getResolutionDecimal());
+      parameter.setCurve(next.getCurve());
+      parameter.setPoints(next.getPoints());
+    }
+  }
+  return projection;
 }
 
 export function projectMixerChannels(data: BlueData): Channel[] {
@@ -123,6 +176,12 @@ export function mixerEndpoint(
               ordinal: role === 'source' ? index : role === 'return' ? index - sources : 0,
               levelDb: channel.getLevel(),
               pan: channel.getPan(),
+              stereoPanMode:
+                role === 'return' &&
+                mixer.isPanningEnabled() &&
+                Number(data.getProjectProperties().channels) === 2
+                  ? channel.getStereoPanMode()
+                  : undefined,
               gate: outputs.get(identity) ?? 1,
               automated: [
                 ...(channel.getLevelParameter().isAutomationEnabled() ? ['level', 'volume'] : []),

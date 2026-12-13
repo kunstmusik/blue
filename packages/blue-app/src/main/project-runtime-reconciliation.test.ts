@@ -530,6 +530,57 @@ describe('Runtime work plans (T017)', () => {
     expect(plan[0]!.restartRequiredOwnerIds).toEqual([]);
   });
 
+  it('keeps a whole BlueX7 voice on the runtime writer during shared playback', async () => {
+    const reconciliation = new ProjectRuntimeReconciliation();
+    const client = makeClient();
+    reconciliation.registerPerformance(
+      'timeline',
+      1,
+      client,
+      new Map([
+        [
+          'arrangement:1::bluex7:voice',
+          {
+            kind: 'automation',
+            supportsCreate: true,
+            supportsUpdate: true,
+            supportsDelete: true,
+          },
+        ],
+      ]),
+      { sharedScoreOwned: true },
+    );
+    const voice = {
+      common: { algorithm: 1 } as never,
+      lfo: {} as never,
+      operators: [] as never,
+      pitchEnvelope: [] as never,
+      csoundPostCode: '',
+    };
+    await reconciliation.reconcileCommit({
+      documentId: 'doc-1',
+      revision: 4,
+      patches: [
+        {
+          orchestra: {
+            type: 'updateInstrument',
+            assignmentId: '1',
+            patch: { blueX7: { type: 'replaceVoice', voice } },
+          },
+        },
+      ],
+    });
+    expect(client.applied).toEqual([
+      {
+        kind: 'automation',
+        ownerKey: 'arrangement:1',
+        parameterId: 'bluex7:voice',
+        operation: 'update',
+        payload: { voice },
+      },
+    ]);
+  });
+
   it('resolves score pan law/boost and stereo pan channel bindings into operations', () => {
     const reconciliation = new ProjectRuntimeReconciliation();
     const client = makeClient();

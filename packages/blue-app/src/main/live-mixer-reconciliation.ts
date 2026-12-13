@@ -406,7 +406,7 @@ function applyGesture(
       const previous = prior.get(site.key);
       const active = base.get(site.key);
       if (!latest.has(site.key) || sameStrip(previous?.strip, site.strip)) continue;
-      if (!active && previous) continue;
+      if (!active && previous) return null;
       base.set(site.key, { key: site.key, strip: site.strip, entries: active?.entries ?? [] });
     }
   }
@@ -904,6 +904,10 @@ export class LiveMixerReconciliation {
     this.gestures.push(nextGesture);
     this.drain();
     return true;
+  }
+
+  hasReconciledRevision(revision: number): boolean {
+    return this.current() && this.revision === revision;
   }
 
   async settled(): Promise<void> {
@@ -1439,22 +1443,25 @@ export class LiveMixerReconciliation {
   }
 
   private waitingForDestination(gesture: Gesture, next: MixerEndpoint) {
-    // A failed wet insert must never turn a Send into a second dry path.
+    // An uninstalled return or a failed wet insert can make part of an
+    // edited route unavailable. Keep it pending until its destination sounds.
     const wanted = entries(this.authored);
     const active = entries(next);
+    const destinations = new Set<string>();
     for (const id of gesture.touched) {
       const send = wanted.get(id);
-      if (send?.kind !== 'send' || !send.enabled) continue;
-      const destination = this.authored.filter(
-        (site) => site.strip?.role === 'return' && site.strip.name === send.definitionKey,
-      );
-      for (const site of destination) {
-        if (!next.some((s) => s.key === site.key)) return true;
-        for (const effect of site.entries) {
-          if (effect.kind !== 'effect' || !effect.enabled || !effect.hasDsp) continue;
-          const heard = active.get(effect.id);
-          if (!heard || !sameDefinition(heard, effect)) return true;
-        }
+      if (send?.kind === 'send' && send.enabled) destinations.add(send.definitionKey);
+    }
+    const prior = new Map(gesture.before.map((site) => [site.key, site.strip?.output]));
+    for (const { key, strip } of gesture.after)
+      if (strip?.output && prior.get(key) !== strip.output) destinations.add(strip.output);
+    for (const site of this.authored) {
+      if (site.strip?.role !== 'return' || !destinations.has(site.strip.name)) continue;
+      if (!next.some((s) => s.key === site.key)) return true;
+      for (const effect of site.entries) {
+        if (effect.kind !== 'effect' || !effect.enabled || !effect.hasDsp) continue;
+        const heard = active.get(effect.id);
+        if (!heard || !sameDefinition(heard, effect)) return true;
       }
     }
     return false;

@@ -1,15 +1,18 @@
 import { BlueData, Channel, Send } from '@blue/data';
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import type { MixerPatch, ProjectDocumentPatch } from '../shared/project-editor/contract';
 import {
   getMixerChannelSnapshotId,
   getMixerEntrySnapshotId,
 } from '../shared/project-editor/identity';
+import type { EngineBridge } from './engine-bridge';
+import { reconcileLiveMixerCommit } from './live-mixer-commit';
+import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
 import { ProjectHistory } from './project-history';
 import { captureProjectStateXml, MockHistoryContext } from './project-history-test-support';
 import { ProjectSession } from './project-session';
 
-function makeHistory() {
+function makeHistory(bridge?: EngineBridge) {
   const data = new BlueData();
   const mixer = data.getMixer();
   mixer.setEnabled(true);
@@ -21,7 +24,15 @@ function makeHistory() {
   }
   const session = new ProjectSession();
   session.replace(data, 'routing.blue');
-  const history = new ProjectHistory({ session });
+  const history = new ProjectHistory({
+    session,
+    ...(bridge && {
+      reconciliation: new ProjectRuntimeReconciliation({
+        onLiveMixerCommit: (commit) =>
+          reconcileLiveMixerCommit(bridge, () => session.read(), commit),
+      }),
+    }),
+  });
   history.checkpointSave();
   const context = new MockHistoryContext('mixer');
   const commit = (label: string, ...patches: ProjectDocumentPatch[]) => {
@@ -100,6 +111,74 @@ describe('whole Mixer proposals in project history', () => {
     expect(f.xml()).toBe(after);
     expect(getMixerEntrySnapshotId(f.strip(1).getPostEffects()[0]!)).toBe('send-to-room');
     expect(f.history.isDirty()).toBe(false);
+  });
+
+  it('reconciles output, return rename and scoped Send level through Undo and Redo', async () => {
+    const audible = vi.fn((data: BlueData) => {
+      const [room, echo] = data.getMixer().getSubChannels();
+      const send = echo!.getPostEffects()[0];
+      expect(send).toBeInstanceOf(Send);
+      return [
+        room!.getName(),
+        echo!.getOutChannel(),
+        (send as Send).getSendChannel(),
+        (send as Send).getLevel(),
+      ];
+    });
+    const bridge = {
+      acceptsLiveMixerEdits: () => true,
+      acceptsMixerStringControls: () => false,
+      refreshLiveMixerAutomation: () => undefined,
+      hasLiveMixerRouting: () => true,
+      hasScopedSend: () => true,
+      reconcileLiveMixer: (data: BlueData) => {
+        audible(data);
+        return true;
+      },
+    } as unknown as EngineBridge;
+    const f = makeHistory(bridge);
+    expect(await f.commit('Add Send', { mixer: addRoomSend() })).toMatchObject({
+      status: 'committed',
+    });
+    for (const [patch, expected] of [
+      [
+        { type: 'updateChannel', channelId: 'echo', patch: { outChannel: 'Room' } },
+        ['Room', 'Room', 'Room', 0.5],
+      ],
+      [
+        { type: 'updateChannel', channelId: 'room', patch: { name: 'Space' } },
+        ['Space', 'Space', 'Space', 0.5],
+      ],
+      [
+        {
+          type: 'updateSend',
+          channelId: 'echo',
+          chain: 'post',
+          entryId: 'send-to-room',
+          patch: { level: 0.25 },
+        },
+        ['Space', 'Space', 'Space', 0.25],
+      ],
+    ] as const) {
+      const before = audible.mock.results.at(-1)?.value;
+      const calls = audible.mock.calls.length;
+      const beforeXml = f.xml();
+      f.history.checkpointSave();
+      expect(await f.commit('Edit Mixer Routing', { mixer: patch })).toMatchObject({
+        status: 'committed',
+      });
+      expect(f.history.isDirty()).toBe(true);
+      expect(audible.mock.results.at(-1)?.value).toEqual(expected);
+      expect(await f.step('undo')).toMatchObject({ status: 'committed' });
+      expect(f.history.isDirty()).toBe(false);
+      expect(f.xml()).toBe(beforeXml);
+      expect(audible.mock.results.at(-1)?.value).toEqual(before);
+      expect(await f.step('redo')).toMatchObject({ status: 'committed' });
+      expect(f.history.isDirty()).toBe(true);
+      expect(audible.mock.results.at(-1)?.value).toEqual(expected);
+      expect(audible).toHaveBeenCalledTimes(calls + 3);
+      expect(getMixerEntrySnapshotId(f.strip(1).getPostEffects()[0]!)).toBe('send-to-room');
+    }
   });
 
   it('accepts unrelated edits and repairs in a legacy mix', async () => {

@@ -1934,6 +1934,8 @@ i1 0 1
         definitionKey: describeLiveMixerEffect(effect),
       };
       const endPreparation = bridge.beginMixerPreparation('doc');
+      expect(bridge.reconcileLiveMixer(new BlueData(), 'doc', 1, true, [], true)).toBe(true);
+      expect(bridge.handledLiveMixerRevision(1)).toBe(true);
       vi.useFakeTimers();
       try {
         const started = bridge.playCSD(

@@ -9,7 +9,7 @@ import { collectMixerRouteAutomationControls } from './score-automation-runtime-
  * After stop (or natural completion), the engine session is shut down.
  * A playback lock prevents concurrent operations.
  */
-import type { OrchestraTransport } from './live-orchestra-publication';
+import { OrchestraFailure, type OrchestraTransport } from './live-orchestra-publication';
 import {
   EngineClient,
   AutomationCurveCode,
@@ -561,6 +561,10 @@ export class EngineBridge {
   hasLiveMixerRouting() {
     return this.liveMixer?.routesEnabled === true;
   }
+  canReconcileLiveMixerRoutes(): boolean {
+    if (this.liveMixer) return this.liveMixer.routesEnabled;
+    return Boolean(this.startingMixer?.startup.routing);
+  }
   hasScopedSend(channelId: string, entryId: string): boolean {
     return this.liveMixer?.hasScopedSend(channelId, entryId) ?? false;
   }
@@ -796,6 +800,7 @@ export class EngineBridge {
           history,
         });
       }
+      if (mixerOnly) this.mixerHandledRevision = revision;
       return mixerOnly;
     }
     const mixer = this.liveMixer;
@@ -808,7 +813,9 @@ export class EngineBridge {
         !mixerOnly,
         moved,
         history,
-      ) || valuesOnly;
+      ) ||
+      mixer.hasReconciledRevision(revision) ||
+      valuesOnly;
     if (handled && mixerOnly) this.mixerHandledRevision = revision;
     return handled && mixerOnly;
   }
@@ -1254,9 +1261,7 @@ export class EngineBridge {
           this.liveMixerData = preparation.data ?? null;
           for (const { revision, endpoint, mixerOnly, moved, history } of preparation.edits) {
             const compiledOrder = orderMixerEndpoint(endpoint, mixer.siteOrder);
-            if (mixer.commit(revision, compiledOrder, !mixerOnly, moved, history) && mixerOnly) {
-              this.mixerHandledRevision = revision;
-            }
+            mixer.commit(revision, compiledOrder, !mixerOnly, moved, history);
           }
           for (const apply of preparation.values.values()) apply();
         }
@@ -3061,7 +3066,10 @@ export class EngineBridge {
                     () => isCurrent() && (!canSend || canSend()),
                   );
                   requireCurrent();
-                  if (!result.ok) throw new Error(result.message);
+                  if (!result.ok) {
+                    if (result.uncertain) throw new Error(result.message);
+                    throw new OrchestraFailure('invalid', result.message);
+                  }
                   return result.receipt;
                 },
               }

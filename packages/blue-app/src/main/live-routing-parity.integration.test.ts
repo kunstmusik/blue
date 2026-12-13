@@ -447,3 +447,131 @@ it.runIf(
   },
   20000,
 );
+
+it.runIf(
+  process.env.BLUE_REQUIRE_LIVE_ROUTING_TESTS === '1' ||
+    existsSync(process.env.BLUE_ENGINE_PATH ?? ''),
+)(
+  'keeps startup mixer automation current through Score edits, Undo and Redo in one disk render',
+  async () => {
+    const data = testProject('48000');
+    const level = data.getMixer().getMaster().getLevelParameter();
+    level.setAutomationEnabled(true);
+    level.setPoints([
+      { time: 0, value: -12 },
+      { time: 12, value: -12 },
+    ]);
+    const parameterId = level.getUniqueId();
+    const { shared, bridge, project, history, ctx, request, master, dir, dispose, diagnostics } =
+      await session(data, '2', { capture: true, bindControls: true });
+    try {
+      updateProjectAudioLifetime('renderOnPlay');
+      shared.syncProject();
+      expect(await shared.play(), diagnostics()).toBe(true);
+      const started = (await shared.observe())!;
+      const origin = started.records.find(
+        ({ result }) => result.kind === 'play' && result.code === 'applied',
+      )!.result.effective!.frame;
+      const original = project.read().data!.historyCopy();
+      const actions: PerformedTimelineAction[] = [];
+      const revisions = new Map<bigint, BlueData>();
+      let expectedRevision = started.appliedRevision;
+      const record = async () => {
+        await shared.whenEditsSettled();
+        const current = (await shared.observe())!;
+        expect(current.appliedRevision, shared.status().reason).toBeGreaterThan(expectedRevision);
+        expectedRevision = current.appliedRevision;
+        const publication = current.records.find(
+          ({ result }) =>
+            result.kind === 'publish' &&
+            result.code === 'applied' &&
+            result.revision === expectedRevision,
+        )!.result;
+        revisions.set(expectedRevision, project.read().data!.historyCopy());
+        actions.push({
+          kind: 'revision',
+          revision: expectedRevision,
+          frame: Number(publication.effective!.frame - origin),
+          order: publication.effective!.order,
+        });
+        await vi.waitFor(async () =>
+          expect((await shared.observe())!.frame).toBeGreaterThan(
+            publication.effective!.frame + 8000n,
+          ),
+        );
+      };
+      expect(
+        await history.commit(
+          ctx.nextCommitRequest(...request(), 'Change Master Automation', [
+            {
+              score: {
+                type: 'setAutomationPoints',
+                parameterId,
+                points: [
+                  { time: 0, value: -12 },
+                  { time: 0.0001, value: -3 },
+                  { time: 12, value: -3 },
+                ],
+              },
+            },
+          ]),
+        ),
+      ).toMatchObject({ status: 'committed' });
+      await record();
+      expect(await history.undo(ctx.nextUndoRequest(...request()))).toMatchObject({
+        status: 'committed',
+      });
+      await record();
+      expect(await history.redo(ctx.nextRedoRequest(...request()))).toMatchObject({
+        status: 'committed',
+      });
+      await record();
+      expect(
+        await history.commit(
+          ctx.nextCommitRequest(...request(), 'Extend Score and Mixer Tail', [
+            {
+              transport: { renderEndTime: 11 },
+              mixer: { type: 'updateExtraRenderTime', value: 2 },
+            },
+          ]),
+        ),
+      ).toMatchObject({ status: 'committed' });
+      await record();
+      expect(shared.playbackProject(project.read().data!).getMixer().getExtraRenderTime()).toBe(2);
+      const endFrame = 4 * 48000;
+      expect(actions.at(-1)!.frame).toBeLessThan(endFrame);
+      await vi.waitFor(
+        async () =>
+          expect((await shared.observe())!.frame).toBeGreaterThan(origin + BigInt(endFrame)),
+        { timeout: 5000 },
+      );
+      await bridge.stopEngine(false);
+      const bytes = await readFile(master);
+      const length = (Number(origin) + endFrame) * 2;
+      expect(bytes.length).toBeGreaterThanOrEqual(16 + length * 8);
+      const reference = buildSharedPlaybackReference(
+        original,
+        { initialBeat: 0, scoreParticipating: true, endFrame, actions, revisions },
+        undefined,
+        Number(origin),
+      );
+      await writeFile(join(dir, 'automation.csd'), reference.csdText);
+      await promisify(execFile)(
+        'csound',
+        ['-d', '-m0', '--format=wav:double', '-o', 'automation.wav', 'automation.csd'],
+        { cwd: dir, env: { ...process.env, CSOUND7RC: '' } },
+      );
+      const expected = decodeWavFile(join(dir, 'automation.wav')).samples;
+      const native = Float64Array.from({ length }, (_, index) =>
+        bytes.readDoubleLE(16 + index * 8),
+      );
+      expect(
+        native.findIndex((sample, index) => sample !== expected[index]),
+        'first unequal interleaved sample',
+      ).toBe(-1);
+    } finally {
+      await dispose();
+    }
+  },
+  20000,
+);

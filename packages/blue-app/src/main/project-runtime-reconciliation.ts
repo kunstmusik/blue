@@ -485,13 +485,20 @@ function isMixerGatesMarker(
   return operation.kind === 'mixer-gates';
 }
 
-export function areIndependentChannelWrites(works: readonly PatchRuntimeWork[]): boolean {
+export function areIndependentChannelWrites(
+  works: readonly PatchRuntimeWork[],
+  allowBlueX7Voice = false,
+): boolean {
   return (
     works.some((work) => work.operations.length > 0) &&
     works.every(
       (work) =>
         !work.restartRequiredOwnerIds.length &&
-        work.operations.every((op) => op.kind === 'channel-value'),
+        work.operations.every(
+          (op) =>
+            op.kind === 'channel-value' ||
+            (allowBlueX7Voice && op.kind === 'automation' && op.parameterId === 'bluex7:voice'),
+        ),
     )
   );
 }
@@ -790,17 +797,29 @@ export function mixerStringControlTargets(
 
 export type HistoryMixerTopologyPatch = ProjectDocumentPatch & {
   readonly historyMixerTopology: true;
+  readonly requiresRouting?: boolean;
   readonly movedEntryIds?: readonly string[];
 };
 
 export const mixerTopologyHistoryHint: HistoryMixerTopologyPatch = { historyMixerTopology: true };
+export function isMixerRouteStripPatch(patch: ProjectDocumentPatch): boolean {
+  const mixer = patch.mixer;
+  return (
+    Object.keys(patch).length === 1 &&
+    mixer?.type === 'updateChannel' &&
+    (mixer.patch.name !== undefined || mixer.patch.outChannel !== undefined) &&
+    Object.keys(mixer.patch).every((key) =>
+      ['name', 'outChannel', 'muted', 'solo', 'level', 'volume', 'pan'].includes(key),
+    )
+  );
+}
+
 export function isMixerTopologyRuntimePatch(patch: ProjectDocumentPatch): boolean {
   if ('historyMixerTopology' in patch) return true;
   if (Object.keys(patch).some((key) => key !== 'mixer')) return false;
+  if (isMixerRouteStripPatch(patch)) return true;
+  // Retain edits that own a change to the installed graph through history.
   switch (patch.mixer?.type) {
-    // Routing is compiled at startup. Record these edits immediately so the
-    // next effect edit is compared to the correct authored mixer, including
-    // when a routing change is undone or redone.
     case 'addSubChannel':
     case 'removeSubChannel':
     case 'addSend':
@@ -1340,9 +1359,13 @@ export class ProjectRuntimeReconciliation {
       if (mixerHandled && performance.kind === 'timeline') continue;
       if (performance.sharedScoreOwned) {
         // Shared playback owns scheduling, gates and structural feedback.
-        // The ordinary writer still owns controls bound at audio startup.
+        // The ordinary writer still owns compiled controls and atomic BlueX7
+        // voice changes. A whole voice is represented as an automation op.
         const operations = combinePatchWork(standardWorks).operations.filter(
-          (operation) => operation.kind === 'channel-value' || operation.kind === 'preset',
+          (operation) =>
+            operation.kind === 'channel-value' ||
+            operation.kind === 'preset' ||
+            (operation.kind === 'automation' && operation.parameterId === 'bluex7:voice'),
         );
         if (operations.length) {
           plans.push(

@@ -1,4 +1,4 @@
-import type { LiveMixerRoutingManifest } from '@blue/data';
+import type { LiveMixerRoutingManifest, StereoPanMode } from '@blue/data';
 import { MIXER_BYPASS_TOKEN_FLAG } from '@blue/engine-client';
 import type {
   MixerRoutingStatus,
@@ -19,6 +19,7 @@ export interface RouteStrip {
   readonly ordinal: number;
   readonly levelDb: number;
   readonly pan: number;
+  readonly stereoPanMode?: StereoPanMode;
   readonly gate: number;
   readonly automated?: readonly string[];
 }
@@ -39,6 +40,7 @@ export function sameStrip(a?: RouteStrip, b?: RouteStrip, ignoreGates = false) {
       a.ordinal === b.ordinal &&
       a.levelDb === b.levelDb &&
       a.pan === b.pan &&
+      (a.stereoPanMode ?? 'balance') === (b.stereoPanMode ?? 'balance') &&
       (ignoreGates || a.gate === b.gate))
   );
 }
@@ -300,6 +302,18 @@ export class LiveRoutingReconciliation {
     );
     for (const strip of channels) {
       const active = this.confirmed.stripOwners.get(strip.id);
+      // The v1 dynamic bus has one pan coordinate. Stereo and dual pan
+      // require compiled width or independent left/right control channels.
+      if (
+        strip.role === 'return' &&
+        !startupSlots.has(strip.id) &&
+        strip.stereoPanMode &&
+        strip.stereoPanMode !== 'balance'
+      ) {
+        throw Error(
+          'The new return needs additional pan controls. Choose Balance or reopen project audio.',
+        );
+      }
       if (!active && strip.role !== 'return')
         throw Error('The source layout has changed. Reopen audio to use these routes.');
     }

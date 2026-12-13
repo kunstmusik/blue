@@ -9,6 +9,7 @@ import type { EngineBridge } from './engine-bridge';
 import { findMixerEffect, liveMixerMoveIdentity, projectMixerChannels } from './live-mixer-project';
 import {
   extractPatchRuntimeWork,
+  isMixerRouteStripPatch,
   isMixerTopologyRuntimePatch,
   mixerStringControlTargets,
   type CommittedRuntimeRevision,
@@ -99,7 +100,7 @@ export function reconcileLiveMixerCommit(
     return false;
   };
   const scalar = patches.map(isScalarEffectPatch);
-  const routes = bridge.hasLiveMixerRouting?.();
+  const routes = bridge.canReconcileLiveMixerRoutes?.() ?? bridge.hasLiveMixerRouting?.();
   const routedSendKeys = new Set<string>();
   if (routes) {
     for (const channel of projectMixerChannels(data)) {
@@ -118,7 +119,12 @@ export function reconcileLiveMixerCommit(
     }
   }
   const isRoute = (patch: ProjectDocumentPatch) => {
-    if (isMixerTopologyRuntimePatch(patch)) return true;
+    if (isMixerTopologyRuntimePatch(patch)) {
+      const requiresRouting =
+        isMixerRouteStripPatch(patch) ||
+        (patch as HistoryMixerTopologyPatch).requiresRouting === true;
+      return !requiresRouting || Boolean(routes);
+    }
     if (!routes) return false;
     const edit = patch.mixer;
     if (edit && Object.keys(patch).length === 1) {
@@ -130,16 +136,19 @@ export function reconcileLiveMixerCommit(
       if (
         edit.type === 'updateChannel' &&
         Object.keys(edit.patch).every((k) =>
-          ['muted', 'solo', 'name', 'outChannel', 'level', 'volume', 'pan'].includes(k),
+          [
+            'muted',
+            'solo',
+            'name',
+            'outChannel',
+            'level',
+            'volume',
+            'pan',
+            'stereoPanMode',
+          ].includes(k),
         )
       ) {
-        if (
-          edit.patch.muted !== undefined ||
-          edit.patch.solo !== undefined ||
-          edit.patch.outChannel !== undefined ||
-          edit.patch.name !== undefined
-        )
-          return true;
+        if (edit.patch.muted !== undefined || edit.patch.solo !== undefined) return true;
         return bridge.hasDynamicReturn?.(edit.channelId) ?? false;
       }
     }

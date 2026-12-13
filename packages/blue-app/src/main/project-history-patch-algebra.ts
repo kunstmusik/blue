@@ -15,6 +15,7 @@ import {
   cloneBlueX7Voice,
   Effect,
   Instrument,
+  Send,
   TrackLayerGroup,
   getProjectParameterCatalog,
   type BlueData,
@@ -35,6 +36,7 @@ import {
   getKnownMixerChannelSnapshotId,
   getMixerEntrySnapshotId,
 } from '../shared/project-editor/identity';
+import { findMixerChannelById } from '../shared/project-editor/patch-mixer-bluelive';
 import { collectAffectedScoreAutomationParameterIds } from './score-automation-runtime-sync';
 import {
   applyTextChange,
@@ -45,6 +47,7 @@ import {
   type ProjectGraphDelta,
 } from './project-history-graph';
 import type { ScalarFieldRecord } from './project-history-memento';
+import { isMixerRouteStripPatch } from './project-runtime-reconciliation';
 
 /**
  * Derives stable changed-target hints from committed patches so replies and
@@ -847,6 +850,41 @@ export function computeStructuralInversePatches(
     }
 
     const mixerPatch = patch.mixer;
+    if (mixerPatch?.type === 'updateChannel' && isMixerRouteStripPatch(patch)) {
+      const channel = findMixerChannelById(data.getMixer(), mixerPatch.channelId);
+      if (!channel) return null;
+      const fields = mixerPatch.patch;
+      inverse.push({
+        mixer: {
+          ...mixerPatch,
+          patch: {
+            ...(fields.name !== undefined && { name: channel.getName() }),
+            ...(fields.outChannel !== undefined && { outChannel: channel.getOutChannel() }),
+            ...(fields.muted !== undefined && { muted: channel.isMuted() }),
+            ...(fields.solo !== undefined && { solo: channel.isSolo() }),
+            ...(fields.level !== undefined && { level: channel.getLevel() }),
+            ...(fields.volume !== undefined && { volume: channel.getVolume() }),
+            ...(fields.pan !== undefined && { pan: channel.getPan() }),
+          },
+        },
+      });
+      continue;
+    }
+    if (
+      mixerPatch?.type === 'updateSend' &&
+      Object.keys(mixerPatch.patch).length === 1 &&
+      mixerPatch.patch.level !== undefined
+    ) {
+      const channel = findMixerChannelById(data.getMixer(), mixerPatch.channelId);
+      const chain =
+        mixerPatch.chain === 'pre' ? channel?.getPreEffects() : channel?.getPostEffects();
+      const send = chain?.find(
+        (entry) => entry instanceof Send && getMixerEntrySnapshotId(entry) === mixerPatch.entryId,
+      );
+      if (!(send instanceof Send)) return null;
+      inverse.push({ mixer: { ...mixerPatch, patch: { level: send.getLevel() } } });
+      continue;
+    }
     if (mixerPatch?.type === 'updateEffect') {
       const effect = findMixerEffect(
         data,
