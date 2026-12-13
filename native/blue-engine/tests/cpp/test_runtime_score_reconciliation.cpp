@@ -2179,7 +2179,7 @@ void testSharedOrchestraOwnersAndTrackOverlay(bool validOriginal) {
   using Result = SharedHarness::Result;
   using Source = SharedHarness::Source;
   if (!Loader::load() || !Loader::initialize() || !Loader::scoreHostApi() ||
-      Loader::csoundGetVersion() != 7010 || !liveOrchestraQualificationEnabled())
+      !liveOrchestraQualificationEnabled())
     return;
   std::string orc = R"(sr = 48000
 ksmps = 64
@@ -2324,7 +2324,7 @@ nchnls = 2
 void testSharedRecoversLaterInitializationFailure() {
   using Loader = CsoundLoader;
   if (!Loader::load() || !Loader::initialize() || !Loader::scoreHostApi() ||
-      Loader::csoundGetVersion() != 7010 || !liveOrchestraQualificationEnabled())
+      !liveOrchestraQualificationEnabled())
     return;
 
   std::string orc = R"(sr = 48000

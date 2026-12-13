@@ -451,11 +451,11 @@ bool StockOrchestraRevision::confirm(csound::CSOUND *cs) noexcept {
     if (address <= 0 || address > maxAddress || occupies(address)) return false;
   }
   if (mixerAddress_ && !list[mixerAddress_]) return false;
-  // Address verification also protects ordinary scheduled playback on stock
-  // versions or audio profiles that have not qualified for private compilation.
+  // CsoundLoader already requires Csound 7. A verified address layout still
+  // supports scheduled playback on audio profiles outside live editing.
   const auto rate = CsoundLoader::csoundGetSr(cs);
   const auto quantum = CsoundLoader::csoundGetKsmps(cs);
-  ready_ = CsoundLoader::csoundGetVersion() == 7010 && CsoundLoader::csoundGetSizeOfMYFLT() == sizeof(double) &&
+  ready_ = CsoundLoader::csoundGetSizeOfMYFLT() == sizeof(double) &&
       (rate == 44100 || rate == 48000) && CsoundLoader::csoundGetChannels(cs, 0) == 2 &&
       quantum >= 1 && quantum <= 1024 && (quantum & (quantum - 1)) == 0;
   return true;

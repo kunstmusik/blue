@@ -3144,7 +3144,7 @@ int main(int argc, char **argv) {
     if (mode == "--shared-playback-host-only") {
       if (!Loader::scoreHostApi() || !Loader::csoundGetSpout) return kCtestSkipReturnCode;
       checkSharedPlaybackOriginalHost();
-      if (Loader::csoundGetVersion() == 7010 && blue::liveOrchestraQualificationEnabled())
+      if (blue::liveOrchestraQualificationEnabled())
         checkSharedOrchestraHelperClock();
       checkSharedAllocationSuppression();
       checkSharedPlaybackAudibleFieldTime();
