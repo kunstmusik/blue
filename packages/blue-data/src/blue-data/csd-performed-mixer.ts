@@ -130,9 +130,9 @@ function changedDestinations(
         ] as const,
     );
   const nextTargets = new Map(destinations(after));
-  return destinations(before).some(
-    ([id, target]) => nextTargets.has(id) && nextTargets.get(id) !== target,
-  );
+  // The graph only includes enabled Sends. A missing destination therefore
+  // includes both disabling and deleting a tap. New taps retain their gate policy.
+  return destinations(before).some(([id, target]) => nextTargets.get(id) !== target);
 }
 
 function referenceGateKey(

@@ -698,7 +698,9 @@ std::unique_ptr<MixerRevisionPublication::RenderPlan> MixerRevisionPublication::
     }
     for (const auto &send : prior.graph.sends) {
       const auto *updated = next->routes->send(send.token);
-      if (send.enabled && updated && updated->enabled && updated->destination != send.destination)
+      // A closed tap no longer executes, so its gate cannot ramp the last
+      // contribution away. Correct the output step without retaining the edge.
+      if (send.enabled && (!updated || !updated->enabled || updated->destination != send.destination))
         next->smoothTopology = true;
     }
   }

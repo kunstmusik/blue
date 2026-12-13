@@ -160,6 +160,9 @@ it.runIf(
           patch,
         });
       }
+      const disabledSend = snapshots.length - 2;
+      const removedSend = snapshots.length;
+      await commit({ type: 'removeChainEntry', channelId: '2', chain: 'post', entryId: id });
       const effectId = getMixerEntrySnapshotId(mixer().getSubChannels()[0]!.getPreEffects()[0]!);
       for (const enabled of [false, true]) {
         await commit({
@@ -229,8 +232,11 @@ it.runIf(
       // A no-op bypass must fail even when wet/dry levels are close.
       const firstBypass = (Number(origin) + actions[bypassEnd - 2]!.frame) * 2;
       const removal = (Number(origin) + actions[bypassEnd]!.frame) * 2;
-      for (const lane of [0, 1]) {
-        expect(native[removal + lane]).toBeCloseTo(native[removal - 2 + lane]!, 14);
+      for (const index of [disabledSend, removedSend, bypassEnd]) {
+        const boundary = (Number(origin) + actions[index]!.frame) * 2;
+        for (const lane of [0, 1]) {
+          expect(native[boundary + lane]).toBeCloseTo(native[boundary - 2 + lane]!, 14);
+        }
       }
       expect(await render(actions.slice(0, bypassEnd), 'ignored-removal')).toBeGreaterThanOrEqual(
         removal,

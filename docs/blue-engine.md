@@ -443,6 +443,12 @@ The fixed mixer remains available to older engines and sessions that cannot
 admit routing. A routing change that the running session cannot apply stays
 pending. See the [routing engine contract](../specs/132-dynamic-mixer-routing/contracts/engine.md).
 
+Disabling or deleting an enabled Send stops that tap on the accepted block.
+The return continues to process any tail. To avoid a click without running
+the old route twice, the mixer starts each Master lane at its last output
+sample and fades the correction to zero over 10 ms. The performed disk CSD
+uses the same boundary. Closing an already disabled Send needs no correction.
+
 Score edits keep the installed strip and effect identities. Blue projects the
 current automation onto matching parameters and takes Extra Render Time from
 the project. Changing the compiled panning configuration requires reopening

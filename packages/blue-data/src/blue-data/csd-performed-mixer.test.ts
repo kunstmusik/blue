@@ -34,6 +34,44 @@ function render(csd: string, directory: string, name: string) {
 }
 
 describe('stock performed mixer reference', () => {
+  it
+    .runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')
+    .each(['disable', 'remove'])(
+    'smooths a Send %s at the edit frame and reaches the exact dry mix after 10 ms',
+    (edit) => {
+      const { data, lead, room, addSend } = makeLiveRoutingFixture();
+      data.getMixer().getSubChannels().push(room);
+      const dry = data.toDiskCSD();
+      addSend(lead, 'Room', 0.5);
+      const closed = data.getMixer().deepCopy('history');
+      const source = closed.getChannels()[0]!;
+      if (edit === 'disable') source.getSends()[0]!.setEnabled(false);
+      else source.getPostEffects().pop();
+      const frame = 384;
+      const csd = buildLiveMixerReference(data, [{ frame, order: 0, mixer: closed }]);
+      const directory = mkdtempSync(join(tmpdir(), 'blue-send-close-'));
+      try {
+        const baseline = render(dry, directory, 'dry');
+        const audio = render(csd, directory, 'edit');
+        for (const lane of [0, 1]) {
+          const index = frame * 2 + lane;
+          const last = audio[index - 2]!;
+          const offset = last - baseline[index]!;
+          expect(Math.abs(offset)).toBeGreaterThan(1e-6);
+          for (const elapsed of [0, 1, 240, 478, 479, 480]) {
+            const i = index + elapsed * 2;
+            expect(audio[i]).toBeCloseTo(
+              baseline[i]! + offset * Math.max(0, 1 - elapsed / 479),
+              13,
+            );
+          }
+        }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
     'opens a disabled startup tap from silence on the first enabled block',
     () => {
