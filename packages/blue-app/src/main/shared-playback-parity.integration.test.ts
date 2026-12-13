@@ -145,6 +145,8 @@ it.runIf(Boolean(enabled)).each(scenarios)(
         options: Parameters<EngineBridge['startSharedPlayback']>[0],
       ) {
         if (priorInput.length) {
+          // These raw warm-up events bypass the live Orchestra address map.
+          expect(options.csd).toMatch(/^[ \t]*instr[ \t]+1\b/m);
           const rows = priorInput.map((fields) => `i${fields.join('\t')}`).join('\n');
           options = { ...options, csd: options.csd.replace('<CsScore>', `<CsScore>\n${rows}\n`) };
         }
@@ -214,9 +216,9 @@ it.runIf(Boolean(enabled)).each(scenarios)(
     if (stemPath && stem) await writeFile(join(directory, stemPath), stem);
     const fixture = createSharedPlaybackProject({ sampleRate, stemPath });
     if (priorInput.length) {
-      // This fixture adds a raw Csound event *after* startup qualification.
-      // It must address a fixed public source, since it bypasses the scheduler
-      // that binds attacks to editable addresses. Preserve the exact body.
+      // A plain BSB can now move to a private address. Give this voice a
+      // global gain dependency to keep its public number for the raw i1.125
+      // warm-up event while retaining the same stereo balance.
       const source = fixture.data
         .getArrangement()
         .getArrangement()
@@ -224,7 +226,8 @@ it.runIf(Boolean(enabled)).each(scenarios)(
       if (!(source.instr instanceof GenericInstrument)) throw new Error('Missing warm-up voice.');
       const fixed = new BlueSynthBuilder();
       fixed.setName(source.instr.getName());
-      fixed.setInstrumentText(source.instr.getText());
+      fixed.setGlobalOrc('giWarmupRightGain = 0.58');
+      fixed.setInstrumentText(source.instr.getText().replace('0.58', 'giWarmupRightGain'));
       source.instr = fixed;
     }
     if (checkImmediate) {

@@ -18,7 +18,9 @@ jobs:
   acoustic:
     name: Stock Csound (${{ matrix.target-id }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    # Includes the real-time Orchestra, mixer and shared playback suites,
+    # plus the legacy sidecar build on Linux.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
