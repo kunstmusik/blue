@@ -362,7 +362,7 @@ describe('MCP write contract (T020)', () => {
     const harness = createHarness({ accessMode: 'read-write' });
     const client = await harness.createClient();
     try {
-      const set = (changes: Record<string, number>) =>
+      const set = (changes: Partial<Record<'sampleRate' | 'ksmps' | 'nchnls', number>>) =>
         client.callTool({
           name: 'set_project_properties',
           arguments: { expected: harness.currentReceipt(), changes },
