@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RuntimeScoreSharedCandidate } from '@blue/engine-client';
 import { expect, it, vi } from 'vite-plus/test';
+import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
 import { createSharedPlaybackStemWav } from '../../../blue-data/src/test-support/shared-playback-project';
 import { EngineBridge } from './engine-bridge';
 import { EngineRuntimeService } from './engine-runtime';
@@ -67,12 +68,9 @@ it.runIf(Boolean(enabled))(
     try {
       const good = join(dir, 'good.wav');
       const unsupported = join(dir, 'unsupported.wav');
-      const bytes = createSharedPlaybackStemWav(48_000);
-      await writeFile(good, bytes);
-      const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      header.setUint32(24, 400_000, true);
-      header.setUint32(28, 1_600_000, true);
-      await writeFile(unsupported, bytes);
+      await writeFile(good, createSharedPlaybackStemWav(48_000));
+      // The prepared reader accepts mono and stereo sources regardless of output layout.
+      await writeFile(unsupported, buildWavBytes(4, 48_000, 16, 16 * 48_000));
 
       const media = (path: string, id: bigint, clip = true) => {
         const filename = new TextEncoder().encode(path.replaceAll('\\', '/'));
