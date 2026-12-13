@@ -6,9 +6,11 @@ export default defineConfig({
   test: {
     ...base.test,
     include: [
-      process.env.BLUE_LIVE_MIXER_DEVICE_PROFILE === '1'
-        ? 'src/main/live-mixer.performance.test.ts'
-        : 'src/main/shared-playback.performance.test.ts',
+      process.env.BLUE_LIVE_ORCHESTRA_DEVICE_PROFILE === '1'
+        ? 'src/main/live-orchestra.performance.test.ts'
+        : process.env.BLUE_LIVE_MIXER_DEVICE_PROFILE === '1'
+          ? 'src/main/live-mixer.performance.test.ts'
+          : 'src/main/shared-playback.performance.test.ts',
     ],
     tagsFilter: ['performance && real-engine'],
     fileParallelism: false,

@@ -138,6 +138,72 @@ edit timing. Preparing a project produces a **prepared** result. A passing
 profile requires a complete device capture and stock-reference PCM comparison.
 [Device workload and evidence format](../specs/130-live-mixer-effects/quickstart.md#physical-mixer-workload)
 
+### Measure edits to a running Orchestra
+
+Prepare the matched 44.1 and 48 kHz projects, each with two sources, 48 delay
+inserts, held notes and repeating Clips. Use the same packaged build and
+physical output for the unchanged and edited passes.
+
+```sh
+export BLUE_LIVE_ORCHESTRA_DEVICE_PROFILE=1
+export BLUE_LIVE_ORCHESTRA_DEVICE_EVIDENCE_DIR=/absolute/path/to/orchestra-device-run
+BLUE_LIVE_ORCHESTRA_DEVICE_MODE=prepare pnpm --filter @blue/app test:performance:engine
+BLUE_LIVE_ORCHESTRA_DEVICE_MODE=verify pnpm --filter @blue/app test:performance:engine
+```
+
+Preparation writes a fixture in `workload/44100` and `workload/48000`, plus
+the edit bodies, an instrument to import, the original disk CSD and a
+manifest. The manifest fixes the project hash, the logical startup
+reservations and the expected edit outcomes. Record Score, Clips and shared
+playback separately in Render on Play and Always On. For each combination,
+use `<rate>/<profile>/<lifetime>` with `score`, `clips` or `shared` and
+`renderOnPlay` or `alwaysOn`. Store packaged build, Csound version,
+plugin and driver information in `machine.json` next to the hardware
+calibration. Use matched stereo at ksmps 64 with 512 frames and the smallest
+supported device buffer. If the smallest equals 512, record the single
+configuration once.
+
+In each buffer folder save cold-start data as `cold-start.json` and the
+separate warmup as `warmup.json`. Record eight measured passes in pairs,
+alternating which member goes first. The first four folders are
+`pass-1-unchanged`, `pass-2-edited`, `pass-3-edited`, and
+`pass-4-unchanged`. Repeat the same order for passes five through eight.
+Keep the driver clock and audio configuration fixed across the pairs.
+
+On edited passes, import the cold instrument at address 3 and schedule a
+new attack. Use the supplied one-shot Clip or add the corresponding p1 to
+a future Score note. Apply the replacement to instrument 2 while the
+initial sound is held. Try the invalid body and confirm it leaves the
+replacement audible. Undo the rejected draft, then Undo and Redo the
+applied edit. Retire address 3 and record one cancelled preparation. Record
+an admitted mixer operation during the performance and allow all releases
+to finish. Keep the matched steady CPU intervals for both members.
+
+Each pass uses `observation.json`, `master.bluemast`, its
+`.actions.json` sidecar and `driver.json`, with paths to the raw
+observations and accepted project snapshots. Set
+`BLUE_SHARED_PLAYBACK_CAPTURE_PATH` to the Master file and use the
+existing native CPU window variables below. The callback trace needs
+independent anchors at frame zero and the end of the native capture. On
+macOS the AUHAL adapter can also check the captured device samples.
+
+The packaged action sidecar records accepted Orchestra boundaries and
+authored bodies. A qualified bench adapter must still supply raw preparation
+timings, requested and accepted definition IDs, rejected and cancelled
+requests, and the first eligible native block. Normalize those observations
+to the `edits.json` receipt list described by
+[`OrchestraDeviceEdit`](../packages/blue-app/src/test-support/live-orchestra-device-evidence.ts).
+Record the actual source and mixer actions and any revised project snapshots
+using the `Observation` fields of the
+[verification workload](../packages/blue-app/src/main/live-orchestra.performance.test.ts).
+
+The verifier compares the native master and a clean stock CSD sample for
+sample from frame zero through the tail. It reports callback continuity,
+deadline misses, edit timing, resource high-water marks and paired CPU
+overhead. Fixture preparation reports **prepared**. Missing physical or
+native observations leave the profile **inconclusive** and keep it outside
+the qualified set.
+
 #### macOS CoreAudio capture
 
 Use an isolated Mac test session with built-in stereo output at 48 kHz. This

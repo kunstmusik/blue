@@ -195,3 +195,24 @@ test('selects one physical workload and keeps fixture preparation separate from 
     /absolute/,
   );
 });
+
+test('selects the 12 physical Orchestra profiles and writes each rate fixture once', () => {
+  const env = {
+    BLUE_LIVE_ORCHESTRA_DEVICE_PROFILE: '1',
+    BLUE_LIVE_ORCHESTRA_DEVICE_EVIDENCE_DIR: tmpdir(),
+  };
+  assert.deepEqual(resolveDeviceProfile('engine', env), {
+    prefix: 'BLUE_LIVE_ORCHESTRA_DEVICE',
+    mode: 'verify',
+    evidence: tmpdir(),
+    directory: 'live-orchestra-device',
+    cases: 12,
+  });
+  assert.equal(
+    resolveDeviceProfile('engine', { ...env, BLUE_LIVE_ORCHESTRA_DEVICE_MODE: 'prepare' }).cases,
+    2,
+  );
+  for (const other of ['BLUE_SHARED_PLAYBACK_DEVICE_PROFILE', 'BLUE_LIVE_MIXER_DEVICE_PROFILE']) {
+    assert.throws(() => resolveDeviceProfile('engine', { ...env, [other]: '1' }), /one physical/);
+  }
+});

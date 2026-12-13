@@ -77,9 +77,15 @@ export function resolveDeviceProfile(suite, env = process.env) {
   if (suite !== 'engine') return null;
   const shared = env.BLUE_SHARED_PLAYBACK_DEVICE_PROFILE === '1';
   const mixer = env.BLUE_LIVE_MIXER_DEVICE_PROFILE === '1';
-  if (shared && mixer) throw new Error('Select one physical device workload per run');
-  if (!shared && !mixer) return null;
-  const prefix = shared ? 'BLUE_SHARED_PLAYBACK_DEVICE' : 'BLUE_LIVE_MIXER_DEVICE';
+  const orchestra = env.BLUE_LIVE_ORCHESTRA_DEVICE_PROFILE === '1';
+  const count = [shared, mixer, orchestra].filter(Boolean).length;
+  if (count > 1) throw new Error('Select one physical device workload per run');
+  if (!count) return null;
+  const prefix = shared
+    ? 'BLUE_SHARED_PLAYBACK_DEVICE'
+    : mixer
+      ? 'BLUE_LIVE_MIXER_DEVICE'
+      : 'BLUE_LIVE_ORCHESTRA_DEVICE';
   const mode = env[prefix + '_MODE'] ?? 'verify';
   if (!['prepare', 'verify'].includes(mode))
     throw new Error(prefix + '_MODE must be prepare or verify');
@@ -90,8 +96,8 @@ export function resolveDeviceProfile(suite, env = process.env) {
     prefix,
     mode,
     evidence,
-    directory: shared ? 'engine-device' : 'live-mixer-device',
-    cases: shared ? (mode === 'prepare' ? 2 : 4) : mode === 'prepare' ? 1 : 6,
+    directory: shared ? 'engine-device' : mixer ? 'live-mixer-device' : 'live-orchestra-device',
+    cases: mode === 'prepare' ? (mixer ? 1 : 2) : shared ? 4 : mixer ? 6 : 12,
   };
 }
 
