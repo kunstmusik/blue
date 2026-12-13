@@ -541,6 +541,12 @@ requireSubstring(
 );
 requireSubstring(
   '.github/workflows/release.yml',
+  '[Installation guide](https://kunstmusik.github.io/blue/manual/${GITHUB_REF_NAME}/installation.html)',
+  'RELEASE_INSTALLATION_GUIDE',
+  'release.yml must link to the installation chapter for the exact release tag',
+);
+requireSubstring(
+  '.github/workflows/release.yml',
   'consolidated/blue-*.dmg',
   'RELEASE_PUBLISH_DMG',
   'release.yml must publish the standardized macOS DMG',

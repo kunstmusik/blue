@@ -350,19 +350,24 @@ function getPageLinkPaths(page, basePublicUrl) {
 
 async function verifyEditionPages(root, pages, inventory) {
   for (const edition of inventory) {
-    const editionPath = resolvePublicUrlToPath(root, edition.fixedUrl);
-    const page = pages.get(editionPath);
-    if (!page) throw new Error(`Missing fixed edition page: ${edition.fixedUrl}`);
+    // Release notes and the product site link directly to this chapter.
+    const urls = [edition.fixedUrl];
+    if (edition.section === 'manual') urls.push(edition.fixedUrl + 'installation.html');
+    for (const url of urls) {
+      const editionPath = resolvePublicUrlToPath(root, url);
+      const page = pages.get(editionPath);
+      if (!page) throw new Error(`Missing fixed edition page: ${url}`);
 
-    if (page.sourceShaMetadata.length !== 1 || page.sourceShaMetadata[0] !== edition.sourceSha) {
-      throw new Error(
-        `Edition ${edition.fixedUrl} must have one blue-source-sha meta tag matching ${edition.sourceSha}`,
-      );
-    }
-    if (!page.bodyText.includes(edition.sourceSha)) {
-      throw new Error(
-        `Edition ${edition.fixedUrl} must show source SHA ${edition.sourceSha} in visible body text`,
-      );
+      if (page.sourceShaMetadata.length !== 1 || page.sourceShaMetadata[0] !== edition.sourceSha) {
+        throw new Error(
+          `Edition ${url} must have one blue-source-sha meta tag matching ${edition.sourceSha}`,
+        );
+      }
+      if (!page.bodyText.includes(edition.sourceSha)) {
+        throw new Error(
+          `Edition ${url} must show source SHA ${edition.sourceSha} in visible body text`,
+        );
+      }
     }
   }
 }

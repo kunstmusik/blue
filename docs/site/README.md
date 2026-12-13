@@ -34,8 +34,11 @@ independently of those rows.
    and its tag resolves to the full source SHA. For a preview, use a commit
    reachable from `origin/develop`.
 2. Append the row. Include the version and channel in its display label.
-3. To recommend it, set `recommended.desktop` to the new key. Link the release
-   notes to `https://kunstmusik.github.io/blue/manual/<key>/`.
+3. To recommend it, set `recommended.desktop` to the new key.
+4. After the Pages deployment, open the Installation guide link from the
+   GitHub release. The release workflow uses the complete tag, including
+   the leading `v`, in `https://kunstmusik.github.io/blue/manual/<tag>/installation.html`.
+   Confirm the page shows the tagged source revision before announcing the release.
 
 ### Add a tooling edition
 

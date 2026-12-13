@@ -348,7 +348,7 @@ jobs:
             echo "   \`\`\`"
             echo "3. Open Blue from \`/Applications\`. (If the alert already appeared, click **Cancel**—not **Move to Trash**—ensure no earlier \`Blue\` process is still running, run the command above, and reopen Blue.)"
             echo ""
-            echo "See the [Installation guide](https://kunstmusik.github.io/blue/manual/installation.html) for details."
+            echo "See the [Installation guide](https://kunstmusik.github.io/blue/manual/${GITHUB_REF_NAME}/installation.html) for details."
             echo ""
             echo "**Windows**: the installer is unsigned. SmartScreen will show \"Windows protected your PC.\" Click **More info → Run anyway**."
             echo ""
