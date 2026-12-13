@@ -86,7 +86,7 @@ export function makeLiveMixerFixture(width = 2) {
   return { data, channel, steady, echo, send, shape, returned, master, makeEffect };
 }
 
-/** Builds a verified mono Track with impulses on the edit and tail-expiry sample frames. */
+/** Builds a verified mono Track with impulses before and after the edit fades. */
 export function makeLiveMixerMonoFixture(filePath: string) {
   const data = new BlueData();
   const properties = data.getProjectProperties();
@@ -97,7 +97,7 @@ export function makeLiveMixerMonoFixture(filePath: string) {
   properties.zeroDbFS = properties.diskZeroDbFS = '1';
 
   const frame = 384;
-  const expiry = frame + 480_000;
+  const expiry = frame + 960;
   const frameCount = expiry + 64;
   const bytes = buildWavBytes(1, 48_000, 16, frameCount);
   const pcm = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);

@@ -110,7 +110,7 @@ describe('mono clip panning mixer stage CSD (Spec 112 T072)', () => {
     const manifest = monoObservationManifest();
     const before = data.toRealtimePlaybackCSD(undefined, false, manifest, {});
     expect(extractBlueMixer(before.csdText)).toMatch(
-      /kMixStereo blueMixerStereo 0, 1\nif kMixStereo == 0 then/,
+      /kMixStereo blueMixerStereo 0, 1.*?kBlueSmoothTopology = 1.*?if kMixStereo == 0 then/s,
     );
     const effect = new Effect();
     effect.setCode('aout1 = ain1\naout2 = ain2 * -1');

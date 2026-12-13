@@ -13,10 +13,12 @@ import { buildLiveMixerReference } from './csd-performed-mixer';
 import { makeLiveMixerFixture, makeLiveMixerMonoFixture } from './live-mixer-test-fixtures';
 import { buildSharedPlaybackReference } from './shared-playback-reference';
 import { Effect } from '../mixer/effect';
+import { makeLiveRoutingFixture } from './live-routing-fixtures';
 
 const stock = spawnSync('csound', ['--version'], { encoding: 'utf8' });
 const supportsReference =
-  stock.status === 0 && /Csound version 7\.0 \(double samples\)/.test(stock.stdout + stock.stderr);
+  stock.status === 0 &&
+  /Csound version 7\.[0-9]+(?:\.[0-9]+)? \(double samples\)/.test(stock.stdout + stock.stderr);
 
 function render(csd: string, directory: string, name: string) {
   const csdPath = join(directory, name + '.csd');
@@ -32,6 +34,63 @@ function render(csd: string, directory: string, name: string) {
 }
 
 describe('stock performed mixer reference', () => {
+  it.runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'opens a disabled startup tap from silence on the first enabled block',
+    () => {
+      const { data, lead, room, addSend } = makeLiveRoutingFixture();
+      data.getMixer().getSubChannels().push(room);
+      const send = addSend(lead, 'Room', 0.5);
+      const open = data.getMixer().deepCopy('history');
+      const wet = data.toDiskCSD();
+      send.setEnabled(false);
+      const frame = 384;
+      const csd = buildLiveMixerReference(data, [{ frame, order: 0, mixer: open }]);
+      const directory = mkdtempSync(join(tmpdir(), 'blue-route-gate-'));
+      try {
+        const dry = render(data.toDiskCSD(), directory, 'closed');
+        const full = render(wet, directory, 'open');
+        const ramp = render(csd, directory, 'ramp');
+        const i = full.findIndex((sample, index) => index >= frame * 2 && sample !== dry[index]);
+        expect(i).toBeGreaterThanOrEqual(frame * 2);
+        expect(i).toBeLessThan((frame + 16) * 2);
+        expect(ramp[i]! - dry[i]!).toBeCloseTo(((full[i]! - dry[i]!) * 16) / (48000 * 0.005), 12);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+  it.runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'renders an added return and independent Sends at the accepted block in one stock CSD',
+    () => {
+      expect(supportsReference).toBe(true);
+      const { data, lead, steady, room, roomEffect, addSend } = makeLiveRoutingFixture();
+      roomEffect.setCode('aout1 = ain1 * 0.5\naout2 = ain2 * -0.125');
+      room.getPreEffects().push(roomEffect);
+      data.getMixer().getSubChannels().push(room);
+      addSend(lead, 'Room', 0.25);
+      addSend(steady, 'Room', 0.125);
+      const edited = data.getMixer().deepCopy('history');
+      data.getMixer().getSubChannels().length = 0;
+      lead.getPostEffects().length = 0;
+      steady.getPostEffects().length = 0;
+      const frame = 384;
+      const performed = buildLiveMixerReference(data, [{ frame, order: 0, mixer: edited }]);
+      const directory = mkdtempSync(join(tmpdir(), 'blue-route-reference-'));
+      try {
+        const dry = render(data.toDiskCSD(), directory, 'dry');
+        const mixed = render(performed, directory, 'performed');
+        expect(mixed).toHaveLength(dry.length);
+        expect(mixed.slice(0, frame * 2)).toEqual(dry.slice(0, frame * 2));
+        expect(mixed.slice(frame * 2, (frame + 16) * 2)).not.toEqual(
+          dry.slice(frame * 2, (frame + 16) * 2),
+        );
+        expect(performed.match(/^aRefWet1, aRefWet2 BlueReferenceEffect0 /gm)).toHaveLength(1);
+        expect(performed).not.toContain('blueMixerRoute');
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
   it.runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
     'preserves Csound macro names while privatizing a dependency of the same name',
     () => {
@@ -116,7 +175,7 @@ describe('stock performed mixer reference', () => {
         const changed = render(csd, directory, 'performed');
         expect(changed.length).toBe(direct.length);
         const firstDifference = changed.findIndex((sample, index) => sample !== direct[index]);
-        expect(Math.floor(firstDifference / 2)).toBe(frame);
+        expect(Math.floor(firstDifference / 2)).toBe(frame + 1);
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
@@ -124,7 +183,7 @@ describe('stock performed mixer reference', () => {
   );
 
   it.runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
-    'uses the authored mono panner at the first block after the stereo tail expires',
+    'returns to the authored mono panner after removing a stereo effect',
     () => {
       expect(supportsReference).toBe(true);
       const directory = mkdtempSync(join(tmpdir(), 'blue-mixer-mono-'));
@@ -142,10 +201,8 @@ describe('stock performed mixer reference', () => {
           [{ frame, order: 0, mixer: removed.getMixer() }],
           manifest,
         );
-        const samples = render(ref, directory, 'mono-tail-expiry');
-        const tailRatio = samples[(expiry - 16) * 2 + 1]! / samples[(expiry - 16) * 2]!;
+        const samples = render(ref, directory, 'mono-panner-after-removal');
         const monoRatio = samples[expiry * 2 + 1]! / samples[expiry * 2]!;
-        expect(tailRatio).toBeCloseTo(0.5, 14);
         expect(monoRatio).toBeCloseTo(Math.tan(Math.PI / 8), 14);
       } finally {
         rmSync(directory, { recursive: true, force: true });
@@ -154,7 +211,7 @@ describe('stock performed mixer reference', () => {
   );
 
   it.runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
-    'holds a detached file selector during its tail and reads the current value on Undo',
+    'freezes a removed effect’s file selector during its fade and reads the current value on Undo',
     () => {
       expect(supportsReference).toBe(true);
       const { data, echo } = makeLiveMixerFixture();
@@ -196,7 +253,7 @@ describe('stock performed mixer reference', () => {
         const leaked = render(earlyWrite, directory, 'early-write');
         expect(actual.length).toBe(stale.length);
         expect(Math.floor(actual.findIndex((sample, index) => sample !== stale[index]) / 2)).toBe(
-          reattach.frame,
+          reattach.frame + 1,
         );
         const firstLeak = Math.floor(
           actual.findIndex((sample, index) => sample !== leaked[index]) / 2,
@@ -209,7 +266,7 @@ describe('stock performed mixer reference', () => {
     },
   );
 
-  it('retains direct state across removal and restoration while scheduling owner controls', () => {
+  it('retains direct state across bypass and re-enable while scheduling owner controls', () => {
     const { data, echo } = makeLiveMixerFixture();
     const parameter = new Parameter();
     parameter.setName('mix');
@@ -220,19 +277,110 @@ describe('stock performed mixer reference', () => {
     ]);
     echo.addParameter(parameter);
     echo.setCode(echo.getCode().replace('aout1 =', 'aout1 = <mix> *'));
-    const removed = data.deepCopy('history');
-    removed.getMixer().getChannels()[0]!.getPreEffects().shift();
+    const bypassed = data.deepCopy('history');
+    (bypassed.getMixer().getChannels()[0]!.getPreEffects()[0] as Effect).setEnabled(false);
     const csd = buildLiveMixerReference(data, [
-      { frame: 384, order: 0, mixer: removed.getMixer() },
+      { frame: 384, order: 0, mixer: bypassed.getMixer() },
       { frame: 960, order: 0, mixer: data.getMixer() },
     ]);
     expect(csd.match(/aRefWet1, aRefWet2 BlueReferenceEffect0 /g)).toHaveLength(1);
-    expect(csd).toContain('aRefIn1 = 0');
     expect(csd).toContain('aRefGain BlueReferenceFadeOut');
     expect(csd).toContain('gkBlueReferenceEffect0_0 = gkBlueReferenceDesired0');
     expect(csd).toContain('giBlueReferenceLane0_0 ftgen');
     expect(data.toDiskCSD()).toContain('Param: mix');
   });
+
+  it('marks only the move and return removal boundaries for topology smoothing', () => {
+    const { data } = makeLiveMixerFixture();
+    const bypassed = data.getMixer().deepCopy('history');
+    const chain = bypassed.getChannels()[0]!.getPreEffects();
+    (chain[0] as Effect).setEnabled(false);
+    const reordered = bypassed.deepCopy('history');
+    const reorderedChain = reordered.getChannels()[0]!.getPreEffects();
+    const moved = reorderedChain.pop()!;
+    reorderedChain.unshift(moved);
+    const removedReturn = reordered.deepCopy('history');
+    removedReturn.getChannels()[0]!.getSends()[0]!.setSendChannel('Master');
+    removedReturn.getSubChannels().length = 0;
+    const csd = buildLiveMixerReference(data, [
+      { frame: 384, order: 0, mixer: bypassed },
+      { frame: 576, order: 0, mixer: reordered },
+      { frame: 768, order: 0, mixer: removedReturn },
+    ]);
+    expect(csd).toContain('kBlueSmoothTopology = (kRefFrame == 576 || kRefFrame == 768) ? 1 : 0');
+  });
+
+  it('keeps a processor bypassed when an edit also moves it and removes its former strip', () => {
+    const { data } = makeLiveMixerFixture();
+    const bypassed = data.getMixer().deepCopy('history');
+    const moved = bypassed.getSubChannels()[0]!.getPreEffects()[0] as Effect;
+    moved.setEnabled(false);
+    bypassed.getMaster().getPreEffects().push(moved);
+    bypassed.getChannels()[0]!.getSends()[0]!.setSendChannel('Master');
+    bypassed.getSubChannels().length = 0;
+    const enabled = bypassed.deepCopy('history');
+    (enabled.getMaster().getPreEffects()[0] as Effect).setEnabled(true);
+
+    const performed = buildLiveMixerReference(data, [
+      { frame: 384, order: 0, mixer: bypassed },
+      { frame: 560, order: 0, mixer: enabled },
+    ]);
+    const processorCalls = (csd: string) =>
+      csd.match(/aRefWet1, aRefWet2 BlueReferenceEffect\d+ /g);
+    expect(processorCalls(performed)).toEqual(processorCalls(buildLiveMixerReference(data, [])));
+    expect(performed).toContain('aRefGain BlueReferenceFadeIn kRefFrame + aRefSample, 560, 0');
+  });
+
+  it.runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'crossfades through dry audio in 10 ms, pauses bypassed DSP, and initializes fresh DSP on Undo',
+    () => {
+      const { data, channel, master } = makeLiveMixerFixture();
+      const voice = data.getArrangement().getArrangement()[0]!.instr as GenericInstrument;
+      voice.setText('aSignal init 0.25\nblueMixerOut aSignal, aSignal');
+      data.getGlobalOrcSco().setGlobalSco('i 1 0 0.06');
+      master.getPostEffects().length = 0;
+      data.getMixer().getSubChannels().length = 0;
+      channel.setLevel(0);
+      const effect = new Effect();
+      effect.setCode(
+        'kCount init 0\nkCount += 1\naout1 = ain1 * kCount * 0.005\naout2 = ain2 * kCount * 0.005',
+      );
+      channel.getPreEffects().splice(0, channel.getPreEffects().length, effect);
+      const bypassed = data.getMixer().deepCopy('history');
+      (bypassed.getChannels()[0]!.getPreEffects()[0] as Effect).setEnabled(false);
+      const removed = data.getMixer().deepCopy('history');
+      removed.getChannels()[0]!.getPreEffects().length = 0;
+      const offFrame = 384;
+      const fadeFrames = 480;
+      const onFrame = 1376;
+      const applied = (mixer: typeof removed) =>
+        buildLiveMixerReference(data, [
+          { frame: offFrame, order: 0, mixer },
+          { frame: onFrame, order: 0, mixer: data.getMixer() },
+        ]);
+      const directory = mkdtempSync(join(tmpdir(), 'blue-mixer-crossfade-'));
+      try {
+        const full = render(buildLiveMixerReference(data, []), directory, 'full');
+        const paused = render(applied(bypassed), directory, 'bypassed');
+        const fresh = render(applied(removed), directory, 'removed');
+        for (const rendered of [paused, fresh]) {
+          expect(rendered[offFrame * 2]).toBe(full[offFrame * 2]);
+          expect(rendered[(offFrame + fadeFrames - 1) * 2]).toBe(0.25);
+          expect(rendered[(onFrame - 1) * 2]).toBe(0.25);
+          expect(rendered[onFrame * 2]).toBe(0.25);
+        }
+        const midpoint = offFrame + fadeFrames / 2;
+        const wetGain = (fadeFrames - 1 - (midpoint - offFrame)) / (fadeFrames - 1);
+        expect(paused[midpoint * 2]).toBeCloseTo(0.25 + (full[midpoint * 2]! - 0.25) * wetGain, 14);
+        const after = (onFrame + fadeFrames) * 2;
+        const pausedFrames = onFrame - (offFrame + fadeFrames);
+        expect(paused[after]).toBe(full[after - pausedFrames * 2]);
+        expect(fresh[after]).toBe(full[after - onFrame * 2]);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
     'performs no-edit numeric automation on the current block with projected tempo and duplicate points',

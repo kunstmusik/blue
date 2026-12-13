@@ -26,6 +26,8 @@ export interface LiveMixerCompileOptions {
   readonly coldBank?: boolean;
   /** Also emits reusable instrument slots when supported by the native host. */
   readonly coldInstrumentBank?: boolean;
+  /** Emit the scheduled routing path when the engine negotiates it. */
+  readonly routing?: boolean;
   /** Stock Score automation channels compiled at shared audio startup, in instrument order. */
   readonly sharedEffectAutomation?: readonly string[];
 }
@@ -111,6 +113,60 @@ export interface LiveMixerSite {
   readonly entries: readonly LiveMixerEntry[];
 }
 
+/** One startup strip and its allocated native routing slot. */
+export interface LiveMixerRouteStrip {
+  /** Session-local project ID independent of the strip name. */
+  readonly id: string;
+  /** Native strip slot. Its two processor sites are slot times two, followed by the Post site. */
+  readonly slot: number;
+  /** Strip role determines which parts of the routing schedule can move. */
+  readonly role: 'source' | 'return' | 'master';
+  /** Saved display name. */
+  readonly name: string;
+  /** Destination strip slot, or null for the Master terminal. */
+  readonly output: number | null;
+  /** Position among strips of the same role in the authored project. */
+  readonly ordinal: number;
+  /** Initial level in decibels. */
+  readonly levelDb: number;
+  /** Initial normalized pan position. */
+  readonly pan: number;
+  /** Initial output gate target. */
+  readonly gate: 0 | 1;
+  /** Csound meter key shared with the ordinary mixer. */
+  readonly meterKey: string;
+}
+
+/** Startup identity and control binding of an active Send. */
+export interface LiveMixerRouteSend {
+  /** Session-local Send identity. */
+  readonly id: string;
+  /** Token used in a native site schedule. */
+  readonly token: number;
+  /** Target strip slot. */
+  readonly destination: number;
+  /** Whether the tap contributes signal in the startup graph. */
+  readonly enabled: boolean;
+  /** Initial finite linear gain. */
+  readonly amount: number;
+  /** Initial Send gate target. */
+  readonly gate: 0 | 1;
+  /** Startup automation channel if the Send's amount was compiled. */
+  readonly amountChannel?: string;
+}
+
+/** Negotiated startup projection for the running mixer routing owner. */
+export interface LiveMixerRoutingManifest {
+  /** Version of the native routing manifest. */
+  readonly version: 1;
+  /** Strip identities for named ingress that the installed source code can still address. */
+  readonly namedIngress: readonly string[];
+  /** Startup strips, in authored order with their fixed startup slots. */
+  readonly strips: readonly LiveMixerRouteStrip[];
+  /** Startup Sends with tokens and their initial controls. */
+  readonly sends: readonly LiveMixerRouteSend[];
+}
+
 /** Detached mixer projection delivered with the interactive startup CSD. */
 export interface LiveMixerManifest {
   /** Number of audio channels in each generated mixer bus. */
@@ -121,6 +177,8 @@ export interface LiveMixerManifest {
   readonly reactivatableSlots: readonly number[];
   /** Whether this CSD includes a reusable instrument bank as well as its startup effect objects. */
   readonly coldInstrumentBank: boolean;
+  /** Scheduled routing projection, when explicitly negotiated. */
+  readonly routing?: LiveMixerRoutingManifest;
   /** Exact comparison key including authored order, definitions, control values, and automation. */
   readonly fingerprint: string;
 }
@@ -637,8 +695,12 @@ export function getLiveMixerStartupMarkers(plan: LiveMixerPlan): string {
     lines.push([';@blue-live-mixer-reactivate', ...plan.manifest.reactivatableSlots].join(' '));
   }
 
+  const routeSends = new Map(plan.manifest.routing?.sends.map(({ id, token }) => [id, token]));
   for (const site of plan.manifest.sites) {
-    const slots = site.entries.flatMap(({ slot }) => (slot === null ? [] : [slot]));
+    const slots = site.entries.flatMap((entry) => {
+      const slot = entry.slot ?? (entry.kind === 'send' ? routeSends.get(entry.id) : undefined);
+      return slot === undefined ? [] : [slot];
+    });
     lines.push([';@blue-live-mixer-site', ...slots].join(' '));
   }
   lines.push(

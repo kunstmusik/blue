@@ -98,12 +98,13 @@ describe('scheduled live Orchestra layout', () => {
     },
   );
 
-  it('reserves disabled rows while preserving their existing strip or Master fallback', () => {
+  it('reserves disabled rows with associated strips independently of display names', () => {
     const { data } = makeLiveOrchestraFixture({ includeLead: false });
     const arrangement = data.getArrangement();
-    for (const id of ['2', '3']) {
+    for (const id of ['2', '3', '4']) {
       arrangement.addInstrumentWithId(new GenericInstrument(), id);
       arrangement.getArrangement().at(-1)!.enabled = false;
+      if (id === '4') continue;
       const channel = new Channel();
       channel.setName(id === '2' ? id : 'Renamed');
       channel.setAssociation(id);
@@ -118,8 +119,10 @@ describe('scheduled live Orchestra layout', () => {
     });
     expect(plan.definitions.find((d) => d.publicId === 3)).toMatchObject({
       dormant: true,
-      route: ['ga_bluesub_Master_0', 'ga_bluesub_Master_1'],
+      route: ['ga_bluemix_2_0', 'ga_bluemix_2_1'],
     });
+    expect(plan.definitions.find((d) => d.publicId === 4)).toBeUndefined();
+    expect(plan.inactivePublicIds).toContain(4);
   });
 
   it('does not move the stock mixer across a sounding instrument to reserve a disabled label', () => {
@@ -643,7 +646,7 @@ describe('scheduled live Orchestra layout', () => {
     data.getArrangement().getArrangement()[2]!.enabled = false;
     const plan = prepare(data).startup.liveOrchestra!;
     expect(plan.inactivePublicIds).toEqual([3]);
-    expect(plan.definitions[1]!.route).toEqual(['ga_bluesub_Master_0', 'ga_bluesub_Master_1']);
+    expect(plan.definitions[1]!.route).toEqual(['ga_bluemix_1_0', 'ga_bluemix_1_1']);
     expect(plan.definitions[0]!.body).toBe(drums.getText());
     expect(plan.definitions[0]!.route?.[0]).toMatch(/^ga_bluemix_\d+_0$/);
     expect(Object.isFrozen(plan.definitions[0]!.route)).toBe(true);

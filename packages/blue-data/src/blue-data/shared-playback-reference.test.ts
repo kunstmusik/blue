@@ -453,8 +453,11 @@ describe('stock performed Score reference', () => {
         undefined,
         warmup,
       ).csdText;
-      expect(edited.split(binding)).toHaveLength(4);
+      // The original automation owner survives the move. Undo and Paste
+      // both allocate a fresh processor with a current transport clock.
+      expect(edited.split(binding)).toHaveLength(3);
       expect(edited).toMatch(/gkBlueReferenceEffect1_0 = gkBlueReferenceDesired\d+/);
+      expect(edited).toMatch(/gkBlueReferenceEffect2_0 = gkBlueReferenceDesired\d+/);
       expect(edited).toMatch(/giBlueReferenceLane\d+_0 ftgen/);
 
       const dir = mkdtempSync(join(tmpdir(), 'blue-reference-mixer-stock-clock-'));
@@ -536,13 +539,18 @@ describe('stock performed Score reference', () => {
         const late = render(timeline(pasteFrame + quantum), 'late-paste', directory);
         expect(actual).toHaveLength(endFrame * 2);
         const expected = beforePaste.map((sample, index) => {
-          const frame = Math.floor(index / 2 / quantum) * quantum;
-          return index % 2 === 0 && frame >= pasteFrame
-            ? sample * (0.25 + (frame / framesPerBeat) * 0.5)
-            : sample;
+          const sampleFrame = Math.floor(index / 2);
+          const blockFrame = Math.floor(sampleFrame / quantum) * quantum;
+          if (index % 2 !== 0 || blockFrame < pasteFrame) return sample;
+          const wet = sample * (0.25 + (blockFrame / framesPerBeat) * 0.5);
+          if (blockFrame >= pasteFrame + 480) return wet;
+          const progress = Math.min(1, (sampleFrame - pasteFrame) / 479);
+          return sample + (wet - sample) * progress;
         });
         expect(actual).toEqual(expected);
-        expect(actual.findIndex((sample, index) => sample !== late[index])).toBe(pasteFrame * 2);
+        expect(actual.findIndex((sample, index) => sample !== late[index])).toBe(
+          (pasteFrame + 1) * 2,
+        );
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }

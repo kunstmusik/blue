@@ -39,8 +39,22 @@ export type {
   LiveMixerEffectDefinition,
   LiveMixerEntry,
   LiveMixerManifest,
+  LiveMixerRouteSend,
+  LiveMixerRouteStrip,
+  LiveMixerRoutingManifest,
   LiveMixerSite,
 } from './mixer/live-mixer-plan';
+export {
+  buildLiveRoutingPlan,
+  projectLiveRoutingMixer,
+  validateLiveRouting,
+} from './mixer/live-routing-plan';
+export type {
+  LiveRoutingIssue,
+  LiveRoutingPlan,
+  LiveRoutingSend,
+  LiveRoutingStrip,
+} from './mixer/live-routing-plan';
 export type { BlueDataObject, BlueDataObjectStatic } from './blue-data-object';
 export type { CopyMode, DeepCopyable, HistoryCopyable } from './deep-copyable';
 export { BLUE_VERSION } from './blue-constants';

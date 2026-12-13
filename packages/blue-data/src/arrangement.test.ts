@@ -158,8 +158,28 @@ describe('blueMixerOut conversion', () => {
     const instrument = new GenericInstrument();
     instrument.setText(call);
     arrangement.addInstrument(instrument, '1');
-    return arrangement.generateOrchestra(new CompileData(arrangement, new Tables()), mixer);
+    const compileData = new CompileData(arrangement, new Tables());
+    for (const [index, channel] of mixer.getAllSourceChannels().entries()) {
+      compileData.getChannelIdAssignments().set(channel, index);
+    }
+    return arrangement.generateOrchestra(compileData, mixer);
   }
+
+  it('uses the associated Orchestra strip after its user-facing name changes', () => {
+    const mixer = new Mixer();
+    const strip = new Channel();
+    strip.setName('Sustaining lead');
+    strip.setAssociation('1');
+    const legacy = new Channel();
+    legacy.setName('1');
+    mixer.getChannels().push(legacy, strip);
+
+    const result = orchestra('blueMixerOut aL, aR', mixer);
+    expect(result).toMatch(/ga_bluemix_1_0\s*\+=\s*aL/);
+    expect(result).not.toContain('ga_bluesub_Master');
+    mixer.getChannels().pop();
+    expect(orchestra('blueMixerOut aL, aR', mixer)).toMatch(/ga_bluemix_0_0\s*\+=\s*aL/);
+  });
 
   it.each([
     'blueMixerOut asig, asig',

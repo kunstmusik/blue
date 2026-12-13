@@ -1,5 +1,6 @@
 import type { BlueData } from '../blue-data';
 import type { PerformedMixerProgram } from './csd-performed-mixer';
+import { includeCompiledRoutingIngress } from './csd-live-routing';
 import { qualifyFixedCode, useMusicalClock } from './live-orchestra-fixed-bsb';
 import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
 import {
@@ -641,6 +642,7 @@ function prepareStandardCSDOrchestraInputs(
       state.performedMixer,
       state.liveMixer?.coldBank,
       state.liveMixer?.coldInstrumentBank,
+      state.liveMixer?.routing,
     );
     mixerEffectUDOs = mixerOutput.effectUDOs;
     mixerInstruments = mixerOutput.instrumentsText;
@@ -979,6 +981,20 @@ function assembleStandardCSDResult(
     } catch (error) {
       liveOrchestraUnavailable = error instanceof Error ? error.message : String(error);
     }
+  }
+  if (inputs.liveMixer?.routing) {
+    const routing = includeCompiledRoutingIngress(
+      inputs.liveMixer.routing,
+      [
+        orc,
+        inputs.arrangementGlobalOrc,
+        inputs.udoText,
+        compileData.getGlobalOrc(),
+        getBlueDataState(blueData).globalOrcSco.getGlobalOrc(),
+      ].join('\n'),
+      clonedMixer.getSubChannelDependencies(),
+    );
+    inputs = { ...inputs, liveMixer: { ...inputs.liveMixer, routing } };
   }
   const projectInfo = buildProjectInfo(blueData);
 

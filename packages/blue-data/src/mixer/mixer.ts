@@ -196,6 +196,11 @@ export class Mixer implements BlueDataObject {
     }
   }
 
+  /** Returns the names captured from expanded, named audio writes in the current compile snapshot. */
+  getSubChannelDependencies(): readonly string[] {
+    return [...this._subChannelDependencies];
+  }
+
   /** Returns a new array of live source channels, with grouped channels followed by orchestra channels. */
   getAllSourceChannels(): Channel[] {
     const result: Channel[] = [];

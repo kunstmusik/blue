@@ -3,6 +3,8 @@ import type { Parameter } from '../automation/parameter';
 import { getEngineAutomationPoints } from '../automation/parameter-runtime';
 import { Effect } from '../mixer/effect';
 import type { Mixer } from '../mixer/mixer';
+import type { Channel } from '../mixer/channel';
+import { buildLiveRoutingPlan, projectLiveRoutingMixer } from '../mixer/live-routing-plan';
 import { formatMixerStringLiteral, getEffectFileSelectors } from '../mixer/live-mixer-plan';
 import {
   buildMixerRouteGraph,
@@ -24,7 +26,7 @@ export interface PerformedMixerAction {
   readonly order: number;
   /** Detached accepted mixer snapshot retaining the playback session's entry identities. */
   readonly mixer: Mixer;
-  /** Startup owners observed reusing their original history-free storage after a completed drain. */
+  /** Startup owners observed reusing their original history-free storage after removal. */
   readonly reactivated?: readonly string[];
 }
 
@@ -54,31 +56,92 @@ interface ActiveEffect {
   readonly start: number;
   readonly gain: number;
 }
-interface Tail {
+interface FadingEffect {
   readonly owner: Processor;
-  readonly mode: 'tail';
+  readonly mode: 'fadeOut';
   readonly start: number;
   readonly gain: number;
   readonly site: number;
   readonly successors: readonly string[];
 }
-type Operation = ActiveEffect | Tail | Send;
+type Operation = ActiveEffect | FadingEffect | Send;
 interface Interval {
   readonly start: number;
   readonly rows: readonly (readonly Operation[])[];
   readonly gates: readonly number[];
+  readonly channels?: readonly Channel[];
 }
 
 function entryId(operation: Operation): string {
   return operation instanceof Send ? operation.getRuntimeIdentity() : operation.owner.id;
 }
 
-function editableRows(mixer: Mixer) {
+function editableChannels(mixer: Mixer) {
   return [
     ...mixer.getAllSourceChannels(),
     ...sortSubChannelsForRendering(Array.from(mixer.getSubChannels())),
     mixer.getMaster(),
-  ].flatMap((strip) => [strip.getPreEffects(), strip.getPostEffects()]);
+  ];
+}
+
+function editableRows(mixer: Mixer) {
+  return editableChannels(mixer).flatMap((strip) => [
+    strip.getPreEffects(),
+    strip.getPostEffects(),
+  ]);
+}
+
+function movedChainEntries(
+  before: readonly (readonly (Effect | Send)[])[],
+  after: readonly (readonly (Effect | Send)[])[],
+): boolean {
+  const enabledIds = (row: readonly (Effect | Send)[]) =>
+    row.flatMap((entry) =>
+      entry.isEnabled() && (entry instanceof Send || entry.getCode())
+        ? [entry.getRuntimeIdentity()]
+        : [],
+    );
+  const oldRows = before.map(enabledIds);
+  const newRows = after.map(enabledIds);
+  const oldIds = new Set(oldRows.flat());
+  const newIds = new Set(newRows.flat());
+  return oldRows.some((row, site) => {
+    const oldOrder = row.filter((id) => newIds.has(id));
+    const newOrder = newRows[site]!.filter((id) => oldIds.has(id));
+    return oldOrder.length !== newOrder.length || oldOrder.some((id, i) => newOrder[i] !== id);
+  });
+}
+
+function changedDestinations(
+  before: ReturnType<typeof buildMixerRouteGraph>,
+  after: ReturnType<typeof buildMixerRouteGraph>,
+): boolean {
+  const nextNodes = new Set(after.nodes.map(({ identity }) => identity));
+  if (before.nodes.some(({ identity, kind }) => kind === 'sub' && !nextNodes.has(identity)))
+    return true;
+  const destinations = (graph: ReturnType<typeof buildMixerRouteGraph>) =>
+    graph.edges.map(
+      (edge) =>
+        [
+          edge.kind === 'send'
+            ? edge.entryIdentity
+            : `output:${graph.nodes[edge.sourceOrdinal]!.identity}`,
+          edge.targetOrdinal === null ? null : graph.nodes[edge.targetOrdinal]!.identity,
+        ] as const,
+    );
+  const nextTargets = new Map(destinations(after));
+  return destinations(before).some(
+    ([id, target]) => nextTargets.has(id) && nextTargets.get(id) !== target,
+  );
+}
+
+function referenceGateKey(
+  edge: ReturnType<typeof buildMixerRouteGraph>['edges'][number],
+  channels: readonly Channel[],
+): string {
+  return edge.kind === 'send'
+    ? edge.entryIdentity
+    : `output:${channels[edge.sourceOrdinal]!.getRuntimeIdentity()}`;
 }
 
 function allocateProcessor(
@@ -116,26 +179,28 @@ function allocateProcessor(
   };
 }
 
-function placementOrder(active: readonly Operation[], tails: readonly Tail[]): Operation[] {
+function placementOrder(
+  active: readonly Operation[],
+  fading: readonly FadingEffect[],
+): Operation[] {
   const ordered: Operation[] = [];
   for (const entry of active) {
-    for (const tail of tails) {
-      const anchor = tail.successors.find((successor) =>
+    for (const effect of fading) {
+      const anchor = effect.successors.find((successor) =>
         active.some((next) => entryId(next) === successor),
       );
-      if (anchor === entryId(entry)) ordered.push(tail);
+      if (anchor === entryId(entry)) ordered.push(effect);
     }
     ordered.push(entry);
   }
-  for (const tail of tails) {
-    if (!tail.successors.some((id) => active.some((operation) => entryId(operation) === id)))
-      ordered.push(tail);
+  for (const effect of fading) {
+    if (!effect.successors.some((id) => active.some((operation) => entryId(operation) === id)))
+      ordered.push(effect);
   }
   return ordered;
 }
 
 export class PerformedMixerProgram {
-  readonly #length: number;
   readonly #fade: number;
   readonly #processors: Processor[] = [];
   #parameterCount = 0;
@@ -152,6 +217,11 @@ export class PerformedMixerProgram {
   readonly #stockParameters = new Map<string, Map<number, Parameter>>();
   readonly #automationCode: string[] = [];
   readonly #automationTables: string[] = [];
+  readonly #routeSlots = new Map<string, number>();
+  readonly #routeGates = new Map<string, number>();
+  readonly #routeSendControls = new Map<Send, string>();
+  readonly #smoothTopologyFrames = new Set<number>();
+  readonly routingChanged: boolean;
   #nextContinuation = 0;
 
   constructor(
@@ -187,16 +257,76 @@ export class PerformedMixerProgram {
     ) {
       throw new Error('The performed automation clock requires an exact final control block.');
     }
-    this.#length = Math.round(sampleRate * 10);
     this.#fade = Math.max(2, Math.round(sampleRate * 0.01));
 
     const ordered = [...actions].sort((a, b) => a.frame - b.frame || a.order - b.order);
+    const startup = data.getMixer();
+    const routeSignature = (mixer: Mixer) =>
+      JSON.stringify([
+        getMixerRouteSignature(buildMixerRouteGraph(mixer), true),
+        editableChannels(mixer).map((channel) =>
+          channel.getSends().map((send) => [send.getRuntimeIdentity(), send.getLevel()]),
+        ),
+      ]);
+    const initialRouting = routeSignature(startup);
+    this.routingChanged = ordered.some(({ mixer }) => routeSignature(mixer) !== initialRouting);
+    const initialRouteGates: number[] = [];
+    if (this.routingChanged) {
+      const sources = startup.getAllSourceChannels().map((channel) => channel.getRuntimeIdentity());
+      for (const { mixer } of [{ mixer: startup }, ...ordered]) {
+        if (
+          !mixer.isEnabled() ||
+          JSON.stringify(
+            mixer.getAllSourceChannels().map((channel) => channel.getRuntimeIdentity()),
+          ) !== JSON.stringify(sources) ||
+          mixer.getMaster().getRuntimeIdentity() !== startup.getMaster().getRuntimeIdentity()
+        )
+          throw new Error('A performed route edit must keep its installed sources and Master.');
+        buildLiveRoutingPlan(projectLiveRoutingMixer(mixer));
+        for (const channel of editableChannels(mixer)) {
+          const id = channel.getRuntimeIdentity();
+          if (!this.#routeSlots.has(id)) this.#routeSlots.set(id, this.#routeSlots.size);
+          for (const send of channel.getSends()) {
+            if (this.#routeSendControls.has(send)) continue;
+            // A disabled tap has no audible graph edge at startup, but it
+            // owns a closed gate before any subsequent enable action.
+            const sendKey = 'send:' + send.getRuntimeIdentity();
+            if (!send.isEnabled() && !this.#routeGates.has(sendKey)) {
+              this.#routeGates.set(sendKey, this.#routeGates.size);
+              initialRouteGates.push(0);
+            }
+            const parameter = send.getLevelParameter();
+            if (!parameter.isAutomationEnabled()) {
+              this.#routeSendControls.set(send, String(send.getLevel()));
+              continue;
+            }
+            const controlIndex = this.#parameterCount++;
+            const name = `gkBlueReferenceDesired${controlIndex}`;
+            const copy = parameter.deepCopy('history') as Parameter;
+            copy.setCompilationVarName(name);
+            this.#compileControl(copy, controlIndex);
+            this.#routeSendControls.set(send, name);
+          }
+        }
+        const channels = editableChannels(mixer);
+        const routeGraph = buildMixerRouteGraph(mixer);
+        const gateState = computeMixerGateState(routeGraph);
+        for (const edge of routeGraph.edges) {
+          const key = referenceGateKey(edge, channels);
+          if (this.#routeGates.has(key)) continue;
+          this.#routeGates.set(key, this.#routeGates.size);
+          initialRouteGates.push(gateState.gates[edge.gateOrdinal]!);
+        }
+      }
+    }
     let previousFrame = -1;
-    let gateSignature: string | undefined;
     let previousOrder = -1;
     let sounding: readonly (readonly Operation[])[] = [];
-    let tails: readonly Tail[] = [];
+    let fading: readonly FadingEffect[] = [];
     let active = new Map<string, ActiveEffect>();
+    let bypassed = new Map<string, FadingEffect>();
+    let previousRows: readonly (readonly (Effect | Send)[])[] | undefined;
+    let previousGraph: ReturnType<typeof buildMixerRouteGraph> | undefined;
     const startupOwners = new Map<string, Processor>();
     for (const { frame, order, mixer, reactivated } of [
       { frame: -warmupFrames, order: -1, mixer: data.getMixer() },
@@ -218,14 +348,24 @@ export class PerformedMixerProgram {
       previousFrame = frame;
       previousOrder = order;
 
-      const rows = editableRows(mixer);
-      if (sounding.length && rows.length !== sounding.length) {
-        throw new Error('Performed mixer actions must keep the startup strip and return layout.');
+      const channels = editableChannels(mixer);
+      const rows = this.routingChanged
+        ? Array.from({ length: this.#routeSlots.size * 2 }, () => [] as readonly (Effect | Send)[])
+        : editableRows(mixer);
+      const liveSlots = this.routingChanged
+        ? new Set(channels.map((channel) => this.routeSlot(channel)))
+        : undefined;
+      if (this.routingChanged) {
+        for (const channel of channels) {
+          const pre = this.routeSlot(channel) * 2;
+          rows[pre] = channel.getPreEffects();
+          rows[pre + 1] = channel.getPostEffects();
+        }
       }
       const authored = new Map<string, Effect>();
       for (const row of rows) {
         for (const entry of row) {
-          if (entry instanceof Effect && entry.isEnabled() && entry.getCode()) {
+          if (entry instanceof Effect && entry.getCode()) {
             if (authored.has(entry.getRuntimeIdentity()))
               throw new Error(
                 'A performed mixer action cannot process the same effect owner twice.',
@@ -234,33 +374,42 @@ export class PerformedMixerProgram {
           }
         }
       }
-      const nextTails: Tail[] = [];
+      const nextFading: FadingEffect[] = [];
+      const nextBypassed = new Map(
+        [...bypassed].filter(([id]) => authored.get(id)?.isEnabled() === false),
+      );
       for (const [site, row] of sounding.entries()) {
-        for (const [position, operation] of row.entries()) {
-          if (operation instanceof Send || authored.has(operation.owner.id)) continue;
-          if (operation.mode === 'tail') {
-            if (this.#tailAlive(operation, frame)) nextTails.push(operation);
+        const stripPresent = !liveSlots || liveSlots.has(Math.floor(site / 2));
+        const before = previousRows?.[site] ?? [];
+        for (const operation of row) {
+          if (operation instanceof Send) continue;
+          const id = operation.owner.id;
+          const entry = authored.get(id);
+          if (entry?.isEnabled()) continue;
+          if (operation.mode === 'fadeOut') {
+            if (stripPresent && this.#fadeAlive(operation, frame)) nextFading.push(operation);
             continue;
           }
-          const gain = this.#gainAt(operation, frame);
-          nextTails.push({
+          const transition: FadingEffect = {
             owner: operation.owner,
-            mode: 'tail',
+            mode: 'fadeOut',
             start: frame,
-            gain,
+            gain: stripPresent ? this.#gainAt(operation, frame) : 0,
             site,
-            successors: row
-              .slice(position + 1)
-              .filter((successor) => successor instanceof Send || successor.mode !== 'tail')
-              .map(entryId),
-          });
+            successors: before
+              .slice(before.findIndex((entry) => entry.getRuntimeIdentity() === id) + 1)
+              .filter((successor) => successor instanceof Send || successor.isEnabled())
+              .map((entry) => entry.getRuntimeIdentity()),
+          };
+          if (stripPresent) nextFading.push(transition);
+          if (entry) nextBypassed.set(id, transition);
         }
       }
 
       const nextActive = new Map<string, ActiveEffect>();
       for (const [id, effect] of authored.entries()) {
+        if (!effect.isEnabled()) continue;
         const continued = active.get(id);
-        const detached = tails.find((tail) => tail.owner.id === id && this.#tailAlive(tail, frame));
         if (continued) {
           nextActive.set(id, {
             ...continued,
@@ -269,6 +418,7 @@ export class PerformedMixerProgram {
           });
           continue;
         }
+        const detached = bypassed.get(id);
         if (detached) {
           const gain = this.#gainAt(detached, frame);
           nextActive.set(id, {
@@ -287,6 +437,14 @@ export class PerformedMixerProgram {
         if (reactivated?.includes(id) && !owner) {
           throw new Error('A reactivated owner must have an original startup processor.');
         }
+        const removed = fading.find(({ owner }) => owner.id === id);
+        // Reusing history-free storage can reverse a still-running fade in
+        // place. A new processor replaces the output at the edit boundary.
+        let gain = order === -1 ? 1 : 0;
+        if (removed && this.#fadeAlive(removed, frame)) {
+          if (owner) gain = this.#gainAt(removed, frame);
+          else this.#smoothTopologyFrames.add(frame + warmupFrames);
+        }
         if (!owner) {
           owner = allocateProcessor(
             effect,
@@ -300,38 +458,107 @@ export class PerformedMixerProgram {
         }
         nextActive.set(id, {
           owner,
-          mode: 'active',
+          mode: gain === 1 ? 'active' : 'restore',
           desired: this.#desired(owner, effect),
           strings: this.#strings(owner, effect),
           start: frame,
-          gain: 1,
+          gain,
         });
       }
 
       sounding = rows.map((row, site) =>
         placementOrder(
           row.flatMap<Operation>((entry) => {
-            if (entry instanceof Send) return entry.isEnabled() ? [entry] : [];
+            // A disabled Send stays in the chain as a placement anchor.
+            if (entry instanceof Send) return [entry];
             const operation = nextActive.get(entry.getRuntimeIdentity());
             return operation ? [operation] : [];
           }),
-          nextTails.filter((tail) => tail.site === site),
+          nextFading.filter((effect) => effect.site === site),
         ),
       );
       const graph = buildMixerRouteGraph(mixer);
-      const signature = getMixerRouteSignature(graph, true);
-      if (gateSignature !== undefined && gateSignature !== signature) {
-        throw new Error('Performed mixer actions must keep the startup sends and output routes.');
+      if (
+        (previousRows && movedChainEntries(previousRows, rows)) ||
+        (previousGraph && changedDestinations(previousGraph, graph))
+      ) {
+        this.#smoothTopologyFrames.add(frame + warmupFrames);
       }
-      gateSignature = signature;
+      previousRows = rows;
+      previousGraph = graph;
+      const state = computeMixerGateState(graph);
+      const priorGates = this.#intervals.at(-1)?.gates;
+      const gates = this.routingChanged
+        ? Array.from(
+            { length: this.#routeGates.size },
+            (_, index) => priorGates?.[index] ?? initialRouteGates[index]!,
+          )
+        : state.gates;
+      if (this.routingChanged) {
+        // Disabled taps leave the audible graph but their gate keeps moving
+        // towards zero. Re-enabling a tap starts from its actual ramp position.
+        for (const channel of channels) {
+          for (const send of channel.getSends()) {
+            if (send.isEnabled()) continue;
+            const index = this.#routeGates.get('send:' + send.getRuntimeIdentity());
+            if (index !== undefined) (gates as number[])[index] = 0;
+          }
+        }
+        for (const edge of graph.edges) {
+          (gates as number[])[this.#routeGates.get(referenceGateKey(edge, channels))!] =
+            state.gates[edge.gateOrdinal]!;
+        }
+      }
       this.#intervals.push({
         start: frame + warmupFrames,
         rows: sounding,
-        gates: computeMixerGateState(graph).gates,
+        gates,
+        channels: this.routingChanged ? channels : undefined,
       });
       active = nextActive;
-      tails = nextTails;
+      fading = nextFading;
+      bypassed = nextBypassed;
     }
+  }
+
+  hasRouteSlot(channel: Channel): boolean {
+    return this.#routeSlots.has(channel.getRuntimeIdentity());
+  }
+
+  routeSlot(channel: Channel): number {
+    const id = channel.getRuntimeIdentity();
+    const slot = this.#routeSlots.get(id);
+    if (slot === undefined) throw new Error('The performed reference lost a mixer strip identity.');
+    return slot;
+  }
+
+  get routeSlotCount(): number {
+    return this.#routeSlots.size;
+  }
+
+  visitRouteIntervals(
+    emit: (channels: readonly Channel[], index: number, condition: string) => void,
+  ): void {
+    for (const [index, interval] of this.#intervals.entries()) {
+      const next = this.#intervals[index + 1]?.start;
+      if (next === interval.start) continue;
+      const condition = `kRefFrame >= ${interval.start}${next === undefined ? '' : ` && kRefFrame < ${next}`}`;
+      emit(interval.channels!, index, condition);
+    }
+  }
+
+  routeOutputGate(channel: Channel): string {
+    const gate = this.#routeGates.get(`output:${channel.getRuntimeIdentity()}`);
+    if (gate === undefined) throw new Error('The performed reference lost a mixer output gate.');
+    return `kRefGate${gate}`;
+  }
+
+  routeSendGain(send: Send): string {
+    const gate = this.#routeGates.get(`send:${send.getRuntimeIdentity()}`);
+    const amount = this.#routeSendControls.get(send);
+    if (gate === undefined || amount === undefined)
+      throw new Error('The performed reference lost a Send control.');
+    return amount === '1' ? `kRefGate${gate}` : `(${amount} * kRefGate${gate})`;
   }
 
   #desired(owner: Processor, effect: Effect): readonly Parameter[] {
@@ -378,7 +605,7 @@ export class PerformedMixerProgram {
   }
 
   bindStockAutomation(source: Mixer, mixer: Mixer): void {
-    if (!this.#stockParameters.size) return;
+    if (!this.#stockParameters.size && !this.routingChanged) return;
     copyMixerRuntimeIdentities(source, mixer, {});
     let bound = 0;
     for (const row of editableRows(mixer)) {
@@ -475,11 +702,11 @@ export class PerformedMixerProgram {
     }
   }
 
-  #tailAlive(tail: Tail, frame: number): boolean {
-    return frame < tail.start + this.#length;
+  #fadeAlive(effect: FadingEffect, frame: number): boolean {
+    return frame < effect.start + this.#fade;
   }
 
-  #gainAt(operation: ActiveEffect | Tail, frame: number): number {
+  #gainAt(operation: ActiveEffect | FadingEffect, frame: number): number {
     if (operation.mode === 'active') return 1;
     const relative = frame - operation.start;
     if (operation.mode === 'restore')
@@ -487,9 +714,7 @@ export class PerformedMixerProgram {
         operation.gain +
         (1 - operation.gain) * (Math.min(relative, this.#fade - 1) / (this.#fade - 1))
       );
-    return (
-      operation.gain * Math.max(0, Math.min(1, (this.#length - 1 - relative) / (this.#fade - 1)))
-    );
+    return operation.gain * Math.max(0, (this.#fade - 1 - relative) / (this.#fade - 1));
   }
 
   globalOrchestra(): string {
@@ -519,8 +744,10 @@ export class PerformedMixerProgram {
   }
 
   preamble(): string[] {
+    const boundary = [...this.#smoothTopologyFrames].map((frame) => `kRefFrame == ${frame}`);
     const lines = [
       'kRefFrame = (timeinstk() - 1) * ksmps',
+      `kBlueSmoothTopology = ${boundary.length ? `(${boundary.join(' || ')}) ? 1 : 0` : 0}`,
       'kRefReturn init 0',
       'aRefPhase phasor sr / ksmps',
       'aRefSample = int(aRefPhase * ksmps + 0.5) % ksmps',
@@ -559,23 +786,27 @@ export class PerformedMixerProgram {
     signals: readonly string[],
     lines: string[],
     emitSend: (send: Send) => void,
+    intervalIndex?: number,
   ): void {
     for (const [index, interval] of this.#intervals.entries()) {
+      if (intervalIndex !== undefined && index !== intervalIndex) continue;
       const next = this.#intervals[index + 1]?.start;
       if (next === interval.start) continue;
-      lines.push(
-        `if kRefFrame >= ${interval.start}${next === undefined ? '' : ` && kRefFrame < ${next}`} then`,
-      );
+      if (intervalIndex === undefined) {
+        lines.push(
+          `if kRefFrame >= ${interval.start}${next === undefined ? '' : ` && kRefFrame < ${next}`} then`,
+        );
+      }
       lines.push(`kRefStereo${site} = 0`);
       for (const effect of interval.rows[site] ?? []) {
         if (effect instanceof Send) {
-          emitSend(effect);
+          if (effect.isEnabled()) emitSend(effect);
           continue;
         }
 
         const operationFrame = effect.start + this.#warmupFrames;
-        if (effect.mode === 'tail') {
-          lines.push(`if kRefFrame < ${operationFrame + this.#length} then`);
+        if (effect.mode === 'fadeOut') {
+          lines.push(`if kRefFrame < ${operationFrame + this.#fade} then`);
         } else {
           for (const [port, value] of effect.strings.entries()) {
             lines.push(
@@ -589,8 +820,7 @@ export class PerformedMixerProgram {
           }
         }
         if (this.#width > 1) lines.push(`kRefStereo${site} = 1`);
-        for (const [lane, signal] of signals.entries())
-          lines.push(`aRefIn${lane + 1} = ${effect.mode === 'tail' ? 0 : signal}`);
+        for (const [lane, signal] of signals.entries()) lines.push(`aRefIn${lane + 1} = ${signal}`);
 
         const continuation = this.#nextContinuation++;
         const label = `ReferenceSiteReturn${continuation}`;
@@ -603,26 +833,33 @@ export class PerformedMixerProgram {
           `${label}:`,
         );
 
-        if (effect.mode === 'tail') {
-          const end = operationFrame + this.#length - 1;
+        if (effect.mode === 'fadeOut') {
+          const end = operationFrame + this.#fade - 1;
           lines.push(
             `aRefGain BlueReferenceFadeOut kRefFrame + aRefSample, ${end}, ${effect.gain}`,
           );
         } else if (effect.mode === 'restore') {
           lines.push(
+            `if kRefFrame < ${operationFrame + this.#fade} then`,
             `aRefGain BlueReferenceFadeIn kRefFrame + aRefSample, ${operationFrame}, ${effect.gain}`,
           );
         }
         for (const [lane, signal] of signals.entries()) {
           const wet = `aRefWet${lane + 1}`;
-          if (effect.mode === 'tail') lines.push(`${signal} += ${wet} * aRefGain`);
-          else if (effect.mode === 'restore')
-            lines.push(`${signal} = ${signal} + (${wet} - ${signal}) * aRefGain`);
-          else lines.push(`${signal} = ${wet}`);
+          lines.push(
+            effect.mode === 'active'
+              ? `${signal} = ${wet}`
+              : `${signal} = ${signal} + (${wet} - ${signal}) * aRefGain`,
+          );
         }
-        if (effect.mode === 'tail') lines.push('endif');
+        if (effect.mode === 'restore') {
+          lines.push('else');
+          for (const [lane, signal] of signals.entries())
+            lines.push(`${signal} = aRefWet${lane + 1}`);
+        }
+        if (effect.mode !== 'active') lines.push('endif');
       }
-      lines.push('endif');
+      if (intervalIndex === undefined) lines.push('endif');
     }
   }
 

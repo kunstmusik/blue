@@ -524,14 +524,15 @@ export class Arrangement {
     compileData?: CompileData,
   ): Channel | undefined {
     const assignedInstrument = this.getInstrumentById(arrangementId);
-    const sourceId = assignedInstrument && compileData?.getInstrSourceId(assignedInstrument);
-    if (sourceId) {
-      const associated = mixer
-        .getAllSourceChannels()
-        .find((channel) => channel.getAssociation() === sourceId);
-      if (associated) return associated;
-    }
-    return mixer.getAllSourceChannels().find((channel) => channel.getName() === arrangementId);
+    const sourceId =
+      (assignedInstrument && compileData?.getInstrSourceId(assignedInstrument)) ?? arrangementId;
+    const channels = mixer.getAllSourceChannels();
+    // Track and arrangement associations survive display-name edits. Java's
+    // mixer also accepts the historic numeric channel name without an association.
+    return (
+      channels.find((channel) => channel.getAssociation() === sourceId) ??
+      channels.find((channel) => channel.getName() === arrangementId)
+    );
   }
 
   private getMixerVariable(

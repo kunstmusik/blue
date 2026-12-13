@@ -53,6 +53,15 @@ import {
 } from '../mixer/channel-pan';
 import { formatBlueNumber } from '../utilities/number-format';
 import type { PerformedMixerProgram } from './csd-performed-mixer';
+import {
+  buildLiveRoutingManifest,
+  fitsRoutingScratch,
+  emitRoutingInput,
+  emitRoutingOutput,
+  emitRoutingSend,
+  emitRoutingSendBindings,
+  liveRoutingStartupMarkers,
+} from './csd-live-routing';
 
 const SCORE_PAN_LAW_CHANNEL = 'gk_blue_score_pan_law';
 const SCORE_PAN_BOOST_CHANNEL = 'gk_blue_score_pan_boost';
@@ -72,6 +81,7 @@ export function generateMixerOrchestra(
   performed?: PerformedMixerProgram,
   coldBank = false,
   coldInstrumentBank = false,
+  scheduledRouting = false,
 ): {
   effectUDOs: string[];
   instrumentsText: string;
@@ -83,7 +93,7 @@ export function generateMixerOrchestra(
   const sourceChannels = mixer.getAllSourceChannels();
   const subChannels = sortSubChannelsForRendering(Array.from(mixer.getSubChannels()));
 
-  const livePlan =
+  let livePlan =
     liveBindings && gateContext
       ? buildLiveMixerPlan(
           [...sourceChannels, ...subChannels, mixer.getMaster()],
@@ -105,6 +115,23 @@ export function generateMixerOrchestra(
           coldInstrumentBank,
         )
       : undefined;
+
+  if (
+    scheduledRouting &&
+    livePlan &&
+    gateContext &&
+    fitsRoutingScratch(
+      sourceChannels.length + subChannels.length + 1,
+      nchnls,
+      Number(blueData.getProjectProperties().ksmps),
+    )
+  ) {
+    const routing = buildLiveRoutingManifest(mixer, livePlan, gateContext, channelIdAssignments);
+    if (routing) {
+      const fingerprint = JSON.stringify([livePlan.manifest.fingerprint, routing]);
+      livePlan = { ...livePlan, manifest: { ...livePlan.manifest, routing, fingerprint } };
+    }
+  }
 
   let effectId = 0;
   const effectUDOs: string[] = [];
@@ -194,6 +221,9 @@ export function generateMixerOrchestra(
   const instrumentsText = livePlan
     ? [
         getLiveMixerStartupMarkers(livePlan),
+        ...(livePlan.manifest.routing
+          ? [liveRoutingStartupMarkers(livePlan.manifest.routing, nchnls)]
+          : []),
         structuralInstrumentsText.replace(
           /^([\t ]*instr BlueMixer[^\n]*\n)/m,
           (_, header: string) => header + emitLiveMixerStorage(livePlan),
@@ -434,7 +464,11 @@ export function buildMixerGateInitStatements(bindings: CompiledMixerGateBindings
  * per-gate clamped linear transitions. Per-gate states are i-time
  * initialized at their targets, so startup never ramps or leaks muted audio.
  */
-function emitGatePreamble(context: BlueMixerGateContext, lines: string[]): void {
+function emitGatePreamble(
+  context: BlueMixerGateContext,
+  lines: string[],
+  routing?: LiveMixerPlan,
+): void {
   if (context.mode !== 'live') return;
   lines.push(`${GATE_RAMP_VAR} init ksmps / (${MIXER_GATE_RAMP_SECONDS} * sr)`);
   lines.push(`${GATE_COMMIT_VAR} = ${MIXER_GATE_COMMIT_CHANNEL}`);
@@ -445,10 +479,26 @@ function emitGatePreamble(context: BlueMixerGateContext, lines: string[]): void 
       ? `i(${MIXER_GATE_SYMBOL_PREFIX}${edge.gateOrdinal}_0)`
       : (context.state.gates[edge.gateOrdinal] ?? 1);
     lines.push(`${stateVar} init ${initial}`);
+    const bankTarget =
+      `(${GATE_BANK_VAR} == 0 ? ` +
+      `${MIXER_GATE_SYMBOL_PREFIX}${edge.gateOrdinal}_0 : ` +
+      `${MIXER_GATE_SYMBOL_PREFIX}${edge.gateOrdinal}_1)`;
+    if (routing) {
+      if (edge.kind === 'output') {
+        const slot = routing.sites.get(context.orderedChannels[edge.sourceOrdinal]!)! / 2;
+        lines.push(
+          `kMixGateKind, kMixGateLevel, kMixGatePan, kMixGateTarget blueMixerRouteControls ${slot}`,
+        );
+      } else {
+        const token = liveMixerEffectCapacity + edge.gateOrdinal;
+        lines.push(
+          `kMixGateDestination, kMixGateAmount, kMixGateTarget blueMixerRouteSend ${token}`,
+        );
+      }
+      lines.push(`kMixGateTarget = kMixRouteChanged == 0 ? ${bankTarget} : kMixGateTarget`);
+    }
     lines.push(
-      `${stateVar} += limit((${GATE_BANK_VAR} == 0 ? ` +
-        `${MIXER_GATE_SYMBOL_PREFIX}${edge.gateOrdinal}_0 : ` +
-        `${MIXER_GATE_SYMBOL_PREFIX}${edge.gateOrdinal}_1) - ${stateVar}, ` +
+      `${stateVar} += limit(${routing ? 'kMixGateTarget' : bankTarget} - ${stateVar}, ` +
         `-${GATE_RAMP_VAR}, ${GATE_RAMP_VAR})`,
     );
   }
@@ -553,6 +603,178 @@ function emitOutputGate(
   }
 }
 
+// A move may change the input of a stateful processor. Evaluate it exactly
+// once, then cancel the output step and ramp that correction to zero in 10 ms.
+// Consecutive edits start at the last corrected sample, including across blocks.
+function smoothMixerOutput(signals: string[], lines: string[]): void {
+  lines.push(
+    'iBlueRampLast = max(1, round(sr * 0.010) - 1)',
+    'kBlueRampAge init iBlueRampLast',
+    'aBlueRampPhase phasor sr / ksmps',
+  );
+  for (const lane of signals.keys()) {
+    lines.push(`kBlueLast${lane} init 0`, `kBlueOffset${lane} init 0`);
+  }
+  lines.push('if kBlueSmoothTopology == 1 then', 'kBlueRampAge = 0');
+  for (const [lane, signal] of signals.entries())
+    lines.push(`kBlueOffset${lane} = kBlueLast${lane} - ${signal}[0]`);
+  lines.push(
+    'endif',
+    'if kBlueRampAge < iBlueRampLast then',
+    'aBlueRampIndex = int(aBlueRampPhase * ksmps + 0.5) % ksmps',
+    'aBlueRamp = limit((iBlueRampLast - kBlueRampAge - aBlueRampIndex) / iBlueRampLast, 0, 1)',
+  );
+  for (const [lane, signal] of signals.entries())
+    lines.push(`${signal} += kBlueOffset${lane} * aBlueRamp`);
+  lines.push('kBlueRampAge += ksmps', 'endif');
+  for (const [lane, signal] of signals.entries())
+    lines.push(`kBlueLast${lane} = ${signal}[ksmps - 1]`);
+}
+
+// The channel can switch pan laws as the last stereo processor fades out.
+function observePanLayout(site: number, stereo: string, lines: string[]): void {
+  const last = `kBlueStereoLast${site}`;
+  lines.push(
+    `${last} init -1`,
+    `kBlueStereoNow = (${stereo}) ? 1 : 0`,
+    `if ${last} >= 0 && ${last} != kBlueStereoNow then`,
+    'kBlueSmoothTopology = 1',
+    'endif',
+    `${last} = kBlueStereoNow`,
+  );
+}
+
+/**
+ * Rebuild the performed routing from authored snapshots in one stock orchestra.
+ * Each interval gets its saved strip order. Processor calls stay in their one
+ * persistent block, shared by all placement sites via the reference jumps.
+ */
+function generatePerformedRouting(
+  data: BlueData,
+  mixer: Mixer,
+  ids: ReadonlyMap<Channel, number>,
+  width: number,
+  compileData: CompileData,
+  program: PerformedMixerProgram,
+): string {
+  const lines = [
+    '\tinstr BlueMixer\t;Blue Mixer Instrument',
+    ...program.preamble(),
+    ...program.gatePreamble(MIXER_GATE_RAMP_SECONDS),
+  ];
+  const startup = [...mixer.getAllSourceChannels(), ...mixer.getSubChannels(), mixer.getMaster()];
+  const startupById = new Map(startup.map((channel) => [channel.getRuntimeIdentity(), channel]));
+  const master = mixer.getMaster().getRuntimeIdentity();
+  const ingress = new Map<number, string[]>();
+  const known = new Map<string, number>();
+  for (const channel of startup) {
+    const id = channel.getRuntimeIdentity();
+    // Render-time source generation can allocate a new empty strip. It has no
+    // authored route changes or direct ingress in the accepted history.
+    if (!program.hasRouteSlot(channel)) continue;
+    const slot = program.routeSlot(channel);
+    const channelId = ids.get(channel);
+    const signals =
+      id === master || mixer.getSubChannels().includes(channel)
+        ? getSubChannelSignalVars(data, id === master ? 'Master' : channel.getName(), width)
+        : channelId === undefined
+          ? []
+          : getSourceSignalVars(data, channelId, width);
+    ingress.set(slot, signals);
+    known.set(id, slot);
+  }
+  const signals = (slot: number) =>
+    Array.from({ length: width }, (_, lane) => `aRefBus${slot}_${lane}`);
+
+  for (let slot = 0; slot < program.routeSlotCount; slot++) {
+    for (const [lane, signal] of signals(slot).entries()) {
+      lines.push(`${signal} = ${ingress.get(slot)?.[lane] ?? 0}`);
+    }
+  }
+  program.visitRouteIntervals((channels, index, condition) => {
+    lines.push(`if ${condition} then`);
+    const returns = new Map(
+      channels
+        .filter(
+          (channel) =>
+            !startupById.has(channel.getRuntimeIdentity()) ||
+            mixer.getSubChannels().includes(startupById.get(channel.getRuntimeIdentity())!),
+        )
+        .map((channel) => [channel.getName(), program.routeSlot(channel)]),
+    );
+    returns.set('Master', known.get(master)!);
+    returns.set('master', known.get(master)!);
+    const addTo = (name: string, inputs: readonly string[], gain?: string) => {
+      const target = returns.get(name || 'Master');
+      if (target === undefined)
+        throw new Error('The performed reference lost a mixer destination.');
+      for (const [lane, destination] of signals(target).entries()) {
+        lines.push(`${destination} += ${inputs[lane]}${gain ? ` * ${gain}` : ''}`);
+      }
+    };
+
+    for (const channel of channels) {
+      const id = channel.getRuntimeIdentity();
+      const existing = startupById.get(id);
+      const slot = program.routeSlot(channel);
+      const bus = signals(slot);
+      const chain = (post: boolean) => {
+        program.emitSite(
+          slot * 2 + (post ? 1 : 0),
+          bus,
+          lines,
+          (send) => {
+            addTo(send.getSendChannel(), bus, program.routeSendGain(send));
+          },
+          index,
+        );
+      };
+      chain(false);
+      const level = channel.getLevelParameter();
+      const levelControl = level.isAutomationEnabled()
+        ? (existing?.getLevelParameter().getCompilationVarName() ?? String(level.getFixedValue()))
+        : String(channel.getLevel());
+      // The live mixer uses the k-rate Csound ampdb implementation, which
+      // can round differently from a gain precomputed by JavaScript.
+      lines.push(`kRefLevel = ${levelControl}`, 'kRefLevelGain = ampdb(kRefLevel)');
+      for (const signal of bus) lines.push(`${signal} *= kRefLevelGain`);
+      chain(true);
+
+      if (compileData.isPanningEnabled() && width === 2) {
+        const source = existing && mixer.getAllSourceChannels().includes(existing);
+        const layout = source
+          ? resolveChannelLayout(data, existing, compileData.getAudioLayoutManifest(), true)
+          : 'stereo-or-unknown';
+        const panner = existing ?? channel;
+        if (layout === 'mono') {
+          const pre = slot * 2;
+          observePanLayout(pre, `kRefStereo${pre} != 0 || kRefStereo${pre + 1} != 0`, lines);
+          lines.push(`if kRefStereo${pre} == 0 && kRefStereo${pre + 1} == 0 then`);
+          applyChannelPan(data, bus, panner, 'mono', lines);
+          lines.push('else');
+          applyChannelPan(data, bus, panner, 'stereo-or-unknown', lines);
+          lines.push('endif');
+        } else {
+          applyChannelPan(data, bus, panner, layout, lines);
+        }
+      }
+      const gate = program.routeOutputGate(channel);
+      for (const signal of bus) lines.push(`${signal} *= ${gate}`);
+      if (id !== master) addTo(channel.getOutChannel(), bus);
+    }
+    lines.push('endif');
+  });
+  const output = signals(known.get(master)!);
+  smoothMixerOutput(output, lines);
+  lines.push(`outc ${output.join(', ')}`);
+  const cleared = [...ingress.values()].flat();
+  for (let first = 0; first < cleared.length; first += 1998) {
+    lines.push(`clear ${cleared.slice(first, first + 1998).join(', ')}`);
+  }
+  program.wrapInstrument(lines);
+  return [...lines, '', '\tendin', ''].join('\n');
+}
+
 /**
  * Generate the BlueMixer instrument.
  * Routes audio through volumes, sends, effect UDOs, and outputs via outc.
@@ -574,12 +796,30 @@ export function generateBlueMixer(
   livePlan?: LiveMixerPlan,
   performed?: PerformedMixerProgram,
 ): string {
+  if (performed?.routingChanged)
+    return generatePerformedRouting(
+      blueData,
+      mixer,
+      channelIdAssignments,
+      nchnls,
+      compileData,
+      performed,
+    );
   const lines: string[] = [];
   const panningEnabled = compileData.isPanningEnabled();
   const layoutManifest = compileData.getAudioLayoutManifest();
+  const routing = livePlan?.manifest.routing ? livePlan : undefined;
+  const routedSignals = liveMixerAudioVars('Route', nchnls);
+  const stripSlot = (channel: Channel) => routing!.sites.get(channel)! / 2;
+  let routeBranch = 'if';
+  const openRoutedStrip = (channel: Channel) => {
+    lines.push(`${routeBranch} kMixRouteSlot == ${stripSlot(channel)} then`);
+    routeBranch = 'elseif';
+  };
 
   lines.push('\tinstr BlueMixer\t;Blue Mixer Instrument');
   if (performed) lines.push(...performed.preamble());
+  if (livePlan) lines.push('kBlueSmoothTopology blueMixerTopologyChanged');
   if (livePlan?.manifest.coldInstrumentBank) lines.push('kMixColdOk = 1');
   const performedChannels = performed ? [...sourceChannels, ...subChannels, mixer.getMaster()] : [];
   const performedSends = new Map<string, Send>();
@@ -600,7 +840,16 @@ export function generateBlueMixer(
       });
     } else if (livePlan) {
       const site = livePlan.sites.get(channel)! + (chain === 'post' ? 1 : 0);
-      emitLiveEffectsChain(blueData, site, entries, signalVars, lines, livePlan, gateContext!);
+      emitLiveEffectsChain(
+        blueData,
+        site,
+        entries,
+        signalVars,
+        lines,
+        livePlan,
+        gateContext!,
+        routing !== undefined,
+      );
     } else {
       applyEffectsChain(blueData, entries, signalVars, effectIdMap, lines, gateContext);
     }
@@ -621,15 +870,57 @@ export function generateBlueMixer(
     lines.push('endif');
   }
 
+  if (routing) lines.push('kMixRouteChanged blueMixerRouteBegin');
   if (performed) lines.push(...performed.gatePreamble(MIXER_GATE_RAMP_SECONDS));
-  else if (gateContext) emitGatePreamble(gateContext, lines);
+  else if (gateContext) emitGatePreamble(gateContext, lines, routing);
+
+  if (routing) {
+    const gatesBySend = new Map(
+      [...gateContext!.sendGateOrdinals].map(
+        ([send, ordinal]) => [send.getRuntimeIdentity(), gateStateVar(ordinal)] as const,
+      ),
+    );
+    emitRoutingSendBindings(
+      routing.manifest.routing!,
+      lines,
+      (id) => gatesBySend.get(id),
+      GATE_RAMP_VAR,
+    );
+    for (const channel of sourceChannels) {
+      const channelId = channelIdAssignments.get(channel);
+      if (channelId !== undefined)
+        emitRoutingInput(
+          stripSlot(channel),
+          getSourceSignalVars(blueData, channelId, nchnls),
+          lines,
+        );
+    }
+    for (const channel of [...subChannels, mixer.getMaster()]) {
+      emitRoutingInput(
+        stripSlot(channel),
+        getSubChannelSignalVars(
+          blueData,
+          channel === mixer.getMaster() ? 'Master' : channel.getName(),
+          nchnls,
+        ),
+        lines,
+      );
+    }
+    lines.push('kMixRouteCount blueMixerRouteCount', 'kMixRouteOrdinal = 0');
+    lines.push('while kMixRouteOrdinal < kMixRouteCount do');
+    lines.push('kMixRouteSlot blueMixerRouteSlot kMixRouteOrdinal');
+    for (const [lane, signal] of routedSignals.entries()) {
+      lines.push(`${signal} blueMixerRouteRead kMixRouteSlot, ${lane}`);
+    }
+  }
 
   // Process each source channel
   for (const channel of sourceChannels) {
     const channelId = channelIdAssignments.get(channel);
     if (channelId === undefined) continue;
     if (gateContext?.mode === 'fixed' && prunedTrackIds?.has(channel.getAssociation())) continue;
-    const signalVars = getSourceSignalVars(blueData, channelId, nchnls);
+    const signalVars = routing ? routedSignals : getSourceSignalVars(blueData, channelId, nchnls);
+    if (routing) openRoutedStrip(channel);
 
     applyChain(channel, 'pre', signalVars);
     applyChannelLevel(blueData, signalVars, channel.getLevelParameter(), channel.getLevel(), lines);
@@ -647,6 +938,7 @@ export function generateBlueMixer(
       if (livePlan && layout === 'mono') {
         const pre = livePlan.sites.get(channel)!;
         lines.push(`kMixStereo blueMixerStereo ${pre}, ${pre + 1}`);
+        observePanLayout(pre, 'kMixStereo != 0', lines);
         lines.push('if kMixStereo == 0 then');
         applyChannelPan(blueData, signalVars, channel, 'mono', lines, true, mode);
         lines.push('else');
@@ -654,6 +946,7 @@ export function generateBlueMixer(
         lines.push('endif');
       } else if (performed && layout === 'mono') {
         const pre = performedChannels.indexOf(channel) * 2;
+        observePanLayout(pre, `kRefStereo${pre} != 0 || kRefStereo${pre + 1} != 0`, lines);
         lines.push(`if kRefStereo${pre} == 0 && kRefStereo${pre + 1} == 0 then`);
         applyChannelPan(blueData, signalVars, channel, 'mono', lines);
         lines.push('else');
@@ -683,13 +976,20 @@ export function generateBlueMixer(
     if (emitMetering) {
       emitMeterTaps(String(channelId), signalVars, lines, nextMeterVarId);
     }
-    routeChannelOutput(blueData, signalVars, channel.getOutChannel(), channel.getName(), lines);
+    if (routing) emitRoutingOutput(signalVars, lines);
+    else
+      routeChannelOutput(blueData, signalVars, channel.getOutChannel(), channel.getName(), lines);
   }
 
   // Process sub-channels
-  const subMeterKeys = emitMetering ? buildSubChannelMeterKeys(subChannels) : null;
+  const subMeterKeys = emitMetering
+    ? buildSubChannelMeterKeys(routing ? Array.from(mixer.getSubChannels()) : subChannels)
+    : null;
   for (const subChannel of subChannels) {
-    const signalVars = getSubChannelSignalVars(blueData, subChannel.getName(), nchnls);
+    const signalVars = routing
+      ? routedSignals
+      : getSubChannelSignalVars(blueData, subChannel.getName(), nchnls);
+    if (routing) openRoutedStrip(subChannel);
 
     applyChain(subChannel, 'pre', signalVars);
     applyChannelLevel(
@@ -727,17 +1027,21 @@ export function generateBlueMixer(
         subMeterKeys?.get(subChannel) ?? `sub_${subChannel.getName().replace(/\s+/g, '_')}`;
       emitMeterTaps(subKey, signalVars, lines, nextMeterVarId);
     }
-    routeChannelOutput(
-      blueData,
-      signalVars,
-      subChannel.getOutChannel(),
-      subChannel.getName(),
-      lines,
-    );
+    if (routing) emitRoutingOutput(signalVars, lines);
+    else
+      routeChannelOutput(
+        blueData,
+        signalVars,
+        subChannel.getOutChannel(),
+        subChannel.getName(),
+        lines,
+      );
   }
 
   const masterChannel = mixer.getMaster();
-  const masterVars = getSubChannelSignalVars(blueData, 'Master', nchnls);
+  const masterIngress = getSubChannelSignalVars(blueData, 'Master', nchnls);
+  const masterVars = routing ? routedSignals : masterIngress;
+  if (routing) openRoutedStrip(masterChannel);
   applyChain(masterChannel, 'pre', masterVars);
   applyChannelLevel(
     blueData,
@@ -769,10 +1073,46 @@ export function generateBlueMixer(
       performed !== undefined,
     );
   }
+  if (livePlan || performed) smoothMixerOutput(masterVars, lines);
   if (emitMetering) {
     emitMeterTaps('sub_Master', masterVars, lines, nextMeterVarId);
   }
   lines.push(`outc ${masterVars.join(', ')}`);
+
+  if (routing) {
+    lines.push('else');
+    const emitReturnChain = (post: boolean) => {
+      const chainSite = post ? 'kMixRouteSlot * 2 + 1' : 'kMixRouteSlot * 2';
+      lines.push(`kMixRouteSite = ${chainSite}`);
+      emitLiveEffectsChain(
+        blueData,
+        'kMixRouteSite',
+        new EffectsChain(),
+        routedSignals,
+        lines,
+        routing,
+        gateContext!,
+        true,
+      );
+    };
+    emitReturnChain(false);
+    lines.push(
+      'kMixRouteKind, kMixRouteLevel, kMixRoutePan, kMixRouteGate blueMixerRouteControls kMixRouteSlot',
+    );
+    lines.push('kMixRouteLevelGain = ampdb(kMixRouteLevel)');
+    for (const signal of routedSignals) lines.push(`${signal} *= kMixRouteLevelGain`);
+    emitReturnChain(true);
+    if (panningEnabled && nchnls === 2) {
+      emitDynamicStereoModePanLines(routedSignals, '0', 'kMixRoutePan', '1', '0', '1', lines);
+    }
+    for (const [lane, signal] of routedSignals.entries()) {
+      lines.push(`${signal} *= kMixRouteGate`);
+      if (emitMetering)
+        lines.push(`blueMixerRouteMeter kMixRouteSlot, ${lane}, ${signal}, kMeterTrig`);
+    }
+    emitRoutingOutput(routedSignals, lines);
+    lines.push('endif', 'kMixRouteOrdinal += 1', 'od');
+  }
 
   if (gateContext && gateContext.mode === 'live') {
     // Echo the sampled commit token after bank selection so the engine can
@@ -794,7 +1134,7 @@ export function generateBlueMixer(
   for (const subChannel of subChannels) {
     clearVars.push(...getSubChannelSignalVars(blueData, subChannel.getName(), nchnls));
   }
-  clearVars.push(...masterVars);
+  clearVars.push(...masterIngress);
   // Csound 7.1 rejects input counts >= VARGMAX (1999).
   const CLEAR_MAX_ARGS = 1998;
   for (let start = 0; start < clearVars.length; start += CLEAR_MAX_ARGS) {
@@ -868,12 +1208,13 @@ function emitLiveMixerStorage(plan: LiveMixerPlan): string {
 
 function emitLiveEffectsChain(
   blueData: BlueData,
-  site: number,
+  site: number | string,
   chain: EffectsChain,
   signalVars: string[],
   lines: string[],
   livePlan: LiveMixerPlan,
   gateContext: BlueMixerGateContext,
+  scheduledRouting = false,
 ): void {
   const inputs = liveMixerAudioVars('In', signalVars.length);
   const outputs = liveMixerAudioVars('Wet', signalVars.length);
@@ -881,10 +1222,15 @@ function emitLiveEffectsChain(
     (entry): entry is Send => entry instanceof Send && livePlan.sends.has(entry),
   );
 
-  lines.push(`kMixCount blueMixerCount ${site}`);
+  if (scheduledRouting && typeof site === 'number') lines.push(`kMixRouteSite = ${site}`);
+  const address = scheduledRouting ? 'kMixRouteSite' : site;
+  lines.push(
+    `kMixCount ${scheduledRouting ? 'blueMixerRouteChainCount' : 'blueMixerCount'} ${address}`,
+  );
   lines.push('kMixOrdinal = 0');
   lines.push('while kMixOrdinal < kMixCount do');
-  lines.push(`kMixEntry, kMixMode, kMixElapsed, kMixHeldGain blueMixerEntry ${site}, kMixOrdinal`);
+  const entryOp = scheduledRouting ? 'blueMixerRouteChainEntry' : 'blueMixerEntry';
+  lines.push(`kMixEntry, kMixMode, kMixElapsed, kMixHeldGain ${entryOp} ${address}, kMixOrdinal`);
   const warm = `kMixEntry >= 0 && kMixEntry < ${liveMixerEffectCapacity}`;
   const cold = `kMixEntry <= -2 && kMixEntry >= -${1 + liveMixerColdSlots}`;
   const coldInstrOffset = 2 + liveMixerColdSlots;
@@ -897,11 +1243,8 @@ function emitLiveEffectsChain(
     `if ${effectEntries.length ? [warm, ...effectEntries].map((part) => `(${part})`).join(' || ') : warm} then`,
   );
 
-  lines.push('if kMixMode == 1 then');
-  for (const input of inputs) lines.push(`${input} = 0`);
-  lines.push('else');
+  // Both paths must see the same live input throughout a wet/dry transition.
   for (const [channel, input] of inputs.entries()) lines.push(`${input} = ${signalVars[channel]}`);
-  lines.push('endif');
   if (livePlan.coldBank) lines.push('if kMixEntry >= 0 then');
   lines.push(`${outputs.join(', ')} perf objects[kMixEntry], ${inputs.join(', ')}`);
   if (livePlan.coldBank) {
@@ -938,17 +1281,16 @@ function emitLiveEffectsChain(
     lines.push(`${signalVars[channel]} = ${output}`);
   lines.push('else');
   lines.push('aMixGain blueMixerGain kMixMode, kMixElapsed, kMixHeldGain');
-  lines.push('if kMixMode == 1 then');
-  for (const [channel, output] of outputs.entries())
-    lines.push(`${signalVars[channel]} += ${output} * aMixGain`);
-  lines.push('else');
   for (const [channel, output] of outputs.entries()) {
     const dry = signalVars[channel];
     lines.push(`${dry} = ${dry} + (${output} - ${dry}) * aMixGain`);
   }
-  lines.push('endif', 'endif');
+  lines.push('endif');
 
-  if (sends.length) {
+  if (scheduledRouting) {
+    lines.push(`elseif kMixEntry >= ${liveMixerEffectCapacity} then`);
+    emitRoutingSend(Boolean(livePlan.manifest.routing?.sends.length), signalVars, lines);
+  } else if (sends.length) {
     for (const send of sends) {
       lines.push(`elseif kMixEntry == ${livePlan.sends.get(send)} then`);
       emitSend(blueData, send, signalVars, lines, gateContext);
