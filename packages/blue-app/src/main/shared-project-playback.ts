@@ -983,6 +983,11 @@ export class SharedProjectPlayback {
     if (exclusive.rearm && exclusive.parked) void this.coordinator.audioOn(exclusive.parked);
   }
 
+  /** Wait for the host to finish reconciling edits queued so far, including native acknowledgements. */
+  whenEditsSettled(): Promise<void> {
+    return this.editQueue;
+  }
+
   /** Returns the native applied record for the active verification scope. */
   observe(): Promise<RuntimeScoreSharedSnapshot> | undefined {
     return this.graph?.handle.read();
@@ -1101,7 +1106,7 @@ export class SharedProjectPlayback {
     try {
       const state = await this.coordinator.acquire(fence);
       if (!state || !canStart()) return false;
-      await this.editQueue;
+      await this.whenEditsSettled();
       const graph = this.graph;
       if (state.readiness !== 'ready' || !state.native || !graph) return null;
       let native = await graph.handle.read();

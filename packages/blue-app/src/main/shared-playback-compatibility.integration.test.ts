@@ -39,6 +39,7 @@ import { BlueLiveTriggerController } from './blue-live-trigger-controller';
 import { ClipStretchPreparation } from './clip-stretch-preparation';
 import { EngineBridge } from './engine-bridge';
 import { EngineRuntimeService } from './engine-runtime';
+import { useFixedMixerPeer } from './fixed-mixer-test-support';
 import { ProjectHistory } from './project-history';
 import { createDeferred, MockHistoryContext } from './project-history-test-support';
 import {
@@ -610,10 +611,11 @@ function fixtureStemTarget(
 }
 
 it.runIf(Boolean(requireStock || sidecar))(
-  'defers a committed mixer effect silently during Clips playback and uses it after reopening audio',
+  'defers a committed mixer effect during Clips playback with a fixed mixer peer and uses it after reopening audio',
   async () => {
     const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
     const service = runtime(engine);
+    useFixedMixerPeer(service);
     const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
     const fixture = createSharedPlaybackProject();
     const data = BlueData.loadFromString(fixture.data.saveToString());
@@ -646,6 +648,7 @@ it.runIf(Boolean(requireStock || sidecar))(
         }),
       ).toEqual({ ok: true });
       await vi.waitFor(() => expect(bass()?.source).toBe('clip'));
+      expect(bridge.hasLiveMixerRouting()).toBe(false);
       const instanceId = bass()!.instanceId;
       const before = app.shared.status().fence!;
       const engineSession = bridge.getActiveSession();

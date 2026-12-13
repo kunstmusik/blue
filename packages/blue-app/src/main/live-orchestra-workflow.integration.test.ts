@@ -92,16 +92,15 @@ staged.each([false, true])(
           ]),
         );
         expect(mute.status).toBe('committed');
-        const waitForGate = (target: number, prior: bigint) =>
-          vi.waitFor(
-            async () => {
-              expect(await gate()).toBe(target);
-              const revision = await scoreRevision();
-              expect(revision).toBeGreaterThan(prior);
-              return revision;
-            },
-            { timeout: 3000 },
-          );
+        const waitForGate = async (target: number, prior: bigint) => {
+          // Native adoption can precede the host recording the document revision
+          // that permits Apply. Wait for that reconciliation before editing again.
+          await shared.whenEditsSettled();
+          await vi.waitFor(async () => expect(await gate()).toBe(target), { timeout: 3000 });
+          const revision = await scoreRevision();
+          expect(revision).toBeGreaterThan(prior);
+          return revision;
+        };
         const muted = await waitForGate(0, before);
         await history.undo(ctx.nextUndoRequest(...request()));
         await waitForGate(1, muted);
@@ -112,7 +111,11 @@ staged.each([false, true])(
       for (let i = 0; i < (mixing ? 2 : 100); i++) {
         await edit(orchestraTestBodies.revision.replace('0.25', String((i + 1) / 256)));
         const previous = row().accepted;
-        expect(apply()).toMatchObject({ status: 'accepted' });
+        const result = apply();
+        expect(
+          result,
+          result.status === 'refused' ? result.reason.message : undefined,
+        ).toMatchObject({ status: 'accepted' });
         await accepted();
         const applied = row().accepted;
         expect(applied).not.toEqual(previous);
