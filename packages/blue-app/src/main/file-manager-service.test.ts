@@ -11,6 +11,7 @@ import { clipMediaBasePath, prepareProjectForSave } from './clip-media-paths';
 import { createDeferred } from './project-history-test-support';
 import {
   commitAudioFileDrop,
+  AudioClipDropGrants,
   importAudioClip,
   getFileManagerRoots,
   listFileManagerDirectory,
@@ -66,6 +67,7 @@ describe('direct audio import into Clips', () => {
       return result.status === 'committed' ? result.receipt! : null;
     });
     const context: AudioClipImportContext = {
+      consumeNativeDrop: () => true,
       readProject,
       isOwnerCurrent: () => true,
       pickAudioFile: vi.fn(async () => null),
@@ -192,6 +194,41 @@ describe('direct audio import into Clips', () => {
       }
     },
   );
+
+  it('expires a native drop even in the same window and project', () => {
+    const grants = new AudioClipDropGrants();
+    const frame = {};
+    const source = recording('expired.wav');
+    const clock = vi.spyOn(performance, 'now');
+    try {
+      clock.mockReturnValue(100);
+      grants.record(frame, 1, source);
+      clock.mockReturnValue(30101);
+      expect(grants.consume(frame, 1, source)).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('requires a fresh native drop from the importing frame and project', async () => {
+    const grants = new AudioClipDropGrants();
+    const { context, request, call } = fixture(true);
+    const frame = {};
+    const source = recording('drop.wav');
+    const drop = () => importAudioClip(request({ kind: 'external-os', path: source }), context);
+    context.consumeNativeDrop = (file) => grants.consume(frame, 1, file);
+    expect((await drop()).status).toBe('rejected');
+    grants.record({}, 1, source);
+    expect((await drop()).status).toBe('rejected');
+    grants.record(frame, 2, source);
+    expect((await drop()).status).toBe('rejected');
+    grants.record(frame, 1, recording('other.wav'));
+    expect((await drop()).status).toBe('rejected');
+    expect(call).not.toHaveBeenCalled();
+    grants.record(frame, 1, source);
+    expect((await drop()).status).toBe('created');
+    expect(grants.consume(frame, 1, source)).toBe(false);
+  });
 
   it('rejects invalid input, missing samples, multiple channels and cancelled or stale owners before copying', async () => {
     const { filePath, directory, request, context, call, scene, data, track, session } =

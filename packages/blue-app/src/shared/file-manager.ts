@@ -14,6 +14,7 @@ export const FILE_MANAGER_GET_ROOTS_CHANNEL = 'file-manager:get-roots';
 export const FILE_MANAGER_LIST_DIRECTORY_CHANNEL = 'file-manager:list-directory';
 export const FILE_MANAGER_VALIDATE_DIRECTORY_CHANNEL = 'file-manager:validate-directory';
 export const COMMIT_AUDIO_FILE_DROP_CHANNEL = 'commit-audio-file-drop';
+export const AUDIO_CLIP_DROP_CHANNEL = 'clips:native-file-drop';
 export const IMPORT_AUDIO_CLIP_CHANNEL = 'clips:import-audio-file';
 
 // ─── Roots ───

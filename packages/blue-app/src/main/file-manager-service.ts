@@ -468,7 +468,33 @@ export async function commitAudioFileDrop(
   });
 }
 
+// Only the isolated preload observes trusted OS drops. One outstanding file
+// per frame, invalidated on replacement, consumption, session change or expiry.
+export class AudioClipDropGrants {
+  private readonly grants = new WeakMap<
+    object,
+    { path: string; sessionId: number; expires: number }
+  >();
+  record(frame: object, sessionId: number, file: unknown) {
+    this.grants.delete(frame);
+    if (typeof file === 'string' && path.isAbsolute(file) && !file.includes('\0')) {
+      this.grants.set(frame, { path: file, sessionId, expires: performance.now() + 30_000 });
+    }
+  }
+  consume(frame: object, sessionId: number, file: string): boolean {
+    const grant = this.grants.get(frame);
+    this.grants.delete(frame);
+    return (
+      !!grant &&
+      grant.sessionId === sessionId &&
+      grant.path === file &&
+      grant.expires >= performance.now()
+    );
+  }
+}
+
 export interface AudioClipImportContext {
+  consumeNativeDrop(file: string): boolean;
   readProject(): Readonly<ProjectSessionSnapshot>;
   isOwnerCurrent(): boolean;
   pickAudioFile(defaultPath?: string): Promise<string | null>;
@@ -546,6 +572,9 @@ export async function importAudioClip(
     if (!picked) return { status: 'cancelled' };
     if (!path.isAbsolute(picked) || picked.includes('\0')) {
       return { status: 'rejected', message: 'Choose an absolute path to one audio file.' };
+    }
+    if (request.source.kind === 'external-os' && !context.consumeNativeDrop(picked)) {
+      return { status: 'rejected', message: 'Drop the audio file again in this window.' };
     }
     if (request.source.kind === 'file-manager') {
       const listed = await context.authorizeListedFile(picked);

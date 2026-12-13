@@ -207,6 +207,7 @@ function collectedDomainHandlers(): {
       channel === 'sync-audition-score-object-availability' ||
       channel === 'sync-follow-playback-state' ||
       channel === 'settings:close-response' ||
+      channel === 'clips:native-file-drop' ||
       channel === 'project-history:availability'
     ) {
       listeners.set(channel, () => undefined);
@@ -218,7 +219,7 @@ function collectedDomainHandlers(): {
 }
 
 describe('main-process IPC inventory oracle', () => {
-  it('executes the full 230-endpoint composition in startup order with exact teardown', async () => {
+  it('executes the full 231-endpoint composition in startup order with exact teardown', async () => {
     const ipcMain = new CapturingIpcMain();
     const collected = collectedDomainHandlers();
     const expected = expectedProcessWideRegistrations(collected);
@@ -226,8 +227,8 @@ describe('main-process IPC inventory oracle', () => {
 
     try {
       expect(ipcMain.registrations).toEqual(expected);
-      expect(ipcMain.registrations).toHaveLength(230);
-      expect(new Set(ipcMain.registrations).size).toBe(230);
+      expect(ipcMain.registrations).toHaveLength(231);
+      expect(new Set(ipcMain.registrations).size).toBe(231);
       expect(ipcMain.handlers.size).toBe(223);
       expect(ipcMain.handlers.has('clips:playback')).toBe(true);
       expect(ipcMain.handlers.has('clips:import-audio-file')).toBe(true);
@@ -240,7 +241,8 @@ describe('main-process IPC inventory oracle', () => {
       expect(ipcMain.handlers.has('send-mixer-realtime-send-update')).toBe(true);
       expect(ipcMain.handlers.has('clips:read-eligibility')).toBe(true);
       expect(ipcMain.handlers.has('clips:cancel-eligibility')).toBe(true);
-      expect(ipcMain.listeners.size).toBe(7);
+      expect(ipcMain.listeners.has('clips:native-file-drop')).toBe(true);
+      expect(ipcMain.listeners.size).toBe(8);
 
       expect(ipcMain.handlers.get('open-file')?.({ sender: {} })).toEqual({
         channel: 'open-file',
@@ -280,7 +282,7 @@ describe('main-process IPC inventory oracle', () => {
     expect(ipcMain.listeners.size).toBe(0);
   });
 
-  it('executes all 149 domain registrations in startup order and tears them down exactly', () => {
+  it('executes all 150 domain registrations in startup order and tears them down exactly', () => {
     const ipcMain = new CapturingIpcMain();
     const collected = collectedDomainHandlers();
     const dispose = registerMainProcessDomainIpc({ ipcMain, ...collected });
@@ -291,7 +293,7 @@ describe('main-process IPC inventory oracle', () => {
       ),
     );
     expect(ipcMain.handlers.size).toBe(145);
-    expect(ipcMain.listeners.size).toBe(4);
+    expect(ipcMain.listeners.size).toBe(5);
 
     dispose();
     dispose();
@@ -313,7 +315,7 @@ describe('main-process IPC inventory oracle', () => {
     expect(ipcMain.listeners.size).toBe(0);
   });
 
-  it('captures the current 230 inbound endpoint surface and registration modes', async () => {
+  it('captures the current 231 inbound endpoint surface and registration modes', async () => {
     const directMain = await registrations('main.ts', 'ipcMain');
     const collected = await registrations('main.ts', 'ipcRegistration');
     const unified = await registrations('unified-library/ipc.ts', 'scope');
@@ -333,19 +335,19 @@ describe('main-process IPC inventory oracle', () => {
     const domainChannels = DOMAIN_CHANNELS;
 
     expect(directMain).toHaveLength(0);
-    expect(collected).toHaveLength(147);
+    expect(collected).toHaveLength(148);
     expect(collectedInvoke).toHaveLength(143);
-    expect(collectedListeners).toHaveLength(4);
-    expect(collectedExpandedCount).toBe(149);
-    expect(domainChannels).toHaveLength(149);
-    expect(new Set(domainChannels).size).toBe(149);
+    expect(collectedListeners).toHaveLength(5);
+    expect(collectedExpandedCount).toBe(150);
+    expect(domainChannels).toHaveLength(150);
+    expect(new Set(domainChannels).size).toBe(150);
     expect(unified).toHaveLength(44);
     expect(code).toHaveLength(11);
     expect(blueshare).toHaveLength(16);
     expect(workbench).toHaveLength(5);
     expect(midi).toHaveLength(5);
     expect(existing).toHaveLength(81);
-    expect(domainChannels.length + existing.length).toBe(230);
+    expect(domainChannels.length + existing.length).toBe(231);
   });
 
   it('keeps registration expressions unique by mode', async () => {
@@ -364,7 +366,7 @@ describe('main-process IPC inventory oracle', () => {
     // source expression; its three concrete channels are counted explicitly
     // by the first oracle.
     expect(new Set(keys).size).toBe(keys.length);
-    expect(records.filter((entry) => entry.mode === 'on')).toHaveLength(7);
+    expect(records.filter((entry) => entry.mode === 'on')).toHaveLength(8);
   });
 
   it('keeps the direct main-process registrations in the pre-ready source region', async () => {

@@ -135,6 +135,7 @@ import {
 } from '../shared/blueshare';
 import {
   COMMIT_AUDIO_FILE_DROP_CHANNEL,
+  AUDIO_CLIP_DROP_CHANNEL,
   IMPORT_AUDIO_CLIP_CHANNEL,
   FILE_MANAGER_GET_ROOTS_CHANNEL,
   FILE_MANAGER_LIST_DIRECTORY_CHANNEL,
@@ -493,6 +494,23 @@ function invokeCodeRepositoryStatus(): Promise<CodeRepositoryStatus> {
         message: 'Unable to reach the Code Repository service.',
       },
     }),
+  );
+}
+
+// Observe native drops before React settles pending edits. Never expose this
+// registration path on blueAPI or trust a synthetic drop dispatched by a page.
+if (typeof window !== 'undefined') {
+  window.addEventListener(
+    'drop',
+    (event) => {
+      if (!event.isTrusted) return;
+      const files = event.dataTransfer?.files;
+      ipcRenderer.send(
+        AUDIO_CLIP_DROP_CHANNEL,
+        files?.length === 1 ? webUtils.getPathForFile(files[0]!) : '',
+      );
+    },
+    true,
   );
 }
 

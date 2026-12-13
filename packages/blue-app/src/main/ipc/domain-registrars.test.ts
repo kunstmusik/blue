@@ -105,7 +105,7 @@ describe('domain IPC registrars', () => {
     const disposeApplication = registerApplicationIpc({
       ipcMain: applicationIpc,
       handlers: handlersFor(APPLICATION_IPC_CHANNELS) as never,
-      listeners: { 'settings:close-response': vi.fn() },
+      listeners: { 'settings:close-response': vi.fn(), 'clips:native-file-drop': vi.fn() },
     });
     expect(applicationIpc.registrations.map((entry) => entry.channel)).toEqual(
       APPLICATION_IPC_CHANNELS,

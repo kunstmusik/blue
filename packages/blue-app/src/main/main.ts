@@ -87,6 +87,7 @@ import {
 } from './program-settings-usage';
 import {
   commitAudioFileDrop,
+  AudioClipDropGrants,
   importAudioClip,
   getFileManagerRoots,
   validateFileManagerDirectory,
@@ -99,6 +100,7 @@ import { showNativeConfirmation } from './native-confirmation';
 import { BLUE_X7_IMPORT_SYSEX_CHANNEL, selectBlueX7SysexFile } from './blue-x7-sysex-import';
 import {
   COMMIT_AUDIO_FILE_DROP_CHANNEL,
+  AUDIO_CLIP_DROP_CHANNEL,
   IMPORT_AUDIO_CLIP_CHANNEL,
   FILE_MANAGER_GET_ROOTS_CHANNEL,
   FILE_MANAGER_LIST_DIRECTORY_CHANNEL,
@@ -6472,9 +6474,22 @@ ipcRegistration.handle('edit-audio-clip-media', (event, request: unknown) => {
   });
 });
 
+const clipDropGrants = new AudioClipDropGrants();
+ipcRegistration.on(AUDIO_CLIP_DROP_CHANNEL, (event, file: unknown) => {
+  const frame = event.senderFrame;
+  if (frame && frame === event.sender.mainFrame) {
+    clipDropGrants.record(frame, projectSession.read().sessionId, file);
+  }
+});
+
 ipcRegistration.handle(IMPORT_AUDIO_CLIP_CHANNEL, (event, request: unknown) => {
   const { isOwnerCurrent, pickAudioFile } = workbenchMediaOrigin(event);
+  const frame = event.senderFrame;
   return importAudioClip(request, {
+    consumeNativeDrop: (file) =>
+      !!frame &&
+      isOwnerCurrent() &&
+      clipDropGrants.consume(frame, projectSession.read().sessionId, file),
     readProject: () => projectSession.read(),
     isOwnerCurrent,
     pickAudioFile: (defaultPath) => pickAudioFile('Import Audio Clip', defaultPath),

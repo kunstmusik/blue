@@ -1,20 +1,52 @@
-import { expect, it, vi } from 'vite-plus/test';
+import { beforeEach, expect, it, vi } from 'vite-plus/test';
 import {
+  AUDIO_CLIP_DROP_CHANNEL,
   IMPORT_AUDIO_CLIP_CHANNEL,
   type AudioClipImportIntent,
   type AudioClipImportResult,
 } from '../shared/file-manager';
 
-const { invoke, getPathForFile } = vi.hoisted(() => ({ invoke: vi.fn(), getPathForFile: vi.fn() }));
+const { invoke, send, getPathForFile } = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  send: vi.fn(),
+  getPathForFile: vi.fn(),
+}));
 vi.mock('electron', () => ({
   clipboard: { writeText: vi.fn(), readText: vi.fn() },
   contextBridge: { exposeInMainWorld: vi.fn() },
-  ipcRenderer: { invoke },
+  ipcRenderer: { invoke, send },
   webUtils: { getPathForFile },
 }));
 
+const addEventListener = vi.fn();
+
+beforeEach(async () => {
+  vi.resetModules();
+  vi.stubGlobal('window', { addEventListener });
+  try {
+    await import('./preload');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('only grants a single file from a trusted drop and clears the grant on a new drop', () => {
+  const listener = addEventListener.mock.calls.find(([name]) => name === 'drop');
+  expect(listener?.[2]).toBe(true);
+  const drop = listener![1];
+  const file = new File(['wave'], 'take.wav');
+  drop({ isTrusted: false, dataTransfer: { files: [file] } });
+  expect(send).not.toHaveBeenCalled();
+  getPathForFile.mockReturnValueOnce('/audio/take.wav');
+  drop({ isTrusted: true, dataTransfer: { files: [file] } });
+  drop({ isTrusted: true, dataTransfer: { files: [file, file] } });
+  expect(send.mock.calls).toEqual([
+    [AUDIO_CLIP_DROP_CHANNEL, '/audio/take.wav'],
+    [AUDIO_CLIP_DROP_CHANNEL, ''],
+  ]);
+});
+
 it('keeps the initiating project and bin through each import route and serializes the OS handle', async () => {
-  await import('./preload');
   const { contextBridge } = await import('electron');
   const api = vi
     .mocked(contextBridge.exposeInMainWorld)
