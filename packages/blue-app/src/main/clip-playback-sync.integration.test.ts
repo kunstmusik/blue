@@ -210,9 +210,9 @@ it.runIf(platform === 'win32' && (required || nativeProbe?.ok))(
   },
 );
 
-it.skipIf(!required && !nativeProbe?.ok)(
-  'streams a four-minute processed Original excerpt with Score-equivalent loop and legato audio',
-  async () => {
+it.skipIf(!required && !nativeProbe?.ok).each([44100, 48000])(
+  'streams a four-minute processed Original excerpt with Score-equivalent loop and legato audio at %i Hz',
+  async (outputRate) => {
     requireAcousticRuntime();
     const directory = await mkdtemp(join(tmpdir(), 'blue-test-clip-stream-'));
     const sourceRate = 44100;
@@ -226,133 +226,131 @@ it.skipIf(!required && !nativeProbe?.ok)(
         fixtureWave(sourceRate, seconds, frequencies),
         sourceRate,
       );
-      for (const outputRate of [44100, 48000]) {
-        const data = new BlueData();
-        const props = data.getProjectProperties();
-        props.sampleRate = props.diskSampleRate = String(outputRate);
-        props.ksmps = props.diskKsmps = '64';
-        props.useZeroDbFS = props.diskUseZeroDbFS = true;
-        const score = data.getScore();
-        score.getTimeContext().getTempoMap().setTempo(120);
-        score.getTimeContext().getTempoMap().setEnabled(true);
-        const group = new TrackLayerGroup();
-        const track = group.newLayerAt(0);
-        score.push(group);
-        const mixer = data.getMixer();
-        mixer.setEnabled(true);
-        mixer.setPanningEnabled(true);
-        const channel = new Channel();
-        channel.setAssociation(track.getUniqueId());
-        channel.setLevel(-3);
-        mixer.getChannels().push(channel);
+      const data = new BlueData();
+      const props = data.getProjectProperties();
+      props.sampleRate = props.diskSampleRate = String(outputRate);
+      props.ksmps = props.diskKsmps = '64';
+      props.useZeroDbFS = props.diskUseZeroDbFS = true;
+      const score = data.getScore();
+      score.getTimeContext().getTempoMap().setTempo(120);
+      score.getTimeContext().getTempoMap().setEnabled(true);
+      const group = new TrackLayerGroup();
+      const track = group.newLayerAt(0);
+      score.push(group);
+      const mixer = data.getMixer();
+      mixer.setEnabled(true);
+      mixer.setPanningEnabled(true);
+      const channel = new Channel();
+      channel.setAssociation(track.getUniqueId());
+      channel.setLevel(-3);
+      mixer.getChannels().push(channel);
 
-        const clip = new AudioClip();
-        clip.setAudioFile(source);
-        clip.setAudioDuration(1 + seconds + 0.05);
-        clip.editTiming(score.getTimeContext(), {
-          kind: 'excerpt',
-          startSeconds: 1,
-          endSeconds: 1 + seconds,
-        });
-        clip.setStartTime(TimePosition.beats(0));
-        clip.setFadeIn(0.04);
-        clip.setFadeOut(0.04);
-        clip.setGainDb(-6);
-        clip.setInvertPolarity(true);
-        clip.setChannelMode('swap');
-        track.push(clip);
-        const scene = data.getClips().addScene();
-        data.getClips().setCell(scene.id, {
-          kind: 'clip',
-          id: 'long-original',
-          trackId: track.getUniqueId(),
-          groupId: group.getUniqueId(),
-          item: AudioClip.copyFrom(clip),
-          mode: 'loop',
-        });
-        const prepare = vi.fn();
-        const retain = vi.fn();
-        const prepared = await prepareProjectClips(
-          data,
-          [{ sceneId: scene.id, clipId: 'long-original' }],
-          directory,
-          {
-            preparation: { prepare },
-            scope: { signal: new AbortController().signal, retain },
-          },
-        );
-        if (!prepared.eligible) throw new Error(prepared.reason);
-        expect(prepare).toHaveBeenCalledTimes(0);
-        expect(retain).toHaveBeenCalledTimes(0);
-        const [cycle] = prepared.clips;
-        expect(cycle).toMatchObject({ loop: true, audioReader: true, durationBeats: seconds * 2 });
-        const fields = cycle!.events[0]!.pfields;
-        expect(fields.slice(4, 7)).toEqual([1, 0, seconds]);
-        expect(fields.slice(-2)).toEqual([4, expect.closeTo(-(10 ** (-6 / 20)), 12)]);
-        expect(new TextDecoder().decode(Uint8Array.from(fields.slice(12, -2)))).toBe(
-          join(directory, source).replaceAll('\\', '/'),
-        );
+      const clip = new AudioClip();
+      clip.setAudioFile(source);
+      clip.setAudioDuration(1 + seconds + 0.05);
+      clip.editTiming(score.getTimeContext(), {
+        kind: 'excerpt',
+        startSeconds: 1,
+        endSeconds: 1 + seconds,
+      });
+      clip.setStartTime(TimePosition.beats(0));
+      clip.setFadeIn(0.04);
+      clip.setFadeOut(0.04);
+      clip.setGainDb(-6);
+      clip.setInvertPolarity(true);
+      clip.setChannelMode('swap');
+      track.push(clip);
+      const scene = data.getClips().addScene();
+      data.getClips().setCell(scene.id, {
+        kind: 'clip',
+        id: 'long-original',
+        trackId: track.getUniqueId(),
+        groupId: group.getUniqueId(),
+        item: AudioClip.copyFrom(clip),
+        mode: 'loop',
+      });
+      const prepare = vi.fn();
+      const retain = vi.fn();
+      const prepared = await prepareProjectClips(
+        data,
+        [{ sceneId: scene.id, clipId: 'long-original' }],
+        directory,
+        {
+          preparation: { prepare },
+          scope: { signal: new AbortController().signal, retain },
+        },
+      );
+      if (!prepared.eligible) throw new Error(prepared.reason);
+      expect(prepare).toHaveBeenCalledTimes(0);
+      expect(retain).toHaveBeenCalledTimes(0);
+      const [cycle] = prepared.clips;
+      expect(cycle).toMatchObject({ loop: true, audioReader: true, durationBeats: seconds * 2 });
+      const fields = cycle!.events[0]!.pfields;
+      expect(fields.slice(4, 7)).toEqual([1, 0, seconds]);
+      expect(fields.slice(-2)).toEqual([4, expect.closeTo(-(10 ** (-6 / 20)), 12)]);
+      expect(new TextDecoder().decode(Uint8Array.from(fields.slice(12, -2)))).toBe(
+        join(directory, source).replaceAll('\\', '/'),
+      );
 
-        const captureFrames = 64 * 90;
-        const captureSeconds = captureFrames / outputRate;
-        const entries = [seconds - captureSeconds, 0];
-        const launcherFiles = entries.map((_, index) => `launcher-${outputRate}-${index}.wav`);
-        const launcherCsd = prepared.startup.csdText
-          // The runtime registers this opcode for voice ownership and sends numeric p3 in seconds.
-          .replace(/^blueClipVoice p1\r?\n/gm, '')
-          .replace(
-            '</CsInstruments>',
-            `instr BlueTestCapture
+      const captureFrames = 64 * 90;
+      const captureSeconds = captureFrames / outputRate;
+      const entries = [seconds - captureSeconds, 0];
+      const launcherFiles = entries.map((_, index) => `launcher-${outputRate}-${index}.wav`);
+      const launcherCsd = prepared.startup.csdText
+        // The runtime registers this opcode for voice ownership and sends numeric p3 in seconds.
+        .replace(/^blueClipVoice p1\r?\n/gm, '')
+        .replace(
+          '</CsInstruments>',
+          `instr BlueTestCapture
 Sfile = p4
 aL, aR monitor
 fout Sfile, 16, aL, aR
 endin
 </CsInstruments>`,
-          )
-          .replace(
-            'f 0 z',
-            [
-              `i ${[fields[0], 0, captureSeconds, ...fields.slice(3)].join(' ')}`,
-              `i ${[fields[0], captureSeconds, seconds, ...fields.slice(3)].join(' ')}`,
-              ...launcherFiles.map(
-                (file, index) =>
-                  `i"BlueTestCapture" ${index * captureSeconds} ${captureSeconds} "${file}"`,
-              ),
-            ].join('\n'),
-          );
-        await renderWithBlueEngine(directory, `launcher-${outputRate}`, launcherCsd);
+        )
+        .replace(
+          'f 0 z',
+          [
+            `i ${[fields[0], 0, captureSeconds, ...fields.slice(3)].join(' ')}`,
+            `i ${[fields[0], captureSeconds, seconds, ...fields.slice(3)].join(' ')}`,
+            ...launcherFiles.map(
+              (file, index) =>
+                `i"BlueTestCapture" ${index * captureSeconds} ${captureSeconds} "${file}"`,
+            ),
+          ].join('\n'),
+        );
+      await renderWithBlueEngine(directory, `launcher-${outputRate}`, launcherCsd);
 
-        for (const [index, entry] of entries.entries()) {
-          data.setRenderStartTime(entry * 2);
-          data.setRenderEndTime((entry + captureSeconds) * 2);
-          const label = `score-${outputRate}-${index}`;
-          const scoreWaves = await renderScore(data, directory, label);
-          const launcherWave = decodeWavFile(join(directory, launcherFiles[index]!));
-          expect(launcherWave.samples).toHaveLength(captureFrames * 2);
-          for (const scoreWave of scoreWaves) {
-            let energy = 0;
-            let residual = 0;
-            for (const [sample, actual] of launcherWave.samples.entries()) {
-              const expected = scoreWave.samples[sample]!;
-              energy += expected ** 2;
-              residual += (expected - actual) ** 2;
-            }
-            expect(energy).toBeGreaterThan(1);
-            expect(Math.sqrt(residual / energy)).toBeLessThan(0.005);
+      for (const [index, entry] of entries.entries()) {
+        data.setRenderStartTime(entry * 2);
+        data.setRenderEndTime((entry + captureSeconds) * 2);
+        const label = `score-${outputRate}-${index}`;
+        const scoreWaves = await renderScore(data, directory, label);
+        const launcherWave = decodeWavFile(join(directory, launcherFiles[index]!));
+        expect(launcherWave.samples).toHaveLength(captureFrames * 2);
+        for (const scoreWave of scoreWaves) {
+          let energy = 0;
+          let residual = 0;
+          for (const [sample, actual] of launcherWave.samples.entries()) {
+            const expected = scoreWave.samples[sample]!;
+            energy += expected ** 2;
+            residual += (expected - actual) ** 2;
           }
-          if (entry === 0) {
-            const frame = Math.round(outputRate * 0.0819);
-            const time = frame / outputRate;
-            const gain = 10 ** (-9 / 20);
-            expect(launcherWave.samples[frame * 2]).toBeCloseTo(
-              gain * 0.13 * Math.sin(2 * Math.PI * frequencies[1] * time),
-              3,
-            );
-            expect(launcherWave.samples[frame * 2 + 1]).toBeCloseTo(
-              -gain * 0.3 * Math.sin(2 * Math.PI * frequencies[0] * time),
-              3,
-            );
-          }
+          expect(energy).toBeGreaterThan(1);
+          expect(Math.sqrt(residual / energy)).toBeLessThan(0.005);
+        }
+        if (entry === 0) {
+          const frame = Math.round(outputRate * 0.0819);
+          const time = frame / outputRate;
+          const gain = 10 ** (-9 / 20);
+          expect(launcherWave.samples[frame * 2]).toBeCloseTo(
+            gain * 0.13 * Math.sin(2 * Math.PI * frequencies[1] * time),
+            3,
+          );
+          expect(launcherWave.samples[frame * 2 + 1]).toBeCloseTo(
+            -gain * 0.3 * Math.sin(2 * Math.PI * frequencies[0] * time),
+            3,
+          );
         }
       }
     } finally {

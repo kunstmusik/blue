@@ -115,7 +115,7 @@ jobs:
           export CSOUND_LIBRARY_PATH="$LIBCSOUND_PATH"
           node native/blue-engine/scripts/build.mjs
           build="native/blue-engine/build-$TARGET_ID-release"
-          cmake --build "$build" --target test_csound_integration test_live_mixer_revision test_live_mixer_audio --config Release
+          cmake --build "$build" --target test_csound_integration test_live_mixer_revision test_live_mixer_audio test_orchestra_order --config Release
       - name: Test native Windows readers with a Unicode temp directory
         if: matrix.target-id == 'win32-x64'
         shell: pwsh
@@ -186,7 +186,9 @@ jobs:
           "$fixture_dir/test_live_mixer_audio$executable_suffix"
           # Match the cold automation fixture's CTest profile for the null audio device.
           BLUE_RUNTIME_SCORE_TEST_PROFILE=1 "$fixture_dir/test_live_mixer_audio$executable_suffix" --cold
-          for scenario in --tail --retirement --cold-expiry --cold-instrument; do
+          "$fixture_dir/test_orchestra_order$executable_suffix"
+          "$fixture_dir/test_orchestra_order$executable_suffix" --pinned
+          for scenario in --routing --cold-wide --tail --retirement --cold-expiry --cold-instrument; do
             "$fixture_dir/test_live_mixer_audio$executable_suffix" "$scenario"
           done
 
@@ -222,5 +224,6 @@ jobs:
             ${{ runner.temp }}/blue-shared-playback/
             ${{ runner.temp }}/blue-live-mixer/
             ${{ runner.temp }}/blue-live-orchestra/
+            ${{ runner.temp }}/blue-live-routing/
           if-no-files-found: ignore
           retention-days: 7

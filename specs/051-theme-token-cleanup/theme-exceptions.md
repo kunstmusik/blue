@@ -98,6 +98,14 @@ The audit script reads the JSON array between the markers below. Keep entries ex
 		"reviewBy": "permanent"
 	},
 	{
+		"path": "packages/blue-app/src/renderer/components/workbench/panels/editors/csound-blue-highlighting.ts",
+		"value": "#ffcb6b",
+		"kind": "syntax-palette",
+		"reason": "BSB replacement tokens use the CodeMirror metadata and type color.",
+		"ownerSurface": "Selected code editor syntax palette",
+		"reviewBy": "permanent"
+	},
+	{
 		"path": "packages/blue-app/src/renderer/components/workbench/panels/editors/SelectedCodeEditor.tsx",
 		"value": "#c3e88d",
 		"kind": "syntax-palette",

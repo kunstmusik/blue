@@ -1,6 +1,6 @@
 import { BlueData, BlueSynthBuilder } from '@blue/data';
 import { generateRealtimePlaybackCsd } from './csd-generation';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +36,9 @@ export async function session(
   } = {},
 ) {
   if (!engine) throw Error('Set BLUE_ENGINE_PATH to a staged sidecar.');
-  const dir = await mkdtemp(join(tmpdir(), 'blue-apply-'));
+  const evidenceRoot = capture ? process.env.BLUE_SHARED_TEST_CAPTURE_ROOT : undefined;
+  if (evidenceRoot) await mkdir(evidenceRoot, { recursive: true });
+  const dir = await mkdtemp(join(evidenceRoot || tmpdir(), 'blue-live-routing-'));
   const master = join(dir, 'audio.raw');
   if (capture) vi.stubEnv('BLUE_SHARED_PLAYBACK_CAPTURE_PATH', master);
   vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
@@ -170,7 +172,7 @@ export async function session(
     await media.dispose();
     vi.unstubAllEnvs();
     clearSettingsCache();
-    await rm(dir, { force: true, recursive: true });
+    if (!evidenceRoot) await rm(dir, { force: true, recursive: true });
   };
   return {
     shared,

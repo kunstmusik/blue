@@ -116,6 +116,7 @@ export default defineConfig({
         command: 'node -e ""',
         dependsOn: [
           'audit:renderer-typography',
+          'audit:renderer-theme',
           'lint:vp',
           'format:check',
           '@blue/engine-native#lint',
