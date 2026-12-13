@@ -1,5 +1,5 @@
 import type { Channel } from './channel';
-import type { Mixer } from './mixer';
+import { mixerSubChannelAlias, type Mixer } from './mixer';
 import { Send } from './send';
 
 /** One authored Send. The destination is a saved bus name. */
@@ -106,7 +106,7 @@ function analyzeRouting(graph: readonly LiveRoutingStrip[]) {
     }
     ids.add(strip.id);
     if (strip.role !== 'return') continue;
-    const alias = strip.name.replace(/\s+/g, '_');
+    const alias = mixerSubChannelAlias(strip.name);
     if (!strip.name.trim() || strip.name === 'Master' || strip.name === 'master') {
       issues.push({
         code: 'invalid-name',

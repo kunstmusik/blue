@@ -762,6 +762,54 @@ describe('scheduled live Orchestra layout', () => {
     expect(() => prepareLiveOrchestraCandidate(original, +leadId, lead)).toThrow(/Live Orchestra/);
   });
 
+  it.each([
+    'aLead = p5\nblueMixerOut "Return", aLead, aLead',
+    'aLeft, aRight blueMixerIn\nblueMixerOut aLeft, aRight',
+  ])('keeps a safe fixed mixer voice while other instruments can still Apply', (body) => {
+    const { data, lead, leadId } = makeLiveOrchestraFixture({ mixing: true, statefulMixer: false });
+    const bus = new Channel();
+    bus.setName('Return');
+    data.getMixer().getSubChannels().push(bus);
+    lead.setText(body);
+    const plan = prepare(data).startup.liveOrchestra;
+    expect(plan?.fixedSourceReasons?.[+leadId]).toBeDefined();
+    expect(plan?.definitions.some(({ publicId }) => publicId === 1)).toBe(true);
+    lead.setText('ga_bluesub_Return_0 = p5\n' + body);
+    expect(prepare(data).startup.liveOrchestra).toBeUndefined();
+  });
+
+  it('preserves an earlier Generic at its authored address before a pinned BSB', () => {
+    const { data } = makeLiveOrchestraFixture({ mixing: false, includeLead: false });
+    const fixed = new BlueSynthBuilder();
+    fixed.setInstrumentText('aSignal = p4\nout aSignal');
+    fixed.setAlwaysOnInstrumentText('aZero init 0\nout aZero');
+    data.getArrangement().addInstrumentWithId(fixed, '77');
+    const plan = prepare(data).startup.liveOrchestra;
+    expect(plan?.pinnedInstrumentAddresses).toEqual(expect.arrayContaining([1, 77]));
+    expect(plan?.fixedSourceReasons?.[1]).toMatch(/position before a fixed instrument/);
+  });
+
+  it('reserves a disabled Arrangement ID before allocating owned Track instruments', () => {
+    const { data, leadTrack } = makeLiveOrchestraFixture({
+      mixing: false,
+      embeddedLead: true,
+    });
+    const disabled = new BlueSynthBuilder();
+    disabled.setInstrumentText('aSignal = p4\nout aSignal');
+    data.getArrangement().addInstrumentWithId(disabled, '2');
+    data
+      .getArrangement()
+      .getArrangement()
+      .find(({ arrangementId }) => arrangementId === '2')!.enabled = false;
+    const plan = prepare(data).startup.liveOrchestra;
+    expect(plan?.inactivePublicIds).toContain(2);
+    expect(
+      plan?.definitions.find(
+        ({ owner }) => owner.kind === 'track' && owner.trackId === leadTrack.getUniqueId(),
+      )?.publicId,
+    ).toBe(3);
+  });
+
   it('retains fixed Generic mixer writes only on the installed route', () => {
     const { data, lead, leadId } = makeLiveOrchestraFixture({ mixing: true });
     lead.setText('Slabel = "fixed"\naLead = p5\nblueMixerOut aLead, aLead');

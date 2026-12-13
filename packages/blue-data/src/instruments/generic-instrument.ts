@@ -83,7 +83,7 @@ export class GenericInstrument extends Instrument implements DeepCopyable<Generi
 
   /** Returns the global orchestra contribution, or `null` if empty. */
   override generateGlobalOrc(): string | null {
-    return this._globalOrc || null;
+    return this._globalOrc ? this.applyCompiledOpcodeRenames(this._globalOrc) : null;
   }
 
   /** Returns the global score contribution, or `null` if empty. */
@@ -93,9 +93,12 @@ export class GenericInstrument extends Instrument implements DeepCopyable<Generi
 
   /** Returns the source body with the pending user-defined opcode renames applied for this compilation. */
   override generateInstrument(): string {
+    return this.applyCompiledOpcodeRenames(this._text);
+  }
+
+  private applyCompiledOpcodeRenames(text: string): string {
     const renames = compiledInstrumentOpcodeRenames.get(this);
-    compiledInstrumentOpcodeRenames.delete(this);
-    return renames?.size ? replaceOpcodeNames(renames, this._text) : this._text;
+    return renames?.size ? replaceOpcodeNames(renames, text) : text;
   }
 
   // ─── XML ───

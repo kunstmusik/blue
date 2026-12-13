@@ -2,7 +2,12 @@ import type { BlueData } from '../blue-data';
 import { CSOUND_MAX_OUTPUT_CHANNELS } from '../project-properties';
 import { BLUE_VERSION } from '../blue-constants';
 import { Arrangement } from '../arrangement';
-import { parseBlueMixerOut } from './blue-mixer-out';
+import {
+  blueMixerInLine,
+  maskMixerComments,
+  parseBlueMixerOut,
+  parseOutputArguments,
+} from './blue-mixer-out';
 import {
   reserveLiveOrchestraSources,
   type LiveOrchestraCompileOptions,
@@ -219,22 +224,46 @@ export function collectAlwaysOnInstruments(
         : undefined) ?? sourceChannels.find((channel) => channel.getName() === ia.arrangementId);
     const channelId = sourceChannel ? channelIdAssignments.get(sourceChannel) : undefined;
 
-    if (channelId !== undefined) {
-      compiled = compiled.replace(
-        /(\w+),\s*(\w+)\s+blueMixerIn/g,
-        `$1 = ga_bluemix_${channelId}_0\n $2 = ga_bluemix_${channelId}_1`,
-      );
+    if (
+      mixer.isEnabled() &&
+      channelId !== undefined &&
+      (compiled.includes('blueMixerOut') || compiled.includes('blueMixerIn'))
+    ) {
+      const code = maskMixerComments(compiled).split('\n');
       compiled = compiled
         .split('\n')
-        .map((line: string) => {
-          if (!line.trim().startsWith('blueMixerOut')) return line;
-          const call = parseBlueMixerOut(line);
-          if (/^".*"$/.test(call.args[0]?.trim() ?? '')) return line;
-          const outputs = call.args
-            .slice(0, nchnls)
-            .map((arg, index) => `ga_bluemix_${channelId}_${index} = ${arg}`);
-          if (call.comment) outputs.push(call.comment);
-          return outputs.join('\n');
+        .map((line: string, index) => {
+          const activeLine = code[index]!;
+          const read = blueMixerInLine.exec(activeLine);
+          const write = /^\s*blueMixerOut\b/.test(activeLine);
+          if (!read && !write) return line;
+
+          const start = activeLine.search(/\S/);
+          const prefix = line.slice(0, start);
+          const output = prefix.trim() ? [prefix] : [];
+          if (read) {
+            const { args } = parseOutputArguments(read[1]!);
+            output.push(
+              ...args
+                .slice(0, nchnls)
+                .map(
+                  (variable, lane) =>
+                    variable.trim() + ' = ' + Mixer.getChannelVar(channelId, lane),
+                ),
+            );
+            const suffix = line.slice(read[0].length);
+            if (suffix.trim()) output.push(suffix);
+          } else {
+            const call = parseBlueMixerOut(line.slice(start));
+            if (/^".*"$/.test(call.args[0]?.trim() ?? '')) return line;
+            output.push(
+              ...call.args
+                .slice(0, nchnls)
+                .map((arg, lane) => Mixer.getChannelVar(channelId, lane) + ' = ' + arg),
+            );
+            if (call.comment) output.push(call.comment);
+          }
+          return output.join('\n');
         })
         .join('\n');
     }
@@ -361,11 +390,25 @@ export function createRenderSnapshot(
   compileData: CompileData;
 } {
   const arrangement = new Arrangement(blueData.getArrangement());
-  arrangement.clearUnusedInstrAssignments();
   const tables = new Tables(blueData.getTableSet());
   const sourceMixer = blueData.getMixer();
   const mixer = sourceMixer.deepCopy(liveMixer ? 'history' : 'duplication') as Mixer;
   copyMixerRuntimeIdentities(sourceMixer, mixer, liveMixer);
+  for (const channel of [
+    ...mixer.getAllSourceChannels(),
+    ...mixer.getSubChannels(),
+    mixer.getMaster(),
+  ]) {
+    // Work with the same Post chain as XML round-trips, including Sends on
+    // the in-memory compatibility chain.
+    const legacy = channel.getEffectsChain();
+    const post = channel.getPostEffects();
+    if (legacy !== post && legacy.length) post.push(...legacy.splice(0));
+    const level = channel.getLevelParameter();
+    // Native route metadata uses exact -Infinity, while Csound and numeric
+    // channel IPC require a finite literal. ampdb(-10000) is exactly zero.
+    if (level.getFixedValue() === -Infinity) level.setFixedValue(-10000);
+  }
   const compileData = new CompileData(arrangement, tables, false);
   const score = blueData.getScore();
   compileData.setPanningEnabled(mixer.isPanningEnabled());
@@ -374,7 +417,10 @@ export function createRenderSnapshot(
   if (layoutManifest) {
     compileData.setAudioLayoutManifest(layoutManifest);
   }
+  // A disabled authored instrument still owns its public ID. Allocate Track
+  // IDs before pruning inactive assignments so shared and disk schedules agree.
   score.prepareTrackInstruments(compileData);
+  arrangement.clearUnusedInstrAssignments();
   if (liveOrchestra?.coldSources || liveOrchestra?.coldTrackSources) {
     const tracks = Array.from(score).flatMap((group) =>
       group instanceof TrackLayerGroup ? Array.from(group) : [],

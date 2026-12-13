@@ -6,7 +6,7 @@ import {
   type LiveMixerRouteSend,
 } from '../mixer/live-mixer-plan';
 import { buildLiveRoutingPlan, projectLiveRoutingMixer } from '../mixer/live-routing-plan';
-import { type Mixer, buildSubChannelMeterKeys } from '../mixer/mixer';
+import { type Mixer, buildSubChannelMeterKeys, mixerSubChannelAlias } from '../mixer/mixer';
 import type { BlueMixerGateContext } from './csd-mixer-codegen';
 
 const stripRoles = { source: 0, return: 1, master: 2 } as const;
@@ -44,7 +44,17 @@ export function buildLiveRoutingManifest(
   );
   const meterKeys = buildSubChannelMeterKeys(Array.from(mixer.getSubChannels()));
   const ordinals = { source: 0, return: 0, master: 0 };
-  const sendCount = channels.reduce((count, channel) => count + channel.getSends().length, 0);
+  if (
+    channels.some((channel) => {
+      const level = channel.getLevel();
+      const supportedLevel =
+        level === -Infinity ||
+        (Number.isFinite(level) && level < 20 * Math.log10(Number.MAX_VALUE));
+      return !supportedLevel || !(channel.getPan() >= 0 && channel.getPan() <= 1);
+    })
+  )
+    return undefined;
+  const sendCount = graph.strips.reduce((count, strip) => count + strip.sends.length, 0);
   if (sendCount > liveMixerEffectCapacity) return undefined;
   const usedTokens = new Set(plan.sends.values());
   let nextToken = liveMixerEffectCapacity;
@@ -56,7 +66,10 @@ export function buildLiveRoutingManifest(
   const strips = graph.strips.map(({ id, role, name, outputId, sends: destinations }, index) => {
     const channel = channels[index]!;
     const byId = new Map(destinations.map((send) => [send.id, send.targetId]));
-    for (const send of channel.getSends()) {
+    for (const send of [
+      ...channel.getPreEffects().getSends(),
+      ...channel.getPostEffects().getSends(),
+    ]) {
       const token = plan.sends.get(send) ?? reserveToken();
       const amountChannel = send.getLevelParameter().getCompilationVarName();
       sends.push({
@@ -116,7 +129,7 @@ export function includeCompiledRoutingIngress(
   );
   for (const { role, name, id } of manifest.strips) {
     if (role === 'source' || already.has(id)) continue;
-    if (names.has(name) || aliases.has(name.replace(/\s+/g, '_'))) already.add(id);
+    if (names.has(name) || aliases.has(mixerSubChannelAlias(name))) already.add(id);
   }
   return Object.freeze({ ...manifest, namedIngress: Object.freeze([...already]) });
 }

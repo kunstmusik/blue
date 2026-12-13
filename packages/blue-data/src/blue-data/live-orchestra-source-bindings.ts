@@ -119,10 +119,13 @@ export function expandLiveOrchestraWidgets(
     channel.channelName = stringChannels.get(channel.objectName) ?? null;
   const unit = collectBSBWidgetReplacements(candidate.getGraphicInterface(), parameters);
   const entries = [...unit.entries()];
-  const installed = new Map(startup?.replacements);
+  const installed = startup?.replacements ?? [];
   if (
-    entries.length !== installed.size ||
-    entries.some(([key, value]) => installed.get(key) !== value)
+    entries.length !== installed.length ||
+    entries.some(([key, value], index) => {
+      const prior = installed[index]!;
+      return prior[0] !== key || prior[1] !== value;
+    })
   )
     return undefined;
   return unit.replaceBSBValues(body);

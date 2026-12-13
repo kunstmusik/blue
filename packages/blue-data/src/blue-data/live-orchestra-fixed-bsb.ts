@@ -30,10 +30,7 @@ function checkDestination(token: string): void {
 
 // Match writesProtectedOutput in StockOrchestraRevision. Csound mutates the
 // first argument of looplt and its relatives, even through nested parentheses.
-export function checkVoiceOutputs(
-  lines: readonly string[],
-  fixedRoute?: readonly string[] | null,
-): void {
+export function checkVoiceOutputs(lines: readonly string[]): void {
   for (const match of lines.join('\n').matchAll(counterTarget)) checkDestination(match[1]!);
   let parens = 0;
   for (const line of lines) {
@@ -57,14 +54,6 @@ export function checkVoiceOutputs(
       for (const [token] of tokens) {
         if (expectName) {
           if (!/^\w/.test(token)) break;
-          // A fixed Generic has already passed through normal blueMixerOut
-          // expansion. Editable sources are checked before route expansion.
-          if (
-            fixedRoute?.includes(token) &&
-            outputs.startsWith(token) &&
-            /^\s*\+=/.test(outputs.slice(token.length))
-          )
-            break;
           checkDestination(token);
           expectName = false;
         } else if (token === '[') depth++;
@@ -130,9 +119,19 @@ function expandFixedMacros(source: string): string {
 export function qualifyFixedCode(
   authored: string,
   scope: 'dependency' | 'bsb' | 'generic' = 'dependency',
-  fixedRoute?: readonly string[] | null,
+  generatedMixerWrites?: ReadonlySet<number>,
 ): void {
   if (/^[ \t]*;@blue-/m.test(authored)) newDependency();
+  if (generatedMixerWrites?.size) {
+    // Replace only the destinations of statements emitted by the Blue mixer
+    // expansion. Raw global writes and RHS dependencies still undergo validation.
+    authored = authored
+      .split('\n')
+      .map((line, index) =>
+        generatedMixerWrites.has(index) ? line.replace(/^ga_\w+\b/, 'aMixerOutput') : line,
+      )
+      .join('\n');
+  }
   let source = expandFixedMacros(
     authored.replace(sourceTokens, (token) =>
       token.startsWith('"') ? token : token.replace(/[^\r\n]/g, ' '),
@@ -140,7 +139,7 @@ export function qualifyFixedCode(
   );
   if (reservedOpcodes.test(source)) newDependency();
   if (scope === 'generic') {
-    checkVoiceOutputs(source.replace(literal, '').split('\n'), fixedRoute);
+    checkVoiceOutputs(source.replace(literal, '').split('\n'));
   }
   if (
     scope === 'generic' &&

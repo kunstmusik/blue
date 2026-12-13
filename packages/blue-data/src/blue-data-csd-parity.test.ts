@@ -24,6 +24,68 @@ import { PianoNote } from './sound-objects/piano-roll/piano-note';
 import { PolyObject } from './sound-objects/poly-object';
 import { TimeBehavior } from './sound-objects/time-behavior';
 
+it('keeps the left tempo of a ramp with a step at the render endpoint', () => {
+  const clock = getTempoMapFromScoreText('t 0 60 4 120 4 90 8 90')!;
+  expect(getTempoScore(clock, 0, 4).trim()).toBe('t 0 60.0 4.0 120.0');
+  expect(getTempoScore(clock, 4, 8).trim()).toBe('t 0 90.0 4.0 90.0');
+});
+
+it('uses the same UDO rename in Always On, global, and main instrument code', () => {
+  const data = new BlueData();
+  const voice = new BlueSynthBuilder();
+  const other = new GenericInstrument();
+  const shape = (constant: number) => {
+    const opcode = new OpcodeDefinition();
+    opcode.setName('ReviewShape');
+    opcode.setOutTypes('i');
+    opcode.setInTypes('i');
+    opcode.setCode('iIn xin\nxout iIn * ' + constant);
+    return opcode;
+  };
+  other.getOpcodeList().addOpcode(shape(2));
+  other.setText('iFirst ReviewShape 1');
+  voice.getOpcodeList().addOpcode(shape(3));
+  voice.setAlwaysOnInstrumentText('iAlways ReviewShape 1');
+  voice.setGlobalOrc('giShared ReviewShape 1');
+  voice.setInstrumentText('iVoice ReviewShape 1');
+  data.getArrangement().addInstrumentWithId(other, '1');
+  data.getArrangement().addInstrumentWithId(voice, '2');
+  const notes = new GenericScore();
+  notes.setScoreText('i1 0 1\ni2 0 1');
+  (data.getScore()[0] as PolyObject)[0]!.push(notes);
+  const render = data.toDiskCSD();
+  expect(render).toMatch(/\biFirst ReviewShape 1/);
+  expect(render).toMatch(/\biVoice uniqueUDO0 1/);
+  expect(render).toMatch(/\bgiShared uniqueUDO0 1/);
+  expect(render).toMatch(/\biAlways uniqueUDO0 1/);
+});
+
+it('expands every enabled Always On mixer lane and preserves direct outputs when disabled', () => {
+  const data = new BlueData();
+  const voice = new BlueSynthBuilder();
+  const channel = new Channel();
+  channel.setName('1');
+  channel.setAssociation('1');
+  data.getMixer().getChannels().push(channel);
+  data.getMixer().setPanningEnabled(false);
+  data.getProjectProperties().diskChannels = '4';
+  data.getArrangement().addInstrumentWithId(voice, '1');
+  voice.setInstrumentText('outc 0, 0, 0, 0');
+  voice.setAlwaysOnInstrumentText('a1,a2,a3,a4 blueMixerIn\nblueMixerOut a1,a2,a3,a4');
+
+  const mixed = data.toDiskCSD();
+  for (let channel = 0; channel < 4; channel++) {
+    expect(mixed).toContain('a' + (channel + 1) + ' = ga_bluemix_0_' + channel);
+    expect(mixed).toMatch(new RegExp('ga_bluemix_0_' + channel + ' =\\s*a' + (channel + 1)));
+  }
+
+  data.getMixer().setEnabled(false);
+  voice.setAlwaysOnInstrumentText('blueMixerOut 0, 0, 0, 0');
+  const direct = data.toDiskCSD();
+  expect(direct).toContain('outc 0, 0, 0, 0');
+  expect(direct).not.toContain('ga_bluemix_');
+});
+
 beforeAll(async () => {
   await initializeJavaScriptRuntime();
 });

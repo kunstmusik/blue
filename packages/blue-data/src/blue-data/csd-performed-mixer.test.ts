@@ -290,6 +290,21 @@ describe('stock performed mixer reference', () => {
     expect(data.toDiskCSD()).toContain('Param: mix');
   });
 
+  it('uses accepted manual pan and gain on the existing strips', () => {
+    const { data, lead } = makeLiveRoutingFixture();
+    data.getMixer().setPanningEnabled(true);
+    const edited = data.historyCopy().getMixer();
+    const moved = edited
+      .getChannels()
+      .find((strip) => strip.getRuntimeIdentity() === lead.getRuntimeIdentity())!;
+    moved.setPan(0);
+    moved.setLevel(-Infinity);
+    const csd = buildLiveMixerReference(data, [{ frame: 384, order: 0, mixer: edited }]);
+    expect(csd).toMatch(/aRefBus0_1 \*= 0\b/);
+    expect(csd).toContain('kRefLevel = -10000');
+    expect(csd).not.toMatch(/-Infinity|-∞/);
+  });
+
   it('marks only the move and return removal boundaries for topology smoothing', () => {
     const { data } = makeLiveMixerFixture();
     const bypassed = data.getMixer().deepCopy('history');

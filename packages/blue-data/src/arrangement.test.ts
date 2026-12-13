@@ -203,6 +203,28 @@ describe('blueMixerOut conversion', () => {
     expect(assignments).toContain(`ga_bluesub_Master_1 += ${second}`);
   });
 
+  it('ignores block comment punctuation inside a mixer call and preserves similarly named opcodes', () => {
+    const result = orchestra(
+      'blueMixerOutSuffix aL, aR\nblueMixerOut(aL /* [, ; */ , aR)',
+      new Mixer(),
+    );
+    expect(result).toContain('blueMixerOutSuffix aL, aR');
+    expect(result).toMatch(/ga_bluesub_Master_0\s*\+=\s*aL/);
+    expect(result).toMatch(/ga_bluesub_Master_1\s*\+=\s*aR/);
+    expect(result).not.toContain('/*');
+  });
+
+  it('preserves continued block comments and reads subscripted mixer outputs', () => {
+    const result = orchestra(
+      '/* header\nblueMixerOut ignoredLeft, ignoredRight\n*/ aBus[0], aBus[1] blueMixerIn\nblueMixerOut aBus[0], aBus[1]',
+      new Mixer(),
+    );
+    expect(result).toContain('blueMixerOut ignoredLeft, ignoredRight');
+    expect(result).toContain('aBus[0] = ga_bluesub_Master_0');
+    expect(result).toContain('aBus[1] = ga_bluesub_Master_1');
+    expect(result).toMatch(/ga_bluesub_Master_1\s*=\s*aBus\[1\]/);
+  });
+
   it.each(['blueMixerOut "Reverb", aL, aR', 'blueMixerOut("Reverb", aL, aR)'])(
     'routes either form to a named bus: %s',
     (call) => {

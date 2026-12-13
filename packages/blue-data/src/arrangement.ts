@@ -10,7 +10,7 @@ import { InstrumentAssignment } from './instruments/instrument-assignment';
 import { Instrument } from './instruments/instrument';
 import { CompileData } from './compile-data';
 import { Parameter } from './automation/parameter';
-import { replaceAll, stripSingleLineComments } from './utilities/text';
+import { replaceAll } from './utilities/text';
 import { Element } from './serialization/xml-reader';
 import { XmlLoadContext } from './serialization/xml-load';
 import { checkRoot, checkShape } from './utilities/xml';
@@ -23,7 +23,12 @@ import {
   sharedPlaybackCompilations,
 } from './score/runtime-score-provenance';
 import type { CopyMode } from './deep-copyable';
-import { parseBlueMixerOut } from './blue-data/blue-mixer-out';
+import {
+  blueMixerInLine,
+  maskMixerComments,
+  parseBlueMixerOut,
+  parseOutputArguments,
+} from './blue-data/blue-mixer-out';
 import { capturedLiveOrchestraBodies } from './blue-data/live-orchestra-plan';
 import {
   captureLiveOrchestraSourceBindings,
@@ -205,6 +210,7 @@ export class Arrangement {
     transformed: string,
     mixer?: Mixer,
     bindings?: LiveOrchestraSourceBindings,
+    generatedMixerWrites?: ReadonlySet<number>,
   ): string {
     if (/[\r\n]/.test(ia.arrangementId)) {
       throw new Error('Arrangement instrument IDs must occupy one line.');
@@ -244,6 +250,7 @@ export class Arrangement {
         assignment: ia,
         expanded: transformed,
         bindings,
+        generatedMixerWrites,
         route: mixer?.isEnabled()
           ? Array.from({ length: compileData.getNchnls() }, (_, index) =>
               this.getMixerVariable(compileData, mixer, channel, index),
@@ -277,7 +284,10 @@ export class Arrangement {
 
       // Get parameters for this instrument if available
       const instrParams = parameterMap?.get(ia.instr);
-      const bindings = capturedLiveOrchestraBodies.has(compileData)
+      const generatedMixerWrites = capturedLiveOrchestraBodies.has(compileData)
+        ? new Set<number>()
+        : undefined;
+      const bindings = generatedMixerWrites
         ? captureLiveOrchestraSourceBindings(ia.instr, instrParams)
         : undefined;
 
@@ -300,9 +310,12 @@ export class Arrangement {
         ia.arrangementId,
         transformed,
         nchnls,
+        generatedMixerWrites,
       );
 
-      buffer.push(this.emitInstrument(compileData, ia, transformed, mixer, bindings));
+      buffer.push(
+        this.emitInstrument(compileData, ia, transformed, mixer, bindings, generatedMixerWrites),
+      );
     }
 
     return buffer.join('');
@@ -322,7 +335,10 @@ export class Arrangement {
       if (!ia.instr) continue;
 
       const instrParams = parameterMap?.get(ia.instr);
-      const bindings = capturedLiveOrchestraBodies.has(compileData)
+      const generatedMixerWrites = capturedLiveOrchestraBodies.has(compileData)
+        ? new Set<number>()
+        : undefined;
+      const bindings = generatedMixerWrites
         ? captureLiveOrchestraSourceBindings(ia.instr, instrParams)
         : undefined;
       let instrumentText = await ia.instr.generateInstrumentAsync(compileData, instrParams);
@@ -336,9 +352,12 @@ export class Arrangement {
         ia.arrangementId,
         transformed,
         nchnls,
+        generatedMixerWrites,
       );
 
-      buffer.push(this.emitInstrument(compileData, ia, transformed, mixer, bindings));
+      buffer.push(
+        this.emitInstrument(compileData, ia, transformed, mixer, bindings, generatedMixerWrites),
+      );
     }
 
     return buffer.join('');
@@ -423,6 +442,7 @@ export class Arrangement {
     arrangementId: string,
     input: string,
     nchnls: number,
+    generatedMixerWrites?: Set<number>,
   ): string {
     if (!input.includes('blueMixerOut') && !input.includes('blueMixerIn')) {
       return input;
@@ -430,25 +450,27 @@ export class Arrangement {
 
     const buffer: string[] = [];
     const lines = input.split(/\r?\n/);
+    const code = maskMixerComments(input).split(/\r?\n/);
     let blueMixerInFound = false;
 
-    for (const line of lines) {
-      const mixerInIndex = line.indexOf('blueMixerIn');
-
-      if (mixerInIndex > 0) {
-        const noCommentLine = stripSingleLineComments(line);
-        if (!noCommentLine.includes('blueMixerIn')) {
-          buffer.push(line);
-          continue;
-        }
-
+    for (const [index, line] of lines.entries()) {
+      const activeLine = code[index]!;
+      const mixerIn = blueMixerInLine.exec(activeLine);
+      const mixerOut = /^[ \t]*blueMixerOut\b/.test(activeLine);
+      if (!mixerIn && !mixerOut) {
+        buffer.push(line);
+        continue;
+      }
+      const start = activeLine.search(/\S/);
+      const prefix = line.slice(0, start);
+      if (prefix.trim()) buffer.push(prefix);
+      if (mixerIn) {
         if (!mixer?.isEnabled()) {
           throw new Error('Error: Instrument uses blueMixerIn but mixer is not enabled');
         }
 
         blueMixerInFound = true;
-        const argText = noCommentLine.substring(0, mixerInIndex).trim();
-        const args = argText.split(',');
+        const { args } = parseOutputArguments(mixerIn[1]!);
         const channel = this.getChannelForArrangementId(mixer, arrangementId, compileData);
 
         for (let i = 0; i < nchnls && i < args.length; i++) {
@@ -456,12 +478,14 @@ export class Arrangement {
           const variable = this.getMixerVariable(compileData, mixer, channel, i);
           buffer.push(`${arg} = ${variable}`);
         }
+        const suffix = line.slice(mixerIn[0].length);
+        if (suffix.trim()) buffer.push(suffix);
 
         continue;
       }
 
-      if (line.trim().startsWith('blueMixerOut')) {
-        const call = parseBlueMixerOut(line);
+      if (mixerOut) {
+        const call = parseBlueMixerOut(line.slice(start));
         const args = call.args;
         const firstArg = args[0]?.trim() ?? '';
 
@@ -486,6 +510,7 @@ export class Arrangement {
             const arg = args[i] ?? '';
             const variable = Mixer.getSubChannelVar(subChannelName, i - 1);
             const operator = blueMixerInFound ? '=' : '+=';
+            generatedMixerWrites?.add(buffer.length);
             buffer.push(`${variable} ${operator} ${arg}`);
           }
 
@@ -504,6 +529,7 @@ export class Arrangement {
           const arg = args[i] ?? '';
           const variable = this.getMixerVariable(compileData, mixer, channel, i);
           const operator = blueMixerInFound ? '=' : '+=';
+          generatedMixerWrites?.add(buffer.length);
           buffer.push(`${variable} ${operator} ${arg}`);
         }
 
@@ -511,8 +537,6 @@ export class Arrangement {
 
         continue;
       }
-
-      buffer.push(line);
     }
 
     return buffer.join('\n');

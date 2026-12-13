@@ -12,6 +12,8 @@ export function parseOutputArguments(text: string): { args: string[]; comment: s
   let escaped = false;
   let depth = 0;
   let outerEnd = -1;
+  let uncommented = '';
+
   let commentStart = text.length;
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
@@ -23,14 +25,24 @@ export function parseOutputArguments(text: string): { args: string[]; comment: s
     else if (char === ';' || (char === '/' && text[i + 1] === '/')) {
       commentStart = i;
       break;
+    } else if (char === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      if (end === -1) {
+        commentStart = i;
+        break;
+      }
+      uncommented += ' '.repeat(end + 2 - i);
+      i = end + 1;
+      continue;
     } else if (char === '(') depth++;
     else if (char === ')') {
       depth--;
       if (depth === 0 && outerEnd < 0) outerEnd = i;
     }
+    uncommented += char;
   }
 
-  let argsText = text.slice(0, commentStart);
+  let argsText = uncommented;
   const trimmed = argsText.trim();
   const leading = argsText.indexOf('(');
   const parenthesized = trimmed.startsWith('(') && outerEnd === leading + trimmed.length - 1;
@@ -58,3 +70,23 @@ export function parseOutputArguments(text: string): { args: string[]; comment: s
   args.push(argsText.slice(start));
   return { args, comment: text.slice(commentStart) };
 }
+
+// Both ordinary and Always On generation must ignore pseudo-opcode names
+// inside comments, including line-leading tokens on continued block comments.
+export function maskMixerComments(text: string): string {
+  return text.replace(
+    /"(?:\\[\s\S]|[^"\\])*"|\{\{[\s\S]*?\}\}|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\r\n]*|;[^\r\n]*/g,
+    (token) => {
+      const string = token.startsWith('"') || token.startsWith('{{');
+      if (!string) return token.replace(/[^\r\n]/g, ' ');
+      return /[\r\n]/.test(token) ? token[0] + token.slice(1).replace(/[^\r\n]/g, ' ') : token;
+    },
+  );
+}
+
+const outputVariable = /\w+(?:\s*\[[^\]\r\n]*\])*/.source;
+
+/** Identifies the output tuple of Blue's mixer read instruction. */
+export const blueMixerInLine = new RegExp(
+  '^\\s*(' + outputVariable + '(?:\\s*,\\s*' + outputVariable + ')*)\\s+blueMixerIn\\b',
+);

@@ -1,3 +1,4 @@
+import { GenericInstrument } from '../instruments/generic-instrument';
 import { fitsRoutingScratch } from './csd-live-routing';
 import { describe, expect, it } from 'vite-plus/test';
 import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
@@ -54,6 +55,44 @@ describe('scheduled Csound mixer routing', () => {
       expect.arrayContaining([room.getRuntimeIdentity(), hall.getRuntimeIdentity()]),
     );
   });
+  it('renders compatibility-chain Sends through the same graph as saved Post Sends', () => {
+    const { data, lead, room, addSend } = makeLiveRoutingFixture('two-returns');
+    const extra = addSend(lead, room.getName(), 0.4);
+    lead.getPostEffects().splice(lead.getPostEffects().indexOf(extra), 1);
+    lead.getEffectsChain().push(extra);
+
+    const result = prepareSharedScore(data, { liveMixer: { routing: true } });
+    if (!result.eligible) throw new Error(result.reason);
+    const routes = result.startup.liveMixer?.routing;
+    const slot = routes?.strips.find(({ id }) => id === room.getRuntimeIdentity())?.slot;
+    expect(slot).toBeDefined();
+    expect(routes?.sends.find(({ id }) => id === extra.getRuntimeIdentity())).toMatchObject({
+      destination: slot,
+      amount: 0.4,
+    });
+    expect(result.startup.csdText).not.toMatch(/;@blue-live-mixer-route-send .*undefined/);
+    expect(lead.getEffectsChain()).toContain(extra);
+  });
+
+  it('uses valid bus aliases and a finite silence literal without changing authored values', () => {
+    const { data, room, lead } = makeLiveRoutingFixture('named-writer');
+    room.setName('FX-1');
+    for (const strip of data.getMixer().getAllSourceChannels()) {
+      for (const send of strip.getSends()) send.setSendChannel('FX-1');
+    }
+    const voice = data.getArrangement().getInstrumentById('1') as GenericInstrument;
+    voice.setText('aTone oscili 0.1, 440\nblueMixerOut "FX-1", aTone, aTone');
+    lead.setLevel(-Infinity);
+    const result = prepareSharedScore(data, { liveMixer: { routing: true } });
+    if (!result.eligible) throw new Error(result.reason);
+    expect(result.startup.csdText).not.toContain('ga_bluesub_FX-1');
+    expect(result.startup.csdText).toMatch(/ga_bluesub_\w+_0\s*\+=\s*aTone/);
+    expect(result.startup.csdText).toContain('init -10000');
+    expect(result.startup.csdText).not.toContain('-∞');
+    expect(result.startup.liveMixer?.routing?.namedIngress).toContain(room.getRuntimeIdentity());
+    expect(lead.getLevel()).toBe(-Infinity);
+  });
+
   it('preserves disabled startup Send ownership and order when opting into routing', () => {
     const { data, hall, room, addSend } = makeLiveRoutingFixture('two-returns');
     hall.setOutChannel('Master');

@@ -277,6 +277,7 @@ function checkedExpandedBody(
 export interface CompiledOrchestraBody {
   readonly assignment: InstrumentAssignment;
   readonly expanded: string;
+  readonly generatedMixerWrites?: ReadonlySet<number>;
   readonly bindings?: LiveOrchestraSourceBindings;
   readonly route: LiveOrchestraRoute;
   readonly text: string;
@@ -447,7 +448,7 @@ export function prepareLiveOrchestraLayout({
   const pinned = new Set<number>();
   const editable = new Map<number, ReturnType<typeof checkedExpandedBody>>();
   const fixedSourceReasons: Record<number, string> = {};
-  for (const { assignment, expanded, route, bindings } of compiled) {
+  for (const { assignment, expanded, route, bindings, generatedMixerWrites } of compiled) {
     const id = publicAddress(assignment);
     if (positions.has(id)) refusal('a duplicate compiled address');
     positions.add(id);
@@ -485,7 +486,7 @@ export function prepareLiveOrchestraLayout({
         // compiled code in the startup signature and reserve no revision slots.
         // Still verify that relocating voices cannot redirect authored events.
         try {
-          qualifyFixedCode(expanded, 'generic', route);
+          qualifyFixedCode(expanded, 'generic', generatedMixerWrites);
         } catch (dependency) {
           throw new Error(reason, { cause: dependency });
         }
@@ -496,12 +497,12 @@ export function prepareLiveOrchestraLayout({
   // A private bank must never displace a later fixed BSB or reverse execution order.
   const lastPinned = Math.max(0, ...pinned);
   for (const id of editable.keys()) {
-    if (id < lastPinned && authoredIds.get(id)?.instr instanceof BlueSynthBuilder) {
-      editable.delete(id);
-      pinned.add(id);
-      fixedSourceReasons[id] =
-        'This BlueSynthBuilder keeps its position before a fixed instrument.';
-    }
+    if (id >= lastPinned) continue;
+    if (coldSources?.has(id))
+      refusal('a graph without space between fixed and editable instrument addresses');
+    editable.delete(id);
+    pinned.add(id);
+    fixedSourceReasons[id] = 'This source keeps its position before a fixed instrument.';
   }
   let originalMixerAddress: number | undefined;
   if (mixer) {

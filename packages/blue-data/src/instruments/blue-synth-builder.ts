@@ -387,7 +387,7 @@ export class BlueSynthBuilder extends Instrument {
       return null;
     }
 
-    return this.renderTextWithReplacements(this._alwaysOnInstrumentText, this._parameters, true);
+    return this.renderTextWithReplacements(this._alwaysOnInstrumentText, this._parameters);
   }
 
   generateGlobalOrc(): string | null {
@@ -1377,18 +1377,13 @@ export class BlueSynthBuilder extends Instrument {
     return context ? bsb : requireXmlValue(ctx.result(bsb), sink);
   }
 
-  private renderTextWithReplacements(
-    text: string,
-    parameters?: Parameter[],
-    consumeUdoReplacementValues = false,
-  ): string {
+  private renderTextWithReplacements(text: string, parameters?: Parameter[]): string {
     const unit = collectBSBWidgetReplacements(
       this._graphicInterface,
       parameters ?? this.getParameters(),
     );
     const rendered = unit.replaceBSBValues(text);
     const renames = compiledInstrumentOpcodeRenames.get(this);
-    if (consumeUdoReplacementValues) compiledInstrumentOpcodeRenames.delete(this);
     return renames?.size ? replaceOpcodeNames(renames, rendered) : rendered;
   }
 

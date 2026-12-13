@@ -2,7 +2,7 @@ import type { BlueData } from '../blue-data';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
 import { Track } from '../score/track/track';
 import { AudioClip } from '../score/audio/audio-clip';
-import { Mixer, buildSubChannelMeterKeys } from '../mixer/mixer';
+import { Mixer, buildSubChannelMeterKeys, mixerSubChannelAlias } from '../mixer/mixer';
 import { OpcodeList } from '../opcodes/opcode-list';
 import { UDOStyle } from '../opcodes/udo-style';
 import type { Parameter } from '../automation/parameter';
@@ -284,7 +284,7 @@ export function buildMeterBindingMap(
   let subIndex = 0;
   for (const subChannel of mixer.getSubChannels()) {
     const name = subChannel.getName();
-    const csdKey = subMeterKeys.get(subChannel) ?? `sub_${name.replace(/\s+/g, '_')}`;
+    const csdKey = subMeterKeys.get(subChannel) ?? `sub_${mixerSubChannelAlias(name)}`;
     const stripId = subChannel.getAssociation().trim() || name;
     entries.push({
       kind: 'sub',
@@ -731,12 +731,13 @@ function generatePerformedRouting(
       };
       chain(false);
       const level = channel.getLevelParameter();
-      const levelControl = level.isAutomationEnabled()
-        ? (existing?.getLevelParameter().getCompilationVarName() ?? String(level.getFixedValue()))
-        : String(channel.getLevel());
+      const fixedLevel = level.isAutomationEnabled() ? level.getFixedValue() : channel.getLevel();
+      const levelControl =
+        (level.isAutomationEnabled() && existing?.getLevelParameter().getCompilationVarName()) ||
+        String(fixedLevel === -Infinity ? -10000 : fixedLevel);
       // The live mixer uses the k-rate Csound ampdb implementation, which
       // can round differently from a gain precomputed by JavaScript.
-      lines.push(`kRefLevel = ${levelControl}`, 'kRefLevelGain = ampdb(kRefLevel)');
+      lines.push('kRefLevel = ' + levelControl, 'kRefLevelGain = ampdb(kRefLevel)');
       for (const signal of bus) lines.push(`${signal} *= kRefLevelGain`);
       chain(true);
 
@@ -745,17 +746,17 @@ function generatePerformedRouting(
         const layout = source
           ? resolveChannelLayout(data, existing, compileData.getAudioLayoutManifest(), true)
           : 'stereo-or-unknown';
-        const panner = existing ?? channel;
+        const bindings = { startup: existing };
         if (layout === 'mono') {
           const pre = slot * 2;
           observePanLayout(pre, `kRefStereo${pre} != 0 || kRefStereo${pre + 1} != 0`, lines);
           lines.push(`if kRefStereo${pre} == 0 && kRefStereo${pre + 1} == 0 then`);
-          applyChannelPan(data, bus, panner, 'mono', lines);
+          applyChannelPan(data, bus, channel, 'mono', lines, false, null, bindings);
           lines.push('else');
-          applyChannelPan(data, bus, panner, 'stereo-or-unknown', lines);
+          applyChannelPan(data, bus, channel, 'stereo-or-unknown', lines, false, null, bindings);
           lines.push('endif');
         } else {
-          applyChannelPan(data, bus, panner, layout, lines);
+          applyChannelPan(data, bus, channel, layout, lines, false, null, bindings);
         }
       }
       const gate = program.routeOutputGate(channel);
@@ -1024,7 +1025,7 @@ export function generateBlueMixer(
     }
     if (emitMetering) {
       const subKey =
-        subMeterKeys?.get(subChannel) ?? `sub_${subChannel.getName().replace(/\s+/g, '_')}`;
+        subMeterKeys?.get(subChannel) ?? `sub_${mixerSubChannelAlias(subChannel.getName())}`;
       emitMeterTaps(subKey, signalVars, lines, nextMeterVarId);
     }
     if (routing) emitRoutingOutput(signalVars, lines);
@@ -1600,6 +1601,7 @@ function applyChannelPan(
   lines: string[],
   livePanner = false,
   modeChannel: string | null = null,
+  performed?: { startup: Channel | undefined },
 ): void {
   if (signalVars.length < 2) {
     return;
@@ -1609,7 +1611,13 @@ function applyChannelPan(
   const boost = mixer.isPanOffCenterBoost();
 
   const panParam = channel.getPanParameter();
-  const panVar = panParam.getCompilationVarName();
+  const parameterVar = (authored: Parameter, startup: Parameter | undefined) =>
+    performed
+      ? authored.isAutomationEnabled()
+        ? startup?.getCompilationVarName()
+        : undefined
+      : authored.getCompilationVarName();
+  const panVar = parameterVar(panParam, performed?.startup?.getPanParameter());
 
   if (layout === 'mono') {
     if (livePanner) {
@@ -1676,7 +1684,7 @@ function applyChannelPan(
       }
     } else if (mode === 'stereoPan') {
       const widthParam = channel.getPanWidthParameter();
-      const widthVar = widthParam.getCompilationVarName();
+      const widthVar = parameterVar(widthParam, performed?.startup?.getPanWidthParameter());
       if (!panVar && !widthVar) {
         const [aL, bL, aR, bR] = getStereoPanGains(
           channel.getPan(),
@@ -1701,8 +1709,8 @@ function applyChannelPan(
     } else if (mode === 'dualPan') {
       const leftParam = channel.getDualPanLeftParameter();
       const rightParam = channel.getDualPanRightParameter();
-      const leftVar = leftParam.getCompilationVarName();
-      const rightVar = rightParam.getCompilationVarName();
+      const leftVar = parameterVar(leftParam, performed?.startup?.getDualPanLeftParameter());
+      const rightVar = parameterVar(rightParam, performed?.startup?.getDualPanRightParameter());
       if (!leftVar && !rightVar) {
         const [aL, bL, aR, bR] = getDualPanGains(
           channel.getDualPanLeft(),
@@ -1781,6 +1789,5 @@ function getSubChannelSignalVars(
 }
 
 function getSubChannelVar(blueData: BlueData, channelName: string, outputIndex: number): string {
-  const safeName = channelName === 'Master' ? 'Master' : channelName.replace(/\s+/g, '_');
-  return `ga_bluesub_${safeName}_${outputIndex}`;
+  return Mixer.getSubChannelVar(channelName, outputIndex);
 }

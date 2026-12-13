@@ -219,8 +219,8 @@ export function buildPerformedOrchestra(
       const edited = compileStock(publicId, body);
       const output = findDefinition(edited, publicId);
       if (
-        originalOrchestra.replace(input.definition, input.header + input.end) !==
-        edited.replace(output.definition, output.header + output.end)
+        originalOrchestra.replace(input.definition, () => input.header + input.end) !==
+        edited.replace(output.definition, () => output.header + output.end)
       ) {
         throw new Error('The applied Orchestra edit also changed the fixed stock orchestra.');
       }

@@ -264,9 +264,15 @@ export class PerformedMixerProgram {
     const routeSignature = (mixer: Mixer) =>
       JSON.stringify([
         getMixerRouteSignature(buildMixerRouteGraph(mixer), true),
-        editableChannels(mixer).map((channel) =>
+        editableChannels(mixer).map((channel) => [
+          channel.getLevel(),
+          channel.getStereoPanMode(),
+          channel.getPan(),
+          channel.getPanWidth(),
+          channel.getDualPanLeft(),
+          channel.getDualPanRight(),
           channel.getSends().map((send) => [send.getRuntimeIdentity(), send.getLevel()]),
-        ),
+        ]),
       ]);
     const initialRouting = routeSignature(startup);
     this.routingChanged = ordered.some(({ mixer }) => routeSignature(mixer) !== initialRouting);

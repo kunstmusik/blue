@@ -258,10 +258,20 @@ describe('bounded AudioClip effective Score clock', () => {
     expect(scoreText).not.toContain('*/ t 0 120');
   });
 
-  it.each(['a 0 1', 'b2', 'v 2'])('declines dynamic Score clock control %s', (control) => {
-    expect(readAudioClipScoreTempo(`t 0 60\n${control}`)).toBeNull();
-    expect(readAudioClipScoreTempo(`// ${control}\nt 0 60`)?.clock.getTempo()).toBe(60);
-  });
+  it.each(['c ignored /*', '/* heading */ c ignored /*', '/* heading\n*/ c ignored /*'])(
+    'does not mask later tempo after a c line with a block opener',
+    (comment) => {
+      expect(readAudioClipScoreTempo(comment + '\nt 0 123')?.clock.getTempo()).toBe(123);
+    },
+  );
+
+  it.each(['a 0 1', 'b2', 'v 2', '{ 2 loop', '}', 'e 2', 'w 0 90', 'x'])(
+    'declines dynamic Score clock control %s',
+    (control) => {
+      expect(readAudioClipScoreTempo(`t 0 60\n${control}`)).toBeNull();
+      expect(readAudioClipScoreTempo(`// ${control}\nt 0 60`)?.clock.getTempo()).toBe(60);
+    },
+  );
 
   it('uses only the clock of the section that receives generated AudioClip notes', async () => {
     const { data, score, clip, manifest } = fittedScore();
