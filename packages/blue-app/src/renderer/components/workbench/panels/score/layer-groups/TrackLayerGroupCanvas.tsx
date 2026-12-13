@@ -1159,6 +1159,11 @@ export default function TrackLayerGroupCanvas({
   const handleMouseDown = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
       if (event.button !== 0) return;
+      // Keep pointer editing on the timeline so Space remains transport.
+      if ((event.target as HTMLElement).closest?.('[data-track-item-actions]')) {
+        event.preventDefault();
+        event.currentTarget.focus({ preventScroll: true });
+      }
       const { x, y } = toLocalXY(event.clientX, event.clientY);
       const xBeats = x / pixelsPerBeat;
       const hit = findTimelineHit(group.layers, xBeats, y, pixelsPerBeat, DEFAULT_ROW_HEIGHT);
@@ -2179,6 +2184,9 @@ export default function TrackLayerGroupCanvas({
     selectedEntries[0]!.objectType !== 'AudioClip' &&
     selectedEntries[0]!.objectType !== 'Instance' &&
     Boolean(selectedEntries[0]!.serializedXml || selectedEntries[0]!.editorTarget);
+  // One Tab stop for the visible item list. Arrow keys move between
+  // mounted bars, including in a detached Score with a different document.
+  let firstVisibleAction = true;
   return (
     <ContextMenu.Root
       onOpenChange={(open) => {
@@ -2392,6 +2400,8 @@ export default function TrackLayerGroupCanvas({
                       left > visibleEndBeats * pixelsPerBeat)
                   )
                     return null;
+                  const tabbable = firstVisibleAction;
+                  firstVisibleAction = false;
                   const audioBar = item.barRenderer.kind === 'audioClip' ? item.barRenderer : null;
                   const audioPreview = audioPreviewByObjectId[item.objectId];
                   const showFadeHandles = Boolean(
@@ -2429,13 +2439,32 @@ export default function TrackLayerGroupCanvas({
                     <Fragment key={item.objectId}>
                       <div
                         role="button"
-                        tabIndex={0}
+                        tabIndex={tabbable ? 0 : -1}
+                        aria-keyshortcuts="ArrowLeft ArrowRight Shift+F10"
                         aria-haspopup="menu"
                         aria-label={`${item.name || item.objectType}, Track item actions`}
                         data-track-item-actions={item.objectId}
                         className="absolute top-0 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-app-focus focus-visible:-outline-offset-2"
                         style={{ left, width, height: height - 1 }}
                         onKeyDown={(event) => {
+                          if (
+                            (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
+                            !event.altKey &&
+                            !event.ctrlKey &&
+                            !event.metaKey &&
+                            !event.shiftKey
+                          ) {
+                            const bars = [
+                              ...(containerRef.current?.querySelectorAll<HTMLElement>(
+                                '[data-track-item-actions]',
+                              ) ?? []),
+                            ];
+                            const index = bars.indexOf(event.currentTarget);
+                            event.preventDefault();
+                            event.stopPropagation();
+                            bars[index + (event.key === 'ArrowRight' ? 1 : -1)]?.focus();
+                            return;
+                          }
                           if (
                             isContextMenuKey(event) ||
                             event.key === 'Enter' ||

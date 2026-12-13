@@ -934,28 +934,23 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   ) {
     const owner = receivingHost.current;
     const stillOpen = () => active.current && (!owner || (!owner.closed && !owner.window.closed));
-    const submission = slotCommands.current
-      .catch(() => {})
-      .then(async () => {
-        await flushProjectDocumentPatches({ allowDuringSettlement: true });
-        const current = captureClipsContext();
-        if (
-          stillOpen() &&
-          current?.documentId === context.documentId &&
-          current.sessionId === context.sessionId
-        ) {
-          await command(current, stillOpen);
-        }
-      });
-    slotCommands.current = submission;
-    void submission
-      .catch((cause) => {
-        if (stillOpen()) reportClipError(cause instanceof Error ? cause.message : String(cause));
-      })
-      .finally(() => {
-        if (slotCommands.current === submission) slotCommands.current = Promise.resolve();
-      });
-    return submission;
+    const submission = slotCommands.current.then(async () => {
+      await flushProjectDocumentPatches({ allowDuringSettlement: true });
+      const current = captureClipsContext();
+      if (
+        stillOpen() &&
+        current?.documentId === context.documentId &&
+        current.sessionId === context.sessionId
+      ) {
+        await command(current, stillOpen);
+      }
+    });
+    // A failed edit owns its diagnostic. History, playback and drops only
+    // wait for settlement and must still run after that edit fails.
+    slotCommands.current = submission.catch((cause) => {
+      if (stillOpen()) reportClipError(cause instanceof Error ? cause.message : String(cause));
+    });
+    return slotCommands.current;
   }
 
   function toggleStop(

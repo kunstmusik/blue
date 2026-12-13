@@ -2783,6 +2783,33 @@ it('keeps the opened menu stop-marker intent when someone else adds it', async (
   expect(commitProjectHistory).not.toHaveBeenCalled();
 });
 
+it('settles history and reports an in-flight slot failure once', async () => {
+  useCanonicalClipCommits(placementFixture([]));
+  const pause = Promise.withResolvers<void>();
+  commitProjectHistory.mockImplementationOnce(async () => {
+    await pause.promise;
+    throw new Error('Cannot write marker');
+  });
+  const notice = vi.spyOn(toast, 'error').mockImplementation(() => '');
+  try {
+    mount();
+    await page.getByRole('button', { name: 'Remove stop marker in Verse on Stop' }).click();
+    await vi.waitFor(() => expect(commitProjectHistory).toHaveBeenCalledOnce());
+    const settled = settleHistoryEditors(document);
+    await act(async () => {
+      pause.resolve();
+      await settled;
+    });
+    expect(notice).toHaveBeenCalledExactlyOnceWith('Cannot write marker');
+    await page.getByRole('button', { name: 'Remove stop marker in Verse on Stop' }).click();
+    await expect
+      .element(page.getByRole('button', { name: 'Add stop marker in Verse on Stop' }))
+      .toBeVisible();
+  } finally {
+    notice.mockRestore();
+  }
+});
+
 it('queues a stop-marker edit behind a clip creation using the new revision', async () => {
   const fixture = placementFixture([]);
   useCanonicalClipCommits(fixture);
@@ -3746,7 +3773,19 @@ function keyboardHost(hostKind: string, windowName: string) {
   };
   const tabTo = async (target: HTMLElement) => {
     expect(target).toBeTruthy();
-    for (let i = 0; i < 40 && host.activeElement !== target; i++) await press('Tab');
+    for (let i = 0; i < 40 && host.activeElement !== target; i++) {
+      const group = target.closest('[data-track-layer-group]');
+      const active = host.activeElement;
+      if (
+        group &&
+        target.hasAttribute('data-track-item-actions') &&
+        active?.hasAttribute('data-track-item-actions') &&
+        group.contains(active)
+      ) {
+        const bars = [...group.querySelectorAll('[data-track-item-actions]')];
+        await press(bars.indexOf(active) < bars.indexOf(target) ? 'ArrowRight' : 'ArrowLeft');
+      } else await press('Tab');
+    }
     expect(host.activeElement).toBe(target);
   };
   return { host, press, tabTo };
@@ -4542,6 +4581,7 @@ it.each(['main', 'detached'])(
     const items = [...keys.host.querySelectorAll<HTMLElement>('[data-track-item-actions]')];
     const ids = items.map((item) => item.dataset.trackItemActions!);
     expect(ids).toHaveLength(2);
+    expect(items.map((item) => item.tabIndex)).toEqual([0, -1]);
     act(() => useScoreSelectionStore.getState().setSelection(ids));
     try {
       await keys.tabTo(items[1]!);
