@@ -25,6 +25,7 @@ import {
   type DedicatedProjectHistoryClient,
   type DedicatedHistoryDrainResult,
 } from '../../hooks/use-dedicated-project-history';
+import { HostDocumentContext } from '../../hooks/use-host-document';
 
 function closeWindow(): void {
   window.close();
@@ -579,45 +580,48 @@ export default function TrackInstrumentEditorPage(): React.ReactElement {
 
   return (
     <div className="flex h-screen min-h-0 flex-col overflow-hidden bg-app-bg text-app-text-strong">
-      <InstrumentEditorPanel
-        instrument={snapshot.instrument}
-        projectUdos={snapshot.projectUdos}
-        onOrchestraPatch={applyPatch}
-        liveOrchestra={{
-          documentId: audio?.documentId ?? null,
-          observation:
-            audio && trackStatus
-              ? { generation: audio.generation, sequence: audio.sequence, status: trackStatus }
-              : undefined,
-          flushPatches: flushForApply,
-        }}
-        blueX7Runtime={
-          snapshot.instrument.type === 'blueX7'
-            ? {
-                target: {
-                  track: {
-                    projectSessionId: snapshot.track.projectSessionId,
-                    rootGroupId: snapshot.track.rootGroupId,
-                    trackId: snapshot.track.trackId,
+      <HostDocumentContext.Provider value={document}>
+        <InstrumentEditorPanel
+          instrument={snapshot.instrument}
+          projectUdos={snapshot.projectUdos}
+          onOrchestraPatch={applyPatch}
+          liveOrchestra={{
+            documentId: audio?.documentId ?? null,
+            observation:
+              audio && trackStatus
+                ? { generation: audio.generation, sequence: audio.sequence, status: trackStatus }
+                : undefined,
+            flushPatches: flushForApply,
+          }}
+          blueX7Runtime={
+            snapshot.instrument.type === 'blueX7'
+              ? {
+                  target: {
+                    track: {
+                      projectSessionId: snapshot.track.projectSessionId,
+                      rootGroupId: snapshot.track.rootGroupId,
+                      trackId: snapshot.track.trackId,
+                    },
                   },
-                },
-                projectSessionId: snapshot.track.projectSessionId,
-                enabled:
-                  editorUsable && (runtimeStatus.playbackRunning || runtimeStatus.blueLiveRunning),
-                performanceKind: runtimeStatus.playbackRunning ? 'timeline' : 'blueLive',
-              }
-            : undefined
-        }
-        onEditorUsable={handleEditorUsable}
-        embeddedUdoTarget={{
-          projectSessionId: snapshot.track.projectSessionId,
-          projectRevision: snapshot.track.projectRevision,
-          track: {
-            rootGroupId: snapshot.track.rootGroupId,
-            trackId: snapshot.track.trackId,
-          },
-        }}
-      />
+                  projectSessionId: snapshot.track.projectSessionId,
+                  enabled:
+                    editorUsable &&
+                    (runtimeStatus.playbackRunning || runtimeStatus.blueLiveRunning),
+                  performanceKind: runtimeStatus.playbackRunning ? 'timeline' : 'blueLive',
+                }
+              : undefined
+          }
+          onEditorUsable={handleEditorUsable}
+          embeddedUdoTarget={{
+            projectSessionId: snapshot.track.projectSessionId,
+            projectRevision: snapshot.track.projectRevision,
+            track: {
+              rootGroupId: snapshot.track.rootGroupId,
+              trackId: snapshot.track.trackId,
+            },
+          }}
+        />
+      </HostDocumentContext.Provider>
     </div>
   );
 }
