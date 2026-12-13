@@ -4,6 +4,7 @@ import {
   BlueData,
   BlueSynthBuilder,
   BlueX7,
+  CSOUND_MAX_OUTPUT_CHANNELS,
   GenericInstrument,
   GenericScore,
   Instance,
@@ -1636,6 +1637,16 @@ export class McpBridge {
     const { data, receipt, history } = contextResult.value;
 
     const props = data.getProjectProperties();
+    if (ksmps !== undefined || nchnls !== undefined) {
+      const width = nchnls ?? Number(props.channels || 2);
+      const frames = ksmps ?? Number(props.ksmps);
+      if (!Number.isSafeInteger(width) || width < 1 || width > CSOUND_MAX_OUTPUT_CHANNELS) {
+        return err('INVALID_INPUT', `nchnls must be between 1 and ${CSOUND_MAX_OUTPUT_CHANNELS}.`);
+      }
+      if (!Number.isSafeInteger(frames) || frames < 1 || width * frames > 0x7fffffff) {
+        return err('INVALID_INPUT', 'ksmps × nchnls must fit the Csound output buffer.');
+      }
+    }
     const patch: NonNullable<ProjectDocumentPatch['projectProperties']> = {};
     if (title !== undefined && title !== props.title) {
       patch.title = title;

@@ -358,6 +358,32 @@ describe('MCP write contract (T020)', () => {
     await client.close();
   });
 
+  it('checks the combined block layout using the updated and retained properties', async () => {
+    const harness = createHarness({ accessMode: 'read-write' });
+    const client = await harness.createClient();
+    try {
+      const set = (changes: Record<string, number>) =>
+        client.callTool({
+          name: 'set_project_properties',
+          arguments: { expected: harness.currentReceipt(), changes },
+        });
+      const updated = await set({ sampleRate: 2_000_000, ksmps: 65_537, nchnls: 128 });
+      expect(updated.isError).not.toBe(true);
+      const receipt = harness.currentReceipt();
+      for (const changes of [{ ksmps: 2 ** 24 }, { nchnls: 257 }, { ksmps: 0 }]) {
+        expect((await set(changes)).isError).toBe(true);
+        expect(harness.currentReceipt()).toEqual(receipt);
+      }
+      expect(harness.data.getProjectProperties()).toMatchObject({
+        sampleRate: '2000000',
+        ksmps: '65537',
+        nchnls: '128',
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
   it('handles instrument code updates, upsert create/update, score object updates, properties, no-ops, and chained receipts', async () => {
     const harness = createHarness({ accessMode: 'read-write' });
     const client = await harness.createClient();
