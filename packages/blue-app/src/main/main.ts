@@ -2401,7 +2401,12 @@ function createWindow(): void {
     process.env.VITE_DEV_SERVER_URL || pathToFileURL(rendererEntry).href,
     path.join(__dirname, '..', 'preload', 'preload.js'),
     () => appZoomController.getCurrentFactor(),
-    registerFloatingWindow,
+    (child, options) => {
+      registerFloatingWindow(child, options);
+      // Dockview can mount and read before did-finish-load registers this sender.
+      // Publish once after registration even when the running Orchestra is idle.
+      liveOrchestraIpc.publish(child.webContents, sharedProjectPlayback.readLiveOrchestra());
+    },
   );
 
   // During development, load from Vite dev server for HMR

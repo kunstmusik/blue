@@ -779,6 +779,9 @@ export default function SelectedCodeEditor({
     if (!view || !targetParent) {
       return;
     }
+    // Dockview adopts the mounted editor into a new document. CodeMirror
+    // needs its new root for focus, keyboard selection and composition.
+    if (view.root !== view.dom.ownerDocument) view.setRoot(view.dom.ownerDocument);
     view.dispatch({
       effects: tooltipCompartment.reconfigure(
         tooltips({

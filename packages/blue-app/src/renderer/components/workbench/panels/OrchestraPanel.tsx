@@ -27,6 +27,7 @@ function EmptyOrchestraState(): React.ReactElement {
 function useLiveOrchestraStatus(documentId: string | null): LiveOrchestraStatusSnapshot | null {
   const [snapshot, setSnapshot] = useState<LiveOrchestraStatusSnapshot | null>(null);
   const latestStatus = useRef<LiveOrchestraStatusSnapshot | null>(null);
+  const reset = useRef(false);
   const hostDocument = useHostDocument();
   useEffect(() => {
     const api = hostDocument?.defaultView?.blueAPI ?? window.blueAPI;
@@ -36,8 +37,19 @@ function useLiveOrchestraStatus(documentId: string | null): LiveOrchestraStatusS
     let sawStatus = false;
     let sawReset = false;
     const accept = (incoming: LiveOrchestraStatusSnapshot) => {
-      if (disposed || !isNewerLiveOrchestraStatus(latestStatus.current, incoming, documentId))
-        return;
+      if (disposed) return;
+      // A newly registered popout can replay the same revision after its initial
+      // read returned null. An explicit audio reset still requires a newer revision.
+      const prior = latestStatus.current;
+      const replay =
+        !sawStatus &&
+        !reset.current &&
+        prior?.documentId === documentId &&
+        incoming.documentId === documentId &&
+        incoming.generation === prior.generation &&
+        incoming.sequence === prior.sequence;
+      if (!replay && !isNewerLiveOrchestraStatus(prior, incoming, documentId)) return;
+      reset.current = false;
       latestStatus.current = incoming;
       setSnapshot(incoming);
       return true;
@@ -49,6 +61,7 @@ function useLiveOrchestraStatus(documentId: string | null): LiveOrchestraStatusS
         if (accept(incoming)) sawStatus = true;
       } else {
         sawReset = true;
+        reset.current = true;
         // Keep the last sequence so delayed status cannot re-enable Apply after a reset.
         setSnapshot(null);
       }

@@ -705,6 +705,38 @@ describe('project Apply to Audio', () => {
     );
   });
 
+  it('adopts an existing editor and accepts the registration replay only until audio resets', async () => {
+    const container = await renderIn(<OrchestraPanel />);
+    const button = () =>
+      container.querySelector('[aria-label="Apply to Audio"]')?.getAttribute('aria-disabled');
+    await vi.waitFor(() => expect(button()).toBe('false'));
+    const editor = editorFrom(container, 'Lead Instrument code editor');
+    popout = window.open('about:blank', 'adopt-orchestra', 'popup,width=850,height=700');
+    expect(popout).toBeTruthy();
+    popout!.blueAPI = { ...window.blueAPI, getLiveOrchestraStatus: async () => null };
+    const host = popout!.document;
+    host.body.appendChild(container);
+    await act(async () =>
+      roots[0]!.render(
+        <HostDocumentContext.Provider value={host}>
+          <OrchestraPanel />
+        </HostDocumentContext.Provider>,
+      ),
+    );
+    await vi.waitFor(() => expect(button()).toBe('true'));
+    expect(editorFrom(container, 'Lead Instrument code editor')).toBe(editor);
+    expect(editor.root).toBe(host);
+    await act(async () => publish?.(canonical));
+    expect(button()).toBe('false');
+    await act(async () => {
+      publish?.(null);
+      publish?.(canonical);
+    });
+    expect(button()).toBe('true');
+    await act(async () => publish?.(snapshot(3)));
+    expect(button()).toBe('false');
+  });
+
   it('uses the detached editor scope and leaves the Library and Blue Live evaluation in their existing paths', async () => {
     const synth = new BlueSynthBuilder();
     synth.setName('Detached Synth');
