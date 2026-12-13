@@ -51,6 +51,154 @@ function addNoteTrack(fixture: ReturnType<typeof makeLiveOrchestraFixture>) {
 }
 
 describe('scheduled live Orchestra layout', () => {
+  it.each([
+    { mixing: false, sparse: false },
+    { mixing: true, sparse: false },
+    { mixing: true, sparse: true },
+  ])(
+    'reserves bounded dormant sources without changing the authored project ($mixing, $sparse)',
+    ({ mixing, sparse }) => {
+      const { data } = makeLiveOrchestraFixture({ mixing, sparse, includeLead: sparse });
+      const xml = data.saveAsXML().toString();
+      const disk = data.toDiskCSD();
+      const result = prepareSharedScore(data, { liveOrchestra: { coldSources: true } });
+      if (!result.eligible) throw new Error(result.reason);
+      const plan = result.startup.liveOrchestra!;
+      const slots = plan.definitions.filter((definition) => definition.dormant);
+      expect(slots.map(({ publicId }) => publicId)).toEqual(
+        sparse ? [101, 102, 103, 104] : [2, 3, 4, 5],
+      );
+      for (const [index, slot] of slots.entries()) {
+        expect(slot.firstPrivateAddress).toBe(slot.startupAddress + 1);
+        expect(slot.startupAddress).toBeGreaterThan(
+          index ? slots[index - 1]!.lastPrivateAddress : 0,
+        );
+        expect(slot.route).toEqual(mixing ? ['ga_bluesub_Master_0', 'ga_bluesub_Master_1'] : null);
+        expect(result.startup.csdText).toContain(`;@blue-live-orchestra-cold ${slot.publicId} `);
+        expect(result.instrumentNumbers.has(slot.publicId)).toBe(false);
+      }
+      const voice = new GenericInstrument();
+      voice.setText(orchestraTestBodies.lead);
+      const [first, second] = slots;
+      expect(first!.owner).not.toEqual(second!.owner);
+      expect(prepareLiveOrchestraCandidate(plan, first!.publicId, voice)).toBe(
+        prepareLiveOrchestraCandidate(plan, second!.publicId, voice.deepCopy()),
+      );
+      const repeated = prepareSharedScore(data, {
+        liveOrchestra: { coldSources: slots.map(({ publicId }) => publicId) },
+      });
+      if (!repeated.eligible) throw new Error(repeated.reason);
+      expect(repeated.startupDependencySignature).toBe(result.startupDependencySignature);
+      expect(repeated.startup.liveOrchestra!.fixedProgram).toBe(plan.fixedProgram);
+      expect(data.saveAsXML().toString()).toBe(xml);
+      expect(data.toDiskCSD()).toBe(disk);
+    },
+  );
+
+  it('reserves disabled rows while preserving their existing strip or Master fallback', () => {
+    const { data } = makeLiveOrchestraFixture({ includeLead: false });
+    const arrangement = data.getArrangement();
+    for (const id of ['2', '3']) {
+      arrangement.addInstrumentWithId(new GenericInstrument(), id);
+      arrangement.getArrangement().at(-1)!.enabled = false;
+      const channel = new Channel();
+      channel.setName(id === '2' ? id : 'Renamed');
+      channel.setAssociation(id);
+      data.getMixer().getChannels().push(channel);
+    }
+    const result = prepareSharedScore(data, { liveOrchestra: { coldSources: true } });
+    if (!result.eligible) throw new Error(result.reason);
+    const plan = result.startup.liveOrchestra!;
+    expect(plan.definitions.find((d) => d.publicId === 2)).toMatchObject({
+      dormant: true,
+      route: ['ga_bluemix_1_0', 'ga_bluemix_1_1'],
+    });
+    expect(plan.definitions.find((d) => d.publicId === 3)).toMatchObject({
+      dormant: true,
+      route: ['ga_bluesub_Master_0', 'ga_bluesub_Master_1'],
+    });
+  });
+
+  it('does not move the stock mixer across a sounding instrument to reserve a disabled label', () => {
+    const { data, lead } = makeLiveOrchestraFixture({ includeLead: false });
+    const arrangement = data.getArrangement();
+    arrangement.addInstrumentWithId(new GenericInstrument(), '2');
+    arrangement.getArrangement().at(-1)!.enabled = false;
+    arrangement.addInstrumentWithId(lead, '3');
+    const result = prepareSharedScore(data, { liveOrchestra: { coldSources: true } });
+    if (!result.eligible) throw new Error(result.reason);
+    const plan = result.startup.liveOrchestra!;
+    expect(plan.definitions.some((d) => d.publicId === 2)).toBe(false);
+    expect(plan.mixerAddress).toBeLessThan(
+      plan.definitions.find((d) => d.publicId === 3)!.startupAddress,
+    );
+  });
+
+  it('retains the existing scheduling layout if a reserved source cannot precede a pinned voice', () => {
+    const { data, lead } = makeLiveOrchestraFixture({
+      mixing: false,
+      sparse: true,
+      includeLead: false,
+    });
+    const obstacle = new BlueSynthBuilder();
+    obstacle.setInstrumentText('aSignal = p4\nblueMixerOut aSignal, aSignal');
+    obstacle.setAlwaysOnInstrumentText('aZero init 0\nblueMixerOut aZero, aZero');
+    data.getArrangement().addInstrumentWithId(lead, '2');
+    data.getArrangement().getArrangement().at(-1)!.enabled = false;
+    data.getArrangement().addInstrumentWithId(obstacle, '77');
+    const ordinary = prepare(data);
+    const result = prepareSharedScore(data, { liveOrchestra: { coldSources: true } });
+    if (!result.eligible) throw new Error(result.reason);
+    expect(result.startup.csdText).toBe(ordinary.startup.csdText);
+  });
+
+  it('reserves an initially empty Track route without assigning its notes to the silent site', () => {
+    const { data, drumTrack, drumId } = makeLiveOrchestraFixture({ includeLead: false });
+    const channel = new Channel();
+    channel.setName('Drum Track');
+    channel.setAssociation(drumTrack.getUniqueId());
+    data.getMixer().getChannels().push(channel);
+    const initial = prepareSharedScore(data, {
+      liveOrchestra: { coldSources: true, coldTrackSources: true },
+    });
+    if (!initial.eligible) throw new Error(initial.reason);
+    const plan = initial.startup.liveOrchestra!;
+    const slots = plan.definitions.filter((d) => d.dormant);
+    const drumSlot = slots.find(
+      (d) => d.owner.kind === 'track' && d.owner.trackId === drumTrack.getUniqueId(),
+    );
+    expect(drumSlot).toMatchObject({
+      publicId: 6,
+      dormant: true,
+      route: ['ga_bluemix_1_0', 'ga_bluemix_1_1'],
+    });
+    for (const attack of initial.events.filter((e) => e.trackId === drumTrack.getUniqueId()))
+      expect(attack.pfields[0]).toBe(Number(drumId));
+    const revised = prepareSharedScore(data, {
+      liveOrchestra: {
+        coldSources: slots.flatMap((d) => (d.owner.kind === 'arrangement' ? [d.publicId] : [])),
+        coldTrackSources: new Map(
+          slots.flatMap((d) =>
+            d.owner.kind === 'track' ? [[d.owner.trackId, d.publicId] as const] : [],
+          ),
+        ),
+      },
+    });
+    if (!revised.eligible) throw new Error(revised.reason);
+    expect(revised.startupDependencySignature).toBe(initial.startupDependencySignature);
+  });
+
+  it('does not reserve fake Track identities in a project without Track groups', () => {
+    const { data } = makeLiveOrchestraFixture({ includeLead: false });
+    data.getScore().splice(0);
+    const initial = prepareSharedScore(data, {
+      liveOrchestra: { coldSources: true, coldTrackSources: true },
+    });
+    if (!initial.eligible) throw new Error(initial.reason);
+    const plan = initial.startup.liveOrchestra!;
+    expect(plan.definitions.filter(({ owner }) => owner.kind === 'track')).toEqual([]);
+  });
+
   it('shares the native voice boundary list', () => {
     execFileSync(process.execPath, [
       fileURLToPath(new URL('../../scripts/generate-live-orchestra-scope.mjs', import.meta.url)),
@@ -401,6 +549,9 @@ describe('scheduled live Orchestra layout', () => {
     'event_i "i", 2, 0, 1\nblueMixerOut 0, 0',
     'aLead = p4\nblueMixerOut "Elsewhere", aLead, aLead',
     'aLead = p4\nblueMixerOut aLead, aLead\nturnoff',
+    'aLead = p4\niValues[] fillarray 1, 2\ncopya2ftab iValues, 1\nblueMixerOut aLead, aLead',
+    'aLead = p4\nkValues[] fillarray 1, 2\ncopy2ftab kValues, 1\nblueMixerOut aLead, aLead',
+    'aLead = p4\nftset 1, 0.5\nblueMixerOut aLead, aLead',
   ])('refuses changes to the private voice boundary (%s)', (source) => {
     const { data, lead, leadId } = makeLiveOrchestraFixture();
     const plan = prepare(data).startup.liveOrchestra!;

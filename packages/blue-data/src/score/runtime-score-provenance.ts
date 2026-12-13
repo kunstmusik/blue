@@ -33,6 +33,37 @@ export interface SharedScoreSource {
   readonly owner: SharedScoreOwner;
 }
 
+/** Original target recorded before applying a Track instrument assignment. */
+export interface RuntimeTrackTarget {
+  /** Original p1 token, including any fractional instance tag. */
+  readonly originalP1: string;
+  /** Whether the Track's embedded instrument may retarget this note. */
+  readonly assignable: boolean;
+}
+
+const ORIGINAL_TRACK_TARGETS = new WeakMap<Note, RuntimeTrackTarget>();
+
+export function recordOriginalTrackTargets(compileData: CompileData, notes: NoteList): void {
+  if (
+    !SHARED_SOURCES.has(compileData) &&
+    !CLIP_SCORE_BUDGETS.has(compileData) &&
+    !PERFORMED_SOURCES.has(compileData)
+  )
+    return;
+  for (const note of notes) {
+    const originalP1 = note.getPField(1);
+    if (originalP1 !== undefined && !ORIGINAL_TRACK_TARGETS.has(note))
+      ORIGINAL_TRACK_TARGETS.set(note, {
+        originalP1,
+        assignable: note.getTrackInstrumentTarget() === 'assignable',
+      });
+  }
+}
+
+export function getOriginalTrackTarget(note: Note): RuntimeTrackTarget | undefined {
+  return ORIGINAL_TRACK_TARGETS.get(note);
+}
+
 interface PerformedTrackNote {
   trackId: string;
   placement?: object;

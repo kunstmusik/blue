@@ -32,6 +32,7 @@ import {
 } from './audio/audio-clip-timing';
 import type { AudioLayoutManifest } from './audio/audio-layout';
 import {
+  getOriginalTrackTarget,
   getRuntimeScoreEventKey,
   getSharedScoreEventOwner,
   MAX_RUNTIME_SCORE_EVENTS,
@@ -39,6 +40,7 @@ import {
   MAX_RUNTIME_SCORE_TOTAL_PFIELDS,
   RUNTIME_SCORE_NUMBER,
   type RuntimePianoRollSource,
+  type RuntimeTrackTarget,
   type SharedScoreSource,
   setRuntimeScoreSources,
   setSharedScoreSources,
@@ -48,6 +50,7 @@ import { prepareClipAudioReaders, registerPreparedClipAudio } from './track/trac
 import { retainSharedStartupTracks } from './shared-startup-tracks';
 import type { LiveOrchestraCompileOptions } from '../blue-data/live-orchestra-plan';
 import { TrackLayerGroup } from './track/track-layer-group';
+import { replaceTrackInstrumentP1 } from './score-generation-options';
 
 /** A tempo point in project beat coordinates, with the segment curve to the next point. */
 export interface RuntimeScoreTempoPoint {
@@ -69,6 +72,8 @@ export interface RuntimeScoreEvent {
   readonly endBeat: number;
   /** Finite numeric p-fields in order, including p1–p3, up to the Csound 7 event limit of 32,767. */
   readonly pfields: readonly number[];
+  /** Original p1 and assignability for Track notes in a live Orchestra session. */
+  readonly trackTarget?: RuntimeTrackTarget;
 }
 
 /** Detached startup output and complete scheduled Score, or the reason to use established playback. */
@@ -1056,15 +1061,26 @@ export function prepareSharedScore(
         );
       }
       keys.add(key);
+      const trackTarget = options.liveOrchestra && getOriginalTrackTarget(note);
+      const overlay =
+        trackTarget?.assignable && owner.trackId !== null
+          ? options.liveOrchestra?.acceptedTrackTargets?.get(owner.trackId)
+          : undefined;
       const pfields = note
         .toScoreText()
         .slice(1)
         .split('\t')
-        .map((field) => {
-          if (!RUNTIME_SCORE_NUMBER.test(field)) {
+        .map((field, index) => {
+          const value =
+            index === 0 &&
+            overlay !== undefined &&
+            !compiled.enabledTargets.has(Math.trunc(Number(field)))
+              ? (replaceTrackInstrumentP1(field, overlay) ?? field)
+              : field;
+          if (!RUNTIME_SCORE_NUMBER.test(value)) {
             throw new Error('Shared playback requires numeric Score event fields.');
           }
-          return Number(field);
+          return Number(value);
         });
       const [target, onset, duration] = pfields;
       const end = onset! + duration!;
@@ -1100,6 +1116,7 @@ export function prepareSharedScore(
         endBeat: end,
         pfields,
         readerEntry: readerEntry ?? undefined,
+        ...(trackTarget ? { trackTarget } : {}),
       };
     });
     events.sort((a, b) => a.startBeat - b.startBeat);

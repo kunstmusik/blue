@@ -7,7 +7,10 @@ import type { Mixer } from '../mixer/mixer';
 import { AudioClip } from '../score/audio/audio-clip';
 import { getAudioClipPlaybackDurationBeats } from '../score/audio/audio-clip-timing';
 import type { AudioLayoutManifest } from '../score/audio/audio-layout';
-import { collectPerformedTrackNotes } from '../score/runtime-score-provenance';
+import {
+  collectPerformedTrackNotes,
+  getOriginalTrackTarget,
+} from '../score/runtime-score-provenance';
 import { readRuntimeScoreTempo } from '../score/runtime-score';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
 import { Note } from '../sound-objects/note';
@@ -16,7 +19,13 @@ import { TimePosition } from '../time/time-position';
 import { readAudioClipScoreTempo } from '../utilities/csd-render';
 import { buildPerformedDiskCSD } from './csd-policy';
 import { PerformedMixerProgram, type PerformedMixerAction } from './csd-performed-mixer';
-import { buildPerformedOrchestra, type PerformedOrchestraAction } from './csd-performed-orchestra';
+import {
+  addPerformedOrchestraDefinitions,
+  buildPerformedOrchestra,
+  preparePerformedOrchestraTargets,
+  type PerformedOrchestraAction,
+  type PerformedOrchestraReservation,
+} from './csd-performed-orchestra';
 import { buildParameterInits, getRenderWindow } from './csd-parameter-score';
 
 export interface PerformedScoreAction {
@@ -66,6 +75,8 @@ export interface PerformedScoreTimeline {
   readonly endFrame: number;
   readonly actions: readonly PerformedTimelineAction[];
   readonly revisions?: ReadonlyMap<bigint, BlueData>;
+  /** Logical source sites declared at startup, without private engine addresses. */
+  readonly orchestraReservations?: readonly PerformedOrchestraReservation[];
 }
 
 interface ReferenceNote {
@@ -576,6 +587,7 @@ interface TimelineWindow {
   score: boolean;
   reanchor: boolean;
   project: BlueData;
+  bindingFrame: number;
   sources: ReadonlyMap<string, PerformedScoreAction['changes'][number]['source']>;
   readerEntries: ReadonlyMap<string, number>;
 }
@@ -605,6 +617,7 @@ function planTimeline(data: BlueData, timeline: PerformedScoreTimeline, quantum:
   const sources = new Map<string, PerformedScoreAction['changes'][number]['source']>();
   const readerEntries = new Map<string, number>();
   let project = data;
+  let bindingFrame = -1;
   let from = 0;
   let order = -1;
   let anchorFrame = 0;
@@ -630,6 +643,7 @@ function planTimeline(data: BlueData, timeline: PerformedScoreTimeline, quantum:
       score,
       reanchor,
       project,
+      bindingFrame,
       sources: new Map(sources),
       readerEntries: new Map(readerEntries),
     });
@@ -656,6 +670,7 @@ function planTimeline(data: BlueData, timeline: PerformedScoreTimeline, quantum:
       if (!revision)
         throw new Error('The accepted authored revision is missing from the reference.');
       project = revision;
+      bindingFrame = action.frame;
     } else if (action.kind === 'source') {
       if (action.beat !== undefined && !validBeat(action.beat)) {
         throw new Error('A performed source crossing requires a valid authored beat.');
@@ -788,6 +803,24 @@ function buildTimelineReference(
     standaloneClips ? Math.ceil((beat * framesPerBeat - 1e-7) / quantum) * quantum : toFrame(beat);
   const mixerActions = timeline.actions.filter((action) => action.kind === 'mixer');
   const orchestraActions = timeline.actions.filter((action) => action.kind === 'orchestra');
+  const structuralSources = new Set<number>();
+  const structuralTracks = new Set<string>();
+  const reservations = new Map<number, PerformedOrchestraReservation>();
+  for (const slot of timeline.orchestraReservations ?? []) {
+    if (reservations.has(slot.publicId))
+      throw new Error('A performed Orchestra reservation is duplicated.');
+    reservations.set(slot.publicId, slot);
+  }
+  for (const { publicId, previousPublicId, trackId, operation } of orchestraActions) {
+    if (!operation) continue;
+    if (trackId) structuralTracks.add(trackId);
+    else {
+      structuralSources.add(publicId);
+      if (previousPublicId !== undefined) structuralSources.add(previousPublicId);
+    }
+    if (operation !== 'withdraw' && !reservations.has(publicId))
+      reservations.set(publicId, { publicId, trackId });
+  }
   const mixerAutomationClock = {
     endFrame: timeline.endFrame,
     beatAtFrame(frame: number) {
@@ -860,7 +893,10 @@ function buildTimelineReference(
     }
   }
 
-  const compile = (version: BlueData) => {
+  const compile = (
+    version: BlueData,
+    override?: { readonly publicId: number; readonly body: string },
+  ) => {
     if (
       version.getProjectProperties().diskSampleRate !== properties.diskSampleRate ||
       version.getProjectProperties().diskKsmps !== properties.diskKsmps ||
@@ -870,11 +906,43 @@ function buildTimelineReference(
     }
     const snapshot = version.deepCopy('history');
     applyReferenceTempo(snapshot, bpm);
+    if (version !== data && structuralSources.size) {
+      const arrangement = snapshot.getArrangement();
+      const isStructural = (id: string) => structuralSources.has(Number(id));
+      const original = data.getArrangement().deepCopy('history').getArrangement();
+      for (const { arrangementId } of arrangement.getArrangement()) {
+        if (isStructural(arrangementId)) arrangement.removeInstrumentById(arrangementId);
+      }
+      for (const { arrangementId, instr, enabled } of original) {
+        if (!isStructural(arrangementId) || !instr) continue;
+        arrangement.addInstrumentWithId(instr, arrangementId);
+        if (!enabled) arrangement.updateAssignment(arrangementId, { enabled: false });
+      }
+      const channels = snapshot.getMixer().getChannels();
+      const originalChannels = (data.getMixer().deepCopy('history') as Mixer).getChannels();
+      const known = new Set(originalChannels.map((channel) => channel.getAssociation()));
+      for (let index = channels.length - 1; index >= 0; index--) {
+        const id = channels[index]!.getAssociation();
+        if (isStructural(id) && !known.has(id)) channels.splice(index, 1);
+      }
+      for (const [index, channel] of originalChannels.entries()) {
+        const id = channel.getAssociation();
+        if (isStructural(id) && !channels.some((source) => source.getAssociation() === id))
+          channels.splice(index, 0, channel);
+      }
+    }
     if (mixerActions.length && version !== data)
       snapshot.setMixer(data.getMixer().deepCopy('history') as Mixer);
     snapshot.setRenderStartTime(0);
     snapshot.setRenderEndTime(-1);
     const tracks = authoredTracks(snapshot);
+    if (version !== data && structuralTracks.size) {
+      const original = authoredTracks(data);
+      for (const trackId of structuralTracks) {
+        const instrument = original.get(trackId)?.getInstrument();
+        tracks.get(trackId)?.setInstrument(instrument?.deepCopy('history') ?? null);
+      }
+    }
     const supplied = new Map<object, TimelineClipSpan>();
     for (const { span, item, beat } of placements) {
       const track = tracks.get(span.trackId);
@@ -888,6 +956,8 @@ function buildTimelineReference(
     let origins: ReturnType<typeof collectPerformedTrackNotes>;
     let parameters: readonly Parameter[] = [];
     const stockNotes: TimelineStockNote[] = [];
+    let initialTrackTargets: ReadonlyMap<string, string | number> = new Map();
+    let dormant: readonly PerformedOrchestraReservation[] = [];
     const performedMixer = mixerActions.length
       ? new PerformedMixerProgram(
           data,
@@ -902,6 +972,12 @@ function buildTimelineReference(
       (compileData) => {
         origins = collectPerformedTrackNotes(compileData);
         parameters = compileData.getOriginalParameters();
+        initialTrackTargets = new Map(compileData.getTrackInstrumentIds());
+        dormant = addPerformedOrchestraDefinitions(
+          compileData,
+          [...reservations.values()],
+          override,
+        );
       },
       (notes) => {
         for (const note of notes) {
@@ -926,10 +1002,17 @@ function buildTimelineReference(
       stockNotes,
       automation: readStockAutomation(orchestra, parameters),
       parameters: [...parameters],
+      initialTrackTargets,
+      dormant,
     };
   };
 
   const initial = compile(data);
+  const resolveOrchestraTarget = preparePerformedOrchestraTargets(
+    orchestraActions,
+    initial.initialTrackTargets,
+    initial.dormant,
+  );
   const compiled = new Map([[data, initial]]);
   for (const { project } of windows) {
     if (compiled.has(project)) continue;
@@ -958,14 +1041,29 @@ function buildTimelineReference(
     release?: number,
     readerOffset?: number,
     nominalOnFrame?: number,
+    bindingFrame = -1,
   ) => {
-    const target = Number(authored.note.getPField(1));
+    const immediate = standaloneClips && authored.clip;
+    const onFrame = nominalOnFrame ?? (immediate ? clipFrame(startBeat) : toFrame(startBeat));
+    const rawTarget = Number(authored.note.getPField(1));
+    const target =
+      !orchestraActions.length || authored.reader
+        ? rawTarget
+        : resolveOrchestraTarget(
+            rawTarget,
+            authored.trackId,
+            getOriginalTrackTarget(authored.note),
+            authored.clip?.from ?? bindingFrame,
+            onFrame,
+          );
+    if (target === null) return;
     if (!Number.isFinite(target) || target < 1 || !Number.isFinite(duration) || duration <= 0) {
       throw new Error(
         'Performed timeline events must have ordinary numeric stock targets and durations.',
       );
     }
     const note = Note.fromOther(authored.note);
+    if (target !== rawTarget) note.setPField(String(target), 1);
     note.setStartTime(startBeat);
     note.setSubjectiveDuration(duration);
     if (authored.reader) {
@@ -979,8 +1077,6 @@ function buildTimelineReference(
         }
       }
     }
-    const immediate = standaloneClips && authored.clip;
-    const onFrame = nominalOnFrame ?? (immediate ? clipFrame(startBeat) : toFrame(startBeat));
     const startSeconds = (onFrame + warmupFrames) / sampleRate;
     const durationSeconds = duration * secondsPerBeat;
     const standaloneTiming = immediate
@@ -1069,7 +1165,15 @@ function buildTimelineReference(
         outputFrame < window.to &&
         (!window.reanchor || beat >= window.anchorBeat)
       ) {
-        add(authored, Math.max(0, outputBeat), length, release);
+        add(
+          authored,
+          Math.max(0, outputBeat),
+          length,
+          release,
+          undefined,
+          undefined,
+          window.bindingFrame,
+        );
       } else if (automationBeforeEntry.get(authored.note.getPField(1)!) === authored) {
         const note = Note.fromOther(authored.note);
         const start = Number(note.getPField(4));
@@ -1253,11 +1357,10 @@ function buildTimelineReference(
   }
   stockCsd = buildPerformedOrchestra(
     stockCsd,
-    data,
     initial.orchestra,
     orchestraActions,
     notes,
-    (version) => compile(version).orchestra,
+    (publicId, body) => compile(data, { publicId, body }).orchestra,
   );
   return {
     csdText: insertStockReleases(

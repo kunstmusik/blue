@@ -349,6 +349,56 @@ describe('shared Score preparation', () => {
       reason: expect.stringContaining('unique Track IDs'),
     });
   });
+
+  it('keeps the pre-override fractional target for a Track note and leaves ordinary Score notes intact', () => {
+    const { data, instrument, roll } = fixture();
+    instrument.setText('aSignal = p4\nblueMixerOut aSignal, aSignal');
+    addNote(roll, 0, 0.125);
+    const group = new TrackLayerGroup();
+    const track = new Track();
+    track.setUniqueId('embedded');
+    track.setInstrument(instrument.deepCopy());
+    const item = new GenericScore();
+    item.setTimeBehavior(TimeBehavior.NONE);
+    item.setSubjectiveDuration(TimeDuration.beats(1));
+    item.setScoreText('i1.125 0.25 0.125 0.25');
+    track.push(item);
+    group.push(track);
+    data.getScore().push(group);
+
+    const score = prepareSharedScore(data, { liveOrchestra: {} });
+    if (!score.eligible) throw new Error(score.reason);
+    expect(score.events[0]!.trackTarget).toBeUndefined();
+    expect(score.events[1]).toMatchObject({
+      trackId: 'embedded',
+      pfields: [2.125, 0.25, 0.125, 0.25],
+      trackTarget: { originalP1: '1.125', assignable: true },
+    });
+    expect(item.getScoreText()).toBe('i1.125 0.25 0.125 0.25');
+
+    track.setInstrument(null);
+    const cleared = prepareSharedScore(data, { liveOrchestra: {} });
+    if (!cleared.eligible) throw new Error(cleared.reason);
+    expect(cleared.events[1]).toMatchObject({
+      pfields: [1.125, 0.25, 0.125, 0.25],
+      trackTarget: { originalP1: '1.125', assignable: true },
+    });
+  });
+
+  it('keeps native audio reader p-fields independent of Track instrument edits', () => {
+    const { data, track, options } = audioFixture();
+    const first = prepareSharedScore(data, { ...options, liveOrchestra: {} });
+    if (!first.eligible) throw new Error(first.reason);
+    const instrument = new GenericInstrument();
+    instrument.setText('aSignal = p4\nblueMixerOut aSignal, aSignal');
+    track.setInstrument(instrument);
+    const next = prepareSharedScore(data, { ...options, liveOrchestra: {} });
+    if (!next.eligible) throw new Error(next.reason);
+    const [reader] = next.events;
+    expect(reader?.reader).toBe(true);
+    expect(reader?.trackTarget).toBeUndefined();
+    expect(reader?.pfields.slice(1)).toEqual(first.events[0]!.pfields.slice(1));
+  });
 });
 
 describe('portable runtime Score preparation', () => {

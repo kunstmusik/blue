@@ -82,6 +82,7 @@ export {
   prepareSharedScore,
   prepareSharedStockScore,
 } from './score/runtime-score';
+export type { RuntimeTrackTarget } from './score/runtime-score-provenance';
 export {
   assessClipPlaybackEligibility,
   getClipPlaybackProfile,

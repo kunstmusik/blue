@@ -5,6 +5,7 @@ import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
 import {
   capturedLiveOrchestraBodies,
   prepareLiveOrchestraLayout,
+  reservedLiveOrchestraSources,
   requiresPinnedAddress,
   type LiveOrchestraCompileOptions,
   type LiveOrchestraPlan,
@@ -257,7 +258,14 @@ function createStandardCSDState(
     tables: clonedTables,
     mixer: clonedMixer,
     compileData,
-  } = createRenderSnapshot(blueData, session, runtimeClient, layoutManifest, liveMixer);
+  } = createRenderSnapshot(
+    blueData,
+    session,
+    runtimeClient,
+    layoutManifest,
+    liveMixer,
+    sharedPlayback ? liveOrchestra : undefined,
+  );
   if (runtimeClips) compiledClipTargets.set(compileData, new Set());
   if (sharedPlayback) sharedPlaybackCompilations.add(compileData);
   if (sharedPlayback && liveOrchestra) capturedLiveOrchestraBodies.set(compileData, []);
@@ -858,6 +866,7 @@ function buildOptionalLiveOrchestra(
     sourceId: (instrument) => state.compileData.getInstrSourceId(instrument),
     alwaysOnTargets: state.liveOrchestraHelpers,
     mixer: clonedMixer.isEnabled(),
+    coldSources: reservedLiveOrchestraSources.get(state.compileData),
     options,
   });
   // Mirror stock admission before replacing the ordinary startup. The highest
@@ -1089,6 +1098,35 @@ export function buildRuntimeScoreCSD(
     undefined,
     liveOrchestra,
   );
+  if (
+    !startup.liveOrchestra &&
+    (liveOrchestra?.coldSources === true || liveOrchestra?.coldTrackSources === true)
+  ) {
+    // Failed optional capacity must not affect the ordinary startup. In
+    // particular, don't retain the generated silent targets on the fallback.
+    return buildRuntimeScoreCSD(
+      blueData,
+      configureGeneration,
+      emitMetering,
+      layoutManifest,
+      generateClips,
+      sharedPlayback,
+      liveMixer,
+      { ownerByAssignmentId: liveOrchestra.ownerByAssignmentId },
+    );
+  }
+  for (const definition of startup.liveOrchestra?.definitions ?? []) {
+    const trackAccepted =
+      definition.owner.kind === 'track' &&
+      liveOrchestra?.acceptedTrackTargets?.get(definition.owner.trackId) === definition.publicId;
+    if (
+      definition.dormant &&
+      !trackAccepted &&
+      !liveOrchestra?.acceptedColdPublicIds?.has(definition.publicId)
+    ) {
+      enabledTargets.delete(definition.publicId);
+    }
+  }
   return { startup, events, enabledTargets, startupDependencySignature };
 }
 

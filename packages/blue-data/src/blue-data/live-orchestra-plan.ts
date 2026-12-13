@@ -17,6 +17,14 @@ import { qualifyFixedCode, useMusicalClock } from './live-orchestra-fixed-bsb';
 export interface LiveOrchestraCompileOptions {
   /** Optional detached document identity for each authored arrangement row, keyed by public ID. */
   readonly ownerByAssignmentId?: ReadonlyMap<string, string>;
+  /** Reserve up to four dormant public addresses at startup, or reproduce the supplied startup reservations. */
+  readonly coldSources?: true | readonly number[];
+  /** Reserve up to four existing instrument-free Tracks, or reproduce their supplied startup addresses. */
+  readonly coldTrackSources?: true | ReadonlyMap<string, number>;
+  /** Cold addresses that have been accepted by the running engine and may receive future notes. */
+  readonly acceptedColdPublicIds?: ReadonlySet<number>;
+  /** Confirmed embedded Track targets, keyed by the owning Track's durable ID. */
+  readonly acceptedTrackTargets?: ReadonlyMap<string, number>;
 }
 
 /** An authored assignment or an embedded Track owning an editable definition. */
@@ -51,6 +59,8 @@ export interface LiveOrchestraDefinition {
   readonly compiledBody: string;
   /** Resolved stereo route for this startup. */
   readonly route: LiveOrchestraRoute;
+  /** Set on a reserved address whose synthesized startup body is silent. */
+  readonly dormant?: true;
   /** Numeric Csound address of the initial definition. */
   readonly startupAddress: number;
   /** First inclusive private Csound address for a replacement. */
@@ -232,6 +242,7 @@ export interface CompiledOrchestraBody {
 }
 
 export const capturedLiveOrchestraBodies = new WeakMap<CompileData, CompiledOrchestraBody[]>();
+export const reservedLiveOrchestraSources = new WeakMap<CompileData, ReadonlySet<number>>();
 
 export const SHARED_ORCHESTRA_VOICE =
   'iBlueSharedTarget = p1\niBlueSharedClock = p2\niBlueSharedDuration = p3\n' +
@@ -249,6 +260,98 @@ export function requiresPinnedAddress(p1: number): boolean {
 const ADDRESS_WIDTH = 64;
 const PRIVATE_ADDRESSES = 15;
 const NUMERIC_ADDRESS = /^[1-9]\d*$/;
+const COLD_SOURCE_CAPACITY = 4;
+
+export function reserveLiveOrchestraSources(
+  compileData: CompileData,
+  authored: readonly InstrumentAssignment[],
+  requested: LiveOrchestraCompileOptions['coldSources'],
+  requestedTracks: LiveOrchestraCompileOptions['coldTrackSources'],
+  emptyTrackIds: readonly string[],
+  mixing: boolean,
+): void {
+  if (!requested && !requestedTracks) return;
+  const arrangement = compileData.getArrangement();
+  const coldIds = new Map<number, string | undefined>();
+  let next =
+    Math.ceil(
+      Math.max(
+        0,
+        ...authored.map(({ arrangementId }) => Number(arrangementId) || 0),
+        ...arrangement.getArrangement().map(({ arrangementId }) => Number(arrangementId) || 0),
+      ),
+    ) + 1;
+  if (requested === true) {
+    // Allow a couple of previously disabled voices to become active and keep
+    // room for Add and Duplicate. Generated Track IDs already occupy their
+    // ordinary addresses and must stay there.
+    let stockMixerLabel = 1;
+    if (mixing) {
+      while (arrangement.getInstrumentById(String(stockMixerLabel))) ++stockMixerLabel;
+    }
+    const mixerBeforeSource =
+      mixing &&
+      arrangement
+        .getArrangement()
+        .some(({ arrangementId }) => Number(arrangementId) > stockMixerLabel);
+    for (const assignment of authored) {
+      const id = Number(assignment.arrangementId);
+      if (
+        !assignment.enabled &&
+        !(mixerBeforeSource && id === stockMixerLabel) &&
+        NUMERIC_ADDRESS.test(assignment.arrangementId) &&
+        id <= MAX_CSOUND_ADDRESS &&
+        !arrangement.getInstrumentById(String(id))
+      ) {
+        coldIds.set(id, undefined);
+        if (coldIds.size === COLD_SOURCE_CAPACITY / 2) break;
+      }
+    }
+    for (; next <= MAX_CSOUND_ADDRESS && coldIds.size < COLD_SOURCE_CAPACITY; ++next)
+      coldIds.set(next, undefined);
+  } else if (requested) {
+    for (const id of requested) {
+      if (!Number.isInteger(id) || id < 1 || id > MAX_CSOUND_ADDRESS || coldIds.has(id))
+        refusal('an invalid cold source address');
+      coldIds.set(id, undefined);
+    }
+    if (coldIds.size > COLD_SOURCE_CAPACITY) refusal('too many cold source addresses');
+  }
+  if (requestedTracks === true) {
+    const candidates = new Set(emptyTrackIds.slice(0, COLD_SOURCE_CAPACITY));
+    for (const trackId of candidates) {
+      while (coldIds.has(next)) ++next;
+      if (next > MAX_CSOUND_ADDRESS) break;
+      coldIds.set(next++, trackId);
+    }
+  } else if (requestedTracks) {
+    if (requestedTracks.size > COLD_SOURCE_CAPACITY) refusal('too many cold Track addresses');
+    const empty = new Set(emptyTrackIds);
+    for (const [trackId, id] of requestedTracks) {
+      if (
+        !empty.has(trackId) ||
+        !Number.isInteger(id) ||
+        id < 1 ||
+        id > MAX_CSOUND_ADDRESS ||
+        coldIds.has(id)
+      )
+        refusal('an invalid cold Track address');
+      coldIds.set(id, trackId);
+    }
+  }
+  for (const [id, trackId] of coldIds) {
+    if (arrangement.getInstrumentById(String(id))) refusal('a cold source address already in use');
+    // A fresh Orchestra strip is named for its instrument. Without a strip
+    // whose name matches the numeric label, stock BlueMixerOut uses Master.
+    // A disabled row with an existing numeric strip keeps its exact route.
+    const silent = new GenericInstrument();
+    silent.setName('Blue reserved Orchestra source');
+    silent.setText('aZero init 0\nblueMixerOut aZero, aZero');
+    arrangement.addInstrumentWithId(silent, String(id));
+    if (trackId !== undefined) compileData.addInstrSourceId(silent, trackId);
+  }
+  if (coldIds.size) reservedLiveOrchestraSources.set(compileData, new Set(coldIds.keys()));
+}
 
 function publicAddress(assignment: InstrumentAssignment): number {
   const { arrangementId } = assignment;
@@ -269,6 +372,7 @@ export function prepareLiveOrchestraLayout({
   sourceId,
   alwaysOnTargets,
   mixer,
+  coldSources,
   options,
 }: {
   fixedOpcodeNames: readonly string[];
@@ -280,6 +384,7 @@ export function prepareLiveOrchestraLayout({
   sourceId: (instrument: Instrument) => string | undefined;
   alwaysOnTargets: ReadonlySet<number>;
   mixer: boolean;
+  coldSources?: ReadonlySet<number>;
   options: LiveOrchestraCompileOptions;
 }): {
   body: string;
@@ -326,7 +431,8 @@ export function prepareLiveOrchestraLayout({
     } else if (
       assignment.instr instanceof GenericInstrument &&
       !alwaysOnTargets.has(id) &&
-      (authoredIds.get(id)?.enabled ||
+      (coldSources?.has(id) ||
+        authoredIds.get(id)?.enabled ||
         Number(trackInstrumentIds.get(sourceId(assignment.instr) ?? '')) === id)
     ) {
       const instrument = assignment.instr;
@@ -397,8 +503,10 @@ export function prepareLiveOrchestraLayout({
     const id = publicAddress(assignment);
     const address = addresses.get(id)!;
     const trackId = sourceId(instrument);
-    const isTrack = trackId !== undefined && Number(trackInstrumentIds.get(trackId)) === id;
     const isArrangement = trackId === undefined && authoredIds.get(id)?.enabled === true;
+    const dormant = coldSources?.has(id) === true;
+    const isTrack =
+      trackId !== undefined && (dormant || Number(trackInstrumentIds.get(trackId)) === id);
     const makeBody = (expanded: string, wrapper = true) =>
       `\tinstr ${address}\t;${instrument.getName().replace(/\r\n?|\n/g, ' ')}\n` +
       (wrapper ? SHARED_ORCHESTRA_VOICE : '') +
@@ -421,12 +529,14 @@ export function prepareLiveOrchestraLayout({
       continue;
     }
     const candidate = editable.get(id);
-    if (candidate && (isArrangement || isTrack)) {
+    if (candidate && (isArrangement || isTrack || dormant)) {
       const owner: LiveOrchestraOwner = isTrack
         ? Object.freeze({ kind: 'track', trackId: trackId! })
         : Object.freeze({
             kind: 'arrangement',
-            key: options.ownerByAssignmentId?.get(String(id)) ?? String(id),
+            key: dormant
+              ? `reserved-${id}`
+              : (options.ownerByAssignmentId?.get(String(id)) ?? String(id)),
           });
       const ownerKey =
         owner.kind === 'track' ? `track:${owner.trackId}` : `arrangement:${owner.key}`;
@@ -445,12 +555,15 @@ export function prepareLiveOrchestraLayout({
           body: authoredBody,
           compiledBody,
           route,
+          ...(dormant && { dormant: true as const }),
           startupAddress: address,
           firstPrivateAddress: first,
           lastPrivateAddress: last,
         }),
       );
-      markers.push(`;@blue-live-orchestra-source ${id} ${address} ${first} ${last}`);
+      markers.push(
+        `;@blue-live-orchestra-${dormant ? 'cold' : 'source'} ${id} ${address} ${first} ${last}`,
+      );
       if (route) markers.push(`;@blue-live-orchestra-route ${id} ${route.join(' ')}`);
       body.push(makeBody(compiledBody));
       fixed.push(
@@ -473,7 +586,10 @@ export function prepareLiveOrchestraLayout({
     refusal('a graph without scheduled sources');
   const mixerAddress =
     originalMixerAddress === undefined ? undefined : addresses.get(originalMixerAddress);
-  if (mixerAddress !== undefined) markers.push(`;@blue-live-orchestra-mixer ${mixerAddress}`);
+  if (mixerAddress !== undefined) {
+    const logical = coldSources?.size ? ` ${originalMixerAddress}` : '';
+    markers.push(`;@blue-live-orchestra-mixer ${mixerAddress}${logical}`);
+  }
   const helpers = new Map([...alwaysOnTargets].map((id) => [id, addresses.get(id)!]));
   return {
     body: body.join(''),

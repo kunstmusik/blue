@@ -44,6 +44,7 @@ import {
 import {
   beginRuntimeClipScore,
   compiledClipTargets,
+  getOriginalTrackTarget,
   MAX_RUNTIME_SCORE_EVENTS,
   MAX_RUNTIME_SCORE_PFIELDS,
   MAX_RUNTIME_SCORE_TOTAL_PFIELDS,
@@ -450,6 +451,7 @@ function qualifyClipSource(item: TrackItem, context: TimeContext): PianoRoll | n
 function validateNoteBoundsAndPFields(
   note: Note,
   durationBeats: number,
+  dispatchP1?: string,
 ):
   | { ok: true; startBeat: number; endBeat: number; pfields: number[] }
   | { ok: false; code: 'note-out-of-bounds' | 'invalid-note-pfields'; message: string } {
@@ -472,7 +474,7 @@ function validateNoteBoundsAndPFields(
   }
 
   const pfields = Array.from({ length: note.getPCount() }, (_, index) => {
-    const value = note.getPField(index + 1);
+    const value = index === 0 && dispatchP1 !== undefined ? dispatchP1 : note.getPField(index + 1);
     return value !== undefined && RUNTIME_SCORE_NUMBER.test(value) ? Number(value) : NaN;
   });
   pfields[1] = startBeat;
@@ -494,6 +496,8 @@ function prepareLocalEvents(
   trackTarget: number | undefined,
   arrangementTargets: ReadonlySet<number>,
   allowEmptyCycle: boolean,
+  retainTrackTarget: boolean,
+  acceptedTrackTarget?: number,
 ): RuntimeScoreEvent[] {
   if (!notes.length && !allowEmptyCycle)
     throw new Error('Add at least one playable event to this clip.');
@@ -501,14 +505,28 @@ function prepareLocalEvents(
     throw new Error('Reduce the number of events in this clip.');
   const events: RuntimeScoreEvent[] = [];
   for (const note of notes) {
-    const checked = validateNoteBoundsAndPFields(note, durationBeats);
+    const originalTrackTarget = retainTrackTarget && getOriginalTrackTarget(note);
+    const currentP1 = note.getPField(1);
+    const currentId = Math.trunc(Number(currentP1));
+    const alternate =
+      acceptedTrackTarget !== undefined &&
+      originalTrackTarget &&
+      originalTrackTarget.assignable &&
+      currentId !== trackTarget &&
+      !arrangementTargets.has(currentId)
+        ? replaceTrackInstrumentP1(currentP1, acceptedTrackTarget)
+        : undefined;
+    const checked = validateNoteBoundsAndPFields(note, durationBeats, alternate);
     if (!checked.ok) throw new Error(checked.message);
     const { startBeat, endBeat, pfields } = checked;
     if (!(cell.item instanceof AudioClip)) {
       const target = pfields[0]!;
       const number = Math.trunc(target);
       if (
-        !(note.getTrackInstrumentTarget() === 'assignable' && number === trackTarget) &&
+        !(
+          note.getTrackInstrumentTarget() === 'assignable' &&
+          (number === trackTarget || number === acceptedTrackTarget)
+        ) &&
         !arrangementTargets.has(number)
       ) {
         throw new Error(
@@ -516,7 +534,13 @@ function prepareLocalEvents(
         );
       }
     }
-    events.push({ key: JSON.stringify([cell.id, events.length]), startBeat, endBeat, pfields });
+    events.push({
+      key: JSON.stringify([cell.id, events.length]),
+      startBeat,
+      endBeat,
+      pfields,
+      ...(originalTrackTarget ? { trackTarget: originalTrackTarget } : {}),
+    });
   }
   return events.sort((a, b) => a.startBeat - b.startBeat);
 }
@@ -1577,12 +1601,18 @@ function clipPlan(
   const selected = new Set<string>();
   let totalEvents = 0;
   let totalFields = 0;
+  const coldLayout = options.liveOrchestra?.coldSources;
+  const acceptedColdTargets =
+    Array.isArray(coldLayout) && options.sharedOrchestra
+      ? coldLayout.filter((id) => options.liveOrchestra?.acceptedColdPublicIds?.has(id))
+      : [];
   let arrangementTargets: ReadonlySet<number> = new Set();
   let emittedTargets: ReadonlySet<number> | undefined;
   const configure = (compileData: CompileData) => {
     // The catalog precedes the generated audio readers and always-on instruments.
-    arrangementTargets = new Set(
-      compileData.getCompiledMidiInstrumentTargets().flatMap((target) =>
+    arrangementTargets = new Set([
+      ...acceptedColdTargets,
+      ...compileData.getCompiledMidiInstrumentTargets().flatMap((target) =>
         target.kind === 'orchestra'
           ? String(target.runtimeInstrumentId)
               .split(',')
@@ -1592,7 +1622,7 @@ function clipPlan(
               .filter((id) => Number.isSafeInteger(id) && id > 0)
           : [],
       ),
-    );
+    ]);
     emittedTargets = compiledClipTargets.get(compileData);
 
     setRuntimeScoreSources(compileData, new Map());
@@ -1658,6 +1688,8 @@ function clipPlan(
           trackTarget === undefined ? undefined : Number(trackTarget),
           arrangementTargets,
           allowEmptyCycle,
+          options.liveOrchestra !== undefined,
+          options.liveOrchestra?.acceptedTrackTargets?.get(cell.trackId),
         );
         let readerEntry: AudioClipRenderedEntry | null | undefined;
         if (options.sharedOrchestra && item instanceof AudioClip) {
@@ -1717,7 +1749,18 @@ function clipPlan(
     compiled: CompiledClips,
     cachedTargets?: ReadonlySet<number>,
   ): ClipPlaybackPreparation => {
-    const instrumentNumbers = cachedTargets ?? emittedTargets!;
+    const targets = cachedTargets ?? emittedTargets!;
+    const available = new Set([
+      ...acceptedColdTargets,
+      ...(options.liveOrchestra?.acceptedTrackTargets?.values() ?? []),
+    ]);
+    const dormant = compiled.startup.liveOrchestra?.definitions.filter(({ dormant }) => dormant);
+    const instrumentNumbers = dormant?.length
+      ? new Set([
+          ...Array.from(targets).filter((id) => !dormant.some((d) => d.publicId === id)),
+          ...dormant.filter((d) => available.has(d.publicId)).map((d) => d.publicId),
+        ])
+      : targets;
     for (const clip of prepared) {
       for (const event of clip.events) {
         if (!instrumentNumbers.has(Math.trunc(event.pfields[0]!))) {

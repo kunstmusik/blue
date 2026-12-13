@@ -9,7 +9,9 @@ import type { Mixer } from '../mixer/mixer';
 import { AudioClip } from '../score/audio/audio-clip';
 import { createAudioLayoutManifest } from '../score/audio/audio-layout';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
+import { GenericScore } from '../sound-objects/generic-score';
 import type { PianoRoll } from '../sound-objects/piano-roll';
+import { TimeBehavior } from '../sound-objects/time-behavior';
 import { TimeDuration } from '../time/time-duration';
 import { TimePosition } from '../time/time-position';
 import { assertExactRenderAudio, decodeWavFile } from '../test-support/csd-render-fixtures';
@@ -145,6 +147,144 @@ describe('stock performed Score reference', () => {
   const stockOrchestra =
     version.status === 0 &&
     /Csound version 7\.\d+(?:\.\d+)? \(double samples\)/.test(version.stdout + version.stderr);
+
+  it('uses the accepted cold owner and refuses to retarget already scheduled notes after reuse', () => {
+    const { data, leadId } = makeLiveOrchestraFixture({ mixing: false });
+    data.getArrangement().removeInstrumentById(leadId);
+    const { editFrame, endFrame, quantum } = orchestraTestTiming;
+    const first = { kind: 'orchestra', publicId: +leadId, order: 0, ownerKey: leadId } as const;
+    const timeline: PerformedScoreTimeline = {
+      initialBeat: 0,
+      scoreParticipating: true,
+      endFrame,
+      actions: [
+        { ...first, operation: 'install', body: orchestraTestBodies.lead, frame: editFrame },
+        { ...first, operation: 'withdraw', body: '', frame: 300 * quantum },
+        {
+          ...first,
+          operation: 'install',
+          body: orchestraTestBodies.revision,
+          ownerKey: '32768',
+          frame: 384 * quantum,
+        },
+      ],
+    };
+    const result = buildSharedPlaybackReference(data, timeline);
+    expect(
+      result.notes
+        .filter(({ target }) => Math.trunc(target) === +leadId)
+        .map(({ onFrame, target }) => [onFrame, target]),
+    ).toEqual([128, 129, 252].map((block) => [block * quantum, 2.125]));
+    expect(result.csdText).toContain('p4 + p1 * 0.125 + p2 * 7 + p3 * 3');
+    expect(() =>
+      buildSharedPlaybackReference(data, {
+        ...timeline,
+        actions: [
+          ...timeline.actions,
+          { ...first, operation: 'withdraw', body: '', frame: 400 * quantum },
+        ],
+      }),
+    ).toThrow(/stale owner/);
+  });
+
+  it('retargets future assignable Clip notes on a Track at the edit boundary and restores their original p1 when cleared', () => {
+    const { data, leadTrack, leadClipId, sceneId } = makeLiveOrchestraFixture({ mixing: false });
+    const { quantum } = orchestraTestTiming;
+    const trackId = leadTrack.getUniqueId();
+    const first = { kind: 'orchestra', trackId, publicId: 3, order: 0, ownerKey: '3' } as const;
+    const result = buildSharedPlaybackReference(data, {
+      initialBeat: 0,
+      scoreParticipating: false,
+      endFrame: 176 * quantum,
+      actions: [
+        {
+          kind: 'source',
+          frame: 64 * quantum,
+          order: 0,
+          changes: [{ trackId, source: { kind: 'clip', sceneId, clipId: leadClipId } }],
+        },
+        { ...first, operation: 'install', body: orchestraTestBodies.revision, frame: 80 * quantum },
+        { ...first, operation: 'withdraw', body: '', frame: 115 * quantum },
+        {
+          kind: 'source',
+          frame: 145 * quantum,
+          order: 0,
+          changes: [{ trackId, source: { kind: 'stopped' } }],
+        },
+      ],
+    });
+    expect(result.notes.map(({ onFrame, target }) => [onFrame, target])).toEqual([
+      [64 * quantum, 2.125],
+      [80 * quantum, 3.125],
+      [128 * quantum, 2.125],
+      [144 * quantum, 2.125],
+    ]);
+  });
+
+  it.runIf(stockOrchestra || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'keeps the original p1 and routed release on a held voice when a new note uses the renumbered owner',
+    () => {
+      expect(stockOrchestra).toBe(true);
+      const { data, leadId, leadTrack } = makeLiveOrchestraFixture();
+      const { editFrame, endFrame, quantum, sampleRate } = orchestraTestTiming;
+      const newAddress = 3;
+      const revision = data.deepCopy('history');
+      revision.getArrangement().updateAssignment(leadId, { nextArrangementId: String(newAddress) });
+      const revisionTrack = (project: typeof data) =>
+        project
+          .getScore()
+          .find((group): group is TrackLayerGroup => group instanceof TrackLayerGroup)!
+          .find((track) => track.getUniqueId() === leadTrack.getUniqueId())!;
+      const lead = revisionTrack(revision);
+      const newAttack = new GenericScore();
+      newAttack.setTimeBehavior(TimeBehavior.NONE);
+      newAttack.setSubjectiveDuration(TimeDuration.beats(1));
+      newAttack.setScoreText(`i3.125 ${(140 * quantum * 2) / sampleRate} .125 275 .25`);
+      lead.push(newAttack);
+      const timeline: PerformedScoreTimeline = {
+        initialBeat: 0,
+        scoreParticipating: true,
+        endFrame,
+        orchestraReservations: [{ publicId: newAddress }],
+        revisions: new Map([[1n, revision]]),
+        actions: [
+          {
+            kind: 'orchestra',
+            operation: 'renumber',
+            frame: editFrame,
+            order: 0,
+            publicId: newAddress,
+            previousPublicId: Number(leadId),
+            ownerKey: leadId,
+            body: orchestraTestBodies.lead,
+          },
+          { kind: 'revision', revision: 1n, frame: editFrame, order: 1 },
+        ],
+      };
+      const expected = buildSharedPlaybackReference(data, timeline);
+      expect(leadTrack[0]!.saveAsXML().toXml()).toBe(lead[0]!.saveAsXML().toXml());
+      expect(
+        expected.notes.filter(({ target }) => target === 2.125).map(({ onFrame }) => onFrame),
+      ).toEqual([16 * quantum, 127 * quantum]);
+      expect(
+        expected.notes.filter(({ target }) => target === 3.125).map(({ onFrame }) => onFrame),
+      ).toEqual([140 * quantum]);
+      const invalid = revision.deepCopy('history');
+      revisionTrack(invalid).shift();
+      const earlyRelease = buildSharedPlaybackReference(data, {
+        ...timeline,
+        revisions: new Map([[1n, invalid]]),
+      });
+      const dir = mkdtempSync(join(tmpdir(), 'blue-reference-renumber-'));
+      try {
+        const actual = renderStock(expected.csdText, 'full-release', dir);
+        const wrong = renderStock(earlyRelease.csdText, 'wrong-release', dir);
+        expect(() => assertExactRenderAudio(actual, wrong)).toThrow(/frame \d+/);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.runIf(stockOrchestra || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1').each([
     ['score', false],

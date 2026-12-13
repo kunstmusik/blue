@@ -1,19 +1,166 @@
-import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
-import type { BlueData } from '../blue-data';
+import type { RuntimeTrackTarget } from '../score/runtime-score-provenance';
+import { replaceTrackInstrumentP1 } from '../score/score-generation-options';
+import type { CompileData } from '../compile-data';
 import { GenericInstrument } from '../instruments/generic-instrument';
+import { BlueSynthBuilder } from '../instruments/blue-synth-builder';
 import { readLiveOrchestraBody } from './live-orchestra-plan';
 
 /** A confirmed ordinary instrument body selected for new attacks at a performed boundary. */
 export interface PerformedOrchestraAction {
   /** This control changes which authored instrument body future onsets hear. */
   readonly kind: 'orchestra';
-  /** Public numeric arrangement label to revise. */
+  /** Numeric target in the ordinary authored or reserved layout. */
   readonly publicId: number;
   /** Exact accepted authored body, with Blue routing syntax. */
   readonly body: string;
+  /** Structural operation, or undefined for a same-owner body edit. */
+  readonly operation?: 'install' | 'withdraw' | 'renumber';
+  /** Previous source label when an owner moves to another address. */
+  readonly previousPublicId?: number;
+  /** Public identity of the accepted logical owner, preserved across renumbering. */
+  readonly ownerKey?: string;
+  /** Stable Track whose assignable events use this embedded definition. */
+  readonly trackId?: string;
 }
 
 type ReferenceAction = PerformedOrchestraAction & { readonly frame: number };
+
+/** A silent logical position in the session's ordinary Csound execution order. */
+export interface PerformedOrchestraReservation {
+  /** Reserved numeric target, independent of the engine's private version bank. */
+  readonly publicId: number;
+  /** Existing Track owning this reserved route, when applicable. */
+  readonly trackId?: string;
+}
+
+export function addPerformedOrchestraDefinitions(
+  compileData: CompileData,
+  reservations: readonly PerformedOrchestraReservation[],
+  override?: { readonly publicId: number; readonly body: string },
+): PerformedOrchestraReservation[] {
+  const arrangement = compileData.getArrangement();
+  const added: PerformedOrchestraReservation[] = [];
+  for (const slot of reservations) {
+    const { publicId, trackId } = slot;
+    validateTarget(publicId);
+    const target = String(publicId);
+    const existing = arrangement.getInstrumentById(target);
+    if (existing) {
+      if (compileData.getInstrSourceId(existing) !== trackId)
+        throw new Error('A performed Orchestra reservation changed source ownership.');
+      continue;
+    }
+    const instrument = new GenericInstrument();
+    instrument.setName('Reserved performed source');
+    instrument.setText('aZero init 0\nblueMixerOut aZero, aZero');
+    arrangement.addInstrumentWithId(instrument, target);
+    if (trackId !== undefined) compileData.addInstrSourceId(instrument, trackId);
+    added.push(slot);
+  }
+  if (override) {
+    const target = arrangement.getInstrumentById(String(override.publicId));
+    if (target instanceof GenericInstrument) target.setText(override.body);
+    else if (target instanceof BlueSynthBuilder) target.setInstrumentText(override.body);
+    else
+      throw new Error(
+        'A performed Orchestra edit requires one Generic or BlueSynthBuilder instrument.',
+      );
+    readLiveOrchestraBody(target);
+  }
+  return added;
+}
+
+interface OwnerChoice {
+  readonly frame: number;
+  readonly owner: string | null;
+}
+
+function latestAt<T extends { readonly frame: number }>(
+  choices: readonly T[] | undefined,
+  frame: number,
+): T | undefined {
+  if (!choices) return undefined;
+  for (let index = choices.length - 1; index >= 0; index--) {
+    const choice = choices[index]!;
+    if (choice.frame <= frame) return choice;
+  }
+  return undefined;
+}
+
+function validateTarget(target: number): void {
+  if (!Number.isSafeInteger(target) || target < 1 || target > 32_767)
+    throw new Error('A performed Orchestra edit requires a valid numeric target.');
+}
+
+export function preparePerformedOrchestraTargets(
+  actions: readonly ReferenceAction[],
+  initialTrackTargets: ReadonlyMap<string, string | number>,
+  reservations: readonly PerformedOrchestraReservation[],
+) {
+  if (actions.length > 1024) throw new Error('The performed Orchestra exceeds its edit limit.');
+  const dormant = new Set(reservations.map(({ publicId }) => publicId));
+  const owners = new Map<number, OwnerChoice[]>();
+  const tracks = new Map<string, Array<{ frame: number; target: number | null }>>();
+  for (const [trackId, target] of initialTrackTargets) {
+    tracks.set(trackId, [{ frame: -1, target: Number(target) }]);
+  }
+  const pendingOwner = (target: number) => String(target);
+  const ownerAt = (target: number, frame: number, includePending = false) => {
+    const choice = latestAt(owners.get(target), frame);
+    if (choice) return choice.owner;
+    return dormant.has(target) && !includePending ? null : pendingOwner(target);
+  };
+  const append = (target: number, frame: number, owner: string | null) => {
+    if (!owners.has(target)) owners.set(target, []);
+    owners.get(target)!.push({ frame, owner });
+  };
+  for (const action of actions) {
+    const { frame, publicId, operation, previousPublicId, ownerKey, trackId } = action;
+    validateTarget(publicId);
+    if (operation === undefined) continue;
+    if (!ownerKey || !/^[1-9]\d*$/.test(ownerKey)) {
+      throw new Error('A structural Orchestra edit lacks a logical owner.');
+    }
+    if (trackId) {
+      const choices = tracks.get(trackId) ?? [];
+      choices.push({ frame, target: operation === 'withdraw' ? null : publicId });
+      tracks.set(trackId, choices);
+    }
+    const previous = operation === 'renumber' ? previousPublicId : publicId;
+    if (previous === undefined) throw new Error('A renumber has no original Orchestra target.');
+    validateTarget(previous);
+    const before = ownerAt(previous, frame);
+    if (operation !== 'install') {
+      if (before !== ownerKey)
+        throw new Error('A performed Orchestra edit identified a stale owner.');
+      append(previous, frame, null);
+    }
+    if (operation !== 'withdraw') {
+      const occupant = ownerAt(publicId, frame);
+      if (occupant !== null && occupant !== ownerKey)
+        throw new Error('A performed Orchestra edit would displace another owner.');
+      append(publicId, frame, ownerKey);
+    }
+  }
+  return (
+    target: number,
+    trackId: string | null,
+    trackTarget: RuntimeTrackTarget | undefined,
+    bindingFrame: number,
+    onFrame: number,
+  ): number | null => {
+    if (trackId && trackTarget?.assignable) {
+      const overlay = latestAt(tracks.get(trackId), onFrame)?.target;
+      if (overlay !== undefined && overlay !== null) {
+        return Number(replaceTrackInstrumentP1(trackTarget.originalP1, overlay));
+      }
+      if (tracks.has(trackId)) target = Number(trackTarget.originalP1);
+    }
+    const label = Math.trunc(target);
+    const accepted = ownerAt(label, onFrame);
+    return accepted !== null && accepted === ownerAt(label, bindingFrame, true) ? target : null;
+  };
+}
 
 function findDefinition(stock: string, target: number) {
   const template = new RegExp(
@@ -40,7 +187,6 @@ interface TargetProgram {
 
 export function buildPerformedOrchestra(
   stockCsd: string,
-  data: BlueData,
   originalOrchestra: string,
   actions: readonly ReferenceAction[],
   notes: readonly {
@@ -48,50 +194,28 @@ export function buildPerformedOrchestra(
     readonly onFrame: number;
     readonly ordinal?: number;
   }[],
-  compileStock: (project: BlueData) => string,
+  compileStock: (publicId: number, body: string) => string,
 ): string {
   if (!actions.length) return stockCsd;
   if (actions.length > 1024) throw new Error('The performed Orchestra exceeds its edit limit.');
   const programs = new Map<number, TargetProgram>();
   for (const action of actions) {
     const { publicId, body, frame } = action;
-    if (!Number.isSafeInteger(publicId) || publicId < 1 || publicId > 32_767) {
-      throw new Error('A performed Orchestra edit requires an original numeric arrangement label.');
-    }
-    const assignments = data
-      .getArrangement()
-      .getArrangement()
-      .filter((entry) => entry.arrangementId === String(publicId));
-    const authored = assignments[0]?.instr;
-    if (
-      assignments.length !== 1 ||
-      !assignments[0]?.enabled ||
-      !(authored instanceof GenericInstrument || authored instanceof BlueSynthBuilder)
-    ) {
-      throw new Error(
-        'A performed Orchestra edit requires one enabled Generic or BlueSynthBuilder instrument.',
-      );
-    }
+    if (action.operation === 'withdraw') continue;
+    validateTarget(publicId);
     const input = findDefinition(originalOrchestra, publicId);
     let program = programs.get(publicId);
     if (!program) {
-      const initial = readLiveOrchestraBody(authored);
       program = {
         bodies: [input.body],
         choices: [],
-        versionsByAuthoring: new Map([[initial.body, 0]]),
+        versionsByAuthoring: new Map(),
       };
       programs.set(publicId, program);
     }
     let version = program.versionsByAuthoring.get(body);
     if (version === undefined) {
-      const revision = data.deepCopy('history');
-      const instrument = revision.getArrangement().getInstrumentById(String(publicId));
-      if (instrument instanceof BlueSynthBuilder) instrument.setInstrumentText(body);
-      else if (instrument instanceof GenericInstrument) instrument.setText(body);
-      else throw new Error('The performed Orchestra source changed type.');
-      readLiveOrchestraBody(instrument);
-      const edited = compileStock(revision);
+      const edited = compileStock(publicId, body);
       const output = findDefinition(edited, publicId);
       if (
         originalOrchestra.replace(input.definition, input.header + input.end) !==
@@ -99,8 +223,8 @@ export function buildPerformedOrchestra(
       ) {
         throw new Error('The applied Orchestra edit also changed the fixed stock orchestra.');
       }
-      version = program.bodies.length;
-      program.bodies.push(output.body);
+      version = output.body === input.body ? 0 : program.bodies.length;
+      if (version) program.bodies.push(output.body);
       program.versionsByAuthoring.set(body, version);
     }
     program.choices.push({ frame, version });

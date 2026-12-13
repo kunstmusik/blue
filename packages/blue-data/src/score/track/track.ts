@@ -49,7 +49,7 @@ import { generateTrackAudioPlaybackNotes } from './track-audio-playback';
 import { loadSoundObjectFromXML } from '../../sound-objects/sound-object-registry';
 import { rebaseScoreToRenderStart } from '../../utilities/score';
 import { generateUuid } from '../../utilities/uuid';
-import { recordPerformedTrackNotes } from '../runtime-score-provenance';
+import { recordOriginalTrackTargets, recordPerformedTrackNotes } from '../runtime-score-provenance';
 
 /** An audio clip or a compatible sound object stored on a track. */
 export type TrackItem = AudioClip | SoundObject;
@@ -420,6 +420,7 @@ export class Track extends Array<TrackItem> implements AutomatableLayer {
     endTime: number,
   ): NoteList {
     rebaseScoreToRenderStart(notes, startTime);
+    recordOriginalTrackTargets(compileData, notes);
 
     notes.merge(
       generateTrackAudioPlaybackNotes(

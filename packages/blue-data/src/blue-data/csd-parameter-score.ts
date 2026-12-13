@@ -2,6 +2,10 @@ import type { BlueData } from '../blue-data';
 import { BLUE_VERSION } from '../blue-constants';
 import { Arrangement } from '../arrangement';
 import { parseBlueMixerOut } from './blue-mixer-out';
+import {
+  reserveLiveOrchestraSources,
+  type LiveOrchestraCompileOptions,
+} from './live-orchestra-plan';
 import { Tables } from '../tables';
 import { Note } from '../sound-objects/note';
 import { NoteList } from '../sound-objects/note-list';
@@ -21,6 +25,7 @@ import { BSBCompilationUnit } from '../instruments/blue-synth-builder/bsb-compil
 import { setJavaScriptSession, type JavaScriptSession } from '../javascript-runtime';
 import { setJavaRuntimeClient, type JavaRuntimeClientContract } from '../java-runtime';
 import type { AudioLayoutManifest } from '../score/audio/audio-layout';
+import { TrackLayerGroup } from '../score/track/track-layer-group';
 import {
   appendParameterScoreJava,
   getParameterInstrumentTextJava,
@@ -332,6 +337,7 @@ export function createRenderSnapshot(
   runtimeClient?: JavaRuntimeClientContract | null,
   layoutManifest?: AudioLayoutManifest | null,
   liveMixer?: LiveMixerCompileOptions,
+  liveOrchestra?: LiveOrchestraCompileOptions,
 ): {
   arrangement: Arrangement;
   tables: Tables;
@@ -353,6 +359,23 @@ export function createRenderSnapshot(
     compileData.setAudioLayoutManifest(layoutManifest);
   }
   score.prepareTrackInstruments(compileData);
+  if (liveOrchestra?.coldSources || liveOrchestra?.coldTrackSources) {
+    const emptyTrackIds = Array.from(score).flatMap((group) =>
+      group instanceof TrackLayerGroup
+        ? group
+            .filter((track) => track.getInstrument() === null)
+            .map((track) => track.getUniqueId())
+        : [],
+    );
+    reserveLiveOrchestraSources(
+      compileData,
+      blueData.getArrangement().getArrangement(),
+      liveOrchestra.coldSources,
+      liveOrchestra.coldTrackSources,
+      emptyTrackIds,
+      mixer.isEnabled(),
+    );
+  }
   compileData.setHandleParametersAndChannels(true);
 
   if (session) {
