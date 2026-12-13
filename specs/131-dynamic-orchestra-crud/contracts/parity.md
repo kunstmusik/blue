@@ -2,6 +2,10 @@
 
 Follow [shared parity](../../129-shared-score-clips-playback/contracts/parity.md), [mixer acceptance](../../130-live-mixer-effects/quickstart.md) and [measurement policy](../../../docs/performance-testing.md). Do not infer deadlines from parity or a successful hosted run.
 
+## Unchanged dependency cases
+
+Exercise a Generic Clip with direct output and a mixed BlueSynthBuilder Score in each engine lifetime. Keep project and instrument globals, nested UDOs and a time-zero function table installed. Change the table index and DSP. In the BSB case swap the roles of two existing knob references. Compare the complete performed capture sample for sample with one ordinary disk CSD including the same declarations and applied edit. A deliberately late edit must change the reference. Verify that malformed DSP and shared writes leave the last accepted sound active.
+
 ## Ordinary CI
 
 1. Recreate unmodified startup audio with the ordinary Disk CSD and no applied history. Test dense IDs 1/2 and sparse 1/100, simultaneous non-associative sums, default and renamed strips, send taps, disabled mixer, constant and time-varying note fields, clips, automation and a long delay. A late named source running after the mixer and a public overwrite audible before adoption are required negative controls.
@@ -9,6 +13,7 @@ Follow [shared parity](../../129-shared-score-clips-playback/contracts/parity.md
 3. Independently reconstruct the performance in **one** standalone stock CSD. Derive each note from the original Score/Clip, applied changes and logical owner at its onset. Select the required body at initialization, preserve authored fields, order and per-activation release, and include every sounding definition and mixer transition. Never use native private addresses as the oracle. Use the original start/prefix and full tails. Close the session, relocate the file and declared media to a clean folder and render without Blue opcodes or caches. Ordinary Save and Disk Render continue to represent the authored project.
 4. Require matching stock build, precision, plugins, deterministic seed, sample rate, block size, channel layout, level and starting state. Equal length, finite samples and zero difference on every channel from frame zero. No tolerance, alignment search, normalization or trimming. Report first mismatch with frame, channel, values and related edit. Shift an edit one block, release the wrong same-ID note, change a strip and omit a definition in separate controls. Each must fail.
 5. Repeat 100 edits and reversals. Cover malformed requests, duplicate submissions, supersession, stale ownership, injected preparation failure, exhaustion, session loss and unsupported dependency/order. Run the same functional workloads in CI without elapsed-time assertions.
+6. Compare live edits to a single disk CSD at 32, 44.1, 48, 88.2, 96 and 192 kHz in both lifetimes. Include mono and multichannel projects with non-power-of-two blocks. At 12 kHz with `ksmps=24`, exercise 128 outputs through the Mixer and directly, with statements longer than 512 characters. Require a sounding last channel and compare every sample. Read all seven Csound header values in the edited body. Separately test the stock 256-output boundary, a sounding replacement larger than 64 KiB, compiler budget exhaustion and eviction of retry records.
 
 ## Opt-in device runs
 

@@ -69,7 +69,7 @@ A composer can store and arrange more kinds of material than the standalone laun
 
 ### Existing behavior and data compatibility
 
-Specs 124–126 supply runtime scheduling, standalone launch, scene authoring, Score transfer and shared AudioClip editing. The current qualified profile uses a constant effective tempo, stereo 44.1 or 48 kHz output and 64-frame control blocks. Existing projects, Clips settings, Blue Live Sets, ordinary Score playback, saved AudioClips and standalone exports use their current formats. This feature requires no project migration. [Standalone launch behavior](../125-clips-scene-authoring/spec.md) · [AudioClip playback](../126-audio-clip-tempo-sync/contracts/playback.md)
+Specs 124–126 supply runtime scheduling, standalone launch, scene authoring, Score transfer and shared AudioClip editing. Use a constant effective tempo and the [project playback format](../129-shared-score-clips-playback/contracts/engine.md). Stereo at 44.1 or 48 kHz with 64-frame blocks remains the benchmark configuration. Existing projects, Clips settings, Blue Live Sets, ordinary Score playback, saved AudioClips and standalone exports use their current formats. This feature requires no project migration. [Standalone launch behavior](../125-clips-scene-authoring/spec.md) · [AudioClip playback](../126-audio-clip-tempo-sync/contracts/playback.md)
 
 ### Key entities
 

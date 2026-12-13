@@ -11,7 +11,7 @@ Make a quantized launch and Return to Score two source changes inside one runnin
 | Area | Decision |
 | --- | --- |
 | Software | Workspace TypeScript, pnpm/Vite+, React/Electron and Blue's native C++17 engine. Use stock double-precision Csound 7 with the existing SDK/ABI checks. Original changes in the existing packages suffice. |
-| Target | Blue 3.0.0 on macOS arm64, Windows x64 and Linux x64. Initial shared profile is fixed tempo, stereo, 44.1 or 48 kHz and 64-sample control blocks with qualified sound-producing graphs. Advertise profiles only after their actual tests pass. Keep established paths for other projects. |
+| Target | Blue 3.0.0 on macOS arm64, Windows x64 and Linux x64. Use fixed tempo, the [project playback format](contracts/engine.md) and qualified sound-producing graphs. Retain stereo 44.1 and 48 kHz at 64 samples per block for benchmarks. Advertise profiles only after their actual tests pass. Keep established paths for other projects. |
 | Storage | Authored music and render options remain in BlueData and existing XML. Store lifetime preferences in main's machine-local settings. Keep effective sources, generations, evidence and media leases runtime-owned. |
 | Capacity and timing | Reuse bounded runtime-score candidate sizes, per-block starts, voice records and retained results. Reserve releases, simultaneous starts and audio entries together. Test actual device callback deadlines at the reference load independently of audio equivalence. |
 | Verification | Portable data/codec unit tests, native CTest and stock-Csound audio CI, main-process lifecycle/IPC and browser tests, packaged device trials and exact stock-CSD comparison. Use test-only output taps and deterministic inputs. [Acceptance contract](contracts/parity.md) |

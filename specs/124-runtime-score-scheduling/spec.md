@@ -10,7 +10,7 @@
 
 ## Closure
 
-Blue Engine schedules the Score and tracks individual voices using the public Csound 7 plugin SDK. The qualified path uses stock double-precision Csound 7.0.0 on macOS arm64, stereo 48 kHz, 64-frame blocks and null DAC output. Hardware output and other unqualified configurations use standard Score playback. Blue Live MIDI, cell triggers and Repeat use their existing dedicated Csound performance. [Voice host](contracts/blue-score-voice-host.md) · [Qualification](quickstart.md#blue-owned-host-on-stock-csound)
+Blue Engine schedules the Score and tracks individual voices using the public Csound 7 plugin SDK. The original Score-only test profile uses stock double-precision Csound 7.0.0 on macOS arm64, stereo 48 kHz, 64-frame blocks and null DAC output. Desktop playback checks [shared engine readiness](../129-shared-score-clips-playback/contracts/engine.md) before falling back to standard Score playback. Blue Live MIDI, cell triggers and Repeat use their existing dedicated Csound performance. [Voice host](contracts/blue-score-voice-host.md) · [Qualification](quickstart.md#blue-owned-host-on-stock-csound)
 
 The 97-task prototype was snapshotted at `044e21404`. The Blue-owned implementation supersedes its external Csound extension and the host API proposal in the original Runtime Score research. Its generated instrumentation is confined to private copies of explicitly eligible instruments. [Follow-up tasks](tasks.md#blue-owned-voice-host)
 

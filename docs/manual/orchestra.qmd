@@ -70,12 +70,23 @@ edits. **Recompile** on the transport belongs to Blue Live.
 
 The refresh icon appears in every project Orchestra editor. If it is
 unavailable, hover over it to see why. The tooltip also shows the project
-and sounding versions while an edit is pending. Blue can apply self-contained Generic
-and BlueSynthBuilder instrument code ending in a stereo `blueMixerOut`.
-BlueSynthBuilder bodies that use widget substitutions, always-on code,
-global code or embedded UDOs keep their startup definition. JavaScript,
-Python and BlueX7 instruments also keep their startup definitions.
-An instrument can still loop with its definition fixed.
+and sounding versions while an edit is pending. Blue can apply Generic and
+BlueSynthBuilder instrument code ending in `blueMixerOut`. With the Mixer
+disabled, you can also use Csound output statements such as `outc` or `outch`.
+
+You can read existing globals and function tables, call existing user-defined
+opcodes (UDOs) and use existing BlueSynthBuilder widget names. For example,
+if your instrument has a knob named `gain`, you can change `aSig * <gain>`
+to `aSig * <gain> * 0.5` and apply the edit while notes are playing. The knob
+continues to control the sound. New notes use the edited formula.
+
+Keep the declarations, table data and widget bindings unchanged during the
+session. A numbered Score table must start at time zero. Live edits that
+write shared state, including writes inside a UDO, can be refused. To change
+the definitions themselves, start a fresh Project Audio session.
+BlueSynthBuilder instruments with Always On code, JavaScript, Python and
+BlueX7 instruments keep their startup definitions. An instrument can still
+loop with its definition fixed.
 
 With live Orchestra support, a complete compatible import, duplicate or paste
 can introduce a sound during playback. Start a new instrument with **Add**,
@@ -91,7 +102,27 @@ notes and queued launches that still address the old number. Undo and Redo
 restore the applied sound along with the corresponding project edit. Undo
 and Redo of unapplied typing only change the editor text.
 
-Live Orchestra is available in compatible shared playback configurations.
+Choose the realtime sample rate, output count and **ksmps** in
+**Project Properties**. With stock Csound 7, live editing supports 1–256
+outputs, subject to your audio device, and positive integer block sizes
+such as 75 or 96. For more
+than two outputs, either disable the Mixer or turn off its stereo panning
+and use effects that match your channel count.
+
+You can put a long list of output channels on one line. In **Apply to Audio**,
+you can read `sr`, `kr`, `ksmps`, `nchnls`, `nchnls_i`, `0dbfs` and `A4`.
+Use a local variable for a loop counter so the project settings stay unchanged.
+Live edits share a compiler budget for the running session.
+
+For example, with the Mixer disabled and four outputs selected, this
+instrument sends its signal to outputs 1 and 4. Edit the second destination
+and choose **Apply to Audio** to hear the change on the next note.
+
+```csound
+aTone oscili 0.1 * 0dbfs, A4
+outch 1, aTone, nchnls, aTone
+```
+
 Packaged builds require the qualification switch while device testing is in
 progress. Start a fresh Project Audio session to hear changes to shared
 global code, UDOs and unsupported routing. Audio startup and disk rendering

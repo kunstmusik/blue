@@ -81,6 +81,43 @@ distinguishes a queued write, a drained write and the mixer's echo of the applie
 token. Reuse the request identity when a reply is lost. See the
 [gate protocol](../native/blue-engine/README.md#ordered-mixer-gate-writes).
 
+### Sample rates and routing
+
+Shared playback checks that the project rate is finite, positive and matches
+the running engine. Csound and the selected output device must support it.
+Shared playback, live Orchestra edits and standalone Clips accept positive
+integer `ksmps` values and 1–256 outputs with stock Csound 7. The
+[host guard](../native/blue-engine/src/csound/RuntimeScoreHost.h) mirrors
+[`MAXCHNLS`](https://github.com/csound/csound/blob/7.0.0/include/coreDefs.h)
+because Csound indexes fixed-size [peak and overload arrays](https://github.com/csound/csound/blob/7.0.0/include/csoundCore.h)
+by output channel. The interleaved block size `ksmps * nchnls` must also fit
+a signed 32-bit sample count. A device can have fewer outputs.
+Scheduling uses the actual block size. Stretch preparation
+also uses it for the excerpt end taper and includes it in the cache key.
+
+With the mixer enabled, disable stereo panning above two output channels
+and match effect input and output widths to the project. With the mixer
+disabled, a stored pan setting has no effect on multichannel compilation.
+This applies to realtime playback and to the single disk CSD.
+The [mixer generator](../packages/blue-data/src/blue-data/csd-mixer-codegen.ts)
+splits large sets of signals across `clear` statements with at most 1,998
+inputs each. Csound 7.1 rejects a call with 1,999 inputs. This batching
+keeps wide mixes within the opcode argument budget. New live effects use
+the same channel bound. The native `LiveMixerColdWideTests` case checks
+both opcode and instrument processors at output 256.
+
+The [prepared reader](../native/blue-engine/src/csound/RuntimeScorePreparedReader.cpp)
+requires a positive decoded rate, a representable source frame index and a
+nonzero, representable fixed-point step at the selected project rate. When
+only integer positions are supported, the source and project rates must match.
+[Stretch preparation](../packages/blue-app/src/main/clip-stretch-preparation.ts)
+writes a private WAV. Its rate must be a positive whole number of Hz and
+`rate × channels × bytes per sample` must fit the unsigned 32-bit byte-rate
+field. The existing cache and media bounds still apply. An unsupported
+recording can prevent an audio clip from playing without disqualifying
+instrument edits. The 6 kHz and 768 kHz regression cases test both sides
+of the former range.
+
 ## Which music reaches a Track?
 
 [RuntimeScoreSharedSession.cpp](../native/blue-engine/src/engine/RuntimeScoreSharedSession.cpp)
@@ -147,10 +184,33 @@ execution order stay fixed. See [stock compilation](../native/blue-engine/src/cs
 and [publication](../native/blue-engine/src/engine/OrchestraRevisionPublication.cpp).
 
 Blue checks the boundary of a single voice and Csound compiles its DSP.
+The [parsed orchestra investigation](../specs/131-dynamic-orchestra-crud/orchestra-tree.md)
+shows why speculative parsing on the performing instance can affect later notes
+even after the draft tree is deleted.
+
+An edit can contain long statements, including a single multichannel `outch`.
+The [revision protocol](../specs/131-dynamic-orchestra-crud/contracts/engine.md)
+carries one source body per edit. The native compiler accounts for the entire
+generated instrument, including its wrapper, against the remaining session
+budget of 16 MiB and 1,024 compile attempts. Csound can retain resources after
+a failed compile. Blue checks the budget before invoking the compiler.
+There is no separate line or replacement body length preset. For fixed
+code, the dependency scan limits macro expansion work to one million
+characters regardless of the size of the original text. Exact retries
+share a separate 16 MiB history of up to 128 receipts. An evicted request
+returns a gap and cannot trigger another compile.
 The ordinary and live code paths share the [mixer output argument parser](../packages/blue-data/src/blue-data/blue-mixer-out.ts).
-An editable voice ends in one stereo `blueMixerOut`. The compiler verifies the
-startup expansion against the resolved buses. The native engine also checks
-the expanded writes before calling `csoundCompileOrc`. Filter calls such as
+A mixed voice ends in one `blueMixerOut`. Its startup marker records all
+available buses in channel order. As in the ordinary renderer, the compiler
+writes the first `min(nchnls, argument count)` buses. Native validation checks
+the bus identity, order and width before accepting a replacement.
+
+With mixing disabled, `blueMixerOut` expands to `outc`. Instruments can also
+write directly using stock Csound output statements, including multiple
+`outch` calls. The [shared opcode list](../native/blue-engine/src/csound/LiveOrchestraScope.h)
+applies only at statement boundaries. Both layers check output arguments
+for forbidden dependencies and reject incomplete `outch` pairs before
+calling `csoundCompileOrc`. Filter calls such as
 `zdf_ladder(asig, 800, 0.5)`, division, arrays and local control flow pass
 through to Csound. Compiler errors leave the current binding in place.
 When a replacement fails while initializing a note and Csound can safely
@@ -159,6 +219,15 @@ Blue reports the failure and excludes that run from sample parity evidence.
 
 The [scope lists](../native/blue-engine/src/csound/LiveOrchestraScope.h) identify
 operations that interact with scheduling, host state, global resources and I/O.
+The [project check](../packages/blue-data/src/blue-data/live-orchestra-fixed-bsb.ts)
+and [native check](../native/blue-engine/src/csound/StockOrchestraRevision.cpp)
+allow reads of `sr`, `kr`, `ksmps`, `nchnls`, `nchnls_i`, `0dbfs` and `A4`.
+They protect these values and scheduled p-fields in assignment and opcode
+destinations, including typed outputs, tuples and loop counters. For example,
+`loop_lt iChannel, 1, nchnls, Next` reads the layout. Putting `nchnls` first
+would instead overwrite a value visible to the next instrument. Stock Csound
+accepts that write, so checking its compiler result alone cannot preserve
+the rest of the performance.
 Run `node packages/blue-data/scripts/generate-live-orchestra-scope.mjs` after
 changing them. A data test checks the generated copy. These checks assume
 trusted project code. They cannot guarantee bounded execution, deterministic
@@ -171,11 +240,37 @@ Blue checks instrument references, scheduling and fractional note IDs even
 when every source stays fixed. A project that needs Csound to own the Score
 still uses standard playback.
 
+### Reusing installed dependencies
+
+The ordinary startup CSD installs project and instrument globals, UDOs and
+function tables once. Numbered Score tables with a literal zero start remain
+in the Score in declaration order. Timed replacement and deletion cannot
+follow a parked or looped musical clock. The performed disk reference retains
+the same table rows when replacing the tempo statement. Csound handles the
+GEN routine and table contents.
+
+[Source bindings](../packages/blue-data/src/blue-data/live-orchestra-source-bindings.ts)
+capture ordinary UDO collision renames and widget substitutions before emitting
+each voice. Apply expands the detached authored text using the installed
+parameter and string channel names. A knob value can change while its channel
+identity remains the same. The reconciler checks authored startup declarations
+across instruments because a voice may call another instrument's UDO. Changed
+declarations or incompatible substitutions prevent submission of a new body.
+The performing instance never receives a speculative global or UDO definition.
+
+After `csoundCompileOrc` compiles the private voice and before publication,
+`compatibleCompiledVoice` follows the resolved opcode entries and operand
+storage in Csound's compiled instrument templates. It follows nested calls
+by installed UDO identity, including the selected overload, and carries
+protected input positions through `xin`. This detects writes through aliased
+operands as well as direct writes. Only the generated wrapper and the verified
+mixer route may update their respective protected destinations. A rejected
+private address stays out of dispatch. This validation runs on the preparation
+worker and needs no extra performing engine.
+
 For a project BlueSynthBuilder, the editable field is `instrumentText`.
-Blue compares the detached widget expansion with the authored body and
-verifies the routed output against stock compilation. A substitution,
-always-on helper, embedded UDO or global dependency keeps the definition
-fixed. Blue also preserves the original address when relocation could lose
+Always-on helpers keep the source fixed. Blue also preserves the original
+address when relocation could lose
 fractional note precision or displace a later fixed BSB. The startup
 signature includes the editor type, so converting an instrument cannot
 reuse a different editor's pending revision.
@@ -351,7 +446,15 @@ changing bus topology and creating or rerouting sends also fall outside live ins
   the built executable for the app's [shared](../packages/blue-app/src/main/shared-playback-parity.integration.test.ts)
   and [mixer](../packages/blue-app/src/main/live-mixer-parity.integration.test.ts) parity suites.
   The [audio CI workflow](../.github/workflows/audio-clip-correctness.yml) lists the
-  flags for cold inserts, original and processed readers, and both sample rates.
+  flags for cold inserts and original and processed readers.
+- The [live Orchestra parity suite](../packages/blue-app/src/main/live-orchestra-parity.integration.test.ts)
+  compares a looping Clip with a live edit and stereo mixing to a single disk
+  CSD at 32, 44.1, 48, 88.2, 96 and 192 kHz in both engine modes. Additional
+  cases cover mono, four-channel mixing, and direct four- and eight-channel
+  output with non-power-of-two blocks. The 128-channel cases exercise both
+  direct and mixed output, including the last channel, at 12 kHz with
+  `ksmps=24`. Keep 44.1 and 48 kHz as the standard
+  performance benchmarks.
 - A normal Disk CSD renders the authored project. To compare an interactive performance,
   collect the [native master and action receipts](../native/blue-engine/src/engine/SharedPlaybackCapture.h).
   Reproduce the same timed actions and initial state in a single standalone CSD using

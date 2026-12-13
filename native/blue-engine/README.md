@@ -424,8 +424,12 @@ label and keeps the previously applied revision playing.
 - **Selection.** The older Score-only test profile uses macOS arm64, stereo
   48 kHz, 64-frame blocks and `-+rtaudio=null -odac`. The
   `BLUE_RUNTIME_SCORE_TEST_PROFILE` override affects that path. Standalone Clips
-  checks for stereo 44.1 or 48 kHz, 64-frame blocks and DAC output. Desktop
-  playback uses [shared readiness](src/engine/CsoundEngine.cpp) instead.
+  requires a positive finite sample rate, 1–256 DAC output channels on stock
+  Csound 7 and a positive integer control block size. The [layout check](src/csound/RuntimeScoreHost.h)
+  protects Csound's fixed `MAXCHNLS` statistics arrays and signed 32-bit
+  interleaved sample count. Device capabilities can narrow that range.
+  See [sample rates and routing](../../docs/blue-engine.md#sample-rates-and-routing).
+  Desktop playback uses [shared readiness](src/engine/CsoundEngine.cpp) instead.
   It requires a compatible double-precision host, a shared program and a valid
   realtime output. The null backend requires `BLUE_SHARED_PLAYBACK_TEST_PROFILE=1`
   for shared tests. See the [shared contract](../../specs/129-shared-score-clips-playback/contracts/engine.md)

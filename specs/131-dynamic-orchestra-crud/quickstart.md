@@ -146,6 +146,22 @@ The shared host retains an immutable startup template for subsequent Score and C
 
 This checkpoint covers existing eligible bodies only. A fractional Score instrument number that would lose precision at its private address keeps ordinary playback at startup. A replacement that would reorder surviving fractional voices is declined. No packaged device, deadline or cross-platform qualification is claimed. Packaged builds keep the existing qualification switch until the later device checks pass.
 
+## Playback format checks
+
+The [live Orchestra suite](../../packages/blue-app/src/main/live-orchestra-parity.integration.test.ts)
+passed 62 cases on each of stock Csound 7.0 and 7.1 on macOS arm64 with
+the Release engine and null audio backend. The 128-output tests compare the
+pre-device stream against a single disk CSD at 12 kHz with `ksmps=24` in
+both engine modes. They exercise a long `outch` statement with mixing disabled
+and a long `blueMixerOut` with mixing enabled. Check all channels for exact
+agreement and confirm the final output carries signal. The replacement reads
+`sr`, `kr`, `ksmps`, `nchnls`, `nchnls_i`, `0dbfs` and `A4`. The native
+`OrchestraOrderTests` case also exercises a sounding revision larger than
+64 KiB and rejects writes through opcode outputs and loop counters.
+
+These are correctness checks. Use the [device protocol](contracts/parity.md)
+at 44.1 and 48 kHz to measure performance on the intended hardware.
+
 ## SoundObject layers and live playback
 
 Run the workflow suite against the current staged engine with the development default.

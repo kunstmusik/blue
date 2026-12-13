@@ -132,7 +132,15 @@ In an eligible Track, replacing its instrument changes future assignable
 notes. Explicitly addressed notes and audio clips keep their original
 targets. Clearing the Track instrument returns assignable notes to their
 original instruments if those targets are available. Use the Mixer for effects that should process both Score
-and Clips. For audio clips, use a readable mono or stereo file.
+and Clips. Clips follow the project’s sample rate and control block size.
+Stock Csound 7 supports 1–256 output channels, subject to your audio device.
+With more than two outputs, disable the Mixer or turn off
+Mixer panning and use effects that match the project width.
+
+For audio clips, use a readable mono or stereo file. The recording and
+project can use different rates when the audio reader supports resampling.
+Time stretching creates a temporary WAV, so choose a positive whole-number
+project rate in Hz that the WAV format and your audio device support.
 
 If Csound reports an orchestra error, open **Output** for the full compiler
 diagnostic. Clip and scene launches leave the project and undo history intact.

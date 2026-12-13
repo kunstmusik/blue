@@ -14,7 +14,7 @@ Reuse the Clips v5 desired-set publication. An additive status query supplies th
 | --- | --- |
 | Platform and dependencies | Existing TypeScript workspace, Electron 44.9, React 19, Vite+/Vitest/Playwright, C++17 native Blue Engine, ZeroMQ and stock Csound 7. Support macOS, Windows and Linux. |
 | Storage and scope | All new state is session or view state. Existing BlueData, XML, project history and original recording ownership continue to govern authored content. The editing surface is the standalone Clips grid and its bin editor. |
-| Scale and precision | Bound snapshots to the current 128-instance limit. Support stereo 44.1/48 kHz with a 64-frame block and constant effective tempo. At a common observation frame, projected progress must agree with the engine reference within one control block. |
+| Scale and precision | Bound snapshots to the current 128-instance limit. Use the [project playback format](../129-shared-score-clips-playback/contracts/engine.md) and constant effective tempo. At a common observation frame, projected progress must agree with the engine reference within one control block. |
 | Work and lifetime | Extend native fixed-capacity capture. Encode on the control side. Keep one regular main poll for all windows and stop view animation at idle/hide. Perform bounded async eligibility work for the selected target only. |
 | Tests | Cross-language golden payloads, owner/controller and source tests, native block reconciliation, actual Csound rendered signals and Chromium keyboard/secondary-window tests. Timed performance acceptance is a separate opt-in run. |
 

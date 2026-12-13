@@ -4,6 +4,14 @@
 
 Use the existing protocol v2 envelope. Add the independently advertised feature `runtime-score-shared-v1`. Require its session readiness for the actually compiled orchestra, device, runtime ABI and settings. Keep the legacy Score v6, Clips v5 and feedback v1 opcodes and encodings intact. Missing support, incompatible runtime, unsupported program, unavailable device and profile mismatch produce distinct results. A build version or two existing capabilities cannot substitute for shared readiness.
 
+Use the project's positive finite sample rate, positive integer `ksmps` and
+output count when supported by the running device and engine. Stock Csound 7
+uses fixed statistics arrays for 1–256 outputs. Require `ksmps * nchnls` to
+fit a signed 32-bit sample count. The standalone launcher shares these layout
+checks. Preserve [component-specific requirements](../../../docs/blue-engine.md#sample-rates-and-routing)
+for prepared audio, panning and effects. Check [live replacement eligibility](../../131-dynamic-orchestra-crud/contracts/engine.md)
+separately from scheduling.
+
 Track-free projects also require `runtime-score-shared-stock-v1`. Their generated
 orchestra declares `;@blue-score-shared-stock-v1`, and the original score text
 remains in the CSD. The empty Shared event revision carries the transport clock

@@ -10,7 +10,7 @@ A composer can create SoundObjects in **Clips**, launch individual clips or whol
 
 All 86 tasks are complete, covering 22 functional requirements and nine success criteria. The default switch starts the incoming clip at its beginning on the next bar. A project can change the switch boundary and the clip entry position independently. In the bar-three acceptance test, the three launch modes played bars one, two and three of the same recording. [Task record](tasks.md) · [Verification](quickstart.md#closure-verification) · [PR 817](https://github.com/kunstmusik/blue/pull/817)
 
-The verified Clips transport uses stock Csound with stereo output at 44.1 or 48 kHz, a 64-sample control block and fixed tempo. Simultaneous Score and Clips playback, Return to Score and recording remain future work. [Playback contract](contracts/authoring-and-placement.md)
+Clips use stock Csound at a fixed tempo and follow the project’s audio settings within engine and device capabilities. [Shared playback](../129-shared-score-clips-playback/contracts/engine.md) adds simultaneous Score and Clips playback and Return to Score. Recording remains separate. [Playback contract](contracts/authoring-and-placement.md)
 
 ## User Scenarios & Testing
 

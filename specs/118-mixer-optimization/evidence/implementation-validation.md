@@ -56,6 +56,11 @@ provisional acceptance wording.
   allowed`. The emitter therefore keeps one statement for realistic fixtures
   and splits deterministically at the verified 1999-input bound.
 
+**Compatibility update (2026-12-12).** The measurements above describe
+Csound 7.0. Csound 7.1 (`af9c7fcbbc43865cced75663e66594dc8b8d5a12`)
+rejects `clear` at 1,999 inputs. The [current emitter](../../../packages/blue-data/src/blue-data/csd-mixer-codegen.ts)
+splits at 1,998 inputs for compatibility with both versions.
+
 ### T003 Engine build and host prerequisites (2026-10-24)
 
 - `pnpm --filter @blue/app engine:prepare` completed (exit 0); staged engine at
