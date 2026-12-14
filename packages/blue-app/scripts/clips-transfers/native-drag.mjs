@@ -183,11 +183,20 @@ export async function nativeDrag(app, source, target, options = {}) {
   try {
     assert.equal(await nextSignal(), 'ready');
     const sourceApp = options.sourceApp ?? app;
-    await sourceApp.evaluate(({ app }) => app.focus({ steal: true }));
-    const win = await sourceApp.browserWindow(source.page());
-    await win.evaluate((w) => w.focus());
-    await win.dispose();
-    await source.page().bringToFront();
+    async function focusSource() {
+      await sourceApp.evaluate(({ app }) => app.focus({ steal: true }));
+      const win = await sourceApp.browserWindow(source.page());
+      try {
+        await win.evaluate((w) => w.focus());
+        await source.page().bringToFront();
+        if (process.platform === 'darwin') {
+          await until('native source focus', () => win.evaluate((w) => w.isFocused()), Boolean);
+        }
+      } finally {
+        await win.dispose();
+      }
+    }
+    await focusSource();
     await source.page().evaluate(() => {
       window.nativeTransferPointer.mousemove = null;
     });
@@ -198,6 +207,16 @@ export async function nativeDrag(app, source, target, options = {}) {
       for (let attempt = 0; attempt < 3; attempt++) {
         assert.equal(await nextSignal(), phase);
         const host = locator.page();
+        // macOS may consume the initial mouse move when the external
+        // drag source closes. Re-aim before mouseDown, never replay a drag.
+        if (phase === 'source' && process.platform === 'darwin') {
+          for (let retry = 0; retry < 2; retry++) {
+            if (await host.evaluate(() => Boolean(window.nativeTransferPointer.mousemove))) break;
+            await focusSource();
+            child.stdin.write('s\n');
+            assert.equal(await nextSignal(), 'source');
+          }
+        }
         const observed = await until(
           'native ' + eventType + ' in the ' + phase + ' window',
           () =>

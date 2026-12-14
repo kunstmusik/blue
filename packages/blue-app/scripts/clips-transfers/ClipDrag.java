@@ -26,6 +26,12 @@ public class ClipDrag {
                 return true;
             }
             if (command == null || "c".equals(command)) return false;
+            if (phase.equals("source") && "s".equals(command)) {
+                // A focus transition can swallow motion. Move away before aiming again.
+                pointer.mouseMove(point.x + 2, point.y + 2);
+                pointer.delay(100);
+                continue;
+            }
             String[] coordinates = command.split(" ");
             Point previous = new Point(point);
             point.setLocation(Integer.parseInt(coordinates[0]), Integer.parseInt(coordinates[1]));
