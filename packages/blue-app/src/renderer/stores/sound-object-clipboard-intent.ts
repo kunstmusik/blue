@@ -40,9 +40,13 @@ export function finishLibraryClipboardAction(
   return true;
 }
 
-export function clearLibraryClipboardIntent(): void {
-  latestLibraryGeneration = ++nextGeneration;
+export function clearPublishedLibraryClipboardIntent(): void {
   if (useSoundObjectClipboardIntent.getState().latest?.kind === 'library') {
     useSoundObjectClipboardIntent.setState({ latest: null });
   }
+}
+
+export function clearLibraryClipboardIntent(): void {
+  latestLibraryGeneration = ++nextGeneration;
+  clearPublishedLibraryClipboardIntent();
 }

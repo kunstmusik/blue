@@ -45,6 +45,7 @@ import type {
   CutLibraryToClipboardRequest,
   CutLibraryToClipboardResult,
   LibraryInteractionClipboard,
+  SharedLibraryClipboard,
   ScoreTimelineSoundObjectRequest,
   TrackInstrumentClipboardRequest,
   BlueLiveSoundObjectClipboardRequest,
@@ -248,8 +249,13 @@ export class UnifiedLibraryService {
   }
 
   getSnapshot(): LibraryServiceSnapshot {
+    const clipboard = this.snapshot.clipboard;
     return {
       ...this.snapshot,
+      clipboard:
+        clipboard && 'kind' in clipboard
+          ? { ...clipboard, entry: { ...clipboard.entry } }
+          : clipboard,
       userItemCounts: { ...this.snapshot.userItemCounts },
       bsbClipboard: this.snapshot.bsbClipboard
         ? cloneBsbClipboard(this.snapshot.bsbClipboard)
@@ -258,8 +264,12 @@ export class UnifiedLibraryService {
     };
   }
 
-  setClipboard(clipboard: LibraryInteractionClipboard | null): boolean {
-    if (clipboard?.source.kind === 'buffer') {
+  setClipboard(clipboard: SharedLibraryClipboard | null): boolean {
+    if (clipboard && 'kind' in clipboard) {
+      if (clipboard.projectSessionId !== this.projectAdapter.getProjectSessionId()) return false;
+      clipboard = { ...clipboard, entry: { ...clipboard.entry } };
+    }
+    if (clipboard && 'source' in clipboard && clipboard.source.kind === 'buffer') {
       const entry = this.clipboardEntries.get(clipboard.source.clipboardId);
       if (!entry || entry.expiresAt < Date.now()) return false;
     } else {
@@ -2323,9 +2333,15 @@ export class UnifiedLibraryService {
     for (const session of this.editorSessions?.reconcileProjectItems() ?? []) {
       this.events.emit('editor', session);
     }
+    const projectSessionId = this.projectAdapter.getProjectSessionId();
+    const clipboard = this.snapshot.clipboard;
     this.snapshot = {
       ...this.snapshot,
-      projectSessionId: this.projectAdapter.getProjectSessionId(),
+      projectSessionId,
+      clipboard:
+        clipboard && 'kind' in clipboard && clipboard.projectSessionId !== projectSessionId
+          ? null
+          : clipboard,
     };
     this.publishChanged({
       contentRevision: this.snapshot.contentRevision,

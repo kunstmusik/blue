@@ -2,7 +2,7 @@ import type { XmlDiagnostic } from '@blue/data';
 import type { LibraryEditorDocument, LibraryEditorDocumentPatch } from './library-editor-document';
 import { isLibraryEditorDocument, isLibraryEditorDocumentPatch } from './library-editor-document';
 import type { BsbWidgetNodeSnapshot } from './project-editor';
-import type { ClipCellExpected, TrackRef } from './project-editor/contract';
+import type { ClipCellExpected, MixerSendEntrySnapshot, TrackRef } from './project-editor/contract';
 
 export const LIBRARY_TYPES = ['instrument', 'udo', 'soundObject', 'effect'] as const;
 
@@ -116,7 +116,7 @@ export interface LibraryServiceSnapshot {
   readonly projectSessionId: number | null;
   readonly writable: boolean;
   /** Main-owned active typed clipboard, shared by every renderer window. */
-  readonly clipboard?: LibraryInteractionClipboard | null;
+  readonly clipboard?: SharedLibraryClipboard | null;
   /** Separate main-owned BSB widget buffer for detached instrument editors. */
   readonly bsbClipboard?: BsbCanvasClipboard | null;
   readonly operation?: LibraryServiceOperationSnapshot;
@@ -416,6 +416,14 @@ export interface LibraryInteractionClipboard {
   readonly capturedAt: number;
   readonly objectType?: string;
 }
+
+export interface MixerSendClipboard {
+  readonly kind: 'mixerSend';
+  readonly projectSessionId: number;
+  readonly entry: Readonly<MixerSendEntrySnapshot> & { readonly targetChannelId: string };
+}
+
+export type SharedLibraryClipboard = LibraryInteractionClipboard | MixerSendClipboard;
 
 export interface CutLibraryToClipboardRequest {
   readonly source: CapturableLibraryTransferSource;
@@ -937,6 +945,33 @@ export function isLibraryInteractionClipboard(
   );
 }
 
+export function isSharedLibraryClipboard(value: unknown): value is SharedLibraryClipboard {
+  if (!isRecord(value)) return false;
+  if (!('kind' in value)) return isLibraryInteractionClipboard(value);
+  const { entry, projectSessionId } = value;
+  return (
+    value.kind === 'mixerSend' &&
+    Object.keys(value).every((key) => ['kind', 'projectSessionId', 'entry'].includes(key)) &&
+    isNonNegativeInteger(projectSessionId) &&
+    isRecord(entry) &&
+    Object.keys(entry).every((key) =>
+      ['kind', 'entryId', 'sendChannel', 'targetChannelId', 'level', 'enabled', 'sendXml'].includes(
+        key,
+      ),
+    ) &&
+    entry.kind === 'send' &&
+    isNonEmptyString(entry.entryId) &&
+    isNonEmptyString(entry.sendChannel) &&
+    isNonEmptyString(entry.targetChannelId) &&
+    typeof entry.level === 'number' &&
+    Number.isFinite(entry.level) &&
+    entry.level >= 0 &&
+    entry.level <= 1 &&
+    typeof entry.enabled === 'boolean' &&
+    (entry.sendXml === undefined || isNonEmptyString(entry.sendXml))
+  );
+}
+
 export function isLibraryExactTransferTarget(value: unknown): value is LibraryExactTransferTarget {
   if (
     !isRecord(value) ||
@@ -1123,7 +1158,7 @@ export function isLibraryServiceSnapshot(value: unknown): value is LibraryServic
     typeof value.writable === 'boolean' &&
     (value.clipboard === undefined ||
       value.clipboard === null ||
-      isLibraryInteractionClipboard(value.clipboard)) &&
+      isSharedLibraryClipboard(value.clipboard)) &&
     (value.bsbClipboard === undefined ||
       value.bsbClipboard === null ||
       isBsbCanvasClipboard(value.bsbClipboard))

@@ -397,6 +397,7 @@ import {
   type CutLibraryToClipboardRequest,
   type CutLibraryToClipboardResult,
   type LibraryInteractionClipboard,
+  type SharedLibraryClipboard,
   type BsbCanvasClipboard,
   type ScoreTimelineSoundObjectRequest,
   type TrackInstrumentClipboardRequest,
@@ -571,7 +572,7 @@ contextBridge.exposeInMainWorld('blueAPI', {
     ipcRenderer.invoke(UNIFIED_LIBRARY_CUT_TO_CLIPBOARD_CHANNEL, request) as Promise<
       LibraryResult<CutLibraryToClipboardResult>
     >,
-  setLibraryClipboard: (clipboard: LibraryInteractionClipboard | null) =>
+  setLibraryClipboard: (clipboard: SharedLibraryClipboard | null) =>
     ipcRenderer.invoke(UNIFIED_LIBRARY_SET_CLIPBOARD_CHANNEL, clipboard) as Promise<boolean>,
   setBsbClipboard: (clipboard: BsbCanvasClipboard | null) =>
     ipcRenderer.invoke(UNIFIED_LIBRARY_SET_BSB_CLIPBOARD_CHANNEL, clipboard) as Promise<boolean>,

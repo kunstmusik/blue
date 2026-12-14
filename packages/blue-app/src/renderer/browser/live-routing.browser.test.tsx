@@ -7,6 +7,7 @@ import { userEvent } from 'vite-plus/test/browser';
 import { applyProjectDocumentPatch, createMixerSnapshot } from '../../shared/project-editor';
 import type { MixerPatch } from '../../shared/project-editor/contract';
 import { getMixerEntrySnapshotId } from '../../shared/project-editor/identity';
+import type { LibraryServiceSnapshot } from '../../shared/unified-library';
 import MixerPanel from '../components/workbench/panels/MixerPanel';
 import ChannelStrip from '../components/workbench/panels/mixer/ChannelStrip';
 import { HostDocumentContext } from '../hooks/use-host-document';
@@ -313,10 +314,58 @@ describe('Live mixer routing gestures', () => {
   let ownerDocument: Document;
   const projectState = useProjectStore.getState();
   const libraryState = useLibraryStore.getState();
+  let priorApi: typeof window.blueAPI;
   let sessionId = 100;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    priorApi = window.blueAPI;
     sessionId++;
+    let publishSnapshot: ((snapshot: LibraryServiceSnapshot) => void) | undefined;
+    const librarySnapshot: LibraryServiceSnapshot = {
+      phase: 'ready',
+      contentRevision: 0,
+      migrationState: 'never',
+      userItemCounts: { instrument: 0, udo: 0, soundObject: 0, effect: 0 },
+      projectSessionId: sessionId,
+      writable: true,
+      clipboard: null,
+    };
+    window.blueAPI = {
+      ...priorApi,
+      getLibraryServiceSnapshot: async () => librarySnapshot,
+      onLibraryServiceSnapshot: (listener) => {
+        publishSnapshot = listener;
+        return () => {
+          publishSnapshot = undefined;
+        };
+      },
+      onLibraryChanged: () => () => {},
+      browseLibraries: async ({ parent: { libraryType } }) => ({
+        ok: true,
+        value: {
+          contentRevision: 0,
+          parent: {
+            key: null,
+            nodeId: `root-${libraryType}`,
+            parentId: null,
+            libraryType,
+            scope: 'user',
+            nodeKind: 'root',
+            displayName: libraryType,
+            breadcrumb: [],
+            supportStatus: 'supported',
+            hasChildren: false,
+          },
+          children: [],
+          nextCursor: null,
+        },
+      }),
+      setLibraryClipboard: vi.fn(async (clipboard) => {
+        publishSnapshot?.({ ...librarySnapshot, clipboard });
+        return true;
+      }),
+    };
+    await useLibraryStore.getState().initialize();
     data = new BlueData();
     patches = [];
     const mixer = data.getMixer();
@@ -351,7 +400,9 @@ describe('Live mixer routing gestures', () => {
     root = undefined;
     frame = undefined;
     useProjectStore.setState(projectState, true);
+    useLibraryStore.getState().dispose();
     useLibraryStore.setState(libraryState, true);
+    window.blueAPI = priorApi;
   });
 
   function mount(detached = false): void {
@@ -530,11 +581,14 @@ describe('Live mixer routing gestures', () => {
     const bass = byLabel('Pre chain for Bass');
     bass.focus();
     key(bass, 'ArrowDown');
-    key(bass, 'c', { ctrlKey: true });
-    expect(useLibraryStore.getState().mixerSendClipboard?.payload.entries[0]).toMatchObject({
+    await act(async () => key(bass, 'c', { ctrlKey: true }));
+    expect(useLibraryStore.getState().mixerSendClipboard?.entry).toMatchObject({
       kind: 'send',
       sendChannel: 'Room',
     });
+    expect(window.blueAPI.setLibraryClipboard).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'mixerSend', projectSessionId: sessionId }),
+    );
     expect(patches).toHaveLength(1);
     room.focus();
     key(room, 'v', { ctrlKey: true });
@@ -566,12 +620,12 @@ describe('Live mixer routing gestures', () => {
     ).toBe(2);
   });
 
-  it('keeps a copied destination through rename and refuses a later strip reusing the name', () => {
-    mount();
+  it('keeps a copied destination through rename and refuses a later strip reusing the name', async () => {
+    mount(true);
     const bass = byLabel('Pre chain for Bass');
     bass.focus();
     key(bass, 'ArrowDown');
-    key(bass, 'c', { ctrlKey: true });
+    await act(async () => key(bass, 'c', { ctrlKey: true }));
     const roomId = createMixerSnapshot(data.getMixer()).subChannels[0]!.id;
     const apply = (mixer: MixerPatch) =>
       act(() => {

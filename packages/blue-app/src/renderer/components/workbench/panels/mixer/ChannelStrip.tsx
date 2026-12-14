@@ -399,9 +399,11 @@ function ChainList({
     null,
   );
   const moveTopology = useProjectStore((state) => (moveRequest ? state.mixer : undefined));
-  const getCurrentSendClipboard = useCallback(() => {
+  const getCurrentSendClipboard = useCallback((): MixerChainClipboardPayload | undefined => {
     const copy = useLibraryStore.getState().mixerSendClipboard;
-    return copy && copy.projectSessionId === projectSessionId ? copy.payload : undefined;
+    return copy?.projectSessionId === projectSessionId
+      ? { sourceKind: 'project', entries: [copy.entry] }
+      : undefined;
   }, [projectSessionId]);
   const hasSendClipboard = useLibraryStore((state) =>
     Boolean(
@@ -413,6 +415,7 @@ function ChainList({
   );
   const transferLibraryItem = useLibraryStore((state) => state.transferToProject);
   const captureClipboard = useLibraryStore((state) => state.captureClipboard);
+  const captureMixerSend = useLibraryStore((state) => state.captureMixerSend);
   const chainRevision = useMemo(
     () => entries.map((candidate) => candidate.entryId).join(':'),
     [entries],
@@ -498,14 +501,14 @@ function ChainList({
           onRoutingIssue(`Send destination “${selected.sendChannel}” is unavailable or ambiguous.`);
           return;
         }
-        useLibraryStore.setState({
-          mixerSendClipboard: {
-            projectSessionId,
-            payload: {
-              sourceKind: 'project',
-              entries: [{ ...selected, targetChannelId: target[0]!.id }],
-            },
-          },
+        void captureMixerSend({
+          kind: 'mixerSend',
+          projectSessionId,
+          entry: { ...selected, targetChannelId: target[0]!.id },
+        }).then((copied) => {
+          if (!copied && useProjectStore.getState().sessionId === projectSessionId) {
+            onRoutingIssue('Unable to copy this Send.');
+          }
         });
         onRoutingIssue();
         return;
@@ -522,6 +525,7 @@ function ChainList({
     },
     [
       captureClipboard,
+      captureMixerSend,
       chain,
       channel.id,
       getMixer,

@@ -172,6 +172,7 @@ import type {
   CutLibraryToClipboardRequest,
   CutLibraryToClipboardResult,
   LibraryInteractionClipboard,
+  SharedLibraryClipboard,
   BsbCanvasClipboard,
   ScoreTimelineSoundObjectRequest,
   TrackInstrumentClipboardRequest,
@@ -257,7 +258,7 @@ declare global {
       cutLibraryToClipboard: (
         request: CutLibraryToClipboardRequest,
       ) => Promise<LibraryResult<CutLibraryToClipboardResult>>;
-      setLibraryClipboard: (clipboard: LibraryInteractionClipboard | null) => Promise<boolean>;
+      setLibraryClipboard: (clipboard: SharedLibraryClipboard | null) => Promise<boolean>;
       setBsbClipboard: (clipboard: BsbCanvasClipboard | null) => Promise<boolean>;
       captureScoreSoundObjectClipboard: (
         request: ScoreTimelineSoundObjectRequest,

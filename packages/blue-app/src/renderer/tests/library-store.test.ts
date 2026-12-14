@@ -9,7 +9,9 @@ import type {
   LibraryChangedEvent,
   LibraryInteractionClipboard,
   LibraryServiceSnapshot,
+  MixerSendClipboard,
   SearchLibrariesRequest,
+  SharedLibraryClipboard,
 } from '../../shared/unified-library';
 import { getLibraryTransferSourceType } from '../../shared/unified-library';
 import { clipboardSaveRefs } from '../../shared/project-editor/sound-object-clipboard';
@@ -197,7 +199,7 @@ const deleteProjectLibraryItem = vi.fn(async () => ({
     message: 'Removed.',
   },
 }));
-const setLibraryClipboard = vi.fn(async () => true);
+const setLibraryClipboard = vi.fn(async (_clipboard: SharedLibraryClipboard | null) => true);
 const setBsbClipboard = vi.fn(async () => true);
 
 beforeEach(() => {
@@ -363,6 +365,64 @@ describe('library store', () => {
 
     snapshotListener?.({ ...snapshot, clipboard: null });
     expect(useLibraryStore.getState().clipboard).toBeNull();
+  });
+
+  it('uses the latest clipboard broadcast when a window opens or a copy reply arrives late', async () => {
+    const effect: LibraryInteractionClipboard = {
+      operation: 'copy',
+      source: { kind: 'userNode', libraryType: 'effect', nodeId: 'echo', revision: 1 },
+      capturedAt: 10,
+    };
+    const send: MixerSendClipboard = {
+      kind: 'mixerSend',
+      projectSessionId: 7,
+      entry: {
+        kind: 'send',
+        entryId: 'tap',
+        targetChannelId: 'room',
+        sendChannel: 'Room',
+        level: 0.5,
+        enabled: true,
+      },
+    };
+    const pendingSnapshot = Promise.withResolvers<LibraryServiceSnapshot>();
+    window.blueAPI.getLibraryServiceSnapshot = vi.fn(() => pendingSnapshot.promise);
+    const opening = useLibraryStore.getState().initialize();
+    const active = { ...snapshot, projectSessionId: 7 };
+    snapshotListener?.({ ...active, clipboard: send });
+    pendingSnapshot.resolve({ ...active, clipboard: effect });
+    await opening;
+    expect(useLibraryStore.getState()).toMatchObject({ clipboard: null, mixerSendClipboard: send });
+
+    snapshotListener?.({ ...active, clipboard: effect });
+    expect(useLibraryStore.getState()).toMatchObject({
+      clipboard: effect,
+      mixerSendClipboard: null,
+    });
+
+    const pendingCopy = Promise.withResolvers<boolean>();
+    setLibraryClipboard.mockImplementationOnce(() => pendingCopy.promise);
+    const copying = useLibraryStore.getState().captureClipboard(item, 'copy');
+    snapshotListener?.({ ...active, clipboard: send });
+    pendingCopy.resolve(true);
+    expect(await copying).toBe(true);
+    expect(useLibraryStore.getState()).toMatchObject({ clipboard: null, mixerSendClipboard: send });
+    expect(useSoundObjectClipboardIntent.getState().latest).toBeNull();
+
+    snapshotListener?.({ ...active, clipboard: effect });
+    const pendingNewCopy = Promise.withResolvers<boolean>();
+    setLibraryClipboard.mockImplementationOnce(() => pendingNewCopy.promise);
+    const copyingAfterSend = useLibraryStore.getState().captureClipboard(item, 'copy');
+    const published = setLibraryClipboard.mock.lastCall![0];
+    snapshotListener?.({ ...active, clipboard: send });
+    snapshotListener?.({ ...active, clipboard: published });
+    pendingNewCopy.resolve(true);
+    expect(await copyingAfterSend).toBe(true);
+    expect(useLibraryStore.getState()).toMatchObject({
+      clipboard: published,
+      mixerSendClipboard: null,
+    });
+    expect(useSoundObjectClipboardIntent.getState().latest).toMatchObject({ clipboard: published });
   });
 
   it('hydrates, publishes, and follows the separate cross-window BSB buffer', async () => {
