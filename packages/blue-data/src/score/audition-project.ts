@@ -15,6 +15,7 @@ import type { Layer } from './layers/layer';
  * action. The source graph is never mutated: BlueData.deepCopy() owns all
  * project state in the returned render document, then this helper removes
  * every score item that was not selected.
+ * @throws If the selection is invalid or has no playable render range.
  */
 export function createAuditionProjectCopy(
   source: BlueData,
@@ -29,11 +30,9 @@ export function createAuditionProjectCopy(
 
   const selected = new Set(selectedObjects);
   const context = source.getScore().getTimeContext();
-  const available = timelineRanges(source.getScore(), context, selected);
-  for (const object of selectedObjects) {
-    if (!available.has(object)) {
-      throw new Error('Selected score object is not part of the current project');
-    }
+  const { ranges, found, overhangs } = timelineRanges(source.getScore(), context, selected);
+  if (found.size !== selected.size) {
+    throw new Error('Selected score object is not part of the current project');
   }
 
   const copy = source.deepCopy() as BlueData;
@@ -47,7 +46,7 @@ export function createAuditionProjectCopy(
     if (!sourceGroup || !copiedGroup) continue;
 
     if (sourceGroup instanceof PolyObject && copiedGroup instanceof PolyObject) {
-      if (filterPolyObject(sourceGroup, copiedGroup, selected, context))
+      if (filterPolyObject(sourceGroup, copiedGroup, selected, context, overhangs))
         retainedGroups.push(copiedGroup);
       continue;
     }
@@ -59,10 +58,7 @@ export function createAuditionProjectCopy(
   }
 
   copiedScore.splice(0, copiedScore.length, ...retainedGroups);
-  setRenderWindow(
-    copy,
-    selectedObjects.map((object) => available.get(object)!),
-  );
+  setRenderWindow(copy, ranges);
   return copy;
 }
 
@@ -89,41 +85,128 @@ function timelineRanges(
   score: Score,
   context: TimeContext,
   selected: Set<ScoreObject>,
-): Map<ScoreObject, Range> {
-  const ranges = new Map<ScoreObject, Range>();
-  function visit(object: ScoreObject, place: (range: Range) => Range) {
-    if (!selected.has(object) && !(object instanceof PolyObject)) return;
+): { ranges: Range[]; found: Set<ScoreObject>; overhangs: Map<PolyObject, number> } {
+  const found = new Set<ScoreObject>();
+  const overhangs = new Map<PolyObject, number>();
+  function visit(object: ScoreObject, keepOccurrences: boolean, before: number): Range[] {
+    const isSelected = selected.has(object);
+    if (!isSelected && !(object instanceof PolyObject)) return [];
     const start = object.getStartTime().toBeats(context);
     const duration = object.getSubjectiveDuration().toBeats(context);
-    ranges.set(object, place({ start, end: start + duration }));
-    if (!(object instanceof PolyObject)) return;
+    const ranges: Range[] = [];
+    if (isSelected) {
+      found.add(object);
+      if (before === Infinity || start < before) ranges.push({ start, end: start + duration });
+    }
+    if (!(object instanceof PolyObject)) return ranges;
+
     const span = childSpan(object, context);
     const behavior = object.getTimeBehavior();
     const point = object.getRepeatPoint()?.toBeats(context) ?? 0;
-    const period = point > 0 ? point : span;
-    const project = (range: Range) => {
-      let { start: from, end: to } = range;
-      if (behavior === TimeBehavior.SCALE && span > 0) {
-        from *= duration / span;
-        to *= duration / span;
-      } else if (
-        (behavior === TimeBehavior.REPEAT || behavior === TimeBehavior.REPEAT_CLASSIC) &&
-        period > 0
-      ) {
-        const last = Math.max(0, Math.ceil((duration - from) / period) - 1);
-        to = Math.min(
-          duration,
-          last * period + (behavior === TimeBehavior.REPEAT ? Math.min(period, to) : to),
-        );
-      }
-      return place({ start: start + from, end: start + to });
-    };
-    for (const layer of object) for (const child of layer) visit(child, project);
+    const period = span > 0 && point > 0 ? point : span;
+    const clip = behavior === TimeBehavior.REPEAT;
+    const repeats = period > 0 && (clip || behavior === TimeBehavior.REPEAT_CLASSIC);
+    const scale = behavior === TimeBehavior.SCALE && span > 0 ? duration / span : 1;
+    const localLimit = scale > 0 ? (before - start) / scale : Infinity;
+    let childLimit = localLimit;
+    if (repeats) {
+      if (clip) childLimit = Math.min(childLimit, period, duration);
+      else if (duration <= period) childLimit = Math.min(childLimit, duration);
+    }
+    let children: Range[] = [];
+    for (const layer of object)
+      for (const child of layer)
+        for (const range of visit(child, keepOccurrences || repeats, childLimit)) {
+          children.push(range);
+        }
+
+    if (repeats && children.length > 0) {
+      children = repeatRanges(children, period, duration, clip, keepOccurrences, localLimit);
+    }
+    let latest = start + duration;
+    for (const range of children) {
+      const end = start + scale * range.end;
+      ranges.push({ start: start + scale * range.start, end });
+      latest = Math.max(latest, end);
+    }
+    if (latest > start + duration) overhangs.set(object, latest);
+    return ranges;
   }
+  const ranges: Range[] = [];
   for (const group of score) {
     if (group instanceof PolyObject || group instanceof TrackLayerGroup) {
-      for (const layer of group) for (const object of layer) visit(object, (range) => range);
+      for (const layer of group)
+        for (const object of layer)
+          for (const range of visit(object, false, Infinity)) ranges.push(range);
     }
+  }
+  return { ranges, found, overhangs };
+}
+
+// Match repeated floating-point addition without visiting every cycle. Between
+// consecutive powers of two the spacing of representable values is constant.
+// Once two increments agree (including ties to even), the same rounded step
+// repeats until the next power of two. Leave the boundary steps to the loop.
+function advanceFullCycles(offset: number, period: number, duration: number): number {
+  const next = offset + period;
+  const step = next - offset;
+  if (offset === 0 || step === 0 || next + period - next !== step) return next;
+  const power = 2 ** Math.floor(Math.log2(offset));
+  if (power > offset) return next; // log2 can round up near a power of two.
+  const boundary = Math.min(duration, 2 * power);
+  const steps = Math.floor((boundary - offset) / step) - 2;
+  return steps > 1 ? offset + steps * step : next;
+}
+
+// Apply the renderer's clipped and classic repeat rules to the selected object spans.
+function repeatRanges(
+  source: Range[],
+  period: number,
+  duration: number,
+  clip: boolean,
+  keepOccurrences: boolean,
+  before: number,
+): Range[] {
+  if (!Number.isFinite(period) || !Number.isFinite(duration)) {
+    throw new Error('Selected score objects do not have a finite render range');
+  }
+  const finalCycle = Math.max(0, Math.ceil(duration / period) - 1);
+  if (!Number.isSafeInteger(finalCycle)) {
+    throw new Error('Selected score objects have a repeat period too small for their duration');
+  }
+  source.sort((a, b) => a.start - b.start);
+  const firstStart = source[0]!.start;
+  if (clip && firstStart >= Math.min(period, duration)) return [];
+
+  const ranges: Range[] = [];
+  function appendCycle(offset: number, cycleEnd: number, full: boolean) {
+    for (const range of source) {
+      const start = offset + range.start;
+      const end = offset + range.end;
+      if (start >= before || (clip && start >= cycleEnd)) break;
+      // Classic repeats preserve overhangs in full cycles and stop at the
+      // first range that cannot fit in the final cycle.
+      if (!clip && !full && range.end > cycleEnd - offset) break;
+      ranges.push({ start, end: clip ? Math.min(end, cycleEnd) : end });
+    }
+  }
+
+  let offset = 0;
+  let lastFull = 0;
+  while (offset + period < duration && offset + firstStart < before) {
+    if (keepOccurrences || offset === 0) appendCycle(offset, offset + period, true);
+    lastFull = offset;
+    const next = keepOccurrences ? offset + period : advanceFullCycles(offset, period, duration);
+    if (next <= offset) {
+      throw new Error('Selected score objects have a repeat period too small for their duration');
+    }
+    offset = next;
+  }
+  // Without an enclosing repeat, the first and last full cycles determine
+  // the bounds of all full cycles. Keep the final cycle for either behavior.
+  if (!keepOccurrences && lastFull > 0) appendCycle(lastFull, lastFull + period, true);
+  if (offset + firstStart < before && (!clip || offset < duration)) {
+    appendCycle(offset, duration, false);
   }
   return ranges;
 }
@@ -133,7 +216,10 @@ function filterPolyObject(
   copy: PolyObject,
   selected: Set<ScoreObject>,
   context: TimeContext,
+  overhangs: ReadonlyMap<PolyObject, number>,
 ): boolean {
+  const end = overhangs.get(source);
+  if (end !== undefined) copy.setAuditionRenderEnd(end);
   if (selected.has(source)) {
     clearPolyObjectMuteSolo(copy);
     return true;
@@ -147,7 +233,7 @@ function filterPolyObject(
     if (
       !sourceLayer ||
       !copyLayer ||
-      !filterSoundLayer(sourceLayer, copyLayer, selected, context)
+      !filterSoundLayer(sourceLayer, copyLayer, selected, context, overhangs)
     ) {
       copy.removeLayers(layerIndex, layerIndex);
       continue;
@@ -164,6 +250,7 @@ function filterSoundLayer(
   copy: SoundLayer,
   selected: Set<ScoreObject>,
   context: TimeContext,
+  overhangs: ReadonlyMap<PolyObject, number>,
 ): boolean {
   for (let objectIndex = source.length - 1; objectIndex >= 0; objectIndex -= 1) {
     const sourceObject = source[objectIndex];
@@ -173,13 +260,10 @@ function filterSoundLayer(
       continue;
     }
 
-    if (selected.has(sourceObject)) {
-      if (copyObject instanceof PolyObject) clearPolyObjectMuteSolo(copyObject);
-      continue;
-    }
-
     if (sourceObject instanceof PolyObject && copyObject instanceof PolyObject) {
-      if (filterPolyObject(sourceObject, copyObject, selected, context)) continue;
+      if (filterPolyObject(sourceObject, copyObject, selected, context, overhangs)) continue;
+    } else if (selected.has(sourceObject)) {
+      continue;
     }
 
     copy.splice(objectIndex, 1);
@@ -229,6 +313,10 @@ function clearPolyObjectMuteSolo(polyObject: PolyObject): void {
 }
 
 function setRenderWindow(copy: BlueData, ranges: readonly Range[]): void {
+  if (ranges.length === 0) {
+    throw new Error('Selected score objects have no playable render range');
+  }
+
   let start = Infinity;
   let end = -Infinity;
   for (const range of ranges) {
@@ -241,6 +329,7 @@ function setRenderWindow(copy: BlueData, ranges: readonly Range[]): void {
   }
 
   if (copy.getMixer().isEnabled()) end += copy.getMixer().getExtraRenderTime();
+  if (end <= start) throw new Error('Selected score objects have no playable render range');
   copy.setLoopRendering(false);
   copy.setRenderStartTime(start);
   copy.setRenderEndTime(end);

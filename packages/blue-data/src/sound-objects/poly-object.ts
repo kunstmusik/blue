@@ -88,9 +88,21 @@ export class PolyObject extends Array<SoundLayer> implements SoundObject, LayerG
   private _timeBehavior = TimeBehavior.SCALE;
   // Disposable audition copies must retain the original placement after pruning.
   private auditionSourceDuration?: number;
+  private auditionRenderEnd?: number;
+
   /** Preserve the original child span when generating a pruned audition copy. */
   setAuditionSourceDuration(beats: number): void {
     this.auditionSourceDuration = beats;
+  }
+
+  /** Retains an overhanging audition end in parent-local score beats for render overlap checks. */
+  setAuditionRenderEnd(beats: number): void {
+    this.auditionRenderEnd = beats;
+  }
+
+  /** Returns the disposable audition overhang end in parent-local score beats, when set. */
+  getAuditionRenderEnd(): number | undefined {
+    return this.auditionRenderEnd;
   }
 
   private _repeatPoint: TimeDuration | null = null;
@@ -994,6 +1006,7 @@ export class PolyObject extends Array<SoundLayer> implements SoundObject, LayerG
     copy._timeBehavior = this._timeBehavior;
     copy._repeatPoint = this._repeatPoint;
     copy.auditionSourceDuration = this.auditionSourceDuration;
+    copy.auditionRenderEnd = this.auditionRenderEnd;
     copy._npc = new NoteProcessorChain(this._npc);
     copy._defaultHeightIndex = this._defaultHeightIndex;
     copy._timeState = new TimeState(this._timeState);

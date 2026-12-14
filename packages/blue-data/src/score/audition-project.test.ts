@@ -20,6 +20,37 @@ function scoreAt(name: string, start: number, duration: number): GenericScore {
   return score;
 }
 
+function repeatingPoly(
+  behavior: TimeBehavior.REPEAT | TimeBehavior.REPEAT_CLASSIC,
+  duration: number,
+  period: number,
+  ...children: (GenericScore | PolyObject)[]
+): PolyObject {
+  const poly = new PolyObject(false);
+  poly.setTimeBehavior(behavior);
+  poly.setSubjectiveDuration(TimeDuration.beats(duration));
+  poly.setRepeatPoint(TimeDuration.beats(period));
+  poly.newLayerAt(0).push(...children);
+  return poly;
+}
+
+function createRepeatFixture(parent: PolyObject): { data: BlueData; group: PolyObject } {
+  const data = new BlueData();
+  const group = new PolyObject(true);
+  group.newLayerAt(0).push(parent);
+  data.getScore().splice(0, data.getScore().length, group);
+  data.getMixer().setEnabled(false);
+  return { data, group };
+}
+
+function selectedNoteTimings(csdText: string): number[][] {
+  const score = csdText.split('<CsScore>')[1]!;
+  return Array.from(score.matchAll(/^i1\s+([\d.]+)\s+([\d.]+)\s+60$/gm), (match) => [
+    Number(match[1]),
+    Number(match[2]),
+  ]);
+}
+
 function clipAt(name: string, start: number, duration: number): AudioClip {
   const clip = new AudioClip();
   clip.setName(name);
@@ -155,6 +186,175 @@ describe('createAuditionProjectCopy', () => {
         expect(score).toMatch(/i1\s+4\.0\s+1\s+60\s+i1\s+8\.0\s+1\s+60/);
     },
   );
+
+  it.each([
+    { behavior: TimeBehavior.REPEAT, start: 4, length: 1, duration: 8 },
+    { behavior: TimeBehavior.REPEAT, start: 5, length: 1, duration: 8 },
+    { behavior: TimeBehavior.REPEAT, start: 3, length: 1, duration: 3 },
+    { behavior: TimeBehavior.REPEAT, start: 3.5, length: 1, duration: 3 },
+    { behavior: TimeBehavior.REPEAT, start: 0, length: 1, duration: 0 },
+    { behavior: TimeBehavior.REPEAT_CLASSIC, start: 1, length: 5, duration: 4 },
+  ] as const)(
+    'excludes $behavior child at $start when no cycle plays it',
+    ({ behavior, start, length, duration }) => {
+      const selected = scoreAt('Excluded', start, length);
+      const parent = repeatingPoly(behavior, duration, 4, selected);
+      const { data, group } = createRepeatFixture(parent);
+      expect(() => createAuditionProjectCopy(data, [selected])).toThrow('no playable render range');
+
+      const audible = scoreAt('Audible', 20, 1);
+      group[0]!.push(audible);
+      const audition = createAuditionProjectCopy(data, [selected, audible]);
+      expect(audition.getRenderStartTime()).toBe(20);
+      expect(audition.getRenderEndTime()).toBe(21);
+      expect(selectedNoteTimings(audition.toRealtimePlaybackCSD().csdText)).toEqual([[0, 1]]);
+    },
+  );
+
+  it('auditions clipped repeat cycles through the last playable portion', () => {
+    const selected = scoreAt('Overhang', 0.5, 5);
+    const parent = repeatingPoly(TimeBehavior.REPEAT, 9, 4, selected);
+    const { data } = createRepeatFixture(parent);
+
+    const audition = createAuditionProjectCopy(data, [selected]);
+    expect(audition.getRenderStartTime()).toBe(0.5);
+    expect(audition.getRenderEndTime()).toBe(9);
+    expect(selectedNoteTimings(audition.toRealtimePlaybackCSD().csdText)).toEqual([
+      [0, 3.5],
+      [4, 3.5],
+      [8, 0.5],
+    ]);
+  });
+
+  it.each([
+    { duration: 9, length: 5, end: 10, starts: [0, 4] },
+    { duration: 8, length: 5, end: 6, starts: [0] },
+    { duration: 10, length: 2, end: 7, starts: [0, 4] },
+    { duration: 11, length: 2, end: 11, starts: [0, 4, 8] },
+  ])(
+    'auditions classic repetitions of a $length-beat child in $duration beats ending at $end',
+    ({ duration, length, end, starts }) => {
+      const selected = scoreAt('Selected', 1, length);
+      const parent = repeatingPoly(TimeBehavior.REPEAT_CLASSIC, duration, 4, selected);
+      const { data } = createRepeatFixture(parent);
+
+      const audition = createAuditionProjectCopy(data, [selected]);
+      expect(audition.getRenderStartTime()).toBe(1);
+      expect(audition.getRenderEndTime()).toBe(end);
+      expect(selectedNoteTimings(audition.toRealtimePlaybackCSD().csdText)).toEqual(
+        starts.map((start) => [start, length]),
+      );
+    },
+  );
+
+  it('uses individual inner occurrences when auditioning an enclosing classic tail', () => {
+    const selected = scoreAt('Selected', 0, 1);
+    const inner = repeatingPoly(TimeBehavior.REPEAT, 6, 2, selected);
+    const parent = repeatingPoly(TimeBehavior.REPEAT_CLASSIC, 7, 4, inner);
+    parent.setStartTime(TimePosition.beats(8));
+    const { data } = createRepeatFixture(parent);
+
+    const audition = createAuditionProjectCopy(data, [selected]);
+    expect(audition.getRenderStartTime()).toBe(8);
+    expect(audition.getRenderEndTime()).toBe(15);
+    expect(selectedNoteTimings(audition.toRealtimePlaybackCSD().csdText)).toEqual(
+      [0, 2, 4, 4, 6].map((start) => [start, 1]),
+    );
+  });
+
+  it('ends a classic tail at the first selected child that does not fit', () => {
+    const first = scoreAt('First', 0.5, 3.5);
+    const second = scoreAt('Second', 1, 1);
+    const parent = repeatingPoly(TimeBehavior.REPEAT_CLASSIC, 7, 4, first, second);
+    const { data } = createRepeatFixture(parent);
+
+    const audition = createAuditionProjectCopy(data, [first, second]);
+    expect(audition.getRenderStartTime()).toBe(0.5);
+    expect(audition.getRenderEndTime()).toBe(4);
+    expect(selectedNoteTimings(audition.toRealtimePlaybackCSD().csdText)).toEqual([
+      [0, 3.5],
+      [0.5, 1],
+    ]);
+  });
+
+  it('uses the renderer’s accumulated offsets for fractional classic cycles', () => {
+    const selected = scoreAt('Selected', 0, 0.2);
+    const parent = repeatingPoly(TimeBehavior.REPEAT_CLASSIC, 1, 0.1, selected);
+    const { data } = createRepeatFixture(parent);
+
+    const audition = createAuditionProjectCopy(data, [selected]);
+    expect(audition.getRenderEndTime()).toBeCloseTo(1.1);
+    expect(selectedNoteTimings(audition.toRealtimePlaybackCSD().csdText)).toHaveLength(10);
+  });
+
+  it('retains the last whole classic cycle after many fractional offsets', () => {
+    const selected = scoreAt('Selected', 0, 0.2);
+    const parent = repeatingPoly(TimeBehavior.REPEAT_CLASSIC, 110, 0.1, selected);
+    const { data } = createRepeatFixture(parent);
+
+    // The renderer adds 0.1 repeatedly. Its 1100th boundary falls just below 110,
+    // so the last whole cycle starts at about 109.9 and overhangs by 0.1.
+    const audition = createAuditionProjectCopy(data, [selected]);
+    expect(audition.getRenderEndTime()).toBeCloseTo(110.1);
+    expect(selectedNoteTimings(audition.toRealtimePlaybackCSD().csdText)).toHaveLength(1100);
+  });
+
+  it('auditions classic notes that all start after their enclosing objects end', async () => {
+    const selected = scoreAt('Late', 10, 1);
+    const inner = repeatingPoly(TimeBehavior.REPEAT_CLASSIC, 9, 4, selected);
+    const outer = new PolyObject(false);
+    outer.setTimeBehavior(TimeBehavior.NONE);
+    outer.setStartTime(TimePosition.beats(6));
+    outer.setSubjectiveDuration(TimeDuration.beats(9));
+    outer.newLayerAt(0).push(inner);
+    const { data } = createRepeatFixture(outer);
+
+    const audition = createAuditionProjectCopy(data, [selected]);
+    expect(audition.getRenderStartTime()).toBe(16);
+    expect(audition.getRenderEndTime()).toBe(21);
+    const timings = [
+      [0, 1],
+      [4, 1],
+    ];
+    expect(selectedNoteTimings(audition.toRealtimePlaybackCSD().csdText)).toEqual(timings);
+    expect(selectedNoteTimings((await audition.toRealtimePlaybackCSDAsync()).csdText)).toEqual(
+      timings,
+    );
+
+    data.setRenderStartTime(16);
+    data.setRenderEndTime(21);
+    expect(selectedNoteTimings(data.toRealtimePlaybackCSD().csdText)).toEqual([]);
+  });
+
+  it('derives a large classic window without visiting intermediate full cycles', () => {
+    const selected = scoreAt('Selected', 1, 5);
+    const duration = 2 ** 40 + 1;
+    const parent = repeatingPoly(TimeBehavior.REPEAT_CLASSIC, duration, 4, selected);
+    const { data } = createRepeatFixture(parent);
+
+    const audition = createAuditionProjectCopy(data, [selected]);
+    expect(audition.getRenderStartTime()).toBe(1);
+    expect(audition.getRenderEndTime()).toBe(duration + 1);
+  });
+
+  it('only projects inner cycles whose starts can survive an enclosing clipped repeat', () => {
+    const selected = scoreAt('Selected', 0, 1);
+    const inner = repeatingPoly(TimeBehavior.REPEAT, 2 ** 40, 2, selected);
+    const parent = repeatingPoly(TimeBehavior.REPEAT, 9, 4, inner);
+    const { data } = createRepeatFixture(parent);
+
+    const audition = createAuditionProjectCopy(data, [selected]);
+    expect(audition.getRenderStartTime()).toBe(0);
+    expect(audition.getRenderEndTime()).toBe(9);
+  });
+
+  it('rejects cycle counts beyond the available numeric precision', () => {
+    const selected = scoreAt('Selected', 0, 1);
+    const parent = repeatingPoly(TimeBehavior.REPEAT, 1, Number.EPSILON / 4, selected);
+    const { data } = createRepeatFixture(parent);
+
+    expect(() => createAuditionProjectCopy(data, [selected])).toThrow('repeat period too small');
+  });
 
   it('auditions a nested selection with a seconds-based parent in project tempo', () => {
     const { data, selected } = createConventionalFixture();
