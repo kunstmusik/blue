@@ -184,13 +184,27 @@ export async function nativeDrag(app, source, target, options = {}) {
     assert.equal(await nextSignal(), 'ready');
     const sourceApp = options.sourceApp ?? app;
     async function focusSource() {
-      await sourceApp.evaluate(({ app }) => app.focus({ steal: true }));
       const win = await sourceApp.browserWindow(source.page());
       try {
-        await win.evaluate((w) => w.focus());
-        await source.page().bringToFront();
+        async function activate() {
+          await sourceApp.evaluate(({ app }) => app.focus({ steal: true }));
+          await win.evaluate((w) => w.focus());
+          await source.page().bringToFront();
+        }
         if (process.platform === 'darwin') {
-          await until('native source focus', () => win.evaluate((w) => w.isFocused()), Boolean);
+          // AppKit can finish deactivating the external WAV source after
+          // Electron requests focus. Reacquire the key window before input.
+          await until(
+            'native source focus',
+            async () => {
+              await activate();
+              await delay(80);
+              return win.evaluate((w) => w.isFocused());
+            },
+            Boolean,
+          );
+        } else {
+          await activate();
         }
       } finally {
         await win.dispose();
