@@ -36,6 +36,7 @@ import {
 } from '../shared/render-freeze-contract';
 import { BlueLiveEngineSession } from './blue-live-engine';
 import { BlueLiveTriggerController } from './blue-live-trigger-controller';
+import * as clipPlayback from './clip-playback';
 import { ClipStretchPreparation } from './clip-stretch-preparation';
 import { EngineBridge } from './engine-bridge';
 import { EngineRuntimeService } from './engine-runtime';
@@ -478,6 +479,121 @@ it.each(['fixture-bass', 'fixture-drums'])(
       expect(host.dispose).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
+      await app.dispose();
+    }
+  },
+);
+
+it.each(['late preparation', 'an unwritable trace'] as const)(
+  'preserves quantized Clip outcomes with %s',
+  async (scenario) => {
+    const missesCrossing = scenario === 'late preparation';
+    const bridge = new EngineBridge(window, 'unused-sidecar');
+    const owner = { sessionId: 1n, generation: 1n };
+    const parked = {
+      ...parkedProjectAudio(owner, 1n),
+      retainedClips: [],
+      retirementThroughCommandId: 0n,
+    };
+    const host = makeProjectAudioHost(parked);
+    const publish = vi.fn(async (candidate: RuntimeScoreSharedCandidate) => {
+      host.patch({ acceptedRevision: candidate.revision, appliedRevision: candidate.revision });
+      return {
+        identity: candidate.revision,
+        kind: 'publish' as const,
+        code: 'ready' as const,
+        runToken: 1n,
+        revision: candidate.revision,
+        targetCommandId: 0n,
+        reason: 'none' as const,
+        members: [],
+      };
+    });
+    const trace = missesCrossing
+      ? join(directory, 'launch.jsonl')
+      : join(directory, 'missing', 'launch.jsonl');
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_LAUNCH_TRACE_PATH', trace);
+    vi.spyOn(bridge, 'startSharedPlayback').mockImplementation(async ({ startup }) => {
+      const candidate = await startup.prepare(parked, owner);
+      host.patch({
+        acceptedRevision: candidate.revision,
+        appliedRevision: candidate.revision,
+        tracks: candidate.trackKeys.map((trackKey) => ({ trackKey, source: { kind: 'score' } })),
+      });
+      return { ...host, publish };
+    });
+    const control = host.control.getMockImplementation()!;
+    host.control.mockImplementation(async (command) => {
+      const result = await control(command);
+      if (command.kind !== 'reserve' && command.kind !== 'ready') return result;
+      const pending = {
+        ...result,
+        code: command.kind === 'reserve' ? ('reserved' as const) : ('ready' as const),
+        crossing: { frame: 256n, pass: 0n, beat: 1 },
+      };
+      host.patch({ results: [pending] });
+      return pending;
+    });
+    const data = roundTripFixture();
+    data.getClips().launchQuantization = '1/4';
+    const app = harness(data, bridge, null, () => true);
+    const prepare = clipPlayback.prepareProjectClips;
+    const preparation = vi
+      .spyOn(clipPlayback, 'prepareProjectClips')
+      .mockImplementationOnce(async (...args) => {
+        const prepared = await prepare(...args);
+        if (missesCrossing) host.patch({ frame: 320n });
+        return prepared;
+      });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      app.shared.syncProject();
+      expect(await app.shared.play(), app.shared.status().reason).toBe(true);
+      host.patch({ frame: 192n });
+      const result = await app.shared.command({
+        ...app.shared.status().fence!,
+        type: 'launch',
+        sceneId: 'fixture-scene',
+        clipId: 'fixture-bass-fill',
+      });
+      const commands = host.control.mock.calls.map(([command]) => command.kind);
+      if (!missesCrossing) {
+        expect(result).toEqual({ ok: true });
+        expect(publish).toHaveBeenCalledOnce();
+        expect(commands).toEqual(['play', 'reserve', 'ready']);
+        expect(warn).toHaveBeenCalledWith(
+          'Unable to write shared playback launch trace.',
+          expect.objectContaining({ code: 'ENOENT' }),
+        );
+        return;
+      }
+      expect(result).toMatchObject({
+        ok: false,
+        reason: 'The reserved playback boundary passed before the source was ready.',
+      });
+      expect(publish).not.toHaveBeenCalled();
+      expect(commands).toEqual(['play', 'reserve', 'cancel']);
+      expect(
+        app.shared.status().tracks.find(({ trackId }) => trackId === 'fixture-bass')?.source,
+      ).toBe('score');
+      const record = JSON.parse(await readFile(trace, 'utf8'));
+      expect(record).toMatchObject({
+        schemaVersion: 1,
+        grid: 'beat',
+        accepted: false,
+        milestones: [
+          { stage: 'start', observedFrame: '192' },
+          { stage: 'reserve-response', crossingFrame: '256', result: 'reserved' },
+          { stage: 'reserve-confirmed', observedFrame: '192', crossingFrame: '256' },
+          { stage: 'prepare-start' },
+          { stage: 'prepare-end' },
+          { stage: 'dequeued' },
+          { stage: 'pre-publish', observedFrame: '320', crossingFrame: '256' },
+        ],
+      });
+    } finally {
+      warn.mockRestore();
+      preparation.mockRestore();
       await app.dispose();
     }
   },

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { stat, writeFile } from 'node:fs/promises';
+import { appendFile, stat, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -2533,6 +2533,34 @@ export class SharedProjectPlayback {
       const result = await reserve(native, true);
       return admitted(result) ? succeeded : failed(resultReason(result));
     }
+    // Capture milestones without extra engine reads or I/O on the path to READY.
+    const tracePath =
+      grid === 'immediate' ? undefined : process.env.BLUE_SHARED_PLAYBACK_LAUNCH_TRACE_PATH;
+    const milestones: object[] | undefined = tracePath ? [] : undefined;
+    const mark = milestones
+      ? (
+          stage: string,
+          snapshot?: RuntimeScoreSharedSnapshot,
+          result?: RuntimeScoreSharedResult,
+        ) => {
+          milestones.push({
+            stage,
+            monotonicNs: process.hrtime.bigint().toString(),
+            observedFrame: snapshot?.frame.toString(),
+            appliedRevision: snapshot?.appliedRevision.toString(),
+            commandId: result?.identity.toString(),
+            targetCommandId: result?.targetCommandId.toString(),
+            crossingFrame: result?.crossing?.frame.toString(),
+            crossingBeat: result?.crossing?.beat,
+            crossingPass: result?.crossing?.pass.toString(),
+            resultRevision: result?.revision.toString(),
+            result: result?.code,
+            reason: result?.reason,
+          });
+        }
+      : undefined;
+    mark?.('start', native);
+    let accepted = false;
     // None admits an already prepared binding to the first unprocessed block.
     // A timed request instead owns its original crossing throughout preparation.
     let reservation: RuntimeScoreSharedResult | undefined;
@@ -2542,11 +2570,17 @@ export class SharedProjectPlayback {
     try {
       if (grid !== 'immediate') {
         reservation = await reserve(native, false);
+        mark?.('reserve-response', undefined, reservation);
         if (!admitted(reservation)) return failed(resultReason(reservation));
-        const retained = await this.awaitControl(graph, reservation.identity);
+        const retained = await this.awaitControl(
+          graph,
+          reservation.identity,
+          mark && ((snapshot, result) => mark('reserve-confirmed', snapshot, result)),
+        );
         if (!admitted(retained)) return failed(resultReason(retained));
         reservation = retained;
       }
+      mark?.('prepare-start');
       const clips = await this.prepareClipBindings(
         data,
         graph.prepared,
@@ -2555,21 +2589,27 @@ export class SharedProjectPlayback {
         instances,
         leases,
       );
+      mark?.('prepare-end');
       // Keep preparation concurrent, but publish and admit against one native revision
       // at a time so an immediate launch becomes visible before the next inventory.
       const publish = async () => {
+        mark?.('dequeued');
         if (this.deps.readProject().revision !== request.documentRevision || this.graph !== graph) {
           throw new Error('The project changed before the Clip was ready.');
         }
         const latest = await graph.handle.read();
+        const reservationId = reservation?.identity;
+        const reserved =
+          reservationId === undefined
+            ? undefined
+            : latest.results.find(({ identity }) => identity === reservationId);
+        mark?.('pre-publish', latest, reserved);
         if (latest.runToken !== native.runToken)
           throw new Error('The musical run changed before the Clip was ready.');
         const survives = (trackKey: number) => intent.current(trackIds.get(trackKey)!);
         const surviving = changes.filter(({ trackKey }) => survives(trackKey));
         if (!surviving.length) throw new Error('A newer playback request replaced this launch.');
         if (reservation) {
-          const reservationId = reservation.identity;
-          const reserved = latest.results.find(({ identity }) => identity === reservationId);
           if (
             (reserved && !['reserved', 'ready'].includes(reserved.code)) ||
             (reservation.crossing && latest.frame > reservation.crossing.frame)
@@ -2608,6 +2648,7 @@ export class SharedProjectPlayback {
           (entry) => this.deps.bridge()?.isMixerEffectAudible?.(entry) ?? true,
         );
         fenceMixerFixedValues(graph, candidate);
+        mark?.('publish-start');
         const publication = await this.publishScoreCandidate(
           graph,
           prepared,
@@ -2617,6 +2658,7 @@ export class SharedProjectPlayback {
             this.deps.readProject().revision === request.documentRevision &&
             surviving.every(({ trackKey }) => survives(trackKey)),
         );
+        mark?.('publish-response', undefined, publication);
         if (!admitted(publication)) {
           throw new Error(
             publicationRejection(
@@ -2637,6 +2679,7 @@ export class SharedProjectPlayback {
           leases,
         );
         const readySnapshot = await this.awaitRevision(graph, candidate.revision, native.runToken);
+        mark?.('publication-applied', readySnapshot);
         const readyChanges = surviving.filter(({ trackKey }) => survives(trackKey));
         if (!readyChanges.length) throw new Error('A newer playback request replaced this launch.');
         if (reservation) {
@@ -2650,15 +2693,22 @@ export class SharedProjectPlayback {
               trackKeys: replaced,
             });
         }
+        mark?.('ready-start', readySnapshot);
         const ready = reservation
           ? await this.musical(fence, readySnapshot, {
               kind: 'ready',
               targetCommandId: reservation.identity,
             })
           : await reserve(readySnapshot, true, readyChanges);
+        mark?.('ready-response', undefined, ready);
         if (!admitted(ready)) return failed(resultReason(ready));
-        const confirmed = await this.awaitControl(graph, ready.identity);
-        return admitted(confirmed) ? succeeded : failed(resultReason(confirmed));
+        const confirmed = await this.awaitControl(
+          graph,
+          ready.identity,
+          mark && ((snapshot, result) => mark('ready-confirmed', snapshot, result)),
+        );
+        accepted = admitted(confirmed);
+        return accepted ? succeeded : failed(resultReason(confirmed));
       };
       const published = this.editQueue.then(publish);
       this.editQueue = published.then(
@@ -2678,16 +2728,41 @@ export class SharedProjectPlayback {
     } finally {
       for (const instanceId of instances.values()) graph.preparingClips.delete(instanceId);
       await Promise.all(leases.map((lease) => lease.release()));
+      if (tracePath) {
+        const record = JSON.stringify({
+          schemaVersion: 1,
+          intentId: intent.id,
+          sessionId: native.owner.sessionId.toString(),
+          generation: native.owner.generation.toString(),
+          runToken: native.runToken.toString(),
+          sampleRate: native.sampleRate,
+          ksmps: native.ksmps,
+          grid,
+          clipCount: selection.length,
+          accepted,
+          milestones,
+        });
+        await appendFile(tracePath, `${record}\n`).catch((error: unknown) =>
+          console.warn('Unable to write shared playback launch trace.', error),
+        );
+      }
     }
   }
 
-  private async awaitControl(graph: Graph, commandId: bigint): Promise<RuntimeScoreSharedResult> {
+  private async awaitControl(
+    graph: Graph,
+    commandId: bigint,
+    onConfirmed?: (snapshot: RuntimeScoreSharedSnapshot, result: RuntimeScoreSharedResult) => void,
+  ): Promise<RuntimeScoreSharedResult> {
     const deadline = Date.now() + 1000;
     do {
       graph.signal.throwIfAborted();
       const snapshot = await graph.handle.read();
       const result = snapshot.results.find(({ identity }) => identity === commandId);
-      if (result) return result;
+      if (result) {
+        onConfirmed?.(snapshot, result);
+        return result;
+      }
       await new Promise((resolve) => setTimeout(resolve, 10));
     } while (Date.now() < deadline);
     throw new Error('Blue Engine did not confirm the playback request.');

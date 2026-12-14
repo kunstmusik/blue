@@ -108,6 +108,19 @@ physical callback timestamps and xruns, and native-frame anchors. Keep the
 raw driver trace, native capture and stock render. Missing or unreliable
 physical observations leave the profile inconclusive. [Shared playback device procedure](../specs/129-shared-score-clips-playback/quickstart.md#prepare-and-verify-the-packaged-workload)
 
+For a diagnostic pass on a quantized Clip launch, set
+`BLUE_SHARED_PLAYBACK_LAUNCH_TRACE_PATH` to an absolute JSONL path in that pass's
+evidence directory. Start with a fresh path and preserve the trace with the
+native and driver captures. Blue appends one record after a timed launch
+request settles. `monotonicNs` measures time in the main process. Compare the
+`prepare-start` and `prepare-end` values for binding preparation, `prepare-end`
+and `dequeued` for the wait to publish, and `publish-start`, `publish-response`
+and `publication-applied` for publication and adoption. Use `observedFrame`
+and the reservation's `crossingFrame` and `crossingPass` to see where the
+remaining time went. The native results include a reason for rejected commands.
+An `accepted` trace records a successful launch request. Use the engine's
+applied launch record and PCM captures to establish what played at the crossing.
+
 The Runtime Score measurement enables `BLUE_RUNTIME_SCORE_PROFILE_BLOCKS=1` in its sidecar. The audio thread samples a monotonic clock around revision adoption and event submission. A separate timer runs from the first Blue instrument entry through the final initialization receipt in the same rendered block. The control thread emits the bounded records after playback joins. Each burst is scheduled 100 ms ahead and an init-rate Csound channel counts the actual starts. The ordinary correctness case runs the same count assertion.
 
 All these budgets remain separate from ordinary test timeouts, which prevent hangs.
