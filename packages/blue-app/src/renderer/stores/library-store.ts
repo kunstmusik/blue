@@ -42,6 +42,7 @@ import {
   useProjectStore,
 } from './project-store';
 import { toast } from 'sonner';
+import type { MixerChainClipboardPayload } from '../../shared/project-editor';
 
 const EMPTY_NODES: Record<LibraryType, LibraryBrowseNode[]> = {
   instrument: [],
@@ -99,6 +100,10 @@ interface LibraryState {
   nextSearchCursor: string | null;
   selectedKey: LibraryItemKey | null;
   clipboard: LibraryInteractionClipboard | null;
+  mixerSendClipboard: {
+    projectSessionId: number;
+    payload: MixerChainClipboardPayload;
+  } | null;
   transferPreview: LibraryTransferPreview | null;
   transferSource: LibraryTransferSourceReference | null;
   transferBlueLiveGridVersion: number | null;
@@ -247,6 +252,7 @@ function initialState() {
     nextSearchCursor: null,
     selectedKey: null,
     clipboard: null,
+    mixerSendClipboard: null,
     transferPreview: null,
     transferSource: null,
     transferBlueLiveGridVersion: null,
@@ -274,10 +280,15 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       unsubscribeChanged?.();
       unsubscribeSnapshot = window.blueAPI.onLibraryServiceSnapshot((next) => {
         receiveSharedCopyBuffers(next);
-        const projectChanged = get().snapshot?.projectSessionId !== next.projectSessionId;
+        const state = get();
+        const projectChanged = state.snapshot?.projectSessionId !== next.projectSessionId;
+        const clipboardChanged =
+          next.clipboard !== undefined &&
+          JSON.stringify(next.clipboard) !== JSON.stringify(state.clipboard);
         set({
           snapshot: next,
           ...(next.clipboard !== undefined ? { clipboard: next.clipboard } : {}),
+          ...(projectChanged || clipboardChanged ? { mixerSendClipboard: null } : {}),
           ...(projectChanged ? { selectedKey: null } : {}),
         });
         if (projectChanged) void get().refresh();
@@ -509,7 +520,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
           return false;
         }
       }
-      if (finishLibraryClipboardAction(generation, clipboard)) set({ clipboard, error: null });
+      if (finishLibraryClipboardAction(generation, clipboard))
+        set({ clipboard, mixerSendClipboard: null, error: null });
       return true;
     }
 
@@ -609,7 +621,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
     const isLatest = finishLibraryClipboardAction(generation, result.value.clipboard);
     set({
-      ...(isLatest && { clipboard: result.value.clipboard }),
+      ...(isLatest && { clipboard: result.value.clipboard, mixerSendClipboard: null }),
       selectedKey:
         node.key && JSON.stringify(get().selectedKey) === JSON.stringify(node.key)
           ? null
@@ -630,7 +642,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       toast.error(formatLibraryError(result.error));
       return false;
     }
-    set({ clipboard: result.value, error: null });
+    set({ clipboard: result.value, mixerSendClipboard: null, error: null });
     return true;
   },
 
@@ -643,7 +655,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       toast.error(formatLibraryError(result.error));
       return false;
     }
-    set({ clipboard: result.value, error: null });
+    set({ clipboard: result.value, mixerSendClipboard: null, error: null });
     return true;
   },
 
@@ -656,7 +668,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       toast.error(formatLibraryError(result.error));
       return false;
     }
-    set({ clipboard: result.value, error: null });
+    set({ clipboard: result.value, mixerSendClipboard: null, error: null });
     return true;
   },
 
@@ -678,7 +690,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   cancelClipboard: () => {
     clearLibraryClipboardIntent();
-    set({ clipboard: null });
+    set({ clipboard: null, mixerSendClipboard: null });
     void window.blueAPI.setLibraryClipboard(null);
   },
 

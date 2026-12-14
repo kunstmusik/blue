@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Settings } from 'lucide-react';
 
 import {
@@ -8,9 +8,11 @@ import {
   type MixerSnapshot,
 } from '../../../../shared/project-editor';
 import {
-  getValidOutputTargets,
+  getOutputTargetChoices,
+  mixerChannels,
   validateOutputTarget,
   type MixerRoutingIssue,
+  type MixerTargetChoice,
 } from '../../../../shared/mixer-routing-validation';
 import type { LibraryBrowseNode, LibraryItemKey } from '../../../../shared/unified-library';
 import { getProjectDocumentRevision, useProjectStore } from '../../../stores/project-store';
@@ -21,15 +23,6 @@ import { useProjectLibraryNodes } from '../../libraries/use-project-library-node
 import CommitNumberInput from '../../CommitNumberInput';
 
 const EMPTY_EFFECT_NODES: readonly LibraryBrowseNode[] = [];
-
-function collectAllMixerChannels(mixer: MixerSnapshot): MixerChannelSnapshot[] {
-  return [
-    ...mixer.channelListGroups.flatMap((group) => group.channels),
-    ...mixer.channels,
-    ...mixer.subChannels,
-    mixer.master,
-  ];
-}
 
 function describesEffectGesture(mixer: MixerSnapshot, patch: MixerPatch): boolean {
   if (patch.type === 'pasteChainEntries') {
@@ -48,7 +41,7 @@ function describesEffectGesture(mixer: MixerSnapshot, patch: MixerPatch): boolea
   const across = patch.type === 'moveChainEntryAcrossChains';
   const channelId = across ? patch.fromChannelId : patch.channelId;
   const chain = across ? patch.fromChain : patch.chain;
-  const channel = collectAllMixerChannels(mixer).find(({ id }) => id === channelId);
+  const channel = mixerChannels(mixer).find(({ id }) => id === channelId);
   const entries = chain === 'pre' ? channel?.preChain : channel?.postChain;
   const selected =
     patch.type === 'reorderChainEntry'
@@ -74,26 +67,34 @@ function buildEffectTopologyKey(channels: readonly MixerChannelSnapshot[]): stri
 }
 
 function buildRoutingTopologyKey(channels: readonly MixerChannelSnapshot[]): string {
-  return channels
-    .map((channel) => {
-      const sends = [...channel.preChain, ...channel.postChain]
+  return JSON.stringify(
+    channels.map((channel) => [
+      channel.id,
+      channel.channelKind,
+      channel.name,
+      channel.outChannel,
+      [...channel.preChain, ...channel.postChain]
         .filter((entry) => entry.kind === 'send')
-        .map((entry) => `${entry.sendChannel}:${entry.enabled ? '1' : '0'}`)
-        .join(',');
-      return `${channel.id}|${channel.channelKind}|${channel.name}|${channel.outChannel}|${sends}`;
-    })
-    .join(';');
+        .map((entry) => [entry.entryId, entry.sendChannel, entry.level >= 0 && entry.level <= 1]),
+    ]),
+  );
 }
 
 function sameOutputTargets(
-  prev: MixerChannelSnapshot[] | undefined,
-  next: MixerChannelSnapshot[],
+  prev: MixerTargetChoice[] | undefined,
+  next: MixerTargetChoice[],
 ): boolean {
-  if (!prev || prev.length !== next.length) return false;
-  for (let i = 0; i < prev.length; i += 1) {
-    if (prev[i]!.id !== next[i]!.id || prev[i]!.name !== next[i]!.name) return false;
-  }
-  return true;
+  return (
+    prev?.length === next.length &&
+    next.every(({ target, issue }, index) => {
+      const before = prev[index]!;
+      return (
+        before.target.id === target.id &&
+        before.target.name === target.name &&
+        sameRoutingIssue(before.issue, issue)
+      );
+    })
+  );
 }
 
 function sameRoutingIssue(
@@ -205,7 +206,7 @@ export default function MixerPanel(): React.ReactElement {
   mixerRef.current = mixer;
   const getMixer = useCallback(() => mixerRef.current, []);
 
-  const allChannels = useMemo(() => collectAllMixerChannels(mixer), [mixer]);
+  const allChannels = useMemo(() => mixerChannels(mixer), [mixer]);
   const effectTopologyKey = useMemo(() => buildEffectTopologyKey(allChannels), [allChannels]);
   const prevEffectTopologyKeyRef = useRef(effectTopologyKey);
   const effectRefreshSeqRef = useRef(0);
@@ -248,7 +249,7 @@ export default function MixerPanel(): React.ReactElement {
   const routingTopologyKey = useMemo(() => buildRoutingTopologyKey(allChannels), [allChannels]);
   const routingCacheRef = useRef<{
     key: string;
-    validOutputTargetsByChannelId: Map<string, MixerChannelSnapshot[]>;
+    outputTargetChoicesByChannelId: Map<string, MixerTargetChoice[]>;
     outputRoutingWarningByChannelId: Map<string, MixerRoutingIssue | null>;
   } | null>(null);
   const routingState = useMemo(() => {
@@ -256,27 +257,26 @@ export default function MixerPanel(): React.ReactElement {
     if (prev && prev.key === routingTopologyKey) {
       return prev;
     }
-    const validOutputTargetsByChannelId = new Map<string, MixerChannelSnapshot[]>();
+    const outputTargetChoicesByChannelId = new Map<string, MixerTargetChoice[]>();
     const outputRoutingWarningByChannelId = new Map<string, MixerRoutingIssue | null>();
     for (const channel of allChannels) {
-      const nextTargets = getValidOutputTargets(mixer, channel.id);
-      const prevTargets = prev?.validOutputTargetsByChannelId.get(channel.id);
-      validOutputTargetsByChannelId.set(
+      if (channel.channelKind === 'master') continue;
+      const nextTargets = getOutputTargetChoices(mixer, channel.id);
+      const prevTargets = prev?.outputTargetChoicesByChannelId.get(channel.id);
+      outputTargetChoicesByChannelId.set(
         channel.id,
         sameOutputTargets(prevTargets, nextTargets) ? prevTargets! : nextTargets,
       );
-      if (channel.channelKind !== 'master') {
-        const nextWarning = validateOutputTarget(mixer, channel.id, channel.outChannel);
-        const prevWarning = prev?.outputRoutingWarningByChannelId.get(channel.id);
-        outputRoutingWarningByChannelId.set(
-          channel.id,
-          sameRoutingIssue(prevWarning, nextWarning) ? (prevWarning ?? null) : nextWarning,
-        );
-      }
+      const nextWarning = validateOutputTarget(mixer, channel.id, channel.outChannel);
+      const prevWarning = prev?.outputRoutingWarningByChannelId.get(channel.id);
+      outputRoutingWarningByChannelId.set(
+        channel.id,
+        sameRoutingIssue(prevWarning, nextWarning) ? (prevWarning ?? null) : nextWarning,
+      );
     }
     const nextCache = {
       key: routingTopologyKey,
-      validOutputTargetsByChannelId,
+      outputTargetChoicesByChannelId,
       outputRoutingWarningByChannelId,
     };
     routingCacheRef.current = nextCache;
@@ -284,6 +284,29 @@ export default function MixerPanel(): React.ReactElement {
   }, [allChannels, mixer, routingTopologyKey]);
 
   const [chainSelection, setChainSelection] = useState<MixerChainSelection | null>(null);
+  const [routingEditIssue, setRoutingEditIssue] = useState<string>();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const addSubChannelRef = useRef<HTMLButtonElement>(null);
+  const removalFocus = useRef<{ removedId: string; neighborId?: string; sessionId: number } | null>(
+    null,
+  );
+  useEffect(() => setRoutingEditIssue(undefined), [projectSessionId, routingTopologyKey]);
+  useLayoutEffect(() => {
+    const request = removalFocus.current;
+    if (!request) return;
+    if (request.sessionId !== projectSessionId) {
+      removalFocus.current = null;
+      return;
+    }
+    if (mixer.subChannels.some(({ id }) => id === request.removedId)) return;
+    removalFocus.current = null;
+    const neighbor = request.neighborId
+      ? panelRef.current?.querySelector<HTMLElement>(
+          `[data-mixer-strip-id="${CSS.escape(request.neighborId)}"] [data-mixer-rename]`,
+        )
+      : null;
+    (neighbor ?? addSubChannelRef.current)?.focus();
+  }, [mixer.subChannels, projectSessionId]);
 
   const [groupRenameDialog, setGroupRenameDialog] = useState<{
     association: string;
@@ -300,9 +323,8 @@ export default function MixerPanel(): React.ReactElement {
   }, [mixer.enableMeters]);
 
   const handleMixerPatch = useCallback(
-    (patch: Record<string, unknown>) => {
-      const mixerPatch = patch as MixerPatch;
-      void applyProjectDocumentPatch(
+    (mixerPatch: MixerPatch) => {
+      return applyProjectDocumentPatch(
         { mixer: mixerPatch },
         {
           label: mixerPatchActionLabel(mixerPatch, describesEffectGesture(getMixer(), mixerPatch)),
@@ -332,9 +354,25 @@ export default function MixerPanel(): React.ReactElement {
 
   const handleRemoveSubChannel = useCallback(
     (channelId: string) => {
-      handleMixerPatch({ type: 'removeSubChannel', channelId });
+      const subChannels = getMixer().subChannels;
+      const index = subChannels.findIndex(({ id }) => id === channelId);
+      if (index < 0) return;
+      const request = {
+        removedId: channelId,
+        neighborId: (subChannels[index + 1] ?? subChannels[index - 1])?.id,
+        sessionId: projectSessionId,
+      };
+      removalFocus.current = request;
+      void handleMixerPatch({ type: 'removeSubChannel', channelId }).finally(() => {
+        if (
+          removalFocus.current === request &&
+          useProjectStore.getState().mixer.subChannels.some(({ id }) => id === channelId)
+        ) {
+          removalFocus.current = null;
+        }
+      });
     },
-    [handleMixerPatch],
+    [getMixer, handleMixerPatch, projectSessionId],
   );
 
   const openGroupRenameDialog = useCallback((association: string, currentName: string) => {
@@ -385,7 +423,7 @@ export default function MixerPanel(): React.ReactElement {
 
   return (
     <div className="workbench-panel-shell">
-      <div className="workbench-panel-shell__content mixer-panel">
+      <div ref={panelRef} className="workbench-panel-shell__content mixer-panel">
         <div className="mixer-toolbar">
           <label className="mixer-toolbar__check">
             <input
@@ -420,6 +458,7 @@ export default function MixerPanel(): React.ReactElement {
           </label>
           <button
             type="button"
+            ref={addSubChannelRef}
             className="toolbar-text-button"
             onClick={() => handleMixerPatch({ type: 'addSubChannel', name: undefined })}
           >
@@ -438,9 +477,11 @@ export default function MixerPanel(): React.ReactElement {
         </div>
 
         <p role="status">
-          {mixerIssue ? (
-            <span className="block px-2 py-1 text-role-callout text-app-warning">{mixerIssue}</span>
-          ) : null}
+          {(routingEditIssue || mixerIssue) && (
+            <span className="block px-2 py-1 text-role-callout text-app-warning">
+              {routingEditIssue ?? mixerIssue}
+            </span>
+          )}
         </p>
 
         <div className="mixer-main">
@@ -481,12 +522,13 @@ export default function MixerPanel(): React.ReactElement {
                         mixerEnabled={mixer.enabled}
                         enableMeters={mixer.enableMeters !== false}
                         meterProfileKey={mixer.meterProfileKey}
-                        validOutputTargets={routingState.validOutputTargetsByChannelId.get(
+                        outputTargetChoices={routingState.outputTargetChoicesByChannelId.get(
                           channel.id,
                         )}
                         outputRoutingWarning={
                           routingState.outputRoutingWarningByChannelId.get(channel.id) ?? null
                         }
+                        onRoutingIssue={setRoutingEditIssue}
                         panningEnabled={mixer.panningEnabled}
                         onOpenEffectInterface={handleOpenEffectInterface}
                         selection={chainSelection?.channelId === channel.id ? chainSelection : null}
@@ -517,12 +559,13 @@ export default function MixerPanel(): React.ReactElement {
                       mixerEnabled={mixer.enabled}
                       enableMeters={mixer.enableMeters !== false}
                       meterProfileKey={mixer.meterProfileKey}
-                      validOutputTargets={routingState.validOutputTargetsByChannelId.get(
+                      outputTargetChoices={routingState.outputTargetChoicesByChannelId.get(
                         channel.id,
                       )}
                       outputRoutingWarning={
                         routingState.outputRoutingWarningByChannelId.get(channel.id) ?? null
                       }
+                      onRoutingIssue={setRoutingEditIssue}
                       panningEnabled={mixer.panningEnabled}
                       onOpenEffectInterface={handleOpenEffectInterface}
                       selection={chainSelection?.channelId === channel.id ? chainSelection : null}
@@ -552,12 +595,13 @@ export default function MixerPanel(): React.ReactElement {
                       mixerEnabled={mixer.enabled}
                       enableMeters={mixer.enableMeters !== false}
                       meterProfileKey={mixer.meterProfileKey}
-                      validOutputTargets={routingState.validOutputTargetsByChannelId.get(
+                      outputTargetChoices={routingState.outputTargetChoicesByChannelId.get(
                         channel.id,
                       )}
                       outputRoutingWarning={
                         routingState.outputRoutingWarningByChannelId.get(channel.id) ?? null
                       }
+                      onRoutingIssue={setRoutingEditIssue}
                       panningEnabled={mixer.panningEnabled}
                       onOpenEffectInterface={handleOpenEffectInterface}
                       selection={chainSelection?.channelId === channel.id ? chainSelection : null}
@@ -585,8 +629,8 @@ export default function MixerPanel(): React.ReactElement {
               mixerEnabled={mixer.enabled}
               enableMeters={mixer.enableMeters !== false}
               meterProfileKey={mixer.meterProfileKey}
-              validOutputTargets={routingState.validOutputTargetsByChannelId.get(mixer.master.id)}
               outputRoutingWarning={null}
+              onRoutingIssue={setRoutingEditIssue}
               panningEnabled={mixer.panningEnabled}
               onOpenEffectInterface={handleOpenEffectInterface}
               selection={chainSelection?.channelId === mixer.master.id ? chainSelection : null}

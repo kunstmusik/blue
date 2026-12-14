@@ -1,7 +1,7 @@
 import * as Select from '@radix-ui/react-select';
 import { Check, ChevronDown, ChevronUp } from 'lucide-react';
 import type { KeyboardEvent, ReactNode } from 'react';
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { PopoutSelectPortal, portalEventIsolationProps } from '../hooks/host-portals';
 import { cn } from '../lib/cn';
 
@@ -11,6 +11,7 @@ export interface AppSelectOption {
   /** Plain text used by Radix typeahead when label is not a string. */
   textValue?: string;
   disabled?: boolean;
+  description?: string;
 }
 
 interface AppSelectProps extends Omit<
@@ -74,6 +75,7 @@ export function AppSelect({
   ...triggerProps
 }: AppSelectProps): React.ReactElement {
   const [open, setOpen] = useState(false);
+  const descriptionPrefix = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const selectedOption = options.find((option) => String(option.value) === String(value));
   const modal = open ? triggerRef.current?.closest<HTMLDialogElement>('dialog[open]') : null;
@@ -124,7 +126,7 @@ export function AppSelect({
               <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
             </Select.ScrollUpButton>
             <Select.Viewport className="max-h-[var(--radix-select-content-available-height)] p-1">
-              {options.map((option) => (
+              {options.map((option, index) => (
                 <Select.Item
                   key={encodeValue(option.value)}
                   value={encodeValue(option.value)}
@@ -133,9 +135,26 @@ export function AppSelect({
                     (typeof option.label === 'string' ? option.label : undefined)
                   }
                   disabled={option.disabled}
-                  className={ITEM_CLASS}
+                  aria-describedby={
+                    option.description ? `${descriptionPrefix}-${index}` : undefined
+                  }
+                  className={cn(
+                    ITEM_CLASS,
+                    option.description &&
+                      'data-[disabled]:text-app-text-muted data-[disabled]:opacity-100',
+                  )}
                 >
-                  <Select.ItemText>{option.label}</Select.ItemText>
+                  <span className="min-w-0">
+                    <Select.ItemText>{option.label}</Select.ItemText>
+                    {option.description && (
+                      <span
+                        id={`${descriptionPrefix}-${index}`}
+                        className="block text-role-callout text-app-text-soft"
+                      >
+                        {option.description}
+                      </span>
+                    )}
+                  </span>
                   <Select.ItemIndicator className="absolute right-2 inline-flex items-center">
                     <Check className="h-3.5 w-3.5 text-app-accent" aria-hidden="true" />
                   </Select.ItemIndicator>

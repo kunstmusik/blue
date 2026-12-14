@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useHostDocument } from '../../../../hooks/use-host-document';
 import { meterStore, type MeterCanvasState } from '../../../../stores/meter-store';
 import { cn } from '../../../../lib/cn';
@@ -296,7 +296,12 @@ export const MeterCanvas = React.memo(function MeterCanvas({
     };
   }, [hostWindow, stripId, width, height, storeNchnls, profileKey]);
 
-  const isClipped = meterStore.getIsClipped(stripId);
+  const subscribeToClipState = useCallback(
+    (listener: () => void) => meterStore.subscribeStrip(stripId, listener),
+    [stripId],
+  );
+  const getClipState = useCallback(() => meterStore.getIsClipped(stripId), [stripId]);
+  const isClipped = useSyncExternalStore(subscribeToClipState, getClipState);
 
   return (
     <canvas

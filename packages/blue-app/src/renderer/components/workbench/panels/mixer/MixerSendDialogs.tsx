@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type {
-  MixerChannelSnapshot,
   MixerRealtimeSendUpdate,
   MixerSendEntrySnapshot,
 } from '../../../../../shared/project-editor';
+import type { MixerTargetChoice } from '../../../../../shared/mixer-routing-validation';
 import { portalEventIsolationProps } from '../../../../hooks/host-portals';
 import { usePortalContainer } from '../../../../hooks/use-host-document';
 import { registerHistoryEditorSettlement } from '../../../../lib/history-scope-router';
@@ -57,32 +57,40 @@ function MixerSendDialog({
   );
 }
 
-export function MixerSendDestinationDialog({
-  targets,
+export function MixerSendDestinationDialog<T>({
+  title,
+  prompt,
+  choices,
   onSelect,
   onClose,
 }: {
-  targets: readonly MixerChannelSnapshot[];
-  onSelect: (target: MixerChannelSnapshot) => void;
+  title: string;
+  prompt: string;
+  choices: readonly { id: string; label: string; target: T; reason?: string }[];
+  onSelect: (target: T) => void;
   onClose: () => void;
 }) {
   return (
-    <MixerSendDialog title="Add Send" onDismiss={onClose}>
-      <p className="mb-2 text-role-body text-app-text-muted">Choose a destination</p>
+    <MixerSendDialog title={title} onDismiss={onClose}>
+      <p className="mb-2 text-role-body text-app-text-muted">{prompt}</p>
       <ul className="max-h-[45vh] overflow-y-auto">
-        {targets.map((target) => (
-          <li key={target.id}>
+        {choices.map(({ id, label, target, reason }) => (
+          <li key={id}>
             <button
               type="button"
-              className="w-full rounded px-2 py-1.5 text-left text-role-body hover:bg-app-hover focus-visible:outline-app-focus"
+              disabled={Boolean(reason)}
+              className="w-full rounded px-2 py-1.5 text-left text-role-body enabled:hover:bg-app-hover focus-visible:outline-app-focus disabled:text-app-text-muted"
               onClick={() => onSelect(target)}
             >
-              {target.name}
+              {label}
+              {reason && (
+                <span className="block text-role-callout text-app-text-soft">{reason}</span>
+              )}
             </button>
           </li>
         ))}
       </ul>
-      {!targets.length && (
+      {choices.every(({ reason }) => reason) && (
         <p role="status" className="text-role-body">
           No valid destination is available.
         </p>
@@ -101,7 +109,7 @@ type SendPreviewIdentity = Omit<MixerRealtimeSendUpdate, 'phase' | 'amount'>;
 interface SendAmountGesture {
   identity?: SendPreviewIdentity;
   amount: number;
-  finishing: boolean;
+  phase: 'previewing' | 'finishing' | 'committing';
 }
 
 const keyboardSteps = new Set([
@@ -126,7 +134,7 @@ export function MixerSendEditorDialog({
   onClose,
 }: {
   send: MixerSendEntrySnapshot;
-  targets: readonly MixerChannelSnapshot[];
+  targets: readonly MixerTargetChoice[];
   channelId: string;
   projectSessionId: number;
   getRevision: () => number;
@@ -138,7 +146,6 @@ export function MixerSendEditorDialog({
   const gestureRef = useRef<SendAmountGesture | undefined>(undefined);
   const container = usePortalContainer();
   const readAmount = useRef(send.level);
-  readAmount.current = send.level;
 
   const pointer = useRef<number | null>(null);
   const cancelledDrag = useRef(false);
@@ -160,6 +167,15 @@ export function MixerSendEditorDialog({
         .catch(() => {});
     }
   }, []);
+
+  useLayoutEffect(() => {
+    if (readAmount.current === send.level) return;
+    readAmount.current = send.level;
+    const gesture = gestureRef.current;
+    // The project can broadcast our own patch before its IPC receipt arrives.
+    if (gesture && !(gesture.phase === 'committing' && gesture.amount === send.level))
+      void cancel();
+  }, [send.level, cancel]);
 
   useEffect(() => {
     const ownerWindow = container?.ownerDocument.defaultView;
@@ -193,10 +209,10 @@ export function MixerSendEditorDialog({
               baseRevision: getRevision(),
             }
           : undefined;
-      gesture = { identity, amount, finishing: false };
+      gesture = { identity, amount, phase: 'previewing' };
       gestureRef.current = gesture;
     }
-    if (gesture.finishing) {
+    if (gesture.phase !== 'previewing') {
       queued.current = { amount, released: false };
       setDraft(amount);
       return;
@@ -217,11 +233,11 @@ export function MixerSendEditorDialog({
   const finish = async (baseline = readAmount.current) => {
     const gesture = gestureRef.current;
     if (!gesture) return;
-    if (gesture.finishing) {
+    if (gesture.phase !== 'previewing') {
       if (queued.current) queued.current.released = true;
       return;
     }
-    gesture.finishing = true;
+    gesture.phase = 'finishing';
     if (gesture.amount === baseline) {
       cancel();
       return;
@@ -238,6 +254,7 @@ export function MixerSendEditorDialog({
         }
       }
       if (gestureRef.current !== gesture) return;
+      gesture.phase = 'committing';
       await onCommitAmount(gesture.amount, gesture.identity);
       if (gestureRef.current === gesture) {
         gestureRef.current = undefined;
@@ -254,7 +271,7 @@ export function MixerSendEditorDialog({
   };
 
   const displayedAmount = draft ?? send.level;
-  const targetStillAvailable = targets.some((target) => target.name === send.sendChannel);
+  const currentTarget = targets.find(({ target }) => target.name === send.sendChannel);
   return (
     <MixerSendDialog
       title="Edit Send"
@@ -264,13 +281,19 @@ export function MixerSendEditorDialog({
         <span>Send Channel</span>
         <AppSelect
           aria-label="Send Channel"
-          value={send.sendChannel}
-          onValueChange={onRetarget}
+          value={currentTarget?.target.id ?? ''}
+          onValueChange={(id) => {
+            const choice = targets.find(({ target }) => target.id === id);
+            if (choice && !choice.issue) onRetarget(choice.target.name);
+          }}
           options={[
-            ...(!targetStillAvailable
-              ? [{ value: send.sendChannel, label: send.sendChannel, disabled: true }]
-              : []),
-            ...targets.map((target) => ({ value: target.name, label: target.name })),
+            ...(!currentTarget ? [{ value: '', label: send.sendChannel, disabled: true }] : []),
+            ...targets.map(({ target, issue }) => ({
+              value: target.id,
+              label: target.name,
+              disabled: Boolean(issue),
+              description: issue?.message,
+            })),
           ]}
         />
       </label>
@@ -293,9 +316,15 @@ export function MixerSendEditorDialog({
             value={Math.round(displayedAmount * 100)}
             onChange={(event) => preview(Number(event.currentTarget.value) / 100)}
             onPointerDown={(event) => {
+              if (event.button !== 0 || pointer.current !== null) return;
+              try {
+                event.currentTarget.setPointerCapture(event.pointerId);
+              } catch {
+                event.preventDefault();
+                return;
+              }
               pointer.current = event.pointerId;
               cancelledDrag.current = false;
-              event.currentTarget.setPointerCapture(event.pointerId);
             }}
             onPointerUp={(event) => {
               if (pointer.current !== event.pointerId) return;
@@ -303,7 +332,8 @@ export function MixerSendEditorDialog({
               if (!cancelledDrag.current) void finish();
               cancelledDrag.current = false;
             }}
-            onPointerCancel={() => {
+            onPointerCancel={(event) => {
+              if (pointer.current !== event.pointerId) return;
               pointer.current = null;
               cancel();
             }}
@@ -316,7 +346,8 @@ export function MixerSendEditorDialog({
               if (keyboardSteps.has(event.key)) void finish();
             }}
             onBlur={() => {
-              if (!gestureRef.current?.finishing) cancel();
+              const gesture = gestureRef.current;
+              if (!gesture || gesture.phase === 'previewing') cancel();
             }}
             aria-label={`Send amount for ${send.sendChannel}`}
             aria-valuetext={displayedAmount.toFixed(2)}

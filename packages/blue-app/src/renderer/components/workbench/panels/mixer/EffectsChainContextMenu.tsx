@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import type {
   MixerChainEntrySnapshot,
   MixerChainKind,
   MixerEffectEntrySnapshot,
+  MixerPatch,
   MixerSendEntrySnapshot,
 } from '../../../../../shared/project-editor';
 import {
@@ -12,8 +13,6 @@ import {
   portalEventIsolationProps,
 } from '../../../../hooks/host-portals';
 
-type MixerPatcher = (patch: Record<string, unknown>) => void;
-
 interface EffectsChainContextMenuProps {
   children: React.ReactNode;
   entries: MixerChainEntrySnapshot[];
@@ -21,14 +20,16 @@ interface EffectsChainContextMenuProps {
   chain: MixerChainKind;
   channelId: string;
   isMaster: boolean;
-  onPatch: MixerPatcher;
+  onPatch: (patch: MixerPatch) => void;
   onAddNewEffect: () => void;
   onAddSend: () => void;
   onOpenEffectEditor: (entry: MixerEffectEntrySnapshot) => void;
   onOpenSendEditor: (entry: MixerSendEntrySnapshot, chain: MixerChainKind) => void;
   onOpenEditEffectDialog: (entry: MixerEffectEntrySnapshot, chain: MixerChainKind) => void;
-  canPasteLibraryEffect: boolean;
-  onPasteLibraryEffect: () => void;
+  onMoveSend: (entry: MixerSendEntrySnapshot) => void;
+  canPaste: boolean;
+  getPasteIssue: () => string | undefined;
+  onPaste: () => void;
   onProjectClipboardCapture: (operation: 'copy' | 'cut') => void;
 }
 
@@ -61,17 +62,21 @@ export default function EffectsChainContextMenu({
   onOpenEffectEditor,
   onOpenSendEditor,
   onOpenEditEffectDialog,
-  canPasteLibraryEffect,
-  onPasteLibraryEffect,
+  onMoveSend,
+  canPaste,
+  getPasteIssue,
+  onPaste,
   onProjectClipboardCapture,
 }: EffectsChainContextMenuProps): React.ReactElement {
   const selected =
     selectedIndex >= 0 && selectedIndex < entries.length ? entries[selectedIndex] : null;
   const isEffect = selected?.kind === 'effect';
   const hasSelection = selected !== null;
+  const [open, setOpen] = useState(false);
+  const pasteIssue = open ? getPasteIssue() : undefined;
 
   return (
-    <ContextMenu.Root>
+    <ContextMenu.Root onOpenChange={setOpen}>
       <ContextMenu.Trigger asChild>{children}</ContextMenu.Trigger>
       <PopoutContextMenuPortal>
         <ContextMenu.Content
@@ -90,11 +95,12 @@ export default function EffectsChainContextMenu({
           <MenuItem
             disabled={selectedIndex <= 0}
             onSelect={() => {
+              if (!selected) return;
               onPatch({
                 type: 'reorderChainEntry',
                 channelId,
                 chain,
-                entryId: selected?.entryId,
+                entryId: selected.entryId,
                 from: selectedIndex,
                 to: selectedIndex - 1,
               });
@@ -105,11 +111,12 @@ export default function EffectsChainContextMenu({
           <MenuItem
             disabled={!hasSelection || selectedIndex >= entries.length - 1}
             onSelect={() => {
+              if (!selected) return;
               onPatch({
                 type: 'reorderChainEntry',
                 channelId,
                 chain,
-                entryId: selected?.entryId,
+                entryId: selected.entryId,
                 from: selectedIndex,
                 to: selectedIndex + 1,
               });
@@ -117,6 +124,10 @@ export default function EffectsChainContextMenu({
           >
             Push Down
           </MenuItem>
+
+          {selected?.kind === 'send' && (
+            <MenuItem onSelect={() => onMoveSend(selected)}>Move Send…</MenuItem>
+          )}
 
           <ContextMenu.Separator className="editor-context-menu__separator" />
 
@@ -199,20 +210,16 @@ export default function EffectsChainContextMenu({
             Cut
           </MenuItem>
           <MenuItem
-            disabled={!isEffect}
+            disabled={!hasSelection}
             onSelect={() => {
               onProjectClipboardCapture('copy');
             }}
           >
             Copy
           </MenuItem>
-          <MenuItem
-            disabled={!canPasteLibraryEffect}
-            onSelect={() => {
-              onPasteLibraryEffect();
-            }}
-          >
+          <MenuItem disabled={!canPaste || Boolean(pasteIssue)} onSelect={onPaste}>
             Paste
+            {pasteIssue && <span className="ml-2 text-role-callout">{pasteIssue}</span>}
           </MenuItem>
 
           <ContextMenu.Separator className="editor-context-menu__separator" />

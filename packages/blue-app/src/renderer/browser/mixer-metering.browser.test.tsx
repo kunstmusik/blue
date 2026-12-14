@@ -10,8 +10,50 @@ import {
 } from '../../shared/project-editor';
 import ChannelStrip from '../components/workbench/panels/mixer/ChannelStrip';
 import { MeterCanvas } from '../components/workbench/panels/mixer/MeterCanvas';
-import { meterStore } from '../stores/meter-store';
+import { MeterStore, meterStore } from '../stores/meter-store';
 import type { MeterBindingMapPayload } from '../../shared/meter-types';
+
+it('keeps a renamed return reading and rejects stale frames for a reused meter slot', () => {
+  const store = new MeterStore();
+  const binding = (
+    bindingRevision: number,
+    stripId: string,
+    displayName: string,
+    incarnation: string,
+  ) => ({
+    nchnls: 2,
+    bindingRevision,
+    retainExisting: bindingRevision > 1,
+    entries: [{ kind: 'sub' as const, csdKey: 'slot-7', stripId, displayName, incarnation }],
+  });
+  const frame = (bindingRevision: number, sequence: number, peak: number) => ({
+    sequence,
+    bindingRevision,
+    channels: [{ csdKey: 'slot-7', rms: [peak, peak], peak: [peak, peak] }],
+  });
+  store.setBindingMap(binding(1, 'room', 'Room', '112'));
+  store.processMeterFrame(frame(1, 1, 0.5));
+  const peak = store.getMaxHeldPeak('room');
+  expect(peak).toBeCloseTo(-6.02);
+
+  store.setBindingMap(binding(2, 'room', 'Chamber', '112'));
+  expect(store.getMaxHeldPeak('room')).toBe(peak);
+  store.setBindingMap(binding(3, 'replacement', 'Room', '113'));
+  expect(store.getStripState('room')).toBeUndefined();
+  expect(store.getMaxHeldPeak('replacement')).toBe(-Infinity);
+  store.processMeterFrame(frame(2, 100, 2));
+  store.setBindingMap(binding(2, 'room', 'Chamber', '112'));
+  expect(store.getIsClipped('replacement')).toBe(false);
+  expect(store.getStripState('room')).toBeUndefined();
+  store.processMeterFrame(frame(3, 2, 0.25));
+  expect(store.getMaxHeldPeak('replacement')).toBeCloseTo(-12.04);
+
+  store.setBindingMap(binding(4, 'replacement', 'Room', '114'));
+  expect(store.getMaxHeldPeak('replacement')).toBe(-Infinity);
+  store.reset();
+  store.processMeterFrame(frame(4, 3, 2));
+  expect(store.getMaxHeldPeak('replacement')).toBe(-Infinity);
+});
 
 // Production-style mixer metering performance gate (Spec 104 T045, FR-013,
 // SC-003): mounts 64 real ChannelStrip components (with live MeterCanvas

@@ -179,6 +179,35 @@ describe('MeterCanvas', () => {
     expect(state.peakHoldLevels).toEqual([-Infinity, -Infinity]);
   });
 
+  it('updates accessible clipping status as the meter latches, expires, and clears', () => {
+    act(() => {
+      root.render(<MeterCanvas stripId="track-1" width={14} height={80} />);
+    });
+    const canvas = host.querySelector('canvas')!;
+    const expectClipping = (clipped: boolean) => {
+      expect(canvas.getAttribute('aria-label')).toBe(
+        clipped ? 'Level meter for track-1, overload clipped' : 'Level meter for track-1',
+      );
+      expect(canvas.title).toBe(
+        clipped ? 'Level Meter (Clipped - click to clear)' : 'Level Meter (Click to clear)',
+      );
+    };
+    const overload = (sequence: number, time: number) =>
+      meterStore.processMeterFrame(
+        { sequence, channels: [{ csdKey: '0', rms: [0.8, 0.8], peak: [1.1, 1.1] }] },
+        time,
+      );
+    expectClipping(false);
+    act(() => overload(1, 1000));
+    expectClipping(true);
+    act(() => meterStore.update(3100));
+    expectClipping(false);
+    act(() => overload(2, 3200));
+    expectClipping(true);
+    act(() => canvas.click());
+    expectClipping(false);
+  });
+
   it('renders RMS bars, absolute peak markers, ticks, and non-color clip indicator according to profile', () => {
     const profile = getMeterProfile('peak-rms-mixing-plus-6');
     act(() => {

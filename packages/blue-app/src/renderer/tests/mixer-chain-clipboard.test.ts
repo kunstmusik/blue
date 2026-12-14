@@ -399,10 +399,11 @@ describe('Mixer chain clipboard patches', () => {
     );
   });
 
-  it('moveChainEntryAcrossChains returns false when source chain does not have the entry', () => {
+  it('moveChainEntryAcrossChains rejects stale entries without changing either channel', () => {
     const { data, channel1Id, channel2Id } = createTwoChannelMixerProject();
 
-    expect(
+    const before = createProjectEditorSnapshot(data, null).mixer;
+    expect(() =>
       applyProjectDocumentPatch(data, {
         mixer: {
           type: 'moveChainEntryAcrossChains',
@@ -413,7 +414,8 @@ describe('Mixer chain clipboard patches', () => {
           entryId: 'non-existent',
         },
       }),
-    ).toBe(false);
+    ).toThrow(/entry to move is unavailable/);
+    expect(createProjectEditorSnapshot(data, null).mixer).toEqual(before);
   });
 
   it('removeChainEntry targets an adopted duplicate id for effects and sends (T119)', () => {
