@@ -514,7 +514,18 @@ export function applyMixerPatchToSnapshot(
                           entryId: newEntryId,
                         },
                       }
-                  : { ...entry, entryId: newEntryId };
+                  : {
+                      kind: 'send',
+                      entryId: newEntryId,
+                      sendChannel:
+                        entry.targetChannelId === undefined
+                          ? entry.sendChannel
+                          : (findMixerChannelSnapshotById(next, entry.targetChannelId)?.name ??
+                            entry.sendChannel),
+                      level: entry.level,
+                      enabled: entry.enabled,
+                      sendXml: entry.sendXml,
+                    };
               nextEntries.splice(Math.min(insertIndex + i, nextEntries.length), 0, pasted);
             }
             return nextEntries;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { BlueData, Channel, Effect, GenericInstrument } from '@blue/data';
+import { BlueData, Channel, Effect, GenericInstrument, Send } from '@blue/data';
 import { ProjectSession } from '../../main/project-session';
 import { ProjectHistory } from '../../main/project-history';
 import {
@@ -8,7 +8,7 @@ import {
 } from '../../main/project-history-test-support';
 import { applyProjectDocumentPatch } from './patch-document';
 import { createProjectEditorSnapshot } from './snapshot-score';
-import { getMixerChannelSnapshotId } from './identity';
+import { getMixerChannelSnapshotId, getMixerEntrySnapshotId } from './identity';
 import type { MixerChainClipboardPayload } from './contract';
 
 /**
@@ -573,4 +573,114 @@ describe('mixer duplicate/paste identity adoption through project history (T119)
       expect(targetChannel().getStereoPanMode()).toBe('stereoPan');
     });
   });
+});
+
+it('keeps moved Send automation attached and gives copies fresh parameter owners', async () => {
+  const { data, channelId } = createMixerProject();
+  const channel = data.getMixer().getChannels()[0]!;
+  const send = new Send();
+  send.setLevel(0.4);
+  send.setEnabled(false);
+  const parameter = send.getLevelParameter();
+  parameter.setPoints([
+    { time: 0, value: 0.15 },
+    { time: 2, value: 0.8 },
+  ]);
+  parameter.setAutomationEnabled(true);
+  getMixerEntrySnapshotId(send, 'automated-source');
+  channel.getPreEffects().push(send);
+  const room = new Channel();
+  room.setName('Room');
+  getMixerChannelSnapshotId(room, 'room');
+  data.getMixer().getSubChannels().push(room);
+  const { history, context, docId, live, session } = setupHistory(data);
+  history.checkpointSave();
+  const commit = (
+    label: string,
+    mixer: NonNullable<Parameters<typeof applyProjectDocumentPatch>[1]['mixer']>,
+  ) =>
+    history.commit(context.nextCommitRequest(docId, session.read().revision, label, [{ mixer }]));
+  const canonical = () => live().getMixer();
+  const clipboard = preChainEntries(live())[0]!;
+  expect(clipboard).toMatchObject({ kind: 'send', sendXml: expect.stringContaining('parameter') });
+  expect(
+    await commit('Copy Send', {
+      type: 'copyChainEntry',
+      channelId,
+      chain: 'pre',
+      entryId: 'automated-source',
+    }),
+  ).toMatchObject({ status: 'unchanged' });
+  expect(history.isDirty()).toBe(false);
+  expect(
+    await commit('Duplicate Send', {
+      type: 'duplicateChainEntry',
+      channelId,
+      chain: 'pre',
+      entryId: 'automated-source',
+      newEntryId: 'duplicate',
+    }),
+  ).toMatchObject({ status: 'committed' });
+  expect(
+    await commit('Paste Send', {
+      type: 'pasteChainEntries',
+      channelId: 'room',
+      chain: 'pre',
+      payload: { sourceKind: 'project', entries: [clipboard] },
+      newEntryIds: ['pasted'],
+    }),
+  ).toMatchObject({ status: 'committed' });
+  const original = canonical().getChannels()[0]!.getPreEffects()[0] as Send;
+  const duplicate = canonical().getChannels()[0]!.getPreEffects()[1] as Send;
+  const pasted = canonical().getSubChannels()[0]!.getPreEffects()[0] as Send;
+  for (const copy of [duplicate, pasted]) {
+    expect(copy).not.toBe(original);
+    expect(copy.isEnabled()).toBe(false);
+    expect(copy.getLevel()).toBe(0.4);
+    expect(copy.getLevelParameter().isAutomationEnabled()).toBe(true);
+    expect(copy.getLevelParameter().getPoints()).toEqual(parameter.getPoints());
+  }
+  expect(
+    new Set([original, duplicate, pasted].map((item) => item.getLevelParameter().getUniqueId()))
+      .size,
+  ).toBe(3);
+
+  history.checkpointSave();
+  expect(
+    await commit('Move Send', {
+      type: 'moveChainEntryAcrossChains',
+      fromChannelId: channelId,
+      fromChain: 'pre',
+      toChannelId: 'room',
+      toChain: 'post',
+      entryId: 'automated-source',
+    }),
+  ).toMatchObject({ status: 'committed' });
+  const assertMoved = () => {
+    const moved = canonical().getSubChannels()[0]!.getPostEffects()[0] as Send;
+    expect(getMixerEntrySnapshotId(moved)).toBe('automated-source');
+    expect(moved.getRuntimeIdentity()).toBe(original.getRuntimeIdentity());
+    expect(moved.getLevelParameter().getUniqueId()).toBe(parameter.getUniqueId());
+    expect(moved.getLevelParameter().getPoints()).toEqual(parameter.getPoints());
+    expect(
+      canonical()
+        .getChannels()[0]!
+        .getPreEffects()
+        .map((item) => getMixerEntrySnapshotId(item)),
+    ).toEqual(['duplicate']);
+  };
+  assertMoved();
+  expect(history.isDirty()).toBe(true);
+  await history.undo(context.nextUndoRequest(docId, session.read().revision));
+  expect(history.isDirty()).toBe(false);
+  expect(canonical().getSubChannels()[0]!.getPostEffects()).toHaveLength(0);
+  expect(
+    canonical()
+      .getChannels()[0]!
+      .getPreEffects()
+      .map((item) => getMixerEntrySnapshotId(item)),
+  ).toEqual(['automated-source', 'duplicate']);
+  await history.redo(context.nextRedoRequest(docId, session.read().revision));
+  assertMoved();
+  expect(history.isDirty()).toBe(true);
 });

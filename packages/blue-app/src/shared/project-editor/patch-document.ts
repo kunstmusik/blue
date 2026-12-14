@@ -439,6 +439,19 @@ export function validateProjectDocumentPatch(patch: ProjectDocumentPatch): {
   }
 
   const routing = patch.mixer;
+  if (routing && 'chain' in routing && routing.chain !== 'pre' && routing.chain !== 'post') {
+    return { valid: false, reason: 'The mixer chain must be Pre or Post.' };
+  }
+  if (
+    routing?.type === 'moveChainEntryAcrossChains' &&
+    ((routing.fromChain !== 'pre' && routing.fromChain !== 'post') ||
+      (routing.toChain !== 'pre' && routing.toChain !== 'post'))
+  ) {
+    return {
+      valid: false,
+      reason: 'The mixer move source and destination chains must be Pre or Post.',
+    };
+  }
   if (routing?.type === 'addSend' || routing?.type === 'updateSend') {
     const fields = routing.type === 'addSend' ? routing : routing.patch;
     const level = fields.level;
@@ -469,24 +482,34 @@ export function validateProjectDocumentPatch(patch: ProjectDocumentPatch): {
   ) {
     return { valid: false, reason: 'Subchannel name must be nonempty' };
   }
-  if (
-    routing?.type === 'pasteChainEntries' &&
-    routing.payload.entries.some(
-      (entry) =>
-        entry.kind === 'send' &&
-        (typeof entry.level !== 'number' ||
+  if (routing?.type === 'pasteChainEntries') {
+    if (routing.payload?.sourceKind !== 'project' || !Array.isArray(routing.payload.entries))
+      return { valid: false, reason: 'Invalid mixer clipboard payload.' };
+    if (
+      routing.payload.entries.some((entry) => {
+        if (!entry) return true;
+        if (entry.kind === 'effect') return typeof entry.effectXml !== 'string' || !entry.effectXml;
+        if (entry.kind !== 'send') return true;
+        return (
+          typeof entry.level !== 'number' ||
           !Number.isFinite(entry.level) ||
           entry.level < 0 ||
           entry.level > 1 ||
           typeof entry.enabled !== 'boolean' ||
           typeof entry.sendChannel !== 'string' ||
-          !entry.sendChannel.trim()),
-    )
-  ) {
-    return {
-      valid: false,
-      reason: 'Clipboard Send destination, amount or enabled state is invalid',
-    };
+          !entry.sendChannel.trim() ||
+          (entry.sendXml !== undefined && typeof entry.sendXml !== 'string') ||
+          (entry.targetChannelId !== undefined &&
+            (typeof entry.targetChannelId !== 'string' || !entry.targetChannelId.trim()))
+        );
+      })
+    ) {
+      return {
+        valid: false,
+        reason:
+          'Clipboard effects require XML. Clipboard Sends require a valid destination, amount and enabled state.',
+      };
+    }
   }
   if (routing?.type === 'updateChannel') {
     const { name, outChannel } = routing.patch;

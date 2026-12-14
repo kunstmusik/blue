@@ -1,4 +1,4 @@
-import { BlueData, Channel, Send } from '@blue/data';
+import { BlueData, Channel, Effect, Send } from '@blue/data';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import type { MixerPatch, ProjectDocumentPatch } from '../shared/project-editor/contract';
 import {
@@ -242,4 +242,205 @@ describe('whole Mixer proposals in project history', () => {
     expect(f.strip(1).getPostEffects()).toHaveLength(0);
     expect(f.history.isDirty()).toBe(false);
   });
+});
+
+it('rejects moving a zero disabled Send into feedback and accepts a valid final route batch', async () => {
+  const f = makeHistory();
+  await f.commit(
+    'Add sends',
+    { mixer: addRoomSend(0) },
+    {
+      mixer: {
+        type: 'updateSend',
+        channelId: 'echo',
+        chain: 'post',
+        entryId: 'send-to-room',
+        patch: { enabled: false },
+      },
+    },
+  );
+  f.history.checkpointSave();
+  const before = f.xml();
+  await expect(
+    f.commit('Move Send', {
+      mixer: {
+        type: 'moveChainEntryAcrossChains',
+        fromChannelId: 'echo',
+        fromChain: 'post',
+        toChannelId: 'room',
+        toChain: 'pre',
+        entryId: 'send-to-room',
+      },
+    }),
+  ).resolves.toMatchObject({ status: 'invalid', reason: expect.stringMatching(/cycle/i) });
+  expect(f.xml()).toBe(before);
+  expect(f.history.isDirty()).toBe(false);
+  await expect(
+    f.commit(
+      'Replace routes',
+      { mixer: { type: 'updateChannel', channelId: 'room', patch: { outChannel: 'Echo' } } },
+      {
+        mixer: {
+          type: 'updateSend',
+          channelId: 'echo',
+          chain: 'post',
+          entryId: 'send-to-room',
+          patch: { sendChannel: 'Master' },
+        },
+      },
+    ),
+  ).resolves.toMatchObject({ status: 'committed' });
+  expect(f.strip(0).getOutChannel()).toBe('Echo');
+  expect((f.strip(1).getPostEffects()[0] as Send).getSendChannel()).toBe('Master');
+  expect(await f.step('undo')).toMatchObject({ status: 'committed' });
+  expect(f.xml()).toBe(before);
+  expect(f.history.isDirty()).toBe(false);
+});
+
+it('rejects a forged duplicate processor owner and leaves a valid companion edit unapplied', async () => {
+  const f = makeHistory();
+  const original = new Effect();
+  getMixerEntrySnapshotId(original, 'effect-owner');
+  f.strip(0).getPreEffects().push(original);
+  f.history.checkpointSave();
+  const before = f.xml();
+  await expect(
+    f.commit(
+      'Duplicate owner',
+      { mixer: { type: 'updateChannel', channelId: 'echo', patch: { outChannel: 'Room' } } },
+      { mixer: { ...addRoomSend(), entryId: 'effect-owner' } },
+    ),
+  ).resolves.toMatchObject({ status: 'invalid', reason: expect.stringMatching(/identit|owner/i) });
+  expect(f.xml()).toBe(before);
+  expect(f.history.isDirty()).toBe(false);
+});
+
+it('renames and repairs every incoming route, and keeps a recreated name independent', async () => {
+  const f = makeHistory();
+  await f.commit(
+    'Route Echo',
+    { mixer: addRoomSend() },
+    { mixer: { ...addRoomSend(0.3), entryId: 'send-pre', chain: 'pre' } },
+    { mixer: { type: 'updateChannel', channelId: 'echo', patch: { outChannel: 'Room' } } },
+  );
+  const originalId = f.strip(0).getRuntimeIdentity();
+  const send = () => [...f.strip(1).getPreEffects(), ...f.strip(1).getPostEffects()] as Send[];
+  const authored = () => [
+    f.strip(1).getOutChannel(),
+    ...send().map((item) => item.getSendChannel()),
+  ];
+  const amounts = () => send().map((item) => item.getLevel());
+  const ids = () => send().map((item) => item.getRuntimeIdentity());
+  const originalSends = ids();
+
+  await expect(
+    f.commit('Rename Sub Channel', {
+      mixer: { type: 'updateChannel', channelId: 'room', patch: { name: 'Room Return' } },
+    }),
+  ).resolves.toMatchObject({ status: 'committed' });
+  expect(authored()).toEqual(['Room Return', 'Room Return', 'Room Return']);
+  expect(f.strip(0).getRuntimeIdentity()).toBe(originalId);
+  f.history.checkpointSave();
+  const before = f.xml();
+  await expect(
+    f.commit('Add duplicate return', { mixer: { type: 'addSubChannel', name: 'Room_Return' } }),
+  ).resolves.toMatchObject({
+    status: 'invalid',
+    reason: expect.stringContaining('audio destination'),
+  });
+  await expect(
+    f.commit('Remove Sub Channel', { mixer: { type: 'removeSubChannel', channelId: 'room' } }),
+  ).resolves.toMatchObject({ status: 'committed' });
+  const repaired = f.session.read().data!.getMixer().getSubChannels()[0]!;
+  expect(repaired.getOutChannel()).toBe('Master');
+  expect(
+    [repaired.getPreEffects()[0], repaired.getPostEffects()[0]].map((item) =>
+      (item as Send).getSendChannel(),
+    ),
+  ).toEqual(['Master', 'Master']);
+  await expect(
+    f.commit('Add Sub Channel', {
+      mixer: { type: 'addSubChannel', name: 'Room Return', insertIndex: 0 },
+    }),
+  ).resolves.toMatchObject({ status: 'committed' });
+  expect(getMixerChannelSnapshotId(f.strip(0))).not.toBe('room');
+  expect(f.strip(0).getRuntimeIdentity()).not.toBe(originalId);
+  expect(authored()).toEqual(['Master', 'Master', 'Master']);
+  expect(amounts()).toEqual([0.3, 0.5]);
+  expect(ids()).toEqual(originalSends);
+  await f.step('undo');
+  await f.step('undo');
+  expect(f.xml()).toBe(before);
+  expect(f.history.isDirty()).toBe(false);
+  expect(f.strip(0).getRuntimeIdentity()).toBe(originalId);
+  expect(authored()).toEqual(['Room Return', 'Room Return', 'Room Return']);
+  expect(ids()).toEqual(originalSends);
+  await f.step('redo');
+  await f.step('redo');
+  expect(authored()).toEqual(['Master', 'Master', 'Master']);
+  expect(f.history.isDirty()).toBe(true);
+});
+
+it('resolves copied destination identity through rename but rejects its same-name replacement', async () => {
+  const f = makeHistory();
+  const paste: MixerPatch = {
+    type: 'pasteChainEntries',
+    channelId: 'echo',
+    chain: 'pre',
+    payload: {
+      sourceKind: 'project',
+      entries: [
+        {
+          kind: 'send',
+          entryId: 'copied',
+          sendChannel: 'Room',
+          targetChannelId: 'room',
+          enabled: true,
+          level: 0.25,
+        },
+      ],
+    },
+  };
+  await f.commit('Rename Sub Channel', {
+    mixer: { type: 'updateChannel', channelId: 'room', patch: { name: 'Room Return' } },
+  });
+  expect(await f.commit('Paste Send', { mixer: paste })).toMatchObject({ status: 'committed' });
+  expect((f.strip(1).getPreEffects()[0] as Send).getSendChannel()).toBe('Room Return');
+  await f.commit(
+    'Replace Sub Channel',
+    { mixer: { type: 'removeSubChannel', channelId: 'room' } },
+    { mixer: { type: 'addSubChannel', name: 'Room', insertIndex: 0 } },
+  );
+  const before = f.xml();
+  expect(await f.commit('Paste Send', { mixer: paste })).toMatchObject({
+    status: 'invalid',
+    reason: expect.stringMatching(/no longer|unavailable/i),
+  });
+  expect(f.xml()).toBe(before);
+});
+
+it('rejects a forged Send chain or stale move without committing companion edits', async () => {
+  const f = makeHistory();
+  const before = f.xml();
+  const companion = {
+    mixer: { type: 'updateChannel', channelId: 'echo', patch: { outChannel: 'Room' } },
+  } as const;
+  for (const mixer of [
+    { ...addRoomSend(), chain: 'forged' } as unknown as MixerPatch,
+    {
+      type: 'moveChainEntryAcrossChains',
+      fromChannelId: 'echo',
+      fromChain: 'post',
+      toChannelId: 'room',
+      toChain: 'pre',
+      entryId: 'removed',
+    } as const,
+  ]) {
+    expect(await f.commit('Invalid patch', companion, { mixer })).toMatchObject({
+      status: 'invalid',
+      reason: expect.stringMatching(/chain|unavailable/i),
+    });
+    expect(f.xml()).toBe(before);
+    expect(f.history.isDirty()).toBe(false);
+  }
 });

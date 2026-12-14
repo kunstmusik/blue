@@ -285,6 +285,7 @@ function createMixerSendEntrySnapshot(send: Send, entryId: string): MixerSendEnt
     sendChannel: send.getSendChannel(),
     level: send.getLevel(),
     enabled: send.isEnabled(),
+    sendXml: send.saveAsXML().toXml(),
   };
 }
 

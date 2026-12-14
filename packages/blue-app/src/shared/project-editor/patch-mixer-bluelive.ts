@@ -43,6 +43,7 @@ import type {
   MidiScaleSnapshot,
   MixerChainKind,
   MixerChannelEditableFields,
+  MixerSendEntrySnapshot,
   EffectEditablePatch,
   MixerPatch,
   MidiInputPatch,
@@ -583,42 +584,15 @@ export function findMixerChannelById(mixer: Mixer, channelId: string): Channel |
   );
 }
 
-function reconcileSubChannelName(mixer: Mixer, oldName: string, newName: string): void {
-  const allChannels = [
+function replaceMixerRouteDestination(mixer: Mixer, previous: string, replacement: string): void {
+  for (const channel of [
     mixer.getMaster(),
     ...mixer.getAllSourceChannels(),
     ...mixer.getSubChannels(),
-  ];
-
-  for (const channel of allChannels) {
-    if (channel.getOutChannel() === oldName) {
-      channel.setOutChannel(newName);
-    }
-
-    for (const entry of [...channel.getPreEffects(), ...channel.getPostEffects()]) {
-      if (entry instanceof Send && entry.getSendChannel() === oldName) {
-        entry.setSendChannel(newName);
-      }
-    }
-  }
-}
-
-function reconcileSubChannelRemoved(mixer: Mixer, removedName: string): void {
-  const allChannels = [
-    mixer.getMaster(),
-    ...mixer.getAllSourceChannels(),
-    ...mixer.getSubChannels(),
-  ];
-
-  for (const channel of allChannels) {
-    if (channel.getOutChannel() === removedName) {
-      channel.setOutChannel(Channel.MASTER);
-    }
-
-    for (const entry of [...channel.getPreEffects(), ...channel.getPostEffects()]) {
-      if (entry instanceof Send && entry.getSendChannel() === removedName) {
-        entry.setSendChannel(Channel.MASTER);
-      }
+  ]) {
+    if (channel.getOutChannel() === previous) channel.setOutChannel(replacement);
+    for (const send of channel.getSends()) {
+      if (send.getSendChannel() === previous) send.setSendChannel(replacement);
     }
   }
 }
@@ -628,6 +602,7 @@ function findMixerChainForChannel(
   channelId: string,
   chain: MixerChainKind,
 ): Array<Effect | Send> | null {
+  if (chain !== 'pre' && chain !== 'post') throw new Error('The mixer chain must be Pre or Post.');
   const channel = findMixerChannelById(mixer, channelId);
   if (!channel) {
     return null;
@@ -795,10 +770,30 @@ function applyMixerChannelEditablePatch(
   return changed;
 }
 
+function createPastedSend(mixer: Mixer, entry: MixerSendEntrySnapshot): Send {
+  const send =
+    entry.sendXml === undefined
+      ? new Send()
+      : (Send.loadFromXML(Element.parse(entry.sendXml)).deepCopy() as Send);
+  let destination = entry.sendChannel;
+  if (entry.targetChannelId !== undefined) {
+    const target = [...mixer.getSubChannels(), mixer.getMaster()].find(
+      (channel) => getMixerChannelSnapshotId(channel) === entry.targetChannelId,
+    );
+    if (!target)
+      throw new Error(`The copied Send destination “${destination}” is no longer available.`);
+    destination = target.getName();
+  }
+  send.setSendChannel(destination);
+  send.setLevel(entry.level);
+  send.setEnabled(entry.enabled);
+  return send;
+}
+
 function applyMixerPatchToChain(
   chain: Array<Effect | Send>,
   patch: MixerPatch,
-  preferredEntryId?: string,
+  mixer: Mixer,
 ): boolean {
   switch (patch.type) {
     case 'addEffectFromLibrary': {
@@ -807,7 +802,7 @@ function applyMixerPatchToChain(
         return false;
       }
       const effect = createEffectFromXml(effectXml);
-      getMixerEntrySnapshotId(effect, patch.entryId ?? preferredEntryId);
+      getMixerEntrySnapshotId(effect, patch.entryId);
       const insertIndex = patch.insertIndex ?? chain.length;
       chain.splice(Math.min(Math.max(insertIndex, 0), chain.length), 0, effect);
       return true;
@@ -820,9 +815,7 @@ function applyMixerPatchToChain(
       if (patch.level !== undefined) {
         send.setLevel(patch.level);
       }
-      if (preferredEntryId || patch.entryId) {
-        getMixerEntrySnapshotId(send, patch.entryId ?? preferredEntryId);
-      }
+      getMixerEntrySnapshotId(send, patch.entryId);
       const insertIndex = patch.insertIndex ?? chain.length;
       chain.splice(Math.min(Math.max(insertIndex, 0), chain.length), 0, send);
       return true;
@@ -899,19 +892,9 @@ function applyMixerPatchToChain(
     case 'duplicateChainEntry': {
       const dupIndex = chain.findIndex((entry) => getMixerEntrySnapshotId(entry) === patch.entryId);
       if (dupIndex < 0) return false;
-      const original = chain[dupIndex];
-      if (original instanceof Effect) {
-        const clone = original.deepCopy() as Effect;
-        getMixerEntrySnapshotId(clone, patch.newEntryId ?? crypto.randomUUID());
-        chain.splice(dupIndex + 1, 0, clone);
-      } else if (original instanceof Send) {
-        const clone = new Send();
-        clone.setSendChannel(original.getSendChannel());
-        clone.setLevel(original.getLevel());
-        clone.setEnabled(original.isEnabled());
-        getMixerEntrySnapshotId(clone, patch.newEntryId ?? crypto.randomUUID());
-        chain.splice(dupIndex + 1, 0, clone);
-      }
+      const clone = chain[dupIndex]!.deepCopy() as Effect | Send;
+      getMixerEntrySnapshotId(clone, patch.newEntryId ?? crypto.randomUUID());
+      chain.splice(dupIndex + 1, 0, clone);
       return true;
     }
     case 'copyChainEntry': {
@@ -924,24 +907,17 @@ function applyMixerPatchToChain(
       if (patch.payload.entries.some((entry) => entry.kind === 'effect' && !entry.effectXml)) {
         return false;
       }
-      const insertIndex = patch.index ?? chain.length;
-      for (let i = 0; i < patch.payload.entries.length; i++) {
-        const entry = patch.payload.entries[i];
-        const newEntryId = patch.newEntryIds?.[i] ?? crypto.randomUUID();
-        if (entry.kind === 'effect' && entry.effectXml) {
-          const effect = createEffectFromXml(entry.effectXml).deepCopy() as Effect;
-          getMixerEntrySnapshotId(effect, newEntryId);
-          chain.splice(Math.min(insertIndex + i, chain.length), 0, effect);
-        } else if (entry.kind === 'send') {
-          const send = new Send();
-          send.setSendChannel(entry.sendChannel);
-          send.setLevel(entry.level);
-          send.setEnabled(entry.enabled);
-          getMixerEntrySnapshotId(send, newEntryId);
-          chain.splice(Math.min(insertIndex + i, chain.length), 0, send);
-        }
-      }
-      return true;
+      const entries = patch.payload.entries.map((entry, index) => {
+        const copy =
+          entry.kind === 'send'
+            ? createPastedSend(mixer, entry)
+            : (createEffectFromXml(entry.effectXml!).deepCopy() as Effect);
+        getMixerEntrySnapshotId(copy, patch.newEntryIds?.[index] ?? crypto.randomUUID());
+        return copy;
+      });
+      const insertIndex = Math.min(Math.max(patch.index ?? chain.length, 0), chain.length);
+      chain.splice(insertIndex, 0, ...entries);
+      return entries.length > 0;
     }
     default:
       return false;
@@ -1077,7 +1053,7 @@ export function applyMixerPatchToData(data: BlueData, patch: MixerPatch): boolea
           channel.setName(patch.patch.name);
           changed = true;
           if (isSubChannel) {
-            reconcileSubChannelName(mixer, oldName, patch.patch.name);
+            replaceMixerRouteDestination(mixer, oldName, patch.patch.name);
           }
         }
 
@@ -1112,7 +1088,7 @@ export function applyMixerPatchToData(data: BlueData, patch: MixerPatch): boolea
       }
       const removedName = mixer.getSubChannels()[index].getName();
       mixer.getSubChannels().splice(index, 1);
-      reconcileSubChannelRemoved(mixer, removedName);
+      replaceMixerRouteDestination(mixer, removedName, Channel.MASTER);
       return true;
     }
     case 'addEffectFromLibrary':
@@ -1128,17 +1104,17 @@ export function applyMixerPatchToData(data: BlueData, patch: MixerPatch): boolea
       if (!chain) {
         return false;
       }
-      return applyMixerPatchToChain(chain, patch, 'entryId' in patch ? patch.entryId : undefined);
+      return applyMixerPatchToChain(chain, patch, mixer);
     }
     case 'moveChainEntryAcrossChains': {
       const fromChain = findMixerChainForChannel(mixer, patch.fromChannelId, patch.fromChain);
-      if (!fromChain) return false;
+      if (!fromChain) throw new Error('The mixer move source is unavailable.');
       const fromIndex = fromChain.findIndex(
         (entry) => getMixerEntrySnapshotId(entry) === patch.entryId,
       );
-      if (fromIndex < 0) return false;
+      if (fromIndex < 0) throw new Error('The mixer chain entry to move is unavailable.');
       const toChain = findMixerChainForChannel(mixer, patch.toChannelId, patch.toChain);
-      if (!toChain) return false;
+      if (!toChain) throw new Error('The mixer move destination is unavailable.');
       const sameChain = toChain === fromChain;
       const last = toChain.length - (sameChain ? 1 : 0);
       const insertIndex = Math.min(Math.max(patch.index ?? last, 0), last);

@@ -1454,6 +1454,10 @@ export interface MixerSendEntrySnapshot {
   sendChannel: string;
   level: number;
   enabled: boolean;
+  /** Captured Send settings and automation for duplication through the clipboard. */
+  sendXml?: string;
+  /** Same-project clipboard reference to the selected destination's stable editor identity. */
+  targetChannelId?: string;
 }
 
 export type MixerChainEntrySnapshot = MixerEffectEntrySnapshot | MixerSendEntrySnapshot;
