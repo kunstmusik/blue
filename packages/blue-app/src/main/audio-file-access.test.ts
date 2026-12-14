@@ -255,6 +255,20 @@ describe('main-owned audio reads', () => {
     expect(await access.readPlayerBytes(file)).not.toBeNull();
   });
 
+  it('authorizes listed Csound sources on Score without granting File Player access', async () => {
+    const { dir, text, access } = setup();
+    const owner = {};
+    const file = path.join(dir, 'sample.aifc');
+    fs.writeFileSync(file, 'sample');
+    expect(access.authorizeListedScoreFile(owner, file)).toBe(false);
+    await access.listDirectory(owner, { path: dir });
+    expect(access.authorizeListedScoreFile({}, file)).toBe(false);
+    expect(access.authorizeListedScoreFile(owner, text)).toBe(false);
+    expect(access.authorizeListedScoreFile(owner, file)).toBe(true);
+    expect(await access.authorizeListedFile(owner, file)).toBe(false);
+    expect(await access.readPlayerBytes(file)).toBeNull();
+  });
+
   it('restores a referenced extensionless Ogg waveform without granting player access', async () => {
     const { dir, session } = setup();
     // A 20 ms silent mono stream generated with ffmpeg's anullsrc and libopus.

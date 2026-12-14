@@ -105,7 +105,6 @@ import {
   FILE_MANAGER_GET_ROOTS_CHANNEL,
   FILE_MANAGER_LIST_DIRECTORY_CHANNEL,
   FILE_MANAGER_VALIDATE_DIRECTORY_CHANNEL,
-  type CommitAudioFileDropRequest,
 } from '../shared/file-manager';
 import type { ProgramSettingsSnapshot } from '../shared/program-settings';
 import {
@@ -6364,27 +6363,43 @@ ipcRegistration.handle(
   },
 );
 
-ipcRegistration.handle(
-  COMMIT_AUDIO_FILE_DROP_CHANNEL,
-  (_event, request: CommitAudioFileDropRequest) => {
-    return commitAudioFileDrop(request, {
-      getCurrentProject: () =>
-        getCurrentData()
-          ? {
-              sessionId: getCurrentProjectSessionId(),
-              revision: getCurrentProjectRevision(),
-              projectDirectory: getCurrentProjectDirectory(),
-              copyToMediaFileOnImport:
-                getCurrentData().getProjectProperties().copyToMediaFileOnImport,
-              mediaFolder: getCurrentData().getProjectProperties().mediaFolder,
-            }
-          : null,
-      commitProjectDocumentPatch: (patch) => commitProjectDocumentPatchBatch([patch]),
-    });
-  },
-);
+ipcRegistration.handle(COMMIT_AUDIO_FILE_DROP_CHANNEL, (event, request: unknown) => {
+  const { isOwnerCurrent, consumeNativeDrop } = workbenchMediaOrigin(event);
+  return commitAudioFileDrop(request, {
+    isOwnerCurrent,
+    consumeNativeDrop,
+    authorizeListedFile: (file) => {
+      if (audioFiles.authorizeListedScoreFile(event.sender, file)) return true;
+      // File Manager and Score can be docked in different workbench windows.
+      return getWorkbenchWindowManager()
+        .getAll()
+        .some(({ browserWindowId }) => {
+          if (browserWindowId === undefined) return false;
+          const window = BrowserWindow.fromId(browserWindowId);
+          return (
+            !!window &&
+            !window.isDestroyed() &&
+            audioFiles.authorizeListedScoreFile(window.webContents, file)
+          );
+        });
+    },
+    getCurrentProject: () =>
+      getCurrentData()
+        ? {
+            sessionId: getCurrentProjectSessionId(),
+            revision: getCurrentProjectRevision(),
+            projectDirectory: getCurrentProjectDirectory(),
+            copyToMediaFileOnImport:
+              getCurrentData().getProjectProperties().copyToMediaFileOnImport,
+            mediaFolder: getCurrentData().getProjectProperties().mediaFolder,
+          }
+        : null,
+    commitProjectDocumentPatch: (patch) =>
+      commitProjectDocumentPatchBatch([patch], { label: 'Drop Audio File on Score' }),
+  });
+});
 
-function workbenchMediaOrigin(event: Electron.IpcMainInvokeEvent) {
+function workbenchMediaOrigin(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) {
   const owner = BrowserWindow.fromWebContents(event.sender);
   const frame = event.senderFrame;
   const isOwnerCurrent = () =>
@@ -6408,7 +6423,11 @@ function workbenchMediaOrigin(event: Electron.IpcMainInvokeEvent) {
     });
     return !picked.canceled && picked.filePaths.length === 1 ? picked.filePaths[0]! : null;
   }
-  return { isOwnerCurrent, pickAudioFile };
+  const consumeNativeDrop = (file: string) =>
+    !!frame &&
+    isOwnerCurrent() &&
+    clipDropGrants.consume(frame, projectSession.read().sessionId, file);
+  return { isOwnerCurrent, pickAudioFile, consumeNativeDrop };
 }
 
 async function commitGuardedAudioClipEdit(
@@ -6477,19 +6496,15 @@ ipcRegistration.handle('edit-audio-clip-media', (event, request: unknown) => {
 const clipDropGrants = new AudioClipDropGrants();
 ipcRegistration.on(AUDIO_CLIP_DROP_CHANNEL, (event, file: unknown) => {
   const frame = event.senderFrame;
-  if (frame && frame === event.sender.mainFrame) {
+  if (frame && workbenchMediaOrigin(event).isOwnerCurrent()) {
     clipDropGrants.record(frame, projectSession.read().sessionId, file);
   }
 });
 
 ipcRegistration.handle(IMPORT_AUDIO_CLIP_CHANNEL, (event, request: unknown) => {
-  const { isOwnerCurrent, pickAudioFile } = workbenchMediaOrigin(event);
-  const frame = event.senderFrame;
+  const { isOwnerCurrent, pickAudioFile, consumeNativeDrop } = workbenchMediaOrigin(event);
   return importAudioClip(request, {
-    consumeNativeDrop: (file) =>
-      !!frame &&
-      isOwnerCurrent() &&
-      clipDropGrants.consume(frame, projectSession.read().sessionId, file),
+    consumeNativeDrop,
     readProject: () => projectSession.read(),
     isOwnerCurrent,
     pickAudioFile: (defaultPath) => pickAudioFile('Import Audio Clip', defaultPath),

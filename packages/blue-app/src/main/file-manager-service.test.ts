@@ -333,6 +333,9 @@ describe('direct audio import into Clips', () => {
     const competing = commitAudioFileDrop(
       { sourceKind: 'file-manager', sourcePath: source, startBeats: 1, track: track() },
       {
+        isOwnerCurrent: () => true,
+        consumeNativeDrop: () => false,
+        authorizeListedFile: () => true,
         getCurrentProject: () => ({
           sessionId: current.sessionId,
           revision: current.revision,
@@ -696,6 +699,9 @@ describe('commitAudioFileDrop', () => {
       ...overrides,
     };
     const context: AudioFileDropCommitContext = {
+      isOwnerCurrent: () => true,
+      consumeNativeDrop: () => true,
+      authorizeListedFile: () => true,
       getCurrentProject: () => project,
       commitProjectDocumentPatch,
     };
@@ -780,6 +786,46 @@ describe('commitAudioFileDrop', () => {
     expect(commitProjectDocumentPatch).toHaveBeenCalledOnce();
   });
 
+  it('requires a matching, single-use native grant before a Score drop accesses files', async () => {
+    const source = makeSource('clip.wav');
+    const grants = new AudioClipDropGrants();
+    const frame = {};
+    const { context, commitProjectDocumentPatch, project } = makeContext({
+      copyToMediaFileOnImport: true,
+    });
+    const authorization = {
+      isOwnerCurrent: () => true,
+      authorizeListedFile: () => false,
+      consumeNativeDrop: (file: string) => grants.consume(frame, track.projectSessionId, file),
+    };
+    const request = {
+      sourcePath: source,
+      sourceKind: 'external-os' as const,
+      track,
+      startBeats: 0,
+    };
+    const drop = () => commitAudioFileDrop(request, { ...context, ...authorization });
+
+    await expect(drop()).resolves.toMatchObject({ status: 'rejected', code: 'untrusted-source' });
+    grants.record({}, track.projectSessionId, source);
+    await expect(drop()).resolves.toMatchObject({ status: 'rejected', code: 'untrusted-source' });
+    grants.record(frame, track.projectSessionId + 1, source);
+    await expect(drop()).resolves.toMatchObject({ status: 'rejected', code: 'untrusted-source' });
+    await expect(
+      commitAudioFileDrop(
+        { ...request, sourceKind: 'file-manager' },
+        { ...context, ...authorization },
+      ),
+    ).resolves.toMatchObject({ status: 'rejected', code: 'untrusted-source' });
+    expect(commitProjectDocumentPatch).not.toHaveBeenCalled();
+    expect(fs.readdirSync(project.projectDirectory!)).toEqual([]);
+
+    grants.record(frame, track.projectSessionId, source);
+    await expect(drop()).resolves.toMatchObject({ status: 'created', copiedToMedia: true });
+    await expect(drop()).resolves.toMatchObject({ status: 'rejected', code: 'untrusted-source' });
+    expect(commitProjectDocumentPatch).toHaveBeenCalledOnce();
+  });
+
   it('rejects a stale project fence without copying or committing', async () => {
     const source = makeSource('clip.wav');
     const { context, commitProjectDocumentPatch, project } = makeContext({
@@ -830,6 +876,9 @@ describe('commitAudioFileDrop', () => {
   it('rejects with no project open', async () => {
     const source = makeSource('clip.wav');
     const context: AudioFileDropCommitContext = {
+      isOwnerCurrent: () => true,
+      consumeNativeDrop: () => false,
+      authorizeListedFile: () => false,
       getCurrentProject: () => null,
       commitProjectDocumentPatch: vi.fn(),
     };

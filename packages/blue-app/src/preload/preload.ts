@@ -140,7 +140,8 @@ import {
   FILE_MANAGER_GET_ROOTS_CHANNEL,
   FILE_MANAGER_LIST_DIRECTORY_CHANNEL,
   FILE_MANAGER_VALIDATE_DIRECTORY_CHANNEL,
-  type CommitAudioFileDropRequest,
+  isCommitAudioFileDropRequest,
+  type CommitAudioFileDropIntent,
   type CommitAudioFileDropResult,
   type AudioClipImportIntent,
   type AudioClipImportResult,
@@ -1103,11 +1104,35 @@ contextBridge.exposeInMainWorld('blueAPI', {
       FILE_MANAGER_VALIDATE_DIRECTORY_CHANNEL,
       request,
     ) as Promise<FileManagerValidateDirectoryResult>,
-  commitAudioFileDrop: (request: CommitAudioFileDropRequest) =>
-    ipcRenderer.invoke(
-      COMMIT_AUDIO_FILE_DROP_CHANNEL,
-      request,
-    ) as Promise<CommitAudioFileDropResult>,
+  commitAudioFileDrop: async (
+    intent: CommitAudioFileDropIntent,
+  ): Promise<CommitAudioFileDropResult> => {
+    const rejected: CommitAudioFileDropResult = {
+      status: 'rejected',
+      code: 'untrusted-source',
+      message: 'Choose one audio file to drop on Score.',
+    };
+    try {
+      const { source, ...target } = intent;
+      if (Object.keys(source).length !== 2) return rejected;
+      const sourcePath =
+        source.kind === 'external-os' && Object.hasOwn(source, 'file')
+          ? webUtils.getPathForFile(source.file)
+          : source.kind === 'file-manager' && Object.hasOwn(source, 'path')
+            ? source.path
+            : undefined;
+      const request = { ...target, sourceKind: source.kind, sourcePath };
+      if (isCommitAudioFileDropRequest(request)) {
+        return ipcRenderer.invoke(
+          COMMIT_AUDIO_FILE_DROP_CHANNEL,
+          request,
+        ) as Promise<CommitAudioFileDropResult>;
+      }
+    } catch {
+      // Electron throws when the external source is not a File.
+    }
+    return rejected;
+  },
   importAudioClip: async (intent: AudioClipImportIntent): Promise<AudioClipImportResult> => {
     const rejected: AudioClipImportResult = {
       status: 'rejected',

@@ -1,9 +1,12 @@
 import { beforeEach, expect, it, vi } from 'vite-plus/test';
 import {
   AUDIO_CLIP_DROP_CHANNEL,
+  COMMIT_AUDIO_FILE_DROP_CHANNEL,
   IMPORT_AUDIO_CLIP_CHANNEL,
   type AudioClipImportIntent,
   type AudioClipImportResult,
+  type CommitAudioFileDropIntent,
+  type CommitAudioFileDropResult,
 } from '../shared/file-manager';
 
 const { invoke, send, getPathForFile } = vi.hoisted(() => ({
@@ -105,4 +108,50 @@ it('keeps the initiating project and bin through each import route and serialize
   }
   expect(getPathForFile).not.toHaveBeenCalled();
   expect(invoke).not.toHaveBeenCalled();
+});
+
+it('only serializes Score native drop paths from an Electron File', async () => {
+  const { contextBridge } = await import('electron');
+  const api = vi
+    .mocked(contextBridge.exposeInMainWorld)
+    .mock.calls.find(([name]) => name === 'blueAPI')![1] as {
+    commitAudioFileDrop(intent: CommitAudioFileDropIntent): Promise<CommitAudioFileDropResult>;
+  };
+  const target = {
+    track: { rootGroupId: 'band', trackId: 'lead', projectSessionId: 2, projectRevision: 7 },
+    startBeats: 3,
+  };
+  const file = new File(['wave'], 'take.wav');
+  const path = '/audio/take.wav';
+  for (const source of [
+    { kind: 'external-os', path },
+    { kind: 'external-os', file, path },
+    { kind: 'external-os', files: [file, file] },
+  ]) {
+    await expect(
+      api.commitAudioFileDrop({ ...target, source } as unknown as CommitAudioFileDropIntent),
+    ).resolves.toMatchObject({ status: 'rejected', code: 'untrusted-source' });
+  }
+  expect(getPathForFile).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+
+  getPathForFile.mockReturnValueOnce('');
+  await expect(
+    api.commitAudioFileDrop({ ...target, source: { kind: 'external-os', file } }),
+  ).resolves.toMatchObject({ status: 'rejected', code: 'untrusted-source' });
+  expect(invoke).not.toHaveBeenCalled();
+
+  getPathForFile.mockReturnValueOnce(path);
+  await api.commitAudioFileDrop({ ...target, source: { kind: 'external-os', file } });
+  expect(invoke).toHaveBeenLastCalledWith(COMMIT_AUDIO_FILE_DROP_CHANNEL, {
+    ...target,
+    sourceKind: 'external-os',
+    sourcePath: path,
+  });
+  await api.commitAudioFileDrop({ ...target, source: { kind: 'file-manager', path } });
+  expect(invoke).toHaveBeenLastCalledWith(COMMIT_AUDIO_FILE_DROP_CHANNEL, {
+    ...target,
+    sourceKind: 'file-manager',
+    sourcePath: path,
+  });
 });

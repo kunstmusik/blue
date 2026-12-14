@@ -97,7 +97,7 @@ import { clipButton } from './clips/ClipsDialog';
 import { ClipsMenuItem } from './clips/ClipsMenuItem';
 import {
   clearActiveFileManagerDragPayload,
-  readClipAudioDropIntent,
+  readAudioDropIntent,
 } from './tools/file-manager/file-manager-drag-drop';
 import { containsNode } from '../../../utils/cross-realm-dom';
 import {
@@ -1266,7 +1266,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
         focusDestination(target);
       });
     } else {
-      const audio = readClipAudioDropIntent(data);
+      const audio = readAudioDropIntent(data);
       clearActiveFileManagerDragPayload();
       if (audio) void importAudio(context, scene.id, column, observedCell, audio);
       else {

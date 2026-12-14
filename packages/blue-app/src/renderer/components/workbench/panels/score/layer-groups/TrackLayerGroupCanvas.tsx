@@ -84,7 +84,7 @@ import { isCsoundAudioSourcePath } from '../../../../../../shared/file-manager';
 import {
   dataTransferCanAcceptAudioDrop,
   dataTransferMayCarryAudioDrop,
-  readAudioDropSource,
+  readAudioDropIntent,
 } from '../../tools/file-manager/file-manager-drag-drop';
 import { getAudioFileDuration, subscribeAudioFileDuration } from './audio-file-duration-cache';
 import ScoreObjectColorPicker, {
@@ -2086,13 +2086,12 @@ export default function TrackLayerGroupCanvas({
   const commitAudioFileDrop = useCallback(
     async (event: React.DragEvent<HTMLDivElement>) => {
       const blueAPI = window.blueAPI;
-      if (!blueAPI?.commitAudioFileDrop || !blueAPI.getPathForFile) return;
-      const source = readAudioDropSource(event.dataTransfer, (file) =>
-        blueAPI.getPathForFile(file),
-      );
+      if (!blueAPI?.commitAudioFileDrop) return;
+      const source = readAudioDropIntent(event.dataTransfer);
       if (!source) return;
-      if (!isCsoundAudioSourcePath(source.path)) {
-        toast.error(`Unsupported audio source: ${source.path}`);
+      const displaySource = source.kind === 'file-manager' ? source.path : source.file.name;
+      if (!isCsoundAudioSourcePath(displaySource)) {
+        toast.error(`Unsupported audio source: ${displaySource}`);
         return;
       }
       const { x, y } = toLocalXY(event.clientX, event.clientY);
@@ -2101,8 +2100,7 @@ export default function TrackLayerGroupCanvas({
       if (!layer) return;
       const startBeats = clampBeat(snapBeat(x / pixelsPerBeat, 'floor'), totalBeats);
       const result = await blueAPI.commitAudioFileDrop({
-        sourcePath: source.path,
-        sourceKind: source.kind,
+        source,
         track: trackRef(group, layer.layerId, projectSessionId, projectRevision),
         startBeats,
       });
@@ -2230,11 +2228,7 @@ export default function TrackLayerGroupCanvas({
               lastAudioDropSourceRef.current = null;
               return;
             }
-            const getPathForFile = window.blueAPI?.getPathForFile;
-            if (
-              getPathForFile &&
-              !dataTransferCanAcceptAudioDrop(event.dataTransfer, getPathForFile)
-            ) {
+            if (!dataTransferCanAcceptAudioDrop(event.dataTransfer)) {
               setAudioDropGhost(null);
               setAudioDropGuideBeat(null);
               lastAudioDropSourceRef.current = null;
@@ -2252,11 +2246,10 @@ export default function TrackLayerGroupCanvas({
             event.dataTransfer.dropEffect = 'copy';
 
             const startBeats = clampBeat(snapBeat(x / pixelsPerBeat, 'floor'), totalBeats);
-            const source = getPathForFile
-              ? readAudioDropSource(event.dataTransfer, getPathForFile)
-              : null;
-            lastAudioDropSourceRef.current = source ? { path: source.path, x, y } : null;
-            const durationSeconds = source ? getAudioFileDuration(source.path) : null;
+            const source = readAudioDropIntent(event.dataTransfer);
+            const sourcePath = source?.kind === 'file-manager' ? source.path : null;
+            lastAudioDropSourceRef.current = sourcePath ? { path: sourcePath, x, y } : null;
+            const durationSeconds = sourcePath ? getAudioFileDuration(sourcePath) : null;
             const durationBeats =
               durationSeconds !== null && durationSeconds > 0
                 ? tempoMapSecondsToBeats(durationSeconds, tempoMap)
@@ -2447,12 +2440,11 @@ export default function TrackLayerGroupCanvas({
                         className="absolute top-0 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-app-focus focus-visible:-outline-offset-2"
                         style={{ left, width, height: height - 1 }}
                         onKeyDown={(event) => {
+                          const unmodified =
+                            !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
                           if (
                             (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
-                            !event.altKey &&
-                            !event.ctrlKey &&
-                            !event.metaKey &&
-                            !event.shiftKey
+                            unmodified
                           ) {
                             const bars = [
                               ...(containerRef.current?.querySelectorAll<HTMLElement>(
@@ -2467,8 +2459,7 @@ export default function TrackLayerGroupCanvas({
                           }
                           if (
                             isContextMenuKey(event) ||
-                            event.key === 'Enter' ||
-                            event.key === ' '
+                            (unmodified && (event.key === 'Enter' || event.key === ' '))
                           ) {
                             openKeyboardContextMenu(event);
                           }

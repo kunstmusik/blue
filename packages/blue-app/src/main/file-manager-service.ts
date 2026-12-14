@@ -15,14 +15,17 @@ import type {
   AudioDropRejectionCode,
   AudioClipImportRequest,
   AudioClipImportResult,
-  CommitAudioFileDropRequest,
   CommitAudioFileDropResult,
   FileManagerDirectoryResult,
   FileManagerNodeSnapshot,
   FileManagerRootSnapshot,
   FileManagerValidateDirectoryResult,
 } from '../shared/file-manager';
-import { isAudioClipImportRequest, isCsoundAudioSourcePath } from '../shared/file-manager';
+import {
+  isAudioClipImportRequest,
+  isCommitAudioFileDropRequest,
+  isCsoundAudioSourcePath,
+} from '../shared/file-manager';
 import type {
   ProjectDocumentCommitReceipt,
   ProjectDocumentPatch,
@@ -310,6 +313,9 @@ export interface AudioFileDropProjectContext {
 }
 
 export interface AudioFileDropCommitContext {
+  isOwnerCurrent(): boolean;
+  consumeNativeDrop(file: string): boolean;
+  authorizeListedFile(file: string): boolean;
   getCurrentProject: () => AudioFileDropProjectContext | null;
   commitProjectDocumentPatch: (
     patch: ProjectDocumentPatch,
@@ -328,13 +334,13 @@ function rejectedDrop(code: AudioDropRejectionCode, message: string): CommitAudi
  * after a media copy was created, only the newly-created copy is removed.
  */
 export async function commitAudioFileDrop(
-  request: CommitAudioFileDropRequest,
+  request: unknown,
   context: AudioFileDropCommitContext,
 ): Promise<CommitAudioFileDropResult> {
-  const sourcePath = typeof request?.sourcePath === 'string' ? request.sourcePath.trim() : '';
-  if (sourcePath.length === 0 || !path.isAbsolute(sourcePath)) {
+  if (!isCommitAudioFileDropRequest(request) || !path.isAbsolute(request.sourcePath)) {
     return rejectedDrop('not-a-file', 'A non-empty absolute source path is required.');
   }
+  const { sourcePath } = request;
   if (!Number.isFinite(request.startBeats) || request.startBeats < 0) {
     return rejectedDrop('invalid-location', 'Drop position must be a finite non-negative beat.');
   }
@@ -348,6 +354,14 @@ export async function commitAudioFileDrop(
     request.track.projectRevision !== current.revision
   ) {
     return rejectedDrop('stale-project', 'The score changed while dragging. Drop again to retry.');
+  }
+  if (
+    !context.isOwnerCurrent() ||
+    !(request.sourceKind === 'external-os'
+      ? context.consumeNativeDrop(sourcePath)
+      : context.authorizeListedFile(sourcePath))
+  ) {
+    return rejectedDrop('untrusted-source', 'Drop an audio file again in this window.');
   }
 
   try {
@@ -379,18 +393,20 @@ export async function commitAudioFileDrop(
       )
     : null;
 
-  return withProjectMediaAdoption(async () => {
+  const isCurrent = () => {
     const latest = context.getCurrentProject();
-    if (
-      latest?.sessionId !== current.sessionId ||
-      latest.revision !== current.revision ||
-      latest.projectDirectory !== current.projectDirectory
-    ) {
-      return rejectedDrop(
-        'stale-project',
-        'The score changed while dragging. Drop again to retry.',
-      );
-    }
+    return (
+      context.isOwnerCurrent() &&
+      latest?.sessionId === current.sessionId &&
+      latest.revision === current.revision &&
+      latest.projectDirectory === current.projectDirectory
+    );
+  };
+  const stale = () =>
+    rejectedDrop('stale-project', 'The score changed while dragging. Drop again to retry.');
+
+  return withProjectMediaAdoption(async () => {
+    if (!isCurrent()) return stale();
     let finalPath = sourcePath;
     let copiedToMedia = false;
     let createdMediaPath: string | null = null;
@@ -424,6 +440,10 @@ export async function commitAudioFileDrop(
       }
     } catch {
       // Fall back to defaults below.
+    }
+    if (!isCurrent()) {
+      discardUnadoptedMedia(createdMediaPath);
+      return stale();
     }
 
     const clip = new AudioClip();

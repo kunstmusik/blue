@@ -1271,6 +1271,34 @@ describe('Track layer timeline gestures', () => {
     act(() => root.unmount());
   });
 
+  it.each(['Enter', ' '])(
+    'opens item actions for plain %j and leaves modified shortcuts available',
+    (key) => {
+      const group = makeTrackGroup([makeItem('track-object', 1, 1)]);
+      const { root, host } = renderTrackCanvas(group);
+      const bar = host.querySelector<HTMLElement>('[data-track-item-actions="track-object"]')!;
+      try {
+        for (const modifier of ['altKey', 'ctrlKey', 'metaKey', 'shiftKey'] as const) {
+          const event = new KeyboardEvent('keydown', {
+            key,
+            [modifier]: true,
+            bubbles: true,
+            cancelable: true,
+          });
+          act(() => bar.dispatchEvent(event));
+          expect(event.defaultPrevented).toBe(false);
+          expect(document.querySelector('[role="menu"]')).toBeNull();
+        }
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        act(() => bar.dispatchEvent(event));
+        expect(event.defaultPrevented).toBe(true);
+        expect(document.querySelector('[role="menu"]')).not.toBeNull();
+      } finally {
+        act(() => root.unmount());
+      }
+    },
+  );
+
   it('applies successive picker colors to every selected Track SoundObject', async () => {
     for (const element of [document.documentElement, document.body]) {
       Object.defineProperty(element, 'clientWidth', { configurable: true, get: () => 1024 });

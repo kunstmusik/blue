@@ -558,7 +558,7 @@ declare global {
         path: string;
       }) => Promise<import('../../shared/file-manager').FileManagerValidateDirectoryResult>;
       commitAudioFileDrop: (
-        request: import('../../shared/file-manager').CommitAudioFileDropRequest,
+        request: import('../../shared/file-manager').CommitAudioFileDropIntent,
       ) => Promise<import('../../shared/file-manager').CommitAudioFileDropResult>;
       importAudioClip: (
         intent: import('../../shared/file-manager').AudioClipImportIntent,

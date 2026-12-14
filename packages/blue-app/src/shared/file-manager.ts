@@ -235,83 +235,6 @@ export function isCsoundAudioSourcePath(filePath: string): boolean {
   return CSOUND_AUDIO_SOURCE_EXTENSIONS.includes(suffix);
 }
 
-// ─── External OS drop source parsing ───
-
-export type ExternalOsFileDropParse =
-  | { status: 'ok'; path: string }
-  | {
-      status: 'rejected';
-      reason: 'multiple-files' | 'multiple-uris' | 'unsupported-scheme' | 'no-source';
-    };
-
-export interface ExternalOsFileDropInput {
-  fileCount: number;
-  firstFilePath?: string | null;
-  uriList?: string | null;
-  textPlain?: string | null;
-}
-
-/**
- * Parses the two external OS source shapes the Track audio-layer target
- * accepts: one DataTransfer file (path resolved by the preload bridge), or a
- * single `file://` URI from text/uri-list / text/plain. Multi-file,
- * multi-URI, and non-file schemes are rejected before any drop request.
- */
-export function parseExternalOsFileDrop(input: ExternalOsFileDropInput): ExternalOsFileDropParse {
-  if (input.fileCount > 1) return { status: 'rejected', reason: 'multiple-files' };
-  if (input.fileCount === 1) {
-    const path = (input.firstFilePath ?? '').trim();
-    if (path.length > 0) return { status: 'ok', path };
-    return { status: 'rejected', reason: 'no-source' };
-  }
-
-  const uriListLines = collectUriListLines(input.uriList);
-  if (uriListLines.length > 1) return { status: 'rejected', reason: 'multiple-uris' };
-  const uri = uriListLines[0] ?? collectUriListLines(input.textPlain)[0];
-  if (!uri) return { status: 'rejected', reason: 'no-source' };
-
-  const decoded = decodeFileUri(uri);
-  if (!decoded) return { status: 'rejected', reason: 'unsupported-scheme' };
-  return { status: 'ok', path: decoded };
-}
-
-function collectUriListLines(value: string | null | undefined): string[] {
-  if (!value) return [];
-  return value
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith('#'));
-}
-
-/**
- * Decodes one `file://` URI to a host path. Percent decoding happens exactly
- * once; a Windows drive root (file:///C:/...) loses only the URI-leading
- * slash; UNC hosts (file://server/share) retain the //server/share form.
- */
-export function decodeFileUri(uri: string): string | null {
-  const schemeMatch = /^file:\/\//i.exec(uri);
-  if (!schemeMatch) return null;
-  let rest = uri.slice(schemeMatch[0].length);
-  if (rest.length === 0) return null;
-
-  try {
-    rest = decodeURIComponent(rest);
-  } catch {
-    return null;
-  }
-
-  // POSIX/Windows drive form: file:///path or file:///C:/path -> drop the
-  // leading slash only when a drive letter follows.
-  if (/^\/[A-Za-z]:[\\/]/.test(rest) || /^\/[A-Za-z]:$/.test(rest)) {
-    return rest.slice(1);
-  }
-  // UNC form: file://server/share/path -> rest is server/share/path.
-  if (!rest.startsWith('/')) {
-    return `//${rest}`;
-  }
-  return rest;
-}
-
 // ─── Audio file drop commit contract ───
 
 export type AudioDropSourceKind = 'file-manager' | 'external-os';
@@ -323,10 +246,22 @@ export interface CommitAudioFileDropRequest {
   startBeats: number;
 }
 
+export type CommitAudioFileDropIntent = Omit<
+  CommitAudioFileDropRequest,
+  'sourcePath' | 'sourceKind'
+> & {
+  source: NativeOrListedAudioDrop;
+};
+
+export type NativeOrListedAudioDrop =
+  | { kind: 'file-manager'; path: string }
+  | { kind: 'external-os'; file: File };
+
 export type AudioDropRejectionCode =
   | 'no-project'
   | 'stale-project'
   | 'not-a-file'
+  | 'untrusted-source'
   | 'unsupported-extension'
   | 'unreadable'
   | 'invalid-location'
@@ -358,10 +293,7 @@ export type AudioClipImportRequest = AudioClipImportTarget & {
 };
 
 export type AudioClipImportIntent = AudioClipImportTarget & {
-  source:
-    | { kind: 'picker' }
-    | { kind: 'file-manager'; path: string }
-    | { kind: 'external-os'; file: File };
+  source: { kind: 'picker' } | NativeOrListedAudioDrop;
 };
 
 export type AudioClipImportResult =
@@ -370,28 +302,46 @@ export type AudioClipImportResult =
   | { status: 'stale'; message: string }
   | { status: 'rejected'; message: string };
 
+const record = (entry: unknown): entry is Record<string, unknown> =>
+  typeof entry === 'object' && entry !== null && !Array.isArray(entry);
+const keys = (entry: Record<string, unknown>, allowed: string[]) =>
+  Object.keys(entry).length === allowed.length &&
+  Object.keys(entry).every((key) => allowed.includes(key));
+const text = (entry: unknown): entry is string =>
+  typeof entry === 'string' && entry.trim().length !== 0 && !entry.includes('\0');
+const revision = (entry: unknown) =>
+  typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 0;
+
+function isAudioDropTrackRef(track: unknown): track is TrackRef {
+  return (
+    record(track) &&
+    keys(track, ['rootGroupId', 'trackId', 'projectSessionId', 'projectRevision']) &&
+    text(track.rootGroupId) &&
+    text(track.trackId) &&
+    revision(track.projectSessionId) &&
+    revision(track.projectRevision)
+  );
+}
+
+export function isCommitAudioFileDropRequest(value: unknown): value is CommitAudioFileDropRequest {
+  return (
+    record(value) &&
+    keys(value, ['sourceKind', 'sourcePath', 'track', 'startBeats']) &&
+    (value.sourceKind === 'file-manager' || value.sourceKind === 'external-os') &&
+    text(value.sourcePath) &&
+    isAudioDropTrackRef(value.track) &&
+    typeof value.startBeats === 'number'
+  );
+}
+
 export function isAudioClipImportRequest(value: unknown): value is AudioClipImportRequest {
-  const record = (entry: unknown): entry is Record<string, unknown> =>
-    typeof entry === 'object' && entry !== null && !Array.isArray(entry);
-  const keys = (entry: Record<string, unknown>, allowed: string[]) =>
-    Object.keys(entry).length === allowed.length &&
-    Object.keys(entry).every((key) => allowed.includes(key));
-  const text = (entry: unknown): entry is string =>
-    typeof entry === 'string' && entry.trim().length !== 0 && !entry.includes('\0');
-  const revision = (entry: unknown) =>
-    typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 0;
   if (!record(value) || !keys(value, ['documentId', 'sceneId', 'track', 'expected', 'source']))
     return false;
   const { documentId, sceneId, track, expected, source } = value;
   return (
     text(documentId) &&
     text(sceneId) &&
-    record(track) &&
-    keys(track, ['rootGroupId', 'trackId', 'projectSessionId', 'projectRevision']) &&
-    text(track.rootGroupId) &&
-    text(track.trackId) &&
-    revision(track.projectSessionId) &&
-    revision(track.projectRevision) &&
+    isAudioDropTrackRef(track) &&
     record(expected) &&
     (expected.kind === 'clip'
       ? keys(expected, ['kind', 'clipId']) && text(expected.clipId)

@@ -169,7 +169,10 @@ export class AudioFileAccess {
     }
     const entries = new Map<string, string>();
     for (const child of result.snapshot.children) {
-      if (child.kind === 'file' && isAudioFilePlayerSourcePath(child.name)) {
+      if (
+        child.kind === 'file' &&
+        (isAudioFilePlayerSourcePath(child.name) || isCsoundAudioSourcePath(child.name))
+      ) {
         entries.set(
           canonicalProjectPathIdentity(child.path),
           canonicalProjectPathIdentity(child.id),
@@ -180,22 +183,31 @@ export class AudioFileAccess {
     return result;
   }
 
-  async authorizeListedFile(sender: object, file: unknown): Promise<boolean> {
-    if (typeof file !== 'string' || !path.isAbsolute(file)) return false;
+  private resolveListedFile(sender: object, file: string): string | null {
+    if (!path.isAbsolute(file)) return null;
     const expected = this.listings
       .get(sender)
       ?.get(canonicalProjectPathIdentity(path.dirname(file)))
       ?.get(canonicalProjectPathIdentity(file));
-    if (!expected) return false;
+    if (!expected) return null;
     const canonical = regularFile(file);
+    return canonical && canonicalProjectPathIdentity(canonical) === expected ? canonical : null;
+  }
+
+  authorizeListedScoreFile(sender: object, file: string): boolean {
+    return isCsoundAudioSourcePath(file) && this.resolveListedFile(sender, file) !== null;
+  }
+
+  async authorizeListedFile(sender: object, file: unknown): Promise<boolean> {
+    if (typeof file !== 'string' || !isAudioFilePlayerSourcePath(file)) return false;
+    const canonical = this.resolveListedFile(sender, file);
     if (
       !canonical ||
-      canonicalProjectPathIdentity(canonical) !== expected ||
       (!isAudioFilePlayerSourcePath(path.basename(canonical)) &&
         !(await hasRecognizedAudioHeader(canonical).catch(() => false)))
     )
       return false;
-    this.playerFiles.add(expected);
+    this.playerFiles.add(canonicalProjectPathIdentity(canonical));
     return true;
   }
 
