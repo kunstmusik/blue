@@ -294,6 +294,102 @@ void checkStereoPanner() {
           "Finishing stereo balance early did not affect the last partially draining block");
 }
 
+void checkNestedReturnRetirement() {
+  MixerStartup startup;
+  startup.routeChannels = channelCount;
+  startup.coldBank = true;
+  startup.chains.resize(MixerMaxSites);
+  startup.routes.strips = {{0, MixerRouteRole::Source, 1, 1},
+                           {1, MixerRouteRole::Master, MixerNoDestination, 1},
+                           {4, MixerRouteRole::Return, 1, 1}};
+  auto mixer = std::make_unique<MixerRevisionPublication>(61, startup);
+  require(mixer->bindRouteAudio(channelCount, blockSize) &&
+              mixer->start(48000, {}, {}, [](auto, const auto &, auto &, auto &) {
+                return MixerOutcome::Prepared;
+              }) && mixer->bind(),
+          "Could not start nested return resource verification");
+  uint64_t frame = 0;
+  uint64_t base = 0;
+  uint64_t request = 0;
+  const auto perform = [&](bool smooth = false) {
+    mixer->beginBlock(frame);
+    require(!smooth || mixer->smoothTopology(), "The removal did not start a transition");
+    mixer->prepareControls();
+    mixer->routeBegin();
+    mixer->markMixerComplete();
+    frame += blockSize;
+    return mixer->completeBlock(true);
+  };
+  require(perform() == 0, "A new mixer reported an unexpected receipt");
+  const auto fence = [&] { return MixerRevisionFence{"nested", 61, ++request, base, request}; };
+  const auto queue = [&](const MixerRoutingCandidate &candidate) {
+    const auto result = mixer->prepareRouting(candidate, std::to_string(request));
+    require(result.outcome == MixerOutcome::Prepared &&
+                mixer->publish(candidate.mixer.fence).outcome == MixerOutcome::Pending,
+            "Could not queue the nested edit: " + result.detail);
+  };
+  const auto adopted = [&](const MixerRoutingCandidate &candidate) {
+    const auto receipt = mixer->inspect(candidate.mixer.fence);
+    require(receipt.outcome == MixerOutcome::Applied && receipt.sampleFrame == frame - blockSize &&
+                receipt.audibleRevision == ++base,
+            "Nested edit did not acknowledge its actual performed block");
+  };
+  for (uint64_t incarnation = 1; incarnation <= 5; ++incarnation) {
+    MixerRoutingCandidate attached{1, {fence(), startup.chains}, startup.routes};
+    attached.graph.strips[0].output = 2;
+    attached.graph.strips[2].output = 3;
+    attached.graph.strips.push_back({2, MixerRouteRole::Return, 3, incarnation});
+    attached.graph.strips.push_back({3, MixerRouteRole::Return, 1, incarnation});
+    attached.graph.sends = {{MixerSendOffset, 2, 1, true, 0.25, 1},
+                           {MixerSendOffset + 1, 3, 1, true, 0.5, 1}};
+    attached.mixer.chains[0] = {MixerSendOffset};
+    attached.mixer.chains[9] = {MixerSendOffset + 1};
+    attached.mixer.chains[4] = {0};
+    attached.mixer.chains[6] = {1};
+    attached.mixer.cold = {{0, true, "Upstream", "test"}, {1, true, "Downstream", "test"}};
+    queue(attached);
+    require(perform() == attached.mixer.fence.requestId, "Nested returns did not become active");
+    adopted(attached);
+    require(mixer->routeCount() == 5 && mixer->status().coldOwned == 2,
+            "Both restored returns did not acquire processors");
+
+    auto dangling = attached;
+    dangling.mixer.fence = fence();
+    dangling.mixer.chains[4].clear();
+    dangling.mixer.chains[6].clear();
+    dangling.mixer.cold.clear();
+    dangling.graph.strips.resize(3);
+    require(mixer->prepareRouting(dangling, "dangling").outcome == MixerOutcome::Unsupported &&
+                mixer->routeCount() == 5 && mixer->status().coldOwned == 2,
+            "Dangling incoming routes mutated the sounding mixer");
+
+    auto removed = dangling;
+    removed.mixer.fence = fence();
+    removed.graph.strips = startup.routes.strips;
+    for (auto &send : removed.graph.sends) send.destination = 1;
+    queue(removed);
+    require(mixer->status().coldOwned == 2 && mixer->routeCount() == 5,
+            "Prepared removal freed processors before the final reader");
+    require(perform(true) == removed.mixer.fence.requestId, "Simultaneous return removal did not apply");
+    adopted(removed);
+    const auto firstTap = mixer->routeSend(MixerSendOffset);
+    const auto secondTap = mixer->routeSend(MixerSendOffset + 1);
+    const auto status = mixer->status();
+    require(mixer->routeCount() == 3 && mixer->count(4) == 0 && mixer->count(6) == 0,
+            "Removed returns still have a schedule or processor");
+    require(firstTap.destination == 1 && firstTap.amount == 0.25 &&
+                secondTap.destination == 1 && secondTap.amount == 0.5,
+            "Return removal lost or changed an incoming tap");
+    require(status.coldOwned == 0 && status.draining == 0 && status.released == 2 * incarnation,
+            "Return removal did not release processors: " + std::to_string(status.coldOwned) +
+                " owned, " + std::to_string(status.draining) + " draining, " +
+                std::to_string(status.released) + " released");
+  }
+  mixer->end();
+  require(mixer->routingStatus().mixer.audibleRevision == base && mixer->ended(),
+          "Shutting down audio revived retired routes");
+}
+
 } // namespace
 
 void checkRetirementMixerAudio() {
@@ -314,6 +410,7 @@ void checkRetirementMixerAudio() {
   const auto expired = native(exact);
   requirePcm(expired, stock(exact), "Removed effects reached dry audio 10 ms after the edit");
   checkStereoPanner();
+  checkNestedReturnRetirement();
 }
 
 void checkExactExpiryMixerAudio() {

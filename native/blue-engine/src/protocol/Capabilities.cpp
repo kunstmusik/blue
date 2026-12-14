@@ -153,6 +153,7 @@ std::string engineCapabilitiesJson() {
                     BLUE_ENGINE_LIVE_ORCHESTRA_STRUCTURAL_FEATURE + "\"" : "") +
          (liveMixerHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_LIVE_MIXER_FEATURE) + "\"" : "") +
          (liveMixerHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_LIVE_MIXER_ROUTING_FEATURE) + "\"" : "") +
+         (liveMixerHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_LIVE_MIXER_ROUTE_AUTOMATION_FEATURE) + "\"" : "") +
          (liveMixerHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_LIVE_MIXER_FAILURE_FEATURE) + "\"" : "") +
          (liveMixerHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_LIVE_MIXER_CAPACITY_FEATURE) + "\"" : "") +
          (liveMixerHostBuilt() && CsoundLoader::csoundGetInstrNumber && CsoundLoader::csoundEvent &&

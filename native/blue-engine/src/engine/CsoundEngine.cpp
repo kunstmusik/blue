@@ -26,6 +26,9 @@
 #include <functional>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <map>
 #include <optional>
 #include <string_view>
@@ -40,6 +43,13 @@
 #endif
 
 namespace blue {
+
+namespace {
+std::filesystem::path sendObservationPath(std::filesystem::path masterPath) {
+  masterPath += ".send.tsv";
+  return masterPath;
+}
+} // namespace
 
 struct CsoundEngine::PerformThreadCpuObservation {
   std::string path;
@@ -304,7 +314,7 @@ bool CsoundEngine::create() {
         // stage new mixer owners before their structural receipt arrives.
         auto *cold = liveMixer_ ? liveMixer_->findColdControl(name) : nullptr;
         const bool detachedScore = runtimeScore_ && !runtimeScore_->isStockScore();
-        return (cold || detachedScore) ? cold : findControlChannelPointer(name);
+        return (cold || detachedScore || name.compare(0, 11, "blue_route_") == 0) ? cold : findControlChannelPointer(name);
       },
       [this]() {
         return getChannelBindingGeneration() + (liveMixer_ ? liveMixer_->bindingEpoch() : 0);
@@ -618,6 +628,7 @@ CsoundEngine::ChannelWriteResult CsoundEngine::writeChannels(
     receipt = {bindings->bindingGeneration, position};
     if (runtimeScore_) {
       for (const auto &entry : batch.entries) runtimeChannelReceipts_[entry.first] = position;
+      if (runtimeScore_->isStockScore()) wakeStockScore();
     }
   } else {
     for (const auto &[name, value] : entries) {
@@ -907,7 +918,9 @@ RuntimeScoreSharedResult CsoundEngine::publishRuntimeScoreShared(RuntimeScoreSha
     };
     for (const auto &channel : candidate.score.fixedChannels) includeChannel(channel.first);
     for (const auto &automation : candidate.score.automations) includeChannel(automation.channelName);
-    return runtimeScore_->publishShared(std::move(candidate), receipt);
+    auto result = runtimeScore_->publishShared(std::move(candidate), receipt);
+    if (runtimeScore_->isStockScore()) wakeStockScore();
+    return result;
   }
   if (sharedPlaybackReadinessLocked() != RuntimeScoreSharedReadiness::READY ||
       running_.load(std::memory_order_acquire)) return unavailable;
@@ -927,7 +940,11 @@ RuntimeScoreSharedResult CsoundEngine::publishRuntimeScoreShared(RuntimeScoreSha
 
 RuntimeScoreSharedResult CsoundEngine::controlRuntimeScoreShared(const RuntimeScoreSharedControl &request) {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
-  if (runtimeScore_ && runtimeScore_->isShared()) return runtimeScore_->controlShared(request);
+  if (runtimeScore_ && runtimeScore_->isShared()) {
+    auto result = runtimeScore_->controlShared(request);
+    if (runtimeScore_->isStockScore()) wakeStockScore();
+    return result;
+  }
   RuntimeScoreSharedResult result;
   result.identity = request.commandId;
   result.kind = request.kind;
@@ -1197,8 +1214,27 @@ bool CsoundEngine::start() {
     const auto captureChannels = CsoundLoader::csoundGetChannels(csound_, 0);
     constexpr size_t captureSamples = 2'097'152 * 2;
     if (supportsRuntimeScoreOutput(captureChannels, ksmps_)) {
+      std::optional<uint16_t> sendToken;
+      if (const auto *text = std::getenv("BLUE_LIVE_MIXER_SEND_CAPTURE_TOKEN"); text && *text) {
+        const auto end = text + std::strlen(text);
+        uint16_t token = 0;
+        const auto parsed = std::from_chars(text, end, token);
+        if (parsed.ec == std::errc{} && parsed.ptr == end && token >= MixerSendOffset &&
+            token < MixerMaxEntries && liveMixer_ && liveMixer_->hasRouting()) {
+          std::error_code error;
+          std::filesystem::remove(sendObservationPath(std::filesystem::u8path(capturePath)), error);
+          if (error) {
+            setLastError("Could not clear the previous Send verification capture");
+            return false;
+          }
+          sendToken = token;
+        } else {
+          setLastError("Send capture requires a dynamic Send token in a routing session");
+          return false;
+        }
+      }
       masterCapture_ = std::make_unique<SharedPlaybackCapture>(
-          ksmps_, captureChannels, captureSamples / captureChannels / ksmps_);
+          ksmps_, captureChannels, captureSamples / captureChannels / ksmps_, sendToken);
       masterCaptureChannels_ = captureChannels;
       masterCapturePath_ = capturePath;
     }
@@ -1221,13 +1257,7 @@ bool CsoundEngine::start() {
   }
 
   if (liveMixer_ && liveMixer_->hasRouting() &&
-      !liveMixer_->bindRouteAudio(CsoundLoader::csoundGetChannels(csound_, 0), ksmps_,
-          [this](const auto &name) -> double * {
-            void *pointer = nullptr;
-            const auto kind = csound::CSOUND_CONTROL_CHANNEL | csound::CSOUND_OUTPUT_CHANNEL;
-            return CsoundLoader::csoundGetChannelPtr(csound_, &pointer, name.c_str(), kind) ==
-                csound::CSOUND_SUCCESS ? static_cast<double *>(pointer) : nullptr;
-          })) {
+      !liveMixer_->bindRouteAudio(CsoundLoader::csoundGetChannels(csound_, 0), ksmps_)) {
     running_.store(false);
     setLastError("The mixer routing layout does not fit the compiled Csound audio buffers");
     return false;
@@ -1321,6 +1351,26 @@ void CsoundEngine::saveMasterObservationLocked() {
   file.write(tag, sizeof(tag) - 1);
   file.write(reinterpret_cast<const char *>(format), sizeof(format));
   file.write(reinterpret_cast<const char *>(observed.samples.data()), observed.samples.size() * sizeof(double));
+  file.close();
+  if (!file || observed.sendChanges.empty()) return;
+
+  // Export the optional Send trace only after the complete master was saved.
+  // Rename after closing successfully so a partial trace cannot look valid.
+  const auto sendPath = sendObservationPath(destination);
+  auto pendingPath = sendPath;
+  pendingPath += ".tmp";
+  std::ofstream sendFile(pendingPath, std::ios::binary | std::ios::trunc);
+  sendFile.imbue(std::locale::classic());
+  sendFile << std::setprecision(std::numeric_limits<double>::max_digits10);
+  for (const auto &change : observed.sendChanges)
+    sendFile << change.frame << '\t' << change.incarnation << '\t' << change.amount << '\n';
+  sendFile.close();
+  std::error_code error;
+  if (sendFile) {
+    std::filesystem::rename(pendingPath, sendPath, error);
+    if (!error) return;
+  }
+  std::filesystem::remove(pendingPath, error);
 }
 
 void CsoundEngine::resumePerformThread() {
@@ -1339,6 +1389,7 @@ void CsoundEngine::joinPerformThread(bool preservePerformanceState) {
   preservePerformanceState_.store(preservePerformanceState,
                                    std::memory_order_release);
   shouldStop_.store(true, std::memory_order_release);
+  if (runtimeScore_ && runtimeScore_->isStockScore()) wakeStockScore();
 
   if (performThread_.joinable()) {
     performThread_.join();
@@ -1618,11 +1669,21 @@ void CsoundEngine::performThread() {
 #endif
 
     const bool stockScore = runtimeScore_ && runtimeScore_->isStockScore();
+    const auto stockWork = stockScore ? stockScoreWork_.load(std::memory_order_acquire) : 0;
     const auto stockBoundary = stockScore ? runtimeScore_->boundary(channelMailbox_->lastConsumed())
                                           : RuntimeScoreSession::Boundary::Continue;
     if (stockBoundary == RuntimeScoreSession::Boundary::WaitForScore) {
-      consumePendingChannelBatch();
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+#if BLUE_ENGINE_USE_PERFORMANCE_TRACKING
+      hasLastLoopStart = false;
+#endif
+      // A revision can depend on a channel write. Recheck the boundary after
+      // each drained batch before sleeping, including after the last write.
+      if (consumePendingChannelBatch()) continue;
+      std::unique_lock<std::mutex> lock(stockScoreWaitMutex_);
+      stockScoreWake_.wait(lock, [&] {
+        return shouldStop_.load(std::memory_order_acquire) ||
+            stockScoreWork_.load(std::memory_order_acquire) != stockWork;
+      });
       continue;
     }
     if (liveMixer_)
@@ -1829,7 +1890,12 @@ void CsoundEngine::performThread() {
       const auto frame = static_cast<uint64_t>(localSample);
       if (runtimeScore_ && runtimeScore_->sharedNaturalCompletion()) masterCapture_->close();
       else {
-        masterCapture_->observeBlock(frame, CsoundLoader::csoundGetSpout(csound_));
+        SharedPlaybackCapture::SendAmount sendAmount;
+        if (const auto token = masterCapture_->sendToken(); token && liveMixer_) {
+          const auto send = liveMixer_->performedDynamicSend(*token);
+          sendAmount = {send.incarnation, send.amount};
+        }
+        masterCapture_->observeBlock(frame, CsoundLoader::csoundGetSpout(csound_), sendAmount);
         masterCapture_->observeReceipt({frame, 0, mixerReceipt});
         if (orchestraReceipt) masterCapture_->observeReceipt({frame, 1, orchestraReceipt,
             SharedPlaybackCapture::ReceiptKind::Orchestra});
@@ -2261,9 +2327,17 @@ void CsoundEngine::applyPendingChannelValues() {
   }
 }
 
-void CsoundEngine::consumePendingChannelBatch() {
-  (void)channelMailbox_->consumeOne(
-      channelBindingGeneration_.load(std::memory_order_acquire));
+bool CsoundEngine::consumePendingChannelBatch() {
+  return channelMailbox_->consumeOne(channelBindingGeneration_.load(std::memory_order_acquire)) !=
+      RealtimeChannelMailbox::ConsumeResult::Empty;
+}
+
+void CsoundEngine::wakeStockScore() {
+  {
+    std::lock_guard<std::mutex> lock(stockScoreWaitMutex_);
+    stockScoreWork_.fetch_add(1, std::memory_order_release);
+  }
+  stockScoreWake_.notify_one();
 }
 
 void CsoundEngine::syncSharedMemoryFromChannels() {
@@ -2382,12 +2456,14 @@ void CsoundEngine::rebuildMeterLayout(
     groups[csdKey].push_back(ChannelSlot{isPeak, ch, state.pointer});
   }
 
-  if (groups.empty()) {
+  const size_t routeSlots = liveMixer_ ? liveMixer_->routeMeterSlots() : 0;
+  if (groups.empty() && routeSlots == 0) {
     return;
   }
 
-  meterLayoutNchnls_ = maxCh + 1;
-  meterLayout_.reserve(groups.size());
+  meterLayoutNchnls_ = std::max(maxCh + 1,
+      routeSlots ? static_cast<int>(liveMixer_->routeMeterChannels()) : 0);
+  meterLayout_.reserve(groups.size() + routeSlots);
 
   for (auto &[csdKey, slots] : groups) {
     MeterChannelPointerGroup group;
@@ -2404,13 +2480,12 @@ void CsoundEngine::rebuildMeterLayout(
         }
       }
     }
-    if (liveMixer_ && liveMixer_->hasRouting() && group.csdKey.rfind("route_", 0) == 0) {
-      const auto number = std::string_view(group.csdKey).substr(6);
-      uint16_t slot = 0;
-      const auto parsed = std::from_chars(number.data(), number.data() + number.size(), slot);
-      if (parsed.ec == std::errc{} && parsed.ptr == number.data() + number.size() && slot < MixerMaxStrips)
-        group.routeSlot = slot;
-    }
+    meterLayout_.push_back(std::move(group));
+  }
+  for (size_t slot = 0; slot < routeSlots; ++slot) {
+    MeterChannelPointerGroup group;
+    group.csdKey = "route_" + std::to_string(slot);
+    group.routeSlot = static_cast<int>(slot);
     meterLayout_.push_back(std::move(group));
   }
 
@@ -2493,9 +2568,9 @@ void CsoundEngine::captureMeterValuesIfDue(
     const auto &group = meterLayout_[g];
     auto &channel = slot.channels[g];
     if (channel.routeMeter) {
-      channel.routeIncarnation = liveMixer_->routeControls(static_cast<size_t>(group.routeSlot)).incarnation;
-      if (!channel.routeIncarnation)
-        continue;
+      channel.routeIncarnation = liveMixer_->readRouteMeter(
+          static_cast<size_t>(group.routeSlot), channel.rms.data(), channel.peak.data());
+      continue;
     }
     for (int c = 0; c < nchnls; ++c) {
       double r = group.rmsPointers[c] ? *group.rmsPointers[c] : 0.0;

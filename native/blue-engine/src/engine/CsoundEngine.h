@@ -9,6 +9,7 @@
 #include "SharedPlaybackCapture.h"
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -152,7 +153,7 @@ public:
   // null when no metered performance has run. Safe to call from any thread.
   std::shared_ptr<const MeterValuesSnapshot> getMeterValuesSnapshot() const;
 
-  // True while the current channel bindings contain meter tap channels.
+  // True while the current performance has a meter layout.
   // Mirrors the perform-thread layout state for cheap cross-thread polling.
   bool hasMeterChannels() const {
     return meterChannelsPresent_.load(std::memory_order_acquire);
@@ -272,7 +273,8 @@ private:
   void clearControlChannelCache();
   void settlePendingChannelBatches(bool ended);
   void applyPendingChannelValues();
-  void consumePendingChannelBatch();
+  bool consumePendingChannelBatch();
+  void wakeStockScore();
   void syncSharedMemoryFromChannels();
   void syncSharedMemoryFromChannels(
       std::shared_ptr<const RuntimeChannelBindingSnapshot> &cachedBindings,
@@ -303,6 +305,10 @@ private:
   std::atomic<bool> shouldStop_{false};
   std::atomic<bool> preservePerformanceState_{false};
   std::thread performThread_;
+  // Only the parked/paused stock Score waits. Running audio takes no lock.
+  std::mutex stockScoreWaitMutex_;
+  std::condition_variable stockScoreWake_;
+  std::atomic<uint64_t> stockScoreWork_{0};
   std::atomic<int64_t> sampleNumber_{0};
   bool threadPriorityElevationEnabled_ = true;
 

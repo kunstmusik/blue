@@ -123,3 +123,36 @@ it('uses the fixed mixer for an otherwise valid layout beyond route v1 scratch c
   expect(result.startup.liveMixer?.routing).toBeUndefined();
   expect(result.startup.csdText).not.toContain('blueMixerRoute');
 });
+
+it('installs changed compiled control values before the routed audio block uses them', () => {
+  const { data, lead } = makeLiveRoutingFixture('two-returns');
+  data.getMixer().setPanningEnabled(true);
+  const result = prepareSharedScore(data, { liveMixer: { routing: true } });
+  if (!result.eligible) throw Error(result.reason);
+  const { csdText } = result.startup;
+  const routing = result.startup.liveMixer!.routing!;
+  const send = routing.sends[0]!;
+  expect(csdText).toContain(`blueMixerRouteSend ${send.token}`);
+  expect(csdText).toContain(`${send.amountChannel} = kMixCommittedSendAmount`);
+  const sourceSlot = routing.strips.find(({ id }) => id === lead.getRuntimeIdentity())!.slot;
+  expect(csdText).toMatch(
+    new RegExp(
+      `kMixCommittedRole, kMixCommittedLevel, kMixCommittedPan, kMixCommittedGate blueMixerRouteControls ${sourceSlot}\\b`,
+    ),
+  );
+  expect(csdText).toMatch(/gk_blue_auto\d+ = kMixCommittedLevel\b/);
+  expect(csdText).toMatch(/gk_blue_auto\d+ = kMixCommittedPan\b/);
+});
+
+it('retains an unclassified written bus symbol without inventing a startup return', () => {
+  const { data } = makeLiveRoutingFixture('named-writer');
+  const lead = data.getArrangement().getInstrumentById('1') as GenericInstrument;
+  data.getGlobalOrcSco().setGlobalOrc('ga_bluesub_Unclassified_1 init 0');
+  lead.setText(lead.getText() + '\nga_bluesub_Unclassified_1 += aSrc1');
+  const result = prepareSharedScore(data, { liveMixer: { routing: true } });
+  if (!result.eligible) throw Error(result.reason);
+  expect(result.startup.liveMixer?.routing?.unmappedIngress).toEqual(['ga_bluesub_Unclassified_0']);
+  expect(
+    result.startup.liveMixer?.routing?.strips.some(({ name }) => name === 'Unclassified'),
+  ).toBe(false);
+});

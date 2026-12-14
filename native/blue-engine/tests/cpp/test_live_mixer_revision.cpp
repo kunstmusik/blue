@@ -411,7 +411,7 @@ void testRoutingBlockAndControlFences() {
   startup.chains.resize(MixerMaxSites);
   startup.routes.strips = {{0, MixerRouteRole::Source, 1, 1}, {1, MixerRouteRole::Master, MixerNoDestination, 1}};
   auto mixer = std::make_unique<MixerRevisionPublication>(92, startup);
-  require(mixer->bindRouteAudio(3, 17, {}) && mixer->start(96000, {}) && mixer->bind(),
+  require(mixer->bindRouteAudio(3, 17) && mixer->start(96000, {}) && mixer->bind(),
           "valid wide, non-power-of-two layout was refused");
   const auto begin = [&](auto frame) {
     mixer->beginBlock(frame);
@@ -440,14 +440,18 @@ void testRoutingBlockAndControlFences() {
           mixer->prepareRouting(route, "different").outcome == MixerOutcome::Failed &&
           mixer->routeCount() == 2 && mixer->publish(first).outcome == MixerOutcome::Pending,
           "route preparation leaked, or duplicate payload verification changed");
+  require(!mixer->findColdControl("blue_route_send_1024_1"), "pending Send resolved before adoption");
   begin(17);
   require(mixer->routeCount() == 3 && mixer->routeSlot(0) == 0 &&
           mixer->routeSlot(1) == 2 && mixer->routeSlot(2) == 1 &&
           mixer->orchestraMixerFence() == 1 && !mixer->changingThisBlock(),
           "routing did not preserve the Orchestra ingress fence or render order");
   require(mixer->count(1) == 1 && mixer->routeSend(MixerSendOffset).destination == 2 &&
-          mixer->routeSend(MixerSendOffset).amount == 0.45,
+          mixer->routeSend(MixerSendOffset).amount == 0.45 &&
+          mixer->routeSend(MixerSendOffset).gate == 17.0 / (0.005 * 96000),
           "Send did not enter its exact authored site");
+  require(mixer->performedDynamicSend(MixerSendOffset).incarnation == 0,
+          "A prepared route appeared in the trace before the mixer executed");
   std::array<double, 17> original, cancellation, contribution, samples;
   original.fill(1e16);
   cancellation.fill(-1e16);
@@ -460,7 +464,21 @@ void testRoutingBlockAndControlFences() {
   require(mixer->inspect(first).outcome == MixerOutcome::Pending && finish() == 1 &&
           mixer->inspect(first).sampleFrame == 17 && mixer->inspect(first).audibleRevision == 1,
           "audio adopted an incorrect route acknowledgement boundary");
+  require(mixer->performedDynamicSend(MixerSendOffset).incarnation == 1 &&
+          mixer->performedDynamicSend(MixerSendOffset).amount == 0.45,
+          "The first performed dynamic Send was missing from the observation");
 
+  auto *amount = mixer->findColdControl("blue_route_send_1024_1");
+  auto *level = mixer->findColdControl("blue_route_level_2_1");
+  auto *pan = mixer->findColdControl("blue_route_pan_2_1");
+  require(amount && level && pan && !mixer->findColdControl("blue_route_level_0_1"),
+          "dynamic automation ports must belong only to runtime owners");
+  *amount = 0.625;
+  *level = -6;
+  *pan = 0.75;
+  require(mixer->routeSend(MixerSendOffset).amount == 0.625 &&
+          mixer->routeControls(2).levelDb == -6 && mixer->routeControls(2).pan == 0.75,
+          "automation did not reach live controls");
   const MixerRevisionFence writeFence{"mix", 92, 2, 1, 11};
   const MixerRoutingWrite sendWrite{writeFence, MixerSendOffset, 1, 2, MixerRouteControl::Send, 0.25};
   require(mixer->writeRoutingControl(sendWrite).outcome == MixerOutcome::Pending &&
@@ -471,11 +489,13 @@ void testRoutingBlockAndControlFences() {
           "live Send gate change did not queue");
   begin(34);
   require(mixer->routeSend(MixerSendOffset).amount == 0.25, "owned Send write was not consumed");
-  require(mixer->routeSend(MixerSendOffset).gate == 1 - 17.0 / (0.005 * 96000),
+  require(mixer->routeSend(MixerSendOffset).gate == 0,
           "a gate write skipped its owner-scoped ramp");
   mixer->routeRead(2, 2, samples.data(), samples.size());
   require(samples == std::array<double, 17>{}, "return input leaked into the next block");
   finish();
+  require(mixer->performedDynamicSend(MixerSendOffset).amount == 0.25,
+          "The observation missed the restored fixed control");
 
   auto remove = route;
   remove.mixer.fence = {"mix", 92, 3, 1, 12};
@@ -491,6 +511,8 @@ void testRoutingBlockAndControlFences() {
           "empty Room could not be removed");
   begin(51);
   require(finish() == 4 && mixer->routeCount() == 2, "empty Room removal was not heard");
+  require(mixer->performedDynamicSend(MixerSendOffset).incarnation == 0,
+          "The observation retained a removed Send");
 
   route.mixer.fence = {"mix", 92, 5, 2, 13};
   require(mixer->prepareRouting(route, "old").outcome == MixerOutcome::Unsupported,
@@ -502,6 +524,8 @@ void testRoutingBlockAndControlFences() {
           mixer->publish(route.mixer.fence).outcome == MixerOutcome::Pending,
           "fresh Room incarnation could not be prepared");
   begin(68);
+  require(!mixer->findColdControl("blue_route_send_1024_1") && mixer->findColdControl("blue_route_send_1024_2") &&
+          mixer->routeSend(MixerSendOffset).amount == 0.45, "fresh Send inherited old automation");
   require(mixer->completeBlock(false) == 0 && mixer->routeCount() == 2 &&
           mixer->inspect(route.mixer.fence).outcome == MixerOutcome::SessionEnded,
           "unperformed routing adoption left candidate state or a successful receipt");
@@ -525,6 +549,41 @@ void testRoutingDependencySchedule() {
   graph.sends[0].destination = 1;
   require(prepareMixerRoutingPlan(graph, chains, MixerMaxStrips, nullptr, error) != nullptr,
           "valid disabled tap was refused");
+
+  // A diamond fans into two returns, then converges at the last return before
+  // Master. A separate branch is unconstrained by the diamond. Display order
+  // and output-before-Send traversal break those ties, not numeric slots.
+  graph.strips = {{0, MixerRouteRole::Source, 4, 1},
+                  {1, MixerRouteRole::Master, MixerNoDestination, 1},
+                  {2, MixerRouteRole::Return, 1, 1},
+                  {5, MixerRouteRole::Return, 2, 1},
+                  {3, MixerRouteRole::Return, 2, 1},
+                  {4, MixerRouteRole::Return, 5, 1},
+                  {7, MixerRouteRole::Return, 2, 1}};
+  chains[4].clear();
+  chains[8] = {MixerSendOffset};
+  graph.sends = {{MixerSendOffset, 3, 1, true, 1, 1}};
+  route = prepareMixerRoutingPlan(graph, chains, 8, nullptr, error);
+  require(route && route->schedule == std::vector<uint16_t>{0, 7, 4, 3, 5, 2, 1},
+          "diamond producers, independent ties or Master were evaluated out of order");
+  std::swap(graph.strips[3], graph.strips[4]);
+  route = prepareMixerRoutingPlan(graph, chains, 8, nullptr, error);
+  require(route && route->schedule == std::vector<uint16_t>{0, 7, 4, 5, 3, 2, 1},
+          "changing display order did not deterministically break the diamond tie");
+  require(!prepareMixerRoutingPlan(graph, chains, 7, nullptr, error),
+          "a strip outside allocated capacity was accepted");
+  auto conflicting = graph;
+  conflicting.strips.back().slot = graph.strips.front().slot;
+  require(!prepareMixerRoutingPlan(conflicting, chains, 8, nullptr, error),
+          "conflicting strip slots were accepted");
+  auto repeatedTap = chains;
+  repeatedTap[9] = repeatedTap[8];
+  require(!prepareMixerRoutingPlan(graph, repeatedTap, 8, nullptr, error),
+          "a single Send owner could write twice");
+  auto backwards = graph;
+  backwards.strips[2].output = 4;
+  require(!prepareMixerRoutingPlan(backwards, chains, 8, nullptr, error),
+          "the diamond could feed an upstream producer");
 }
 
 void testRoutingReturnRemoval() {
@@ -534,7 +593,7 @@ void testRoutingReturnRemoval() {
   startup.chains.resize(MixerMaxSites);
   startup.routes.strips = {{0, MixerRouteRole::Source, 1, 1}, {1, MixerRouteRole::Master, MixerNoDestination, 1}};
   auto mixer = std::make_unique<MixerRevisionPublication>(26, startup);
-  require(mixer->bindRouteAudio(3, 17, {}) && mixer->start(96000, {}, {}, [](auto, const auto &, auto &, auto &) {
+  require(mixer->bindRouteAudio(3, 17) && mixer->start(96000, {}, {}, [](auto, const auto &, auto &, auto &) {
     return MixerOutcome::Prepared;
   }) && mixer->bind(), "could not start a routed processor fixture");
   const auto block = [&](uint64_t frame) {
@@ -574,6 +633,19 @@ void testRoutingReturnRemoval() {
   mixer->markMixerComplete();
   require(mixer->completeBlock(true) == 3 && mixer->routingStatus().mixer.draining == 0,
           "removed return held its discarded processor");
+
+  insert.graph.strips.back().incarnation = 2;
+  insert.mixer.fence = {"mix", 26, 4, 3, 4};
+  publish(insert, 68, "restore Room with fresh storage");
+  const MixerRevisionFence controlFence{"mix", 26, 5, 4, 5};
+  const MixerRoutingWrite stalePan{controlFence, 2, 1, 8, MixerRouteControl::Pan, 0.75};
+  require(mixer->writeRoutingControl(stalePan).outcome == MixerOutcome::Unsupported,
+          "the removed Room's control address was accepted by its replacement");
+  const MixerRoutingWrite restoredPan{controlFence, 2, 2, 1, MixerRouteControl::Pan, 0.25};
+  require(mixer->writeRoutingControl(restoredPan).outcome == MixerOutcome::Pending,
+          "the replacement Room could not acquire its controls");
+  require(block(85) == 0 && mixer->routeControls(2).pan == 0.25,
+          "the old lifetime overrode the replacement Room");
 }
 
 } // namespace

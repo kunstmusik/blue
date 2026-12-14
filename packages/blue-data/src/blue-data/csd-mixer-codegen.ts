@@ -53,6 +53,7 @@ import {
   emitRoutingOutput,
   emitRoutingSend,
   emitRoutingSendBindings,
+  emitRoutingStripControlBindings,
   liveRoutingStartupMarkers,
 } from './csd-live-routing';
 
@@ -241,9 +242,15 @@ export function emitMeterTaps(
 ): void {
   for (let ch = 0; ch < signalVars.length; ch++) {
     const vid = nextVarId();
-    lines.push(`kMeter_rms_${vid} rms ${signalVars[ch]}`);
+    // All mixer blocks have equal length. Average their mean squares over
+    // the same display window as the peak tap, taking one root per update.
+    lines.push(`kMeter_sum_${vid} init 0`);
+    lines.push(`kMeter_power_${vid} downsamp ${signalVars[ch]} * ${signalVars[ch]}, ksmps`);
+    lines.push(`kMeter_sum_${vid} += kMeter_power_${vid}`);
     lines.push(`kMeter_peak_${vid} maxk ${signalVars[ch]}, kMeterTrig, 1`);
     lines.push('if kMeterTrig == 1 then');
+    lines.push(`  kMeter_rms_${vid} = sqrt(kMeter_sum_${vid} / kMeterBlocks)`);
+    lines.push(`  kMeter_sum_${vid} = 0`);
     lines.push(`  chnset kMeter_rms_${vid}, "bm_meter_rms_${csdKey}_${ch}"`);
     lines.push(`  chnset kMeter_peak_${vid}, "bm_meter_peak_${csdKey}_${ch}"`);
     lines.push('endif');
@@ -742,6 +749,7 @@ function generatePerformedRouting(
       const level = channel.getLevelParameter();
       const fixedLevel = level.isAutomationEnabled() ? level.getFixedValue() : channel.getLevel();
       const levelControl =
+        program.routeParameter(level) ||
         (level.isAutomationEnabled() && existing?.getLevelParameter().getCompilationVarName()) ||
         String(fixedLevel === -Infinity ? -10000 : fixedLevel);
       // The live mixer uses the k-rate Csound ampdb implementation, which
@@ -755,7 +763,10 @@ function generatePerformedRouting(
         const layout = source
           ? resolveChannelLayout(data, existing, compileData.getAudioLayoutManifest(), true)
           : 'stereo-or-unknown';
-        const bindings = { startup: existing };
+        const bindings = {
+          startup: existing,
+          pan: program.routeParameter(channel.getPanParameter()),
+        };
         if (layout === 'mono') {
           const pre = slot * 2;
           observePanLayout(pre, `kRefStereo${pre} != 0 || kRefStereo${pre + 1} != 0`, lines);
@@ -824,7 +835,9 @@ export function generateBlueMixer(
   const stripSlot = (channel: Channel) => routing!.sites.get(channel)! / 2;
   let routeBranch = 'if';
   const openRoutedStrip = (channel: Channel) => {
-    lines.push(`${routeBranch} kMixRouteSlot == ${stripSlot(channel)} then`);
+    const slot = stripSlot(channel);
+    lines.push(`${routeBranch} kMixRouteSlot == ${slot} then`);
+    emitRoutingStripControlBindings(channel, slot, lines);
     routeBranch = 'elseif';
   };
 
@@ -875,6 +888,7 @@ export function generateBlueMixer(
     lines.push('kMeterSamples += ksmps');
     lines.push('if kMeterSamples >= kMeterWindow then');
     lines.push('  kMeterTrig = 1');
+    lines.push('  kMeterBlocks = kMeterSamples / ksmps');
     lines.push('  kMeterSamples = 0');
     lines.push('else');
     lines.push('  kMeterTrig = 0');
@@ -993,9 +1007,7 @@ export function generateBlueMixer(
   }
 
   // Process sub-channels
-  const subMeterKeys = emitMetering
-    ? buildSubChannelMeterKeys(routing ? Array.from(mixer.getSubChannels()) : subChannels)
-    : null;
+  const subMeterKeys = emitMetering && !routing ? buildSubChannelMeterKeys(subChannels) : null;
   for (const subChannel of subChannels) {
     const signalVars = routing
       ? routedSignals
@@ -1034,9 +1046,16 @@ export function generateBlueMixer(
       );
     }
     if (emitMetering) {
-      const subKey =
-        subMeterKeys?.get(subChannel) ?? `sub_${mixerSubChannelAlias(subChannel.getName())}`;
-      emitMeterTaps(subKey, signalVars, lines, nextMeterVarId);
+      if (routing) {
+        // Match dynamic returns: the native accumulator belongs to the slot's incarnation.
+        signalVars.forEach((signal, lane) => {
+          lines.push(`blueMixerRouteMeter kMixRouteSlot, ${lane}, ${signal}, kMeterTrig`);
+        });
+      } else {
+        const subKey =
+          subMeterKeys?.get(subChannel) ?? `sub_${mixerSubChannelAlias(subChannel.getName())}`;
+        emitMeterTaps(subKey, signalVars, lines, nextMeterVarId);
+      }
     }
     if (routing) emitRoutingOutput(signalVars, lines);
     else
@@ -1535,7 +1554,7 @@ function applyChannelPan(
   lines: string[],
   livePanner = false,
   modeChannel: string | null = null,
-  performed?: { startup: Channel | undefined },
+  performed?: { startup: Channel | undefined; pan?: string },
 ): void {
   if (signalVars.length < 2) {
     return;
@@ -1551,7 +1570,7 @@ function applyChannelPan(
         ? startup?.getCompilationVarName()
         : undefined
       : authored.getCompilationVarName();
-  const panVar = parameterVar(panParam, performed?.startup?.getPanParameter());
+  const panVar = performed?.pan ?? parameterVar(panParam, performed?.startup?.getPanParameter());
 
   if (layout === 'mono') {
     // Use the same Csound arithmetic for fixed and moving positions. Even

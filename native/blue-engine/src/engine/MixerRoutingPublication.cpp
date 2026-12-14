@@ -104,13 +104,20 @@ void MixerRevisionPublication::consumeRoutingWrites() noexcept {
       continue;
     if (write.kind == MixerRouteControl::Send || write.kind == MixerRouteControl::SendGate) {
       const auto *send = active_->routes->send(write.token);
-      if (send && send->incarnation == write.incarnation)
+      if (send && send->incarnation == write.incarnation) {
+        if (write.kind == MixerRouteControl::Send)
+          active_->sendAutomation[send->token - MixerSendOffset] = {};
         sendOverrides_[send->token - MixerSendOffset][write.kind == MixerRouteControl::SendGate] =
             {revision, write.value};
+      }
     } else {
       const auto *strip = active_->routes->strip(write.token);
-      if (strip && strip->incarnation == write.incarnation)
-        stripOverrides_[strip->slot][static_cast<size_t>(write.kind) - 1] = {revision, write.value};
+      if (strip && strip->incarnation == write.incarnation) {
+        const auto index = static_cast<size_t>(write.kind) - 1;
+        if (index < 2)
+          active_->stripAutomation[strip->slot][index] = {};
+        stripOverrides_[strip->slot][index] = {revision, write.value};
+      }
     }
   }
   routeRead_.store(end, std::memory_order_release);
@@ -120,9 +127,7 @@ uint64_t MixerRevisionPublication::routeBlockRevision() const noexcept {
   return audibleRevision_.load(std::memory_order_relaxed) + (adopting_ ? 1 : 0);
 }
 
-bool MixerRevisionPublication::bindRouteAudio(
-    uint32_t channelCount, uint32_t quantum,
-    const std::function<double *(const std::string &)> &createMeter) {
+bool MixerRevisionPublication::bindRouteAudio(uint32_t channelCount, uint32_t quantum) {
   constexpr size_t sampleCapacity = 128 * 1024 * 1024 / sizeof(double);
   if (!hasRouting() || !committed_->routes || !quantum || channelCount != startup_.routeChannels ||
       quantum > sampleCapacity / channelCount)
@@ -133,19 +138,9 @@ bool MixerRevisionPublication::bindRouteAudio(
   if (std::any_of(strips.begin(), strips.end(), [slots](const auto &strip) { return strip.slot >= slots; }))
     return false;
   routeAudio_.resize(slots * stripSamples);
+  // Dynamic meter lanes are native values. Only authored Csound taps need
+  // control channels and channel-cache bindings.
   routeMeters_.resize(slots * channelCount);
-  if (createMeter) {
-    for (size_t slot = 0; slot < slots; ++slot) {
-      if (committed_->routes->strip(slot))
-        continue; // Startup strips use their existing Csound meter programs.
-      for (size_t lane = 0; lane < channelCount; ++lane) {
-        const auto suffix = "route_" + std::to_string(slot) + "_" + std::to_string(lane);
-        auto &meter = routeMeters_[slot * channelCount + lane];
-        meter.rms = createMeter("bm_meter_rms_" + suffix);
-        meter.peak = createMeter("bm_meter_peak_" + suffix);
-      }
-    }
-  }
   routeSlots_ = static_cast<uint16_t>(slots);
   routeQuantum_ = quantum;
   return true;
@@ -172,7 +167,11 @@ bool MixerRevisionPublication::routeBegin() noexcept {
     for (const auto &send : active_->routes->graph.sends) {
       if (startupSite_[send.token] < 0) {
         const auto controls = routeSend(send.token, true);
-        updateGate(routeSendGates_[send.token - MixerSendOffset], send.incarnation, controls.gate);
+        auto &gate = routeSendGates_[send.token - MixerSendOffset];
+        // A newly installed parallel path starts from silence. Existing
+        // taps retain their ramp position, including through bypass.
+        if (gate.incarnation != send.incarnation) gate = {send.incarnation, 0};
+        updateGate(gate, send.incarnation, controls.gate);
       }
     }
   }
@@ -200,6 +199,11 @@ MixerRouteStrip MixerRevisionPublication::routeControls(size_t slot, bool target
     result.pan = values[1].value;
   if (values[2].revision == revision)
     result.gate = values[2].value;
+  const auto &lanes = active_->stripAutomation[slot];
+  if (validMixerRouteLevel(lanes[0].value))
+    result.levelDb = lanes[0].value;
+  if (lanes[1].value >= -1 && lanes[1].value <= 1)
+    result.pan = lanes[1].value;
   const auto &gate = routeStripGates_[slot];
   if (!target && gate.incarnation == strip->incarnation)
     result.gate = gate.current;
@@ -217,10 +221,19 @@ MixerRouteSend MixerRevisionPublication::routeSend(size_t token, bool target) co
     result.amount = values[0].value;
   if (values[1].revision == revision)
     result.gate = values[1].value;
+  const auto amount = active_->sendAutomation[token - MixerSendOffset].value;
+  if (amount >= 0 && amount <= 1)
+    result.amount = amount;
   const auto &gate = routeSendGates_[token - MixerSendOffset];
   if (!target && gate.incarnation == send->incarnation)
     result.gate = gate.current;
   return result;
+}
+
+MixerRouteSend MixerRevisionPublication::performedDynamicSend(size_t token) const noexcept {
+  if (!mixerVisited_ || token < MixerSendOffset || token >= MixerMaxEntries || startupSite_[token] >= 0)
+    return {0, MixerNoDestination, 0, false, 0, 0};
+  return routeSend(token);
 }
 
 double *MixerRevisionPublication::routeLane(size_t slot, size_t lane, size_t samples) noexcept {
@@ -257,13 +270,13 @@ void MixerRevisionPublication::routeMeter(size_t slot, size_t lane, const double
     return;
   const auto *strip = active_->routes->strip(slot);
   auto &meter = routeMeters_[slot * startup_.routeChannels + lane];
-  if (!strip || !meter.rms || !meter.peak)
+  if (!strip || strip->role != MixerRouteRole::Return)
     return;
   if (meter.incarnation != strip->incarnation) {
     meter.incarnation = strip->incarnation;
     meter.samples = 0;
     meter.squares = meter.maximum = 0;
-    *meter.rms = *meter.peak = 0;
+    meter.rms = meter.peak = 0;
   }
   for (size_t sample = 0; sample < samples; ++sample) {
     const double value = audio[sample];
@@ -274,11 +287,25 @@ void MixerRevisionPublication::routeMeter(size_t slot, size_t lane, const double
   }
   meter.samples += samples;
   if (trigger && meter.samples) {
-    *meter.rms = std::sqrt(meter.squares / meter.samples);
-    *meter.peak = meter.maximum;
+    meter.rms = std::sqrt(meter.squares / meter.samples);
+    meter.peak = meter.maximum;
     meter.samples = 0;
     meter.squares = meter.maximum = 0;
   }
+}
+
+uint64_t MixerRevisionPublication::readRouteMeter(size_t slot, double *rms, double *peak) const noexcept {
+  const auto *strip = slot < routeSlots_ && active_->routes ? active_->routes->strip(slot) : nullptr;
+  if (!strip || strip->role != MixerRouteRole::Return)
+    return 0;
+  const auto width = startup_.routeChannels;
+  for (size_t lane = 0; lane < width; ++lane) {
+    const auto &meter = routeMeters_[slot * width + lane];
+    const bool current = meter.incarnation == strip->incarnation;
+    rms[lane] = current && std::isfinite(meter.rms) ? meter.rms : 0;
+    peak[lane] = current && std::isfinite(meter.peak) ? meter.peak : 0;
+  }
+  return strip->incarnation;
 }
 
 } // namespace blue

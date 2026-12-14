@@ -108,3 +108,4 @@ export function decodeEngineCapabilitiesJson(json: string): EngineCapabilities {
   }
 }
 export const LIVE_MIXER_ROUTING_FEATURE = 'live-mixer-routing-v1';
+export const LIVE_MIXER_ROUTE_AUTOMATION_FEATURE = 'live-mixer-route-automation-v1';

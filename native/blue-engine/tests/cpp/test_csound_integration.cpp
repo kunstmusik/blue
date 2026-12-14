@@ -37,6 +37,116 @@ void require(bool condition, const std::string &message) {
   }
 }
 
+void checkStockScoreWakesWhenParked() {
+  using namespace blue;
+  using Kind = RuntimeScoreSharedKind;
+  using Result = RuntimeScoreSharedResultCode;
+  using Transport = RuntimeScoreWireTransport;
+  CsoundEngine engine;
+  require(engine.create() && engine.setOption("-+rtaudio=null -odac -d -m0") &&
+              engine.compileOrc(R"(sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets
+;@blue-score-shared-v1
+;@blue-score-shared-stock-v1
+chn_k "parked-level", 3
+instr 1
+  kLevel chnget "parked-level"
+  aLevel upsamp kLevel
+  outs aLevel, aLevel
+endin
+)") && engine.readScore("i 1 0 -1\nf 0 z"),
+          "Could not compile the stock Score fixture: " + engine.getLastError());
+  const auto readiness = engine.runtimeScoreSharedSnapshot({});
+  require(readiness.readiness == RuntimeScoreSharedReadiness::READY, "Stock Score is unavailable");
+  const RuntimeScoreOwner owner{4, readiness.owner.generation};
+  RuntimeScoreSharedCandidate candidate;
+  candidate.score = {owner, 1, 0, 0, 0, {{0, 60, false}}, {}, {}};
+  require(engine.publishRuntimeScoreShared(std::move(candidate)).code == Result::READY && engine.start(),
+          "Could not park the stock Score fixture: " + engine.getLastError());
+
+  const auto snapshot = [&] { return engine.runtimeScoreSharedSnapshot({owner, 0}); };
+  const auto waitFor = [&](auto predicate, const char *message) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!predicate()) {
+      require(std::chrono::steady_clock::now() < deadline, message);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  };
+  waitFor([&] { return snapshot().appliedRevision == 1; }, "The initial stock revision did not apply");
+  const auto submit = [&](uint64_t id, Kind kind) {
+    const auto observed = snapshot();
+    require(engine.controlRuntimeScoreShared({owner, id, observed.appliedRevision, observed.runToken, kind}).code ==
+                Result::READY,
+            "Stock transport control was not queued");
+  };
+  submit(1, Kind::PLAY);
+  waitFor([&] { return snapshot().frame > 0; }, "A parked stock Score did not wake for Play");
+  submit(2, Kind::PAUSE);
+  waitFor([&] { return snapshot().transport == Transport::PAUSED; }, "The stock Score did not pause");
+  const auto paused = snapshot().frame;
+  CsoundEngine::ChannelWriteReceipt write;
+  require(engine.setChannels({{"parked-level", 0.25}}, &write), "Could not queue the paused control write");
+  waitFor([&] { return engine.channelWriteProgress().drained.position == write.position; },
+          "The paused stock Score did not consume a channel write");
+  require(snapshot().frame == paused, "A paused control write consumed an audio block");
+  submit(3, Kind::RESUME);
+  waitFor([&] { return snapshot().frame > paused; }, "The paused stock Score did not wake on Resume");
+  submit(4, Kind::PAUSE);
+  waitFor([&] { return snapshot().transport == Transport::PAUSED; }, "The resumed stock Score did not pause again");
+  engine.stop();
+  require(!engine.isRunning(), "Stopping a paused stock Score did not terminate its performance");
+}
+
+void checkWideRoutingMeterUsesNativeValues() {
+  blue::CsoundEngine engine;
+  require(engine.create() && engine.setOption("-n -d -m0") && engine.compileOrc(R"(sr = 48000
+ksmps = 16
+nchnls = 256
+0dbfs = 1
+;@blue-live-mixer-v1
+;@blue-live-mixer-site
+;@blue-live-mixer-site
+;@blue-live-mixer-site
+;@blue-live-mixer-site
+;@blue-live-mixer-site
+;@blue-live-mixer-site
+;@blue-live-mixer-routing-v1 256
+;@blue-live-mixer-route-strip 0 0 1 1 0 0 1
+;@blue-live-mixer-route-strip 1 2 65535 1 0 0 1
+;@blue-live-mixer-route-strip 2 1 1 1 0 0 1
+instr 1
+  iRegistered blueMixerBind
+  kChanged blueMixerRouteBegin
+  aSignal = 0.25
+  blueMixerRouteMeter 2, 255, aSignal, 1
+  kCompleted blueMixerEnd
+endin
+)") && engine.readScore("i 1 0 -1\nf 0 z") && engine.start(),
+          "Could not start the wide routing mixer: " + engine.getLastError());
+  const auto channels = engine.getChannelBindings();
+  require(channels && std::none_of(channels->controlChannels.begin(), channels->controlChannels.end(),
+              [](const auto &entry) { return entry.first.rfind("bm_meter_", 0) == 0; }),
+          "Native route metering registered Csound control channels");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  auto snapshot = engine.getMeterValuesSnapshot();
+  while (!snapshot && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    snapshot = engine.getMeterValuesSnapshot();
+  }
+  require(snapshot && snapshot->nchnls == 256 && snapshot->channels.size() == 1,
+          "The wide meter snapshot did not expose exactly the active return");
+  const auto &meter = snapshot->channels.front();
+  require(meter.csdKey == "route_2_1" && meter.rms.size() == 256 && meter.rms[255] == 0.25 &&
+              meter.peak[255] == 0.25 && meter.rms[254] == 0,
+          "Native wide meter telemetry lost its route or lane");
+  engine.stop();
+}
+
 void checkSharedPlaybackOriginalHost() {
   const std::unique_ptr<blue::csound::CSOUND, blue::csound::csoundDestroy_t>
       instance(Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
@@ -3169,7 +3279,14 @@ int main(int argc, char **argv) {
     }
     if (mode == "--shared-playback-host-only") {
       if (!Loader::scoreHostApi() || !Loader::csoundGetSpout) return kCtestSkipReturnCode;
+#ifdef _WIN32
+      _putenv_s("BLUE_SHARED_PLAYBACK_TEST_PROFILE", "1");
+#else
+      setenv("BLUE_SHARED_PLAYBACK_TEST_PROFILE", "1", 1);
+#endif
       checkSharedPlaybackOriginalHost();
+      checkStockScoreWakesWhenParked();
+      checkWideRoutingMeterUsesNativeValues();
       checkSharedOrchestraHelperClock();
       checkSharedAllocationSuppression();
       checkSharedPlaybackAudibleFieldTime();

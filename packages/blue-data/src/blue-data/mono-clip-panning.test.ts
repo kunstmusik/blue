@@ -190,7 +190,7 @@ describe('mono clip panning mixer stage CSD (Spec 112 T072)', () => {
     const panStage = mixerText.indexOf('$BLUE_MIXER_CALC_PAN_GAINS(');
     const panApply = mixerText.indexOf('ga_bluemix_0_0 *= 1.4142135623730951 * k_pan_l');
     const outputGate = mixerText.indexOf('ga_bluemix_0_0 = ga_bluemix_0_0 * kMixGateState_1');
-    const meterTap = mixerText.indexOf('kMeter_rms_0 rms ga_bluemix_0_0');
+    const meterTap = mixerText.indexOf('kMeter_power_0 downsamp ga_bluemix_0_0');
     const parentRouting = mixerText.indexOf('ga_bluesub_Master_0\t+=\tga_bluemix_0_0');
 
     expect(sendTap).toBeGreaterThanOrEqual(0);

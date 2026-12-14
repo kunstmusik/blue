@@ -99,8 +99,11 @@ describe('CSD meter emission and MeterBindingMap', () => {
     expect(result.csdText).toContain('kMeterSamples += ksmps');
     expect(result.csdText).toContain('if kMeterSamples >= kMeterWindow then');
 
-    // Verify CSD text has meter taps with maxk and rms
-    expect(result.csdText).toMatch(/kMeter_rms_\d+ rms ga_bluemix_0_0/);
+    expect(result.csdText).toContain('kMeterBlocks = kMeterSamples / ksmps');
+    expect(result.csdText).toContain('sqrt(kMeter_sum_0 / kMeterBlocks)');
+    expect(result.csdText).toMatch(
+      /kMeter_power_\d+ downsamp ga_bluemix_0_0 \* ga_bluemix_0_0, ksmps/,
+    );
     expect(result.csdText).toMatch(/kMeter_peak_\d+ maxk ga_bluemix_0_0, kMeterTrig, 1/);
     expect(result.csdText).toContain('chnset kMeter_rms_');
     expect(result.csdText).toContain('"bm_meter_rms_0_0"');

@@ -813,6 +813,22 @@ std::unique_ptr<MixerRevisionPublication::RenderPlan> MixerRevisionPublication::
     for (const auto &port : coldPorts_[next->coldRack[token]].numeric)
       next->automationPorts.emplace_back(port.name, port.pointer);
   }
+  if (next->routes) {
+    for (const auto &strip : next->routes->graph.strips) {
+      if (compiledRouteSlots_[strip.slot])
+        continue;
+      const auto suffix = std::to_string(strip.slot) + "_" + std::to_string(strip.incarnation);
+      auto &ports = next->stripAutomation[strip.slot];
+      next->automationPorts.emplace_back("blue_route_level_" + suffix, &ports[0].value);
+      next->automationPorts.emplace_back("blue_route_pan_" + suffix, &ports[1].value);
+    }
+    for (const auto &send : next->routes->graph.sends) {
+      if (startupSite_[send.token] < 0)
+        next->automationPorts.emplace_back(
+            "blue_route_send_" + std::to_string(send.token) + "_" + std::to_string(send.incarnation),
+            &next->sendAutomation[send.token - MixerSendOffset].value);
+    }
+  }
   std::sort(next->automationPorts.begin(), next->automationPorts.end(),
             [](const auto &a, const auto &b) { return a.first < b.first; });
   failure = MixerOutcome::Prepared;

@@ -45,4 +45,32 @@ int main() {
   reordered.observeReceipt({0, 1, 8});
   reordered.observeReceipt({0, 0, 9});
   check(reordered.read(0, 0).overflow, "Misordered receipts were accepted");
+
+  constexpr uint16_t token = 1024;
+  blue::SharedPlaybackCapture traced(2, 2, 6, token);
+  check(traced.sendToken() == token && !capture.sendToken(), "Unexpected Send selection");
+  traced.observeBlock(0, first, {0, 0});
+  traced.observeBlock(2, second, {1, 0.5});
+  traced.observeBlock(4, second, {1, 0.5});
+  traced.observeBlock(6, second, {1, 0.375});
+  traced.observeBlock(8, second, {2, 0.375});
+  traced.observeBlock(10, second, {0, 0});
+  check(traced.read(0, 0).sendChanges.empty(), "An incomplete Send observation became visible");
+  traced.close();
+  const auto sendChanges = traced.read(0, 0).sendChanges;
+  check(sendChanges.size() == 5 &&
+        sendChanges[0].frame == 0 && sendChanges[0].incarnation == 0 && sendChanges[0].amount == 0 &&
+        sendChanges[1].frame == 2 && sendChanges[1].incarnation == 1 && sendChanges[1].amount == 0.5 &&
+        sendChanges[2].frame == 6 && sendChanges[2].incarnation == 1 && sendChanges[2].amount == 0.375 &&
+        sendChanges[3].frame == 8 && sendChanges[3].incarnation == 2 && sendChanges[3].amount == 0.375 &&
+        sendChanges[4].frame == 10 && sendChanges[4].incarnation == 0 && sendChanges[4].amount == 0,
+        "Send changes lost their effective block, incarnation or amount");
+
+  blue::SharedPlaybackCapture shortTrace(2, 2, 1, token);
+  shortTrace.observeBlock(0, first, {1, 0.5});
+  shortTrace.observeBlock(2, second, {1, 0.375});
+  shortTrace.close();
+  const auto incomplete = shortTrace.read(0, 0);
+  check(incomplete.overflow && incomplete.sendChanges.empty(),
+        "Overflow published a partial Send observation");
 }

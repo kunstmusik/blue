@@ -6,7 +6,7 @@ import {
   type LiveMixerRouteSend,
 } from '../mixer/live-mixer-plan';
 import { buildLiveRoutingPlan, projectLiveRoutingMixer } from '../mixer/live-routing-plan';
-import { type Mixer, buildSubChannelMeterKeys, mixerSubChannelAlias } from '../mixer/mixer';
+import { type Mixer, mixerSubChannelAlias } from '../mixer/mixer';
 import type { BlueMixerGateContext } from './csd-mixer-codegen';
 
 const stripRoles = { source: 0, return: 1, master: 2 } as const;
@@ -42,7 +42,6 @@ export function buildLiveRoutingManifest(
       (channel) => [channel.getRuntimeIdentity(), plan.sites.get(channel)! / 2] as const,
     ),
   );
-  const meterKeys = buildSubChannelMeterKeys(Array.from(mixer.getSubChannels()));
   const ordinals = { source: 0, return: 0, master: 0 };
   if (
     channels.some((channel) => {
@@ -98,7 +97,7 @@ export function buildLiveRoutingManifest(
           ? String(channelIds.get(channel))
           : role === 'master'
             ? 'sub_Master'
-            : meterKeys.get(channel)!,
+            : `route_${slots.get(id)!}_1`,
     };
   });
   const dependencies = new Set(mixer.getSubChannelDependencies());
@@ -127,11 +126,21 @@ export function includeCompiledRoutingIngress(
   const aliases = new Set(
     Array.from(orchestra.matchAll(/\bga_bluesub_([A-Za-z0-9_]+)_\d+\b/g), (match) => match[1]!),
   );
+  const declared = new Set<string>();
   for (const { role, name, id } of manifest.strips) {
-    if (role === 'source' || already.has(id)) continue;
-    if (names.has(name) || aliases.has(mixerSubChannelAlias(name))) already.add(id);
+    if (role === 'source') continue;
+    const alias = mixerSubChannelAlias(name);
+    declared.add(alias);
+    if (names.has(name) || aliases.has(alias)) already.add(id);
   }
-  return Object.freeze({ ...manifest, namedIngress: Object.freeze([...already]) });
+  const unmappedIngress = [...aliases]
+    .filter((alias) => !declared.has(alias))
+    .map((alias) => `ga_bluesub_${alias}_0`);
+  return Object.freeze({
+    ...manifest,
+    namedIngress: Object.freeze([...already]),
+    ...(unmappedIngress.length && { unmappedIngress: Object.freeze(unmappedIngress) }),
+  });
 }
 
 export function liveRoutingStartupMarkers(
@@ -164,6 +173,41 @@ export function emitRoutingOutput(signals: readonly string[], lines: string[]): 
   }
 }
 
+/** Apply changed committed values only. The unchanged compiled channels remain
+ * authoritative for previews and block-clock automation. */
+export function emitRoutingStripControlBindings(
+  channel: Channel,
+  slot: number,
+  lines: string[],
+): void {
+  const level = channel.getLevelParameter().getCompilationVarName();
+  const pan = channel.getPanParameter().getCompilationVarName();
+  if (!level && !pan) return;
+  lines.push(
+    `kMixCommittedRole, kMixCommittedLevel, kMixCommittedPan, kMixCommittedGate blueMixerRouteControls ${slot}`,
+  );
+  if (level) {
+    const initial = channel.getLevel() === -Infinity ? -10000 : channel.getLevel();
+    lines.push(
+      `kMixPriorLevel${slot} init ${initial}`,
+      'kMixCommittedLevel = max(kMixCommittedLevel, -10000)',
+      `if kMixCommittedLevel != kMixPriorLevel${slot} then`,
+      `  ${level} = kMixCommittedLevel`,
+      `  kMixPriorLevel${slot} = kMixCommittedLevel`,
+      'endif',
+    );
+  }
+  if (pan) {
+    lines.push(
+      `kMixPriorPan${slot} init ${channel.getPan()}`,
+      `if kMixCommittedPan != kMixPriorPan${slot} then`,
+      `  ${pan} = kMixCommittedPan`,
+      `  kMixPriorPan${slot} = kMixCommittedPan`,
+      'endif',
+    );
+  }
+}
+
 /** One table entry keeps the same compiled controls however the Send is routed. */
 export function emitRoutingSendBindings(
   manifest: LiveMixerRoutingManifest,
@@ -181,17 +225,27 @@ export function emitRoutingSendBindings(
   for (const { token, id, amount, amountChannel } of manifest.sends) {
     const index = token - liveMixerEffectCapacity;
     let state = gate(id);
+    lines.push(
+      `kMixCommittedSendTarget, kMixCommittedSendAmount, kMixCommittedSendGate blueMixerRouteSend ${token}`,
+    );
+    if (amountChannel) {
+      lines.push(
+        `kMixPriorSendAmount${index} init ${amount}`,
+        `if kMixCommittedSendTarget >= 0 && kMixCommittedSendAmount != kMixPriorSendAmount${index} then`,
+        `  ${amountChannel} = kMixCommittedSendAmount`,
+        `  kMixPriorSendAmount${index} = kMixCommittedSendAmount`,
+        'endif',
+      );
+    }
     if (state === undefined) {
-      // A disabled startup Send still owns its original amount binding. Its
-      // gate starts closed and begins tracking targets if later enabled.
+      // Disabled startup Sends keep their compiled controls for later reactivation.
       state = `kMixDisabledSendGate${index}`;
       lines.push(`${state} init 0`);
-      lines.push(
-        `kMixInactiveTarget, kMixInactiveAmount, kMixInactiveGate blueMixerRouteSend ${token}`,
-      );
-      lines.push(`${state} += limit(kMixInactiveGate - ${state}, -${gateStep}, ${gateStep})`);
+      lines.push(`${state} += limit(kMixCommittedSendGate - ${state}, -${gateStep}, ${gateStep})`);
     }
-    lines.push(`kMixStartupSendGain[${index}] = ${amountChannel ?? amount} * ${state}`);
+    lines.push(
+      `kMixStartupSendGain[${index}] = ${amountChannel ?? 'kMixCommittedSendAmount'} * ${state}`,
+    );
   }
 }
 

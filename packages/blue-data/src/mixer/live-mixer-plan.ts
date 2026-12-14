@@ -133,7 +133,7 @@ export interface LiveMixerRouteStrip {
   readonly pan: number;
   /** Initial output gate target. */
   readonly gate: 0 | 1;
-  /** Csound meter key shared with the ordinary mixer. */
+  /** Meter key used by the installed mixer, including the initial return incarnation. */
   readonly meterKey: string;
 }
 
@@ -161,6 +161,8 @@ export interface LiveMixerRoutingManifest {
   readonly version: 1;
   /** Strip identities for named ingress that the installed source code can still address. */
   readonly namedIngress: readonly string[];
+  /** Lane-zero symbol names for compiled writes without a startup strip. */
+  readonly unmappedIngress?: readonly string[];
   /** Startup strips, in authored order with their fixed startup slots. */
   readonly strips: readonly LiveMixerRouteStrip[];
   /** Startup Sends with tokens and their initial controls. */

@@ -26,6 +26,7 @@ import {
   LIVE_MIXER_CAPACITY_FEATURE,
   LIVE_MIXER_REVISION_FEATURE,
   LIVE_MIXER_ROUTING_FEATURE,
+  LIVE_MIXER_ROUTE_AUTOMATION_FEATURE,
   LIVE_ORCHESTRA_FEATURE,
   LIVE_ORCHESTRA_STRUCTURAL_FEATURE,
   RUNTIME_SCORE_FEATURE,
@@ -749,6 +750,13 @@ export class EngineClient {
     } catch (error) {
       return { ok: false, message: String(error), uncertain: true };
     }
+  }
+
+  supportsLiveMixerRouteAutomation(): boolean {
+    return (
+      this.supportsLiveMixerRouting() &&
+      this.featureGuard(LIVE_MIXER_ROUTE_AUTOMATION_FEATURE, 'Live mixer route automation').ok
+    );
   }
 
   supportsLiveMixerRouting(): boolean {

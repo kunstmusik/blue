@@ -8,6 +8,7 @@
 #include <functional>
 #include <deque>
 #include <memory>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -70,13 +71,17 @@ public:
   MixerRoutingStatus routingStatus();
   MixerRevisionReceipt prepareRouting(MixerRoutingCandidate candidate, std::string_view wireBytes);
   MixerRevisionReceipt writeRoutingControl(const MixerRoutingWrite &write);
-  bool bindRouteAudio(uint32_t channelCount, uint32_t quantum,
-                      const std::function<double *(const std::string &)> &createMeter);
+  bool bindRouteAudio(uint32_t channelCount, uint32_t quantum);
+  size_t routeMeterSlots() const noexcept { return routeSlots_; }
+  uint32_t routeMeterChannels() const noexcept { return startup_.routeChannels; }
+  uint64_t readRouteMeter(size_t slot, double *rms, double *peak) const noexcept;
   bool routeBegin() noexcept;
   size_t routeCount() const noexcept;
   int routeSlot(size_t ordinal) const noexcept;
   MixerRouteStrip routeControls(size_t slot, bool target = false) const noexcept;
   MixerRouteSend routeSend(size_t token, bool target = false) const noexcept;
+  // Only for the opt-in performance observation after completing this block.
+  MixerRouteSend performedDynamicSend(size_t token) const noexcept;
   void routeSeed(size_t slot, size_t lane, const double *audio, size_t samples) noexcept;
   void routeRead(size_t slot, size_t lane, double *audio, size_t samples) noexcept;
   void routeAdd(size_t slot, size_t lane, const double *audio, size_t samples) noexcept;
@@ -160,6 +165,11 @@ private:
     std::array<bool, MixerSendOffset> coldStereo{};
     std::array<bool, MixerSendOffset> coldInstrument{};
     std::vector<uint16_t> coldFresh;
+    // Values belong to this publication. Only the performance thread writes
+    // them, including when a fixed-value write takes back an automated lane.
+    struct RouteLane { double value = std::numeric_limits<double>::quiet_NaN(); };
+    mutable std::array<std::array<RouteLane, 2>, MixerMaxStrips> stripAutomation;
+    mutable std::array<RouteLane, MixerSendOffset> sendAutomation;
     std::vector<std::pair<std::string, double *>> automationPorts;
     std::vector<std::vector<Operation>> sites;
     std::vector<FadeOut> fadeOuts;
@@ -246,8 +256,8 @@ private:
     double current = 1;
   };
   struct RouteMeter {
-    double *rms = nullptr;
-    double *peak = nullptr;
+    double rms = 0;
+    double peak = 0;
     uint64_t incarnation = 0;
     uint64_t samples = 0;
     double squares = 0;
