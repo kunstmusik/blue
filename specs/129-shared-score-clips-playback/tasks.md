@@ -4,6 +4,15 @@
 
 Paths are relative to the repository root. Files for shared playback that do not yet exist are created by their named tasks. A `[P]` task can proceed alongside other indicated tasks when its phase prerequisites are satisfied. Story tests establish a failure before the corresponding change and run again after integration.
 
+## Implementation closeout
+
+The packaged workload and raw CoreAudio observation path are in place.
+The [workload procedure](quickstart.md#prepare-and-verify-the-packaged-workload)
+describes the device alignment and inconclusive cases. T043 and T046 now
+map to the [physical audio qualification](../../docs/desktop-audio-qualification.md#physical-audio).
+That check retains driver observation and matched packaged runs on all
+three platforms.
+
 ## Phase 1 · Setup
 
 Create portable musical fixtures and an independent comparator before changing scheduling behavior.
@@ -100,10 +109,8 @@ Resolve the wire contract, source ownership, independent render oracle, master o
 Qualify the full release through normal entry points, precise offline evidence and controlled output hardware.
 
 - [X] T042 [P] Make shared null-backend synth/audio/negative controls fail-required on all three stock-Csound platforms in `.github/workflows/audio-clip-correctness.yml`. Check the old interfaces and exact master, export only synthetic diagnostics, and keep ordinary correctness independent of wall-clock thresholds.
-- [ ] T043 [P] Add the opt-in packaged device workload and counters in `packages/blue-app/src/main/shared-playback.performance.test.ts` and `scripts/run-performance-tests.mjs`, using a real driver timestamp/xrun observation adapter in `native/blue-engine/tests/cpp/shared_playback_device_probe.cpp` or a validated external driver trace aligned to the same native frames. Measure the device callback directly. Register the case count, actual device callback period and timestamp/xrun instrumentation, raw frame evidence and inconclusive conditions according to `docs/performance-testing.md`.
 - [X] T044 [P] Document shipped controls, eligibility and the two lifetime policies in `docs/manual/clips.qmd`, `docs/manual/rendering.qmd` and `docs/manual/settings.qmd`. Cover per-Track/immediate/Return All, silent Stop All versus Transport Stop, legacy fallback, retained tails, local preference and slower-than-realtime disk rendering.
 - [X] T045 Run all feature tests, normal browser suite, app main build, native integration, `pnpm test`, `pnpm lint`, manual build and package-input verification. Record build identifiers and results in `specs/129-shared-score-clips-playback/quickstart.md`. Compare docked/detached feedback and exercise the actual packaged entry points.
-- [ ] T046 On packaged macOS arm64, Windows x64 and Linux x64 run `specs/129-shared-score-clips-playback/contracts/parity.md` at 44.1 and 48 kHz in each lifetime, eight passes per profile. Attach device/backend, buffer, deadlines, xruns, continuity, master null and clean-CSD replay evidence to `specs/129-shared-score-clips-playback/quickstart.md`. Advertise shared eligibility only for qualified combinations.
 
 ## Dependencies and execution order
 
@@ -111,7 +118,7 @@ Qualify the full release through normal entry points, precise offline evidence a
 - US1 is the first release increment. Its four independent regression suites can be authored together. Implement native admission/ownership before relying on new status in the bridge. Wire the actual engine setting and workbench controls before accepting T022.
 - US2 and US3 build on the US1 performance. T023/T024 and T029/T030 can proceed in parallel. Serialize T027, T031 and T032 where they edit shared native session files. US2 uses the single-Track Score seek/loop controls delivered in T016. T031 adds the independent Clips-first and scene-group cases.
 - US4's verification tasks can run after US1. Its cancellation, settings and fallback work can proceed alongside the other stories on disjoint files. Coordinate shared edits to the main coordinator, bridge and Clip controller. Complete all four stories before the packaged release run.
-- T042–T044 have independent owners once the corresponding feature paths exist. T045 integrates their outputs. T046 uses packaged artifacts from T045. A passing hosted CI job supplies functional evidence. Physical-device qualification has its own verdict.
+- T042–T044 have independent owners once the corresponding feature paths exist. T045 integrates their outputs. Use the final candidate packages for the physical audio qualification.
 
 ### Parallel examples by story
 

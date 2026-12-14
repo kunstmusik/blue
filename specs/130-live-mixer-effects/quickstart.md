@@ -1,5 +1,24 @@
 # Validate live mixer editing
 
+## Implementation closeout
+
+The [edit verifier](../../packages/blue-app/src/test-support/live-mixer-device-edits.ts)
+tracks native audible order and project-history revision separately. Its
+[regression cases](../../packages/blue-app/src/main/live-mixer-device-edits.test.ts)
+exercise nonconsecutive revisions, late acknowledgements and rejected edits.
+
+On 2026-12-14, the macOS arm64 Release sidecar rebuilt from `add04245b`
+passed all 42 native Release tests against double-precision Csound 7.1.0
+at `d0a1283ef`. The 146 app cases passed with dummy audio and included
+live mixer transitions compared against independent disk output. Hosted
+correctness passed at the same Blue revision. [Audio correctness workflow](https://github.com/kunstmusik/blue/actions/runs/49209908991)
+
+Record stable-candidate build and functional results under
+[candidate verification](../../docs/desktop-audio-qualification.md#candidate-verification).
+Matched physical runs and the historically silent output buffer remain in
+[physical audio qualification](../../docs/desktop-audio-qualification.md#physical-audio) and
+[macOS audio investigations](../../docs/desktop-audio-qualification.md#macos-audio-investigations).
+
 ## Reproduce the existing evidence now
 
 From the repository root, use a stock **double-precision Csound 7** library and its matching plugins. Set `CSOUND_LIB` to the native shared-library path. The [probe guide](probes/README.md) includes the fixture inputs, prerequisites, commands, hashes and negative controls. The two probes are independent of a Spec 130 application build.

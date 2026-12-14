@@ -1,10 +1,13 @@
 # Shared Score and Clips playback
 
-**Spec 129** · **Release** Blue 3.0.0 · **Branch** `codex/clip-launcher` · **Created** 2026-12-07 · **Status** Implemented for device qualification
+**Spec 129** · **Release** Blue 3.0.0 · **Branch** `codex/clip-launcher` · **Created** 2026-12-07 · **Status** Implementation closed, stable qualification pending
 
 A composer can improvise on a Track while its arrangement keeps advancing. Launching a Clip selects what feeds that Track. **Return to Score** rejoins the written music at the current playhead. The rest of the project keeps its timing, routing and sound. Both actions must work in **Render on Play** and **Always On**.
 
-Desktop playback uses the shared engine for Score and Clips. Physical output qualification remains open in [T043 and T046](tasks.md).
+Desktop playback uses the shared engine for Score and Clips. Implementation
+is closed with [automated playback and render evidence](quickstart.md#implementation-closeout).
+The [stable 3.0.0 checklist](../../docs/desktop-audio-qualification.md#physical-audio) tracks physical
+output qualification for SC-005.
 
 ## User Scenarios & Testing
 
@@ -99,4 +102,4 @@ Blue's Java Score and disk render actions establish ordinary playback, project s
 
 - The tracked scheduler requires a fixed tempo and supported instrument events and file-backed Tracks with verifiable timing. Track-free projects use Csound's score performer and support its wider syntax, including sections and their tempo statements. Eligibility is visible at the point of use.
 - Render on Play is the initial application-wide choice. Right-click Project Audio Power or use Settings → Realtime Render → Project Audio Mode to choose Render on Play or Always On. The choice describes how long audio remains active. Offline render-and-play is available in either mode.
-- Capture into the Score, unrestricted live instrument/effect graph editing, full Blue Live engine consolidation and stopped-transport external-input expansion are separate work. Existing Blue Live and audition retain exclusive operation where currently required. All four stories are covered by this specification. Physical output qualification remains open.
+- Capture into the Score, unrestricted live instrument/effect graph editing, full Blue Live engine consolidation and stopped-transport external-input expansion are separate work. Existing Blue Live and audition retain exclusive operation where currently required. All four stories are covered by this specification.

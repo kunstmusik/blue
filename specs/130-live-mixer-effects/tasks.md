@@ -4,7 +4,17 @@
 
 Paths start at the repository root. Tasks name both existing integration points and new feature-local files to create. `[P]` identifies work on disjoint files that can proceed after the indicated prerequisites. All four stories are release requirements. The first story alone is an independently demonstrable MVP.
 
-> Checked tasks retain their original implementation and verification record. The 10 ms edit policy supersedes the earlier zero-input drain and warm removal Undo in T023–T032, T039, T042, T047, T054 and related regression evidence. Use the [current data model](data-model.md) and [quickstart](quickstart.md) when qualifying those operations again. Existing physical qualification tasks remain open.
+> Checked tasks retain their original implementation and verification record. The 10 ms edit policy supersedes the earlier zero-input drain and warm removal Undo in T023–T032, T039, T042, T047, T054 and related regression evidence. Use the [current data model](data-model.md) and [quickstart](quickstart.md) when qualifying those operations again. Physical audio qualification for stable 3.0.0 is tracked in the release checklist.
+
+## Implementation closeout
+
+T046's verifier implementation and regression tests are complete. The
+remaining paired device runs from T038 and T046 are tracked under
+[physical audio](../../docs/desktop-audio-qualification.md#physical-audio), and the final build,
+functional and documentation checks from T040 are tracked under
+[candidate verification](../../docs/desktop-audio-qualification.md#candidate-verification).
+The 256-frame dropout is tracked under
+[macOS audio investigations](../../docs/desktop-audio-qualification.md#macos-audio-investigations).
 
 ## Phase 1 — Set up independent evidence
 
@@ -71,9 +81,7 @@ Paths start at the repository root. Tasks name both existing integration points 
 - [x] T035 Extend the independent performed-reference exporter in `packages/blue-data/src/blue-data/shared-playback-reference.ts` and shipping capture in `native/blue-engine/src/engine/SharedPlaybackCapture.h` to record actual mixer actions across all playback modes. Replay accepted frames/order in one stock CSD with explicit independent calls. Compare full precision, frame count, both stereo and qualified wider channels, automation, saved fresh starts, edited performance and full tails. Drive all deliberate negative controls in `packages/blue-app/src/main/live-mixer-parity.integration.test.ts`.
 - [x] T036 Run native correctness with the production artifact on macOS, Windows and Linux, including negative/recovery cases, transport modes, layout transitions, rapid revisions and bounded resource counts. Register the native suites in `native/blue-engine/tests/cpp/CMakeLists.txt` and the app fixtures in `packages/blue-app/src/main/live-mixer-parity.integration.test.ts`. Keep functional workloads in ordinary CI. Record engine/runtime capabilities and any untested profile in `specs/130-live-mixer-effects/quickstart.md`.
 - [x] T037 [P] Add opt-in paired edit workload and evidence capture in `packages/blue-app/src/main/live-mixer.performance.test.ts` and `scripts/run-performance-tests.mjs`. Compare 48 stateful inserts at 48 kHz/64 against direct calls, measure ready/apply latency, callback p99/worst, underruns, sample continuity and retained resources during real structural edits. Follow `docs/performance-testing.md`.
-- [ ] T038 Run T037 via `pnpm --filter @blue/app test:performance:engine` and the matching packaged app on physical outputs on macOS, Windows and Linux. Cover the device-admitted Score, Clips and shared profiles and both applicable lifetimes. Measure the driver callback, including deadlines through edits. Record environment, raw measurement location, reference hashes, callback results at 512 frames and the smallest supported test buffer, and a verdict per OS in `specs/130-live-mixer-effects/quickstart.md`. Apply SC-004. Missing hardware or inconclusive results leave this task open.
 - [x] T039 [P] Document live gestures, tail limit, undo-before/after-retirement, saved-vs-audible recovery and operation scope in `docs/manual/mixer.qmd` and `docs/manual/clips.qmd`; validate terminology against the actual Mixer. Record the Spec 129 behavior superseded by this feature in the Spec 130 guide.
-- [ ] T040 Run package builds, native unit/integration, renderer/browser, data API documentation, workspace tests/lint and whitespace checks from `specs/130-live-mixer-effects/quickstart.md`. Link the actual proof for SC-001–SC-004, verify every required platform/operation, and record closure in `specs/130-live-mixer-effects/spec.md` only after qualification.
 
 ## Dependencies and execution order
 
@@ -104,11 +112,10 @@ The trailing review labels record the finding that originally prompted each task
 - [x] T043 Recover the running Mixer after a lost acknowledgement or stale audible base in `live-mixer-reconciliation.ts`. Query the actual adopted revision and owners, reconcile a later independent authored edit, and exercise a delayed receipt with two subsequent commits without replaying a stale graph per FR-010 and FR-011 (partial).
 - [x] T044 Qualify string and numeric ownership in the performed Mixer, native tail freeze and live editor paths. Exercise a file-selector value, a moved effect, removal, Undo and two copies with matching internal widget IDs, including a stale write and current-position automation per FR-008 and US2/AC2 (partial).
 - [x] T045 Exercise a mute/solo ramp and source handoff on the same engine block as a move across a send. Check initial gate values, dry, return and Master PCM, meter mapping and continuing voices against independently ordered calls per FR-003, FR-005 and SC-002 (partial).
-- [ ] T046 Fix the physical-device verifier to compare native audible order separately from project-history revisions, and report active/draining counts, ownership and sample frame on warm edits. Test a nonconsecutive document revision, delayed acknowledgement and failed adoption, then collect the paired physical results in T038 per FR-011 and SC-004 (contradicts).
 - [x] T047 Align the Mixer and Clips manual with the operations actually audible on the shipping profiles, including a first-time insert and Undo after tail expiry. Check the final instructions against the same production path used by the device candidate per US2, US4 and T039 (contradicts).
 
 
-## Remaining qualification evidence
+## Evidence before release qualification
 
 - **T024, T026 and T036** passed with production Blue Engine and stock Csound
   on macOS arm64, Windows x64 and Linux x64. Each run reclaimed DSP slots
@@ -119,9 +126,9 @@ The trailing review labels record the finding that originally prompted each task
   active and draining counts, and the original sample frame.
   [Regression tests](../../packages/blue-app/src/main/live-mixer-device-edits.test.ts)
   cover skipped document revisions, late observations, stale bases and rejected edits.
-- **T038, T040 and T046** remain open. The Mac speaker trial recorded a
-  256-frame gap with the direct mixer. Windows and Linux still need paired
-  physical measurements. [Device results and procedure](quickstart.md#physical-device-acceptance)
+- The Mac speaker trial recorded a 256-frame gap with the direct mixer.
+  The final candidate still needs paired physical measurements on macOS,
+  Windows and Linux. [Device results and procedure](quickstart.md#physical-device-acceptance)
 
 ## Phase 9: Convergence
 

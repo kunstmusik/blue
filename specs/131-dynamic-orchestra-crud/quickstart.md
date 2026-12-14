@@ -1,8 +1,9 @@
 # Validate dynamic Orchestra CRUD
 
 Run from the clip-launcher worktree root. Development and packaged builds
-negotiate live Orchestra edits for compatible sessions. Physical device and
-desktop qualification remains open.
+negotiate live Orchestra edits for compatible sessions. The
+[stable 3.0.0 checklist](../../docs/desktop-audio-qualification.md)
+tracks physical device and native desktop qualification.
 
 ## Implementation closeout
 
@@ -16,11 +17,17 @@ The workspace tests, lint, data build and API docs, app main and renderer builds
 and whitespace check passed. See [structural verification](#structural-verification)
 for the playback matrix and independent render results.
 
-### Release qualification still open
+On 2026-12-14, the macOS arm64 Release sidecar rebuilt from `add04245b`
+passed all 42 native Release tests, including `MeteringBenchmarkSoak`,
+with double-precision Csound 7.1.0 at `d0a1283ef`. This follows the earlier
+benchmark failure recorded under [local validation limits](#local-validation-limits).
+The 146 app cases included the live Orchestra workflow and independent
+render comparisons with dummy audio. Hosted correctness passed at the
+same Blue revision. [Audio correctness workflow](https://github.com/kunstmusik/blue/actions/runs/49209908991)
 
-- **SC-003 · T061, T081, T085.** Check physical keyboard and native IME input in the main, detached and Track editors on macOS, Windows and Linux. Exercise all four stories in both engine modes.
-- **SC-004 · T062, T080, T085.** Collect matched packaged runs for the 12 platform, rate and buffer combinations using the [device protocol](contracts/parity.md#opt-in-device-runs). Retain the raw traces and render comparisons. Resolve and rerun the [metering benchmark failure](#local-validation-limits) separately.
-- **T063, T081.** Review that evidence and repeat the compatibility and release checks with the default negotiation in packaged builds.
+The [stable 3.0.0 checklist](../../docs/desktop-audio-qualification.md) tracks remaining native
+desktop verification for SC-003, the physical matrix for SC-004 and
+packaged capability, fallback and build checks on the final candidate.
 
 Keep the raw CoreAudio recording when a PCM mismatch prevents generation
 of `driver.json`. The verifier checks those raw samples first, records

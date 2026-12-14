@@ -1,6 +1,8 @@
 # Validate shared Score and Clips playback
 
-**Release target** Blue 3.0.0. These scenarios are the acceptance procedure for Spec 129. Physical device qualification remains open.
+**Release target** Blue 3.0.0. These scenarios are the acceptance procedure
+for Spec 129. Track the remaining stable release checks under
+[physical audio qualification](../../docs/desktop-audio-qualification.md#physical-audio).
 
 ## Try a clip while Score is playing
 
@@ -178,6 +180,30 @@ In both modes, launch a Clip from rest. Other Tracks are quiet. Join Score at th
 - With project audio off, use **Render to Disk and Play** (Shift+F9) on a project whose DSP exceeds realtime, or a deterministic deliberately paced equivalent for CI. Verify requested duration, whole-project versus selected range and tail in the completed file, which plays at normal speed. Repeat with an idle resident graph. Compare the ordinary generated CSD with the existing control. Keep a real heavy offline example in manual acceptance.
 
 ## 5. Release evidence
+
+### Implementation closeout
+
+On 2026-12-14, the macOS arm64 Release sidecar rebuilt from `add04245b`
+found double-precision Csound 7.1.0 at `d0a1283ef` and reported a ready
+Runtime Score host. All 42 native Release tests passed. The 146 app integration cases
+included shared Score and Clips output at 48 kHz with Master, stem and
+processed audio comparisons. Four additional shared playback cases passed
+at 44.1 kHz. These tests used dummy audio. Hosted correctness also passed
+at `add04245b`. [Audio correctness workflow](https://github.com/kunstmusik/blue/actions/runs/49209908991)
+
+A further 52 compatibility, reader admission and mixer edit checks passed
+with the current engine. The separate legacy fallback test passed with
+the CI-pinned sidecar built from `2e83c3115`. Ordinary Score playback
+remained available when that engine declined shared playback.
+
+The [Mac device trials](mac-audio-diagnostics.md) cover the original
+launch timing, late requests and comparisons with an independent disk render.
+
+The opt-in workload accepts a raw CoreAudio trace and independently
+matches its PCM to the corresponding Master. Eight converter tests and
+three focused evidence tests passed. The final packaged device report
+and the observation path required on each release desktop are tracked
+under [physical audio qualification](../../docs/desktop-audio-qualification.md#physical-audio).
 
 ### Csound 7.0 and 7.1 compatibility
 
@@ -370,5 +396,5 @@ either verdict.
 Use this path for qualification only after confirming the 512-frame
 hardware period and clock alignment on the selected device. For other
 drivers, use a validated external observation with its raw output and two
-independently measured anchors. The automated checks supplement the
-packaged device runs required by T043 and T046.
+independently measured anchors. The packaged device runs are tracked under
+[physical audio qualification](../../docs/desktop-audio-qualification.md#physical-audio) for T043 and T046.

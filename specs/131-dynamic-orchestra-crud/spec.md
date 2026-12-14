@@ -1,8 +1,11 @@
 # Feature Specification: Dynamic Orchestra CRUD
 
-**Feature Branch** `codex/clip-launcher` · **Created** 2026-12-12 · **Status** Implemented for device qualification · **Target** Blue 3.0.0
+**Feature Branch** `codex/clip-launcher` · **Created** 2026-12-12 · **Status** Implementation closed, stable qualification pending · **Target** Blue 3.0.0
 
-Implementation and the current listening review closed on 2026-12-12. Eligible sessions negotiate live Orchestra edits in development and packaged builds. [Functional and render checks](quickstart.md#structural-verification) cover SC-001 and SC-002. [Desktop and device qualification](quickstart.md#implementation-closeout) remains open for SC-003 and SC-004.
+The 2026-12-12 listening review and [automated playback and render checks](quickstart.md#implementation-closeout)
+complete implementation. Eligible sessions negotiate live Orchestra edits
+in development and packaged builds. The [stable 3.0.0 checklist](../../docs/desktop-audio-qualification.md)
+tracks native desktop verification for SC-003 and physical audio qualification for SC-004.
 
 **Input** Add, inspect, revise and retire instruments during Score and Clips playback. Typing edits the project. The composer explicitly chooses **Apply to Audio** or its shortcut to hear a source edit. Structural actions and Undo/Redo reconcile automatically.
 
@@ -122,4 +125,4 @@ A composer gives a Track a new voice while other Tracks continue following Score
 - A held note in the shared playback stories is a long, still-sounding note. Existing restrictions on tied and indefinite Score and Clip events remain. Test overlapping identical note identifiers and long release tails without expanding accepted score syntax.
 - Recording into Score and bins belongs to 3.1.0. Blue Live consolidation, new monitoring, general mixer rewiring and recording a user's performance are separate work. The performed comparison is a verification tool.
 
-[Structural verification](quickstart.md#structural-verification) records the evidence and outstanding desktop checks for SC-001 through SC-004.
+[Structural verification](quickstart.md#structural-verification) records the implementation evidence for SC-001 through SC-004. Remaining desktop and device checks are tracked by the [stable 3.0.0 checklist](../../docs/desktop-audio-qualification.md).

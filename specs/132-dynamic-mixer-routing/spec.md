@@ -1,6 +1,6 @@
 # Feature Specification: Dynamic mixer routing
 
-**Spec 132** · **Branch** `codex/clip-launcher` · **Created** 2026-12-12 · **Status** Routing enabled on compatible sessions, release qualification open · **Target** Blue 3.0.0
+**Spec 132** · **Branch** `codex/clip-launcher` · **Created** 2026-12-12 · **Status** Implementation closed, stable qualification pending · **Target** Blue 3.0.0
 
 **Input** Build and change mixer routes while Score and Clips keep playing. A composer should be able to add a Room return, insert ReverbSC and send two instruments to it without cycling Project Audio.
 
@@ -8,7 +8,11 @@
 
 Use the running double-precision Csound 7 engine and negotiate routing independently of live instrument replacement. Respect actual device, buffer, channel, reader and processor capabilities. Neither a minor version nor the benchmark rates, stereo fixture or power-of-two block size determines eligibility. Preserve multichannel output, direct output with the mixer off and existing playback on peers without routing.
 
-Development and packaged builds use routing when the matching capability and session readiness are confirmed. The [packaged and routing checks](quickstart.md#cross-platform-routing-evidence) passed at `f0eba168a`. Native desktop and physical qualification remain open in the [task list](tasks.md).
+Development and packaged builds use routing when the matching capability and
+session readiness are confirmed. Implementation is closed with [automated
+playback, render and packaged evidence](quickstart.md#implementation-closeout).
+The [stable 3.0.0 checklist](../../docs/desktop-audio-qualification.md) tracks native desktop and physical
+audio qualification.
 
 An Apply may reuse installed globals, tables, UDOs and BSB bindings. Routing must preserve that installed environment, including retained voices and named writers. A change requiring fresh dependencies stays pending without blocking compatible routing. Csound remains responsible for compiling DSP. Blue checks the graph and its bindings.
 
@@ -109,7 +113,7 @@ A composer cleans up the mix while listening. Renaming preserves the current mix
 ### Verification status
 
 See the [SC-001 through SC-004 evidence](quickstart.md#routing-verification) and
-[desktop checklist](../../docs/release-guide.md#blue-300-desktop-acceptance).
+[stable 3.0.0 checklist](../../docs/desktop-audio-qualification.md).
 The routing and history checks cover all four stories. The verification record
 includes automated returns, Send curve edits and release through the full audio tail,
 and a simultaneous Apply and routing edit.

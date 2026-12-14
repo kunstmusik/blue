@@ -1,5 +1,19 @@
 # Validate dynamic mixer routing
 
+## Implementation closeout
+
+The required routing and packaged checks passed on macOS, Windows and Linux
+at `f0eba168a`. See [cross-platform routing evidence](#cross-platform-routing-evidence).
+On 2026-12-14, the macOS arm64 Release sidecar rebuilt from `add04245b`
+passed 42 native Release tests with double-precision Csound 7.1.0 at
+`d0a1283ef`. The 146 app cases included dynamic routing, independent
+disk comparisons and same-block Orchestra edits with dummy audio.
+Hosted correctness passed at the same Blue revision. [Audio correctness workflow](https://github.com/kunstmusik/blue/actions/runs/49209908991)
+
+The [stable 3.0.0 checklist](../../docs/desktop-audio-qualification.md) tracks the
+candidate rerun, native keyboard, IME and accessibility checks, and the
+physical routing matrix with CPU and callback evidence.
+
 ## CI baseline
 
 At `ced137f0e` the [stock CI setup](../../.github/actions/setup-stock-csound/action.yml) pins double Csound 7.0.0. The [audio suite](https://github.com/kunstmusik/blue/actions/runs/49105851530) and [packaged checks](https://github.com/kunstmusik/blue/actions/runs/49105851568) passed on Linux, Windows and macOS. The former 7010-only qualification failure has been resolved. These runs establish the pre-routing baseline only.
@@ -299,7 +313,7 @@ functional results do not resolve it or establish the paired CPU budget.
   for the nine shared reference cases that require 7.0. Local evidence
   for the example above is under `/tmp/blue-132-t081-evidence` on the
   Mac and is temporary.
-- **T082** remains open. Both rates produced **PREPARED** in
+- **T082** is tracked under [physical audio qualification](../../docs/desktop-audio-qualification.md#physical-audio). Both rates produced **PREPARED** in
   `/tmp/blue132-t081-perf-44100` and `/tmp/blue132-t081-perf-48000`
   on the Mac. There are no device verdicts for this pass. Retain the
   [Spec 130 silent buffer](../130-live-mixer-effects/quickstart.md)

@@ -6,10 +6,13 @@ Use the [research](research.md), [data model](data-model.md), [editor contract](
 
 ## Implementation closeout
 
-The four stories and their automated checks are implemented. The remaining
-tasks cover release qualification. Use the [evidence and outstanding checks](quickstart.md#implementation-closeout)
-to resume T061–T063, T080–T081 and T085 together. Record each desktop run once
-and link it from the relevant tasks. Verify default negotiation in packaged builds.
+The four stories and their automated checks are implemented. The stable
+3.0.0 checklist tracks the remaining qualification with the [recorded
+implementation evidence](quickstart.md#implementation-closeout).
+
+- [Physical audio](../../docs/desktop-audio-qualification.md#physical-audio) carries T062, T080 and the device checks from T085.
+- [Native desktop](../../docs/desktop-audio-qualification.md#native-desktop) carries T061 and the desktop checks from T081 and T085.
+- [Candidate verification](../../docs/desktop-audio-qualification.md#candidate-verification) carries T063 and the packaged capability and build checks from T081.
 
 ## Phase 1: Setup
 
@@ -137,15 +140,12 @@ and link it from the relevant tasks. Verify default negotiation in packaged buil
 - [X] T058 [P] Add mandatory shipping-path comparisons to `.github/workflows/audio-clip-correctness.yml` and exercise legacy negotiation in `packages/blue-app/src/main/shared-playback-compatibility.integration.test.ts`. Keep all rates, 100 edits, failure cases, negative controls and parity assertions in ordinary CI, with no speed assertions.
 - [X] T059 [P] Add opt-in packaged edit workload, device trace checks and registration in `packages/blue-app/src/main/live-orchestra.performance.test.ts`, `scripts/run-performance-tests.mjs`, `scripts/run-performance-tests.test.mjs` and `docs/performance-testing.md`. Verify the evidence validator with missing frames, late callbacks, wrong version and nonconsecutive document revisions.
 - [X] T060 [P] Update `docs/manual/orchestra.qmd`, `docs/manual/clips.qmd`, `docs/manual/mixer.qmd`, `docs/blue-engine.md` and `native/blue-engine/README.md` with actual commands, explicit Apply, history, unsupported cases, startup and release behavior. Preserve manual terms and correct outdated packaged mixer wording.
-- [ ] T061 Verify `packages/blue-app/src/renderer/browser/live-orchestra.browser.test.tsx` on supported desktops. Inspect normal-size main, detached and Track windows, focus, IME, shortcuts, accessible status, progress, failure recovery and Library isolation. Record the results in `specs/131-dynamic-orchestra-crud/quickstart.md`.
-- [ ] T062 Execute the [parity and device protocol](contracts/parity.md) with matched packaged builds and unchanged scheduling defaults. Record per-profile raw evidence, hashes, preparation, CPU, callback, continuity, null and failure verdicts in `specs/131-dynamic-orchestra-crud/quickstart.md`. Missing hardware remains open.
-- [ ] T063 Verify capability negotiation and readiness in `native/blue-engine/src/protocol/Capabilities.cpp` and `packages/blue-app/src/main/engine-bridge.ts`. Rerun current and old peer tests, package builds, docs, type checks, lint, workspace, native and whitespace commands in `specs/131-dynamic-orchestra-crud/quickstart.md`. Link proof for each success criterion from `specs/131-dynamic-orchestra-crud/spec.md` before closing.
 
 ## Dependencies & Execution Order
 
 - T001 → T002–T004 → T005–T018 → US1. Within foundations, T009/T010 consume T007, T012 follows T009, T013 follows T010, T014 follows T006 and T015 follows T008. T016–T018 integrate and gate the result. Keep the T004 reproduction local with its fix until green.
 - US1 → US2 and US3 → US4 → qualification. US3 can be demonstrated with pre-existing assignments. Run US2 before US3 integration because both edit publication and reconciliation. US4 can develop its targeting tests against existing Tracks after T034. Coordinate shared test files.
-- Within a story, run the verification tasks first. Then implement in order except independent [P] groups. Run the story's tests again before proceeding. T058–T060 can run together. T063 requires T061 and T062.
+- Within a story, run the verification tasks first. Then implement in order except independent [P] groups. Run the story's tests again before proceeding. T058–T060 can run together. Final candidate sign-off includes the desktop and physical audio results.
 - SC-001 uses T019, T034, T041, T048, T057 and T058. SC-002 uses T022, T025 and the story parity cases. SC-003 uses T004, T008, T020–T021, T036, T043, T050 and T061. SC-004 uses T059 and T062.
 
 ## Parallel examples
@@ -179,12 +179,9 @@ Demonstrate US1 through T034 first. Use default capability negotiation in develo
 - [X] T077 Connect main and detached Track editor ownership, status, structural history and Apply in T050 and T055–T056. Bind real IPC reads, updates and requests to the authorized Track incarnation in `main.ts`. Test patch drain, library drop, replace, clear, Undo/Redo, existing activity flags, window closure and Track recreation per US4/AC1–3, FR-001–003, FR-008, T032, T050, T055–T056 (missing)
 - [X] T078 Make a self-contained four-second SoundObject loop fixture in `live-orchestra-workflow.integration.test.ts` at 44.1 kHz and ksmps 16 with a functional Generic voice beside an unchanged BlueSynthBuilder. Compare samples through multiple wraps and Apply in both modes, including first-block inserts and tails, without requiring a local project per US1 additional playback coverage, SC-002, T034 (partial)
 - [X] T079 Require staged Orchestra comparisons in `.github/workflows/audio-clip-correctness.yml` through T058. Extend the parked stress test to 100 edits and reversals during sounding Score, Clips and mixed runs at both rates and lifetimes with both mixer paths. Require exact full-tail independent renders, wrong-time and wrong-identity controls, failure recovery and older-peer fallback in ordinary CI without timing thresholds per SC-001–002, FR-012, T022, T034, T058 (partial)
-- [ ] T080 Use the completed T059 [device workload](../../docs/performance-testing.md#measure-edits-to-a-running-orchestra) and its trace validator to collect T062 matched packaged trials on all three platforms at both rates and buffer sizes with two sources, 48 effects, held release and repeating Clip. Separate cold starts and warmup from eight measured passes and retain raw deadline, continuity, CPU and audio evidence per SC-004, T059, T062 (physical evidence outstanding)
-- [ ] T081 Complete T061–T063 with keyboard, focus, IME, detached-window and history checks for all four workflows in both modes on supported desktops. Record results and verification links in the Spec 131 quickstart and success criteria. Verify default negotiation, capability and readiness gates, legacy fallback, package builds and workspace checks per SC-003–004, FR-012, plan qualification, T061–T063 (partial)
 - [X] T082 Align the operation table in `docs/blue-engine.md` with the implemented Apply path and complete T060 across the Orchestra, Clips and Mixer manuals and `native/blue-engine/README.md`. Distinguish supported and fixed definitions, history, held releases, startup and packaged availability. Verify examples against the qualified feature set and build the documentation per FR-001, FR-009, FR-012, T060 (partial)
 
 ## Phase 9: Convergence
 
 - [X] T083 Compare every attack and release in the 100-edit playback matrix against its confirmed instrument change in `live-orchestra-workflow.integration.test.ts`. Require a control that detects a wrong definition or missing note per SC-001, FR-005–006, T079 (partial)
 - [X] T084 Import a complete Generic Instrument from a Unicode path into the staged engine, edit an independent copy and verify audible Undo and Redo with the original intact in `live-orchestra-workflow.integration.test.ts` per US2/AC1–3, FR-004, FR-008, T074 (partial)
-- [ ] T085 Record keyboard and IME evidence and controlled physical callback, continuity, CPU, preparation and render evidence from the macOS, Windows and Linux packaged builds in `quickstart.md` per SC-003–004, T061–063, T080–081 (partial)
