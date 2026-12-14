@@ -265,7 +265,13 @@ async function verifyConfiguration(binary, lifetime, detached, buildMinimalEnv) 
       BLUE_VERIFY_USER_DATA_PATH: profile,
       BLUE_SHARED_PLAYBACK_TEST_PROFILE: '1',
     });
-    for (const name of ['CSOUND_LIBRARY_PATH', 'OPCODE7DIR64', 'LD_LIBRARY_PATH']) {
+    // The packaged sidecar loads the stock CI runtime from LIBCSOUND_PATH.
+    for (const name of [
+      'LIBCSOUND_PATH',
+      'CSOUND_LIBRARY_PATH',
+      'OPCODE7DIR64',
+      'LD_LIBRARY_PATH',
+    ]) {
       if (process.env[name]) env[name] = process.env[name];
     }
     app = await electron.launch({
@@ -316,6 +322,11 @@ async function verifyConfiguration(binary, lifetime, detached, buildMinimalEnv) 
       'keyboard and status checks passed',
     );
   } catch (error) {
+    if (main)
+      console.error(
+        'Shared playback',
+        await main.evaluate(() => window.blueAPI.getSharedPlaybackStatus()).catch(String),
+      );
     if (page)
       console.error(
         lifetime,
