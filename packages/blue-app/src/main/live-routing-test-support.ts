@@ -1,6 +1,9 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { decodeWavFile } from '@blue/data/test-support';
 import { BlueData, BlueSynthBuilder } from '@blue/data';
 import { generateRealtimePlaybackCsd } from './csd-generation';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -195,4 +198,16 @@ export async function session(
     diagnostics: () => diagnostics,
     dispose,
   };
+}
+
+export async function renderStock(directory: string, name: string, csdText: string) {
+  const stockDir = join(directory, name);
+  await mkdir(stockDir);
+  await writeFile(join(stockDir, 'render.csd'), csdText);
+  await promisify(execFile)(
+    'csound',
+    ['-d', '-m0', '--format=wav:double', '-o', 'render.wav', 'render.csd'],
+    { cwd: stockDir, env: { ...process.env, CSOUND7RC: '' } },
+  );
+  return decodeWavFile(join(stockDir, 'render.wav'));
 }
