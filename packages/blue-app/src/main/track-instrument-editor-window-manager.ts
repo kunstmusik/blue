@@ -66,8 +66,7 @@ export function openTrackInstrumentEditorWindow(
   const key = getWindowKey(request);
   const existing = trackInstrumentEditorWindows.get(key);
   if (existing && !existing.window.isDestroyed()) {
-    existing.window.focus();
-    existing.window.show();
+    showAndFocus(existing.window);
     return existing.window;
   }
 
@@ -113,6 +112,14 @@ export function openTrackInstrumentEditorWindow(
 
   editorWindow.once('ready-to-show', () => {
     if (!editorWindow.isDestroyed()) editorWindow.show();
+  });
+
+  editorWindow.on('focus', () => {
+    if (editorWindow.isDestroyed() || mainWindow.isDestroyed() || editorWindow.getParentWindow()) {
+      return;
+    }
+    editorWindow.setParentWindow(mainWindow);
+    editorWindow.setAlwaysOnTop(true);
   });
 
   editorWindow.on('closed', () => {
@@ -162,11 +169,31 @@ export function closeTrackInstrumentEditorWindows(): void {
   }
 }
 
+function showAndFocus(window: BrowserWindow): void {
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
 export function focusTrackInstrumentEditorWindow(request: TrackInstrumentEditorRequest): boolean {
   const existing = trackInstrumentEditorWindows.get(getWindowKey(request));
   if (!existing || existing.window.isDestroyed()) return false;
-  existing.window.focus();
-  existing.window.show();
+  showAndFocus(existing.window);
+  return true;
+}
+
+export function lowerTrackInstrumentEditorWindow(
+  webContents: WebContents,
+  request: TrackInstrumentEditorRequest,
+): boolean {
+  const editor = trackInstrumentEditorWindows.get(getWindowKey(request))?.window;
+  if (!editor || editor.isDestroyed() || editor.webContents !== webContents) return false;
+  // A native child stays above its parent. Keep the editor visible as a top-level
+  // window until it regains focus so the workbench can come forward.
+  if (editor.getParentWindow()) {
+    editor.setAlwaysOnTop(false);
+    editor.setParentWindow(null);
+  }
   return true;
 }
 

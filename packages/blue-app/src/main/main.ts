@@ -244,6 +244,7 @@ import {
   focusTrackInstrumentEditorWindow,
   getOpenTrackInstrumentTargets,
   isTrackInstrumentEditorWebContents,
+  lowerTrackInstrumentEditorWindow,
   openTrackInstrumentEditorWindow,
 } from './track-instrument-editor-window-manager';
 import {
@@ -2359,6 +2360,7 @@ function createWindow(): void {
   });
 
   mainWindow.on('closed', () => {
+    closeTrackInstrumentEditorWindows();
     mainWindow = null;
   });
 
@@ -6643,16 +6645,12 @@ ipcRegistration.handle('show-track-instrument-csound-output', (event, request: u
     mainWindow.isDestroyed() ||
     !isTrackInstrumentEditorRequest(request) ||
     request.track.projectSessionId !== getCurrentProjectSessionId() ||
-    !isTrackInstrumentEditorWebContents(event.sender, request)
+    !lowerTrackInstrumentEditorWindow(event.sender, request)
   ) {
     return false;
   }
-  const editor = BrowserWindow.fromWebContents(event.sender);
-  if (!editor || editor.isDestroyed()) return false;
   clearOrFlushTimelineOutputBatch?.(false);
   sendToMainWindow('engine-output-select', { tabName: 'Csound' });
-  // The Track editor stays above its parent even when the workbench is focused.
-  editor.hide();
   mainWindow.show();
   routeFocusPanel('OutputTopComponent');
   return true;
