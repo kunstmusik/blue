@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vite-plus/test';
 import { BlueData } from '../blue-data';
 import { AudioClip } from './audio/audio-clip';
 import { PolyObject } from '../sound-objects/poly-object';
+import { CurveType } from '../time/curve-type';
+import { TimeBehavior } from '../sound-objects/time-behavior';
 import { GenericScore } from '../sound-objects/generic-score';
 import { TimeDuration } from '../time/time-duration';
 import { TimePosition } from '../time/time-position';
@@ -121,6 +123,54 @@ describe('createAuditionProjectCopy', () => {
     expect(render.csdText).toMatch(/i\d+\s+0(?:\.0)?\s+1\s+61/);
     expect(render.csdText).not.toMatch(/i\d+\s+0(?:\.0)?\s+1\s+62/);
     expect(group[0]).toHaveLength(3);
+  });
+
+  it.each([
+    [TimeBehavior.NONE, 10, 11],
+    [TimeBehavior.SCALE, 12, 14],
+    [TimeBehavior.REPEAT, 10, 19],
+  ] as const)(
+    'auditions nested %s in project beats without playing siblings',
+    (behavior, start, end) => {
+      const { data, selected } = createConventionalFixture();
+      data.getMixer().setEnabled(false);
+      selected.setSubjectiveDuration(TimeDuration.beats(1));
+      selected.setScoreText('i1 0 1 60');
+      const parent = new PolyObject(false);
+      parent.setStartTime(TimePosition.beats(8));
+      parent.setSubjectiveDuration(TimeDuration.beats(12));
+      parent.setTimeBehavior(behavior);
+      if (behavior === TimeBehavior.REPEAT) parent.setRepeatPoint(TimeDuration.beats(4));
+      const sibling = scoreAt('Sibling', 5, 1);
+      sibling.setScoreText('i1 0 1 62');
+      parent.newLayerAt(0).push(selected, sibling);
+      (data.getScore()[0] as PolyObject)[0]!.splice(0, 1, parent);
+      const audition = createAuditionProjectCopy(data, [selected]);
+      expect(audition.getRenderStartTime()).toBe(start);
+      expect(audition.getRenderEndTime()).toBe(end);
+      const score = audition.toRealtimePlaybackCSD().csdText.split('<CsScore>')[1]!;
+      expect(score).toMatch(/i1\s+0(?:\.0)?\s+[12]\s+60/);
+      expect(score).not.toMatch(/i1.* 62/);
+      if (behavior === TimeBehavior.REPEAT)
+        expect(score).toMatch(/i1\s+4\.0\s+1\s+60\s+i1\s+8\.0\s+1\s+60/);
+    },
+  );
+
+  it('auditions a nested selection with a seconds-based parent in project tempo', () => {
+    const { data, selected } = createConventionalFixture();
+    const group = data.getScore()[0] as PolyObject;
+    const tempo = data.getScore().getTimeContext().getTempoMap();
+    tempo.setTempoPoint(0, 0, 120, CurveType.CONSTANT);
+    tempo.setEnabled(true);
+    const parent = new PolyObject(false);
+    parent.setStartTime(TimePosition.seconds(4));
+    parent.setSubjectiveDuration(TimeDuration.beats(6));
+    parent.setTimeBehavior(TimeBehavior.NONE);
+    parent.newLayerAt(0).push(selected);
+    group[0]!.splice(0, 1, parent);
+    const audition = createAuditionProjectCopy(data, [selected]);
+    expect(audition.getRenderStartTime()).toBe(10);
+    expect(audition.toRealtimePlaybackCSD().csdText).toMatch(/i\d+\s+0(?:\.0)?\s+3\s+60/);
   });
 
   it('creates independent disposable copies that remain serializable', () => {

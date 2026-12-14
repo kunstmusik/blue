@@ -4,7 +4,9 @@ import { Track } from './track/track';
 import { TrackLayerGroup } from './track/track-layer-group';
 import { PolyObject } from '../sound-objects/poly-object';
 import { SoundLayer } from '../sound-objects/sound-layer';
-import { Score } from './score';
+import { TimeBehavior } from '../sound-objects/time-behavior';
+import type { TimeContext } from '../time/time-context';
+import type { Score } from './score';
 import type { LayerGroup } from './layers/layer-group';
 import type { Layer } from './layers/layer';
 
@@ -26,7 +28,8 @@ export function createAuditionProjectCopy(
   }
 
   const selected = new Set(selectedObjects);
-  const available = collectTimelineScoreObjects(source.getScore());
+  const context = source.getScore().getTimeContext();
+  const available = timelineRanges(source.getScore(), context, selected);
   for (const object of selectedObjects) {
     if (!available.has(object)) {
       throw new Error('Selected score object is not part of the current project');
@@ -44,7 +47,8 @@ export function createAuditionProjectCopy(
     if (!sourceGroup || !copiedGroup) continue;
 
     if (sourceGroup instanceof PolyObject && copiedGroup instanceof PolyObject) {
-      if (filterPolyObject(sourceGroup, copiedGroup, selected)) retainedGroups.push(copiedGroup);
+      if (filterPolyObject(sourceGroup, copiedGroup, selected, context))
+        retainedGroups.push(copiedGroup);
       continue;
     }
 
@@ -55,47 +59,96 @@ export function createAuditionProjectCopy(
   }
 
   copiedScore.splice(0, copiedScore.length, ...retainedGroups);
-  setRenderWindow(copy, selectedObjects, sourceScore);
+  setRenderWindow(
+    copy,
+    selectedObjects.map((object) => available.get(object)!),
+  );
   return copy;
 }
 
-function collectTimelineScoreObjects(score: Score): Set<ScoreObject> {
-  const result = new Set<ScoreObject>();
-  for (const group of score) {
-    if (group instanceof PolyObject) {
-      collectPolyObjectScoreObjects(group, result);
-    } else if (group instanceof TrackLayerGroup) {
-      for (const track of group) {
-        for (const object of track) result.add(object);
-      }
-    }
-  }
-  return result;
+interface Range {
+  start: number;
+  end: number;
 }
 
-function collectPolyObjectScoreObjects(polyObject: PolyObject, result: Set<ScoreObject>): void {
-  for (const layer of polyObject) {
+// Use the original time context and extents before removing siblings. Running
+// unselected scripts or generators to discover their note lengths is unsafe.
+function childSpan(parent: PolyObject, context: TimeContext): number {
+  let span = 0;
+  for (const layer of parent)
     for (const object of layer) {
-      result.add(object);
-      if (object instanceof PolyObject) collectPolyObjectScoreObjects(object, result);
+      span = Math.max(
+        span,
+        object.getStartTime().toBeats(context) + object.getSubjectiveDuration().toBeats(context),
+      );
+    }
+  return span;
+}
+
+function timelineRanges(
+  score: Score,
+  context: TimeContext,
+  selected: Set<ScoreObject>,
+): Map<ScoreObject, Range> {
+  const ranges = new Map<ScoreObject, Range>();
+  function visit(object: ScoreObject, place: (range: Range) => Range) {
+    if (!selected.has(object) && !(object instanceof PolyObject)) return;
+    const start = object.getStartTime().toBeats(context);
+    const duration = object.getSubjectiveDuration().toBeats(context);
+    ranges.set(object, place({ start, end: start + duration }));
+    if (!(object instanceof PolyObject)) return;
+    const span = childSpan(object, context);
+    const behavior = object.getTimeBehavior();
+    const point = object.getRepeatPoint()?.toBeats(context) ?? 0;
+    const period = point > 0 ? point : span;
+    const project = (range: Range) => {
+      let { start: from, end: to } = range;
+      if (behavior === TimeBehavior.SCALE && span > 0) {
+        from *= duration / span;
+        to *= duration / span;
+      } else if (
+        (behavior === TimeBehavior.REPEAT || behavior === TimeBehavior.REPEAT_CLASSIC) &&
+        period > 0
+      ) {
+        const last = Math.max(0, Math.ceil((duration - from) / period) - 1);
+        to = Math.min(
+          duration,
+          last * period + (behavior === TimeBehavior.REPEAT ? Math.min(period, to) : to),
+        );
+      }
+      return place({ start: start + from, end: start + to });
+    };
+    for (const layer of object) for (const child of layer) visit(child, project);
+  }
+  for (const group of score) {
+    if (group instanceof PolyObject || group instanceof TrackLayerGroup) {
+      for (const layer of group) for (const object of layer) visit(object, (range) => range);
     }
   }
+  return ranges;
 }
 
 function filterPolyObject(
   source: PolyObject,
   copy: PolyObject,
   selected: Set<ScoreObject>,
+  context: TimeContext,
 ): boolean {
   if (selected.has(source)) {
     clearPolyObjectMuteSolo(copy);
     return true;
   }
 
+  if (source.getTimeBehavior() !== TimeBehavior.NONE)
+    copy.setAuditionSourceDuration(childSpan(source, context));
   for (let layerIndex = source.length - 1; layerIndex >= 0; layerIndex -= 1) {
     const sourceLayer = source[layerIndex];
     const copyLayer = copy[layerIndex];
-    if (!sourceLayer || !copyLayer || !filterSoundLayer(sourceLayer, copyLayer, selected)) {
+    if (
+      !sourceLayer ||
+      !copyLayer ||
+      !filterSoundLayer(sourceLayer, copyLayer, selected, context)
+    ) {
       copy.removeLayers(layerIndex, layerIndex);
       continue;
     }
@@ -110,6 +163,7 @@ function filterSoundLayer(
   source: SoundLayer,
   copy: SoundLayer,
   selected: Set<ScoreObject>,
+  context: TimeContext,
 ): boolean {
   for (let objectIndex = source.length - 1; objectIndex >= 0; objectIndex -= 1) {
     const sourceObject = source[objectIndex];
@@ -125,7 +179,7 @@ function filterSoundLayer(
     }
 
     if (sourceObject instanceof PolyObject && copyObject instanceof PolyObject) {
-      if (filterPolyObject(sourceObject, copyObject, selected)) continue;
+      if (filterPolyObject(sourceObject, copyObject, selected, context)) continue;
     }
 
     copy.splice(objectIndex, 1);
@@ -174,19 +228,12 @@ function clearPolyObjectMuteSolo(polyObject: PolyObject): void {
   }
 }
 
-function setRenderWindow(
-  copy: BlueData,
-  selectedObjects: readonly ScoreObject[],
-  sourceScore: Score,
-): void {
-  const context = sourceScore.getTimeContext();
-  let start = Number.POSITIVE_INFINITY;
-  let end = Number.NEGATIVE_INFINITY;
-  for (const object of selectedObjects) {
-    const objectStart = object.getStartTime().toBeats(context);
-    const objectEnd = objectStart + object.getSubjectiveDuration().toBeats(context);
-    start = Math.min(start, objectStart);
-    end = Math.max(end, objectEnd);
+function setRenderWindow(copy: BlueData, ranges: readonly Range[]): void {
+  let start = Infinity;
+  let end = -Infinity;
+  for (const range of ranges) {
+    start = Math.min(start, range.start);
+    end = Math.max(end, range.end);
   }
 
   if (!Number.isFinite(start) || !Number.isFinite(end)) {

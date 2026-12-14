@@ -86,6 +86,13 @@ export class PolyObject extends Array<SoundLayer> implements SoundObject, LayerG
 
   // SoundObject properties
   private _timeBehavior = TimeBehavior.SCALE;
+  // Disposable audition copies must retain the original placement after pruning.
+  private auditionSourceDuration?: number;
+  /** Preserve the original child span when generating a pruned audition copy. */
+  setAuditionSourceDuration(beats: number): void {
+    this.auditionSourceDuration = beats;
+  }
+
   private _repeatPoint: TimeDuration | null = null;
   private _npc = new NoteProcessorChain();
 
@@ -278,9 +285,10 @@ export class PolyObject extends Array<SoundLayer> implements SoundObject, LayerG
       }
     }
     const fullSoundSource =
-      isSoundInstrumentDeferred(compileData) &&
-      this._timeBehavior !== TimeBehavior.NONE &&
-      containsSound(this);
+      this.auditionSourceDuration !== undefined ||
+      (isSoundInstrumentDeferred(compileData) &&
+        this._timeBehavior !== TimeBehavior.NONE &&
+        containsSound(this));
     const sourceStartTime = fullSoundSource
       ? 0
       : typeof rangeOriginBeats === 'number'
@@ -420,7 +428,13 @@ export class PolyObject extends Array<SoundLayer> implements SoundObject, LayerG
     let processed = applyNoteProcessorChain(noteList, this._npc);
     const duration = this._subjectiveDuration.toBeats(context);
     const repeatPointBeats = this._repeatPoint ? this._repeatPoint.toBeats(context) : -1;
-    applyTimeBehavior(processed, this._timeBehavior, duration, repeatPointBeats);
+    applyTimeBehavior(
+      processed,
+      this._timeBehavior,
+      duration,
+      repeatPointBeats,
+      this.auditionSourceDuration,
+    );
 
     const normalizationOrigin = generationOptions.normalizationOrigin;
     if (
@@ -482,7 +496,13 @@ export class PolyObject extends Array<SoundLayer> implements SoundObject, LayerG
     let processed = await applyNoteProcessorChainAsync(noteList, this._npc, compileData);
     const duration = this._subjectiveDuration.toBeats(context);
     const repeatPointBeats = this._repeatPoint ? this._repeatPoint.toBeats(context) : -1;
-    applyTimeBehavior(processed, this._timeBehavior, duration, repeatPointBeats);
+    applyTimeBehavior(
+      processed,
+      this._timeBehavior,
+      duration,
+      repeatPointBeats,
+      this.auditionSourceDuration,
+    );
 
     const normalizationOrigin = generationOptions.normalizationOrigin;
     if (
@@ -972,6 +992,8 @@ export class PolyObject extends Array<SoundLayer> implements SoundObject, LayerG
     copy._subjectiveDuration = this._subjectiveDuration;
     copy._backgroundColor = this._backgroundColor;
     copy._timeBehavior = this._timeBehavior;
+    copy._repeatPoint = this._repeatPoint;
+    copy.auditionSourceDuration = this.auditionSourceDuration;
     copy._npc = new NoteProcessorChain(this._npc);
     copy._defaultHeightIndex = this._defaultHeightIndex;
     copy._timeState = new TimeState(this._timeState);
