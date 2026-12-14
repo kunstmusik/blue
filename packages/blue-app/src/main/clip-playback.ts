@@ -640,12 +640,13 @@ function cancelQueuedSources(
   const tracks = new Set(
     session.applied.sources
       .filter((s) => removed.has(s.clip.instanceId) && session.queued.has(s.clip.instanceId))
-      .map((s) => s.trackId),
+      .map((s) => trackTargetKey(s.groupId, s.trackId)),
   );
   return session.applied.sources
     .filter((s) => keepUntilConfirmed || !removed.has(s.clip.instanceId))
     .map((source) =>
-      tracks.has(source.trackId) && source.clip.stopRevision !== undefined
+      tracks.has(trackTargetKey(source.groupId, source.trackId)) &&
+      source.clip.stopRevision !== undefined
         ? { ...source, clip: { ...source.clip, stopRevision: undefined } }
         : source,
     );
@@ -1603,7 +1604,7 @@ export class ClipPlaybackController {
     }
     const grid = starting || stopping ? undefined : launchGrid(data);
     const revisionId = session.nextRevision++;
-    const affected = new Set(cells.map((cell) => cell.trackId));
+    const affectedTracks = new Set(cells.map((cell) => trackTargetKey(cell.groupId, cell.trackId)));
     let retained: Source[];
     let cancelAtBoundary: Set<bigint> | undefined;
     if (request.type === 'stop-clip' || request.type === 'cancel-launch') {
@@ -1622,7 +1623,7 @@ export class ClipPlaybackController {
       retained = cancelQueuedSources(session, ids, request.type === 'cancel-launch');
     } else {
       retained = session.applied.sources.flatMap((source) => {
-        if (!affected.has(source.trackId)) return [source];
+        if (!affectedTracks.has(trackTargetKey(source.groupId, source.trackId))) return [source];
         return grid?.length
           ? [{ ...source, clip: { ...source.clip, stopRevision: revisionId } }]
           : [];
@@ -1632,8 +1633,9 @@ export class ClipPlaybackController {
     const audioSourcesByClipId = (prepared as PreparedWithAudioSources | null)
       ?.audioSourcesByClipId;
     const incoming: Source[] = (prepared?.clips ?? []).map((entry) => {
-      const trackKey = trackKeys.get(entry.trackId) ?? trackKeys.size + 1;
-      trackKeys.set(entry.trackId, trackKey);
+      const address = trackTargetKey(entry.groupId, entry.trackId);
+      const trackKey = trackKeys.get(address) ?? trackKeys.size + 1;
+      trackKeys.set(address, trackKey);
       const instanceId = this.nextInstance++;
       const audioSource = audioSourcesByClipId?.get(entry.clipId);
       session.displayMappings.set(displayMappingKey(instanceId, revisionId), {
@@ -1669,7 +1671,6 @@ export class ClipPlaybackController {
       result?.release();
       return;
     }
-    const affectedTracks = new Set(cells.map((cell) => trackTargetKey(cell.groupId, cell.trackId)));
     const revision: Revision = {
       id: revisionId,
       sources: [...retained, ...incoming],

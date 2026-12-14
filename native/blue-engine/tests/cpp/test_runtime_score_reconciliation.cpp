@@ -3507,20 +3507,23 @@ void testSharedPlayBoundedWhileClipsAreRolling() {
   run.session.controlShared(launch);
   run.step();
   auto pastEnd = run.command(2, Kind::PLAY);
+  pastEnd.positionBeat = 0.25;
   pastEnd.boundedEndBeat = 0.125;
   run.session.controlShared(pastEnd);
   run.step();
   require(run.session.controlShared(pastEnd).reason == RuntimeScoreSharedReason::INVALID_TRANSPORT &&
           !run.view().scoreParticipating, "a bound behind the playhead cannot join Score or rewind Clips");
-  auto play = run.command(3, Kind::PLAY);
-  play.positionBeat = 0.125;
+  const auto pending = run.reserve(3, 0.75, {{7, {Source::SCORE, 0}}});
+  auto play = run.command(4, Kind::PLAY);
+  play.positionBeat = 0.75;
   play.boundedEndBeat = 1;
   run.session.controlShared(play);
   run.step();
   require(run.session.controlShared(play).code == Result::APPLIED && run.view().scoreParticipating &&
-          run.host.tags == std::vector<double>{3}, "Score joins the current beat without restarting Clips");
+              run.host.tags == std::vector<double>{3, 2} && run.host.releases.empty() &&
+              run.session.controlShared(pending).code == Result::CANCELLED,
+          "positioned Play starts Score at the requested beat, cancels crossings and preserves the active Clip");
   run.before(10);
-  require(run.host.tags == std::vector<double>{3, 2}, "the current Score reaches its next onset");
   run.step();
   require(run.view().transport == RuntimeScoreWireTransport::DRAINING && run.view().beat == 1 &&
               run.host.releases == std::vector<uint32_t>{1},

@@ -225,6 +225,83 @@ describe('Clips launcher ownership', () => {
     ]);
   });
 
+  it('keeps launch, replacement and queued cancellation local to a root group', async () => {
+    const { controller, request, verse, fill, data, addr, prepare, publish, sent, report } =
+      launcher('1/4');
+    const compiled = await prepareProjectClips(
+      data,
+      [
+        { sceneId: verse.id, clipId: 'drum' },
+        { sceneId: verse.id, clipId: 'bass' },
+        { sceneId: fill.id, clipId: 'fill' },
+      ],
+      null,
+    );
+    if (!compiled.eligible) throw new Error(compiled.reason);
+    const clips = data.getClips();
+    const drumAddress = addr(0);
+    const otherGroup = new TrackLayerGroup();
+    otherGroup.newLayerAt(0).setUniqueId(drumAddress.trackId);
+    data.getScore().push(otherGroup);
+    const otherGroupId = otherGroup.getUniqueId();
+    const bassAddress = addr(1);
+    const bassCell = clips.getCell(verse.id, bassAddress.groupId, bassAddress.trackId)!;
+    if (bassCell.kind !== 'clip') throw new Error('Expected the bass clip to exist.');
+    const keyedBass = {
+      ...bassCell,
+      id: 'other',
+      groupId: otherGroupId,
+      trackId: drumAddress.trackId,
+    };
+    clips.setCell(verse.id, keyedBass);
+    clips.setCell(fill.id, { ...keyedBass, id: 'other-fill' });
+    // The production compiler currently requires globally unique Track IDs. Exercise
+    // the controller's own contribution to scoped identity at its host boundary.
+    prepare.mockImplementation(async (_project, selected) => ({
+      ...compiled,
+      clips: selected.map(({ clipId }) => {
+        const clip = compiled.clips.find((entry) => entry.clipId === clipId);
+        return (
+          clip ?? {
+            ...compiled.clips.find((entry) => entry.clipId === 'bass')!,
+            ...drumAddress,
+            groupId: otherGroupId,
+            clipId,
+          }
+        );
+      }),
+    }));
+    await controller.command(request(verse.id, 'drum'));
+    const [drum] = sent[0]!.clips!;
+    expect(await controller.command(request(verse.id, 'other'))).toEqual({ ok: true });
+    const [stillDrum, bass] = sent[1]!.clips!;
+    expect(stillDrum).toEqual(drum);
+    expect(bass!.trackKey).not.toBe(drum!.trackKey);
+
+    publish.mockImplementationOnce(async (candidate) => {
+      sent.push(candidate);
+      report({
+        appliedRevision: candidate.revision,
+        frame: 128n,
+        activeInstanceIds: [drum!.instanceId, bass!.instanceId],
+        queuedInstanceIds: candidate.clips!.slice(2).map((clip) => clip.instanceId),
+      });
+    });
+    expect(await controller.command(request(fill.id))).toEqual({ ok: true });
+    const switching = sent[2]!;
+    expect(switching.clips!.slice(2).map((clip) => clip.trackKey)).toEqual([
+      drum!.trackKey,
+      bass!.trackKey,
+    ]);
+    expect(
+      await controller.command({ ...request(fill.id), type: 'cancel-launch', clipId: 'fill' }),
+    ).toEqual({ ok: true });
+    expect(sent[3]!.clips!.slice(0, 2)).toEqual([
+      drum,
+      { ...bass, stopRevision: switching.revision },
+    ]);
+  });
+
   it('cancels a queued scene retrigger without stopping the sounding instance of the same clip', async () => {
     const { controller, request, verse, sent, report, publish } = launcher('1/4');
     await controller.command(request(verse.id, 'drum'));

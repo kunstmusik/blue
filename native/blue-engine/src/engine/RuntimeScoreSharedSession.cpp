@@ -1105,11 +1105,13 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     auto clock = transport_;
     bool score = state.score;
     bool valid = false;
+    const bool positionedJoin = request.kind == Kind::PLAY && clock.state() == State::Playing && !score;
     switch (request.kind) {
     case Kind::PLAY:
-      if (clock.state() == State::Playing && !score) {
-        valid = !request.boundedEndBeat ||
-            (*request.boundedEndBeat > clock.positionBeat() && clock.setBoundedEnd(request.boundedEndBeat));
+      if (positionedJoin) {
+        valid = !stockScore_ &&
+            (!request.boundedEndBeat || *request.boundedEndBeat > request.positionBeat) &&
+            clock.setBoundedEnd(request.boundedEndBeat) && clock.seek(request.positionBeat);
         if (valid) score = true;
       } else {
         // An intact unbounded Score declares its start beat as the candidate
@@ -1183,9 +1185,11 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     if (request.kind == Kind::SET_LOOP) {
       record.loop = request.loop.value_or(RuntimeScoreLoop{false, 0, 0});
     }
-    if (request.kind == Kind::STOP || request.kind == Kind::SEEK || request.kind == Kind::PAUSE) {
+    if (request.kind == Kind::STOP || request.kind == Kind::SEEK || request.kind == Kind::PAUSE ||
+        positionedJoin) {
       state.cancelGroups(Reason::NONE);
-      releaseWhere([&](const Voice &voice) { return request.kind != Kind::SEEK || !voice.clipId; }, &record);
+      const bool keepsClips = request.kind == Kind::SEEK || positionedJoin;
+      releaseWhere([&](const Voice &voice) { return !keepsClips || !voice.clipId; }, &record);
     }
     if (request.kind == Kind::STOP) {
       if (orchestra_) orchestra_->invalidate();
