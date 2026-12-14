@@ -518,7 +518,7 @@ export interface AudioClipImportContext {
   readProject(): Readonly<ProjectSessionSnapshot>;
   isOwnerCurrent(): boolean;
   pickAudioFile(defaultPath?: string): Promise<string | null>;
-  authorizeListedFile(filePath: string): Promise<boolean>;
+  authorizeListedFile(filePath: string): boolean;
   commit(
     patch: ProjectDocumentPatch,
     label: string,
@@ -596,11 +596,8 @@ export async function importAudioClip(
     if (request.source.kind === 'external-os' && !context.consumeNativeDrop(picked)) {
       return { status: 'rejected', message: 'Drop the audio file again in this window.' };
     }
-    if (request.source.kind === 'file-manager') {
-      const listed = await context.authorizeListedFile(picked);
-      if (!isCurrent()) return binImportStale();
-      if (!listed)
-        return { status: 'rejected', message: 'Choose an audio file listed in File Manager.' };
+    if (request.source.kind === 'file-manager' && !context.authorizeListedFile(picked)) {
+      return { status: 'rejected', message: 'Choose an audio file listed in File Manager.' };
     }
     if (!isCurrent()) return binImportStale();
     const stats = await fs.promises.stat(picked);

@@ -22,6 +22,9 @@ import { BlueShareService } from '../blueshare/service';
 import {
   disposeWorkbenchWindowHost,
   initWorkbenchWindowHost,
+  registerFloatingWindow,
+  registerMainWindow,
+  someLiveWorkbenchWebContents,
   WORKBENCH_WINDOW_IPC_CHANNELS,
 } from '../workbench-window-host';
 
@@ -217,6 +220,40 @@ function collectedDomainHandlers(): {
   }
   return { handlers, listeners };
 }
+
+it('visits live main and floating workbench contents and excludes closed windows', () => {
+  function window(id: number) {
+    return {
+      id,
+      on: vi.fn(),
+      isDestroyed: vi.fn(() => false),
+      webContents: { once: vi.fn(), isDestroyed: vi.fn(() => false) },
+    };
+  }
+  const main = window(1);
+  const floating = window(2);
+  const closedWindow = window(3);
+  const closedContents = window(4);
+  const unregistered = window(5);
+
+  try {
+    registerMainWindow(main as never);
+    registerFloatingWindow(floating as never);
+    registerFloatingWindow(closedWindow as never);
+    registerFloatingWindow(closedContents as never);
+    closedWindow.isDestroyed.mockReturnValue(true);
+    closedContents.webContents.isDestroyed.mockReturnValue(true);
+
+    const findFloating = vi.fn((contents: unknown) => contents === floating.webContents);
+    expect(someLiveWorkbenchWebContents(findFloating)).toBe(true);
+    expect(findFloating.mock.calls).toEqual([[main.webContents], [floating.webContents]]);
+    const findUnregistered = vi.fn((contents: unknown) => contents === unregistered.webContents);
+    expect(someLiveWorkbenchWebContents(findUnregistered)).toBe(false);
+    expect(findUnregistered.mock.calls).toEqual([[main.webContents], [floating.webContents]]);
+  } finally {
+    disposeWorkbenchWindowHost();
+  }
+});
 
 describe('main-process IPC inventory oracle', () => {
   it('executes the full 232-endpoint composition in startup order with exact teardown', async () => {

@@ -194,7 +194,7 @@ export class AudioFileAccess {
     return canonical && canonicalProjectPathIdentity(canonical) === expected ? canonical : null;
   }
 
-  authorizeListedScoreFile(sender: object, file: string): boolean {
+  authorizeListedCsoundFile(sender: object, file: string): boolean {
     return isCsoundAudioSourcePath(file) && this.resolveListedFile(sender, file) !== null;
   }
 

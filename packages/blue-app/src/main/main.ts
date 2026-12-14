@@ -312,6 +312,7 @@ import {
   routeFocusPanel,
   sendToFocusedWorkbenchWindow,
   sendToMainWindow,
+  someLiveWorkbenchWebContents,
 } from './workbench-window-host';
 import { getWindowTitle } from '../shared/window-title';
 import { PROJECT_DOCUMENT_UPDATED_CHANNEL } from '../shared/workbench-window-contract';
@@ -6366,25 +6367,11 @@ ipcRegistration.handle(
 );
 
 ipcRegistration.handle(COMMIT_AUDIO_FILE_DROP_CHANNEL, (event, request: unknown) => {
-  const { isOwnerCurrent, consumeNativeDrop } = workbenchMediaOrigin(event);
+  const { isOwnerCurrent, consumeNativeDrop, authorizeListedFile } = workbenchMediaOrigin(event);
   return commitAudioFileDrop(request, {
     isOwnerCurrent,
     consumeNativeDrop,
-    authorizeListedFile: (file) => {
-      if (audioFiles.authorizeListedScoreFile(event.sender, file)) return true;
-      // File Manager and Score can be docked in different workbench windows.
-      return getWorkbenchWindowManager()
-        .getAll()
-        .some(({ browserWindowId }) => {
-          if (browserWindowId === undefined) return false;
-          const window = BrowserWindow.fromId(browserWindowId);
-          return (
-            !!window &&
-            !window.isDestroyed() &&
-            audioFiles.authorizeListedScoreFile(window.webContents, file)
-          );
-        });
-    },
+    authorizeListedFile,
     getCurrentProject: () =>
       getCurrentData()
         ? {
@@ -6429,7 +6416,13 @@ function workbenchMediaOrigin(event: Electron.IpcMainInvokeEvent | Electron.IpcM
     !!frame &&
     isOwnerCurrent() &&
     clipDropGrants.consume(frame, projectSession.read().sessionId, file);
-  return { isOwnerCurrent, pickAudioFile, consumeNativeDrop };
+  // File Manager may enumerate the source in a different workbench window from the drop target.
+  const authorizeListedFile = (file: string) =>
+    isOwnerCurrent() &&
+    someLiveWorkbenchWebContents((contents) =>
+      audioFiles.authorizeListedCsoundFile(contents, file),
+    );
+  return { isOwnerCurrent, pickAudioFile, consumeNativeDrop, authorizeListedFile };
 }
 
 async function commitGuardedAudioClipEdit(
@@ -6504,19 +6497,14 @@ ipcRegistration.on(AUDIO_CLIP_DROP_CHANNEL, (event, file: unknown) => {
 });
 
 ipcRegistration.handle(IMPORT_AUDIO_CLIP_CHANNEL, (event, request: unknown) => {
-  const { isOwnerCurrent, pickAudioFile, consumeNativeDrop } = workbenchMediaOrigin(event);
+  const { isOwnerCurrent, pickAudioFile, consumeNativeDrop, authorizeListedFile } =
+    workbenchMediaOrigin(event);
   return importAudioClip(request, {
     consumeNativeDrop,
     readProject: () => projectSession.read(),
     isOwnerCurrent,
     pickAudioFile: (defaultPath) => pickAudioFile('Import Audio Clip', defaultPath),
-    authorizeListedFile: async (file) =>
-      (await audioFiles.authorizeListedFile(event.sender, file)) ||
-      Boolean(
-        mainWindow &&
-        !mainWindow.isDestroyed() &&
-        (await audioFiles.authorizeListedFile(mainWindow.webContents, file)),
-      ),
+    authorizeListedFile,
     commit: commitGuardedAudioClipEdit,
   });
 });

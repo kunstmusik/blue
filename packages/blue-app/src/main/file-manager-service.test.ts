@@ -3,11 +3,16 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { AudioClip, Element, TimeBase, TimeDuration } from '@blue/data';
-import { buildAiffBytes, buildWavBytes } from '@blue/data/test-support/audio-fixtures';
+import {
+  buildAifcBytes,
+  buildAiffBytes,
+  buildWavBytes,
+} from '@blue/data/test-support/audio-fixtures';
 import type { AudioClipImportRequest } from '../shared/file-manager';
 import { createProjectEditorSnapshot } from '../shared/project-editor';
 import { clipsHistory } from './clips-history-test-support';
 import { clipMediaBasePath, prepareProjectForSave } from './clip-media-paths';
+import { AudioFileAccess } from './audio-file-access';
 import { createDeferred } from './project-history-test-support';
 import {
   commitAudioFileDrop,
@@ -71,7 +76,7 @@ describe('direct audio import into Clips', () => {
       readProject,
       isOwnerCurrent: () => true,
       pickAudioFile: vi.fn(async () => null),
-      authorizeListedFile: vi.fn(async () => true),
+      authorizeListedFile: vi.fn(() => true),
       commit,
     };
     const request = (
@@ -107,8 +112,8 @@ describe('direct audio import into Clips', () => {
     return file;
   }
 
-  function monoAiff(): Uint8Array {
-    const header = Buffer.from(buildAiffBytes(1, 44100, 16, 4410));
+  function monoAiff(headerBytes = buildAiffBytes(1, 44100, 16, 4410)): Uint8Array {
+    const header = Buffer.from(headerBytes);
     const samples = Buffer.alloc(16 + 4410 * 2);
     samples.write('SSND');
     samples.writeUInt32BE(samples.length - 8, 4);
@@ -228,6 +233,31 @@ describe('direct audio import into Clips', () => {
     grants.record(frame, 1, source);
     expect((await drop()).status).toBe('created');
     expect(grants.consume(frame, 1, source)).toBe(false);
+  });
+
+  it('imports a listed AIFC recording and reports the actual probe limit for listed CAF', async () => {
+    const { context, readProject, request, call } = fixture();
+    const files = new AudioFileAccess(readProject);
+    const fileManager = {};
+    const aifc = recording('take.aifc', monoAiff(buildAifcBytes(1, 44100, 16, 4410)));
+    const caf = recording('take.caf', Buffer.from('caff\x00\x01\x00\x00'));
+    context.authorizeListedFile = (file) => files.authorizeListedCsoundFile(fileManager, file);
+    const drop = (path: string) =>
+      importAudioClip(request({ kind: 'file-manager', path }), context);
+    await expect(drop(aifc)).resolves.toMatchObject({
+      status: 'rejected',
+      message: 'Choose an audio file listed in File Manager.',
+    });
+    await files.listDirectory(fileManager, { path: path.dirname(aifc) });
+    await files.listDirectory(fileManager, { path: path.dirname(caf) });
+    await expect(drop(caf)).resolves.toMatchObject({
+      status: 'rejected',
+      message: 'Choose a readable mono or stereo WAV or AIFF recording with audio samples.',
+    });
+    expect(call).not.toHaveBeenCalled();
+    await expect(drop(aifc)).resolves.toMatchObject({ status: 'created' });
+    expect(call).toHaveBeenCalledOnce();
+    expect(await files.readPlayerBytes(aifc)).toBeNull();
   });
 
   it('rejects invalid input, missing samples, multiple channels and cancelled or stale owners before copying', async () => {
