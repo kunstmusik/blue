@@ -12,11 +12,13 @@
  *
  * The optional --mixer-editor check opens the packaged workbench and exercises
  * effect serialization in its optimized renderer.
+ * The optional --mixer-routing-keyboard check exercises live routing in the
+ * main and detached Mixer with the null Csound driver.
  *
  * Usage:
  *   node packages/blue-app/scripts/verify-packaged-app.mjs \
  *       [--package-dir <path>] [--binary <path>] [--blue-file <path>]
- *       [--no-playwright | --mixer-editor]
+ *       [--no-playwright | --mixer-editor | --mixer-routing-keyboard]
  *
  * --package-dir: directory produced by `electron-builder --dir`
  *   (defaults to packages/blue-app/release/{mac-arm64,mac,win-unpacked,linux-unpacked}
@@ -464,10 +466,19 @@ async function verifyMixerEditor(binary) {
 async function main() {
   const flags = parseFlags(process.argv.slice(2));
   const mixerEditor = flags['mixer-editor'] === 'true';
+  const mixerRoutingKeyboard = flags['mixer-routing-keyboard'] === 'true';
   const blueFile = flags['blue-file'] ? resolve(flags['blue-file']) : defaultSmokeProject;
   const usePlaywright = flags['no-playwright'] !== 'true';
-  const verify = (binary) =>
-    mixerEditor ? verifyMixerEditor(binary) : runSmokeChecks(binary, blueFile, usePlaywright);
+  const verify = async (binary) => {
+    if (mixerRoutingKeyboard) {
+      const { verifyMixerRoutingKeyboard } = await import('./verify-mixer-routing-keyboard.mjs');
+      await verifyMixerRoutingKeyboard(binary, buildMinimalEnv);
+      return 0;
+    }
+    return mixerEditor
+      ? verifyMixerEditor(binary)
+      : runSmokeChecks(binary, blueFile, usePlaywright);
+  };
 
   if (!existsSync(blueFile)) {
     process.stderr.write(`--blue-file not found: ${blueFile}\n`);
