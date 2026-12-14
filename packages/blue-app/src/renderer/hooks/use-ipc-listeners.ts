@@ -1,7 +1,7 @@
 import { isTerminalRuntimeScoreTransport } from '../../shared/runtime-score-playback';
 import { clearWaveformCache } from '../components/workbench/panels/score/bar-renderers/waveform-cache';
 import { clearAudioFileDurationCache } from '../components/workbench/panels/score/layer-groups/audio-file-duration-cache';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 import { reconcileExternalSelectionHints } from '../stores/score-selection-store';
 import {
@@ -52,6 +52,13 @@ import type { ProjectRuntimeOutcomeEvent } from '../../shared/project-history';
 import { formatProjectMessages, PROJECT_MESSAGES_TAB } from '../../shared/xml-diagnostics';
 
 export function useIPCListeners(): void {
+  // An IPC receipt can advance the patch queue before its snapshot arrives.
+  // Only the listener knows which publication this workbench actually applied.
+  const lastPublication = useRef<{
+    documentId: string;
+    sessionId: number;
+    revision: number;
+  } | null>(null);
   const setProjectInfo = useProjectStore((s) => s.setProjectInfo);
   const setActivePanel = useUIStore((s) => s.setActivePanel);
   const addRecentFile = useSettingsStore((s) => s.addRecentFile);
@@ -444,8 +451,17 @@ export function useIPCListeners(): void {
       const isInitialRegistration = currentRevision === 0 && !useProjectStore.getState().loaded;
       const ownsOperation = ownsProjectDocumentOperationIds(event.acceptedOperationIds);
       const snapshot = event.snapshot as ProjectLoadedPayload | null | undefined;
-      const clipsPublicationPending =
-        snapshot?.clips && event.revision > (getProjectHistoryProjection()?.revision ?? -1);
+      const previous = lastPublication.current;
+      const alreadyApplied =
+        previous !== null &&
+        previous.documentId === event.documentId &&
+        previous.sessionId === event.sessionId &&
+        previous.revision === event.revision;
+      const pendingSnapshot =
+        !alreadyApplied &&
+        snapshot &&
+        ((snapshot.clips && event.revision > (getProjectHistoryProjection()?.revision ?? -1)) ||
+          (event.acceptedOperationIds?.length && event.history?.revision === event.revision));
 
       // A publication can only update projections after its document/revision
       // fence is accepted. This prevents an out-of-order history projection
@@ -457,11 +473,19 @@ export function useIPCListeners(): void {
       if (
         event.revision === currentRevision &&
         !ownsOperation &&
-        !clipsPublicationPending &&
+        !pendingSnapshot &&
         !isInitialRegistration &&
         event.publicationKind !== 'checkpoint'
       ) {
         return;
+      }
+
+      if (ownsOperation || snapshot) {
+        lastPublication.current = {
+          documentId: event.documentId,
+          sessionId: event.sessionId,
+          revision: event.revision,
+        };
       }
 
       // Acknowledgement of our own submission: the optimistic application in
@@ -488,10 +512,8 @@ export function useIPCListeners(): void {
         return;
       }
 
-      // Apply strictly newer revisions from other contexts idempotently — the
-      // snapshot is authoritative state from the canonical main-process
-      // document. Older or equal revisions carry nothing new, except the
-      // initial registration snapshot which is accepted even at revision zero.
+      // Apply the authoritative document once, including scoped Undo/Redo
+      // snapshots whose command receipts arrived first.
       if (snapshot) {
         acceptProjectDocumentRevision(event.sessionId, event.revision);
         setProjectHistoryProjection(event.history);

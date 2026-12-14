@@ -179,6 +179,7 @@ describe('useIPCListeners', () => {
     document.body.appendChild(container);
     root = createRoot(container);
     useProjectStore.getState().clearProject();
+    setProjectHistoryProjection(null);
     useScoreSelectionStore.getState().clearSelection();
     usePlaybackStore.getState().reset();
     useUIStore.getState().setActivePanel('welcome');
@@ -908,6 +909,51 @@ describe('useIPCListeners', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(['receipt first', 'snapshot first'])(
+    'applies scoped Undo and Redo publications exactly once with %s',
+    (order) => {
+      useProjectStore.setState({ sessionId: 7, documentId: 'doc-1', loaded: true });
+      act(() => root.render(<Harness />));
+      const publish = listeners.get('project-document-updated')!.values().next().value as (
+        ...args: unknown[]
+      ) => void;
+      const refresh = vi.spyOn(useProjectStore.getState(), 'refreshFromCanonical');
+      try {
+        for (const [revision, enabled] of [
+          [4, true],
+          [5, false],
+        ] as const) {
+          const event = {
+            documentId: 'doc-1',
+            sessionId: 7,
+            revision,
+            acceptedOperationIds: [enabled ? 'undo-1' : 'redo-1'],
+            history: { documentId: 'doc-1', revision, canUndo: true, canRedo: enabled },
+            isDirty: !enabled,
+            snapshot: {
+              sessionId: 7,
+              orchestra: {
+                ...useProjectStore.getState().orchestra,
+                arrangement: { rows: [{ assignmentId: '1', enabled }] },
+              },
+            },
+          };
+          act(() => {
+            if (order === 'receipt first') acceptProjectDocumentRevision(7, revision);
+            publish(event);
+            if (order === 'snapshot first') acceptProjectDocumentRevision(7, revision);
+            publish(event);
+          });
+          expect(useProjectStore.getState().orchestra.arrangement.rows[0]?.enabled).toBe(enabled);
+          expect(useProjectStore.getState().isDirty).toBe(!enabled);
+          expect(refresh).toHaveBeenCalledTimes(revision - 3);
+        }
+      } finally {
+        refresh.mockRestore();
+      }
+    },
+  );
 
   it('applies the Clips publication after its history receipt has advanced the revision', () => {
     useProjectStore.setState({ sessionId: 7, documentId: 'doc-1', loaded: true });

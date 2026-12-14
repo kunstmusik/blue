@@ -95,6 +95,7 @@ async function run(lifetime) {
   const profile = mkdtempSync(join(tmpdir(), 'blue-orchestra-'));
   let app;
   let main;
+  let detached;
   try {
     const file = createFixture(profile, lifetime);
     const env = {
@@ -150,7 +151,8 @@ async function run(lifetime) {
     await main.getByText('Orchestra', { exact: true }).first().click({ button: 'right' });
     const floating = app.waitForEvent('window', { timeout: 10000 });
     await main.getByRole('menuitem', { name: 'Float', exact: true }).click();
-    const detached = await floating;
+    detached = await floating;
+    detached.on('pageerror', (error) => console.error(error.message));
     detached.setDefaultTimeout(10000);
     const win = await app.browserWindow(detached);
     await win.evaluate((w) => w.focus());
@@ -167,20 +169,38 @@ async function run(lifetime) {
     const after = await waitForOwner(main, 'current');
     assert.notEqual(after.accepted?.version, before.accepted.version);
     assert.equal(after.accepted?.version, after.authored.version);
-    await detached.getByLabel('Disable assignment', { exact: true }).click();
-    await waitForOwner(main, 'inactive');
+    const disable = detached.getByLabel('Disable assignment', { exact: true });
+    const enable = detached.getByLabel('Enable assignment', { exact: true });
+    // Engine status and the detached project projection arrive independently.
+    // Observe both sides of each history transition before issuing the next.
+    await disable.click();
+    await Promise.all([waitForOwner(main, 'inactive'), enable.waitFor()]);
     await history(app, 'Undo');
-    await waitForOwner(main, 'current');
+    await Promise.all([waitForOwner(main, 'current'), disable.waitFor()]);
     await history(app, 'Redo');
-    await waitForOwner(main, 'inactive');
-    await detached.getByLabel('Enable assignment', { exact: true }).click();
-    await waitForOwner(main, 'current');
+    await Promise.all([waitForOwner(main, 'inactive'), enable.waitFor()]);
+    await enable.click();
+    await Promise.all([waitForOwner(main, 'current'), disable.waitFor()]);
     await expectLoop(status, initial.fence);
     console.log(
       lifetime,
       'passed draft, failed Apply, detached shortcut recovery, disable/enable and Undo/Redo across loop wraps',
     );
   } catch (error) {
+    if (detached)
+      console.error(
+        'Detached Orchestra',
+        await detached
+          .evaluate(async () => ({
+            historyRevision: (await window.blueAPI.readProjectHistory()).revision,
+            assignments: Array.from(document.querySelectorAll('input[type="checkbox"]'), (el) => [
+              el.getAttribute('aria-label'),
+              el.checked,
+            ]),
+            text: document.body.innerText.slice(0, 400),
+          }))
+          .catch(String),
+      );
     if (main)
       console.error(
         lifetime,
