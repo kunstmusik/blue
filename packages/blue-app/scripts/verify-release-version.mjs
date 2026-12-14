@@ -6,6 +6,7 @@
  * declared in packages/blue-app/package.json. Refuses to proceed when:
  *   - The current commit is not at a supported release tag.
  *   - The tag does not match `packages/blue-app/package.json`.
+ *   - The stable 3.0.0 desktop audio qualification is incomplete.
  *   - The version has already been published as a non-draft GitHub Release.
  *
  * The script is intentionally GitHub-aware but does not require GitHub
@@ -32,6 +33,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { desktopAudioBlockers } from '../../../scripts/desktop-audio-qualification.mjs';
 import { parseFlags } from '../../../scripts/parse-cli-flags.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -225,6 +227,15 @@ async function main() {
             ')',
         });
       }
+    }
+  }
+
+  if (diagnostics.every((check) => check.ok)) {
+    for (const pending of desktopAudioBlockers(expectedVersion)) {
+      diagnostics.push({
+        ok: false,
+        message: `Desktop audio qualification is incomplete. See ${pending} and docs/release-guide.md.`,
+      });
     }
   }
 

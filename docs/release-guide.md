@@ -148,6 +148,17 @@ Develop artifacts are retained by GitHub Actions for 30 days. They are not relea
 
 ## Blue 3.0.0 desktop acceptance
 
+Before creating the immutable stable tag, run the same local preflight used
+by the tagged workflow. To check the outstanding audio tasks before the version bump, run
+`node packages/blue-app/scripts/verify-release-version.mjs --tag v3.0.0 --app-version 3.0.0 --allow-no-gh-token`.
+The [audio qualification check](../scripts/desktop-audio-qualification.mjs) reads
+the task lists for Specs 129–132. Close each listed task only after recording
+the required evidence in the corresponding quickstart. Unchecked, missing
+or duplicate entries block stable 3.0.0 publication. The check reads sign-offs,
+so maintainers must still review the linked traces and measurements.
+Prerelease builds stay available to collect that evidence. Runtime eligibility
+continues to depend on the negotiated engine capabilities and the active session.
+
 Run on the same candidate revision on macOS arm64, Windows x64 and Linux x64.
 Keep one record per host with the build hash, Csound CLI and loaded library,
 driver, actual buffer size, project, engine mode and links to raw evidence.

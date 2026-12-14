@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { desktopAudioBlockers } from '../../../scripts/desktop-audio-qualification.mjs';
 import { join, resolve } from 'node:path';
 
 const execFileAsync = promisify(execFile);
@@ -63,4 +64,30 @@ test('requires the package version to include the same prerelease suffix', async
 
   assert.equal(result.status, 1);
   assert.match(result.stderr, /does not match packages\/blue-app\/package\.json version/);
+});
+
+test('stable 3.0.0 needs all desktop audio sign-offs, including missing or conflicting rows', () => {
+  const complete = Array.from(
+    { length: 87 },
+    (_, i) => `- [X] T${String(i + 1).padStart(3, '0')} Verified`,
+  ).join('\r\n');
+  assert.deepEqual(
+    desktopAudioBlockers('3.0.0', () => complete),
+    [],
+  );
+  const blocked = desktopAudioBlockers('3.0.0', (spec) => {
+    if (spec.startsWith('129')) return complete.replace('[X] T043', '[ ] T043');
+    if (spec.startsWith('130')) return complete.replace('T046', 'T146');
+    if (spec.startsWith('131')) return complete + '\n- [ ] T085 Repeat';
+    return complete.replace('[X] T085', '[ ] T085');
+  });
+  assert.equal(blocked.length, 4);
+  assert.match(blocked[0], /129-.*T043/);
+  assert.match(blocked[1], /130-.*T046/);
+  assert.match(blocked[2], /131-.*T085/);
+  assert.match(blocked[3], /132-.*T085/);
+  assert.deepEqual(
+    desktopAudioBlockers('3.0.0-beta.8', () => ''),
+    [],
+  );
 });
