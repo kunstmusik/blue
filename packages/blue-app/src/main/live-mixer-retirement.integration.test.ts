@@ -102,7 +102,7 @@ it.runIf(Boolean(enginePath || process.env.BLUE_REQUIRE_LIVE_MIXER_TESTS === '1'
         undefined,
         undefined,
         undefined,
-        liveMixerStartup(render.liveMixer, documentId, revision),
+        liveMixerStartup(render.liveMixer, documentId, revision, undefined, data),
       );
       expect(result, result.errorMessage).toMatchObject({ ok: true });
       expect(bridge.hasLiveMixerRevision()).toBe(true);

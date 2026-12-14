@@ -376,7 +376,7 @@ it.runIf(Boolean(enabled)).each(profiles)(
             onClipsReadersClosed,
           },
           undefined,
-          liveMixerStartup(prepared.startup.liveMixer, owner, initial.revision, onIssue),
+          liveMixerStartup(prepared.startup.liveMixer, owner, initial.revision, onIssue, data),
         );
         if (!result.ok) throw new Error(result.runtimeFallbackReason ?? result.errorMessage);
       },
@@ -494,7 +494,7 @@ it.runIf(Boolean(enabled)).each(profiles)(
               }
             : undefined,
           undefined,
-          liveMixerStartup(render.liveMixer, documentId, initial.revision, onIssue),
+          liveMixerStartup(render.liveMixer, documentId, initial.revision, onIssue, data),
         );
         expect(started, started.errorMessage ?? started.runtimeFallbackReason).toMatchObject({
           ok: true,

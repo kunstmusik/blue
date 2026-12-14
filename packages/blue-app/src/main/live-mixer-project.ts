@@ -276,12 +276,12 @@ export function liveMixerStartup(
   manifest: LiveMixerManifest | undefined,
   documentId: string | null,
   revision: number,
-  onIssue?: (issue: LiveMixerIssue) => void,
-  data?: BlueData,
+  onIssue: ((issue: LiveMixerIssue) => void) | undefined,
+  data: BlueData,
 ): LiveMixerStartup | undefined {
   if (!manifest || !documentId) return undefined;
   const sends = new Map(manifest.routing?.sends.map((send) => [send.id, send]));
-  const channels = manifest.routing && data ? projectMixerChannels(data) : [];
+  const channels = manifest.routing ? projectMixerChannels(data) : [];
   const authoredStrips = new Map(
     channels.map((channel) => [channel.getRuntimeIdentity(), channel]),
   );

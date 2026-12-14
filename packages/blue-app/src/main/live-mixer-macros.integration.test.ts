@@ -145,8 +145,12 @@ it.runIf(Boolean(required || enginePath)).each([
         undefined,
         undefined,
         undefined,
-        liveMixerStartup(render.liveMixer, documentId, initial.revision, (issue) =>
-          issues.push(issue),
+        liveMixerStartup(
+          render.liveMixer,
+          documentId,
+          initial.revision,
+          (issue) => issues.push(issue),
+          data,
         ),
       );
       if (!playing.ok) throw new Error(playing.errorMessage);

@@ -406,7 +406,7 @@ aWet = kPrevious`
             onClipsReadersClosed,
           },
           undefined,
-          liveMixerStartup(prepared.startup.liveMixer, owner, initial.revision, onIssue),
+          liveMixerStartup(prepared.startup.liveMixer, owner, initial.revision, onIssue, data),
         );
         if (!result.ok) throw new Error(result.runtimeFallbackReason ?? result.errorMessage);
       },
@@ -581,7 +581,7 @@ aWet = kPrevious`
                 }
               : undefined,
             undefined,
-            liveMixerStartup(candidate.liveMixer, documentId, initial.revision, onIssue),
+            liveMixerStartup(candidate.liveMixer, documentId, initial.revision, onIssue, data),
           );
         let started = await launch(render, Boolean(runtimeScore));
         if (runtimeFallback) {
@@ -1824,8 +1824,12 @@ it
         undefined,
         bridge.getLiveMixerCompileOptions(),
       );
-      const startup = liveMixerStartup(render.liveMixer, documentId, initial.revision, (issue) =>
-        issues.push(issue),
+      const startup = liveMixerStartup(
+        render.liveMixer,
+        documentId,
+        initial.revision,
+        (issue) => issues.push(issue),
+        data,
       );
       expect(
         await bridge.playCSD(
@@ -2154,8 +2158,12 @@ it.runIf(requireColdMixer).each([
         undefined,
         bridge.getLiveMixerCompileOptions(),
       );
-      const startup = liveMixerStartup(render.liveMixer, documentId, initial.revision, (issue) =>
-        issues.push(issue),
+      const startup = liveMixerStartup(
+        render.liveMixer,
+        documentId,
+        initial.revision,
+        (issue) => issues.push(issue),
+        data,
       );
       expect(
         await bridge.playCSD(
@@ -2564,8 +2572,12 @@ it.runIf(requireColdMixer).each([
         undefined,
         bridge.getLiveMixerCompileOptions(),
       );
-      const startup = liveMixerStartup(render.liveMixer, documentId, initial.revision, (issue) =>
-        issues.push(issue),
+      const startup = liveMixerStartup(
+        render.liveMixer,
+        documentId,
+        initial.revision,
+        (issue) => issues.push(issue),
+        data,
       )!;
       expect(
         await bridge.playCSD(
@@ -2934,8 +2946,12 @@ it.runIf(requireColdMixer).each([
         undefined,
         bridge.getLiveMixerCompileOptions(),
       );
-      const startup = liveMixerStartup(render.liveMixer, documentId, initial.revision, (issue) =>
-        issues.push(issue),
+      const startup = liveMixerStartup(
+        render.liveMixer,
+        documentId,
+        initial.revision,
+        (issue) => issues.push(issue),
+        data,
       );
       expect(
         await bridge.playCSD(
