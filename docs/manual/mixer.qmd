@@ -68,7 +68,7 @@ Post send taps it afterward. The target choices prevent a routing loop.
 1. Start Score or launch a clip. Leave the source strip’s output on Master.
 2. Choose **Add Subchannel**, name the new return **Room**, and add a wet reverb to Room. Leave Room’s output on Master.
 3. Add a Post Send to Room on each source you want to hear through the reverb. Adjust each Send’s **Amount** independently. To hear only the processed path, remove the Send and change the source output to Room.
-4. Drag a Send across an effect or to a different strip, or use **Move Send…** from its context menu. The Send taps the signal at its exact position. A duplicate or pasted Send has independent controls.
+4. Drag a Send across an effect or to a different strip, or use **Move Send…** from its context menu. The Send taps the signal at its exact position. A duplicate or pasted Send starts at the stored Send amount with independent controls. Its automation curve stays inactive until you assign the new Send to a Score automation lane. Moving a Send keeps its existing automation assignment.
 
 You can feed one return into another. For example, send a delay into Room.
 A disabled Send or one at zero still counts when Blue checks for feedback.

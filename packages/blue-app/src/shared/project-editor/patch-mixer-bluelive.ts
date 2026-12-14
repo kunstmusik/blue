@@ -770,6 +770,13 @@ function applyMixerChannelEditablePatch(
   return changed;
 }
 
+// A fresh Send has no Score lane. Keep its curve available for reassignment,
+// but start the independent fader at the amount shown in the Mixer.
+function initializeCopiedSend(send: Send, level: number): void {
+  send.getLevelParameter().setAutomationEnabled(false);
+  send.setLevel(level);
+}
+
 function createPastedSend(mixer: Mixer, entry: MixerSendEntrySnapshot): Send {
   const send =
     entry.sendXml === undefined
@@ -785,7 +792,7 @@ function createPastedSend(mixer: Mixer, entry: MixerSendEntrySnapshot): Send {
     destination = target.getName();
   }
   send.setSendChannel(destination);
-  send.setLevel(entry.level);
+  initializeCopiedSend(send, entry.level);
   send.setEnabled(entry.enabled);
   return send;
 }
@@ -893,12 +900,13 @@ function applyMixerPatchToChain(
       const dupIndex = chain.findIndex((entry) => getMixerEntrySnapshotId(entry) === patch.entryId);
       if (dupIndex < 0) return false;
       const clone = chain[dupIndex]!.deepCopy() as Effect | Send;
+      if (clone instanceof Send) initializeCopiedSend(clone, clone.getLevel());
       getMixerEntrySnapshotId(clone, patch.newEntryId ?? crypto.randomUUID());
       chain.splice(dupIndex + 1, 0, clone);
       return true;
     }
     case 'copyChainEntry': {
-      // Clipboard-only intent: the renderer owns the captured payload and the
+      // Clipboard-only intent: the shared clipboard owns the payload and the
       // canonical document never changes, so this reports unchanged and stays
       // history-neutral (no dirty state, no empty undo entry, redo preserved).
       return false;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { BlueData, Channel, Effect, GenericInstrument, Send } from '@blue/data';
+import { BlueData, Channel, Effect, GenericInstrument, Parameter, Send } from '@blue/data';
 import { ProjectSession } from '../../main/project-session';
 import { ProjectHistory } from '../../main/project-history';
 import {
@@ -82,6 +82,24 @@ function setupHistory(data: BlueData) {
   return { session, history, context, docId, live, recorder };
 }
 
+function setupCompiledEntry(data: BlueData) {
+  const source = data.getMixer().getChannels()[0]!.getPreEffects()[0]!;
+  if (source instanceof Effect) source.setParameters([new Parameter()]);
+  source.getParameters()[0]!.setCompilationVarName('gk_blue_auto1');
+  const fixture = setupHistory(data);
+  const checkChannels = () =>
+    expect(
+      fixture
+        .live()
+        .getMixer()
+        .getChannels()[0]!
+        .getPreEffects()
+        .map((entry) => entry.getParameters()[0]!.getCompilationVarName()),
+    ).toEqual(['gk_blue_auto1', null]);
+
+  return { ...fixture, checkChannels };
+}
+
 describe('mixer duplicate/paste identity adoption through project history (T119)', () => {
   it('adopts the renderer duplicate id canonically and keeps it stable across undo/redo', async () => {
     const { data, channelId } = createMixerProject();
@@ -95,7 +113,7 @@ describe('mixer duplicate/paste identity adoption through project history (T119)
         entryId: 'source',
       },
     });
-    const { history, context, docId, live } = setupHistory(data);
+    const { history, context, docId, live, checkChannels } = setupCompiledEntry(data);
 
     const commit = await history.commit(
       context.nextCommitRequest(docId, 0, 'Duplicate Mixer Chain Entry', [
@@ -116,6 +134,7 @@ describe('mixer duplicate/paste identity adoption through project history (T119)
     expect(entries).toHaveLength(2);
     expect(entries[1]?.entryId).toBe('dup-effect-1');
     expect(entries[1]?.projectRef?.entryId).toBe('dup-effect-1');
+    checkChannels();
 
     const undo = await history.undo(context.nextUndoRequest(docId, 1));
     expect(undo.status).toBe('committed');
@@ -126,6 +145,7 @@ describe('mixer duplicate/paste identity adoption through project history (T119)
     entries = preChainEntries(live());
     expect(entries[1]?.entryId).toBe('dup-effect-1');
     expect(entries[1]?.projectRef?.entryId).toBe('dup-effect-1');
+    checkChannels();
   });
 
   it('adopts the renderer duplicate id for a send and keeps it stable across undo/redo', async () => {
@@ -140,7 +160,7 @@ describe('mixer duplicate/paste identity adoption through project history (T119)
         entryId: 'source-send',
       },
     });
-    const { history, context, docId, live } = setupHistory(data);
+    const { history, context, docId, live, checkChannels } = setupCompiledEntry(data);
 
     const commit = await history.commit(
       context.nextCommitRequest(docId, 0, 'Duplicate Mixer Chain Entry', [
@@ -157,6 +177,7 @@ describe('mixer duplicate/paste identity adoption through project history (T119)
     );
     expect(commit.status).toBe('committed');
     expect(preChainEntries(live())[1]?.entryId).toBe('dup-send-1');
+    checkChannels();
     expect(preChainEntries(live())[1]?.kind).toBe('send');
 
     await history.undo(context.nextUndoRequest(docId, 1));
@@ -164,6 +185,7 @@ describe('mixer duplicate/paste identity adoption through project history (T119)
 
     await history.redo(context.nextRedoRequest(docId, 2));
     expect(preChainEntries(live())[1]?.entryId).toBe('dup-send-1');
+    checkChannels();
   });
 
   it('adopts fresh ids for a two-effect paste and keeps them stable across undo/redo', async () => {
@@ -633,11 +655,14 @@ it('keeps moved Send automation attached and gives copies fresh parameter owners
   const original = canonical().getChannels()[0]!.getPreEffects()[0] as Send;
   const duplicate = canonical().getChannels()[0]!.getPreEffects()[1] as Send;
   const pasted = canonical().getSubChannels()[0]!.getPreEffects()[0] as Send;
+  expect(original.getLevelParameter().isAutomationEnabled()).toBe(true);
+  expect(original.getLevelParameter().getValue(2)).toBe(0.8);
   for (const copy of [duplicate, pasted]) {
     expect(copy).not.toBe(original);
     expect(copy.isEnabled()).toBe(false);
     expect(copy.getLevel()).toBe(0.4);
-    expect(copy.getLevelParameter().isAutomationEnabled()).toBe(true);
+    expect(copy.getLevelParameter().isAutomationEnabled()).toBe(false);
+    expect(copy.getLevelParameter().getValue(2)).toBe(0.4);
     expect(copy.getLevelParameter().getPoints()).toEqual(parameter.getPoints());
   }
   expect(
@@ -645,6 +670,16 @@ it('keeps moved Send automation attached and gives copies fresh parameter owners
       .size,
   ).toBe(3);
 
+  const pastedId = pasted.getLevelParameter().getUniqueId();
+  await history.undo(context.nextUndoRequest(docId, session.read().revision));
+  await history.undo(context.nextUndoRequest(docId, session.read().revision));
+  expect(history.isDirty()).toBe(false);
+  await history.redo(context.nextRedoRequest(docId, session.read().revision));
+  await history.redo(context.nextRedoRequest(docId, session.read().revision));
+  const restored = canonical().getSubChannels()[0]!.getPreEffects()[0] as Send;
+  expect(restored.getLevelParameter().getUniqueId()).toBe(pastedId);
+  expect(restored.getLevelParameter().isAutomationEnabled()).toBe(false);
+  expect(restored.getLevelParameter().getValue(2)).toBe(0.4);
   history.checkpointSave();
   expect(
     await commit('Move Send', {

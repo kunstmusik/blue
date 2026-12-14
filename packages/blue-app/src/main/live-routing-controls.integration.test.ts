@@ -407,3 +407,108 @@ it.runIf(
   },
   15000,
 );
+
+it.runIf(
+  process.env.BLUE_REQUIRE_LIVE_ROUTING_TESTS === '1' ||
+    existsSync(process.env.BLUE_ENGINE_PATH ?? ''),
+)(
+  'edits a duplicated startup Send independently of its automated source through Undo and Redo',
+  async () => {
+    const { data, rate, ksmps } = controlsProject();
+    const source = new Send();
+    source.setLevel(0.75);
+    source.getLevelParameter().setAutomationEnabled(true);
+    source.getLevelParameter().setPoints([
+      { time: 0, value: 0.5 },
+      { time: 4, value: 0.5 },
+    ]);
+    data.getMixer().getChannels()[0]!.getPostEffects().push(source);
+    const entryId = getMixerEntrySnapshotId(source);
+    const { bridge, shared, history, ctx, request, master, dispose, diagnostics } = await session(
+      data,
+      '1',
+      { capture: true, bindControls: true },
+    );
+    try {
+      shared.syncProject();
+      expect(await shared.play(), diagnostics()).toBe(true);
+      const client = bridge.getClient()!;
+      const start = (await shared.observe())!.frame;
+      await vi.waitFor(async () => {
+        expect((await shared.observe())!.frame).toBeGreaterThan(start + BigInt(rate / 10));
+      });
+      const captureAfterEdit = async () =>
+        vi.waitFor(
+          async () => {
+            const status = await client.getMixerRoutingStatus();
+            if (!status.ok) throw Error(status.message);
+            const applied = status.status.snapshot?.lastApplied;
+            expect(applied?.desiredRevision, diagnostics()).toBe(BigInt(request()[1]));
+            const frame = applied!.sampleFrame + BigInt(ksmps * 10);
+            expect((await shared.observe())!.frame).toBeGreaterThan(frame);
+            return Number(frame);
+          },
+          { timeout: 3000, interval: 10 },
+        );
+      const copy = 'independent-send';
+      expect(
+        (
+          await history.commit(
+            ctx.nextCommitRequest(...request(), 'Duplicate Send', [
+              {
+                mixer: {
+                  type: 'duplicateChainEntry',
+                  channelId: '1',
+                  chain: 'post',
+                  entryId,
+                  newEntryId: copy,
+                },
+              },
+            ]),
+          )
+        ).status,
+      ).toBe('committed');
+      const duplicated = await captureAfterEdit();
+      expect(
+        (
+          await history.commit(
+            ctx.nextCommitRequest(...request(), 'Adjust Send', [
+              {
+                mixer: {
+                  type: 'updateSend',
+                  channelId: '1',
+                  chain: 'post',
+                  entryId: copy,
+                  patch: { level: 0.25 },
+                },
+              },
+            ]),
+          )
+        ).status,
+      ).toBe('committed');
+      const adjusted = await captureAfterEdit();
+      expect((await history.undo(ctx.nextUndoRequest(...request()))).status).toBe('committed');
+      const undone = await captureAfterEdit();
+      expect((await history.redo(ctx.nextRedoRequest(...request()))).status).toBe('committed');
+      const redone = await captureAfterEdit();
+      await bridge.stopEngine(false);
+      const raw = await readFile(master);
+      for (const [frame, amount] of [
+        [duplicated, 0.75],
+        [adjusted, 0.25],
+        [undone, 0.75],
+        [redone, 0.25],
+      ] as const) {
+        // Both dry voices, plus the original at its automated half gain and the independent copy.
+        for (const lane of [0, 1])
+          expect(raw.readDoubleLE(16 + (frame * 2 + lane) * 8)).toBeCloseTo(
+            0.375 + 0.125 * (0.5 + amount),
+            12,
+          );
+      }
+    } finally {
+      await dispose();
+    }
+  },
+  12000,
+);

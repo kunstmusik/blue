@@ -738,10 +738,12 @@ export class Parameter implements BlueDataObject {
     return param;
   }
 
+  /** Copies the automation data. Only history retains the parameter ID and live Csound binding. */
   deepCopy(mode: CopyMode = 'duplication'): BlueDataObject {
     const copy = new Parameter();
     if (mode === 'history') {
       copy._uniqueId = this._uniqueId;
+      copy._compilationVarName = this._compilationVarName;
     }
     copy._name = this._name;
     copy._label = this._label;
@@ -752,7 +754,6 @@ export class Parameter implements BlueDataObject {
     copy._pointsSorted = this._pointsSorted;
     copy._enabled = this._enabled;
     copy._resolution = this._resolution;
-    copy._compilationVarName = this._compilationVarName;
     copy._fixedValue = this._fixedValue;
     copy._lineColor = this._lineColor;
     copy._evaluationTimeBounds = this._evaluationTimeBounds;
