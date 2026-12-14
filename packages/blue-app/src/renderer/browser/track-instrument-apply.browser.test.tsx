@@ -148,7 +148,11 @@ describe('detached Track instrument Apply to Audio', () => {
     await mountEditor();
     apply.mockRejectedValueOnce(new Error('Unknown opcode in Track body'));
     await button.click();
-    await page.getByRole('button', { name: 'Show Output' }).click();
+    // Activate the toast by keyboard while it slides into view.
+    const show = page.getByRole('button', { name: 'Show Output' });
+    await expect.element(show).toBeVisible();
+    (show.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard('{Enter}');
     const dialog = page.getByRole('dialog', { name: 'Instrument output' });
     await expect.element(dialog).toBeVisible();
     expect(dialog.element().textContent).toContain('Unknown opcode in Track body');
