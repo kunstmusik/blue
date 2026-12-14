@@ -324,7 +324,13 @@ it.runIf(
             );
           }
           if (name === 'wrong-fade') {
-            return disk.replace('round(sr * 0.010) - 1', 'round(sr * 0.020) - 1');
+            // Double the decay rate without changing the divisor. Csound can
+            // multiply by its reciprocal, so changing 479 to 959 can introduce
+            // a rounding difference even at unity on the first sample.
+            return disk.replace(
+              'iBlueRampLast - kBlueRampAge - aBlueRampIndex',
+              'iBlueRampLast - 2 * (kBlueRampAge + aBlueRampIndex)',
+            );
           }
           if (name === 'wrong-restore') {
             const firstUndo = Number(origin) + actions[bypassEnd + 1]!.frame;
