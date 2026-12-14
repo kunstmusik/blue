@@ -138,6 +138,31 @@ edit timing. Preparing a project produces a **prepared** result. A passing
 profile requires a complete device capture and stock-reference PCM comparison.
 [Device workload and evidence format](../specs/130-live-mixer-effects/quickstart.md#physical-mixer-workload)
 
+#### Routing workload
+
+For the [routing matrix](../specs/132-dynamic-mixer-routing/contracts/parity.md),
+use the mixer commands above with two additional environment settings.
+Set `BLUE_LIVE_MIXER_ROUTING=1` to select the **benchmark** and
+`BLUE_LIVE_MIXER_DEVICE_RATE=44100` or `48000`. Choose a fresh evidence
+directory for each rate and build. These flags have no effect on Blue playback.
+
+Use the mixer file layout with warmup `pair-0`, then `pair-1` through
+`pair-8`. Record `direct`, `unchanged` and `interactive` in that order
+for odd pairs and reverse the order for even pairs. Only the last named variant
+receives edits. Keep the same 48 active inserts. In the existing `edits.jsonl`
+receipt format add a `gesture` from the ordered list in `workload.json`.
+Add Room, redirect the Post Send on instrument 1 to Room, route Room to
+Shared Reverb, Undo, Redo, delete Room, then Undo the deletion. Preserve the
+source-event log, frame order, native resources, CPU windows, driver traces
+and Master PCM for each trial. The verifier compares unchanged routing against
+direct steady CPU at 48 kHz and checks continuity and independent replay for
+all three variants. Apply `workload/apply.orc` to instrument 1 during the
+nested output change. This source revision multiplies the tone by unity so
+the independent PCM reference remains valid. Capture one
+[Orchestra receipt](../packages/blue-app/src/test-support/live-orchestra-device-evidence.ts)
+as `apply.json` with gesture `apply`, the source SHA-256 and first eligible
+frame. The request intervals must overlap on the same document and generation.
+
 ### Measure edits to a running Orchestra
 
 Prepare the matched 44.1 and 48 kHz projects, each with two sources, 48 delay

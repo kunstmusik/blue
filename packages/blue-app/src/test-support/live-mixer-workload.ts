@@ -1,4 +1,6 @@
 import { BlueData } from '../../../blue-data/src/blue-data';
+import { GenericInstrument } from '../../../blue-data/src/instruments/generic-instrument';
+import { Channel } from '../../../blue-data/src/mixer/channel';
 import { Effect } from '../../../blue-data/src/mixer/effect';
 import type { Mixer } from '../../../blue-data/src/mixer/mixer';
 import { Send } from '../../../blue-data/src/mixer/send';
@@ -14,8 +16,8 @@ export function coldStereoEffect() {
 }
 
 /** The same 48 active stereo effects and original input feed both sides of each device pair. */
-export function liveMixerWorkload() {
-  const { data } = createSharedPlaybackProject({ sampleRate: 48000, stemPath: 'stem.wav' });
+export function liveMixerWorkload(sampleRate: 44100 | 48000 = 48000) {
+  const { data } = createSharedPlaybackProject({ sampleRate, stemPath: 'stem.wav' });
   const mixer = data.getMixer();
   const sources = mixer.getChannels();
   const rows = [
@@ -33,11 +35,11 @@ export function liveMixerWorkload() {
     for (let n = existing; n < 6; n++) {
       const effect = new Effect();
       effect.setName('Delay ' + (row + 1) + '.' + (n + 1));
-      const lag = (48 + n * 4 + row) / 48000;
+      const lag = (48 + n * 4 + row) / sampleRate;
       effect.setCode(
         [
           'aTapL delay ain1, ' + lag,
-          'aTapR delay ain2, ' + (lag + 16 / 48000),
+          'aTapR delay ain2, ' + (lag + 16 / sampleRate),
           'aout1 = ain1 * 0.875 + aTapL * 0.125',
           'aout2 = ain2 * 0.875 + aTapR * 0.125',
         ].join('\n'),
@@ -78,6 +80,63 @@ export function acceptedMixerSnapshots(data: BlueData): Mixer[] {
   pre.unshift(removed);
   capture();
   pre.shift();
+  capture();
+  return snapshots;
+}
+
+// Compile a different body without changing the signal expected by the
+// independent disk replay. The native receipt proves that Apply occurred.
+export function routingApplyBody(data: BlueData) {
+  const instrument = data.getArrangement().getInstrumentById('1');
+  if (!(instrument instanceof GenericInstrument))
+    throw new Error('Missing routing fixture instrument 1.');
+  const source = instrument.getText();
+  const replacement = source.replace(
+    'blueMixerOut aTone,',
+    'aTone = aTone * 1\nblueMixerOut aTone,',
+  );
+  if (source === replacement) throw new Error('Unexpected routing fixture source.');
+  return replacement;
+}
+
+export const routeGestures = [
+  'add-room',
+  'retarget',
+  'nest',
+  'undo-nest',
+  'redo-nest',
+  'remove-room',
+  'undo-remove',
+] as const;
+
+// Keep every delay running. Only change paths, including the implicit repair
+// of the existing Send when Room disappears. No native slot data enters replay.
+export function acceptedRouteSnapshots(data: BlueData): Mixer[] {
+  const mixer = data.getMixer().deepCopy('history') as Mixer;
+  const send = mixer
+    .getChannels()
+    .find((channel) => channel.getAssociation() === '1')!
+    .getPostEffects()
+    .find((entry) => entry instanceof Send);
+  if (!(send instanceof Send) || send.getSendChannel() !== 'Shared Reverb')
+    throw Error('Expected the original Reverb Send.');
+  const room = new Channel();
+  room.setName('Room');
+  const snapshots: Mixer[] = [];
+  const capture = () => snapshots.push(mixer.deepCopy('history') as Mixer);
+  mixer.getSubChannels().push(room);
+  capture();
+  send.setSendChannel('Room');
+  capture();
+  for (const destination of ['Shared Reverb', 'Master', 'Shared Reverb']) {
+    room.setOutChannel(destination);
+    capture();
+  }
+  mixer.getSubChannels().pop();
+  send.setSendChannel('Master');
+  capture();
+  mixer.getSubChannels().push(room);
+  send.setSendChannel('Room');
   capture();
   return snapshots;
 }

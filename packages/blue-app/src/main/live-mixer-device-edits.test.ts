@@ -6,23 +6,30 @@ import { verifyNativeCpu } from '../test-support/device-performance-evidence';
 import {
   verifyLiveMixerCapture,
   verifyLiveMixerEdits,
+  verifyRoutingApply,
   type LiveMixerDeviceEdit,
 } from '../test-support/live-mixer-device-edits';
 
-function capturedEdits(): LiveMixerDeviceEdit[] {
+import { routeGestures } from '../test-support/live-mixer-workload';
+function capturedEdits(routing = false): LiveMixerDeviceEdit[] {
   const original = Array.from({ length: 48 }, (_, index) => index);
   const withInsert = [...original, 48];
   const afterRemoval = withInsert.slice(1);
   const authoredRevisions = [14, 17, 19, 20, 22];
-  return [original, withInsert, afterRemoval, withInsert, afterRemoval].map((effects, index) => {
+  return (
+    routing
+      ? routeGestures.map(() => original)
+      : [original, withInsert, afterRemoval, withInsert, afterRemoval]
+  ).map((effects, index) => {
     const requestId = String(10 + index);
-    const desiredRevision = String(authoredRevisions[index]);
+    const desiredRevision = String(routing ? 14 + index : authoredRevisions[index]);
     const audibleRevision = String(3 + index);
     const sampleFrame = String(48000 + index * 64);
     const order = 1;
     const chains = [effects, [1024]];
     return {
       schemaVersion: 1,
+      gesture: routing ? routeGestures[index] : undefined,
       documentId: 'fixture',
       engineGeneration: '3',
       requestId,
@@ -129,6 +136,47 @@ describe('live Mixer device evidence', () => {
     expect(result.readyToAppliedFrames).toEqual([64, 64, 64, 64, 64]);
   });
 
+  it('requires ordered Room routing receipts from one generation through fresh Undo', () => {
+    const rows = capturedEdits(true);
+    const apply = {
+      gesture: 'apply',
+      target: 1,
+      outcome: 'applied' as const,
+      sourceSha256: 'digest',
+      generation: '3',
+      documentId: 'fixture',
+      documentRevision: '12',
+      requestId: '6',
+      baseRevision: '0',
+      appliedRevision: '1',
+      expectedVersion: '2',
+      appliedVersion: '2',
+      requestNs: '15',
+      readyNs: '55',
+      completionNs: '400',
+      frame: 48128,
+      firstEligibleFrame: 48128,
+      order: 0,
+    };
+    expect(verifyRoutingApply(rows, apply, 'digest', 52544, 64).applied).toHaveLength(1);
+    expect(() =>
+      verifyRoutingApply(rows, { ...apply, documentId: 'stale' }, 'digest', 52544, 64),
+    ).toThrow();
+    expect(() =>
+      verifyRoutingApply(rows, { ...apply, requestNs: '450' }, 'digest', 52544, 64),
+    ).toThrow();
+    expect(() => verifyRoutingApply(rows, apply, 'wrong', 52544, 64)).toThrow();
+    const check = () => verifyLiveMixerEdits(rows, '3', 47000, 64, true);
+    expect(check().rows).toHaveLength(7);
+    rows[1]!.gesture = 'undo-remove';
+    expect(check).toThrow();
+    rows[1]!.gesture = 'retarget';
+    rows[4]!.engineGeneration = '4';
+    expect(check).toThrow();
+    rows[4]!.engineGeneration = '3';
+    rows.pop();
+    expect(check).toThrow();
+  });
   it('rejects a declined edit, a stale base, and a snapshot of another adopted request', () => {
     const declined = capturedEdits();
     declined[2]!.outcome = 'rejected';

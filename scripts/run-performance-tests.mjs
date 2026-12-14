@@ -78,6 +78,12 @@ export function resolveDeviceProfile(suite, env = process.env) {
   const shared = env.BLUE_SHARED_PLAYBACK_DEVICE_PROFILE === '1';
   const mixer = env.BLUE_LIVE_MIXER_DEVICE_PROFILE === '1';
   const orchestra = env.BLUE_LIVE_ORCHESTRA_DEVICE_PROFILE === '1';
+  const routing = env.BLUE_LIVE_MIXER_ROUTING === '1';
+  if (
+    routing &&
+    (!mixer || !['44100', '48000'].includes(env.BLUE_LIVE_MIXER_DEVICE_RATE ?? '48000'))
+  )
+    throw new Error('Select the mixer device profile and 44100 or 48000 for the routing benchmark');
   const count = [shared, mixer, orchestra].filter(Boolean).length;
   if (count > 1) throw new Error('Select one physical device workload per run');
   if (!count) return null;
@@ -96,7 +102,13 @@ export function resolveDeviceProfile(suite, env = process.env) {
     prefix,
     mode,
     evidence,
-    directory: shared ? 'engine-device' : mixer ? 'live-mixer-device' : 'live-orchestra-device',
+    directory: routing
+      ? 'live-routing-device'
+      : shared
+        ? 'engine-device'
+        : mixer
+          ? 'live-mixer-device'
+          : 'live-orchestra-device',
     cases: mode === 'prepare' ? (mixer ? 1 : 2) : shared ? 4 : mixer ? 6 : 12,
   };
 }

@@ -1,7 +1,11 @@
 import { assertExactRenderAudio } from '../../../blue-data/src/test-support/csd-render-fixtures';
 import { decimal, requireEvidence } from './device-performance-evidence';
 
-const expectedActiveEffects = [48, 49, 48, 49, 48];
+import {
+  verifyOrchestraDeviceEdits,
+  type OrchestraDeviceEdit,
+} from './live-orchestra-device-evidence';
+import { routeGestures } from './live-mixer-workload';
 
 /** Compare from frame zero through the separately recorded transport stop. */
 export function verifyLiveMixerCapture(
@@ -24,6 +28,7 @@ export function verifyLiveMixerCapture(
 }
 
 export interface LiveMixerDeviceEdit {
+  gesture?: string;
   schemaVersion: number;
   documentId: string;
   engineGeneration: string;
@@ -66,10 +71,12 @@ export function verifyLiveMixerEdits(
   captureGeneration: string,
   steadyEndFrame: number,
   block: number,
+  routing = false,
 ) {
+  const expectedActiveEffects = routing ? routeGestures.map(() => 48) : [48, 49, 48, 49, 48];
   requireEvidence(
     rows.length === expectedActiveEffects.length,
-    'Capture one native receipt for each of the five actual Mixer gestures.',
+    'Capture one native receipt for each of the actual Mixer gestures.',
   );
   let lastFrame = -1;
   let lastOrder = -1;
@@ -92,6 +99,7 @@ export function verifyLiveMixerEdits(
     const completion = decimal(row.completionNs);
     requireEvidence(
       row.schemaVersion === 1 &&
+        (!routing || row.gesture === routeGestures[index]) &&
         row.outcome === 'applied' &&
         !!doc &&
         row.documentId === doc &&
@@ -161,10 +169,36 @@ export function verifyLiveMixerEdits(
     appliedMs.push(Number(completion - ready) / 1e6);
     readyToAppliedFrames.push(frame - readyFrame);
   }
-  requireEvidence(
-    JSON.stringify(rows[1]!.chains) === JSON.stringify(rows[3]!.chains) &&
-      JSON.stringify(rows[2]!.chains) === JSON.stringify(rows[4]!.chains),
-    'Undo and Redo did not restore the accepted mixer routing.',
-  );
+  if (!routing)
+    requireEvidence(
+      JSON.stringify(rows[1]!.chains) === JSON.stringify(rows[3]!.chains) &&
+        JSON.stringify(rows[2]!.chains) === JSON.stringify(rows[4]!.chains),
+      'Undo and Redo did not restore the accepted mixer routing.',
+    );
   return { rows, readyMs, appliedMs, readyToAppliedFrames };
+}
+
+export function verifyRoutingApply(
+  rows: readonly LiveMixerDeviceEdit[],
+  apply: OrchestraDeviceEdit,
+  sourceSha256: string,
+  endFrame: number,
+  block: number,
+) {
+  const nest = rows.find((row) => row.gesture === 'nest');
+  requireEvidence(
+    nest &&
+      apply.documentId === nest.documentId &&
+      decimal(apply.requestNs) <= decimal(nest.completionNs) &&
+      decimal(nest.requestNs) <= decimal(apply.completionNs),
+    'Apply must overlap the nested route request in the same document.',
+  );
+  return verifyOrchestraDeviceEdits(
+    [apply],
+    [{ gesture: 'apply', target: 1, outcome: 'applied', sourceSha256 }],
+    nest.engineGeneration,
+    '1',
+    endFrame,
+    block,
+  );
 }

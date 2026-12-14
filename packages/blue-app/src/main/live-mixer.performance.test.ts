@@ -16,10 +16,14 @@ import { decodeWavFile } from '../../../blue-data/src/test-support/csd-render-fi
 import {
   verifyLiveMixerCapture,
   verifyLiveMixerEdits,
+  verifyRoutingApply,
   type LiveMixerDeviceEdit,
 } from '../test-support/live-mixer-device-edits';
 import {
+  routingApplyBody,
   acceptedMixerSnapshots,
+  acceptedRouteSnapshots,
+  routeGestures,
   coldStereoEffect,
   liveMixerWorkload,
   mixerGestures,
@@ -40,7 +44,11 @@ import {
   type DriverTrace,
 } from '../test-support/device-performance-evidence';
 
-const sampleRate = 48000;
+const routing = process.env.BLUE_LIVE_MIXER_ROUTING === '1';
+const sampleRate = routing && process.env.BLUE_LIVE_MIXER_DEVICE_RATE === '44100' ? 44100 : 48000;
+const gestures = routing ? routeGestures : mixerGestures;
+const snapshotsFor = routing ? acceptedRouteSnapshots : acceptedMixerSnapshots;
+const pairsPerBuffer = routing ? 8 : 4;
 const block = 64;
 const profiles = ['score', 'clips', 'shared'] as const;
 const lifetimes = ['renderOnPlay', 'alwaysOn'] as const;
@@ -124,10 +132,12 @@ function rootDirectory() {
 
 function prepare(directory: string) {
   mkdirSync(directory, { recursive: true });
-  const project = AppProject.loadFromString(liveMixerWorkload().saveToString());
+  const project = AppProject.loadFromString(liveMixerWorkload(sampleRate).saveToString());
   reconcileMixerWithArrangement(project);
   const xml = project.saveToString();
   const stem = createSharedPlaybackStemWav(sampleRate);
+  if (routing)
+    writeFileSync(join(directory, 'apply.orc'), routingApplyBody(BlueData.loadFromString(xml)));
   writeFileSync(join(directory, 'fixture.blue'), xml);
   writeFileSync(join(directory, 'stem.wav'), stem);
   writeFileSync(join(directory, 'cold-crossfeed.xml'), coldStereoEffect().saveAsXML().toXml());
@@ -135,12 +145,12 @@ function prepare(directory: string) {
   writeFileSync(
     join(directory, 'workload.json'),
     JSON.stringify(
-      { projectSha256: sha256(xml), stemSha256: sha256(stem), gestures: mixerGestures },
+      { projectSha256: sha256(xml), stemSha256: sha256(stem), gestures, sampleRate },
       null,
       2,
     ),
   );
-  expect(acceptedMixerSnapshots(BlueData.loadFromString(xml))).toHaveLength(mixerGestures.length);
+  expect(snapshotsFor(BlueData.loadFromString(xml))).toHaveLength(gestures.length);
 }
 
 function readAppliedEdits(directory: string, observation: Observation) {
@@ -151,6 +161,7 @@ function readAppliedEdits(directory: string, observation: Observation) {
     observation.captureGeneration,
     observation.steadyEndFrame,
     block,
+    routing,
   );
 }
 
@@ -163,7 +174,7 @@ function compareAudio(
   stem: Uint8Array,
 ) {
   const master = masterFile(join(directory, 'master.bluemast'), sampleRate);
-  const snapshots = acceptedMixerSnapshots(data);
+  const snapshots = snapshotsFor(data);
   const edits = applied.map((row, index) => ({
     kind: 'mixer' as const,
     frame: Number(row.sampleFrame) - observation.warmupFrames,
@@ -247,11 +258,16 @@ function verify(
   reconcileMixerWithArrangement(openedProject);
   const loadedXml = openedProject.saveToString();
   const stem = readFileSync(attachedEvidence(work, 'stem.wav'));
-  const manifest = readEvidence<{ projectSha256: string; stemSha256: string }>(
-    join(work, 'workload.json'),
-  );
+  const manifest = readEvidence<{
+    projectSha256: string;
+    stemSha256: string;
+    gestures: string[];
+    sampleRate?: number;
+  }>(join(work, 'workload.json'));
   requireEvidence(
-    sha256(original) === manifest.projectSha256 &&
+    JSON.stringify(manifest.gestures) === JSON.stringify(gestures) &&
+      (manifest.sampleRate ?? 48000) === sampleRate &&
+      sha256(original) === manifest.projectSha256 &&
       sha256(stem) === manifest.stemSha256 &&
       stem.equals(createSharedPlaybackStemWav(sampleRate)),
     'Original workload bytes changed.',
@@ -290,9 +306,10 @@ function verify(
   for (const buffer of new Set([512, machine.smallestBuffer])) {
     const pairs: number[] = [];
     let lastEnd = -1n;
-    for (let pair = 1; pair <= 4; pair++) {
+    for (let pair = routing ? 0 : 1; pair <= pairsPerBuffer; pair++) {
       const cpu: Record<string, number> = {};
       const variants = pair % 2 ? ['direct', 'interactive'] : ['interactive', 'direct'];
+      if (routing) variants.splice(1, 0, 'unchanged');
       for (const variant of variants) {
         const trial = join(directory, String(buffer), 'pair-' + pair, variant);
         if (!existsSync(join(trial, 'observation.json'))) {
@@ -335,6 +352,16 @@ function verify(
           variant === 'interactive'
             ? readAppliedEdits(trial, o)
             : { rows: [], readyMs: [], appliedMs: [], readyToAppliedFrames: [] };
+        const concurrent =
+          routing && variant === 'interactive'
+            ? verifyRoutingApply(
+                edits.rows,
+                readEvidence(attachedEvidence(trial, 'apply.json')),
+                sha256(routingApplyBody(BlueData.loadFromString(loadedXml))),
+                o.warmupFrames + o.endFrame,
+                block,
+              )
+            : undefined;
         const capture = compareAudio(
           trial,
           BlueData.loadFromString(loadedXml),
@@ -398,17 +425,19 @@ function verify(
           readyToReceiptMs: edits.appliedMs,
           readyToAppliedFrames: edits.readyToAppliedFrames,
           appliedFrames: edits.rows.map((row) => row.sampleFrame),
+          concurrentApply: concurrent,
           peakResidentBytes: o.peakResidentBytes,
           peakRetainedOwners: o.peakRetainedOwners,
         });
       }
-      if (cpu.interactive !== undefined && cpu.direct !== undefined) {
-        pairs.push(cpu.interactive - cpu.direct);
+      const dynamic = routing ? cpu.unchanged : cpu.interactive;
+      if (pair > 0 && dynamic !== undefined && cpu.direct !== undefined) {
+        pairs.push(dynamic - cpu.direct);
       }
     }
-    if (pairs.length !== 4) continue;
+    if (pairs.length !== pairsPerBuffer) continue;
     const meanDelta = pairs.reduce((sum, v) => sum + v, 0) / pairs.length;
-    if (meanDelta > 2)
+    if (sampleRate === 48000 && meanDelta > 2)
       failures.push(
         buffer +
           ' frames: paired steady CPU overhead ' +

@@ -216,3 +216,17 @@ test('selects the 12 physical Orchestra profiles and writes each rate fixture on
     assert.throws(() => resolveDeviceProfile('engine', { ...env, [other]: '1' }), /one physical/);
   }
 });
+
+test('routing measurement selection is separate from default playback availability', () => {
+  const env = { BLUE_LIVE_MIXER_ROUTING: '1', BLUE_LIVE_MIXER_DEVICE_EVIDENCE_DIR: tmpdir() };
+  assert.throws(() => resolveDeviceProfile('engine', env), /mixer device profile/);
+  for (const rate of ['44100', '48000']) {
+    const profile = resolveDeviceProfile('engine', {
+      ...env,
+      BLUE_LIVE_MIXER_DEVICE_PROFILE: '1',
+      BLUE_LIVE_MIXER_DEVICE_RATE: rate,
+    });
+    assert.equal(profile.directory, 'live-routing-device');
+    assert.equal(profile.cases, 6);
+  }
+});
