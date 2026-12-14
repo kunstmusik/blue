@@ -1238,7 +1238,10 @@ function buildTimelineReference(
     ordinaryRows.set(row, (ordinaryRows.get(row) ?? 0) + 1);
   }
   const warmupBeats = warmupFrames / framesPerBeat;
-  const mixerTail = data.getMixer().isEnabled() ? data.getMixer().getExtraRenderTime() : 0;
+  // At natural completion the final accepted Score revision owns the mixer
+  // tail along with the render window. An edit can extend it mid-performance.
+  const endingMixer = (boundedEnd === undefined ? data : finalWindow.project).getMixer();
+  const mixerTail = endingMixer.isEnabled() ? endingMixer.getExtraRenderTime() : 0;
   // With no mixer tail, reaching a bounded Score end still consumes the final
   // scheduler dispatch window. Capture closes at the following block boundary.
   const finalDirectBlock = boundedEnd !== undefined && mixerTail === 0 ? quantum : 0;

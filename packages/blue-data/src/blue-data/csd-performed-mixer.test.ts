@@ -72,15 +72,18 @@ describe('stock performed mixer reference', () => {
     },
   );
 
-  it.runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
-    'opens a disabled startup tap from silence on the first enabled block',
-    () => {
+  it
+    .runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')
+    .each(['enable', 'add'])(
+    'ramps a Send after %s from silence through the normal 5 ms gate',
+    (edit) => {
       const { data, lead, room, addSend } = makeLiveRoutingFixture();
       data.getMixer().getSubChannels().push(room);
       const send = addSend(lead, 'Room', 0.5);
       const open = data.getMixer().deepCopy('history');
       const wet = data.toDiskCSD();
-      send.setEnabled(false);
+      if (edit === 'enable') send.setEnabled(false);
+      else lead.getPostEffects().pop();
       const frame = 384;
       const csd = buildLiveMixerReference(data, [{ frame, order: 0, mixer: open }]);
       const directory = mkdtempSync(join(tmpdir(), 'blue-route-gate-'));
@@ -91,7 +94,102 @@ describe('stock performed mixer reference', () => {
         const i = full.findIndex((sample, index) => index >= frame * 2 && sample !== dry[index]);
         expect(i).toBeGreaterThanOrEqual(frame * 2);
         expect(i).toBeLessThan((frame + 16) * 2);
-        expect(ramp[i]! - dry[i]!).toBeCloseTo(((full[i]! - dry[i]!) * 16) / (48000 * 0.005), 12);
+        for (const block of [0, 1, 7, 15]) {
+          const sample = i + block * 16 * 2;
+          const gate = Math.min(1, ((block + 1) * 16) / (48000 * 0.005));
+          expect(ramp[sample]! - dry[sample]!).toBeCloseTo(
+            (full[sample]! - dry[sample]!) * gate,
+            12,
+          );
+        }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+  it.runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'replays Send curve edits and release without a routing topology change',
+    () => {
+      const { data, lead, room, addSend } = makeLiveRoutingFixture();
+      data.getMixer().getSubChannels().push(room);
+      const send = addSend(lead, 'Room', 0.75);
+      const baseline = data.toDiskCSD();
+      const fixedBaseline = (amount: number) => {
+        send.setLevel(amount);
+        return data.toDiskCSD();
+      };
+      const initial = fixedBaseline(0.5);
+      const changed = fixedBaseline(0.25);
+      send.setLevel(0.75);
+      const parameter = send.getLevelParameter();
+      parameter.setPoints([{ time: 0, value: 0.5 }]);
+      parameter.setAutomationEnabled(true);
+      const changedMixer = data.getMixer().deepCopy('history');
+      changedMixer
+        .getChannels()[0]!
+        .getSends()[0]!
+        .getLevelParameter()
+        .setPoints([{ time: 0, value: 0.25 }]);
+      const releasedMixer = changedMixer.deepCopy('history');
+      releasedMixer
+        .getChannels()[0]!
+        .getSends()[0]!
+        .getLevelParameter()
+        .setAutomationEnabled(false);
+      const changedAt = 384;
+      const releasedAt = 576;
+      const actions = [
+        { frame: changedAt, order: 0, mixer: changedMixer },
+        { frame: releasedAt, order: 0, mixer: releasedMixer },
+      ];
+      const directory = mkdtempSync(join(tmpdir(), 'blue-send-curve-'));
+      try {
+        const first = render(initial, directory, 'initial');
+        const second = render(changed, directory, 'changed');
+        const last = render(baseline, directory, 'released');
+        const captured = render(buildLiveMixerReference(data, actions), directory, 'performed');
+        expect(captured).toHaveLength(first.length);
+        const changedSample = changedAt * 2;
+        const releasedSample = releasedAt * 2;
+        const difference = captured.findIndex((sample, index) => {
+          const expected = index < changedSample ? first : index < releasedSample ? second : last;
+          return sample !== expected[index];
+        });
+        expect(difference).toBe(-1);
+        const late = render(
+          buildLiveMixerReference(data, [{ ...actions[0]!, frame: changedAt + 16 }, actions[1]!]),
+          directory,
+          'late',
+        );
+        expect(late.findIndex((sample, index) => sample !== captured[index])).toBe(changedSample);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+  it.runIf(supportsReference || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
+    'restores a removed dynamic Send at its new gate target',
+    () => {
+      const { data, room, addSend } = makeLiveRoutingFixture();
+      data.getMixer().getSubChannels().push(room);
+      const closed = data.getMixer().deepCopy('history');
+      addSend(closed.getChannels()[0]!, 'Room', 0.5).setEnabled(false);
+      const restored = closed.deepCopy('history');
+      restored.getChannels()[0]!.getSends()[0]!.setEnabled(true);
+      const frame = 384;
+      const attach = { frame, order: 0, mixer: restored };
+      const reference = buildLiveMixerReference(data, [attach]);
+      const undo = buildLiveMixerReference(data, [
+        { frame: 192, order: 0, mixer: closed },
+        { frame: 256, order: 0, mixer: data.getMixer() },
+        attach,
+      ]);
+      const directory = mkdtempSync(join(tmpdir(), 'blue-route-gate-undo-'));
+      try {
+        const fresh = render(reference, directory, 'new');
+        const reverted = render(undo, directory, 'undo');
+        expect(reverted).toHaveLength(fresh.length);
+        expect(reverted.findIndex((sample, index) => sample !== fresh[index])).toBe(-1);
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }

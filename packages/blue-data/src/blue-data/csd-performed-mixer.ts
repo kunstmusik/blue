@@ -69,6 +69,7 @@ interface Interval {
   readonly start: number;
   readonly rows: readonly (readonly Operation[])[];
   readonly gates: readonly number[];
+  readonly freshGates: ReadonlyMap<number, number>;
   readonly channels?: readonly Channel[];
 }
 
@@ -89,6 +90,15 @@ function editableRows(mixer: Mixer) {
     strip.getPreEffects(),
     strip.getPostEffects(),
   ]);
+}
+
+function routeGateOwners(channels: readonly Channel[]): Set<string> {
+  return new Set(
+    channels.flatMap((channel) => [
+      `output:${channel.getRuntimeIdentity()}`,
+      ...channel.getSends().map((send) => `send:${send.getRuntimeIdentity()}`),
+    ]),
+  );
 }
 
 function movedChainEntries(
@@ -220,6 +230,7 @@ export class PerformedMixerProgram {
   readonly #routeSlots = new Map<string, number>();
   readonly #routeGates = new Map<string, number>();
   readonly #routeSendControls = new Map<Send, string>();
+  readonly #routeParameters = new Map<Parameter, string>();
   readonly #smoothTopologyFrames = new Set<number>();
   readonly routingChanged: boolean;
   #nextContinuation = 0;
@@ -271,13 +282,27 @@ export class PerformedMixerProgram {
           channel.getPanWidth(),
           channel.getDualPanLeft(),
           channel.getDualPanRight(),
-          channel.getSends().map((send) => [send.getRuntimeIdentity(), send.getLevel()]),
+          channel.getSends().map((send) => {
+            const level = send.getLevelParameter();
+            // With no topology edit, a changed curve still needs an interval
+            // with its own authored gain instead of the startup Send binding.
+            return [
+              send.getRuntimeIdentity(),
+              send.getLevel(),
+              level.isAutomationEnabled()
+                ? [level.getCurve(), level.getResolutionText(), level.getPoints()]
+                : undefined,
+            ];
+          }),
         ]),
       ]);
     const initialRouting = routeSignature(startup);
     this.routingChanged = ordered.some(({ mixer }) => routeSignature(mixer) !== initialRouting);
     const initialRouteGates: number[] = [];
     if (this.routingChanged) {
+      const installed = new Set(
+        editableChannels(startup).map((channel) => channel.getRuntimeIdentity()),
+      );
       const sources = startup.getAllSourceChannels().map((channel) => channel.getRuntimeIdentity());
       for (const { mixer } of [{ mixer: startup }, ...ordered]) {
         if (
@@ -292,6 +317,11 @@ export class PerformedMixerProgram {
         for (const channel of editableChannels(mixer)) {
           const id = channel.getRuntimeIdentity();
           if (!this.#routeSlots.has(id)) this.#routeSlots.set(id, this.#routeSlots.size);
+          if (!installed.has(id)) {
+            for (const parameter of [channel.getLevelParameter(), channel.getPanParameter()]) {
+              if (parameter.isAutomationEnabled()) this.#compileRouteParameter(parameter);
+            }
+          }
           for (const send of channel.getSends()) {
             if (this.#routeSendControls.has(send)) continue;
             // A disabled tap has no audible graph edge at startup, but it
@@ -306,12 +336,7 @@ export class PerformedMixerProgram {
               this.#routeSendControls.set(send, String(send.getLevel()));
               continue;
             }
-            const controlIndex = this.#parameterCount++;
-            const name = `gkBlueReferenceDesired${controlIndex}`;
-            const copy = parameter.deepCopy('history') as Parameter;
-            copy.setCompilationVarName(name);
-            this.#compileControl(copy, controlIndex);
-            this.#routeSendControls.set(send, name);
+            this.#routeSendControls.set(send, this.#compileRouteParameter(parameter));
           }
         }
         const channels = editableChannels(mixer);
@@ -333,6 +358,8 @@ export class PerformedMixerProgram {
     let bypassed = new Map<string, FadingEffect>();
     let previousRows: readonly (readonly (Effect | Send)[])[] | undefined;
     let previousGraph: ReturnType<typeof buildMixerRouteGraph> | undefined;
+    const compiledGates = routeGateOwners(editableChannels(startup));
+    let previousGateOwners = compiledGates;
     const startupOwners = new Map<string, Processor>();
     for (const { frame, order, mixer, reactivated } of [
       { frame: -warmupFrames, order: -1, mixer: data.getMixer() },
@@ -500,6 +527,7 @@ export class PerformedMixerProgram {
             (_, index) => priorGates?.[index] ?? initialRouteGates[index]!,
           )
         : state.gates;
+      const freshGates = new Map<number, number>();
       if (this.routingChanged) {
         // Disabled taps leave the audible graph but their gate keeps moving
         // towards zero. Re-enabling a tap starts from its actual ramp position.
@@ -514,11 +542,20 @@ export class PerformedMixerProgram {
           (gates as number[])[this.#routeGates.get(referenceGateKey(edge, channels))!] =
             state.gates[edge.gateOrdinal]!;
         }
+        const gateOwners = routeGateOwners(channels);
+        for (const owner of gateOwners) {
+          if (!compiledGates.has(owner) && !previousGateOwners.has(owner)) {
+            const ordinal = this.#routeGates.get(owner)!;
+            freshGates.set(ordinal, owner.startsWith('send:') ? 0 : gates[ordinal]!);
+          }
+        }
+        previousGateOwners = gateOwners;
       }
       this.#intervals.push({
         start: frame + warmupFrames,
         rows: sounding,
         gates,
+        freshGates,
         channels: this.routingChanged ? channels : undefined,
       });
       active = nextActive;
@@ -557,6 +594,22 @@ export class PerformedMixerProgram {
     const gate = this.#routeGates.get(`output:${channel.getRuntimeIdentity()}`);
     if (gate === undefined) throw new Error('The performed reference lost a mixer output gate.');
     return `kRefGate${gate}`;
+  }
+
+  #compileRouteParameter(parameter: Parameter): string {
+    const existing = this.#routeParameters.get(parameter);
+    if (existing) return existing;
+    const index = this.#parameterCount++;
+    const name = `gkBlueReferenceDesired${index}`;
+    const copy = parameter.deepCopy('history') as Parameter;
+    copy.setCompilationVarName(name);
+    this.#compileControl(copy, index);
+    this.#routeParameters.set(parameter, name);
+    return name;
+  }
+
+  routeParameter(parameter: Parameter): string | undefined {
+    return this.#routeParameters.get(parameter);
   }
 
   routeSendGain(send: Send): string {
@@ -773,9 +826,15 @@ export class PerformedMixerProgram {
     for (const [index, interval] of this.#intervals.entries()) {
       if (index === 0) continue;
       const previous = this.#intervals[index - 1]!;
-      const changed = interval.gates.flatMap((value, ordinal) =>
-        previous.gates[ordinal] === value ? [] : [`kRefTarget${ordinal} = ${value}`],
-      );
+      const changed = interval.gates.flatMap((value, ordinal) => {
+        // A dynamic route reattached by Undo has a new gate lifetime. A
+        // still-present route, including a bypassed Send, keeps its ramp.
+        const initial = interval.freshGates.get(ordinal);
+        if (initial !== undefined) {
+          return [`kRefGate${ordinal} = ${initial}`, `kRefTarget${ordinal} = ${value}`];
+        }
+        return previous.gates[ordinal] === value ? [] : [`kRefTarget${ordinal} = ${value}`];
+      });
       if (changed.length) {
         lines.push(`if kRefFrame == ${interval.start} then`, ...changed, 'endif');
       }
