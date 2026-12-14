@@ -120,4 +120,9 @@ Run `pnpm test` when shared behavior changes. For release validation, regenerate
 
 - On 2026-11-27, the project owner reported a successful live smoke test using Blue MCP from ChatGPT Desktop.
 - At PR head `10a641cca`, the [macOS, Linux, and Windows PR matrix](https://github.com/kunstmusik/blue/actions/runs/46094165994), [Chromium correctness](https://github.com/kunstmusik/blue/actions/runs/46094165940), and the [documentation candidate and navigation smoke tests](https://github.com/kunstmusik/blue/actions/runs/46094165883) passed.
-- The project owner approved completing the spec with [T076 deferred](tasks.md#deferred-validation). The real Csound 7 sine WAV render passed on macOS and remains pending on a Windows runner with Csound 7. Native Windows filesystem tests remain in PR CI.
+- The project owner approved completing the spec with [T076 deferred](tasks.md#deferred-validation). The real Csound 7 sine WAV render passed on macOS and subsequently passed on Windows with Csound 7 (see T076 below). Native Windows filesystem tests remain in PR CI.
+
+### Windows evidence for T076
+
+On 2026-12-13 the [Windows Server 2022 x64 PR job](https://github.com/kunstmusik/blue/actions/runs/49170399359/job/151259614736)
+ran `pnpm test` at `f54f240ce`. The named `renders a sine WAV and fences a stale destination at the publication callback` case in `src/main/mcp-render.test.ts` passed in 380 ms with stock double Csound 7.0. The file reported 66 tests including two skips. The output explicitly lists the sine test as passed.

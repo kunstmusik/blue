@@ -99,3 +99,8 @@ Validation completed on macOS (`darwin`) with cross-platform suite execution:
    - Conservative signature parsing verified for `init` (name-only fallback), `xin` (preserves classic outputs without matching `xinarg1`), absent metadata, and malformed/continuation lines.
    - Phase 9 strengthens drive-letter and UNC tests to assert the complete native path passed to both filesystem probing and the OS opener. The repository PR workflow runs `pnpm test` on `windows-2022`; a feature-branch run reference is still pending because this branch has not been pushed through CI.
    - Phase 9 focused validation: 287 tests passing across 14 files, including host-surface placement/lifecycle and the actual `SelectedCodeEditor` integration. Main, preload, and renderer builds, repository lint/formatting, and `git diff --check` pass on macOS.
+
+### Windows evidence for T046
+
+On 2026-12-13 the [Windows Server 2022 x64 PR job](https://github.com/kunstmusik/blue/actions/runs/49170399359/job/151259614736)
+ran `pnpm test` at `f54f240ce`. All 24 tests in `src/main/csound-manual-service.test.ts` passed on native Windows. The drive-letter and UNC cases assert the full native paths passed to both access and openPath. POSIX synthetic URL handling is separate coverage.
