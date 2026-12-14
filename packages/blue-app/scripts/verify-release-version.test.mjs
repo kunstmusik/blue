@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { desktopAudioBlockers } from '../../../scripts/desktop-audio-qualification.mjs';
@@ -66,28 +67,41 @@ test('requires the package version to include the same prerelease suffix', async
   assert.match(result.stderr, /does not match packages\/blue-app\/package\.json version/);
 });
 
-test('stable 3.0.0 needs all desktop audio sign-offs, including missing or conflicting rows', () => {
-  const complete = Array.from(
-    { length: 87 },
-    (_, i) => `- [X] T${String(i + 1).padStart(3, '0')} Verified`,
-  ).join('\r\n');
+test('stable 3.0.0 accepts the canonical checklist with each sign-off and evidence link', () => {
+  const path = join(repoRoot, 'docs', 'desktop-audio-qualification.md');
+  const complete = readFileSync(path, 'utf8')
+    .replace(/^- \[[ xX]\] ([a-z0-9-]+)[^\r\n]*/gm, '- [X] $1 [Evidence](./report.md)')
+    .replace(/\r?\n/g, '\r\n');
   assert.deepEqual(
     desktopAudioBlockers('3.0.0', () => complete),
     [],
   );
-  const blocked = desktopAudioBlockers('3.0.0', (spec) => {
-    if (spec.startsWith('129')) return complete.replace('[X] T043', '[ ] T043');
-    if (spec.startsWith('130')) return complete.replace('T046', 'T146');
-    if (spec.startsWith('131')) return complete + '\n- [ ] T085 Repeat';
-    return complete.replace('[X] T085', '[ ] T085');
-  });
-  assert.equal(blocked.length, 4);
-  assert.match(blocked[0], /129-.*T043/);
-  assert.match(blocked[1], /130-.*T046/);
-  assert.match(blocked[2], /131-.*T085/);
-  assert.match(blocked[3], /132-.*T085/);
-  assert.deepEqual(
-    desktopAudioBlockers('3.0.0-beta.8', () => ''),
-    [],
+
+  const incomplete = complete
+    .replace('[X] linux-audio', '[ ] linux-audio')
+    .replace('[X] macos-desktop', '[X] renamed-sign-off')
+    .replace('- [X] windows-candidate [Evidence](./report.md)', '- [x] windows-candidate')
+    .replace(
+      '- [X] macos-missed-clip-launch [Evidence](./report.md)',
+      '- [x] macos-missed-clip-launch [Evidence]()',
+    );
+  const blocked = desktopAudioBlockers(
+    '3.0.0',
+    () => incomplete + '\n- [ ] macos-silent-buffer Conflicting observation',
   );
+  assert.deepEqual(blocked, [
+    'docs/desktop-audio-qualification.md (linux-audio, macos-desktop, windows-candidate, macos-silent-buffer, macos-missed-clip-launch)',
+  ]);
+});
+
+test('missing checklist blocks stable 3.0.0 and prereleases bypass it', () => {
+  const readMissing = () => {
+    throw Object.assign(new Error('Checklist unavailable'), { code: 'ENOENT' });
+  };
+  assert.deepEqual(desktopAudioBlockers('3.0.0', readMissing), [
+    'docs/desktop-audio-qualification.md (checklist missing)',
+  ]);
+  const mustNotRead = () => assert.fail('Unexpected checklist read');
+  assert.deepEqual(desktopAudioBlockers('3.0.0-beta.8', mustNotRead), []);
+  assert.deepEqual(desktopAudioBlockers('3.0.0-rc.1', mustNotRead), []);
 });

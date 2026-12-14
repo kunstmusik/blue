@@ -149,50 +149,28 @@ Develop artifacts are retained by GitHub Actions for 30 days. They are not relea
 ## Blue 3.0.0 desktop acceptance
 
 Before creating the immutable stable tag, run the same local preflight used
-by the tagged workflow. To check the outstanding audio tasks before the version bump, run
+by the tagged workflow. To check the outstanding sign-offs before the version bump, run
 `node packages/blue-app/scripts/verify-release-version.mjs --tag v3.0.0 --app-version 3.0.0 --allow-no-gh-token`.
-The [audio qualification check](../scripts/desktop-audio-qualification.mjs) reads
-the task lists for Specs 129–132. Close each listed task only after recording
-the required evidence in the corresponding quickstart. Unchecked, missing
-or duplicate entries block stable 3.0.0 publication. The check reads sign-offs,
-so maintainers must still review the linked traces and measurements.
-Prerelease builds stay available to collect that evidence. Runtime eligibility
-continues to depend on the negotiated engine capabilities and the active session.
+Record the results of the physical audio, native desktop, and candidate
+verification in the [desktop audio qualification checklist](desktop-audio-qualification.md).
+Each named row needs one checked sign-off with an evidence link. Maintainers
+must review the linked traces and measurements before checking a row. Prerelease
+builds stay available for collecting evidence. Runtime eligibility depends on
+the negotiated engine capabilities and the active session.
 
-Run on the same candidate revision on macOS arm64, Windows x64 and Linux x64.
-Keep one record per host with the build hash, Csound CLI and loaded library,
-driver, actual buffer size, project, engine mode and links to raw evidence.
-Record failed and inconclusive trials alongside passes. Use copies of legacy
-projects so an editor save cannot replace an author's original.
+Also run the existing manual acceptance checks on the same candidate revision
+on macOS arm64, Windows x64, and Linux x64. Record the package hash and results.
 
 - [ ] Launch the extracted package offline. Follow the installed manual and
       opcode links, open a legacy project, run a Python generator and a Java-backed
       example, test physical MIDI input and output, save a copy and reopen it.
       Exercise native paths and missing-runtime diagnostics. See the
       [manual acceptance steps](../specs/114-integrate-blue-manual/quickstart.md).
-- [ ] In Always On and Render on Play, use only the keyboard in the main and
-      detached editors. Verify IME composition, Apply shortcuts, Escape, focus
-      return, accessible pending reasons, Send moves and independent copy,
-      Undo/Redo and project replacement. Run the [Orchestra](../specs/131-dynamic-orchestra-crud/quickstart.md)
-      and [routing](../specs/132-dynamic-mixer-routing/quickstart.md) workflows.
 - [ ] Check [mixer latency](../specs/111-mixer-mute-solo/quickstart.md) with
       physical loopback, 100 warmed transitions on timeline and Blue Live, the
       32-source/64-Send and over-256-route projects, and settling within 100 ms.
       Run the [native mixer checks](../specs/118-mixer-optimization/quickstart.md)
       on Windows and Linux and preserve results for the representative projects.
-- [ ] Exercise [shared playback](../specs/129-shared-score-clips-playback/contracts/parity.md),
-      [effects](../specs/130-live-mixer-effects/quickstart.md),
-      [instrument edits](../specs/131-dynamic-orchestra-crud/contracts/parity.md)
-      and [routing](../specs/132-dynamic-mixer-routing/contracts/parity.md)
-      using the [device workloads](performance-testing.md). Capture audio and
-      driver timestamps at 44.1 and 48 kHz, 512 frames and the smallest supported
-      buffer. Retain the cold start, warmup and alternating trials. Investigate
-      every missed deadline or continuity mismatch. In particular, retain the
-      earlier macOS 256-frame silence at frame 77056 in the effects record
-      and correlate driver and scheduling traces if it recurs.
-
-Hosted checks and null-device comparisons establish functional coverage only.
-Leave the corresponding hardware rows open until a matched run is recorded.
 
 ## Tagged Release Procedure
 
