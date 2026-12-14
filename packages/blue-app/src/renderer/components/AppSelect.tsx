@@ -108,6 +108,12 @@ export function AppSelect({
         <PopoutSelectPortal container={modal}>
           <Select.Content
             position="popper"
+            onCloseAutoFocus={(event) => {
+              // Radix restores focus on a later task. A newer gesture in this
+              // window may already have given focus to a different control.
+              const doc = triggerRef.current?.ownerDocument;
+              if (doc?.activeElement && doc.activeElement !== doc.body) event.preventDefault();
+            }}
             sideOffset={4}
             collisionPadding={8}
             onKeyDown={

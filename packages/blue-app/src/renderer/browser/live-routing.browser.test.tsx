@@ -643,6 +643,47 @@ describe('Live mixer routing gestures', () => {
     expect(patches.filter(({ type }) => type === 'pasteChainEntries')).toHaveLength(1);
   });
 
+  it.each([false, true])(
+    'returns focus to the output after ordinary keyboard selection (detached %s)',
+    async (detached) => {
+      mount(detached);
+      const output = byLabel('Output for Hall');
+      output.focus();
+      key(output, 'Enter');
+      const option = [...ownerDocument.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (item) => item.textContent?.trim() === 'Master',
+      )!;
+      option.focus();
+      key(option, 'Enter');
+      await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+      expect(output.getAttribute('aria-expanded')).toBe('false');
+      expect(ownerDocument.activeElement).toBe(output);
+    },
+  );
+
+  it.each([false, true])(
+    'keeps removal focus when the output menu finishes closing (detached %s)',
+    async (detached) => {
+      mount(detached);
+      const output = byLabel('Output for Hall');
+      output.focus();
+      key(output, 'Enter');
+      const option = [...ownerDocument.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (item) => item.textContent?.trim() === 'Room',
+      )!;
+      key(option, 'Enter');
+      expect(output.getAttribute('aria-expanded')).toBe('false');
+      const room = byLabel('Rename Room');
+      room.focus();
+      key(room, 'Delete');
+      const neighbor = byLabel('Rename Hall');
+      expect(ownerDocument.activeElement).toBe(neighbor);
+      // Let the closed Select's deferred focus restoration run.
+      await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+      expect(ownerDocument.activeElement).toBe(neighbor);
+    },
+  );
+
   it('restores detached rename, move and removal focus inside the hosting document', () => {
     mount(true);
     const roomName = byLabel('Rename Room');
