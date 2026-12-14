@@ -657,7 +657,11 @@ it
         });
       }
       const firstPlaying = (launch?.frame ?? origin) + 16n * BigInt(quantum);
-      await vi.waitFor(async () => expect((await observed()).frame).toBeGreaterThan(firstPlaying));
+      const playing = await vi.waitFor(async () => {
+        const native = await observed();
+        expect(native.frame).toBeGreaterThan(firstPlaying);
+        return native;
+      });
       const source = project
         .read()
         .data!.getMixer()
@@ -699,6 +703,19 @@ it
       });
       const afterFade = route.sampleFrame + BigInt(Math.round(rate * 0.02));
       await vi.waitFor(async () => expect((await observed()).frame).toBeGreaterThan(afterFade));
+      if (launch) {
+        // Native capture can see the launch before the next published transport
+        // snapshot. Only send Stop or Return using the fence for this playing run.
+        await vi.waitFor(() => {
+          const status = shared.status();
+          expect(status.transport, diagnostics()).toBe('playing');
+          expect(status.fence?.runToken).toBe(playing.runToken.toString());
+          expect(status.tracks.find((track) => track.trackId === bassTrackId)).toMatchObject({
+            source: 'clip',
+            clipId: bassFillClipId,
+          });
+        });
+      }
       let scoreEnd = through;
       if (hasScore && !launch) {
         // A paused Score releases its voices while the return keeps running.
