@@ -2,10 +2,10 @@
 import { expect, it } from 'vite-plus/test';
 import { convertCoreAudioTrace } from './convert-coreaudio-fixture.mjs';
 
-function fixture(silentPrefix = 0, rate = 48000, silentTail = 0) {
-  const frames = 768 + silentPrefix + silentTail;
+function fixture(silentPrefix = 0, rate = 48000, silentTail = 0, sound = 768, extra = 0) {
+  const frames = sound + silentPrefix + silentTail;
   const origin = 512;
-  const deviceFrames = 1536 + silentPrefix + silentTail;
+  const deviceFrames = Math.ceil((origin + frames) / 512) * 512 + extra;
   const measured = 512;
   const safetyFrames = 74;
   const devicePeriodNs = BigInt(Math.ceil((measured * 1e9) / rate));
@@ -147,4 +147,26 @@ it('reports an inserted silent period despite continuous callback timestamps and
   raw.copy(raw, after, insert, raw.length - (after - insert));
   raw.fill(0, insert, after);
   expect(() => convertCoreAudioTrace(raw, master)).toThrow('anchors shifted by 64 frames');
+});
+
+it('locates full silent callbacks only if they explain the complete PCM shift', () => {
+  const { raw, master, pcmOffset, origin } = fixture(0, 48000, 0, 3072, 1024);
+  const insert = pcmOffset + (origin + 1024) * 8;
+  raw.copy(raw, insert + 1024 * 8, insert, raw.length - 1024 * 8);
+  raw.fill(0, insert, insert + 1024 * 8);
+  function failure() {
+    try {
+      convertCoreAudioTrace(raw, master);
+    } catch (error) {
+      expect(error.message).toContain('anchors shifted by 1024 frames');
+      return error;
+    }
+    throw new Error('A dropout cannot pass verification');
+  }
+  expect(failure().silentCallbacks).toMatchObject([
+    { nativeFrame: 1024, deviceFrame: '1536', stockDurationNs: 8000, metDeadline: true },
+    { nativeFrame: 1024, deviceFrame: '2048', stockDurationNs: 8000, metDeadline: true },
+  ]);
+  raw.writeFloatLE(0.3, insert + 1100 * 8);
+  expect(failure().silentCallbacks).toBeUndefined();
 });

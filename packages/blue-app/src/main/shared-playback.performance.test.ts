@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import {
   type DriverCallback,
@@ -15,7 +16,10 @@ import {
   masterFile,
   percentile99,
   maximum,
+  verifyAttachedCoreAudio,
+  coreAudioConverter,
 } from '../test-support/device-performance-evidence';
+import { writeCoreAudioFixture } from '../test-support/coreaudio-device-fixture';
 import { expect, it } from 'vite-plus/test';
 import { BlueData as AppBlueData } from '@blue/data';
 
@@ -215,6 +219,33 @@ function readActions(
   return { playFrame, actions };
 }
 
+function measureDevice(
+  directory: string,
+  platform: string,
+  rate: Rate,
+  callbackFrames: number,
+  captureFrames: number,
+) {
+  const { coreAudio, devicePcmFailure } = verifyAttachedCoreAudio(
+    directory,
+    platform,
+    callbackFrames,
+  );
+  if (devicePcmFailure) return { devicePcmFailure };
+  const trace = readEvidence<DriverTrace>(join(directory, 'driver.json'));
+  attachedEvidence(directory, trace.rawTrace);
+  const driver = measureDriver(trace, rate, callbackFrames, captureFrames);
+  if (!coreAudio) return { driver };
+  requireEvidence(
+    coreAudio.sampleRate === rate &&
+      coreAudio.bufferFrames === callbackFrames &&
+      coreAudio.matchedFrames === captureFrames &&
+      coreAudio.callbackCount === driver.durations.length,
+    'The raw AUHAL report does not match the reference format and aligned capture.',
+  );
+  return { driver, coreAudio };
+}
+
 function measureProfile(root: string, rate: Rate, lifetime: Lifetime) {
   const directory = join(root, `${rate}-${lifetime}`);
   const profile = readEvidence<ProfileEvidence>(join(directory, 'profile.json'));
@@ -274,33 +305,46 @@ function measureProfile(root: string, rate: Rate, lifetime: Lifetime) {
         actual.frames - action.playFrame >= 18 * rate - blockFrames,
         'The master did not include the full arrangement and tail.',
       );
-      const trace = readEvidence<DriverTrace>(join(passPath, 'driver.json'));
-      attachedEvidence(passPath, trace.rawTrace);
-      const driver = measureDriver(trace, rate, profile.actualCallbackFrames, actual.frames);
-      requireEvidence(
-        driver.startNs > previousEnd,
-        'The eight runs must be in chronological order on one device clock.',
+      const { driver, coreAudio, devicePcmFailure } = measureDevice(
+        passPath,
+        profile.platform,
+        rate,
+        profile.actualCallbackFrames,
+        actual.frames,
       );
-      previousEnd = driver.endNs;
-      allDurations.push(...driver.durations);
-      observed.push({
+      const observation = {
         pass,
         masterFrames: actual.frames,
         playFrame: action.playFrame,
         appliedFrames: action.actions.map(({ frame }) => frame + action.playFrame),
-        callbackCount: driver.durations.length,
-        periodNs: driver.periodNs,
-        p99CallbackNs: percentile99(driver.durations),
-        maxCallbackNs: maximum(driver.durations),
-        maxTimestampGapNs: driver.maxTimestampGapNs,
-        missed: driver.missed,
-        xruns: driver.xruns,
-        discontinuities: driver.discontinuities,
-      });
-      if (driver.missed || driver.xruns || driver.discontinuities) {
-        failures.push(
-          `${pass}: ${driver.missed} missed periods, ${driver.xruns} xruns, ${driver.discontinuities} discontinuities.`,
+      };
+      if (devicePcmFailure) {
+        observed.push({ ...observation, devicePcmFailure });
+        failures.push(`${pass}: ${devicePcmFailure}`);
+      } else if (driver) {
+        requireEvidence(
+          driver.startNs > previousEnd,
+          'The eight runs must be in chronological order on one device clock.',
         );
+        previousEnd = driver.endNs;
+        allDurations.push(...driver.durations);
+        observed.push({
+          ...observation,
+          callbackCount: driver.durations.length,
+          periodNs: driver.periodNs,
+          p99CallbackNs: percentile99(driver.durations),
+          maxCallbackNs: maximum(driver.durations),
+          maxTimestampGapNs: driver.maxTimestampGapNs,
+          missed: driver.missed,
+          xruns: driver.xruns,
+          discontinuities: driver.discontinuities,
+          ...(coreAudio ? { coreAudio } : {}),
+        });
+        if (driver.missed || driver.xruns || driver.discontinuities) {
+          failures.push(
+            `${pass}: ${driver.missed} missed periods, ${driver.xruns} xruns, ${driver.discontinuities} discontinuities.`,
+          );
+        }
       }
 
       // Rebuild from authored material and effective actions. The clean directory contains only original input before replay.
@@ -421,4 +465,50 @@ it('separates physical callback misses, xruns and clock gaps in normalized evide
   });
   trace.droppedEvents = 1;
   expect(() => measureDriver(trace, 48000, 512, 992)).toThrow('incomplete');
+});
+
+it('checks attached AUHAL bytes even when the normalized callbacks are clean', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'blue-shared-device-'));
+  try {
+    const rate = 48000;
+    const frames = 4 * hardwareBuffer;
+    const { raw, insertSilentCallback } = writeCoreAudioFixture(
+      directory,
+      rate,
+      hardwareBuffer,
+      frames,
+    );
+    const driverPath = join(directory, 'driver.json');
+    const normalized = spawnSync(process.execPath, [coreAudioConverter, directory], {
+      encoding: 'utf8',
+    });
+    expect(normalized.status, normalized.stderr).toBe(0);
+    const measure = () => measureDevice(directory, 'darwin', rate, hardwareBuffer, frames);
+    expect(measure()).toMatchObject({
+      driver: { missed: 0, xruns: 0, discontinuities: 0 },
+      coreAudio: { matchedFrames: frames, callbackCount: 4, rawSha256: sha256(raw) },
+    });
+
+    const trace = readEvidence<DriverTrace>(driverPath);
+    trace.callbacks[0]!.callbackEndNs = String(BigInt(trace.callbacks[0]!.callbackEndNs) + 1n);
+    writeFileSync(driverPath, JSON.stringify(trace));
+    expect(() => measure()).toThrow(Inconclusive);
+    expect(() => measure()).toThrow('driver.json differs from the raw AUHAL capture');
+    trace.callbacks[0]!.callbackEndNs = String(BigInt(trace.callbacks[0]!.callbackEndNs) - 1n);
+    writeFileSync(driverPath, JSON.stringify(trace));
+
+    // Insert one zero-filled period in the PCM and leave every callback row and
+    // the normalized counters unchanged, like a device-side queue starvation.
+    insertSilentCallback();
+    const failed = {
+      devicePcmFailure: expect.stringContaining('PCM anchors shifted by 512 frames'),
+    };
+    expect(measure()).toEqual(failed);
+
+    // A fresh dropout prevents the converter from writing driver.json at all.
+    rmSync(driverPath);
+    expect(measure()).toEqual(failed);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

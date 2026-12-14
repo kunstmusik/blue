@@ -304,7 +304,17 @@ functional results do not resolve it or establish the paired CPU budget.
   on the Mac. There are no device verdicts for this pass. Retain the
   [Spec 130 silent buffer](../130-live-mixer-effects/quickstart.md)
   at frame 77,056. The existing scheduler trace observed a clean run
-  and cannot explain the missed buffer.
+  and cannot explain the missed buffer. The [Round 1 diagnostics](../130-live-mixer-effects/quickstart.md#round-1-diagnostics-after-add04245b)
+  confirmed that two deliberately induced silent callbacks passed the deadline
+  and overload checks. Use raw PCM and simultaneous device and producer
+  observations for the 48 kHz reproduction required by T085.
+- Both routing workloads prepared again on the Round 1 diagnostic build
+  based on `add04245b`. With double Csound 7.1 `af9c7fcbb`, the engine ran
+  the unedited `direct.csd` orchestra and score through null output. The
+  complete stereo Master matched an independent double WAV from the stock
+  CLI byte for byte at 44.1 kHz (705,664 frames) and 48 kHz (768,064 frames).
+  These are baseline comparisons. The matched physical routing edits and
+  CPU measurements still require device runs.
 - **T083 and T084** use an unsigned macOS package and a Linux directory
   package under Xvfb from work in progress on `f54f240ce`. The packaged
   probes found double Csound 7.1.0 and stock 7.0.0 respectively, reported

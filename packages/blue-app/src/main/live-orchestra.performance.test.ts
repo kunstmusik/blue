@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vite-plus/test';
 import { BlueData as AppProject } from '@blue/data';
 import { BlueData } from '../../../blue-data/src/blue-data';
@@ -36,9 +36,11 @@ import {
   readEvidence,
   requireEvidence,
   sha256,
+  verifyAttachedCoreAudio,
   verifyNativeCpu,
   type DriverTrace,
 } from '../test-support/device-performance-evidence';
+import { writeCoreAudioFixture } from '../test-support/coreaudio-device-fixture';
 import {
   OrchestraMeasurementFailure,
   verifyOrchestraDeviceEdits,
@@ -396,10 +398,50 @@ function loadActions(trial: string, observation: Observation, manifest: Manifest
   return { edits, actions, revisions };
 }
 
+function replayOrchestraTrial(
+  trial: string,
+  observation: Observation,
+  manifest: Manifest,
+  xml: string,
+  master: ReturnType<typeof masterFile>,
+) {
+  const { edits, actions, revisions } = loadActions(trial, observation, manifest);
+  const reference = buildSharedPlaybackReference(
+    BlueData.loadFromString(xml),
+    {
+      initialBeat: observation.initialBeat,
+      scoreParticipating: observation.profile !== 'clips',
+      endFrame: observation.endFrame,
+      actions,
+      revisions,
+      orchestraReservations: manifest.reservations,
+    },
+    undefined,
+    observation.warmupFrames,
+  );
+  if (
+    observation.variant === 'edited' &&
+    !reference.notes.some(({ target }) => Math.trunc(target) === 3)
+  )
+    throw new OrchestraMeasurementFailure('The installed cold instrument had no accepted attack.');
+  const replay = mkdtempSync(join(trial, 'stock-replay-'));
+  writeFileSync(join(replay, 'performed.csd'), reference.csdText);
+  const stock = spawnSync(
+    'csound',
+    ['-d', '-m0', '--format=wav:double', '-o', 'performed.wav', 'performed.csd'],
+    { cwd: replay, encoding: 'utf8' },
+  );
+  writeFileSync(join(replay, 'csound.log'), (stock.stdout ?? '') + (stock.stderr ?? ''));
+  requireEvidence(stock.status === 0, `Independent stock render failed in ${replay}.`);
+  const wave = join(replay, 'performed.wav');
+  assertExactRenderAudio(decodeWavFile(wave), master);
+  return { edits, referenceSha256: sha256(readFileSync(wave)) };
+}
+
 function verifyTrial(
   trial: string,
   expected: { profile: Profile; lifetime: Lifetime; variant: Variant; rate: Rate; buffer: number },
-  machine: DeviceMachine,
+  machine: Pick<DeviceMachine, 'platform' | 'installerSha256'>,
   manifest: Manifest,
   xml: string,
   previousEndNs: bigint,
@@ -464,6 +506,17 @@ function verifyTrial(
     master.frames === observation.masterFrames,
     'The native master frame count differs from the source trace.',
   );
+  const { devicePcmFailure } = verifyAttachedCoreAudio(trial, machine.platform, buffer);
+  if (devicePcmFailure) {
+    try {
+      replayOrchestraTrial(trial, observation, manifest, xml, master);
+    } catch (error) {
+      throw new OrchestraMeasurementFailure(
+        `${devicePcmFailure}\nStock comparison: ${String(error)}`,
+      );
+    }
+    throw new OrchestraMeasurementFailure(devicePcmFailure);
+  }
   const trace = readEvidence<DriverTrace>(join(trial, 'driver.json'));
   attachedEvidence(trial, trace.rawTrace);
   const driver = verifyOrchestraDriver(trace, rate, buffer, master.frames);
@@ -471,53 +524,20 @@ function verifyTrial(
     driver.startNs > previousEndNs,
     'Measure alternating passes on one advancing hardware clock.',
   );
-  const coreAudio = fileURLToPath(
-    new URL('../../../../scripts/performance/convert-coreaudio-fixture.mjs', import.meta.url),
+  const { edits, referenceSha256 } = replayOrchestraTrial(
+    trial,
+    observation,
+    manifest,
+    xml,
+    master,
   );
-  if (machine.platform === 'darwin' && existsSync(join(trial, 'coreaudio.trace'))) {
-    const check = spawnSync(process.execPath, [coreAudio, trial, '--verify', String(buffer)], {
-      encoding: 'utf8',
-    });
-    if (check.status === 2) throw new OrchestraMeasurementFailure(check.stderr.trim());
-    requireEvidence(
-      check.status === 0,
-      check.stderr.trim() || 'The raw AUHAL trace could not be checked.',
-    );
-  }
-  const { edits, actions, revisions } = loadActions(trial, observation, manifest);
-  const reference = buildSharedPlaybackReference(
-    BlueData.loadFromString(xml),
-    {
-      initialBeat: observation.initialBeat,
-      scoreParticipating: profile !== 'clips',
-      endFrame: observation.endFrame,
-      actions,
-      revisions,
-      orchestraReservations: manifest.reservations,
-    },
-    undefined,
-    observation.warmupFrames,
-  );
-  if (variant === 'edited' && !reference.notes.some(({ target }) => Math.trunc(target) === 3))
-    throw new OrchestraMeasurementFailure('The installed cold instrument had no accepted attack.');
-  const replay = mkdtempSync(join(trial, 'stock-replay-'));
-  writeFileSync(join(replay, 'performed.csd'), reference.csdText);
-  const stock = spawnSync(
-    'csound',
-    ['-d', '-m0', '--format=wav:double', '-o', 'performed.wav', 'performed.csd'],
-    { cwd: replay, encoding: 'utf8' },
-  );
-  writeFileSync(join(replay, 'csound.log'), (stock.stdout ?? '') + (stock.stderr ?? ''));
-  requireEvidence(stock.status === 0, `Independent stock render failed in ${replay}.`);
-  const wave = join(replay, 'performed.wav');
-  assertExactRenderAudio(decodeWavFile(wave), master);
   return {
     clockEnd: driver.endNs,
     steadyCorePercent:
       (Number(decimal(observation.steadyThreadCpuNs)) * rate * 100) /
       ((observation.steadyEndFrame - observation.steadyStartFrame) * 1e9),
     frames: master.frames,
-    referenceSha256: sha256(readFileSync(wave)),
+    referenceSha256,
     masterSha256: sha256(readFileSync(join(trial, 'master.bluemast'))),
     p99CallbackNs: percentile99(driver.durations),
     worstCallbackNs: maximum(driver.durations),
@@ -607,6 +627,92 @@ function verify(root: string, rate: Rate, profile: Profile, lifetime: Lifetime) 
     reasons: [...failures, ...missing],
   };
 }
+
+it('keeps a raw Orchestra dropout failure without a normalized driver record', () => {
+  const trial = mkdtempSync(join(tmpdir(), 'blue-orchestra-device-'));
+  try {
+    const rate = 48000;
+    const buffer = 512;
+    const frames = 65536;
+    const installerSha256 = sha256('synthetic build');
+    const projectSha256 = sha256('synthetic project');
+    const expected = {
+      profile: 'score',
+      lifetime: 'renderOnPlay',
+      variant: 'unchanged',
+      rate,
+      buffer,
+    } as const;
+    const nativeCpu = {
+      clock: 'CLOCK_THREAD_CPUTIME_ID',
+      sampleRate: rate,
+      ksmps: block,
+      requestedStartFrame: 0,
+      requestedEndFrame: rate,
+      complete: true,
+      samples: [
+        { frame: 0, threadCpuNs: '100' },
+        { frame: rate, threadCpuNs: '10000100' },
+      ],
+    };
+    const observation: Observation = {
+      profile: expected.profile,
+      lifetime: expected.lifetime,
+      variant: expected.variant,
+      installerSha256,
+      projectSha256,
+      sampleRate: rate,
+      ksmps: block,
+      bufferFrames: buffer,
+      deviceGeneration: '1',
+      startupLeadVersion: '1',
+      startupInserts: inserts,
+      sourceCount: 2,
+      masterFrames: frames,
+      warmupFrames: 0,
+      endFrame: rate,
+      initialBeat: 0,
+      rawThreadTrace: 'cpu.json',
+      rawPreparationTrace: 'preparation.json',
+      rawSourceTrace: 'source.json',
+      rawResourceTrace: 'resource.json',
+      cpuClock: nativeCpu.clock,
+      steadyStartFrame: 0,
+      steadyEndFrame: rate,
+      steadyThreadCpuNs: '10000000',
+      peakResidentBytes: 1,
+      peakPrograms: 1,
+      peakCompiledSourceBytes: 1,
+      drainingAfterTail: 0,
+      releaseTailFrames: 9600,
+      sourceActions: [],
+      mixerActions: [],
+    };
+    writeFileSync(join(trial, 'observation.json'), JSON.stringify(observation));
+    writeFileSync(join(trial, observation.rawThreadTrace), JSON.stringify(nativeCpu));
+    writeFileSync(join(trial, observation.rawSourceTrace), '{}');
+    writeFileSync(join(trial, observation.rawResourceTrace), '{}');
+    const { insertSilentCallback } = writeCoreAudioFixture(trial, rate, buffer, frames);
+    const machine = { platform: 'darwin', installerSha256 } as const;
+    const manifest: Manifest = {
+      version: 1,
+      sampleRate: rate,
+      projectSha256,
+      reservations: [],
+      gestures,
+    };
+    const verify = () => verifyTrial(trial, expected, machine, manifest, '', -1n);
+    expect(verify).toThrow(Inconclusive);
+
+    insertSilentCallback();
+    expect(verify).toThrow(OrchestraMeasurementFailure);
+    expect(verify).toThrow(
+      /PCM anchors shifted by 512 frames[\s\S]*Stock comparison:[^\n]*master\.bluemast\.actions\.json/,
+    );
+  } finally {
+    rmSync(trial, { recursive: true, force: true });
+  }
+});
 
 if (process.env.BLUE_LIVE_ORCHESTRA_DEVICE_MODE === 'prepare') {
   it.each(rates)('prepares the %i Hz Orchestra workload', { tags }, (rate) => {

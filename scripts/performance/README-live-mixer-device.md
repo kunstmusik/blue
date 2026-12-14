@@ -53,8 +53,8 @@ node launch-mixer.cjs score interactive "/absolute/path/to/Blue"
    Orchestra strip **1**, use **Push Down** on **Delay 2.3** in Post to move
    it across the Send to **Shared Reverb**. Paste **Cold crossfeed** into
    **Master → Pre**. This chain starts empty.
-4. Remove **Delay 1.1** from Orchestra strip **1 → Pre**, use **Edit → Undo**
-   before the 10-second tail expires, and use **Edit → Redo**. Let playback
+4. Remove **Delay 1.1** from Orchestra strip **1 → Pre**. After the 10 ms
+   fade, use **Edit → Undo** and then **Edit → Redo**. Let playback
    continue through the final tail if the transport permits. Listen for the
    reverb and other notes continuing through each edit. Note any click,
    silence, doubled audio, device reopen, warning or unexpected change.

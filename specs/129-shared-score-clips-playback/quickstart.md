@@ -340,3 +340,35 @@ driver trace and independently measured native/device frame anchors for the
 beginning and end of each capture. Record the actual device, negotiated
 512-frame period, clock and xrun source. Missing or unreliable device
 observations leave that profile inconclusive.
+
+#### Verify a raw CoreAudio capture
+
+Use the [CoreAudio observer and sidecar wrapper](../../docs/performance-testing.md#macos-coreaudio-capture)
+with the shared playback workload. Set `BLUE_COREAUDIO_FIXTURE_CAPTURE_PATH`
+to the same pass directory's `coreaudio.trace` and keep
+`BLUE_SHARED_PLAYBACK_CAPTURE_PATH` set to its `master.bluemast`. Close
+the engine before generating the normalized callback record.
+
+```sh
+node scripts/performance/convert-coreaudio-fixture.mjs "$trial"
+```
+
+Keep the original `coreaudio.trace` with `driver.json` and the native
+Master. The verifier recomputes both PCM anchors, checks the intervening
+frames and verifies that the normalized callback record agrees with the
+raw trace. The per-pass evidence records the CoreAudio device ID, raw
+trace SHA-256, compared frame count and any verified stock close fade.
+A device PCM mismatch or a shift between the two independently matched
+anchors fails the pass even when callback timestamps remain continuous.
+Keep the original capture if that failure prevents the converter from
+creating `driver.json`. Verify mode reports the measured PCM failure
+without callback statistics and still runs the independent stock replay.
+An incomplete capture or mismatched normalized record with no measured
+PCM failure leaves the pass inconclusive. Verify mode exits nonzero for
+either verdict.
+
+Use this path for qualification only after confirming the 512-frame
+hardware period and clock alignment on the selected device. For other
+drivers, use a validated external observation with its raw output and two
+independently measured anchors. The automated checks supplement the
+packaged device runs required by T043 and T046.

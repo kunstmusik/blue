@@ -547,3 +547,25 @@ The Mac verdict is **failed** because Shared Render on Play inserted a
 256-frame silent buffer in the direct trial described above. The Always On,
 standalone Clips and Score trial sets are incomplete against the prescribed
 alternating matrix. T038 also still requires physical Windows and Linux results.
+
+#### Round 1 diagnostics after `add04245b`
+
+The original 48 kHz Shared Render on Play failure remains open. Removing
+the 256 silent frames at native frame 77,056 explains the entire difference
+between the device capture and the native Master, including the verified
+stock close fade. The callback met its deadline. The capture predates
+default device-thread elevation in `c230cb85c`. T038 and Spec 132 T085
+still need a reproduction with simultaneous device and producer evidence.
+
+On stock double Csound 7.1 `af9c7fcbb`, two 44.1 kHz diagnostic runs
+matched the independent disk render over 534,592 stereo frames. A
+deliberately lengthened AuHAL wait in the second run produced two silent
+callbacks at device frames 128,512 and 129,024 despite clean callback
+timing and overload counters. The raw PCM comparison identified the gap.
+
+In a separate null-output test on stock double Csound 7.0 `67fc4649e`,
+the slowest first cold Add took 242.165 ms to prepare. The synchronous
+Csound call accounted for 239.954 ms elapsed and 2.964 ms of caller CPU.
+Stack samples captured the fixed and routing preparation paths waiting
+for the Csound API mutex during publication. The earlier 945 ms and
+227 ms physical timing observations lack corresponding measurements.

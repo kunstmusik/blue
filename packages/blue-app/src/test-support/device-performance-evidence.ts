@@ -1,6 +1,23 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const coreAudioConverter = fileURLToPath(
+  new URL('../../../../scripts/performance/convert-coreaudio-fixture.mjs', import.meta.url),
+);
+export const coreAudioTraceName = 'coreaudio.trace';
+
+interface CoreAudioCapture {
+  device: number;
+  sampleRate: number;
+  bufferFrames: number;
+  matchedFrames: number;
+  callbackCount: number;
+  closeFade: { startFrame: number; endFrame: number } | null;
+  rawSha256: string;
+}
 
 export interface DriverCallback {
   deviceFrame: string;
@@ -53,6 +70,25 @@ export function attachedEvidence(directory: string, item: string): string {
     `Missing or empty attached evidence ${path}`,
   );
   return path;
+}
+
+export function verifyAttachedCoreAudio(directory: string, platform: string, buffer: number) {
+  if (!existsSync(join(directory, coreAudioTraceName))) return {};
+  requireEvidence(platform === 'darwin', 'The raw AUHAL trace requires a macOS profile.');
+  // A dropout can prevent the converter from writing driver.json. The
+  // converter checks the raw PCM before it checks the normalized record.
+  const checked = spawnSync(
+    process.execPath,
+    [coreAudioConverter, directory, '--verify', String(buffer)],
+    { encoding: 'utf8' },
+  );
+  if (checked.status === 2)
+    return { devicePcmFailure: checked.stderr.trim() || 'AUHAL PCM comparison failed.' };
+  requireEvidence(
+    checked.status === 0,
+    checked.stderr?.trim() || checked.error?.message || 'The raw AUHAL trace could not be checked.',
+  );
+  return { coreAudio: JSON.parse(checked.stdout) as CoreAudioCapture };
 }
 
 export function decimal(value: string): bigint {

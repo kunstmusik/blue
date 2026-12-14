@@ -138,6 +138,47 @@ function verifyDevicePcm(native, aligned, master, coveringCallbacks, start, buff
   );
 }
 
+// A shifted anchor is always a failed trial. Locate whole silent insertions
+// only when deleting those callbacks explains *every* other sample.
+function locateSilentInsertions(rows, pcm, native, master, start, shift, buffer, rate, safety) {
+  if (shift <= 0 || shift % buffer || start < 0 || start % buffer) return [];
+  const frames = native.length / frameBytes;
+  const end = start + frames + shift;
+  if (end * frameBytes > pcm.length) return [];
+  const aligned = Buffer.alloc(native.length);
+  const gaps = [];
+  const kept = [];
+  let frame = 0;
+  for (const row of rows) {
+    if (row.offset < start || row.offset >= end) continue;
+    const block = pcm.subarray(row.offset * frameBytes, (row.offset + buffer) * frameBytes);
+    const expected = native.subarray(frame * frameBytes, (frame + buffer) * frameBytes);
+    if (expected.length === block.length && !block.some(Boolean) && expected.some(Boolean)) {
+      gaps.push({
+        nativeFrame: frame,
+        deviceFrame: String(row.frame),
+        callbackStartNs: String(row.enter),
+        stockDurationNs: Number(row.stockExit - row.enter),
+        metDeadline: row.exit <= row.host - BigInt(Math.ceil((safety * 1e9) / rate)),
+      });
+      if (gaps.length * buffer > shift) return [];
+      continue;
+    }
+    if (frame >= frames) return [];
+    kept.push({ ...row, offset: frame });
+    block.copy(aligned, frame * frameBytes);
+    frame += buffer;
+  }
+  if (frame < frames || gaps.length * buffer !== shift) return [];
+  try {
+    verifyDevicePcm(native, aligned, master, kept, 0, buffer);
+  } catch (error) {
+    if (error instanceof DevicePcmMismatch) return [];
+    throw error;
+  }
+  return gaps;
+}
+
 export function convertCoreAudioTrace(raw, master, expectedBuffer) {
   const { rows, xrunTimes, pcm, rate, device, buffer, safety, latency } = readTrace(raw);
   assert(expectedBuffer === undefined || expectedBuffer === buffer, 'Wrong AUHAL buffer size.');
@@ -163,10 +204,24 @@ export function convertCoreAudioTrace(raw, master, expectedBuffer) {
   const start = first.device - first.native;
   const end = start + frames;
   const offsetChange = last.device - last.native - start;
-  if (offsetChange !== 0)
-    throw new DevicePcmMismatch(
+  if (offsetChange !== 0) {
+    const gaps = locateSilentInsertions(
+      rows,
+      pcm,
+      native,
+      master,
+      start,
+      offsetChange,
+      buffer,
+      rate,
+      safety,
+    );
+    const error = new DevicePcmMismatch(
       `The independently matched AUHAL PCM anchors shifted by ${offsetChange} frames during playback.`,
     );
+    if (gaps.length) error.silentCallbacks = gaps;
+    throw error;
+  }
   assert(
     start >= 0 && end * frameBytes <= pcm.length,
     'AUHAL PCM does not cover the native capture.',
@@ -275,6 +330,8 @@ if (invoked) {
     console.log(JSON.stringify(capture, null, 2));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
+    if (error instanceof DevicePcmMismatch && error.silentCallbacks)
+      console.error(JSON.stringify({ silentCallbacks: error.silentCallbacks }));
     process.exitCode = error instanceof DevicePcmMismatch ? 2 : 1;
   }
 }

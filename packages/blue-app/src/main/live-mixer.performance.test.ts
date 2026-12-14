@@ -1,7 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vite-plus/test';
 import { BlueData as AppProject } from '@blue/data';
 import { reconcileMixerWithArrangement } from '../shared/project-editor';
@@ -40,6 +39,7 @@ import {
   readEvidence,
   requireEvidence,
   sha256,
+  verifyAttachedCoreAudio,
   verifyNativeCpu,
   type DriverTrace,
 } from '../test-support/device-performance-evidence';
@@ -96,32 +96,6 @@ interface Observation {
   initialBeat: number;
   sourceEvents: SourceEvent[];
   sourceTrace: string;
-}
-
-class MeasuredFailure extends Error {}
-
-const coreAudioConverter = fileURLToPath(
-  new URL('../../../../scripts/performance/convert-coreaudio-fixture.mjs', import.meta.url),
-);
-
-function verifyCoreAudioCapture(trial: string, expectedBuffer: number) {
-  const verified = spawnSync(
-    process.execPath,
-    [coreAudioConverter, trial, '--verify', String(expectedBuffer)],
-    { encoding: 'utf8' },
-  );
-  if (verified.status === 2) throw new MeasuredFailure(verified.stderr.trim());
-  requireEvidence(verified.status === 0, verified.stderr?.trim() || 'Invalid raw AUHAL capture.');
-  const report = JSON.parse(verified.stdout) as {
-    sampleRate: number;
-    bufferFrames: number;
-    closeFade: { startFrame: number; endFrame: number } | null;
-  };
-  requireEvidence(
-    report.sampleRate === sampleRate && report.bufferFrames === expectedBuffer,
-    'The captured AUHAL format differs from this physical trial.',
-  );
-  return report.closeFade;
 }
 
 function rootDirectory() {
@@ -370,18 +344,22 @@ function verify(
           edits.rows,
           stem,
         );
-        let coreAudioCloseFade: ReturnType<typeof verifyCoreAudioCapture> | undefined;
-        if (machine.platform === 'darwin' && existsSync(join(trial, 'coreaudio.trace'))) {
-          try {
-            coreAudioCloseFade = verifyCoreAudioCapture(trial, buffer);
-          } catch (error) {
-            // A physical PCM gap can prevent generation of driver.json. Keep
-            // the failure and prior observations even if later trials stop.
-            if (!(error instanceof MeasuredFailure)) throw error;
-            failures.push(trial + ': ' + error.message);
-            continue;
-          }
+        const { coreAudio, devicePcmFailure } = verifyAttachedCoreAudio(
+          trial,
+          machine.platform,
+          buffer,
+        );
+        if (devicePcmFailure) {
+          failures.push(trial + ': ' + devicePcmFailure);
+          continue;
         }
+        if (coreAudio)
+          requireEvidence(
+            coreAudio.sampleRate === sampleRate &&
+              coreAudio.bufferFrames === buffer &&
+              coreAudio.matchedFrames === capture.frames,
+            'The captured AUHAL format differs from this physical trial.',
+          );
         const trace = readEvidence<DriverTrace>(join(trial, 'driver.json'));
         attachedEvidence(trial, trace.rawTrace);
         const driver = measureDriver(trace, sampleRate, buffer, capture.frames);
@@ -414,7 +392,7 @@ function verify(
           buffer,
           ...capture,
           steadyCorePercent: cpu[variant],
-          coreAudioCloseFade,
+          coreAudioCloseFade: coreAudio?.closeFade,
           p99CallbackNs: percentile99(driver.durations),
           worstCallbackNs: maximum(driver.durations),
           missed: driver.missed,
@@ -472,10 +450,10 @@ if (process.env.BLUE_LIVE_MIXER_DEVICE_MODE === 'prepare') {
             ...verify(rootDirectory(), profile, lifetime),
           });
         } catch (error) {
-          if (!(error instanceof Inconclusive) && !(error instanceof MeasuredFailure)) throw error;
+          if (!(error instanceof Inconclusive)) throw error;
           measurement({
             profile: profile + '-' + lifetime,
-            status: error instanceof MeasuredFailure ? 'failed' : 'inconclusive',
+            status: 'inconclusive',
             reasons: [error.message],
           });
         }

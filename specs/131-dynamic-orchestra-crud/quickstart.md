@@ -22,6 +22,11 @@ for the playback matrix and independent render results.
 - **SC-004 · T062, T080, T085.** Collect matched packaged runs for the 12 platform, rate and buffer combinations using the [device protocol](contracts/parity.md#opt-in-device-runs). Retain the raw traces and render comparisons. Resolve and rerun the [metering benchmark failure](#local-validation-limits) separately.
 - **T063, T081.** Review that evidence and repeat the compatibility and release checks with the default negotiation in packaged builds.
 
+Keep the raw CoreAudio recording when a PCM mismatch prevents generation
+of `driver.json`. The verifier checks those raw samples first, records
+the measured failure without callback statistics and still attempts the
+independent stock replay. [CoreAudio capture procedure](../../docs/performance-testing.md#macos-coreaudio-capture)
+
 Adding a subchannel, inserting a reverb and sending instruments to it during
 playback exposed the [startup routing limit](../../docs/manual/mixer.qmd#effects-and-sends).
 Spec 131 keeps instrument Apply and looping independent of pending routes.
