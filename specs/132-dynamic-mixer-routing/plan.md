@@ -80,3 +80,20 @@ Each increment has lower-boundary tests, an independently runnable project, audi
 | VI. Licensing | PASS. Original implementations stay in the existing scopes. CI must verify binary provenance, hashes and runtime licenses for any separate qualification toolchain. No copied source, new bundled fixture, package or runtime redistribution is planned. Reference Java behavior only. |
 
 No constitutional exceptions. Record the physical device qualification results separately for each packaged profile.
+
+## Review follow-up
+
+New Send amounts and return fader and pan lanes use the existing native
+automation evaluator. Negotiate `live-mixer-route-automation-v1` separately.
+The main process stages curves for a new slot and incarnation before publication.
+Only the adopted plan resolves those names. A cancelled preparation or removed
+owner releases its bindings. Existing compiled lanes retain their channels.
+Keep unsupported lanes pending on older peers. Use native meter storage for
+reserved returns and publish only active meter identities. Open a new or re-enabled Send with the existing 5 ms gate ramp in both
+live playback and independent disk reconstruction. Reserve the Master
+correction for discontinuous changes such as removal.
+
+The dialog owns its drag until commit, loss of capture, external replacement,
+cancellation or unmount. The renderer subscribes to clip state changes without
+rerendering the strip on every frame. These changes use original code in the
+existing component license scopes and introduce no persistence or dependencies.

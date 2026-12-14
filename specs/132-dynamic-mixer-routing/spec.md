@@ -1,6 +1,6 @@
 # Feature Specification: Dynamic mixer routing
 
-**Spec 132** · **Branch** `codex/clip-launcher` · **Created** 2026-12-12 · **Status** Room workflow enabled on compatible sessions · **Target** Blue 3.0.0
+**Spec 132** · **Branch** `codex/clip-launcher` · **Created** 2026-12-12 · **Status** Routing enabled on compatible sessions, release qualification open · **Target** Blue 3.0.0
 
 **Input** Build and change mixer routes while Score and Clips keep playing. A composer should be able to add a Room return, insert ReverbSC and send two instruments to it without cycling Project Audio.
 
@@ -78,10 +78,10 @@ A composer cleans up the mix while listening. Renaming preserves the current mix
 - **FR-002** Support empty and populated subchannels, supported existing and newly inserted effects, and independent Sends on Orchestra, Track and subchannel strips. Preserve the normal direct path, ordered Pre/Post taps, enabled state and amounts from 0 through 1.
 - **FR-003** Support adding, moving, copying, retargeting and removing Sends and changing non-Master outputs to Master or a valid subchannel. Respect every valid nested route within the available live capacity regardless of display order. Master remains the final destination.
 - **FR-004** Enforce unique, unambiguous bus names (including names that would address the same audio destination) and valid destinations. Prevent cycles including self-routes through any combination of outputs and Sends. Check the complete proposed mix before accepting it.
-- **FR-005** Make a ready edit audible together at the first eligible audio block. Preserve transport, held voices, unaffected processors, ordered signal addition and all scheduled changes. Moves, destination changes and return removal apply one 10 ms output transition. Avoid automatic restart, silent gaps and doubled transitions.
-- **FR-006** Preserve identity through moves and renames. Keep faders, pan, Send controls, automation, mute, solo and metering associated with the correct audible strip in main and detached Mixers. Never display another strip's signal on a pending new bus.
+- **FR-005** Make a ready edit audible together at the first eligible audio block. Preserve transport, held voices, unaffected processors, ordered signal addition and all scheduled changes. Moves, destination changes, removing or disabling an enabled Send and return removal apply one 10 ms output transition. Adding or enabling a Send opens its gate over 5 ms. Avoid automatic restart, silent gaps and doubled transitions.
+- **FR-006** Preserve identity through moves and renames. Keep faders, pan, Send controls, automation, mute, solo and metering associated with the correct audible strip in main and detached Mixers. Never display another strip's signal on a pending new bus. Changing clip state updates the meter’s accessible label. Wide layouts use bounded meter storage without creating Csound control channels for every reserved return lane.
 - **FR-007** Rename all Mixer references together. On removal use Story 4's Master fallback and preserve separate paths and amounts. Retire the removed return at the adopted boundary and apply the [10 ms transition](../130-live-mixer-effects/data-model.md). Restore its authored content with fresh state on Undo. Surviving returns keep their natural tails.
-- **FR-008** Give every durable gesture one meaningful Undo step. Restore settings, order, references, saved/modified state and corresponding sound on Undo and Redo. Cancelled previews restore prior values. Moving time never rewinds.
+- **FR-008** Give every durable gesture one meaningful Undo step. Restore settings, order, references, saved/modified state and corresponding sound on Undo and Redo. Cancelled previews restore the current committed value. An external amount edit supersedes a drag without committing the stale draft. Only a primary button with successful pointer capture starts a drag. Moving time never rewinds.
 - **FR-009** Distinguish invalid edits from valid project changes that cannot sound yet. For the latter keep the edit, identify the affected route and reason, and offer recovery through correction, Undo or explicit audio restart. Preserve the last confirmed mix and independent supported edits. Clear feedback on recovery.
 - **FR-010** Preserve keyboard access, focus and accessible feedback. Do not interrupt normal edits with prompts. Discard obsolete work and release temporary resources on supersession, retirement or session end.
 - **FR-011** Save and ordinary Disk Render use the authored mix. Replaying the same deterministic performance with its timed changes in one independent disk render must reproduce every output sample, including all tails.
@@ -105,6 +105,18 @@ A composer cleans up the mix while listening. Renaming preserves the current mix
 - **SC-002** Every deterministic channel matches the independent performance render sample for sample, from the first frame through silence after the final tail. Deliberately changing tap position, switch time, summation order or transition gain must cause a detectable difference.
 - **SC-003** Every tested gesture, Undo, Redo, cancellation and save/reopen restores the expected mix and modified status. Each rejected or superseded edit produces zero unintended audible changes. Complete each story by keyboard in both window arrangements.
 - **SC-004** Preserve the [48-insert mixer budget](../130-live-mixer-effects/spec.md) of at most two additional percentage points of one performing core at 48 kHz and 64 frames per block. On controlled packaged macOS, Windows and Linux desktops meet every output callback deadline with zero inserted, missing or repeated buffers during the Room workflow with two sources, 48 inserts, a release and repeating notes or clip. Use the [matched device protocol](../131-dynamic-orchestra-crud/contracts/parity.md#opt-in-device-runs) at 44.1 and 48 kHz, 512 frames and the smallest supported buffer, one warmup and eight alternating baseline/edit pairs. Retain cold starts, machine and build details, power/display conditions, raw timestamps, audio, CPU and all failed trials. Missing or unhealthy setups are inconclusive.
+
+### Verification status
+
+See the [SC-001 through SC-004 evidence](quickstart.md#routing-verification) and
+[desktop checklist](../../docs/release-guide.md#blue-300-desktop-acceptance).
+The routing and history checks cover all four stories. The verification record
+includes automated returns, Send curve edits and release through the full audio tail,
+and a simultaneous Apply and routing edit.
+Packaged keyboard automation passed in both engine modes with docked and
+detached Mixers on macOS and Linux. Release qualification still needs native
+input and accessibility checks, matched Windows and cross-platform candidate
+verification, and controlled physical-device results.
 
 ## Assumptions
 
