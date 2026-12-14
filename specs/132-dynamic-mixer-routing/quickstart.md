@@ -4,6 +4,33 @@
 
 At `ced137f0e` the [stock CI setup](../../.github/actions/setup-stock-csound/action.yml) pins double Csound 7.0.0. The [audio suite](https://github.com/kunstmusik/blue/actions/runs/49105851530) and [packaged checks](https://github.com/kunstmusik/blue/actions/runs/49105851568) passed on Linux, Windows and macOS. The former 7010-only qualification failure has been resolved. These runs establish the pre-routing baseline only.
 
+## Cross-platform routing evidence
+
+At `f0eba168a`, T068, T076, T084 and T087 passed on a single revision.
+The [audio workflow](../../.github/workflows/audio-clip-correctness.yml) checked the stock
+CLI against the loaded double-precision library and required a ready sidecar
+with routing. Each platform passed all 34 routing cases and both packaged
+Mixer and Orchestra checks. The package runs exercised the main and detached
+Mixer with Render on Play and Always On.
+
+| Target | Loaded Csound | Required routing and audio | Packaging |
+| --- | --- | --- | --- |
+| macOS arm64 | 7.0.0, CsoundLib64.framework | [audio](https://github.com/kunstmusik/blue/actions/runs/49193956481/job/151335407343) | [package](https://github.com/kunstmusik/blue/actions/runs/49193956447/job/151335407027) |
+| Linux x64 | 7.0.0, libcsound64.so | [audio](https://github.com/kunstmusik/blue/actions/runs/49193956481/job/151335407887) | [package](https://github.com/kunstmusik/blue/actions/runs/49193956447/job/151335407339) |
+| Windows x64 | 7.0.0, csound7_64.dll | [audio](https://github.com/kunstmusik/blue/actions/runs/49193956481/job/151335407677) | [package](https://github.com/kunstmusik/blue/actions/runs/49193956447/job/151335407241) |
+
+The [bridge](../../packages/blue-app/src/main/engine-bridge.ts) requires a ready
+routing snapshot at the installed generation and audible revision. The
+[controls test](../../packages/blue-app/src/main/live-routing-controls.integration.test.ts)
+also required the optional route automation capability and verified restoration
+of an automated Send at the current beat. On all three hosts a fixed mixer
+peer deferred incompatible edits while looping and Apply continued. Linux
+also ran a pre-negotiation sidecar and verified ordinary Score fallback.
+
+This evidence belongs to the revision above. Rerun the matrix for a changed
+candidate. Native shortcuts, IME, screen readers, physical timing and the
+silent buffer at frame 77,056 still need the separate desktop and device runs.
+
 ## Setup
 
 From the clip-launcher worktree use the [desktop prerequisites](../../README.md) and [native guide](../../native/blue-engine/README.md#building). Install matching stock double Csound, headers, plugins and command-line renderer. Use a clean profile, disposable projects and low monitor volume. Confirm the current runtime version, advertised routing and instance readiness. Use the installed Csound 7 capabilities for Apply. Include the stock CI runtime and a local 7.1 build when available. Exercise fallback with a peer lacking the feature. Use 44.1 and 48 kHz stereo at ksmps 64 for reference measurements and include alternate supported layouts for correctness.

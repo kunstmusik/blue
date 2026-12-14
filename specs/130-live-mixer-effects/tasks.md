@@ -114,6 +114,11 @@ The trailing review labels record the finding that originally prompted each task
   on macOS arm64, Windows x64 and Linux x64. Each run reclaimed DSP slots
   through 160 distinct inserts and checked that a refused insert preserved the
   sounding graph. [Three-platform audio results](https://github.com/kunstmusik/blue/actions/runs/48186696123)
+- The [T046 verifier](../../packages/blue-app/src/test-support/live-mixer-device-edits.ts)
+  checks audible order independently of document revisions and validates ownership,
+  active and draining counts, and the original sample frame.
+  [Regression tests](../../packages/blue-app/src/main/live-mixer-device-edits.test.ts)
+  cover skipped document revisions, late observations, stale bases and rejected edits.
 - **T038, T040 and T046** remain open. The Mac speaker trial recorded a
   256-frame gap with the direct mixer. Windows and Linux still need paired
   physical measurements. [Device results and procedure](quickstart.md#physical-device-acceptance)

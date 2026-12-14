@@ -1,5 +1,9 @@
 # Mixer editing and reconciliation contract
 
+## Parameter copies
+
+Java’s `Parameter` copy constructor retains the original parameter ID and compiled name. Blue preserves both for history snapshots. A user duplicate is a new control, so it receives a new ID and starts without a compiled binding. The live mixer can then bind it independently.
+
 ## Existing entry points
 
 Use MixerPanel, ChannelStrip, EffectsChainContextMenu and the existing typed MixerPatch bridge for main and detached windows. Validate source session, channel, entry, target and value in main. Resolve names to IDs on a detached proposed mix and validate the complete final state before history mutation. The renderer uses the same validation for choices and accessible reasons. Reject new ambiguous bus symbols such as Room Return and Room_Return together. Keep valid spaces. Check all routes including disabled and zero taps, moves, paste and compound edits. Preserve existing legacy resource diagnostics. An unrelated edit must not silently repair or discard invalid legacy routing.
@@ -8,7 +12,7 @@ Use MixerPanel, ChannelStrip, EffectsChainContextMenu and the existing typed Mix
 | --- | --- |
 | Add Subchannel | A fresh identity, empty Pre/Post and Master output. One action including creation of its controls, meters and potential future processing sites. |
 | Add Effect, Move Effect, Remove Effect | Existing [effect contract](../../130-live-mixer-effects/contracts/mixer-history.md). A new compatible return accepts inserts without a new startup. A move preserves processor state even across a tap. |
-| Add Send, Edit Send, Move Send, Copy Send, Remove Send | Choose the destination before the Add commit. Never preview a default Master route while choosing. Cancel has no effect. Preserve separate amount, automation, enabled state and ordered tap. A move retains identity. Copy, duplicate and paste get independent IDs and parameter owners. Retarget stops sending to the old destination exactly when the new target starts. |
+| Add Send, Edit Send, Move Send, Copy Send, Remove Send | Choose the destination before the Add commit. Never preview a default Master route while choosing. Cancel has no effect. Preserve separate amount, automation, enabled state and ordered tap. A move retains identity. Copy uses the same project-scoped clipboard across workbench windows and replaces the previous Library item. Duplicate and paste create independent IDs and parameter owners without inheriting live Csound channel names. The new Send has no Score lane, so retain its points but disable automation and use its stored amount. Moving a Send retains its lane. Retarget stops sending to the old destination exactly when the new target starts. |
 | Change Output | Replace the sole main path. Keep all Sends. A separate Send to the main destination still contributes. |
 | Rename Subchannel | Update every Mixer reference in the same history entry. No identity or meter reset. Do not rewrite user code. |
 | Remove Subchannel | Redirect each incoming output and Send to Master, retain amounts and position, retire the removed processing at adoption and smooth the output over 10 ms. Undo restores exact references with fresh processor state. |

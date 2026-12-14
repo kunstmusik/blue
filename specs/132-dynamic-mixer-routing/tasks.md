@@ -131,7 +131,7 @@ Complete setup before these groups. Use the negotiated path when the host and se
 - [X] T065 Update `docs/manual/mixer.qmd`, `docs/manual/orchestra.qmd`, `docs/manual/clips.qmd`, `docs/blue-engine.md` and `native/blue-engine/README.md` with available routing, direct-to-Room steps, recovery, ownership, Csound ordering and packaged limits. Preserve applicable notices. Remove outdated blanket restart advice only where capability applies.
 - [ ] T066 Run the functional and build commands in `specs/132-dynamic-mixer-routing/quickstart.md`. Confirm that `packages/blue-app/scripts/verify-live-orchestra.mjs` and `packages/blue-app/scripts/verify-packaged-app.mjs` still pass on matched builds. Record counts, skips, evidence, native timing exceptions and every failure. Verify desktop keyboard, accessible feedback, popout dismissal and normal-size layouts in both modes. Link SC-001 through SC-003 results from `specs/132-dynamic-mixer-routing/spec.md`.
 - [ ] T067 Collect SC-004 measurements per `specs/132-dynamic-mixer-routing/contracts/parity.md` on matched packaged platforms, rates, buffers, lifetimes and workloads. Record raw locations, CPU, deadlines, continuity, failed trials and verdicts in `specs/132-dynamic-mixer-routing/quickstart.md`. Leave missing profiles open.
-- [ ] T068 Verify default availability against host capability and instance readiness in `packages/blue-app/src/main/main.ts`, `packages/blue-app/src/main/engine-bridge.ts` and `native/blue-engine/src/protocol/Capabilities.cpp`. Rerun fallback, staged packages and all affected checks before recording release verification in `specs/132-dynamic-mixer-routing/spec.md`.
+- [X] T068 Verify default availability against host capability and instance readiness in `packages/blue-app/src/main/main.ts`, `packages/blue-app/src/main/engine-bridge.ts` and `native/blue-engine/src/protocol/Capabilities.cpp`. Rerun fallback, staged packages and all affected checks before recording release verification in `specs/132-dynamic-mixer-routing/spec.md`.
 
 ## Dependencies and execution order
 
@@ -164,7 +164,7 @@ Demonstrate the dry-to-Room path through T034 first. A successful MVP includes a
 - [X] T073 Extend T061 with a coincident instrument Apply and routing change using relocated audio media, comparing every channel and the full tail with one independent stock render and a deliberately late switch per SC-002 (partial)
 - [ ] T074 Complete T067 on controlled packaged macOS, Windows and Linux hosts with paired CPU, driver and audio evidence at both rates and buffer sizes, retaining failures and tracing any discontinuities per SC-004 (partial)
 - [ ] T075 Complete the native keyboard and accessibility portion of T066 for all four stories in both engine modes and window arrangements, recording IME composition, cancellation, focus recovery and pending feedback per SC-003 (partial)
-- [ ] T076 Run the updated required routing workflow and packaged checks against one candidate revision on all three platforms, recording actual runtime versions, readiness and fallback results per T068 (partial)
+- [X] T076 Run the updated required routing workflow and packaged checks against one candidate revision on all three platforms, recording actual runtime versions, readiness and fallback results per T068.
 
 ## Phase 10 · Review follow-up
 
@@ -178,10 +178,12 @@ Demonstrate the dry-to-Room path through T034 first. A successful MVP includes a
 - [X] T081 Extend the automated return case in `packages/blue-app/src/main/live-routing-controls.integration.test.ts` beyond the move. Record effective frames for the Send curve edit and release to fixed gain, replay through the full tail and silent suffix in one independent stock CSD, and reject a one-block-late control change per FR-011 and SC-002 (partial)
 - [ ] T082 Complete T067 and T074 on matched packaged macOS, Windows and Linux hosts. Record paired 48-insert CPU, deadlines and audio continuity at both rates and buffer sizes, retain failures and investigate the previously recorded macOS silent buffer per SC-004 (partial)
 - [ ] T083 Complete T066 and T075 by exercising all four stories by keyboard on each native desktop in both engine modes and window arrangements. Record IME composition, cancellation, focus recovery and accessible meter and pending feedback per FR-010 and SC-003 (partial)
-- [ ] T084 Complete T068 and T076 on one candidate revision. Run the required routing workflow and packaged checks on macOS, Windows and Linux and record loaded Csound versions, session readiness, optional automation negotiation and older-peer fallback per T068 (partial)
+- [X] T084 Complete T068 and T076 on one candidate revision. Run the required routing workflow and packaged checks on macOS, Windows and Linux and record loaded Csound versions, session readiness, optional automation negotiation and older-peer fallback per T068.
 
 ## Phase 12: Convergence
 
 - [ ] T085 Complete the T082 device matrix with measured 48-insert CPU deltas and per-callback audio and deadline evidence on all three desktops. Keep the silent buffer at frame 77,056 open until explained by a correlated trace per SC-004 (partial)
 - [ ] T086 Complete T083 beyond the packaged keyboard checks. Exercise all four stories with native IME composition, physical shortcuts and a screen reader on macOS, Linux and Windows in both modes and window arrangements per FR-010 and SC-003 (partial)
-- [ ] T087 Complete T084 on one candidate revision. Retain the Windows, macOS and Linux package and required routing results, loaded Csound versions, instance readiness, route automation negotiation and older-peer fallback evidence per T068 (partial)
+- [X] T087 Complete T084 on one candidate revision. Retain the Windows, macOS and Linux package and required routing results, loaded Csound versions, instance readiness, route automation negotiation and older-peer fallback evidence per T068.
+
+T068, T076, T084 and T087 have [three-platform evidence for `f0eba168a`](quickstart.md#cross-platform-routing-evidence). Physical and native accessibility tasks remain open.
