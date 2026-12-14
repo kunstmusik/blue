@@ -65,6 +65,8 @@ Selecting an instrument in the editor does not redirect notes written for
 another instrument. Try changing the cutoff from `800` to `2400` and applying
 the edit during the loop. If compilation fails, the last accepted sound
 keeps playing. Choose **Show Output** in the error notification for details.
+In a detached Track instrument editor, choose **Open Csound Output** to see
+the compiler message in the main window.
 Typing still changes the project. Save and disk rendering use the project text, including unapplied
 edits. **Recompile** on the transport belongs to Blue Live.
 
@@ -174,3 +176,11 @@ its `i` number against **Instr ID**. For output options and playback, see
 For code shared across instruments, see [Global Orchestra and Global Score](globals.qmd)
 and [UDOs](udos.qmd). [Tables](tables.qmd) covers project-wide Csound function
 tables.
+
+### Change the destination while playing
+
+Use the Mixer output selector to route the instrument through a
+[shared return](mixer.qmd#room-send). This changes the path for sounding
+notes too. If the instrument names a return directly in `blueMixerOut`,
+change that name in the instrument and apply the edit before removing the
+old destination. Check the running mix before saving a performance setup.

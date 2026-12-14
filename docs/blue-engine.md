@@ -54,7 +54,8 @@ One call to `csoundPerformKsmps` renders `ksmps` sample frames. The performance 
 [CsoundEngine.cpp](../native/blue-engine/src/engine/CsoundEngine.cpp) sets the order.
 
 1. An intact Csound Score can wait for Play without advancing Csound. In that state the
-   loop still consumes pending channel writes. It does not execute the mixer.
+   loop sleeps until a transport command, revision, pending channel write or
+   stop wakes it. A pause drains writes without advancing the mixer or score.
 2. On a performing block, open the mixer boundary. The runtime scheduler resolves due
    commands, releases and starts, and evaluates the applicable automation. Shared
    playback advances from native sample frames. The UI never drives the audio clock.
@@ -443,6 +444,8 @@ The fixed mixer remains available to older engines and sessions that cannot
 admit routing. A routing change that the running session cannot apply stays
 pending. See the [routing engine contract](../specs/132-dynamic-mixer-routing/contracts/engine.md).
 
+Adding or enabling a Send opens its gate over 5 ms, beginning with the first
+control block. The independent performed CSD applies the same ramp.
 Disabling or deleting an enabled Send stops that tap on the accepted block.
 The return continues to process any tail. To avoid a click without running
 the old route twice, the mixer starts each Master lane at its last output
@@ -455,6 +458,33 @@ the project. Changing the compiled panning configuration requires reopening
 audio. A newly added stereo return has one live Balance control in version 1.
 Stereo Pan and Dual Pan need additional controls, so Blue leaves those edits
 pending until the next audio session.
+
+Engines advertising `live-mixer-route-automation-v1` also accept automation
+for new Send amounts and return levels and balance. Main stages new curves
+before the route edit. The native automation manager resolves their names
+against the active graph and evaluates the current project beat on adoption.
+The slot and incarnation keep old curves away from replacements. Main retires
+removed bindings after confirmation. Startup controls keep their Csound channels.
+See the [port lifecycle](../specs/132-dynamic-mixer-routing/contracts/engine.md#runtime-automation).
+
+### Routing order, controls and metering
+
+The main process validates the complete proposed graph, including muted
+or disabled edges. One accepted revision changes the graph at a control
+block boundary. Sources run first. The mixer then processes returns in
+reverse postorder, traversing outputs before ordered Sends to match the
+saved mix. Master runs last. An earlier tap hears only the processing
+before its position. A separate output to the same bus adds a second path.
+
+The renderer identifies strips independently of their labels. A restored
+return needs a fresh native incarnation. Control messages from an earlier
+occupant cannot target the reused slot. Route meters also clear accumulated
+power and peak on reuse. The engine stores dynamic meter values in a bounded
+native buffer, avoiding Csound channels for unused returns. Fixed strips measure each block’s mean square with
+`downsamp` over all `ksmps` samples. They average those values until the
+roughly 30 Hz peak update and take one square root. The raw display window
+matches the dynamic return meter and avoids a per-sample smoothed RMS
+calculation. No meter participates in the Master signal path.
 
 ## What happens to instrument edits?
 

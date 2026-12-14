@@ -300,6 +300,17 @@ and verification workflow, see
 the [Orchestra engine contract](../../specs/131-dynamic-orchestra-crud/contracts/engine.md)
 and [developer guide](../../docs/blue-engine.md#how-live-instrument-edits-reach-csound).
 
+### Verify a routed mixer
+
+Check both the [negotiated feature](../../docs/blue-engine.md#negotiate-routing-at-startup)
+and the running instance. Require a ready routing status with the expected
+generation and audible revision before binding any controls. A Send is a
+tap at an ordered processing site. A graph change takes effect at one
+control block boundary. Removed returns stop processing at that boundary
+and Master smooths the output for 10 ms. Undo uses fresh processor state.
+Run `test_live_mixer_audio --routing` and the [routing tests](../../specs/132-dynamic-mixer-routing/quickstart.md)
+with a matching Csound CLI and library.
+
 ### Ordered mixer gate writes
 
 A client that negotiates `batch-gate-writes-v1` installs a fresh writer nonce

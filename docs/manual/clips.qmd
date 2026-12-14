@@ -196,6 +196,13 @@ to Score and Clips audio routed through that strip.
 If Blue cannot start **Project Audio**, choose **Show details** in the
 notification to see the cause in **Output → Project Messages**.
 
+### Route a playing clip
+
+While Score or Clips plays, use the Mixer to [add a shared reverb](mixer.qmd#room-send).
+Change the strip that carries the sound. A Generic Score that addresses an
+Orchestra instrument can feed that instrument’s strip. Switching a Track
+back to Score keeps the mixer connections and surviving delay or reverb state.
+
 ## Playback feedback
 
 Every open Clips window shares the engine's confirmed performance state and
