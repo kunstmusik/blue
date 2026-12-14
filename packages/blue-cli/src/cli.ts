@@ -51,8 +51,9 @@ export function resolveCompileMode(
 
 function isSameFile(source: string, destination: string): boolean {
   try {
-    const input = statSync(source);
-    const output = statSync(destination);
+    // Adjacent Windows file IDs can round to the same JavaScript number.
+    const input = statSync(source, { bigint: true });
+    const output = statSync(destination, { bigint: true });
     return input.dev === output.dev && input.ino === output.ino;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
