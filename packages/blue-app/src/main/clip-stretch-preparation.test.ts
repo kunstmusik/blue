@@ -32,12 +32,22 @@ import {
 import { EngineRuntimeService } from './engine-runtime';
 
 const blockedRemovals = vi.hoisted(() => new Set<string>());
-const staging = vi.hoisted(() => ({ crossVolume: false, failScan: false }));
+const staging = vi.hoisted(() => ({
+  crossVolume: false,
+  failScan: false,
+  availableBytes: null as bigint | null,
+}));
 const unchangedStats = vi.hoisted(() => new Map<string, BigIntStats>());
 vi.mock('node:fs/promises', async (load) => {
   const actual = await load<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    statfs: async (...args: Parameters<typeof actual.statfs>) => {
+      if (staging.availableBytes !== null && args[1]?.bigint) {
+        return { bavail: staging.availableBytes, bsize: 1n };
+      }
+      return actual.statfs(...args);
+    },
     readdir: async (...args: Parameters<typeof actual.readdir>) => {
       if (staging.failScan) {
         staging.failScan = false;
@@ -164,6 +174,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   staging.crossVolume = false;
+  staging.availableBytes = null;
   staging.failScan = false;
   unchangedStats.clear();
   blockedRemovals.clear();
@@ -247,7 +258,18 @@ it('keeps float64 and legacy float32 leases separate and invalidates a stale cac
   await expect(stat(rebuilt.path)).resolves.toBeTruthy();
 });
 
+it('rejects a preparation before starting the worker when temporary storage is full', async () => {
+  staging.availableBytes = 0n;
+  const worker = vi.fn();
+  await expect(setup(worker).prepare(request)).rejects.toThrow(
+    /Free space in the temporary directory/,
+  );
+  expect(worker).not.toHaveBeenCalled();
+});
+
 it('counts float64 bytes before starting the worker and rejects a float32 result for a float64 request', async () => {
+  // The worker writes a tiny fixture. Isolate the cache budget from host disk space.
+  staging.availableBytes = 1024n ** 3n;
   const worker = vi.fn(async (operation: CsoundPerformanceExecutionRequest) => {
     await writeFile(output(operation), wave(frames, 32));
     return completed(operation);
@@ -329,6 +351,7 @@ it.each([0, 1.5, 2 ** 31])(
 );
 
 it('accounts for both float64 jobs against the same private cache budget', async () => {
+  staging.availableBytes = 1024n ** 3n;
   const started = gate();
   const finish = gate();
   const worker = vi.fn(async () => {
