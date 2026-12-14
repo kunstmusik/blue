@@ -1,8 +1,10 @@
 import {
   LiveRoutingReconciliation,
+  RoutingCapacityError,
   effectChainToken,
   sameStrip,
   type RouteStrip,
+  type RouteMeterOwner,
   type RoutedMixer,
 } from './live-routing-reconciliation';
 import type { LiveMixerRoutingManifest } from '@blue/data';
@@ -29,6 +31,7 @@ export interface MixerEndpointEntry {
   readonly amount?: number;
   readonly gate?: number;
   readonly automated?: boolean;
+  readonly automatedAmount?: number;
   readonly hasDsp?: boolean;
   readonly cold?: Omit<MixerRevisionColdOwner, 'slot'>;
   readonly coldInstrumentSource?: string;
@@ -151,6 +154,7 @@ interface Gesture {
   readonly before: MixerEndpoint;
   readonly after: MixerEndpoint;
   readonly touched: ReadonlySet<string>;
+  readonly touchedStrips?: ReadonlySet<string>;
   readonly mixed: boolean;
   readonly history?: Pick<MixerHistoryTransition, 'beforeStateId' | 'afterStateId' | 'replay'> & {
     readonly before: MixerEndpoint;
@@ -164,6 +168,7 @@ interface Gesture {
   rebasePlacement?: boolean;
   retriedUnchangedBase?: bigint;
   waitedForRetirement?: boolean;
+  waitingOnRouteCapacity?: boolean;
 }
 
 export interface LiveMixerEditCapture {
@@ -183,7 +188,7 @@ export interface LiveMixerEditCapture {
 
 interface LiveMixerOptions extends LiveMixerStartup {
   readonly routeStatus?: MixerRoutingStatus;
-  readonly onMeters?: (meters: ReadonlyMap<string, RouteStrip>) => void;
+  readonly onMeters?: (meters: ReadonlyMap<string, RouteMeterOwner>) => void;
   readonly status: MixerRevisionStatus;
   readonly supportsColdInstruments?: boolean;
   readonly client: RevisionClient;
@@ -193,6 +198,10 @@ interface LiveMixerOptions extends LiveMixerStartup {
   readonly onColdApplied?: (ids: readonly string[]) => void;
   readonly onOwnershipConfirmed?: () => void;
   readonly isAutomated?: (id: string, parameterId: string) => boolean;
+  readonly stageRouteAutomation?: (
+    routes: RoutedMixer,
+    isCurrent: () => boolean,
+  ) => Promise<(() => Promise<void>) | false | undefined>;
   readonly stageColdAutomation?: (
     owners: readonly { id: string; bindings?: StartupOwner['bindings'] }[],
     isCurrent: () => boolean,
@@ -285,6 +294,36 @@ function sameEndpoint(
         })
       );
     })
+  );
+}
+
+function changedStripOwners(before: MixerEndpoint, after: MixerEndpoint): ReadonlySet<string> {
+  const owners = (endpoint: MixerEndpoint) =>
+    new Map(
+      endpoint.flatMap(({ key, strip }) =>
+        key.endsWith(':pre') && strip ? [[strip.id, strip] as const] : [],
+      ),
+    );
+  const prior = owners(before);
+  const subsequent = owners(after);
+  return new Set(
+    [...prior.keys(), ...subsequent.keys()].filter((id) => {
+      const old = prior.get(id);
+      const next = subsequent.get(id);
+      // Derived gates and shifted display ordinals affect neighbors, but do
+      // not make a gesture own another strip's authored routing.
+      return (
+        !old ||
+        !next ||
+        old.name !== next.name ||
+        old.output !== next.output ||
+        old.levelDb !== next.levelDb ||
+        old.pan !== next.pan ||
+        old.muted !== next.muted ||
+        old.solo !== next.solo ||
+        old.stereoPanMode !== next.stereoPanMode
+      );
+    }),
   );
 }
 
@@ -518,11 +557,18 @@ export class LiveMixerReconciliation {
       )
     );
   }
+  get routeMeterOwners() {
+    return this.routing?.meterOwners;
+  }
   get routesEnabled() {
     return !!this.routing;
   }
   hasScopedSend(channelId: string, entryId: string): boolean {
     return this.routing?.ownsControl(`${channelId}:${entryId}::sendLevel`, this.authored) ?? false;
+  }
+
+  routeAutomationName(control: MixerRouteAutomationControl, routes?: RoutedMixer) {
+    return this.routing?.automationName(control, routes);
   }
 
   refreshRouteAutomation(
@@ -532,12 +578,13 @@ export class LiveMixerReconciliation {
     if (!this.routing || !this.current() || !current()) return;
     const { pending, released } = this.routing.updateAutomation(controls);
     const hadIssue = this.routeAutomationIssue !== undefined;
-    const nextIssue = pending.length
-      ? {
-          owners: [...new Set(pending.map(({ ownerId }) => ownerId))],
-          detail: `Automation for ${[...new Set(pending.map(({ label }) => label))].join(', ')} is pending. Turn Project Audio off and press Play to load it.`,
-        }
-      : undefined;
+    const nextIssue =
+      !this.options.stageRouteAutomation && pending.length
+        ? {
+            owners: [...new Set(pending.map(({ ownerId }) => ownerId))],
+            detail: `Automation for ${[...new Set(pending.map(({ label }) => label))].join(', ')} is pending. Turn Project Audio off and press Play to load it.`,
+          }
+        : undefined;
     const changed =
       nextIssue?.detail !== this.routeAutomationIssue?.detail ||
       nextIssue?.owners.join('\0') !== this.routeAutomationIssue?.owners.join('\0');
@@ -551,6 +598,7 @@ export class LiveMixerReconciliation {
     ) {
       this.reportRecoveredControls();
     }
+    if (this.options.stageRouteAutomation) return;
     for (const { key, value } of released) {
       void this.previewRoute(key, value, current)?.catch(() => {
         // The next prepared graph carries the current fixed value.
@@ -559,8 +607,21 @@ export class LiveMixerReconciliation {
   }
 
   previewRoute(key: string, value: number, current: () => boolean) {
-    const binding = this.routing?.binding(key);
+    const binding = this.routing?.binding(key, this.authored);
     const client = this.options.client;
+    const channel = this.routing?.compiledSendBinding(key, this.authored);
+    if (channel && client.setChannels) {
+      const revision = this.audibleRevision;
+      const canSend = () =>
+        this.current() &&
+        current() &&
+        revision === this.audibleRevision &&
+        this.routing?.compiledSendBinding(key, this.authored) === channel;
+      if (!canSend()) return Promise.resolve(false);
+      return client
+        .setChannels([{ name: channel, value }], { canSend })
+        .then((result) => result.ok && canSend());
+    }
     if (!binding || !client.writeMixerRoutingControl) {
       return this.routing?.ownsControl(key, this.authored) ? Promise.resolve(false) : undefined;
     }
@@ -568,7 +629,7 @@ export class LiveMixerReconciliation {
     const canSend = () =>
       this.current() &&
       current() &&
-      this.routing?.binding(key) === binding &&
+      this.routing?.binding(key, this.authored) === binding &&
       fence.baseRevision === this.audibleRevision;
     if (!canSend()) return Promise.resolve(false);
     return client
@@ -837,6 +898,7 @@ export class LiveMixerReconciliation {
       before: this.authored,
       after: endpoint,
       touched: touchedEntries(this.authored, endpoint, moved),
+      touchedStrips: this.routing ? changedStripOwners(this.authored, endpoint) : undefined,
       mixed,
       history: history && {
         beforeStateId: history.beforeStateId,
@@ -878,7 +940,12 @@ export class LiveMixerReconciliation {
     const movesOnly = changesOnlyEffectPositions(nextGesture);
     let related: Gesture[] = [];
     for (const edit of this.gestures) {
-      if ([...edit.touched].some((id) => nextGesture.touched.has(id))) related.push(edit);
+      if (
+        [...edit.touched].some((id) => nextGesture.touched.has(id)) ||
+        (edit.touchedStrips &&
+          [...edit.touchedStrips].some((id) => nextGesture.touchedStrips?.has(id)))
+      )
+        related.push(edit);
       else {
         // The intervening edit's placement can depend on an earlier move of
         // another owner. Keep those moves in their original ledger order.
@@ -895,6 +962,12 @@ export class LiveMixerReconciliation {
           ...related.flatMap(({ touched }) => [...touched]),
           ...nextGesture.touched,
         ]),
+        touchedStrips: this.routing
+          ? new Set([
+              ...related.flatMap(({ touchedStrips }) => [...(touchedStrips ?? [])]),
+              ...(nextGesture.touchedStrips ?? []),
+            ])
+          : undefined,
       };
       this.gestures = this.gestures.filter((edit) => !related.includes(edit));
     }
@@ -1385,6 +1458,8 @@ export class LiveMixerReconciliation {
             : -1;
       const failureId = candidate.coldIds[failureIndex];
       const owner = failureId === undefined ? undefined : candidate.owners.get(failureId)?.entry;
+      if (result.outcome === 'capacity' && candidate.routes && !candidate.coldIds.length)
+        gesture.waitingOnRouteCapacity = true;
       if (result.outcome === 'capacity' && candidate.coldIds.length) {
         const reason =
           ('capacityReason' in result ? result.capacityReason : undefined) ??
@@ -1508,7 +1583,15 @@ export class LiveMixerReconciliation {
           ? { ...edit, before: gesture.after }
           : edit,
       );
+      const releasedCapacity = this.routing.releasesRouteCapacity(candidate.routes);
       this.routing.adopt(candidate.routes, next);
+      if (releasedCapacity) {
+        for (const edit of this.gestures) {
+          if (!edit.waitingOnRouteCapacity) continue;
+          delete edit.waitingOnRouteCapacity;
+          delete edit.detail;
+        }
+      }
       this.options.onMeters?.(this.routing.meterOwners);
     }
     this.finishGesture(gesture);
@@ -1687,6 +1770,7 @@ export class LiveMixerReconciliation {
           owners.set(id, { entry: entries(graph).get(id)!, token });
         return { routes, chains: routes.chains, coldOwners, coldIds, owners, preparedControls };
       } catch (error) {
+        if (error instanceof RoutingCapacityError) gesture.waitingOnRouteCapacity = true;
         return error instanceof Error ? error.message : String(error);
       }
     }
@@ -1886,17 +1970,35 @@ export class LiveMixerReconciliation {
     const stillDesired = () => this.current() && this.revision === desired;
     const capture = this.options.capture;
     const requestNs = capture ? process.hrtime.bigint() : 0n;
-    const releaseStagedAutomation = candidate.coldIds.length
+    const releaseCold = candidate.coldIds.length
       ? await this.options.stageColdAutomation?.(
           candidate.coldIds.map((id) => ({ id, bindings: owners.get(id)?.bindings })),
           stillDesired,
         )
       : undefined;
+    const releaseRoutes =
+      candidate.routes &&
+      this.options.stageRouteAutomation &&
+      releaseCold !== false &&
+      stillDesired()
+        ? await this.options.stageRouteAutomation(candidate.routes, stillDesired)
+        : undefined;
+    const releaseStagedAutomation = async () => {
+      try {
+        if (releaseRoutes) await releaseRoutes();
+      } finally {
+        if (releaseCold) await releaseCold();
+      }
+    };
     if (!stillDesired()) {
-      await (releaseStagedAutomation || undefined)?.();
+      await releaseStagedAutomation();
       return 'retry';
     }
-    if (releaseStagedAutomation === false) {
+    if (releaseRoutes === false) {
+      await releaseStagedAutomation();
+      return 'Blue could not prepare the routing automation. Adjust or undo the edit.';
+    }
+    if (releaseCold === false) {
       return 'Blue could not prepare this effect’s automation. Adjust or undo the edit.';
     }
     const transport = candidate.routes
@@ -1924,7 +2026,7 @@ export class LiveMixerReconciliation {
         const cancelled = await transport.cancelMixerRevision(fence);
         if (cancelled.ok && cancelled.receipt.outcome === 'applied') result = cancelled;
         else {
-          await releaseStagedAutomation?.();
+          await releaseStagedAutomation();
           return 'Blue could not restore the mixer effect controls. Adjust or undo the edit.';
         }
       } else if (stillDesired()) {
@@ -1947,7 +2049,7 @@ export class LiveMixerReconciliation {
     const wait =
       this.options.wait ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 10)));
     const record = async (receipt: MixerRevisionReceipt) => {
-      if (receipt.outcome !== 'applied') await releaseStagedAutomation?.();
+      if (receipt.outcome !== 'applied') await releaseStagedAutomation();
       capture?.({
         fence,
         chains,
@@ -1978,7 +2080,7 @@ export class LiveMixerReconciliation {
             (cancellation.receipt.outcome !== 'cancelled' &&
               cancellation.receipt.outcome !== 'unknown'));
         const result = await this.recover(fence, gesture, candidate, pending);
-        if (result === 'retry') await releaseStagedAutomation?.();
+        if (result === 'retry') await releaseStagedAutomation();
         return typeof result === 'string' ? result : record(result);
       };
       const checkedRevision = this.revision;
@@ -1999,7 +2101,7 @@ export class LiveMixerReconciliation {
           return recover(false);
         if (receipt.outcome !== 'pending' && receipt.outcome !== 'prepared') return record(receipt);
       } else if (!result.uncertain) {
-        await releaseStagedAutomation?.();
+        await releaseStagedAutomation();
         return result.message;
       }
       await wait();

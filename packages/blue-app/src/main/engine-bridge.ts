@@ -1,6 +1,9 @@
 import { withRouteMeters } from './meter-binding';
-import type { RouteStrip } from './live-routing-reconciliation';
-import { collectMixerRouteAutomationControls } from './score-automation-runtime-sync';
+import type { RouteMeterOwner, RoutedMixer } from './live-routing-reconciliation';
+import {
+  collectMixerRouteAutomationControls,
+  type MixerRouteAutomationControl,
+} from './score-automation-runtime-sync';
 /**
  * EngineBridge — manages the blue-engine subprocess and ZMQ connection.
  * Bridges the Electron main process to the C++ blue-engine.
@@ -555,6 +558,8 @@ export class EngineBridge {
   private routingSupported = false;
   private startupMeters?: MeterBindingMapPayload;
   private routeMeterKeys = new Set<string>();
+  private nextMeterBindingRevision = 1;
+  private confirmedMeterMap?: MeterBindingMapPayload;
   hasDynamicReturn(id: string) {
     return this.liveMixer?.hasDynamicReturn(id);
   }
@@ -571,10 +576,32 @@ export class EngineBridge {
   previewLiveRoute(key: string, value: number, current: () => boolean) {
     return this.liveMixer?.previewRoute(key, value, current);
   }
-  private adoptRouteMeters(meters: ReadonlyMap<string, RouteStrip>) {
+  private adoptRouteMeters(meters: ReadonlyMap<string, RouteMeterOwner>) {
     if (!this.startupMeters) return;
-    this.routeMeterKeys = new Set(meters.keys());
-    broadcastToWorkbenchWindows('meter-binding-map', withRouteMeters(this.startupMeters, meters));
+    const map = withRouteMeters(this.startupMeters, meters);
+    const previous = this.confirmedMeterMap;
+    if (
+      previous &&
+      map.nchnls === previous.nchnls &&
+      map.entries.length === previous.entries.length &&
+      map.entries.every((entry, index) => {
+        const prior = previous.entries[index]!;
+        return (
+          entry.csdKey === prior.csdKey &&
+          entry.stripId === prior.stripId &&
+          entry.displayName === prior.displayName &&
+          entry.incarnation === prior.incarnation
+        );
+      })
+    )
+      return;
+    this.routeMeterKeys = new Set(map.entries.map(({ csdKey }) => csdKey));
+    this.confirmedMeterMap = {
+      ...map,
+      retainExisting: Boolean(previous),
+      bindingRevision: this.nextMeterBindingRevision++,
+    };
+    broadcastToWorkbenchWindows('meter-binding-map', this.confirmedMeterMap);
   }
 
   private orchestraSupported = false;
@@ -675,17 +702,18 @@ export class EngineBridge {
   ): void {
     if (!this.mixerMeteringSupported) return;
     this.startupMeters = meterBindingMap;
-    if (meterBindingMap) broadcastToWorkbenchWindows('meter-binding-map', meterBindingMap);
+    const routingMeters = this.liveMixer?.routeMeterOwners;
+    if (routingMeters) this.adoptRouteMeters(routingMeters);
+    else if (meterBindingMap) broadcastToWorkbenchWindows('meter-binding-map', meterBindingMap);
     this.unsubscribeMeters = client.onEngineMeters((frame) => {
       if (isSessionActive(session, this.activeSession) && (isCurrent?.() ?? true)) {
         broadcastToWorkbenchWindows(
           'meter-frame',
-          this.hasLiveMixerRouting()
+          this.confirmedMeterMap
             ? {
                 ...frame,
-                channels: frame.channels.filter(
-                  (row) => !row.csdKey.startsWith('route_') || this.routeMeterKeys.has(row.csdKey),
-                ),
+                bindingRevision: this.confirmedMeterMap.bindingRevision,
+                channels: frame.channels.filter((row) => this.routeMeterKeys.has(row.csdKey)),
               }
             : frame,
         );
@@ -696,6 +724,7 @@ export class EngineBridge {
   private releaseActiveSession(): EngineSession | null {
     const session = this.activeSession;
     this.startupMeters = undefined;
+    this.confirmedMeterMap = undefined;
     this.routeMeterKeys.clear();
     this.liveMixer?.close();
     this.liveMixer = null;
@@ -983,7 +1012,7 @@ export class EngineBridge {
     const coldOwners = new Set<string>();
     const unconfirmedAutomation = Symbol('unconfirmed Mixer automation');
     // A null entry has released its lane and still needs its fixed value.
-    const coldAutomations = new Map<
+    const installedAutomations = new Map<
       string,
       Map<string, string | typeof unconfirmedAutomation | null>
     >();
@@ -992,8 +1021,10 @@ export class EngineBridge {
       data: BlueData,
       parameter: Parameter,
       name: string,
+      minimumPoints = 2,
     ): BatchAutomationEntry | undefined => {
-      if (!parameter.isAutomationEnabled() || parameter.getPointCount() < 2) return undefined;
+      if (!parameter.isAutomationEnabled() || parameter.getPointCount() < minimumPoints)
+        return undefined;
       return {
         name,
         curve: mapAutomationCurve(parameter.getCurve()),
@@ -1021,9 +1052,9 @@ export class EngineBridge {
         if (!result.ok && !result.uncertain) return false;
         // Keep possible native writes eligible for both rollback and later updates.
         for (const { id, entry } of batch) {
-          const names = coldAutomations.get(id) ?? new Map();
+          const names = installedAutomations.get(id) ?? new Map();
           names.set(entry.name, result.ok ? JSON.stringify(entry) : unconfirmedAutomation);
-          coldAutomations.set(id, names);
+          installedAutomations.set(id, names);
         }
         if (!result.ok) return false;
       }
@@ -1034,9 +1065,9 @@ export class EngineBridge {
         ? []
         : [...startup.owners.values()].flatMap(({ bindings }) => [...(bindings?.values() ?? [])]),
     );
-    const releaseColdAutomation = async (id: string) => {
+    const releaseAutomation = async (id: string) => {
       if (!isCurrent()) return;
-      const names = coldAutomations.get(id);
+      const names = installedAutomations.get(id);
       if (!names) return;
       for (const name of names.keys()) {
         if (!isCurrent()) return;
@@ -1046,7 +1077,7 @@ export class EngineBridge {
             : await client.deleteAutomation(name, isCurrent);
         if (!result || result.ok || isAutomationNotFoundMessage(result.message)) names.delete(name);
       }
-      if (names.size === 0) coldAutomations.delete(id);
+      if (names.size === 0) installedAutomations.delete(id);
     };
     const deadline = Date.now() + 1500;
     while (isCurrent()) {
@@ -1107,7 +1138,57 @@ export class EngineBridge {
           throw Error(
             routed.ok ? 'Live Mixer routing layout did not match this engine.' : routed.message,
           );
-        const mixer = new LiveMixerReconciliation({
+        const routeAutomation = routed?.ok && client.supportsLiveMixerRouteAutomation?.();
+        // Stage only newly allocated identities. Existing curves remain owned
+        // by the confirmed plan until the block receipt switches bindings.
+        const routeOwners = new Map<string, MixerRouteAutomationControl>();
+        const staging = new Set<string>();
+        const routeControls = (data: BlueData, routes?: RoutedMixer) => {
+          const controls = new Map<string, MixerRouteAutomationControl>();
+          for (const control of collectMixerRouteAutomationControls(data)) {
+            const name = mixer.routeAutomationName(control, routes);
+            if (name) controls.set(name, control);
+          }
+          return controls;
+        };
+        const releaseRoute = async (name: string) => {
+          await releaseAutomation(name);
+          if (!installedAutomations.has(name)) routeOwners.delete(name);
+        };
+        const stageRoutes = async (routes: RoutedMixer, stillDesired: () => boolean) => {
+          const data = this.liveMixerData;
+          if (!data) return undefined;
+          const lanes: {
+            id: string;
+            entry: BatchAutomationEntry;
+            control: MixerRouteAutomationControl;
+          }[] = [];
+          for (const [name, control] of routeControls(data, routes)) {
+            if (name === mixer.routeAutomationName(control) || !control.parameter) continue;
+            const entry = automationEntry(data, control.parameter, name, 1);
+            if (entry) lanes.push({ id: name, entry, control });
+          }
+          if (!lanes.length) return undefined;
+          for (const { id, control } of lanes) {
+            staging.add(id);
+            routeOwners.set(id, control);
+          }
+          const rollback = async () => {
+            for (const { id } of lanes) {
+              staging.delete(id);
+              await releaseRoute(id);
+            }
+          };
+          try {
+            if (await installAutomations(lanes, stillDesired)) return rollback;
+          } catch (error: unknown) {
+            console.warn('[mixer] Could not stage routing automation', error);
+          }
+          await rollback();
+          return false;
+        };
+        const mixer: LiveMixerReconciliation = new LiveMixerReconciliation({
+          stageRouteAutomation: routeAutomation ? stageRoutes : undefined,
           routeStatus: routed?.ok ? routed.status : undefined,
           onMeters: (meters) => {
             if (isCurrent()) this.adoptRouteMeters(meters);
@@ -1123,7 +1204,10 @@ export class EngineBridge {
             for (const id of ids) coldOwners.add(id);
             this.bindAdoptedMixerParameters(ids);
           },
-          onOwnershipConfirmed: () => retryLatestAutomation?.(),
+          onOwnershipConfirmed: () => {
+            staging.clear();
+            retryLatestAutomation?.();
+          },
           isAutomated: (id, parameterId) => {
             const data = this.liveMixerData;
             return (
@@ -1137,7 +1221,7 @@ export class EngineBridge {
           },
           releaseColdAutomation: async (id) => {
             coldOwners.delete(id);
-            await releaseColdAutomation(id);
+            await releaseAutomation(id);
           },
           stageColdAutomation: async (owners, stillDesired) => {
             const data = this.liveMixerData;
@@ -1154,7 +1238,7 @@ export class EngineBridge {
             );
             if (!lanes.length) return undefined;
             const rollback = async () => {
-              for (const { id } of owners) await releaseColdAutomation(id);
+              for (const { id } of owners) await releaseAutomation(id);
             };
             try {
               if (await installAutomations(lanes, stillDesired)) return rollback;
@@ -1166,7 +1250,8 @@ export class EngineBridge {
           },
         });
         this.liveMixer = mixer;
-        if (usesProjectBeat) {
+        if (mixer.routeMeterOwners) this.adoptRouteMeters(mixer.routeMeterOwners);
+        if (usesProjectBeat || routeAutomation) {
           let automationUpdates = Promise.resolve();
           let latest: { data: BlueData; isCommitCurrent: () => boolean } | undefined;
           const scheduleRefresh = ({ data, isCommitCurrent }: NonNullable<typeof latest>) => {
@@ -1178,7 +1263,51 @@ export class EngineBridge {
             const refresh = async () => {
               if (!canSend()) return;
               const failed = new Set<string>();
-              for (const id of coldOwners) {
+              if (routeAutomation) {
+                const controls = routeControls(data);
+                for (const name of new Set([...routeOwners.keys(), ...controls.keys()])) {
+                  if (!canSend()) return;
+                  if (staging.has(name)) continue;
+                  const control = controls.get(name);
+                  const previous = routeOwners.get(name);
+                  // A removed lane still drives the audible graph until the
+                  // removal receipt arrives, even if preparation is blocked.
+                  if (!control && previous && mixer.routeAutomationName(previous) === name)
+                    continue;
+                  const entry =
+                    control?.parameter && automationEntry(data, control.parameter, name, 1);
+                  const ownerCurrent = () =>
+                    canSend() &&
+                    !staging.has(name) &&
+                    (!control || name === mixer.routeAutomationName(control));
+                  try {
+                    if (entry) {
+                      if (installedAutomations.get(name)?.get(name) === JSON.stringify(entry))
+                        continue;
+                      routeOwners.set(name, control);
+                      if (!(await installAutomations([{ id: name, entry }], ownerCurrent)))
+                        failed.add(control.ownerId);
+                    } else if (previous) {
+                      if (!control) {
+                        await releaseRoute(name);
+                        continue;
+                      }
+                      // Keep a retry record until the fixed value is confirmed.
+                      await releaseAutomation(name);
+                      if (!ownerCurrent()) continue;
+                      if (
+                        !installedAutomations.has(name) &&
+                        (await mixer.previewRoute(control.key, control.value, ownerCurrent))
+                      ) {
+                        routeOwners.delete(name);
+                      } else failed.add(control.ownerId);
+                    }
+                  } catch {
+                    if (control && ownerCurrent()) failed.add(control.ownerId);
+                  }
+                }
+              }
+              for (const id of usesProjectBeat ? coldOwners : []) {
                 const effect = findMixerEffect(data, id)?.entry;
                 if (!effect) continue;
                 const definition = describeLiveMixerEffect(effect);
@@ -1186,7 +1315,7 @@ export class EngineBridge {
                 if (!bindings) continue;
                 const ownerCurrent = () =>
                   canSend() && mixer.getEffectBindings(id, definition) === bindings;
-                const installed = coldAutomations.get(id);
+                const installed = installedAutomations.get(id);
                 const changes: { id: string; entry: BatchAutomationEntry }[] = [];
                 try {
                   for (const parameter of effect.getParameters()) {

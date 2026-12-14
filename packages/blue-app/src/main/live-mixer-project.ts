@@ -170,6 +170,8 @@ export function mixerEndpoint(
           ? {
               id,
               role,
+              muted: channel.isMuted(),
+              solo: channel.isSolo(),
               name: channel.getName(),
               editorId: getMixerChannelSnapshotId(channel),
               output: role === 'master' ? null : channel.getOutChannel() || 'Master',
@@ -200,6 +202,7 @@ export function mixerEndpoint(
                   editorId: getMixerEntrySnapshotId(entry),
                   amount: entry.getLevel(),
                   automated: entry.getLevelParameter().isAutomationEnabled(),
+                  automatedAmount: entry.getLevelParameter().getValue(beat),
                   gate: targets.get('send:' + entry.getRuntimeIdentity()) ?? 0,
                 }),
                 definitionKey: entry.getSendChannel() || 'Master',
@@ -274,9 +277,21 @@ export function liveMixerStartup(
   documentId: string | null,
   revision: number,
   onIssue?: (issue: LiveMixerIssue) => void,
+  data?: BlueData,
 ): LiveMixerStartup | undefined {
   if (!manifest || !documentId) return undefined;
   const sends = new Map(manifest.routing?.sends.map((send) => [send.id, send]));
+  const channels = manifest.routing && data ? projectMixerChannels(data) : [];
+  const authoredStrips = new Map(
+    channels.map((channel) => [channel.getRuntimeIdentity(), channel]),
+  );
+  const authoredSends = new Map(
+    channels.flatMap((channel) =>
+      [...channel.getPreEffects(), ...channel.getPostEffects()].flatMap((entry) =>
+        entry instanceof Send ? [[entry.getRuntimeIdentity(), entry] as const] : [],
+      ),
+    ),
+  );
   const reactivatable = new Set(manifest.reactivatableSlots);
   const owners = new Map(
     manifest.sites.flatMap(({ entries }) =>
@@ -301,6 +316,13 @@ export function liveMixerStartup(
                 enabled: entry.enabled,
                 ...(entry.kind === 'send' &&
                   manifest.routing && {
+                    editorId: authoredSends.has(entry.id)
+                      ? getMixerEntrySnapshotId(authoredSends.get(entry.id)!)
+                      : undefined,
+                    automated: authoredSends
+                      .get(entry.id)
+                      ?.getLevelParameter()
+                      .isAutomationEnabled(),
                     amount: sends.get(entry.id)?.amount,
                     gate: sends.get(entry.id)?.gate,
                   }),
@@ -317,11 +339,24 @@ export function liveMixerStartup(
     revision,
     coldInstrumentBank: manifest.coldInstrumentBank,
     routing: manifest.routing,
-    endpoint: manifest.sites.map(({ channelId, chain, entries }) => ({
-      key: `${channelId}:${chain}`,
-      ...(manifest.routing && { strip: routeStartup(manifest.routing, channelId) }),
-      entries: entries.map(({ id }) => owners.get(id)!.entry),
-    })),
+    endpoint: manifest.sites.map(({ channelId, chain, entries }) => {
+      const channel = authoredStrips.get(channelId);
+      const strip = manifest.routing && routeStartup(manifest.routing, channelId);
+      return {
+        key: `${channelId}:${chain}`,
+        ...(strip && {
+          strip: {
+            ...strip,
+            ...(channel && {
+              editorId: getMixerChannelSnapshotId(channel),
+              muted: channel.isMuted(),
+              solo: channel.isSolo(),
+            }),
+          },
+        }),
+        entries: entries.map(({ id }) => owners.get(id)!.entry),
+      };
+    }),
     owners,
     onIssue,
   };
@@ -336,10 +371,10 @@ export function ensureMixerEditorIdentities(data: BlueData) {
     }
   };
   for (const channel of projectMixerChannels(data)) {
+    getMixerChannelSnapshotId(channel);
     for (const entry of [...channel.getPreEffects(), ...channel.getPostEffects()]) {
-      if (!(entry instanceof Effect)) continue;
       getMixerEntrySnapshotId(entry);
-      visit(entry.getGraphicInterface().getRootGroup());
+      if (entry instanceof Effect) visit(entry.getGraphicInterface().getRootGroup());
     }
   }
 }

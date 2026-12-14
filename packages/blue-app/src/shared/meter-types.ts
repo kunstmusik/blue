@@ -3,10 +3,12 @@ export interface MeterChannelBindingEntry {
   readonly csdKey: string;
   readonly stripId: string;
   readonly displayName: string;
+  readonly incarnation?: string;
 }
 
 export interface MeterBindingMapPayload {
   readonly retainExisting?: boolean;
+  readonly bindingRevision?: number;
   readonly entries: readonly MeterChannelBindingEntry[];
   readonly nchnls: number;
 }
@@ -19,5 +21,6 @@ export interface ChannelMeterReadingPayload {
 
 export interface MeterFramePayload {
   readonly sequence: number;
+  readonly bindingRevision?: number;
   readonly channels: readonly ChannelMeterReadingPayload[];
 }

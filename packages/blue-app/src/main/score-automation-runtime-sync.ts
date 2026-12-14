@@ -18,6 +18,7 @@ export interface MixerRouteAutomationControl {
   readonly kind: 'strip' | 'send';
   readonly label: string;
   readonly automated: boolean;
+  readonly parameter?: Parameter;
   readonly value: number;
 }
 
@@ -45,6 +46,7 @@ export function collectMixerRouteAutomationControls(data: BlueData): MixerRouteA
         label,
         value,
         kind: 'strip',
+        parameter,
         automated: parameter.isAutomationEnabled(),
       });
     }
@@ -56,6 +58,7 @@ export function collectMixerRouteAutomationControls(data: BlueData): MixerRouteA
         ownerId: entryId,
         runtimeId: entry.getRuntimeIdentity(),
         kind: 'send',
+        parameter: entry.getLevelParameter(),
         label: `${label} → ${entry.getSendChannel()}`,
         automated: entry.getLevelParameter().isAutomationEnabled(),
         value: entry.getLevel(),

@@ -1463,6 +1463,7 @@ const clipPlayback = new ClipPlaybackController({
           documentId,
           projectSession.read().revision,
           broadcastLiveMixerIssue,
+          data,
         ),
       );
       if (!result.ok)
@@ -4612,6 +4613,7 @@ async function startPlayback(
                   documentAtStart.documentId,
                   renderMixerRevision,
                   broadcastLiveMixerIssue,
+                  data,
                 ),
               );
             };

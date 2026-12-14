@@ -525,6 +525,29 @@ it.each([false, true])(
   },
 );
 
+it.runIf(Boolean(requireStock || sidecar)).each(['qualified', 'old-peer', 'mixer-off'])(
+  'negotiates default routing only with an enabled mixer and a ready instance (%s)',
+  async (mode) => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    if (mode === 'old-peer') useFixedMixerPeer(service);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const data = roundTripFixture();
+    data.getMixer().setEnabled(mode !== 'mixer-off');
+    const app = harness(data, bridge, service, () => true);
+    try {
+      expect(await bridge.probeLiveMixerRevisionSupport()).toBe(true);
+      expect(Boolean(bridge.getLiveMixerCompileOptions().routing)).toBe(mode !== 'old-peer');
+      expect(bridge.hasLiveMixerRouting()).toBe(false);
+      expect(await app.shared.play()).toBe(true);
+      expect(bridge.hasLiveMixerRouting()).toBe(mode === 'qualified');
+    } finally {
+      await app.dispose();
+    }
+    expect(bridge.hasLiveMixerRouting()).toBe(false);
+  },
+  20000,
+);
 it('does not negotiate live mixer revisions after the packaged app disables them', async () => {
   const service = runtime('unused-sidecar');
   const probe = vi.spyOn(service, 'probe');

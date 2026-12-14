@@ -1,4 +1,13 @@
-import type { LiveMixerRoutingManifest, StereoPanMode } from '@blue/data';
+import {
+  buildLiveRoutingPlan,
+  computeMixerGateState,
+  Mixer,
+  type LiveMixerRoutingManifest,
+  type LiveRoutingPlan,
+  type LiveRoutingSend,
+  type MixerRouteEdge,
+  type StereoPanMode,
+} from '@blue/data';
 import { MIXER_BYPASS_TOKEN_FLAG } from '@blue/engine-client';
 import type {
   MixerRoutingStatus,
@@ -21,7 +30,14 @@ export interface RouteStrip {
   readonly pan: number;
   readonly stereoPanMode?: StereoPanMode;
   readonly gate: number;
+  readonly muted?: boolean;
+  readonly solo?: boolean;
   readonly automated?: readonly string[];
+}
+export interface RouteMeterOwner {
+  readonly stripId: string;
+  readonly displayName: string;
+  readonly incarnation: string;
 }
 export interface RoutedMixer {
   readonly graph: MixerRoutingGraph;
@@ -41,7 +57,7 @@ export function sameStrip(a?: RouteStrip, b?: RouteStrip, ignoreGates = false) {
       a.levelDb === b.levelDb &&
       a.pan === b.pan &&
       (a.stereoPanMode ?? 'balance') === (b.stereoPanMode ?? 'balance') &&
-      (ignoreGates || a.gate === b.gate))
+      (ignoreGates || (a.gate === b.gate && a.muted === b.muted && a.solo === b.solo)))
   );
 }
 export function routeStartup(manifest: LiveMixerRoutingManifest, id: string): RouteStrip {
@@ -55,8 +71,71 @@ function reserve(used: Set<number>, first: number, capacity: number) {
       used.add(slot);
       return slot;
     }
-  throw Error('Live Mixer routing capacity is full. Undo a route or remove a Send to free a slot.');
+  throw new RoutingCapacityError(
+    'Live Mixer routing capacity is full. Undo a route or remove a Send to free a slot.',
+  );
 }
+export class RoutingCapacityError extends Error {}
+
+function routeGateTargets(plan: LiveRoutingPlan, strips: ReadonlyMap<string, RouteStrip>) {
+  if (![...strips.values()].some(({ muted, solo }) => muted !== undefined || solo !== undefined))
+    return undefined;
+  const byId = new Map(plan.strips.map((strip) => [strip.id, strip]));
+  const ordinals = new Map(plan.processingOrder.map((id, ordinal) => [id, ordinal] as const));
+  const edges: MixerRouteEdge[] = [];
+  const outputGates = new Map<string, number>();
+  const sendGates = new Map<string, number>();
+  const nodes = plan.processingOrder.map((id, ordinal) => {
+    const strip = byId.get(id)!;
+    const state = strips.get(id)!;
+    const addEdge = (
+      kind: 'send' | 'output',
+      entryId: string,
+      target: string | null,
+      index: number,
+      chainKind: 'pre' | 'post',
+      enabled: boolean,
+    ) => {
+      const gateOrdinal = edges.length;
+      edges.push({
+        kind,
+        entryIdentity: entryId,
+        gateOrdinal,
+        sourceOrdinal: ordinal,
+        chainKind,
+        chainIndex: index,
+        targetOrdinal: target === null ? ordinal : ordinals.get(target)!,
+        targetName: target === null ? 'Master' : byId.get(target)!.name,
+        enabled,
+      });
+      (kind === 'output' ? outputGates : sendGates).set(entryId, gateOrdinal);
+    };
+    for (const [index, send] of strip.sends.entries()) {
+      addEdge('send', send.id, send.targetId, index, send.tap ?? 'post', send.enabled);
+    }
+    addEdge('output', strip.id, strip.outputId, -1, 'post', true);
+    return {
+      ordinal,
+      kind: strip.role === 'return' ? ('sub' as const) : strip.role,
+      identity: id,
+      name: strip.name,
+      muted: state.muted ?? false,
+      solo: state.solo ?? false,
+    };
+  });
+  const { gates } = computeMixerGateState({
+    nodes,
+    edges,
+    mixerEnabled: true,
+    hasUnresolvedRoutes: false,
+    acyclic: true,
+  });
+  return {
+    output: (id: string) => gates[outputGates.get(id)!],
+    send: (id: string) => gates[sendGates.get(id)!],
+  };
+}
+
 type Binding = Omit<MixerRoutingControl, 'sequence' | 'fence' | 'value'>;
 
 interface MixerTokenOwner {
@@ -76,10 +155,12 @@ export class LiveRoutingReconciliation {
   private nextIncarnation = 2n;
   private readonly pinned: Set<string>;
   private readonly startupStripIds: ReadonlySet<string>;
-  private readonly compiledSendIds: ReadonlySet<string>;
+  private readonly compiledSends: ReadonlyMap<string, string>;
+  private confirmedSendKeys = new Map<string, string>();
+  private automatedSendIds = new Set<string>();
   private automatedControls = new Set<string>();
   private bindings = new Map<string, Binding>();
-  private meters = new Map<string, RouteStrip>();
+  private meters = new Map<string, RouteMeterOwner>();
   constructor(
     private readonly startup: LiveMixerRoutingManifest,
     private readonly status: MixerRoutingStatus,
@@ -97,8 +178,10 @@ export class LiveRoutingReconciliation {
       throw Error('Live routing startup layout was not confirmed.');
     this.pinned = new Set(startup.namedIngress);
     this.startupStripIds = new Set(startup.strips.map((strip) => strip.id));
-    this.compiledSendIds = new Set(
-      startup.sends.filter((send) => send.amountChannel).map((send) => send.id),
+    this.compiledSends = new Map(
+      startup.sends.flatMap(({ id, amountChannel }) =>
+        amountChannel ? [[id, amountChannel] as const] : [],
+      ),
     );
     const stripOwners = new Map<string, MixerRouteStrip>();
     const sendOwners = new Map<string, MixerRouteSend>();
@@ -146,6 +229,11 @@ export class LiveRoutingReconciliation {
     )
       throw Error('Live routing startup chains differ from the compiled mix.');
     this.confirmed = { graph: status, stripOwners, sendOwners, chains };
+    this.automatedSendIds = new Set(
+      endpoint.flatMap(({ entries }) =>
+        entries.filter((entry) => entry.kind === 'send' && entry.automated).map(({ id }) => id),
+      ),
+    );
     this.adopt(this.confirmed, endpoint);
   }
   // Controls may have moved since publication. Audio ownership and tap destinations cannot.
@@ -174,42 +262,92 @@ export class LiveRoutingReconciliation {
       )
     );
   }
+  releasesRouteCapacity(next: RoutedMixer): boolean {
+    return (
+      [...this.confirmed.stripOwners.keys()].some((id) => !next.stripOwners.has(id)) ||
+      [...this.confirmed.sendOwners.keys()].some((id) => !next.sendOwners.has(id))
+    );
+  }
+
   get chains() {
     return this.confirmed.chains;
   }
   get meterOwners() {
     return this.meters;
   }
-  binding(key: string) {
+  binding(key: string, authored?: MixerEndpoint) {
+    const send = this.confirmedSendKeys.get(key);
+    if (
+      send &&
+      (this.automatedSendIds.has(send) ||
+        (authored && !this.hasAuthoredSendKey(key, authored, send)))
+    )
+      return undefined;
     return this.automatedControls.has(key) ? undefined : this.bindings.get(key);
   }
 
+  compiledSendBinding(key: string, authored: MixerEndpoint): string | undefined {
+    const current = this.confirmedSendKeys.get(key);
+    if (
+      !current ||
+      this.automatedSendIds.has(current) ||
+      !this.hasAuthoredSendKey(key, authored, current)
+    )
+      return undefined;
+    return this.compiledSends.get(current);
+  }
+
+  private hasAuthoredSendKey(key: string, authored: MixerEndpoint, id?: string): boolean {
+    return authored.some(
+      ({ strip, entries }) =>
+        strip?.editorId &&
+        entries.some(
+          (entry) =>
+            entry.kind === 'send' &&
+            entry.editorId &&
+            (!id || entry.id === id) &&
+            key === `${strip.editorId}:${entry.editorId}::sendLevel`,
+        ),
+    );
+  }
+
   isScopedSend(id: string): boolean {
-    return !this.compiledSendIds.has(id);
+    return !this.compiledSends.has(id);
   }
 
   ownsControl(key: string, authored: MixerEndpoint): boolean {
-    if (this.bindings.has(key) || this.automatedControls.has(key)) return true;
-    return authored.some((site) => {
-      const strip = site.strip;
-      if (!strip?.editorId) return false;
-      if (
+    // A routing session owns the timeline Send namespace, including stale paths
+    // that must not escape to an old compiled channel registry.
+    if (key.endsWith('::sendLevel') || this.bindings.has(key) || this.automatedControls.has(key))
+      return true;
+    return authored.some(
+      ({ strip }) =>
+        strip?.editorId &&
         !this.startupStripIds.has(strip.id) &&
-        ['level', 'volume', 'pan'].some((field) => key === `${strip.editorId}::${field}`)
-      )
-        return true;
-      return site.entries.some(
-        (entry) =>
-          entry.kind === 'send' &&
-          entry.editorId &&
-          this.isScopedSend(entry.id) &&
-          key === `${strip.editorId}:${entry.editorId}::sendLevel`,
-      );
-    });
+        ['level', 'volume', 'pan'].some((field) => key === `${strip.editorId}::${field}`),
+    );
   }
 
-  /** Keep automation on its installed Csound channel and fence unsupported dynamic lanes. */
+  automationName(control: MixerRouteAutomationControl, plan = this.confirmed): string | undefined {
+    const { runtimeId } = control;
+    if (control.kind === 'send') {
+      const owner = plan.sendOwners.get(runtimeId);
+      if (!owner || this.status.sends.some(({ token }) => token === owner.token)) return undefined;
+      return `blue_route_send_${owner.token}_${owner.incarnation}`;
+    }
+    const owner = plan.stripOwners.get(runtimeId);
+    if (!owner || this.startupStripIds.has(runtimeId)) return undefined;
+    const field = control.key.endsWith('::pan') ? 'pan' : 'level';
+    return `blue_route_${field}_${owner.slot}_${owner.incarnation}`;
+  }
+
+  /** Keep compiled lanes on their installed channels and fence automated previews. */
   updateAutomation(controls: readonly MixerRouteAutomationControl[]) {
+    this.automatedSendIds = new Set(
+      controls
+        .filter(({ kind, automated }) => kind === 'send' && automated)
+        .map(({ runtimeId }) => runtimeId),
+    );
     const scoped = controls.filter(({ kind, runtimeId }) =>
       kind === 'send' ? this.isScopedSend(runtimeId) : !this.startupStripIds.has(runtimeId),
     );
@@ -231,14 +369,21 @@ export class LiveRoutingReconciliation {
     this.confirmed = next;
     this.bindings.clear();
     this.meters.clear();
+    this.confirmedSendKeys.clear();
     for (const site of endpoint) {
       const s = site.strip;
       if (!s?.editorId) continue;
       const native = next.stripOwners.get(s.id);
       if (!native) continue;
       const { slot, incarnation } = native;
+      if (s.role === 'return' && site.key.endsWith(':pre')) {
+        this.meters.set(`route_${slot}_${incarnation}`, {
+          stripId: s.editorId,
+          displayName: s.name,
+          incarnation: incarnation.toString(),
+        });
+      }
       if (!this.startupStripIds.has(s.id)) {
-        this.meters.set('route_' + slot + '_' + incarnation, s);
         for (const [parameter, kind] of [
           ['level', 1],
           ['volume', 1],
@@ -249,8 +394,11 @@ export class LiveRoutingReconciliation {
       }
       for (const entry of site.entries) {
         const owner = next.sendOwners.get(entry.id);
-        if (!owner || !entry.editorId || !this.isScopedSend(entry.id)) continue;
-        this.bindings.set(s.editorId + ':' + entry.editorId + '::sendLevel', {
+        if (!owner || !entry.editorId) continue;
+        const key = `${s.editorId}:${entry.editorId}::sendLevel`;
+        this.confirmedSendKeys.set(key, entry.id);
+        if (!this.isScopedSend(entry.id)) continue;
+        this.bindings.set(key, {
           slot: owner.token,
           incarnation: owner.incarnation,
           kind: 0,
@@ -277,6 +425,42 @@ export class LiveRoutingReconciliation {
       .filter((site) => site.key.endsWith(':pre'))
       .map((site) => site.strip!);
     if (channels.some((s) => !s)) throw Error('Mixer routing metadata is unavailable.');
+    const entriesByStrip = new Map<string, LiveRoutingSend[]>();
+    const entryOwners = new Set<string>();
+    const siteKeys = new Set<string>();
+    for (const site of endpoint) {
+      if (!site.strip || siteKeys.has(site.key))
+        throw Error('Mixer processor sites must be unique.');
+      siteKeys.add(site.key);
+      const id = site.strip.id;
+      const sends = entriesByStrip.get(id) ?? [];
+      for (const entry of site.entries) {
+        if (entryOwners.has(entry.id))
+          throw Error('Mixer chain entries require unique owner identities.');
+        entryOwners.add(entry.id);
+        if (entry.kind === 'send')
+          sends.push({
+            id: entry.id,
+            destination: entry.definitionKey,
+            amount: entry.amount ?? 1,
+            enabled: entry.enabled,
+            tap: site.key.endsWith(':pre') ? 'pre' : 'post',
+          });
+      }
+      entriesByStrip.set(id, sends);
+    }
+    const plan = buildLiveRoutingPlan(
+      channels.map((strip) => ({
+        ...strip,
+        output: strip.output ?? undefined,
+        sends: entriesByStrip.get(strip.id) ?? [],
+      })),
+    );
+    const gates = routeGateTargets(plan, new Map(channels.map((strip) => [strip.id, strip])));
+    const outputIds = new Map(plan.strips.map(({ id, outputId }) => [id, outputId]));
+    const destinations = new Map(
+      plan.strips.flatMap(({ sends }) => sends.map((send) => [send.id, send.targetId] as const)),
+    );
     for (const fixed of this.startup.strips) {
       if (
         fixed.role === 'return' &&
@@ -290,6 +474,15 @@ export class LiveRoutingReconciliation {
         );
       }
     }
+    const unresolvedWriter = channels.find(
+      ({ role, name }) =>
+        role === 'return' &&
+        this.startup.unmappedIngress?.includes(Mixer.getSubChannelVar(name, 0)),
+    );
+    if (unresolvedWriter)
+      throw Error(
+        `An installed instrument references the compiled destination ${unresolvedWriter.name}. Reopen audio to bind this return.`,
+      );
     // Startup slots have compiled input and control bindings. A restored
     // startup strip may reclaim its own slot with a new incarnation.
     const startupSlots = new Map(this.startup.strips.map(({ id, slot }) => [id, slot]));
@@ -317,7 +510,6 @@ export class LiveRoutingReconciliation {
       if (!active && strip.role !== 'return')
         throw Error('The source layout has changed. Reopen audio to use these routes.');
     }
-    const targets = new Map<string, number>();
     const slots = new Map<string, number>();
     for (const strip of channels) {
       const slot =
@@ -325,16 +517,7 @@ export class LiveRoutingReconciliation {
         startupSlots.get(strip.id) ??
         reserve(used, 0, this.status.maxStrips);
       slots.set(strip.id, slot);
-      if (strip.role !== 'source') targets.set(strip.name, slot);
     }
-    const resolve = (name: string | null) => {
-      const destination = targets.get(!name || name === 'master' ? 'Master' : name);
-      if (destination === undefined)
-        throw Error(
-          'The ' + name + ' return is unavailable. Undo the edit or correct its destination.',
-        );
-      return destination;
-    };
     const stripOwners = new Map<string, MixerRouteStrip>();
     const sendOwners = new Map<string, MixerRouteSend>();
     const strips = channels
@@ -343,7 +526,7 @@ export class LiveRoutingReconciliation {
         const strip = {
           slot: slots.get(s.id)!,
           role: role[s.role],
-          output: s.role === 'master' ? 65535 : resolve(s.output),
+          output: s.role === 'master' ? 65535 : slots.get(outputIds.get(s.id)!)!,
           incarnation: this.confirmed.stripOwners.get(s.id)?.incarnation ?? this.nextIncarnation++,
           levelDb: s.automated?.includes('level')
             ? (this.confirmed.stripOwners.get(s.id)?.levelDb ?? s.levelDb)
@@ -351,7 +534,7 @@ export class LiveRoutingReconciliation {
           pan: s.automated?.includes('pan')
             ? (this.confirmed.stripOwners.get(s.id)?.pan ?? s.pan)
             : s.pan,
-          gate: s.gate,
+          gate: gates?.output(s.id) ?? s.gate,
         };
         stripOwners.set(s.id, strip);
         return strip;
@@ -374,10 +557,12 @@ export class LiveRoutingReconciliation {
         sendOwners.set(entry.id, {
           token,
           incarnation: active?.incarnation ?? this.nextIncarnation++,
-          destination: resolve(entry.definitionKey),
+          destination: slots.get(destinations.get(entry.id)!)!,
           enabled: entry.enabled,
-          amount: entry.automated ? (active?.amount ?? entry.amount ?? 1) : (entry.amount ?? 1),
-          gate: entry.gate ?? 1,
+          amount: entry.automated
+            ? (active?.amount ?? entry.automatedAmount ?? entry.amount ?? 1)
+            : (entry.amount ?? 1),
+          gate: gates?.send(entry.id) ?? entry.gate ?? 1,
         });
         chain.push(token);
       }

@@ -1896,7 +1896,7 @@ i1 0 1
     },
   );
 
-  it.each(['ready', 'timeout', 'routing-declined'])(
+  it.each(['ready', 'timeout', 'routing-declined', 'routing-unready'])(
     'retains staged Mixer controls past 250 ms until startup is %s',
     async (outcome) => {
       const status: MixerRevisionStatus = {
@@ -1914,7 +1914,10 @@ i1 0 1
       const setChannels = vi.fn(async () => ({ ok: true }));
       const { bridge, session } = createRuntimeBridge({
         getMixerRevisionStatus,
-        getMixerRoutingStatus: async () => ({ ok: false, message: 'Routing declined by peer' }),
+        getMixerRoutingStatus: async () =>
+          outcome === 'routing-unready'
+            ? { ok: true, status }
+            : { ok: false, message: 'Routing declined by peer' },
         setChannels,
         supportsLiveMixerRevision: () => true,
         supportsLiveMixerInstruments: () => false,
@@ -1949,7 +1952,7 @@ i1 0 1
           undefined,
           undefined,
           {
-            ...(outcome === 'routing-declined' && {
+            ...(outcome.startsWith('routing-') && {
               routing: { version: 1 as const, namedIngress: [], strips: [], sends: [] },
             }),
             documentId: 'doc',
@@ -1963,8 +1966,12 @@ i1 0 1
         await vi.advanceTimersByTimeAsync(400);
         expect(bridge.hasLiveMixerRevision()).toBe(false);
         expect(bridge.acceptsLiveMixerEdits('doc')).toBe(true);
-        if (outcome === 'routing-declined') {
-          const rejected = expect(started).rejects.toThrow('Routing declined by peer');
+        if (outcome.startsWith('routing-')) {
+          const rejected = expect(started).rejects.toThrow(
+            outcome === 'routing-unready'
+              ? 'routing layout did not match'
+              : 'Routing declined by peer',
+          );
           getMixerRevisionStatus.mockResolvedValue({
             ok: true,
             status: { ...status, ready: true },

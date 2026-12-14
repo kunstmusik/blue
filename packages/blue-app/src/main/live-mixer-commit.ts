@@ -129,8 +129,8 @@ export function reconcileLiveMixerCommit(
     const edit = patch.mixer;
     if (edit && Object.keys(patch).length === 1) {
       if (edit.type === 'updateSend') {
-        // Startup Sends still read their Csound channel, including existing
-        // automation. Newly inserted Sends require an owner-scoped route.
+        // The routed block applies committed fixed values. Existing automation
+        // continues through the startup lane for that Send identity.
         return routedSendKeys.has(`${edit.channelId}:${edit.entryId}`);
       }
       if (
@@ -148,8 +148,9 @@ export function reconcileLiveMixerCommit(
           ].includes(k),
         )
       ) {
-        if (edit.patch.muted !== undefined || edit.patch.solo !== undefined) return true;
-        return bridge.hasDynamicReturn?.(edit.channelId) ?? false;
+        if (edit.patch.stereoPanMode !== undefined)
+          return bridge.hasDynamicReturn?.(edit.channelId) ?? false;
+        return true;
       }
     }
     if ('historyRuntimeWork' in patch) {
@@ -163,7 +164,8 @@ export function reconcileLiveMixerCommit(
             (op.kind === 'channel-value' &&
               (op.parameterId === 'sendLevel'
                 ? routedSendKeys.has(op.ownerKey)
-                : bridge.hasDynamicReturn?.(op.ownerKey))),
+                : ['level', 'volume', 'pan'].includes(op.parameterId) ||
+                  bridge.hasDynamicReturn?.(op.ownerKey))),
         )
       );
     }

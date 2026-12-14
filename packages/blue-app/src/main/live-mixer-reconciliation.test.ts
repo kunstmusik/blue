@@ -1969,7 +1969,12 @@ describe('routing on the mixer publication queue', () => {
       })),
     );
   }
-  function start() {
+  function start(
+    maxStrips = 256,
+    stageRouteAutomation?: ConstructorParameters<
+      typeof LiveMixerReconciliation
+    >[0]['stageRouteAutomation'],
+  ) {
     let rev = 0n;
     const client = {
       prepareMixerRevision: vi.fn(),
@@ -1990,11 +1995,14 @@ describe('routing on the mixer publication queue', () => {
       inspectMixerRouting: vi.fn(async () => applied(rev)),
       getMixerRoutingStatus: vi.fn<EngineClient['getMixerRoutingStatus']>(),
     };
+    const onIssue = vi.fn();
     const reconciliation = new LiveMixerReconciliation({
+      onIssue,
       documentId: 'project-id',
       revision: 0,
       endpoint: project(),
       owners: new Map(),
+      stageRouteAutomation,
       routing,
       routeStatus: {
         ...status,
@@ -2007,7 +2015,7 @@ describe('routing on the mixer publication queue', () => {
           chains: Array.from({ length: 512 }, () => []),
         },
         ingressEpoch: 1n,
-        maxStrips: 256,
+        maxStrips,
         maxSends: 1024,
         strips: routing.strips.map((s) => ({
           ...s,
@@ -2022,7 +2030,7 @@ describe('routing on the mixer publication queue', () => {
       isCurrent: () => true,
       wait: async () => {},
     });
-    return { client, reconciliation };
+    return { client, reconciliation, onIssue };
   }
   it('acknowledges unchanged mixer gates without publishing an audio revision', async () => {
     const { client, reconciliation } = start();
@@ -2083,6 +2091,43 @@ describe('routing on the mixer publication queue', () => {
     );
     expect(client.prepareMixerRevision).not.toHaveBeenCalled();
   });
+  it('clears an undone capacity refusal and retries a later pending return when a slot is freed', async () => {
+    const { client, reconciliation, onIssue } = start(3);
+    const hall = ['pre', 'post'].map((chain) => ({
+      key: `Hall:${chain}`,
+      strip: strip('Hall', 'return'),
+      entries: [],
+    }));
+    const room = project(true);
+    const both = [...room, ...hall];
+    const commit = async (revision: number, mix: MixerEndpoint) => {
+      reconciliation.commit(revision, mix);
+      await reconciliation.settled();
+    };
+    await commit(1, room);
+    await commit(2, both);
+    expect(onIssue.mock.lastCall?.[0]).toMatchObject({
+      detail: expect.stringContaining('capacity'),
+    });
+    expect(client.prepareMixerRouting).toHaveBeenCalledTimes(1);
+
+    await commit(3, room);
+    expect(onIssue.mock.lastCall?.[0]).toMatchObject({ revision: 3, detail: null });
+    await commit(4, both);
+    expect(onIssue.mock.lastCall?.[0]).toMatchObject({
+      revision: 4,
+      detail: expect.stringContaining('capacity'),
+    });
+    await commit(5, [...project(), ...hall]);
+    expect(onIssue.mock.lastCall?.[0]).toMatchObject({ revision: 5, detail: null });
+    const graphs = client.prepareMixerRouting.mock.calls.map(([candidate]) => candidate);
+    expect(graphs.map(({ strips }) => strips.length)).toEqual([3, 2, 3]);
+    const oldReturn = graphs[0]!.strips[1]!;
+    const reusedReturn = graphs[2]!.strips[1]!;
+    expect(reusedReturn.slot).toBe(oldReturn.slot);
+    expect(reusedReturn.incarnation).toBeGreaterThan(oldReturn.incarnation);
+  });
+
   it.each(['remove', 'restore'] as const)(
     'rebases a queued edit after a late receipt for %s on a return',
     async (action) => {
@@ -2202,6 +2247,17 @@ describe('routing on the mixer publication queue', () => {
     expect(installed.strips.find(({ slot }) => slot === 2)?.levelDb).toBe(-6);
   });
 
+  it('releases staged route curves if Undo supersedes preparation before admission', async () => {
+    const rollback = vi.fn(async () => {});
+    const stage = vi.fn(async () => rollback);
+    const { client, reconciliation } = start(256, stage);
+    reconciliation.commit(1, project(true, true));
+    reconciliation.commit(2, project());
+    await reconciliation.settled();
+    expect(stage).toHaveBeenCalledOnce();
+    expect(rollback).toHaveBeenCalledOnce();
+    expect(client.publishMixerRouting).not.toHaveBeenCalled();
+  });
   it('cancels superseded preparation and ignores completions after close', async () => {
     const { client, reconciliation } = start();
     reconciliation.commit(1, project(true));

@@ -210,6 +210,16 @@ describe('buildRuntimeBindingRegistry (T044, US3)', () => {
     });
     expect(bindings.get(`${roomId}::level`)).toBeUndefined();
     expect(bindings.get('lead:new-send::sendLevel')).toBeUndefined();
+
+    source.getPostEffects().splice(0, 1);
+    room.getPreEffects().push(original);
+    const moved = buildRuntimeBindingRegistry(data, compiled);
+    expect(moved.get('lead:old-send::sendLevel')).toBeUndefined();
+    expect(moved.get(`${roomId}:old-send::sendLevel`)).toEqual({
+      kind: 'channel',
+      channel: 'gk_owner1',
+    });
+    expect(moved.get('lead:new-send::sendLevel')).toBeUndefined();
   });
 
   it('keeps canonical fader owners when visible strip labels collide', () => {

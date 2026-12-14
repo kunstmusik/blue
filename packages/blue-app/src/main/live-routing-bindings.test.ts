@@ -11,6 +11,7 @@ import {
   snapshotInstalledMixer,
 } from './live-mixer-project';
 import type { MixerEndpoint } from './live-mixer-reconciliation';
+import { withRouteMeters } from './meter-binding';
 import { LiveRoutingReconciliation, type RouteStrip } from './live-routing-reconciliation';
 
 const master: RouteStrip = {
@@ -159,7 +160,7 @@ it('protects compiled automation and binds new faders and Sends only after adopt
       ],
     },
   ];
-  expect(routing.ownsControl('lead:send-1::sendLevel', scoped)).toBe(false);
+  expect(routing.ownsControl('lead:send-1::sendLevel', scoped)).toBe(true);
   expect(routing.ownsControl('room::level', scoped)).toBe(true);
   expect(routing.ownsControl('room:send-2::sendLevel', scoped)).toBe(true);
   expect(routing.binding('room::level')).toBeUndefined();
@@ -210,6 +211,12 @@ it('protects compiled automation and binds new faders and Sends only after adopt
   expect(routing.binding('room::volume')).toBeUndefined();
   expect(routing.binding('room:send-2::sendLevel')).toBeUndefined();
   expect(routing.binding('room::pan')).toBeDefined();
+  const names = controls.map((control) => routing.automationName(control));
+  expect(names).toEqual([
+    undefined,
+    `blue_route_level_2_${fader!.incarnation}`,
+    `blue_route_send_1025_${send!.incarnation}`,
+  ]);
   const automationOff = controls.map((control) => ({ ...control, automated: false }));
   expect(routing.updateAutomation(automationOff).released.map(({ value }) => value)).toEqual([
     -6, 0.45,
@@ -219,6 +226,7 @@ it('protects compiled automation and binds new faders and Sends only after adopt
 
   routing.adopt(routing.plan(endpoint, new Map()), endpoint);
   expect(routing.binding('room::level')).toBeUndefined();
+  expect(routing.automationName(controls[2]!)).toBeUndefined();
   routing.adopt(routing.plan(scoped, new Map()), scoped);
   expect(routing.binding('room::level')?.incarnation).not.toBe(fader?.incarnation);
   expect(routing.binding('room:send-2::sendLevel')?.incarnation).not.toBe(send?.incarnation);
@@ -304,4 +312,106 @@ it('publishes the bypass bit on a routed effect, including when moving its strip
   );
   expect(post.chains[4]).toEqual([]);
   expect(post.chains[5]).toEqual([4]);
+});
+
+it('binds only confirmed return meters and uses a fresh key for a restored startup slot', () => {
+  const initial = [
+    ...endpoint,
+    { key: 'room-bus:pre', strip: room, entries: [] },
+    { key: 'room-bus:post', strip: room, entries: [] },
+  ];
+  const startup = {
+    ...manifest,
+    strips: [...manifest.strips, { ...room, output: 1, slot: 2, gate: 1, meterKey: 'sub_Room' }],
+  } as const;
+  const routing = new LiveRoutingReconciliation(
+    startup,
+    {
+      ...status,
+      strips: [
+        ...status.strips,
+        { slot: 2, role: 1, output: 1, incarnation: 1n, levelDb: 0, pan: 0.5, gate: 1 },
+      ],
+    },
+    initial,
+  );
+  const payload = {
+    nchnls: 2,
+    entries: [
+      { kind: 'source', csdKey: 'lead', stripId: 'lead', displayName: 'Lead' },
+      { kind: 'sub', csdKey: 'sub_Room', stripId: 'room', displayName: 'Room' },
+    ],
+  } as const;
+  const bound = () => withRouteMeters(payload, routing.meterOwners).entries;
+  expect(bound()).toEqual([
+    payload.entries[0],
+    { kind: 'sub', csdKey: 'route_2_1', stripId: 'room', displayName: 'Room', incarnation: '1' },
+  ]);
+  const renamed = initial.map((site) =>
+    site.strip?.id === room.id ? { ...site, strip: { ...room, name: 'New Room' } } : site,
+  );
+  routing.adopt(routing.plan(renamed, new Map()), renamed);
+  expect(bound()[1]).toMatchObject({ csdKey: 'route_2_1', displayName: 'New Room' });
+  routing.adopt(routing.plan(endpoint, new Map()), endpoint);
+  expect(bound()).toEqual([payload.entries[0]]);
+  routing.adopt(routing.plan(renamed, new Map()), renamed);
+  expect(bound()[1]).toMatchObject({
+    csdKey: 'route_2_2',
+    displayName: 'New Room',
+    incarnation: '2',
+  });
+});
+
+it('rebinds compiled Send controls at the confirmed tap and fences automation by stable identity', () => {
+  const routing = new LiveRoutingReconciliation(manifest, status, endpoint);
+  const sourceSend = endpoint[1]!.entries[0]!;
+  const moved: MixerEndpoint = [
+    endpoint[0]!,
+    { ...endpoint[1]!, entries: [] },
+    ...endpoint.slice(2),
+    { key: 'room-bus:pre', strip: room, entries: [] },
+    { key: 'room-bus:post', strip: room, entries: [sourceSend] },
+  ];
+  const original = 'lead:send-1::sendLevel';
+  const destination = 'room:send-1::sendLevel';
+  expect(routing.compiledSendBinding(original, endpoint)).toBe('gkStartupSend');
+  expect(routing.compiledSendBinding(original, moved)).toBeUndefined();
+  expect(routing.compiledSendBinding(destination, moved)).toBeUndefined();
+  const prepared = routing.plan(moved, new Map());
+  expect(prepared.sendOwners.get('startup')).toMatchObject({ token: 1024, incarnation: 1n });
+  routing.adopt(prepared, moved);
+  expect(routing.compiledSendBinding(original, moved)).toBeUndefined();
+  expect(routing.compiledSendBinding(destination, moved)).toBe('gkStartupSend');
+  expect(
+    routing.updateAutomation([
+      {
+        label: 'Room',
+        key: destination,
+        ownerId: 'send-1',
+        runtimeId: 'startup',
+        kind: 'send',
+        value: 0.7,
+        automated: true,
+      },
+    ]).pending,
+  ).toEqual([]);
+  expect(routing.compiledSendBinding(destination, moved)).toBeUndefined();
+  expect(routing.ownsControl(destination, moved)).toBe(true);
+});
+
+it('protects an installed raw destination from a newly authored matching return', () => {
+  const routing = new LiveRoutingReconciliation(
+    { ...manifest, unmappedIngress: ['ga_bluesub_Room_0'] },
+    status,
+    endpoint,
+  );
+  expect(() =>
+    routing.plan([...endpoint, { key: 'room-bus:pre', strip: room, entries: [] }], new Map()),
+  ).toThrow(/installed instrument.*Room/);
+  const unrelated = { ...room, name: 'New Return' };
+  expect(
+    routing
+      .plan([...endpoint, { key: 'room-bus:pre', strip: unrelated, entries: [] }], new Map())
+      .stripOwners.has(room.id),
+  ).toBe(true);
 });

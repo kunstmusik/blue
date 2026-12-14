@@ -1931,6 +1931,7 @@ export class SharedProjectPlayback {
               this.graph.routingPending = Boolean(issue.restartRequired && issue.detail);
             this.deps.onMixerIssue?.(issue);
           },
+          data,
         ),
         workingDirectory: dir,
         engineOptions: this.deps.engineOptions(data, dir),

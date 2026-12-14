@@ -35,6 +35,7 @@ export function ampToDb(amp: number): number {
 
 interface StripInternalState {
   stripId: string;
+  incarnation?: string;
   nchnls: number;
   barLevels: number[];
   peakHoldLevels: number[];
@@ -54,6 +55,9 @@ export class MeterStore {
   private uniqueStrips: StripInternalState[] = [];
   private lastSequence = 0;
   private lastUpdateTime = 0;
+  private bindingRevision?: number;
+  private latestBindingRevision = 0;
+  private acceptFrames = true;
   private unsubs: Array<() => void> = [];
   private bindingListeners: Array<() => void> = [];
   private stripListeners = new Map<string, Set<() => void>>();
@@ -197,8 +201,20 @@ export class MeterStore {
   }
 
   setBindingMap(payload: MeterBindingMapPayload): void {
+    const { bindingRevision } = payload;
+    if (bindingRevision !== undefined) {
+      if (bindingRevision <= this.latestBindingRevision) return;
+      this.latestBindingRevision = bindingRevision;
+    } else if (this.bindingRevision !== undefined && this.acceptFrames) {
+      return;
+    }
+    this.bindingRevision = bindingRevision;
+    this.acceptFrames = true;
+
     const observed = new Map(
-      [...this.stripListeners.keys()].map((id) => [id, this.strips.get(id)]),
+      [...new Set([...this.stripListeners.keys(), ...this.canvasWakeListeners.keys()])].map(
+        (id) => [id, this.strips.get(id)],
+      ),
     );
     const retained = payload.retainExisting ? new Map(this.strips) : undefined;
     const previous = payload.retainExisting ? new Map(this.csdKeyToStripId) : undefined;
@@ -215,7 +231,11 @@ export class MeterStore {
     for (const entry of payload.entries) {
       this.csdKeyToStripId.set(entry.csdKey, entry.stripId);
       const kept = retained?.get(entry.stripId);
-      if (kept && kept.nchnls === nchnls && previous?.get(entry.csdKey) === entry.stripId) {
+      const sameOwner =
+        entry.incarnation === undefined
+          ? kept?.incarnation === undefined && previous?.get(entry.csdKey) === entry.stripId
+          : kept?.incarnation === entry.incarnation;
+      if (kept && kept.nchnls === nchnls && sameOwner) {
         this.strips.set(entry.stripId, kept);
         this.uniqueStrips.push(kept);
         continue;
@@ -228,6 +248,7 @@ export class MeterStore {
 
       const stripState: StripInternalState = {
         stripId: entry.stripId,
+        incarnation: entry.incarnation,
         nchnls,
         barLevels,
         peakHoldLevels,
@@ -251,7 +272,10 @@ export class MeterStore {
     }
 
     for (const [id, before] of observed) {
-      if (this.strips.get(id) !== before) this.notifyStrip(id);
+      if (this.strips.get(id) !== before) {
+        this.notifyStrip(id);
+        this.notifyCanvasWake(id);
+      }
     }
     for (const listener of this.bindingListeners) {
       try {
@@ -263,7 +287,11 @@ export class MeterStore {
   }
 
   processMeterFrame(payload: MeterFramePayload, nowMs = performance.now()): void {
-    if (payload.sequence <= this.lastSequence) {
+    if (
+      !this.acceptFrames ||
+      payload.bindingRevision !== this.bindingRevision ||
+      payload.sequence <= this.lastSequence
+    ) {
       // Drop stale frames
       return;
     }
@@ -513,6 +541,7 @@ export class MeterStore {
   }
 
   reset(): void {
+    if (this.bindingRevision !== undefined) this.acceptFrames = false;
     this.lastSequence = 0;
     this.lastUpdateTime = 0;
     for (const strip of this.uniqueStrips) {
