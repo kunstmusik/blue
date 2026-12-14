@@ -9,7 +9,7 @@ import { arrangeWindows, nativeDrag, until } from './clips-transfers/native-drag
 
 const pkg = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const profile = mkdtempSync(path.join(os.tmpdir(), 'blue-clips-transfers-'));
-const { file, audioFile, media } = createProject(profile);
+const { file, audioFile } = createProject(profile);
 const env = { ...process.env, BLUE_VERIFY_USER_DATA_PATH: profile };
 delete env.ELECTRON_RUN_AS_NODE;
 const app = await electron.launch({
@@ -20,13 +20,15 @@ const app = await electron.launch({
 });
 const main = await app.firstWindow();
 let grid;
-const menuCommand = (command) =>
-  app.evaluate(({ BrowserWindow }, command) => {
-    const shell = BrowserWindow.getAllWindows().find(
-      (w) => !w.getParentWindow() && !w.webContents.getURL().includes('popout.html'),
-    );
-    shell.webContents.send('native-menu-command', command);
-  }, command);
+async function menuCommand(command) {
+  // A just-docked popout can still appear in getAllWindows() during teardown.
+  const shell = await app.browserWindow(main);
+  try {
+    await shell.evaluate((win, cmd) => win.webContents.send('native-menu-command', cmd), command);
+  } finally {
+    await shell.dispose();
+  }
+}
 const openPanel = (id) => menuCommand({ type: 'focus-panel', panelId: id });
 const history = () => main.evaluate(() => window.blueAPI.readProjectHistoryEntries());
 const read = () => main.evaluate(() => window.blueAPI.getProjectDocument());
@@ -516,8 +518,10 @@ try {
   const cases = requested.length
     ? requested.filter((name) => name !== 'reverse' && name !== 'detached-score')
     : Object.keys(scenarios);
+  // Exercise main-window dispatch immediately after docking, even in a focused run.
+  await openPanel('ClipsTopComponent');
+  await main.getByRole('grid', { name: 'Clips' }).waitFor();
   if (cases.length) {
-    await openPanel('ClipsTopComponent');
     grid = await floatPanel(main, 'Clips');
     grid.setDefaultTimeout(8000);
     await grid.getByRole('grid', { name: 'Clips' }).waitFor();
