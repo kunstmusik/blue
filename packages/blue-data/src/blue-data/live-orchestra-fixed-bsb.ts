@@ -43,7 +43,7 @@ export function checkVoiceOutputs(lines: readonly string[]): void {
     const statements = line
       .trimStart()
       .replace(/^\w+:\s+/, '')
-      .split(/\b(?:do|else|break|continue)\b/);
+      .split(/\b(?:do|else|elseif|then|ithen|kthen|break|continue)\b/);
     for (const statement of statements) {
       // Only destinations in the leading tuple are writable. Array subscripts
       // and opcode inputs may read the project settings.

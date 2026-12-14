@@ -373,6 +373,10 @@ endin
       "for iA, kr in iList do\noutc asig, asig",
       "while iN < 1 do sr = 4\noutc asig, asig",
       "else ksmps = 32\noutc asig, asig",
+      "if p4 > 0 then sr = 44100\noutc asig, asig",
+      "if p4 > 0 ithen p2 = 1\noutc asig, asig",
+      "if kVoice > 0 kthen gaSignal = 1\noutc asig, asig",
+      "elseif p4 > 0 then nchnls = 4\noutc asig, asig",
       "loop_lt ((nchnls)), 1, 0, done\noutc asig, asig",
       "Next: looplt:i(\n((nchnls)),\n1, 0, done)\noutc asig, asig",
       "loopgt(A4, 1, 0, done)\noutc asig, asig",
@@ -697,6 +701,40 @@ endin
   discardScoreHost(cs.get());
 }
 
+void legacyMixerWithoutFirstInstrument() {
+  using namespace blue;
+  const auto source = std::string(R"(sr = 48000
+ksmps = 32
+nchnls = 2
+0dbfs = 1
+;@blue-score-host-v1
+;@blue-live-orchestra-v1
+;@blue-live-orchestra-source 2 64 65 79
+;@blue-live-orchestra-mixer 80
+;@blue-live-orchestra-route 2 ga_bluemix_0_0 ga_bluemix_0_1
+ga_bluemix_0_0 init 0
+ga_bluemix_0_1 init 0
+instr 64
+)") + std::string(OrchestraVoicePrefix) + R"(aVoice = 0.125
+ga_bluemix_0_0 += aVoice
+ga_bluemix_0_1 += aVoice
+)" + std::string(OrchestraVoiceSuffix) + R"(endin
+instr 80
+outc ga_bluemix_0_0, ga_bluemix_0_1
+endin
+)";
+  std::unique_ptr<StockOrchestraRevision> plan;
+  auto valid = source;
+  require(StockOrchestraRevision::readStartup(valid, plan) == StockOrchestraRevision::Declaration::Valid &&
+              plan->dispatchP1(2.25) == 64.25,
+          "The physical legacy mixer address should not acquire public instrument 1");
+  auto overlapping = source;
+  overlapping.replace(overlapping.find("mixer 80"), 8, "mixer 65");
+  overlapping.replace(overlapping.find("instr 80"), 8, "instr 65");
+  require(StockOrchestraRevision::readStartup(overlapping, plan) == StockOrchestraRevision::Declaration::Invalid,
+          "A legacy mixer cannot overlap a source's private bank");
+}
+
 // Exercise stock's onset-dependent failure separately from compile errors.
 void laterInitializationFailure() {
   using namespace blue;
@@ -945,6 +983,7 @@ int main(int argc, char **argv) {
       immutableStartupDependencies();
       coldOwnerWithHeldVoice(false);
       coldOwnerWithHeldVoice(true);
+      legacyMixerWithoutFirstInstrument();
       laterInitializationFailure();
       return 0;
     }

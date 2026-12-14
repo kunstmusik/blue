@@ -227,7 +227,8 @@ bool writesProtectedValue(std::string_view line, std::string_view remaining) {
   while (!line.empty()) {
     const auto token = word(line);
     if (token.empty()) line.remove_prefix(1);
-    else if ((token == "do" || token == "else" || token == "break" || token == "continue") &&
+    else if ((token == "do" || token == "else" || token == "elseif" || token == "then" ||
+              token == "ithen" || token == "kthen" || token == "break" || token == "continue") &&
              writesProtectedOutput(trim(line), remaining)) return true;
   }
   return false;
@@ -609,16 +610,15 @@ StockOrchestraRevision::Declaration StockOrchestraRevision::readStartup(
   // A fully fixed orchestra still uses the address and clock projection for
   // shared playback. Only replacement preparation needs an editable target.
   if (!routes.empty() || (mix && !instruments.count(mix))) return Declaration::Invalid;
-  if (mix) {
-    if (!mixerTarget) {
-      mixerTarget = 1;
-      while (order.count(mixerTarget)) ++mixerTarget;
-    }
-    if (!order.emplace(mixerTarget, std::pair{mix, mix}).second) return Declaration::Invalid;
-  }
+  if (mixerTarget && !order.emplace(mixerTarget, std::pair{mix, mix}).second)
+    return Declaration::Invalid;
   uint32_t previous = 0;
   for (const auto &[target, addresses] : order) {
     if (addresses.first <= previous) return Declaration::Invalid;
+    // Legacy manifests only claim a physical mixer address. It must be
+    // outside the source banks, but has no public target to order against.
+    if (!mixerTarget && mix >= addresses.first && mix <= addresses.second)
+      return Declaration::Invalid;
     previous = addresses.second;
   }
   plan.reset(new StockOrchestraRevision(std::move(validated), mix, std::move(helperAddresses),

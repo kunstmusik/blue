@@ -726,11 +726,12 @@ export class LiveOrchestraReconciliation {
       );
     } else if (edge?.audio && h.direction !== 'rollback' && row.inFlight?.edge !== edge) {
       const desired = edge.audio[endpoint];
+      // An initialization failure on the Redo endpoint must retire this edge.
       this.submit(
         row,
         desired,
         h.direction + '-' + h.entryId,
-        undefined,
+        h.direction === 'redo' ? edge : undefined,
         !desired || !row.accepted || desired.target !== row.accepted.target,
       );
     } else if (
@@ -956,7 +957,7 @@ export class LiveOrchestraReconciliation {
           cancelForSaveAs: false,
         };
         row.inFlight = work;
-        if (edge && this.retainedBytes > this.budget) {
+        if (edge && edge.audio?.after !== desired && this.retainedBytes > this.budget) {
           throw new OrchestraFailure(
             'history-capacity',
             'Project history has insufficient space to undo this audio change.',
@@ -966,7 +967,13 @@ export class LiveOrchestraReconciliation {
         if (!receipt || !this.alive) return;
         const prior = work.audio.before;
         this.accept(row, prior, desired, receipt, structural, edge);
-        if (edge && row.edges.get(edge.entryId) === edge && !work.cancelForSaveAs)
+        // Replaying an existing endpoint preserves its original Undo sound.
+        if (
+          edge &&
+          edge.audio?.after !== desired &&
+          row.edges.get(edge.entryId) === edge &&
+          !work.cancelForSaveAs
+        )
           edge.audio = work.audio;
         // A claimed block may reach main after Undo and after a new draft
         // has discarded the redo entry. Complete the reversal ahead of any

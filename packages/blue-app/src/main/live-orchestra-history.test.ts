@@ -474,6 +474,35 @@ describe('audible Orchestra history', () => {
     expect(t.sent.filter((r) => r.kind === 'prepare').at(-1)).toMatchObject({ baseRevision: 2n });
   });
 
+  it('retires the audible Redo edge when its definition fails to initialize', async () => {
+    const t = setup(200, undefined, true);
+    await t.commit(body(330));
+    const candidate = t.status().authored;
+    expect(t.apply().status).toBe('accepted');
+    await t.runtime.settled();
+    await t.undo();
+    await t.redo();
+    expect(t.status()).toMatchObject({ state: 'current', accepted: candidate });
+    expect(t.prepared()).toHaveLength(3);
+
+    t.failInitialization(1, true);
+    await t.runtime.pollInitializationFailures();
+    expect(t.status()).toMatchObject({
+      state: 'failed',
+      authored: candidate,
+      accepted: { version: '1' },
+    });
+
+    await t.undo();
+    await t.redo();
+    expect(t.prepared()).toHaveLength(3);
+    expect(t.status()).toMatchObject({
+      state: 'edited',
+      authored: candidate,
+      accepted: { version: '1' },
+    });
+  });
+
   it('reads a native Unicode import once and commits it only after XML admission', async () => {
     const t = setup(200, undefined, true);
     t.history.checkpointSave();
