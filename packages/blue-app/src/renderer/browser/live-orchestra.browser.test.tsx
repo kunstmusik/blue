@@ -277,7 +277,10 @@ describe('project Apply to Audio', () => {
     await act(async () => publish?.(snapshot(3, 'preparing')));
     await expect
       .element(button)
-      .toHaveAttribute('aria-description', 'Preparing · Project Version 3 · New notes Version 1');
+      .toHaveAttribute(
+        'aria-description',
+        'Preparing · Project Version 3 · New notes Version 1. Preparing the instrument for audio…',
+      );
   });
 
   it('settles the composing body, awaits the workbench patch, and submits the final committed version once', async () => {

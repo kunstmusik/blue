@@ -393,6 +393,7 @@ declare global {
       openEffectInterface: (request: EffectEditorRequest) => Promise<void>;
       openTrackInstrumentEditor: (request: TrackInstrumentEditorRequest) => Promise<void>;
       focusTrackInstrumentEditor: (request: TrackInstrumentEditorRequest) => Promise<boolean>;
+      showTrackInstrumentCsoundOutput: (request: TrackInstrumentEditorRequest) => Promise<boolean>;
       getTrackInstrumentEditorDocument: (
         request: TrackInstrumentEditorRequest,
       ) => Promise<TrackInstrumentEditorSnapshot | null>;

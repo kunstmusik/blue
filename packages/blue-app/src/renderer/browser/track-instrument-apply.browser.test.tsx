@@ -156,6 +156,72 @@ describe('detached Track instrument Apply to Audio', () => {
     expect(container.querySelector('dialog')?.open).toBe(false);
   });
 
+  it('links a Track compile failure to the workbench Csound output and safely reuses its dialog', async () => {
+    const openCsoundOutput = vi.fn(async () => true);
+    window.blueAPI.showTrackInstrumentCsoundOutput = openCsoundOutput;
+    await mountEditor();
+    await button.click();
+    await vi.waitFor(() => expect(apply).toHaveBeenCalledOnce());
+    const preparing = {
+      ...canonical.owners[0]!,
+      state: 'preparing',
+      pendingCorrelation: apply.mock.calls[0]![0].correlation,
+    } as const;
+    await act(async () => publishAudio({ ...canonical, sequence: '3', owners: [preparing] }));
+    await expect.element(button).toHaveAttribute('aria-busy', 'true');
+    await expect
+      .element(button)
+      .toHaveAttribute(
+        'aria-description',
+        'Preparing · Project Version 2 · New notes Version 1. Preparing the instrument for audio…',
+      );
+    await act(async () => {
+      const control = button.element() as HTMLButtonElement;
+      control.blur();
+      control.focus();
+    });
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
+        'Preparing the instrument for audio…',
+      ),
+    );
+    await userEvent.keyboard('{Escape}');
+    await expect.element(page.getByRole('tooltip')).not.toBeInTheDocument();
+
+    await act(async () =>
+      publishAudio({
+        ...canonical,
+        sequence: '4',
+        owners: [
+          {
+            ...preparing,
+            state: 'failed',
+            pendingCorrelation: null,
+            reason: {
+              code: 'compile-failure',
+              message: 'Csound could not prepare the private source. See Csound output.',
+            },
+          },
+        ],
+      }),
+    );
+    const show = (await page
+      .getByRole('button', { name: 'Show Output' })
+      .findElement()) as HTMLButtonElement;
+    const modal = container.querySelector('dialog')!;
+    const showModal = vi.spyOn(modal, 'showModal');
+    await act(async () => {
+      show.click();
+      show.click();
+    });
+    expect(showModal).toHaveBeenCalledOnce();
+    const dialog = page.getByRole('dialog', { name: 'Instrument output' });
+    await expect.element(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Open Csound Output' }).click();
+    expect(openCsoundOutput).toHaveBeenCalledExactlyOnceWith({ track });
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+
   it('applies the focused body shortcut to the Track owner and refuses a conflicting body', async () => {
     const editor = await mountEditor();
     const modifier = /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? 'Meta' : 'Control';

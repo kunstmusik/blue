@@ -54,6 +54,7 @@ export const PROJECT_DOCUMENT_IPC_CHANNELS = [
   'focus-effect-editor',
   'open-track-instrument-editor',
   'focus-track-instrument-editor',
+  'show-track-instrument-csound-output',
   'get-track-instrument-editor-document',
   'update-track-instrument-editor-document',
   'track-instrument-editor:runtime-status:get',

@@ -820,6 +820,8 @@ contextBridge.exposeInMainWorld('blueAPI', {
     ipcRenderer.invoke('open-track-instrument-editor', request) as Promise<void>,
   focusTrackInstrumentEditor: (request: TrackInstrumentEditorRequest) =>
     ipcRenderer.invoke('focus-track-instrument-editor', request) as Promise<boolean>,
+  showTrackInstrumentCsoundOutput: (request: TrackInstrumentEditorRequest) =>
+    ipcRenderer.invoke('show-track-instrument-csound-output', request) as Promise<boolean>,
   getTrackInstrumentEditorDocument: (request: TrackInstrumentEditorRequest) =>
     ipcRenderer.invoke(
       'get-track-instrument-editor-document',

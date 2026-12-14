@@ -101,10 +101,15 @@ export default function TrackInstrumentEditorPage(): React.ReactElement {
   const parsedRequest = useMemo(parseRequestFromLocation, []);
   const [snapshot, setSnapshot] = useState<TrackInstrumentEditorSnapshot | null>(null);
   const outputDialog = useRef<HTMLDialogElement>(null);
-  const [diagnostic, setDiagnostic] = useState('');
-  const showDiagnostic = useCallback((message: string) => {
-    setDiagnostic(message);
-    outputDialog.current?.showModal();
+  const [diagnostic, setDiagnostic] = useState<{
+    message: string;
+    compileFailed: boolean;
+    outputUnavailable?: boolean;
+  }>();
+  const showDiagnostic = useCallback((message: string, compileFailed: boolean) => {
+    setDiagnostic({ message, compileFailed });
+    const dialog = outputDialog.current;
+    if (dialog && !dialog.open) dialog.showModal();
   }, []);
   const [editorUsable, setEditorUsable] = useState(false);
   const [runtimeStatus, setRuntimeStatus] =
@@ -592,8 +597,32 @@ export default function TrackInstrumentEditorPage(): React.ReactElement {
           aria-label="Instrument output"
           className="m-auto max-h-[80vh] max-w-[80vw] rounded border border-app-border bg-app-overlay p-4 text-role-body text-app-text backdrop:bg-black/50"
         >
-          <pre className="mb-4 whitespace-pre-wrap">{diagnostic}</pre>
-          <form method="dialog">
+          <pre className="mb-4 whitespace-pre-wrap">{diagnostic?.message}</pre>
+          {diagnostic?.outputUnavailable && (
+            <p className="mb-4" role="status">
+              Could not open Csound Output. Open the Output panel in the workbench.
+            </p>
+          )}
+          <form method="dialog" className="flex gap-2">
+            {diagnostic?.compileFailed && (
+              <button
+                type="button"
+                className="toolbar-text-button"
+                onClick={async () => {
+                  const shown = await window.blueAPI
+                    .showTrackInstrumentCsoundOutput({ track: snapshot.track })
+                    .catch(() => false);
+                  if (shown) outputDialog.current?.close();
+                  else {
+                    setDiagnostic((current) =>
+                      current === diagnostic ? { ...current, outputUnavailable: true } : current,
+                    );
+                  }
+                }}
+              >
+                Open Csound Output
+              </button>
+            )}
             <button type="submit" className="toolbar-text-button">
               Close
             </button>

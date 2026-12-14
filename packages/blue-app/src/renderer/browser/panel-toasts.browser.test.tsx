@@ -100,6 +100,12 @@ it.each(['docked', 'detached'] as const)(
       await vi.waitFor(() => expect(toast()?.textContent).toContain('evaluation error'));
       if (popout) expect(document.querySelector('[data-sonner-toast]')).toBeNull();
       await dismiss();
+
+      evaluateCode.mockRejectedValueOnce(new Error('Csound connection closed.'));
+      await act(async () => evaluate.click());
+      await vi.waitFor(() => expect(toast()?.textContent).toContain('Csound connection closed.'));
+      expect(toast()?.textContent).not.toContain('Error: Csound connection closed.');
+      await dismiss();
     } finally {
       await act(async () => {
         panel.unmount();

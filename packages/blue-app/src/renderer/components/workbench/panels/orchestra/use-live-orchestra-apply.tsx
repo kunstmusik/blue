@@ -46,7 +46,7 @@ function unavailableReason(
   editorReady: boolean,
   applying: boolean,
 ): string | undefined {
-  if (status?.state === 'preparing') return;
+  if (status?.state === 'preparing') return 'Preparing the instrument for audio…';
   if (applying) return 'Applying…';
   if (!status) return 'Project audio status is unavailable.';
   if (status.state === 'audio-off') return 'Project audio is off.';
@@ -130,7 +130,7 @@ export function useLiveOrchestraApply(liveOrchestra: LiveOrchestraEditorTarget |
         action: {
           label: 'Show Output',
           onClick: () => {
-            if (showDiagnostic) return showDiagnostic(diagnostic);
+            if (showDiagnostic) return showDiagnostic(diagnostic, compileFailed);
             const currentOutput = useOutputStore.getState();
             currentOutput.selectTab(
               compileFailed && currentOutput.tabs.Csound ? 'Csound' : PROJECT_MESSAGES_TAB,

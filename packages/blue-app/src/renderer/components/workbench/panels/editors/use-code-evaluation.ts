@@ -18,7 +18,9 @@ export function useCodeEvaluation(editorKind: 'orc' | 'sco', sourcePanelId: stri
           if (!result.ok)
             reportError(result.message || 'Csound could not evaluate the selected code.');
         })
-        .catch((error: unknown) => reportError(String(error)));
+        .catch((error: unknown) =>
+          reportError(error instanceof Error ? error.message : String(error)),
+        );
     },
     [editorKind, reportError, sourcePanelId],
   );

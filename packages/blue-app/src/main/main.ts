@@ -6647,6 +6647,27 @@ ipcRegistration.handle(
   },
 );
 
+ipcRegistration.handle('show-track-instrument-csound-output', (event, request: unknown) => {
+  if (
+    !mainWindow ||
+    mainWindow.isDestroyed() ||
+    !isTrackInstrumentEditorRequest(request) ||
+    request.track.projectSessionId !== getCurrentProjectSessionId() ||
+    !isTrackInstrumentEditorWebContents(event.sender, request)
+  ) {
+    return false;
+  }
+  const editor = BrowserWindow.fromWebContents(event.sender);
+  if (!editor || editor.isDestroyed()) return false;
+  clearOrFlushTimelineOutputBatch?.(false);
+  sendToMainWindow('engine-output-select', { tabName: 'Csound' });
+  // The Track editor stays above its parent even when the workbench is focused.
+  editor.hide();
+  mainWindow.show();
+  routeFocusPanel('OutputTopComponent');
+  return true;
+});
+
 ipcRegistration.handle(
   'get-track-instrument-editor-document',
   (_event, request: TrackInstrumentEditorRequest) => {
