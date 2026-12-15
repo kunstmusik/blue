@@ -848,11 +848,17 @@ for (const lifetime of ['renderOnPlay', 'alwaysOn'] as const) {
           orchestra: { type: 'updateAssignment', assignmentId: '2', enabled: false },
         });
         await vi.waitFor(() => expect(row().accepted).toBeNull(), { timeout: 3000 });
-        expect((await input.submit([note], 3n)).ok).toBe(false);
+        expect(await input.submit([note], 3n)).toMatchObject({
+          ok: false,
+          message: expect.stringContaining('instrument 2, which is unavailable'),
+        });
         await history.undo(
           context.nextUndoRequest(project.read().documentId!, project.read().revision),
         );
         await vi.waitFor(() => expect(row().state).toBe('current'), { timeout: 3000 });
+        // Undo can restore the Orchestra row before its dependent Score
+        // publication is acknowledged. Start the second owner after both.
+        await shared.whenEditsSettled();
         expect(await input.submit([note], 3n)).toEqual({ ok: true });
         expect(await input.release(2n)).toEqual({ ok: true });
         expect(input.active).toBe(true);

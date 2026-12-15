@@ -154,6 +154,14 @@ void reservationAndCancellation() {
   input.performed(7 * quantum);
   require(host.starts == 3 && count(input.read(identity(11)), Disposition::Started) == 1,
           "An unrelated published revision cancelled the previously admitted input");
+
+  const auto stale = input.submit(batch(12, {row(17), row(18)}), applied + 1, orchestra + 1);
+  require(stale.disposition == Disposition::Rejected &&
+              stale.diagnostic == "The installed project playback revision changed",
+          "A new input batch prepared before the Score revision changed must be rejected");
+  input.boundary(8 * quantum, applied + 1, orchestra + 1);
+  input.performed(8 * quantum);
+  require(host.starts == 3, "A stale Score batch must not start any of its notes");
 }
 
 void saturationAndPanic() {
