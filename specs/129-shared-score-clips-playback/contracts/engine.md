@@ -12,7 +12,7 @@ checks. Preserve [component-specific requirements](../../../docs/blue-engine.md#
 for prepared audio, panning and effects. Check [live replacement eligibility](../../131-dynamic-orchestra-crud/contracts/engine.md)
 separately from scheduling.
 
-Track-free projects also require `runtime-score-shared-stock-v1`. Their generated
+Track-free projects using the full Csound Score also require `runtime-score-shared-stock-v1`. Their generated
 orchestra declares `;@blue-score-shared-stock-v1`, and the original score text
 remains in the CSD. The empty Shared event revision carries the transport clock
 and ownership. Csound schedules the embedded events and determines completion.
@@ -29,6 +29,14 @@ applies to the scheduler that can switch individual Track sources.
 | Shared read, `0x38` | Read readiness, negotiated limits and one consistent snapshot of owner, revision, stream frame, transport-run token, beat/pass, Score participation, per-Track current and pending sources, and retained results. Expose bounded ordered applied records to the verification consumer with an explicit overflow result. |
 
 Extend TypeScript and native codecs together. Use the existing little-endian integer, float and length conventions. A new schema fixture defines valid byte examples and rejected boundaries for all three commands before either side dispatches them. Base envelope, legacy byte fixtures and old-engine fallback remain regression cases. Preserve frame/ID precision with native unsigned 64-bit and TypeScript bigint inside the engine client. Across renderer IPC use validated lossless decimal strings for these values. Session Track keys join to durable project IDs in main. Never infer a Track from its name, instrument index, channel or scene column.
+
+With `runtime-score-shared-clear-end-v1`, a Seek can append one byte `0x01`
+after the position beat to clear the range end installed by Play. Stage both
+changes on the same transport clock and apply them together only on success.
+An ordinary Seek omits the byte and preserves the range. Reject other flags,
+extra bytes and a reused command ID with a different range policy. A ruler
+click that clears a bounded run requires this capability. An older peer
+keeps the current performance and receives no extended packet.
 
 When the engine advertises `runtime-score-shared-clip-phase-v1`, a Shared read
 may append byte `0x01` to its existing payload to request clip phase. After each

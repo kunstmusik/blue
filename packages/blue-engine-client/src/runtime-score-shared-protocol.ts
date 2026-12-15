@@ -113,7 +113,7 @@ export type RuntimeScoreSharedControl = {
   runToken: bigint;
 } & (
   | { kind: 'play'; positionBeat: number; boundedEndBeat?: number }
-  | { kind: 'seek'; positionBeat: number }
+  | { kind: 'seek'; positionBeat: number; clearBoundedEnd?: true }
   | { kind: 'pause' | 'resume' | 'stop' | 'join-score' }
   | { kind: 'set-loop'; loop: LoopRange | null }
   | {
@@ -287,6 +287,8 @@ function controlBytes(control: RuntimeScoreSharedControl): number {
     case 'play':
       return control.boundedEndBeat === undefined ? 9 : 17;
     case 'seek':
+      assertWire(control.clearBoundedEnd === undefined || control.clearBoundedEnd === true);
+      return control.clearBoundedEnd ? 9 : 8;
     case 'ready':
       return 8;
     case 'set-loop':
@@ -334,6 +336,8 @@ export function encodeRuntimeScoreSharedControl(control: RuntimeScoreSharedContr
           assertRange(control.positionBeat, end);
           buffer.writeDoubleLE(end, offset);
         }
+      } else if (control.clearBoundedEnd) {
+        buffer.writeUInt8(1, offset);
       }
       break;
     case 'set-loop':

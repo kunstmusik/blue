@@ -753,6 +753,9 @@ bool parseRuntimeScoreSharedControl(const std::string& payload, RuntimeScoreShar
                 if (!isBeat(end) || end <= control.positionBeat) return false;
                 control.boundedEndBeat = end;
             }
+        } else if (reader.remaining()) {
+            if (reader.remaining() != 1 || reader.byte() != 1) return false;
+            control.clearBoundedEnd = true;
         }
         break;
     }

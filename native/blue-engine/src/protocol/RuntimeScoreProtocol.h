@@ -299,6 +299,7 @@ struct RuntimeScoreSharedControl {
     std::vector<uint32_t> trackKeys; // Empty means all pending members of the target command.
     uint32_t expectedTrackKey = 0;
     uint64_t expectedClipInstance = 0;
+    bool clearBoundedEnd = false; // Seek after clearing the selected render range.
 };
 
 struct RuntimeScoreSharedRead {

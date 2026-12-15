@@ -186,6 +186,15 @@ describe('Shared Score wire format', () => {
         'stop-clip',
         encodeRuntimeScoreSharedControl({ ...fence, kind: 'stop-clip', trackKey: 8, instanceId }),
       ],
+      [
+        'seek-clear-end',
+        encodeRuntimeScoreSharedControl({
+          ...fence,
+          kind: 'seek',
+          positionBeat: 4,
+          clearBoundedEnd: true,
+        }),
+      ],
       ['read-current', encodeRuntimeScoreSharedRead()],
       ['read-after', encodeRuntimeScoreSharedRead({ owner, afterRecord: frame })],
       ['read-current-phase', encodeRuntimeScoreSharedRead(undefined, true)],
@@ -195,6 +204,24 @@ describe('Shared Score wire format', () => {
       expect(requests.get(row.name), row.name).toEqual(row.bytes);
     }
     expect(() => encodeRuntimeScorePublish(candidate)).toThrow();
+  });
+
+  it('keeps legacy Seek bytes and adds one negotiated flag to clear the bounded end', () => {
+    const seek = { ...fence, kind: 'seek', positionBeat: 4 } as const;
+    expect(encodeRuntimeScoreSharedControl(seek)).toEqual(
+      Buffer.from(
+        '373100000001000000000020001032547698badcfefeffffffffffffff07000000000020001500000000000080040000000000001040',
+        'hex',
+      ),
+    );
+    const fixture = fixtures.find(({ name }) => name === 'seek-clear-end');
+    expect(fixture).toMatchObject({ valid: true, type: 'request' });
+    expect(encodeRuntimeScoreSharedControl({ ...seek, clearBoundedEnd: true })).toEqual(
+      fixture?.bytes,
+    );
+    expect(() =>
+      encodeRuntimeScoreSharedControl({ ...seek, clearBoundedEnd: false as never }),
+    ).toThrow();
   });
 
   it('requires unique Track reservations and finite scoped fallback selectors', () => {

@@ -148,6 +148,7 @@ std::string engineCapabilitiesJson() {
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_WIDE_PFIELDS_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_STOCK_FEATURE) + "\","
+         "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_CLEAR_END_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE) + "\"" +
          (runtimeScoreHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_PROJECT_INPUT_FEATURE) +
               "\",\"" + BLUE_ENGINE_PROJECT_EVALUATE_FEATURE + "\"" : "") +

@@ -230,6 +230,12 @@ bool decodeSharedRequest(const std::string& name, const std::string& bytes) {
         } else if (name == "stop-clip") {
             assert(control.kind == RuntimeScoreSharedKind::STOP_CLIP && control.expectedTrackKey == 8);
             assert(control.expectedClipInstance == sharedClip && control.commandId == command);
+        } else if (name == "seek-clear-end") {
+            assert(control.commandId == command && control.runToken == sharedRun);
+            assert(control.kind == RuntimeScoreSharedKind::SEEK && control.positionBeat == 4 && control.clearBoundedEnd);
+            auto plain = request.payload.substr(0, request.payload.size() - 1);
+            assert(parseRuntimeScoreSharedControl(plain, control) && !control.clearBoundedEnd);
+            assert(!parseRuntimeScoreSharedControl(request.payload + "x", control));
         } else if (name == "resume-parked") {
             assert(control.commandId == command && control.runToken == 0 && control.positionBeat == 0);
             assert(control.kind == RuntimeScoreSharedKind::PLAY && control.boundedEndBeat == 8);

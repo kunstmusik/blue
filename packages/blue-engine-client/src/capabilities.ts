@@ -38,6 +38,8 @@ export const RUNTIME_SCORE_SHARED_FEATURE = 'runtime-score-shared-v1';
 /** Declares support for parking and playing an intact Csound Score in the shared host. */
 export const RUNTIME_SCORE_SHARED_STOCK_FEATURE = 'runtime-score-shared-stock-v1';
 export const RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE = 'runtime-score-shared-clip-phase-v1';
+/** Declares support for atomically removing the running Score's bounded end during Seek. */
+export const RUNTIME_SCORE_SHARED_CLEAR_END_FEATURE = 'runtime-score-shared-clear-end-v1';
 export const PROJECT_INPUT_FEATURE = 'project-input-v1';
 export const PROJECT_EVALUATE_FEATURE = 'project-evaluate-v1';
 export const RUNTIME_SCORE_FEATURE = 'runtime-score-v6';

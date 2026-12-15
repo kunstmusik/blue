@@ -33,6 +33,7 @@ bool sameSource(const RuntimeScoreSharedSource &a, const RuntimeScoreSharedSourc
 bool sameCommand(const RuntimeScoreSharedControl &a, const RuntimeScoreSharedControl &b) {
   return a.kind == b.kind && a.requiredAppliedRevision == b.requiredAppliedRevision &&
          a.runToken == b.runToken && a.positionBeat == b.positionBeat && a.boundedEndBeat == b.boundedEndBeat &&
+         a.clearBoundedEnd == b.clearBoundedEnd &&
          a.grid == b.grid && a.prepared == b.prepared && a.targetCommandId == b.targetCommandId && a.trackKeys == b.trackKeys &&
          a.expectedTrackKey == b.expectedTrackKey && a.expectedClipInstance == b.expectedClipInstance &&
          (!a.loop && !b.loop || a.loop && b.loop && a.loop->enabled == b.loop->enabled &&
@@ -1128,7 +1129,11 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
       break;
     case Kind::PAUSE: valid = clock.pause(); break;
     case Kind::RESUME: valid = clock.resume(); break;
-    case Kind::SEEK: valid = clock.seek(request.positionBeat); break;
+    case Kind::SEEK:
+      // Stage both changes on the trial clock. A refused seek retains the old range.
+      valid = (!request.clearBoundedEnd || clock.setBoundedEnd(std::nullopt)) &&
+              clock.seek(request.positionBeat);
+      break;
     case Kind::SET_LOOP:
       valid = clock.setLoop(request.loop
           ? std::make_optional(RuntimeScoreTransport::Loop{request.loop->startBeat, request.loop->endBeat})

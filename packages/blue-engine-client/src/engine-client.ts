@@ -39,6 +39,7 @@ import {
   RUNTIME_SCORE_SHARED_FEATURE,
   RUNTIME_SCORE_SHARED_STOCK_FEATURE,
   RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE,
+  RUNTIME_SCORE_SHARED_CLEAR_END_FEATURE,
   decodeEngineCapabilitiesJson,
   EngineCapabilities,
   hasEngineFeature,
@@ -1205,6 +1206,13 @@ export class EngineClient {
     return this.featureGuard(RUNTIME_SCORE_SHARED_STOCK_FEATURE, 'Shared Csound Score playback').ok;
   }
 
+  supportsRuntimeScoreSharedClearEnd(): boolean {
+    return (
+      this.supportsRuntimeScoreShared() &&
+      this.featureGuard(RUNTIME_SCORE_SHARED_CLEAR_END_FEATURE, 'Shared Score range changes').ok
+    );
+  }
+
   async getRuntimeScoreSharedSnapshot(
     query?: RuntimeScoreSharedRead,
   ): Promise<RuntimeScoreSharedSnapshotReply> {
@@ -1255,6 +1263,19 @@ export class EngineClient {
     control: RuntimeScoreSharedControl,
     canSend?: () => boolean,
   ): Promise<RuntimeScoreSharedMutationReply> {
+    if (control.kind === 'seek' && control.clearBoundedEnd === true) {
+      const guard = this.featureGuard(
+        RUNTIME_SCORE_SHARED_CLEAR_END_FEATURE,
+        'Shared Score range changes',
+      );
+      if (!guard.ok) {
+        return {
+          ...guard,
+          unsupported: true,
+          message: `${guard.message}. Press Stop, then Play to use the new render start.`,
+        };
+      }
+    }
     return this.sendRuntimeScoreSharedMutation(
       CMD_RUNTIME_SCORE_SHARED_CONTROL,
       control.commandId,

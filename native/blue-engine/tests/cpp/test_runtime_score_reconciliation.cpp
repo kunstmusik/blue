@@ -3530,6 +3530,34 @@ void testSharedPlayBoundedWhileClipsAreRolling() {
           "the explicit end still retires the Clip while the Score tail drains");
 }
 
+void testSharedSeekCanClearRenderEnd() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  for (bool clear : {false, true}) {
+    SharedHarness run(8, 2);
+    auto score = SharedHarness::candidate({event(1, 4, 6, 1)}, {7}, {});
+    score.score.endBeat = 8;
+    require(run.session.publishShared(std::move(score)).code == Result::READY, "stage Score beyond selection");
+    run.step();
+    auto play = run.command(1, Kind::PLAY);
+    play.boundedEndBeat = 2;
+    run.session.controlShared(play);
+    run.step();
+    auto seek = run.command(2, Kind::SEEK);
+    seek.positionBeat = 4;
+    seek.clearBoundedEnd = clear;
+    run.session.controlShared(seek);
+    run.step();
+    require(run.session.controlShared(seek).code == Result::APPLIED, "seek applies in current run");
+    require(clear ? run.host.tags == std::vector<double>{1} && run.view().beat >= 4
+                  : run.host.tags.empty() && run.view().beat == 2,
+            "only a seek clearing the selection can play past its former end");
+    seek.clearBoundedEnd = !clear;
+    require(run.session.controlShared(seek).reason == RuntimeScoreSharedReason::CONFLICT,
+            "changing range policy cannot replay a retained seek");
+  }
+}
+
 void testSharedBoundedEndReleasesScoreReaderThroughTail() {
   using Kind = SharedHarness::Kind;
   using Result = SharedHarness::Result;
@@ -3688,6 +3716,7 @@ int main() {
     testSharedAutomationReentersAtJoinSeekAndWrap();
     testSharedClipReaderLateEntryAndOwnership();
     testSharedPlayBoundedWhileClipsAreRolling();
+    testSharedSeekCanClearRenderEnd();
     testSharedBoundedEndReleasesScoreReaderThroughTail();
     testSharedMeterSeekAndSameBlockGroups();
     testCancelledSeekCannotArriveAfterCoveringEdit();

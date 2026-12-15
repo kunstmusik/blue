@@ -144,6 +144,7 @@ import {
   RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
   RUNTIME_SCORE_SHARED_FEATURE,
   RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE,
+  RUNTIME_SCORE_SHARED_CLEAR_END_FEATURE,
 } from '../src/capabilities';
 import {
   AutomationCurveCode,
@@ -1503,6 +1504,56 @@ describe('EngineClient', () => {
       expect(socket.sent[0]).toEqual(Buffer.from('3800000000', 'hex'));
       await shared.disconnect(false);
     });
+
+    it.each([false, true])(
+      'keeps ordinary Seek compatible when clearing the bounded end is supported (%s)',
+      async (supported) => {
+        const client = await createRuntimeScoreClient([
+          RUNTIME_SCORE_SHARED_FEATURE,
+          ...(supported ? [RUNTIME_SCORE_SHARED_CLEAR_END_FEATURE] : []),
+        ]);
+        const socket = mockState.requestInstances[0]!;
+        const seek = {
+          owner,
+          commandId: 8n,
+          requiredAppliedRevision: 1n,
+          runToken: 2n,
+          kind: 'seek',
+          positionBeat: 4,
+        } as const;
+        try {
+          expect(client.supportsRuntimeScoreSharedClearEnd()).toBe(supported);
+          socket.responses.push(encodeErrorResponse('Peer received the ordinary seek'));
+          expect(await client.controlRuntimeScoreShared(seek)).toEqual({
+            ok: false,
+            message: 'Peer received the ordinary seek',
+          });
+          expect(socket.sent[0]?.length).toBe(54);
+          if (supported)
+            socket.responses.push(encodeErrorResponse('Peer received the extended seek'));
+          const reply = await client.controlRuntimeScoreShared({
+            ...seek,
+            commandId: 9n,
+            clearBoundedEnd: true,
+          });
+          if (supported) {
+            expect(reply).toEqual({ ok: false, message: 'Peer received the extended seek' });
+            expect(socket.sent).toHaveLength(2);
+            expect(socket.sent[1]?.length).toBe(55);
+            expect(socket.sent[1]?.at(-1)).toBe(1);
+          } else {
+            expect(reply).toMatchObject({
+              ok: false,
+              unsupported: true,
+              message: expect.stringMatching(/Stop.*Play/i),
+            });
+            expect(socket.sent).toHaveLength(1);
+          }
+        } finally {
+          await client.disconnect(false);
+        }
+      },
+    );
 
     it('requests and decodes shared clip phase when the engine supports it', async () => {
       const shared = await createRuntimeScoreClient([
