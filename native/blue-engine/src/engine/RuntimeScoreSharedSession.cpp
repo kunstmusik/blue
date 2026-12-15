@@ -1449,13 +1449,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
                start.readerOffset, duration, scheduledDuration, start.automationValues, start.resolvedP1);
     }
   }
-  if (startOrchestra && !faulted_) {
-    // Project helpers, such as BSB insert effects, start with the first
-    // musical block. They then own their state and tails for the whole host.
-    orchestraLayout_->setClockOrigin(now);
-    if (orchestraLayout_->hasStartupHelpers()) orchestraLayout_->startHelpers(csound_);
-    orchestraClockStarted_ = true;
-  }
+  if (startOrchestra && !faulted_) beginOrchestraClock(now);
   // The previous cursors keep collected events alive across a wrap or One-shot end.
   state.tracks = std::move(tracks);
   if (state.score && transport_.state() != State::Stopped) {
@@ -1479,6 +1473,15 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     ++state.version;
   }
   return faulted_ ? Boundary::Failed : Boundary::Continue;
+}
+
+void RuntimeScoreSession::beginOrchestraClock(uint64_t frame) noexcept {
+  if (!orchestraLayout_ || orchestraClockStarted_) return;
+  // Project helpers start on the first musical block, including an input-only
+  // performance, and retain their state and tails for the whole host.
+  orchestraLayout_->setClockOrigin(frame);
+  if (orchestraLayout_->hasStartupHelpers()) orchestraLayout_->startHelpers(csound_);
+  orchestraClockStarted_ = true;
 }
 
 } // namespace blue

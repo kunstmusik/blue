@@ -4,6 +4,7 @@
 #include "protocol/MixerRoutingProtocol.h"
 #include "protocol/RuntimeScoreProtocol.h"
 #include "protocol/OrchestraRevisionProtocol.h"
+#include "protocol/ProjectPerformanceProtocol.h"
 #include "EditorOpenGapDiagnostics.h"
 #include "RealtimeChannelMailbox.h"
 #include "SharedPlaybackCapture.h"
@@ -27,6 +28,7 @@ class SharedMemory;
 class RuntimeScoreSession;
 class MixerRevisionPublication;
 class OrchestraRevisionPublication;
+class ProjectPerformance;
 struct StockMixerMacros;
 struct ChannelEntry;
 class AutomationStore;
@@ -209,6 +211,10 @@ public:
   RuntimeScoreSharedResult publishRuntimeScoreShared(RuntimeScoreSharedCandidate candidate);
   RuntimeScoreSharedResult controlRuntimeScoreShared(const RuntimeScoreSharedControl &request);
   RuntimeScoreSharedSnapshot runtimeScoreSharedSnapshot(const RuntimeScoreSharedRead &request);
+  ProjectPerformanceReceipt submitProjectInput(const ProjectInputBatch &batch);
+  ProjectPerformanceReceipt releaseProjectInput(const ProjectInputRelease &request);
+  ProjectPerformanceReceipt panicProjectInput(const ProjectPerformanceIdentity &identity);
+  std::vector<ProjectPerformanceReceipt> readProjectInput(const ProjectPerformanceIdentity &identity);
 
   MixerRevisionStatus mixerRevisionStatus() const;
   MixerRevisionReceipt prepareMixerRevision(MixerRevisionCandidate candidate);
@@ -317,6 +323,7 @@ private:
   uint64_t runtimeScoreGeneration_ = 0;
   bool runtimeScoreStartupAvailable_ = false;
   std::unique_ptr<RuntimeScoreSession> runtimeScore_;
+  std::unique_ptr<ProjectPerformance> projectPerformance_;
   std::unique_ptr<OrchestraRevisionPublication> orchestra_;
   std::unique_ptr<MixerRevisionPublication> liveMixer_;
   std::shared_ptr<const StockMixerMacros> liveMixerMacros_;

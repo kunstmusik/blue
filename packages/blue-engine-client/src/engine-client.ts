@@ -30,6 +30,8 @@ import {
   LIVE_ORCHESTRA_FEATURE,
   LIVE_ORCHESTRA_STRUCTURAL_FEATURE,
   RUNTIME_SCORE_FEATURE,
+  PROJECT_INPUT_FEATURE,
+  PROJECT_EVALUATE_FEATURE,
   RUNTIME_SCORE_CLIPS_FEATURE,
   RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
   RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
@@ -41,6 +43,21 @@ import {
   EngineCapabilities,
   hasEngineFeature,
 } from './capabilities';
+import {
+  decodeProjectPerformanceReceipt,
+  decodeProjectPerformanceReceipts,
+  encodeProjectEvaluate,
+  encodeProjectInputBatch,
+  encodeProjectInputPanic,
+  encodeProjectInputRead,
+  encodeProjectInputRelease,
+  type ProjectEvaluate,
+  type ProjectInputBatch,
+  type ProjectInputRelease,
+  type ProjectPerformanceIdentity,
+  type ProjectPerformanceReadReply,
+  type ProjectPerformanceReply,
+} from './project-performance-protocol';
 import { decodeMeterFrame, type DecodedMeterFrame } from './meter-codec';
 import {
   encodeSetChannel,
@@ -72,6 +89,11 @@ import {
   CMD_GET_ENGINE_STATE,
   CMD_GET_CAPABILITIES,
   CMD_RUNTIME_SCORE_STATUS,
+  CMD_PROJECT_INPUT_BATCH,
+  CMD_PROJECT_INPUT_RELEASE,
+  CMD_PROJECT_INPUT_PANIC,
+  CMD_PROJECT_INPUT_READ,
+  CMD_PROJECT_EVALUATE,
   CMD_RUNTIME_SCORE_CLIPS_STATUS,
   CMD_RUNTIME_SCORE_CLIPS_FEEDBACK,
   CMD_RUNTIME_SCORE_PUBLISH,
@@ -1008,6 +1030,116 @@ export class EngineClient {
       return send(command, payload, canSend);
     }
     return inspected;
+  }
+
+  supportsProjectInput(): boolean {
+    return this.featureGuard(PROJECT_INPUT_FEATURE, 'Project input').ok;
+  }
+
+  supportsProjectEvaluate(): boolean {
+    return this.featureGuard(PROJECT_EVALUATE_FEATURE, 'Project evaluation').ok;
+  }
+
+  projectInputBatch(
+    batch: ProjectInputBatch,
+    canSend?: () => boolean,
+  ): Promise<ProjectPerformanceReply> {
+    return this.sendProjectPerformanceCommand(
+      CMD_PROJECT_INPUT_BATCH,
+      () => encodeProjectInputBatch(batch),
+      (payload) => ({ receipt: decodeProjectPerformanceReceipt(payload, batch.identity) }),
+      canSend,
+    );
+  }
+
+  projectInputRelease(
+    release: ProjectInputRelease,
+    canSend?: () => boolean,
+  ): Promise<ProjectPerformanceReply> {
+    return this.sendProjectPerformanceCommand(
+      CMD_PROJECT_INPUT_RELEASE,
+      () => encodeProjectInputRelease(release),
+      (payload) => ({ receipt: decodeProjectPerformanceReceipt(payload, release.identity) }),
+      canSend,
+    );
+  }
+
+  projectInputPanic(
+    identity: ProjectPerformanceIdentity,
+    canSend?: () => boolean,
+  ): Promise<ProjectPerformanceReply> {
+    return this.sendProjectPerformanceCommand(
+      CMD_PROJECT_INPUT_PANIC,
+      () => encodeProjectInputPanic(identity),
+      (payload) => ({ receipt: decodeProjectPerformanceReceipt(payload, identity) }),
+      canSend,
+    );
+  }
+
+  projectEvaluate(
+    evaluation: ProjectEvaluate,
+    canSend?: () => boolean,
+  ): Promise<ProjectPerformanceReply> {
+    return this.sendProjectPerformanceCommand(
+      CMD_PROJECT_EVALUATE,
+      () => encodeProjectEvaluate(evaluation),
+      (payload) => ({ receipt: decodeProjectPerformanceReceipt(payload, evaluation.identity) }),
+      canSend,
+    );
+  }
+
+  readProjectInputReceipts(
+    identity: ProjectPerformanceIdentity,
+    canSend?: () => boolean,
+  ): Promise<ProjectPerformanceReadReply> {
+    return this.sendProjectPerformanceCommand(
+      CMD_PROJECT_INPUT_READ,
+      () => encodeProjectInputRead(identity),
+      (payload) => ({ receipts: decodeProjectPerformanceReceipts(payload, identity) }),
+      canSend,
+    );
+  }
+
+  private async sendProjectPerformanceCommand<T>(
+    command: number,
+    encode: () => Buffer,
+    decode: (payload: Buffer) => T,
+    canSend?: () => boolean,
+  ): Promise<
+    ({ ok: true } & T) | { ok: false; message: string; unsupported?: true; uncertain?: true }
+  > {
+    const guard =
+      command === CMD_PROJECT_EVALUATE
+        ? this.featureGuard(PROJECT_EVALUATE_FEATURE, 'Project evaluation')
+        : this.featureGuard(PROJECT_INPUT_FEATURE, 'Project input');
+    if (!guard.ok) return { ...guard, unsupported: true };
+    let payload: Buffer;
+    try {
+      payload = encode();
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+    const { response, unreliableReply } = await this.sendRawWithTransport(
+      command,
+      binaryCommand(command, payload),
+      canSend,
+      'Project audio changed before the request could be sent.',
+    );
+    if (!response.ok)
+      return {
+        ok: false,
+        message: response.message,
+        ...(unreliableReply ? { uncertain: true } : {}),
+      };
+    try {
+      return { ok: true, ...decode(response.payload) };
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+        uncertain: true,
+      };
+    }
   }
 
   supportsRuntimeScore(): boolean {

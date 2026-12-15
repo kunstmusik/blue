@@ -20,3 +20,4 @@ export * from './meter-codec';
 export * from './mixer-revision-protocol';
 export * from './orchestra-revision-protocol';
 export * from './mixer-routing-protocol';
+export * from './project-performance-protocol';

@@ -203,6 +203,13 @@ export const CMD_RUNTIME_SCORE_SHARED_PUBLISH = 0x36;
 export const CMD_RUNTIME_SCORE_SHARED_CONTROL = 0x37;
 export const CMD_RUNTIME_SCORE_SHARED_READ = 0x38;
 
+// Optional project performance commands (project-input-v1/project-evaluate-v1).
+export const CMD_PROJECT_INPUT_BATCH = 0x60;
+export const CMD_PROJECT_INPUT_RELEASE = 0x61;
+export const CMD_PROJECT_INPUT_PANIC = 0x62;
+export const CMD_PROJECT_EVALUATE = 0x63;
+export const CMD_PROJECT_INPUT_READ = 0x64;
+
 export const MAX_BATCH_AUTOMATIONS = 256;
 
 export interface BatchAutomationEntry {

@@ -11,6 +11,34 @@ elseif(MSVC)
     add_compile_options(/fp:precise)
 endif()
 
+add_executable(test_project_input
+    test_project_input.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/ProjectPerformance.cpp
+    ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
+)
+target_include_directories(test_project_input PRIVATE ${CMAKE_SOURCE_DIR}/src)
+if(UNIX AND NOT APPLE)
+    target_link_libraries(test_project_input PRIVATE dl)
+endif()
+add_test(NAME ProjectInput-BatchReservation COMMAND test_project_input reservation)
+add_test(NAME ProjectInput-SaturatedCancellation COMMAND test_project_input saturation)
+add_test(NAME ProjectInput-OwnedActivations COMMAND test_project_input activations)
+set_tests_properties(ProjectInput-OwnedActivations PROPERTIES
+    LABELS "integration;requires-csound" SKIP_RETURN_CODE 77 TIMEOUT 15)
+
+add_executable(test_project_performance_protocol
+    test_project_performance_protocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/ProjectPerformanceProtocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
+)
+target_include_directories(test_project_performance_protocol PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(test_project_performance_protocol PRIVATE
+    BLUE_PROJECT_PERFORMANCE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/project-performance-v1.tsv")
+target_link_libraries(test_project_performance_protocol PRIVATE Boost::boost)
+add_test(NAME ProjectPerformanceProtocolTests COMMAND test_project_performance_protocol)
+
 # Exact-decimal arithmetic tests (Boost.Multiprecision behind private modules,
 # hard-fail upstream allocator, allocation-contract instrumentation).
 add_executable(test_java_bigdecimal
@@ -94,6 +122,22 @@ if(blue_csound_major)
         ${CMAKE_SOURCE_DIR}/src "${BLUE_CSOUND_INCLUDE_DIR}")
     target_link_libraries(test_audio_thread_scheduling PRIVATE blue-audio-scheduling)
     add_test(NAME AudioThreadSchedulingTests COMMAND test_audio_thread_scheduling)
+
+    add_executable(test_project_performance_probe
+        test_project_performance_probe.cpp
+        ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+        $<TARGET_OBJECTS:blue-score-host>
+    )
+    target_include_directories(test_project_performance_probe PRIVATE
+        ${CMAKE_SOURCE_DIR}/src "${BLUE_CSOUND_INCLUDE_DIR}")
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(test_project_performance_probe PRIVATE dl)
+    endif()
+    foreach(mode parked-named exact-release diagnostics-bindings child-exit)
+        add_test(NAME ProjectPerformanceProbe-${mode} COMMAND test_project_performance_probe ${mode})
+        set_tests_properties(ProjectPerformanceProbe-${mode} PROPERTIES
+            LABELS "integration;requires-csound" SKIP_RETURN_CODE 77 TIMEOUT 15)
+    endforeach()
 endif()
 
 # Csound loader/probe tests do not require an installed Csound library.

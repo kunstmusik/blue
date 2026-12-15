@@ -4,6 +4,7 @@
 #include "protocol/Capabilities.h"
 #include "protocol/Protocol.h"
 #include "protocol/OrchestraRevisionProtocol.h"
+#include "protocol/ProjectPerformanceProtocol.h"
 #include "protocol/RuntimeScoreProtocol.h"
 #include "../automation/AutomationStore.h"
 #include "../automation/AutomationTypes.h"
@@ -583,6 +584,40 @@ bool ZmqHandler::processOne() {
                     ? Response::ok(serializeRuntimeScoreSharedSnapshot(
                         engine_.runtimeScoreSharedSnapshot(query), query.includeClipPhase))
                     : Response::error("Invalid shared Score snapshot query");
+                break;
+            }
+
+            case Command::PROJECT_INPUT_BATCH: {
+                ProjectInputBatch batch;
+                std::string diagnostic;
+                resp = decodeProjectInputBatch(req.payload, batch, diagnostic)
+                    ? Response::ok(encodeProjectPerformanceReceipt(engine_.submitProjectInput(batch)))
+                    : Response::error(diagnostic);
+                break;
+            }
+
+            case Command::PROJECT_INPUT_RELEASE: {
+                ProjectInputRelease release;
+                std::string diagnostic;
+                resp = decodeProjectInputRelease(req.payload, release, diagnostic)
+                    ? Response::ok(encodeProjectPerformanceReceipt(engine_.releaseProjectInput(release)))
+                    : Response::error(diagnostic);
+                break;
+            }
+
+            case Command::PROJECT_INPUT_PANIC:
+            case Command::PROJECT_INPUT_READ: {
+                ProjectPerformanceIdentity identity;
+                std::string diagnostic;
+                if (req.command == Command::PROJECT_INPUT_READ) {
+                    resp = decodeProjectInputRead(req.payload, identity, diagnostic)
+                        ? Response::ok(encodeProjectPerformanceReceipts(identity, engine_.readProjectInput(identity)))
+                        : Response::error(diagnostic);
+                } else {
+                    resp = decodeProjectInputPanic(req.payload, identity, diagnostic)
+                        ? Response::ok(encodeProjectPerformanceReceipt(engine_.panicProjectInput(identity)))
+                        : Response::error(diagnostic);
+                }
                 break;
             }
 

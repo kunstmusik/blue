@@ -53,6 +53,8 @@ public:
     uint64_t requestId = 0;
   };
   const Claim *claim(OrchestraFences observed, uint64_t frame, uint32_t order) noexcept;
+  uint64_t appliedRevision() const noexcept { return appliedRevision_.load(std::memory_order_acquire); }
+  bool changingBlock() const noexcept { return phase_.load(std::memory_order_acquire) == Phase::Claimed; }
   void refuseClaim(const char *diagnostic = nullptr,
                    OrchestraOutcome outcome = OrchestraOutcome::Unsupported) noexcept;
   uint64_t completeBlock(bool performed) noexcept;

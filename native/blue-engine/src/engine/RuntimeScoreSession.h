@@ -39,6 +39,7 @@ public:
   void bindOrchestraPublication(OrchestraRevisionPublication *publication) noexcept { orchestra_ = publication; }
   StockOrchestraRevision *orchestraLayout() const noexcept { return orchestraLayout_; }
   uint64_t orchestraScoreFence() const noexcept;
+  void beginOrchestraClock(uint64_t frame) noexcept;
   bool hasHostFault() const noexcept { return faulted_; } // Performer only.
   bool bindInitialChannels(std::string &error);
   RuntimeScoreResult publish(RuntimeScoreCandidate candidate, uint64_t channelReceipt = 0);

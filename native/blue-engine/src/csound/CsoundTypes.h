@@ -158,11 +158,13 @@ struct OpcodeListEntry {
 
 // Stock Csound 7 stores csoundEvent's numeric field count in a signed 16-bit integer.
 constexpr uint16_t MAX_EVENT_PFIELDS = INT16_MAX;
+constexpr size_t PROJECT_INPUT_VOICE_RECORDS = 128;
 
 // Blue-owned performance-thread interface. The loader imports only stock Csound functions.
 struct VoiceHostLimits {
     uint32_t maxRecords = 4096;
     uint32_t maxPfields = MAX_EVENT_PFIELDS;
+    size_t maxOwnedStringBytes = 0;
 };
 
 struct ScoreActivation {
@@ -177,6 +179,20 @@ struct ScoreTriggerResult {
     uint64_t triggerId;
     uint32_t state;
     int32_t detail;
+};
+
+struct ScoreOwnedTarget {
+    double audibleP1;
+    double effectiveP1;
+    double dispatchP1;
+    uint64_t bindingRevision = 0;
+};
+
+struct ScoreOwnedStart {
+    ScoreOwnedTarget target;
+    double audibleStart;
+    double audibleDuration;
+    const char *scoreLine;
 };
 
 struct ScoreVoiceApi {
@@ -203,6 +219,10 @@ struct ScoreVoiceApi {
     int32_t (*dispatchWithReader)(CSOUND *, uint64_t, const double *, uint32_t, double audibleDuration,
                                   double audibleStart, double scheduledDuration,
                                   const RuntimeScorePreparedReader *) = nullptr;
+    bool (*resolveOwnedTarget)(CSOUND *, uint32_t, double, const char *, ScoreOwnedTarget *) = nullptr;
+    int32_t (*startOwned)(CSOUND *, const ScoreOwnedStart &, ScoreActivation *) = nullptr;
+    int32_t (*ownedTrigger)(CSOUND *, const ScoreActivation *, uint32_t *) = nullptr;
+    int32_t (*acknowledgeOwned)(CSOUND *, const ScoreActivation *) = nullptr;
 };
 
 }  // namespace csound

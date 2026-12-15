@@ -38,6 +38,8 @@ export const RUNTIME_SCORE_SHARED_FEATURE = 'runtime-score-shared-v1';
 /** Declares support for parking and playing an intact Csound Score in the shared host. */
 export const RUNTIME_SCORE_SHARED_STOCK_FEATURE = 'runtime-score-shared-stock-v1';
 export const RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE = 'runtime-score-shared-clip-phase-v1';
+export const PROJECT_INPUT_FEATURE = 'project-input-v1';
+export const PROJECT_EVALUATE_FEATURE = 'project-evaluate-v1';
 export const RUNTIME_SCORE_FEATURE = 'runtime-score-v6';
 export const RUNTIME_SCORE_CLIPS_FEATURE = 'runtime-score-clips-v5';
 export const RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE = 'runtime-score-clips-feedback-v1';

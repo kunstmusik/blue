@@ -27,6 +27,7 @@ void discardScoreHost(csound::CSOUND *csound) noexcept;
 bool hasScoreClipsHost(csound::CSOUND *cs) noexcept;
 bool hasSharedPlaybackHost(csound::CSOUND *cs) noexcept;
 bool hasSharedStockScore(csound::CSOUND *cs) noexcept;
+bool hasProjectInputHost(csound::CSOUND *cs) noexcept;
 StockOrchestraRevision *stockOrchestraRevision(csound::CSOUND *cs) noexcept;
 bool hasScoreHost(csound::CSOUND *csound) noexcept;
 } // namespace blue

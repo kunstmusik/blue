@@ -51,6 +51,7 @@ public:
   // Only the performer changes current dispatch and leases. The compiler reads
   // the published lease counts, and never touches a current or leased template.
   double dispatchP1(double authoredP1) const noexcept;
+  bool captureInputBinding(double authoredP1, double &dispatch, uint64_t &revision) const noexcept;
   bool admitsP1(double authoredP1) const noexcept;
   // Preparing events remember the last owner at a site, or the bootstrap
   // owner of a reserved site that has yet to sound.

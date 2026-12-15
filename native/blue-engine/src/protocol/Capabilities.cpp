@@ -1,5 +1,6 @@
 #include "Capabilities.h"
 #include "../csound/LiveMixerHost.h"
+#include "../csound/RuntimeScoreHost.h"
 #include "revision.h"
 
 #include <string>
@@ -148,6 +149,7 @@ std::string engineCapabilitiesJson() {
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_STOCK_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE) + "\"" +
+         (runtimeScoreHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_PROJECT_INPUT_FEATURE) + "\"" : "") +
          (liveMixerHostBuilt()
               ? ",\"" + std::string(BLUE_ENGINE_LIVE_ORCHESTRA_FEATURE) + "\",\"" +
                     BLUE_ENGINE_LIVE_ORCHESTRA_STRUCTURAL_FEATURE + "\"" : "") +

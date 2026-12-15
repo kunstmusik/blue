@@ -3,10 +3,12 @@
 #include "RuntimeScorePreparedReader.h"
 #include "StockOrchestraRevision.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <iterator>
 #include <limits>
@@ -33,6 +35,7 @@ constexpr std::string_view sharedDeclaration = ";@blue-score-shared-v1";
 constexpr std::string_view sharedStockDeclaration = ";@blue-score-shared-stock-v1";
 constexpr std::string_view sharedAutomationDeclaration = ";@blue-shared-automation-targets";
 constexpr std::string_view sharedPreparedDeclaration = "\n;@blue-shared-prepared-readers";
+constexpr std::string_view namedInputDeclaration = "\n;@blue-project-performance-targets";
 constexpr std::string_view begin = ";@blue-score-voice ";
 constexpr std::string_view end = ";@blue-score-end";
 constexpr char releaseName[] = "BlueScoreControl_v1";
@@ -67,6 +70,8 @@ struct Record {
   const RuntimeScorePreparedReader *reader = nullptr;
   INSDS *instance =
       nullptr; // Valid only between this opcode's init and deinit.
+  double leaseP1 = 0;
+  bool owned = false;
 };
 
 struct Host {
@@ -87,9 +92,15 @@ struct Host {
     bool preparedReader = false;
   };
   std::vector<Target> targets;
+  struct NamedTarget {
+    std::string name;
+    int32_t compiled = 0;
+  };
+  std::vector<NamedTarget> namedTargets;
   std::vector<Record> records;
   std::vector<double> packet; // Reused after each synchronous csoundEvent copy.
-  std::vector<uint32_t> free, submitted;
+  std::vector<uint32_t> free, submitted, freeOwned, submittedOwned;
+  size_t scoreRecords = 0;
   uint64_t epoch = 0, lastId = 0;
   uint32_t recent = 0;
   int32_t releaseInstrument = 0;
@@ -100,12 +111,13 @@ struct Host {
   Record *lookup(uint64_t id) {
     if (!id || records.empty())
       return nullptr;
-    if (records[recent].trigger == id)
+    if (recent < scoreRecords && records[recent].trigger == id)
       return &records[recent];
+    const auto end = records.begin() + scoreRecords;
     const auto it = std::find_if(
-        records.begin(), records.end(),
+        records.begin(), end,
         [id](const Record &record) { return record.trigger == id; });
-    if (it == records.end())
+    if (it == end)
       return nullptr;
     recent = static_cast<uint32_t>(it - records.begin());
     return &*it;
@@ -442,12 +454,12 @@ int32_t controlNote(Instance *cs, void *data) {
     // self-turnoff is terminal if Csound reported no performance error.
     if (record.outcome == pending || record.state == finished) {
       const bool completed =
-          (skipped || record.state == finished) &&
+          ((skipped && !record.owned) || record.state == finished) &&
           record.errorsAtInit == CsoundLoader::csoundErrCnt(cs);
       record.outcome = completed ? 3 : 2;
       record.state = completed ? finished : initFailed;
     }
-    if (owner->profileInit && ++owner->receipts == owner->submitted.size() &&
+    if (!record.owned && owner->profileInit && ++owner->receipts == owner->submitted.size() &&
         owner->firstInit != Clock::time_point{}) {
       owner->initNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                           Clock::now() - owner->firstInit)
@@ -521,16 +533,26 @@ int32_t prepare(Instance *cs, uint32_t capacity) {
     if (target.compiled < 1)
       return -2;
   }
+  for (auto &target : owner->namedTargets) {
+    target.compiled = CsoundLoader::csoundGetInstrNumber(cs, target.name.c_str());
+    if (target.compiled < 1 || target.compiled > INT16_MAX || target.compiled == owner->releaseInstrument) return -2;
+  }
   static std::atomic<uint64_t> epochs{1};
   owner->epoch = epochs.fetch_add(1, std::memory_order_relaxed);
   const char *profile = std::getenv("BLUE_RUNTIME_SCORE_PROFILE_BLOCKS");
   owner->profileInit = profile && std::string_view(profile) == "1";
-  owner->records.resize(capacity);
+  owner->scoreRecords = capacity;
+  const auto inputRecords = hasProjectInputHost(cs) ? csound::PROJECT_INPUT_VOICE_RECORDS : 0;
+  owner->records.resize(capacity + inputRecords);
   owner->packet.resize(csound::MAX_EVENT_PFIELDS);
   owner->free.reserve(capacity);
   owner->submitted.reserve(capacity);
   for (uint32_t slot = capacity; slot > 0; --slot)
     owner->free.push_back(slot - 1);
+  owner->freeOwned.reserve(inputRecords);
+  owner->submittedOwned.reserve(inputRecords);
+  for (size_t slot = owner->records.size(); slot > capacity; --slot)
+    owner->freeOwned.push_back(static_cast<uint32_t>(slot - 1));
   return 0;
 }
 
@@ -561,6 +583,103 @@ bool isPreparedReaderTarget(Instance *cs, double p1) {
   const auto *target = owner && owner->qualified && owner->shared ? findTarget(*owner, p1) : nullptr;
   return target && target->preparedReader;
 }
+
+bool resolveOwnedTarget(Instance *cs, uint32_t effective, double authored, const char *name,
+                        csound::ScoreOwnedTarget *resolved) {
+  if (!hasProjectInputHost(cs)) return false;
+  const auto &owner = *host(cs);
+  if (name && !effective) {
+    const auto binding = std::lower_bound(owner.namedTargets.begin(), owner.namedTargets.end(), std::string_view(name),
+        [](const auto &target, auto key) { return target.name < key; });
+    if (binding == owner.namedTargets.end() || binding->name != name || binding->compiled <= 0) return false;
+    const double p1 = binding->compiled;
+    *resolved = {p1, p1, p1};
+    return true;
+  }
+
+  if (!effective || effective > INT16_MAX || (!name && (!std::isfinite(authored) || !(authored >= 1)))) return false;
+  const double fraction = name ? 0 : authored - std::trunc(authored);
+  const double p1 = effective + fraction;
+  const auto *target = findTarget(owner, p1);
+  if (!target || target->automation || target->preparedReader || p1 - effective != fraction) return false;
+  const double audible = name ? p1 : authored;
+  if (!owner.orchestra) {
+    if (audible != p1) return false;
+    *resolved = {audible, p1, p1};
+    return true;
+  }
+  const auto *binding = owner.orchestra->binding(effective);
+  double active = 0;
+  uint64_t revision = 0;
+  if (!binding || !owner.orchestra->admitsP1(p1) || !owner.orchestra->captureInputBinding(p1, active, revision) ||
+      (binding->pinned && audible != active))
+    return false;
+  *resolved = {audible, p1, active, revision};
+  return true;
+}
+
+int32_t startOwned(Instance *cs, const csound::ScoreOwnedStart &start, csound::ScoreActivation *handle) {
+  auto &owner = *host(cs);
+  if (owner.freeOwned.empty()) return -3;
+  const auto &target = start.target;
+  if (owner.orchestra) {
+    double dispatch = 0;
+    uint64_t revision = 0;
+    if (!owner.orchestra->captureInputBinding(target.effectiveP1, dispatch, revision) ||
+        dispatch != target.dispatchP1 || revision != target.bindingRevision) return -2;
+  }
+  auto *sdk = reinterpret_cast<CSOUND *>(cs);
+  const auto *const *instruments = sdk->GetInstrumentList(sdk);
+  const auto *definition = instruments ? instruments[static_cast<uint32_t>(target.dispatchP1)] : nullptr;
+  if (!definition) return -1;
+  // Stock Csound can tie any new note to a matching indefinite instance,
+  // even one started by other code. Never let a managed attack reinit it.
+  for (auto *voice = definition->instance; voice; voice = voice->nxtinstance)
+    if (voice->actflg && voice->offtim < 0 && voice->p1.value == target.dispatchP1) return -1;
+
+  const auto slot = owner.freeOwned.back();
+  auto &record = owner.records[slot];
+  if (record.generation >= (uint64_t{1} << 53) - 1) return -7;
+  record = {1, record.generation + 1, target.audibleP1, start.audibleStart, target.dispatchP1, start.audibleDuration};
+  record.owned = true;
+  record.leaseP1 = target.effectiveP1;
+  if (owner.orchestra) owner.orchestra->hold(record.leaseP1, record.dispatchP1);
+  owner.freeOwned.pop_back();
+  owner.submittedOwned.push_back(slot);
+  *handle = {owner.epoch, record.generation, slot, 0};
+
+  std::array<char, 96> control{};
+  const auto submitControl = [&](int command) {
+    std::snprintf(control.data(), control.size(), "i %d 0 0 %u %llu %d\n",
+                  owner.releaseInstrument, slot, static_cast<unsigned long long>(record.generation), command);
+    sdk->InputMessage(sdk, control.data());
+  };
+  // All three events use the same FIFO and zero relative start. The arm and
+  // receipt delimit this one initialization, including a native string p-field.
+  submitControl(2);
+  sdk->InputMessage(sdk, start.scoreLine);
+  submitControl(0);
+  return 0;
+}
+
+int32_t ownedTrigger(Instance *cs, const csound::ScoreActivation *handle, uint32_t *outcome) {
+  const auto *record = host(cs)->lookup(*handle);
+  if (!record || !record->owned) return -4;
+  *outcome = record->outcome;
+  return 0;
+}
+
+int32_t acknowledgeOwned(Instance *cs, const csound::ScoreActivation *handle) {
+  auto &owner = *host(cs);
+  auto *record = owner.lookup(*handle);
+  if (!record || !record->owned || record->instance ||
+      (record->state != finished && record->state != initFailed)) return -4;
+  if (owner.orchestra) owner.orchestra->retire(record->leaseP1, record->dispatchP1);
+  record->trigger = 0;
+  owner.freeOwned.push_back(handle->slot);
+  return 0;
+}
+
 int32_t dispatchWithReader(Instance *cs, uint64_t id, const double *fields, uint32_t count,
                            double audibleDuration, double audibleStart, double scheduledDuration,
                            const RuntimeScorePreparedReader *reader) {
@@ -641,6 +760,14 @@ int64_t performed(Instance *cs) {
     }
   }
   owner.submitted.clear();
+  for (const auto slot : owner.submittedOwned) {
+    auto &record = owner.records[slot];
+    if (record.outcome == pending) {
+      record.outcome = 2;
+      record.state = initFailed;
+    }
+  }
+  owner.submittedOwned.clear();
   const auto elapsed = owner.initNs;
   if (owner.profileInit) {
     owner.firstInit = {};
@@ -784,6 +911,9 @@ bool runtimeScoreHostBuilt() noexcept {
 csound::ScoreVoiceApi runtimeScoreHostApi() noexcept {
   csound::ScoreVoiceApi api;
 #ifdef BLUE_CSOUND_OPCODE_SDK
+  // Stock Csound 7.0 does not keep string offsets intact when its real-time
+  // line reader grows the initial string p-field buffer. Stay below that edge.
+  api.info.maxOwnedStringBytes = SSTRSIZ - 10;
   api.supportsTarget = supportsTarget;
   api.prepare = prepare;
   api.dispatch = dispatch;
@@ -798,6 +928,10 @@ csound::ScoreVoiceApi runtimeScoreHostApi() noexcept {
     return prepareRuntimeScoreReader(cs, path, sampleRate, maxSamples, *owner->readerArithmetic);
   };
   api.dispatchWithReader = dispatchWithReader;
+  api.resolveOwnedTarget = resolveOwnedTarget;
+  api.startOwned = startOwned;
+  api.ownedTrigger = ownedTrigger;
+  api.acknowledgeOwned = acknowledgeOwned;
   api.trigger = trigger;
   api.activation = activation;
   api.release = release;
@@ -843,6 +977,16 @@ bool hasSharedPlaybackHost(csound::CSOUND *cs) noexcept {
 bool hasSharedStockScore(csound::CSOUND *cs) noexcept {
 #ifdef BLUE_CSOUND_OPCODE_SDK
   return hasSharedPlaybackHost(cs) && host(cs)->sharedStock;
+#else
+  return false;
+#endif
+}
+
+bool hasProjectInputHost(csound::CSOUND *cs) noexcept {
+#ifdef BLUE_CSOUND_OPCODE_SDK
+  if (!hasSharedPlaybackHost(cs) || hasSharedStockScore(cs)) return false;
+  const auto *sdk = reinterpret_cast<CSOUND *>(cs);
+  return sdk->InputMessage && sdk->GetInstrumentList;
 #else
   return false;
 #endif
@@ -927,6 +1071,28 @@ int compileScoreOrchestra(csound::CSOUND *cs, const std::string &source) {
         std::any_of(owner->targets.begin(), owner->targets.end(), [&](const auto &target) {
           return !owner->orchestra->binding(target.authored);
         }))) return -1;
+    const auto named = source.find(namedInputDeclaration, declaration);
+    if (named != std::string::npos) {
+      if (!owner->shared || owner->sharedStock || owner->orchestra ||
+          source.find(namedInputDeclaration, named + 1) != std::string::npos) return -1;
+      auto rest = std::string_view(source).substr(named + namedInputDeclaration.size());
+      auto names = takeLine(rest);
+      while (!names.empty()) {
+        if (names.front() != ' ') return -1;
+        names.remove_prefix(1);
+        const auto name = names.substr(0, names.find(' '));
+        if (name.empty() || name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") !=
+                                std::string_view::npos || (name.front() >= '0' && name.front() <= '9')) return -1;
+        owner->namedTargets.push_back({std::string(name)});
+        names.remove_prefix(name.size());
+      }
+      std::sort(owner->namedTargets.begin(), owner->namedTargets.end(), [](const auto &left, const auto &right) {
+        return left.name < right.name;
+      });
+      if (std::adjacent_find(owner->namedTargets.begin(), owner->namedTargets.end(), [](const auto &left, const auto &right) {
+            return left.name == right.name;
+          }) != owner->namedTargets.end()) return -1;
+    }
     if (!owner->sharedStock) orc += releaseCode;
     // Opcode registration survives even when Csound rejects this orchestra.
     // A retry on the same instance resumes after the last installed opcode.

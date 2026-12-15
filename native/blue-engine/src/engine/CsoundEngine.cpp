@@ -1,5 +1,6 @@
 #include "CsoundEngine.h"
 #include "AudioThreadScheduling.h"
+#include "ProjectPerformance.h"
 #include "RuntimeScoreSession.h"
 #include "csound/RuntimeScoreHost.h"
 #include "csound/LiveMixerHost.h"
@@ -336,6 +337,7 @@ void CsoundEngine::destroy() {
   joinPerformThread(false);
   saveMasterObservationLocked();
   orchestra_.reset();
+  projectPerformance_.reset();
   runtimeScore_.reset();
   runtimeScoreStartupAvailable_ = false;
   runtimeScoreGeneration_ = 0;
@@ -1003,11 +1005,41 @@ RuntimeScoreSharedSnapshot CsoundEngine::runtimeScoreSharedSnapshot(const Runtim
 }
 
 namespace {
+ProjectPerformanceReceipt projectInputUnavailable(const ProjectPerformanceIdentity &identity) {
+  return {identity, ProjectPerformanceDisposition::Rejected, {}, {},
+          "This session does not have an active managed project input host"};
+}
+
 MixerRevisionReceipt missingMixer(const MixerRevisionFence &fence) {
   return {MixerOutcome::SessionEnded, fence.engineGeneration, 0, fence.requestId,
           fence.desiredRevision, 0, 0, ""};
 }
 } // namespace
+
+ProjectPerformanceReceipt CsoundEngine::submitProjectInput(const ProjectInputBatch &batch) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  if (!projectPerformance_ || !runtimeScore_ || !running_.load(std::memory_order_acquire))
+    return projectInputUnavailable(batch.identity);
+  const auto revision = runtimeScore_->orchestraScoreFence();
+  if (!revision) return projectInputUnavailable(batch.identity);
+  return projectPerformance_->submit(batch, revision, orchestra_ ? orchestra_->appliedRevision() : 0);
+}
+
+ProjectPerformanceReceipt CsoundEngine::releaseProjectInput(const ProjectInputRelease &request) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  return projectPerformance_ ? projectPerformance_->release(request) : projectInputUnavailable(request.identity);
+}
+
+ProjectPerformanceReceipt CsoundEngine::panicProjectInput(const ProjectPerformanceIdentity &identity) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  return projectPerformance_ ? projectPerformance_->panic(identity) : projectInputUnavailable(identity);
+}
+
+std::vector<ProjectPerformanceReceipt> CsoundEngine::readProjectInput(const ProjectPerformanceIdentity &identity) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  return projectPerformance_ ? projectPerformance_->read(identity)
+                             : std::vector<ProjectPerformanceReceipt>{projectInputUnavailable(identity)};
+}
 
 MixerRevisionStatus CsoundEngine::mixerRevisionStatus() const {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
@@ -1316,6 +1348,13 @@ bool CsoundEngine::start() {
           return layout->prepare(csound_, intent);
         }, [layout](uint32_t address) { layout->releaseReservation(address, false); });
     runtimeScore_->bindOrchestraPublication(orchestra_.get());
+  }
+
+  if (runtimeScore_ && runtimeScore_->isShared() && hasProjectInputHost(csound_)) {
+    const auto owner = runtimeScore_->owner();
+    projectPerformance_ = std::make_unique<ProjectPerformance>(
+        ProjectPerformanceIdentity{owner.sessionId, owner.generation, 0}, sampleRate_, ksmps_,
+        csound_, *CsoundLoader::scoreHostApi());
   }
 
   if (automationManager_) {
@@ -1714,6 +1753,10 @@ void CsoundEngine::performThread() {
         else if (liveMixer_ && liveMixer_->hasColdControls())
           automationManager_->processAtProjectBeat(runtimeScore_->mixerAutomationBeat());
       }
+      if (projectPerformance_ && projectPerformance_->boundary(static_cast<uint64_t>(localSample),
+              runtimeScore_->orchestraScoreFence(), orchestra_ ? orchestra_->appliedRevision() : 0,
+              orchestra_ && orchestra_->changingBlock()))
+        runtimeScore_->beginOrchestraClock(static_cast<uint64_t>(localSample));
     } else if (automationManager_) {
       automationManager_->process(localSample, sampleRate);
     }
@@ -1885,6 +1928,7 @@ void CsoundEngine::performThread() {
     if (runtimeScore_) {
       runtimeScore_->didPerformBlock();
     }
+    if (projectPerformance_) projectPerformance_->performed(static_cast<uint64_t>(localSample));
     const auto orchestraReceipt = orchestra_ ? orchestra_->completeBlock(!runtimeScore_->hasHostFault()) : 0;
     if (masterCapture_) {
       const auto frame = static_cast<uint64_t>(localSample);
@@ -1923,6 +1967,9 @@ void CsoundEngine::performThread() {
   if (shouldStop_.load(std::memory_order_relaxed)) {
     stopReason = EngineStopReason::STOP_REQUESTED;
   }
+
+  if (projectPerformance_)
+    projectPerformance_->end(static_cast<uint64_t>(localSample), stopReason == EngineStopReason::FAILED);
 
   if (runtimeScore_) {
     runtimeScore_->finish(stopReason == EngineStopReason::FAILED,

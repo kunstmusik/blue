@@ -84,6 +84,13 @@ enum class Command : uint8_t {
     ORCHESTRA_REVISION_PUBLISH = 0x52,
     ORCHESTRA_REVISION_CANCEL = 0x53,
     ORCHESTRA_REVISION_INSPECT = 0x54,
+
+    // Optional project-input-v1/project-evaluate-v1 (ProjectPerformanceProtocol.h).
+    PROJECT_INPUT_BATCH   = 0x60,
+    PROJECT_INPUT_RELEASE = 0x61,
+    PROJECT_INPUT_PANIC   = 0x62,
+    PROJECT_EVALUATE      = 0x63,
+    PROJECT_INPUT_READ    = 0x64,
 };
 
 /*

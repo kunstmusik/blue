@@ -434,12 +434,15 @@ struct StockOrchestraRevision::Target {
   // The worker must never combine a pre-rollback current address with a
   // post-rollback predecessor and overwrite the restored instrument.
   std::atomic<uint64_t> addresses{0};
+  std::atomic<uint64_t> inputBindingRevision{0};
   std::pair<uint32_t, uint32_t> activeAddresses(std::memory_order order) const noexcept {
     const auto pair = addresses.load(order);
     return {static_cast<uint32_t>(pair), static_cast<uint32_t>(pair >> 32)};
   }
   void setAddresses(uint32_t current, uint32_t previous = 0) noexcept {
+    inputBindingRevision.fetch_add(1, std::memory_order_acq_rel);
     addresses.store((uint64_t{previous} << 32) | current, std::memory_order_release);
+    inputBindingRevision.fetch_add(1, std::memory_order_release);
   }
   uint64_t replacementRequest = 0; // Performer publishes and restores only.
 
@@ -854,6 +857,18 @@ double StockOrchestraRevision::dispatchP1(double p1) const noexcept {
   if (!target) return 0;
   const auto address = target->activeAddresses(std::memory_order_relaxed).first;
   return address == 0 ? 0 : address + (p1 - integer);
+}
+
+bool StockOrchestraRevision::captureInputBinding(double p1, double &dispatch, uint64_t &revision) const noexcept {
+  const auto integer = std::trunc(p1);
+  const auto *target = integer > 0 && integer <= maxAddress ? find(static_cast<uint32_t>(integer)) : nullptr;
+  if (!target) return false;
+  revision = target->inputBindingRevision.load(std::memory_order_acquire);
+  const auto address = target->activeAddresses(std::memory_order_acquire).first;
+  if ((revision & 1) || !address || revision != target->inputBindingRevision.load(std::memory_order_acquire))
+    return false;
+  dispatch = address + (p1 - integer);
+  return true;
 }
 
 uint64_t StockOrchestraRevision::bindingOwner(double p1) const noexcept {

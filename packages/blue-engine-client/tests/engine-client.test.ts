@@ -129,6 +129,8 @@ vi.mock('zeromq', () => {
 import { EngineClient } from '../src/engine-client';
 import {
   BLUE_ENGINE_PROTOCOL_VERSION,
+  PROJECT_INPUT_FEATURE,
+  PROJECT_EVALUATE_FEATURE,
   AUTOMATION_DECIMAL_FEATURE,
   LIVE_MIXER_REVISION_FEATURE,
   LIVE_MIXER_ROUTING_FEATURE,
@@ -152,6 +154,8 @@ import {
   CMD_DESTROY_ENGINE,
   CMD_GET_CAPABILITIES,
   CMD_GET_ENGINE_STATE,
+  CMD_PROJECT_EVALUATE,
+  CMD_PROJECT_INPUT_PANIC,
   CMD_GET_SHM_NAME,
   CMD_RUNTIME_SCORE_CONTROL,
   CMD_RUNTIME_SCORE_CLIPS_STATUS,
@@ -651,6 +655,71 @@ describe('EngineClient', () => {
 
     request.responses.push(encodeOkResponse());
     await client.disconnect();
+  });
+
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+  ])('negotiates project input (%s) and evaluation (%s) independently', async (input, evaluate) => {
+    const client = new EngineClient();
+    await client.connect();
+    const socket = mockState.requestInstances[0]!;
+    const features = [
+      AUTOMATION_DECIMAL_FEATURE,
+      ...(input ? [PROJECT_INPUT_FEATURE] : []),
+      ...(evaluate ? [PROJECT_EVALUATE_FEATURE] : []),
+    ];
+    socket.responses.push(
+      encodeOkResponse(capabilities(BLUE_ENGINE_PROTOCOL_VERSION, features)),
+      encodeOkResponse(),
+    );
+    expect((await client.createEngine()).ok).toBe(true);
+    expect(client.supportsProjectInput()).toBe(input);
+    expect(client.supportsProjectEvaluate()).toBe(evaluate);
+    const identity = { session: 1n, generation: 2n, request: 3n };
+    if (!input)
+      expect(await client.projectInputPanic(identity)).toMatchObject({
+        ok: false,
+        unsupported: true,
+      });
+    if (!evaluate)
+      expect(
+        await client.projectEvaluate({ identity, language: 'score', text: '  i1 0 1\n' }),
+      ).toMatchObject({ ok: false, unsupported: true });
+    expect(socket.sent.map((command) => command[0])).toEqual([
+      CMD_GET_CAPABILITIES,
+      CMD_CREATE_ENGINE,
+    ]);
+    await client.disconnect(false);
+  });
+
+  it('does not submit a superseded request or replay evaluation with an unknown outcome', async () => {
+    const client = new EngineClient();
+    await client.connect();
+    const socket = mockState.requestInstances[0]!;
+    const features = [AUTOMATION_DECIMAL_FEATURE, PROJECT_INPUT_FEATURE, PROJECT_EVALUATE_FEATURE];
+    socket.responses.push(
+      encodeOkResponse(capabilities(BLUE_ENGINE_PROTOCOL_VERSION, features)),
+      encodeOkResponse(),
+    );
+    expect((await client.createEngine()).ok).toBe(true);
+    const identity = { session: 1n, generation: 2n, request: 3n };
+    expect(await client.projectInputPanic(identity, () => false)).toMatchObject({
+      ok: false,
+      message: /audio changed/i,
+    });
+    expect(socket.sent.some((command) => command[0] === CMD_PROJECT_INPUT_PANIC)).toBe(false);
+    socket.responses.push(new Error('receive timed out'));
+    expect(
+      await client.projectEvaluate({ identity, language: 'score', text: '  i1 0 1\n' }),
+    ).toMatchObject({ ok: false, uncertain: true });
+    expect(
+      mockState.requestInstances
+        .flatMap((request) => request.sent)
+        .filter((command) => command[0] === CMD_PROJECT_EVALUATE),
+    ).toHaveLength(1);
+    await client.disconnect(false);
   });
 
   it('gets and validates engine capabilities', async () => {
