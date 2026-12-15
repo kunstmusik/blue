@@ -185,12 +185,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  useWorkbenchStore.setState({ openPanel: originalOpenPanel });
-  useLibraryStore.setState({ ...originalLibraryActions, clipboard: null });
   act(() => {
     root.unmount();
   });
   container.remove();
+  useWorkbenchStore.setState({ openPanel: originalOpenPanel });
+  useLibraryStore.setState({ ...originalLibraryActions, clipboard: null });
+  useBlueLiveStore.getState().reset();
 });
 
 describe('Blue Live panel tab render tests (T045)', () => {
@@ -252,7 +253,7 @@ describe('Blue Live panel tab render tests (T045)', () => {
     expect(container.textContent).not.toMatch(/Options|Command Line|Recompile/);
   });
 
-  it('LiveSpaceTab exposes global Repeat count and enable controls', () => {
+  it('LiveSpaceTab exposes global Repeat count and enable controls', async () => {
     seedProject(makeBlueLiveSnapshot());
     act(() => {
       root.render(
@@ -273,8 +274,9 @@ describe('Blue Live panel tab render tests (T045)', () => {
     expect(repeatButton).toBeDefined();
     expect(repeatButton?.getAttribute('aria-pressed')).toBe('false');
 
-    act(() => repeatButton?.click());
+    await act(async () => repeatButton?.click());
 
+    expect(repeatButton?.hasAttribute('disabled')).toBe(false);
     expect(useProjectStore.getState().blueLive?.repeatEnabled).toBe(true);
     expect(repeatButton?.getAttribute('aria-pressed')).toBe('true');
     expect(texts).toContain('Trigger');
@@ -534,8 +536,10 @@ describe('Blue Live panel tab render tests (T045)', () => {
       await act(async () => triggerSelected.click());
       expect(trigger).toHaveBeenCalledWith({ mode: 'selected', liveObjectId: 'obj1' });
     } finally {
-      useProjectStore.setState({ flushPendingPatches });
-      act(() => useBlueLiveStore.getState().reset());
+      act(() => {
+        useProjectStore.setState({ flushPendingPatches });
+        useBlueLiveStore.getState().reset();
+      });
       vi.unstubAllGlobals();
     }
   });
@@ -733,16 +737,11 @@ describe('Blue Live panel tab render tests (T045)', () => {
     );
     expect(paste?.hasAttribute('data-disabled')).toBe(true);
 
-    useScoreSelectionStore.getState().copySelected([
-      {
-        ...compatible,
-        objectId: 'unsupported',
-        objectType: 'Sound',
-      },
-    ]);
     await act(async () => {
+      useScoreSelectionStore
+        .getState()
+        .copySelected([{ ...compatible, objectId: 'unsupported', objectType: 'Sound' }]);
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      await Promise.resolve();
     });
     menu = await openCellMenu(1, 0);
     paste = Array.from(menu.querySelectorAll('[role="menuitem"]')).find(
@@ -1065,10 +1064,8 @@ describe('Blue Live trigger routing tests (T049)', () => {
     expect(flushPendingPatches).toHaveBeenCalledOnce();
     expect(triggerSpy).not.toHaveBeenCalled();
 
-    acknowledge();
-    await vi.waitFor(() => {
-      expect(triggerSpy).toHaveBeenCalledWith({ mode: 'enabled' });
-    });
+    await act(async () => acknowledge());
+    expect(triggerSpy).toHaveBeenCalledWith({ mode: 'enabled' });
 
     flushPendingPatches.mockRejectedValueOnce(new Error('commit failed'));
     triggerSpy.mockClear();
@@ -1314,7 +1311,6 @@ describe('Blue Live trigger routing tests (T049)', () => {
       { mode: 'enabled' },
       { sessionId: 44, documentRevision: revision, inputEpoch: '1' },
     );
-    useBlueLiveStore.getState().reset();
   });
 
   it('discards a pending Trigger when Power off retires its session during an edit flush', async () => {
@@ -1352,7 +1348,6 @@ describe('Blue Live trigger routing tests (T049)', () => {
     expect(trigger).not.toHaveBeenCalled();
     expect(container.textContent).toContain('Turn on Project Audio');
     expect(useBlueLiveStore.getState().trigger.status).toBe('idle');
-    useBlueLiveStore.getState().reset();
   });
 
   it('surfaces transient error feedback when the trigger fails', async () => {
@@ -1395,7 +1390,11 @@ describe('Blue Live trigger routing tests (T049)', () => {
     });
   });
 
-  it('flashes triggered cells and the enabled trigger button', async () => {
+  it('flashes triggered cells and the enabled trigger button', async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const triggerSpy = vi.fn().mockResolvedValue({
       ok: true,
       status: 'submitted',
@@ -1438,9 +1437,7 @@ describe('Blue Live trigger routing tests (T049)', () => {
       triggerBtn!.click();
     });
 
-    await vi.waitFor(() => {
-      expect(triggerSpy).toHaveBeenCalledWith({ mode: 'enabled' });
-    });
+    expect(triggerSpy).toHaveBeenCalledWith({ mode: 'enabled' });
 
     // Cell should be flashing
     expect(enabledCell.getAttribute('data-flashing')).toBe('true');
@@ -1460,14 +1457,11 @@ describe('Blue Live trigger routing tests (T049)', () => {
     expect(triggerSpy).toHaveBeenCalledTimes(2);
     expect(triggerLabel?.className).not.toBe(firstFlashClass);
 
-    // After animation duration, cell flashing attribute should clear
-    await vi.waitFor(
-      () => {
-        expect(enabledCell.getAttribute('data-flashing')).toBeNull();
-        expect(triggerLabel?.classList.contains('blue-live-trigger-label--flashing')).toBe(false);
-      },
-      { timeout: 1000 },
-    );
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(enabledCell.getAttribute('data-flashing')).toBeNull();
+    expect(triggerLabel?.classList.contains('blue-live-trigger-label--flashing')).toBe(false);
   });
 
   it('shows benign feedback when the enabled trigger has no targets', async () => {
