@@ -1,11 +1,14 @@
 #include "csound/CsoundLoader.h"
 #include "csound/LiveMixerHost.h"
+#include "csound/StockOrchestraRevision.h"
 #include "engine/CsoundEngine.h"
 
 #include <chrono>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -37,25 +40,30 @@ struct Fixture {
   CsoundEngine engine;
   RuntimeScoreOwner owner;
 
-  explicit Fixture(bool stock, const std::string &mixerOrchestra = {}) {
+  explicit Fixture(bool stock, const std::string &mixerOrchestra = {}, bool revisable = false) {
     engine.setThreadPriorityElevationEnabled(false);
-    const std::string source = std::string(R"(sr = 48000
+    std::string source = std::string(R"(sr = 48000
 ksmps = 64
 nchnls = 2
 0dbfs = 1
 ;@blue-score-host-v1
 ;@blue-score-clips-v2
-;@blue-clip-targets
-;@blue-score-shared-v1
-)") + (stock ? ";@blue-score-shared-stock-v1\n" : "") + R"(
+;@blue-clip-targets)") + (revisable ? " 2\n" : "\n") +
+    ";@blue-score-shared-v1\n" + (stock ? ";@blue-score-shared-stock-v1\n" : "") + R"(
 chn_k "retained-control", 3
 chn_k "startup-count", 3
 iBlueStarted chnget "startup-count"
 chnset iBlueStarted + 1, "startup-count"
-instr 2
-  chnset p4, "retained-control"
-endin
 )";
+    if (revisable) {
+      source += ";@blue-live-orchestra-v1\n;@blue-live-orchestra-source 2 64 65 79\ninstr 64\n";
+      source += OrchestraVoicePrefix;
+      source += "aTone oscili 0.125, 440\noutc aTone, aTone\n";
+      source += OrchestraVoiceSuffix;
+    } else {
+      source += "instr 2\nchnset p4, \"retained-control\"\n";
+    }
+    source += "endin\n";
     require(engine.create() && engine.setOption("-+rtaudio=null -odac -d -m0") &&
                 engine.compileOrc(mixerOrchestra + source) &&
                 engine.readScore(mixerOrchestra.empty() ? "f 0 z\n" : "i 1 0 -1\nf 0 z\n"),
@@ -181,10 +189,18 @@ void preserveMixerCallback() {
 }
 
 void explicitExit(bool stock) {
-  Fixture fixture(stock);
+  Fixture fixture(stock, {}, !stock);
   fixture.start();
   if (stock) fixture.play();
-  const auto compiled = fixture.evaluate(1, Language::Orchestra, "instr ExitProbe\nexitnow 0\nendin\n");
+  OrchestraRevisionRequest revision;
+  revision.sessionId = fixture.owner.sessionId;
+  revision.generation = fixture.owner.generation;
+  if (!stock)
+    require(fixture.engine.orchestraRevision(Command::ORCHESTRA_REVISION_STATUS, revision).outcome ==
+                OrchestraOutcome::Ready, "Managed fixture did not install a live Orchestra layout");
+  const auto compiled = fixture.evaluate(1, Language::Orchestra, stock
+      ? "instr ExitProbe\nexitnow 3\nendin\n"
+      : "instr ExitProbe\nexitnow 0\nendin\n");
   require(compiled.disposition == Disposition::Evaluated, compiled.diagnostic);
   require(fixture.evaluate(2, Language::Score, "i \"ExitProbe\" 0 1\n").disposition == Disposition::Submitted,
           "Explicit exit was never sent to Csound");
@@ -193,9 +209,39 @@ void explicitExit(bool stock) {
           "Explicit exit left the terminated project host ready");
   require(fixture.evaluate(3, Language::Score, "i 2 0 1\n").disposition == Disposition::Rejected,
           "Evaluation was sent to the ended performance");
-  if (stock) fixture.engine.stop();
+  fixture.engine.stop();
+  if (!stock) {
+    const auto late = fixture.engine.orchestraRevision(Command::ORCHESTRA_REVISION_STATUS, revision);
+    require(late.outcome == OrchestraOutcome::SessionEnded, "Late Orchestra status did not acknowledge STOP");
+    if (Loader::csoundGetVersion() == 7000)
+      require(late.detail == "The Orchestra session ended",
+              "Late Orchestra status still used the discarded 7.0 layout");
+  }
   fixture.engine.destroy();
   require(fixture.engine.create(), "Could not create a fresh engine after explicit exit");
+}
+
+void synchronousExit(bool stock) {
+  auto fixture = std::make_unique<Fixture>(stock, std::string{}, !stock);
+  fixture->start();
+  // Mimic a control thread different from the owner performing teardown.
+  // CTest bounds the process if a Csound API lock remains held by that thread.
+  const auto exited = std::async(std::launch::async, [&] {
+    return fixture->evaluate(1, Language::Orchestra, "exitnow 3\n");
+  }).get();
+  require(exited.disposition == Disposition::RuntimeFailure && !exited.diagnostic.empty(),
+          "Synchronous exit did not report a failure");
+  waitFor([&] { return !fixture->engine.isRunning(); }, "Synchronous exit left Project Audio running");
+  require(fixture->snapshot().readiness == RuntimeScoreSharedReadiness::HOST_FAULT,
+          "Synchronous exit left the terminated project host ready");
+  const auto state = fixture->engine.getStateSnapshot();
+  require(state.state == EngineLifecycleState::STOPPED && state.stopReason == EngineStopReason::FAILED,
+          "Synchronous exit did not leave a failed engine state");
+  if (Loader::csoundGetVersion() == 7000)
+    require(!state.engineCreated, "The evaluating thread left the ended Csound instance alive");
+  require(fixture->evaluate(2, Language::Score, "i 2 0 1\n").disposition == Disposition::Rejected,
+          "Evaluation was sent after synchronous exit");
+  fixture.reset();
 }
 } // namespace
 
@@ -208,6 +254,8 @@ int main(int argc, char **argv) {
     else if (mode == "stock") evaluatePerformance(true);
     else if (mode == "exit") explicitExit(false);
     else if (mode == "stock-exit") explicitExit(true);
+    else if (mode == "sync-exit") synchronousExit(false);
+    else if (mode == "stock-sync-exit") synchronousExit(true);
     else if (mode == "mixer") {
       if (!liveMixerHostBuilt()) return 77;
       preserveMixerCallback();

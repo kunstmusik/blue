@@ -339,6 +339,13 @@ bool CsoundEngine::create() {
 
 void CsoundEngine::destroyCsoundInstance() {
   if (!csound_) return;
+  // The Score session can outlive STOP so callers can read final receipts.
+  // Remove its references to objects owned by Csound before discarding them.
+  if (runtimeScore_) {
+    runtimeScore_->bindOrchestraPublication(nullptr);
+    runtimeScore_->bindOrchestraLayout(nullptr);
+  }
+  orchestra_.reset();
   discardScoreHost(csound_);
   clearLiveMixerHost(csound_);
   CsoundLoader::csoundDestroy(csound_);
@@ -991,10 +998,10 @@ RuntimeScoreSharedReadiness CsoundEngine::sharedPlaybackReadinessLocked() const 
 
 RuntimeScoreSharedSnapshot CsoundEngine::runtimeScoreSharedSnapshot(const RuntimeScoreSharedRead &request) {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  if (runtimeScore_ && runtimeScore_->isShared()) return runtimeScore_->sharedSnapshot(request);
   RuntimeScoreSharedSnapshot result;
   if (!csound_) return result;
   result.owner.generation = runtimeScoreGeneration_;
-  if (runtimeScore_ && runtimeScore_->isShared()) return runtimeScore_->sharedSnapshot(request);
   if (request.owner.sessionId != 0 && (!runtimeScore_ || request.owner != runtimeScore_->owner())) {
     result.readiness = RuntimeScoreSharedReadiness::STALE_OWNER;
     return result;
@@ -1069,7 +1076,7 @@ ProjectPerformanceReceipt CsoundEngine::evaluateProject(
 
   // Move compiler contention ahead of the park. Instrument preparation may
   // already own the installed instance, and can finish while audio continues.
-  std::lock_guard<std::mutex> compiler(coldInstallMutex_);
+  std::unique_lock<std::mutex> compiler(coldInstallMutex_);
   std::unique_lock<std::mutex> boundary(projectEvaluationMutex_);
   if (projectEvaluationEnded_ || !projectEvaluationFault_.empty()) {
     receipt.diagnostic = "Project Audio ended before evaluation began";
@@ -1089,14 +1096,16 @@ ProjectPerformanceReceipt CsoundEngine::evaluateProject(
   struct ResumeAfterEvaluation {
     std::atomic<bool> &requested;
     std::condition_variable &ready;
-    ~ResumeAfterEvaluation() {
-      requested.store(false, std::memory_order_release);
-      ready.notify_one();
+    void resume() {
+      if (requested.exchange(false, std::memory_order_release))
+        ready.notify_one();
     }
+    ~ResumeAfterEvaluation() { resume(); }
   } resume{projectEvaluationRequested_, projectEvaluationReady_};
 
   lastProjectEvaluationRequest_ = request.identity.request;
   receipt.frame = static_cast<uint64_t>(sampleNumber_.load(std::memory_order_relaxed));
+  bool destroyOnCaller = false;
   std::string fatal;
   try {
     if (request.language == ProjectEvaluateLanguage::Score) {
@@ -1115,6 +1124,7 @@ ProjectPerformanceReceipt CsoundEngine::evaluateProject(
       receipt.disposition = Disposition::RuntimeFailure;
       if (evaluated.compilerResult != csound::CSOUND_SUCCESS &&
           evaluated.compilerResult != csound::CSOUND_ERROR) {
+        destroyOnCaller = evaluated.compilerResult > 0 && CsoundLoader::csoundGetVersion() == 7000;
         fatal = "Csound ended evaluation with code " + std::to_string(evaluated.compilerResult);
       } else if (sampleRate_ != CsoundLoader::csoundGetSr(csound_) ||
                  ksmps_ != CsoundLoader::csoundGetKsmps(csound_) ||
@@ -1143,10 +1153,24 @@ ProjectPerformanceReceipt CsoundEngine::evaluateProject(
     receipt.disposition = Disposition::RuntimeFailure;
     receipt.diagnostic = projectEvaluationFault_;
   }
+
+  if (destroyOnCaller) {
+    // Csound 7.0 can leave API_lock held by this thread after a jump out of
+    // global initialization. End performance without resetting on the
+    // performer, then destroy on the thread that ran the compiler.
+    projectEvaluationDestroyOnCaller_ = true;
+    // Fence a queued Orchestra compiler before releasing coldInstallMutex_.
+    shouldStop_.store(true, std::memory_order_release);
+    resume.resume();
+    boundary.unlock();
+    compiler.unlock();
+    joinPerformThread(false);
+    destroyCsoundInstance();
+  }
   return receipt;
 }
 
-std::string CsoundEngine::waitForProjectEvaluation() {
+std::string CsoundEngine::waitForProjectEvaluation(bool &destroyOnCaller) {
   // No control-side producer can enqueue another write while the player
   // parks. Settle this generation's FIFO without discarding queued gates.
   while (consumePendingChannelBatch()) {}
@@ -1157,6 +1181,7 @@ std::string CsoundEngine::waitForProjectEvaluation() {
     return !projectEvaluationRequested_.load(std::memory_order_acquire);
   });
   projectEvaluationParked_ = false;
+  destroyOnCaller = std::exchange(projectEvaluationDestroyOnCaller_, false);
   return std::exchange(projectEvaluationFault_, {});
 }
 
@@ -1233,7 +1258,8 @@ OrchestraRevisionReceipt CsoundEngine::orchestraRevision(Command command, Orches
   }
   if (!orchestra_) {
     result.outcome = runtimeScore_->isClosed() ? OrchestraOutcome::SessionEnded : OrchestraOutcome::Unsupported;
-    result.detail = "The active performance has no qualified live Orchestra layout";
+    result.detail = runtimeScore_->isClosed() ? "The Orchestra session ended" :
+        "The active performance has no qualified live Orchestra layout";
     return result;
   }
   const OrchestraFences observed{runtimeScore_->orchestraScoreFence(),
@@ -1577,7 +1603,8 @@ void CsoundEngine::performThread() {
   const double sampleRate = CsoundLoader::csoundGetSr(csound_);
   const int ksmps = CsoundLoader::csoundGetKsmps(csound_);
   EngineStopReason stopReason = EngineStopReason::STOP_REQUESTED;
-  bool explicitProjectExit = false;
+  bool destroyOnPerformer = false;
+  bool destroyOnEvaluationCaller = false;
   std::string terminalError;
   int64_t localSample = sampleNumber_.load(std::memory_order_relaxed);
   auto *cpuObservation = performThreadCpuObservation_.get();
@@ -1840,7 +1867,7 @@ void CsoundEngine::performThread() {
     // request arriving after this check also interrupts the stock wait.
     const auto stockWork = stockScore ? stockScoreWork_.load(std::memory_order_acquire) : 0;
     if (projectEvaluationRequested_.load(std::memory_order_acquire)) {
-      terminalError = waitForProjectEvaluation();
+      terminalError = waitForProjectEvaluation(destroyOnEvaluationCaller);
       if (!terminalError.empty()) {
         stopReason = EngineStopReason::FAILED;
         break;
@@ -2054,8 +2081,12 @@ void CsoundEngine::performThread() {
 
     if (result != 0) {
       if (orchestra_) orchestra_->completeBlock(false);
-      explicitProjectExit = runtimeScore_ && runtimeScore_->isShared() &&
-                            result > 0 && (result & kCsoundExitJumpFlag);
+      const bool projectAudio = runtimeScore_ && runtimeScore_->isShared();
+      const bool explicitProjectExit = projectAudio && result > 0 && (result & kCsoundExitJumpFlag);
+      // A jump with a nonzero exit code can arrive as a negative perform
+      // result. Keep any 7.0 Project Audio failure on the Csound owner thread.
+      destroyOnPerformer = projectAudio && (result < 0 || explicitProjectExit) &&
+          CsoundLoader::csoundGetVersion() == 7000;
       if (result < 0 || explicitProjectExit) {
         stopReason = EngineStopReason::FAILED;
         terminalError = explicitProjectExit ? "Csound explicitly ended Project Audio" : "Csound performance failed";
@@ -2109,7 +2140,7 @@ void CsoundEngine::performThread() {
     orchestra_->joinCompiler();
   }
 
-  if (shouldStop_.load(std::memory_order_relaxed)) {
+  if (shouldStop_.load(std::memory_order_relaxed) && !destroyOnPerformer && !destroyOnEvaluationCaller) {
     stopReason = EngineStopReason::STOP_REQUESTED;
   }
 
@@ -2139,7 +2170,8 @@ void CsoundEngine::performThread() {
     terminalChannelWrites_ = {getChannelBindingGeneration(), channelMailbox_->lastConsumed()};
     clearControlChannelCache();
   }
-  if (!preservePerformanceState && csound_ && CsoundLoader::csoundReset) {
+  if (!preservePerformanceState && !destroyOnPerformer && !destroyOnEvaluationCaller &&
+      csound_ && CsoundLoader::csoundReset) {
     std::unique_lock<std::mutex> coldLock(coldInstallMutex_, std::defer_lock);
     if (liveMixer_ && liveMixer_->hasColdBank())
       coldLock.lock();
@@ -2156,7 +2188,7 @@ void CsoundEngine::performThread() {
   // Csound 7.0 leaves its recursive API lock held on an exitnow jump (fixed
   // upstream in a21d398e1). Only this thread can destroy the stopped instance.
   // Wait for the lifecycle owner to exclude other callers and request a join.
-  if (explicitProjectExit && CsoundLoader::csoundGetVersion() == 7000) {
+  if (destroyOnPerformer) {
     std::unique_lock<std::mutex> lock(projectEvaluationMutex_);
     projectEvaluationReady_.wait(lock, [this] { return shouldStop_.load(); });
     lock.unlock();

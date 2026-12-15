@@ -284,7 +284,7 @@ private:
   void applyPendingChannelValues();
   bool consumePendingChannelBatch();
   void wakeStockScore();
-  std::string waitForProjectEvaluation();
+  std::string waitForProjectEvaluation(bool &destroyOnCaller);
   void syncSharedMemoryFromChannels();
   void syncSharedMemoryFromChannels(
       std::shared_ptr<const RuntimeChannelBindingSnapshot> &cachedBindings,
@@ -327,6 +327,7 @@ private:
   std::condition_variable projectEvaluationReady_;
   bool projectEvaluationParked_ = false;
   bool projectEvaluationEnded_ = false;
+  bool projectEvaluationDestroyOnCaller_ = false;
   std::string projectEvaluationFault_;
   uint64_t lastProjectEvaluationRequest_ = 0;
   std::atomic<int64_t> sampleNumber_{0};
