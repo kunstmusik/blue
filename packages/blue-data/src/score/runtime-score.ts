@@ -7,9 +7,15 @@ import { getEffectiveTrackLayerMuteSoloMode } from '../blue-data/csd-disk-prunin
 import { copyMixerRuntimeIdentities, getNchnls } from '../blue-data/csd-parameter-score';
 import type { LiveMixerCompileOptions } from '../mixer/live-mixer-plan';
 import { resolveMixerGateIntent } from '../mixer/mute-solo-policy';
-import { buildRuntimeScoreCSD, type RenderCsdResult } from '../blue-data/csd-policy';
+import {
+  buildRuntimeScoreCSD,
+  buildSharedLiveOnlyCSD,
+  type RenderCsdResult,
+} from '../blue-data/csd-policy';
 import { GenericInstrument } from '../instruments/generic-instrument';
 import type { Instrument } from '../instruments/instrument';
+import type { JavaScriptSession } from '../javascript-runtime';
+import type { JavaRuntimeClientContract } from '../java-runtime';
 import { buildMixerRouteGraph } from '../mixer/mute-solo-policy';
 import { AddProcessor } from '../note-processors/add-processor';
 import { MultiplyProcessor } from '../note-processors/multiply-processor';
@@ -143,6 +149,8 @@ export type SharedScorePreparation =
       readonly startup: RenderCsdResult;
       /** Csound performs the complete embedded Score when this mode is present. */
       readonly scoreSource?: 'csound';
+      /** The startup is for Live input and cannot accept sequenced playback. The host supplies the legacy BLUE_LIVE macros. */
+      readonly liveOnly?: true;
       /** Structural startup dependencies, including mixer routes and excluding mutable values. */
       readonly startupDependencySignature: string;
       /** Gate state of the installed mixer when new unused Track strips were left out of a shared revision. */
@@ -1147,6 +1155,60 @@ export function prepareSharedScore(
       events,
       trackIds: [...original.trackIds],
       instrumentNumbers: compiled.enabledTargets,
+    };
+  } catch (error) {
+    return { eligible: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * Prepares a stopped managed performance when the authored Score needs ordinary playback.
+ * The compiled graph contains startup tables, mixer and instruments, with no detached Score
+ * events or Clip readers. Use the project's ordinary realtime options with the built-in
+ * BLUE_LIVE orchestra and score macros when launching this host.
+ * @param data - Project whose sounding arrangement and mixer will be compiled.
+ * @param options - Host mixer, metering and audio layout observations.
+ * @param session - Host JavaScript session when required by the arrangement.
+ * @param runtimeClient - Host Java adapter when required by the arrangement.
+ * @returns The Live-only host and its applied target catalog, or a scoped diagnostic.
+ */
+export async function prepareSharedLiveOnly(
+  data: BlueData,
+  options: Pick<SharedScoreOptions, 'emitMetering' | 'layoutManifest' | 'liveMixer'> = {},
+  session?: JavaScriptSession,
+  runtimeClient?: JavaRuntimeClientContract | null,
+): Promise<SharedScorePreparation> {
+  try {
+    const { result: startup, startupDependencySignature } = await buildSharedLiveOnlyCSD(
+      data,
+      options.emitMetering ?? false,
+      options.layoutManifest,
+      session,
+      runtimeClient,
+      options.liveMixer,
+    );
+    return {
+      eligible: true,
+      liveOnly: true,
+      startup,
+      startupDependencySignature,
+      startBeat: 0,
+      endBeat: 0,
+      bounded: false,
+      tailSeconds: 0,
+      tempo: [{ beat: 0, bpm: 60, linear: false }],
+      events: [],
+      trackIds: Array.from(data.getScore()).flatMap((group) =>
+        group instanceof TrackLayerGroup ? Array.from(group, (track) => track.getUniqueId()) : [],
+      ),
+      instrumentNumbers: new Set(
+        startup.midiInstrumentTargets.flatMap(({ runtimeInstrumentId }) =>
+          String(runtimeInstrumentId)
+            .split(',')
+            .map((id) => Number(id.trim()))
+            .filter((id) => Number.isSafeInteger(id) && id > 0),
+        ),
+      ),
     };
   } catch (error) {
     return { eligible: false, reason: error instanceof Error ? error.message : String(error) };

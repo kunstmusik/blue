@@ -26,6 +26,9 @@ import { LiveObject } from './live-object';
 import { LiveObjectBins } from './live-object-bins';
 import { CompileData } from '../compile-data';
 import { NoteList } from '../sound-objects/note-list';
+import type { Note } from '../sound-objects/note';
+import { RUNTIME_SCORE_NUMBER } from '../score/runtime-score-provenance';
+import { formatBlueNumber } from '../utilities/number-format';
 import { SoundObject } from '../sound-objects/sound-object';
 import { TimeBehavior } from '../sound-objects/time-behavior';
 import { TimePosition } from '../time/time-position';
@@ -64,6 +67,20 @@ export type TriggerPreparationResult =
       empty: TriggerEmptyResult;
     };
 
+/** One processed Live note in trigger order, ready for resolution against the sounding orchestra. */
+export interface PreparedLiveNote {
+  /** Stable ID of the Live cell that generated this note. */
+  readonly liveObjectId: string;
+  /** Authored Csound instrument name or positive numeric p1, including its fractional instance tag. */
+  readonly instrument: number | string;
+  /** Relative start in seconds after applying Live tempo. */
+  readonly startSeconds: number;
+  /** Signed score duration in seconds. A negative value denotes a held or tied note. */
+  readonly durationSeconds: number;
+  /** Numeric or decoded Csound string values from p4 onward in original order. */
+  readonly pfields: readonly (number | string)[];
+}
+
 /** Generated Csound score and context for one Blue Live trigger request. */
 export interface PreparedScoreBatch {
   /** Stable LiveObject IDs in deterministic column-major target order. */
@@ -74,6 +91,10 @@ export interface PreparedScoreBatch {
   noteCount: number;
   /** Score text; empty only when the generated note count is zero. */
   scoreText: string;
+  /** Complete structured notes in score text order, or an empty array if managed admission is unsupported. */
+  rows: readonly PreparedLiveNote[];
+  /** Reason the whole batch requires score-text semantics outside managed Live input. */
+  managedError?: string;
   /** Exactly `60 / tempo`. */
   tempoScale: number;
   /** The tempo used for scaling. */
@@ -246,6 +267,8 @@ export async function prepareTriggerBatch(
   // only on the isolated copy: set the copied TimeBehavior to NONE so the
   // generated notes preserve their authored timing, then scale by tempo.
   const merged = new NoteList();
+  const rows: PreparedLiveNote[] = [];
+  let managedError: string | undefined;
 
   try {
     for (const target of targets) {
@@ -320,6 +343,17 @@ export async function prepareTriggerBatch(
 
         scaleNotesByTempo(notes, tempoScale);
         merged.merge(notes);
+        if (managedError === undefined) {
+          for (const note of notes) {
+            const prepared = prepareLiveNote(note, target.getUniqueId());
+            if (typeof prepared === 'string') {
+              managedError = prepared;
+              rows.length = 0;
+              break;
+            }
+            rows.push(prepared);
+          }
+        }
       } finally {
         // Restore the copied object's authored TimeBehavior on the isolated copy.
         soundObject.setTimeBehavior(originalTimeBehavior);
@@ -351,10 +385,50 @@ export async function prepareTriggerBatch(
       targetCount: targets.length,
       noteCount,
       scoreText,
+      rows,
+      ...(managedError === undefined ? {} : { managedError }),
       tempoScale,
       tempo,
     },
   };
+}
+
+// Match Csound realtime event strings: an escaped quote becomes a literal
+// quote. Other backslashes, including those in file paths, are passed through.
+function readLiveField(text: string | undefined): number | string | undefined {
+  const field = text?.trim();
+  if (field === undefined) return undefined;
+  if (/^"(?:\\.|[^"\\])*"$/.test(field)) return field.slice(1, -1).replaceAll('\\"', '"');
+  if (!RUNTIME_SCORE_NUMBER.test(field)) return undefined;
+  const number = Number(field);
+  return Number.isFinite(number) ? number : undefined;
+}
+
+function prepareLiveNote(note: Note, liveObjectId: string): PreparedLiveNote | string {
+  const instrument = readLiveField(note.getPField(1));
+  if (
+    instrument === undefined ||
+    instrument === '' ||
+    (typeof instrument === 'number' && instrument < 1)
+  )
+    return `Live cell ${liveObjectId} requires a named or positive numeric instrument in p1.`;
+
+  const startSeconds = note.getStartTime();
+  // Match Note.toScoreText's duration precision so the managed and legacy
+  // paths request the same timing, including short or tied events.
+  const magnitude = Number(formatBlueNumber(note.getSubjectiveDuration()));
+  const durationSeconds = note.isTiedNote() ? -magnitude : magnitude;
+  if (!Number.isFinite(startSeconds) || startSeconds < 0 || !Number.isFinite(durationSeconds))
+    return `Live cell ${liveObjectId} requires finite timing and a nonnegative p2.`;
+
+  const pfields: (number | string)[] = [];
+  for (let index = 4; index <= note.getPCount(); index++) {
+    const value = readLiveField(note.getPField(index));
+    if (value === undefined)
+      return `Live cell ${liveObjectId} requires a number or quoted string in p${index}.`;
+    pfields.push(value);
+  }
+  return { liveObjectId, instrument, startSeconds, durationSeconds, pfields };
 }
 
 /**

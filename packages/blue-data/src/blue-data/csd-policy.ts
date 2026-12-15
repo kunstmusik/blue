@@ -19,6 +19,7 @@ import { isStartupFunctionTable } from '../score/startup-function-table';
 import { Score } from '../score/score';
 import {
   compiledClipTargets,
+  compiledNamedPerformanceTargets,
   recordSharedAutomation,
   sharedPlaybackCompilations,
 } from '../score/runtime-score-provenance';
@@ -62,6 +63,7 @@ import {
   getTempoScore,
   getTempoMapFromScoreText,
   readAudioClipScoreTempo,
+  scanScoreLineComments,
 } from '../utilities/csd-render';
 import { TempoMap } from '../time/tempo-map';
 import {
@@ -207,6 +209,8 @@ interface StandardCSDState {
   runtimeScore: boolean;
   runtimeClips: boolean;
   sharedPlayback: boolean;
+  readonly liveOnly: boolean;
+  readonly midiInstrumentTargets: readonly CompiledMidiInstrumentTarget[];
   sharedAutomationTargets: number[];
   sharedEffectAutomation?: readonly string[];
   liveMixer?: LiveMixerCompileOptions;
@@ -262,6 +266,7 @@ function createStandardCSDState(
   sharedPlayback = false,
   liveMixer?: LiveMixerCompileOptions,
   liveOrchestra?: LiveOrchestraCompileOptions,
+  liveOnly = false,
 ): StandardCSDState {
   if (sharedPlayback) {
     const { validChannels, validBlock } = readPlaybackLayout(blueData);
@@ -288,7 +293,23 @@ function createStandardCSDState(
     sharedPlayback ? liveOrchestra : undefined,
   );
   if (runtimeClips) compiledClipTargets.set(compileData, new Set());
-  if (sharedPlayback) sharedPlaybackCompilations.add(compileData);
+  const reservedSources = reservedLiveOrchestraSources.get(compileData);
+  const midiInstrumentTargets = sharedPlayback
+    ? compileData
+        .getCompiledMidiInstrumentTargets()
+        .filter((target) => !reservedSources?.has(Number(target.runtimeInstrumentId)))
+    : [];
+  if (sharedPlayback) {
+    sharedPlaybackCompilations.add(compileData);
+    const namedTargets = new Map<string, boolean>();
+    for (const target of midiInstrumentTargets) {
+      for (const label of String(target.runtimeInstrumentId).split(',')) {
+        const name = label.trim().replace(/^\+/, '');
+        if (/^[A-Za-z_]\w*$/.test(name)) namedTargets.set(name, false);
+      }
+    }
+    compiledNamedPerformanceTargets.set(compileData, namedTargets);
+  }
   if (sharedPlayback && liveOrchestra) capturedLiveOrchestraBodies.set(compileData, []);
   return {
     blueData,
@@ -296,6 +317,8 @@ function createStandardCSDState(
     runtimeScore,
     runtimeClips,
     sharedPlayback,
+    liveOnly,
+    midiInstrumentTargets,
     sharedAutomationTargets: [],
     liveOrchestraHelpers: new Set(),
     liveMixer: clonedMixer.isEnabled() ? liveMixer : undefined,
@@ -487,6 +510,21 @@ function prepareStandardCSDScoreGeneration(state: StandardCSDState) {
   };
 }
 
+// The compatibility host does not follow authored Score sections or their
+// clocks. Startup table lines in the first section still initialize at zero.
+function takeLiveStartupTables(score: string): string {
+  const tables: string[] = [];
+  let inBlockComment = false;
+  for (const line of score.split(/\r?\n/)) {
+    const scanned = scanScoreLineComments(line, inBlockComment);
+    inBlockComment = scanned.inBlockComment;
+    const statement = scanned.text.trim();
+    if (/^[se](?![a-z_])/i.test(statement)) break;
+    if (isStartupFunctionTable(statement)) tables.push(statement);
+  }
+  return tables.join('\n');
+}
+
 function prepareStandardCSDOrchestraInputs(
   state: StandardCSDState,
   noteList: NoteList,
@@ -552,7 +590,11 @@ function prepareStandardCSDOrchestraInputs(
   const arrangementGlobalSco = clonedArrangement.generateGlobalSco(compileData);
   let tempoMap: TempoMap | null = null;
   // Clips and Blue Live share project startup material, including long-running effects in Global Score.
-  let scoreGlobalPrefix = runtimeScore && !state.runtimeClips ? '' : baseGlobalSco;
+  let scoreGlobalPrefix = state.liveOnly
+    ? takeLiveStartupTables(baseGlobalSco)
+    : runtimeScore && !state.runtimeClips
+      ? ''
+      : baseGlobalSco;
 
   if (!runtimeScore && scoreTempoMap.isEnabled()) {
     tempoMap = scoreTempoMap;
@@ -996,6 +1038,18 @@ function assembleStandardCSDResult(
     );
     inputs = { ...inputs, liveMixer: { ...inputs.liveMixer, routing } };
   }
+  const namedTargets = [...(compiledNamedPerformanceTargets.get(compileData) ?? [])]
+    .filter(([, emitted]) => emitted)
+    .map(([name]) => name);
+  const numericTargets = compiledClipTargets.get(compileData);
+  const midiInstrumentTargets = state.midiInstrumentTargets.filter((target) =>
+    String(target.runtimeInstrumentId)
+      .split(',')
+      .some((label) => {
+        const id = label.trim().replace(/^\+/, '');
+        return /^[1-9]\d*$/.test(id) ? numericTargets?.has(Number(id)) : namedTargets.includes(id);
+      }),
+  );
   const projectInfo = buildProjectInfo(blueData);
 
   const csdText =
@@ -1009,6 +1063,7 @@ function assembleStandardCSDResult(
         [';@blue-clip-targets', ...compiledClipTargets.get(compileData)!].join(' ')
       : '') +
     (state.sharedPlayback ? '\n;@blue-score-shared-v1' : '') +
+    (namedTargets.length ? `\n;@blue-project-performance-targets ${namedTargets.join(' ')}` : '') +
     (state.sharedAutomationTargets.length
       ? `\n;@blue-shared-automation-targets ${state.sharedAutomationTargets.join(' ')}`
       : '') +
@@ -1040,7 +1095,7 @@ function assembleStandardCSDResult(
       ...(liveOrchestraUnavailable ? { liveOrchestraUnavailable } : {}),
       parameters: inputs.allParameters,
       stringChannels: inputs.allStringChannels,
-      midiInstrumentTargets: [],
+      midiInstrumentTargets,
       blueX7Bindings: compileData.getBlueX7Bindings(),
       meterBindingMap:
         actualEmitMetering && clonedMixer.isEnabled()
@@ -1441,6 +1496,29 @@ export function buildRuntimeClipCSDAsync(
   }));
 }
 
+/** Builds a managed host for stopped Live performance without generating the authored timeline. */
+export function buildSharedLiveOnlyCSD(
+  data: BlueData,
+  emitMetering: boolean,
+  layoutManifest: AudioLayoutManifest | null | undefined,
+  session?: JavaScriptSession,
+  runtimeClient?: JavaRuntimeClientContract | null,
+  liveMixer?: LiveMixerCompileOptions,
+) {
+  return buildStandardCSDWithRuntimeAsync(
+    data,
+    'realtime',
+    session,
+    runtimeClient,
+    emitMetering,
+    layoutManifest,
+    undefined,
+    liveMixer,
+    undefined,
+    true,
+  );
+}
+
 async function buildStandardCSDWithRuntimeAsync(
   blueData: BlueData,
   profile: CsdRenderProfile,
@@ -1451,6 +1529,7 @@ async function buildStandardCSDWithRuntimeAsync(
   generateClips?: ClipGeneration,
   liveMixer?: LiveMixerCompileOptions,
   liveOrchestra?: LiveOrchestraCompileOptions,
+  liveOnly = false,
 ) {
   const state = createStandardCSDState(
     blueData,
@@ -1459,11 +1538,12 @@ async function buildStandardCSDWithRuntimeAsync(
     runtimeClient,
     emitMetering,
     layoutManifest,
-    !!generateClips,
-    !!generateClips,
-    false,
+    !!generateClips || liveOnly,
+    !!generateClips || liveOnly,
+    liveOnly,
     liveMixer,
     liveOrchestra,
+    liveOnly,
   );
   let generationError: unknown = null;
   const logPrefix = profile === 'disk' ? '[BlueData.toDiskCSDAsync]' : '[BlueData.toCSDAsync]';
@@ -1472,7 +1552,7 @@ async function buildStandardCSDWithRuntimeAsync(
     const scoreOptions = prepareStandardCSDScoreGeneration(state);
     let noteList = new NoteList();
     if (generateClips) generateClips(state.compileData, scoreOptions);
-    else
+    else if (!liveOnly)
       noteList = await getBlueDataState(blueData).score.generateForCSDAsync(
         state.compileData,
         state.startTime,

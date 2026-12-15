@@ -95,6 +95,7 @@ export {
   collectSharedScoreAudioReaders,
   prepareRuntimeScore,
   prepareSharedScore,
+  prepareSharedLiveOnly,
   prepareSharedStockScore,
 } from './score/runtime-score';
 export type { RuntimeTrackTarget } from './score/runtime-score-provenance';
@@ -644,6 +645,7 @@ export {
 export type {
   TriggerPreparationResult,
   PreparedScoreBatch,
+  PreparedLiveNote,
   TriggerEmptyResult,
   TriggerPreparationFailure,
   TriggerPreparationFailureCode,

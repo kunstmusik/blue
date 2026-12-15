@@ -5,6 +5,10 @@ import { GenericInstrument } from './instruments/generic-instrument';
 import { OpcodeDefinition } from './opcodes/opcode-definition';
 import { Channel } from './mixer/channel';
 import { Send } from './mixer/send';
+import { GenericScore } from './sound-objects/generic-score';
+import { PolyObject } from './sound-objects/poly-object';
+import { prepareSharedLiveOnly, prepareSharedScore } from './score/runtime-score';
+import { TrackLayerGroup } from './score/track/track-layer-group';
 
 function createProjectWithInstrument(): BlueData {
   const data = new BlueData();
@@ -250,5 +254,105 @@ describe('Blue Live mixer optimization parity (Spec 118 T021)', () => {
     const result = data.toBlueLiveCSD();
     const gates = result.mixerGateBindings?.gates ?? [];
     expect(gates.map((gate) => gate.ordinal)).toEqual(gates.map((_gate, index) => index));
+  });
+});
+
+describe('shared project audio preparation', () => {
+  it('compiles numeric and named enabled targets in a zero-Track shared session', () => {
+    const data = createProjectWithInstrument();
+    const named = new GenericInstrument();
+    named.setText('out 0');
+    const disabled = new GenericInstrument();
+    disabled.setText('out 0');
+    data.getArrangement().addInstrument(named, 'Bell');
+    data.getArrangement().addInstrument(disabled, 'Disabled');
+    data.getArrangement().updateAssignment('Disabled', { enabled: false });
+
+    const result = prepareSharedScore(data);
+    expect(result.eligible).toBe(true);
+    if (!result.eligible) return;
+    expect(result.events).toEqual([]);
+    expect(result.trackIds).toEqual([]);
+    expect(result.startup.csdText).toContain(';@blue-project-performance-targets Bell');
+    expect(result.startup.csdText).toMatch(/instr Bell[^\n]*\n[\s\S]*?blueSharedVoice/);
+    expect(result.startup.midiInstrumentTargets).toEqual([
+      { kind: 'orchestra', assignmentId: '1', runtimeInstrumentId: '1' },
+      { kind: 'orchestra', assignmentId: 'Bell', runtimeInstrumentId: 'Bell' },
+    ]);
+  });
+
+  it('keeps stable Track MIDI identities in both shared preparations and excludes dormant reservations', async () => {
+    const data = createProjectWithInstrument();
+    const local = new GenericInstrument();
+    local.setText('aOut init 0\nblueMixerOut aOut');
+    const dormant = new GenericInstrument();
+    dormant.setText('aOut init 0\nblueMixerOut aOut');
+    data.getArrangement().addInstrument(dormant, '2');
+    data.getArrangement().updateAssignment('2', { enabled: false });
+    const group = new TrackLayerGroup();
+    data.getScore().push(group);
+    const track = group.newLayerAt(0);
+    track.setInstrument(local);
+    const shared = prepareSharedScore(data, {
+      liveOrchestra: { coldSources: true, coldTrackSources: true },
+    });
+    const stopped = await prepareSharedLiveOnly(data);
+    const expected = data.toBlueLiveCSD().midiInstrumentTargets;
+    expect(expected).toContainEqual(
+      expect.objectContaining({
+        kind: 'track',
+        trackId: track.getUniqueId(),
+      }),
+    );
+    for (const prepared of [shared, stopped]) {
+      expect(prepared).toMatchObject({
+        eligible: true,
+        startup: { midiInstrumentTargets: expected },
+        trackIds: [track.getUniqueId()],
+      });
+    }
+  });
+
+  it('starts only compatibility infrastructure once and uses the ordinary realtime project settings', async () => {
+    const data = createProjectWithInstrument();
+    data.getProjectProperties().sampleRate = '88200';
+    data.getProjectProperties().advancedSettings = '--omacro:fromProject=1';
+    const live = data.getLiveData();
+    live.setCommandLine('-odiscarded --omacro:fromLive=1');
+    live.setCommandLineEnabled(true);
+    live.setCommandLineOverride(true);
+    live.setLiveCodeText('giSavedCode init 97');
+    data.getGlobalOrcSco().setGlobalOrc('giStartup init 17');
+    data.getGlobalOrcSco().setGlobalSco('f15 0 16 10 1\ni1 0 1 200 343\ns\nf63 0 16 10 1');
+    const instr = new BlueSynthBuilder();
+    instr.setInstrumentText('out 0');
+    instr.setAlwaysOnInstrumentText('aMonitor oscili 0.25, 220\nblueMixerOut aMonitor');
+    data.getArrangement().addInstrument(instr, '2');
+    const score = new GenericScore();
+    score.setScoreText('i1 0 1 401337 120');
+    (data.getScore()[0] as PolyObject)[0]!.push(score);
+
+    const before = data.saveToString();
+    expect(prepareSharedScore(data).eligible).toBe(false);
+    const prepared = await prepareSharedLiveOnly(data);
+    expect(prepared).toMatchObject({ eligible: true, liveOnly: true, events: [], trackIds: [] });
+    if (!prepared.eligible) return;
+    const csd = prepared.startup.csdText;
+    expect(csd).toMatch(/sr=88200/);
+    expect(csd).toContain(';@blue-score-shared-v1');
+    expect(csd).not.toMatch(
+      /;@blue-score-shared-stock-v1|blueAllNotesOff|fromLive|giSavedCode|401337|200 343/,
+    );
+    expect(csd.match(/giStartup init 17/g)).toHaveLength(1);
+    expect(csd.match(/f15 0 16 10 1/g)).toHaveLength(1);
+    expect(csd).not.toContain('f63');
+    expect(csd.match(/^i3[\t ]+0(?:\.0)?[\t ]+-1$/gm)).toHaveLength(1);
+    expect(data.getProjectProperties().getRealtimeCsoundOptions()).toContain(
+      '--omacro:fromProject=1',
+    );
+    expect(data.getProjectProperties().getRealtimeCsoundOptions()).not.toContain(
+      '--omacro:fromLive=1',
+    );
+    expect(data.saveToString()).toBe(before);
   });
 });

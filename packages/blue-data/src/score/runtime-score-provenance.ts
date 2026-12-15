@@ -7,6 +7,9 @@ import type { NoteList } from '../sound-objects/note-list';
 // Numeric targets emitted into this transient Clips orchestra. Named helpers still compile normally.
 export const compiledClipTargets = new WeakMap<CompileData, Set<number>>();
 export const sharedPlaybackCompilations = new WeakSet<CompileData>();
+// Authored named definitions get captured by the same callback as numeric
+// shared voices. Absence from the map identifies generated helpers.
+export const compiledNamedPerformanceTargets = new WeakMap<CompileData, Map<string, boolean>>();
 
 export const MAX_RUNTIME_SCORE_EVENTS = 8192;
 export const MAX_RUNTIME_SCORE_PFIELDS = 32_767;

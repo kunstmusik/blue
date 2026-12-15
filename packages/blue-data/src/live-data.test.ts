@@ -121,6 +121,30 @@ describe('LiveData XML round-trip', () => {
     expect(loaded.isCommandLineOverride()).toBe(true);
   });
 
+  it('uses the Java historical flag rule even when only one flag was authored', () => {
+    const xml = Element.parse(`<liveData>
+      <commandLine>  csound -d  </commandLine>
+      <commandLineOverride>true</commandLineOverride>
+    </liveData>`);
+    const loaded = LiveData.loadFromXML(xml);
+    expect(loaded.getCommandLine()).toBe('  csound -d  ');
+    expect(loaded.isCommandLineEnabled()).toBe(false);
+    expect(loaded.isCommandLineOverride()).toBe(true);
+    expect(LiveData.loadFromXML(loaded.saveAsXML()).saveAsXML().toXml()).toBe(
+      loaded.saveAsXML().toXml(),
+    );
+  });
+
+  it.each([
+    ['<commandLineEnabled>perhaps</commandLineEnabled>', /commandLineEnabled/],
+    ['<repeat>0</repeat>', /repeat/],
+    ['<futureTrigger>13</futureTrigger>', /futureTrigger/],
+  ])('rejects unsupported or malformed Live settings %s', (content, diagnostic) => {
+    expect(() => LiveData.loadFromXML(Element.parse(`<liveData>${content}</liveData>`))).toThrow(
+      diagnostic,
+    );
+  });
+
   it('deep copies all fields independently', () => {
     const original = new LiveData();
     original.setTempo(140);

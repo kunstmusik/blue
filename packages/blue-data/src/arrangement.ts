@@ -19,6 +19,7 @@ import { Channel } from './mixer/channel';
 import { Tables } from './tables';
 import {
   compiledClipTargets,
+  compiledNamedPerformanceTargets,
   isRuntimeScoreGeneration,
   sharedPlaybackCompilations,
 } from './score/runtime-score-provenance';
@@ -223,18 +224,24 @@ export class Arrangement {
       exit = '';
     const targets = compiledClipTargets.get(compileData);
     if (targets) {
+      const namedTargets = compiledNamedPerformanceTargets.get(compileData);
+      let dispatchable = false;
       for (const label of ia.arrangementId.split(',')) {
         const id = label.trim();
         if (/^[1-9]\d*$/.test(id)) {
           targets.add(Number(id));
-          if (sharedPlaybackCompilations.has(compileData)) {
-            entry =
-              'iBlueSharedClock = p2\niBlueSharedDuration = p3\np2, p3 blueSharedVoice p1, iBlueSharedClock, iBlueSharedDuration\n';
-            exit = 'p2, p3 blueSharedTime iBlueSharedClock, iBlueSharedDuration\n';
-          } else {
-            entry = 'blueClipVoice p1\n';
-          }
+          dispatchable = true;
+        } else if (namedTargets?.has(id.replace(/^\+/, ''))) {
+          namedTargets.set(id.replace(/^\+/, ''), true);
+          dispatchable = true;
         }
+      }
+      if (dispatchable && sharedPlaybackCompilations.has(compileData)) {
+        entry =
+          'iBlueSharedClock = p2\niBlueSharedDuration = p3\np2, p3 blueSharedVoice p1, iBlueSharedClock, iBlueSharedDuration\n';
+        exit = 'p2, p3 blueSharedTime iBlueSharedClock, iBlueSharedDuration\n';
+      } else if (dispatchable) {
+        entry = 'blueClipVoice p1\n';
       }
     } else if (isRuntimeScoreGeneration(compileData)) {
       entry = `;@blue-score-voice ${ia.arrangementId}\n`;
