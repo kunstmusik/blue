@@ -32,6 +32,8 @@ import {
   useProjectStore,
 } from '../stores/project-store';
 import { usePlaybackStore } from '../stores/playback-store';
+import { useBlueLiveStore } from '../stores/blue-live-store';
+import type { SharedPlaybackStatus } from '../../shared/clip-playback';
 import { meterStore } from '../stores/meter-store';
 import { useUIStore } from '../stores/ui-store';
 import { useOutputStore } from '../stores/output-store';
@@ -147,8 +149,8 @@ describe('useIPCListeners', () => {
     onGeneratedCsdError: vi.fn((cb: (...args: unknown[]) => void) =>
       addListener(listeners, 'generated-csd-error', cb),
     ),
-    onBlueLiveStatus: vi.fn((cb: (...args: unknown[]) => void) =>
-      addListener(listeners, 'blue-live-status', cb),
+    onSharedPlaybackStatus: vi.fn((cb: (...args: unknown[]) => void) =>
+      addListener(listeners, 'shared-playback-status', cb),
     ),
     onRenderOperationStatus: vi.fn((cb: (...args: unknown[]) => void) =>
       addListener(listeners, 'render-operation-status', cb),
@@ -182,6 +184,8 @@ describe('useIPCListeners', () => {
     setProjectHistoryProjection(null);
     useScoreSelectionStore.getState().clearSelection();
     usePlaybackStore.getState().reset();
+    useBlueLiveStore.setState({ sequence: undefined });
+    useBlueLiveStore.getState().reset();
     useUIStore.getState().setActivePanel('welcome');
     useSettingsStore.setState({
       enginePath: 'blue-engine',
@@ -270,6 +274,49 @@ describe('useIPCListeners', () => {
     expect(getListenerCount(listeners, 'project-closed')).toBe(0);
     expect(getListenerCount(listeners, 'playback-status')).toBe(0);
     expect(getListenerCount(listeners, 'save-complete')).toBe(0);
+  });
+
+  it('projects Project Audio into Blue Live only for the loaded document and newest sequence', async () => {
+    await act(async () => root.render(<Harness />));
+
+    const loaded = listeners.get('project-loaded')!.values().next().value!;
+    const publish = listeners.get('shared-playback-status')!.values().next().value!;
+    blueAPI.readProjectHistory.mockRejectedValueOnce(new Error('No history'));
+    blueAPI.readProjectHistoryEntries.mockRejectedValueOnce(new Error('No history'));
+    act(() => loaded({ sessionId: 7, documentId: 'current', title: 'Current' }));
+    const ready: SharedPlaybackStatus = {
+      sequence: '10',
+      available: true,
+      fence: {
+        documentId: 'current',
+        sessionId: 7,
+        documentRevision: 5,
+        generation: '3',
+        runToken: '0',
+        appliedRevision: '0',
+      },
+      desired: 'alwaysOn',
+      effective: 'alwaysOn',
+      readiness: 'ready',
+      transport: 'stopped',
+      inputReady: true,
+      repeatArmed: true,
+      inputEpoch: '2',
+      scoreParticipating: false,
+      tracks: [],
+    };
+    act(() => publish(ready));
+    expect(useBlueLiveStore.getState()).toMatchObject({
+      running: true,
+      sessionId: 3,
+      inputEpoch: '2',
+      repeatArmed: true,
+    });
+
+    act(() => publish({ ...ready, sequence: '11', inputReady: false, readiness: 'off' }));
+    act(() => publish(ready));
+    act(() => publish({ ...ready, sequence: '12', fence: { ...ready.fence!, sessionId: 6 } }));
+    expect(useBlueLiveStore.getState()).toMatchObject({ running: false, sequence: '11' });
   });
 
   it('stores a missing-audio session from project-loaded and clears loading state', () => {

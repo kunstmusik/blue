@@ -6,7 +6,7 @@ import type {
 import type { ProjectPerformance } from './project-performance';
 
 /** Release the exact press after focus, instrument definition, or channel changes. */
-export class LiveNoteAdapter {
+export class ProjectMidiInput {
   private held = new Map<string, bigint>();
   constructor(private readonly input: ProjectPerformance) {}
   clear() {
@@ -23,11 +23,7 @@ export class LiveNoteAdapter {
     request: BlueLiveNoteTriggerRequest,
     current: () => boolean,
   ): Promise<BlueLiveNoteTriggerResult> {
-    if (
-      !this.input.isRunning() ||
-      (request.liveSessionId !== undefined &&
-        request.liveSessionId !== this.input.getStatus().sessionId)
-    )
+    if (!this.input.isRunning() || request.liveSessionId !== this.input.getStatus().sessionId)
       return { ok: false, message: 'Project audio changed.' };
     if (request.inputEpoch !== this.input.cancellationEpoch.toString())
       return { ok: false, message: 'Project Audio input changed.' };

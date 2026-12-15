@@ -1,3 +1,13 @@
+// @vitest-environment jsdom
+
+import { EditorState } from '@codemirror/state';
+import type { EditorView } from '@codemirror/view';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { toast } from 'sonner';
+import type { SharedPlaybackStatus } from '../../shared/clip-playback';
+import { createJavaBlueCsoundEditorMenuItems } from '../components/workbench/panels/editors/csound-editor-menu';
+import { useCodeEvaluation } from '../components/workbench/panels/editors/use-code-evaluation';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   createEvaluateCodeKeyBindings,
@@ -54,8 +64,6 @@ describe('Cmd-Return shortcut tests (T076)', () => {
   });
 });
 
-import { EditorState } from '@codemirror/state';
-import type { EditorView } from '@codemirror/view';
 it('preserves the selection, line and complete orchestra block verbatim', () => {
   const doc = '  instr 4\n  a1 init 0  \n endin  ';
   const state = EditorState.create({ doc, selection: { anchor: 15 } });
@@ -77,4 +85,68 @@ it('never evaluates an IME confirmation even if a command binding is dispatched'
     binding.run!({ composing: true, state: EditorState.create({ doc: 'instr 1' }) } as EditorView),
   ).toBe(false);
   expect(submit).not.toHaveBeenCalled();
+});
+
+it('makes Evaluate available with powered audio and reports one failed submission', async () => {
+  const status: SharedPlaybackStatus = {
+    sequence: '1',
+    available: true,
+    desired: 'renderOnPlay',
+    effective: 'renderOnPlay',
+    fence: {
+      documentId: 'evaluation',
+      sessionId: 7,
+      documentRevision: 0,
+      generation: '9',
+      runToken: '0',
+      appliedRevision: '0',
+    },
+    readiness: 'ready',
+    transport: 'stopped',
+    scoreParticipating: false,
+    evaluationReady: true,
+    tracks: [],
+  };
+  const evaluateCode = vi.fn(async () => ({
+    ok: false,
+    disposition: 'runtime-failure',
+    message: 'Csound rejected the code.',
+  }));
+  const getSharedPlaybackStatus = vi.fn(async () => status);
+  const report = vi.spyOn(toast, 'error').mockImplementation(() => 'evaluation-error');
+  vi.stubGlobal('blueAPI', { getSharedPlaybackStatus, evaluateCode });
+
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  let evaluation: ReturnType<typeof useCodeEvaluation> | undefined;
+  function Harness() {
+    evaluation = useCodeEvaluation('orc', 'BlueLiveLiveCodeTab');
+    return null;
+  }
+  const menuCommand = () =>
+    createJavaBlueCsoundEditorMenuItems({
+      showEvaluateCode: true,
+      evaluateCodeEnabled: evaluation?.evaluateCodeEnabled,
+    }).find(({ id }) => id === 'evaluate-code');
+  try {
+    expect(menuCommand()).toMatchObject({ disabled: true });
+    await act(async () => root.render(<Harness />));
+    expect(menuCommand()).toMatchObject({ disabled: false });
+    expect(evaluateCode).not.toHaveBeenCalled();
+    const original = '  instr 11\r\n  endin  ';
+    await act(async () => evaluation?.onEvaluateCode(original));
+    expect(evaluateCode).toHaveBeenCalledExactlyOnceWith({
+      requestId: expect.any(Number),
+      editorKind: 'orc',
+      sourcePanelId: 'BlueLiveLiveCodeTab',
+      text: original,
+      fence: status.fence,
+      ordinary: false,
+    });
+    expect(report).toHaveBeenCalledExactlyOnceWith('Csound rejected the code.');
+  } finally {
+    act(() => root.unmount());
+    report.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });

@@ -27,8 +27,8 @@ export default function LiveCodeTab(): React.ReactElement {
           color: 'var(--color-app-text-muted)',
         }}
       >
-        To evaluate orchestra text in Live Code, stop any Score or Clips playback and start Blue
-        Live.
+        Turn on Project Audio to evaluate Live Code. Your code can change or stop music while Score
+        and Clips play.
       </div>
       <div style={{ flex: 1, minHeight: '240px' }}>
         <SelectedCodeEditor
@@ -56,7 +56,7 @@ export default function LiveCodeTab(): React.ReactElement {
           color: 'var(--color-app-text-subtle)',
         }}
       >
-        Shortcut: Cmd/Ctrl-Enter evaluates the current line or enclosing block.
+        Press Cmd/Ctrl+Enter to evaluate the selection, current line or enclosing block.
       </div>
     </div>
   );

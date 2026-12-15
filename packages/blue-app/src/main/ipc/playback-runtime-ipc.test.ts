@@ -233,7 +233,6 @@ describe('playback/runtime IPC registrar', () => {
     const handlers = createHandlerRecord(HANDLER_CHANNELS);
     const eventTargets: string[] = [];
     handlers['toggle-play'] = vi.fn(async () => ({ started: false, reason: 'render-active' }));
-    handlers['blue-live:get-status'] = vi.fn(() => ({ state: 'idle' }));
     handlers['repl-console:evaluate'] = vi.fn((_event, request) => ({
       ok: true,
       value: request.code,
@@ -258,7 +257,7 @@ describe('playback/runtime IPC registrar', () => {
       started: false,
       reason: 'render-active',
     });
-    expect(ipcMain.handlers.get('blue-live:get-status')?.({})).toEqual({ state: 'idle' });
+    expect(ipcMain.handlers.has('blue-live:get-status')).toBe(false);
     expect(ipcMain.handlers.get('repl-console:evaluate')?.({}, { code: '2 + 2' })).toEqual({
       ok: true,
       value: '2 + 2',

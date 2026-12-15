@@ -164,14 +164,6 @@ import {
 import type { MeterBindingMapPayload, MeterFramePayload } from '../shared/meter-types';
 import type { EngineOutputPayload } from '../shared/io-provider';
 import { isAudioLayoutErrorPayload, type AudioLayoutDiagnostic } from '../shared/audio-layout';
-import { isBlueLiveStatusSnapshot, type BlueLiveStatusSnapshot } from '../shared/blue-live-status';
-
-function decodeBlueLiveStatusSnapshot(value: unknown): BlueLiveStatusSnapshot {
-  if (!isBlueLiveStatusSnapshot(value)) {
-    throw new Error('Invalid Blue Live status payload');
-  }
-  return value;
-}
 import {
   REPL_CONSOLE_CLOSE_CHANNEL,
   REPL_CONSOLE_EVALUATE_CHANNEL,
@@ -1446,17 +1438,6 @@ contextBridge.exposeInMainWorld('blueAPI', {
       request,
       fence,
     ) as Promise<LegacyBlueLiveTriggerResult>,
-  getBlueLiveStatus: async () =>
-    decodeBlueLiveStatusSnapshot(await ipcRenderer.invoke('blue-live:get-status')),
-  onBlueLiveStatus: (callback: (snapshot: BlueLiveStatusSnapshot) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, snapshot: unknown) => {
-      if (isBlueLiveStatusSnapshot(snapshot)) callback(snapshot);
-    };
-    ipcRenderer.on('blue-live-status', handler);
-    return () => {
-      ipcRenderer.removeListener('blue-live-status', handler);
-    };
-  },
 
   // Settings
   openSettingsWindow: () => ipcRenderer.invoke('settings:open'),

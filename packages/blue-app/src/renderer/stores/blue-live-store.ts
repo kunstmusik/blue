@@ -1,5 +1,4 @@
 import { create } from 'zustand';
-import type { AudioLayoutDiagnostic } from '../../shared/audio-layout';
 import type { BlueLiveStatus, BlueLiveStatusSnapshot } from '../../shared/blue-live-status';
 
 /**
@@ -23,7 +22,6 @@ interface BlueLiveState {
   repeatArmed: boolean;
   inputEpoch: string;
   projectRevision: number | null;
-  layoutDiagnostic: AudioLayoutDiagnostic | null;
   initialized: boolean;
   trigger: BlueLiveTriggerFeedback;
 }
@@ -52,7 +50,6 @@ const initialState: BlueLiveState = {
   repeatArmed: false,
   inputEpoch: '1',
   projectRevision: null,
-  layoutDiagnostic: null,
   initialized: false,
   trigger: initialTrigger,
 };
@@ -80,7 +77,6 @@ export const useBlueLiveStore = create<BlueLiveStore>((set) => ({
         repeatArmed: snapshot.repeatArmed ?? false,
         inputEpoch: snapshot.inputEpoch ?? '1',
         projectRevision: snapshot.projectRevision ?? null,
-        layoutDiagnostic: snapshot.layoutDiagnostic ?? null,
         initialized: true,
         trigger:
           state.sessionId !== snapshot.sessionId ||

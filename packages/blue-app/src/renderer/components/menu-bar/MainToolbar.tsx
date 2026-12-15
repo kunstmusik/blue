@@ -211,7 +211,7 @@ export default function MainToolbar(): React.ReactElement {
         <ToolbarDisplays />
       </div>
       <div className="row-start-3 min-w-0 justify-self-end min-[700px]:col-start-2 min-[700px]:row-start-2 min-[1190px]:col-start-3 min-[1190px]:row-start-1">
-        <ToolbarBlueLive />
+        <ToolbarBlueLive sessionId={audio?.inputReady && fence ? Number(fence.generation) : null} />
       </div>
     </header>
   );

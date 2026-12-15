@@ -231,6 +231,8 @@ describe('Blue Live panel tab render tests (T045)', () => {
       root.render(<LiveCodeTab />);
     });
     expect(container.textContent).toContain('Live Code');
+    expect(container.textContent).toContain('Project Audio');
+    expect(container.textContent).not.toMatch(/stop any Score|start Blue Live/i);
   });
 
   it.each([

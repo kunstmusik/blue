@@ -1,3 +1,5 @@
+import { liveStatus } from '../../shared/blue-live-status';
+import type { SharedPlaybackStatus } from '../../shared/clip-playback';
 import { isTerminalRuntimeScoreTransport } from '../../shared/runtime-score-playback';
 import { clearWaveformCache } from '../components/workbench/panels/score/bar-renderers/waveform-cache';
 import { clearAudioFileDurationCache } from '../components/workbench/panels/score/layer-groups/audio-file-duration-cache';
@@ -223,23 +225,28 @@ export function useIPCListeners(): void {
       });
     };
 
-    let liveRead = 0;
-    function refreshLiveStatus() {
-      const read = ++liveRead;
-      void window.blueAPI.getBlueLiveStatus?.().then(
-        (snapshot) => {
-          if (liveRead === read && snapshot) setBlueLiveStatus(snapshot);
+    let audioRead = 0;
+    function applyProjectAudioStatus(status: SharedPlaybackStatus) {
+      acceptSharedPlaybackStatus(status);
+      if (usePlaybackStore.getState().sharedPlaybackStatus === status)
+        setBlueLiveStatus(liveStatus(status));
+    }
+
+    function refreshProjectAudioStatus() {
+      const read = ++audioRead;
+      void window.blueAPI.getSharedPlaybackStatus?.().then(
+        (status) => {
+          if (audioRead === read) applyProjectAudioStatus(status);
         },
         () => {},
       );
     }
-    refreshLiveStatus();
+
     const unsubProjectLoaded = window.blueAPI.onProjectLoaded((info) => {
       clearWaveformCache();
       clearAudioFileDurationCache();
       resetPlayback();
       resetBlueLive();
-      refreshLiveStatus();
       pendingRuntimeOutcomes.clear();
       useScoreSelectionStore.getState().clearSelection();
       // Runtime outcomes belong to a document lifetime. Clear them before
@@ -250,6 +257,7 @@ export function useIPCListeners(): void {
       setProjectHistoryEntries(null);
       publishFocusedHistoryAvailability(null);
       setProjectInfo(info);
+      refreshProjectAudioStatus();
       // Re-register this context's history participant against the freshly
       // loaded document lifetime.
       void window.blueAPI
@@ -312,7 +320,7 @@ export function useIPCListeners(): void {
       clearWaveformCache();
       clearAudioFileDurationCache();
       resetPlayback();
-      ++liveRead;
+      ++audioRead;
       resetBlueLive();
       meterStore.reset();
       pendingRuntimeOutcomes.clear();
@@ -348,10 +356,9 @@ export function useIPCListeners(): void {
         meterStore.reset();
       }
     });
-    const unsubSharedPlaybackStatus = window.blueAPI.onSharedPlaybackStatus?.(
-      acceptSharedPlaybackStatus,
-    );
-    void window.blueAPI.getSharedPlaybackStatus?.().then(acceptSharedPlaybackStatus, () => {});
+    const unsubSharedPlaybackStatus =
+      window.blueAPI.onSharedPlaybackStatus?.(applyProjectAudioStatus);
+    refreshProjectAudioStatus();
 
     const unsubPlaybackClock = window.blueAPI.onPlaybackClock((clock) => {
       acceptPlaybackClock(clock);
@@ -438,15 +445,6 @@ export function useIPCListeners(): void {
       toast.error(
         `CSD generation failed: ${layoutDiagnostic ? formatAudioLayoutDiagnostic(layoutDiagnostic) : error}`,
       );
-    });
-
-    const unsubBlueLiveStatus = window.blueAPI.onBlueLiveStatus((snapshot) => {
-      setBlueLiveStatus(snapshot);
-      if (snapshot.status === 'error' && snapshot.layoutDiagnostic) {
-        toast.error(formatAudioLayoutDiagnostic(snapshot.layoutDiagnostic), {
-          id: `blue-live-layout-${snapshot.sessionId}`,
-        });
-      }
     });
 
     // Acknowledge project-document-updated broadcasts from the main process.
@@ -633,8 +631,7 @@ export function useIPCListeners(): void {
       unsubEngineRecoveryStatus?.();
       unsubCsd();
       unsubCsdErr();
-      ++liveRead;
-      unsubBlueLiveStatus();
+      ++audioRead;
       unsubProjectDocumentUpdated?.();
       unsubRuntimeOutcome?.();
       unsubPrepareBoundary?.();

@@ -180,7 +180,7 @@ import {
   transferProjectEditorIdentities,
 } from '../shared/project-editor/identity';
 import { syncRuntimeChannel } from './runtime-channel-sync';
-import { LiveNoteAdapter } from './blue-live-engine';
+import { ProjectMidiInput } from './project-midi-input';
 import { liveStatus } from '../shared/blue-live-status';
 import { PianoRollAuditions, resolveRollNote } from './piano-roll-audition';
 import type { ProjectPerformance } from './project-performance';
@@ -1358,7 +1358,6 @@ const sharedProjectPlayback = new SharedProjectPlayback({
     if (projection !== lastLiveProjection) {
       lastLiveProjection = projection;
       if (!live.running) blueLiveTriggerController?.stopRepeatSchedule();
-      broadcastToWorkbenchWindows('blue-live-status', live);
       publishTrackEditorRuntimeStatus();
     }
     sendProjectAudioStatusToSettings(status);
@@ -5672,7 +5671,7 @@ ipcRegistration.handle(
 
 // ─── Blue Live IPC Handlers ───
 
-const liveNotes = new WeakMap<ProjectPerformance, LiveNoteAdapter>();
+const liveNotes = new WeakMap<ProjectPerformance, ProjectMidiInput>();
 const rollAuditions = new WeakMap<ProjectPerformance, PianoRollAuditions>();
 const performanceOwner = createPerformanceOwners((input, owner) => {
   liveNotes.get(input)?.clearOwner(owner);
@@ -5746,7 +5745,7 @@ ipcRegistration.handle(
     )
       return { ok: false, message: 'Invalid or unavailable Project Audio input.' };
     const owner = performanceOwner(event.sender, input);
-    const adapter = liveNotes.get(input) ?? new LiveNoteAdapter(input);
+    const adapter = liveNotes.get(input) ?? new ProjectMidiInput(input);
     liveNotes.set(input, adapter);
     return adapter.trigger(data, owner.id, request, owner.current);
   },
@@ -5783,7 +5782,6 @@ ipcRegistration.handle(
     return getBlueLiveTriggerController().trigger(request, owner.id, owner.current);
   },
 );
-ipcRegistration.handle('blue-live:get-status', () => liveStatus(sharedProjectPlayback.status()));
 
 // ─── Confirmation and Settings IPC Handlers ───
 

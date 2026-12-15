@@ -1,5 +1,3 @@
-import { liveStatus } from '../../shared/blue-live-status';
-import { useBlueLiveStore } from '../stores/blue-live-store';
 import { useSyncExternalStore } from 'react';
 import type {
   ClipPlaybackResult,
@@ -26,9 +24,6 @@ function subscribe(notify: () => void) {
       )
         return;
       current = next;
-      // A detached workbench can attach after the ready transition.
-      if (next.inputReady !== undefined)
-        useBlueLiveStore.getState().setStatusFromSnapshot(liveStatus(next));
       for (const listener of subscriptions) listener();
     };
     detach = window.blueAPI?.onSharedPlaybackStatus?.(apply);

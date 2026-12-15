@@ -57,7 +57,6 @@ export const PLAYBACK_RUNTIME_IPC_CHANNELS = [
   'blue-live:trigger-note',
   'blue-live:set-repeat',
   'blue-live:trigger-objects',
-  'blue-live:get-status',
   'engine:evaluate-code',
   'project:audition-piano-roll',
   'repl-console:open',

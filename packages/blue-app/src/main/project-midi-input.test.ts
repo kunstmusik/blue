@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { BlueData, GenericInstrument, mapMidiTrigger } from '@blue/data';
-import { LiveNoteAdapter } from '../../main/blue-live-engine';
-import { ProjectPerformance } from '../../main/project-performance';
-import { isPerformanceNote } from '../../main/ipc/project-performance';
-import type { BlueLiveNoteTriggerRequest } from '../../shared/project-editor';
+import { ProjectMidiInput } from './project-midi-input';
+import { createDeferred } from './project-history-test-support';
+import { ProjectPerformance } from './project-performance';
+import { isPerformanceNote } from './ipc/project-performance';
+import type { BlueLiveNoteTriggerRequest } from '../shared/project-editor';
 import type { ProjectInputBatch, ProjectInputRelease } from '@blue/engine-client';
 
 const press: BlueLiveNoteTriggerRequest = {
@@ -53,14 +54,14 @@ function setup() {
       })),
     ],
   });
-  const adapter = new LiveNoteAdapter(input);
+  const midiInput = new ProjectMidiInput(input);
   return {
     data,
     input,
     send,
     release,
     trigger: (request: Partial<BlueLiveNoteTriggerRequest>) =>
-      adapter.trigger(data, 6n, { ...press, ...request }, () => true),
+      midiInput.trigger(data, 6n, { ...press, ...request }, () => true),
   };
 }
 
@@ -96,6 +97,7 @@ describe('Live input on the installed project catalog', () => {
       { target: { kind: 'track', trackId: 'missing' } },
       { target: { kind: 'orchestra', assignmentId: 'disabled' } },
       { liveSessionId: 1 },
+      { liveSessionId: undefined },
     ] as const)
       expect((await trigger(request)).ok).toBe(false);
     for (const request of [
@@ -112,7 +114,7 @@ describe('Live input on the installed project catalog', () => {
   });
   it('keeps same-pitch press IDs separate and releases them before admission replies', async () => {
     const { trigger, input, send, release } = setup();
-    const admitted = Promise.withResolvers<Awaited<ReturnType<typeof send>>>();
+    const admitted = createDeferred<Awaited<ReturnType<typeof send>>>();
     send.mockReturnValueOnce(admitted.promise);
     const first = trigger({ pressId: 17 });
     expect(await trigger({ pressId: 18 })).toEqual({ ok: true });

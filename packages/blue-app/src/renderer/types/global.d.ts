@@ -124,7 +124,6 @@ import type {
 } from '../../shared/confirmation-dialog';
 import type { EngineOutputPayload } from '../../shared/io-provider';
 import type { AudioLayoutDiagnostic } from '../../shared/audio-layout';
-import type { BlueLiveStatusSnapshot } from '../../shared/blue-live-status';
 import type { EngineProbeRequest, EngineProbeResult } from '../../shared/engine-runtime';
 import type { CsoundIoQueryRequest, CsoundIoQueryResult } from '../../shared/csound-runtime';
 import type {
@@ -625,8 +624,6 @@ declare global {
         request: import('../../shared/project-editor').LegacyBlueLiveTriggerRequest,
         fence?: import('../../shared/project-performance').ProjectInputFence,
       ) => Promise<import('../../shared/project-editor').LegacyBlueLiveTriggerResult>;
-      getBlueLiveStatus: () => Promise<BlueLiveStatusSnapshot>;
-      onBlueLiveStatus: (cb: (snapshot: BlueLiveStatusSnapshot) => void) => () => void;
 
       // Settings
       openSettingsWindow: () => Promise<void>;
