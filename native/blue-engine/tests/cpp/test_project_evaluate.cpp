@@ -165,6 +165,15 @@ std::string mixerFixture() {
   return std::string(std::istreambuf_iterator<char>(file), {});
 }
 
+// One fixture per process. Observe only Blue's public opcode registry reads.
+std::atomic<unsigned> registryReads{0};
+decltype(Loader::csoundNewOpcodeList) listOpcodes;
+
+int32_t observeRegistry(csound::CSOUND *cs, csound::OpcodeListEntry **entries) {
+  ++registryReads;
+  return listOpcodes(cs, entries);
+}
+
 void preserveMixerCallback() {
   Fixture fixture(false, mixerFixture());
   fixture.start();
@@ -174,6 +183,7 @@ void preserveMixerCallback() {
   const auto marker = fixture.evaluate(1, Language::Orchestra, "chn_k \"after-mixer-evaluation\", 3\n");
   require(marker.disposition == Disposition::Evaluated, marker.diagnostic);
   const MixerRevisionFence invalid{"mixer-evaluation", mixer.engineGeneration, 1, 0, 1};
+  const auto beforeFailure = registryReads.load();
   const auto failure = fixture.engine.prepareMixerRevision(
       {invalid, {{0}, {}}, {{0, true, "MissingCallbackEffect",
           "opcode MissingCallbackEffect, aa, aa\n"
@@ -181,6 +191,7 @@ void preserveMixerCallback() {
   require((failure.outcome == MixerOutcome::Failed || failure.outcome == MixerOutcome::Unsupported) &&
               failure.detail.find("BlueEvaluationMissingOpcode") != std::string::npos,
           "Evaluation replaced the mixer's diagnostic callback: " + failure.detail);
+  require(registryReads > beforeFailure, "Recoverable compiler failure skipped registration accounting");
   const MixerRevisionFence valid{"mixer-evaluation", mixer.engineGeneration, 2, 0, 2};
   const auto candidate = fixture.engine.prepareMixerRevision(
       {valid, {{0}, {}}, {{0, true, "CallbackEffect",
@@ -281,6 +292,8 @@ void competingExit(ExitCase mode) {
             "Exit event was not submitted");
   }
   waitFor([] { return exiting.load(); }, "Exit event did not reach the last block");
+  OrchestraRevisionRequest request;
+  const auto beforeExit = registryReads.load();
   if (mixer) {
     const auto state = fixture.engine.mixerRevisionStatus();
     const MixerRevisionFence fence{"exit", state.engineGeneration, 1, 0, 1};
@@ -290,7 +303,6 @@ void competingExit(ExitCase mode) {
               "opcode ExitEffect, aa, aa\naL, aR xin\nxout aL * 0.5, aR\nendop\n"}}});
     });
   } else {
-    OrchestraRevisionRequest request;
     request.sessionId = fixture.owner.sessionId;
     request.generation = fixture.owner.generation;
     const auto state = fixture.engine.orchestraRevision(Command::ORCHESTRA_REVISION_STATUS, request);
@@ -306,9 +318,24 @@ void competingExit(ExitCase mode) {
   waitFor([&] { return enteredCompiler || fixture.engine.isProjectBoundaryRequestedForTesting(); },
           "Compiler did not reach the last block");
   resumeExit = true;
-  if (mixer) require(pending.get().outcome != MixerOutcome::Prepared, "Installed a mixer after exit");
+  const bool stock70 = Loader::csoundGetVersion() == 7000;
+  if (mixer) {
+    const auto result = pending.get();
+    require(result.outcome != MixerOutcome::Prepared, "Installed a mixer after exit");
+    if (stock70) {
+      require(result.outcome == MixerOutcome::SessionEnded && result.detail.empty(),
+              "Shutdown misreported a waiting mixer compile: " + result.detail);
+      require(registryReads == beforeExit, "A declined mixer compile queried the opcode registry");
+    }
+  }
   waitFor([&] { return !fixture.engine.isRunning(); }, "Exit did not settle the competing compiler");
-  if (ordinary && Loader::csoundGetVersion() == 7000)
+  if (!mixer && stock70) {
+    const auto result = fixture.engine.orchestraRevision(Command::ORCHESTRA_REVISION_INSPECT, request);
+    require(result.programs == 0 && result.sourceBytes == 0, "A declined compile consumed Orchestra budget");
+    require(result.outcome == OrchestraOutcome::SessionEnded && result.detail.empty(),
+            "Shutdown misreported a waiting Orchestra compile: " + result.detail);
+  }
+  if (ordinary && stock70)
     require(!fixture.engine.start(), "Restart reused an exited mixer instance");
   fixture.engine.stop();
   require(enteredCompiler.load() == (Loader::csoundGetVersion() != 7000),
@@ -323,12 +350,55 @@ void competingExit(ExitCase mode) {
   require(fixture.engine.create(), "Could not create a fresh engine after competing exit");
 }
 
+csound::csoundEventString_t submitScore;
+std::atomic<bool> sentAfterExit{false};
+
+void observeScore(csound::CSOUND *cs, const char *text, int async) {
+  if (exiting) sentAfterExit = true;
+  else submitScore(cs, text, async);
+}
+
+void ordinaryScoreExit() {
+  Fixture fixture;
+  auto &engine = fixture.engine;
+  performBlock = Loader::csoundPerformKsmps;
+  submitScore = Loader::csoundEventString;
+  Loader::csoundPerformKsmps = holdExit;
+  Loader::csoundEventString = observeScore;
+  std::future<bool> pending;
+  struct ReleaseBlock { ~ReleaseBlock() { resumeExit = true; } } release;
+  engine.setThreadPriorityElevationEnabled(false);
+  require(engine.create() && engine.setOption("-+rtaudio=null -odac -d -m0") &&
+              engine.compileOrc(mixerFixture() + "\ninstr ExitProbe\nexitnow 0\nendin\n") &&
+              engine.readScore("i 1 0 -1\nf 0 z\n") && engine.start(),
+          "Could not start the ordinary Score fixture");
+  require(engine.readScore("i \"ExitProbe\" 0 1\n"), "Rejected live input on a healthy mixer");
+  waitFor([] { return exiting.load(); }, "Live Score did not reach its exit block");
+  if (Loader::csoundGetVersion() == 7000) {
+    pending = std::async(std::launch::async, [&] { return engine.readScore("i 1 0 1\n"); });
+    waitFor([&] { return sentAfterExit || engine.isProjectBoundaryRequestedForTesting(); },
+            "Live Score did not reach the terminal block");
+  }
+  resumeExit = true;
+  if (pending.valid()) require(!pending.get(), "A racing Score entered an exited mixer");
+  waitFor([&] { return !engine.isRunning(); }, "Ordinary Score did not stop after exit");
+  if (Loader::csoundGetVersion() == 7000) {
+    require(!engine.readScore("i 1 0 1\n") && !sentAfterExit,
+            "Score reached Csound after the performer exited");
+    require(!engine.compileOrc("instr 9\nendin\n") && !engine.getStateSnapshot().engineCreated,
+            "Recompilation reused a failed instance after joining its performer");
+  }
+  engine.destroy();
+  require(engine.create(), "Ordinary Score exit prevented engine replacement");
+}
+
 void mixerInitializerExit() {
   Fixture fixture(false, mixerFixture());
   fixture.start();
   waitFor([&] { return fixture.engine.mixerRevisionStatus().flags & MixerReady; }, "Mixer did not bind");
   const auto state = fixture.engine.mixerRevisionStatus();
   const MixerRevisionFence fence{"exit", state.engineGeneration, 1, 0, 1};
+  const auto beforeExit = registryReads.load();
   const auto result = std::async(std::launch::async, [&] {
     return fixture.engine.prepareMixerRevision(
         {fence, {{0}, {}}, {{0, true, "ExitEffect",
@@ -336,6 +406,7 @@ void mixerInitializerExit() {
   }).get();
   require(result.outcome != MixerOutcome::Prepared, "Installed an effect that exited at initialization");
   if (Loader::csoundGetVersion() == 7000) {
+    require(registryReads == beforeExit, "A fatal initializer queried the opcode registry");
     waitFor([&] { return !fixture.engine.isRunning(); }, "Cold initializer left Project Audio running");
     require(!fixture.engine.getStateSnapshot().engineCreated &&
                 fixture.snapshot().readiness == RuntimeScoreSharedReadiness::HOST_FAULT,
@@ -382,6 +453,8 @@ void synchronousExit(bool stock, bool negative = false) {
 
 int main(int argc, char **argv) {
   if (!Loader::initialize() || !Loader::scoreHostApi()) return 77;
+  listOpcodes = Loader::csoundNewOpcodeList;
+  if (listOpcodes) Loader::csoundNewOpcodeList = observeRegistry;
   std::cout << "Csound " << Loader::csoundGetVersion() << " at " << Loader::getLoadedPath() << '\n';
   try {
     const std::string_view mode = argc == 2 ? argv[1] : "";
@@ -393,6 +466,10 @@ int main(int argc, char **argv) {
     else if (mode == "stock-sync-exit") synchronousExit(true);
     else if (mode == "negative-exit") synchronousExit(false, true);
     else if (mode == "orchestra-exit") competingExit(ExitCase::Orchestra);
+    else if (mode == "ordinary-score-exit") {
+      if (!liveMixerHostBuilt()) return 77;
+      ordinaryScoreExit();
+    }
     else if (mode == "mixer-initializer-exit") {
       if (!liveMixerHostBuilt()) return 77;
       mixerInitializerExit();
