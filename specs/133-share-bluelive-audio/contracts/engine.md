@@ -23,6 +23,8 @@ Serialize with lifecycle and revision publication at the existing safe Csound bo
 
 Orchestra returns the compiler result. A void score submission reports submitted, with actual Csound diagnostics forwarded to Output. Do not invent success of future events. Deduplicate synchronous messages, preserve later output and distinguish rejection, failure, disconnect and unknown completion. Never resend after timeout. Explicit powered restart uses authored state. No text is written back by evaluation.
 
+On Csound 7.0 an explicit exit can leave the API lock held. For a synchronous Orchestra exit, the evaluating thread stops queued compilation, resumes and joins the performer without a reset, then destroys Csound. For a performance failure, the performer waits for the lifecycle owner to request the join and destroys its own instance. In both cases detach the Orchestra publication and layout before freeing the host. Preserve terminal status so a late Orchestra query after Stop reports an ended session.
+
 ## Probe record for the first playback slice
 
 On macOS, the four isolated project performance probes passed on stock 7.0.0 (67fc4649) and installed 7.1.0 (d0a1283e). The 55 existing compatibility and parity cases passed before changing the host. These are software checks with a null audio driver.

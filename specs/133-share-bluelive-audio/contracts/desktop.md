@@ -5,8 +5,8 @@
 - Use the existing Project Audio power icon, mode menu and status publication. Show off, preparing, ready and failure distinctly. Announce automatic versus explicitly held audio. A click while off requests persistent power for this project. While preparing or on it requests Off. Right-click selects mode. Play and Launch can still start cold. Stopping automatic playback releases a cold-mode host once its active uses drain.
 - For a whole-Score project offering Live-only preparation, label that state and provide a clear way to return to ordinary Play after turning Power off. Never claim that a parked stock session can hear input before it can perform.
 - Keep Blue Live under Window → Editors. Keep Live Space, Live Code, configured input routing and All Notes Off. Remove the extra Blue Live engine switch, Recompile, Options tab and equivalent menu actions, accelerators, stale settings paths and instructions. Restore a previous Options selection to Live Space. No migration warning.
-- Cmd/Ctrl+T and Cmd/Ctrl+Shift+T in Live Space retain selected and enabled triggering. Flush pending authored changes before generation. A restored Repeat setting is visibly disarmed until an explicit click. Offer one-click arm with the saved values. Power off cancels it without changing saved flags.
-- Preserve keyboard access, focus and IME composition. Use one accessible status message per action. Show a concise failure with detail in Output, with no modal or repeated drag diagnostics. Explicit Evaluate uses existing Cmd/Ctrl+Enter extraction in Live Code, Global Orchestra and Global Score, including shared playback. Ordinary editor typing never evaluates code.
+- Cmd/Ctrl+T and Cmd/Ctrl+Shift+T in Live Space retain selected and enabled triggering. Flush pending authored changes before generation. A restored Repeat setting is visibly disarmed until an explicit click. Offer one-click arm with the saved values. Power off cancels it without changing saved flags. While powered, validate tempo and interval, reserve the audio session, then commit any changed flag through guarded project history. A refused arm preserves saved settings, dirty state and Redo. Start the timer only if the committed setting and session are still current.
+- Preserve keyboard access, focus and IME composition. Use one accessible status message per action. Show a concise failure with detail in Output, with no modal or repeated drag diagnostics. Explicit Evaluate uses existing Cmd/Ctrl+Enter extraction in Live Code, Global Orchestra and Global Score, including shared playback. Ordinary editor typing never evaluates code. During composition, consume the Evaluate shortcut before the editor can insert a line break.
 
 ## Typed requests
 
@@ -22,6 +22,10 @@ Extend the shared Project Audio snapshot with explicit hold, input readiness by 
 | Panic | Current project fence | Cancel all Blue-managed performance input including pending work |
 
 Reject foreign senders, malformed envelopes, stale begins and unsupported operations without mutation. Do not accept renderer-provided native IDs, prepared score strings for gestures or channel pointers. End uses original owner identity even after document edits. Disconnect and teardown do not depend on a renderer sending End. Responses carry request identity, outcome and actionable diagnostic. A failed edit flush sends nothing. Never trim, analyze or rewrite Evaluate text after normal editor extraction.
+
+Scope the Evaluate request counter to the sending window's main document using its process and frame routing IDs. Reload starts a new counter. Recheck the document before sending queued code through either engine path. Reject a duplicate or a request from a previous document.
+
+The applied instrument list includes a managed Track until the engine accepts its withdrawal. At that point remove its startup entry, reject new MIDI attacks for that target and use the Piano Roll assignment on an empty Track. Preserve release of earlier attacks. Undo restores routing when the engine accepts the instrument again.
 
 ## Gesture details
 
