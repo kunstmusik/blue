@@ -187,7 +187,9 @@ export function createEvaluateCodeKeyBindings(
 ): KeyBinding[] {
   const run = (view: EditorView) => {
     if (view.composing || view.compositionStarted) {
-      return false;
+      // Consume the shortcut so CodeMirror's default Mod-Enter binding
+      // cannot insert a blank line while the IME confirms text.
+      return true;
     }
 
     const onEvaluateCode = getOnEvaluateCode();

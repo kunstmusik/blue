@@ -79,18 +79,21 @@ it('preserves the selection, line and complete orchestra block verbatim', () => 
       ?.text,
   ).toBe(doc.slice(10, 23));
 });
-it('never evaluates an IME confirmation even if a command binding is dispatched', () => {
-  const submit = vi.fn();
-  const binding = createEvaluateCodeKeyBindings(
-    'orc',
-    () => submit,
-    () => true,
-  )[0]!;
-  expect(
-    binding.run!({ composing: true, state: EditorState.create({ doc: 'instr 1' }) } as EditorView),
-  ).toBe(false);
-  expect(submit).not.toHaveBeenCalled();
-});
+it.each(['composing', 'compositionStarted'])(
+  'consumes Evaluate during %s without submitting text',
+  (phase) => {
+    const submit = vi.fn();
+    const binding = createEvaluateCodeKeyBindings(
+      'orc',
+      () => submit,
+      () => true,
+    )[0]!;
+    expect(
+      binding.run!({ [phase]: true, state: EditorState.create({ doc: 'instr 1' }) } as EditorView),
+    ).toBe(true);
+    expect(submit).not.toHaveBeenCalled();
+  },
+);
 
 it('makes Evaluate available with powered audio and reports one failed submission', async () => {
   const status: SharedPlaybackStatus = {

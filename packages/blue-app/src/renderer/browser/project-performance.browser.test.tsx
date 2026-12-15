@@ -554,7 +554,12 @@ it('announces Project Audio and lets detached Live Space arm saved Repeat by key
   }
 });
 
-it('explains a cold Evaluate once in the detached editor and ignores IME confirmation', async () => {
+it.each(['Ctrl', 'Cmd'])(
+  'explains a cold %s+Enter once and preserves the detached editor through IME confirmation',
+  checkDetachedEvaluate,
+);
+
+async function checkDetachedEvaluate(modifier: string) {
   const frame = document.createElement('iframe');
   document.body.appendChild(frame);
   const doc = frame.contentDocument!;
@@ -586,7 +591,8 @@ it('explains a cold Evaluate once in the detached editor and ignores IME confirm
         new KeyboardEvent('keydown', {
           key: 'Enter',
           code: 'Enter',
-          ctrlKey: true,
+          ctrlKey: modifier === 'Ctrl',
+          metaKey: modifier === 'Cmd',
           bubbles: true,
           cancelable: true,
         }),
@@ -607,6 +613,8 @@ it('explains a cold Evaluate once in the detached editor and ignores IME confirm
       editor.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
     });
     expect(submit).not.toHaveBeenCalled();
+    expect(editor.querySelectorAll('.cm-line')).toHaveLength(1);
+    expect(editor.textContent).toBe(text);
     expect(errors()).toHaveLength(1);
     await act(async () => {
       shortcut();
@@ -617,4 +625,4 @@ it('explains a cold Evaluate once in the detached editor and ignores IME confirm
     await act(async () => root.unmount());
     frame.remove();
   }
-});
+}
