@@ -233,9 +233,10 @@ jobs:
             ...['parked-named', 'exact-release', 'diagnostics-bindings', 'child-exit'].map(
               (mode) => 'ProjectPerformanceProbe-' + mode,
             ),
-            ...['shared', 'stock', 'exit', 'stock-exit', 'sync-exit', 'stock-sync-exit', 'mixer'].map(
-              (mode) => 'ProjectEvaluate-' + mode,
-            ),
+            ...[
+              'shared', 'stock', 'exit', 'stock-exit', 'sync-exit', 'stock-sync-exit', 'negative-exit',
+              'orchestra-exit', 'mixer-exit', 'mixer-initializer-exit', 'mixer',
+            ].map((mode) => 'ProjectEvaluate-' + mode),
           ];
           const passedNative = new Set(
             nativeCases.filter(([entry, , body]) =>
