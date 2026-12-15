@@ -67,8 +67,12 @@ the edit during the loop. If compilation fails, the last accepted sound
 keeps playing. Choose **Show Output** in the error notification for details.
 In a detached Track instrument editor, choose **Open Csound Output** to see
 the compiler message in the main window.
-Typing still changes the project. Save and disk rendering use the project text, including unapplied
-edits. **Recompile** on the transport belongs to Blue Live.
+Typing still changes the project. Save and disk rendering use the project text,
+including unapplied edits. **Cmd/Ctrl+Enter** in **Global Orchestra** sends the
+selected text, line or block to the current Csound instance while audio is
+ready. That action can affect the whole performance. **Apply to Audio** uses
+the selected instrument editor and updates future notes after validation. See
+[Live Code](blue-live.qmd#live-code).
 
 The refresh icon appears in every project Orchestra editor. If it is
 unavailable, hover over it to see why. The tooltip also shows the project

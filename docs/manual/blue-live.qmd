@@ -3,18 +3,24 @@
 To copy an individual Live Space cell into a Track scene, use
 [Clips and scenes](clips.qmd).
 
-**Blue Live** lets you trigger SoundObjects while a project runs in Csound.
-Open the **Blue Live** panel from **Window → Editors**, then start the engine
-with the **Blue Live** toolbar button. **Recompile** restarts it with the
-current project, and **All Notes Off** releases sounding notes.
+**Blue Live** lets you trigger SoundObjects alongside Score and Clips through
+the same Csound instance. Open **Blue Live** from **Window → Editors**. Turn on
+**Project Audio** in the transport toolbar to trigger cells with the transport
+stopped, including in projects without Tracks. You can also trigger cells
+during shared Score or Clips playback.
 
-Blue Live uses the project's orchestra, instruments, tables, UDOs, mixer, and
-Global Score. It does not play the main Score timeline. Keep long-running
-effect notes in Global Score or use an always-on instrument. Changes to
-orchestra code generally need **Recompile**. The Live Code editor also lets
-you evaluate a line or block while Blue Live is running.
+**Render on Play** opens audio automatically for Play or Launch and releases
+it after the final use. Turning on Project Audio explicitly keeps it ready
+after Stop. **Always On** can also leave the engine ready after Stop. **All
+Notes Off** cancels pending Live, MIDI and PianoRoll preview input and releases
+their held notes through the instruments' normal tails. Turn Project Audio
+off to close the session.
 
-![Live Space combines cells, saved sets, and tempo/repeat controls. Trigger controls become available while Blue Live is running.](images/blue-live.png){fig-alt="Blue 3 Live Space showing tempo and repeat controls, a saved set, and two sample Live cells with the first selected."}
+Some projects need ordinary Csound Score playback. For these projects, Power
+can prepare **Live-only** audio while the timeline is stopped. In this mode,
+legacy code can still use the built-in `BLUE_LIVE` orchestra and score macros.
+To return to ordinary Score playback, turn Project Audio off and press Play.
+For an incompatible engine, select the bundled engine in **Settings**.
 
 ## Live Space
 
@@ -36,11 +42,12 @@ object's Note Processors; inspect generated notes if their timing or
 instrument is unexpected.
 
 You can save and recall sets of enabled cells in the Live Space panel.
-Set **Repeat** to the number of quarter-note beats between triggers, then turn
-on the **Repeat** toggle to retrigger all enabled cells while Blue Live runs.
-The interval is `Repeat × 60 ÷ Tempo` seconds. Tempo and Repeat edits take
-effect without recompiling; disabling Repeat or stopping Blue Live cancels the
-schedule. With no enabled cells, the scheduled trigger submits no score.
+Set **Repeat every** to the number of quarter-note beats between triggers.
+With Project Audio ready, activate **Repeat** to arm the schedule. The
+interval is `Repeat × 60 ÷ Tempo` seconds. Tempo and interval changes affect
+future repeats. Missed periods are skipped, and an empty set stays silent.
+Repeat starts disarmed after reopening a project or turning off audio. Click
+**Repeat** again to use the saved settings.
 
 ## MIDI input routing
 
@@ -55,22 +62,26 @@ it. If no eligible target is focused, new notes are not sent to an instrument.
 In **Direct Channel** mode, MIDI channel 1 routes to the first Orchestra
 assignment, channel 2 to the second, and so on through channel 16 and the
 sixteenth assignment. The assignment must be enabled and have an instrument.
-Hardware MIDI uses the channel carried by each message; the Virtual Keyboard
-uses its **Channel** value.
+Hardware MIDI uses the channel carried by each message. The Virtual Keyboard
+uses its **Channel** value. A release reaches the voice started by that input,
+even after focus or the active instrument definition changes.
 
-## Live Code and options
+## Live Code
 
-The **Live Code** tab stores Csound orchestra text with the project.
-Stop Score and Clips playback, then start **Blue Live**. In **Live Code**,
-**Global Orchestra**, or **Global Score**, press **Cmd/Ctrl+Enter** to evaluate
-the current line or enclosing block. Shared playback owns its schedule and
-compiled mixer, so Evaluate Code is unavailable during that performance.
+The **Live Code** tab stores Csound orchestra text with the project. With
+project audio ready, press **Cmd/Ctrl+Enter** in **Live Code**, **Global
+Orchestra** or **Global Score** to evaluate the selection. With no selection,
+the shortcut evaluates the current line or enclosing instrument or opcode
+block. You can evaluate during shared playback.
 
-The **Options** tab contains an optional Blue Live command line and an
-override switch. Leave these at their defaults unless you need custom
-Csound flags. See [Project Properties](project-properties.qmd) for the
-project's regular realtime and disk render settings, and [Settings](settings.qmd)
-for device configuration.
+Csound receives the text immediately. It can change definitions, schedule
+events or stop playback. Check **Output** for diagnostics. A fresh audio
+session uses the authored project. See [Orchestra](orchestra.qmd) for the
+separate **Apply to Audio** workflow for instrument edits.
+
+Blue Live uses the regular [realtime render settings](project-properties.qmd).
+Legacy Blue Live command-line values stay in the project file for
+compatibility and have no effect on playback.
 
 The older Java Blue manual describes an **SCO Pad** and a toolbar MIDI Input
 toggle; those are not part of the current Blue 3 workflow. Java Blue and Blue 3

@@ -15,16 +15,17 @@ have different owners and different points at which the result becomes audible.
 | [ZmqHandler](../native/blue-engine/src/ipc/ZmqHandler.cpp)                              | Receives control requests and publishes state and meters. Shared memory mirrors numeric channels for readers.                                                                      |
 | [CsoundEngine](../native/blue-engine/src/engine/CsoundEngine.cpp)                       | Owns the Csound instance, performance thread, schedule, mixer publication and block processing.                                                                                    |
 
-Score and Clips share one project Csound instance, transport and mixer. A private
-effect runs inside that instance. [Blue Live](../packages/blue-app/src/main/blue-live-engine.ts)
-still owns a separate session. The shared coordinator handles exclusive requests for
-Blue Live and audition, including releasing parked audio and rearming it afterwards.
-Disk renders and reference renders start their own Csound performances.
+Score, Clips, Blue Live, MIDI and Piano Roll previews share one project Csound
+instance and mixer. Track handoff changes the scheduled events, while
+performance inputs keep their own activation identities. Whole-object
+audition can request exclusive audio when the coordinator is idle. Disk
+renders and reference renders start independent Csound performances.
 
 **Render on Play** acquires project audio on demand and releases it after the last use.
-**Always On** can keep a prepared host parked between runs. A transport Stop ends a
-musical run and clears Track overrides. Audio Off, project replacement and device loss
-invalidate the host. The coordinator waits for retirement before another start, including
+**Always On** can keep a prepared host parked between runs. An explicit
+Power on holds audio in either lifetime. Transport Stop ends sequenced playback and
+clears Track overrides. Managed performance inputs drain independently. Audio Off,
+project replacement and device loss invalidate the host. The coordinator waits for retirement before another start, including
 cleanup of a host that finished starting after cancellation. A new run can reuse the same
 device generation. Always check the native owner, run and required applied revision when
 acting on a delayed reply.
@@ -57,7 +58,8 @@ One call to `csoundPerformKsmps` renders `ksmps` sample frames. The performance 
    loop sleeps until a transport command, revision, pending channel write or
    stop wakes it. A pause drains writes without advancing the mixer or score.
 2. On a performing block, open the mixer boundary. The runtime scheduler resolves due
-   commands, releases and starts, and evaluates the applicable automation. Shared
+   commands, releases and starts, and evaluates the applicable automation. The separate
+   performance input queue publishes managed notes for the same Csound block. Shared
    playback advances from native sample frames. The UI never drives the audio clock.
 3. Csound runs the source instruments. They feed the generated buses. The generated
    [BlueMixer](../packages/blue-data/src/blue-data/csd-mixer-codegen.ts) processes strips,
@@ -66,6 +68,36 @@ One call to `csoundPerformKsmps` renders `ksmps` sample frames. The performance 
 4. Complete the mixer block, consume queued channel batches and sample the meter mirror.
    A published mixer change earns an applied receipt only after the dispatcher ran and
    the Csound block succeeded. A successful control request alone cannot prove this.
+
+### Managed performance input
+
+[ProjectPerformance](../packages/blue-app/src/main/project-performance.ts) captures
+the engine owner, session generation and currently applied targets. The main process
+checks each workbench sender and derives source ownership on the host. A batch reserves
+all its notes before native publication, including delayed starts. The
+[native queue](../native/blue-engine/src/engine/ProjectPerformance.cpp) reserves its own
+records and reports admissions, starts, releases and terminal receipts independently
+of the transport schedule. Each voice releases through its captured Csound activation
+reference, so a note-off from MIDI, Blue Live or the Piano Roll can coexist with a note
+at the same pitch from another source. All Notes Off advances the cancellation epoch,
+retires managed input and leaves the authored transport schedule running.
+
+The render-on-play lifetime retains active performance uses until their terminal receipts.
+Repeat arming is transient. It uses the current project values for interval and enabled
+cells, skips missed periods and drains through the same trigger preparation as a manual
+trigger. Power off clears runtime arming without changing the project.
+
+Managed input has its own negotiated capability. Old peers preserve ordinary Score
+playback. Projects that require the intact stock Score path can use a stopped Live-only
+preparation when Power is requested. The compatibility CSD uses the same project
+instruments and mixer with the legacy `BLUE_LIVE` macros. Legacy command lines remain
+serialized without taking part in device or Csound startup.
+
+Piano Roll preview requests carry the editor target, document revision, gesture and pitch
+sequence. Main resolves canonical placement and current assignments, including Track
+context when applicable. Tune and expand only the single raw note. A replacement retires
+the previous token and a stale completion cannot start an outdated pitch. Preview state
+lives in the audio session and never enters the project or Undo history.
 
 ### Channels, automation and mute
 
@@ -501,11 +533,22 @@ can temporarily differ.
 | Add, rename an ID, disable, remove or replace a source                 | Prepare a compatible structural change from the accepted project edit. The startup program must have a suitable position and route. |
 | Make the existing Score or Clip notes use a different Track instrument | Update assignable notes at onset while retaining the original targets for Clear. Explicitly addressed notes keep their targets.     |
 | Edit unsupported dependencies or exhaust reserved capacity             | Keep the written project change and the last accepted sound. Loading a fresh Project Audio session uses the authored version.       |
-| Recompile Blue Live                                                    | Stop and start its session from a newly generated CSD. Evaluate Orchestra submits text to the current session separately.           |
+| Evaluate Code                                                          | Submit explicit orchestra or Score text to the current Csound instance. Csound determines the effect of the text.                   |
 
 The toolbar and MCP report the shared transport and its owning document.
-Evaluate Code uses Blue Live when running. During shared playback the editor
-directs users to stop playback and start Blue Live before submitting code.
+
+Evaluate is a separate capability and uses the active engine owner. Orchestra and
+Score text go to the corresponding Csound API. The performer pauses at a control
+boundary for submission. The native path preserves runtime diagnostic handlers,
+refreshes cached channels after compilation and reports Csound diagnostics to the
+caller. A submitted score event can still fail later, when its instrument starts.
+Disconnects can leave the outcome unknown. Blue does not replay evaluation text.
+
+Deterministic performance parity compares equivalent events and applied definitions
+through the same mixer with an independent single disk CSD. Arbitrary evaluation can
+change runtime state outside the project. A fresh start and an ordinary disk render
+use the authored project. Reproducible evaluated events can be compared with an
+explicit disk equivalent.
 
 The generic `COMPILE_ORC` path rejects a runtime schedule or a running live mixer.
 Where allowed, the engine joins the performer at a block boundary and rebuilds cached

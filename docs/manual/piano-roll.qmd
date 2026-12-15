@@ -87,6 +87,27 @@ values, choose the field below the canvas and drag a note's value handle
 vertically. You can also hold Control or Command and drag a selected note on
 the canvas vertically to change the selected field.
 
+## Hear notes while editing
+
+Turn on **Project Audio** to hear PianoRoll gestures while stopped. You can
+also hear them during shared Score or Clips playback. Press a pitch key on the
+left, press the body of an existing note, or start a Shift-draw gesture to
+hear a preview. Drag to a different pitch to hear the change. During
+Shift-draw, horizontal movement still sets the note's duration and the drawn
+note keeps its starting pitch.
+
+The preview uses the roll's tuning, transposition, note template and instrument
+routing. Existing notes keep their fields and template overrides. Header keys
+and new notes use the current field defaults. For a roll on a Track, the Track
+assignment applies where the note template uses it. The preview uses the
+currently sounding instrument and mix.
+
+Use **Tab** to reach the pitch keys, **Up** and **Down** to change keys, and
+hold **Space** or **Enter** to audition. Releasing the key or pointer ends the
+held note, including its normal release tail. **Escape** cancels the active
+gesture. With Project Audio off, editing stays silent. Preview events are
+temporary and stay out of Undo history, saved projects and disk renders.
+
 ## Pitch and generated score
 
 **Pitch Generation** chooses what `<FREQ>` emits: frequency in hertz, Blue
