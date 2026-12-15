@@ -1,6 +1,7 @@
 #include "protocol/Capabilities.h"
 #include "protocol/Protocol.h"
 #include "csound/LiveMixerHost.h"
+#include "csound/RuntimeScoreHost.h"
 
 #include <cassert>
 #include <cstring>
@@ -41,6 +42,12 @@ int main() {
   static_assert(static_cast<uint8_t>(blue::Command::RUNTIME_SCORE_CLIPS_FEEDBACK) == 0x35);
   assert(json.find("\"runtime-score-wide-pfields-v1\"") != std::string::npos);
   assert(json.find("runtimeScoreHost") == std::string::npos);
+  static_assert(static_cast<uint8_t>(blue::Command::PROJECT_EVALUATE) == 0x63);
+  if ((json.find(blue::BLUE_ENGINE_PROJECT_EVALUATE_FEATURE) != std::string::npos) !=
+      blue::runtimeScoreHostBuilt()) {
+    std::cerr << "Project evaluation capability did not match the built shared host\n";
+    return 1;
+  }
   static_assert(static_cast<uint8_t>(blue::Command::MIXER_ROUTING_STATUS) == 0x47);
   static_assert(static_cast<uint8_t>(blue::Command::MIXER_ROUTING_CONTROL) == 0x4c);
   for (const auto *feature : {blue::BLUE_ENGINE_LIVE_ORCHESTRA_FEATURE,

@@ -74,6 +74,10 @@ public:
   }
 
   const Candidate *active() const noexcept { return active_.get(); }
+  // Safe only when both the control publisher and the performer are quiescent.
+  const Candidate *pendingWhileParked() const noexcept {
+    return pendingReady_.load(std::memory_order_relaxed) ? pending_.get() : nullptr;
+  }
 
 private:
   struct Completion {

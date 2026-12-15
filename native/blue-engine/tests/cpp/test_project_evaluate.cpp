@@ -1,0 +1,217 @@
+#include "csound/CsoundLoader.h"
+#include "csound/LiveMixerHost.h"
+#include "engine/CsoundEngine.h"
+
+#include <chrono>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+
+namespace {
+using namespace blue;
+using Loader = CsoundLoader;
+using Disposition = ProjectPerformanceDisposition;
+using Language = ProjectEvaluateLanguage;
+using Kind = RuntimeScoreSharedKind;
+using Result = RuntimeScoreSharedResultCode;
+
+void require(bool condition, const std::string &message) {
+  if (!condition) throw std::runtime_error(message);
+}
+
+template <typename Predicate>
+void waitFor(const Predicate &predicate, const std::string &message) {
+  using namespace std::chrono_literals;
+  const auto deadline = std::chrono::steady_clock::now() + 2s;
+  while (!predicate()) {
+    require(std::chrono::steady_clock::now() < deadline, message);
+    std::this_thread::sleep_for(1ms);
+  }
+}
+
+struct Fixture {
+  CsoundEngine engine;
+  RuntimeScoreOwner owner;
+
+  explicit Fixture(bool stock, const std::string &mixerOrchestra = {}) {
+    engine.setThreadPriorityElevationEnabled(false);
+    const std::string source = std::string(R"(sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets
+;@blue-score-shared-v1
+)") + (stock ? ";@blue-score-shared-stock-v1\n" : "") + R"(
+chn_k "retained-control", 3
+chn_k "startup-count", 3
+iBlueStarted chnget "startup-count"
+chnset iBlueStarted + 1, "startup-count"
+instr 2
+  chnset p4, "retained-control"
+endin
+)";
+    require(engine.create() && engine.setOption("-+rtaudio=null -odac -d -m0") &&
+                engine.compileOrc(mixerOrchestra + source) &&
+                engine.readScore(mixerOrchestra.empty() ? "f 0 z\n" : "i 1 0 -1\nf 0 z\n"),
+            engine.getLastError());
+    owner = {9, snapshot().owner.generation};
+    RuntimeScoreSharedCandidate candidate;
+    candidate.score = {owner, 1, 0, 16, 0, {{0, 120, false}}, {}, {}};
+    candidate.score.fixedChannels.emplace_back("retained-control", 2.0);
+    require(engine.publishRuntimeScoreShared(std::move(candidate)).code == Result::READY,
+            "Shared fixture could not prepare");
+  }
+
+  RuntimeScoreSharedSnapshot snapshot() { return engine.runtimeScoreSharedSnapshot({owner}); }
+
+  ProjectPerformanceReceipt evaluate(uint64_t request, Language language, std::string text) {
+    return engine.evaluateProject({{owner.sessionId, owner.generation, request}, language, std::move(text)});
+  }
+
+  void start() {
+    require(engine.start(), engine.getLastError());
+    waitFor([&] { return snapshot().appliedRevision == 1; }, "Initial revision never applied");
+  }
+
+  void play() {
+    const auto observed = snapshot();
+    require(engine.controlRuntimeScoreShared({owner, 1, observed.appliedRevision, observed.runToken, Kind::PLAY}).code ==
+                Result::READY, "Play was not queued");
+    // Csound's null backend is unpaced, so a short managed Score can finish
+    // between polls. A stock score runs until its own score events end.
+    waitFor([&] { return snapshot().runToken != observed.runToken; }, "Play never ran");
+  }
+
+  double channel(const char *name) {
+    double value = 0;
+    require(engine.getChannel(name, value), engine.getLastError());
+    return value;
+  }
+};
+
+void evaluatePerformance(bool stock) {
+  Fixture fixture(stock);
+  const auto parked = fixture.evaluate(1, Language::Orchestra, "chn_k \"startup-forbidden\", 3");
+  require(parked.disposition == Disposition::Rejected, "Accepted evaluation before START");
+  fixture.start();
+  const auto owner = fixture.owner;
+  const ProjectEvaluate stale{{owner.sessionId + 1, owner.generation, 1}, Language::Orchestra,
+                             "chn_k \"stale-forbidden\", 3"};
+  require(fixture.engine.evaluateProject(stale).disposition == Disposition::Rejected,
+          "Accepted a foreign evaluation");
+  require(fixture.engine.setChannel("retained-control", 13), fixture.engine.getLastError());
+  const auto initial = fixture.snapshot();
+  const auto marker = fixture.channel("startup-count");
+  const auto bindingGeneration = fixture.engine.getChannelBindingGeneration();
+  const auto compiled = fixture.evaluate(2, Language::Orchestra, R"(
+chn_k "evaluated-value", 3
+instr EvaluateProbe
+  chnset p4, "evaluated-value"
+endin
+)");
+  require(compiled.disposition == Disposition::Evaluated && compiled.frame.has_value(),
+          "Could not compile into the existing instance: " + compiled.diagnostic);
+  require(fixture.engine.getChannelBindingGeneration() > bindingGeneration &&
+              fixture.channel("evaluated-value") == 0 && fixture.channel("retained-control") == 13,
+          "Orchestra evaluation did not refresh channels and settle earlier writes");
+  require(fixture.channel("startup-count") == marker, "Evaluate reran startup");
+  require(fixture.evaluate(2, Language::Orchestra, "chnset 27, \"retained-control\"").disposition ==
+              Disposition::Rejected && fixture.channel("retained-control") == 13,
+          "Duplicate request ran again");
+  const auto failure = fixture.evaluate(3, Language::Orchestra, "invalidEvaluateOpcode\n");
+  require(failure.disposition == Disposition::RuntimeFailure && !failure.diagnostic.empty() &&
+              fixture.engine.isRunning(),
+          "Orchestra error failed to return a recoverable diagnostic");
+  if (stock) {
+    const auto after = fixture.snapshot();
+    require(after.frame == initial.frame && after.runToken == initial.runToken &&
+                after.appliedRevision == initial.appliedRevision,
+            "Evaluation advanced or replaced a parked stock Score");
+    fixture.play();
+  }
+  const auto before = fixture.snapshot();
+  const auto submitted = fixture.evaluate(4, Language::Score, "i \"EvaluateProbe\" 0 0.1 71\r\n");
+  require(submitted.disposition == Disposition::Submitted && submitted.frame.has_value(),
+          "Score evaluation did not report submission");
+  waitFor([&] { return fixture.channel("evaluated-value") == 71; }, "Score event was not performed");
+  const auto missing = fixture.evaluate(5, Language::Score, "i \"MissingEvaluateInstrument\" 0 1\n");
+  require(missing.disposition == Disposition::Submitted,
+          "Void score submission cannot report whether a future event exists");
+  const auto after = fixture.snapshot();
+  require(before.runToken == after.runToken && before.appliedRevision == after.appliedRevision &&
+              fixture.channel("startup-count") == marker, "Score evaluation changed session ownership");
+}
+
+void preserveMixerCallback() {
+  std::ifstream file(std::string(BLUE_EVALUATION_MIXER_FIXTURES) + "/cold-bank.orc");
+  require(file.good(), "Missing the cold mixer orchestra fixture");
+  const std::string orchestra{std::istreambuf_iterator<char>(file), {}};
+  Fixture fixture(false, orchestra);
+  fixture.start();
+  waitFor([&] { return fixture.engine.mixerRevisionStatus().flags & MixerReady; },
+          "Mixer did not bind");
+  const auto mixer = fixture.engine.mixerRevisionStatus();
+  const auto marker = fixture.evaluate(1, Language::Orchestra, "chn_k \"after-mixer-evaluation\", 3\n");
+  require(marker.disposition == Disposition::Evaluated, marker.diagnostic);
+  const MixerRevisionFence invalid{"mixer-evaluation", mixer.engineGeneration, 1, 0, 1};
+  const auto failure = fixture.engine.prepareMixerRevision(
+      {invalid, {{0}, {}}, {{0, true, "MissingCallbackEffect",
+          "opcode MissingCallbackEffect, aa, aa\n"
+          "aL, aR xin\naWet BlueEvaluationMissingOpcode aL\nxout aWet, aR\nendop\n"}}, true});
+  require((failure.outcome == MixerOutcome::Failed || failure.outcome == MixerOutcome::Unsupported) &&
+              failure.detail.find("BlueEvaluationMissingOpcode") != std::string::npos,
+          "Evaluation replaced the mixer's diagnostic callback: " + failure.detail);
+  const MixerRevisionFence valid{"mixer-evaluation", mixer.engineGeneration, 2, 0, 2};
+  const auto candidate = fixture.engine.prepareMixerRevision(
+      {valid, {{0}, {}}, {{0, true, "CallbackEffect",
+          "opcode CallbackEffect, aa, aa\naL, aR xin\nxout aL * 0.5, aR\nendop\n"}}});
+  require(candidate.outcome == MixerOutcome::Prepared,
+          "Cold mixer installation did not observe its initialization after evaluation: " + candidate.detail);
+  require(fixture.engine.publishMixerRevision(valid).outcome == MixerOutcome::Pending,
+          "Cold mixer was not queued after evaluation");
+  waitFor([&] { return fixture.engine.inspectMixerRevision(valid).outcome == MixerOutcome::Applied; },
+          "Cold mixer revision did not start");
+  require(fixture.channel("after-mixer-evaluation") == 0, "Mixer installation lost evaluated bindings");
+}
+
+void explicitExit(bool stock) {
+  Fixture fixture(stock);
+  fixture.start();
+  if (stock) fixture.play();
+  const auto compiled = fixture.evaluate(1, Language::Orchestra, "instr ExitProbe\nexitnow 0\nendin\n");
+  require(compiled.disposition == Disposition::Evaluated, compiled.diagnostic);
+  require(fixture.evaluate(2, Language::Score, "i \"ExitProbe\" 0 1\n").disposition == Disposition::Submitted,
+          "Explicit exit was never sent to Csound");
+  waitFor([&] { return !fixture.engine.isRunning(); }, "Csound ignored explicit exit");
+  require(fixture.snapshot().readiness == RuntimeScoreSharedReadiness::HOST_FAULT,
+          "Explicit exit left the terminated project host ready");
+  require(fixture.evaluate(3, Language::Score, "i 2 0 1\n").disposition == Disposition::Rejected,
+          "Evaluation was sent to the ended performance");
+}
+} // namespace
+
+int main(int argc, char **argv) {
+  if (!Loader::initialize() || !Loader::scoreHostApi()) return 77;
+  std::cout << "Csound " << Loader::csoundGetVersion() << " at " << Loader::getLoadedPath() << '\n';
+  try {
+    const std::string_view mode = argc == 2 ? argv[1] : "";
+    if (mode == "shared") evaluatePerformance(false);
+    else if (mode == "stock") evaluatePerformance(true);
+    else if (mode == "exit") explicitExit(false);
+    else if (mode == "stock-exit") explicitExit(true);
+    else if (mode == "mixer") {
+      if (!liveMixerHostBuilt()) return 77;
+      preserveMixerCallback();
+    }
+    else throw std::runtime_error("Specify a fixture mode");
+  } catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}

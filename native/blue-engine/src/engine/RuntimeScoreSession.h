@@ -42,6 +42,7 @@ public:
   void beginOrchestraClock(uint64_t frame) noexcept;
   bool hasHostFault() const noexcept { return faulted_; } // Performer only.
   bool bindInitialChannels(std::string &error);
+  bool refreshChannelsWhileParked(std::string &error);
   RuntimeScoreResult publish(RuntimeScoreCandidate candidate, uint64_t channelReceipt = 0);
   RuntimeScoreResult control(const RuntimeScoreControl &request);
   RuntimeScoreStatus status(const RuntimeScoreStatusQuery &query);
@@ -92,7 +93,7 @@ private:
   struct FixedChannel {
     std::string name;
     double value;
-    double *binding = nullptr;
+    mutable double *binding = nullptr;
   };
 
   struct PreparedClip {
@@ -153,7 +154,7 @@ private:
     std::optional<RuntimeScoreLoop> loop;
     std::optional<double> reanchorBeat;
     std::vector<FixedChannel> fixedChannels;
-    std::optional<uint64_t> bindingGeneration;
+    mutable std::optional<uint64_t> bindingGeneration;
     uint64_t channelReceipt = 0;
     std::vector<std::shared_ptr<const PreparedClip>> clips;
     std::array<uint64_t, RUNTIME_SCORE_MAX_CLIPS> clipStops{};
@@ -259,7 +260,7 @@ private:
   RuntimeScoreResult publishCandidate(RuntimeScoreCandidate candidate, uint64_t channelReceipt,
                                       RuntimeScoreSharedCandidate *shared);
 
-  const std::string *bindChannels(PreparedRevision &revision);
+  const std::string *bindChannels(const PreparedRevision &revision);
   std::unique_ptr<PreparedRevision> prepare(RuntimeScoreCandidate candidate, RuntimeScoreRejection &failure,
       RuntimeScoreSharedCandidate *shared, std::optional<RuntimeScoreSharedReaderDiagnostic> &readerDiagnostic);
   void reclaim() noexcept;

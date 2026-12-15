@@ -16,4 +16,13 @@ MixerRevisionPublication::PrepareCold openStockColdBank(
     std::shared_ptr<const StockMixerMacros> macros = {});
 void recordStockColdInitialization(csound::CSOUND *cs, uint16_t rack) noexcept;
 
+// Shared playback and the cold mixer use the same message callback. Scoped
+// capture observes compiler diagnostics without consuming Csound's output.
+void installProjectEvaluationMessages(csound::CSOUND *cs);
+struct OrchestraEvaluation {
+  int32_t compilerResult;
+  bool initializerError;
+};
+OrchestraEvaluation evaluateProjectOrchestra(csound::CSOUND *cs, const std::string &text);
+
 } // namespace blue

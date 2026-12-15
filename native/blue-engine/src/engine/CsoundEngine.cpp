@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include <cstdlib>
 #include <random>
 #include <functional>
@@ -46,6 +47,10 @@
 namespace blue {
 
 namespace {
+// Csound's public CSOUND_EXITJMP_SUCCESS flag distinguishes explicit jumps
+// such as exitnow 0 from a natural end-of-score return value.
+constexpr int kCsoundExitJumpFlag = 0x100;
+
 std::filesystem::path sendObservationPath(std::filesystem::path masterPath) {
   masterPath += ".send.tsv";
   return masterPath;
@@ -1041,6 +1046,117 @@ std::vector<ProjectPerformanceReceipt> CsoundEngine::readProjectInput(const Proj
                              : std::vector<ProjectPerformanceReceipt>{projectInputUnavailable(identity)};
 }
 
+ProjectPerformanceReceipt CsoundEngine::evaluateProject(
+    const ProjectEvaluate &request, ChannelWriteReceipt *previousWrites) {
+  std::lock_guard<std::mutex> lifecycle(lifecycleMutex_);
+  if (previousWrites) *previousWrites = {};
+  using Disposition = ProjectPerformanceDisposition;
+  ProjectPerformanceReceipt receipt{request.identity, Disposition::Rejected, {}, {}, {}};
+  if (!csound_ || !runtimeScore_ || !runtimeScore_->isShared() ||
+      !running_.load(std::memory_order_acquire)) {
+    receipt.diagnostic = "Project Audio is not ready for evaluation";
+    return receipt;
+  }
+  const auto owner = runtimeScore_->owner();
+  if (owner != RuntimeScoreOwner{request.identity.session, request.identity.generation} ||
+      request.identity.request <= lastProjectEvaluationRequest_) {
+    receipt.diagnostic = "Project Audio or the evaluation request changed";
+    return receipt;
+  }
+
+  // Move compiler contention ahead of the park. Instrument preparation may
+  // already own the installed instance, and can finish while audio continues.
+  std::lock_guard<std::mutex> compiler(coldInstallMutex_);
+  std::unique_lock<std::mutex> boundary(projectEvaluationMutex_);
+  if (projectEvaluationEnded_ || !projectEvaluationFault_.empty()) {
+    receipt.diagnostic = "Project Audio ended before evaluation began";
+    return receipt;
+  }
+  projectEvaluationRequested_.store(true, std::memory_order_release);
+  if (runtimeScore_->isStockScore()) wakeStockScore();
+  projectEvaluationReady_.wait(boundary, [this] {
+    return projectEvaluationParked_ || projectEvaluationEnded_;
+  });
+  if (projectEvaluationEnded_) {
+    projectEvaluationRequested_.store(false, std::memory_order_release);
+    receipt.diagnostic = "Project Audio ended before evaluation began";
+    return receipt;
+  }
+
+  struct ResumeAfterEvaluation {
+    std::atomic<bool> &requested;
+    std::condition_variable &ready;
+    ~ResumeAfterEvaluation() {
+      requested.store(false, std::memory_order_release);
+      ready.notify_one();
+    }
+  } resume{projectEvaluationRequested_, projectEvaluationReady_};
+
+  lastProjectEvaluationRequest_ = request.identity.request;
+  receipt.frame = static_cast<uint64_t>(sampleNumber_.load(std::memory_order_relaxed));
+  std::string fatal;
+  try {
+    if (request.language == ProjectEvaluateLanguage::Score) {
+      // The API queues this source text for Csound to interpret. Diagnostics
+      // can arrive later, so a receipt confirms submission only.
+      CsoundLoader::csoundEventString(csound_, request.text.c_str(), 0);
+      receipt.disposition = Disposition::Submitted;
+    } else {
+      if (previousWrites)
+        *previousWrites = {getChannelBindingGeneration(), channelMailbox_->lastConsumed()};
+      settlePendingChannelBatches(false);
+
+      const auto channels = CsoundLoader::csoundGetChannels(csound_, 0);
+      const auto inputChannels = CsoundLoader::csoundGetChannels(csound_, 1);
+      const auto evaluated = evaluateProjectOrchestra(csound_, request.text);
+      receipt.disposition = Disposition::RuntimeFailure;
+      if (evaluated.compilerResult != csound::CSOUND_SUCCESS &&
+          evaluated.compilerResult != csound::CSOUND_ERROR) {
+        fatal = "Csound ended evaluation with code " + std::to_string(evaluated.compilerResult);
+      } else if (sampleRate_ != CsoundLoader::csoundGetSr(csound_) ||
+                 ksmps_ != CsoundLoader::csoundGetKsmps(csound_) ||
+                 channels != CsoundLoader::csoundGetChannels(csound_, 0) ||
+                 inputChannels != CsoundLoader::csoundGetChannels(csound_, 1)) {
+        fatal = "Evaluation changed the active audio profile";
+      } else if (!rebuildControlChannelCache()) {
+        fatal = getLastError();
+      } else if (runtimeScore_->refreshChannelsWhileParked(fatal)) {
+        syncSharedMemoryFromChannels();
+        if (evaluated.compilerResult == csound::CSOUND_SUCCESS && !evaluated.initializerError)
+          receipt.disposition = Disposition::Evaluated;
+        else
+          receipt.diagnostic = "Csound could not evaluate the orchestra. See Output for details.";
+      }
+    }
+  } catch (const std::exception &error) {
+    fatal = error.what();
+  }
+
+  if (!fatal.empty()) {
+    // The old pointers may already have changed. Leave the player fenced and
+    // let the perform thread publish the normal host failure and end ownership.
+    projectEvaluationFault_ = std::move(fatal);
+    clearControlChannelCache();
+    receipt.disposition = Disposition::RuntimeFailure;
+    receipt.diagnostic = projectEvaluationFault_;
+  }
+  return receipt;
+}
+
+std::string CsoundEngine::waitForProjectEvaluation() {
+  // No control-side producer can enqueue another write while the player
+  // parks. Settle this generation's FIFO without discarding queued gates.
+  while (consumePendingChannelBatch()) {}
+  std::unique_lock<std::mutex> lock(projectEvaluationMutex_);
+  projectEvaluationParked_ = true;
+  projectEvaluationReady_.notify_one();
+  projectEvaluationReady_.wait(lock, [this] {
+    return !projectEvaluationRequested_.load(std::memory_order_acquire);
+  });
+  projectEvaluationParked_ = false;
+  return std::exchange(projectEvaluationFault_, {});
+}
+
 MixerRevisionStatus CsoundEngine::mixerRevisionStatus() const {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
   return liveMixer_ ? liveMixer_->status() : MixerRevisionStatus{};
@@ -1361,6 +1477,9 @@ bool CsoundEngine::start() {
     automationManager_->reset();
   }
 
+  if (runtimeScore_ && runtimeScore_->isShared())
+    installProjectEvaluationMessages(csound_);
+  lastProjectEvaluationRequest_ = 0;
   syncSharedMemoryFromChannels();
   resumePerformThread();
   return true;
@@ -1419,6 +1538,10 @@ void CsoundEngine::resumePerformThread() {
   }
   shouldStop_.store(false, std::memory_order_release);
   preservePerformanceState_.store(false, std::memory_order_release);
+  {
+    std::lock_guard<std::mutex> lock(projectEvaluationMutex_);
+    projectEvaluationEnded_ = false;
+  }
   running_.store(true, std::memory_order_release);
   transitionState(EngineLifecycleState::RUNNING, EngineStopReason::NONE);
   performThread_ = std::thread(&CsoundEngine::performThread, this);
@@ -1708,7 +1831,16 @@ void CsoundEngine::performThread() {
 #endif
 
     const bool stockScore = runtimeScore_ && runtimeScore_->isStockScore();
+    // Observe the wake counter before checking for evaluation work. A
+    // request arriving after this check also interrupts the stock wait.
     const auto stockWork = stockScore ? stockScoreWork_.load(std::memory_order_acquire) : 0;
+    if (projectEvaluationRequested_.load(std::memory_order_acquire)) {
+      terminalError = waitForProjectEvaluation();
+      if (!terminalError.empty()) {
+        stopReason = EngineStopReason::FAILED;
+        break;
+      }
+    }
     const auto stockBoundary = stockScore ? runtimeScore_->boundary(channelMailbox_->lastConsumed())
                                           : RuntimeScoreSession::Boundary::Continue;
     if (stockBoundary == RuntimeScoreSession::Boundary::WaitForScore) {
@@ -1721,6 +1853,7 @@ void CsoundEngine::performThread() {
       std::unique_lock<std::mutex> lock(stockScoreWaitMutex_);
       stockScoreWake_.wait(lock, [&] {
         return shouldStop_.load(std::memory_order_acquire) ||
+            projectEvaluationRequested_.load(std::memory_order_acquire) ||
             stockScoreWork_.load(std::memory_order_acquire) != stockWork;
       });
       continue;
@@ -1916,9 +2049,11 @@ void CsoundEngine::performThread() {
 
     if (result != 0) {
       if (orchestra_) orchestra_->completeBlock(false);
-      if (result < 0) {
+      const bool sharedExit = runtimeScore_ && runtimeScore_->isShared() &&
+                              result > 0 && (result & kCsoundExitJumpFlag);
+      if (result < 0 || sharedExit) {
         stopReason = EngineStopReason::FAILED;
-        terminalError = "Csound performance failed";
+        terminalError = sharedExit ? "Csound explicitly ended Project Audio" : "Csound performance failed";
       } else {
         stopReason = EngineStopReason::COMPLETED;
       }
@@ -1957,6 +2092,11 @@ void CsoundEngine::performThread() {
   }
   // Leave the audio scheduling policy before final publication, locks or reset.
   scheduling.restore();
+  {
+    std::lock_guard<std::mutex> lock(projectEvaluationMutex_);
+    projectEvaluationEnded_ = true;
+  }
+  projectEvaluationReady_.notify_one();
   const bool preservePerformanceState = preservePerformanceState_.load(std::memory_order_acquire);
   if (!preservePerformanceState && liveMixer_) liveMixer_->end();
   if (orchestra_) {

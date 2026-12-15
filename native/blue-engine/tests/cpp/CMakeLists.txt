@@ -259,6 +259,32 @@ set_target_properties(test_csound_integration PROPERTIES CXX_STANDARD 17 CXX_STA
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_csound_integration PRIVATE dl)
 endif()
+add_executable(test_project_evaluate
+    test_project_evaluate.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp
+    ${BLUE_RUNTIME_SCORE_SOURCES}
+    ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
+    ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
+    $<TARGET_OBJECTS:blue-score-host>
+    ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
+    ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
+)
+target_include_directories(test_project_evaluate PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(test_project_evaluate PRIVATE
+    BLUE_EVALUATION_MIXER_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/live-mixer")
+target_link_libraries(test_project_evaluate PRIVATE blue-audio-scheduling Boost::boost)
+if(UNIX AND NOT APPLE)
+    target_link_libraries(test_project_evaluate PRIVATE dl)
+endif()
+foreach(mode shared stock exit stock-exit mixer)
+    add_test(NAME ProjectEvaluate-${mode} COMMAND test_project_evaluate ${mode})
+    set_tests_properties(ProjectEvaluate-${mode} PROPERTIES
+        LABELS "integration;requires-csound" ENVIRONMENT "BLUE_SHARED_PLAYBACK_TEST_PROFILE=1"
+        SKIP_RETURN_CODE 77 TIMEOUT 15)
+endforeach()
+
 add_test(NAME CsoundIntegrationTests COMMAND test_csound_integration)
 set_tests_properties(CsoundIntegrationTests PROPERTIES
     LABELS "integration;requires-csound"

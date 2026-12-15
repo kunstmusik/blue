@@ -154,11 +154,11 @@ bool RuntimeScoreSession::prepareHost() {
   return host_.prepare(csound_, capacity_) == 0;
 }
 
-const std::string *RuntimeScoreSession::bindChannels(PreparedRevision &revision) {
+const std::string *RuntimeScoreSession::bindChannels(const PreparedRevision &revision) {
   revision.bindingGeneration.reset();
   const auto generation = bindingGeneration_ ? bindingGeneration_() : 0;
   if (const auto *missing = revision.automation->bindProjectChannels(generation)) return missing;
-  for (auto &channel : revision.fixedChannels) {
+  for (const auto &channel : revision.fixedChannels) {
     channel.binding = channelResolver_ ? channelResolver_(channel.name) : nullptr;
     if (!channel.binding) return &channel.name;
   }
@@ -175,6 +175,17 @@ bool RuntimeScoreSession::bindInitialChannels(std::string &error) {
   if (const auto *missing = bindChannels(*initialRevision_)) {
     error = "Runtime Score requires a Csound control channel named '" + *missing + "'";
     return false;
+  }
+  return true;
+}
+
+bool RuntimeScoreSession::refreshChannelsWhileParked(std::string &error) {
+  for (const auto *revision : {publication_.active(), publication_.pendingWhileParked()}) {
+    if (!revision) continue;
+    if (const auto *missing = bindChannels(*revision)) {
+      error = "Runtime Score lost the Csound control channel '" + *missing + "'";
+      return false;
+    }
   }
   return true;
 }

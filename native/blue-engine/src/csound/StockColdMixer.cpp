@@ -44,6 +44,13 @@ struct InstallDiagnostics {
 
 thread_local InstallDiagnostics *currentInstall = nullptr;
 
+struct EvaluationDiagnostics {
+  Instance *instance;
+  bool initializerError = false;
+};
+
+thread_local EvaluationDiagnostics *currentEvaluation = nullptr;
+
 struct OptionMacroCapture {
   Instance *instance;
   StockMixerMacros &macros;
@@ -90,6 +97,9 @@ void reportCsoundMessage(Instance *cs, int32_t attributes, const char *message) 
     recordOptionMacro(currentOptionMacros->macros, message);
     return;
   }
+  if (currentEvaluation && currentEvaluation->instance == cs &&
+      std::string_view(message).find("INIT ERROR") != std::string_view::npos)
+    currentEvaluation->initializerError = true;
   if (currentInstall && currentInstall->instance == cs) {
     // Both stock Csound releases send this allocation report through ErrorMsg
     // when the range-message flag is enabled.
@@ -1080,6 +1090,20 @@ std::shared_ptr<const StockMixerMacros> readStockMixerMacros(Instance *cs, std::
   return macros;
 }
 
+void installProjectEvaluationMessages(Instance *cs) {
+  if (Loader::csoundSetMessageStringCallback)
+    Loader::csoundSetMessageStringCallback(cs, reportCsoundMessage);
+}
+
+OrchestraEvaluation evaluateProjectOrchestra(Instance *cs, const std::string &text) {
+  EvaluationDiagnostics diagnostics{cs};
+  auto *previous = currentEvaluation;
+  currentEvaluation = &diagnostics;
+  const auto compiled = Loader::csoundCompileOrc(cs, text.c_str(), 0);
+  currentEvaluation = previous;
+  return {compiled, diagnostics.initializerError};
+}
+
 MixerRevisionPublication::PrepareCold openStockColdBank(
     Instance *cs, MixerRevisionPublication *publication, std::shared_ptr<const StockMixerMacros> macros) {
   if (!cs || !Loader::csoundSetMessageStringCallback ||
@@ -1088,7 +1112,7 @@ MixerRevisionPublication::PrepareCold openStockColdBank(
       !Loader::csoundDeleteChannelList || !Loader::csoundGetChannelPtr ||
       !Loader::csoundNewOpcodeList || !Loader::csoundDisposeOpcodeList)
     return {};
-  Loader::csoundSetMessageStringCallback(cs, reportCsoundMessage);
+  installProjectEvaluationMessages(cs);
   auto definitions = std::make_shared<ColdDefinitions>(cs, publication, std::move(macros));
   return [definitions](uint16_t rack, const MixerColdDescriptor &descriptor,
                        MixerColdPorts &bindings, std::string &detail) {

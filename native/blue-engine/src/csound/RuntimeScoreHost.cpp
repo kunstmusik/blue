@@ -611,7 +611,10 @@ bool resolveOwnedTarget(Instance *cs, uint32_t effective, double authored, const
   const auto *binding = owner.orchestra->binding(effective);
   double active = 0;
   uint64_t revision = 0;
-  if (!binding || !owner.orchestra->admitsP1(p1) || !owner.orchestra->captureInputBinding(p1, active, revision) ||
+  // The owned record restores the exact authored p1 before running a private
+  // wrapper. Only the private dispatch fraction can round at a larger address.
+  // A pinned definition uses its original p1 directly and must keep it exact.
+  if (!binding || !owner.orchestra->captureInputBinding(p1, active, revision) ||
       (binding->pinned && audible != active))
     return false;
   *resolved = {audible, p1, active, revision};

@@ -423,6 +423,18 @@ bool ZmqHandler::processOne() {
     );
     zmq_msg_close(&msg);
 
+    // Keep the writer and bounded history when an in-place compile refreshes
+    // its channel generation. A later gate retry must see its original result.
+    const auto settleRecompiledWrites = [this](const CsoundEngine::ChannelWriteReceipt &retired) {
+        if (!retired.generation) return;
+        for (auto &write : gateWrites_) {
+            if (write.receipt.generation != retired.generation) continue;
+            write.outcome = write.receipt.position <= retired.position
+                ? GateWriteOutcome::Drained : GateWriteOutcome::Fenced;
+            write.receipt = {};
+        }
+    };
+
     Response resp;
 
     if (!parsed) {
@@ -460,16 +472,7 @@ bool ZmqHandler::processOne() {
             case Command::COMPILE_ORC: {
                 CsoundEngine::ChannelWriteReceipt retired;
                 const bool compiled = engine_.compileOrc(req.payload, &retired);
-                if (retired.generation) {
-                    // Keep the writer and its bounded history across a live compile.
-                    // These batches cannot reach the rebuilt orchestra through the FIFO.
-                    for (auto &write : gateWrites_) {
-                        if (write.receipt.generation != retired.generation) continue;
-                        write.outcome = write.receipt.position <= retired.position
-                            ? GateWriteOutcome::Drained : GateWriteOutcome::Fenced;
-                        write.receipt = {};
-                    }
-                }
+                settleRecompiledWrites(retired);
                 if (compiled) {
                     resp = Response::ok();
                 } else {
@@ -584,6 +587,20 @@ bool ZmqHandler::processOne() {
                     ? Response::ok(serializeRuntimeScoreSharedSnapshot(
                         engine_.runtimeScoreSharedSnapshot(query), query.includeClipPhase))
                     : Response::error("Invalid shared Score snapshot query");
+                break;
+            }
+
+            case Command::PROJECT_EVALUATE: {
+                ProjectEvaluate evaluate;
+                std::string diagnostic;
+                if (!decodeProjectEvaluate(req.payload, evaluate, diagnostic)) {
+                    resp = Response::error(diagnostic);
+                    break;
+                }
+                CsoundEngine::ChannelWriteReceipt previous;
+                const auto receipt = engine_.evaluateProject(evaluate, &previous);
+                settleRecompiledWrites(previous);
+                resp = Response::ok(encodeProjectPerformanceReceipt(receipt));
                 break;
             }
 

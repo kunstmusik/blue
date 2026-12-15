@@ -215,6 +215,8 @@ public:
   ProjectPerformanceReceipt releaseProjectInput(const ProjectInputRelease &request);
   ProjectPerformanceReceipt panicProjectInput(const ProjectPerformanceIdentity &identity);
   std::vector<ProjectPerformanceReceipt> readProjectInput(const ProjectPerformanceIdentity &identity);
+  ProjectPerformanceReceipt evaluateProject(const ProjectEvaluate &request,
+                                            ChannelWriteReceipt *previousWrites = nullptr);
 
   MixerRevisionStatus mixerRevisionStatus() const;
   MixerRevisionReceipt prepareMixerRevision(MixerRevisionCandidate candidate);
@@ -281,6 +283,7 @@ private:
   void applyPendingChannelValues();
   bool consumePendingChannelBatch();
   void wakeStockScore();
+  std::string waitForProjectEvaluation();
   void syncSharedMemoryFromChannels();
   void syncSharedMemoryFromChannels(
       std::shared_ptr<const RuntimeChannelBindingSnapshot> &cachedBindings,
@@ -315,6 +318,16 @@ private:
   std::mutex stockScoreWaitMutex_;
   std::condition_variable stockScoreWake_;
   std::atomic<uint64_t> stockScoreWork_{0};
+
+  // Evaluation owns lifecycleMutex_ through publication. The performer waits
+  // at the next block boundary, leaving the same Csound and Score state alive.
+  std::atomic<bool> projectEvaluationRequested_{false};
+  std::mutex projectEvaluationMutex_;
+  std::condition_variable projectEvaluationReady_;
+  bool projectEvaluationParked_ = false;
+  bool projectEvaluationEnded_ = false;
+  std::string projectEvaluationFault_;
+  uint64_t lastProjectEvaluationRequest_ = 0;
   std::atomic<int64_t> sampleNumber_{0};
   bool threadPriorityElevationEnabled_ = true;
 
