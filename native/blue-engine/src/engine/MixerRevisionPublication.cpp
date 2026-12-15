@@ -296,6 +296,9 @@ MixerRevisionReceipt MixerRevisionPublication::prepareCandidate(
       stage_.store(Stage::Prepared, std::memory_order_release);
     }
   }
+  // Shutdown can supersede a preparation failure before the receipt is built.
+  if (outcome == MixerOutcome::SessionEnded)
+    detail.clear();
   auto receipt = result(fence, outcome, detail.c_str());
   if (reportColdFailure && (outcome == MixerOutcome::Failed || outcome == MixerOutcome::Unsupported))
     receipt.failedColdSlot = diagnostic.failedColdSlot;

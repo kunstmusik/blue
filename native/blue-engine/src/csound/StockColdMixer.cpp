@@ -1025,12 +1025,12 @@ private:
       Loader::csoundEvent(cs_, 0, fields, 3, 1);
     }
     if (!waitForBoundary([&] { return mixer_->coldReleaseCount(rack) != *prior.releaseCount; }))
-      return MixerOutcome::Failed;
+      return mixer_->ended() ? MixerOutcome::SessionEnded : MixerOutcome::Failed;
     // On stock Csound the deinit can queue a deferred turnoff. Let a full
     // later control cycle consume it before removing the inactive template.
     const auto frame = mixer_->completedFrame();
     if (!waitForBoundary([&] { return mixer_->completedFrame() - frame >= 2 * static_cast<uint64_t>(quantum); }))
-      return MixerOutcome::Failed;
+      return mixer_->ended() ? MixerOutcome::SessionEnded : MixerOutcome::Failed;
     InstallDiagnostics diagnostics{cs_, rack};
     currentInstall = &diagnostics;
     const auto removed = compile_(remove.c_str());

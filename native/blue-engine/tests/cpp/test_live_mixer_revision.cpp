@@ -319,6 +319,31 @@ void testColdBatchFailureLeavesDormantRackReusable() {
           "a later owner can reuse the dormant rack left by a partial failure");
 }
 
+void testShutdownSupersedesColdRetirementFailure() {
+  MixerStartup startup;
+  startup.coldBank = true;
+  startup.chains = {{}};
+  auto mixer = std::make_unique<MixerRevisionPublication>(9, std::move(startup));
+  require(mixer->start(48000, {}, {}, [&](auto, const auto &, auto &, auto &detail) {
+    // Model shutdown landing between a cleanup timeout and its publication.
+    detail = "The private stock instrument did not reach its cleanup boundary";
+    mixer->end();
+    return MixerOutcome::Failed;
+  }) && mixer->bind(), "could not start the cold retirement fixture");
+  mixer->beginBlock(0);
+  mixer->markMixerComplete();
+  mixer->completeBlock(true);
+
+  const MixerRevisionFence stopped{"project", 9, 1, 0, 1};
+  const auto receipt = mixer->prepare({stopped, {{0}}, {{0, true, "Probe", "fixture"}}, true, true});
+  require(receipt.outcome == MixerOutcome::SessionEnded && receipt.detail.empty() &&
+          !receipt.failedColdSlot && receipt.capacityReason == MixerCapacityReason::None,
+          "an ended session inherited the cold cleanup failure");
+  const auto retained = mixer->inspect(stopped);
+  require(retained.outcome == MixerOutcome::SessionEnded && retained.detail.empty(),
+          "shutdown stored a stale cold cleanup diagnostic");
+}
+
 template <typename T> void encode(std::string &bytes, T value) {
   for (size_t byte = 0; byte < sizeof(T); ++byte)
     bytes.push_back(static_cast<char>((value >> (8 * byte)) & 255));
@@ -659,4 +684,5 @@ int main() {
   testBypassedColdStorageAndFreshUndo();
   testOccupiedColdRacks();
   testColdBatchFailureLeavesDormantRackReusable();
+  testShutdownSupersedesColdRetirementFailure();
 }
