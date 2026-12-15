@@ -210,6 +210,7 @@ interface StandardCSDState {
   runtimeClips: boolean;
   sharedPlayback: boolean;
   readonly liveOnly: boolean;
+  reservedEndId?: string;
   readonly midiInstrumentTargets: readonly CompiledMidiInstrumentTarget[];
   sharedAutomationTargets: number[];
   sharedEffectAutomation?: readonly string[];
@@ -572,6 +573,14 @@ function prepareStandardCSDOrchestraInputs(
     : scoreStringChannels;
   compileData.setHandleParametersAndChannels(false);
 
+  // Csound numbers named instruments after the highest numeric instrument.
+  // Match the disk render's end marker without scheduling an exit on a live host
+  // or exposing this private number as an input target.
+  if (state.sharedPlayback && compiledNamedPerformanceTargets.get(compileData)?.size) {
+    const disk = getRenderWindow(blueData, 'disk');
+    if (disk.endTime > 0 && disk.endTime > disk.startTime)
+      state.reservedEndId = clonedArrangement.getNextInstrumentId();
+  }
   if (finishAtSelectedEnd && endTime > 0 && endTime > startTime) {
     const renderEndInstrument = createRenderEndInstrument(blueData);
     const renderEndInstrumentId = clonedArrangement.addInstrumentAtEnd(renderEndInstrument);
@@ -1041,6 +1050,8 @@ function assembleStandardCSDResult(
   const namedTargets = [...(compiledNamedPerformanceTargets.get(compileData) ?? [])]
     .filter(([, emitted]) => emitted)
     .map(([name]) => name);
+  if (namedTargets.length && state.reservedEndId && !liveOrchestra)
+    orc += `\ninstr ${state.reservedEndId} ; reserved disk render end\nendin\n`;
   const numericTargets = compiledClipTargets.get(compileData);
   const midiInstrumentTargets = state.midiInstrumentTargets.filter((target) =>
     String(target.runtimeInstrumentId)

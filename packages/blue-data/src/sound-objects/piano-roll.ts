@@ -2,6 +2,9 @@
  * PianoRoll — generates notes from a piano roll grid.
  * Mirrors the Java PianoRoll class.
  */
+import { prepareLiveNote } from '../live/prepare-live-note';
+import type { PreparedLiveNote } from '../live/blue-live-trigger';
+import { replaceTrackInstrumentP1 } from '../score/score-generation-options';
 import { AbstractSoundObject } from './abstract-sound-object';
 import {
   getRuntimePianoRollSource,
@@ -323,7 +326,53 @@ export class PianoRoll extends AbstractSoundObject {
     return this._timeBehavior;
   }
 
-  private generateRawNotes(runtimeSource?: RuntimePianoRollSource): NoteList {
+  /**
+   * Expand one held note at the requested pitch without timing, processors or project edits.
+   * @param octave - Untransposed octave (MIDI uses twelve degrees per octave).
+   * @param scaleDegree - Zero-based degree in this octave.
+   * @param noteIndex - Zero-based index for an existing template and fields. Omit for draw defaults.
+   * @param trackInstrument - Installed Track instrument overriding the authored target.
+   * @throws If the pitch, note index or expanded score cannot be represented by a managed voice.
+   */
+  prepareAudition(
+    octave: number,
+    scaleDegree: number,
+    noteIndex?: number,
+    trackInstrument?: number | string,
+  ): PreparedLiveNote {
+    const size =
+      this._pchGenerationMethod === GENERATE_MIDI ? 12 : this._scale.getNumScaleDegrees();
+    if (
+      !Number.isSafeInteger(octave) ||
+      !Number.isInteger(scaleDegree) ||
+      scaleDegree < 0 ||
+      scaleDegree >= size ||
+      (this._pchGenerationMethod === GENERATE_MIDI &&
+        (octave * 12 + scaleDegree < 0 || octave * 12 + scaleDegree > 127))
+    )
+      throw new Error('Invalid Piano Roll pitch.');
+    const original = noteIndex === undefined ? undefined : this._notes[noteIndex];
+    if (noteIndex !== undefined && (!Number.isInteger(noteIndex) || !original))
+      throw new Error('The Piano Roll note changed.');
+    const note = new PianoNote(original);
+    if (!original) note.initFields(this._fieldDefinitions);
+    note.octave = octave;
+    note.scaleDegree = scaleDegree;
+    note.start = 0;
+    note.duration = 1;
+    const raw = this.generateRawNotes(undefined, [note]).get(0);
+    if (!raw) throw new Error('Invalid Piano Roll note template.');
+    if (trackInstrument !== undefined) {
+      const p1 = replaceTrackInstrumentP1(raw.getPField(1), trackInstrument);
+      if (p1 !== undefined) raw.setPField(p1, 1);
+    }
+    const prepared = prepareLiveNote(raw, 'Piano Roll');
+    if (typeof prepared === 'string')
+      throw new Error(prepared.replace('Live cell Piano Roll', 'Piano Roll'));
+    return { ...prepared, startSeconds: 0, durationSeconds: -1 };
+  }
+
+  private generateRawNotes(runtimeSource?: RuntimePianoRollSource, notes = this._notes): NoteList {
     const nl = new NoteList();
     let instrId = this._instrumentId.trim();
 
@@ -338,7 +387,7 @@ export class PianoRoll extends AbstractSoundObject {
     const fieldValues = new Map<string, string>();
     const tokenBuffer: string[] = [];
 
-    for (const note of this._notes) {
+    for (const note of notes) {
       let freq = '';
       let octave = note.octave;
       let scaleDegree = note.scaleDegree + this._transposition;

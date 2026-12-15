@@ -268,12 +268,16 @@ describe('shared project audio preparation', () => {
     data.getArrangement().addInstrument(disabled, 'Disabled');
     data.getArrangement().updateAssignment('Disabled', { enabled: false });
 
+    data.setRenderEndTime(8);
     const result = prepareSharedScore(data);
     expect(result.eligible).toBe(true);
     if (!result.eligible) return;
     expect(result.events).toEqual([]);
     expect(result.trackIds).toEqual([]);
     expect(result.startup.csdText).toContain(';@blue-project-performance-targets Bell');
+    expect(result.startup.csdText).toContain('instr 2 ; reserved disk render end');
+    expect(result.startup.csdText).toMatch(/;@blue-clip-targets 1\n/);
+    expect(result.startup.csdText).not.toContain('event "e"');
     expect(result.startup.csdText).toMatch(/instr Bell[^\n]*\n[\s\S]*?blueSharedVoice/);
     expect(result.startup.midiInstrumentTargets).toEqual([
       { kind: 'orchestra', assignmentId: '1', runtimeInstrumentId: '1' },
