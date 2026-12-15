@@ -1,14 +1,23 @@
+import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CMD_CREATE_OWNED_ENGINE } from '@blue/engine-client';
+import {
+  CMD_CREATE_OWNED_ENGINE,
+  CMD_PROJECT_INPUT_BATCH,
+  type ProjectPerformanceReceipt,
+} from '@blue/engine-client';
 import { expect, it, vi } from 'vite-plus/test';
 import { Request } from 'zeromq';
 import { EngineBridge } from './engine-bridge';
 import { allocateTcpEndpointPair } from './engine-endpoints';
 import { EngineRuntimeService } from './engine-runtime';
+import { performanceHost, skipNative } from './project-performance-test-support';
+import { createPerformanceOwners } from './ipc/project-performance';
+import { createProjectPerformanceFixture } from '../test-support/project-performance';
+import { clearSettingsCache, setSettingsFilePathForTesting } from './program-settings-store';
 
 vi.mock('electron', () => ({
   app: { getPath: () => tmpdir() },
@@ -108,4 +117,109 @@ it.runIf(Boolean(required || enginePath)).each([false, true])(
     }
   },
   25_000,
+);
+
+it.skipIf(skipNative)(
+  'retires only a detached window owner and fences its late requests after a lost device',
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'blue-input-owner-'));
+    setSettingsFilePathForTesting(join(directory, 'settings.json'));
+    clearSettingsCache();
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+    const { data } = createProjectPerformanceFixture({ kind: 'zero-track', sampleRate: 48000 });
+    const app = performanceHost(directory, 'renderOnPlay', data);
+    const view = () => Object.assign(new EventEmitter(), { isDestroyed: () => false });
+    const primary = view();
+    const detached = view();
+    const disconnect = vi.fn();
+    const assign = createPerformanceOwners(disconnect);
+    try {
+      await app.power();
+      const input = app.shared.performance!;
+      const primaryOwner = assign(primary as never, input);
+      const detachedOwner = assign(detached as never, input);
+      expect(detachedOwner.id).not.toBe(primaryOwner.id);
+
+      const client = app.bridge.getClient()!;
+      const receipts: ProjectPerformanceReceipt[] = [];
+      const read = client.readProjectInputReceipts.bind(client);
+      vi.spyOn(client, 'readProjectInputReceipts').mockImplementation(async (...args) => {
+        const response = await read(...args);
+        if (response.ok) receipts.push(...response.receipts);
+        return response;
+      });
+      const held = {
+        liveObjectId: 'input-owner',
+        instrument: 1.06,
+        startSeconds: 0,
+        durationSeconds: -1,
+        pfields: [262, 0.03125],
+      };
+      const overlap = input.allocateToken();
+      const peer = input.allocateToken();
+      expect(await input.submit([held], primaryOwner.id, primaryOwner.current, peer)).toEqual({
+        ok: true,
+      });
+      expect(await input.submit([held], detachedOwner.id, detachedOwner.current, overlap)).toEqual({
+        ok: true,
+      });
+      await vi.waitFor(() =>
+        expect(receipts.filter((r) => r.disposition === 'started')).toHaveLength(2),
+      );
+
+      // Invalid structured data must leave the running catalog and both voices intact.
+      const raw = new Request({ linger: 0, sendTimeout: 2000, receiveTimeout: 2000 });
+      try {
+        raw.connect(app.bridge.getActiveSession()!.endpoints.controlEndpoint);
+        const malformed = Buffer.alloc(6);
+        malformed[0] = CMD_PROJECT_INPUT_BATCH;
+        malformed.writeUInt32LE(1, 1);
+        await raw.send(malformed);
+        const [error] = await raw.receive();
+        expect(error?.readUInt8()).toBe(1);
+      } finally {
+        raw.close();
+      }
+      expect(input.isRunning()).toBe(true);
+      detached.emit('render-process-gone');
+      expect(detachedOwner.current()).toBe(false);
+      expect(primaryOwner.current()).toBe(true);
+      expect(disconnect).toHaveBeenCalledExactlyOnceWith(input, detachedOwner.id);
+      await vi.waitFor(() =>
+        expect(receipts).toContainEqual(
+          expect.objectContaining({ token: overlap, disposition: 'finished' }),
+        ),
+      );
+      expect(receipts.some((r) => r.token === peer && r.disposition === 'released')).toBe(false);
+      expect((await input.submit([held], detachedOwner.id, detachedOwner.current)).ok).toBe(false);
+      expect(input.active).toBe(true);
+
+      // Simulate loss of the engine child/device while the primary note is held.
+      await app.bridge.stopEngine(false);
+      await vi.waitFor(() => expect(app.shared.performance).toBe(null));
+      const replacement = createProjectPerformanceFixture({
+        kind: 'zero-track',
+        sampleRate: 44100,
+      }).data;
+      app.project.replace(replacement, join(directory, 'new-owner.blue'));
+      await app.power();
+      const fresh = app.shared.performance!;
+      const current = assign(primary as never, fresh);
+      expect(fresh).not.toBe(input);
+      expect(current.id).not.toBe(primaryOwner.id);
+      expect(primaryOwner.current()).toBe(false);
+      expect((await input.submit([held], primaryOwner.id, primaryOwner.current)).ok).toBe(false);
+      expect(fresh.active).toBe(false);
+      expect(
+        await fresh.submit([{ ...held, durationSeconds: 0.125 }], current.id, current.current),
+      ).toEqual({ ok: true });
+      await vi.waitFor(() => expect(fresh.active).toBe(false));
+    } finally {
+      await app.dispose();
+      clearSettingsCache();
+      vi.unstubAllEnvs();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  30_000,
 );

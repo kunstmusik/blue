@@ -1,0 +1,272 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { EngineClient, ProjectPerformanceReply } from '@blue/engine-client';
+import { afterEach, beforeEach, it, expect, vi } from 'vite-plus/test';
+import type { EvaluateCodeRequest } from '../shared/project-performance';
+import { createProjectPerformanceFixture } from '../test-support/project-performance';
+import { createDeferred } from './project-history-test-support';
+import { projectEvaluator } from './project-performance';
+import { performanceHost, skipNative } from './project-performance-test-support';
+import { clearSettingsCache, setSettingsFilePathForTesting } from './program-settings-store';
+
+vi.mock('electron', () => ({
+  app: { getPath: () => tmpdir() },
+  BrowserWindow: class {},
+  dialog: {},
+  shell: {},
+}));
+vi.mock('./workbench-window-host', () => ({ broadcastToWorkbenchWindows: () => {} }));
+
+let directory: string;
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'project-evaluate-'));
+  setSettingsFilePathForTesting(join(directory, 'settings.json'));
+  clearSettingsCache();
+  vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+});
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  clearSettingsCache();
+  await rm(directory, { force: true, recursive: true });
+});
+
+it('reports an uncertain evaluation once if the connection drops after send', async () => {
+  let current = true;
+  const owner = { sessionId: 31n, generation: 75n };
+  const response = createDeferred<ProjectPerformanceReply>();
+  const projectEvaluate = vi.fn<EngineClient['projectEvaluate']>(() => response.promise);
+  const evaluate = projectEvaluator({ projectEvaluate }, owner, () => current);
+  const request: EvaluateCodeRequest = {
+    requestId: 1,
+    sourcePanelId: 'BlueLiveLiveCodeTab',
+    editorKind: 'orc',
+    text: '  chnset 1, "applied" \r\n  ',
+    fence: null,
+  };
+  const pending = evaluate(request);
+  const [command, isCurrent] = projectEvaluate.mock.calls[0]!;
+  expect(command).toEqual({
+    identity: { session: owner.sessionId, generation: owner.generation, request: 1n },
+    language: 'orchestra',
+    text: request.text,
+  });
+  expect(isCurrent?.()).toBe(true);
+  current = false;
+  expect(isCurrent?.()).toBe(false);
+  response.resolve({ ok: false, message: 'Connection closed', uncertain: true });
+  await expect(pending).resolves.toMatchObject({
+    ok: false,
+    routedTo: 'shared',
+    disposition: 'unknown',
+    message: expect.stringContaining('may have received'),
+  });
+  expect(projectEvaluate).toHaveBeenCalledOnce();
+});
+
+it('distinguishes a pre-send rejection from an uncertain completion', async () => {
+  const projectEvaluate = vi.fn<EngineClient['projectEvaluate']>(async (_command, isCurrent) => {
+    expect(isCurrent?.()).toBe(false);
+    return { ok: false, message: 'Project audio changed before the request could be sent.' };
+  });
+  const evaluate = projectEvaluator(
+    { projectEvaluate },
+    { sessionId: 31n, generation: 75n },
+    () => false,
+  );
+  await expect(
+    evaluate({
+      requestId: 1,
+      sourcePanelId: 'GlobalScoreTopComponent',
+      editorKind: 'sco',
+      text: 'i1 0 1',
+      fence: null,
+    }),
+  ).resolves.toMatchObject({ ok: false, routedTo: 'none', disposition: 'rejected' });
+  expect(projectEvaluate).toHaveBeenCalledOnce();
+});
+
+for (const mode of ['alwaysOn', 'renderOnPlay'] as const) {
+  for (const state of ['parked', 'score', 'clips', 'combined'] as const) {
+    it.skipIf(skipNative)(
+      `evaluates the three editors on ${mode} ${state} without restarting`,
+      async () => {
+        const { data, sceneId, clipId } = createProjectPerformanceFixture({
+          kind: 'shared',
+          sampleRate: 48000,
+        });
+        data.getClips().launchQuantization = 'None';
+        const host = performanceHost(directory, mode, data);
+        const { shared, bridge } = host;
+        const messages: string[] = [];
+        bridge.setOutputCallback((text) => messages.push(text));
+        try {
+          await host.power();
+          if (state === 'score' || state === 'combined') expect(await shared.play()).toBe(true);
+          if (state === 'clips' || state === 'combined') {
+            expect(
+              await shared.command({
+                ...shared.status().fence!,
+                type: 'launch',
+                sceneId: sceneId!,
+                clipId: clipId!,
+              }),
+            ).toEqual({ ok: true });
+            await vi.waitFor(() => expect(shared.status().tracks[0]?.source).toBe('clip'));
+          }
+          const client = bridge.getClient()!;
+          const send = vi.spyOn(client, 'projectEvaluate');
+          const restartCompile = vi.spyOn(client, 'compileOrc');
+          const startupScore = vi.spyOn(client, 'readScore');
+          const apply = vi.spyOn(client, 'sendOrchestraRevision');
+          const saved = data.saveToString();
+          const fence = shared.status().fence!;
+          let requestId = 0;
+          const observedValue = 'project-evaluated-score-value';
+          const unknownOrchestraOpcodes = ['BlueLiveMissingEvalOpcode', 'GlobalMissingEvalOpcode'];
+          const unknownInstrument = 'BlueFixtureMissingEvalInstrument';
+          const orchestra = `  \t; Café\r\nchn_k "${observedValue}", 3\r\ninstr 785\r\n chnset p4, "${observedValue}"\r\nendin\r\n  `;
+          for (const sourcePanelId of [
+            'BlueLiveLiveCodeTab',
+            'GlobalOrchestraTopComponent',
+            'GlobalScoreTopComponent',
+          ] as const) {
+            const score = sourcePanelId === 'GlobalScoreTopComponent';
+            const missingOpcode =
+              unknownOrchestraOpcodes[sourcePanelId === 'BlueLiveLiveCodeTab' ? 0 : 1]!;
+            for (const invalid of [false, true]) {
+              const text = score
+                ? invalid
+                  ? `  i "${unknownInstrument}" 0 0.1\n`
+                  : '  i785 0 .05 71  \n'
+                : invalid
+                  ? `  instr 785\n aSignal = ${missingOpcode}()\nendin  `
+                  : orchestra;
+              const request: EvaluateCodeRequest = {
+                requestId: ++requestId,
+                sourcePanelId,
+                editorKind: score ? 'sco' : 'orc',
+                text,
+                fence,
+              };
+              const result = await shared.evaluate(request);
+              expect(send).toHaveBeenCalledTimes(requestId);
+              expect(send.mock.calls.at(-1)![0]).toMatchObject({
+                text,
+                language: score ? 'score' : 'orchestra',
+              });
+              if (score) {
+                expect(result, result.message).toMatchObject({
+                  ok: true,
+                  disposition: 'submitted',
+                });
+              } else if (invalid) {
+                expect(result).toMatchObject({ ok: false, disposition: 'runtime-failure' });
+                expect(result.message).toBeTruthy();
+              } else {
+                expect(result, result.message).toMatchObject({
+                  ok: true,
+                  disposition: 'evaluated',
+                });
+              }
+            }
+          }
+          await vi.waitFor(
+            async () => {
+              expect(
+                await bridge.getChannels([observedValue, 'performance-startup-count']),
+              ).toEqual({ ok: true, values: [71, 1] });
+              const output = messages.join('');
+              expect(output).toContain(unknownOrchestraOpcodes[0]);
+              expect(output).toContain(unknownOrchestraOpcodes[1]);
+              expect(output).toContain(unknownInstrument);
+            },
+            { timeout: 3000 },
+          );
+          expect(data.saveToString()).toBe(saved);
+          expect(host.start).toHaveBeenCalledOnce();
+          expect(restartCompile).not.toHaveBeenCalled();
+          expect(startupScore).not.toHaveBeenCalled();
+          expect(apply.mock.calls.every(([request]) => request.kind === 'status')).toBe(true);
+          expect(shared.status().fence).toMatchObject({
+            generation: fence.generation,
+            runToken: fence.runToken,
+          });
+
+          const request = {
+            requestId: 7,
+            sourcePanelId: 'BlueLiveLiveCodeTab',
+            editorKind: 'orc',
+            text: 'iFixture = 1',
+          } satisfies Omit<EvaluateCodeRequest, 'fence'>;
+          expect(
+            await shared.evaluate({ ...request, fence: { ...fence, generation: '0' } }),
+          ).toMatchObject({ ok: false, disposition: 'rejected' });
+          await shared.command({ ...shared.status().fence!, type: 'audio-off' });
+          expect(await shared.evaluate({ ...request, requestId: 8, fence })).toMatchObject({
+            ok: false,
+            disposition: 'rejected',
+          });
+          expect(send).toHaveBeenCalledTimes(6);
+        } finally {
+          await host.dispose();
+        }
+      },
+      30000,
+    );
+  }
+}
+
+it.skipIf(skipNative)(
+  'retires an explicitly ended host and restores authored state on Power on',
+  async () => {
+    const { data } = createProjectPerformanceFixture({ kind: 'shared', sampleRate: 48000 });
+    const host = performanceHost(directory, 'alwaysOn', data);
+    const { shared, bridge } = host;
+    try {
+      await host.power();
+      const fence = shared.status().fence!;
+      expect(
+        await shared.evaluate({
+          requestId: 1,
+          sourcePanelId: 'GlobalOrchestraTopComponent',
+          editorKind: 'orc',
+          text: 'chn_k "exit-probe-control", 3\ninstr 786\nexitnow 0\nendin\n',
+          fence,
+        }),
+      ).toMatchObject({ ok: true, disposition: 'evaluated' });
+      expect(
+        await shared.evaluate({
+          requestId: 2,
+          sourcePanelId: 'GlobalScoreTopComponent',
+          editorKind: 'sco',
+          text: 'i786 0 1\n',
+          fence,
+        }),
+      ).toMatchObject({ ok: true, disposition: 'submitted' });
+      await vi.waitFor(() => expect(shared.status().readiness).toBe('failed'), { timeout: 3000 });
+      expect(host.start).toHaveBeenCalledOnce();
+      expect(
+        await shared.evaluate({
+          requestId: 3,
+          sourcePanelId: 'GlobalScoreTopComponent',
+          editorKind: 'sco',
+          text: 'i786 0 1\n',
+          fence,
+        }),
+      ).toMatchObject({ ok: false, disposition: 'rejected' });
+
+      await host.power();
+      expect(host.start).toHaveBeenCalledTimes(2);
+      expect(shared.status().fence!.generation).not.toBe(fence.generation);
+      expect(await bridge.getChannels(['performance-startup-count'])).toEqual({
+        ok: true,
+        values: [1],
+      });
+      expect(await bridge.getChannels(['exit-probe-control'])).toMatchObject({ ok: false });
+    } finally {
+      await host.dispose();
+    }
+  },
+  30000,
+);
