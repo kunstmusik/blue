@@ -2310,10 +2310,24 @@ nchnls = 2
               run.session.controlShared(changing).code == Result::REJECTED &&
               run.view().tracks.front().source.kind == Source::CLIP,
           "A retiring target refuses a whole queued launch and preserves an unrelated Clip");
+  // Model the retiring owner's last sounding note at the top of the bank.
+  // Do not poll or submit a second edit in the gap after it releases.
+  const auto last = layout->binding(3)->last;
+  layout->hold(3, last);
   const auto replacement = edit({{OrchestraOperationKind::Install, 3, 40001, 0, 1, 3, body}});
+  for (unsigned block = 0; block < 7; ++block) {
+    run.step();
+    require(!publication.changingBlock() && publication.completeBlock(true) == 0 &&
+                !layout->acceptsOwner(3, 40001),
+            "The occupied higher address must postpone the new owner without changing the block");
+  }
+  layout->retire(3, last);
+  const auto releasedFrame = run.now;
   run.step();
-  require(receipt(replacement).outcome == OrchestraOutcome::Applied,
-          "A new owner could not occupy the retired target during playback");
+  const auto installed = receipt(replacement);
+  require(installed.outcome == OrchestraOutcome::Applied && installed.frame == releasedFrame &&
+              installed.requestId == replacement.requestId && layout->acceptsOwner(3, 40001),
+          "The prepared owner must take the first ordered block after release");
   changing = run.command(3, Kind::RESERVE);
   changing.prepared = true;
   changing.changes = {{8, {Source::CLIP, 21}}};

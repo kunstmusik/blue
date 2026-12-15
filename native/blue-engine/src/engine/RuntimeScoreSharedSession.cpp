@@ -1224,7 +1224,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
   if (!active) return Boundary::Continue;
   if (orchestra_) {
     orchestraFences.score = revision;
-    if (const auto *claim = orchestra_->claim(orchestraFences, orchestraFrame, 1)) {
+    if (const auto *claim = orchestra_->probe(orchestraFences, orchestraFrame, 1)) {
       const auto minimumP1 = [claim](const auto &minima) {
         const auto found = minima.find(claim->target);
         return found == minima.end() ? std::numeric_limits<double>::infinity() : found->second;
@@ -1253,14 +1253,14 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
         }
         return true;
       };
-      if (!originalTargetsValid())
-        orchestra_->refuseClaim("Track notes have unresolved original instrument targets. Correct the original targets before clearing the Track instrument.");
-      else {
-        bool orderBlocked = false;
-        if (!orchestraLayout_->adoptOwnerChange(*claim, minimum, &orderBlocked)) {
-          if (orderBlocked) orchestra_->refuseClaim(OrchestraLeaseBusy, OrchestraOutcome::Stale);
-          else orchestra_->refuseClaim();
-        }
+      // Hold the same prepared slot for up to 250 ms of audio. Short gaps
+      // between Clip notes can be narrower than one control round trip.
+      const bool ordered = !claim->target || orchestraLayout_->canUse(claim->target, claim->address, minimum);
+      if (orchestra_->confirmClaim(ordered, static_cast<uint64_t>(sampleRate_ / 4))) {
+        if (!originalTargetsValid())
+          orchestra_->refuseClaim("Track notes have unresolved original instrument targets. Correct the original targets before clearing the Track instrument.");
+        else if (!orchestraLayout_->adoptOwnerChange(*claim, minimum))
+          orchestra_->refuseClaim();
       }
     }
   }

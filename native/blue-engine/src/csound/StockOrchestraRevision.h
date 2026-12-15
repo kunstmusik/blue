@@ -60,8 +60,7 @@ public:
   uint64_t bindingOwner(double authoredP1) const noexcept;
   bool acceptsOwner(double authoredP1, uint64_t ownerKey) const noexcept;
   uint64_t bindingEpoch() const noexcept { return bindingEpoch_.load(std::memory_order_acquire); }
-  bool adoptOwnerChange(const OrchestraRevisionPublication::Claim &claim, double lowestPossibleP1,
-                        bool *orderBlocked = nullptr) noexcept;
+  bool adoptOwnerChange(const OrchestraRevisionPublication::Claim &claim, double lowestPossibleP1) noexcept;
   // Return the failing edit token only for an adopted body replacement that
   // can restore its pinned predecessor without moving a surviving voice.
   uint64_t recoverInitializationFailure(double authoredP1, double dispatchedP1) noexcept;

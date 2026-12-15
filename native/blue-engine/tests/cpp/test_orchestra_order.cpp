@@ -805,18 +805,18 @@ nchnls = 2
   require(wrap.outcome == OrchestraOutcome::Ready && wrap.address < top,
           "A silent source must reuse an earlier private address");
   layout->hold(2.25, top + .25);
-  bool blocked = false;
-  require(!layout->adoptOwnerChange({target, wrap.address, 0, target, target}, 2.25, &blocked) && blocked,
+  require(!layout->canUse(target, wrap.address, 2.25) &&
+              !layout->adoptOwnerChange({target, wrap.address, 0, target, target}, 2.25),
           "A note that starts after preparation must fence an earlier-address claim");
   layout->releaseReservation(wrap.address, false);
   const auto waiting = layout->prepare(cs.get(), intent);
-  require(waiting.outcome == OrchestraOutcome::Stale && waiting.detail == OrchestraLeaseBusy &&
-              layout->dispatchP1(2.0) == top,
-          "A temporary lease must be reported separately from exhaustion");
+  require(waiting.outcome == OrchestraOutcome::Ready && waiting.address < top &&
+              !layout->canUse(target, waiting.address, 2.25) &&
+              !layout->canAdopt(target, waiting.address, 2.25) && layout->dispatchP1(2.0) == top,
+          "A temporary lease must allow preparation without changing dispatch order");
   layout->retire(2.25, top + .25);
-  const auto next = layout->prepare(cs.get(), intent);
-  require(next.outcome == OrchestraOutcome::Ready && layout->canAdopt(target, next.address, 2.25),
-          "A released lease must make the bank reusable");
+  require(layout->canAdopt(target, waiting.address, 2.25),
+          "The same reserved address must become usable when the lease retires");
 
   std::vector<double> leased;
   leased.push_back(layout->dispatchP1(2.25));

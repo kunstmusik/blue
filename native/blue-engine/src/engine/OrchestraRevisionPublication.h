@@ -52,7 +52,10 @@ public:
     uint64_t expectedOwnerKey = 0;
     uint64_t requestId = 0;
   };
-  const Claim *claim(OrchestraFences observed, uint64_t frame, uint32_t order) noexcept;
+  // Performer only. Pair every non-null probe with confirmClaim. Control can
+  // still cancel during the order check, before any dispatch binding changes.
+  const Claim *probe(OrchestraFences observed, uint64_t frame, uint32_t order) noexcept;
+  bool confirmClaim(bool ordered, uint64_t maxWaitFrames) noexcept;
   uint64_t appliedRevision() const noexcept { return appliedRevision_.load(std::memory_order_acquire); }
   bool changingBlock() const noexcept { return phase_.load(std::memory_order_acquire) == Phase::Claimed; }
   void refuseClaim(const char *diagnostic = nullptr,
@@ -66,7 +69,7 @@ public:
   void joinCompiler(); // After leaving the audio scheduling policy, before Csound reset.
 
 private:
-  enum class Phase { Idle, Preparing, Cancelling, Ready, Submitted, Claimed, Finalizing, Done };
+  enum class Phase { Idle, Preparing, Cancelling, Ready, Submitted, Checking, Claimed, Finalizing, Done };
   struct History {
     OrchestraRevisionRequest request;
     OrchestraRevisionReceipt receipt;
@@ -100,6 +103,7 @@ private:
   std::atomic<uint64_t> publishedFailures_{0};
   std::atomic<uint64_t> rollbackPublication_{0};
   uint64_t failuresWritten_ = 0, initializationRefused_ = 0, delayedRollbacks_ = 0;
+  std::optional<uint64_t> firstBlockedFrame_;
   uint64_t frame_ = 0;
   uint32_t order_ = 0;
   uint64_t highWater_ = 0;

@@ -469,8 +469,9 @@ gaNamed init 0
   constexpr size_t switchFrame = switchBlock * coincidentQuantum;
   mixer->beginBlock(switchFrame);
   const OrchestraFences compatible{1, mixer->orchestraMixerFence(), mixer->changingThisBlock()};
-  const auto *claim = orchestra.claim(compatible, switchFrame, 1);
-  require(claim && layout->adoptOwnerChange(*claim, 1.50), "Compatible route adoption fenced out Apply");
+  const auto *claim = orchestra.probe(compatible, switchFrame, 1);
+  require(claim && orchestra.confirmClaim(true, 0) && layout->adoptOwnerChange(*claim, 1.50),
+          "Compatible route adoption fenced out Apply");
   dispatch(2, 1.50, blockSeconds(replacementBlocks));
   require(perform() == 1 && orchestra.completeBlock(true) == 1,
           "The successful audio block lost a concurrent receipt");

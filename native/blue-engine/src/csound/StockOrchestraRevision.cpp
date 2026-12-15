@@ -773,10 +773,10 @@ OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const O
   // Prefer a later address so a note established while this body compiles
   // cannot reorder the old and new definitions at the claim boundary.
   address = choose(std::max({binding.address, lastLeased + 1, current + 1}), binding.last);
-  if (!address && !lastLeased && current > binding.address) address = choose(binding.address, current - 1);
+  // A lower, inactive slot is safe to compile. Only dispatch must wait for
+  // higher-address voices to retire, checked by the performer on every block.
+  if (!address) address = choose(binding.address, binding.last);
   if (!address) {
-    if (lastLeased && choose(binding.address, binding.last))
-      return {Outcome::Stale, 0, OrchestraLeaseBusy};
     return {Outcome::Capacity, 0, "No private address can precede the following source and follow every active version"};
   }
   const auto prefix = "instr " + std::to_string(address) + "\n" + std::string(OrchestraVoicePrefix);
@@ -920,8 +920,7 @@ bool StockOrchestraRevision::canAdopt(uint32_t key, uint32_t address, double low
 }
 
 bool StockOrchestraRevision::adoptOwnerChange(const OrchestraRevisionPublication::Claim &claim,
-                                             double lowestPossibleP1, bool *orderBlocked) noexcept {
-  if (orderBlocked) *orderBlocked = false;
+                                             double lowestPossibleP1) noexcept {
   if (!claim.ownerKey || (!claim.target && !claim.withdrawTarget)) return false;
   auto *leaving = claim.withdrawTarget ? find(claim.withdrawTarget) : nullptr;
   if (claim.withdrawTarget &&
@@ -935,10 +934,7 @@ bool StockOrchestraRevision::adoptOwnerChange(const OrchestraRevisionPublication
         target->owner.load(std::memory_order_relaxed) != claim.expectedOwnerKey ||
         reserved_.load(std::memory_order_acquire) != address ||
         address < target->binding.address || address > target->binding.last) return false;
-    if (!canUse(claim.target, address, lowestPossibleP1)) {
-      if (orderBlocked) *orderBlocked = true;
-      return false;
-    }
+    if (!canUse(claim.target, address, lowestPossibleP1)) return false;
     const auto &slot = target->slots[address - target->binding.address];
     if (slot.leases.load(std::memory_order_relaxed) || slot.quarantined.load(std::memory_order_acquire))
       return false;

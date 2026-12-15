@@ -43,6 +43,12 @@ OrchestraRevisionReceipt settled(OrchestraRevisionPublication &publication,
   throw std::runtime_error("Preparation never reached its next state");
 }
 
+const OrchestraRevisionPublication::Claim *claimNow(OrchestraRevisionPublication &publication,
+                                                     OrchestraFences fences, uint64_t frame, uint32_t order) {
+  const auto *candidate = publication.probe(fences, frame, order);
+  return candidate && publication.confirmClaim(true, 0) ? candidate : nullptr;
+}
+
 void proveClaimAndRetry() {
   unsigned compiles = 0;
   OrchestraRevisionPublication publication(11, 27, [&](const auto &) {
@@ -62,8 +68,8 @@ void proveClaimAndRetry() {
           "One token accepted two bodies");
   require(publication.submit(proposed, initial).outcome == Outcome::Submitted,
           "Ready candidate could not be published");
-  const auto *claimed = publication.claim(initial, 0, 2);
-  require(claimed && claimed->address == 65 && !publication.claim(initial, 0, 3),
+  const auto *claimed = claimNow(publication, initial, 0, 2);
+  require(claimed && claimed->address == 65 && !claimNow(publication, initial, 0, 3),
           "A submitted source must be claimed once");
   require(publication.cancel(proposed, initial).outcome == Outcome::Submitted,
           "Cancellation after the claim rewrote the outcome");
@@ -81,16 +87,60 @@ void proveClaimAndRetry() {
   require(settled(publication, proposed).outcome == Outcome::Ready &&
               publication.submit(proposed, initial).outcome == Outcome::Submitted,
           "Second private source was not prepared");
-  require(!publication.claim({initial.score + 1, initial.mixer}, 64, 0) &&
+  require(!claimNow(publication, {initial.score + 1, initial.mixer}, 64, 0) &&
               publication.inspect(proposed, initial).outcome == Outcome::Stale,
           "A Score revision passed a stale source claim");
   proposed = request(3, 1);
   publication.prepare(proposed, initial);
   require(settled(publication, proposed).outcome == Outcome::Ready &&
               publication.submit(proposed, initial).outcome == Outcome::Submitted &&
-              publication.claim(initial, 128, 0) && publication.completeBlock(false) == 0 &&
+              claimNow(publication, initial, 128, 0) && publication.completeBlock(false) == 0 &&
               publication.inspect(proposed, initial).outcome == Outcome::Fault,
           "A real host fault must not look like applied audio");
+}
+
+void proveDeferredClaims() {
+  unsigned released = 0, compiled = 0;
+  OrchestraRevisionPublication publication(11, 27, [&](const auto &) {
+    ++compiled;
+    return OrchestraPreparation{Outcome::Ready, 65, {}};
+  }, [&](uint32_t) { ++released; });
+  const auto blocked = [&](uint64_t id) {
+    const auto intent = request(id);
+    publication.prepare(intent, initial);
+    require(settled(publication, intent).outcome == Outcome::Ready &&
+                publication.submit(intent, initial).outcome == Outcome::Submitted &&
+                publication.probe(initial, 0, 1) && !publication.confirmClaim(false, 128) &&
+                !publication.changingBlock() && !publication.completeBlock(true) &&
+                publication.inspect(intent, initial).outcome == Outcome::Submitted,
+            "A blocked claim must remain submitted without consuming a revision");
+    return intent;
+  };
+  const auto stopped = blocked(1);
+  publication.invalidate();
+  require(publication.inspect(stopped, initial).outcome == Outcome::Cancelled && released == 1,
+          "Stop must release a deferred reservation once");
+  for (const bool ordered : {true, false}) {
+    const auto intent = blocked(released + 1);
+    const auto prior = released;
+    require(publication.probe(initial, 64, 1) &&
+                publication.cancel(intent, initial).outcome == Outcome::Pending && released == prior &&
+                !publication.confirmClaim(ordered, 128) && !publication.completeBlock(true) &&
+                publication.inspect(intent, initial).outcome == Outcome::Cancelled && released == prior + 1,
+            "A cancel during the order check must prevent adoption and await the reader");
+  }
+  const auto changed = blocked(4);
+  require(!publication.probe({initial.score, initial.mixer + 1}, 64, 1) &&
+              publication.inspect(changed, initial).outcome == Outcome::Stale && released == 4,
+          "A deferred reservation must recheck the mixer fence");
+  const auto expired = blocked(5);
+  require(publication.probe(initial, 64, 1) && !publication.confirmClaim(false, 128) &&
+              publication.probe(initial, 128, 1) && !publication.confirmClaim(false, 128),
+          "A held note must preserve the frame limit across blocks");
+  const auto failure = publication.inspect(expired, initial);
+  require(failure.outcome == Outcome::Stale && failure.detail == OrchestraLeaseBusy &&
+              released == 5 && compiled == 5 && publication.appliedRevision() == 0,
+          "A sustained conflict must expire without recompilation or a false success");
 }
 
 void proveLargeRetryBodiesExpire() {
@@ -136,7 +186,7 @@ void proveStructuralClaims() {
               settled(publication, retire).outcome == Outcome::Ready &&
               publication.submit(retire, initial).outcome == Outcome::Submitted,
           "Withdrawing an owner must prepare without a private compile address");
-  const auto *claim = publication.claim(initial, 64, 1);
+  const auto *claim = claimNow(publication, initial, 64, 1);
   require(claim && claim->address == 0 && claim->withdrawTarget == 7 && claim->ownerKey == 40001 &&
               publication.completeBlock(true) == retire.requestId,
           "A withdrawal needs an exact owner and independent release boundary");
@@ -155,7 +205,7 @@ void proveStructuralClaims() {
           "Retransmission changed the accepted owner under the same token");
   require(publication.submit(move, initial).outcome == Outcome::Submitted,
           "The renumber transaction was not submitted");
-  const auto *renumber = publication.claim(initial, 128, 1);
+  const auto *renumber = claimNow(publication, initial, 128, 1);
   require(renumber && renumber->withdrawTarget == 7 && renumber->target == 8 &&
               renumber->ownerKey == 40001 && renumber->address == 65,
           "The claimant did not receive both owner changes together");
@@ -173,7 +223,7 @@ void proveRollbackAndConcurrentPublication() {
     require(publication.prepare(intent, initial).outcome == Outcome::Pending &&
                 settled(publication, intent).outcome == Outcome::Ready &&
                 publication.submit(intent, initial).outcome == Outcome::Submitted &&
-                publication.claim(initial, 64, 1),
+                claimNow(publication, initial, 64, 1),
             "Could not claim the replacement body");
   };
   const auto original = request(1);
@@ -233,7 +283,7 @@ void proveColdSourceWaitsForEffectCompiler() {
   const auto before = publication.inspect(cold, initial);
   const auto contender = publication.prepare(request(2), initial);
   const auto cancel = publication.cancel(cold, initial);
-  const auto *claim = publication.claim(initial, 64, 1);
+  const auto *claim = claimNow(publication, initial, 64, 1);
   coldEffect.unlock();
   publication.joinCompiler();
   require(started.outcome == Outcome::Pending && waitingOnEffect &&
@@ -272,7 +322,7 @@ void proveCancellationAndExpiry() {
     started = compiler.wait_for(guarded, std::chrono::seconds(3), [&] { return entered; });
   }
   const auto cancelled = publication.cancel(proposed, initial).outcome;
-  const auto *claimed = publication.claim(initial, 64, 0);
+  const auto *claimed = claimNow(publication, initial, 64, 0);
   {
     std::lock_guard<std::mutex> guarded(lock);
     release = true;
@@ -313,7 +363,7 @@ void proveCancellationAndExpiry() {
   publication.end();
   publication.joinCompiler();
   require(publication.inspect(final, initial).outcome == Outcome::SessionEnded &&
-              !publication.claim(initial, 192, 0),
+              !claimNow(publication, initial, 192, 0),
           "A stopped generation must invalidate prepared work");
 }
 } // namespace
@@ -321,6 +371,7 @@ void proveCancellationAndExpiry() {
 int main() {
   try {
     proveClaimAndRetry();
+    proveDeferredClaims();
     proveLargeRetryBodiesExpire();
     proveStructuralClaims();
     proveRollbackAndConcurrentPublication();

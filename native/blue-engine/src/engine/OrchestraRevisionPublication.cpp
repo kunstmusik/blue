@@ -71,6 +71,7 @@ OrchestraRevisionReceipt OrchestraRevisionPublication::current(Phase phase,
   case Phase::Idle: outcome = Outcome::Invalid; break;
   case Phase::Ready: outcome = Outcome::Ready; break;
   case Phase::Submitted:
+  case Phase::Checking:
   case Phase::Claimed: outcome = Outcome::Submitted; break;
   case Phase::Cancelling: outcome = closed_.load(std::memory_order_relaxed)
       ? Outcome::SessionEnded : Outcome::Pending; break;
@@ -170,6 +171,7 @@ OrchestraRevisionReceipt OrchestraRevisionPublication::prepare(OrchestraRevision
   preparation_ = {};
   claim_ = {};
   claimDiagnostic_ = nullptr;
+  firstBlockedFrame_.reset();
   frame_ = 0;
   order_ = 0;
   phase_.store(Phase::Preparing, std::memory_order_release);
@@ -257,11 +259,11 @@ OrchestraRevisionReceipt OrchestraRevisionPublication::cancel(const OrchestraRev
   return lookup(intent, observed, false);
 }
 
-const OrchestraRevisionPublication::Claim *OrchestraRevisionPublication::claim(
+const OrchestraRevisionPublication::Claim *OrchestraRevisionPublication::probe(
     OrchestraFences observed, uint64_t frame, uint32_t order) noexcept {
   auto phase = Phase::Submitted;
   if (closed_.load(std::memory_order_relaxed) ||
-      !phase_.compare_exchange_strong(phase, Phase::Claimed, std::memory_order_acq_rel))
+      !phase_.compare_exchange_strong(phase, Phase::Checking, std::memory_order_acq_rel))
     return nullptr;
   if (!guards(request_, observed)) {
     release(preparation_.address);
@@ -271,6 +273,22 @@ const OrchestraRevisionPublication::Claim *OrchestraRevisionPublication::claim(
   frame_ = frame;
   order_ = order;
   return &claim_;
+}
+
+bool OrchestraRevisionPublication::confirmClaim(bool ordered, uint64_t maxWaitFrames) noexcept {
+  if (!ordered && !firstBlockedFrame_) firstBlockedFrame_ = frame_;
+  const bool expired = !ordered && frame_ - *firstBlockedFrame_ >= maxWaitFrames;
+  const auto next = ordered ? Phase::Claimed : expired ? Phase::Finalizing : Phase::Submitted;
+  auto phase = Phase::Checking;
+  if (!phase_.compare_exchange_strong(phase, next, std::memory_order_acq_rel)) {
+    // Cancellation owns the decision but cannot reclaim the reservation
+    // until the performer has finished reading the candidate.
+    release(preparation_.address);
+    finish(closed_.load(std::memory_order_acquire) ? Outcome::SessionEnded : Outcome::Cancelled);
+    return false;
+  }
+  if (expired) refuseClaim(OrchestraLeaseBusy, Outcome::Stale);
+  return ordered;
 }
 
 void OrchestraRevisionPublication::refuseClaim(const char *diagnostic, Outcome outcome) noexcept {
@@ -324,8 +342,10 @@ void OrchestraRevisionPublication::release(uint32_t address) noexcept {
 
 void OrchestraRevisionPublication::invalidate() noexcept {
   auto phase = phase_.load(std::memory_order_acquire);
-  while (phase == Phase::Preparing || phase == Phase::Ready || phase == Phase::Submitted) {
-    const auto next = phase == Phase::Preparing ? Phase::Cancelling : Phase::Finalizing;
+  while (phase == Phase::Preparing || phase == Phase::Ready || phase == Phase::Submitted ||
+         phase == Phase::Checking) {
+    const bool inUse = phase == Phase::Preparing || phase == Phase::Checking;
+    const auto next = inUse ? Phase::Cancelling : Phase::Finalizing;
     if (!phase_.compare_exchange_weak(phase, next, std::memory_order_acq_rel)) continue;
     if (next == Phase::Finalizing) {
       // Ready and submitted addresses have not been claimed by the performer.
