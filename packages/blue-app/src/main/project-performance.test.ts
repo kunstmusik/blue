@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 import type { ProjectInputBatch, ProjectPerformanceReceipt } from '@blue/engine-client';
-import { ProjectPerformance } from './project-performance';
+import { evaluateOrdinaryProject, ProjectPerformance } from './project-performance';
+import type { EngineClient } from '@blue/engine-client';
+import { codeEvaluationTarget } from '../shared/clip-playback';
 import {
   acceptsPerformanceSender,
   matchesInputFence,
@@ -124,4 +126,71 @@ describe('project performance', () => {
     expect(send).toHaveBeenCalledOnce();
     expect(release).toHaveBeenCalledOnce();
   });
+});
+
+describe('ordinary Project Audio evaluation', () => {
+  it.each([
+    {
+      editorKind: 'orc',
+      sourcePanelId: 'BlueLiveLiveCodeTab',
+      language: 'orchestra',
+      success: 'evaluated',
+    },
+    {
+      editorKind: 'sco',
+      sourcePanelId: 'GlobalScoreTopComponent',
+      language: 'score',
+      success: 'submitted',
+    },
+  ] as const)(
+    'reports a single $success, failed, rejected or unknown outcome for $language',
+    async ({ editorKind, sourcePanelId, language, success }) => {
+      expect(codeEvaluationTarget(true, null)).toBe('realtime');
+      const outcomes: Awaited<ReturnType<EngineClient['evaluateRealtime']>>[] = [
+        { kind: 'accepted', message: '' },
+        { kind: 'failed', message: 'Csound rejected the text.' },
+        { kind: 'uncertain', message: 'Lost reply' },
+        { kind: 'rejected', message: 'Audio changed before submission.' },
+      ];
+      const evaluateRealtime = vi.fn<EngineClient['evaluateRealtime']>(async () =>
+        outcomes.shift()!,
+      );
+      const current = () => true;
+      const text = '  ; Café\r\n ';
+      const request = {
+        editorKind,
+        sourcePanelId,
+        text,
+        requestId: 1,
+        fence: null,
+        ordinary: true,
+      };
+      for (const outcome of [
+        { ok: true, routedTo: 'realtime', disposition: success },
+        {
+          ok: false,
+          routedTo: 'realtime',
+          disposition: 'runtime-failure',
+          message: 'Csound rejected the text.',
+        },
+        {
+          ok: false,
+          routedTo: 'realtime',
+          disposition: 'unknown',
+          message: expect.stringContaining('may have received'),
+        },
+        {
+          ok: false,
+          routedTo: 'none',
+          disposition: 'rejected',
+          message: 'Audio changed before submission.',
+        },
+      ]) {
+        await expect(
+          evaluateOrdinaryProject({ evaluateRealtime }, request, current),
+        ).resolves.toMatchObject(outcome);
+      }
+      expect(evaluateRealtime.mock.calls).toEqual(Array(4).fill([language, text, current]));
+    },
+  );
 });

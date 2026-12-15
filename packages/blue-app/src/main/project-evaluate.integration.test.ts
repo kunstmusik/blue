@@ -4,10 +4,11 @@ import { join } from 'node:path';
 import { GenericScore, ScoreTrack, TrackLayerGroup } from '@blue/data';
 import type { EngineClient, ProjectPerformanceReply } from '@blue/engine-client';
 import { afterEach, beforeEach, it, expect, vi } from 'vite-plus/test';
+import { codeEvaluationTarget } from '../shared/clip-playback';
 import type { EvaluateCodeRequest } from '../shared/project-performance';
 import { createProjectPerformanceFixture } from '../test-support/project-performance';
 import { createDeferred } from './project-history-test-support';
-import { projectEvaluator } from './project-performance';
+import { evaluateOrdinaryProject, projectEvaluator } from './project-performance';
 import { performanceHost, skipNative } from './project-performance-test-support';
 import { clearSettingsCache, setSettingsFilePathForTesting } from './program-settings-store';
 
@@ -324,6 +325,79 @@ it.skipIf(skipNative)(
         ok: true,
         values: [1],
       });
+    } finally {
+      await host.dispose();
+    }
+  },
+  30000,
+);
+
+it.skipIf(skipNative)(
+  'evaluates an active ordinary Score through the existing orchestra and score commands',
+  async () => {
+    const { data } = createProjectPerformanceFixture({ kind: 'zero-track' });
+    const host = performanceHost(directory, 'renderOnPlay', data);
+    const { bridge, shared } = host;
+    const csd = `<CsoundSynthesizer>
+<CsOptions>
+</CsOptions>
+<CsInstruments>
+sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+</CsInstruments>
+<CsScore>
+f0 z
+</CsScore>
+</CsoundSynthesizer>`;
+    try {
+      const started = await bridge.playCSD(csd, undefined, undefined, directory, [
+        '-+rtaudio=null',
+        '-odac',
+        '-d',
+        '-m0',
+      ]);
+      expect(started, started.errorMessage).toMatchObject({ ok: true });
+      const session = bridge.getActiveSession()!;
+      const client = session.getClient()!;
+      const current = () => bridge.getActiveSession() === session && bridge.isCurrentlyPlaying();
+      expect(codeEvaluationTarget(current(), shared.status())).toBe('realtime');
+      const fence = shared.status().fence!;
+      expect(fence.sessionId).toBe(host.project.read().sessionId);
+      const ordinary = { fence, ordinary: true };
+      const submit = (
+        request: Pick<EvaluateCodeRequest, 'editorKind' | 'text' | 'sourcePanelId' | 'requestId'>,
+      ) => evaluateOrdinaryProject(client, { ...ordinary, ...request }, current);
+
+      await expect(
+        submit({
+          requestId: 1,
+          editorKind: 'orc',
+          sourcePanelId: 'GlobalOrchestraTopComponent',
+          text: 'chn_k "ordinary-evaluate", 3\ninstr 180\nchnset p4, "ordinary-evaluate"\nendin\n',
+        }),
+      ).resolves.toMatchObject({ ok: true, disposition: 'evaluated', routedTo: 'realtime' });
+      await expect(
+        submit({
+          requestId: 2,
+          editorKind: 'sco',
+          sourcePanelId: 'GlobalScoreTopComponent',
+          text: 'i180 0 .05 73\n',
+        }),
+      ).resolves.toMatchObject({ ok: true, disposition: 'submitted', routedTo: 'realtime' });
+      await vi.waitFor(async () =>
+        expect(await bridge.getChannels(['ordinary-evaluate'])).toEqual({ ok: true, values: [73] }),
+      );
+      await expect(
+        submit({
+          requestId: 3,
+          editorKind: 'orc',
+          sourcePanelId: 'GlobalOrchestraTopComponent',
+          text: 'missingOrdinaryEvaluateOpcode\n',
+        }),
+      ).resolves.toMatchObject({ ok: false, disposition: 'runtime-failure', routedTo: 'realtime' });
+      expect(current()).toBe(true);
     } finally {
       await host.dispose();
     }

@@ -271,3 +271,37 @@ export function projectEvaluator(
     }
   };
 }
+
+/** Evaluate on a captured ordinary playback client using the legacy command wire format. */
+export async function evaluateOrdinaryProject(
+  client: Pick<EngineClient, 'evaluateRealtime'>,
+  request: EvaluateCodeRequest,
+  isCurrent: () => boolean,
+): Promise<EvaluateCodeResult> {
+  const orchestra = request.editorKind === 'orc';
+  const reply = await client.evaluateRealtime(
+    orchestra ? 'orchestra' : 'score',
+    request.text,
+    isCurrent,
+  );
+  switch (reply.kind) {
+    case 'accepted':
+      return { ok: true, routedTo: 'realtime', disposition: orchestra ? 'evaluated' : 'submitted' };
+    case 'failed':
+      return {
+        ok: false,
+        routedTo: 'realtime',
+        disposition: 'runtime-failure',
+        message: reply.message || 'Csound did not accept the code.',
+      };
+    case 'rejected':
+      return { ok: false, routedTo: 'none', disposition: 'rejected', message: reply.message };
+    case 'uncertain':
+      return {
+        ok: false,
+        routedTo: 'realtime',
+        disposition: 'unknown',
+        message: 'The connection changed. Csound may have received the code.',
+      };
+  }
+}

@@ -183,7 +183,7 @@ import { syncRuntimeChannel } from './runtime-channel-sync';
 import { ProjectMidiInput } from './project-midi-input';
 import { liveStatus } from '../shared/blue-live-status';
 import { PianoRollAuditions, resolveRollNote } from './piano-roll-audition';
-import type { ProjectPerformance } from './project-performance';
+import { evaluateOrdinaryProject, type ProjectPerformance } from './project-performance';
 import {
   acceptsPerformanceSender,
   createPerformanceOwners,
@@ -6464,7 +6464,12 @@ const evaluationRequests = new WeakMap<Electron.WebFrameMain, number>();
 ipcRegistration.handle(
   'engine:evaluate-code',
   async (event, request: import('../shared/project-performance').EvaluateCodeRequest) => {
-    const reject = (message: string) => ({ ok: false, routedTo: 'none', message });
+    const reject = (message: string) => ({
+      ok: false,
+      routedTo: 'none' as const,
+      disposition: 'rejected' as const,
+      message,
+    });
     const frame = event.senderFrame;
     if (
       !frame ||
@@ -6472,6 +6477,7 @@ ipcRegistration.handle(
       !request ||
       typeof request.text !== 'string' ||
       !request.text.trim() ||
+      (request.ordinary !== undefined && typeof request.ordinary !== 'boolean') ||
       !Number.isSafeInteger(request.requestId) ||
       request.requestId <= (evaluationRequests.get(frame) ?? 0) ||
       !(
@@ -6482,36 +6488,37 @@ ipcRegistration.handle(
     )
       return reject('Invalid or expired editor request.');
     evaluationRequests.set(frame, request.requestId);
-    const status = sharedProjectPlayback.status();
-    const target = codeEvaluationTarget(!!engineBridge?.isCurrentlyPlaying(), status);
-    if (!request.ordinary)
+    if (!request.ordinary) {
+      const target = codeEvaluationTarget(
+        !!engineBridge?.isCurrentlyPlaying(),
+        sharedProjectPlayback.status(),
+      );
       return target === 'shared'
         ? sharedProjectPlayback.evaluate(request)
         : reject(SHARED_EVALUATION_GUIDANCE);
-    const client = engineBridge?.getClient();
-    if (
-      !client ||
-      target !== 'realtime' ||
-      activeAuditionPlayback ||
-      !activePlaybackDocumentId ||
-      activePlaybackDocumentId !== request.fence?.documentId ||
-      request.fence.sessionId !== projectSession.read().sessionId ||
-      request.fence.generation !== status.fence?.generation
-    )
-      return reject(SHARED_EVALUATION_GUIDANCE);
-    try {
-      const result =
-        request.editorKind === 'orc'
-          ? await client.compileOrc(request.text)
-          : await client.readScore(request.text);
-      return {
-        routedTo: 'realtime',
-        ok: result.ok,
-        message: result.ok ? undefined : result.message,
-      };
-    } catch {
-      return reject('The connection changed. Csound may have received the code.');
     }
+    const bridge = engineBridge;
+    const session = bridge?.getActiveSession();
+    const client = session?.getClient();
+    const fence = request.fence;
+    if (!bridge || !session || !client || !fence) return reject(SHARED_EVALUATION_GUIDANCE);
+    const isCurrent = () => {
+      const latest = sharedProjectPlayback.status();
+      return (
+        engineBridge === bridge &&
+        bridge.getActiveSession() === session &&
+        isPerformanceWindow(event) &&
+        !activeAuditionPlayback &&
+        latest.fence !== null &&
+        activePlaybackDocumentId === latest.fence.documentId &&
+        fence.documentId === latest.fence.documentId &&
+        fence.sessionId === latest.fence.sessionId &&
+        fence.generation === latest.fence.generation &&
+        codeEvaluationTarget(bridge.isCurrentlyPlaying(), latest) === 'realtime'
+      );
+    };
+    if (!isCurrent()) return reject(SHARED_EVALUATION_GUIDANCE);
+    return evaluateOrdinaryProject(client, request, isCurrent);
   },
 );
 
