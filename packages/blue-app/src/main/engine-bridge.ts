@@ -312,6 +312,7 @@ export interface SharedPlaybackStartup {
   readonly sessionId: bigint;
   readonly isCurrent: () => boolean;
   readonly stockScore?: boolean;
+  onUnexpectedExit?(diagnostic: string): void;
   describePublicationRejection?(
     candidate: RuntimeScoreSharedCandidate,
     result: RuntimeScoreSharedResult,
@@ -526,7 +527,10 @@ export interface EngineBridgeDependencies {
 
 export class EngineBridge {
   private activeSession: EngineSession | null = null;
-  private sharedPlaybackSession: EngineSession | null = null;
+  private sharedPlayback: {
+    session: EngineSession;
+    onUnexpectedExit?: (diagnostic: string) => void;
+  } | null = null;
   private mainWindow: BrowserWindow;
   private isPlaying = false;
   private enginePath: string;
@@ -737,7 +741,7 @@ export class EngineBridge {
     this.sharedPositionBeat = undefined;
     this.mixerHandledRevision = null;
     this.activeSession = null;
-    this.sharedPlaybackSession = null;
+    this.sharedPlayback = null;
     // A parked shared graph still owns metering even when transport is stopped.
     const unsubscribeMeters = this.unsubscribeMeters;
     this.unsubscribeMeters = null;
@@ -2635,16 +2639,18 @@ export class EngineBridge {
           const awaitingTerminalState = this.awaitingPlaybackTerminalState;
           const hadPendingTerminalCleanup = this.terminalCleanupPromise !== null;
           const stderrMessage = session.getStderr().trim();
+          const sharedExit =
+            this.sharedPlayback?.session === session
+              ? this.sharedPlayback.onUnexpectedExit
+              : undefined;
+          const exitSummary = `Engine exited unexpectedly (code: ${lifecycleResult.exitCode}, signal: ${lifecycleResult.signalCode})`;
+          const exitDetail = stderrMessage
+            ? `Engine error: ${stderrMessage.split('\n').pop()}`
+            : `Engine exited before publishing terminal playback state (code: ${lifecycleResult.exitCode}, signal: ${lifecycleResult.signalCode})`;
 
           const cleanup = (async () => {
-            this.recordSessionDiagnostics(
-              session,
-              `Engine exited unexpectedly (code: ${lifecycleResult.exitCode}, signal: ${lifecycleResult.signalCode})`,
-            );
+            this.recordSessionDiagnostics(session, exitSummary);
 
-            const exitDetail = stderrMessage
-              ? `Engine error: ${stderrMessage.split('\n').pop()}`
-              : `Engine exited before publishing terminal playback state (code: ${lifecycleResult.exitCode}, signal: ${lifecycleResult.signalCode})`;
             this.broadcastRuntimeScoreStopped({ kind: 'failed', reason: exitDetail });
 
             this.resetPlaybackTracking();
@@ -2668,6 +2674,9 @@ export class EngineBridge {
             }
           });
           this.terminalCleanupPromise = trackedCleanup;
+          // A crashed sidecar cannot answer the next snapshot request. Retire its
+          // captured Project Audio generation directly from process exit.
+          sharedExit?.(exitSummary);
           await trackedCleanup;
         }
       })
@@ -2768,7 +2777,7 @@ export class EngineBridge {
     if (
       runtime?.onClipsStatus &&
       this.activeSession &&
-      this.sharedPlaybackSession === this.activeSession
+      this.sharedPlayback?.session === this.activeSession
     ) {
       runtime.onClipsReadersClosed?.();
       return {
@@ -3176,7 +3185,7 @@ export class EngineBridge {
         const owner = sharedOwner;
         keepParkedMixer = Boolean(shared.stockScore && liveMixer);
         let stockMixerStarted = false;
-        this.sharedPlaybackSession = session;
+        this.sharedPlayback = { session, onUnexpectedExit: shared.onUnexpectedExit };
         const isCurrent = () => shared.isCurrent() && this.activeSession === session;
         this.subscribeToMeters(session, client, meterBindingMap, isCurrent);
         const requireCurrent = () => {

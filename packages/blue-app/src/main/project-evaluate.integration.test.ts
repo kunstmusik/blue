@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { GenericScore, ScoreTrack, TrackLayerGroup } from '@blue/data';
 import type { EngineClient, ProjectPerformanceReply } from '@blue/engine-client';
 import { afterEach, beforeEach, it, expect, vi } from 'vite-plus/test';
 import type { EvaluateCodeRequest } from '../shared/project-performance';
@@ -95,6 +96,18 @@ for (const mode of ['alwaysOn', 'renderOnPlay'] as const) {
           kind: 'shared',
           sampleRate: 48000,
         });
+        const timelineTrackId = 'performance-evaluate-score-track';
+        if (state === 'combined') {
+          // Preserve an independent Score track when the Clip takes over the first track.
+          const group = data.getScore().find((entry) => entry instanceof TrackLayerGroup)!;
+          const timelineTrack = new ScoreTrack();
+          timelineTrack.setUniqueId(timelineTrackId);
+          const control = group[0]![0];
+          if (!(control instanceof GenericScore))
+            throw new Error('Expected the Score control voice');
+          timelineTrack.push(control.deepCopy());
+          group.push(timelineTrack);
+        }
         data.getClips().launchQuantization = 'None';
         const host = performanceHost(directory, mode, data);
         const { shared, bridge } = host;
@@ -114,6 +127,15 @@ for (const mode of ['alwaysOn', 'renderOnPlay'] as const) {
             ).toEqual({ ok: true });
             await vi.waitFor(() => expect(shared.status().tracks[0]?.source).toBe('clip'));
           }
+          expect(shared.status().scoreParticipating).toBe(
+            state === 'score' || state === 'combined',
+          );
+          if (state === 'parked') expect(shared.status().transport).toBe('stopped');
+          if (state === 'combined') {
+            expect(shared.status().tracks).toContainEqual(
+              expect.objectContaining({ trackId: timelineTrackId, source: 'score' }),
+            );
+          }
           const client = bridge.getClient()!;
           const send = vi.spyOn(client, 'projectEvaluate');
           const restartCompile = vi.spyOn(client, 'compileOrc');
@@ -125,7 +147,7 @@ for (const mode of ['alwaysOn', 'renderOnPlay'] as const) {
           const observedValue = 'project-evaluated-score-value';
           const unknownOrchestraOpcodes = ['BlueLiveMissingEvalOpcode', 'GlobalMissingEvalOpcode'];
           const unknownInstrument = 'BlueFixtureMissingEvalInstrument';
-          const orchestra = `  \t; Café\r\nchn_k "${observedValue}", 3\r\ninstr 785\r\n chnset p4, "${observedValue}"\r\nendin\r\n  `;
+          const orchestra = `  \t; Café\r\nchn_k "${observedValue}", 3\r\ninstr 180\r\n chnset p4, "${observedValue}"\r\nendin\r\n  `;
           for (const sourcePanelId of [
             'BlueLiveLiveCodeTab',
             'GlobalOrchestraTopComponent',
@@ -138,9 +160,9 @@ for (const mode of ['alwaysOn', 'renderOnPlay'] as const) {
               const text = score
                 ? invalid
                   ? `  i "${unknownInstrument}" 0 0.1\n`
-                  : '  i785 0 .05 71  \n'
+                  : '  i180 0 .05 71  \n'
                 : invalid
-                  ? `  instr 785\n aSignal = ${missingOpcode}()\nendin  `
+                  ? `  instr 180\n aSignal = ${missingOpcode}()\nendin  `
                   : orchestra;
               const request: EvaluateCodeRequest = {
                 requestId: ++requestId,
@@ -231,7 +253,7 @@ it.skipIf(skipNative)(
           requestId: 1,
           sourcePanelId: 'GlobalOrchestraTopComponent',
           editorKind: 'orc',
-          text: 'chn_k "exit-probe-control", 3\ninstr 786\nexitnow 0\nendin\n',
+          text: 'chn_k "exit-probe-control", 3\ninstr 181\nexitnow 0\nendin\n',
           fence,
         }),
       ).toMatchObject({ ok: true, disposition: 'evaluated' });
@@ -240,7 +262,7 @@ it.skipIf(skipNative)(
           requestId: 2,
           sourcePanelId: 'GlobalScoreTopComponent',
           editorKind: 'sco',
-          text: 'i786 0 1\n',
+          text: 'i181 0 1\n',
           fence,
         }),
       ).toMatchObject({ ok: true, disposition: 'submitted' });
@@ -251,7 +273,7 @@ it.skipIf(skipNative)(
           requestId: 3,
           sourcePanelId: 'GlobalScoreTopComponent',
           editorKind: 'sco',
-          text: 'i786 0 1\n',
+          text: 'i181 0 1\n',
           fence,
         }),
       ).toMatchObject({ ok: false, disposition: 'rejected' });
@@ -264,6 +286,44 @@ it.skipIf(skipNative)(
         values: [1],
       });
       expect(await bridge.getChannels(['exit-probe-control'])).toMatchObject({ ok: false });
+    } finally {
+      await host.dispose();
+    }
+  },
+  30000,
+);
+
+it.skipIf(skipNative)(
+  'retires only the crashed sidecar and leaves evaluation rejected until explicit Power',
+  async () => {
+    const { data } = createProjectPerformanceFixture({ kind: 'shared', sampleRate: 48000 });
+    const host = performanceHost(directory, 'alwaysOn', data);
+    const { shared, bridge } = host;
+    try {
+      await host.power();
+      const fence = shared.status().fence!;
+      const child = bridge.getActiveSession()?.getChildProcess();
+      expect(child?.kill('SIGKILL')).toBe(true);
+      await vi.waitFor(() => expect(shared.status().readiness).toBe('failed'), { timeout: 3000 });
+      expect(shared.status().reason).toContain('Engine exited');
+      expect(host.start).toHaveBeenCalledOnce();
+
+      await expect(
+        shared.evaluate({
+          requestId: 1,
+          sourcePanelId: 'GlobalOrchestraTopComponent',
+          editorKind: 'orc',
+          text: 'chn_k "retired-host", 3',
+          fence,
+        }),
+      ).resolves.toMatchObject({ ok: false, disposition: 'rejected' });
+      await host.power();
+      expect(host.start).toHaveBeenCalledTimes(2);
+      expect(shared.status().fence!.generation).not.toBe(fence.generation);
+      expect(await bridge.getChannels(['performance-startup-count'])).toEqual({
+        ok: true,
+        values: [1],
+      });
     } finally {
       await host.dispose();
     }

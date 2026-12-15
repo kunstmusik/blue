@@ -79,6 +79,11 @@ events or stop playback. Check **Output** for diagnostics. A fresh audio
 session uses the authored project. See [Orchestra](orchestra.qmd) for the
 separate **Apply to Audio** workflow for instrument edits.
 
+On Csound 7.0, adding a high-numbered instrument while user-defined opcodes
+are active can cause Csound to exit during cleanup. Csound 7.1 includes a
+fix. If the engine exits, turn Project Audio on again before evaluating more
+code. Blue never resends previous submissions.
+
 Blue Live uses the regular [realtime render settings](project-properties.qmd).
 Legacy Blue Live command-line values stay in the project file for
 compatibility and have no effect on playback.

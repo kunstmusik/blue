@@ -1978,6 +1978,9 @@ export class SharedProjectPlayback {
           sessionId: generation,
           stockScore,
           isCurrent,
+          onUnexpectedExit: (reason) => {
+            if (isCurrent()) this.coordinator.fault({ documentId, generation }, reason);
+          },
           describePublicationRejection: (candidate, result) =>
             publicationRejection(result, candidate, prepared, keys, data),
           prepare: (initial, owner) => {
