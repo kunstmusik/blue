@@ -11,6 +11,7 @@ import type { NoteCanvasMouseListener } from './NoteCanvasMouseListener';
 import { attachHostGesture, type HostGestureDisposer } from '../../../../../../lib/host-gesture';
 import { registerHistoryEditorSettlement } from '../../../../../../lib/history-scope-router';
 import { getProjectDocumentId, useProjectStore } from '../../../../../../stores/project-store';
+import { useHostDocument } from '../../../../../../hooks/use-host-document';
 import { cn } from '../../../../../../lib/cn';
 
 interface PianoRollCanvasProps {
@@ -154,6 +155,8 @@ export default function PianoRollCanvas({
   );
 
   const hostGestureDisposerRef = useRef<HostGestureDisposer | null>(null);
+  const hostDocument = useHostDocument();
+  const capturedPointer = useRef<number | null>(null);
   const unregisterSettlementRef = useRef<(() => void) | null>(null);
   const gestureFenceRef = useRef<{
     documentId: string;
@@ -189,12 +192,20 @@ export default function PianoRollCanvas({
     unregisterSettlementRef.current = null;
     gestureFenceRef.current = null;
     endHostGesture();
-  }, [endHostGesture]);
+    const pointerId = capturedPointer.current;
+    capturedPointer.current = null;
+    const host = canvasRef.current;
+    if (pointerId !== null && host?.hasPointerCapture?.(pointerId)) {
+      host.releasePointerCapture(pointerId);
+    }
+  }, [canvasRef, endHostGesture]);
 
   const handleMouseDown = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
+    (e: React.MouseEvent<HTMLDivElement>, pointerId?: number) => {
       e.preventDefault();
+      if (capturedPointer.current !== null) return;
       clearGesture();
+      listener.cancel();
       listener.mousePressed(e);
 
       if (listener.getDragMode() !== 'NONE') {
@@ -227,6 +238,8 @@ export default function PianoRollCanvas({
 
         const disposer = attachHostGesture({
           host,
+          kind: pointerId === undefined ? 'mouse' : 'pointer',
+          pointerId,
           onMove: (moveEvent) => {
             const currentDocId =
               typeof getProjectDocumentId === 'function' ? (getProjectDocumentId() ?? '') : '';
@@ -237,12 +250,11 @@ export default function PianoRollCanvas({
               currentSessionId !== gestureFenceRef.current.sessionId ||
               !isGestureSourceCurrent(gestureFenceRef.current, latestSource.current)
             ) {
-              hostGestureDisposerRef.current = null;
               listener.cancel();
               clearGesture();
               return;
             }
-            listener.mouseDragged(moveEvent as unknown as React.MouseEvent);
+            listener.mouseDragged(moveEvent);
           },
           onRelease: (releaseEvent) => {
             const currentDocId =
@@ -260,7 +272,7 @@ export default function PianoRollCanvas({
               return;
             }
             hostGestureDisposerRef.current = null;
-            listener.mouseReleased(releaseEvent as unknown as React.MouseEvent);
+            listener.mouseReleased(releaseEvent);
             clearGesture();
           },
           onEscape: () => {
@@ -280,6 +292,14 @@ export default function PianoRollCanvas({
           },
         });
         hostGestureDisposerRef.current = disposer;
+        if (pointerId !== undefined && host) {
+          capturedPointer.current = pointerId;
+          try {
+            host.setPointerCapture(pointerId);
+          } catch {
+            // Host listeners also receive pointer termination outside the canvas.
+          }
+        }
       }
     },
     [canvasRef, clearGesture, listener, targetKey],
@@ -306,7 +326,7 @@ export default function PianoRollCanvas({
       listener.cancel();
       listener.dispose();
     };
-  }, [clearGesture, listener]);
+  }, [clearGesture, listener, hostDocument]);
 
   useEffect(() => {
     if (
@@ -426,7 +446,15 @@ export default function PianoRollCanvas({
         minWidth: canvasWidth,
         minHeight: canvasHeight,
       }}
-      onMouseDown={handleMouseDown}
+      onPointerDown={(e) => {
+        if (e.isPrimary && e.button === 0) handleMouseDown(e, e.pointerId);
+      }}
+      onLostPointerCapture={(e) => {
+        if (e.pointerId !== capturedPointer.current) return;
+        clearGesture();
+        listener.cancel();
+      }}
+      onMouseDown={(e) => handleMouseDown(e)}
       onMouseMove={handleMouseMove}
     >
       {octaveBackgrounds.map((bg) => (

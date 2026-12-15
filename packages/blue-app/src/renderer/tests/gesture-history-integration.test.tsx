@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useBlueLiveStore } from '../stores/blue-live-store';
 
 import os from 'node:os';
 import path from 'node:path';
@@ -922,6 +923,58 @@ describe('score-object gesture → document queue → canonical history', () => 
     await f.flush();
     expect(f.state()).toBe(baseline);
     expect(f.history.read().length).toBe(0);
+  });
+
+  it('commits a sounding Piano Roll draw once and keeps preview events out of Undo and Redo', async () => {
+    const roll = new PianoRoll();
+    roll.setPchGenerationMethod(2);
+    roll.setSnapEnabled(false);
+    const anchor = new PianoNote();
+    anchor.start = 1;
+    anchor.octave = 8;
+    anchor.scaleDegree = 0;
+    anchor.initFields(roll.getFieldDefinitions());
+    roll.addNote(anchor);
+    const f = fixture(roll);
+    const audition = vi.fn(async () => ({ ok: true }));
+    window.blueAPI.auditionPianoRoll = audition;
+    useBlueLiveStore.setState({ running: true, sessionId: 21, inputEpoch: '1' });
+    try {
+      mountObjectEditor(f, 'PianoRoll');
+      const canvas = f.container.querySelector('[title^="Note:"]')!.parentElement!;
+      rect(canvas, 800, 1920);
+      const before = f.state();
+      const id = f.identity();
+      mouse(canvas, 'mousedown', 16, 470, true);
+      mouse(window, 'mousemove', 32, 440, true);
+      expect(f.state()).toBe(before);
+      expect(f.history.isDirty()).toBe(false);
+      escape();
+      expect(f.history.read().length).toBe(0);
+      expect(audition).toHaveBeenCalledTimes(3);
+
+      mouse(canvas, 'mousedown', 16, 470, true);
+      mouse(window, 'mousemove', 32, 440, true);
+      mouse(window, 'mouseup', 32, 440, true);
+      await f.flush();
+      const committed = f.state();
+      expect(committed).not.toBe(before);
+      expect(f.history.read()).toMatchObject({ length: 1, undoLabel: 'Add note' });
+      expect(f.identity()).toBe(id);
+      expect(f.history.isDirty()).toBe(true);
+      expect(audition).toHaveBeenCalledTimes(6);
+
+      await act(async () => executeProjectUndo());
+      expect(f.state()).toBe(before);
+      expect(f.history.isDirty()).toBe(false);
+      expect(f.identity()).toBe(id);
+      await act(async () => executeProjectRedo());
+      expect(f.state()).toBe(committed);
+      expect(f.identity()).toBe(id);
+      expect(audition).toHaveBeenCalledTimes(6);
+    } finally {
+      useBlueLiveStore.getState().reset();
+    }
   });
 
   it.each(['LineObject', 'JMask', 'PianoRoll'] as const)(

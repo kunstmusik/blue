@@ -1,4 +1,9 @@
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
+import type {
+  PianoRollAuditionRequest,
+  ProjectInputOutcome,
+} from '../../shared/project-performance';
+import { PianoRollAudition } from '../components/workbench/panels/score-object/editors/pianoroll/PianoRollAudition';
 import {
   applyPianoRollPatchToPayload,
   CENTER_OCTAVE,
@@ -119,6 +124,8 @@ function createListenerHarness(
     selectedIndices?: Set<number>;
     selectedFieldDef?: FieldDefSnapshot | null;
     snapEnabled?: boolean;
+    audition?: NoteCanvasListenerCallbacks['audition'];
+    scrollForReplay?: boolean;
   } = {},
 ) {
   const payload = createPayload({
@@ -133,6 +140,7 @@ function createListenerHarness(
   };
 
   let selectedIndices = overrides.selectedIndices ?? new Set<number>();
+  let canvasTop = 0;
   let pasteTarget: { startBeat: number; octave: number; scaleDegree: number } | null = null;
 
   const callbacks: NoteCanvasListenerCallbacks = {
@@ -169,6 +177,7 @@ function createListenerHarness(
     get pchGenerationMethod() {
       return payload.pchGenerationMethod;
     },
+    audition: overrides.audition,
     addNote: (...args) => {
       calls.addNote.push(args);
     },
@@ -200,10 +209,10 @@ function createListenerHarness(
     },
     requestRedraw() {},
     getCanvasRect() {
-      return createRect();
+      return { ...createRect(), top: canvasTop };
     },
     getViewportRect() {
-      return createRect();
+      return { ...createRect(), top: overrides.scrollForReplay ? 465 : 0 };
     },
     getScrollPosition() {
       return { scrollLeft: 0, scrollTop: 0 };
@@ -211,7 +220,9 @@ function createListenerHarness(
     getViewportSize() {
       return { width: 800, height: 600 };
     },
-    setScrollPosition() {},
+    setScrollPosition(_left, top) {
+      canvasTop = -top;
+    },
   };
 
   return {
@@ -494,5 +505,192 @@ describe('NoteCanvasMouseListener', () => {
 
     harness.listener.cancel();
     expect(harness.listener.getAutoScroller().isScrolling()).toBe(false);
+  });
+});
+
+function auditionFixture(prepare?: () => Promise<unknown>) {
+  let inputEpoch = '1';
+  let ready = true;
+  const target = {
+    selectionId: 'roll-1',
+    selectedObjectType: 'PianoRoll',
+    editorObjectType: 'PianoRoll',
+    ownerKind: 'timeline' as const,
+    displayContext: 'timeline' as const,
+    location: { rootGroupIndex: 0, containerPath: [], layerIndex: 0, objectIndex: 0 },
+    supportsTimeBehavior: true,
+    supportsRepeatPoint: true,
+    supportsNoteProcessorChain: true,
+  };
+  const send = vi.fn(async (_request: PianoRollAuditionRequest): Promise<ProjectInputOutcome> => ({
+    ok: true,
+  }));
+  const report = vi.fn();
+  const audition = new PianoRollAudition({
+    audioFence: () => (ready ? { sessionId: 2, documentRevision: 9, inputEpoch } : null),
+    target: () => ({ target }),
+    send,
+    report,
+    prepare,
+    gestureId: () => 'test-gesture',
+  });
+  return {
+    audition,
+    send,
+    report,
+    setReady: (value: boolean) => {
+      ready = value;
+    },
+    panic: () => {
+      inputEpoch = '2';
+    },
+  };
+}
+
+describe('Piano Roll audition ownership', () => {
+  const firstPitch = { octave: 8, scaleDegree: 0 };
+  const nextPitch = { octave: 8, scaleDegree: 1 };
+  it('releases before acknowledgement and ignores stale completions and repeated rows', async () => {
+    const { audition, send, report } = auditionFixture();
+    const first = Promise.withResolvers<ProjectInputOutcome>();
+    const middle = Promise.withResolvers<ProjectInputOutcome>();
+    send.mockReturnValueOnce(first.promise).mockReturnValueOnce(middle.promise);
+    audition.begin('header', firstPitch);
+    for (let i = 0; i < 10; i++) audition.replace('header', firstPitch);
+    audition.replace('header', nextPitch);
+    audition.replace('header', firstPitch);
+    audition.end('header');
+    middle.resolve({ ok: false, message: 'obsolete pitch' });
+    first.resolve({ ok: false, message: 'obsolete start' });
+    await Promise.resolve();
+    expect(send.mock.calls.map(([r]) => [r.type, r.sequence, r.scaleDegree])).toEqual([
+      ['begin', 1, 0],
+      ['replace', 2, 1],
+      ['replace', 3, 0],
+      ['end', 4, 0],
+    ]);
+    expect(report).not.toHaveBeenCalledWith(expect.any(String));
+  });
+
+  it('keeps a cold gesture silent and ends an old gesture after panic', () => {
+    const { audition, send, setReady, panic } = auditionFixture();
+    setReady(false);
+    audition.begin('header', firstPitch);
+    setReady(true);
+    audition.replace('header', nextPitch);
+    audition.end('header');
+    expect(send).not.toHaveBeenCalled();
+    audition.begin('header', firstPitch);
+    panic();
+    audition.cancelIfInvalid();
+    audition.replace('header', nextPitch);
+    expect(send.mock.calls.map(([request]) => [request.type, request.inputEpoch])).toEqual([
+      ['begin', '1'],
+      ['end', '1'],
+    ]);
+  });
+
+  it('keeps only the last pitch while waiting for edits and suppresses an ended gesture', async () => {
+    const deferred = Promise.withResolvers<void>();
+    const { audition, send } = auditionFixture(() => deferred.promise);
+    audition.begin('header', firstPitch);
+    audition.replace('header', nextPitch);
+    audition.end('header');
+    audition.begin('canvas', firstPitch);
+    audition.replace('canvas', nextPitch);
+    expect(send).not.toHaveBeenCalled();
+    deferred.resolve();
+    await Promise.resolve();
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: 'begin', scaleDegree: 1 }),
+    );
+    audition.end();
+  });
+
+  it('ignores scroll replay and horizontal motion for an active note audition', () => {
+    vi.useFakeTimers();
+    try {
+      const { audition, send } = auditionFixture();
+      const { listener } = createListenerHarness({ audition, scrollForReplay: true });
+      const y = getMidiNoteY(8, 0, 10) + 3;
+      listener.mousePressed(createMouseEvent({ clientX: 57, clientY: y }));
+      listener.mouseDragged(createMouseEvent({ clientX: 58, clientY: y }));
+      vi.advanceTimersByTime(150);
+      listener.mouseDragged(createMouseEvent({ clientX: 60, clientY: y }));
+      listener.cancel();
+      expect(send.mock.calls.map(([r]) => r.type)).toEqual(['begin', 'end']);
+      listener.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('plays the grabbed note and its clamped moving pitch, and leaves excluded gestures silent', () => {
+    const { audition, send } = auditionFixture();
+    const { listener } = createListenerHarness({
+      audition,
+      notes: [
+        { ...createPayload().notes[0]!, scaleDegree: 4 },
+        { ...createPayload().notes[0]!, scaleDegree: 0 },
+      ],
+      selectedIndices: new Set([0, 1]),
+    });
+    const y = getMidiNoteY(8, 0, 10) + 3;
+    listener.mousePressed(createMouseEvent({ clientX: 57, clientY: y }));
+    for (let i = 0; i < 10; i++)
+      listener.mouseDragged(createMouseEvent({ clientX: 57 + i, clientY: y }));
+    listener.mouseDragged(createMouseEvent({ clientX: 66, clientY: y - 10 }));
+    listener.mouseReleased();
+    expect(send.mock.calls.map(([r]) => [r.type, r.noteIndex, r.scaleDegree])).toEqual([
+      ['begin', 1, 0],
+      ['replace', 1, 1],
+      ['end', 1, 1],
+    ]);
+    send.mockClear();
+    for (const gesture of [
+      { clientX: 41, clientY: y },
+      { clientX: 79, clientY: y },
+      { clientX: 57, clientY: y, ctrlKey: true },
+      { clientX: 57, clientY: y, shiftKey: true },
+      { clientX: 9, clientY: y },
+    ]) {
+      listener.mousePressed(createMouseEvent(gesture));
+      listener.mouseDragged(createMouseEvent({ clientX: gesture.clientX, clientY: y - 20 }));
+      listener.cancel();
+    }
+    expect(send).not.toHaveBeenCalled();
+    listener.dispose();
+  });
+
+  it('leaves a body to audition between the resize handles of a short note', () => {
+    const { audition, send } = auditionFixture();
+    const { listener } = createListenerHarness({
+      audition,
+      notes: [{ ...createPayload().notes[0]!, duration: 0.0625 }],
+    });
+    const y = getMidiNoteY(8, 0, 10) + 3;
+    listener.mousePressed(createMouseEvent({ clientX: 42, clientY: y }));
+    expect(listener.getDragMode()).toBe('MOVE');
+    listener.mouseReleased();
+    expect(send.mock.calls.map(([r]) => r.type)).toEqual(['begin', 'end']);
+    listener.mousePressed(createMouseEvent({ clientX: 40.5, clientY: y }));
+    expect(listener.getDragMode()).toBe('RESIZE_LEFT');
+    listener.cancel();
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('sweeps a draw audibly and keeps its initial authored pitch and edited duration', () => {
+    const { audition, send } = auditionFixture();
+    const { listener, calls } = createListenerHarness({ notes: [], audition });
+    const y = getMidiNoteY(8, 0, 10) + 3;
+    listener.mousePressed(createMouseEvent({ clientX: 20, clientY: y, shiftKey: true }));
+    listener.mouseDragged(createMouseEvent({ clientX: 40, clientY: y - 20, shiftKey: true }));
+    listener.mouseReleased();
+    expect(send.mock.calls.map(([r]) => [r.type, r.noteIndex, r.scaleDegree])).toEqual([
+      ['begin', undefined, 0],
+      ['replace', undefined, 2],
+      ['end', undefined, 2],
+    ]);
+    expect(calls.addNote).toEqual([[0.5, 0, 8, 0.625]]);
   });
 });

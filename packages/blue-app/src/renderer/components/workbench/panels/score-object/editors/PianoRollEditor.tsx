@@ -11,7 +11,13 @@ import {
   getSnapBeats,
 } from './pianoroll/types';
 import { usePianoRollClipboardStore } from '../../../../../stores/pianoroll-clipboard-store';
-import { useProjectStore } from '../../../../../stores/project-store';
+import {
+  getProjectDocumentRevision,
+  hasPendingProjectDocumentPatches,
+  useProjectStore,
+} from '../../../../../stores/project-store';
+import { useBlueLiveStore } from '../../../../../stores/blue-live-store';
+import { PianoRollAudition } from './pianoroll/PianoRollAudition';
 import PianoRollCanvas from './pianoroll/PianoRollCanvas';
 import PitchHeader from './pianoroll/PitchHeader';
 import TimeBar, { getPianoRollRulerHeight } from './pianoroll/TimeBar';
@@ -35,7 +41,11 @@ import {
   PopoutContextMenuPortal,
   portalEventIsolationProps,
 } from '../../../../../hooks/host-portals';
-import { isNodeLike, isEventInsidePortalPopup } from '../../../../../utils/cross-realm-dom';
+import {
+  containsNode,
+  isNodeLike,
+  isEventInsidePortalPopup,
+} from '../../../../../utils/cross-realm-dom';
 
 type Tab = 'notes' | 'properties';
 
@@ -48,6 +58,8 @@ interface PasteTarget {
 export default function PianoRollEditor({
   document: scoreDocument,
   onPatch,
+  librarySessionId,
+  preparePreview,
 }: ScoreObjectEditorComponentProps): React.ReactElement {
   const editor = scoreDocument.editor;
   if (editor.kind !== 'structured' || editor.editorFamily !== 'PianoRoll') return <></>;
@@ -80,7 +92,7 @@ export default function PianoRollEditor({
   const [pasteTarget, setPasteTarget] = useState<PasteTarget | null>(null);
   const [rulerDialogOpen, setRulerDialogOpen] = useState(false);
   const { testing, testOutput, testError, runTest, clearTestOutput, clearTestError } =
-    useScoreObjectTest(scoreDocument.target);
+    useScoreObjectTest(scoreDocument.target, librarySessionId, preparePreview);
   const [, forceUpdate] = useState(0);
   const redraw = useCallback(() => forceUpdate((n) => n + 1), []);
 
@@ -359,6 +371,73 @@ export default function PianoRollEditor({
     [patch],
   );
 
+  const [auditionError, setAuditionError] = useState<string | null>(null);
+  const auditionContext = useRef({
+    target: scoreDocument.target,
+    librarySessionId,
+    preparePreview,
+  });
+  auditionContext.current = { target: scoreDocument.target, librarySessionId, preparePreview };
+  const [audition] = useState(
+    () =>
+      new PianoRollAudition({
+        audioFence: () => {
+          const audio = useBlueLiveStore.getState();
+          if (!audio.running || !window.blueAPI?.auditionPianoRoll) return null;
+          return {
+            sessionId: audio.sessionId,
+            inputEpoch: audio.inputEpoch,
+            projectSessionId: useProjectStore.getState().sessionId,
+            documentRevision: getProjectDocumentRevision(),
+          };
+        },
+        target: () => ({
+          target: auditionContext.current.target,
+          libraryEditorSessionId: auditionContext.current.librarySessionId,
+        }),
+        send: (request) => window.blueAPI.auditionPianoRoll(request),
+        report: setAuditionError,
+        prepare: () => {
+          const prepareEditor = auditionContext.current.preparePreview;
+          if (!hasPendingProjectDocumentPatches() && !prepareEditor) return;
+          const projectSessionId = useProjectStore.getState().sessionId;
+          return useProjectStore
+            .getState()
+            .flushPendingPatches()
+            .then(() => {
+              if (
+                useProjectStore.getState().sessionId === projectSessionId &&
+                auditionContext.current.preparePreview === prepareEditor
+              ) {
+                return prepareEditor?.();
+              }
+            });
+        },
+      }),
+  );
+  useEffect(() => {
+    const unsubscribeAudio = useBlueLiveStore.subscribe(() => audition.cancelIfInvalid());
+    const unsubscribeProject = useProjectStore.subscribe(() => audition.cancelIfInvalid());
+    return () => {
+      unsubscribeProject();
+      unsubscribeAudio();
+      audition.end();
+    };
+  }, [audition]);
+  useLayoutEffect(() => {
+    setAuditionError(null);
+    return () => audition.end();
+  }, [
+    audition,
+    targetKey,
+    librarySessionId,
+    activeTab,
+    pchGenerationMethod,
+    payload.instrumentId,
+    payload.noteTemplate,
+    payload.transposition,
+  ]);
+
   const listenerRef = useRef<NoteCanvasMouseListener | null>(null);
   if (!listenerRef.current) {
     listenerRef.current = new NoteCanvasMouseListener({
@@ -395,6 +474,7 @@ export default function PianoRollEditor({
       get pchGenerationMethod() {
         return pchGenerationMethod;
       },
+      audition,
       addNote: handleAddNote,
       commitNoteTimeEdit: handleCommitNoteTimeEdit,
       commitFieldEdit: handleCommitFieldEdit,
@@ -467,6 +547,7 @@ export default function PianoRollEditor({
       get pchGenerationMethod() {
         return pchGenerationMethod;
       },
+      audition,
       addNote: handleAddNote,
       commitNoteTimeEdit: handleCommitNoteTimeEdit,
       commitFieldEdit: handleCommitFieldEdit,
@@ -513,6 +594,8 @@ export default function PianoRollEditor({
     snapBeats,
     durationBeats,
     selectedFieldDef,
+    pchGenerationMethod,
+    audition,
     handleAddNote,
     handleCommitNoteTimeEdit,
     handleCommitFieldEdit,
@@ -524,7 +607,11 @@ export default function PianoRollEditor({
   ]);
 
   const focusEditorSurface = useCallback((target: EventTarget | null) => {
-    if (isEditableTarget(target)) return;
+    if (
+      isEditableTarget(target) ||
+      (target as Element | null)?.closest?.('[data-piano-roll-pitch]')
+    )
+      return;
     // Capture phase runs before any bubble-phase stopPropagation guard a
     // portaled popup root can apply; pressing inside one of its menus (snap
     // values, note-property popovers) must not steal focus mid-click or the
@@ -673,8 +760,17 @@ export default function PianoRollEditor({
           tabIndex={0}
           onKeyDown={handleEditorKeyDown}
           onMouseDownCapture={(e) => focusEditorSurface(e.target)}
+          onPointerDownCapture={(e) => {
+            if (containsNode(canvasRef.current, e.target)) focusEditorSurface(e.target);
+          }}
           onContextMenuCapture={(e) => focusEditorSurface(e.target)}
         >
+          <div
+            role="status"
+            className={cn('shrink-0 text-role-body text-app-error', auditionError && 'px-2')}
+          >
+            {auditionError}
+          </div>
           <div className="flex border-b border-blue-border shrink-0">
             <button
               className={cn(
@@ -796,6 +892,20 @@ export default function PianoRollEditor({
                             scale={scale}
                             noteHeight={noteHeight}
                             pchGenerationMethod={pchGenerationMethod}
+                            audition={audition}
+                            scrollTop={scrollTop}
+                            revealPitch={(row) => {
+                              const viewport = scrollRef.current;
+                              if (!viewport) return;
+                              const top = row * noteHeight;
+                              if (top < viewport.scrollTop) viewport.scrollTop = top;
+                              else if (
+                                top + noteHeight >
+                                viewport.scrollTop + viewport.clientHeight
+                              ) {
+                                viewport.scrollTop = top + noteHeight - viewport.clientHeight;
+                              }
+                            }}
                           />
                         </div>
                       </div>
