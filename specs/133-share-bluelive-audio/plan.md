@@ -60,3 +60,16 @@ Use dedicated performance modules for input ownership, event preparation and IPC
 ### Post-design Constitution Check
 
 All six principles pass at design review. The state and desktop contracts assign each transition, cancellation and history writer. The engine contract retains generation checks, serialization, scoped failures and old peer behavior. Direct evaluation deliberately allows arbitrary Csound effects. The verification contract covers deterministic parity, isolated faults, path portability through existing native helpers and physical evidence. Legacy flags are retained without changing XML. No code or material crosses a license boundary. No constitutional exceptions requested. Implementation evidence remains to be collected.
+
+## Pre-generated SoundObjects (FR-014, FR-015)
+
+Use the existing full-range Score traversal on a detached copy, including the same placement transforms as ordinary rendering. The data package owns an isolated QuickJS session per scripted preparation and disposes it on success and failure. On-load code populates that session, including definitions in solo-excluded layers. This deliberately isolates speculative playback from the project console. Attach placement and source ordinal before repetition, retain native Piano Roll note keys and use the existing event, field and repetition limits. Reuse raw notes from the same detached placement if optional orchestra preparation retries. Associate the lists with the installed startup through a weak reference. Main supplies that startup only for reader window extensions at the same Score revision. Seeks and Clips-first joins can then update readers without running the generators again. Check event and p-field budgets as JavaScript, JMask, Pattern and Tracker produce notes. Keep JMask's existing seed and field-copy semantics. A new revision may yield new output for unseeded sources.
+
+| Owner | Event | Result |
+| --- | --- | --- |
+| Main | Power, automatic startup or Score revision | Prepare a detached candidate for the current project generation. Check cancellation and revision before publication. |
+| Data | Successful generation | Return validated events separately from startup Csound text. Release temporary script state. |
+| Main | Rejected or stale preparation | Discard candidate. Keep the installed revision on edit. At startup preserve the existing compatibility decision. |
+| Engine | Play, seek, loop or Stop while powered | Consume the installed events without calling the generators. Power off retires the generation. |
+
+The existing six constitution checks apply. Original MIT data and GPL application changes use existing QuickJS, IPC and native scheduling. No new dependencies, copied Java source, project fields, device owners or history entries. Java Blue's JavaScriptObject.generateNotes establishes script, parse, processor, timing and offset order. Compare deterministic full timelines because ordinary subrange generation can skip earlier stateful scripts.

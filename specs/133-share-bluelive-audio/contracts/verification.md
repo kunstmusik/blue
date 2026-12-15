@@ -10,6 +10,7 @@ Run the same functional scenarios in Render on Play and Always On. Include a del
 | SC-004 | Header, body, draw, pitch change × three encodings × both modes | Correct per-note templates, routing and fields, simultaneous chord attack and release, direct overlaps only, ten same-row moves with zero extra starts, silence on cold edits |
 | SC-005 | Single disk CSD, startup and applied definitions, captured Master, export and history comparison | Equal PCM on the defined interval, no transient data written, scoped cleanup and unchanged fixtures |
 | SC-006 | Packaged keyboard and device walkthrough | One discoverable Power, useful status and error feedback, no stuck notes or focus theft |
+| SC-007 | Shared Score generator tests and project-performance native integration | Match deterministic output and Track routing. Verify silent parked Score, two Play cycles, a backward seek before the initial reader window without re-running setup, continuous held input and one host. Reject stale, invalid and oversized results without changing authored state. |
 
 ## Render oracle
 

@@ -20,6 +20,8 @@ A performer opens an older project without Tracks, turns on Project Audio and pl
 2. **Given** an active Score and Clip, **when** a cell sounds over the same instrument, **then** the playhead, Track sources, instrument sound and mixer tails continue. Stopping that Clip or returning to Score leaves the Live part alone.
 3. **Given** explicit Power on or Always On, **when** transport stops, **then** Live remains playable. **Given** automatic Render on Play alone, **when** the final active use finishes, **then** the device is released. Power off ends all uses.
 4. **Given** an unavailable instrument or failed member of a set, **when** triggered, **then** none of that batch starts and the performer can correct it and retry without disturbing other music.
+5. **Given** a project such as `demo2026/01.blue` with an on-load JavaScript definition and several generated phrases, **when** I press Power, Play, Stop and Play again, **then** the same audio session plays the generated Score and accepts Live input. Soloing a Piano Roll retains on-load definitions and respects the selected render start.
+6. **Given** a scripted Score such as `rhythmic/01.blue` with fixed BlueSynthBuilder effects, **when** I press Play, keep Power on and add a Piano Roll and notes ahead of the playhead, **then** those notes sound on that pass. Stop leaves the same session available for editing and Play from the roll's start. Each generated effect starts once.
 
 ### User Story 2 - Perform and recover while editing (Priority: P1)
 
@@ -89,6 +91,8 @@ A composer checks a sound by pressing the pitch keyboard or a note, drawing a no
 - **FR-011** Keep normal editing, keyboard operation, focus, undo and save behavior. Make Power state, trigger availability and errors accessible in supported windows. Report one actionable reason for unavailable explicit commands. No repeated preview messages during a drag.
 - **FR-012** Preserve existing Score, Clips and disk output for unchanged authored material. For deterministic musical inputs compare the same notes, timings, definitions and routing against an independent single disk render. Transient performance, arbitrary evaluated changes and preview gestures never enter normal exports.
 - **FR-013** If a project or engine cannot accept a particular shared input, preserve ordinary playback and other working inputs, describe the missing capability and offer retry after correction. Never start a second realtime engine or silently interrupt playback to satisfy a request.
+- **FR-014** Prepare finite numeric events from JavaScript, JMask, PatternObject and TrackerObject placements before shared playback. Comments are silent. Use the project's authored on-load definitions, normal generation order, processors, timing, mute/solo and Track routing. Allow a Piano Roll pickup before local beat zero when the final timeline onset is nonnegative. Never rewrite source objects or store generated notes in the project.
+- **FR-015** Reuse prepared events through transport starts, seeks and loops. A new Score revision can regenerate the full timeline. Accept only complete revisions with supported targets, fields, timing and resources. A failed or superseded revision must leave the sounding revision intact. Preserve established compatibility paths for unsupported material.
 
 ### Existing Behavior & Data Compatibility
 
@@ -116,6 +120,7 @@ A composer checks a sound by pressing the pitch keyboard or a note, drawing a no
 - **SC-004** All four audition gestures produce the expected pitch and timbre for frequency, pitch-class and MIDI rolls. A selected chord starts, changes pitch and releases together. A selected melody contributes only direct overlaps with the grabbed note. Ten same-row moves add zero attacks. With power off every gesture starts zero audio sessions.
 - **SC-005** Deterministic reference performances at 44.1 and 48 kHz match the corresponding single disk render over the same sample interval including releases. Unchanged exports, saved content and history show zero performance changes. Other supported rates remain available.
 - **SC-006** A musician can find Power, trigger a set, hear a drawn note, stop Live input and recover from an invalid evaluation without leaving the project or finding a second engine control. Verify keyboard and screen-reader feedback for the controls.
+- **SC-007** A generated phrase that depends on on-load code matches ordinary full-range generation for deterministic inputs. Power remains silent until a trigger or Play. Verify two plays and overlapping managed input with one engine start, correct note counts and unchanged authored XML.
 
 ## Assumptions
 

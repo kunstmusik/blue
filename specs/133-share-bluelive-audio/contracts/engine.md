@@ -45,3 +45,13 @@ On macOS, the four isolated project performance probes passed on stock 7.0.0 (67
 The native host reserves 128 performance records separately from sequenced Score and Clip records. Reservations include delayed events and remain occupied through release and receipt collection. Admission checks the entire batch and a 16 MiB aggregate pending score-text budget before publication. Capacity failures reject the set without starting a subset.
 
 On the tested SDK, Csound's live score reader has 1,014 usable bytes for string p-fields per event including terminators (SSTRSIZ minus 10). Growing that buffer on stock 7.0 loses string offsets. Reject unrepresentable input, including embedded NUL, CR or LF and a final literal backslash, before dispatch. The byte check applies to the accumulated string fields, not the length of the instrument code or an arbitrary score line. This transport is for structured notes only. Direct evaluation has its own later capability.
+
+## Generated Score boundary
+
+SoundObjects generate before publication. The existing shared protocol receives ordered, finite numeric notes and the original Track or SoundObject ownership. A placement's generated row index identifies the source within a prepared list. Time behavior adds repeat identity. Validate every final onset, duration, target and p-field against the installed program and existing limits. A pickup at a negative local time is allowed only when the final onset is nonnegative. Keep an onset before the render start at its authored beat so ordinary transport entry rules apply.
+
+Use one raw note list per generated placement during a preparation, including any optional Orchestra retry. Each pass processes a fresh copy and resets its field budget. Dispose of the script context after preparation. Retain private raw notes by placement for the installed revision so that extending an audio reader window can rebuild the candidate without rerunning generators. Reject an extension with a missing placement. A new Score revision prepares its own lists. The engine runs only the resulting events. A compatible preparation does not advance the Score on Power, and restarting transport while powered retains the same session.
+
+### Always-on helpers in shared playback
+
+A fixed instrument layout keeps the compiler's exact numeric or named always-on helper statements in the startup Score. Match each once and exclude the private helper numbers from sequenced and input targets. An authored statement cannot grant itself helper status. If Live Orchestra relocates helpers it removes the original statements and starts the helpers on the first musical activation. Declining that optional relocation alone must leave the Score available for live edits and replay.

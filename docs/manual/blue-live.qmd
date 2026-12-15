@@ -16,6 +16,22 @@ Notes Off** cancels pending Live, MIDI and PianoRoll preview input and releases
 their held notes through the instruments' normal tails. Turn Project Audio
 off to close the session.
 
+You can use **Power** and **Play** together with JavaScript, JMask,
+PatternObject and TrackerObject phrases that generate supported numeric
+notes. Blue prepares the notes when it prepares the Score. Press **Play**
+to hear the timeline. Press **Stop** to keep playing Live with Power on.
+Replaying the prepared Score uses the same notes. An edit that rebuilds the
+Score or a fresh audio start can produce new random values.
+
+Put JavaScript definitions that your phrases need in the project and mark
+the setup object for on-load processing. Shared playback runs these
+definitions in a fresh context. Variables entered only in the JavaScript
+console are unavailable there.
+
+Shared playback requires constant tempo, supported Note Processors and
+finite notes with numeric fields and enabled instrument targets. PatternObject
+is a SoundObject. A Patterns Layer Group uses a separate generation path.
+
 Some projects need ordinary Csound Score playback. For these projects, Power
 can prepare **Live-only** audio while the timeline is stopped. In this mode,
 legacy code can still use the built-in `BLUE_LIVE` orchestra and score macros.

@@ -175,3 +175,18 @@ US1 establishes the working input path. US2 and US4 use it independently. US3 ca
 - [X] T074 [US4] Capture direct overlaps on press, preserve the full group edit and verify pitch changes, exclusions and cancellation in the renderer and Chromium.
 - [X] T075 [US4] Resolve each note from the original roll in main and submit one atomic batch with an independent owner. Check replacement, failure, disconnect and stale work.
 - [X] T076 [US4] Verify simultaneous chord attacks, transposition, individual fields and scoped release in both audio modes on the real engine. Update the manual and SC-004 evidence.
+
+## Phase 12: Pre-generated SoundObjects
+
+- [X] T077 [US1] Specify FR-014, FR-015 and SC-007 and test generated Score parity, identity, invalid output, pickup timing and on-load dependencies in @blue/data. Check Java behavior and licensing.
+- [X] T078 [US1] Prepare detached JavaScript, JMask, PatternObject and TrackerObject events using the existing shared Score traversal and bounded event provenance. Accept silent Comment objects.
+- [X] T079 [US1] Connect preparation to SharedProjectPlayback with cancellation and revision checks. Verify Power, Play, Stop, replay and simultaneous Live input on the real engine.
+- [X] T080 [US1] Verify 01.blue in memory, run workspace checks and API docs, update the manual and record the extension strategy and outstanding boundaries.
+
+## Phase 13: Convergence
+
+- [X] T081 Reuse generated notes when extending the audio reader window for the installed Score revision. Test that backward seek preparation cannot change random or stateful phrases per FR-015 (partial).
+
+## Phase 14: Adding a Piano Roll during scripted playback
+
+- [X] T082 [US1] Distinguish fixed BlueSynthBuilder startup helpers from authored events, exclude private targets, and verify real-time roll insertion, Stop and replay in one session with the portable test and `rhythmic/01.blue` (FR-003, FR-014, US1 scenario 6).
