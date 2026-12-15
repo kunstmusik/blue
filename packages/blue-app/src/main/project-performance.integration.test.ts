@@ -17,13 +17,18 @@ import {
 import { decodeWavFile } from '@blue/data/test-support';
 import type { ProjectPerformanceReceipt } from '@blue/engine-client';
 import { afterEach, beforeEach, it, expect, vi } from 'vite-plus/test';
-import { createScoreDocumentSnapshot, type ProjectDocumentPatch } from '../shared/project-editor';
+import {
+  createScoreDocumentSnapshot,
+  type BlueLiveNoteTriggerRequest,
+  type ProjectDocumentPatch,
+} from '../shared/project-editor';
 import type { PianoRollAuditionRequest } from '../shared/project-performance';
 import { createProjectPerformanceFixture } from '../test-support/project-performance';
 import { BlueLiveTriggerController } from './blue-live-trigger-controller';
 import { clearSettingsCache, setSettingsFilePathForTesting } from './program-settings-store';
 import { PianoRollAuditions, resolveRollNotes } from './piano-roll-audition';
 import { ProjectHistory } from './project-history';
+import { ProjectMidiInput } from './project-midi-input';
 import { MockHistoryContext } from './project-history-test-support';
 import { diskScoreTime, performanceHost, skipNative } from './project-performance-test-support';
 import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
@@ -775,7 +780,11 @@ for (const lifetime of ['renderOnPlay', 'alwaysOn'] as const) {
   it.skipIf(skipNative)(
     `keeps activation ownership through Apply, disable, mixer edits and Undo in ${lifetime}`,
     async () => {
-      const { data } = createProjectPerformanceFixture({ kind: 'shared' });
+      const { data, groupId, trackId } = createProjectPerformanceFixture({ kind: 'tuned-roll' });
+      const trackGroup = data.getScore().find((group) => group instanceof TrackLayerGroup)!;
+      const startupTrack = new GenericInstrument();
+      startupTrack.setText('aTone oscili p5, p4\nblueMixerOut aTone, aTone');
+      trackGroup[0]!.setInstrument(startupTrack);
       const host = performanceHost(directory, lifetime, data);
       const { project, shared } = host;
       const history = new ProjectHistory({
@@ -849,6 +858,83 @@ for (const lifetime of ['renderOnPlay', 'alwaysOn'] as const) {
         expect(input.active).toBe(true);
         expect(await input.release(3n)).toEqual({ ok: true });
         await vi.waitFor(() => expect(input.active).toBe(false));
+        const trackRow = () => status().owners.find(({ owner }) => owner.kind === 'track')!;
+        const embedded = input.targets.find((t) => t.kind === 'track' && t.trackId === trackId)!;
+        expect(embedded).toBeDefined();
+        expect(trackRow().state).toBe('current');
+        const currentData = () => project.read().data!;
+        const auditionNote = () => {
+          const target = createScoreDocumentSnapshot(currentData())
+            .layerGroups.flatMap((group) => group.layers)
+            .flatMap((layer) => layer.items)
+            .find((item) => item.editorTarget?.editorObjectType === 'PianoRoll')!.editorTarget!;
+          return resolveRollNotes(
+            currentData(),
+            {
+              type: 'begin',
+              gestureId: 'track-audition',
+              sequence: 1,
+              sessionId: input.getStatus().sessionId,
+              inputEpoch: String(input.cancellationEpoch),
+              documentRevision: project.read().revision,
+              target,
+              octave: 8,
+              scaleDegree: 3,
+            },
+            input.targets,
+          )[0]!;
+        };
+        expect(auditionNote().instrument).toBe(embedded.runtimeInstrumentId);
+        const midi = new ProjectMidiInput(input);
+        const press: BlueLiveNoteTriggerRequest = {
+          type: 'noteOn',
+          midiNote: 60,
+          velocity: 100,
+          channel: 0,
+          source: 'hardware',
+          pressId: 1,
+          inputEpoch: String(input.cancellationEpoch),
+          liveSessionId: input.getStatus().sessionId,
+          target: { kind: 'track', trackId: trackId! },
+        };
+        const sender = input.allocateOwner();
+        expect(await midi.trigger(currentData(), sender, press, () => true)).toEqual({ ok: true });
+        await commit('Clear Track Instrument', {
+          score: {
+            type: 'clearTrackInstrument',
+            track: {
+              rootGroupId: groupId!,
+              trackId: trackId!,
+              projectSessionId: project.read().sessionId,
+              projectRevision: project.read().revision,
+            },
+          },
+        });
+        await vi.waitFor(
+          () => expect(shared.status().appliedTargets).not.toContainEqual(embedded),
+          {
+            timeout: 3000,
+          },
+        );
+        const submit = vi.spyOn(input, 'submit');
+        expect(
+          await midi.trigger(currentData(), sender, { ...press, pressId: 2 }, () => true),
+        ).toEqual({
+          ok: false,
+          message: 'Unresolved MIDI target',
+        });
+        expect(submit).not.toHaveBeenCalled();
+        expect(auditionNote().instrument).toBe(2);
+        expect(
+          await midi.trigger(currentData(), sender, { ...press, type: 'noteOff' }, () => true),
+        ).toEqual({ ok: true });
+        await vi.waitFor(() => expect(input.active).toBe(false));
+        await history.undo(
+          context.nextUndoRequest(project.read().documentId!, project.read().revision),
+        );
+        await vi.waitFor(() => expect(trackRow().state).toBe('current'), { timeout: 3000 });
+        expect(shared.status().appliedTargets).toContainEqual(embedded);
+        expect(auditionNote().instrument).toBe(embedded.runtimeInstrumentId);
         expect(host.start).toHaveBeenCalledOnce();
       } finally {
         await host.dispose();

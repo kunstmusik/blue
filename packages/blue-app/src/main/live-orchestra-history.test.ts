@@ -732,10 +732,26 @@ describe('audible Orchestra history', () => {
     const replacement = t.trackStatus().accepted;
     expect(replacement).not.toEqual(applied);
     expect(t.trackStatus()).toMatchObject({ owner, state: 'current' });
-    await t.editTrack({ type: 'clearTrackInstrument', track: t.trackRef() });
+    const clearing = createDeferred<void>();
+    t.controls.claimed = clearing.promise;
+    const clear = t.editTrack({ type: 'clearTrackInstrument', track: t.trackRef() });
+    try {
+      await vi.waitFor(() => expect(t.trackStatus().pendingCorrelation).toContain('track-clear'));
+      const currentTrack = (t.session.read().data!.getScore().at(-1) as TrackLayerGroup)[0]!;
+      expect(currentTrack.getInstrument()).toBeNull();
+      expect(t.runtime.acceptedTrackTargets.get(t.trackRef().trackId)).toBe(5);
+      expect(t.runtime.withdrawnPublicIds.has(5)).toBe(false);
+    } finally {
+      clearing.resolve();
+      t.controls.claimed = undefined;
+      await clear;
+    }
     expect(t.trackStatus()).toMatchObject({ owner, state: 'inactive', accepted: null });
+    expect(t.runtime.acceptedTrackTargets.has(t.trackRef().trackId)).toBe(false);
+    expect(t.runtime.withdrawnPublicIds).toEqual(new Set([5]));
     await t.undo();
     expect(t.trackStatus()).toMatchObject({ owner, state: 'current', accepted: replacement });
+    expect(t.runtime.withdrawnPublicIds.has(5)).toBe(false);
     await t.undo();
     expect(t.trackStatus()).toMatchObject({ owner, state: 'current', accepted: applied });
     await t.undo();

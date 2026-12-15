@@ -311,11 +311,9 @@ export class LiveOrchestraReconciliation {
   }
 
   get withdrawnPublicIds(): ReadonlySet<number> {
-    const result = new Set(
-      Array.from(this.usedTargets).filter(
-        (target) => this.sites.get(target)?.owner.kind === 'arrangement',
-      ),
-    );
+    // Startup entries for managed Track and Arrangement sources survive in
+    // the compiled catalog. Remove a public ID only after native withdrawal.
+    const result = new Set(this.usedTargets);
     for (const { accepted } of this.rows.values()) {
       if (accepted) result.delete(accepted.target);
     }
