@@ -150,6 +150,8 @@ import {
   CMD_BATCH_CREATE_AUTOMATIONS,
   CMD_BATCH_UPDATE_AUTOMATIONS,
   CMD_CREATE_ENGINE,
+  CMD_COMPILE_ORC,
+  CMD_READ_SCORE,
   CMD_CREATE_OWNED_ENGINE,
   CMD_DESTROY_ENGINE,
   CMD_GET_CAPABILITIES,
@@ -321,6 +323,80 @@ async function flushAsyncWork(): Promise<void> {
 }
 
 describe('EngineClient', () => {
+  it.each([
+    { language: 'orchestra', command: CMD_COMPILE_ORC },
+    { language: 'score', command: CMD_READ_SCORE },
+  ] as const)(
+    'preserves ordinary $language text and distinguishes missing replies',
+    async ({ language, command }) => {
+      const client = new EngineClient();
+      await client.connect();
+      const socket = mockState.requestInstances[0]!;
+      socket.responses.push(
+        encodeOkResponse(),
+        encodeErrorResponse('Csound rejected the text'),
+        Buffer.alloc(1),
+        new Error('Reply lost'),
+      );
+      const text = '  ; Café\r\n  ';
+      try {
+        for (const expected of [
+          { kind: 'accepted' },
+          { kind: 'failed', message: 'Csound rejected the text' },
+          { kind: 'uncertain' },
+          { kind: 'uncertain' },
+        ]) {
+          await expect(client.evaluateRealtime(language, text, () => true)).resolves.toMatchObject(
+            expected,
+          );
+        }
+
+        expect(mockState.requestInstances.flatMap(({ sent }) => sent)).toHaveLength(4);
+        for (const sent of socket.sent) {
+          expect(sent.readUInt8(0)).toBe(command);
+          expect(sent.readUInt32LE(1)).toBe(Buffer.byteLength(text));
+          expect(sent.subarray(5).toString('utf-8')).toBe(text);
+        }
+      } finally {
+        await client.disconnect(false);
+      }
+    },
+  );
+
+  it('does not send ordinary evaluation for an expired or disconnected owner', async () => {
+    const client = new EngineClient();
+    await client.connect();
+    try {
+      let current = true;
+      const evaluation = client.evaluateRealtime('orchestra', 'iValue = 2', () => current);
+      // A queued request can lose its render session before the socket is used.
+      current = false;
+      await expect(evaluation).resolves.toMatchObject({ kind: 'rejected' });
+      expect(mockState.requestInstances[0]?.sent).toHaveLength(0);
+    } finally {
+      await client.disconnect(false);
+    }
+    await expect(client.evaluateRealtime('score', 'i1 0 1', () => true)).resolves.toMatchObject({
+      kind: 'rejected',
+    });
+  });
+
+  it.each(['i1 0 1\0truncated', '\ud800'])(
+    'rejects evaluation text with an unrepresentable value before sending',
+    async (text) => {
+      const client = new EngineClient();
+      await client.connect();
+      try {
+        await expect(client.evaluateRealtime('score', text, () => true)).resolves.toMatchObject({
+          kind: 'rejected',
+        });
+        expect(mockState.requestInstances[0]?.sent).toHaveLength(0);
+      } finally {
+        await client.disconnect(false);
+      }
+    },
+  );
+
   it.each([
     { feature: RUNTIME_SCORE_FEATURE, ordered: false, available: false },
     { feature: 'runtime-score-v5', ordered: true, available: false },

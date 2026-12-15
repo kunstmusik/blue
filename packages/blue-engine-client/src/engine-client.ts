@@ -300,6 +300,15 @@ type RuntimeScoreMutationContext =
       encode: () => Buffer;
     };
 
+function encodeTextCommand(command: number, text: string): Buffer {
+  const payload = Buffer.from(text, 'utf-8');
+  const frame = Buffer.alloc(5 + payload.length);
+  frame.writeUInt8(command, 0);
+  frame.writeUInt32LE(payload.length, 1);
+  payload.copy(frame, 5);
+  return frame;
+}
+
 export class EngineClient {
   private socket: Request | null = null;
   private subscriber: Subscriber | null = null;
@@ -665,6 +674,37 @@ export class EngineClient {
    */
   async readScore(score: string): Promise<{ ok: boolean; message: string }> {
     return this.sendCommand(CMD_READ_SCORE, score);
+  }
+
+  /**
+   * Evaluate using the legacy running performance commands. A lost reply
+   * leaves delivery uncertain, so the original text is never sent again.
+   */
+  async evaluateRealtime(
+    language: 'orchestra' | 'score',
+    text: string,
+    canSend: () => boolean,
+  ): Promise<{ kind: 'accepted' | 'failed' | 'uncertain' | 'rejected'; message: string }> {
+    const command = language === 'orchestra' ? CMD_COMPILE_ORC : CMD_READ_SCORE;
+    const frame = encodeTextCommand(command, text);
+    if (text.includes('\0') || frame.toString('utf-8', 5) !== text) {
+      return { kind: 'rejected', message: 'This text cannot be sent to Csound verbatim.' };
+    }
+
+    let authorized = false;
+    const { response, unreliableReply } = await this.sendRawWithTransport(
+      command,
+      frame,
+      () => {
+        authorized = canSend();
+        return authorized;
+      },
+      'Project Audio changed before the evaluation could be sent.',
+    );
+
+    if (unreliableReply) return { kind: 'uncertain', message: response.message };
+    if (!authorized) return { kind: 'rejected', message: response.message };
+    return { kind: response.ok ? 'accepted' : 'failed', message: response.message };
   }
 
   /**
@@ -1717,12 +1757,7 @@ export class EngineClient {
     cmd: number,
     payload: string,
   ): Promise<{ ok: boolean; message: string }> {
-    const payloadBuf = Buffer.from(payload, 'utf-8');
-    const buf = Buffer.alloc(5 + payloadBuf.length);
-    buf.writeUInt8(cmd, 0);
-    buf.writeUInt32LE(payloadBuf.length, 1);
-    payloadBuf.copy(buf, 5);
-    return this.sendRaw(cmd, buf);
+    return this.sendRaw(cmd, encodeTextCommand(cmd, payload));
   }
 
   /**
