@@ -233,7 +233,9 @@ jobs:
             ...['parked-named', 'exact-release', 'diagnostics-bindings', 'child-exit'].map(
               (mode) => 'ProjectPerformanceProbe-' + mode,
             ),
-            ...['shared', 'stock', 'exit', 'stock-exit', 'mixer'].map((mode) => 'ProjectEvaluate-' + mode),
+            ...['shared', 'stock', 'exit', 'stock-exit', 'sync-exit', 'stock-sync-exit', 'mixer'].map(
+              (mode) => 'ProjectEvaluate-' + mode,
+            ),
           ];
           const passedNative = new Set(
             nativeCases.filter(([entry, , body]) =>
@@ -247,7 +249,7 @@ jobs:
           const app = JSON.parse(readFileSync(join(root, 'app-results.json'), 'utf8'));
           const expectedApp = new Map([
             ['project-performance.integration.test.ts', 18],
-            ['project-evaluate.integration.test.ts', 13],
+            ['project-evaluate.integration.test.ts', 14],
             ['project-performance-parity.integration.test.ts', 10],
             ['engine-session-ownership.integration.test.ts', 3],
           ]);
