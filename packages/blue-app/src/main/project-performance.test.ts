@@ -21,6 +21,10 @@ function setup() {
   const receipts: ProjectPerformanceReceipt[] = [];
   const fault = vi.fn();
   const release = vi.fn();
+  const cancel = vi.fn<EngineClient['projectInputRelease']>(async (request) => ({
+    ok: true,
+    receipt: { identity: request.identity, disposition: 'released', diagnostic: '' },
+  }));
   const send = vi.fn(async (batch: ProjectInputBatch) => ({
     ok: true as const,
     receipt: { identity: batch.identity, disposition: 'admitted' as const, diagnostic: '' },
@@ -32,7 +36,7 @@ function setup() {
       client: {
         projectInputBatch: send,
         readProjectInputReceipts: async () => ({ ok: true, receipts: receipts.splice(0) }),
-        projectInputRelease: vi.fn(),
+        projectInputRelease: cancel,
         projectInputPanic: vi.fn(),
       },
     },
@@ -49,6 +53,7 @@ function setup() {
     send,
     receipts,
     release,
+    cancel,
     disconnect: () => {
       active = false;
     },
@@ -115,6 +120,35 @@ describe('project performance', () => {
     await host.poll();
     host.dispose();
     expect(release).toHaveBeenCalledOnce();
+  });
+  it('retries only a retired Piano Roll batch after release was rejected', async () => {
+    const { host, send, receipts, cancel, release, fault } = setup();
+    const retired = host.allocateOwner();
+    const other = host.allocateOwner();
+    await host.submit([{ ...note, durationSeconds: -1 }], retired);
+    await host.submit([{ ...note, durationSeconds: -1 }], other);
+    cancel.mockImplementationOnce(async (request) => ({
+      ok: true,
+      receipt: { identity: request.identity, disposition: 'rejected', diagnostic: 'Busy.' },
+    }));
+    expect(await host.releaseRetiredBatch(retired)).toEqual({ ok: false, message: 'Busy.' });
+    await host.poll();
+    await host.poll();
+    expect(cancel.mock.calls.map(([request]) => [request.owner, request.token])).toEqual([
+      [retired, undefined],
+      [retired, undefined],
+    ]);
+    const ended = send.mock.calls[0]![0];
+    receipts.push({
+      identity: ended.identity,
+      token: ended.rows[0]!.token,
+      disposition: 'finished',
+      diagnostic: '',
+    });
+    await host.poll();
+    expect(release).toHaveBeenCalledOnce();
+    expect(host.active).toBe(true);
+    expect(fault).not.toHaveBeenCalled();
   });
   it('invalidates pending results on teardown and never retries on a replacement', async () => {
     const { host, send, release, disconnect } = setup();

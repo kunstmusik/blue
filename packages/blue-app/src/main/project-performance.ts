@@ -46,6 +46,7 @@ export class ProjectPerformance {
   private disposed = false;
   private reading = false;
   private voices = new Map<bigint, Voice>();
+  private readonly retiredBatchReleases = new Set<bigint>();
   constructor(private readonly host: PerformanceHost) {}
   private identity() {
     const { sessionId, generation } = this.host.transport.owner;
@@ -164,6 +165,13 @@ export class ProjectPerformance {
       return { ok: true };
     return this.cancel(owner, token);
   }
+  /** End a batch whose unique owner will never submit any new voices. */
+  async releaseRetiredBatch(owner: bigint): Promise<ProjectInputOutcome> {
+    const result = await this.release(owner);
+    if (!result.ok && this.isRunning()) this.retiredBatchReleases.add(owner);
+    return result;
+  }
+
   panic() {
     this.epoch++;
     return this.cancel();
@@ -202,7 +210,11 @@ export class ProjectPerformance {
       this.retire(r.token, r.identity.request);
   }
   async poll() {
-    if (this.reading || !this.active || !this.isRunning()) return;
+    if (this.reading || !this.isRunning()) return;
+    if (!this.active) {
+      this.retiredBatchReleases.clear();
+      return;
+    }
     this.reading = true;
     try {
       const result = await this.host.transport.client.readProjectInputReceipts(
@@ -222,6 +234,15 @@ export class ProjectPerformance {
         }
         this.observe(receipt);
       }
+      // A failed terminal release still belongs to this installed graph. Try
+      // one exact owner per poll and give any other retiring batches a turn.
+      for (const owner of this.retiredBatchReleases) {
+        this.retiredBatchReleases.delete(owner);
+        if (Array.from(this.voices.values()).some((voice) => voice.owner === owner)) {
+          await this.releaseRetiredBatch(owner);
+          break;
+        }
+      }
     } catch (error) {
       if (this.isRunning()) this.host.fault(String(error));
     } finally {
@@ -232,6 +253,7 @@ export class ProjectPerformance {
     this.disposed = true;
     for (const voice of this.voices.values()) voice.finish();
     this.voices.clear();
+    this.retiredBatchReleases.clear();
   }
 }
 

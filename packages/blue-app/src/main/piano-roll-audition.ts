@@ -47,6 +47,8 @@ export function resolveRollNotes(
       throw new Error('The Piano Roll placement changed.');
     if (placement?.layer instanceof ScoreTrack) track = placement.layer;
   }
+  // Keep using the sounding Track through pending or refused authored edits.
+  // After the applied catalog withdraws it, an empty Track uses the roll's target.
   const installed =
     track && targets.find((t) => t.kind === 'track' && t.trackId === track.getUniqueId());
   if (track?.getInstrument() && !installed)
@@ -88,26 +90,43 @@ export function resolveRollNotes(
   return notes;
 }
 
+interface RollBatch {
+  readonly owner: bigint;
+  release?: Promise<ProjectInputOutcome>;
+}
 interface Press {
   sequence: number;
-  batchOwner?: bigint;
+  batch?: RollBatch;
   epoch: string;
 }
 const silent = { ok: true };
-/** One table per installed graph. Replacing the record invalidates queued begins immediately. */
+function failure(error: unknown): ProjectInputOutcome {
+  return { ok: false, message: error instanceof Error ? error.message : String(error) };
+}
+
+/**
+ * One table per installed graph. A replacement invalidates older preparation
+ * but retains the sounding batch until its release succeeds. End and disconnect
+ * retire that exact batch even when they arrive during a replacement release.
+ */
 export class PianoRollAuditions {
   private readonly presses = new Map<bigint, Map<string, Press>>();
   constructor(
     private readonly input: Pick<
       ProjectPerformance,
-      'allocateOwner' | 'retainInput' | 'submit' | 'release' | 'cancellationEpoch'
+      | 'allocateOwner'
+      | 'retainInput'
+      | 'submit'
+      | 'release'
+      | 'releaseRetiredBatch'
+      | 'cancellationEpoch'
     >,
   ) {}
   disconnect(owner: bigint) {
     const table = this.presses.get(owner);
     this.presses.delete(owner);
     for (const press of table?.values() ?? []) {
-      if (press.batchOwner !== undefined) void this.input.release(press.batchOwner);
+      if (press.batch) void this.finishBatch(press.batch);
     }
   }
   clear() {
@@ -138,9 +157,9 @@ export class PianoRollAuditions {
     };
     if (type === 'end') {
       retire();
-      return previous?.batchOwner === undefined ? silent : this.input.release(previous.batchOwner);
+      return previous?.batch ? this.finishBatch(previous.batch) : silent;
     }
-    const press: Press = { sequence, epoch: inputEpoch };
+    const press: Press = { sequence, epoch: inputEpoch, batch: previous?.batch };
     table.set(gestureId, press);
     this.presses.set(owner, table);
     const latest = () => this.presses.get(owner)?.get(gestureId) === press;
@@ -148,12 +167,10 @@ export class PianoRollAuditions {
       latest() && current() && String(this.input.cancellationEpoch) === inputEpoch;
     const done = this.input.retainInput();
     try {
-      if (previous?.batchOwner !== undefined) {
-        const released = await this.input.release(previous.batchOwner);
-        if (!released.ok) {
-          if (latest()) retire();
-          return released;
-        }
+      if (press.batch) {
+        const released = await this.releaseBatch(press.batch);
+        if (!released.ok) return latest() ? released : silent;
+        press.batch = undefined;
       }
       if (!done || !valid()) {
         if (latest()) retire();
@@ -166,17 +183,39 @@ export class PianoRollAuditions {
       }
       // One release command ends this entire chord at the same block. The
       // sender can still own MIDI notes and simultaneous gestures in other rolls.
-      press.batchOwner = this.input.allocateOwner();
-      const outcome = await this.input.submit(notes, press.batchOwner, valid);
+      const batchOwner = this.input.allocateOwner();
+      press.batch = { owner: batchOwner };
+      const outcome = await this.input.submit(notes, batchOwner, valid);
       if (!latest()) return silent;
       if (!outcome.ok) retire();
       return outcome;
     } catch (error) {
       if (!latest()) return silent;
       retire();
-      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+      return failure(error);
     } finally {
       done?.();
     }
+  }
+
+  private releaseBatch(batch: RollBatch): Promise<ProjectInputOutcome> {
+    if (!batch.release) {
+      batch.release = this.input
+        .release(batch.owner)
+        .catch(failure)
+        .then((released) => {
+          if (!released.ok) batch.release = undefined;
+          return released;
+        });
+    }
+    return batch.release;
+  }
+
+  private finishBatch(batch: RollBatch): Promise<ProjectInputOutcome> {
+    return batch.release
+      ? batch.release.then((result) =>
+          result.ok ? result : this.input.releaseRetiredBatch(batch.owner),
+        )
+      : this.input.releaseRetiredBatch(batch.owner);
   }
 }

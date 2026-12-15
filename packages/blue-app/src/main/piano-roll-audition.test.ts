@@ -14,7 +14,11 @@ import { createProjectPerformanceFixture } from '../test-support/project-perform
 import { createScoreDocumentSnapshot } from '../shared/project-editor';
 import { isRollRequest } from './ipc/project-performance';
 import { resolveRollNotes, PianoRollAuditions } from './piano-roll-audition';
-import { overlapsRollNote, type PianoRollAuditionRequest } from '../shared/project-performance';
+import {
+  overlapsRollNote,
+  type PianoRollAuditionRequest,
+  type ProjectInputOutcome,
+} from '../shared/project-performance';
 
 function resolveRollNote(...args: Parameters<typeof resolveRollNotes>) {
   const notes = resolveRollNotes(...args);
@@ -74,6 +78,11 @@ it('resolves a placed roll and its Instance against the installed Track, never u
   track[1] = instance;
   const linked = { ...request, target: target() };
   expect(resolveRollNote(data, linked, installed).instrument).toBe(44);
+  track.setInstrument(null);
+  // A pending or refused clear still sounds through the accepted Track.
+  expect(resolveRollNote(data, linked, installed).instrument).toBe(44);
+  // Once publication withdraws the Track target, use the roll's assignment.
+  expect(resolveRollNote(data, linked, targets).instrument).toBe(2);
   expect(
     resolveRollNote(data, linked, [...targets, { kind: 'track', trackId, runtimeInstrumentId: 45 }])
       .instrument,
@@ -136,7 +145,7 @@ it('cancels a superseded resolution and accepts an end after a document edit', a
     cancellationEpoch: 1n,
     retainInput: () => () => {},
   };
-  const handler = new PianoRollAuditions(input);
+  const handler = new PianoRollAuditions({ ...input, releaseRetiredBatch: input.release });
   const note = resolveRollNotes(data, request, targets);
   const first = handler.handle(
     3n,
@@ -238,7 +247,7 @@ it('admits and releases each pitch batch as one owner, even across pending work 
     cancellationEpoch: 1n,
     retainInput: () => () => {},
   };
-  const handler = new PianoRollAuditions(input);
+  const handler = new PianoRollAuditions({ ...input, releaseRetiredBatch: input.release });
   const prepare = () => resolveRollNotes(data, chord, targets);
   const first = handler.handle(2n, chord, () => true, prepare);
   await Promise.resolve();
@@ -269,7 +278,7 @@ it('rejects a whole chord on an unavailable companion and permits a fresh press'
     cancellationEpoch: 1n,
     retainInput: () => () => {},
   };
-  const handler = new PianoRollAuditions(input);
+  const handler = new PianoRollAuditions({ ...input, releaseRetiredBatch: input.release });
   const issue = (r: PianoRollAuditionRequest) =>
     handler.handle(
       2n,
@@ -290,4 +299,54 @@ it('rejects a whole chord on an unavailable companion and permits a fresh press'
   );
   await issue({ ...fresh, type: 'end', sequence: 2 });
   expect(input.release).toHaveBeenCalledExactlyOnceWith(4n);
+});
+
+function releaseFixture() {
+  const { data, request, targets } = fixture();
+  const notes = resolveRollNotes(data, request, targets);
+  const input = {
+    allocateOwner: () => 10n,
+    submit: vi.fn(async () => ({ ok: true })),
+    release: vi.fn(async (): Promise<ProjectInputOutcome> => ({ ok: true })),
+    releaseRetiredBatch: vi.fn(async (): Promise<ProjectInputOutcome> => ({ ok: true })),
+    cancellationEpoch: 1n,
+    retainInput: () => () => {},
+  };
+  const handler = new PianoRollAuditions(input);
+  const issue = (type: PianoRollAuditionRequest['type'], sequence: number) =>
+    handler.handle(
+      2n,
+      { ...request, type, sequence },
+      () => true,
+      () => notes,
+    );
+  return { handler, input, issue };
+}
+
+it('keeps the original batch available to End after a replacement release fails', async () => {
+  const { input, issue } = releaseFixture();
+  input.release.mockResolvedValueOnce({ ok: false, message: 'Release rejected.' });
+  await issue('begin', 1);
+  expect(await issue('replace', 2)).toEqual({ ok: false, message: 'Release rejected.' });
+  expect(await issue('end', 3)).toEqual({ ok: true });
+  expect(input.submit).toHaveBeenCalledTimes(1);
+  expect(input.release).toHaveBeenCalledExactlyOnceWith(10n);
+  expect(input.releaseRetiredBatch).toHaveBeenCalledExactlyOnceWith(10n);
+});
+
+it('settles the same batch if the window disconnects while competing replacements await release', async () => {
+  const { handler, input, issue } = releaseFixture();
+  const pending = createDeferred<ProjectInputOutcome>();
+  input.release.mockReturnValueOnce(pending.promise);
+  await issue('begin', 1);
+  const first = issue('replace', 2);
+  const second = issue('replace', 3);
+  handler.disconnect(2n);
+  handler.disconnect(2n);
+  expect(input.release).toHaveBeenCalledExactlyOnceWith(10n);
+  expect(input.releaseRetiredBatch).not.toHaveBeenCalled();
+  pending.resolve({ ok: false, message: 'Release rejected.' });
+  await Promise.all([first, second]);
+  expect(input.releaseRetiredBatch).toHaveBeenCalledExactlyOnceWith(10n);
+  expect(input.submit).toHaveBeenCalledTimes(1);
 });
