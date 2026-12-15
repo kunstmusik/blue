@@ -326,8 +326,9 @@ private:
   std::condition_variable stockScoreWake_;
   std::atomic<uint64_t> stockScoreWork_{0};
 
-  // coldInstallMutex_ admits one requester. Evaluate also owns lifecycleMutex_.
-  // Stock 7.0 live compilers share the park only during a synchronous API call.
+  // Shared requesters serialize on coldInstallMutex_. Ordinary mixer and
+  // Score commands already serialize on lifecycleMutex_. Each request parks
+  // only for its Csound API work, never across mixer retirement waits.
   std::atomic<bool> projectEvaluationRequested_{false};
   std::mutex projectEvaluationMutex_;
   std::condition_variable projectEvaluationReady_;

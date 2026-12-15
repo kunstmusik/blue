@@ -516,26 +516,6 @@ bool CsoundEngine::compileOrc(const std::string &orc, ChannelWriteReceipt *recom
   return true;
 }
 
-bool CsoundEngine::readScore(const std::string &sco) {
-  std::lock_guard<std::mutex> lock(lifecycleMutex_);
-  if (!csound_) {
-    setLastError("Engine not created");
-    return false;
-  }
-
-  if (runtimeScore_ && (runtimeScore_->isClips() || runtimeScore_->isShared()) && !runtimeScoreStartupAvailable_) {
-    setLastError("Clips owns the active Csound note input");
-    return false;
-  }
-
-  // Runtime Score emits a due note and its init receipt on the performance
-  // thread. Independent live input enters Csound at its next queue drain.
-  const bool enqueue = runtimeScore_ && running_.load(std::memory_order_acquire);
-  CsoundLoader::csoundEventString(csound_, sco.c_str(), enqueue ? 1 : 0);
-  clearLastError();
-  return true;
-}
-
 bool CsoundEngine::createChannel(const std::string &name, double initialValue) {
   return setChannel(name, initialValue);
 }
@@ -1064,7 +1044,8 @@ std::vector<ProjectPerformanceReceipt> CsoundEngine::readProjectInput(const Proj
                              : std::vector<ProjectPerformanceReceipt>{projectInputUnavailable(identity)};
 }
 
-// One requester at a time holds coldInstallMutex_. The performer either
+// Requesters serialize under coldInstallMutex_ on shared playback and
+// lifecycleMutex_ alone on ordinary playback. The performer either
 // acknowledges a fresh block boundary or announces shutdown before joining
 // the Orchestra worker. Never acquire lifecycleMutex_ from that worker.
 class CsoundEngine::ProjectBoundary {
@@ -1104,6 +1085,42 @@ private:
   CsoundEngine &engine_;
   std::unique_lock<std::mutex> lock_;
 };
+
+bool CsoundEngine::readScore(const std::string &sco) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  if (!csound_) {
+    setLastError("Engine not created");
+    return false;
+  }
+
+  if (runtimeScore_ && (runtimeScore_->isClips() || runtimeScore_->isShared()) && !runtimeScoreStartupAvailable_) {
+    setLastError("Clips owns the active Csound note input");
+    return false;
+  }
+
+  // A 7.0 cold mixer can exit while the lifecycle caller still sees
+  // running_. Confirm a live boundary before handing Csound the text.
+  // Startup has no performer and must remain synchronous.
+  const bool guardScore = !runtimeScore_ && performThread_.joinable() && liveMixer_ &&
+      liveMixer_->hasColdBank() && CsoundLoader::csoundGetVersion() == 7000;
+  std::optional<ProjectBoundary> boundary;
+  if (guardScore) {
+    // Ordinary playback has no Orchestra worker. lifecycleMutex_ excludes
+    // the only other boundary requester (cold mixer installation).
+    boundary.emplace(*this, ProjectBoundary::Evaluate);
+    if (!boundary->parked()) {
+      setLastError("The mixer performance ended before Score input");
+      return false;
+    }
+  }
+
+  // Keep live parsing on the performer that owns Csound's score state
+  // and error jump target. Submission cannot confirm future execution.
+  const bool enqueue = guardScore || (runtimeScore_ && running_.load(std::memory_order_acquire));
+  CsoundLoader::csoundEventString(csound_, sco.c_str(), enqueue ? 1 : 0);
+  clearLastError();
+  return true;
+}
 
 // Evaluate and cold mixer initialization hold lifecycleMutex_ through
 // diagnostics. If the compiler exited Csound, release the compiler lock
