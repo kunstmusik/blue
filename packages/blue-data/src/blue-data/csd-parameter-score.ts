@@ -389,10 +389,13 @@ export function createRenderSnapshot(
   mixer: Mixer;
   compileData: CompileData;
 } {
-  const arrangement = new Arrangement(blueData.getArrangement());
+  // The live mixer binds controls by parameter ID. Keep the same IDs on
+  // instrument copies too, even when several synths share widget names.
+  const mode = liveMixer ? 'history' : 'duplication';
+  const arrangement = new Arrangement(blueData.getArrangement(), mode);
   const tables = new Tables(blueData.getTableSet());
   const sourceMixer = blueData.getMixer();
-  const mixer = sourceMixer.deepCopy(liveMixer ? 'history' : 'duplication') as Mixer;
+  const mixer = sourceMixer.deepCopy(mode) as Mixer;
   copyMixerRuntimeIdentities(sourceMixer, mixer, liveMixer);
   for (const channel of [
     ...mixer.getAllSourceChannels(),
@@ -419,7 +422,7 @@ export function createRenderSnapshot(
   }
   // A disabled authored instrument still owns its public ID. Allocate Track
   // IDs before pruning inactive assignments so shared and disk schedules agree.
-  score.prepareTrackInstruments(compileData);
+  score.prepareTrackInstruments(compileData, mode);
   arrangement.clearUnusedInstrAssignments();
   if (liveOrchestra?.coldSources || liveOrchestra?.coldTrackSources) {
     const tracks = Array.from(score).flatMap((group) =>
@@ -464,10 +467,8 @@ export function createRenderSnapshot(
 }
 
 /**
- * Render snapshots are ordinary duplication copies so model identity remains
- * isolated from compilation. Route-gate catalogs nevertheless need to bind
- * back to the canonical channel/send objects, so transfer only the disposable
- * runtime identities captured before cloning.
+ * Route-gate catalogs need to bind back to canonical channels and sends
+ * even when the render snapshot uses ordinary duplication copies.
  */
 export function copyMixerRuntimeIdentities(
   source: Mixer,

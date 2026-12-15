@@ -14,12 +14,21 @@ import {
   Channel,
   GenericInstrument,
   Parameter,
+  Preset,
+  PresetGroup,
+  prepareSharedLiveOnly,
+  prepareSharedScore,
+  prepareSharedStockScore,
   Send,
 } from '@blue/data';
 import {
   getMixerChannelSnapshotId,
   getMixerEntrySnapshotId,
 } from '../shared/project-editor/identity';
+import {
+  collectBsbInstrumentRuntimeChannels,
+  syncBsbRealtimeControlUpdate,
+} from './bsb-instrument-runtime-sync';
 import { createProjectEditorSnapshot } from '../shared/project-editor';
 import {
   buildRuntimeBindingRegistry,
@@ -71,6 +80,119 @@ describe('syncCompiledRuntimeParameterNames', () => {
     expect(liveAudioChannel?.getLevelParameter().getCompilationVarName()).toMatch(
       /^gk_blue_auto\d+$/,
     );
+  });
+
+  it.each(['Live-only', 'shared'] as const)(
+    'binds %s presets to the owning synth when Orchestra and Track controls share a name',
+    async (mode) => {
+      const data = new BlueData();
+      data.getMixer().setEnabled(true);
+      const synth = () => {
+        const instrument = new BlueSynthBuilder();
+        const knob = new BSBKnob();
+        knob.objectName = 'gain';
+        knob.value = 0.25;
+        instrument.getGraphicInterface().getRootGroup().addChild(knob);
+        instrument.setInstrumentText('aTone oscili <gain>, 440\nouts aTone, aTone');
+        const preset = new Preset();
+        preset.setValue('gain', 'ver2:0.8');
+        const group = new PresetGroup();
+        group.presets.push(preset);
+        instrument.setPresetGroup(group);
+        return instrument;
+      };
+      data.getArrangement().addInstrument(synth(), '1');
+      data.getArrangement().addInstrument(synth(), '2');
+      const group = new TrackLayerGroup();
+      const track = group.newLayerAt(0);
+      track.setInstrument(synth());
+      data.getScore().push(group);
+      const owners = [
+        ['arrangement:1', data.getArrangement().getInstrumentById('1')],
+        ['arrangement:2', data.getArrangement().getInstrumentById('2')],
+        [`track:${group.getUniqueId()}:${track.getUniqueId()}`, track.getInstrument()],
+      ] as const;
+      const before = data.saveToString();
+      const options = { liveMixer: {} };
+      const prepared =
+        mode === 'Live-only'
+          ? await prepareSharedLiveOnly(data, options)
+          : prepareSharedScore(data, options);
+      if (!prepared.eligible) throw new Error(prepared.reason);
+      const { parameters, liveMixer } = prepared.startup;
+      expect(liveMixer).toBeDefined();
+      expect(data.saveToString()).toBe(before);
+      syncCompiledRuntimeParameterNames(
+        data.getArrangement(),
+        data.getMixer(),
+        parameters,
+        data.getScore(),
+        liveMixer,
+      );
+      const bindings = buildRuntimeBindingRegistry(data, parameters);
+      const channels = parameters!
+        .filter((p) => p.getName() === 'gain')
+        .map((p) => p.getCompilationVarName());
+      expect(new Set(channels).size).toBe(3);
+      for (const [index, [key, instrument]] of owners.entries()) {
+        if (!(instrument instanceof BlueSynthBuilder)) throw new Error('Missing synth');
+        const presetUniqueId = instrument.getPresetGroup()!.presets[0]!.getUniqueId();
+        expect(instrument.applyPreset(presetUniqueId)).toBe(true);
+        expect(
+          collectBsbInstrumentRuntimeChannels(instrument, {
+            bsbInterface: { type: 'applyPreset', presetUniqueId },
+          }),
+        ).toEqual([{ name: channels[index], value: 0.8 }]);
+        expect(bindings.get(`${key}::bsb:gain`)).toEqual({
+          kind: 'channel',
+          channel: channels[index],
+        });
+      }
+    },
+  );
+
+  it('routes a live knob gesture to instrument 1 during standard Csound Score playback', async () => {
+    const source = new BlueData();
+    source.getMixer().setEnabled(true);
+    for (const id of ['1', '2']) {
+      const instrument = new BlueSynthBuilder();
+      const knob = new BSBKnob();
+      knob.id = `gain-${id}`;
+      knob.objectName = 'gain';
+      instrument.getGraphicInterface().getRootGroup().addChild(knob);
+      instrument.setInstrumentText('aTone oscili <gain>, 440\nouts aTone, aTone');
+      source.getArrangement().addInstrument(instrument, id);
+    }
+    source.getGlobalOrcSco().setGlobalSco('i1 0 3 41 -12');
+    const data = BlueData.loadFromString(source.saveToString());
+    const prepared = prepareSharedStockScore(
+      data,
+      data.toRealtimePlaybackCSD(undefined, false, undefined, {}),
+    );
+    if (!prepared.eligible) throw new Error(prepared.reason);
+    const { parameters, liveMixer } = prepared.startup;
+    expect(liveMixer).toBeDefined();
+    syncCompiledRuntimeParameterNames(
+      data.getArrangement(),
+      data.getMixer(),
+      parameters,
+      data.getScore(),
+      liveMixer,
+    );
+    const channels = parameters!
+      .filter((p) => p.getName() === 'gain')
+      .map((p) => p.getCompilationVarName());
+    expect(new Set(channels).size).toBe(2);
+    const writes: { name: string; value: number }[] = [];
+    await syncBsbRealtimeControlUpdate(
+      data,
+      { assignmentId: '1', widgetId: 'gain-1', kind: 'value', payload: { value: 0.75 } },
+      1,
+      async (entries) => {
+        writes.push(...entries);
+      },
+    );
+    expect(writes).toEqual([{ name: channels[0], value: 0.75 }]);
   });
 
   it('copies Blue Live compiled BSB parameter names back to the live instrument', () => {
