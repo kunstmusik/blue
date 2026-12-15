@@ -193,6 +193,9 @@ void explicitExit(bool stock) {
           "Explicit exit left the terminated project host ready");
   require(fixture.evaluate(3, Language::Score, "i 2 0 1\n").disposition == Disposition::Rejected,
           "Evaluation was sent to the ended performance");
+  if (stock) fixture.engine.stop();
+  fixture.engine.destroy();
+  require(fixture.engine.create(), "Could not create a fresh engine after explicit exit");
 }
 } // namespace
 

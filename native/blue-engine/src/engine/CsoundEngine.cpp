@@ -295,7 +295,7 @@ void CsoundEngine::publishStateSnapshot(const EngineStateSnapshot &snapshot) {
 bool CsoundEngine::create() {
   std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
 
-  if (csound_) {
+  if (csound_ || runtimeScore_) {
     setLastError("Engine already created");
     return false;
   }
@@ -337,6 +337,15 @@ bool CsoundEngine::create() {
   return true;
 }
 
+void CsoundEngine::destroyCsoundInstance() {
+  if (!csound_) return;
+  discardScoreHost(csound_);
+  clearLiveMixerHost(csound_);
+  CsoundLoader::csoundDestroy(csound_);
+  std::lock_guard<std::mutex> lock(stateMutex_);
+  csound_ = nullptr;
+}
+
 void CsoundEngine::destroy() {
   std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
   joinPerformThread(false);
@@ -348,13 +357,7 @@ void CsoundEngine::destroy() {
   runtimeScoreGeneration_ = 0;
   liveMixerOpcodes_ = 0;
 
-  if (csound_) {
-    discardScoreHost(csound_);
-    clearLiveMixerHost(csound_);
-    CsoundLoader::csoundDestroy(csound_);
-    csound_ = nullptr;
-  }
-
+  destroyCsoundInstance();
   liveMixer_.reset();
   liveMixerMacros_.reset();
   compiledOrchestra_ = false;
@@ -1289,10 +1292,7 @@ bool CsoundEngine::start() {
   // perform thread; assigning over a joinable thread would terminate the
   // process during restart stress.
   if (performThread_.joinable()) {
-    performThread_.join();
-    settlePendingChannelBatches(true);
-    runtimeChannelReceipts_.clear();
-    channelMailbox_->reset();
+    joinPerformThread(false);
   }
 
   if (runtimeScore_ && !runtimeScoreStartupAvailable_) {
@@ -1550,7 +1550,11 @@ void CsoundEngine::resumePerformThread() {
 void CsoundEngine::joinPerformThread(bool preservePerformanceState) {
   preservePerformanceState_.store(preservePerformanceState,
                                    std::memory_order_release);
-  shouldStop_.store(true, std::memory_order_release);
+  {
+    std::lock_guard<std::mutex> lock(projectEvaluationMutex_);
+    shouldStop_.store(true, std::memory_order_release);
+  }
+  projectEvaluationReady_.notify_all();
   if (runtimeScore_ && runtimeScore_->isStockScore()) wakeStockScore();
 
   if (performThread_.joinable()) {
@@ -1573,6 +1577,7 @@ void CsoundEngine::performThread() {
   const double sampleRate = CsoundLoader::csoundGetSr(csound_);
   const int ksmps = CsoundLoader::csoundGetKsmps(csound_);
   EngineStopReason stopReason = EngineStopReason::STOP_REQUESTED;
+  bool explicitProjectExit = false;
   std::string terminalError;
   int64_t localSample = sampleNumber_.load(std::memory_order_relaxed);
   auto *cpuObservation = performThreadCpuObservation_.get();
@@ -2049,11 +2054,11 @@ void CsoundEngine::performThread() {
 
     if (result != 0) {
       if (orchestra_) orchestra_->completeBlock(false);
-      const bool sharedExit = runtimeScore_ && runtimeScore_->isShared() &&
-                              result > 0 && (result & kCsoundExitJumpFlag);
-      if (result < 0 || sharedExit) {
+      explicitProjectExit = runtimeScore_ && runtimeScore_->isShared() &&
+                            result > 0 && (result & kCsoundExitJumpFlag);
+      if (result < 0 || explicitProjectExit) {
         stopReason = EngineStopReason::FAILED;
-        terminalError = sharedExit ? "Csound explicitly ended Project Audio" : "Csound performance failed";
+        terminalError = explicitProjectExit ? "Csound explicitly ended Project Audio" : "Csound performance failed";
       } else {
         stopReason = EngineStopReason::COMPLETED;
       }
@@ -2146,6 +2151,16 @@ void CsoundEngine::performThread() {
   running_.store(false, std::memory_order_release);
   if (!preservePerformanceState) {
     transitionState(EngineLifecycleState::STOPPED, stopReason, terminalError);
+  }
+
+  // Csound 7.0 leaves its recursive API lock held on an exitnow jump (fixed
+  // upstream in a21d398e1). Only this thread can destroy the stopped instance.
+  // Wait for the lifecycle owner to exclude other callers and request a join.
+  if (explicitProjectExit && CsoundLoader::csoundGetVersion() == 7000) {
+    std::unique_lock<std::mutex> lock(projectEvaluationMutex_);
+    projectEvaluationReady_.wait(lock, [this] { return shouldStop_.load(); });
+    lock.unlock();
+    destroyCsoundInstance();
   }
 
 #if BLUE_ENGINE_USE_PERFORMANCE_TRACKING

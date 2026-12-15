@@ -274,6 +274,7 @@ public:
 private:
   std::atomic<uint64_t> captureHotPathAllocationCount_{0};
   void performThread();
+  void destroyCsoundInstance();
   void saveMasterObservationLocked();
   RuntimeScoreReadiness runtimeScoreReadinessLocked(bool clips = false) const;
   RuntimeScoreSharedReadiness sharedPlaybackReadinessLocked() const;
