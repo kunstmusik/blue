@@ -1,3 +1,4 @@
+import { overlapsRollNote } from '../../../../../../../shared/project-performance';
 import type { NoteSnapshot, ScaleSnapshot, FieldDefSnapshot, DragMode, NoteData } from './types';
 import type { PianoRollAudition } from './PianoRollAudition';
 import {
@@ -395,9 +396,8 @@ export class NoteCanvasMouseListener {
         return;
       }
 
-      if (!this.callbacks.selectedIndices.has(hit.index)) {
-        this.callbacks.setSelection(new Set([hit.index]));
-      }
+      const wasSelected = this.callbacks.selectedIndices.has(hit.index);
+      if (!wasSelected) this.callbacks.setSelection(new Set([hit.index]));
 
       const { sourceData, sourceByIndex, sourceStart, minTimeAdjust } = this.getSourceData(
         hit.index,
@@ -438,8 +438,18 @@ export class NoteCanvasMouseListener {
           pointerX: e.clientX,
           pointerY: e.clientY,
         };
-        const grabbed = sourceByIndex.get(hit.index);
-        if (grabbed) this.callbacks.audition?.begin('canvas', grabbed, hit.index);
+        const { notes, audition } = this.callbacks;
+        const grabbed = notes[hit.index];
+        if (grabbed && audition) {
+          // Capture companions from the pre-drag selection and original note intervals.
+          const companionIndices = wasSelected
+            ? sourceData
+                .map(({ noteIndex }) => noteIndex)
+                .filter((index) => index !== hit.index && overlapsRollNote(grabbed, notes[index]!))
+                .sort((a, b) => a - b)
+            : undefined;
+          audition.begin('canvas', grabbed, hit.index, companionIndices);
+        }
       }
     } else {
       if (ctrlOrMeta) {

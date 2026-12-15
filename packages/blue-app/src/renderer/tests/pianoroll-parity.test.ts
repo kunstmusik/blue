@@ -596,13 +596,20 @@ describe('Piano Roll audition ownership', () => {
     audition.begin('header', firstPitch);
     audition.replace('header', nextPitch);
     audition.end('header');
-    audition.begin('canvas', firstPitch);
+    const companions = [1, 2];
+    audition.begin('canvas', firstPitch, 0, companions);
+    companions.pop();
     audition.replace('canvas', nextPitch);
     expect(send).not.toHaveBeenCalled();
     deferred.resolve();
     await Promise.resolve();
     expect(send).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ type: 'begin', scaleDegree: 1 }),
+      expect.objectContaining({
+        type: 'begin',
+        scaleDegree: 1,
+        noteIndex: 0,
+        companionIndices: [1, 2],
+      }),
     );
     audition.end();
   });
@@ -659,6 +666,70 @@ describe('Piano Roll audition ownership', () => {
       listener.cancel();
     }
     expect(send).not.toHaveBeenCalled();
+    listener.dispose();
+  });
+
+  it('keeps only selected notes directly overlapping the grabbed note in the audition', () => {
+    const { audition, send } = auditionFixture();
+    const defaults = createPayload().notes[0]!;
+    const selectedIndices = new Set([4, 2, 1, 3, 0, 6]);
+    const { listener } = createListenerHarness({
+      audition,
+      selectedIndices,
+      notes: [
+        defaults,
+        { ...defaults, start: 0.75, duration: 0.5, scaleDegree: 1 },
+        { ...defaults, start: 1.75, duration: 0.5, scaleDegree: 2 },
+        { ...defaults, start: 2, octave: 10, scaleDegree: 7 },
+        { ...defaults, start: 2.125, duration: 0.5, scaleDegree: 4 },
+        { ...defaults, start: 1.25, duration: 0.5, scaleDegree: 5 },
+        { ...defaults, start: 1.5, duration: 0, scaleDegree: 6 },
+      ],
+    });
+    const x = 57;
+    const y = getMidiNoteY(8, 0, 10) + 3;
+    listener.mousePressed(createMouseEvent({ clientX: x, clientY: y }));
+    // A later change to the selection cannot change the held chord.
+    selectedIndices.delete(2);
+    selectedIndices.add(5);
+    listener.mouseDragged(createMouseEvent({ clientX: x + 10, clientY: y }));
+    // The selected top-row note clamps upward movement for the whole edit.
+    listener.mouseDragged(createMouseEvent({ clientX: x + 10, clientY: y - 10 }));
+    listener.mouseDragged(createMouseEvent({ clientX: x + 10, clientY: y + 10 }));
+    listener.mouseDragged(createMouseEvent({ clientX: x + 10, clientY: y + 10 }));
+    listener.cancel();
+    const requests = send.mock.calls.map(([request]) => request);
+    expect(requests.map(({ type }) => type)).toEqual(['begin', 'replace', 'end']);
+    expect(requests[0]).toMatchObject({
+      noteIndex: 0,
+      companionIndices: [1, 2],
+      octave: 8,
+      scaleDegree: 0,
+    });
+    expect(requests[1]).toMatchObject({
+      noteIndex: 0,
+      companionIndices: [1, 2],
+      octave: 7,
+      scaleDegree: 11,
+    });
+    expect(requests[2]).not.toHaveProperty('companionIndices');
+    listener.dispose();
+  });
+
+  it('auditions an unselected note alone even if overlapping notes were selected', () => {
+    const { audition, send } = auditionFixture();
+    const defaults = createPayload().notes[0]!;
+    const { listener, calls } = createListenerHarness({
+      audition,
+      selectedIndices: new Set([1]),
+      notes: [defaults, { ...defaults, scaleDegree: 1 }],
+    });
+    listener.mousePressed(createMouseEvent({ clientX: 57, clientY: getMidiNoteY(8, 0, 10) + 3 }));
+    listener.mouseReleased();
+    expect(calls.setSelection).toEqual([[0]]);
+    const request = send.mock.calls[0]?.[0];
+    expect(request).toMatchObject({ type: 'begin', noteIndex: 0 });
+    expect(request).not.toHaveProperty('companionIndices');
     listener.dispose();
   });
 

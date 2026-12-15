@@ -95,7 +95,11 @@ describe('Piano Roll audition in a workbench window', () => {
     vi.unstubAllGlobals();
   });
 
-  function render(detached = false, initialAudio?: SharedPlaybackStatus) {
+  function render(
+    detached = false,
+    initialAudio?: SharedPlaybackStatus,
+    extraNotes: readonly { start: number; duration: number; scaleDegree: number }[] = [],
+  ) {
     if (detached) {
       frame = document.createElement('iframe');
       frame.style.width = '800px';
@@ -120,6 +124,11 @@ describe('Piano Roll audition in a workbench window', () => {
     note.scaleDegree = 0;
     note.initFields(roll.getFieldDefinitions());
     roll.addNote(note);
+    for (const properties of extraNotes) {
+      const extra = new PianoNote(note);
+      Object.assign(extra, properties);
+      roll.addNote(extra);
+    }
     const layer = new SoundLayer();
     layer.push(roll);
     const group = new PolyObject();
@@ -317,6 +326,35 @@ describe('Piano Roll audition in a workbench window', () => {
     root = undefined;
     pointer(hostWin, 'pointerup');
     expect(actions()).toEqual(['begin', 'replace', 'end', 'begin', 'end']);
+  });
+
+  it('sends one selected chord per actual pitch and releases it outside the canvas', () => {
+    const { noteCanvas } = render(false, undefined, [
+      { start: 1, duration: 1, scaleDegree: 1 },
+      { start: 2, duration: 1, scaleDegree: 2 },
+    ]);
+    for (const [clientX, clientY] of [
+      [80, 469],
+      [80, 454],
+      [145, 439],
+    ] as const) {
+      pointer(noteCanvas, 'pointerdown', { clientX, clientY, shiftKey: true });
+      pointer(hostWin, 'pointerup', { clientX, clientY, shiftKey: true });
+    }
+    expect(noteCanvas.querySelectorAll('[title^="Note:"].bg-white')).toHaveLength(3);
+    expect(actions()).toEqual([]);
+    pointer(noteCanvas, 'pointerdown');
+    for (let clientX = 81; clientX <= 90; clientX++) pointer(hostWin, 'pointermove', { clientX });
+    pointer(hostWin, 'pointermove', { clientY: 454 });
+    pointer(hostWin, 'pointerup', { clientX: 1100, clientY: 600 });
+    expect(actions()).toEqual(['begin', 'replace', 'end']);
+    expect(requests()[0]).toMatchObject({ noteIndex: 0, companionIndices: [1], scaleDegree: 0 });
+    expect(requests()[1]).toMatchObject({ noteIndex: 0, companionIndices: [1], scaleDegree: 1 });
+    expect(requests()[2]?.gestureId).toBe(requests()[0]?.gestureId);
+    expect(onPatch).toHaveBeenCalledExactlyOnceWith(expect.any(Object), {
+      label: 'Edit notes',
+      phase: 'single',
+    });
   });
 
   it('keeps a held MIDI note independent from preview cancellation at the same pitch', async () => {

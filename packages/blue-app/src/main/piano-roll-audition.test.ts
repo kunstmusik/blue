@@ -5,14 +5,22 @@ import {
   TimePosition,
   GenericInstrument,
   Instance,
+  PianoNote,
   PianoRoll,
   ScoreTrack,
   TrackLayerGroup,
 } from '@blue/data';
 import { createProjectPerformanceFixture } from '../test-support/project-performance';
 import { createScoreDocumentSnapshot } from '../shared/project-editor';
-import { resolveRollNote, PianoRollAuditions } from './piano-roll-audition';
-import type { PianoRollAuditionRequest } from '../shared/project-performance';
+import { isRollRequest } from './ipc/project-performance';
+import { resolveRollNotes, PianoRollAuditions } from './piano-roll-audition';
+import { overlapsRollNote, type PianoRollAuditionRequest } from '../shared/project-performance';
+
+function resolveRollNote(...args: Parameters<typeof resolveRollNotes>) {
+  const notes = resolveRollNotes(...args);
+  expect(notes).toHaveLength(1);
+  return notes[0]!;
+}
 
 function fixture() {
   const { data, roll, trackId, sceneId, clipId, groupId } = createProjectPerformanceFixture({
@@ -119,17 +127,17 @@ it('uses the library draft template through the installed Orchestra assignment',
 
 it('cancels a superseded resolution and accepts an end after a document edit', async () => {
   const { data, request, targets } = fixture();
-  const delayed = createDeferred<ReturnType<typeof resolveRollNote>>();
-  let token = 0n;
+  const delayed = createDeferred<ReturnType<typeof resolveRollNotes>>();
+  let owner = 3n;
   const input = {
-    allocateToken: () => ++token,
+    allocateOwner: () => ++owner,
     submit: vi.fn(async () => ({ ok: true })),
     release: vi.fn(async () => ({ ok: true })),
     cancellationEpoch: 1n,
     retainInput: () => () => {},
   };
-  const handler = new PianoRollAuditions(input as never);
-  const note = resolveRollNote(data, request, targets);
+  const handler = new PianoRollAuditions(input);
+  const note = resolveRollNotes(data, request, targets);
   const first = handler.handle(
     3n,
     request,
@@ -167,5 +175,119 @@ it('cancels a superseded resolution and accepts an end after a document edit', a
     () => false,
     () => note,
   );
-  expect(input.release).toHaveBeenCalledWith(3n, input.submit.mock.calls[0]!.at(3));
+  expect(input.release).toHaveBeenCalledExactlyOnceWith(4n);
+});
+
+it('prepares overlapping notes with their own fields across scale and MIDI octave boundaries', () => {
+  const { data, request, roll, targets } = fixture();
+  const other = new PianoNote(roll.getNotes()[0]!);
+  other.start = 0.5;
+  other.scaleDegree = 4;
+  other.getFields()[0]!.setValue(0.125);
+  other.setNoteTemplate('i <INSTR_ID> <START> <DUR> <FREQ> <AMP> 73');
+  roll.addNote(other);
+  const chord = { ...request, companionIndices: [1], scaleDegree: 4 };
+  const saved = data.saveToString();
+  expect(resolveRollNotes(data, chord, targets)).toMatchObject([
+    { instrument: 2, pfields: [350, 0.0625, 29], startSeconds: 0, durationSeconds: -1 },
+    { instrument: 2, pfields: [400, 0.125, 73], startSeconds: 0, durationSeconds: -1 },
+  ]);
+  expect(data.saveToString()).toEqual(saved);
+  roll.setPchGenerationMethod(2);
+  other.scaleDegree = 11;
+  expect(resolveRollNotes(data, chord, targets)[1]!.pfields).toEqual([108, 0.125, 73]);
+  roll.setPchGenerationMethod(1);
+  other.scaleDegree = 4;
+  expect(resolveRollNotes(data, { ...chord, octave: 7 }, targets)[1]!.pfields[0]).toBe(8);
+});
+
+it('keeps adjacent decimal beats separate in either selection order', () => {
+  const left = { start: 0.1, duration: 0.2 };
+  const right = { start: 0.3, duration: 0.2 };
+  expect(overlapsRollNote(left, right)).toBe(false);
+  expect(overlapsRollNote(right, left)).toBe(false);
+  expect(overlapsRollNote({ ...left, duration: 0.200001 }, right)).toBe(true);
+});
+
+it('rejects malformed companion indices and stale or non-overlapping note identities', () => {
+  const { data, request, roll, targets } = fixture();
+  const other = new PianoNote(roll.getNotes()[0]!);
+  other.start = 0.75;
+  roll.addNote(other);
+  const chord = { ...request, companionIndices: [1] };
+  expect(isRollRequest(chord)).toBe(true);
+  expect(isRollRequest({ ...chord, noteIndex: undefined })).toBe(false);
+  for (const companionIndices of [[0], [1, 1], [-1], [0.5], [undefined], '1', null])
+    expect(isRollRequest({ ...chord, companionIndices })).toBe(false);
+  expect(() => resolveRollNotes(data, chord, targets)).toThrow(/overlap/);
+  expect(() => resolveRollNotes(data, { ...chord, companionIndices: [2] }, targets)).toThrow(
+    /changed/,
+  );
+});
+
+it('admits and releases each pitch batch as one owner, even across pending work and window loss', async () => {
+  const { data, request, targets, roll } = fixture();
+  roll.addNote(new PianoNote(roll.getNotes()[0]!));
+  const chord = { ...request, companionIndices: [1] };
+  const pending = createDeferred<{ ok: boolean }>();
+  let nextOwner = 10n;
+  const input = {
+    allocateOwner: () => nextOwner++,
+    submit: vi.fn(async () => ({ ok: true })).mockImplementationOnce(() => pending.promise),
+    release: vi.fn(async () => ({ ok: true })),
+    cancellationEpoch: 1n,
+    retainInput: () => () => {},
+  };
+  const handler = new PianoRollAuditions(input);
+  const prepare = () => resolveRollNotes(data, chord, targets);
+  const first = handler.handle(2n, chord, () => true, prepare);
+  await Promise.resolve();
+  expect(input.submit).toHaveBeenCalledWith(prepare(), 10n, expect.any(Function));
+  await handler.handle(2n, { ...chord, sequence: 2, type: 'replace' }, () => true, prepare);
+  expect(input.release).toHaveBeenCalledExactlyOnceWith(10n);
+  pending.resolve({ ok: true });
+  await first;
+  await handler.handle(3n, chord, () => true, prepare);
+  handler.disconnect(2n);
+  handler.disconnect(2n);
+  expect(input.release.mock.calls).toEqual([[10n], [11n]]);
+  await handler.handle(3n, { ...chord, type: 'end', sequence: 2 }, () => false, prepare);
+  expect(input.release.mock.calls).toEqual([[10n], [11n], [12n]]);
+  expect(input.submit).toHaveBeenCalledTimes(3);
+});
+
+it('rejects a whole chord on an unavailable companion and permits a fresh press', async () => {
+  const { data, request, targets, roll } = fixture();
+  const other = new PianoNote(roll.getNotes()[0]!);
+  other.setNoteTemplate('i 77 <START> <DUR> <FREQ> <AMP>');
+  roll.addNote(other);
+  const chord = { ...request, companionIndices: [1] };
+  const input = {
+    allocateOwner: () => 4n,
+    submit: vi.fn(async () => ({ ok: true })),
+    release: vi.fn(async () => ({ ok: true })),
+    cancellationEpoch: 1n,
+    retainInput: () => () => {},
+  };
+  const handler = new PianoRollAuditions(input);
+  const issue = (r: PianoRollAuditionRequest) =>
+    handler.handle(
+      2n,
+      r,
+      () => true,
+      () => resolveRollNotes(data, r, targets),
+    );
+  expect(await issue(chord)).toEqual({ ok: false, message: expect.stringContaining('77') });
+  expect(await issue({ ...chord, type: 'replace', sequence: 2 })).toEqual({ ok: true });
+  expect(input.submit).not.toHaveBeenCalled();
+  other.setNoteTemplate(null);
+  const fresh = { ...chord, gestureId: 'retry' };
+  expect(await issue(fresh)).toEqual({ ok: true });
+  expect(input.submit).toHaveBeenCalledExactlyOnceWith(
+    expect.arrayContaining([expect.objectContaining({ instrument: 2 })]),
+    4n,
+    expect.any(Function),
+  );
+  await issue({ ...fresh, type: 'end', sequence: 2 });
+  expect(input.release).toHaveBeenCalledExactlyOnceWith(4n);
 });

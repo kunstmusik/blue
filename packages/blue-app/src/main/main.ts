@@ -182,7 +182,7 @@ import {
 import { syncRuntimeChannel } from './runtime-channel-sync';
 import { ProjectMidiInput } from './project-midi-input';
 import { liveStatus } from '../shared/blue-live-status';
-import { PianoRollAuditions, resolveRollNote } from './piano-roll-audition';
+import { PianoRollAuditions, resolveRollNotes } from './piano-roll-audition';
 import { evaluateOrdinaryProject, type ProjectPerformance } from './project-performance';
 import {
   acceptsPerformanceSender,
@@ -5698,9 +5698,13 @@ ipcRegistration.handle('project:audition-piano-roll', async (event, request: unk
       if (!data) throw new Error('Project closed.');
       if (request.libraryEditorSessionId) {
         const preview = prepareLibraryScorePreview(data, request.libraryEditorSessionId);
-        return resolveRollNote(preview.data, { ...request, target: preview.target }, input.targets);
+        return resolveRollNotes(
+          preview.data,
+          { ...request, target: preview.target },
+          input.targets,
+        );
       }
-      return resolveRollNote(data, request, input.targets);
+      return resolveRollNotes(data, request, input.targets);
     },
   );
 });

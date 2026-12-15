@@ -25,13 +25,15 @@ interface ActiveAudition {
   readonly initialFence: Fence;
   readonly target: Target;
   readonly noteIndex?: number;
+  readonly companionIndices?: readonly number[];
   pitch: PianoRollPitch;
   sent?: PianoRollAuditionRequest;
 }
 
 /**
  * One transient gesture per editor. Admission captures the ready audio session.
- * During preparation the latest pitch wins. Each subsequent pitch supersedes
+ * Companion indices stay fixed for the lifetime of the gesture. During preparation
+ * the latest pitch wins. Each subsequent pitch supersedes
  * older native work by sequence. End revokes the local owner synchronously and
  * releases through the original fence, even if a start is still pending.
  */
@@ -40,7 +42,12 @@ export class PianoRollAudition {
 
   constructor(private readonly callbacks: AuditionCallbacks) {}
 
-  begin(owner: Owner, pitch: PianoRollPitch, noteIndex?: number): boolean {
+  begin(
+    owner: Owner,
+    pitch: PianoRollPitch,
+    noteIndex?: number,
+    companionIndices?: readonly number[],
+  ): boolean {
     this.end();
     this.callbacks.report(null);
     const initialFence = this.callbacks.audioFence();
@@ -51,6 +58,7 @@ export class PianoRollAudition {
       initialFence,
       target: this.callbacks.target(),
       noteIndex,
+      companionIndices: companionIndices?.length ? [...companionIndices] : undefined,
       pitch,
     };
     this.active = active;
@@ -102,7 +110,7 @@ export class PianoRollAudition {
     if (!active || (owner && owner !== active.owner)) return;
     this.active = undefined;
     if (active.sent) {
-      const sent = active.sent;
+      const { companionIndices: _companions, ...sent } = active.sent;
       void this.deliver({ ...sent, type: 'end', sequence: sent.sequence + 1 }).catch(() => {});
     }
   }
@@ -116,6 +124,7 @@ export class PianoRollAudition {
       octave: active.pitch.octave,
       scaleDegree: active.pitch.scaleDegree,
       noteIndex: active.noteIndex,
+      ...(active.companionIndices && { companionIndices: active.companionIndices }),
       gestureId: active.id,
       type: active.sent ? 'replace' : 'begin',
       sequence: (active.sent?.sequence ?? 0) + 1,

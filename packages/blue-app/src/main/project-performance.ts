@@ -40,6 +40,8 @@ type Voice = { request: bigint; owner: bigint; finish: () => void };
 /** One instance belongs to one installed graph. Never reacquire a client on completion. */
 export class ProjectPerformance {
   private next = 1n;
+  // Never reuse window or preview IDs across replacement graphs. Repeat uses 1.
+  private static nextOwner = 2n;
   private epoch = 1n;
   private disposed = false;
   private reading = false;
@@ -150,6 +152,9 @@ export class ProjectPerformance {
       if (this.isRunning()) this.host.fault(String(error));
       return { ok: false, message: String(error) };
     }
+  }
+  allocateOwner() {
+    return ProjectPerformance.nextOwner++;
   }
   allocateToken() {
     return this.next++;

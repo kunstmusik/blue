@@ -57,7 +57,6 @@ export function createPerformanceOwners(
     owner: bigint,
   ) => void,
 ) {
-  let next = 2n;
   const owners = new WeakMap<
     Electron.WebContents,
     { id: bigint; input: import('../project-performance').ProjectPerformance }
@@ -85,7 +84,7 @@ export function createPerformanceOwners(
     }
     let owner = owners.get(sender);
     if (owner?.input !== input) {
-      owner = { id: next++, input };
+      owner = { id: input.allocateOwner(), input };
       owners.set(sender, owner);
     }
     return {
@@ -100,6 +99,14 @@ export function isRollRequest(
 ): value is import('../../shared/project-performance').PianoRollAuditionRequest {
   if (!value || typeof value !== 'object') return false;
   const r = value as import('../../shared/project-performance').PianoRollAuditionRequest;
+  if (r.companionIndices !== undefined) {
+    if (r.noteIndex === undefined || !Array.isArray(r.companionIndices)) return false;
+    const seen = new Set([r.noteIndex]);
+    for (const index of r.companionIndices) {
+      if (!Number.isSafeInteger(index) || index < 0 || seen.has(index)) return false;
+      seen.add(index);
+    }
+  }
   return (
     ['begin', 'replace', 'end'].includes(r.type) &&
     typeof r.gestureId === 'string' &&

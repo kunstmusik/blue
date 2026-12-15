@@ -11,15 +11,21 @@ import {
   resolveEditorTarget,
   resolveTimelineTargetWithSelectionId,
 } from '../shared/project-editor/snapshot-score-editor';
-import type { PianoRollAuditionRequest, ProjectInputOutcome } from '../shared/project-performance';
+import {
+  overlapsRollNote,
+  type PianoRollAuditionRequest,
+  type ProjectInputOutcome,
+} from '../shared/project-performance';
 import type { ProjectPerformance } from './project-performance';
 
+const GENERATE_MIDI = 2;
+
 /** Resolve the sounding placement separately from a potentially shared library definition. */
-export function resolveRollNote(
+export function resolveRollNotes(
   data: BlueData,
   request: PianoRollAuditionRequest,
   targets: readonly CompiledMidiInstrumentTarget[],
-): PreparedLiveNote {
+): PreparedLiveNote[] {
   const { target, octave, scaleDegree, noteIndex } = request;
   const object = resolveEditorTarget(data, target)?.sObj;
   const roll = object instanceof Instance ? object.getSoundObject() : object;
@@ -45,32 +51,64 @@ export function resolveRollNote(
     track && targets.find((t) => t.kind === 'track' && t.trackId === track.getUniqueId());
   if (track?.getInstrument() && !installed)
     throw new Error('The Track instrument is unavailable in Project Audio.');
-  // The raw pitch uses the embedded scale. External tuning processors belong
-  // to the whole-list pass and must not run during a single-note audition.
-  const note = roll.prepareAudition(octave, scaleDegree, noteIndex, installed?.runtimeInstrumentId);
-  const instrument = note.instrument;
-  const id = typeof instrument === 'number' ? Math.trunc(instrument) : instrument;
-  if (
-    !targets.some(
-      (t) => t.runtimeInstrumentId === id && (installed ? t === installed : t.kind === 'orchestra'),
+  const prepare = (index: number | undefined, oct: number, degree: number) => {
+    const note = roll.prepareAudition(oct, degree, index, installed?.runtimeInstrumentId);
+    const instrument = note.instrument;
+    const id = typeof instrument === 'number' ? Math.trunc(instrument) : instrument;
+    if (
+      !targets.some(
+        (t) =>
+          t.runtimeInstrumentId === id && (installed ? t === installed : t.kind === 'orchestra'),
+      )
     )
-  )
-    throw new Error(`Piano Roll instrument ${instrument} is unavailable in Project Audio.`);
-  return note;
+      throw new Error(`Piano Roll instrument ${instrument} is unavailable in Project Audio.`);
+    return note;
+  };
+
+  const notes = [prepare(noteIndex, octave, scaleDegree)];
+  if (!request.companionIndices?.length) return notes;
+
+  // Only the grabbed pitch crosses IPC. Derive the same clamped movement
+  // for the other notes from the roll before the edit is committed.
+  const source = roll.getNotes();
+  const grabbed = noteIndex === undefined ? undefined : source[noteIndex];
+  if (!grabbed) throw new Error('The Piano Roll note changed.');
+  const size =
+    roll.getPchGenerationMethod() === GENERATE_MIDI ? 12 : roll.getScale().getNumScaleDegrees();
+  const delta = (octave - grabbed.octave) * size + scaleDegree - grabbed.scaleDegree;
+  for (const index of request.companionIndices) {
+    const other = source[index];
+    if (!other) throw new Error('The Piano Roll note changed.');
+    if (!overlapsRollNote(grabbed, other))
+      throw new Error('The selected Piano Roll notes no longer overlap.');
+    const pitch = other.octave * size + other.scaleDegree + delta;
+    const oct = Math.floor(pitch / size);
+    notes.push(prepare(index, oct, pitch - oct * size));
+  }
+  return notes;
 }
 
 interface Press {
   sequence: number;
-  token?: bigint;
+  batchOwner?: bigint;
   epoch: string;
 }
 const silent = { ok: true };
 /** One table per installed graph. Replacing the record invalidates queued begins immediately. */
 export class PianoRollAuditions {
   private readonly presses = new Map<bigint, Map<string, Press>>();
-  constructor(private readonly input: ProjectPerformance) {}
+  constructor(
+    private readonly input: Pick<
+      ProjectPerformance,
+      'allocateOwner' | 'retainInput' | 'submit' | 'release' | 'cancellationEpoch'
+    >,
+  ) {}
   disconnect(owner: bigint) {
+    const table = this.presses.get(owner);
     this.presses.delete(owner);
+    for (const press of table?.values() ?? []) {
+      if (press.batchOwner !== undefined) void this.input.release(press.batchOwner);
+    }
   }
   clear() {
     this.presses.clear();
@@ -79,10 +117,10 @@ export class PianoRollAuditions {
     owner: bigint,
     request: PianoRollAuditionRequest,
     current: () => boolean,
-    prepare: () => PreparedLiveNote | Promise<PreparedLiveNote>,
+    prepare: () => readonly PreparedLiveNote[] | Promise<readonly PreparedLiveNote[]>,
   ): Promise<ProjectInputOutcome> {
     const { gestureId, sequence, type, inputEpoch } = request;
-    // Validate before replacing a press or releasing its token. End is valid
+    // Validate before replacing a press or releasing its batch. End is valid
     // across document edits, but never across a panic or owner replacement.
     if (String(this.input.cancellationEpoch) !== inputEpoch || (type !== 'end' && !current()))
       return silent;
@@ -100,7 +138,7 @@ export class PianoRollAuditions {
     };
     if (type === 'end') {
       retire();
-      return previous?.token === undefined ? silent : this.input.release(owner, previous.token);
+      return previous?.batchOwner === undefined ? silent : this.input.release(previous.batchOwner);
     }
     const press: Press = { sequence, epoch: inputEpoch };
     table.set(gestureId, press);
@@ -110,8 +148,8 @@ export class PianoRollAuditions {
       latest() && current() && String(this.input.cancellationEpoch) === inputEpoch;
     const done = this.input.retainInput();
     try {
-      if (previous?.token !== undefined) {
-        const released = await this.input.release(owner, previous.token);
+      if (previous?.batchOwner !== undefined) {
+        const released = await this.input.release(previous.batchOwner);
         if (!released.ok) {
           if (latest()) retire();
           return released;
@@ -121,13 +159,15 @@ export class PianoRollAuditions {
         if (latest()) retire();
         return silent;
       }
-      const note = await prepare();
+      const notes = await prepare();
       if (!valid()) {
         if (latest()) retire();
         return silent;
       }
-      press.token = this.input.allocateToken();
-      const outcome = await this.input.submit([note], owner, valid, press.token);
+      // One release command ends this entire chord at the same block. The
+      // sender can still own MIDI notes and simultaneous gestures in other rolls.
+      press.batchOwner = this.input.allocateOwner();
+      const outcome = await this.input.submit(notes, press.batchOwner, valid);
       if (!latest()) return silent;
       if (!outcome.ok) retire();
       return outcome;

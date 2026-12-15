@@ -7,6 +7,7 @@ import {
   GenericInstrument,
   GenericScore,
   Instance,
+  PianoNote,
   ScoreTrack,
   TimeDuration,
   TimePosition,
@@ -21,7 +22,7 @@ import type { PianoRollAuditionRequest } from '../shared/project-performance';
 import { createProjectPerformanceFixture } from '../test-support/project-performance';
 import { BlueLiveTriggerController } from './blue-live-trigger-controller';
 import { clearSettingsCache, setSettingsFilePathForTesting } from './program-settings-store';
-import { PianoRollAuditions, resolveRollNote } from './piano-roll-audition';
+import { PianoRollAuditions, resolveRollNotes } from './piano-roll-audition';
 import { ProjectHistory } from './project-history';
 import { MockHistoryContext } from './project-history-test-support';
 import { diskScoreTime, performanceHost, skipNative } from './project-performance-test-support';
@@ -377,12 +378,13 @@ function componentAmplitude(
   to: number,
   rate: number,
   frequency: number,
+  channel: 0 | 1 = 0,
 ): number {
   let sine = 0;
   let cosine = 0;
   for (let frame = from; frame < to; frame++) {
     const phase = ((frame - from) * 2 * Math.PI * frequency) / rate;
-    const value = pcm.readDoubleLE(16 + frame * 16);
+    const value = pcm.readDoubleLE(16 + channel * 8 + frame * 16);
     sine += value * Math.sin(phase);
     cosine += value * Math.cos(phase);
   }
@@ -402,6 +404,17 @@ for (const lifetime of ['renderOnPlay', 'alwaysOn'] as const) {
         data.getClips().launchQuantization = 'None';
         const trackId = configureRollProbe(data, pitchEncoding);
         roll.setStartTime(TimePosition.beats(100));
+        if (pitchEncoding === 'frequency') {
+          // This note overlaps the grabbed note in time, with its own pitch,
+          // start, duration, field value and template.
+          const companion = new PianoNote(roll.getNotes()[0]);
+          companion.start = 0.25;
+          companion.duration = 0.625;
+          companion.scaleDegree = 0;
+          companion.getFields()[0]!.setValue(0.125);
+          companion.setNoteTemplate('i <INSTR_ID> <START> <DUR> <FREQ> <AMP> 13');
+          roll.addNote(companion);
+        }
         const clip = data.getClips().getCell(sceneId!, groupId!, trackId);
         if (clip?.kind !== 'clip' || !(clip.item instanceof Instance))
           throw new Error('Expected a Clip with an authored sequence');
@@ -438,6 +451,7 @@ for (const lifetime of ['renderOnPlay', 'alwaysOn'] as const) {
           const original = data.saveToString();
           const originalCsd = data.toDiskCSD();
           const handler = new PianoRollAuditions(input);
+          const auditionOwner = input.allocateOwner();
           const client = host.bridge.getClient()!;
           const send = vi.spyOn(client, 'projectInputBatch');
           const receipts: ProjectPerformanceReceipt[] = [];
@@ -484,9 +498,9 @@ for (const lifetime of ['renderOnPlay', 'alwaysOn'] as const) {
           };
           const current = () => true;
           const issue = (request: PianoRollAuditionRequest) =>
-            handler.handle(2n, request, current, () => {
+            handler.handle(auditionOwner, request, current, () => {
               if (request.type === 'end') throw new Error('End must not regenerate the note');
-              return resolveRollNote(data, request, input.targets);
+              return resolveRollNotes(data, request, input.targets);
             });
           const expectAttack = async (
             request: PianoRollAuditionRequest,
@@ -559,10 +573,112 @@ for (const lifetime of ['renderOnPlay', 'alwaysOn'] as const) {
             expect(await issue({ ...request, type: 'end', sequence: 3 })).toEqual({ ok: true });
             await expectRelease(held);
           }
+          const chordWindows: {
+            from: number;
+            to: number;
+            tones: readonly (readonly [frequency: number, amplitude: number])[];
+          }[] = [];
+          if (pitchEncoding === 'frequency') {
+            // Keep an independent audition on the same instrument and from
+            // the same sender while the dragged selection changes and ends.
+            const independent = {
+              ...base,
+              gestureId: 'independent',
+              scaleDegree: 2,
+              sequence: 1,
+              type: 'begin',
+            } as const;
+            const unaffected = await expectAttack(independent, [250, 1, 17], 250);
+            const chord = {
+              ...base,
+              gestureId: 'selected-chord',
+              noteIndex: 0,
+              companionIndices: [1],
+              sequence: 1,
+              type: 'begin',
+            } as const;
+            const playChord = async (
+              request: PianoRollAuditionRequest,
+              pitches: readonly [grabbed: number, companion: number],
+            ) => {
+              const result = await issue(request);
+              expect(result, result.message).toEqual({ ok: true });
+              const rows = send.mock.calls.at(-1)![0].rows;
+              const fields = [
+                [pitches[0], 0.0625, 29],
+                [pitches[1], 0.125, 13],
+              ] as const;
+              expect(rows).toMatchObject(
+                fields.map((pfields) => ({
+                  instrument: 2,
+                  onsetFrames: 0n,
+                  duration: -1,
+                  pfields,
+                })),
+              );
+              const tokens = rows.map((row) => row.token);
+              expect(new Set(tokens).size).toBe(2);
+              const starts = await Promise.all(tokens.map((token) => when(token, 'started')));
+              expect(starts[0]).toBe(starts[1]);
+              const start = starts[0]!;
+              await advanceTo(start + rate / 8);
+              chordWindows.push({
+                from: start + (2 * rate) / 25,
+                to: start + (3 * rate) / 25,
+                tones: [
+                  [250, unaffected.amplitude],
+                  ...fields.map(
+                    ([pitch, gain, template]) => [pitch, (gain * template) / 32] as const,
+                  ),
+                ],
+              });
+              return { tokens, start };
+            };
+            const first = await playChord(chord, [300, 200]);
+            const moved = await playChord(
+              { ...chord, type: 'replace', sequence: 2, scaleDegree: 4 },
+              [350, 225],
+            );
+            const replaced = await Promise.all(
+              first.tokens.map((token) => when(token, 'released')),
+            );
+            expect(replaced[0]).toBe(replaced[1]);
+            expect(replaced[0]).toBeLessThanOrEqual(moved.start);
+            await Promise.all(first.tokens.map((token) => when(token, 'finished')));
+            expect(
+              await issue({
+                ...base,
+                gestureId: chord.gestureId,
+                noteIndex: chord.noteIndex,
+                type: 'end',
+                sequence: 3,
+              }),
+            ).toEqual({ ok: true });
+            const ended = await Promise.all(moved.tokens.map((token) => when(token, 'released')));
+            expect(ended[0]).toBe(ended[1]);
+            const finished = Math.max(
+              ...(await Promise.all(moved.tokens.map((token) => when(token, 'finished')))),
+            );
+            await advanceTo(finished + rate / 16);
+            expect(
+              receipts.some(
+                (mark) => mark.token === unaffected.token && mark.disposition === 'released',
+              ),
+            ).toBe(false);
+            chordWindows.push({
+              from: finished + 2 * settings.ksmps,
+              to: finished + 2 * settings.ksmps + rate / 25,
+              tones: [[250, unaffected.amplitude]],
+            });
+            expect(await issue({ ...independent, type: 'end', sequence: 2 })).toEqual({ ok: true });
+            await expectRelease(unaffected);
+          }
           await vi.waitFor(() => expect(input.active).toBe(false));
-          expect(send).toHaveBeenCalledTimes(4);
+          expect(send).toHaveBeenCalledTimes(pitchEncoding === 'frequency' ? 7 : 4);
           for (const disposition of ['started', 'released', 'finished'])
-            expect(receipts.filter((r) => r.disposition === disposition)).toHaveLength(4);
+            expect(receipts.filter((r) => r.disposition === disposition)).toHaveLength(
+              pitchEncoding === 'frequency' ? 9 : 4,
+            );
           expect(shared.status().tracks).toEqual(
             expect.arrayContaining([
               expect.objectContaining({ trackId, source: 'clip' }),
@@ -591,6 +707,20 @@ for (const lifetime of ['renderOnPlay', 'alwaysOn'] as const) {
                 componentAmplitude(pcm, end - steadyWindow, end, rate, sequencedPitch),
               ).toBeGreaterThan(0.03);
           }
+          for (const { from, to, tones } of chordWindows) {
+            // Each 40 ms window contains whole cycles of the selected
+            // probe frequencies, so the two preview tones and independent
+            // note can be measured separately without filtering.
+            for (const frequency of [200, 225, 250, 300, 350]) {
+              const amplitude = tones.find(([pitch]) => pitch === frequency)?.[1] ?? 0;
+              expect(
+                Math.abs(componentAmplitude(pcm, from, to, rate, frequency, 1) - amplitude),
+              ).toBeLessThan(0.001);
+            }
+            for (const sequencedPitch of [220, 415]) {
+              expect(componentAmplitude(pcm, from, to, rate, sequencedPitch)).toBeGreaterThan(0.03);
+            }
+          }
           const last = plays.at(-1)!;
           // Observe both the release tail and the silence after its exact voice ends.
           let tailPeak = 0;
@@ -616,6 +746,7 @@ for (const lifetime of ['renderOnPlay', 'alwaysOn'] as const) {
               pitchEncoding,
               settings,
               plays,
+              chordWindows,
               receipts,
               engine: process.env.BLUE_ENGINE_PATH,
               library: process.env.CSOUND_LIBRARY_PATH,

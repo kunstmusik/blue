@@ -32,6 +32,17 @@ export interface PianoRollAuditionRequest extends ProjectInputFence {
   readonly octave: number;
   readonly scaleDegree: number;
   readonly noteIndex?: number;
+  /** Other selected notes that overlap the grabbed note at pointer down. */
+  readonly companionIndices?: readonly number[];
+}
+
+type RollSpan = { readonly start: number; readonly duration: number };
+
+export function overlapsRollNote(a: RollSpan, b: RollSpan): boolean {
+  const start = Math.max(a.start, b.start);
+  const end = Math.min(a.start + a.duration, b.start + b.duration);
+  // An end computed as 0.1 + 0.2 and a start at 0.3 share the same beat.
+  return end - start > Number.EPSILON * Math.max(Math.abs(start), Math.abs(end));
 }
 
 export interface EvaluateCodeRequest {
