@@ -34,6 +34,10 @@ export interface SharedScoreOwner {
 export interface SharedScoreSource {
   readonly placementKey: string;
   readonly owner: SharedScoreOwner;
+  /** A reader-only extension must find its placement in the installed generation. */
+  readonly reuseOnly?: boolean;
+  /** Unprocessed notes for compilation retries and extensions of the same revision. */
+  generated?: NoteList;
 }
 
 /** Original target recorded before applying a Track instrument assignment. */
@@ -134,6 +138,38 @@ export function setSharedScoreSources(
   budget: RuntimePianoRollSource['budget'],
 ): void {
   SHARED_SOURCES.set(compileData, { sources, budget });
+}
+
+/**
+ * Generate each placement once per shared preparation, even if optional Orchestra
+ * capacity requires a second pass. Never let processing, repeats or Track retargeting
+ * mutate the retained notes. The ordinary renderer has no shared capacity limits.
+ */
+export function generatePlacementNotes(
+  compileData: CompileData,
+  placement: object,
+  generate: (reserve?: (fieldCount: number, noteCount?: number) => void) => NoteList,
+): NoteList {
+  const shared = SHARED_SOURCES.get(compileData);
+  const source = shared?.sources.get(placement);
+  if (!shared || !source) return generate();
+
+  if (!source.generated) {
+    if (source.reuseOnly)
+      throw new Error('The installed Score has no generation for this placement.');
+    let events = MAX_RUNTIME_SCORE_EVENTS;
+    let fields = shared.budget.remainingFields;
+    source.generated = generate((fieldCount, noteCount = 1) => {
+      events -= noteCount;
+      fields -= fieldCount;
+      if (events < 0) throw new Error('Generated notes exceed the available event capacity.');
+      if (fields < 0)
+        throw new Error('Generated notes exceed the available numeric field capacity.');
+    });
+  }
+  const notes = source.generated.deepCopy();
+  recordRuntimeClipScoreNotes(compileData, placement, notes);
+  return notes;
 }
 
 export function recordSharedAutomation(

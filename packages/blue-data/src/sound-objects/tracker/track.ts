@@ -131,8 +131,10 @@ export class Track {
     this._columns.splice(index, 1);
   }
 
-  /** Generates Csound notes from the track's active steps and note template. */
-  generateNotes(stepsPerBeat: number): NoteList {
+  /** Generates Csound notes from the track's active steps and note template.
+   * @param reserve - Optional capacity check receiving the field count before each note is added.
+   */
+  generateNotes(stepsPerBeat: number, reserve?: (fields: number) => void): NoteList {
     const retVal = new NoteList();
     let instrId = this._instrumentId;
 
@@ -191,6 +193,7 @@ export class Track {
 
         const note = Note.createNoteFromText(noteStr);
         if (note) {
+          reserve?.(note.getPCount());
           retVal.add(note);
         }
       }

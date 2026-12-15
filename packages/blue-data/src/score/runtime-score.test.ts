@@ -8,6 +8,9 @@ import { Send } from '../mixer/send';
 import { AddProcessor } from '../note-processors/add-processor';
 import { MultiplyProcessor } from '../note-processors/multiply-processor';
 import { AudioFile } from '../sound-objects/audio-file';
+import { JavaScriptSession } from '../javascript-runtime';
+import { JavaScriptObject } from '../sound-objects/javascript-object';
+import { Comment } from '../sound-objects/comment';
 import { GenericScore } from '../sound-objects/generic-score';
 import { PianoRoll } from '../sound-objects/piano-roll';
 import { PianoNote } from '../sound-objects/piano-roll/piano-note';
@@ -23,6 +26,7 @@ import {
   collectSharedScoreAudioReaders,
   prepareRuntimeScore,
   prepareSharedScore,
+  prepareSharedScoreAsync,
   prepareSharedStockScore,
 } from './runtime-score';
 import { Track } from './track/track';
@@ -71,6 +75,153 @@ function numericEvents(csdText: string): number[][] {
     fields!.split(/\s+/).map(Number),
   );
 }
+
+describe('pre-generated shared Score', () => {
+  function scripted() {
+    const { data, roll } = fixture();
+    const root = data.getScore()[0] as PolyObject;
+    const setup = new JavaScriptObject();
+    setup.setOnLoadProcessable(true);
+    setup.setJavaScriptCode('globalThis.pitch = 60;');
+    root[0]!.push(new Comment(), setup);
+    const phrase = new JavaScriptObject();
+    phrase.setJavaScriptCode('score = "i1 0 1 " + pitch + " -12";');
+    phrase.setStartTime(TimePosition.beats(4));
+    phrase.setSubjectiveDuration(TimeDuration.beats(4));
+    phrase.setTimeBehavior(TimeBehavior.REPEAT);
+    const layer = root.newLayerAt(1);
+    layer.push(phrase);
+    layer.setSolo(true);
+    return { data, roll, layer, phrase, setup };
+  }
+
+  it('reuses a generated phrase for earlier reader windows but reruns it for a new revision', async () => {
+    const { data, phrase } = scripted();
+    data.setRenderStartTime(5);
+    const initial = await prepareSharedScoreAsync(data);
+    if (!initial.eligible) throw new Error(initial.reason);
+    const onLoad = vi.spyOn(JavaScriptObject.prototype, 'processOnLoad');
+    try {
+      let installed = initial;
+      for (const audioWindowStartBeat of [3, 0]) {
+        const extended = await prepareSharedScoreAsync(data, {
+          audioWindowStartBeat,
+          readerExtensionOf: installed.startup,
+        });
+        if (!extended.eligible) throw new Error(extended.reason);
+        expect(extended.events).toEqual(initial.events);
+        installed = extended;
+      }
+      expect(onLoad).not.toHaveBeenCalled();
+      phrase.setJavaScriptCode('score = "i1 0 1 " + (pitch + 1) + " -12";');
+      const edited = await prepareSharedScoreAsync(data);
+      if (!edited.eligible) throw new Error(edited.reason);
+      expect(edited.events[0]!.pfields[3]).toBe(61);
+      expect(onLoad).toHaveBeenCalled();
+    } finally {
+      onLoad.mockRestore();
+    }
+  });
+
+  it('initializes excluded on-load definitions and preserves processors, repeats and placement identity', async () => {
+    const { data, phrase, setup } = scripted();
+    const add = new AddProcessor();
+    add.setPfield('4');
+    add.setVal('7');
+    phrase.getNoteProcessorChain().addProcessor(add);
+    const original = data.saveToString();
+    const shared = await prepareSharedScoreAsync(data);
+    if (!shared.eligible) throw new Error(shared.reason);
+    expect(shared.events.map(({ pfields }) => pfields)).toEqual(
+      [4, 5, 6, 7].map((beat) => [1, beat, 1, 67, -12]),
+    );
+    expect(new Set(shared.events.map((event) => event.key)).size).toBe(4);
+    expect(numericEvents(shared.startup.csdText)).toEqual([]);
+    const session = new JavaScriptSession();
+    try {
+      data.processOnLoad(session);
+      expect(numericEvents(data.toRealtimePlaybackCSD(session).csdText)).toEqual(
+        shared.events.map(({ pfields }) => pfields),
+      );
+    } finally {
+      session.dispose();
+    }
+    expect(data.saveToString()).toBe(original);
+    setup.setJavaScriptCode('globalThis.pitch = 61;');
+    const revised = await prepareSharedScoreAsync(data);
+    if (!revised.eligible) throw new Error(revised.reason);
+    expect(revised.events.map((event) => event.key)).toEqual(
+      shared.events.map((event) => event.key),
+    );
+    expect(revised.events[0]!.pfields[3]).toBe(68);
+    expect(shared.events[0]!.pfields[3]).toBe(67);
+  });
+
+  it('cancels before on-load execution when the project changes during initialization', async () => {
+    const { data } = scripted();
+    const onLoad = vi.spyOn(JavaScriptObject.prototype, 'processOnLoad');
+    try {
+      const result = await prepareSharedScoreAsync(data, {}, () => false);
+      expect(result).toMatchObject({
+        eligible: false,
+        reason: expect.stringContaining('cancelled'),
+      });
+      expect(onLoad).not.toHaveBeenCalled();
+    } finally {
+      onLoad.mockRestore();
+    }
+  });
+
+  it('retains the first generated phrase if optional Orchestra compilation retries', async () => {
+    const { data, phrase } = scripted();
+    (data.getArrangement().getInstrumentById('1') as GenericInstrument).setGlobalSco(
+      'i1 0 1 60 -12',
+    );
+    phrase.setJavaScriptCode('score = "i1 0 1 " + (++pitch) + " -12";');
+    const generation = vi.spyOn(JavaScriptObject.prototype, 'generateForCSD');
+    try {
+      const result = await prepareSharedScoreAsync(data, { liveOrchestra: { coldSources: true } });
+      if (!result.eligible) throw new Error(result.reason);
+      expect(generation).toHaveBeenCalledTimes(2);
+      expect(result.events.map((event) => event.pfields[3])).toEqual([61, 61, 61, 61]);
+    } finally {
+      generation.mockRestore();
+    }
+  });
+
+  it('keeps a pickup at its absolute beat without moving it to the render start', async () => {
+    const { data, layer, roll } = scripted();
+    layer.setSolo(false);
+    roll.setStartTime(TimePosition.beats(40));
+    addNote(roll, -0.25, 3);
+    data.setRenderStartTime(40);
+    const result = await prepareSharedScoreAsync(data);
+    if (!result.eligible) throw new Error(result.reason);
+    expect(result.startBeat).toBe(40);
+    expect(result.events.at(-1)?.startBeat).toBe(39.75);
+    roll.setStartTime(TimePosition.beats(0));
+    expect((await prepareSharedScoreAsync(data)).eligible).toBe(false);
+  });
+
+  it.each([
+    ['throw Error("broken phrase")', /broken phrase/],
+    ['score = \'i1 0 1 "text" -12\'', /numeric/],
+    ['score = "i1 0 0.00001 60 -12"', /capacity/],
+    ['score = "i99 0 1 60 -12"', /enabled instrument/],
+  ] as const)(
+    'rejects a whole invalid generation and can retry after %s',
+    async (script, reason) => {
+      const { data, phrase } = scripted();
+      phrase.setJavaScriptCode(script);
+      expect(await prepareSharedScoreAsync(data)).toMatchObject({
+        eligible: false,
+        reason: expect.stringMatching(reason),
+      });
+      phrase.setJavaScriptCode('score = "i1 0 1 60 -12"');
+      expect((await prepareSharedScoreAsync(data)).eligible).toBe(true);
+    },
+  );
+});
 
 describe('shared Score preparation', () => {
   it('ignores block-comment openers inside Score line comments', () => {

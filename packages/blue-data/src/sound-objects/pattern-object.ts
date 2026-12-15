@@ -19,6 +19,7 @@ import { ObjRefSaveMap, ObjRefLoadMap } from '../serialization/obj-ref-map';
 import { SoundObject } from './sound-object';
 import { initBasicFromXML, getBasicXML } from './sound-object-utilities';
 import { Pattern } from './pattern/pattern';
+import { generatePlacementNotes } from '../score/runtime-score-provenance';
 import {
   getNotes,
   applyTimeBehavior,
@@ -99,13 +100,25 @@ export class PatternObject extends AbstractSoundObject {
     maxSteps: number,
     timeIncrement: number,
     out: NoteList,
+    reserve?: (fields: number, count?: number) => void,
   ): void {
     let baseNotes: NoteList | null = null;
+    let baseFields = 0;
     const limit = Math.min(pattern.values.length, maxSteps);
     for (let j = 0; j < limit; j++) {
       if (!pattern.values[j]) continue;
       if (baseNotes === null) {
-        baseNotes = getNotes(pattern.patternScore);
+        baseNotes = getNotes(
+          pattern.patternScore,
+          reserve
+            ? (note) => {
+                baseFields += note.getPCount();
+                reserve(note.getPCount());
+              }
+            : undefined,
+        );
+      } else {
+        reserve?.(baseFields, baseNotes.size);
       }
       const stepNotes = baseNotes.deepCopy();
       setScoreStart(stepNotes, j * timeIncrement);
@@ -113,29 +126,30 @@ export class PatternObject extends AbstractSoundObject {
     }
   }
 
-  private generateRawNotes(): NoteList {
+  private generateRawNotes(compileData: CompileData): NoteList {
     const tempNoteList = new NoteList();
     const timeIncrement = 1.0 / this._subDivisions;
     const maxSteps = this._beats * this._subDivisions;
+    return generatePlacementNotes(compileData, this, (reserve) => {
+      let soloFound = false;
 
-    let soloFound = false;
-
-    for (const p of this._patterns) {
-      if (p.solo && !p.muted) {
-        soloFound = true;
-        this.appendPatternSteps(p, maxSteps, timeIncrement, tempNoteList);
-      }
-    }
-
-    if (!soloFound) {
       for (const p of this._patterns) {
-        if (!p.muted) {
-          this.appendPatternSteps(p, maxSteps, timeIncrement, tempNoteList);
+        if (p.solo && !p.muted) {
+          soloFound = true;
+          this.appendPatternSteps(p, maxSteps, timeIncrement, tempNoteList, reserve);
         }
       }
-    }
 
-    return tempNoteList;
+      if (!soloFound) {
+        for (const p of this._patterns) {
+          if (!p.muted) {
+            this.appendPatternSteps(p, maxSteps, timeIncrement, tempNoteList, reserve);
+          }
+        }
+      }
+
+      return tempNoteList;
+    });
   }
 
   private applyTimeAndOffset(notes: NoteList, context: TimeContext): void {
@@ -149,11 +163,11 @@ export class PatternObject extends AbstractSoundObject {
 
   override generateForCSD(
     context: TimeContext,
-    _compileData: CompileData,
+    compileData: CompileData,
     _startTime: number,
     _endTime: number,
   ): NoteList {
-    const tempNoteList = this.generateRawNotes();
+    const tempNoteList = this.generateRawNotes(compileData);
     applyNoteProcessorChain(tempNoteList, this.getNoteProcessorChain());
     this.applyTimeAndOffset(tempNoteList, context);
     return tempNoteList;
@@ -166,7 +180,7 @@ export class PatternObject extends AbstractSoundObject {
     _startTime: number,
     _endTime: number,
   ): Promise<NoteList> {
-    const tempNoteList = this.generateRawNotes();
+    const tempNoteList = this.generateRawNotes(compileData);
     await applyNoteProcessorChainAsync(tempNoteList, this.getNoteProcessorChain(), compileData);
     this.applyTimeAndOffset(tempNoteList, context);
     return tempNoteList;

@@ -14,7 +14,17 @@ import {
 } from '../blue-data/csd-policy';
 import { GenericInstrument } from '../instruments/generic-instrument';
 import type { Instrument } from '../instruments/instrument';
-import type { JavaScriptSession } from '../javascript-runtime';
+import {
+  initializeJavaScriptRuntime,
+  JavaScriptSession,
+  setJavaScriptSession,
+} from '../javascript-runtime';
+import { Comment } from '../sound-objects/comment';
+import type { NoteList } from '../sound-objects/note-list';
+import { JMask } from '../sound-objects/j-mask';
+import { JavaScriptObject } from '../sound-objects/javascript-object';
+import { PatternObject } from '../sound-objects/pattern-object';
+import { TrackerObject } from '../sound-objects/tracker-object';
 import type { JavaRuntimeClientContract } from '../java-runtime';
 import { buildMixerRouteGraph } from '../mixer/mute-solo-policy';
 import { AddProcessor } from '../note-processors/add-processor';
@@ -185,11 +195,17 @@ export interface SharedScoreOptions extends RuntimeScoreOptions {
   readonly startupTrackIds?: readonly string[];
   /** Resolved playback paths for processed AudioClips, keyed by the supplied source identity. */
   readonly preparedAudioBySourceKey?: ReadonlyMap<string, string>;
+  /** Installed startup for a reader-only extension of the same unchanged Score revision. */
+  readonly readerExtensionOf?: RenderCsdResult;
   /** Earlier reader window start in project beats for a backwards seek in the same session. */
   readonly audioWindowStartBeat?: number;
   /** Override the reader window end in project beats. Use -1 for a Clips-first Score join. */
   readonly audioWindowEndBeat?: number;
 }
+
+// Keep raw output private and only as long as the installed revision needs it.
+// A reader extension rebuilds the CSD but must not resample stateful generators.
+const generatedByStartup = new WeakMap<RenderCsdResult, ReadonlyMap<string, NoteList>>();
 
 const PORTABLE_SOURCE_IDS = new WeakMap<object, string>();
 let nextPortableSourceId = 1;
@@ -467,10 +483,7 @@ export function qualifyRuntimeScoreProcessors(chain: NoteProcessorChain): void {
   }
 }
 
-function qualifyPlacement(
-  object: PianoRoll | PolyObject | GenericScore,
-  context: TimeContext,
-): void {
+function qualifyPlacement(object: SharedNotePlacement | PolyObject, context: TimeContext): void {
   const start = object.getStartTime().toBeats(context);
   const duration = object.getSubjectiveDuration().toBeats(context);
   const repeat = object.getRepeatPoint()?.toBeats(context) ?? 0;
@@ -564,6 +577,7 @@ export function qualifyRuntimeScoreRollNotes(
   rolls: readonly PianoRoll[],
   context: TimeContext,
   allowFractionalTargets = false,
+  allowLocalPickups = false,
 ): void {
   let upperEventCount = 0;
   for (const roll of rolls) {
@@ -582,7 +596,7 @@ export function qualifyRuntimeScoreRollNotes(
       );
       if (
         !Number.isFinite(note.start) ||
-        note.start < 0 ||
+        (!allowLocalPickups && note.start < 0) ||
         !Number.isFinite(note.duration) ||
         note.duration <= 0
       ) {
@@ -841,8 +855,16 @@ export function prepareRuntimeScore(
   }
 }
 
+type SharedNotePlacement =
+  | PianoRoll
+  | GenericScore
+  | JavaScriptObject
+  | JMask
+  | PatternObject
+  | TrackerObject;
+
 function collectSharedPlacements(score: Score, context: TimeContext) {
-  const placements: { item: PianoRoll | GenericScore | AudioClip; trackId: string | null }[] = [];
+  const placements: { item: SharedNotePlacement | AudioClip; trackId: string | null }[] = [];
   const trackIds = new Set<string>();
   const scoreProcessors = score.getNoteProcessorChain();
   qualifyRuntimeScoreProcessors(scoreProcessors);
@@ -850,12 +872,21 @@ function collectSharedPlacements(score: Score, context: TimeContext) {
   function add(item: unknown, trackId: string | null): void {
     if (item instanceof AudioClip && trackId !== null) {
       placements.push({ item, trackId });
-    } else if (item instanceof PianoRoll || item instanceof GenericScore) {
+    } else if (item instanceof Comment) {
+      return;
+    } else if (
+      item instanceof PianoRoll ||
+      item instanceof GenericScore ||
+      item instanceof JavaScriptObject ||
+      item instanceof JMask ||
+      item instanceof PatternObject ||
+      item instanceof TrackerObject
+    ) {
       qualifyPlacement(item, context);
       placements.push({ item, trackId });
     } else {
       throw new Error(
-        'Shared playback qualifies PianoRoll, GenericScore, and Track AudioClip placements.',
+        'Shared playback supports PianoRoll, GenericScore, JavaScript, JMask, Pattern, Tracker, Comment and Track AudioClip placements.',
       );
     }
   }
@@ -959,8 +990,45 @@ export function collectSharedScoreAudioReaders(
 }
 
 /**
+ * Prepares a shared Score including JavaScript SoundObjects. Initializes QuickJS only for
+ * scripted timelines. Each preparation uses an isolated session with authored on-load definitions.
+ * @param data - Project to read after runtime initialization.
+ * @param options - Shared Score identities and audio dependencies.
+ * @param isCurrent - Host authority check after asynchronous initialization. Returning false cancels generation.
+ * @returns A complete shared revision or a scoped diagnostic. Does not start audio.
+ */
+export async function prepareSharedScoreAsync(
+  data: BlueData,
+  options: SharedScoreOptions = {},
+  isCurrent: () => boolean = () => true,
+): Promise<SharedScorePreparation> {
+  if (options.readerExtensionOf) return prepareSharedScore(data, options);
+  const scripted = data
+    .getScore()
+    .some(
+      (group) =>
+        (group instanceof PolyObject || group instanceof TrackLayerGroup) &&
+        group.some((layer) => layer.some((item) => item instanceof JavaScriptObject)),
+    );
+  if (!scripted) return prepareSharedScore(data, options);
+  try {
+    await initializeJavaScriptRuntime();
+    if (!isCurrent()) return { eligible: false, reason: 'Score preparation was cancelled.' };
+    const session = new JavaScriptSession();
+    try {
+      return compileSharedScore(data, options, session);
+    } finally {
+      session.dispose();
+    }
+  } catch (error) {
+    return { eligible: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
  * Compiles the original orchestra with numeric shared playback entry points and derives the Score
- * revision from a detached full-range copy. Does not launch playback or change the project.
+ * revision from a detached full-range copy. Use {@link prepareSharedScoreAsync} for scripted
+ * timelines. Does not launch playback or change the project.
  * @param data - Canonical composition to snapshot.
  * @param options - Stable source identities and host-observed audio dependencies.
  * @returns The startup graph, Track catalog and finite events, or a fallback diagnostic.
@@ -968,6 +1036,14 @@ export function collectSharedScoreAudioReaders(
 export function prepareSharedScore(
   data: BlueData,
   options: SharedScoreOptions = {},
+): SharedScorePreparation {
+  return compileSharedScore(data, options);
+}
+
+function compileSharedScore(
+  data: BlueData,
+  options: SharedScoreOptions,
+  session?: JavaScriptSession,
 ): SharedScorePreparation {
   try {
     const score = data.getScore();
@@ -984,6 +1060,12 @@ export function prepareSharedScore(
       ),
     );
     const original = collectSharedPlacements(score, context);
+    if (
+      !session &&
+      !options.readerExtensionOf &&
+      original.placements.some(({ item }) => item instanceof JavaScriptObject)
+    )
+      throw new Error('JavaScript SoundObjects require asynchronous shared Score preparation.');
     const snapshot = data.deepCopy('history');
     if (options.liveMixer)
       copyMixerRuntimeIdentities(data.getMixer(), snapshot.getMixer(), options.liveMixer);
@@ -995,10 +1077,12 @@ export function prepareSharedScore(
     const rolls = original.placements.flatMap(({ item }) =>
       item instanceof PianoRoll ? [item] : [],
     );
-    qualifyRuntimeScoreRollNotes(rolls, context, true);
+    // Local pickups are valid when placement yields a nonnegative absolute onset.
+    qualifyRuntimeScoreRollNotes(rolls, context, true, true);
     const getIdentity = options.getSourceIdentity ?? getPortableSourceId;
     const budget = { remainingFields: MAX_RUNTIME_SCORE_TOTAL_PFIELDS };
     const placementKeys = new Set<string>();
+    const retained = options.readerExtensionOf && generatedByStartup.get(options.readerExtensionOf);
     const sharedSources = new Map<object, SharedScoreSource>();
     const pianoSources = new Map<PianoRoll, RuntimePianoRollSource>();
     const preparedAudio = new Map<AudioClip, string>();
@@ -1011,7 +1095,12 @@ export function prepareSharedScore(
       }
       placementKeys.add(placementKey);
       const owner = { trackId, reader: item instanceof AudioClip };
-      sharedSources.set(item, { placementKey, owner });
+      sharedSources.set(item, {
+        placementKey,
+        owner,
+        reuseOnly: !!options.readerExtensionOf,
+        generated: retained?.get(placementKey),
+      });
       if (item instanceof PianoRoll && source instanceof PianoRoll) {
         const notes = source.getNotes();
         const noteKeys = new Map(item.getNotes().map((note, i) => [note, getIdentity(notes[i]!)]));
@@ -1025,9 +1114,14 @@ export function prepareSharedScore(
       }
     });
 
+    // Optional Orchestra capacity can cause a second compile of the same snapshot.
+    // Reuse script output but give the new event list a fresh field budget.
+    if (session) snapshot.processOnLoad(session);
     const compiled = buildRuntimeScoreCSD(
       snapshot,
       (compileData) => {
+        budget.remainingFields = MAX_RUNTIME_SCORE_TOTAL_PFIELDS;
+        if (session) setJavaScriptSession(compileData, session);
         setRuntimeScoreSources(compileData, pianoSources);
         setSharedScoreSources(compileData, sharedSources, budget);
         prepareClipAudioReaders(
@@ -1140,6 +1234,11 @@ export function prepareSharedScore(
       };
     });
     events.sort((a, b) => a.startBeat - b.startBeat);
+    const generated = new Map<string, NoteList>();
+    for (const source of sharedSources.values()) {
+      if (source.generated) generated.set(source.placementKey, source.generated);
+    }
+    if (generated.size) generatedByStartup.set(compiled.startup, generated);
     return {
       eligible: true,
       startup: compiled.startup,

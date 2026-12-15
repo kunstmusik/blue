@@ -95,6 +95,7 @@ export {
   collectSharedScoreAudioReaders,
   prepareRuntimeScore,
   prepareSharedScore,
+  prepareSharedScoreAsync,
   prepareSharedLiveOnly,
   prepareSharedStockScore,
 } from './score/runtime-score';

@@ -441,11 +441,14 @@ export class Field {
     this.parameters[index] = parameter;
   }
 
-  /** Generate on an isolated copy because generators retain per-run state. */
+  /** Generate on an isolated copy because generators retain per-run state.
+   * @param reserve - Optional capacity check before allocating each note, given its field count.
+   */
   generateNotesFromCopy(
     duration: number,
     rnd: JavaRandom,
     mode: JMaskGenerationMode = 1,
+    reserve?: (fieldCount: number) => void,
   ): NoteList {
     const field = new Field(false);
     if (
@@ -473,11 +476,18 @@ export class Field {
       // Custom generators still own their copy and initialization semantics.
       field.parameters = this.parameters.map((parameter) => new Parameter(parameter, true));
     }
-    return field.generateNotes(duration, rnd, mode);
+    return field.generateNotes(duration, rnd, mode, reserve);
   }
 
-  /** Evaluates the configured p-fields over the requested duration to generate Csound notes. */
-  generateNotes(duration: number, rnd: JavaRandom, mode: JMaskGenerationMode = 1): NoteList {
+  /** Evaluates the configured p-fields over the requested duration to generate Csound notes.
+   * @param reserve - Optional capacity check before allocating each note, given its field count.
+   */
+  generateNotes(
+    duration: number,
+    rnd: JavaRandom,
+    mode: JMaskGenerationMode = 1,
+    reserve?: (fieldCount: number) => void,
+  ): NoteList {
     const noteList = new NoteList();
     if (this.parameters.length === 0) {
       return noteList;
@@ -501,6 +511,7 @@ export class Field {
       // Accumulated step error can put xt below the end even when p2 rounds to it.
       if (mode === 2 && Number(start) >= duration) break;
 
+      reserve?.(numFields);
       const note = Note.createNote(numFields);
       const p1 = Math.max(1, this.getParameter(0).getValue(xt, rnd));
       const instrument = mode === 1 ? roundTo(p1, 0) : p1;

@@ -20,6 +20,7 @@ import { SoundObject } from './sound-object';
 import { initBasicFromXML, getBasicXML } from './sound-object-utilities';
 import { TrackList } from './tracker/track-list';
 import { NoteProcessorChain } from '../note-processors/note-processor-chain';
+import { generatePlacementNotes } from '../score/runtime-score-provenance';
 import {
   applyNoteProcessorChain,
   applyNoteProcessorChainAsync,
@@ -105,6 +106,12 @@ export class TrackerObject extends AbstractSoundObject {
     return this._npc;
   }
 
+  private generateRawNotes(compileData: CompileData): NoteList {
+    return generatePlacementNotes(compileData, this, (reserve) =>
+      this._tracks.generateNotes(this._stepsPerBeat, reserve),
+    );
+  }
+
   private finalizeGeneratedNotes(nl: NoteList, context: TimeContext): NoteList {
     const duration = this.getSubjectiveDuration().toBeats(context);
     const startTime = this.getStartTime().toBeats(context);
@@ -118,11 +125,11 @@ export class TrackerObject extends AbstractSoundObject {
 
   override generateForCSD(
     context: TimeContext,
-    _compileData: CompileData,
+    compileData: CompileData,
     _startTime: number,
     _endTime: number,
   ): NoteList {
-    const nl = applyNoteProcessorChain(this._tracks.generateNotes(this._stepsPerBeat), this._npc);
+    const nl = applyNoteProcessorChain(this.generateRawNotes(compileData), this._npc);
     return this.finalizeGeneratedNotes(nl, context);
   }
 
@@ -134,7 +141,7 @@ export class TrackerObject extends AbstractSoundObject {
     _endTime: number,
   ): Promise<NoteList> {
     const nl = await applyNoteProcessorChainAsync(
-      this._tracks.generateNotes(this._stepsPerBeat),
+      this.generateRawNotes(compileData),
       this._npc,
       compileData,
     );
