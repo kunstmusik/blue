@@ -1,6 +1,6 @@
 # Spec 133 validation guide
 
-Use the clip-launcher worktree root. These are acceptance procedures for the implementation. The proposed project-performance suites must exist before reporting results.
+Use the clip-launcher worktree root. These are acceptance procedures for the implementation. Run the project performance suites with the matching CLI, library and plugins.
 
 ## Setup
 
@@ -27,7 +27,7 @@ export BLUE_ENGINE_PATH="$(node -p "require('node:path').resolve('native/blue-en
 export BLUE_REQUIRE_SHARED_PLAYBACK_TESTS=1
 export BLUE_COMPARE_SHARED_PCM=1 BLUE_COMPARE_SHARED_STEM=1 BLUE_COMPARE_SHARED_PROCESSED=1
 export BLUE_SHARED_TEST_CAPTURE_ROOT="$(node -p "require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'blue-133-'))")"
-pnpm --filter @blue/app test src/main/project-performance.integration.test.ts src/main/project-evaluate.integration.test.ts src/main/project-performance-parity.integration.test.ts --maxWorkers=1
+pnpm --filter @blue/app test src/main/project-performance.integration.test.ts src/main/project-evaluate.integration.test.ts src/main/project-performance-parity.integration.test.ts src/main/engine-session-ownership.integration.test.ts --maxWorkers=1
 pnpm --filter @blue/app test src/main/shared-playback-parity.integration.test.ts src/main/shared-playback-compatibility.integration.test.ts --maxWorkers=1
 pnpm --filter @blue/app dev
 ```
@@ -77,3 +77,32 @@ For SC-005 the reference command uses the installed csound CLI. The stock-librar
 ### Phase 9 regression check
 
 The controller test suspends a Java-backed trigger, replaces its audio generation and starts another suspended trigger. The older completion returns stale, a third same-session trigger stays busy and only the newer batch reaches the engine. All eight installed-runtime cases passed again after this change.
+
+## Completion checks on macOS arm64
+
+**SC-002 (T041).** On macOS 27.0.1 with double Csound 7.1.0 (`d0a1283e`) and the null driver, the focused ten-file run passed 187 tests. The shared controller's fake clock submitted exactly 32 armed periods and skipped busy and missed deadlines. In each lifetime the Release engine started and finished 200 distinct overlapping voices in 100 pairs, retained the second owner after releasing the first, and cancelled delayed work on panic. The MIDI router, service, lifecycle, hardware parity and set history tests used synthetic input. A physical keyboard, device removal and driver continuity remain open in [desktop qualification](../../docs/desktop-audio-qualification.md).
+
+**SC-003 (T048).** Each runtime below passed 13 evaluation cases including the Phase 10 ordinary playback check. The three editor sources submitted valid and invalid text in each of parked, Score, Clip and combined playback, in both modes (48 requests). The tests distinguish submitted score text from a successful orchestra compilation, inspect diagnostics, and check stale owners, lost replies, explicit exit and recovery after child loss. Active audio did not restart on an ordinary syntax error. The renderer now projects Live status from the accepted Project Audio snapshot. There is no second Live status subscription or process.
+
+**SC-004 (T059).** Six real-engine cases per runtime covered header, body, Shift-draw and vertical change in both modes with frequency, pitch-class and MIDI encoding. Captures checked pitch and gain against the template and note fields, the release tail and continuing 220 and 415 Hz Score and Clip components. The focused runs passed five data tests, 58 app tests and eight Chromium cases including cold editing and ten same-row movements. These observations cover generated audio and event ownership. Physical listening remains open.
+
+**SC-005 (T060, T064).** The macOS arm64 Release engine (native revision `ab4f7a0f2`, SHA-256 `33e31e6569b3cc07c8f8652457fcb05fc6901d78578e1590d72c0b65a8cceca5`) passed the Project Audio step from the workflow locally. Both CLI and library used the matching double runtime and opcode directory in each run. Node 26.13 and pnpm 12.8.1 ran the case-count checks.
+
+| Runtime | Native | Performance | Evaluate | Parity | Ownership | Skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock 7.0.0, 67fc4649 | 13 | 18 | 13 | 10 | 3 | 0 |
+| Installed 7.1.0, d0a1283e | 13 | 18 | 13 | 10 | 3 | 0 |
+
+Each mode passed single-render comparisons for shared 44,100/64 and 48,000/64, zero-Track 32,000/32, stock-only 48,000/64 and a layered automated return. Comparisons start at frame zero and include releases, earlier and applied definitions, evaluated score input and unchanged normal exports and project history. A decimal conversion at half a control period initially moved some 48 kHz events by a block. The disk fixture now preserves the intended rounding at that boundary. The independent named-note fixture uses an explicit release opcode because stock 7.0 ignored a negative named disk event. No captured silence is trimmed.
+
+Two stock 7.0 faults surfaced. After an explicit exit the original shutdown timed out. Blue now waits for the lifecycle owner to request shutdown and destroys the instance on the performing thread for this exit on 7.0 (upstream fix [a21d398e1](https://github.com/csound/csound/commit/a21d398e1)). Both native exit cases destroy and recreate the engine. Growing the instrument table while user-defined opcodes are active can crash 7.0 during cleanup ([Csound #3540](https://github.com/csound/csound/issues/3540)). The deterministic fixture uses available instrument slots. A separate process-loss test verifies failure and fresh Power. Arbitrary code remains unscreened and is never retried.
+
+**Validation (T065).** The workspace build covered main, preload, renderer and host test type checks. Native workspace verification, data API generation, all 37 manual chapters and whitespace checks passed. Lint passed with 130 warnings and no errors. Native tests passed 27 unit and 28 integration cases. Chromium passed 325 with four skipped. The workspace run passed 188 engine-client, 3,920 data, 62 CLI and 7,706 app tests. The default filters skipped 61 data, six CLI, 324 app and one script case. The required engine suites ran separately with skips treated as failures. The existing playback compatibility and parity run passed 60 and skipped the dedicated older engine check, which passed separately against the pinned TCP peer from `2e83c3115`. These results establish local functional coverage. Hosted Linux and Windows runs, performance acceptance and physical devices remain unverified.
+
+Initial runs caught stale toolbar expectations, a timeout on explicitly ended audio, a fixture type error and the rounding issue above. After fixing those, an overlapping build removed the generated data entry point during test collection. Running build and tests separately passed. Package verification also caught a stale staged engine revision before packaging. The final package used matching inputs.
+
+**Phase 10.** A detached Chromium editor showed one local message on Ctrl+Enter while off, retained focus, skipped evaluation during a synthetic composition, and submitted once on a fresh command. The ordinary realtime case compiled an instrument, observed its submitted score event on a control channel, then received a compiler failure without losing playback. Client tests covered stale queued work, unrepresentable strings and missing or malformed acknowledgements. Blue reports an uncertain outcome after loss of acknowledgement and never retries the submission.
+
+**SC-006 (T066, partial).** An unpacked macOS arm64 beta.7 development build from `42c38b88a` (app.asar SHA-256 `4d3f07c875a6b8500bff07d433ce9cafb56fe02832266396c5178befb840e0c0`, engine SHA-256 `1ecb28baca07c84f3202275b4e9f74e3e03395447978b082b903c3e75d750021`) passed the metadata, resources, project round-trip and incompatible-engine smoke checks. In disposable profiles with the null test driver at 48 kHz and 64-frame blocks, Playwright exercised keyboard Power in Render on Play and changed the mode to Always On in a second run. Cmd+Enter while off in Render on Play displayed guidance and left audio off. Each run showed one Power control, stopped transport, disarmed saved Repeat, successful Trigger, explicit arm and All Notes Off. Cmd+Enter sent a bad opcode and then a successful recovery print. Csound printed the test instrument's initialization marker on a held pitch key and Shift-draw, and the editor added one note. Power off returned to idle. Without the test profile the null driver was rejected with device guidance as expected.
+
+This was a development snapshot. Physical listening, native MIDI removal, IME, screen readers, musician observation, and matched packaged candidates on macOS, Linux and Windows remain open in [desktop qualification](../../docs/desktop-audio-qualification.md). No release row is signed off.

@@ -54,6 +54,12 @@ CoreAudio capture procedure and equivalent evidence requirements are in the
   authored and performed output to the corresponding standalone Disk CSDs.
   [Orchestra contract](../specs/131-dynamic-orchestra-crud/contracts/parity.md#opt-in-device-runs)
   · [Routing contract](../specs/132-dynamic-mixer-routing/contracts/parity.md#controlled-measurements)
+- **Blue Live and Piano Roll** — In both modes, listen to a zero-Track set
+  and a layered Score and Clip. Check release tails, device replacement and
+  overlapping hardware MIDI, Virtual Keyboard and audition notes. Disconnect
+  the MIDI device during a hold and confirm the remaining voices continue.
+  Capture the driver and Master evidence for the
+  [Spec 133 performance scenarios](../specs/133-share-bluelive-audio/quickstart.md#hands-on-pass).
 
 Record callback p99 and worst duration, overload counters, PCM, trace
 anchors, preparation and application times and frames, CPU windows, resource
@@ -82,6 +88,13 @@ and record any missing native checks separately.
 [Orchestra procedure](../specs/131-dynamic-orchestra-crud/quickstart.md)
 · [Routing procedure](../specs/132-dynamic-mixer-routing/quickstart.md)
 
+For [Spec 133](../specs/133-share-bluelive-audio/quickstart.md#hands-on-pass),
+record how a musician finds Power, triggers a set, draws and cancels a note,
+uses All Notes Off and recovers from an invalid evaluation. Check native IME
+confirmation without submission, focus and screen-reader feedback in the main
+and detached windows. Record the actual MIDI device and accessibility tools.
+Automated keyboard input and null output leave these observations open.
+
 ## Candidate verification
 
 - [ ] macos-candidate Record the packaged macOS arm64 candidate builds, tests, and compatibility results.
@@ -103,6 +116,10 @@ spec's success criteria and record final release acceptance there.
 · [Mixer effects procedure](../specs/130-live-mixer-effects/quickstart.md)
 · [Orchestra procedure](../specs/131-dynamic-orchestra-crud/quickstart.md)
 · [Routing procedure](../specs/132-dynamic-mixer-routing/quickstart.md)
+
+Include the [Spec 133 verification matrix](../specs/133-share-bluelive-audio/contracts/verification.md)
+with actual native and sidecar case counts, independent renders and skipped
+or inconclusive scenarios for each packaged candidate.
 
 The three-platform routing and packaging results for `f0eba168a` remain
 recorded with the original verification. Use these as a baseline for the
