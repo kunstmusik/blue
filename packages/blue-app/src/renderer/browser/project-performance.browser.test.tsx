@@ -1,3 +1,4 @@
+import { EditorView } from '@codemirror/view';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -555,7 +556,7 @@ it('announces Project Audio and lets detached Live Space arm saved Repeat by key
 });
 
 it.each(['Ctrl', 'Cmd'])(
-  'explains a cold %s+Enter once and preserves the detached editor through IME confirmation',
+  'explains a cold %s+Enter once and preserves the detached editor during IME and blank-line evaluation',
   checkDetachedEvaluate,
 );
 
@@ -565,7 +566,9 @@ async function checkDetachedEvaluate(modifier: string) {
   const doc = frame.contentDocument!;
   const root = createRoot(doc.body.appendChild(doc.createElement('div')));
   const submit = vi.fn();
-  const text = 'i 1 0 2';
+  const scoreLine = 'i 1 0 2';
+  const text = scoreLine + '\n   \ni 2 0 1';
+  const change = vi.fn();
   const render = (enabled: boolean) =>
     act(async () => {
       root.render(
@@ -575,7 +578,7 @@ async function checkDetachedEvaluate(modifier: string) {
               mode="sco"
               value={text}
               ariaLabel="Global Score"
-              onChange={() => {}}
+              onChange={change}
               onEvaluateCode={submit}
               evaluateCodeEnabled={enabled}
             />
@@ -586,6 +589,7 @@ async function checkDetachedEvaluate(modifier: string) {
   try {
     await render(false);
     const editor = doc.querySelector<HTMLElement>('.cm-content')!;
+    const view = EditorView.findFromDOM(editor)!;
     const shortcut = () =>
       editor.dispatchEvent(
         new KeyboardEvent('keydown', {
@@ -613,13 +617,24 @@ async function checkDetachedEvaluate(modifier: string) {
       editor.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
     });
     expect(submit).not.toHaveBeenCalled();
-    expect(editor.querySelectorAll('.cm-line')).toHaveLength(1);
-    expect(editor.textContent).toBe(text);
+    expect(view.state.doc.toString()).toBe(text);
     expect(errors()).toHaveLength(1);
     await act(async () => {
       shortcut();
     });
-    expect(submit).toHaveBeenCalledExactlyOnceWith(text);
+    expect(submit).toHaveBeenCalledExactlyOnceWith(scoreLine);
+    expect(doc.activeElement).toBe(editor);
+
+    const blankPosition = view.state.doc.line(2).from + 1;
+    await act(async () => {
+      view.dispatch({ selection: { anchor: blankPosition } });
+      shortcut();
+    });
+    expect(view.state.doc.toString()).toBe(text);
+    expect(view.state.selection.main.head).toBe(blankPosition);
+    expect(change).not.toHaveBeenCalled();
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(errors()).toHaveLength(1);
     expect(doc.activeElement).toBe(editor);
   } finally {
     await act(async () => root.unmount());

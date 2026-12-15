@@ -95,6 +95,29 @@ it.each(['composing', 'compositionStarted'])(
   },
 );
 
+it.each([
+  ['orc', 'Cmd-Enter'],
+  ['orc', 'Ctrl-Enter'],
+  ['sco', 'Cmd-Enter'],
+  ['sco', 'Ctrl-Enter'],
+] as const)('consumes %s %s on a blank line without submitting or editing', (mode, key) => {
+  const submit = vi.fn();
+  const dispatch = vi.fn();
+  const reportUnavailable = vi.fn();
+  const state = EditorState.create({ doc: '  \n', selection: { anchor: 1 } });
+  const binding = createEvaluateCodeKeyBindings(
+    mode,
+    () => submit,
+    () => true,
+    reportUnavailable,
+  ).find((binding) => binding.key === key)!;
+
+  expect(binding.run!({ state, dispatch } as unknown as EditorView)).toBe(true);
+  expect(submit).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(reportUnavailable).not.toHaveBeenCalled();
+});
+
 it('makes Evaluate available with powered audio and reports one failed submission', async () => {
   const status: SharedPlaybackStatus = {
     sequence: '1',

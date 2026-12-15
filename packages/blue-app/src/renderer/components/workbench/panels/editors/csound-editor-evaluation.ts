@@ -201,7 +201,10 @@ export function createEvaluateCodeKeyBindings(
       onUnavailable?.();
       return !!onUnavailable;
     }
-    return evaluateCodeFromEditor(view, mode, onEvaluateCode);
+    // Keep an empty context as a no-op. CodeMirror's default Mod-Enter
+    // binding would otherwise insert a line when evaluation skips it.
+    evaluateCodeFromEditor(view, mode, onEvaluateCode);
+    return true;
   };
 
   return [
