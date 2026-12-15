@@ -2056,6 +2056,8 @@ it
   15_000,
 );
 
+const ringingMixerTimeout = 15_000;
+
 function makeRingingMixerProject(withPost: boolean) {
   const data = new BlueData();
   const properties = data.getProjectProperties();
@@ -2065,7 +2067,9 @@ function makeRingingMixerProject(withPost: boolean) {
   const voice = new GenericInstrument();
   voice.setText('aVoice poscil 0.12, 350\nblueMixerOut aVoice, aVoice');
   data.getArrangement().addInstrumentWithId(voice, '1');
-  data.getGlobalOrcSco().setGlobalSco('i 1 0 4');
+  // A four-second score can close the engine before even one cold reply
+  // expires. Keep the voice sounding until the test explicitly stops playback.
+  data.getGlobalOrcSco().setGlobalSco(`i 1 0 ${Math.ceil(ringingMixerTimeout / 1000) + 1}`);
   const mixer = data.getMixer();
   mixer.setEnabled(true);
   reconcileMixerWithArrangement(data);
@@ -2462,7 +2466,7 @@ it.runIf(requireColdMixer).each([
       if (!captureRoot) await rm(directory, { recursive: true, force: true });
     }
   },
-  15_000,
+  ringingMixerTimeout,
 );
 
 it.runIf(requireColdMixer).each([
@@ -2824,7 +2828,7 @@ it.runIf(requireColdMixer).each([
       if (!captureRoot) await rm(directory, { recursive: true, force: true });
     }
   },
-  15_000,
+  ringingMixerTimeout,
 );
 
 it.runIf(requireColdMixer).each([
@@ -3141,5 +3145,5 @@ it.runIf(requireColdMixer).each([
       await rm(directory, { recursive: true, force: true });
     }
   },
-  15_000,
+  ringingMixerTimeout,
 );
