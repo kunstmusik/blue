@@ -702,8 +702,8 @@ size_t failedRegistrations(Instance *cs, const Rename &names, size_t count) {
 class ColdDefinitions {
 public:
   ColdDefinitions(Instance *cs, MixerRevisionPublication *publication,
-                  std::shared_ptr<const StockMixerMacros> macros)
-      : cs_(cs), mixer_(publication), macros_(std::move(macros)),
+                  std::shared_ptr<const StockMixerMacros> macros, std::function<int(const char *)> compile)
+      : cs_(cs), mixer_(publication), macros_(std::move(macros)), compile_(std::move(compile)),
         trace_(std::getenv("BLUE_LIVE_MIXER_PREP_TIMING") != nullptr) {
     if (mixer_)
       mixer_->setCompileBudget(budget_);
@@ -874,7 +874,7 @@ public:
     currentInstall = &diagnostics;
     charge(orc);
     const auto beforeCompile = Clock::now();
-    const auto compiled = Loader::csoundCompileOrc(cs_, orc.c_str(), 0);
+    const auto compiled = compile_(orc.c_str());
     const auto afterCompile = Clock::now();
     currentInstall = nullptr;
     // A stock initializer runs after the new instrument template has merged.
@@ -1029,7 +1029,7 @@ private:
     InstallDiagnostics diagnostics{cs_, rack};
     currentInstall = &diagnostics;
     charge(remove);
-    const auto removed = Loader::csoundCompileOrc(cs_, remove.c_str(), 0);
+    const auto removed = compile_(remove.c_str());
     currentInstall = nullptr;
     if (removed != 0 || diagnostics.failed)
       return false;
@@ -1044,6 +1044,7 @@ private:
   Instance *cs_;
   MixerRevisionPublication *mixer_;
   std::shared_ptr<const StockMixerMacros> macros_;
+  std::function<int(const char *)> compile_;
   bool trace_;
   // The original Csound compiler retains allocations beyond template removal.
   // Count every actual compile, including parse failures and cleanup programs.
@@ -1105,7 +1106,8 @@ OrchestraEvaluation evaluateProjectOrchestra(Instance *cs, const std::string &te
 }
 
 MixerRevisionPublication::PrepareCold openStockColdBank(
-    Instance *cs, MixerRevisionPublication *publication, std::shared_ptr<const StockMixerMacros> macros) {
+    Instance *cs, MixerRevisionPublication *publication, std::shared_ptr<const StockMixerMacros> macros,
+    std::function<int(const char *)> compile) {
   if (!cs || !Loader::csoundSetMessageStringCallback ||
       !Loader::csoundSetStringChannel ||
       !Loader::csoundGetChannels || !Loader::csoundListChannels ||
@@ -1113,7 +1115,9 @@ MixerRevisionPublication::PrepareCold openStockColdBank(
       !Loader::csoundNewOpcodeList || !Loader::csoundDisposeOpcodeList)
     return {};
   installProjectEvaluationMessages(cs);
-  auto definitions = std::make_shared<ColdDefinitions>(cs, publication, std::move(macros));
+  if (!compile)
+    compile = [cs](const char *source) { return Loader::csoundCompileOrc(cs, source, 0); };
+  auto definitions = std::make_shared<ColdDefinitions>(cs, publication, std::move(macros), std::move(compile));
   return [definitions](uint16_t rack, const MixerColdDescriptor &descriptor,
                        MixerColdPorts &bindings, std::string &detail) {
     return definitions->install(rack, descriptor, bindings, detail);

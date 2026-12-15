@@ -51,6 +51,10 @@ namespace {
 // such as exitnow 0 from a natural end-of-score return value.
 constexpr int kCsoundExitJumpFlag = 0x100;
 
+bool fatalCompilerResult(int result) {
+  return result != csound::CSOUND_SUCCESS && result != csound::CSOUND_ERROR;
+}
+
 std::filesystem::path sendObservationPath(std::filesystem::path masterPath) {
   masterPath += ".send.tsv";
   return masterPath;
@@ -1056,6 +1060,90 @@ std::vector<ProjectPerformanceReceipt> CsoundEngine::readProjectInput(const Proj
                              : std::vector<ProjectPerformanceReceipt>{projectInputUnavailable(identity)};
 }
 
+// One requester at a time holds coldInstallMutex_. The performer either
+// acknowledges a fresh block boundary or announces shutdown before joining
+// the Orchestra worker. Never acquire lifecycleMutex_ from that worker.
+class CsoundEngine::ProjectBoundary {
+public:
+  enum Operation { Evaluate, LiveCompile };
+
+  ProjectBoundary(CsoundEngine &engine, Operation operation)
+      : engine_(engine), lock_(engine.projectEvaluationMutex_) {
+    // A previous caller may have resumed the player before it woke up.
+    engine.projectEvaluationReady_.wait(lock_, [&] { return !engine.projectEvaluationParked_; });
+    if (engine.projectEvaluationEnded_ || engine.shouldStop_.load() ||
+        !engine.projectEvaluationFault_.empty()) return;
+    engine.drainChannelsBeforePark_ = operation == Evaluate;
+    engine.projectEvaluationRequested_.store(true, std::memory_order_release);
+    if (engine.runtimeScore_->isStockScore()) engine.wakeStockScore();
+    engine.projectEvaluationReady_.wait(lock_, [&] {
+      return engine.projectEvaluationParked_ || engine.projectEvaluationEnded_;
+    });
+  }
+
+  bool parked() const { return engine_.projectEvaluationParked_; }
+
+  void endOnCaller() {
+    // A global initializer jumped past the 7.0 API unlock. Fence queued work
+    // before releasing coldInstallMutex_ and skip reset on the performer.
+    engine_.projectEvaluationDestroyOnCaller_ = true;
+    engine_.shouldStop_.store(true, std::memory_order_release);
+  }
+
+  ~ProjectBoundary() {
+    engine_.projectEvaluationRequested_.store(false, std::memory_order_release);
+    lock_.unlock();
+    engine_.projectEvaluationReady_.notify_one();
+  }
+
+private:
+  CsoundEngine &engine_;
+  std::unique_lock<std::mutex> lock_;
+};
+
+// Evaluate and cold mixer initialization hold lifecycleMutex_ through
+// diagnostics. If the compiler exited Csound, release the compiler lock
+// before joining the worker, then destroy on the thread that owns API_lock.
+class CsoundEngine::ProjectCompiler {
+public:
+  ProjectCompiler(CsoundEngine &engine, bool needed)
+      : engine_(engine), compiler_(engine.coldInstallMutex_, std::defer_lock) {
+    if (needed) compiler_.lock();
+  }
+
+  ~ProjectCompiler() {
+    if (!engine_.projectEvaluationDestroyOnCaller_) return;
+    compiler_.unlock();
+    engine_.joinPerformThread(false);
+    engine_.projectEvaluationDestroyOnCaller_ = false;
+    engine_.destroyCsoundInstance();
+  }
+
+private:
+  CsoundEngine &engine_;
+  std::unique_lock<std::mutex> compiler_;
+};
+
+int CsoundEngine::compileLiveSource(const char *source, bool mixer) {
+  if (!runtimeScore_ || !runtimeScore_->isShared() || CsoundLoader::csoundGetVersion() != 7000)
+    return CsoundLoader::csoundCompileOrc(csound_, source, 0);
+
+  // The 7.0 performer can jump out holding API_lock. Waiting for the worker
+  // after that jump is too late if it has already entered csoundCompileOrc.
+  // Only park for the API call: cold rack retirement needs running blocks.
+  ProjectBoundary boundary(*this, ProjectBoundary::LiveCompile);
+  if (!boundary.parked()) return csound::CSOUND_ERROR;
+  const int result = CsoundLoader::csoundCompileOrc(csound_, source, 0);
+  // Private Orchestra bodies only define instruments. Cold effects also
+  // initialize authored code immediately on the lifecycle caller.
+  if (mixer && fatalCompilerResult(result)) {
+    projectEvaluationFault_ = "Csound ended mixer initialization with code " + std::to_string(result);
+    clearControlChannelCache();
+    boundary.endOnCaller();
+  }
+  return result;
+}
+
 ProjectPerformanceReceipt CsoundEngine::evaluateProject(
     const ProjectEvaluate &request, ChannelWriteReceipt *previousWrites) {
   std::lock_guard<std::mutex> lifecycle(lifecycleMutex_);
@@ -1074,34 +1162,13 @@ ProjectPerformanceReceipt CsoundEngine::evaluateProject(
     return receipt;
   }
 
-  // Move compiler contention ahead of the park. Instrument preparation may
-  // already own the installed instance, and can finish while audio continues.
-  std::unique_lock<std::mutex> compiler(coldInstallMutex_);
-  std::unique_lock<std::mutex> boundary(projectEvaluationMutex_);
-  if (projectEvaluationEnded_ || !projectEvaluationFault_.empty()) {
+  // Wait for an earlier instrument preparation before requesting our own block boundary.
+  ProjectCompiler compiler(*this, true);
+  ProjectBoundary boundary(*this, ProjectBoundary::Evaluate);
+  if (!boundary.parked()) {
     receipt.diagnostic = "Project Audio ended before evaluation began";
     return receipt;
   }
-  projectEvaluationRequested_.store(true, std::memory_order_release);
-  if (runtimeScore_->isStockScore()) wakeStockScore();
-  projectEvaluationReady_.wait(boundary, [this] {
-    return projectEvaluationParked_ || projectEvaluationEnded_;
-  });
-  if (projectEvaluationEnded_) {
-    projectEvaluationRequested_.store(false, std::memory_order_release);
-    receipt.diagnostic = "Project Audio ended before evaluation began";
-    return receipt;
-  }
-
-  struct ResumeAfterEvaluation {
-    std::atomic<bool> &requested;
-    std::condition_variable &ready;
-    void resume() {
-      if (requested.exchange(false, std::memory_order_release))
-        ready.notify_one();
-    }
-    ~ResumeAfterEvaluation() { resume(); }
-  } resume{projectEvaluationRequested_, projectEvaluationReady_};
 
   lastProjectEvaluationRequest_ = request.identity.request;
   receipt.frame = static_cast<uint64_t>(sampleNumber_.load(std::memory_order_relaxed));
@@ -1122,9 +1189,8 @@ ProjectPerformanceReceipt CsoundEngine::evaluateProject(
       const auto inputChannels = CsoundLoader::csoundGetChannels(csound_, 1);
       const auto evaluated = evaluateProjectOrchestra(csound_, request.text);
       receipt.disposition = Disposition::RuntimeFailure;
-      if (evaluated.compilerResult != csound::CSOUND_SUCCESS &&
-          evaluated.compilerResult != csound::CSOUND_ERROR) {
-        destroyOnCaller = evaluated.compilerResult > 0 && CsoundLoader::csoundGetVersion() == 7000;
+      if (fatalCompilerResult(evaluated.compilerResult)) {
+        destroyOnCaller = CsoundLoader::csoundGetVersion() == 7000;
         fatal = "Csound ended evaluation with code " + std::to_string(evaluated.compilerResult);
       } else if (sampleRate_ != CsoundLoader::csoundGetSr(csound_) ||
                  ksmps_ != CsoundLoader::csoundGetKsmps(csound_) ||
@@ -1154,34 +1220,24 @@ ProjectPerformanceReceipt CsoundEngine::evaluateProject(
     receipt.diagnostic = projectEvaluationFault_;
   }
 
-  if (destroyOnCaller) {
-    // Csound 7.0 can leave API_lock held by this thread after a jump out of
-    // global initialization. End performance without resetting on the
-    // performer, then destroy on the thread that ran the compiler.
-    projectEvaluationDestroyOnCaller_ = true;
-    // Fence a queued Orchestra compiler before releasing coldInstallMutex_.
-    shouldStop_.store(true, std::memory_order_release);
-    resume.resume();
-    boundary.unlock();
-    compiler.unlock();
-    joinPerformThread(false);
-    destroyCsoundInstance();
-  }
+  if (destroyOnCaller) boundary.endOnCaller();
   return receipt;
 }
 
 std::string CsoundEngine::waitForProjectEvaluation(bool &destroyOnCaller) {
-  // No control-side producer can enqueue another write while the player
-  // parks. Settle this generation's FIFO without discarding queued gates.
-  while (consumePendingChannelBatch()) {}
   std::unique_lock<std::mutex> lock(projectEvaluationMutex_);
+  // Only Evaluate excludes channel producers and needs their earlier writes.
+  if (drainChannelsBeforePark_) {
+    while (consumePendingChannelBatch()) {}
+  }
   projectEvaluationParked_ = true;
   projectEvaluationReady_.notify_one();
   projectEvaluationReady_.wait(lock, [this] {
     return !projectEvaluationRequested_.load(std::memory_order_acquire);
   });
   projectEvaluationParked_ = false;
-  destroyOnCaller = std::exchange(projectEvaluationDestroyOnCaller_, false);
+  projectEvaluationReady_.notify_one();
+  destroyOnCaller = projectEvaluationDestroyOnCaller_;
   return std::exchange(projectEvaluationFault_, {});
 }
 
@@ -1194,9 +1250,7 @@ MixerRevisionReceipt CsoundEngine::prepareMixerRevision(MixerRevisionCandidate c
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
   if (!liveMixer_)
     return missingMixer(candidate.fence);
-  std::unique_lock<std::mutex> coldLock(coldInstallMutex_, std::defer_lock);
-  if (!candidate.cold.empty() && liveMixer_->hasColdBank())
-    coldLock.lock();
+  ProjectCompiler compiler(*this, !candidate.cold.empty() && liveMixer_->hasColdBank());
   return liveMixer_->prepare(std::move(candidate));
 }
 
@@ -1224,9 +1278,7 @@ MixerRevisionReceipt CsoundEngine::prepareMixerRouting(MixerRoutingCandidate can
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
   if (!liveMixer_)
     return missingMixer(candidate.mixer.fence);
-  std::unique_lock<std::mutex> compiler(coldInstallMutex_, std::defer_lock);
-  if (!candidate.mixer.cold.empty() && liveMixer_->hasColdBank())
-    compiler.lock();
+  ProjectCompiler compiler(*this, !candidate.mixer.cold.empty() && liveMixer_->hasColdBank());
   return liveMixer_->prepareRouting(std::move(candidate), bytes);
 }
 
@@ -1469,10 +1521,11 @@ bool CsoundEngine::start() {
               return reserveMixerString(csound_, name);
             }}
           : std::function<MixerStringChannel(const std::string &)>{};
+  const auto compileMixer = [this](const char *source) { return compileLiveSource(source, true); };
   if (liveMixer_ && !liveMixer_->start(sampleRate_, [this](const auto &name) {
         return findControlChannelPointer(name);
       }, mixerStringResolver, liveMixer_->hasColdBank()
-                                 ? openStockColdBank(csound_, liveMixer_.get(), liveMixerMacros_)
+                                 ? openStockColdBank(csound_, liveMixer_.get(), liveMixerMacros_, compileMixer)
                                  : MixerRevisionPublication::PrepareCold{})) {
     // The startup mix can still render. Only live publication is declined.
     liveMixer_->end();
@@ -1487,7 +1540,9 @@ bool CsoundEngine::start() {
           std::lock_guard<std::mutex> compiler(coldInstallMutex_);
           if (shouldStop_.load(std::memory_order_acquire))
             return OrchestraPreparation{OrchestraOutcome::SessionEnded, 0, {}};
-          return layout->prepare(csound_, intent);
+          return layout->prepare(csound_, intent, [this](const char *source) {
+            return compileLiveSource(source, false);
+          });
         }, [layout](uint32_t address) { layout->releaseReservation(address, false); });
     runtimeScore_->bindOrchestraPublication(orchestra_.get());
   }

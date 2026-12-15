@@ -3,6 +3,7 @@
 #include "CsoundTypes.h"
 #include "../engine/OrchestraRevisionPublication.h"
 
+#include <functional>
 #include <memory>
 #include <string_view>
 #include <unordered_set>
@@ -44,7 +45,8 @@ public:
   void startHelpers(csound::CSOUND *cs) noexcept;
   void acknowledgeHelperStartup(uint32_t address) noexcept;
   bool finishHelperStartup() noexcept;
-  OrchestraPreparation prepare(csound::CSOUND *cs, const OrchestraRevisionRequest &intent);
+  OrchestraPreparation prepare(csound::CSOUND *cs, const OrchestraRevisionRequest &intent,
+      const std::function<int(const char *)> &compile = {});
   void releaseReservation(uint32_t address, bool quarantine) noexcept;
   void reportBudget(OrchestraRevisionReceipt &status) const noexcept;
 

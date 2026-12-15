@@ -273,12 +273,13 @@ add_executable(test_project_evaluate
 )
 target_include_directories(test_project_evaluate PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_compile_definitions(test_project_evaluate PRIVATE
+    BLUE_ENGINE_TESTING=1
     BLUE_EVALUATION_MIXER_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/live-mixer")
 target_link_libraries(test_project_evaluate PRIVATE blue-audio-scheduling Boost::boost)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_project_evaluate PRIVATE dl)
 endif()
-foreach(mode shared stock exit stock-exit sync-exit stock-sync-exit mixer)
+foreach(mode shared stock exit stock-exit sync-exit stock-sync-exit negative-exit orchestra-exit mixer-exit mixer-initializer-exit mixer)
     add_test(NAME ProjectEvaluate-${mode} COMMAND test_project_evaluate ${mode})
     set_tests_properties(ProjectEvaluate-${mode} PROPERTIES
         LABELS "integration;requires-csound" ENVIRONMENT "BLUE_SHARED_PLAYBACK_TEST_PROFILE=1"

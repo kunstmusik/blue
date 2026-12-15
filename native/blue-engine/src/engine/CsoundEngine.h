@@ -266,6 +266,9 @@ public:
 #ifdef BLUE_ENGINE_TESTING
   bool prepareStoppedBoundChannelsForTesting();
   bool readCsoundControlChannelForTesting(const std::string &name, double &value) const;
+  bool isProjectBoundaryRequestedForTesting() const {
+    return projectEvaluationRequested_.load(std::memory_order_acquire);
+  }
   bool isPerformStopRequestedForTesting() const {
     return shouldStop_.load(std::memory_order_acquire);
   }
@@ -284,6 +287,9 @@ private:
   void applyPendingChannelValues();
   bool consumePendingChannelBatch();
   void wakeStockScore();
+  class ProjectBoundary;
+  class ProjectCompiler;
+  int compileLiveSource(const char *source, bool mixer);
   std::string waitForProjectEvaluation(bool &destroyOnCaller);
   void syncSharedMemoryFromChannels();
   void syncSharedMemoryFromChannels(
@@ -320,11 +326,12 @@ private:
   std::condition_variable stockScoreWake_;
   std::atomic<uint64_t> stockScoreWork_{0};
 
-  // Evaluation owns lifecycleMutex_ through publication. The performer waits
-  // at the next block boundary, leaving the same Csound and Score state alive.
+  // coldInstallMutex_ admits one requester. Evaluate also owns lifecycleMutex_.
+  // Stock 7.0 live compilers share the park only during a synchronous API call.
   std::atomic<bool> projectEvaluationRequested_{false};
   std::mutex projectEvaluationMutex_;
   std::condition_variable projectEvaluationReady_;
+  bool drainChannelsBeforePark_ = false;
   bool projectEvaluationParked_ = false;
   bool projectEvaluationEnded_ = false;
   bool projectEvaluationDestroyOnCaller_ = false;

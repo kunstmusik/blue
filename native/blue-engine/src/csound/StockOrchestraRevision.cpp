@@ -722,7 +722,8 @@ bool StockOrchestraRevision::finishHelperStartup() noexcept {
   return std::all_of(helperReady_.begin(), helperReady_.end(), [](auto ready) { return ready != 0; });
 }
 
-OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const OrchestraRevisionRequest &intent) {
+OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const OrchestraRevisionRequest &intent,
+      const std::function<int(const char *)> &compile) {
   if (!ready_) return {Outcome::Unsupported, 0, "This session has no ordered private addresses"};
   const auto *install = intent.operations.empty() ? nullptr : &intent.operations.back();
   if (!intent.operations.empty()) {
@@ -789,7 +790,7 @@ OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const O
   bytes_.fetch_add(static_cast<uint32_t>(orc.size()), std::memory_order_relaxed);
   const auto before = instrumentList(cs);
   const auto *prior = before ? before[address] : nullptr;
-  const auto compiled = CsoundLoader::csoundCompileOrc(cs, orc.c_str(), 0);
+  const auto compiled = compile ? compile(orc.c_str()) : CsoundLoader::csoundCompileOrc(cs, orc.c_str(), 0);
   const auto after = instrumentList(cs);
   if (compiled != 0 || !after || !after[address] || after[address] == prior) {
     // A syntax or type error leaves the original private template intact.
