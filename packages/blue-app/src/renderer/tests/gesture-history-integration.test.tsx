@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { usePlaybackStore } from '../stores/playback-store';
 import { useBlueLiveStore } from '../stores/blue-live-store';
 
 import os from 'node:os';
@@ -656,6 +657,66 @@ describe('timeline gesture → document queue → canonical history', () => {
       });
     },
   );
+
+  it('seeks once per ruler click, without replaying the seek on history or range gestures', async () => {
+    const f = fixture();
+    const ruler = mountTimeline(f, 'ruler');
+    const { documentId, sessionId, revision } = f.session.read();
+    const fence = {
+      documentId: documentId!,
+      sessionId,
+      documentRevision: revision,
+      generation: '1',
+      runToken: '2',
+      appliedRevision: '3',
+    };
+    const seek = vi.fn().mockResolvedValue({ ok: true });
+    window.blueAPI.requestSharedPlayback = seek;
+    const previous = usePlaybackStore.getState().sharedPlaybackStatus;
+    usePlaybackStore.setState({
+      sharedPlaybackStatus: {
+        sequence: '1',
+        available: true,
+        fence,
+        desired: 'alwaysOn',
+        effective: 'alwaysOn',
+        readiness: 'ready',
+        transport: 'playing',
+        scoreParticipating: true,
+        tracks: [],
+      },
+    });
+    try {
+      for (let click = 1; click <= 2; click++) {
+        mouse(ruler, 'mousedown', 80);
+        mouse(window, 'mouseup', 80);
+        await f.flush();
+        expect(f.session.read().data!.getRenderStartTime()).toBe(4);
+        expect(seek).toHaveBeenCalledTimes(click);
+        expect(seek).toHaveBeenLastCalledWith({
+          ...fence,
+          documentRevision: f.session.read().revision,
+          type: 'seek',
+          positionBeat: 4,
+          fromRenderStart: true,
+        });
+      }
+      expect(f.history.read()).toMatchObject({ length: 1, undoLabel: 'Set Render Start Time' });
+      await act(async () => executeProjectUndo());
+      expect(f.session.read().data!.getRenderStartTime()).toBe(0);
+      expect(f.history.isDirty()).toBe(false);
+      await act(async () => executeProjectRedo());
+      expect(f.session.read().data!.getRenderStartTime()).toBe(4);
+      mouse(ruler, 'mousedown', 40);
+      mouse(window, 'mousemove', 140);
+      mouse(window, 'mouseup', 140);
+      await f.flush();
+      expect(f.session.read().data!.getRenderEndTime()).toBe(7);
+      expect(seek).toHaveBeenCalledTimes(2);
+    } finally {
+      usePlaybackStore.setState({ sharedPlaybackStatus: previous });
+    }
+  });
 
   it.each(['marker', 'marker-move', 'ruler', 'tempo'] as const)(
     'commits %s as one action and restores content and identities on Undo/Redo',

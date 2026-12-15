@@ -330,9 +330,18 @@ let storeSet: any;
 
 let blueLiveGridStructureVersion = 0;
 const RUNTIME_SCORE_SEEK_HANDLER_SYMBOL = Symbol.for('blue.renderer.runtimeScoreSeekHandler');
-// Changed render starts follow canonical history, including gesture rollback. Only
-// an intentional same-position click needs a separate command after acceptance.
-const samePositionSeeks = new WeakMap<ProjectDocumentPatch, () => void>();
+export type CaptureRenderStartSeek = (
+  positionBeat: number,
+  changed: boolean,
+) => ((revision: number) => void) | undefined;
+
+// A newer click or range gesture supersedes any click still awaiting its receipt.
+let pendingRenderStartSeek:
+  | {
+      patch: ProjectDocumentPatch;
+      seek: (revision: number) => void;
+    }
+  | undefined;
 
 function normalizeMixerPatchIdentifiers(patch: MixerPatch): MixerPatch {
   switch (patch.type) {
@@ -474,14 +483,17 @@ function getProjectPatchQueue(): ProjectPatchQueue {
             ? { expectedRevision: context.expectedRevision }
             : {}),
         });
-        if (
-          !receipt.error &&
-          !receipt.oversizeProposal &&
-          receipt.sessionId === useProjectStore.getState().sessionId
-        ) {
-          patches.forEach((patch, index) => {
-            if (receipt.patchAccepted?.[index]) samePositionSeeks.get(patch)?.();
-          });
+        const pending = pendingRenderStartSeek;
+        const index = pending ? patches.indexOf(pending.patch) : -1;
+        if (pending && index >= 0) {
+          pendingRenderStartSeek = undefined;
+          if (
+            !receipt.error &&
+            !receipt.oversizeProposal &&
+            receipt.sessionId === useProjectStore.getState().sessionId &&
+            receipt.patchAccepted?.[index]
+          )
+            pending.seek(receipt.revision);
         }
         return receipt;
       },
@@ -623,11 +635,13 @@ export const __testAwaitPendingPatches = async (): Promise<void> => {
 };
 
 export const __testClearPendingPatches = (): void => {
+  pendingRenderStartSeek = undefined;
   getProjectPatchQueue().clearPending();
 };
 
 function resetTransientProjectMutationState(): void {
   blueLiveGridStructureVersion += 1;
+  pendingRenderStartSeek = undefined;
   getProjectPatchQueue().reset(0);
 }
 
@@ -768,6 +782,7 @@ function applyProjectInfoToState(
     const preservesPendingSession = incomingSessionId === queue.getSessionId();
     if (!preservesPendingSession) {
       blueLiveGridStructureVersion += 1;
+      pendingRenderStartSeek = undefined;
       queue.reset(incomingSessionId);
       useLayerSelectionStore.getState().clear();
     } else if (
@@ -1414,18 +1429,16 @@ export const useProjectStore = create<ProjectState & ProjectActions>()((set, get
         clojureFieldIntent,
       );
 
-      if (
-        normalizedPatch.transport?.renderStartTime === previousRenderStartTime &&
-        (!metadata?.phase || metadata.phase === 'single')
-      ) {
+      const start = normalizedPatch.transport?.renderStartTime;
+      if (start !== undefined) {
         const captureSeek = (
-          globalThis as unknown as Record<
-            symbol,
-            ((positionBeat: number) => (() => void) | undefined) | undefined
-          >
+          globalThis as unknown as Record<symbol, CaptureRenderStartSeek | undefined>
         )[RUNTIME_SCORE_SEEK_HANDLER_SYMBOL];
-        const seek = captureSeek?.(previousRenderStartTime);
-        if (seek) samePositionSeeks.set(normalizedPatch, seek);
+        const seek =
+          !metadata?.phase || metadata.phase === 'single'
+            ? captureSeek?.(start, start !== previousRenderStartTime)
+            : undefined;
+        pendingRenderStartSeek = seek ? { patch: normalizedPatch, seek } : undefined;
       }
     },
 

@@ -121,6 +121,8 @@ interface Graph {
   performance?: ProjectPerformance;
   /** Last confirmed publication. The UI poll can still describe an earlier score. */
   confirmedRevision?: bigint;
+  /** Play installs a range end on the running clock independently of Score edits. */
+  boundedPlayRun?: bigint;
   /** Audio readers and mixer buses belong to the original engine generation. */
   readonly startupTrackIds: readonly string[];
   orchestraActions?: AppliedOrchestraAction[];
@@ -1279,10 +1281,14 @@ export class SharedProjectPlayback {
             },
       );
       if (!admitted(result)) return false;
-      playing =
-        result.code === 'applied' ||
-        (await this.awaitControl(graph, result.identity)).code === 'applied';
-      if (playing) await this.coordinator.refresh(fence);
+      const confirmed =
+        result.code === 'applied' ? result : await this.awaitControl(graph, result.identity);
+      playing = confirmed.code === 'applied';
+      if (playing) {
+        if (confirmed.kind === 'play' && prepared.bounded && !stockScore)
+          graph.boundedPlayRun = confirmed.runToken;
+        await this.coordinator.refresh(fence);
+      }
       return playing;
     } finally {
       this.playbackStarts.delete(fence);
@@ -1388,6 +1394,14 @@ export class SharedProjectPlayback {
     requireObservedIntent = false,
   ): Promise<ClipPlaybackResult> {
     const status = this.status();
+    // The receipt names the canonical edit. Its audio revision can already have
+    // advanced before the renderer receives the matching status notification.
+    if (request.type === 'seek' && request.fromRenderStart && status.fence) {
+      if (this.deps.readProject().data?.getRenderStartTime() !== request.positionBeat)
+        return failed('The render start changed before playback could seek.');
+      if (BigInt(request.appliedRevision) < BigInt(status.fence.appliedRevision))
+        request = { ...request, appliedRevision: status.fence.appliedRevision };
+    }
     if (
       status.fence === null ||
       Object.entries(status.fence).some(
@@ -1642,13 +1656,24 @@ export class SharedProjectPlayback {
         return failed(state?.diagnostic ?? 'Project audio is unavailable.');
       if (graph.prepared.liveOnly)
         return failed('Turn Live-only Project Audio off before starting Score or Clips.');
+      const renderStartSeek = request.type === 'seek' && request.fromRenderStart;
+      if (renderStartSeek) {
+        if (graph.prepared.scoreSource === 'csound')
+          return failed(
+            'Render start saved. This project plays the full Score in Csound. Press Stop, then Play to start there.',
+          );
+        await this.whenEditsSettled();
+        if (!intent.current() || this.graph !== graph)
+          return failed('A newer playback request replaced this action.');
+      }
       const native = await graph.handle.read();
       if (this.graph !== graph || native.runToken.toString() !== request.runToken)
         return failed('The musical run changed. Use the current playback controls.');
       if (intent.targets.length && !intent.targets.some((trackId) => intent.current(trackId)))
         return failed('A newer playback request replaced this action.');
       if (
-        ['return-track', 'return-now', 'return-all', 'join-score'].includes(request.type) &&
+        (renderStartSeek ||
+          ['return-track', 'return-now', 'return-all', 'join-score'].includes(request.type)) &&
         graph.scoreDocumentRevision !== request.documentRevision
       ) {
         const issue = graph.scoreIssue;
@@ -1677,6 +1702,12 @@ export class SharedProjectPlayback {
         return admitted(result) ? succeeded : failed(resultReason(result));
       }
       if (request.type === 'pause' || request.type === 'resume' || request.type === 'seek') {
+        const clearEnd =
+          renderStartSeek && !graph.prepared.bounded && graph.boundedPlayRun === native.runToken;
+        if (clearEnd && !this.deps.bridge()?.getClient()?.supportsRuntimeScoreSharedClearEnd())
+          return failed(
+            'This Blue Engine cannot clear the playing range. Press Stop, then Play to use the new render start.',
+          );
         let commandState = native;
         if (request.type === 'seek' && !intent.current())
           return failed('A newer Seek replaced this request.');
@@ -1694,7 +1725,11 @@ export class SharedProjectPlayback {
           fence,
           commandState,
           request.type === 'seek'
-            ? { kind: 'seek', positionBeat: request.positionBeat }
+            ? {
+                kind: 'seek',
+                positionBeat: request.positionBeat,
+                ...(clearEnd && { clearBoundedEnd: true as const }),
+              }
             : { kind: request.type },
         );
         return admitted(result) ? succeeded : failed(resultReason(result));

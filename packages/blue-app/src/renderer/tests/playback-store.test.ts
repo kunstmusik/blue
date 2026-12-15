@@ -15,11 +15,17 @@ import {
   __testResetPlaybackSessionWatermark,
   type PlaybackLifecycle,
 } from '../stores/playback-store';
-import { createEmptyProjectEditorSnapshot } from '../../shared/project-editor';
+import {
+  createEmptyProjectEditorSnapshot,
+  type ProjectDocumentCommitReceipt,
+} from '../../shared/project-editor';
+import type { SharedPlaybackStatus } from '../../shared/clip-playback';
 import { useProjectStore } from '../stores/project-store';
 import type { RuntimeScorePlaybackStatus } from '../../shared/runtime-score-playback';
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+vi.mock('sonner', () => ({
+  toast: { error: vi.fn(), getToasts: () => [], dismiss: vi.fn() },
+}));
 
 it('reports playback errors from the engine status and IPC with one toast ID', () => {
   const playback = usePlaybackStore.getState();
@@ -67,10 +73,14 @@ it('preserves an active audition through a partial internal restart (T052)', () 
   });
 });
 
-function seedProject(renderStartTime = 8): void {
+function seedProject(
+  renderStartTime = 8,
+  identity?: { documentId: string; sessionId: number },
+): void {
   const snapshot = createEmptyProjectEditorSnapshot();
 
   useProjectStore.getState().setProjectInfo({
+    ...identity,
     title: 'Playback Test',
     author: 'Test Author',
     sampleRate: '44100',
@@ -1952,5 +1962,137 @@ describe('Runtime Score status projection', () => {
     useProjectStore.getState().rewindToStart();
     await playback.seekRuntimeScore(4);
     expect(control).not.toHaveBeenCalled();
+  });
+});
+
+describe('shared playback render-start seeks', () => {
+  function fixture(transport: SharedPlaybackStatus['transport'] = 'playing') {
+    const identity = { documentId: 'shared-ruler', sessionId: 20 };
+    seedProject(8, identity);
+    const fence = {
+      ...identity,
+      documentRevision: 4,
+      generation: '2',
+      runToken: '3',
+      appliedRevision: '1',
+    };
+    const status: SharedPlaybackStatus = {
+      sequence: '1',
+      available: true,
+      fence,
+      desired: 'alwaysOn',
+      effective: 'alwaysOn',
+      readiness: 'ready',
+      transport,
+      scoreParticipating: true,
+      positionBeat: 12,
+      tracks: [],
+    };
+    const { acceptSharedPlaybackStatus: publish } = usePlaybackStore.getState();
+    publish(status);
+    const seek = vi.fn().mockResolvedValue({ ok: true });
+    window.blueAPI.requestSharedPlayback = seek;
+    const commit = playbackApi().commitProjectDocumentPatches;
+    const receipt = (
+      revision: number,
+      { changed = true, accepted = true } = {},
+    ): ProjectDocumentCommitReceipt => ({
+      ...identity,
+      revision,
+      changed,
+      patchAccepted: [accepted],
+    });
+    const click = (positionBeat: number) =>
+      useProjectStore
+        .getState()
+        .applyProjectDocumentPatch(
+          { transport: { renderStartTime: positionBeat, renderEndTime: -1 } },
+          { label: 'Set Render Start Time', phase: 'single' },
+        );
+    const flush = () => useProjectStore.getState().flushPendingPatches();
+    const expectedSeek = (positionBeat: number, revision: number) => ({
+      ...fence,
+      documentRevision: revision,
+      type: 'seek',
+      positionBeat,
+      fromRenderStart: true,
+    });
+    return { status, fence, publish, commit, receipt, click, flush, seek, expectedSeek };
+  }
+
+  it.each(['playing', 'paused'] as const)(
+    'seeks after an accepted changed click and an accepted repeated click while %s',
+    async (transport) => {
+      const { status, fence, publish, commit, receipt, click, flush, seek, expectedSeek } =
+        fixture(transport);
+      const pending = Promise.withResolvers<ProjectDocumentCommitReceipt>();
+      commit.mockReturnValueOnce(pending.promise);
+      await click(14);
+      expect(useProjectStore.getState().transport.renderStartTime).toBe(14);
+      const settled = flush();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(commit).toHaveBeenCalledTimes(1);
+      expect(seek).not.toHaveBeenCalled();
+      pending.resolve(receipt(5));
+      await settled;
+      expect(seek).toHaveBeenCalledExactlyOnceWith(expectedSeek(14, 5));
+
+      publish({
+        ...status,
+        sequence: '2',
+        fence: { ...fence, documentRevision: 5 },
+        positionBeat: 19,
+      });
+      commit.mockResolvedValueOnce(receipt(5, { changed: false }));
+      await click(14);
+      await flush();
+      expect(seek.mock.calls).toEqual([[expectedSeek(14, 5)], [expectedSeek(14, 5)]]);
+    },
+  );
+
+  it.each([8, 14])(
+    'does not seek when the canonical click at beat %s is rejected',
+    async (beat) => {
+      const { commit, receipt, click, flush, seek } = fixture();
+      commit.mockResolvedValueOnce(receipt(4, { changed: false, accepted: false }));
+      await click(beat);
+      await flush();
+      expect(commit).toHaveBeenCalledTimes(1);
+      expect(seek).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not seek in a replacement musical run when an old click settles', async () => {
+    const { status, fence, publish, commit, receipt, click, flush, seek } = fixture();
+    const pending = Promise.withResolvers<ProjectDocumentCommitReceipt>();
+    commit.mockReturnValueOnce(pending.promise);
+    await click(8);
+    const settled = flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(commit).toHaveBeenCalledTimes(1);
+    publish({ ...status, sequence: '2', transport: 'stopped' });
+    publish({ ...status, sequence: '3', fence: { ...fence, runToken: '4' }, positionBeat: 1 });
+    pending.resolve(receipt(4, { changed: false }));
+    await settled;
+    expect(seek).not.toHaveBeenCalled();
+  });
+
+  it('seeks only the latest click if it replaces a click with an outstanding commit', async () => {
+    const { commit, receipt, click, flush, seek, expectedSeek } = fixture();
+    const first = Promise.withResolvers<ProjectDocumentCommitReceipt>();
+    const second = Promise.withResolvers<ProjectDocumentCommitReceipt>();
+    commit.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await click(14);
+    const settled = flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(commit).toHaveBeenCalledTimes(1);
+    await click(16);
+    first.resolve(receipt(5));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(seek).not.toHaveBeenCalled();
+    second.resolve(receipt(6));
+    await settled;
+    expect(seek).toHaveBeenCalledExactlyOnceWith(expectedSeek(16, 6));
   });
 });

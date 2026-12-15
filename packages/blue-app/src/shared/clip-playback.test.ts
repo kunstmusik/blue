@@ -26,6 +26,10 @@ describe('clip-playback shared contract validators', () => {
       runToken: '4',
       appliedRevision: '5',
     };
+    const seek = { ...fence, type: 'seek', positionBeat: 4 };
+    expect(isSharedPlaybackIntent(seek)).toBe(true);
+    expect(isSharedPlaybackIntent({ ...seek, fromRenderStart: true })).toBe(true);
+    expect(isSharedPlaybackIntent({ ...seek, fromRenderStart: 'true' })).toBe(false);
     const launch = { ...fence, type: 'launch', sceneId: 'fill' };
     expect(isSharedPlaybackIntent(launch)).toBe(true);
     expect(isSharedPlaybackIntent({ ...launch, trackId: 'bass' })).toBe(false);

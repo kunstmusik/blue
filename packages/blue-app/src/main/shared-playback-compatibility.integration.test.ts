@@ -127,7 +127,7 @@ function harness(
   >[0]['registerRuntimePerformance'],
   preparationOptions: Pick<
     ConstructorParameters<typeof SharedProjectPlayback>[0],
-    'sampleDirectory' | 'prepareLiveOnly'
+    'sampleDirectory' | 'prepareLiveOnly' | 'prepareStockScore'
   > = {},
 ) {
   const filename = join(directory, 'compatibility.blue');
@@ -1616,6 +1616,162 @@ it.runIf(Boolean(requireStock || sidecar)).each(lifetimes)(
       await app.dispose();
     }
   },
+);
+
+async function commitRenderStart(
+  project: ProjectSession,
+  shared: SharedProjectPlayback,
+  positionBeat: number,
+) {
+  const history = new ProjectHistory({
+    session: project,
+    publishUpdated: () => shared.onProjectEdit(),
+  });
+  const context = new MockHistoryContext('score-ruler');
+  const before = shared.status().fence!;
+  const edit = context.nextCommitRequest(
+    before.documentId,
+    before.documentRevision,
+    'Set Render Start Time',
+    [{ transport: { renderStartTime: positionBeat, renderEndTime: -1 } }],
+  );
+  expect(await history.commit(edit)).toMatchObject({ status: 'committed' });
+  return {
+    ...before,
+    documentRevision: project.read().revision,
+    type: 'seek',
+    positionBeat,
+    fromRenderStart: true,
+  } as const;
+}
+
+it.runIf(Boolean(requireStock || sidecar)).each(lifetimes)(
+  'seeks from a newly committed render start without replacing the active run in %s',
+  async (lifetime) => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const data = roundTripFixture();
+    if (lifetime === 'alwaysOn') data.setRenderEndTime(2);
+    const { project, shared, selectLifetime, dispose } = harness(data, bridge, service, () => true);
+    try {
+      await selectLifetime(lifetime);
+      expect(await shared.play(), shared.status().reason).toBe(true);
+      expect(shared.status().transport).toBe('playing');
+      const before = shared.status().fence!;
+      const session = bridge.getActiveSession();
+      const control = vi.spyOn(bridge.getClient()!, 'controlRuntimeScoreShared');
+
+      const request = await commitRenderStart(project, shared, 4);
+      const { positionBeat, documentRevision: revision } = request;
+
+      // Dispatch once while the accepted document is still being reconciled.
+      expect(await shared.command(request)).toEqual({ ok: true });
+      await shared.whenEditsSettled();
+      await vi.waitFor(() => {
+        expect(shared.status().fence!.appliedRevision).toBe((BigInt(revision) + 1n).toString());
+      });
+      expect(shared.status().fence!.appliedRevision).not.toBe(before.appliedRevision);
+      expect(shared.status().fence!.runToken).toBe(before.runToken);
+
+      // Dispatch again with the original observed applied revision, after the
+      // new revision is known to be installed.
+      expect(await shared.command(request)).toEqual({ ok: true });
+      await vi.waitFor(async () => {
+        const observed = (await shared.observe())!;
+        expect(observed.beat).toBeGreaterThanOrEqual(positionBeat);
+        expect(
+          observed.records.filter(
+            ({ result }) => result.kind === 'seek' && result.code === 'applied',
+          ),
+        ).toHaveLength(2);
+      });
+      const seeks = control.mock.calls
+        .map(([command]) => command)
+        .filter(({ kind }) => kind === 'seek');
+      expect(seeks).toHaveLength(2);
+      if (lifetime === 'alwaysOn') expect(seeks[0]).toHaveProperty('clearBoundedEnd', true);
+      else expect(seeks[0]).not.toHaveProperty('clearBoundedEnd');
+      for (const command of seeks) {
+        expect(command).toMatchObject({
+          kind: 'seek',
+          positionBeat,
+          requiredAppliedRevision: BigInt(revision) + 1n,
+          runToken: BigInt(before.runToken),
+        });
+      }
+      expect(bridge.getActiveSession()).toBe(session);
+
+      // A generic Seek still uses the exact observed revision. The render
+      // start exception also requires the current authored target.
+      expect(
+        await shared.command({ ...before, documentRevision: revision, type: 'seek', positionBeat }),
+      ).toMatchObject({ ok: false });
+      expect(await shared.command({ ...request, positionBeat: positionBeat + 1 })).toMatchObject({
+        ok: false,
+      });
+      expect(
+        await shared.command({ ...request, documentRevision: before.documentRevision }),
+      ).toMatchObject({
+        ok: false,
+      });
+      expect(control.mock.calls.filter(([command]) => command.kind === 'seek')).toHaveLength(2);
+
+      if (lifetime === 'alwaysOn') {
+        expect(await shared.stop()).toBe(true);
+        expect(await shared.play()).toBe(true);
+        expect(bridge.getActiveSession()).toBe(session);
+        expect(shared.status().fence!.runToken).not.toBe(before.runToken);
+        expect(await shared.command(request)).toMatchObject({ ok: false });
+        expect(control.mock.calls.filter(([command]) => command.kind === 'seek')).toHaveLength(2);
+      }
+    } finally {
+      await dispose();
+    }
+  },
+  15_000,
+);
+
+it.runIf(Boolean(requireStock || sidecar))(
+  'preserves complete Csound Score playback and explains how to use the new render start',
+  async () => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const { data } = createProjectPerformanceFixture({ kind: 'stock-only' });
+    data.getGlobalOrcSco().setGlobalSco('i1 0 64 220 0.03125');
+    data.setRenderEndTime(64);
+    const prepareStockScore = vi.fn(async (snapshot: BlueData) => snapshot.toRealtimePlaybackCSD());
+    const { project, shared, selectLifetime, dispose } = harness(
+      data,
+      bridge,
+      service,
+      () => true,
+      undefined,
+      { prepareStockScore },
+    );
+    try {
+      await selectLifetime('renderOnPlay');
+      expect(await shared.play(), shared.status().reason).toBe(true);
+      expect(prepareStockScore).toHaveBeenCalledOnce();
+      expect(shared.status()).toMatchObject({ transport: 'playing', inputReady: false });
+      const before = shared.status().fence!;
+      const session = bridge.getActiveSession();
+      const control = vi.spyOn(bridge.getClient()!, 'controlRuntimeScoreShared');
+
+      const request = await commitRenderStart(project, shared, 12);
+      const { positionBeat } = request;
+      expect(await shared.command(request)).toMatchObject({ ok: false, reason: /stop.*play/i });
+      expect(project.read().data?.getRenderStartTime()).toBe(positionBeat);
+      expect(shared.status().transport).toBe('playing');
+      expect(shared.status().fence!.runToken).toBe(before.runToken);
+      expect(bridge.getActiveSession()).toBe(session);
+      expect(control.mock.calls.every(([command]) => command.kind !== 'seek')).toBe(true);
+    } finally {
+      await dispose();
+    }
+  },
+  15_000,
 );
 
 it.runIf(Boolean(requireStock || sidecar))(

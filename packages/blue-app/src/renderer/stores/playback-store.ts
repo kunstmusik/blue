@@ -16,7 +16,11 @@ import {
   isTerminalRuntimeScoreTransport,
   type RuntimeScorePlaybackStatus,
 } from '../../shared/runtime-score-playback';
-import { getProjectDocumentId, useProjectStore } from './project-store';
+import {
+  type CaptureRenderStartSeek,
+  getProjectDocumentId,
+  useProjectStore,
+} from './project-store';
 import { requestSharedPlayback } from '../hooks/use-shared-playback';
 
 function showPlaybackError(message?: string): void {
@@ -859,7 +863,10 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     return outcome;
   };
 
-  const dispatchRuntimeSeekControl = async (positionBeat: number): Promise<void> => {
+  const dispatchRuntimeSeekControl = async (
+    positionBeat: number,
+    renderStartRevision?: number,
+  ): Promise<void> => {
     if (typeof positionBeat !== 'number' || !Number.isFinite(positionBeat) || positionBeat < 0) {
       return;
     }
@@ -874,7 +881,14 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       const toastId = 'shared-playback-seek-error';
       if (toast.getToasts().some(({ id }) => id === toastId)) toast.dismiss(toastId);
       try {
-        await requestSharedPlayback(fence, { type: 'seek', positionBeat });
+        if (renderStartRevision === undefined) {
+          await requestSharedPlayback(fence, { type: 'seek', positionBeat });
+        } else {
+          await requestSharedPlayback(
+            { ...fence, documentRevision: renderStartRevision },
+            { type: 'seek', positionBeat, fromRenderStart: true },
+          );
+        }
       } catch (error) {
         if (attempt === sharedSeekAttempt && isCurrentSharedRun(fence)) {
           toast.error('Could not seek playback', {
@@ -885,6 +899,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       }
       return;
     }
+    if (renderStartRevision !== undefined) return;
     const status = get().runtimeScoreStatus;
     if (status?.path !== 'runtime' || isTerminalRuntimeScoreTransport(status.transport)) {
       return;
@@ -916,6 +931,30 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     ) {
       set({ runtimeControlError: message });
     }
+  };
+
+  (globalThis as unknown as Record<symbol, CaptureRenderStartSeek>)[
+    Symbol.for('blue.renderer.runtimeScoreSeekHandler')
+  ] = (positionBeat, changed) => {
+    const { runtimeScoreStatus: status, sharedPlaybackStatus: shared } = get();
+    if (
+      shared?.available &&
+      shared.fence &&
+      (shared.transport === 'playing' || shared.transport === 'paused')
+    ) {
+      const expected = shared.fence;
+      return (revision) => {
+        if (isCurrentSharedRun(expected)) void dispatchRuntimeSeekControl(positionBeat, revision);
+      };
+    }
+    // Standalone Runtime Score already reanchors changed starts on publication.
+    if (changed || status?.path !== 'runtime' || isTerminalRuntimeScoreTransport(status.transport))
+      return;
+    return () => {
+      if (get().runtimeScoreStatus?.sessionId === status.sessionId) {
+        void get().seekRuntimeScore(positionBeat);
+      }
+    };
   };
 
   return {
@@ -1677,35 +1716,3 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     },
   };
 });
-
-(globalThis as unknown as Record<symbol, (positionBeat: number) => (() => void) | undefined>)[
-  Symbol.for('blue.renderer.runtimeScoreSeekHandler')
-] = (positionBeat) => {
-  const { runtimeScoreStatus: status, sharedPlaybackStatus: shared } = usePlaybackStore.getState();
-  if (
-    shared?.available &&
-    shared.fence &&
-    (shared.transport === 'playing' || shared.transport === 'paused')
-  ) {
-    const expected = shared.fence;
-    return () => {
-      const playback = usePlaybackStore.getState();
-      const latest = playback.sharedPlaybackStatus;
-      const current = latest?.fence;
-      if (
-        latest?.available &&
-        current?.generation === expected.generation &&
-        current.runToken === expected.runToken &&
-        current.documentId === expected.documentId
-      )
-        void playback.seekRuntimeScore(positionBeat);
-    };
-  }
-  if (status?.path !== 'runtime' || isTerminalRuntimeScoreTransport(status.transport)) return;
-  return () => {
-    const playback = usePlaybackStore.getState();
-    if (playback.runtimeScoreStatus?.sessionId === status.sessionId) {
-      void playback.seekRuntimeScore(positionBeat);
-    }
-  };
-};

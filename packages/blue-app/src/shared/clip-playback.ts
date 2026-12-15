@@ -38,7 +38,7 @@ export type SharedPlaybackIntent = SharedPlaybackFence &
     | { type: 'launch'; sceneId: string; clipId?: string }
     | { type: 'stop-track'; trackId: string }
     | { type: 'stop-clip'; trackId: string; clipId: string; instanceId: string }
-    | { type: 'seek'; positionBeat: number }
+    | { type: 'seek'; positionBeat: number; fromRenderStart?: true }
   );
 
 export interface SharedPlaybackTrackStatus {
@@ -158,7 +158,8 @@ export function isSharedPlaybackIntent(value: unknown): value is SharedPlaybackI
       return keys();
     case 'seek':
       return (
-        keys('positionBeat') &&
+        keys('positionBeat', 'fromRenderStart') &&
+        (request.fromRenderStart === undefined || request.fromRenderStart === true) &&
         typeof request.positionBeat === 'number' &&
         Number.isFinite(request.positionBeat) &&
         request.positionBeat >= 0
