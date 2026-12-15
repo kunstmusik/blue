@@ -96,5 +96,6 @@ type PianoRollTypeSpecificPatch = Partial<{
 Notes:
 
 - Canvas selection, viewport position, paste target, and in-progress drag state are renderer-local and are not canonical patches.
+- The note canvas defines the vertical scroll range shared with the pitch header. MIDI spans 128 rows with a partial octave at the top. Frequency and PCH modes span 16 octaves at the configured scale size. Decorative grid layers stay within that range.
 - Clipboard and undo state remain local helpers; undo and redo replay canonical restore patches built from the flat payload snapshot.
 - The completed slice currently advertises `deferredCapabilities: []` for the claimed subset. Any future exclusions should be added there instead of being implied silently.

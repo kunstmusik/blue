@@ -1,3 +1,4 @@
+import '../styles/index.css';
 import { EditorView } from '@codemirror/view';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -196,6 +197,34 @@ describe('Piano Roll audition in a workbench window', () => {
       );
     });
   }
+
+  it('keeps the lowest MIDI pitch visible at the bottom of the scroll range', async () => {
+    const { noteCanvas } = render();
+    const viewport = noteCanvas.parentElement!;
+    const lowestPitch = host.querySelector<HTMLButtonElement>('[aria-label="Audition pitch C 0"]')!;
+    const pitchViewport = lowestPitch.closest('[aria-label="Piano Roll pitch keys"]')!
+      .parentElement!.parentElement!;
+    expect(viewport.clientHeight).toBeGreaterThan(0);
+    expect(viewport.clientHeight).toBeLessThan(noteCanvas.offsetHeight);
+
+    await act(async () => {
+      await new Promise((resolve) => hostWin.requestAnimationFrame(resolve));
+    });
+    // Scroll again after rendering the rows near the bottom, where octave
+    // backgrounds used to increase scrollHeight beyond the MIDI range.
+    for (let step = 0; step < 2; step++) {
+      await act(async () => {
+        viewport.scrollTop = viewport.scrollHeight;
+        viewport.dispatchEvent(new hostWin.Event('scroll'));
+        await new Promise((resolve) => hostWin.requestAnimationFrame(resolve));
+      });
+    }
+    expect(viewport.scrollTop).toBe(noteCanvas.offsetHeight - viewport.clientHeight);
+    const pitchBounds = lowestPitch.getBoundingClientRect();
+    const viewportBounds = pitchViewport.getBoundingClientRect();
+    expect(pitchBounds.top).toBeGreaterThanOrEqual(viewportBounds.top);
+    expect(pitchBounds.bottom).toBeLessThanOrEqual(viewportBounds.bottom);
+  });
 
   it('plays header keys by pointer and keyboard with no history entries', () => {
     const { header } = render();

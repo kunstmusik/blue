@@ -348,14 +348,17 @@ export default function PianoRollCanvas({
 
   const octaveBackgrounds = useMemo(() => {
     const backgrounds: Array<{ key: number; y: number; h: number; dark: boolean }> = [];
-    const octaveHeight = (isMidi ? 12 : numDegrees) * noteHeight;
-    for (let i = 0; i < OCTAVES; i++) {
-      const y = (OCTAVES - 1 - i) * octaveHeight;
-      if (y + octaveHeight < viewMinY || y > viewMaxY) continue;
-      backgrounds.push({ key: i, y, h: octaveHeight, dark: i % 2 === 0 });
+    const octaveHeight = numDegrees * noteHeight;
+    for (let bottom = canvasHeight; bottom > 0; bottom -= octaveHeight) {
+      // MIDI has a partial octave at the top. Align the bands to the
+      // lowest pitch and keep each band inside the canvas.
+      const y = Math.max(0, bottom - octaveHeight);
+      if (bottom < viewMinY || y > viewMaxY) continue;
+      const octave = (canvasHeight - bottom) / octaveHeight;
+      backgrounds.push({ key: octave, y, h: bottom - y, dark: octave % 2 === 0 });
     }
     return backgrounds;
-  }, [isMidi, numDegrees, noteHeight, viewMinY, viewMaxY]);
+  }, [canvasHeight, numDegrees, noteHeight, viewMinY, viewMaxY]);
 
   const snapLines = useMemo(() => {
     if (!snapEnabled || snapBeats <= 0 || pixelSecond <= 0) return [];
@@ -381,11 +384,11 @@ export default function PianoRollCanvas({
     const endRow =
       noteHeight > 0 ? Math.min(totalRows, Math.ceil(viewMaxY / noteHeight)) : totalRows;
     for (let i = startRow; i <= endRow; i++) {
-      const isOctave = isMidi ? i % 12 === 0 : i % numDegrees === 0;
+      const isOctave = (totalRows - i) % numDegrees === 0;
       lines.push({ key: i, y: i * noteHeight, isOctave });
     }
     return lines;
-  }, [totalRows, noteHeight, numDegrees, isMidi, viewMinY, viewMaxY]);
+  }, [totalRows, noteHeight, numDegrees, viewMinY, viewMaxY]);
 
   const positionVisibleNote = useCallback(
     (index: number, note: NoteSnapshot) => {
@@ -439,7 +442,7 @@ export default function PianoRollCanvas({
   return (
     <div
       ref={canvasRef}
-      className="relative"
+      className="relative overflow-clip"
       style={{
         width: canvasWidth,
         height: canvasHeight,
