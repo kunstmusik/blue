@@ -1098,10 +1098,10 @@ bool CsoundEngine::readScore(const std::string &sco) {
     return false;
   }
 
-  // A 7.0 cold mixer can exit while the lifecycle caller still sees
-  // running_. Confirm a live boundary before handing Csound the text.
-  // Startup has no performer and must remain synchronous.
-  const bool guardScore = !runtimeScore_ && performThread_.joinable() && liveMixer_ &&
+  // Both whole-CSD and non-shared Runtime Score can exit with the 7.0
+  // cold mixer's API lock held. Confirm a live boundary before submitting
+  // text. Startup has no performer and must remain synchronous.
+  const bool guardScore = performThread_.joinable() && liveMixer_ &&
       liveMixer_->hasColdBank() && CsoundLoader::csoundGetVersion() == 7000;
   std::optional<ProjectBoundary> boundary;
   if (guardScore) {

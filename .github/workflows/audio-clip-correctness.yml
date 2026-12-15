@@ -235,7 +235,7 @@ jobs:
             ),
             ...[
               'shared', 'stock', 'exit', 'stock-exit', 'sync-exit', 'stock-sync-exit', 'negative-exit',
-              'orchestra-exit', 'mixer-exit', 'ordinary-mixer-exit', 'ordinary-score-exit',
+              'orchestra-exit', 'mixer-exit', 'ordinary-mixer-exit', 'ordinary-score-exit', 'runtime-score-exit',
               'mixer-initializer-exit', 'mixer',
             ].map((mode) => 'ProjectEvaluate-' + mode),
           ];

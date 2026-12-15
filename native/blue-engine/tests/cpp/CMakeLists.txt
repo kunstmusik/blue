@@ -279,10 +279,10 @@ target_link_libraries(test_project_evaluate PRIVATE blue-audio-scheduling Boost:
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_project_evaluate PRIVATE dl)
 endif()
-foreach(mode shared stock exit stock-exit sync-exit stock-sync-exit negative-exit orchestra-exit mixer-exit ordinary-mixer-exit ordinary-score-exit mixer-initializer-exit mixer)
+foreach(mode shared stock exit stock-exit sync-exit stock-sync-exit negative-exit orchestra-exit mixer-exit ordinary-mixer-exit ordinary-score-exit runtime-score-exit mixer-initializer-exit mixer)
     add_test(NAME ProjectEvaluate-${mode} COMMAND test_project_evaluate ${mode})
     set_tests_properties(ProjectEvaluate-${mode} PROPERTIES
-        LABELS "integration;requires-csound" ENVIRONMENT "BLUE_SHARED_PLAYBACK_TEST_PROFILE=1"
+        LABELS "integration;requires-csound" ENVIRONMENT "BLUE_SHARED_PLAYBACK_TEST_PROFILE=1;BLUE_RUNTIME_SCORE_TEST_PROFILE=1"
         SKIP_RETURN_CODE 77 TIMEOUT 15)
 endforeach()
 

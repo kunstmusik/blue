@@ -358,7 +358,7 @@ void observeScore(csound::CSOUND *cs, const char *text, int async) {
   else submitScore(cs, text, async);
 }
 
-void ordinaryScoreExit() {
+void ordinaryScoreExit(bool runtime) {
   Fixture fixture;
   auto &engine = fixture.engine;
   performBlock = Loader::csoundPerformKsmps;
@@ -368,10 +368,28 @@ void ordinaryScoreExit() {
   std::future<bool> pending;
   struct ReleaseBlock { ~ReleaseBlock() { resumeExit = true; } } release;
   engine.setThreadPriorityElevationEnabled(false);
+  auto orchestra = mixerFixture() + "\ninstr ExitProbe\nexitnow 0\nendin\n";
+  if (runtime) {
+    orchestra = ";@blue-score-host-v1\n" + orchestra +
+        "instr 2\n;@blue-score-voice 2\n;@blue-score-end\nendin\n";
+  }
   require(engine.create() && engine.setOption("-+rtaudio=null -odac -d -m0") &&
-              engine.compileOrc(mixerFixture() + "\ninstr ExitProbe\nexitnow 0\nendin\n") &&
-              engine.readScore("i 1 0 -1\nf 0 z\n") && engine.start(),
-          "Could not start the ordinary Score fixture");
+              engine.compileOrc(orchestra) && engine.readScore("i 1 0 -1\nf 0 z\n"),
+          "Could not prepare the ordinary Score fixture");
+  if (runtime) {
+    const auto startup = engine.runtimeScoreStatus({});
+    const RuntimeScoreOwner owner{72, startup.owner.generation};
+    RuntimeScoreCandidate score;
+    score.owner = owner;
+    score.revision = 1;
+    score.endBeat = 64;
+    score.tempo = {{0, 60, false}};
+    require(engine.publishRuntimeScore(std::move(score)).code == RuntimeScoreResultCode::ADMITTED &&
+                engine.controlRuntimeScore({owner, 1, 1, RuntimeScoreCommandKind::PLAY, 0}).code ==
+                    RuntimeScoreResultCode::ADMITTED,
+            "Could not admit the non-shared Runtime Score");
+  }
+  require(engine.start(), "Could not start the ordinary Score fixture");
   require(engine.readScore("i \"ExitProbe\" 0 1\n"), "Rejected live input on a healthy mixer");
   waitFor([] { return exiting.load(); }, "Live Score did not reach its exit block");
   if (Loader::csoundGetVersion() == 7000) {
@@ -385,8 +403,9 @@ void ordinaryScoreExit() {
   if (Loader::csoundGetVersion() == 7000) {
     require(!engine.readScore("i 1 0 1\n") && !sentAfterExit,
             "Score reached Csound after the performer exited");
-    require(!engine.compileOrc("instr 9\nendin\n") && !engine.getStateSnapshot().engineCreated,
-            "Recompilation reused a failed instance after joining its performer");
+    if (!runtime)
+      require(!engine.compileOrc("instr 9\nendin\n") && !engine.getStateSnapshot().engineCreated,
+              "Recompilation reused a failed instance after joining its performer");
   }
   engine.destroy();
   require(engine.create(), "Ordinary Score exit prevented engine replacement");
@@ -466,9 +485,9 @@ int main(int argc, char **argv) {
     else if (mode == "stock-sync-exit") synchronousExit(true);
     else if (mode == "negative-exit") synchronousExit(false, true);
     else if (mode == "orchestra-exit") competingExit(ExitCase::Orchestra);
-    else if (mode == "ordinary-score-exit") {
+    else if (mode == "ordinary-score-exit" || mode == "runtime-score-exit") {
       if (!liveMixerHostBuilt()) return 77;
-      ordinaryScoreExit();
+      ordinaryScoreExit(mode == "runtime-score-exit");
     }
     else if (mode == "mixer-initializer-exit") {
       if (!liveMixerHostBuilt()) return 77;
