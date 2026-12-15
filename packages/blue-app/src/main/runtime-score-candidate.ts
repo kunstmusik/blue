@@ -460,7 +460,7 @@ export function qualifySharedPlaybackOrchestra({
       `Shared playback is unavailable because the orchestra uses ${unsupported.replace(/\s/g, '')}. You can play Score or Clips separately.`,
     );
   }
-  // A Live-only host starts the generated helpers without playing the timeline.
+  // A fixed layout starts generated helpers independently of the timeline.
   // Consume each exact note once, including for named instruments.
   const pendingHelpers = new Set(liveOnlyAlwaysOnNotes);
   let pinnedMixer = liveOrchestra?.mixerAddress;

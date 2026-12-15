@@ -126,7 +126,8 @@ export type RenderCsdResult = {
   liveOrchestra?: LiveOrchestraPlan;
   /** Reason a requested live Orchestra layout fell back to the ordinary startup program. */
   liveOrchestraUnavailable?: string;
-  /** Exact generated always-on instrument notes for Live-only startup, excluding authored Score events. */
+  /** Exact generated always-on notes left in the startup Score of a shared or Live-only host.
+   * Excludes authored events and helpers started by the Live Orchestra clock. */
   liveOnlyAlwaysOnNotes?: readonly string[];
   /** Stable effect channels driven by stock Score parameter instruments in this shared session. */
   sharedEffectAutomation?: readonly string[];
@@ -219,7 +220,7 @@ interface StandardCSDState {
   liveMixer?: LiveMixerCompileOptions;
   liveOrchestra?: LiveOrchestraCompileOptions;
   orchestraNotes?: NoteList;
-  readonly liveOrchestraHelpers: Set<number>;
+  readonly sharedHelperIds: Set<number>;
   effectBindings?: ReturnType<typeof prepareLiveMixerBindings>;
   performedMixer?: PerformedMixerProgram;
   clonedArrangement: Arrangement;
@@ -324,7 +325,7 @@ function createStandardCSDState(
     liveOnly,
     midiInstrumentTargets,
     sharedAutomationTargets: [],
-    liveOrchestraHelpers: new Set(),
+    sharedHelperIds: new Set(),
     liveMixer: clonedMixer.isEnabled() ? liveMixer : undefined,
     liveOrchestra,
     clonedArrangement,
@@ -672,7 +673,7 @@ function prepareStandardCSDOrchestraInputs(
     const sourceId = compileData.getInstrSourceId(instrument);
     if (sourceId && /^\d+$/.test(sourceId)) {
       const instrId = clonedArrangement.addInstrumentAtEnd(instrument);
-      if (state.liveOrchestra) state.liveOrchestraHelpers.add(instrId);
+      if (state.sharedPlayback) state.sharedHelperIds.add(instrId);
       addScoreNote(blueData, alwaysOnNotes, `i${instrId} 0 ${globalDur}`);
     } else {
       const alwaysOnId = `${sourceId ?? 'unknown'}_alwaysOn`;
@@ -777,7 +778,7 @@ function prepareStandardCSDOrchestraInputs(
     allStringChannels,
     parameterMap,
     globalSco,
-    liveOnlyAlwaysOnNotes: state.liveOnly
+    liveOnlyAlwaysOnNotes: state.sharedPlayback
       ? alwaysOnNotes.map((note) => note.toScoreText())
       : undefined,
     mixerInstruments,
@@ -928,7 +929,7 @@ function buildOptionalLiveOrchestra(
     }
     for (const entry of compiled) {
       const fixedVoice = entry.assignment.instr instanceof BlueSynthBuilder;
-      if (fixedVoice || state.liveOrchestraHelpers.has(Number(entry.assignment.arrangementId))) {
+      if (fixedVoice || state.sharedHelperIds.has(Number(entry.assignment.arrangementId))) {
         qualifyFixedCode(entry.expanded, fixedVoice ? 'bsb' : 'dependency');
       }
     }
@@ -947,7 +948,7 @@ function buildOptionalLiveOrchestra(
     automationTargets: new Set(state.sharedAutomationTargets),
     trackInstrumentIds: state.compileData.getTrackInstrumentIds(),
     sourceId: (instrument) => state.compileData.getInstrSourceId(instrument),
-    alwaysOnTargets: state.liveOrchestraHelpers,
+    alwaysOnTargets: state.sharedHelperIds,
     mixer: clonedMixer.isEnabled(),
     coldSources: reservedLiveOrchestraSources.get(state.compileData),
     options,
@@ -998,8 +999,6 @@ function buildOptionalLiveOrchestra(
       `${JSON.stringify(layout.plan.inactivePublicIds)}\n` +
       buildStartupDependencySignature(state, inputs, scoreText, markers + layout.fixedBody),
   });
-  for (const logical of layout.helpers.keys())
-    compiledClipTargets.get(state.compileData)?.delete(logical);
   return { liveOrchestra, inputs, orc: markers + layout.body, scoreText };
 }
 
@@ -1065,6 +1064,9 @@ function assembleStandardCSDResult(
   if (namedTargets.length && state.reservedEndId && !liveOrchestra)
     orc += `\ninstr ${state.reservedEndId} ; reserved disk render end\nendin\n`;
   const numericTargets = compiledClipTargets.get(compileData);
+  // Generated inserts belong to the host even if the optional Orchestra layout
+  // could not move them. Neither Score nor Clips may trigger another instance.
+  for (const id of state.sharedHelperIds) numericTargets?.delete(id);
   const midiInstrumentTargets = state.midiInstrumentTargets.filter((target) =>
     String(target.runtimeInstrumentId)
       .split(',')
@@ -1112,9 +1114,12 @@ function assembleStandardCSDResult(
   return {
     result: {
       csdText,
-      ...(inputs.liveOnlyAlwaysOnNotes?.length && {
-        liveOnlyAlwaysOnNotes: inputs.liveOnlyAlwaysOnNotes,
-      }),
+      // The Live Orchestra clock owns relocated helpers and removes their
+      // startup statements. Plain layouts keep the exact generated notes.
+      ...(!liveOrchestra &&
+        inputs.liveOnlyAlwaysOnNotes?.length && {
+          liveOnlyAlwaysOnNotes: inputs.liveOnlyAlwaysOnNotes,
+        }),
       ...(state.sharedEffectAutomation && { sharedEffectAutomation: state.sharedEffectAutomation }),
       ...(inputs.liveMixer ? { liveMixer: inputs.liveMixer, startupDependencySignature } : {}),
       ...(liveOrchestra ? { liveOrchestra, startupDependencySignature } : {}),

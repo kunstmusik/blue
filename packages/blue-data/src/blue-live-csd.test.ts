@@ -317,6 +317,35 @@ describe('shared project audio preparation', () => {
     }
   });
 
+  it('accounts for ordinary shared helpers without exposing them as note targets', () => {
+    const data = createProjectWithInstrument();
+    for (const id of ['2', 'Pad']) {
+      const synth = new BlueSynthBuilder();
+      synth.setInstrumentText('aSignal init 0');
+      synth.setAlwaysOnInstrumentText('aMonitor init 0');
+      data.getArrangement().addInstrumentWithId(synth, id);
+    }
+    const score = new GenericScore();
+    score.setScoreText('i1 0 1 440 0.5');
+    (data.getScore()[0] as PolyObject)[0]!.push(score);
+    for (const liveOrchestra of [undefined, { coldSources: true }]) {
+      const prepared = prepareSharedScore(data, { liveOrchestra });
+      if (!prepared.eligible) throw new Error(prepared.reason);
+      expect(prepared.startup.liveOrchestra).toBeUndefined();
+      expect(prepared.startup.liveOnlyAlwaysOnNotes).toEqual([
+        'i3\t0.0\t-1',
+        'i"Pad_alwaysOn"\t0.0\t-1',
+      ]);
+      expect(prepared.instrumentNumbers.has(3)).toBe(false);
+      expect(prepared.startup.csdText).toMatch(/^;@blue-clip-targets 1 2$/m);
+    }
+    score.setScoreText('i3 0 1 440 0.5');
+    expect(prepareSharedScore(data)).toMatchObject({
+      eligible: false,
+      reason: expect.stringContaining('enabled instrument'),
+    });
+  });
+
   it('keeps Live-only helpers clear of the private disk end marker for named targets', async () => {
     const data = createProjectWithInstrument();
     data.setRenderEndTime(8);

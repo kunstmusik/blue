@@ -573,6 +573,7 @@ describe('scheduled live Orchestra layout', () => {
       expect(plan.pinnedInstrumentAddresses).toEqual([1]);
       expect(plan.definitions.map(({ publicId }) => publicId)).toEqual(generic ? [2] : []);
       expect(plan.alwaysOnAddresses).toHaveLength(1);
+      expect(anchor.liveOnlyAlwaysOnNotes).toBeUndefined();
       expect(anchor.csdText).toMatch(/^\s*instr 1\s*;[^\n]*\niBlueSharedClock = p2/m);
       expect(anchor.csdText).toMatch(
         new RegExp(`^;@blue-live-orchestra-helper [0-9]+ ${plan.alwaysOnAddresses[0]}$`, 'm'),
@@ -584,7 +585,12 @@ describe('scheduled live Orchestra layout', () => {
       bsb.setInstrumentText('aSignal = p4 * 0.5\nblueMixerOut aSignal, aSignal');
       expect(prepare(data).startup.liveOrchestra!.fixedProgram).not.toBe(plan.fixedProgram);
       bsb.setInstrumentText('event "i", 2, 0, 1\naSignal = p4\nblueMixerOut aSignal, aSignal');
-      expect(prepare(data).startup.liveOrchestraUnavailable).toMatch(/only addresses its own/);
+      const fallback = prepare(data);
+      expect(fallback.startup.liveOrchestraUnavailable).toMatch(/only addresses its own/);
+      expect(fallback.startup.liveOnlyAlwaysOnNotes).toHaveLength(1);
+      const helper = fallback.startup.liveOnlyAlwaysOnNotes![0]!;
+      expect(fallback.startup.csdText).toContain(helper);
+      expect(fallback.instrumentNumbers.has(Number(helper.split('\t')[0]!.slice(1)))).toBe(false);
     },
   );
   it('keeps ordinary scheduled playback when a private p1 would round its fractional tag', () => {
