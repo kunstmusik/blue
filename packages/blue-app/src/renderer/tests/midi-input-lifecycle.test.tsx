@@ -155,7 +155,8 @@ describe('MIDI service hook lifecycle', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(allNotesOff).toHaveBeenCalledTimes(1);
+    expect(allNotesOff).not.toHaveBeenCalled();
+    expect(trigger.mock.calls.filter(([request]) => request.type === 'noteOff')).toHaveLength(1);
 
     useBlueLiveStore
       .getState()
@@ -172,7 +173,8 @@ describe('MIDI service hook lifecycle', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(allNotesOff).toHaveBeenCalledTimes(2);
+    expect(allNotesOff).not.toHaveBeenCalled();
+    expect(trigger.mock.calls.filter(([request]) => request.type === 'noteOff')).toHaveLength(2);
 
     await routeVirtualKeyboardNote({
       type: 'noteOn',
@@ -190,11 +192,10 @@ describe('MIDI service hook lifecycle', () => {
 });
 
 describe('MIDI session cleanup invariants', () => {
-  it('releaseAll clears every held note and emits an engine all-notes-off', async () => {
-    const allOff = vi.fn(async () => ({ ok: true }));
+  it('releaseAll clears every held note with scoped releases', async () => {
+    const trigger = vi.fn(async (_request: { type: string }) => ({ ok: true }));
     const router = new MidiNoteRouter({
-      trigger: async () => ({ ok: true }),
-      allNotesOff: allOff,
+      trigger,
       isLiveActive: () => true,
     });
     await router.routeNote({
@@ -220,16 +221,14 @@ describe('MIDI session cleanup invariants', () => {
 
     await router.releaseAll();
 
-    expect(allOff).toHaveBeenCalledTimes(1);
+    expect(trigger.mock.calls.filter(([request]) => request.type === 'noteOff')).toHaveLength(2);
     expect(router.heldCount).toBe(0);
-    expect(router.aggregateHeldCount).toBe(0);
   });
 
-  it('repeated releaseAll is idempotent (no extra all-notes-off calls)', async () => {
-    const allOff = vi.fn(async () => ({ ok: true }));
+  it('repeated releaseAll is idempotent', async () => {
+    const trigger = vi.fn(async (_request: { type: string }) => ({ ok: true }));
     const router = new MidiNoteRouter({
-      trigger: async () => ({ ok: true }),
-      allNotesOff: allOff,
+      trigger,
       isLiveActive: () => true,
     });
     await router.routeNote({
@@ -245,14 +244,13 @@ describe('MIDI session cleanup invariants', () => {
     await router.releaseAll();
     await router.releaseAll();
     await router.releaseAll();
-    expect(allOff).toHaveBeenCalledTimes(1);
+    expect(trigger.mock.calls.filter(([request]) => request.type === 'noteOff')).toHaveLength(1);
   });
 
   it('clears the ledger across 100 repeated note and cleanup cycles', async () => {
-    const allOff = vi.fn(async () => ({ ok: true }));
+    const trigger = vi.fn(async (_request: { type: string }) => ({ ok: true }));
     const router = new MidiNoteRouter({
-      trigger: async () => ({ ok: true }),
-      allNotesOff: allOff,
+      trigger,
       isLiveActive: () => true,
     });
 
@@ -269,17 +267,15 @@ describe('MIDI session cleanup invariants', () => {
       });
       await router.releaseAll();
       expect(router.heldCount).toBe(0);
-      expect(router.aggregateHeldCount).toBe(0);
     }
 
-    expect(allOff).toHaveBeenCalledTimes(100);
+    expect(trigger.mock.calls.filter(([request]) => request.type === 'noteOff')).toHaveLength(100);
   });
 
   it('releaseSource on a never-heard source is a no-op', async () => {
     const trigger = vi.fn(async () => ({ ok: true }));
     const router = new MidiNoteRouter({
       trigger,
-      allNotesOff: async () => ({ ok: true }),
       isLiveActive: () => true,
     });
     await router.releaseSource('midi:never');
@@ -531,7 +527,8 @@ describe('MIDI routing focus lifecycle (Spec 067 US4)', () => {
       root.unmount();
     });
     container.remove();
-    // Unmount cleanup releases held notes via all-notes-off.
-    expect(allNotesOff).toHaveBeenCalled();
+    // Unmount cleanup releases the old scoped press.
+    expect(allNotesOff).not.toHaveBeenCalled();
+    expect(trigger.mock.calls.filter(([request]) => request.type === 'noteOff')).toHaveLength(1);
   });
 });

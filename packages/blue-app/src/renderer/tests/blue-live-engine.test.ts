@@ -13,6 +13,8 @@ const press: BlueLiveNoteTriggerRequest = {
   velocity: 79,
   source: 'mouse',
   liveSessionId: 2,
+  pressId: 1,
+  inputEpoch: '1',
 };
 function setup() {
   const data = new BlueData();
@@ -108,6 +110,29 @@ describe('Live input on the installed project catalog', () => {
     expect((await trigger({})).ok).toBe(false);
     expect(send).not.toHaveBeenCalled();
   });
+  it('keeps same-pitch press IDs separate and releases them before admission replies', async () => {
+    const { trigger, input, send, release } = setup();
+    const admitted = Promise.withResolvers<Awaited<ReturnType<typeof send>>>();
+    send.mockReturnValueOnce(admitted.promise);
+    const first = trigger({ pressId: 17 });
+    expect(await trigger({ pressId: 18 })).toEqual({ ok: true });
+    expect(await trigger({ type: 'noteOff', pressId: 17 })).toEqual({ ok: true });
+    const [a, b] = send.mock.calls.map(([batch]) => batch);
+    expect(a?.rows[0]?.token).not.toBe(b?.rows[0]?.token);
+    expect(release).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ token: a?.rows[0]?.token }),
+      expect.any(Function),
+    );
+    admitted.resolve({
+      ok: true,
+      receipt: { identity: a!.identity, disposition: 'admitted', diagnostic: '' },
+    });
+    await first;
+    expect(await trigger({ type: 'noteOff', pressId: 18 })).toEqual({ ok: true });
+    expect(release.mock.calls[1]?.[0].token).toBe(b?.rows[0]?.token);
+    input.dispose();
+  });
+
   it('exposes engine rejection without claiming a sounding note', async () => {
     const { input, trigger, send } = setup();
     send.mockImplementationOnce(

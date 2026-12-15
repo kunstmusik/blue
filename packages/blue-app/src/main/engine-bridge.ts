@@ -1,4 +1,4 @@
-import type { ProjectInputTransport } from './project-performance';
+import { projectEvaluator, type ProjectInputTransport } from './project-performance';
 import { withRouteMeters } from './meter-binding';
 import type { RouteMeterOwner, RoutedMixer } from './live-routing-reconciliation';
 import {
@@ -323,6 +323,7 @@ export interface SharedPlaybackStartup {
 }
 
 export interface SharedPlaybackEngineHandle {
+  readonly evaluate?: ReturnType<typeof projectEvaluator>;
   readonly input?: ProjectInputTransport;
   readonly orchestra?: OrchestraTransport;
   readonly singleRun?: boolean;
@@ -3182,6 +3183,9 @@ export class EngineBridge {
           if (!isCurrent()) throw new Error('Project audio was replaced or turned off.');
         };
         shared.connect({
+          evaluate: client.supportsProjectEvaluate?.()
+            ? projectEvaluator(client, owner, isCurrent)
+            : undefined,
           input:
             !shared.stockScore && client.supportsProjectInput?.()
               ? { client, owner, isCurrent }

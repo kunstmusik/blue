@@ -185,7 +185,7 @@ export function createEvaluateCodeKeyBindings(
   isEnabled: () => boolean,
 ): KeyBinding[] {
   const run = (view: EditorView) => {
-    if (!isEnabled()) {
+    if (view.composing || !isEnabled()) {
       return false;
     }
 

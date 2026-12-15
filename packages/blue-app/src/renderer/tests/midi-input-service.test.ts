@@ -326,6 +326,26 @@ describe('MidiInputService', () => {
     expect(routed).toHaveLength(3);
   });
 
+  it('forwards repeated same-pitch hardware presses even while admission is pending', async () => {
+    const a = new FakeMidiInput({ id: 'a', name: 'A' });
+    const access = new FakeMidiAccess({ inputs: [a] });
+    const { deps } = makeDeps(access);
+    const admit = Promise.withResolvers<{ accepted: boolean }>();
+    const route = vi.fn().mockReturnValue(admit.promise);
+    service = new MidiInputService({ ...deps, routeNote: route });
+    await service.start();
+    a.emitMessage([0x90, 64, 70]);
+    a.emitMessage([0x90, 64, 99]);
+    a.emitMessage([0x80, 64]); // Truncated messages cannot release a valid press.
+    a.emitMessage([0x90, 64, 0]);
+    expect(route.mock.calls.map(([event]) => [event.type, event.velocity])).toEqual([
+      ['noteOn', 70],
+      ['noteOn', 99],
+      ['noteOff', 0],
+    ]);
+    admit.resolve({ accepted: true });
+  });
+
   it('ignores messages from disabled or stale ports', async () => {
     const a = new FakeMidiInput({ id: 'a', name: 'A' });
     const access = new FakeMidiAccess({ inputs: [a] });

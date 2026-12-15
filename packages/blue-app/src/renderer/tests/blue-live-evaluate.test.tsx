@@ -53,3 +53,28 @@ describe('Cmd-Return shortcut tests (T076)', () => {
     expect(ext).toBeDefined();
   });
 });
+
+import { EditorState } from '@codemirror/state';
+import type { EditorView } from '@codemirror/view';
+it('preserves the selection, line and complete orchestra block verbatim', () => {
+  const doc = '  instr 4\n  a1 init 0  \n endin  ';
+  const state = EditorState.create({ doc, selection: { anchor: 15 } });
+  expect(getEvaluableCodeRange(state, 'orc')?.text).toBe(doc);
+  expect(getEvaluableCodeRange(state, 'sco')?.text).toBe('  a1 init 0  ');
+  expect(
+    getEvaluableCodeRange(EditorState.create({ doc, selection: { anchor: 10, head: 23 } }), 'orc')
+      ?.text,
+  ).toBe(doc.slice(10, 23));
+});
+it('never evaluates an IME confirmation even if a command binding is dispatched', () => {
+  const submit = vi.fn();
+  const binding = createEvaluateCodeKeyBindings(
+    'orc',
+    () => submit,
+    () => true,
+  )[0]!;
+  expect(
+    binding.run!({ composing: true, state: EditorState.create({ doc: 'instr 1' }) } as EditorView),
+  ).toBe(false);
+  expect(submit).not.toHaveBeenCalled();
+});

@@ -5,10 +5,18 @@ import type {
 } from '../shared/project-editor';
 import type { ProjectPerformance } from './project-performance';
 
-/** Hold the attack token across focus changes. The gesture API will add explicit press IDs. */
+/** Release the exact press after focus, instrument definition, or channel changes. */
 export class LiveNoteAdapter {
   private held = new Map<string, bigint>();
   constructor(private readonly input: ProjectPerformance) {}
+  clear() {
+    this.held.clear();
+  }
+  clearOwner(owner: bigint) {
+    for (const key of this.held.keys()) {
+      if (key.startsWith(`${owner}:`)) this.held.delete(key);
+    }
+  }
   async trigger(
     data: BlueData,
     owner: bigint,
@@ -21,19 +29,16 @@ export class LiveNoteAdapter {
         request.liveSessionId !== this.input.getStatus().sessionId)
     )
       return { ok: false, message: 'Project audio changed.' };
-    const key = JSON.stringify([
-      String(owner),
-      request.source,
-      request.sourceId,
-      request.channel,
-      request.midiNote,
-    ]);
+    if (request.inputEpoch !== this.input.cancellationEpoch.toString())
+      return { ok: false, message: 'Project Audio input changed.' };
+    const key = `${owner}:${request.pressId}`;
     const previous = this.held.get(key);
     if (request.type === 'noteOff') {
       if (previous === undefined) return { ok: true };
       this.held.delete(key);
       return this.input.release(owner, previous);
     }
+    if (previous !== undefined) return { ok: true };
     const target = request.target;
     const id =
       target?.kind === 'orchestra'
@@ -47,7 +52,6 @@ export class LiveNoteAdapter {
     if (!compiled) return { ok: false, message: 'Unresolved MIDI target' };
     const mapped = mapMidiTrigger(data.getMidiInputProcessor(), request);
     const instrument = compiled.runtimeInstrumentId;
-    if (previous !== undefined) void this.input.release(owner, previous);
     const token = this.input.allocateToken();
     this.held.set(key, token);
     const result = await this.input.submit(

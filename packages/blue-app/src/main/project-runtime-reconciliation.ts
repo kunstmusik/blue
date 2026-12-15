@@ -237,6 +237,8 @@ export interface ProjectRuntimeReconciliationOptions {
     value: number,
     current: () => boolean,
   ) => Promise<boolean> | undefined;
+  /** Reconcile the single Project Audio input session after canonical edits and history replay. */
+  onProjectPerformanceCommit?: (request: CommittedRuntimeRevision) => void;
   onLiveOrchestraCommit?: (request: CommittedRuntimeRevision) => boolean;
   getLiveOrchestraHistoryBytes?: (retainedEntryIds: readonly string[]) => number;
   /** Returns true when the active timeline's mixer revision owns this whole commit. */
@@ -997,6 +999,7 @@ export class ProjectRuntimeReconciliation {
   private readonly onRuntimeScoreCommit: ProjectRuntimeReconciliationOptions['onRuntimeScoreCommit'];
   readonly onLiveOrchestraCommit: ProjectRuntimeReconciliationOptions['onLiveOrchestraCommit'];
   readonly getLiveOrchestraHistoryBytes: ProjectRuntimeReconciliationOptions['getLiveOrchestraHistoryBytes'];
+  private readonly onProjectPerformanceCommit: ProjectRuntimeReconciliationOptions['onProjectPerformanceCommit'];
   private readonly previewLiveRoute: ProjectRuntimeReconciliationOptions['previewLiveRoute'];
   private readonly onLiveMixerCommit: ProjectRuntimeReconciliationOptions['onLiveMixerCommit'];
   private readonly performances = new Map<PerformanceKind, ActivePerformance>();
@@ -1022,6 +1025,7 @@ export class ProjectRuntimeReconciliation {
 
   constructor(options: ProjectRuntimeReconciliationOptions = {}) {
     this.onRuntimeScoreCommit = options.onRuntimeScoreCommit;
+    this.onProjectPerformanceCommit = options.onProjectPerformanceCommit;
     this.previewLiveRoute = options.previewLiveRoute;
     this.onLiveMixerCommit = options.onLiveMixerCommit;
     this.onLiveOrchestraCommit = options.onLiveOrchestraCommit;
@@ -1578,6 +1582,9 @@ export class ProjectRuntimeReconciliation {
     this.latestRuntimeCommit = { documentId: request.documentId, revision: request.revision };
     const mixerHandled = sourceOnly || (this.onLiveMixerCommit?.(request) ?? false);
     const works = request.patches.map((patch) => extractPatchRuntimeWork(patch));
+    // Structural Undo may carry a broad restart marker. Observe committed state
+    // directly so it can disarm Repeat even without a typed Repeat patch.
+    this.onProjectPerformanceCommit?.(request);
     const gates = runtimeGateChange(works);
     const timeline = this.performances.get('timeline');
     const change =

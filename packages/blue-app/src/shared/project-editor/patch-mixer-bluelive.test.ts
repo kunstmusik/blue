@@ -1,7 +1,18 @@
-import { describe, expect, it } from 'vite-plus/test';
-import { BlueData, Channel, Effect, GenericInstrument, Parameter, Send } from '@blue/data';
+import { describe, expect, it, vi } from 'vite-plus/test';
+import {
+  BlueData,
+  Channel,
+  Effect,
+  GenericInstrument,
+  Parameter,
+  Send,
+  createModernProject,
+} from '@blue/data';
 import { ProjectSession } from '../../main/project-session';
 import { ProjectHistory } from '../../main/project-history';
+import { BlueLiveTriggerController } from '../../main/blue-live-trigger-controller';
+import { ProjectRuntimeReconciliation } from '../../main/project-runtime-reconciliation';
+import { FakeBlueLiveEngine } from '../../renderer/tests/helpers/blue-live-trigger-harness';
 import {
   FakePublicationRecorder,
   MockHistoryContext,
@@ -718,4 +729,95 @@ it('keeps moved Send automation attached and gives copies fresh parameter owners
   await history.redo(context.nextRedoRequest(docId, session.read().revision));
   assertMoved();
   expect(history.isDirty()).toBe(true);
+});
+
+it('round-trips Live sets and authored Repeat without arming from Undo or Redo', async () => {
+  vi.useFakeTimers();
+  const data = createModernProject();
+  const live = data.getLiveData();
+  const bins = live.getLiveObjectBins();
+  const set = live.getLiveObjectSets().captureEnabledSet(bins, 'Original');
+  const expectedIds = [...set.getLiveObjectIds()];
+  const audio = new FakeBlueLiveEngine();
+  audio.start();
+  const session = new ProjectSession();
+  session.replace(data, '/tmp/live-repeat.blue');
+  const controller = new BlueLiveTriggerController({
+    getCanonicalProject: () => session.read().data,
+    getProjectSessionId: () => session.read().sessionId,
+    getDocumentRevision: () => session.read().revision,
+    getBlueLiveSession: () => audio,
+    getJavaScriptSession: () => null,
+    getJavaRuntimeSessionManager: () => null,
+    getCurrentFilePath: () => null,
+  });
+  const reconciliation = new ProjectRuntimeReconciliation({
+    onProjectPerformanceCommit: () => controller.syncRepeatSchedule(),
+  });
+  const history = new ProjectHistory({ session, reconciliation });
+  history.checkpointSave();
+  const ctx = new MockHistoryContext('ctx-live-repeat');
+  const docId = session.read().documentId!;
+  const revision = () => session.read().revision;
+  const current = () => session.read().data!.getLiveData();
+  try {
+    const before = data.saveToString();
+    expect(history.isDirty()).toBe(false);
+    const configured = await history.commit(
+      ctx.nextCommitRequest(docId, revision(), 'Enable Live Repeat', [
+        {
+          blueLive: {
+            type: 'updateTempoRepeat',
+            patch: { repeatEnabled: true, repeat: 1, tempo: 120 },
+          },
+        },
+      ]),
+    );
+    expect(configured.status).toBe('committed');
+    expect(history.read().undoLabel).toBe('Enable Live Repeat');
+    expect(history.isDirty()).toBe(true);
+    expect(controller.repeatArmed).toBe(false);
+    const enabled = session.read().data!.saveToString();
+    expect(controller.setRepeatArmed(true).ok).toBe(true);
+    expect(session.read().data!.saveToString()).toBe(enabled);
+    expect(history.read().length).toBe(1);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(audio.submissions).toHaveLength(1);
+
+    expect((await history.undo(ctx.nextUndoRequest(docId, revision()))).status).toBe('committed');
+    expect(session.read().data!.saveToString()).toBe(before);
+    expect(history.isDirty()).toBe(false);
+    expect(controller.repeatArmed).toBe(false);
+    expect((await history.redo(ctx.nextRedoRequest(docId, revision()))).status).toBe('committed');
+    expect(current().isRepeatEnabled()).toBe(true);
+    expect(history.read().undoLabel).toBe('Enable Live Repeat');
+
+    const rename = await history.commit(
+      ctx.nextCommitRequest(docId, revision(), 'Rename Live Set', [
+        {
+          blueLive: {
+            type: 'renameSet',
+            index: live.getLiveObjectSets().getSets().length - 1,
+            name: 'New Set',
+          },
+        },
+      ]),
+    );
+    expect(rename.status).toBe('committed');
+    const lastSet = () => current().getLiveObjectSets().getSets().at(-1)!;
+    expect(lastSet().getName()).toBe('New Set');
+    expect(lastSet().getLiveObjectIds()).toEqual(expectedIds);
+    await history.undo(ctx.nextUndoRequest(docId, revision()));
+    expect(lastSet().getName()).toBe('Original');
+    await history.redo(ctx.nextRedoRequest(docId, revision()));
+    expect(lastSet().getName()).toBe('New Set');
+    expect(lastSet().getLiveObjectIds()).toEqual(expectedIds);
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(audio.submissions).toHaveLength(1);
+    expect(controller.repeatArmed).toBe(false);
+  } finally {
+    controller.stopRepeatSchedule();
+    vi.useRealTimers();
+  }
 });

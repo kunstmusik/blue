@@ -205,17 +205,8 @@ import type {
   CodeRepositoryUpdateNodeRequest,
 } from '../../shared/code-repository';
 
-export interface EvaluateCodeRequest {
-  editorKind: 'orc' | 'sco';
-  text: string;
-  sourcePanelId: string;
-}
-
-export interface EvaluateCodeResult {
-  routedTo: 'blueLive' | 'realtime' | 'none';
-  ok: boolean;
-  message?: string;
-}
+export type { EvaluateCodeRequest, EvaluateCodeResult } from '../../shared/project-performance';
+import type { EvaluateCodeRequest, EvaluateCodeResult } from '../../shared/project-performance';
 
 declare global {
   interface Window {
@@ -620,9 +611,16 @@ declare global {
 
       // Blue Live
       sendBlueLiveAllNotesOff: (sessionId: number) => Promise<{ ok: boolean; message?: string }>;
+      auditionPianoRoll: (
+        request: import('../../shared/project-performance').PianoRollAuditionRequest,
+      ) => Promise<import('../../shared/project-performance').ProjectInputOutcome>;
       triggerBlueLiveNote: (
         request: BlueLiveNoteTriggerRequest,
       ) => Promise<BlueLiveNoteTriggerResult>;
+      setBlueLiveRepeat: (
+        armed: boolean,
+        fence: import('../../shared/project-performance').ProjectInputFence,
+      ) => Promise<{ ok: boolean; message?: string }>;
       triggerBlueLiveObjects: (
         request: import('../../shared/project-editor').LegacyBlueLiveTriggerRequest,
         fence?: import('../../shared/project-performance').ProjectInputFence,

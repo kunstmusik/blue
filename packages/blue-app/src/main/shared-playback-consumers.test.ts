@@ -43,9 +43,9 @@ describe('shared playback consumers', () => {
           activeDocumentId: 'performing',
         });
         // The renderer mirrors a shared performance into the legacy playing flag.
-        expect(codeEvaluationTarget(false, true, sharedPlayback)).toBe('shared');
-        expect(codeEvaluationTarget(false, false, sharedPlayback)).toBe('shared');
-        expect(codeEvaluationTarget(true, false, sharedPlayback)).toBe('blueLive');
+        expect(codeEvaluationTarget(true, sharedPlayback)).toBe('shared');
+        expect(codeEvaluationTarget(false, sharedPlayback)).toBe('shared');
+        expect(codeEvaluationTarget(true, sharedPlayback)).toBe('shared');
       }
     },
   );
@@ -57,9 +57,9 @@ describe('shared playback consumers', () => {
       playbackState: 'stopped',
       activeDocumentId: null,
     });
-    expect(codeEvaluationTarget(false, false, parked)).toBe('none');
-    expect(codeEvaluationTarget(false, true, parked)).toBe('realtime');
-    expect(codeEvaluationTarget(true, true, null)).toBe('blueLive');
+    expect(codeEvaluationTarget(false, parked)).toBe('shared');
+    expect(codeEvaluationTarget(true, parked)).toBe('shared');
+    expect(codeEvaluationTarget(true, null)).toBe('realtime');
     expect(
       buildMcpEngineStatusSnapshot({ ...idle, isQuitting: true, sharedPlayback: shared }),
     ).toMatchObject({

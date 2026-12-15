@@ -1756,6 +1756,10 @@ export interface BlueLiveNoteTriggerRequest {
   velocity: number;
   channel: number;
   source: 'mouse' | 'computer' | 'hardware';
+  /** Non-reused press identifier scoped to the sender and Project Audio generation. */
+  pressId?: number;
+  /** Input cancellation epoch observed before this press. */
+  inputEpoch?: string;
   /** Stable runtime source identity for hardware events (e.g. `midi:<port-id>`). */
   sourceId?: string;
   /** Hardware device ID, when sourced from a physical MIDI input. */
@@ -1768,9 +1772,8 @@ export interface BlueLiveNoteTriggerRequest {
    */
   target?: BlueLiveNoteTarget;
   /**
-   * Optional Blue Live session fence. The shared focus-aware router always supplies
-   * the current main-owned session id; main rejects a supplied id that does not match
-   * the active Blue Live session. Omission remains accepted for legacy callers.
+   * Project Audio requires the current main-owned session ID. Shared callers
+   * that only use the MIDI mapping model may omit it.
    */
   liveSessionId?: number;
 }

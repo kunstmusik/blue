@@ -1,4 +1,4 @@
-import type { ProjectInputFence } from '../shared/project-performance';
+import type { ProjectInputFence, PianoRollAuditionRequest } from '../shared/project-performance';
 import {
   LIVE_ORCHESTRA_APPLY,
   LIVE_ORCHESTRA_READ,
@@ -1431,8 +1431,15 @@ contextBridge.exposeInMainWorld('blueAPI', {
   // Blue Live
   sendBlueLiveAllNotesOff: (sessionId: number) =>
     ipcRenderer.invoke('blue-live:all-notes-off', sessionId),
+  auditionPianoRoll: (request: PianoRollAuditionRequest) =>
+    ipcRenderer.invoke('project:audition-piano-roll', request),
   triggerBlueLiveNote: (request: BlueLiveNoteTriggerRequest) =>
     ipcRenderer.invoke('blue-live:trigger-note', request) as Promise<BlueLiveNoteTriggerResult>,
+  setBlueLiveRepeat: (armed: boolean, fence: ProjectInputFence) =>
+    ipcRenderer.invoke('blue-live:set-repeat', armed, fence) as Promise<{
+      ok: boolean;
+      message?: string;
+    }>,
   triggerBlueLiveObjects: (request: LegacyBlueLiveTriggerRequest, fence?: ProjectInputFence) =>
     ipcRenderer.invoke(
       'blue-live:trigger-objects',
@@ -1635,7 +1642,7 @@ contextBridge.exposeInMainWorld('blueAPI', {
     };
   },
   // Evaluate Code
-  evaluateCode: (request: { editorKind: string; text: string; sourcePanelId: string }) =>
+  evaluateCode: (request: import('../shared/project-performance').EvaluateCodeRequest) =>
     ipcRenderer.invoke('engine:evaluate-code', request),
 
   // Missing Audio Assets

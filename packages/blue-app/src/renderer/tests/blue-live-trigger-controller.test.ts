@@ -376,7 +376,7 @@ describe('BlueLiveTriggerController Repeat scheduling', () => {
     vi.useRealTimers();
   });
 
-  it('triggers enabled cells every Repeat beats and stops when disabled', async () => {
+  it('restores saved Repeat disarmed, then runs exactly 32 explicitly armed periods', async () => {
     const data = createModernProject();
     data.getLiveData().setTempo(120);
     data.getLiveData().setRepeat(2);
@@ -386,21 +386,23 @@ describe('BlueLiveTriggerController Repeat scheduling', () => {
     controller = new BlueLiveTriggerController(buildAccessors(harness));
 
     expect(controller.syncRepeatSchedule()).toEqual({ ok: true });
-    await vi.advanceTimersByTimeAsync(999);
+    await vi.advanceTimersByTimeAsync(5000);
     expect(harness.engine.submissions).toHaveLength(0);
-
+    expect(controller.setRepeatArmed(true)).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(31_999);
+    expect(harness.engine.submissions).toHaveLength(31);
     await vi.advanceTimersByTimeAsync(1);
-    expect(harness.engine.submissions).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(harness.engine.submissions).toHaveLength(3);
+    expect(harness.engine.submissions).toHaveLength(32);
 
     data.getLiveData().setRepeatEnabled(false);
     expect(controller.syncRepeatSchedule()).toEqual({ ok: true });
+    data.getLiveData().setRepeatEnabled(true); // Redo preserves authorship without arming.
+    expect(controller.syncRepeatSchedule()).toEqual({ ok: true });
     await vi.advanceTimersByTimeAsync(5000);
-    expect(harness.engine.submissions).toHaveLength(3);
+    expect(harness.engine.submissions).toHaveLength(32);
   });
 
-  it('preserves elapsed repeat phase when Tempo or Repeat changes live', async () => {
+  it('schedules the next tick from new Tempo or Repeat settings', async () => {
     const data = createModernProject();
     data.getLiveData().setTempo(120);
     data.getLiveData().setRepeat(4);
@@ -409,25 +411,25 @@ describe('BlueLiveTriggerController Repeat scheduling', () => {
     harness.engine.start();
     controller = new BlueLiveTriggerController(buildAccessors(harness));
 
-    controller.syncRepeatSchedule();
+    controller.setRepeatArmed(true);
     await vi.advanceTimersByTimeAsync(1900);
     data.getLiveData().setRepeat(2);
     controller.syncRepeatSchedule();
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(harness.engine.submissions).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
     expect(harness.engine.submissions).toHaveLength(1);
 
-    await vi.advanceTimersByTimeAsync(100);
-    expect(harness.engine.submissions).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(300);
     data.getLiveData().setTempo(240);
     controller.syncRepeatSchedule();
-    await vi.advanceTimersByTimeAsync(199);
-    expect(harness.engine.submissions).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(harness.engine.submissions).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
-    expect(harness.engine.submissions).toHaveLength(3);
+    expect(harness.engine.submissions).toHaveLength(2);
   });
 
-  it('queues repeat ticks that arrive while another trigger is busy', async () => {
+  it('skips repeat ticks that arrive while another trigger is busy', async () => {
     const data = new BlueData();
     const bins = new LiveObjectBins(1, 1);
     const pythonObject = new PythonObject();
@@ -449,7 +451,7 @@ describe('BlueLiveTriggerController Repeat scheduling', () => {
     harness.javaRuntime.setOptions({ waitFor: deferred.promise });
     const manualTrigger = controller.trigger({ mode: 'selected', liveObjectId: 'repeat-python' });
     await waitForJythonScoreCall(harness, 1);
-    controller.syncRepeatSchedule();
+    controller.setRepeatArmed(true);
     await vi.advanceTimersByTimeAsync(600);
 
     expect(harness.javaRuntime.calls.jythonScore).toBe(1);
@@ -457,11 +459,72 @@ describe('BlueLiveTriggerController Repeat scheduling', () => {
 
     deferred.resolve();
     expect((await manualTrigger).status).toBe('submitted');
-    await waitForJythonScoreCall(harness, 4);
-    for (let attempt = 0; attempt < 200 && harness.engine.submissions.length < 4; attempt += 1) {
-      await Promise.resolve();
+    expect(harness.engine.submissions).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(harness.engine.submissions).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.engine.submissions).toHaveLength(2);
+
+    const pending = createDeferred();
+    harness.javaRuntime.setOptions({ waitFor: pending.promise });
+    await vi.advanceTimersByTimeAsync(200);
+    await waitForJythonScoreCall(harness, 3);
+    controller.setRepeatArmed(false);
+    pending.resolve();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(harness.engine.submissions).toHaveLength(2);
+  });
+
+  it('reads the current enabled set on each deadline and retains audio until disarmed', async () => {
+    const data = createModernProject();
+    const live = data.getLiveData();
+    live.setTempo(120);
+    live.setRepeat(1);
+    live.setRepeatEnabled(true);
+    const cell = live.getLiveObjectBins().getLiveObject(0, 0)!;
+    harness = createBlueLiveTriggerHarness(data);
+    harness.engine.start();
+    const release = vi.fn();
+    controller = new BlueLiveTriggerController({
+      ...buildAccessors(harness),
+      getBlueLiveSession: () => harness.engine,
+    });
+    Object.assign(harness.engine, { retainInput: () => release });
+    for (const enabled of live.getLiveObjectBins().getEnabledLiveObjectSet())
+      enabled.setEnabled(false);
+    controller.setRepeatArmed(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(harness.engine.submissions).toHaveLength(0);
+    expect(release).toHaveBeenCalledOnce(); // The empty trigger releases its temporary lease.
+    expect(controller.repeatArmed).toBe(true);
+    cell.setEnabled(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(harness.engine.submissions).toHaveLength(1);
+    expect(release).toHaveBeenCalledTimes(2); // Temporary trigger leases.
+    controller.setRepeatArmed(false);
+    expect(release).toHaveBeenCalledTimes(3);
+  });
+
+  it('skips elapsed deadlines when the event loop wakes late', async () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    try {
+      const data = createModernProject();
+      data.getLiveData().setTempo(120);
+      data.getLiveData().setRepeat(1);
+      data.getLiveData().setRepeatEnabled(true);
+      harness = createBlueLiveTriggerHarness(data);
+      harness.engine.start();
+      controller = new BlueLiveTriggerController(buildAccessors(harness));
+      expect(controller.setRepeatArmed(true).ok).toBe(true);
+      clock.mockReturnValue(2000);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(harness.engine.submissions).toHaveLength(0);
+      clock.mockReturnValue(2500);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(harness.engine.submissions).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
     }
-    expect(harness.engine.submissions).toHaveLength(4);
   });
 
   it('does not schedule while the session is stopped and cancels on gate closure', async () => {

@@ -238,6 +238,28 @@ describe('Runtime capability classification (T017)', () => {
     expect(blueLive.applied).toEqual([{ kind: 'blue-live-repeat', ownerKey: 'blueLive' }]);
   });
 
+  it('observes canonical Repeat and structural replay without a second runtime', async () => {
+    const syncProjectPerformance = vi.fn();
+    const reconciliation = new ProjectRuntimeReconciliation({
+      onProjectPerformanceCommit: syncProjectPerformance,
+    });
+    const timeline = makeClient();
+    reconciliation.registerPerformance('timeline', 1, timeline);
+    const documentId = 'shared-performance';
+    const armSetting: ProjectDocumentPatch = {
+      blueLive: { type: 'updateTempoRepeat', patch: { repeatEnabled: true } },
+    };
+    const structuralReplay: ProjectDocumentPatch = {
+      orchestra: { type: 'structuralChange' } as never,
+    };
+    await reconciliation.reconcileCommit({ documentId, revision: 1, patches: [armSetting] });
+    await reconciliation.reconcileCommit({ documentId, revision: 2, patches: [structuralReplay] });
+    expect(syncProjectPerformance.mock.calls.map(([transition]) => transition.revision)).toEqual([
+      1, 2,
+    ]);
+    expect(timeline.applied).toEqual([]);
+  });
+
   it('classifies compiled structure and code content as restart-required', () => {
     expect(classifyPatchRuntimeCapability(globalOrcPatch())).toBe('restart-required');
     expect(classifyPatchRuntimeCapability({ tablesText: 'f 1 0 16 2 0' })).toBe('restart-required');

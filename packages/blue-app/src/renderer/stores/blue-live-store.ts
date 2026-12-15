@@ -21,6 +21,7 @@ interface BlueLiveState {
   sessionId: number;
   sequence?: string;
   repeatArmed: boolean;
+  inputEpoch: string;
   projectRevision: number | null;
   layoutDiagnostic: AudioLayoutDiagnostic | null;
   initialized: boolean;
@@ -49,6 +50,7 @@ const initialState: BlueLiveState = {
   message: '',
   sessionId: 0,
   repeatArmed: false,
+  inputEpoch: '1',
   projectRevision: null,
   layoutDiagnostic: null,
   initialized: false,
@@ -76,11 +78,14 @@ export const useBlueLiveStore = create<BlueLiveStore>((set) => ({
         sessionId: snapshot.sessionId,
         sequence: snapshot.sequence ?? state.sequence,
         repeatArmed: snapshot.repeatArmed ?? false,
+        inputEpoch: snapshot.inputEpoch ?? '1',
         projectRevision: snapshot.projectRevision ?? null,
         layoutDiagnostic: snapshot.layoutDiagnostic ?? null,
         initialized: true,
         trigger:
-          state.sessionId !== snapshot.sessionId || (state.running && !snapshot.running)
+          state.sessionId !== snapshot.sessionId ||
+          state.inputEpoch !== (snapshot.inputEpoch ?? '1') ||
+          (state.running && !snapshot.running)
             ? { ...initialTrigger, token: ++triggerTokenCounter }
             : state.trigger,
       };

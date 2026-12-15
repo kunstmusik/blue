@@ -53,6 +53,8 @@ export default function LiveSpaceTab(): React.ReactElement {
   const projectSessionId = useProjectStore((state) => state.sessionId);
 
   const blueLiveRunning = useBlueLiveStore((s) => s.running);
+  const repeatArmed = useBlueLiveStore((s) => s.repeatArmed);
+  const [repeatPending, setRepeatPending] = useState(false);
   const blueLiveMessage = useBlueLiveStore((s) => s.message);
   const audio = useSharedPlaybackStatus();
   const triggerFeedback = useBlueLiveStore((s) => s.trigger);
@@ -444,6 +446,7 @@ export default function LiveSpaceTab(): React.ReactElement {
           useProjectStore.getState().sessionId === projectSessionId &&
           current.running &&
           current.sessionId === live.sessionId &&
+          current.inputEpoch === live.inputEpoch &&
           current.trigger.token === token
         );
       };
@@ -475,6 +478,7 @@ export default function LiveSpaceTab(): React.ReactElement {
             ? await trigger(request, {
                 sessionId: live.sessionId,
                 documentRevision: getProjectDocumentRevision(),
+                inputEpoch: live.inputEpoch,
               })
             : await trigger(request);
         if (!isCurrent()) return;
@@ -561,6 +565,41 @@ export default function LiveSpaceTab(): React.ReactElement {
   }
 
   const { bins, sets, tempo, repeat, repeatEnabled } = blueLive;
+  const repeatPressed = blueLiveRunning ? repeatArmed : repeatEnabled;
+  const toggleRepeat = async () => {
+    if (repeatPending) return;
+    setRepeatPending(true);
+    const live = useBlueLiveStore.getState();
+    const armed = !repeatPressed;
+    const isCurrent = () =>
+      useProjectStore.getState().sessionId === projectSessionId &&
+      useBlueLiveStore.getState().sessionId === live.sessionId &&
+      useBlueLiveStore.getState().inputEpoch === live.inputEpoch;
+    try {
+      if (repeatEnabled !== armed)
+        await applyBlueLivePatch(
+          { type: 'updateTempoRepeat', patch: { repeatEnabled: armed } },
+          { label: armed ? 'Enable Live Repeat' : 'Disable Live Repeat' },
+        );
+      if (!live.running) return;
+      await flushPendingPatches();
+      if (!isCurrent()) return;
+      const result = await window.blueAPI.setBlueLiveRepeat(armed, {
+        sessionId: live.sessionId,
+        documentRevision: getProjectDocumentRevision(),
+        inputEpoch: live.inputEpoch,
+      });
+      if (!result.ok && isCurrent())
+        setTriggerResult({
+          status: 'error',
+          message: result.message ?? 'Could not change Repeat.',
+        });
+    } catch (error) {
+      if (isCurrent()) setTriggerResult({ status: 'error', message: String(error) });
+    } finally {
+      setRepeatPending(false);
+    }
+  };
 
   return (
     <div
@@ -628,21 +667,21 @@ export default function LiveSpaceTab(): React.ReactElement {
         <button
           type="button"
           aria-label="Repeat"
-          aria-pressed={repeatEnabled}
-          onClick={() =>
-            applyBlueLivePatch({
-              type: 'updateTempoRepeat',
-              patch: { repeatEnabled: !repeatEnabled },
-            })
-          }
+          aria-pressed={repeatPressed}
+          disabled={repeatPending}
+          onClick={() => void toggleRepeat()}
           style={{
             ...toolbarBtnStyle,
-            background: repeatEnabled
+            background: repeatPressed
               ? 'var(--color-app-accent)'
               : 'var(--color-app-surface-strong)',
-            color: repeatEnabled ? 'var(--color-app-text-strong)' : 'var(--color-app-text-muted)',
+            color: repeatPressed ? 'var(--color-app-text-strong)' : 'var(--color-app-text-muted)',
           }}
-          title={`Automatically trigger all enabled cells every ${repeat} quarter-note beats`}
+          title={
+            blueLiveRunning
+              ? `Trigger enabled cells every ${repeat} quarter-note beats`
+              : 'Save the Repeat setting. Power on Project Audio to arm Repeat.'
+          }
         >
           Repeat
         </button>

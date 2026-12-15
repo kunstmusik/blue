@@ -1282,7 +1282,7 @@ describe('Blue Live trigger routing tests (T049)', () => {
     await act(async () => button.click());
     expect(trigger).toHaveBeenCalledWith(
       { mode: 'enabled' },
-      { sessionId: 44, documentRevision: revision },
+      { sessionId: 44, documentRevision: revision, inputEpoch: '1' },
     );
     useBlueLiveStore.getState().reset();
   });

@@ -1,3 +1,4 @@
+import type { EvaluateCodeRequest, EvaluateCodeResult } from '../shared/project-performance';
 import { ProjectPerformance } from './project-performance';
 import { createHash } from 'node:crypto';
 import { appendFile, stat, writeFile } from 'node:fs/promises';
@@ -118,6 +119,8 @@ interface SharedClip {
 
 interface Graph {
   performance?: ProjectPerformance;
+  /** Last confirmed publication. The UI poll can still describe an earlier score. */
+  confirmedRevision?: bigint;
   /** Audio readers and mixer buses belong to the original engine generation. */
   readonly startupTrackIds: readonly string[];
   orchestraActions?: AppliedOrchestraAction[];
@@ -234,6 +237,7 @@ interface SharedProjectPlaybackDeps {
   sampleDirectory?(data: BlueData, directory: string | null): string | null;
   prepareLiveOnly?: typeof prepareSharedLiveOnly;
   inputDiagnostic?(message: string): void;
+  repeatArmed?(): boolean;
   prepareStockScore?(
     data: BlueData,
     options: {
@@ -1066,6 +1070,39 @@ export class SharedProjectPlayback {
     return this.command({ ...status.fence, type: 'join-score' }).then(({ ok }) => ok);
   }
 
+  async evaluate(request: EvaluateCodeRequest): Promise<EvaluateCodeResult> {
+    const graph = this.graph;
+    const status = this.status();
+    const current = status.fence;
+    const requested = request.fence;
+    const decline = (message: string): EvaluateCodeResult => ({
+      ok: false,
+      routedTo: 'none',
+      disposition: 'rejected',
+      message,
+    });
+    if (
+      !graph ||
+      status.readiness !== 'ready' ||
+      !current ||
+      !requested ||
+      requested.documentId !== current.documentId ||
+      requested.sessionId !== current.sessionId ||
+      requested.generation !== current.generation
+    )
+      return decline('Project Audio changed. Turn Power on and evaluate again.');
+    if (!graph.handle.evaluate)
+      return decline('This engine cannot evaluate code. Select the bundled Blue Engine.');
+    const fence = this.audioFence();
+    const release = fence && this.coordinator.retainInput(fence);
+    if (!release) return decline('Project Audio is no longer ready.');
+    try {
+      return await graph.handle.evaluate(request);
+    } finally {
+      release();
+    }
+  }
+
   get performance(): ProjectPerformance | null {
     const input = this.graph?.performance;
     return input?.isRunning() ? input : null;
@@ -1098,6 +1135,7 @@ export class SharedProjectPlayback {
         : null,
       powerHeld: audio.powerHeld,
       liveOnly: !!this.graph?.prepared.liveOnly && !!native,
+      evaluationReady: !!native && !!this.graph?.handle.evaluate,
       inputReady: !!this.performance,
       inputReason:
         audio.readiness !== 'ready' || this.performance
@@ -1105,7 +1143,8 @@ export class SharedProjectPlayback {
           : this.graph?.prepared.scoreSource === 'csound'
             ? 'This Score uses standard Csound playback. Stop it, turn Project Audio off, then use Power for Live input.'
             : 'This Blue Engine does not support Project Audio input.',
-      repeatArmed: false,
+      repeatArmed: this.deps.repeatArmed?.() ?? false,
+      inputEpoch: this.performance?.cancellationEpoch.toString(),
       appliedTargets: this.performance?.targets ?? [],
       desired: projectAudioLifetime,
       effective:
@@ -1147,6 +1186,10 @@ export class SharedProjectPlayback {
           ];
         }) ?? [],
     };
+  }
+
+  publishPerformanceStatus(): void {
+    this.publishStatus();
   }
 
   private publishStatus(): void {
@@ -2061,8 +2104,15 @@ export class SharedProjectPlayback {
         graph.performance = new ProjectPerformance({
           generation: Number(generation),
           transport: handle.input,
-          snapshot: () =>
-            this.graph === graph && !signal.aborted ? this.coordinator.snapshot().native : null,
+          snapshot: () => {
+            if (this.graph !== graph || signal.aborted) return null;
+            const native = this.coordinator.snapshot().native;
+            if (!native) return null;
+            const confirmed = graph.confirmedRevision;
+            return confirmed !== undefined && confirmed > native.appliedRevision
+              ? { sampleRate: native.sampleRate, appliedRevision: confirmed }
+              : native;
+          },
           targets: () => this.appliedTargets(graph),
           retain: () => this.coordinator.retainInput(fence),
           fault: (reason) => this.coordinator.fault(fence, reason),
@@ -2976,7 +3026,10 @@ export class SharedProjectPlayback {
       const snapshot = await graph.handle.read();
       if (snapshot.runToken !== runToken)
         throw new Error('The musical run changed before the Clip was ready.');
-      if (snapshot.appliedRevision >= revision) return snapshot;
+      if (snapshot.appliedRevision >= revision) {
+        graph.confirmedRevision = snapshot.appliedRevision;
+        return snapshot;
+      }
       await new Promise((resolve) => setTimeout(resolve, 5));
     } while (Date.now() < deadline);
     throw new Error('Blue Engine did not confirm the prepared source revision.');

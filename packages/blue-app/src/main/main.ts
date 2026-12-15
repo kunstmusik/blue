@@ -182,10 +182,12 @@ import {
 import { syncRuntimeChannel } from './runtime-channel-sync';
 import { LiveNoteAdapter } from './blue-live-engine';
 import { liveStatus } from '../shared/blue-live-status';
+import { PianoRollAuditions, resolveRollNote } from './piano-roll-audition';
 import type { ProjectPerformance } from './project-performance';
 import {
   acceptsPerformanceSender,
   createPerformanceOwners,
+  isRollRequest,
   matchesInputFence,
   matchesInputSession,
   isPerformanceNote,
@@ -625,6 +627,11 @@ function broadcastLiveMixerIssue(issue: LiveMixerIssue): void {
 }
 
 const projectRuntimeReconciliation = new ProjectRuntimeReconciliation({
+  onProjectPerformanceCommit: ({ documentId, revision }) => {
+    const project = projectSession.read();
+    if (project.documentId === documentId && project.revision === revision)
+      blueLiveTriggerController?.syncRepeatSchedule();
+  },
   onLiveOrchestraCommit: (commit) => sharedProjectPlayback.onOrchestraCommit(commit),
   getLiveOrchestraHistoryBytes: (ids) => sharedProjectPlayback.getOrchestraHistoryBytes(ids),
   previewLiveRoute: (key, value, current) => engineBridge?.previewLiveRoute(key, value, current),
@@ -989,6 +996,7 @@ function getBlueLiveTriggerController(): BlueLiveTriggerController {
     getProjectSessionId: () => getCurrentProjectSessionId(),
     getDocumentRevision: () => getCurrentProjectRevision(),
     getBlueLiveSession: () => sharedProjectPlayback.performance,
+    onRepeatStateChanged: () => sharedProjectPlayback.publishPerformanceStatus(),
     getJavaScriptSession: () => javaScriptSession,
     getJavaRuntimeSessionManager: () => javaRuntimeSessionManager,
     getCurrentFilePath: () => getCurrentFilePath(),
@@ -1334,6 +1342,7 @@ const sharedProjectPlayback = new SharedProjectPlayback({
       runtimeClient,
     });
   },
+  repeatArmed: () => blueLiveTriggerController?.repeatArmed ?? false,
   automationTiming: buildAutomationRuntimeTimingContext,
   restartStockLoop: () => {
     if (!mcpPlaybackController.canRestartLoopPlayback()) return;
@@ -4969,13 +4978,14 @@ async function stopPlayback(): Promise<void> {
 }
 
 async function blueLiveAllNotesOff() {
+  const input = sharedProjectPlayback.performance;
+  if (!input) return { ok: false, message: 'Project Audio is unavailable.' };
+  liveNotes.get(input)?.clear();
+  rollAuditions.get(input)?.clear();
+  const panic = input.panic();
   blueLiveTriggerController?.stopRepeatSchedule();
-  return (
-    sharedProjectPlayback.performance?.panic() ?? {
-      ok: false,
-      message: 'Project Audio is unavailable.',
-    }
-  );
+  sharedProjectPlayback.publishPerformanceStatus();
+  return panic;
 }
 
 async function stopActiveBlueLiveBeforeProjectReplacement(): Promise<void> {
@@ -5662,8 +5672,39 @@ ipcRegistration.handle(
 
 // ─── Blue Live IPC Handlers ───
 
-const performanceOwner = createPerformanceOwners();
 const liveNotes = new WeakMap<ProjectPerformance, LiveNoteAdapter>();
+const rollAuditions = new WeakMap<ProjectPerformance, PianoRollAuditions>();
+const performanceOwner = createPerformanceOwners((input, owner) => {
+  liveNotes.get(input)?.clearOwner(owner);
+  rollAuditions.get(input)?.disconnect(owner);
+});
+ipcRegistration.handle('project:audition-piano-roll', async (event, request: unknown) => {
+  const input = sharedProjectPlayback.performance;
+  if (
+    !input ||
+    !isPerformanceWindow(event) ||
+    !isRollRequest(request) ||
+    !matchesInputSession(request.sessionId, input.getStatus().sessionId)
+  )
+    return { ok: true };
+  const owner = performanceOwner(event.sender, input);
+  const auditions = rollAuditions.get(input) ?? new PianoRollAuditions(input);
+  rollAuditions.set(input, auditions);
+  return auditions.handle(
+    owner.id,
+    request,
+    () => owner.current() && projectSession.read().revision === request.documentRevision,
+    () => {
+      const data = getCurrentData();
+      if (!data) throw new Error('Project closed.');
+      if (request.libraryEditorSessionId) {
+        const preview = prepareLibraryScorePreview(data, request.libraryEditorSessionId);
+        return resolveRollNote(preview.data, { ...request, target: preview.target }, input.targets);
+      }
+      return resolveRollNote(data, request, input.targets);
+    },
+  );
+});
 function isPerformanceWindow(event: Electron.IpcMainInvokeEvent) {
   return acceptsPerformanceSender(event, () =>
     someLiveWorkbenchWebContents((contents) => contents === event.sender),
@@ -5678,6 +5719,18 @@ ipcRegistration.handle('blue-live:all-notes-off', async (event, sessionId: unkno
   )
     return { ok: false, message: 'Project Audio changed. Use the current performance controls.' };
   return blueLiveAllNotesOff();
+});
+ipcRegistration.handle('blue-live:set-repeat', async (event, armed: unknown, fence: unknown) => {
+  const input = sharedProjectPlayback.performance;
+  if (
+    !input ||
+    !isPerformanceWindow(event) ||
+    typeof armed !== 'boolean' ||
+    !matchesInputFence(fence, input.getStatus().sessionId, getCurrentProjectRevision()) ||
+    fence.inputEpoch !== input.cancellationEpoch.toString()
+  )
+    return { ok: false, message: 'Project Audio or the project changed. Try Repeat again.' };
+  return getBlueLiveTriggerController().setRepeatArmed(armed);
 });
 ipcRegistration.handle(
   'blue-live:trigger-note',
@@ -5711,7 +5764,8 @@ ipcRegistration.handle(
     if (
       !input ||
       !isPerformanceWindow(event) ||
-      !matchesInputFence(fence, blueLiveSessionId, documentRevision)
+      !matchesInputFence(fence, blueLiveSessionId, documentRevision) ||
+      fence.inputEpoch !== input.cancellationEpoch.toString()
     )
       return {
         ok: false,
@@ -6408,45 +6462,58 @@ ipcRegistration.handle(
 
 // ─── Evaluate Code IPC Handler ───
 
+const evaluationRequests = new WeakMap<Electron.WebFrameMain, number>();
 ipcRegistration.handle(
   'engine:evaluate-code',
-  async (_event, request: { editorKind: string; text: string; sourcePanelId: string }) => {
-    const trimmed = request.text?.trim();
-    if (!trimmed) {
-      return { routedTo: 'none', ok: false, message: 'No text selected' };
+  async (event, request: import('../shared/project-performance').EvaluateCodeRequest) => {
+    const reject = (message: string) => ({ ok: false, routedTo: 'none', message });
+    const frame = event.senderFrame;
+    if (
+      !frame ||
+      !isPerformanceWindow(event) ||
+      !request ||
+      typeof request.text !== 'string' ||
+      !request.text.trim() ||
+      !Number.isSafeInteger(request.requestId) ||
+      request.requestId <= (evaluationRequests.get(frame) ?? 0) ||
+      !(
+        (request.editorKind === 'orc' &&
+          ['BlueLiveLiveCodeTab', 'GlobalOrchestraTopComponent'].includes(request.sourcePanelId)) ||
+        (request.editorKind === 'sco' && request.sourcePanelId === 'GlobalScoreTopComponent')
+      )
+    )
+      return reject('Invalid or expired editor request.');
+    evaluationRequests.set(frame, request.requestId);
+    const status = sharedProjectPlayback.status();
+    const target = codeEvaluationTarget(!!engineBridge?.isCurrentlyPlaying(), status);
+    if (!request.ordinary)
+      return target === 'shared'
+        ? sharedProjectPlayback.evaluate(request)
+        : reject(SHARED_EVALUATION_GUIDANCE);
+    const client = engineBridge?.getClient();
+    if (
+      !client ||
+      target !== 'realtime' ||
+      activeAuditionPlayback ||
+      !activePlaybackDocumentId ||
+      activePlaybackDocumentId !== request.fence?.documentId ||
+      request.fence.sessionId !== projectSession.read().sessionId ||
+      request.fence.generation !== status.fence?.generation
+    )
+      return reject(SHARED_EVALUATION_GUIDANCE);
+    try {
+      const result =
+        request.editorKind === 'orc'
+          ? await client.compileOrc(request.text)
+          : await client.readScore(request.text);
+      return {
+        routedTo: 'realtime',
+        ok: result.ok,
+        message: result.ok ? undefined : result.message,
+      };
+    } catch {
+      return reject('The connection changed. Csound may have received the code.');
     }
-
-    const target = codeEvaluationTarget(
-      false,
-      Boolean(engineBridge?.isCurrentlyPlaying()),
-      sharedProjectPlayback.status(),
-    );
-    if (target === 'shared') {
-      return { routedTo: 'none', ok: false, message: SHARED_EVALUATION_GUIDANCE };
-    }
-    if (target === 'realtime' && engineBridge) {
-      const client = engineBridge.getClient();
-      if (!client) {
-        return { routedTo: 'none', ok: false, message: 'Realtime engine not connected' };
-      }
-      try {
-        if (request.editorKind === 'orc') {
-          const resp = await client.compileOrc(trimmed);
-          return { routedTo: 'realtime', ok: resp.ok, message: resp.ok ? undefined : resp.message };
-        } else {
-          const resp = await client.readScore(trimmed);
-          return { routedTo: 'realtime', ok: resp.ok, message: resp.ok ? undefined : resp.message };
-        }
-      } catch (err) {
-        return {
-          routedTo: 'realtime',
-          ok: false,
-          message: err instanceof Error ? err.message : String(err),
-        };
-      }
-    }
-
-    return { routedTo: 'none', ok: false, message: 'No engine running' };
   },
 );
 

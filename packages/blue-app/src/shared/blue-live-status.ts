@@ -8,6 +8,7 @@ export interface BlueLiveStatusSnapshot {
   running: boolean;
   sequence?: string;
   repeatArmed?: boolean;
+  inputEpoch?: string;
   message?: string;
   sessionId: number;
   projectRevision?: number | null;
@@ -24,6 +25,8 @@ export function isBlueLiveStatusSnapshot(value: unknown): value is BlueLiveStatu
     (candidate.sequence !== undefined &&
       (typeof candidate.sequence !== 'string' || !/^\d+$/.test(candidate.sequence))) ||
     (candidate.repeatArmed !== undefined && typeof candidate.repeatArmed !== 'boolean') ||
+    (candidate.inputEpoch !== undefined &&
+      (typeof candidate.inputEpoch !== 'string' || !/^\d{1,20}$/.test(candidate.inputEpoch))) ||
     typeof candidate.running !== 'boolean' ||
     typeof candidate.sessionId !== 'number' ||
     !Number.isFinite(candidate.sessionId)
@@ -54,6 +57,7 @@ export function liveStatus(status: SharedPlaybackStatus): BlueLiveStatusSnapshot
     sequence: status.sequence,
     running,
     repeatArmed: status.repeatArmed,
+    inputEpoch: status.inputEpoch ?? '1',
     status: running
       ? 'running'
       : status.readiness === 'preparing'

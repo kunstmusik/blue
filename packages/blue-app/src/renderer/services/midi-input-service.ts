@@ -370,13 +370,13 @@ export class MidiInputService {
     if (preference?.enabled === false) return;
 
     const bytes = ev.data;
-    if (!bytes || bytes.length < 2) return;
+    if (!bytes || bytes.length < 3) return;
     const status = bytes[0];
     if (status === undefined) return;
     const statusHigh = status & 0xf0;
     const channel = status & 0x0f;
     const midiNote = bytes[1];
-    const velocity = bytes.length >= 3 ? bytes[2] : 0;
+    const velocity = bytes[2];
     if (midiNote === undefined || velocity === undefined) return;
 
     let type: 'noteOn' | 'noteOff';
@@ -403,7 +403,7 @@ export class MidiInputService {
       velocity,
       timestamp: typeof ev.timeStamp === 'number' ? ev.timeStamp : this.deps.now(),
     };
-    // The router serializes work without blocking this browser event callback.
+    // The router records each press synchronously. Never wait for admission here.
     void this.deps.routeNote(event).catch(() => {
       // Swallow routing errors; the engine logs diagnostics.
     });

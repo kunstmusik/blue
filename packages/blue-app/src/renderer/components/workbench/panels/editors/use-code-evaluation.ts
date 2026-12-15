@@ -1,19 +1,26 @@
 import { useCallback } from 'react';
 import { usePanelErrorToast } from '../../PanelToasts';
 import { codeEvaluationTarget } from '../../../../../shared/clip-playback';
-import { useBlueLiveStore } from '../../../../stores/blue-live-store';
+import { useSharedPlaybackStatus } from '../../../../hooks/use-shared-playback';
 import { usePlaybackStore } from '../../../../stores/playback-store';
 
+let nextRequest = 0;
 export function useCodeEvaluation(editorKind: 'orc' | 'sco', sourcePanelId: string) {
   const reportError = usePanelErrorToast();
-  const blueLive = useBlueLiveStore((s) => s.running);
-  const target = usePlaybackStore((s) =>
-    codeEvaluationTarget(blueLive, s.status === 'playing', s.sharedPlaybackStatus),
-  );
+  const shared = useSharedPlaybackStatus();
+  const playing = usePlaybackStore((s) => s.status === 'playing');
+  const target = codeEvaluationTarget(playing, shared);
   const onEvaluateCode = useCallback(
     (text: string) => {
       void window.blueAPI
-        ?.evaluateCode({ editorKind, text, sourcePanelId })
+        ?.evaluateCode({
+          editorKind,
+          text,
+          sourcePanelId,
+          requestId: ++nextRequest,
+          fence: target === 'none' ? null : (shared?.fence ?? null),
+          ordinary: target === 'realtime',
+        })
         .then((result) => {
           if (!result.ok)
             reportError(result.message || 'Csound could not evaluate the selected code.');
@@ -22,7 +29,7 @@ export function useCodeEvaluation(editorKind: 'orc' | 'sco', sourcePanelId: stri
           reportError(error instanceof Error ? error.message : String(error)),
         );
     },
-    [editorKind, reportError, sourcePanelId],
+    [editorKind, reportError, sourcePanelId, shared, target],
   );
-  return { evaluateCodeEnabled: target === 'blueLive' || target === 'realtime', onEvaluateCode };
+  return { evaluateCodeEnabled: target !== 'none', onEvaluateCode };
 }

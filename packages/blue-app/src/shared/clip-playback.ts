@@ -93,16 +93,10 @@ export function isSharedPlaybackActive(status: SharedPlaybackStatus | null): boo
   );
 }
 
-export const SHARED_EVALUATION_GUIDANCE =
-  'Evaluate Code is unavailable during shared Project Audio playback.';
+export const SHARED_EVALUATION_GUIDANCE = 'Turn Project Audio on to evaluate code.';
 
-export function codeEvaluationTarget(
-  blueLive: boolean,
-  realtime: boolean,
-  shared: SharedPlaybackStatus | null,
-) {
-  if (blueLive) return 'blueLive';
-  if (isSharedPlaybackActive(shared)) return 'shared';
+export function codeEvaluationTarget(realtime: boolean, shared: SharedPlaybackStatus | null) {
+  if (shared?.readiness === 'ready') return 'shared';
   return realtime ? 'realtime' : 'none';
 }
 

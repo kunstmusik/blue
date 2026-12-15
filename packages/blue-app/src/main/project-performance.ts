@@ -10,7 +10,11 @@ import type {
   RuntimeScoreOwner,
 } from '@blue/engine-client';
 import type { BlueLiveStatusSnapshot } from '../shared/blue-live-status';
-import type { ProjectInputOutcome } from '../shared/project-performance';
+import type {
+  ProjectInputOutcome,
+  EvaluateCodeRequest,
+  EvaluateCodeResult,
+} from '../shared/project-performance';
 
 export interface ProjectInputTransport {
   readonly owner: RuntimeScoreOwner;
@@ -224,4 +228,46 @@ export class ProjectPerformance {
     for (const voice of this.voices.values()) voice.finish();
     this.voices.clear();
   }
+}
+
+/** A channel for explicit editor commands. Independent of managed notes and Apply. */
+export function projectEvaluator(
+  client: Pick<EngineClient, 'projectEvaluate'>,
+  owner: RuntimeScoreOwner,
+  isCurrent: () => boolean,
+) {
+  let next = 1n;
+  return async (request: EvaluateCodeRequest): Promise<EvaluateCodeResult> => {
+    const unknown: EvaluateCodeResult = {
+      ok: false,
+      routedTo: 'shared',
+      disposition: 'unknown',
+      message: 'The connection changed. Csound may have received the code.',
+    };
+    try {
+      const result = await client.projectEvaluate(
+        {
+          identity: { session: owner.sessionId, generation: owner.generation, request: next++ },
+          language: request.editorKind === 'orc' ? 'orchestra' : 'score',
+          text: request.text,
+        },
+        isCurrent,
+      );
+      if (!result.ok)
+        return result.uncertain
+          ? unknown
+          : { ok: false, routedTo: 'none', disposition: 'rejected', message: result.message };
+      const { disposition, diagnostic } = result.receipt;
+      if (disposition === 'submitted' || disposition === 'evaluated')
+        return { ok: true, routedTo: 'shared', disposition };
+      return {
+        ok: false,
+        routedTo: 'shared',
+        disposition: disposition === 'runtime-failure' ? disposition : 'rejected',
+        message: diagnostic || 'Csound did not accept the code.',
+      };
+    } catch {
+      return unknown;
+    }
+  };
 }

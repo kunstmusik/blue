@@ -39,7 +39,6 @@ function makeCaptureRouter(active = true) {
   }
   const router = new MidiNoteRouter({
     trigger,
-    allNotesOff: async () => ({ ok: true }),
     isLiveActive: () => active,
   });
   return { router, captured };
@@ -76,9 +75,9 @@ describe('Hardware vs Virtual Keyboard routing parity (SPEC 058 US3)', () => {
 
     // The mapped fields that drive project MIDI processing (channel, note,
     // velocity, type) must be identical for both sources.
-    expect(captured).toHaveLength(2);
+    expect(captured).toHaveLength(3);
     const hw = captured[0];
-    const v = captured[1];
+    const v = captured[2];
     expect(hw.type).toBe(v.type);
     expect(hw.channel).toBe(v.channel);
     expect(hw.midiNote).toBe(v.midiNote);
@@ -133,7 +132,6 @@ describe('Hardware vs Virtual Keyboard routing parity (SPEC 058 US3)', () => {
     );
     const router = new MidiNoteRouter({
       trigger,
-      allNotesOff: async () => ({ ok: true }),
       isLiveActive: () => true,
     });
     const r = await router.routeNote({
@@ -151,11 +149,7 @@ describe('Hardware vs Virtual Keyboard routing parity (SPEC 058 US3)', () => {
     expect(router.heldCount).toBe(0);
   });
 
-  it('note-off score text uses i- prefix after main mapping', async () => {
-    // This mirrors the blue-live-engine triggerNote path: an accepted note-on
-    // stores a held record, and the matching note-off emits a trigger with
-    // type noteOff. The actual score-text formatting lives in main; this test
-    // asserts the router forwards the note-off with the same mapped fields.
+  it('note-off retains its original mapped identity', async () => {
     const { router, captured } = makeCaptureRouter(true);
     await router.routeNote({
       type: 'noteOn',
@@ -207,7 +201,6 @@ describe('Focused target hardware/Virtual Keyboard parity (Spec 067 US1/US2)', (
     };
     const router = new MidiNoteRouter({
       trigger,
-      allNotesOff: async () => ({ ok: true }),
       isLiveActive: () => true,
       resolveTarget: () => ({ target, liveSessionId: 1 }),
     });
@@ -236,7 +229,7 @@ describe('Focused target hardware/Virtual Keyboard parity (Spec 067 US1/US2)', (
       velocity: 100,
       timestamp: 0,
     });
-    expect(captured).toHaveLength(1); // aggregate: same target/pitch → one note-on
+    expect(captured).toHaveLength(2); // aggregate: same target/pitch → one note-on
     expect(captured[0]?.target).toEqual({ kind: 'track', trackId: 'focused-track' });
   });
 
@@ -289,7 +282,6 @@ describe('Focused target hardware/Virtual Keyboard parity (Spec 067 US1/US2)', (
     const trigger = vi.fn(async () => ({ ok: false, message: 'Unresolved MIDI target' }));
     const router = new MidiNoteRouter({
       trigger,
-      allNotesOff: async () => ({ ok: true }),
       isLiveActive: () => true,
       resolveTarget: () => null, // no resolved target (focused but unavailable)
     });

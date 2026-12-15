@@ -32,6 +32,11 @@ export function isPerformanceNote(value: unknown): value is BlueLiveNoteTriggerR
   const t = n.target;
   return (
     (n.type === 'noteOn' || n.type === 'noteOff') &&
+    typeof n.pressId === 'number' &&
+    Number.isSafeInteger(n.pressId) &&
+    n.pressId > 0 &&
+    typeof n.inputEpoch === 'string' &&
+    /^\d{1,20}$/.test(n.inputEpoch) &&
     inRange(n.midiNote, 127) &&
     inRange(n.velocity, 127) &&
     inRange(n.channel, 15) &&
@@ -46,7 +51,12 @@ export function isPerformanceNote(value: unknown): value is BlueLiveNoteTriggerR
 }
 
 /** Window reloads and disconnects terminate only this sender's managed input. */
-export function createPerformanceOwners() {
+export function createPerformanceOwners(
+  onDisconnect?: (
+    input: import('../project-performance').ProjectPerformance,
+    owner: bigint,
+  ) => void,
+) {
   let next = 2n;
   const owners = new WeakMap<
     Electron.WebContents,
@@ -62,7 +72,10 @@ export function createPerformanceOwners() {
       const disconnect = () => {
         const current = owners.get(sender);
         owners.delete(sender);
-        if (current) void current.input.release(current.id);
+        if (current) {
+          onDisconnect?.(current.input, current.id);
+          void current.input.release(current.id);
+        }
       };
       sender.once('destroyed', disconnect);
       sender.on('render-process-gone', disconnect);
@@ -80,4 +93,28 @@ export function createPerformanceOwners() {
       current: () => owners.get(sender) === owner && !sender.isDestroyed() && input.isRunning(),
     };
   };
+}
+
+export function isRollRequest(
+  value: unknown,
+): value is import('../../shared/project-performance').PianoRollAuditionRequest {
+  if (!value || typeof value !== 'object') return false;
+  const r = value as import('../../shared/project-performance').PianoRollAuditionRequest;
+  return (
+    ['begin', 'replace', 'end'].includes(r.type) &&
+    typeof r.gestureId === 'string' &&
+    r.gestureId.length > 0 &&
+    Number.isSafeInteger(r.sequence) &&
+    r.sequence > 0 &&
+    typeof r.inputEpoch === 'string' &&
+    /^\d{1,20}$/.test(r.inputEpoch) &&
+    Number.isSafeInteger(r.documentRevision) &&
+    r.documentRevision >= 0 &&
+    Number.isSafeInteger(r.octave) &&
+    Number.isSafeInteger(r.scaleDegree) &&
+    (r.noteIndex === undefined || (Number.isSafeInteger(r.noteIndex) && r.noteIndex >= 0)) &&
+    (r.libraryEditorSessionId === undefined || typeof r.libraryEditorSessionId === 'string') &&
+    !!r.target &&
+    typeof r.target.selectionId === 'string'
+  );
 }
